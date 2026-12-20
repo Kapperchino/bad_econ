@@ -2,21 +2,26 @@ use super::{MarketTurn, Markets, MarketsRef, MatchingRound, Provisioning};
 use crate::{
     configuration::{Configuration, HomeProduction},
     market::{
-        alarms::Alarms,
-        assignment::{
-            Assignment, Buyers, Homes, Introduced, JointMarkets, SellerRows, Shortfall, Unmet,
-        },
-        manifest::Carried,
-        producer_bids::{self, BidMarket, SellerDirectory},
-        purses::{Budgeted, Budgeting, BuyerRows, Purses},
+        assignment::{Assignment, Buyers, Homes, Joint},
+        exchange::brokerage::IntroductionStand,
+        feedback,
+        manifest::{Shipped, consign_deals, manifest},
+        posting::{Deals, SupplierMemory, Trades, strike_deals},
+        producer_bids::{BidMarket, SellerDirectory},
+        purses::{Budgeting, BuyerRows, PurseRule, Purses},
+        stall::{Booth, Ground, Stall},
+        unmet::Shortfall,
     },
     parameters::EconomyParameters,
-    subsystem::Trace,
     transport::NetworkActivity,
 };
 use anyhow::Result;
-use bad_econ_core::operator::{Room, Unspent};
-use bad_econ_domain::{Good, Market};
+use bad_econ_core::{
+    operator::{Room, Unspent},
+    play::Play,
+    stream::StreamStore,
+};
+use bad_econ_domain::{Good, Market, Phase};
 
 const FREEZING: u32 = 2;
 
@@ -37,13 +42,41 @@ pub(super) struct Party {
 }
 
 struct Stalls {
+    stalls: Vec<Stall>,
     opening: Vec<EconomyParameters>,
     closing: Vec<EconomyParameters>,
-    sellers: Vec<SellerRows>,
-    buyers: BuyerRows,
-    alarms: Alarms,
     purses: Purses,
     room: Room,
+}
+
+struct Sale {
+    deals: StreamStore,
+    strangers: Option<StreamStore>,
+}
+
+impl Stalls {
+    fn booths<'w>(
+        &self,
+        markets: MarketsRef<'w>,
+        parameters: &[EconomyParameters],
+    ) -> Result<Vec<Booth<'w>>> {
+        let host = markets.world.hosted()?;
+        Ok(self
+            .stalls
+            .iter()
+            .zip(parameters)
+            .map(|(&stall, &parameters)| {
+                Booth::open(&host, ground(markets), &self.purses, stall, parameters)
+            })
+            .collect())
+    }
+}
+
+pub(super) fn ground(markets: MarketsRef<'_>) -> Ground<'_> {
+    Ground {
+        spatial: &markets.world.economy.spatial,
+        feedback: &markets.runtime.feedback,
+    }
 }
 
 impl Party {
@@ -123,85 +156,93 @@ impl Party {
             .collect()
     }
 
-    pub(super) fn clear_all(
-        parties: &[Self],
-        markets: &mut Markets<'_>,
-        trace: Trace,
-    ) -> Result<()> {
+    pub(super) fn clear_all(parties: &[Self], markets: &mut Markets<'_>) -> Result<()> {
         let stalls = parties
             .iter()
-            .map(|party| party.open(markets.shared(), trace))
+            .map(|party| party.open(markets.shared()))
             .collect::<Result<Vec<_>>>()?;
-        let joints = parties
-            .iter()
-            .zip(&stalls)
-            .map(|(party, stalls)| party.joint(stalls))
-            .collect::<Vec<_>>();
-        let assignments = Assignment::side_by_side(&markets.world.hosted()?, &joints)?;
-        let settled = || parties.iter().zip(&stalls).zip(&assignments);
-        settled().try_for_each(|((party, stalls), assignments)| {
-            party.settle(markets, trace, stalls, assignments)
-        })?;
-        settled().try_for_each(|((party, stalls), assignments)| {
-            party.report_unmet(markets.shared(), stalls, assignments)?;
-            stalls.alarms.sound(&markets.world.hosted()?);
-            party.restock_dealers(markets, trace, stalls)
-        })
+        let assignments = assign(markets.shared(), &stalls)?;
+        let assigned = || parties.iter().zip(&stalls).zip(&assignments);
+        let sales = assigned()
+            .map(|((party, stalls), assignments)| party.settle(markets, stalls, assignments))
+            .collect::<Result<Vec<_>>>()?;
+        assigned()
+            .zip(&sales)
+            .try_for_each(|(((party, stalls), assignments), sales)| {
+                party.report_unmet(markets.shared(), stalls, assignments, sales)?;
+                party.restock_dealers(markets, stalls)
+            })
     }
 
-    fn open(&self, markets: MarketsRef<'_>, trace: Trace) -> Result<Stalls> {
+    fn open(&self, markets: MarketsRef<'_>) -> Result<Stalls> {
         let config = &markets.world.economy.config;
         let device = &markets.world.device;
-        let opening = self.parameters(markets, trace, MatchingRound::FIRST)?;
-        let sellers = self
-            .markets
-            .iter()
-            .map(|&market| sellers(markets, market))
-            .collect::<Vec<_>>();
+        let tiers = self.tiers();
+        let opening = self.parameters(markets, MatchingRound::FIRST)?;
+        let firms = BuyerRows::firms(config);
         let buyers = match self.side {
             Buyers::Shoppers => BuyerRows::homes(config),
-            Buyers::Firms => BuyerRows::firms(config),
+            Buyers::Firms => firms,
         };
-        let budgeted = opening
-            .iter()
-            .zip(self.tiers())
-            .map(|(&parameters, tier)| Budgeted { parameters, tier })
-            .collect::<Vec<_>>();
-        let alarms = Alarms::new(device, self.markets.len());
-        let purses = Purses::shared(
-            &markets.world.hosted()?,
-            &markets.world.economy.spatial,
-            buyers,
-            &budgeted,
-            &alarms,
-            match self.visit {
-                Provisioning::Minimum => Unspent::PassedOn,
-                Provisioning::Standard | Provisioning::Choice => Unspent::Kept,
-            },
+        let stalls = self.stalls(config, buyers, &opening, &tiers);
+        let room = Room::new(
+            device,
+            firms.count,
+            stalls
+                .iter()
+                .map(|stall| firms.first - stall.first_seller as usize)
+                .collect(),
+            &tiers,
+        );
+        let unspent = match self.visit {
+            Provisioning::Minimum => Unspent::PassedOn,
+            Provisioning::Standard | Provisioning::Choice => Unspent::Kept,
+        };
+        let stalls = Stalls {
+            stalls,
+            closing: self.parameters(markets, MatchingRound::LAST)?,
+            purses: Purses::new(device, buyers, tiers, unspent),
+            opening,
+            room,
+        };
+        stalls.purses.fill(
+            &stalls.booths(markets, &stalls.opening)?,
             match self.side {
                 Buyers::Shoppers => Budgeting::ByCost,
                 Buyers::Firms => Budgeting::NeedsFirst,
             },
         );
-        let firms = BuyerRows::firms(config);
-        let tiers = purses.tiers().to_vec();
-        Ok(Stalls {
-            closing: self.parameters(markets, trace, MatchingRound::LAST)?,
-            opening,
-            buyers,
-            alarms,
-            purses,
-            room: Room::new(
-                device,
-                firms.count,
-                sellers
-                    .iter()
-                    .map(|sellers| firms.first - sellers.first)
-                    .collect(),
-                &tiers,
-            ),
-            sellers,
-        })
+        Ok(stalls)
+    }
+
+    fn stalls(
+        &self,
+        config: &Configuration,
+        buyers: BuyerRows,
+        opening: &[EconomyParameters],
+        tiers: &[u32],
+    ) -> Vec<Stall> {
+        let goods = |tier: u32| {
+            opening
+                .iter()
+                .zip(tiers)
+                .filter(|&(_, &other)| other == tier)
+                .fold(0, |goods, (market, _)| goods | 1 << market.good)
+        };
+        self.markets
+            .iter()
+            .zip(tiers)
+            .enumerate()
+            .map(|(errand, (&market, &tier))| Stall {
+                side: self.side,
+                purse: PurseRule::Shared,
+                errand: errand as u32,
+                tier,
+                goods: goods(tier),
+                first_buyer: buyers.first as u32,
+                first_seller: first_seller(config, market),
+            })
+            .collect()
     }
 
     fn tiers(&self) -> Vec<u32> {
@@ -218,35 +259,18 @@ impl Party {
             .collect()
     }
 
-    fn joint<'a>(&self, stalls: &'a Stalls) -> JointMarkets<'a> {
-        JointMarkets {
-            side: self.side,
-            buyers: stalls.buyers,
-            markets: &stalls.opening,
-            purses: &stalls.purses,
-            alarms: &stalls.alarms,
-            sellers: &stalls.sellers,
-            room: &stalls.room,
-        }
-    }
-
-    fn turn(&self, market: Market, trace: Trace, round: MatchingRound) -> MarketTurn {
-        MarketTurn::provision(market, trace, round, self.visit)
+    fn turn(&self, market: Market, round: MatchingRound) -> MarketTurn {
+        MarketTurn::provision(market, round, self.visit)
     }
 
     fn parameters(
         &self,
         markets: MarketsRef<'_>,
-        trace: Trace,
         round: MatchingRound,
     ) -> Result<Vec<EconomyParameters>> {
         self.markets
             .iter()
-            .map(|&market| {
-                markets
-                    .context()
-                    .turn_parameters(self.turn(market, trace, round))
-            })
+            .map(|&market| markets.context().turn_parameters(self.turn(market, round)))
             .collect()
     }
 
@@ -263,163 +287,220 @@ impl Party {
         markets: MarketsRef<'_>,
         stalls: &Stalls,
         assignments: &[Assignment],
+        sales: &[Sale],
     ) -> Result<()> {
-        let host = markets.world.hosted()?;
+        let booths = stalls.booths(markets, &stalls.closing)?;
         let shortfalls = self
             .markets
             .iter()
-            .zip(assignments.iter().zip(&stalls.closing))
-            .enumerate()
-            .filter(|(_, (market, _))| !self.returns(**market))
-            .map(|(stand, (_, (assignment, parameters)))| Shortfall {
+            .zip(&booths)
+            .zip(assignments.iter().zip(sales))
+            .filter(|((market, _), _)| !self.returns(**market))
+            .map(|((_, booth), (assignment, sale))| Shortfall {
+                booth,
                 assignment,
-                parameters,
-                alarm: stalls.alarms.of(stand),
+                deals: sale.deals.clone(),
             })
             .collect::<Vec<_>>();
-        if !shortfalls.is_empty() {
-            Unmet::of(&host, &shortfalls).report(&host, &markets.runtime.market.work.feedback);
-        }
+        Shortfall::report(&shortfalls);
         Ok(())
     }
 
     fn settle(
         &self,
         markets: &mut Markets<'_>,
-        trace: Trace,
         stalls: &Stalls,
         assignments: &[Assignment],
-    ) -> Result<()> {
-        let (strangers, carried) = {
-            let host = markets.world.hosted()?;
-            let assigned = assignments.iter().zip(&stalls.closing).collect::<Vec<_>>();
-            let strangers = assigned
-                .iter()
-                .map(|(assignment, parameters)| assignment.strangers(&host, parameters))
-                .collect::<Vec<_>>();
-            let carried = match (self.side, markets.runtime.modes.network_activity) {
-                (Buyers::Firms, NetworkActivity::Active) => Assignment::carried(&host, &assigned)?,
-                _ => Vec::new(),
-            };
-            assigned
-                .iter()
-                .zip(&self.markets)
-                .take(1)
-                .filter(|((assignment, _), _)| assignment.book().is_none())
-                .try_for_each(|(_, &market)| record_orders(markets.shared(), market))?;
-            let feedback = &markets.runtime.market.work.feedback;
-            assigned
-                .iter()
-                .filter_map(|(assignment, parameters)| {
-                    Some((assignment, parameters, assignment.book()?))
-                })
-                .for_each(|(assignment, parameters, book)| {
-                    assignment.post(&host, parameters, book, feedback);
-                });
-            (strangers, carried)
-        };
-        let parts = assignments
-            .iter()
-            .zip(&stalls.closing)
-            .zip(&carried)
-            .filter_map(|((assignment, parameters), carried)| {
-                carried
-                    .as_ref()
-                    .and_then(|carried| assignment.carriage(parameters, carried))
-            })
-            .collect::<Vec<_>>();
-        let manifest = Carried::manifest(&markets.world.hosted()?, &parts);
+    ) -> Result<Vec<Sale>> {
+        let (sales, manifest) = self.post(markets.shared(), stalls, assignments)?;
         self.markets
             .first()
             .zip(manifest)
             .map_or(Ok(()), |(&market, manifest)| {
                 markets
                     .clearing()
-                    .consign_trades(self.turn(market, trace, MatchingRound::LAST), &manifest)
+                    .consign_trades(self.turn(market, MatchingRound::LAST), &manifest)
             })?;
-        let introduced = assignments
+        let booths = stalls.booths(markets.shared(), &stalls.closing)?;
+        let stands = booths
             .iter()
-            .zip(&stalls.closing)
-            .zip(&strangers)
-            .enumerate()
-            .filter_map(|(market, ((assignment, parameters), strangers))| {
-                strangers.as_ref().map(|introductions| Introduced {
-                    market,
-                    assignment,
-                    parameters,
-                    introductions,
+            .zip(&sales)
+            .filter_map(|(booth, sale)| {
+                sale.strangers.as_ref().map(|strangers| IntroductionStand {
+                    booth,
+                    deals: sale.deals.clone(),
+                    strangers: strangers.clone(),
                 })
             })
             .collect::<Vec<_>>();
-        Assignment::introduce(&markets.world.hosted()?, &stalls.purses, &introduced)
+        match stands.is_empty() {
+            true => Ok(()),
+            false => IntroductionStand::settle_together(&markets.world.hosted()?, &stands),
+        }?;
+        Ok(sales)
     }
 
-    fn restock_dealers(
+    fn post(
         &self,
-        markets: &mut Markets<'_>,
-        trace: Trace,
+        markets: MarketsRef<'_>,
         stalls: &Stalls,
-    ) -> Result<()> {
-        let config = &markets.world.economy.config;
-        let bids = self
+        assignments: &[Assignment],
+    ) -> Result<(Vec<Sale>, Option<StreamStore>)> {
+        let booths = stalls.booths(markets, &stalls.closing)?;
+        let traded = |assignment: &Assignment| assignment.trades.capacity > 0;
+        let days = booths
+            .iter()
+            .zip(assignments)
+            .map(|(booth, assignment)| {
+                traded(assignment).then(|| {
+                    let day = booth.day();
+                    day.hand_over::<Trades>(assignment.trades.clone());
+                    day
+                })
+            })
+            .collect::<Vec<_>>();
+        Play::together(days.iter().flatten()).run(strike_deals);
+        let strangers = match self.side {
+            Buyers::Shoppers => booths.iter().map(|_| None).collect(),
+            Buyers::Firms => Booth::strangers(&booths, &days),
+        };
+        let sales = days
+            .iter()
+            .zip(assignments)
+            .zip(strangers)
+            .map(|((day, assignment), strangers)| Sale {
+                deals: day
+                    .as_ref()
+                    .map_or_else(|| assignment.trades.clone(), |day| day.list::<Deals>()),
+                strangers,
+            })
+            .collect::<Vec<_>>();
+        let shipping = self
             .markets
             .iter()
-            .zip(&stalls.closing)
-            .enumerate()
-            .filter(|(_, (market, _))| {
-                self.side == Buyers::Firms && **market != Market::Input(Good::Grain)
+            .zip(&days)
+            .filter(|&(&market, _)| market != Market::Input(Good::Construction))
+            .filter_map(|(_, day)| day.as_ref());
+        let shipped = match (self.side, markets.runtime.network_activity) {
+            (Buyers::Firms, NetworkActivity::Active) => Play::together(shipping)
+                .run(consign_deals)
+                .list::<Shipped>(),
+            _ => Vec::new(),
+        };
+        let manifest = manifest(&markets.world.hosted()?, &shipped)?;
+        self.markets
+            .iter()
+            .zip(assignments)
+            .take(1)
+            .filter(|(_, assignment)| !traded(assignment))
+            .try_for_each(|(&market, _)| record_orders(markets, market))?;
+        booths
+            .iter()
+            .zip(&days)
+            .filter_map(|(booth, day)| day.as_ref().map(|day| (booth, day)))
+            .for_each(|(booth, day)| booth.settle(day, SupplierMemory::Kept));
+        Ok((sales, manifest))
+    }
+
+    fn restock_dealers(&self, markets: &mut Markets<'_>, stalls: &Stalls) -> Result<()> {
+        let bids = self.bids(&markets.world.economy.config, stalls);
+        let manifests = collect(markets.shared(), &stalls.purses, &bids)?;
+        bids.iter()
+            .zip(manifests)
+            .filter_map(|(bid, manifest)| Some((bid.market, manifest?)))
+            .try_for_each(|(market, manifest)| {
+                markets
+                    .clearing()
+                    .consign_trades(self.turn(market, MatchingRound::LAST), &manifest)
             })
-            .filter_map(|(index, (&market, parameters))| {
+    }
+
+    fn bids(&self, config: &Configuration, stalls: &Stalls) -> Vec<Bid> {
+        self.markets
+            .iter()
+            .zip(stalls.stalls.iter().zip(&stalls.closing))
+            .filter(|&(&market, _)| {
+                self.side == Buyers::Firms && market != Market::Input(Good::Grain)
+            })
+            .filter_map(|(&market, (&stall, &parameters))| {
                 SellerDirectory::for_market(
                     config.commercial_networks,
                     market,
                     config.home_production,
                 )
-                .map(|sellers| BidMarket {
-                    market: index,
+                .map(|sellers| Bid {
+                    market,
+                    stall: Stall {
+                        first_seller: sellers.first(config),
+                        ..stall
+                    },
                     parameters,
-                    sellers,
                 })
             })
-            .collect::<Vec<_>>();
-        let manifests = producer_bids::collect_together(
-            &markets.world.hosted()?,
-            &markets.world.economy.spatial,
-            &stalls.purses,
-            &bids,
-            markets.runtime.modes.network_activity,
-            &markets.runtime.market.work.feedback,
-            |bid| record_orders(markets.shared(), self.markets[bid.market]),
-        )?;
-        bids.iter()
-            .zip(manifests)
-            .filter_map(|(bid, manifest)| Some((self.markets[bid.market], manifest?)))
-            .try_for_each(|(market, manifest)| {
-                markets
-                    .clearing()
-                    .consign_trades(self.turn(market, trace, MatchingRound::LAST), &manifest)
-            })
+            .collect()
     }
 }
 
-fn sellers(markets: MarketsRef<'_>, market: Market) -> SellerRows {
-    let config = &markets.world.economy.config;
-    let first = match (market, config.home_production) {
+struct Bid {
+    market: Market,
+    stall: Stall,
+    parameters: EconomyParameters,
+}
+
+fn assign(markets: MarketsRef<'_>, stalls: &[Stalls]) -> Result<Vec<Vec<Assignment>>> {
+    let joints = stalls
+        .iter()
+        .map(|stalls| {
+            Ok(Joint {
+                booths: stalls.booths(markets, &stalls.opening)?,
+                purses: &stalls.purses,
+                room: &stalls.room,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Assignment::side_by_side(&markets.world.hosted()?, &joints)
+}
+
+fn collect(
+    markets: MarketsRef<'_>,
+    purses: &Purses,
+    bids: &[Bid],
+) -> Result<Vec<Option<StreamStore>>> {
+    let host = markets.world.hosted()?;
+    let ground = ground(markets);
+    let sites = bids
+        .iter()
+        .map(|bid| BidMarket {
+            booth: Booth::open(&host, ground, purses, bid.stall, bid.parameters),
+            network: markets.runtime.network_activity,
+        })
+        .collect::<Vec<_>>();
+    let collected = BidMarket::clear(&sites)?;
+    bids.iter()
+        .zip(&collected)
+        .take(1)
+        .filter(|(_, collected)| collected.is_empty())
+        .try_for_each(|(bid, _)| record_orders(markets, bid.market))?;
+    sites
+        .iter()
+        .zip(&collected)
+        .map(|(site, collected)| site.post(collected))
+        .collect()
+}
+
+fn first_seller(config: &Configuration, market: Market) -> u32 {
+    match (market, config.home_production) {
         (
             Market::Household | Market::Consumer(Good::Bread) | Market::Input(Good::Bread),
             HomeProduction::Unavailable,
         ) => 0,
-        _ => config.first_firm as usize,
-    };
-    SellerRows {
-        first,
-        count: markets.world.metadata.actors.len() - first,
+        _ => config.first_firm,
     }
 }
 
-pub(super) fn collect_grain(markets: &mut Markets<'_>, trace: Trace) -> Result<()> {
+pub(super) fn collect_grain(markets: &mut Markets<'_>) -> Result<()> {
     let grain = Market::Input(Good::Grain);
-    let turn = MarketTurn::provision(grain, trace, MatchingRound::FIRST, Provisioning::Standard);
+    let turn = MarketTurn::provision(grain, MatchingRound::FIRST, Provisioning::Standard);
     let manifest = markets.context().collect_producer_bids(turn)?;
     record_orders(markets.shared(), grain)?;
     manifest.map_or(Ok(()), |manifest| {
@@ -428,7 +509,16 @@ pub(super) fn collect_grain(markets: &mut Markets<'_>, trace: Trace) -> Result<(
 }
 
 fn record_orders(markets: MarketsRef<'_>, market: Market) -> Result<()> {
-    markets
-        .feedback()
-        .retail_feedback(market, MatchingRound::LAST, Provisioning::Standard)
+    let parameters = markets.context().parameters(
+        Phase::ProvisionPurchase,
+        market,
+        MatchingRound::LAST,
+        Provisioning::Standard,
+    )?;
+    feedback::record_orders(
+        &markets.world.hosted()?,
+        &markets.runtime.feedback,
+        &parameters,
+    );
+    Ok(())
 }

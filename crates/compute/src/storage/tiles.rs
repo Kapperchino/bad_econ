@@ -1,6 +1,6 @@
 use super::layout::{HIGH_WORD, LOW_WORD, WORD_BYTES};
 use super::words::{Ticks, native, ticks};
-use crate::system::{FrameArg, FrameContents};
+use crate::system::{FrameArg, FrameContents, StandIn};
 use cubecl::prelude::*;
 
 impl<'a> From<&'a mut WordsExpand> for &'a WordsExpand {
@@ -99,6 +99,16 @@ impl Row {
     }
 }
 
+impl Words {
+    pub fn stand_in(label: &str) -> StandIn {
+        StandIn::new::<Self>(label, Self::standing())
+    }
+
+    pub fn standing() -> <Self as LaunchArg>::CompilationArg {
+        BufferCompilationArg { inplace: None }
+    }
+}
+
 impl LaunchArg for Words {
     type RuntimeArg = <Box<[u32]> as LaunchArg>::RuntimeArg;
     type CompilationArg = <Box<[u32]> as LaunchArg>::CompilationArg;
@@ -121,48 +131,6 @@ impl LaunchArg for Words {
 impl FrameArg for Words {
     fn record(argument: &mut Self::RuntimeArg, contents: &mut FrameContents) {
         <Box<[u32]> as FrameArg>::record(argument, contents);
-    }
-}
-
-#[cube]
-pub trait WordStore: CubeType {
-    fn word(&self, index: u32) -> u32;
-    fn put(&mut self, index: u32, value: u32);
-}
-
-#[cube]
-impl WordStore for Words {
-    fn word(&self, index: u32) -> u32 {
-        self.get(index)
-    }
-
-    fn put(&mut self, index: u32, value: u32) {
-        self.set(index, value);
-    }
-}
-
-#[derive(CubeType)]
-pub struct LocalWords {
-    words: Array<u32>,
-}
-
-#[cube]
-impl LocalWords {
-    pub fn new(#[comptime] length: usize) -> LocalWords {
-        LocalWords {
-            words: Array::<u32>::new(length),
-        }
-    }
-}
-
-#[cube]
-impl WordStore for LocalWords {
-    fn word(&self, index: u32) -> u32 {
-        self.words[index as usize]
-    }
-
-    fn put(&mut self, index: u32, value: u32) {
-        self.words[index as usize] = value;
     }
 }
 

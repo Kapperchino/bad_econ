@@ -45,6 +45,10 @@ impl Records {
         self.words.get(self.at(row, field))
     }
 
+    pub fn word_at(&self, row: u32, #[comptime] field: FieldSpan, #[comptime] word: u32) -> u32 {
+        self.words.get(self.at(row, field) + word)
+    }
+
     pub fn amount(&self, row: u32, #[comptime] field: FieldSpan) -> Ticks {
         self.words.amount(self.at(row, field))
     }

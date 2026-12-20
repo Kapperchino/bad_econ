@@ -1,12 +1,8 @@
 use super::RouteAvailability;
-use crate::configuration::Configuration;
-use crate::parameters::EconomyParameters;
-use crate::subsystem::Trace;
 use crate::world::World;
 use anyhow::Result;
 use bad_econ_core::{Ticks, record, stream::StreamStore};
 use bad_econ_domain::Scenario;
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,12 +35,6 @@ impl NetworkActivity {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BookingExecution {
-    Synchronous,
-    Buffered,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BookingPlan {
     Booked,
     Skipped,
@@ -59,33 +49,9 @@ impl BookingPlan {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BookingStorage {
-    Allocated,
-    Unallocated,
-}
-
-impl BookingStorage {
-    pub fn either(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Allocated, Self::Allocated) => Self::Allocated,
-            _ => Self::Unallocated,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct TradeSession {
-    pub execution: BookingExecution,
-    pub trace: Trace,
-}
-
 #[derive(Clone, Copy)]
 pub struct TradeBooking<'a> {
-    pub proposals: &'a CubeTensor,
-    pub scratch: &'a CubeTensor,
-    pub parameters: EconomyParameters,
-    pub session: TradeSession,
+    pub rotation: u32,
     pub consignments: &'a StreamStore,
 }
 
@@ -103,11 +69,11 @@ pub trait TransportRuntime {
         Ok(())
     }
 
-    fn open_trade(_world: &mut World, _session: TradeSession) -> Result<NetworkActivity> {
+    fn open_trade(_world: &mut World) -> Result<NetworkActivity> {
         Ok(NetworkActivity::Dormant)
     }
 
-    fn close_trade(_world: &mut World, _session: TradeSession) -> Result<()> {
+    fn close_trade(_world: &mut World) -> Result<()> {
         Ok(())
     }
 
@@ -120,14 +86,6 @@ pub trait TransportRuntime {
     }
 
     fn consign(_world: &mut World, _trade: &TradeBooking<'_>) -> Result<()> {
-        Ok(())
-    }
-
-    fn storage(_config: &Configuration) -> BookingStorage {
-        BookingStorage::Allocated
-    }
-
-    fn reserve(_world: &mut World, _bookings: u64) -> Result<()> {
         Ok(())
     }
 

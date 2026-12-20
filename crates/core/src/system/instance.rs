@@ -1,10 +1,12 @@
 use super::{
-    Extent, Form, LaneMode, Lanes, Place, PlaceExpand, StreamBindings, System, SystemSpec, Unit,
+    Echoing, Extent, Form, LaneMode, Lanes, Place, PlaceExpand, StreamBindings, System, SystemSpec,
+    Unit, Walk,
 };
 use crate::{
     filter::ActiveInput,
+    near::NearInput,
     stream::StreamInput,
-    table::{Extents, TableInput},
+    table::{Extents, PastInputExpand, TableInput},
 };
 use bad_econ_compute::{
     storage::tiles::Words,
@@ -20,6 +22,7 @@ struct Scheduled<S> {
     form: Form,
     extent: Extent,
     filter: Option<&'static str>,
+    walk: Walk,
     keys: u32,
     lanes: Lanes,
     lane_mode: LaneMode,
@@ -50,6 +53,16 @@ fn over_active(place: Place, active: &ActiveInput) -> Place {
 }
 
 #[cube]
+fn through_space(place: Place, rows: u32, near: &NearInput) -> Place {
+    let mut place = place;
+    place.present = place.item < rows;
+    let row = near.settled(place.item);
+    place.item = row;
+    place.row = row;
+    place
+}
+
+#[cube]
 fn over_records(place: Place, stream: &StreamInput, counts: &Words) -> Place {
     let mut place = place;
     place.row = stream.base + place.item;
@@ -60,36 +73,57 @@ fn over_records(place: Place, stream: &StreamInput, counts: &Words) -> Place {
 impl<S: System> Scheduled<S> {
     fn place(&self, scope: &Scope, arguments: &Arguments, members: &MembersExpand) -> PlaceExpand {
         let place = Place::__expand_of(scope, members, self.lanes.under(self.lane_mode));
-        match (self.extent, self.filter) {
-            (Extent::Rows { .. }, Some(filter)) => {
+        match (self.extent, self.filter, self.walk) {
+            (Extent::Rows { .. }, Some(filter), _) => {
                 over_active::expand(scope, place, &arguments.read::<ActiveInput>(filter))
             }
-            (Extent::Rows { table, .. }, None) => over_rows::expand(
+            (Extent::Rows { table, .. }, None, Walk::ThroughSpace(survey)) => {
+                through_space::expand(
+                    scope,
+                    place,
+                    arguments.read::<TableInput>(table).rows,
+                    &arguments.read::<NearInput>(&survey.label()),
+                )
+            }
+            (Extent::Rows { table, .. }, None, Walk::InOrder) => over_rows::expand(
                 scope,
                 place,
                 arguments.read::<TableInput>(table).rows,
                 self.keys,
             ),
-            (Extent::Records { .. }, _) => over_records::expand(
+            (Extent::Records { .. }, ..) => over_records::expand(
                 scope,
                 place,
                 &arguments.read::<StreamInput>(self.streams.input()),
                 &arguments.read::<Words>("counts"),
             ),
-            (Extent::Dispatched, _) => place,
+            (Extent::Listed { list }, ..) => over_rows::expand(
+                scope,
+                place,
+                arguments.read::<StreamInput>(list).capacity,
+                self.keys,
+            ),
+            (Extent::Dispatched, ..) => place,
         }
     }
 
     fn expand_at(&self, scope: &Scope, arguments: &Arguments, place: PlaceExpand) {
+        let spec = SystemSpec::shared(&self.system);
         Unit {
             scope,
             arguments,
             streams: &self.streams,
             place,
             lane_mode: self.lane_mode,
-            spec: &SystemSpec::shared(&self.system),
+            spec: &spec,
         }
         .expand(&self.system);
+        match (spec.echoing(), self.extent) {
+            (Echoing::EveryRow, Extent::Rows { table, .. }) => {
+                PastInputExpand::echo(scope, arguments, table, &spec, place.row);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -135,7 +169,7 @@ impl SystemInstance {
         let spec = SystemSpec::shared(&system);
         let keys = match spec.extent {
             Extent::Rows { keys, .. } => extents.count(keys),
-            Extent::Records { .. } | Extent::Dispatched => 1,
+            Extent::Records { .. } | Extent::Listed { .. } | Extent::Dispatched => 1,
         };
         let handle = SystemHandle::new(Scheduled {
             system,
@@ -143,6 +177,7 @@ impl SystemInstance {
             form: spec.form,
             extent: spec.extent,
             filter: spec.filter.as_ref().map(|filter| filter.name),
+            walk: spec.walk(),
             keys,
             lanes: spec.lanes,
             lane_mode,

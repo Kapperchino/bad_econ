@@ -1,11 +1,30 @@
 use super::relationships::portfolio;
 use super::*;
-use bad_econ_core::{system, system::Config};
+use crate::configuration::Configuration;
+use bad_econ_compute::Device;
+use bad_econ_core::{
+    system,
+    system::{ResMut, RowId},
+    table::TableName,
+    world::TableStore,
+};
 use bad_econ_domain::commerce::*;
 use bad_econ_world::{
     commerce::broker_actor,
     host::{Books, EconomyHost},
 };
+
+pub struct Broker;
+
+impl TableName for Broker {
+    const NAME: &'static str = "Broker";
+}
+
+impl Broker {
+    pub fn rows(device: &Device, config: &Configuration) -> TableStore {
+        TableStore::numbered::<Self>(device, config.broker_directory.len())
+    }
+}
 
 const DESK_MINUTES: u64 = 15;
 const PRESSURE_SCALE: u32 = 1000;
@@ -253,38 +272,36 @@ pub(crate) fn staffing(
     service
 }
 
-pub fn open_desks(host: &EconomyHost<'_>) {
-    let config = host.config();
-    if matches!(config.commercial_networks, CommercialNetworks::Enabled) {
-        host.dispatch(
-            open_broker_accounts,
-            Tiling::items(config.broker_directory.len()),
-            config.commercial_tables(),
-        );
+pub fn open_desks(host: EconomyHost<'_>) {
+    let brokers = Broker::rows(host.device(), host.config());
+    let host = host.adopting([brokers]);
+    if matches!(
+        host.config().commercial_networks,
+        CommercialNetworks::Enabled
+    ) {
+        host.play()
+            .supply::<MarketTables>(|| host.config().commercial_tables())
+            .run(open_broker_accounts);
     }
 }
 
-#[system(threads)]
-fn open_broker_accounts(mut books: Books, mut tables: Config<MarketTables>, members: Members) {
+#[system(over = Broker)]
+fn open_broker_accounts(id: RowId, mut books: Books, mut tables: ResMut<MarketTables>) {
     let tables = &mut tables.value;
-    let slot = members.item;
-    if slot < books.config.brokers {
-        let actor = broker_actor(tables, slot);
-        let mut ledger = Ledger::new(&books.words, &books.config);
-        let units =
-            LedgerField::commercial(&books.config, comptime!(CommercialAccount::BrokerageUnits));
-        let revenue =
-            LedgerField::commercial(&books.config, comptime!(CommercialAccount::Commission));
-        let used = ledger.value_at(units, actor);
-        let open = max(native(ledger.value(Field::RetailOpen, actor)), 1);
-        let used_units = min(native(used), open);
-        let pressure = if used_units <= u64::MAX / (PRESSURE_SCALE as u64) {
-            u32::cast_from(used_units * (PRESSURE_SCALE as u64) / open)
-        } else {
-            u32::cast_from(used_units / (open / (PRESSURE_SCALE as u64)))
-        };
-        adjust_rate(tables, &ledger, actor, min(pressure, PRESSURE_SCALE), used);
-        ledger.set_at(units, actor, zero());
-        ledger.set_at(revenue, actor, zero());
-    }
+    let actor = broker_actor(tables, id.row);
+    let mut ledger = Ledger::new(&books.words, &books.config);
+    let units =
+        LedgerField::commercial(&books.config, comptime!(CommercialAccount::BrokerageUnits));
+    let revenue = LedgerField::commercial(&books.config, comptime!(CommercialAccount::Commission));
+    let used = ledger.value_at(units, actor);
+    let open = max(native(ledger.value(Field::RetailOpen, actor)), 1);
+    let used_units = min(native(used), open);
+    let pressure = if used_units <= u64::MAX / (PRESSURE_SCALE as u64) {
+        u32::cast_from(used_units * (PRESSURE_SCALE as u64) / open)
+    } else {
+        u32::cast_from(used_units / (open / (PRESSURE_SCALE as u64)))
+    };
+    adjust_rate(tables, &ledger, actor, min(pressure, PRESSURE_SCALE), used);
+    ledger.set_at(units, actor, zero());
+    ledger.set_at(revenue, actor, zero());
 }

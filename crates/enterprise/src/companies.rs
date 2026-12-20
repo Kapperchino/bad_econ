@@ -1,9 +1,11 @@
-use bad_econ_compute::{Device, storage::tiles::Words};
+use bad_econ_compute::{Device, storage::tiles::Words, system::AsBufferArg};
+use bad_econ_core::system::{FrameArg, Resource};
 use bad_econ_domain::{
     ActorRows, Identity,
     company::{Company, DIVERSIFYING_SITES, DIVERSIFYING_WORKERS},
     enterprise::{EnterpriseModel, EnterpriseState},
 };
+use bad_econ_world::kinds::{Kind, KindExpand};
 use bad_econ_world::state::*;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -25,6 +27,12 @@ impl CompanyRoster {
 
     pub fn words(&self) -> &CubeTensor {
         &self.words
+    }
+
+    pub fn launch(&self) -> CompaniesLaunch {
+        CompaniesLaunch {
+            roster: self.words.buffer_arg(),
+        }
     }
 
     fn layout(actors: &ActorRows, companies: &[Company]) -> Vec<u32> {
@@ -81,6 +89,15 @@ impl CompanyRoster {
     }
 }
 
+#[derive(CubeType, CubeLaunch, FrameArg)]
+pub struct Companies {
+    roster: Words,
+}
+
+impl Resource for Companies {
+    const NAME: &'static str = "companies";
+}
+
 #[derive(CubeType)]
 struct CompanyMembers {
     group: u32,
@@ -129,7 +146,8 @@ pub struct CompanyHoldings {
 
 #[cube]
 impl CompanyHoldings {
-    pub fn of(roster: &Words, economy: &EconomyView<'_>, site: u32) -> CompanyHoldings {
+    pub fn of(companies: &Companies, economy: &EconomyView<'_>, site: u32) -> CompanyHoldings {
+        let roster = &companies.roster;
         let members = CompanyMembers::of(roster, site);
         let mut workers = 0u32;
         let mut sites = 0u32;

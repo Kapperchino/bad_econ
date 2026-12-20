@@ -200,52 +200,26 @@ mod tests {
     use bad_econ_compute::{
         gpu::control::ControlBuffer,
         storage::layout::{decode, encode},
-        system,
-        system::{Config, dispatch},
         testing::device,
     };
+    use bad_econ_core::{system, system::RowId};
     use bad_econ_domain::{Experiment, RentPolicy, Scenario, State};
-    use bad_econ_world::tables::actor;
+    use bad_econ_world::{
+        buffers::DeviceEconomy,
+        host::{Books, Control},
+        tables::Actor,
+    };
 
-    #[derive(CubeType, CubeLaunch)]
-    struct RentInput {
-        state: Words,
-        actors: ActorTable,
-        config: EconomyConfig,
-        control: Box<[u32]>,
-    }
-
-    #[system(threads)]
-    #[access(
-        reads(
-            Actor::cartage_payable,
-            Actor::food_need,
-            Actor::food_price,
-            Actor::housing_available,
-            Actor::land_plots,
-            Actor::landlord,
-            Actor::living_members,
-            Actor::nutrition_need,
-            Actor::price,
-            Actor::workers_per_plot
-        ),
-        writes(
-            Actor::cash,
-            Actor::enterprise_status,
-            Actor::housing_status,
-            Actor::premises_rent,
-            Actor::rent_arrears,
-            Actor::rent_overdue_days,
-            Actor::rent_pending,
-            Actor::rent_treasury
-        )
-    )]
-    fn rent_collection(input: Config<RentInput>, members: Members) {
-        let mut input = input.value;
-        let control: &mut [u32] = &mut input.control;
-        let mut economy = EconomyView::new(&input.state, &input.actors, &input.config);
-        collect(&mut economy, control, members.item, Tenants::Firms);
-        collect(&mut economy, control, members.item, Tenants::Households);
+    #[system(over = Actor)]
+    fn rent_collection(id: RowId, mut books: Books, mut control: Control) {
+        let mut economy = EconomyView::of(&books);
+        collect(&mut economy, &mut control.words, id.row, Tenants::Firms);
+        collect(
+            &mut economy,
+            &mut control.words,
+            id.row,
+            Tenants::Households,
+        );
     }
 
     fn collect_rent(workgroup: u32, scenario: &Scenario, initial: &State) -> Result<State> {
@@ -255,17 +229,14 @@ mod tests {
         let metadata = ActorMetadataRows::from_actors(scenario, &initial.actors);
         let actors = device.tensor(&metadata.words());
         let control = ControlBuffer::new(&device);
-        dispatch(
-            &device,
-            rent_collection,
-            Tiling::items(initial.actors.len()),
-            RentInputLaunch {
-                state: state.buffer_arg(),
-                actors: actors.buffer_arg(),
-                config: config.launch(),
-                control: control.tensor().buffer_arg(),
-            },
-        );
+        DeviceEconomy {
+            device: &device,
+            state: &state,
+            actors: &actors,
+            config: &config,
+        }
+        .hosted(control.tensor(), 0)
+        .run(rent_collection);
         let mut actual = initial.clone();
         actual.values = decode(&device.read(&state)?);
         control.check(&device)?;

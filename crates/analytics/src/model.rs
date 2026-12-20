@@ -1,4 +1,7 @@
+use super::tables::{Equation, EquationMirror};
 use anyhow::{Context, Result};
+use bad_econ_compute::Device;
+use bad_econ_core::world::TableStore;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
@@ -174,16 +177,6 @@ pub enum Diagnostic<T> {
 }
 
 impl<T> Diagnostic<T> {
-    pub(super) fn map<U>(self, convert: impl FnOnce(T) -> U) -> Diagnostic<U> {
-        match self {
-            Self::Available(value) => Diagnostic::Available(convert(value)),
-            Self::MissingData => Diagnostic::MissingData,
-            Self::Inapplicable => Diagnostic::Inapplicable,
-            Self::Inadmissible => Diagnostic::Inadmissible,
-            Self::UnresolvedAccuracy => Diagnostic::UnresolvedAccuracy,
-        }
-    }
-
     pub(super) fn try_and_then<'a, U>(
         &'a self,
         convert: impl FnOnce(&'a T) -> Result<Diagnostic<U>>,
@@ -264,6 +257,18 @@ impl Contraction {
                 weights,
             })
             .context("contraction requires positive weights and 0 <= numerator < denominator")
+    }
+
+    pub(super) fn ticks(&self) -> Vec<u64> {
+        self.weights.iter().copied().map(u64::from).collect()
+    }
+
+    pub(super) fn equations(&self, device: &Device) -> TableStore {
+        TableStore::filled::<Equation, EquationMirror, _>(
+            device,
+            &self.weights,
+            |equations, row, &weight| equations.set_weight(row, weight as f32),
+        )
     }
 }
 

@@ -3,12 +3,16 @@ use crate::{
     fault::FaultKinds,
     filter::ActiveSet,
     index::{IndexId, IndexStore},
+    near::NearStore,
+    overall::{Gauge, OverallStore},
+    parameters::Parameters,
     policy::PolicyPlan,
     schedule::CompiledSchedule,
+    state::CensusStore,
     system::{ConfigId, Moment},
     table::{
-        ColumnId, Extents, Mirror, Storage, Table, TableInput, TableInputLaunch, TableLayout,
-        TableName, TableSchema,
+        ColumnId, Extents, LatticeShape, Measure, Mirror, Storage, Table, TableInput,
+        TableInputLaunch, TableLayout, TableName, TableSchema,
     },
 };
 use anyhow::{Result, anyhow};
@@ -16,7 +20,7 @@ use bad_econ_compute::{
     Device,
     gpu::tensor,
     storage::tiles::Words,
-    system::{AsBufferArg, BoundArgument},
+    system::{AsBufferArg, BoundArgument, Echoing, Survey, SurveyKind},
 };
 use burn_wgpu::CubeTensor;
 use std::{
@@ -35,6 +39,7 @@ pub struct TableStore {
     pub base: usize,
     pub stride: usize,
     pub rows: usize,
+    pub lattice: Option<LatticeShape>,
     pub derived: Derived,
 }
 
@@ -77,13 +82,42 @@ impl TableStore {
             base,
             stride: rows,
             rows,
+            lattice: None,
             derived: Derived::default(),
         }
     }
 
     pub fn new(device: &Device, schema: Arc<TableSchema>, extents: &Extents, rows: usize) -> Self {
+        Self::unwritten(device, schema, extents, rows).wiped(device)
+    }
+
+    pub fn unwritten(
+        device: &Device,
+        schema: Arc<TableSchema>,
+        extents: &Extents,
+        rows: usize,
+    ) -> Self {
         let layout = schema.layout(extents);
         Self::allocated(device, schema, layout, rows)
+    }
+
+    fn wiped(self, device: &Device) -> Self {
+        device.clear(&self.buffer);
+        self
+    }
+
+    pub fn laid_over<T: Table>(buffer: &CubeTensor, rows: usize) -> Self {
+        let shape = TableShape::of::<T>(&Extents::default());
+        assert!(
+            shape.layout.row_words() * rows <= buffer.meta.num_elements(),
+            "{rows} rows of {} do not fit the buffer they are laid over",
+            T::NAME
+        );
+        Self::within(&shape, buffer.clone(), Storage { owner: T::NAME }, 0, rows)
+    }
+
+    pub fn cleared<T: Table>(device: &Device, rows: usize) -> Self {
+        Self::new(device, Arc::new(T::schema()), &Extents::default(), rows)
     }
 
     pub fn filled<T: Table, M: From<Mirror> + Into<Mirror>, R>(
@@ -92,17 +126,60 @@ impl TableStore {
         fill: impl Fn(&mut M, usize, R),
     ) -> Self {
         let records = records.into_iter();
-        let mut store = Self::new(
+        Self::unwritten(
             device,
             Arc::new(T::schema()),
             &Extents::default(),
             records.len(),
-        );
+        )
+        .refilled::<M, R>(device, records, fill)
+    }
+
+    pub fn numbered<T: TableName>(device: &Device, rows: usize) -> Self {
+        Self::within(
+            &TableShape::rows::<T>(),
+            device.blank(),
+            Storage { owner: T::NAME },
+            0,
+            rows,
+        )
+    }
+
+    pub fn vacant<T: Table>(device: &Device) -> Self {
+        Self::cleared::<T>(device, 0)
+    }
+
+    pub fn refilled<M: From<Mirror> + Into<Mirror>, R>(
+        &self,
+        device: &Device,
+        records: impl IntoIterator<Item = R, IntoIter: ExactSizeIterator>,
+        fill: impl Fn(&mut M, usize, R),
+    ) -> Self {
+        let records = records.into_iter();
+        self.rewritten::<M>(device, records.len(), |mirror| {
+            records
+                .enumerate()
+                .for_each(|(row, record)| fill(mirror, row, record));
+        })
+    }
+
+    pub fn rewritten<M: From<Mirror> + Into<Mirror>>(
+        &self,
+        device: &Device,
+        rows: usize,
+        write: impl FnOnce(&mut M),
+    ) -> Self {
+        let store = match rows == self.rows {
+            true => Self {
+                derived: Derived::default(),
+                ..self.clone()
+            },
+            false => self.reallocated(device, rows),
+        };
         let mut mirror = M::from(store.mirror());
-        records
-            .enumerate()
-            .for_each(|(row, record)| fill(&mut mirror, row, record));
-        store.upload(device, &mirror.into());
+        write(&mut mirror);
+        let mirror: Mirror = mirror.into();
+        device.write(&store.buffer, &mirror.words);
         store
     }
 
@@ -114,7 +191,6 @@ impl TableStore {
     ) -> Self {
         let stride = schema.capacity(rows);
         let buffer = device.empty((layout.row_words() * stride).max(1));
-        device.clear(&buffer);
         Self {
             storage: Storage { owner: schema.name },
             schema,
@@ -123,6 +199,7 @@ impl TableStore {
             base: 0,
             stride,
             rows,
+            lattice: None,
             derived: Derived::default(),
         }
     }
@@ -139,8 +216,24 @@ impl TableStore {
                 base: self.base as u32,
                 stride: self.stride as u32,
                 rows: self.rows as u32,
+                width: self.lattice.map_or(self.rows, LatticeShape::width).max(1) as u32,
                 layout,
             },
+        )
+    }
+
+    pub(super) fn coincides(&self, other: &Self) -> bool {
+        let columnless = self.layout.row_words() == 0 && self.storage.owner == self.schema.name;
+        let placed = (self.base, self.stride, self.rows) == (other.base, other.stride, other.rows);
+        columnless || placed && tensor::same_buffer(&self.buffer, &other.buffer)
+    }
+
+    pub fn column(&self, column: ColumnId) -> CubeTensor {
+        let span = self.layout.span(column);
+        tensor::word_slice(
+            &self.buffer,
+            self.base + span.start as usize * self.stride,
+            span.row_words() as usize * self.stride,
         )
     }
 
@@ -154,7 +247,18 @@ impl TableStore {
     }
 
     pub fn sized(&self, device: &Device, rows: usize) -> Self {
+        self.reallocated(device, rows).wiped(device)
+    }
+
+    fn reallocated(&self, device: &Device, rows: usize) -> Self {
         Self::allocated(device, self.schema.clone(), self.layout.clone(), rows)
+    }
+
+    pub fn laid_out(self, lattice: LatticeShape) -> Self {
+        Self {
+            lattice: Some(lattice),
+            ..self
+        }
     }
 
     pub fn with_rows(&self, rows: usize) -> Self {
@@ -207,7 +311,7 @@ pub struct World {
     pub device: Device,
     pub moment: Moment,
     pub extents: Extents,
-    pub tables: BTreeMap<&'static str, TableStore>,
+    pub tables: BTreeMap<&'static str, Arc<TableStore>>,
     pub policies: Arc<PolicyPlan>,
     pub fault_kinds: FaultKinds,
     pub faults: CubeTensor,
@@ -220,15 +324,82 @@ pub struct World {
     pub(super) lifecycle: Vec<LifecycleStage>,
     pub(super) audited: BTreeMap<&'static str, CubeTensor>,
     pub(super) changed: BTreeSet<ColumnId>,
-    pub(super) retired: BTreeMap<&'static str, TableStore>,
+    pub(super) retired: BTreeMap<&'static str, Arc<TableStore>>,
     pub(super) identities: BTreeMap<&'static str, u64>,
     pub(super) audited_identities: BTreeMap<&'static str, u64>,
+}
+
+pub(super) enum SurveyStore {
+    Near(NearStore),
+    Overall(OverallStore),
+    Census(CensusStore),
+}
+
+impl SurveyStore {
+    fn take(device: &Device, table: &TableStore, survey: Survey) -> Self {
+        let column = survey.column;
+        match survey.kind {
+            SurveyKind::Nearby => Self::Near(NearStore::build(device, table, column)),
+            SurveyKind::Census(states) => {
+                Self::Census(CensusStore::build(device, table, column, states))
+            }
+            SurveyKind::Overall => {
+                let measure = table.schema.column(column).map(|column| column.measure);
+                let gauge = match measure {
+                    Some(Measure::Reading) => Gauge::Decimal,
+                    Some(Measure::Amount) | None => Gauge::Whole,
+                };
+                Self::Overall(OverallStore::build(device, table, column, gauge))
+            }
+        }
+    }
+
+    pub(super) fn argument(&self, survey: Survey) -> BoundArgument {
+        match self {
+            Self::Near(near) => near.argument(survey),
+            Self::Overall(overall) => overall.argument(survey),
+            Self::Census(census) => census.argument(survey),
+        }
+    }
 }
 
 #[derive(Default)]
 struct DerivedStores {
     indexes: BTreeMap<IndexId, Arc<IndexStore>>,
+    surveys: BTreeMap<Survey, Arc<SurveyStore>>,
     active: BTreeMap<&'static str, Arc<ActiveSet>>,
+    scratch: BTreeMap<Scratch, CubeTensor>,
+    pasts: BTreeMap<Vec<ColumnId>, PastBuffers>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Scratch {
+    Gift(ColumnId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Echo {
+    Untried,
+    Fresh,
+    Spoiled,
+}
+
+struct PastBuffers {
+    front: CubeTensor,
+    back: CubeTensor,
+    echo: Echo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PastSource {
+    Table,
+    Echo,
+}
+
+pub(super) struct OpenPast {
+    pub past: CubeTensor,
+    pub next: Option<CubeTensor>,
+    pub source: PastSource,
 }
 
 #[derive(Clone, Default)]
@@ -264,6 +435,15 @@ impl Derived {
         })
     }
 
+    fn survey(&self, survey: Survey, take: impl FnOnce() -> SurveyStore) -> Arc<SurveyStore> {
+        let known = self.stores().surveys.get(&survey).cloned();
+        known.unwrap_or_else(|| {
+            let taken = Arc::new(take());
+            self.stores().surveys.insert(survey, taken.clone());
+            taken
+        })
+    }
+
     pub(super) fn active(
         &self,
         name: &'static str,
@@ -277,11 +457,84 @@ impl Derived {
         })
     }
 
+    pub(crate) fn scratch(&self, device: &Device, held: Scratch, words: usize) -> CubeTensor {
+        let mut stores = self.stores();
+        let known = stores
+            .scratch
+            .remove(&held)
+            .filter(|buffer| buffer.meta.num_elements() == words);
+        let buffer = known.unwrap_or_else(|| device.empty(words));
+        stores.scratch.insert(held, buffer.clone());
+        buffer
+    }
+
+    pub(super) fn open_past(
+        &self,
+        device: &Device,
+        columns: Vec<ColumnId>,
+        words: usize,
+        echoing: Echoing,
+    ) -> OpenPast {
+        let mut stores = self.stores();
+        let known = stores
+            .pasts
+            .remove(&columns)
+            .filter(|past| past.front.meta.num_elements() == words);
+        let held = known.unwrap_or_else(|| PastBuffers {
+            front: device.empty(words),
+            back: device.empty(match echoing {
+                Echoing::EveryRow => words,
+                Echoing::Silent => 1,
+            }),
+            echo: match echoing {
+                Echoing::EveryRow => Echo::Untried,
+                Echoing::Silent => Echo::Spoiled,
+            },
+        });
+        let source = match held.echo {
+            Echo::Fresh => PastSource::Echo,
+            Echo::Untried | Echo::Spoiled => PastSource::Table,
+        };
+        let opened = match held.echo {
+            Echo::Fresh => PastBuffers {
+                front: held.back,
+                back: held.front,
+                echo: Echo::Untried,
+            },
+            Echo::Untried | Echo::Spoiled => held,
+        };
+        let open = OpenPast {
+            past: opened.front.clone(),
+            next: (opened.echo == Echo::Untried).then(|| opened.back.clone()),
+            source,
+        };
+        stores.pasts.insert(columns, opened);
+        open
+    }
+
+    pub(super) fn echoed(&self, columns: &[ColumnId]) {
+        if let Some(past) = self.stores().pasts.get_mut(columns)
+            && past.echo == Echo::Untried
+        {
+            past.echo = Echo::Fresh;
+        }
+    }
+
     fn wrote(&self, columns: &BTreeSet<ColumnId>) {
         let mut stores = self.stores();
         stores
+            .pasts
+            .iter_mut()
+            .filter(|(kept, past)| {
+                past.echo == Echo::Fresh && kept.iter().any(|column| columns.contains(column))
+            })
+            .for_each(|(_, past)| past.echo = Echo::Spoiled);
+        stores
             .indexes
             .retain(|index, _| !columns.contains(&index.column));
+        stores
+            .surveys
+            .retain(|survey, _| !columns.contains(&survey.column));
         stores
             .active
             .retain(|_, active| active.reads.iter().all(|column| !columns.contains(column)));
@@ -337,7 +590,7 @@ impl World {
             tables: hosting
                 .tables
                 .into_iter()
-                .map(|table| (table.schema.name, table))
+                .map(|table| (table.schema.name, Arc::new(table)))
                 .collect(),
             policies: shape.policies.clone(),
             fault_kinds: shape.fault_kinds.clone(),
@@ -357,10 +610,62 @@ impl World {
         }
     }
 
+    pub fn holding(device: &Device, tables: impl IntoIterator<Item = TableStore>) -> Self {
+        let fault_kinds = FaultKinds::new([]);
+        let faults = device.tensor(&vec![0; fault_kinds.words()]);
+        let mut world = Self::hosted(Hosting {
+            device: device.clone(),
+            moment: Moment::default(),
+            shape: &HostedShape::new(Extents::default(), PolicyPlan::default(), fault_kinds, []),
+            tables: Vec::new(),
+            faults,
+        });
+        world.adopt(tables);
+        world
+    }
+
+    pub fn beside(&self, tables: impl IntoIterator<Item = TableStore>) -> Self {
+        let shape = HostedShape {
+            extents: self.extents.clone(),
+            policies: self.policies.clone(),
+            fault_kinds: self.fault_kinds.clone(),
+            opened: self.opened.clone(),
+            plans: self.plans.clone(),
+        };
+        let hosted = Self::hosted(Hosting {
+            device: self.device.clone(),
+            moment: self.moment,
+            shape: &shape,
+            tables: Vec::new(),
+            faults: self.faults.clone(),
+        });
+        let mut world = Self {
+            tables: self.tables.clone(),
+            adopted: self.adopted.clone(),
+            ..hosted
+        };
+        world.adopt(tables);
+        world
+    }
+
     pub fn table(&self, name: &str) -> &TableStore {
         self.tables
             .get(name)
             .unwrap_or_else(|| panic!("no module declares the table {name}"))
+    }
+
+    pub(super) fn survey(&self, survey: Survey) -> Arc<SurveyStore> {
+        let table = self.table(survey.column.table);
+        table
+            .derived
+            .survey(survey, || SurveyStore::take(&self.device, table, survey))
+    }
+
+    pub fn tune<P: Parameters>(&mut self, parameters: P) {
+        self.configs.insert(
+            ConfigId::of::<P>(),
+            Box::new(move || ConfigId::argument::<P>(parameters.launch())),
+        );
     }
 
     pub fn schedule(&self) -> Option<&CompiledSchedule> {
@@ -373,6 +678,20 @@ impl World {
             .map(M::from)
     }
 
+    pub fn read<T: Table>(&self) -> Result<T::Mirror> {
+        self.download::<T, T::Mirror>()
+    }
+
+    pub fn rows<T: Table>(&self) -> usize {
+        self.table(<T as TableName>::NAME).rows
+    }
+
+    pub fn fill<T: Table>(&mut self, fill: impl Fn(&mut T::Mirror, usize)) {
+        let mut mirror = self.empty::<T, T::Mirror>();
+        (0..self.rows::<T>()).for_each(|row| fill(&mut mirror, row));
+        self.upload::<T>(&mirror.into());
+    }
+
     pub fn empty<T: Table, M: From<Mirror>>(&self) -> M {
         M::from(self.table(<T as TableName>::NAME).mirror())
     }
@@ -383,10 +702,11 @@ impl World {
 
     pub(super) fn upload_named(&mut self, name: &'static str, mirror: &Mirror) {
         let mirror = &self.identified(name, mirror);
-        self.tables
+        let table = self
+            .tables
             .get_mut(name)
-            .unwrap_or_else(|| panic!("no module declares the table {name}"))
-            .upload(&self.device, mirror);
+            .unwrap_or_else(|| panic!("no module declares the table {name}"));
+        Arc::make_mut(table).upload(&self.device, mirror);
         self.forget_derived();
     }
 
@@ -397,7 +717,7 @@ impl World {
     pub fn adopt(&mut self, tables: impl IntoIterator<Item = TableStore>) {
         tables.into_iter().for_each(|table| {
             self.adopted.push(table.schema.name);
-            self.tables.insert(table.schema.name, table);
+            self.tables.insert(table.schema.name, Arc::new(table));
         });
     }
 

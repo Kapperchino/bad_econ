@@ -4,11 +4,10 @@ use bad_econ_domain::Scenario;
 use bad_econ_domain::enterprise::EnterpriseState;
 use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
 use bad_econ_freight::Railways;
-use bad_econ_world::configuration::Configuration;
 use bad_econ_world::firms::{ShiftBudget, Workday};
 use bad_econ_world::transport::{
-    BookingPlan, BookingStorage, Delivery, NetworkActivity, OperatorDemand, Route, TradeBooking,
-    TradeSession, TransportMode, TransportRuntime, TransportStage, travel_days,
+    BookingPlan, Delivery, NetworkActivity, OperatorDemand, Route, TradeBooking, TransportMode,
+    TransportRuntime, TransportStage, travel_days,
 };
 use bad_econ_world::world::World;
 use bad_econ_world::*;
@@ -64,14 +63,14 @@ where
         B::run(world, stage)
     }
 
-    fn open_trade(world: &mut World, session: TradeSession) -> Result<NetworkActivity> {
-        let first = A::open_trade(world, session)?;
-        Ok(first.either(B::open_trade(world, session)?))
+    fn open_trade(world: &mut World) -> Result<NetworkActivity> {
+        let first = A::open_trade(world)?;
+        Ok(first.either(B::open_trade(world)?))
     }
 
-    fn close_trade(world: &mut World, session: TradeSession) -> Result<()> {
-        A::close_trade(world, session)?;
-        B::close_trade(world, session)
+    fn close_trade(world: &mut World) -> Result<()> {
+        A::close_trade(world)?;
+        B::close_trade(world)
     }
 
     fn haul(world: &World) -> Result<()> {
@@ -86,15 +85,6 @@ where
     fn consign(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
         A::consign(world, trade)?;
         B::consign(world, trade)
-    }
-
-    fn storage(config: &Configuration) -> BookingStorage {
-        A::storage(config).either(B::storage(config))
-    }
-
-    fn reserve(world: &mut World, bookings: u64) -> Result<()> {
-        A::reserve(world, bookings)?;
-        B::reserve(world, bookings)
     }
 
     fn memory_words(scenario: &Scenario, actors: u64) -> u64 {

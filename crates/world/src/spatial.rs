@@ -2,9 +2,10 @@ use crate::configuration::EconomyConfig;
 use bad_econ_compute::storage::rows::WordWindow;
 use bad_econ_compute::storage::segments::{Member, Segmented};
 use bad_econ_compute::storage::tiles::Words;
-use bad_econ_compute::system::FrameArg;
+use bad_econ_compute::system::{AsBufferArg, FrameArg, Resource};
 use bad_econ_domain::enumerated;
 use bad_econ_domain::{Actor, ActorRows, Position, Scenario, ScenarioConfig, State};
+use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 pub const QUERY_GRID: u32 = 128;
@@ -246,6 +247,31 @@ impl SpatialView {
 
     pub fn cells(&self) -> u32 {
         self.segments.cells()
+    }
+}
+
+#[derive(CubeType, CubeLaunch, FrameArg, Clone)]
+#[expand(derive(Clone))]
+pub struct SpatialMembers {
+    words: Words,
+}
+
+impl Resource for SpatialMembers {
+    const NAME: &'static str = "spatial_members";
+}
+
+impl SpatialMembers {
+    pub fn launch(spatial: &CubeTensor) -> SpatialMembersLaunch {
+        SpatialMembersLaunch {
+            words: spatial.buffer_arg(),
+        }
+    }
+}
+
+#[cube]
+impl SpatialMembers {
+    pub fn view(&self, config: &EconomyConfig) -> SpatialView {
+        SpatialView::new(&self.words, config)
     }
 }
 

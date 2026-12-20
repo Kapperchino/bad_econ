@@ -13,7 +13,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{native, ticks},
     },
-    system::{AsBufferArg, Binding, Config, Members, Program, Tiling, dispatch},
+    system::{AsBufferArg, Binding, Config, Members, Program, Resource, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -39,6 +39,10 @@ pub struct RoomView {
     stands: u32,
     stand: u32,
     skipped: u32,
+}
+
+impl Resource for RoomView {
+    const NAME: &'static str = "room";
 }
 
 #[derive(CubeType)]

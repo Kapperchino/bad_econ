@@ -21,6 +21,8 @@ use cubecl::{
 };
 use std::{cell::RefCell, rc::Rc};
 
+const USUAL_ARGUMENTS: usize = 32;
+
 pub struct Stage {
     arguments: Vec<BoundArgument>,
     systems: Vec<SystemHandle>,
@@ -98,13 +100,31 @@ impl Stage {
         }
     }
 
+    pub fn holding(
+        systems: impl IntoIterator<Item = SystemHandle>,
+        arguments: impl IntoIterator<Item = BoundArgument>,
+    ) -> Self {
+        let mut stage = Self {
+            arguments: Vec::with_capacity(USUAL_ARGUMENTS),
+            ..Self::new(systems)
+        };
+        arguments
+            .into_iter()
+            .for_each(|argument| stage.hold(argument));
+        stage
+    }
+
     pub fn bind(mut self, argument: BoundArgument) -> Self {
-        let bound = self
+        self.hold(argument);
+        self
+    }
+
+    fn hold(&mut self, argument: BoundArgument) {
+        let held = self
             .arguments
             .iter()
-            .any(|bound| bound.key() == argument.key());
-        self.arguments.extend((!bound).then_some(argument));
-        self
+            .any(|held| held.key() == argument.key());
+        self.arguments.extend((!held).then_some(argument));
     }
 
     fn label(&self) -> String {

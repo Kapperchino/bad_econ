@@ -4,19 +4,23 @@ mod scratch;
 
 pub use bad_econ_compute::system::AccessScope;
 pub use compile::CompiledSchedule;
+pub(crate) use compile::Pace;
 pub use graph::{ConflictRule, Edge, EdgeReason, Shared, StageAccess};
 
 use crate::{
+    parameters::Parameters,
     pipeline::{CompiledPipeline, Pipeline},
     stream::Record,
-    system::{ConfigId, Extent, Form, Lanes, System, SystemInstance, SystemSpec},
+    system::{ConfigId, Extent, Form, Lanes, System, SystemInstance, SystemSpec, Walk},
     tally::Totals,
     world::World,
 };
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
-    system::{BoundArgument, Constant, Resource, ResourceId, ResourceTouch, Tiling, Transient},
+    system::{
+        BoundArgument, Constant, FaultId, Resource, ResourceId, ResourceTouch, Tiling, Transient,
+    },
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::LaunchArg;
@@ -119,11 +123,12 @@ impl<C> Pass<C> {
         })
     }
 
-    fn fusable(&self) -> Option<(Extent, Option<&'static str>)> {
+    fn fusable(&self) -> Option<(Extent, Option<&'static str>, Walk)> {
         let spec = &self.spec;
         match (spec.form, spec.lanes) {
             (Form::Rows, Lanes::Single) => {
-                Some((spec.extent, spec.filter.as_ref().map(|filter| filter.name)))
+                let filter = spec.filter.as_ref().map(|filter| filter.name);
+                Some((spec.extent, filter, spec.walk()))
             }
             _ => None,
         }
@@ -157,7 +162,7 @@ impl<C> Node<C> {
         }
     }
 
-    fn fusable(&self) -> Option<(Extent, Option<&'static str>)> {
+    fn fusable(&self) -> Option<(Extent, Option<&'static str>, Walk)> {
         match self.passes() {
             [pass] => pass.fusable(),
             _ => None,
@@ -353,6 +358,13 @@ impl<C> Schedule<C> {
         self.source::<P>(source)
     }
 
+    pub fn tune<P: Parameters>(
+        &mut self,
+        source: impl Fn(&mut C) -> Result<P> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.source::<P>(move |context| source(context).map(Parameters::launch))
+    }
+
     pub fn resource<P: Resource>(
         &mut self,
         source: impl Fn(&mut C) -> Result<P::RuntimeArg> + Send + Sync + 'static,
@@ -379,6 +391,13 @@ impl<C> Schedule<C> {
             },
         );
         self
+    }
+
+    pub(crate) fn faults(&self) -> Vec<FaultId> {
+        self.stages
+            .iter()
+            .flat_map(|stage| stage.node.access().faults)
+            .collect()
     }
 
     pub fn resolve_conflicts(&mut self, rule: ConflictRule) -> &mut Self {

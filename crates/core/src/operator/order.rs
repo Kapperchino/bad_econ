@@ -20,6 +20,7 @@ use std::sync::Arc;
 pub enum OrderKey {
     Emitted,
     Field(FieldSpan),
+    Listed(FieldSpan),
     Spot {
         x: FieldSpan,
         y: FieldSpan,
@@ -69,6 +70,11 @@ impl KeySource {
         match comptime!(self.key) {
             OrderKey::Emitted => self.flags.get(row),
             OrderKey::Field(field) => self.stored(row, self.rows.word(row, field)),
+            OrderKey::Listed(field) => select(
+                self.flags.get(row) != 0,
+                min(self.rows.word(row, field), self.limit) + 1,
+                0u32,
+            ),
             OrderKey::Spot { x, y, side } => {
                 self.stored(row, self.rows.word(row, x) * side + self.rows.word(row, y))
             }
@@ -236,7 +242,7 @@ impl Ordering {
         device: &Device,
         listed: impl IntoIterator<Item = &'a StreamStore>,
     ) -> Vec<Self> {
-        let areas = device.empty(1);
+        let areas = device.blank();
         let counts = Counts::unset(device, 1);
         let streams = listed.into_iter().collect::<Vec<_>>();
         let groups = KeyGroups::strip(device, streams.iter().map(|stream| stream.capacity));
@@ -331,7 +337,7 @@ impl Arranging<'_> {
     }
 
     pub fn all<R: Record>(device: &Device, arrangings: &[Self]) {
-        let areas = device.empty(1);
+        let areas = device.blank();
         let groups = KeyGroups::strip(device, arrangings.iter().map(|arranging| arranging.items));
         let (crewed, grouped) = arrangings
             .iter()

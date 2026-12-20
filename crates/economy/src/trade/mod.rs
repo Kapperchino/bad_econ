@@ -1,80 +1,22 @@
 pub mod clearing;
 pub mod context;
-pub mod feedback;
 mod joint;
 mod markets;
-mod preparation;
 pub mod provision;
-pub mod round;
-mod settlement;
 
-pub use crate::market::work::MarketWork;
-pub use crate::{
-    buffers::PhaseBuffers,
-    flags,
-    market::orders,
-    parameters::{EconomyParameters, MarketClock},
-    policy::MATCHING_ROUNDS,
-    subsystem::Trace,
-};
+pub use crate::{flags, parameters::EconomyParameters, policy::MATCHING_ROUNDS, subsystem::Trace};
 pub use bad_econ_domain::{ActorRows, Good, Market, Phase, StoreNetwork, food::FoodIncome};
 
 pub(crate) use clearing::MarketClearing;
 pub(crate) use context::MarketContext;
-pub(crate) use feedback::FeedbackStages;
 pub use markets::{Markets, MarketsRef};
 pub use provision::ProvisionMarket;
-pub use round::MarketRound;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum MarketReplay {
-    Reusable,
-    RegistryGrowth,
-}
-
-impl MarketReplay {
-    fn clock(self, market: Market) -> MarketClock {
-        match (self, market) {
-            (Self::Reusable, _) => MarketClock::Device,
-            (
-                Self::RegistryGrowth,
-                Market::Consumer(
-                    Good::Bread
-                    | Good::Coal
-                    | Good::Wood
-                    | Good::LuxuryClothes
-                    | Good::LuxuryFurniture,
-                )
-                | Market::Input(Good::Grain | Good::Flour | Good::Bread | Good::Construction),
-            ) => MarketClock::Scalars,
-            (Self::RegistryGrowth, Market::Consumer(_) | Market::Input(_)) => MarketClock::Device,
-            (Self::RegistryGrowth, _) => MarketClock::Scalars,
-        }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Provisioning {
     Standard,
     Minimum,
     Choice,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum MarketScale {
-    Small,
-    Large,
-}
-
-impl MarketScale {
-    const LARGE: usize = 4096;
-
-    pub fn of(actors: usize) -> Self {
-        match actors {
-            ..Self::LARGE => Self::Small,
-            _ => Self::Large,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,32 +47,24 @@ impl MatchingRound {
 pub struct MarketTurn {
     pub market: Market,
     pub phase: Phase,
-    pub trace: Trace,
     pub round: MatchingRound,
     pub provisioning: Provisioning,
 }
 
 impl MarketTurn {
-    pub fn standard(market: Market, phase: Phase, trace: Trace, round: MatchingRound) -> Self {
+    pub fn standard(market: Market, phase: Phase, round: MatchingRound) -> Self {
         Self {
             market,
             phase,
-            trace,
             round,
             provisioning: Provisioning::Standard,
         }
     }
 
-    fn provision(
-        market: Market,
-        trace: Trace,
-        round: MatchingRound,
-        provisioning: Provisioning,
-    ) -> Self {
+    fn provision(market: Market, round: MatchingRound, provisioning: Provisioning) -> Self {
         Self {
             market,
             phase: Phase::ProvisionPurchase,
-            trace,
             round,
             provisioning,
         }

@@ -1,719 +1,129 @@
-use super::super::routing::RouteWalk;
-use super::booking::{BookingQueue, Bookings, ReadyBooking};
-use super::capacity::{AccountTable, ResourceTable};
-use super::compaction::Staging;
-use super::dispatch::ResourceIndex;
-use super::owners::ShareTable;
-use super::*;
-use crate::railway::freight::owners::ShareTotal;
-use bad_econ_compute::parallel::{
-    bits::pack_pair,
-    search::{SortedProbe, SortedProbeExpand, partition_point},
-    sort::{BitonicStep, BitonicStepExpand, MergePasses, MergeRun, bitonic_network},
+use super::{
+    super::routing::RouteWalk,
+    accounts::{contested, purse, track},
+    booking::{Shipment, booking},
+    *,
 };
-use bad_econ_compute::storage::rows::{RecordView, RecordViewMut};
-use bad_econ_compute::system::Tiling;
-use bad_econ_core::{system, system::Config};
+use bad_econ_compute::parallel::group::key_bits;
+use bad_econ_core::{
+    gift::Give,
+    list::{List, ListMany, Listed},
+    operator::{Allocation, FillMode, Precedence},
+    record,
+    stream::{FieldSpan, Granted, StreamStore},
+    system,
+    table::{ColumnMarker, TableName},
+};
 use bad_econ_world::host::{Books, Control, EconomyHost};
-pub use bad_econ_world::transport::rail::{SORT_TILE, SortMethod};
 
-#[system(threads)]
-pub(super) fn count_freight_claims(
-    books: Books,
-    control: Control,
-    market: Config<FreightMarket>,
-    members: Members,
-) {
-    let settlement = FreightSettlement::open(books, control, market);
-    if settlement.enabled() {
-        ClaimCount::new(&settlement).run(members.item, &members);
-    }
-}
-
-#[system(threads)]
-pub(super) fn total_freight_claims(
-    books: Books,
-    control: Control,
-    market: Config<FreightMarket>,
-    members: Members,
-) {
-    let mut settlement = FreightSettlement::open(books, control, market);
-    if settlement.enabled() {
-        ClaimEmission::new(&settlement).tally(members.item, &members);
-    }
-    match comptime!(settlement.market.fusion) {
-        DispatchFusion::Fused => {
-            if members.item == 0 {
-                admit_bookings(
-                    &mut settlement.market.progress,
-                    &mut settlement.control.words,
-                    &settlement.market.terms,
-                    comptime!(settlement.market.execution),
-                );
-            }
-        }
-        DispatchFusion::Deferred => {}
-    }
-}
-
-#[system(threads)]
-pub(super) fn emit_freight_claims(
-    books: Books,
-    control: Control,
-    market: Config<FreightMarket>,
-    members: Members,
-) {
-    let settlement = FreightSettlement::open(books, control, market);
-    if settlement.enabled() {
-        ClaimEmission::new(&settlement).emit(members.item, &members);
-    }
-}
-
-#[system(threads)]
-pub(super) fn resolve_freight_claims(
-    books: Books,
-    control: Control,
-    market: Config<FreightMarket>,
-    members: Members,
-) {
-    let settlement = FreightSettlement::open(books, control, market);
-    if settlement.enabled() {
-        Resolution::new(&settlement).run(members.item);
-    }
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum ClaimPass {
-    Count,
-    Emit,
-}
-
-#[derive(CubeType)]
+#[record]
 pub struct Claim {
-    pub resource: u32,
-    priority: u32,
-    buyer: u32,
-    pub amount: Ticks,
+    limit: Ref<Limit>,
+    booking: Ref<Booking>,
+    place: u32,
+    amount: Ticks,
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
-struct ClaimTable {
-    start: u32,
+pub(super) struct Claims;
+pub(super) struct Served;
+
+impl List for Claims {
+    type Row = Claim;
 }
 
-#[cube]
-impl ClaimTable {
-    fn at(start: u32) -> ClaimTable {
-        ClaimTable { start }
-    }
-
-    fn emitted(capacity: u32) -> ClaimTable {
-        ClaimTable::at(capacity * FREIGHT_CLAIM_WORDS as u32)
-    }
-
-    fn merged(capacity: u32, source: u32) -> ClaimTable {
-        ClaimTable::at(capacity * (2 * FREIGHT_CLAIM_WORDS as u32 + 1) - source)
-    }
-
-    fn word(&self, position: u32) -> u32 {
-        self.start + position
-    }
-}
-
-#[cube]
-impl Claim {
-    pub fn load(words: &Words, index: u32) -> Self {
-        let record = RecordView::at(words, index as usize * ClaimWords::WORDS);
-        Claim {
-            resource: record.number(ClaimWords::RESOURCE),
-            priority: record.number(ClaimWords::PRIORITY),
-            buyer: record.number(ClaimWords::BUYER),
-            amount: record.amount(ClaimWords::AMOUNT),
-        }
-    }
-
-    fn store(&self, words: &mut Words, index: u32) {
-        let mut record = RecordViewMut::at(words, index as usize * ClaimWords::WORDS);
-        record.set_number(ClaimWords::RESOURCE, self.resource);
-        record.set_number(ClaimWords::PRIORITY, self.priority);
-        record.set_number(ClaimWords::BUYER, self.buyer);
-        record.set_amount(ClaimWords::AMOUNT, self.amount);
-    }
-
-    fn before(&self, other: &Self) -> bool {
-        self.resource < other.resource
-            || self.resource == other.resource && self.priority < other.priority
-    }
-}
-
-#[cube]
-pub(super) fn demand(words: &[u32], index: usize, overflow: usize) -> Ticks {
-    let amount = load_tick_pair(words, index, 0usize);
-    select(words[overflow] == 0, amount, ticks(u32::MAX, u32::MAX))
-}
-
-#[cube]
-pub(super) fn saturated_sum(left: Ticks, right: Ticks) -> Ticks {
-    let sum = plus(left, right);
-    select(sum.faults.is_empty(), sum.value, ticks(u32::MAX, u32::MAX))
+impl List for Served {
+    type Row = Granted<Claim>;
 }
 
 #[derive(CubeType)]
-struct ClaimTile {
-    keys: Shared<[u64]>,
-    indices: Shared<[u32]>,
-    extent: u32,
+struct Queue<'a> {
+    limits: &'a Limits,
+    booking: Ref<Booking>,
+    place: u32,
 }
 
 #[cube]
-impl BitonicStep for ClaimTile {
-    fn exchange(&mut self, width: u32, stride: u32, members: &Members) {
-        let mut slot = members.unit;
-        while slot < self.extent {
-            let other = slot ^ stride;
-            if other > slot {
-                let key = self.keys[slot as usize];
-                let index = self.indices[slot as usize];
-                let other_key = self.keys[other as usize];
-                let other_index = self.indices[other as usize];
-                let smaller = other_key < key || other_key == key && other_index < index;
-                let larger = key < other_key || other_key == key && index < other_index;
-                let preferred = select(slot & width == 0, smaller, larger);
-                self.keys[slot as usize] = select(preferred, other_key, key);
-                self.indices[slot as usize] = select(preferred, other_index, index);
-                self.keys[other as usize] = select(preferred, key, other_key);
-                self.indices[other as usize] = select(preferred, index, other_index);
-            }
-            slot += members.width;
+impl<'a> Queue<'a> {
+    fn of(limits: &'a Limits, booking: &BookingRow) -> Queue<'a> {
+        Queue::<'a> {
+            limits,
+            booking: booking.id(),
+            place: booking.place(),
+        }
+    }
+
+    fn join(&self, claims: &mut ListMany<Claims>, limit: Ref<Limit>, amount: Ticks) {
+        if contested(self.limits, limit) && !equal(amount, zero()) {
+            claims.list(Claim {
+                limit,
+                booking: self.booking,
+                place: self.place,
+                amount,
+            });
         }
     }
 }
 
-#[derive(CubeType)]
-struct ClaimOrder<'a> {
-    claims: &'a Words,
-    source: ClaimTable,
-    claim: Claim,
-    left: bool,
-}
-
-#[cube]
-impl<'a> SortedProbe for ClaimOrder<'a> {
-    fn precedes(&self, index: u32) -> bool {
-        let other = Claim::load(self.claims, self.claims.get(self.source.word(index)));
-        select(
-            self.left,
-            other.before(&self.claim),
-            !self.claim.before(&other),
-        )
+#[system(over = Booking)]
+pub(super) fn file_claims(
+    booking: BookingRow,
+    bookings: Bookings,
+    books: Books,
+    mut control: Control,
+    limits: Limits,
+    mut claims: ListMany<Claims>,
+) {
+    if booking.state().is(BookingState::Ready) {
+        let config = &books.config;
+        let network = &config.transport.rail;
+        let shipment = Shipment::of(&books, &mut control.words, &bookings.at(booking.id()));
+        let queue = Queue::of(&limits, &booking);
+        queue.join(
+            &mut claims,
+            purse(shipment.seller),
+            shipment.due(&mut control.words),
+        );
+        let mut walk = RouteWalk::new(&shipment.path);
+        let mut region = walk.next_region(network);
+        while region < network.region_count {
+            queue.join(&mut claims, track(config, region), shipment.load);
+            region = walk.next_region(network);
+        }
     }
 }
 
-#[cube]
-fn claim_rank<'a>(claims: &'a Words, source: ClaimTable, claim: Claim, run: &MergeRun) -> u32 {
-    let order = ClaimOrder::<'a> {
-        claims,
-        source,
-        claim,
-        left: run.first,
-    };
-    partition_point::<ClaimOrder<'a>>(&order, run.start, run.stop)
-}
-
-#[derive(CubeType)]
-struct ClaimsBefore<'a> {
-    claims: &'a Words,
-    source: ClaimTable,
-    resource: u32,
-}
-
-#[cube]
-impl<'a> SortedProbe for ClaimsBefore<'a> {
-    fn precedes(&self, index: u32) -> bool {
-        let claim = Claim::load(self.claims, self.claims.get(self.source.word(index)));
-        claim.resource < self.resource
+pub(super) fn serve(host: &EconomyHost<'_>, claims: &StreamStore) -> StreamStore {
+    Allocation {
+        target: FieldSpan::of::<claim::limit>(),
+        quantity: FieldSpan::of::<claim::amount>(),
+        capacity: limit::available::ID,
+        mode: FillMode::Whole,
     }
-}
-
-#[cube]
-fn first_claim_at<'a>(claims: &'a Words, source: ClaimTable, resource: u32, count: u32) -> u32 {
-    let probe = ClaimsBefore::<'a> {
+    .in_turn::<Claim>(
+        host.device(),
+        host.core().table(Limit::NAME),
         claims,
-        source,
-        resource,
-    };
-    partition_point::<ClaimsBefore<'a>>(&probe, 0u32, count)
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct ClaimRuns {
-    claims: Words,
-    progress: Box<[u32]>,
-    capacity: u32,
-    source: u32,
-    width: u32,
-    #[cube(comptime)]
-    execution: Execution,
-}
-
-fn claim_passes(buffers: &FreightBuffers) -> MergePasses {
-    let capacity = buffers.claim_capacity;
-    MergePasses::new(
-        buffers.sorting.tile(),
-        capacity,
-        capacity * FREIGHT_CLAIM_WORDS,
-        capacity * (2 * FREIGHT_CLAIM_WORDS + 1),
+        &[
+            Precedence {
+                field: FieldSpan::of::<claim::place>(),
+                bits: PLACE_BITS,
+            },
+            Precedence {
+                field: FieldSpan::of::<claim::booking>(),
+                bits: key_bits(host.rows::<Booking>()),
+            },
+        ],
     )
 }
 
-pub fn settlement_source(buffers: &FreightBuffers) -> u32 {
-    claim_passes(buffers).output() as u32
-}
-
-pub fn sort_buffered(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
-    match buffers.claim_capacity {
-        0 => (),
-        _ => {
-            admit_immediate(host, buffers, execution);
-            sort_blocks(host, buffers, execution);
-            merge_passes(host, buffers, execution);
-        }
-    }
-}
-
-fn admit_immediate(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
-    match execution {
-        Execution::Immediate(_) => admit_claims(host, buffers, execution),
-        Execution::Buffered(_) => (),
-    }
-}
-
-fn sort_blocks(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
-    let tile = buffers.sorting.tile();
-    match buffers.sorting {
-        SortMethod::Block2048 => host.dispatch(
-            sort_claim_tiles,
-            Tiling::whole(buffers.claim_capacity.div_ceil(tile) * 256, 256)
-                .indirect(&buffers.dispatches, DispatchSlot::BlockSort.word()),
-            ClaimTilesLaunch {
-                claims: buffers.claims.buffer_arg(),
-                progress: buffers.progress.buffer_arg(),
-                capacity: buffers.claim_capacity as u32,
-                tile,
-                execution,
-            },
-        ),
-        SortMethod::Merge => (),
-    }
-}
-
-fn merge_passes(host: &EconomyHost<'_>, buffers: &FreightBuffers, execution: Execution) {
-    let workgroup = host.device().workgroup();
-    claim_passes(buffers).for_each(|pass| {
-        host.dispatch(
-            merge_claim_runs,
-            Tiling::whole(
-                buffers.claim_capacity.div_ceil(workgroup as usize) * workgroup as usize,
-                workgroup,
-            )
-            .indirect(&buffers.dispatches, DispatchSlot::MergeSort.word()),
-            ClaimRunsLaunch {
-                claims: buffers.claims.buffer_arg(),
-                progress: buffers.progress.buffer_arg(),
-                capacity: buffers.claim_capacity as u32,
-                source: pass.source as u32,
-                width: pass.width as u32,
-                execution,
-            },
-        );
-    })
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct ClaimTiles {
-    claims: Words,
-    progress: Box<[u32]>,
-    capacity: u32,
-    #[cube(comptime)]
-    tile: usize,
-    #[cube(comptime)]
-    execution: Execution,
-}
-
-#[system(threads)]
-fn sort_claim_tiles(control: Control, tiles: Config<ClaimTiles>, members: Members) {
-    let mut input = tiles.value;
-    let count = input.progress[CLAIM_COUNT];
-    let start = members.group * comptime!(input.tile as u32);
-    if start < count
-        && execution_enabled(&input.progress, &control.words, comptime!(input.execution))
-    {
-        let mut extent = 1u32;
-        while extent < min(count - start, comptime!(input.tile as u32)) {
-            extent *= 2;
-        }
-        let source = ClaimTable::emitted(input.capacity);
-        let mut keys = Shared::<[u64]>::new_slice(comptime!(input.tile));
-        let mut indices = Shared::<[u32]>::new_slice(comptime!(input.tile));
-        let mut slot = members.unit;
-        while slot < extent {
-            let position = start + slot;
-            let mut key = u64::new(-1);
-            let mut index = u32::new(comptime!(i64::from(u32::MAX)));
-            if position < count {
-                index = input.claims.get(source.word(position));
-                let claim = Claim::load(&input.claims, index);
-                key = pack_pair(claim.resource, claim.priority);
-            }
-            keys[slot as usize] = key;
-            indices[slot as usize] = index;
-            slot += members.width;
-        }
-        sync_cube();
-        let mut tile = ClaimTile {
-            keys,
-            indices,
-            extent,
-        };
-        bitonic_network::<ClaimTile>(&mut tile, extent, &members);
-        let mut slot = members.unit;
-        while slot < min(count - start, comptime!(input.tile as u32)) {
-            input
-                .claims
-                .set(source.word(start + slot), tile.indices[slot as usize]);
-            slot += members.width;
-        }
-    }
-}
-
-#[system(threads)]
-fn merge_claim_runs(control: Control, runs: Config<ClaimRuns>, members: Members) {
-    let mut input = runs.value;
-    let invocation = members.item;
-    let count = input.progress[CLAIM_COUNT];
-    if invocation < count
-        && execution_enabled(&input.progress, &control.words, comptime!(input.execution))
-    {
-        let source = ClaimTable::at(input.source);
-        let index = input.claims.get(source.word(invocation));
-        let claim = Claim::load(&input.claims, index);
-        let run = MergeRun::new(invocation, input.width, count);
-        let low = claim_rank(&input.claims, source, claim, &run);
-        input.claims.set(
-            ClaimTable::merged(input.capacity, input.source).word(run.target(low)),
-            index,
-        );
-    }
-}
-
-#[derive(CubeType)]
-pub(super) struct ClaimLog {
-    claims: Words,
-    progress: Box<[u32]>,
-    source: u32,
-    capacity: u32,
-}
-
-#[cube]
-impl ClaimLog {
-    pub(super) fn of(input: &FreightSettlement) -> ClaimLog {
-        ClaimLog {
-            claims: input.market.claims.clone(),
-            progress: input.market.progress.clone(),
-            source: input.market.claim_source,
-            capacity: input.market.claim_capacity,
-        }
-    }
-
-    fn place(
-        &mut self,
-        claim: Claim,
-        emitted: bool,
-        index: u32,
-        #[comptime] pass: ClaimPass,
-    ) -> u32 {
-        if comptime!(pass == ClaimPass::Emit) && emitted {
-            claim.store(&mut self.claims, index);
-            self.claims
-                .set(ClaimTable::emitted(self.capacity).word(index), index);
-        }
-        index + u32::cast_from(emitted)
-    }
-
-    fn first(&self, resource: u32) -> u32 {
-        first_claim_at(
-            &self.claims,
-            ClaimTable::at(self.source),
-            resource,
-            self.progress[CLAIM_COUNT],
-        )
-    }
-
-    fn at(&self, position: u32) -> Claim {
-        let index = self.claims.get(ClaimTable::at(self.source).word(position));
-        Claim::load(&self.claims, index)
-    }
-
-    fn publish(&mut self, count: u64, members: &Members) {
-        let total = parallel::reduce::<u64>(count, comptime!(Reduction::Sum), members);
-        let slot = CLAIM_TALLIES + members.group as usize * TICK_WORDS;
-        if members.unit == 0 && slot + 1 < self.progress.len() {
-            self.progress[slot] = u32::cast_from(total);
-            self.progress[slot + 1] = u32::cast_from(total >> 32);
-        }
-    }
-}
-
-#[derive(CubeType)]
-pub struct ClaimCount<'a> {
-    config: &'a EconomyConfig,
-    index: ResourceIndex<'a>,
-    resources: ResourceTable,
-    log: ClaimLog,
-}
-
-#[cube]
-impl<'a> ClaimCount<'a> {
-    pub(super) fn new(input: &'a FreightSettlement) -> Self {
-        ClaimCount::<'a> {
-            config: &input.books.config,
-            index: ResourceIndex::of(input),
-            resources: ResourceTable::of(input),
-            log: ClaimLog::of(input),
-        }
-    }
-
-    pub(super) fn run(&mut self, invocation: u32, members: &Members) {
-        let id = self.index.resource(invocation);
-        let resources = self.config.actors + self.config.transport.rail.region_count;
-        let mut count = 0u64;
-        if id < resources {
-            count = u64::cast_from(select(
-                self.resources.contested(id),
-                self.resources.claims(id),
-                0,
-            ));
-        }
-        self.log.publish(count, members);
-    }
-}
-
-#[derive(CubeType)]
-pub struct Resolution<'a> {
-    config: &'a EconomyConfig,
-    index: ResourceIndex<'a>,
-    resources: ResourceTable,
-    accounts: AccountTable,
-    log: ClaimLog,
-}
-
-#[cube]
-impl<'a> Resolution<'a> {
-    pub(super) fn new(input: &'a FreightSettlement) -> Self {
-        Resolution::<'a> {
-            config: &input.books.config,
-            index: ResourceIndex::of(input),
-            resources: ResourceTable::of(input),
-            accounts: AccountTable::of(input),
-            log: ClaimLog::of(input),
-        }
-    }
-
-    pub(super) fn run(&mut self, invocation: u32) {
-        let id = self.index.resource(invocation);
-        let resources = self.config.actors + self.config.transport.rail.region_count;
-        if id < resources {
-            self.resolve(id);
-        }
-    }
-
-    fn resolve(&mut self, resource: u32) {
-        if self.resources.contested(resource) {
-            let start = self.log.first(resource);
-            let end = self.log.first(resource + 1);
-            let mut remaining = self.resources.budget(resource);
-            let mut available = true;
-            for position in start..end {
-                let claim = self.log.at(position);
-                available = available && !lt(remaining, claim.amount);
-                if available {
-                    remaining = minus(remaining, claim.amount);
-                } else {
-                    self.accounts.deny(claim.buyer);
-                }
-            }
-        }
-    }
-}
-
-#[derive(CubeType)]
-pub struct ClaimEmission<'a> {
-    config: &'a EconomyConfig,
-    parameters: &'a FreightParameters,
-    control: Box<[u32]>,
-    spatial: Words,
-    progress: Box<[u32]>,
-    queue: BookingQueue,
-    bookings: Bookings,
-    resources: ResourceTable,
-    shares: ShareTable,
-    staging: Staging,
-    log: ClaimLog,
-    #[cube(comptime)]
-    fusion: DispatchFusion,
-}
-
-#[cube]
-impl<'a> ClaimEmission<'a> {
-    pub(super) fn new(input: &'a FreightSettlement) -> Self {
-        ClaimEmission::<'a> {
-            config: &input.books.config,
-            parameters: &input.market.parameters,
-            control: input.control.words.clone(),
-            spatial: input.market.spatial.clone(),
-            progress: input.market.progress.clone(),
-            queue: BookingQueue::of(input),
-            bookings: Bookings::of(input),
-            resources: ResourceTable::of(input),
-            shares: ShareTable::of(input),
-            staging: Staging::of(input),
-            log: ClaimLog::of(input),
-            fusion: comptime!(input.market.fusion),
-        }
-    }
-
-    pub(super) fn tally(&mut self, invocation: u32, members: &Members) {
-        let shared = self.shares.shared(self.queue.active(), members) > 0;
-        if shared && self.counted() {
-            self.total(members);
-        }
-        if shared {
-            self.count(invocation, members);
-        }
-    }
-
-    fn counted(&self) -> bool {
-        match comptime!(self.fusion) {
-            DispatchFusion::Deferred => true.runtime(),
-            DispatchFusion::Fused => self.queue.active() > 0,
-        }
-    }
-
-    fn total(&mut self, members: &Members) {
-        if members.group == 0 {
-            let active = self.parameters.active(&self.control);
-            let layout = FreightParticipants::new(self.config, &self.spatial, active);
-            let resources =
-                layout.sellers + layout.carriers + self.config.transport.rail.region_count;
-            let groups = ceildiv(max(resources, 1), members.width);
-            let mut total = 0u64;
-            let mut group = members.unit;
-            while group < groups {
-                let slot = CLAIM_TALLIES + group as usize * TICK_WORDS;
-                total += u64::cast_from(self.progress[slot])
-                    | (u64::cast_from(self.progress[slot + 1]) << 32);
-                group += members.width;
-            }
-            let total = parallel::reduce::<u64>(total, comptime!(Reduction::Sum), members);
-            if members.unit == 0 {
-                let mut claims = ShareTotal::empty();
-                claims.add(ticks(u32::cast_from(total), u32::cast_from(total >> 32)));
-                WordBalance::at(&mut self.progress, CLAIM_COUNT).accrue(&claims, &mut self.control);
-            }
-        }
-    }
-
-    fn emissions(&mut self, invocation: u32) -> u32 {
-        let mut emitted = 0u32;
-        if invocation < self.queue.active() {
-            let priority = self.queue.priority(invocation);
-            let buyer = self.queue.buyer(priority);
-            if self.bookings.records.state(buyer).is(BookingState::Ready) {
-                let booking = self
-                    .bookings
-                    .ready(self.config, &mut self.control, buyer, priority);
-                emitted = self.walk(&booking, 0u32, comptime!(ClaimPass::Count));
-            }
-        }
-        emitted
-    }
-
-    fn count(&mut self, invocation: u32, members: &Members) {
-        if members.item == 0 {
-            self.staging
-                .set_tail(TailSlot::Claims, self.progress[CLAIM_CURSOR]);
-        }
-        let emitted = self.emissions(invocation);
-        let total = self.staging.group_sum(emitted, members);
-        if members.unit == 0 {
-            self.staging.set_emission(members.group, total);
-        }
-    }
-
-    pub(super) fn emit(&mut self, invocation: u32, members: &Members) {
-        let mut before = 0u32;
-        let mut block = members.unit;
-        while block < members.group {
-            before += self.staging.emission(block);
-            block += members.width;
-        }
-        let origin = self.staging.tail(TailSlot::Claims);
-        let base = origin + self.staging.group_sum(before, members);
-        let emitted = self.emissions(invocation);
-        let prefix = parallel::scan_prefix(emitted, comptime!(self.parameters.scan), members);
-        if emitted > 0 {
-            let priority = self.queue.priority(invocation);
-            let buyer = self.queue.buyer(priority);
-            let booking = self
-                .bookings
-                .ready(self.config, &mut self.control, buyer, priority);
-            self.walk(
-                &booking,
-                base + prefix.inclusive - emitted,
-                comptime!(ClaimPass::Emit),
-            );
-        }
-        let last = ceildiv(self.queue.active(), members.width);
-        if members.unit == 0 && members.group + 1 == last {
-            self.progress[CLAIM_CURSOR] = base + prefix.total;
-        }
-    }
-
-    fn walk(&mut self, booking: &ReadyBooking, start: u32, #[comptime] pass: ClaimPass) -> u32 {
-        let seller = self.seller_claim(booking);
-        let mut index = self.place(seller, start, pass);
-        let mut walk = RouteWalk::new(&booking.path);
-        let mut record = walk.next_region(&self.config.transport.rail);
-        while record < self.config.transport.rail.region_count {
-            let region = self.region_claim(booking, record);
-            index = self.place(region, index, pass);
-            record = walk.next_region(&self.config.transport.rail);
-        }
-        index - start
-    }
-
-    fn place(&mut self, claim: Claim, index: u32, #[comptime] pass: ClaimPass) -> u32 {
-        let emitted = !equal(claim.amount, zero()) && self.resources.contested(claim.resource);
-        self.log.place(claim, emitted, index, pass)
-    }
-
-    fn seller_claim(&mut self, booking: &ReadyBooking) -> Claim {
-        let cost = times(booking.load, booking.path.fee).record(&mut self.control);
-        Claim {
-            resource: booking.seller,
-            priority: booking.priority,
-            buyer: booking.order,
-            amount: positive(cost, booking.deposit),
-        }
-    }
-
-    fn region_claim(&self, booking: &ReadyBooking, record: u32) -> Claim {
-        Claim {
-            resource: self.config.actors + record,
-            priority: booking.priority,
-            buyer: booking.order,
-            amount: booking.load,
-        }
+#[system(over = Listed<Served>)]
+pub(super) fn turn_away(
+    position: RowId,
+    served: Listed<Served>,
+    mut denied: Give<booking::denied>,
+) {
+    let claim = served.at(position.row);
+    if equal(claim.granted, zero()) {
+        denied.give(claim.request.booking, true);
     }
 }

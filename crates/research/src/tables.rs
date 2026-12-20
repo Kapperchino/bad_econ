@@ -1,13 +1,13 @@
 use bad_econ_compute::{
     storage::{codes::Code, tiles::Words},
-    system::{AsBufferArg, Constant, Resource},
+    system::{AsBufferArg, Resource},
 };
 use bad_econ_core::{
-    Ticks, table,
+    Ticks, parameters, table,
     table::{Ref, Unique},
 };
 use bad_econ_domain::{
-    Good, MillModel,
+    Good, MillModel, ProductionMethod,
     codes::word_codes,
     research::{AdoptionPolicy, Consent},
 };
@@ -156,20 +156,26 @@ pub struct StrikeRule {
     risk: u32,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[parameters]
 pub struct MillRule {
-    #[cube(comptime)]
-    pub mills: MillModel,
+    separate_method: u32,
 }
 
-impl Constant for MillRule {}
+impl MillRule {
+    pub fn of(mills: MillModel) -> Self {
+        Self {
+            separate_method: match mills {
+                MillModel::Historical => ProductionMethod::SteamMilling as u32,
+                _ => u32::MAX,
+            },
+        }
+    }
+}
 
-#[derive(CubeType, CubeLaunch)]
+#[parameters]
 pub struct WorkdayRule {
-    pub limit: u32,
+    limit: u32,
 }
-
-impl Constant for WorkdayRule {}
 
 macro_rules! shared_words {
     ($($resource:ident, $launch:ident => $name:literal),+ $(,)?) => {
@@ -182,6 +188,12 @@ macro_rules! shared_words {
 
             impl Resource for $resource {
                 const NAME: &'static str = $name;
+
+                fn standing() -> Option<Self::CompilationArg> {
+                    Some(Self::CompilationArg {
+                        words: Words::standing(),
+                    })
+                }
             }
 
             impl $resource {

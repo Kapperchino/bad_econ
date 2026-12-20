@@ -8,9 +8,10 @@ use crate::*;
 use bad_econ_compute::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
 use bad_econ_compute::storage::rows::RecordView;
 use bad_econ_core::{
-    schedule::{Schedule, tiled},
+    schedule::Schedule,
     system,
-    system::{Res, Resource, RowId},
+    system::{Group, Res, Resource, RowId},
+    table::Ref,
 };
 use bad_econ_domain::{
     Economy, Scenario,
@@ -23,11 +24,8 @@ use bad_econ_domain::{
 use bad_econ_world::{
     host::{Books, Control},
     subsystem::{Hosted, Placed, Slot},
-    tables::Actor,
-    world::World,
+    tables::{Actor, GrainFarm, GrainFarms, Nation, Region},
 };
-
-const CONSOLIDATION_WORKGROUP: usize = 256;
 
 word_codes! {
     #[derive(Clone, Copy)]
@@ -53,10 +51,10 @@ fn register_property(id: RowId, mut books: Books) {
     PropertySite::new(id.row).initialize(&mut economy);
 }
 
-#[system(threads)]
-fn allocate_land(mut books: Books, mut control: Control, members: Members) {
+#[system(over = Region)]
+fn allocate_land(region: RowId, mut books: Books, mut control: Control) {
     let mut economy = EconomyView::of(&books);
-    allocate(&mut economy, &mut control.words, members.item);
+    allocate(&mut economy, &mut control.words, region.row);
 }
 
 #[system(over = Actor)]
@@ -65,20 +63,58 @@ pub fn build_property(id: RowId, mut books: Books, mut control: Control) {
     PropertySite::new(id.row).construct(&mut economy, &mut control.words);
 }
 
-#[system(threads)]
+#[system(over = Nation, lanes = Workgroup)]
 fn consolidate_farms(
     mut books: Books,
     mut control: Control,
+    farms: GrainFarms,
     land: Res<LandIndex>,
-    members: Members,
+    group: Group,
 ) {
     let mut economy = EconomyView::of(&books);
-    consolidate(
-        &mut economy,
-        &land.get().spatial,
-        &mut control.words,
-        &members,
-    );
+    let config = &books.config;
+    let mut own = next_expanding(&economy, &farms, group.lane(), group.width());
+    let mut at = group.minimum(own);
+    while at < farms.count() {
+        let farm = farms.at(Ref::<GrainFarm>::new(at)).actor().row();
+        let output = economy.ledger.number(Field::OutputTicks, farm);
+        let required = economy.ledger.number(Field::PendingCapacity, farm);
+        let replacement = divide_up(
+            times32(required, output * 365),
+            config.home.annual_yield_per_plot,
+            &mut control.words,
+        );
+        consolidate_farm(
+            &mut economy,
+            &land.get().spatial,
+            &mut control.words,
+            farm,
+            replacement.extract(LOW_WORD),
+            &group,
+        );
+        if own == at {
+            own = next_expanding(&economy, &farms, at + group.width(), group.width());
+        }
+        at = group.minimum(own);
+    }
+}
+
+#[cube]
+fn expands(economy: &EconomyView<'_>, farm: u32) -> bool {
+    consolidation_status(economy, farm).is(ConsolidationState::Ready)
+        && economy.ledger.number(Field::PendingCapacity, farm) > 0
+}
+
+#[cube]
+fn next_expanding(economy: &EconomyView<'_>, farms: &GrainFarms, from: u32, stride: u32) -> u32 {
+    let mut at = from;
+    let mut searching = true;
+    while searching && at < farms.count() {
+        let farm = farms.at(Ref::<GrainFarm>::new(at)).actor().row();
+        searching = !expands(economy, farm);
+        at += select(searching, stride, 0u32);
+    }
+    min(at, farms.count())
 }
 
 pub fn schedule_regions<C: Hosted>(schedule: &mut Schedule<C>, scenario: &Scenario) {
@@ -86,16 +122,7 @@ pub fn schedule_regions<C: Hosted>(schedule: &mut Schedule<C>, scenario: &Scenar
         schedule
             .stage("register_property", register_property)
             .within(Phase::Opening, Slot::Main)
-            .stage(
-                "allocate_land",
-                tiled(allocate_land, |context: &C| {
-                    let World {
-                        device: _, economy, ..
-                    } = context.world();
-                    let words = economy.config.property_regions.meta.num_elements();
-                    Tiling::items(words / PropertyRegionRecord::WORDS)
-                }),
-            )
+            .stage("allocate_land", allocate_land)
             .within(Phase::Opening, Slot::Main);
     });
 }
@@ -113,12 +140,7 @@ pub fn schedule_consolidation<C: Hosted>(schedule: &mut Schedule<C>, scenario: &
                     spatial: context.world().economy.spatial.buffer_arg(),
                 })
             })
-            .stage(
-                "consolidate_farms",
-                tiled(consolidate_farms, |_: &C| {
-                    Tiling::whole(1, CONSOLIDATION_WORKGROUP as u32)
-                }),
-            )
+            .stage("consolidate_farms", consolidate_farms)
             .within(Phase::AccountsDecisions, Slot::Main);
     }
 }
@@ -158,53 +180,6 @@ fn consolidation_status(economy: &EconomyView<'_>, farm: u32) -> Code<Consolidat
         ),
         Code::<ConsolidationState>::of(ConsolidationState::Ineligible),
     )
-}
-
-#[cube]
-fn consolidate(
-    economy: &mut EconomyView<'_>,
-    spatial: &Words,
-    control: &mut [u32],
-    members: &Members,
-) {
-    let config = economy.ledger.config;
-    let farms = config.grain_farms.len() - 1;
-    let mut statuses = Shared::<[u32]>::new_slice(CONSOLIDATION_WORKGROUP);
-    let mut start = 0u32;
-    while start < farms {
-        let farm = config.grain_farms.get(min(start + members.unit, farms - 1));
-        statuses[members.unit as usize] = Code::<ConsolidationState>::select(
-            start + members.unit < farms,
-            consolidation_status(&*economy, farm),
-            Code::<ConsolidationState>::of(ConsolidationState::Ineligible),
-        )
-        .bits();
-        sync_cube();
-        for offset in 0..min(members.width, farms - start) {
-            if Code::<ConsolidationState>::load(statuses[offset as usize])
-                .is(ConsolidationState::Ready)
-            {
-                let farm = WordWindow::at(&config.grain_farms, start).get(offset);
-                let output = economy.ledger.number(Field::OutputTicks, farm);
-                let required = economy.ledger.number(Field::PendingCapacity, farm);
-                let replacement = divide_up(
-                    times32(required, output * 365),
-                    config.home.annual_yield_per_plot,
-                    control,
-                );
-                consolidate_farm(
-                    economy,
-                    spatial,
-                    control,
-                    farm,
-                    replacement.extract(LOW_WORD),
-                    members,
-                );
-            }
-        }
-        sync_cube();
-        start += members.width;
-    }
 }
 
 #[cube]
@@ -288,16 +263,14 @@ fn nearby_plots(
     spatial: &Words,
     farm: u32,
     radius: u32,
-    members: &Members,
+    group: &Group,
 ) -> u64 {
     let config = economy.ledger.config;
     let neighborhood = LandNeighborhood::new(&economy.actors, config, farm, radius);
     let mut plots = u64::new(0);
     for index in 0..neighborhood.width * neighborhood.height {
         let cell = neighborhood.cell(index);
-        let mut member = spatial.get(cell) + members.unit;
-        let end = spatial.get(cell + 1);
-        while member < end {
+        for member in group.split(spatial.get(cell), spatial.get(cell + 1)) {
             let household = neighborhood.actor(spatial, member);
             let grant = local_plots(economy, household);
             plots += select(
@@ -305,10 +278,9 @@ fn nearby_plots(
                 grant,
                 u64::new(0),
             );
-            member += members.width;
         }
     }
-    parallel::reduce::<u64>(plots, comptime!(Reduction::Sum), members)
+    group.sum64(plots)
 }
 
 #[cube]
@@ -318,29 +290,29 @@ fn consolidate_farm(
     control: &mut [u32],
     farm: u32,
     required: u32,
-    members: &Members,
+    group: &Group,
 ) {
     let config = economy.ledger.config;
     if required > 0 {
         let mut low = 0;
         let mut high = min(1u32, config.search_radius);
-        let mut available = nearby_plots(&*economy, spatial, farm, high, members);
+        let mut available = nearby_plots(&*economy, spatial, farm, high, group);
         while high < config.search_radius && available < u64::cast_from(required) {
             low = high + 1;
             high = min(high * 2, config.search_radius);
-            available = nearby_plots(&*economy, spatial, farm, high, members);
+            available = nearby_plots(&*economy, spatial, farm, high, group);
         }
         while low < high {
             let radius = low + (high - low) / 2;
-            let plots = nearby_plots(&*economy, spatial, farm, radius, members);
+            let plots = nearby_plots(&*economy, spatial, farm, radius, group);
             let short = plots < u64::cast_from(required);
             low = select(short, radius + 1, low);
             high = select(short, high, radius);
         }
         let radius = low;
         let neighborhood = LandNeighborhood::new(&economy.actors, config, farm, radius);
-        let block = ceildiv(config.actors, members.width);
-        let start = members.unit * block;
+        let block = ceildiv(config.actors, group.width());
+        let start = group.lane() * block;
         let end = min(start + block, config.actors);
         let mut closer = u64::new(0);
         let mut boundary = u64::new(0);
@@ -356,14 +328,8 @@ fn consolidate_farm(
                 boundary += select(trip == radius, plots, u64::new(0));
             }
         }
-        let preceding = parallel::reduce::<u64>(closer, comptime!(Reduction::Sum), members)
-            + parallel::prefix_sum::<u64>(boundary, members).inclusive
-            - boundary;
-        let mut cutoff = Shared::<[u32]>::new_slice(1usize);
-        if members.unit == 0 {
-            cutoff[0] = config.actors;
-        }
-        sync_cube();
+        let preceding = group.sum64(closer) + group.before64(boundary);
+        let mut last = config.actors;
         if preceding < u64::cast_from(required) && preceding + boundary >= u64::cast_from(required)
         {
             let mut low = start;
@@ -388,20 +354,18 @@ fn consolidate_farm(
                 low = select(short, middle + 1, low);
                 high = select(short, high, middle);
             }
-            cutoff[0] = low;
+            last = low;
         }
-        sync_cube();
+        let cutoff = group.minimum(last);
         let mut acquired = u64::new(0);
         for index in 0..neighborhood.width * neighborhood.height {
             let cell = neighborhood.cell(index);
-            let mut member = spatial.get(cell) + members.unit;
-            let end = spatial.get(cell + 1);
-            while member < end {
+            for member in group.split(spatial.get(cell), spatial.get(cell + 1)) {
                 let household = neighborhood.actor(spatial, member);
                 let plots = local_plots(&*economy, household);
                 let trip = economy.actors.distance(farm, household);
-                let selected = plots > u64::new(0)
-                    && (trip < radius || trip == radius && household <= cutoff[0]);
+                let selected =
+                    plots > u64::new(0) && (trip < radius || trip == radius && household <= cutoff);
                 if selected {
                     economy.ledger.increase(
                         control,
@@ -414,12 +378,11 @@ fn consolidate_farm(
                     PropertySite::new(household).discard_grain(&mut economy.ledger, control);
                     acquired += plots;
                 }
-                member += members.width;
             }
         }
-        let total = parallel::reduce::<u64>(acquired, comptime!(Reduction::Sum), members);
-        sync_storage();
-        if members.unit == 0 {
+        let total = group.sum64(acquired);
+        group.settle();
+        if group.leader() {
             economy.ledger.increase(
                 control,
                 Field::OccupiedPlots,
@@ -427,7 +390,7 @@ fn consolidate_farm(
                 ticks(u32::cast_from(total), u32::cast_from(total >> 32)),
             );
         }
-        sync_storage();
+        group.settle();
     }
 }
 

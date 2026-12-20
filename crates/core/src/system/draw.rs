@@ -1,9 +1,10 @@
-use super::{ClockInput, SystemParam, Unit};
+use super::{ClockInput, StandIns, SystemParam, Unit};
 use cubecl::prelude::*;
 use std::marker::PhantomData;
 
 const NAME_BASIS: u32 = 0x811c_9dc5;
 const NAME_PRIME: u32 = 0x0100_0193;
+const UNIT_BITS: u32 = 24;
 
 pub trait Purpose: 'static {
     const NAME: &'static str;
@@ -91,12 +92,21 @@ impl<P: Purpose> Draw<P> {
         mixed.scaled().crossed().shifted().crossed().x
     }
 
+    pub fn unit(&self, index: u32) -> f32 {
+        f32::cast_from(self.word(index) >> comptime!(u32::BITS - UNIT_BITS))
+            * comptime!(1.0 / (1u32 << UNIT_BITS) as f32)
+    }
+
     pub fn below(&self, index: u32, limit: u32) -> u32 {
         u32::mul_hi(self.word(index), limit)
     }
 }
 
 impl<P: Purpose> SystemParam for Draw<P> {
+    fn stand_ins() -> StandIns {
+        ClockInput::stand_ins()
+    }
+
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         Draw::<P>::__expand_over(
             unit.scope,

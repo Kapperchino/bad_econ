@@ -2,7 +2,7 @@ use super::{ArgumentKey, BoundArgument, SystemParam, Unit};
 use cubecl::prelude::*;
 use std::{any::type_name, fmt};
 
-pub(super) const CONFIG_LABEL: &str = "config";
+pub const CONFIG_LABEL: &str = "config";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ConfigId {

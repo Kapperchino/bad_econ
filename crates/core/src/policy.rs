@@ -1,5 +1,8 @@
 use crate::table::{ColumnId, TableSchema};
-use std::{any::type_name, collections::BTreeMap};
+use std::{
+    any::type_name,
+    collections::{BTreeMap, BTreeSet},
+};
 
 pub trait Period: 'static {
     const DAYS: u32;
@@ -70,6 +73,16 @@ pub struct PolicyPlan {
 }
 
 impl PolicyPlan {
+    pub fn tallied(&self) -> BTreeSet<ColumnId> {
+        self.conserved
+            .values()
+            .flat_map(|columns| [&columns.held, &columns.produced, &columns.consumed])
+            .flatten()
+            .chain(self.observed.values())
+            .copied()
+            .collect()
+    }
+
     pub fn of<'a>(schemas: impl IntoIterator<Item = &'a TableSchema>) -> Self {
         let mut plan = Self::default();
         schemas

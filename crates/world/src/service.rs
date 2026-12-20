@@ -1,7 +1,37 @@
 use crate::configuration::SERVICE_QUOTES_START;
 use crate::firms::PriceQuote;
+use crate::tables::{Provider, ProviderMirror};
 use crate::*;
+use bad_econ_compute::Device;
+use bad_econ_core::world::TableStore;
 pub use bad_econ_domain::service::Service;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provision {
+    Construction,
+    Haulage,
+    Tools,
+}
+
+impl Provision {
+    const ALL: [Self; 3] = [Self::Construction, Self::Haulage, Self::Tools];
+
+    fn good(self) -> Good {
+        match self {
+            Self::Construction => Service::Construction.provider(),
+            Self::Haulage => Service::Haulage.provider(),
+            Self::Tools => Good::Tools,
+        }
+    }
+}
+
+pub fn providers(device: &Device) -> TableStore {
+    TableStore::filled::<Provider, ProviderMirror, _>(
+        device,
+        Provision::ALL,
+        |providers, row, provision| providers.set_good(row, provision.good() as u32),
+    )
+}
 
 pub const fn quote_word(service: Service) -> usize {
     SERVICE_QUOTES_START + service as usize

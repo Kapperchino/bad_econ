@@ -1,82 +1,48 @@
 use super::kernels::{OccupationalExposure, probability_draw};
-use super::{
-    DemographyParameters, HouseholdRange, LIVING, NO_WORKER, PERSON_DRAWS, PersonLayout as P,
-    Policy,
-};
+use super::{DemographyParameters, LIVING, NO_WORKER, PERSON_DRAWS, Policy, PopulationModel};
 use bad_econ_compute::{
-    Device,
-    capabilities::PlaneWidth,
-    parallel::{Reduction, ScanMode, reduce},
     storage::{tiles::Words, words::*},
-    system::{AsBufferArg, Members},
+    system::AsBufferArg,
 };
-use bad_econ_core::system::Resource;
+use bad_econ_core::{
+    parameters::Parameters,
+    system::Resource,
+    table,
+    table::{Ref, Unique},
+};
 use bad_econ_domain::{Field, Good, Legislation};
-use bad_econ_world::state::{ActorTable, Ledger};
+use bad_econ_world::{
+    state::{ActorTable, Ledger},
+    tables::{Actor, Residence, Residences},
+};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
-pub(super) struct PersonRecord {
-    words: Words,
-    base: u32,
+#[table]
+pub struct Resident {
+    identity: Ticks,
+    household: Ref<Actor>,
+    age: u32,
+    sex: u32,
+    cause: u32,
+    death_day: u32,
+    employer: Option<Ref<Actor>>,
+    work: u32,
+    fatigue: u32,
+    famine_exposure: u32,
+    cold_exposure: u32,
+    birth_cooldown: u32,
 }
 
-#[cube]
-impl PersonRecord {
-    pub fn number(&self, #[comptime] field: usize) -> u32 {
-        self.words.get(self.base + comptime!(field as u32))
-    }
-
-    pub fn amount(&self, #[comptime] field: usize) -> Ticks {
-        self.words.amount(self.base + comptime!(field as u32))
-    }
-
-    pub fn set_number(&mut self, #[comptime] field: usize, value: u32) {
-        self.words.set(self.base + comptime!(field as u32), value);
-    }
-
-    pub fn copy_from(&mut self, source: &PersonRecord) {
-        #[unroll]
-        for word in 0..P::WORDS {
-            self.words.set(
-                self.base + comptime!(word as u32),
-                source.words.get(source.base + comptime!(word as u32)),
-            );
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
-pub(super) struct People {
-    words: Words,
-}
-
-impl People {
-    pub fn launch(people: &CubeTensor) -> PeopleLaunch {
-        PeopleLaunch {
-            words: people.buffer_arg(),
-        }
-    }
-}
-
-#[cube]
-impl People {
-    pub fn at(&self, person: u32) -> PersonRecord {
-        PersonRecord {
-            words: self.words.clone(),
-            base: person * comptime!(P::WORDS as u32),
-        }
-    }
-
-    pub fn identity(&self, person: u32) -> Ticks {
-        self.at(person).amount(P::IDENTITY)
-    }
+#[table]
+pub struct Departure {
+    parent: Ref<Actor>,
+    household: Ref<Actor>,
+    person: Ticks,
 }
 
 #[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
 pub(super) struct MemberSpan {
     pub start: u32,
     pub count: u32,
@@ -84,75 +50,42 @@ pub(super) struct MemberSpan {
 
 #[cube]
 impl MemberSpan {
+    pub fn of(residences: &Residences, household: u32) -> MemberSpan {
+        let residence = residences.at(Ref::<Residence>::new(household));
+        MemberSpan {
+            start: residence.first(),
+            count: residence.members(),
+        }
+    }
+
     pub fn holds(&self, person: u32) -> bool {
         self.count > 0 && person >= self.start && person - self.start < self.count
     }
 
-    pub fn find(&self, people: &People, identity: Ticks) -> u32 {
+    pub fn find(&self, residents: &Residents, identity: Ticks) -> u32 {
         let mut worker = u32::new(comptime!(i64::from(NO_WORKER)));
         for offset in 0..self.count {
             let person = self.start + offset;
-            worker = select(equal(people.identity(person), identity), person, worker);
+            let held = residents.at(Ref::<Resident>::new(person)).identity();
+            worker = select(equal(held, identity), person, worker);
         }
         worker
     }
 
-    pub fn first_eligible(&self, people: &People, parameters: &DemographyParameters) -> u32 {
+    pub fn first_eligible(&self, residents: &Residents, parameters: &DemographyParameters) -> u32 {
         let mut worker = u32::new(comptime!(i64::from(NO_WORKER)));
         for offset in 0..self.count {
-            let person = people.at(self.start + offset);
-            let age = person.number(P::AGE);
-            let eligible = parameters.is_working_age(age) && person.number(P::CAUSE) == LIVING;
+            let resident = residents.at(Ref::<Resident>::new(self.start + offset));
+            let eligible = parameters.is_working_age(resident.age()) && resident.cause() == LIVING;
             worker = select(eligible && worker == NO_WORKER, self.start + offset, worker);
         }
         worker
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
-pub(super) struct RangeTable {
-    words: Words,
-}
-
-impl RangeTable {
-    pub fn launch(ranges: &CubeTensor) -> RangeTableLaunch {
-        RangeTableLaunch {
-            words: ranges.buffer_arg(),
-        }
-    }
-}
-
 #[cube]
-impl RangeTable {
-    pub fn span(&self, household: u32) -> MemberSpan {
-        MemberSpan {
-            start: self.start(household),
-            count: self.count(household),
-        }
-    }
-
-    pub fn start(&self, household: u32) -> u32 {
-        self.words.get(
-            household * comptime!(HouseholdRange::WORDS as u32)
-                + comptime!(HouseholdRange::START as u32),
-        )
-    }
-
-    pub fn count(&self, household: u32) -> u32 {
-        self.words.get(
-            household * comptime!(HouseholdRange::WORDS as u32)
-                + comptime!(HouseholdRange::COUNT as u32),
-        )
-    }
-
-    pub fn set(&mut self, household: u32, span: MemberSpan) {
-        let base = household * comptime!(HouseholdRange::WORDS as u32);
-        self.words
-            .set(base + comptime!(HouseholdRange::START as u32), span.start);
-        self.words
-            .set(base + comptime!(HouseholdRange::COUNT as u32), span.count);
-    }
+pub(super) fn member(residents: &Residents, person: u32) -> ResidentRow {
+    residents.claim(Unique::<Resident>::assume(Ref::<Resident>::new(person)))
 }
 
 #[derive(CubeType, CubeLaunch, Clone)]
@@ -200,10 +133,21 @@ pub(super) struct PolicyTables {
     occupational: Words,
     vulnerability: Words,
     cold_vulnerability: Words,
+    #[cube(comptime)]
+    pub model: PopulationModel,
+}
+
+impl Resource for PolicyTables {
+    const NAME: &'static str = "demographic_policy";
+    const BINDINGS: usize = 5;
 }
 
 impl PolicyTables {
-    pub fn launch(policy: &Policy, legislation: &Legislation) -> PolicyTablesLaunch {
+    pub fn launch(
+        policy: &Policy,
+        legislation: &Legislation,
+        model: PopulationModel,
+    ) -> PolicyTablesLaunch {
         PolicyTablesLaunch {
             parameters: policy.parameters.enacting(legislation).launch(),
             food: policy.food.buffer_arg(),
@@ -211,6 +155,7 @@ impl PolicyTables {
             occupational: policy.occupational.buffer_arg(),
             vulnerability: policy.vulnerability.buffer_arg(),
             cold_vulnerability: policy.cold_vulnerability.buffer_arg(),
+            model,
         }
     }
 }
@@ -273,66 +218,4 @@ impl PolicyTables {
     pub fn cartage_risk(&self, minutes: u32, fatigue: u32) -> Ticks {
         self.unprotected_risk(Good::Railway, minutes, fatigue)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum PartialLanes {
-    Plane,
-    Workgroup,
-}
-
-impl PartialLanes {
-    pub fn new(device: &Device) -> Self {
-        match (ScanMode::new(device), device.capabilities.plane_width()) {
-            (ScanMode::Plane, PlaneWidth::Fixed(32)) => Self::Plane,
-            _ => Self::Workgroup,
-        }
-    }
-
-    pub fn partials(self, device: &Device, rows: usize) -> usize {
-        rows.div_ceil(match self {
-            Self::Plane => 32,
-            Self::Workgroup => device.workgroup() as usize,
-        })
-    }
-}
-
-#[derive(CubeType, Clone)]
-pub(super) struct PartialRow {
-    pub index: u32,
-    pub leader: bool,
-}
-
-#[cube]
-impl PartialRow {
-    pub fn of(row: u32, members: &Members, #[comptime] lanes: PartialLanes) -> PartialRow {
-        let width = match comptime!(lanes) {
-            PartialLanes::Plane => 32u32,
-            PartialLanes::Workgroup => members.width,
-        };
-        PartialRow {
-            index: row / width,
-            leader: members.unit.is_multiple_of(width),
-        }
-    }
-}
-
-#[cube]
-pub(super) fn lane_sum(value: u32, members: &Members, #[comptime] lanes: PartialLanes) -> u32 {
-    match comptime!(lanes) {
-        PartialLanes::Plane => plane_sum(value),
-        PartialLanes::Workgroup => {
-            let total = reduce::<u32>(value, comptime!(Reduction::Sum), members);
-            sync_cube();
-            total
-        }
-    }
-}
-
-#[cube]
-pub(super) fn lane_sum_wide(value: u64, members: &Members, #[comptime] lanes: PartialLanes) -> u64 {
-    let low = lane_sum(u32::cast_from(value) & 0xffff, members, lanes);
-    let middle = lane_sum(u32::cast_from(value) >> 16, members, lanes);
-    let high = lane_sum(u32::cast_from(value >> 32), members, lanes);
-    u64::cast_from(low) + (u64::cast_from(middle) << 16) + (u64::cast_from(high) << 32)
 }

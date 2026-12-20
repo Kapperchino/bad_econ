@@ -17,11 +17,9 @@ bad_econ_domain.workspace = true
 bad_econ_agents.workspace = true
 bad_econ_world.workspace = true
 anyhow.workspace = true
-burn.workspace = true
 burn-wgpu.workspace = true
 bytemuck.workspace = true
 cubecl.workspace = true
-cubek.workspace = true
 
 [dev-dependencies]
 bad_econ_compute = { workspace = true, features = ["testing"] }

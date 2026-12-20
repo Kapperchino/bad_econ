@@ -1,107 +1,8 @@
-use super::super::routing::RouteWalk;
-use super::booking::{BookingQueue, BookingRecords};
-use super::compaction::Staging;
-use super::dispatch::ResourceIndex;
-use super::owners::ShareTotal;
-use super::*;
-use crate::railway::freight::owners::accrue_demand;
-use bad_econ_core::{system, system::Config};
-use bad_econ_world::host::{Books, Control};
-
-#[system(threads)]
-pub(super) fn snapshot_freight_budgets(
-    books: Books,
-    control: Control,
-    market: Config<FreightMarket>,
-    members: Members,
-) {
-    let settlement = FreightSettlement::open(books, control, market);
-    if settlement.enabled() {
-        BalanceSnapshot::new(&settlement).run(members.item);
-    }
-}
-
-#[system(threads)]
-pub(super) fn open_freight_bookings(
-    books: Books,
-    control: Control,
-    market: Config<FreightMarket>,
-    members: Members,
-) {
-    let settlement = FreightSettlement::open(books, control, market);
-    if settlement.enabled() {
-        Initialization::new(&settlement).run(members.item, &members);
-    }
-}
-
-#[system(threads)]
-pub(super) fn release_freight_capacity(
-    mut books: Books,
-    control: Control,
-    market: Config<FreightMarket>,
-    members: Members,
-) {
-    let mut settlement = FreightSettlement::open(books, control, market);
-    if settlement.enabled() {
-        Release::new(&settlement).run(members.item);
-    }
-    if comptime!(matches!(
-        (settlement.market.fusion, settlement.market.execution.wave()),
-        (DispatchFusion::Fused, Wave::Initial)
-    )) && members.item == 0
-    {
-        queue_bookings(
-            &mut settlement.market.progress,
-            &settlement.control.words,
-            members.width,
-            settlement.market.share_chunks,
-            comptime!(Execution::Buffered(Wave::Retry)),
-        );
-    }
-}
-
-#[system(threads)]
-pub(super) fn settle_freight_accounts(
-    mut books: Books,
-    control: Control,
-    market: Config<FreightMarket>,
-    members: Members,
-) {
-    let settlement = FreightSettlement::open(books, control, market);
-    if settlement.enabled() {
-        AccountSettlement::new(&settlement).run(members.item);
-    }
-}
-
-#[derive(CubeType)]
-pub struct WordBalance<'a> {
-    words: &'a mut [u32],
-    offset: usize,
-}
-
-#[cube]
-impl<'a> WordBalance<'a> {
-    pub(super) fn at(words: &'a mut [u32], offset: usize) -> Self {
-        WordBalance::<'a> { words, offset }
-    }
-
-    pub(super) fn load(&self) -> Ticks {
-        ticks(self.words[self.offset], self.words[self.offset + 1])
-    }
-
-    pub(super) fn store(&mut self, amount: Ticks) {
-        self.words[self.offset] = amount.extract(LOW_WORD);
-        self.words[self.offset + 1] = amount.extract(HIGH_WORD);
-    }
-
-    pub(super) fn accrue(&mut self, total: &ShareTotal, control: &mut [u32]) {
-        let sum = plus(self.load(), total.value);
-        self.store(sum.value);
-        if (total.overflow | u32::cast_from(!sum.faults.is_empty())) != 0 {
-            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
-        }
-    }
-}
+use super::{
+    super::routing::RouteWalk,
+    accounts::{purse, track},
+    *,
+};
 
 const TRACKED_REGIONS: u32 = 16;
 
@@ -113,7 +14,7 @@ enum FreightFit { Tracking = 0 => TRACKING, Denied = 1 => DENIED, Exhaustive = 2
 #[derive(CubeType)]
 pub struct CapacityRequest<'a> {
     config: &'a EconomyConfig,
-    resources: &'a [u32],
+    limits: &'a Limits,
     path: &'a FreightRoute,
     quantity: Ticks,
     sender: u32,
@@ -124,7 +25,7 @@ pub struct CapacityRequest<'a> {
 impl<'a> CapacityRequest<'a> {
     pub fn new(
         config: &'a EconomyConfig,
-        resources: &'a [u32],
+        limits: &'a Limits,
         path: &'a FreightRoute,
         quantity: Ticks,
         sender: u32,
@@ -132,7 +33,7 @@ impl<'a> CapacityRequest<'a> {
     ) -> Self {
         CapacityRequest::<'a> {
             config,
-            resources,
+            limits,
             path,
             quantity,
             sender,
@@ -140,17 +41,13 @@ impl<'a> CapacityRequest<'a> {
         }
     }
 
-    fn available(&self, resource: u32) -> Ticks {
-        load_tick_pair(
-            self.resources,
-            resource as usize * RESOURCE_WORDS,
-            comptime!(ResourceWords::BALANCE),
-        )
+    fn available(&self, limit: Ref<Limit>) -> Ticks {
+        self.limits.at(limit).available()
     }
 
     fn funded(&self, control: &mut [u32]) -> bool {
         !lt(
-            self.available(self.sender),
+            self.available(purse(self.sender)),
             positive(
                 times(self.quantity, self.path.fee).record(control),
                 self.deposit,
@@ -166,7 +63,7 @@ impl<'a> CapacityRequest<'a> {
             record = walk.next_region(&self.config.transport.rail);
         }
         while record < self.config.transport.rail.region_count && state == FreightFit::TRACKING {
-            let stock = self.available(self.config.actors + record);
+            let stock = self.available(track(self.config, record));
             state = select(
                 lt(stock, self.quantity),
                 FreightFit::DENIED,
@@ -221,7 +118,7 @@ impl<'a> CapacityRequest<'a> {
                 }
                 counts[slot as usize] += 1;
                 let required = times(self.quantity, counts[slot as usize]).record(control);
-                let stock = self.available(self.config.actors + record);
+                let stock = self.available(track(self.config, record));
                 state = select(
                     lt(stock, upper) && lt(stock, required),
                     FreightFit::DENIED,
@@ -282,7 +179,7 @@ impl<'a> CapacityRequest<'a> {
         let mut record = walk.next_region(&self.config.transport.rail);
         let upper = times(self.quantity, self.config.transport.rail.nodes).record(control);
         while record < self.config.transport.rail.region_count && allowed {
-            let stock = self.available(self.config.actors + record);
+            let stock = self.available(track(self.config, record));
             if lt(stock, upper) {
                 let required = times(
                     self.quantity,
@@ -294,387 +191,5 @@ impl<'a> CapacityRequest<'a> {
             record = walk.next_region(&self.config.transport.rail);
         }
         allowed
-    }
-}
-#[derive(CubeType)]
-pub struct ResourceTable {
-    resources: Box<[u32]>,
-}
-
-#[cube]
-impl ResourceTable {
-    pub(super) fn of(input: &FreightSettlement) -> ResourceTable {
-        ResourceTable {
-            resources: input.market.resources.clone(),
-        }
-    }
-
-    fn amount(&self, resource: u32, #[comptime] word: usize) -> Ticks {
-        load_tick_pair(&self.resources, resource as usize * RESOURCE_WORDS, word)
-    }
-
-    pub(super) fn budget(&self, resource: u32) -> Ticks {
-        self.amount(resource, ResourceWords::BALANCE)
-    }
-
-    fn consumed(&self, resource: u32) -> Ticks {
-        self.amount(resource, ResourceWords::CONSUMED)
-    }
-
-    pub(super) fn contested(&self, resource: u32) -> bool {
-        self.resources[resource as usize * RESOURCE_WORDS + ResourceWords::REQUEST_OVERFLOW] != 0
-            || lt(
-                self.budget(resource),
-                self.amount(resource, ResourceWords::REQUESTED),
-            )
-    }
-
-    pub fn claims(&self, resource: u32) -> u32 {
-        self.resources[resource as usize * RESOURCE_WORDS + ResourceWords::CLAIMS]
-    }
-
-    fn demand(&self, resource: u32) -> Ticks {
-        let base = resource as usize * RESOURCE_WORDS;
-        maximum(
-            claims::demand(
-                &self.resources,
-                base + ResourceWords::REQUESTED,
-                base + ResourceWords::REQUEST_OVERFLOW,
-            ),
-            claims::demand(
-                &self.resources,
-                base + ResourceWords::PREFERRED,
-                base + ResourceWords::PREFERRED_OVERFLOW,
-            ),
-        )
-    }
-
-    pub(super) fn reset(&mut self, resource: u32, resources: u32) {
-        if resource < resources {
-            for offset in ResourceWords::REQUESTED..RESOURCE_WORDS {
-                self.resources[resource as usize * RESOURCE_WORDS + offset] = 0;
-            }
-        }
-    }
-
-    pub(super) fn store_balance(&mut self, resource: u32, balance: Ticks) {
-        WordBalance::at(
-            &mut self.resources,
-            resource as usize * RESOURCE_WORDS + ResourceWords::BALANCE,
-        )
-        .store(balance);
-    }
-
-    pub(super) fn accrue_requested(&mut self, resource: u32, total: &ShareTotal) {
-        let base = resource as usize * RESOURCE_WORDS;
-        accrue_demand(
-            &mut self.resources,
-            base + ResourceWords::REQUESTED,
-            base + ResourceWords::REQUEST_OVERFLOW,
-            total,
-        );
-    }
-
-    pub(super) fn accrue_preferred(&mut self, resource: u32, total: &ShareTotal) {
-        let base = resource as usize * RESOURCE_WORDS;
-        accrue_demand(
-            &mut self.resources,
-            base + ResourceWords::PREFERRED,
-            base + ResourceWords::PREFERRED_OVERFLOW,
-            total,
-        );
-    }
-
-    pub(super) fn add_claims(&mut self, resource: u32, count: u32) {
-        let word = resource as usize * RESOURCE_WORDS + ResourceWords::CLAIMS;
-        let claims = self.resources[word];
-        self.resources[word] = claims + count;
-    }
-
-    pub(super) fn accrue_consumed(
-        &mut self,
-        resource: u32,
-        total: &ShareTotal,
-        control: &mut [u32],
-    ) {
-        WordBalance::at(
-            &mut self.resources,
-            resource as usize * RESOURCE_WORDS + ResourceWords::CONSUMED,
-        )
-        .accrue(total, control);
-    }
-
-    pub(super) fn fits(
-        &self,
-        config: &EconomyConfig,
-        path: &FreightRoute,
-        quantity: Ticks,
-        sender: u32,
-        deposit: Ticks,
-        control: &mut [u32],
-    ) -> bool {
-        CapacityRequest::new(config, &self.resources, path, quantity, sender, deposit).fits(control)
-    }
-}
-
-#[derive(CubeType)]
-pub struct AccountTable {
-    accounts: Box<[u32]>,
-}
-
-#[cube]
-impl AccountTable {
-    pub(super) fn of(input: &FreightSettlement) -> AccountTable {
-        AccountTable {
-            accounts: input.market.accounts.clone(),
-        }
-    }
-
-    pub(super) fn allowed(&self, buyer: u32) -> bool {
-        self.accounts[buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED] == 0
-    }
-
-    pub(super) fn allow(&mut self, buyer: u32) {
-        self.accounts[buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED] = 0;
-    }
-
-    pub(super) fn deny(&mut self, buyer: u32) {
-        self.accounts[buyer as usize * ACCOUNT_WORDS + AccountWords::DENIED] |= 1;
-    }
-
-    fn clear(&mut self, actor: u32) {
-        for field in 0..ACCOUNT_WORDS {
-            self.accounts[actor as usize * ACCOUNT_WORDS + field] = 0;
-        }
-    }
-
-    fn amount(&self, actor: u32, #[comptime] word: usize) -> Ticks {
-        load_tick_pair(&self.accounts, actor as usize * ACCOUNT_WORDS, word)
-    }
-
-    pub(super) fn accrue(
-        &mut self,
-        actor: u32,
-        #[comptime] word: usize,
-        total: &ShareTotal,
-        control: &mut [u32],
-    ) {
-        WordBalance::at(&mut self.accounts, actor as usize * ACCOUNT_WORDS + word)
-            .accrue(total, control);
-    }
-}
-
-#[derive(CubeType)]
-pub struct BalanceSnapshot<'a> {
-    config: &'a EconomyConfig,
-    state: Words,
-    progress: Box<[u32]>,
-    index: ResourceIndex<'a>,
-    resources: ResourceTable,
-}
-
-#[cube]
-impl<'a> BalanceSnapshot<'a> {
-    pub(super) fn new(input: &'a FreightSettlement) -> Self {
-        BalanceSnapshot::<'a> {
-            config: &input.books.config,
-            state: input.books.words.clone(),
-            progress: input.market.progress.clone(),
-            index: ResourceIndex::of(input),
-            resources: ResourceTable::of(input),
-        }
-    }
-
-    pub(super) fn run(&mut self, invocation: u32) {
-        let id = self.index.resource(invocation);
-        if invocation == 0 {
-            self.progress[comptime!(Wave::Initial.progress())] = 0;
-            self.progress[comptime!(Wave::Retry.progress())] = 0;
-        }
-        if id < self.config.actors {
-            self.resources.store_balance(
-                id,
-                Ledger::new(&self.state, self.config).value(Field::Cash, id),
-            );
-        }
-    }
-}
-
-#[derive(CubeType)]
-pub struct Initialization<'a> {
-    config: &'a EconomyConfig,
-    parameters: &'a FreightParameters,
-    control: Box<[u32]>,
-    state: Words,
-    index: ResourceIndex<'a>,
-    resources: ResourceTable,
-    accounts: AccountTable,
-    records: BookingRecords,
-    queue: BookingQueue,
-    staging: Staging,
-}
-
-#[cube]
-impl<'a> Initialization<'a> {
-    pub(super) fn new(input: &'a FreightSettlement) -> Self {
-        Initialization::<'a> {
-            config: &input.books.config,
-            parameters: &input.market.parameters,
-            control: input.control.words.clone(),
-            state: input.books.words.clone(),
-            index: ResourceIndex::of(input),
-            resources: ResourceTable::of(input),
-            accounts: AccountTable::of(input),
-            records: BookingRecords::of(input),
-            queue: BookingQueue::of(input),
-            staging: Staging::of(input),
-        }
-    }
-
-    pub(super) fn run(&mut self, invocation: u32, members: &Members) {
-        let id = self.index.resource(invocation);
-        let actors = self.config.actors;
-        let resources = actors + self.config.transport.rail.region_count;
-        self.resources.reset(id, resources);
-        if id < actors {
-            let cash = Ledger::new(&self.state, self.config).value(Field::Cash, id);
-            let available = minimum(cash, self.resources.budget(id));
-            self.resources.store_balance(id, available);
-            self.accounts.clear(id);
-        }
-        let queued = self.open_booking(invocation);
-        if id >= actors && id < resources {
-            let capacity = RegionalCapacity::new(&self.config.transport.rail, id - actors);
-            let stock = capacity.value(
-                &Ledger::new(&self.state, self.config),
-                comptime!(RailCapacityField::Available),
-            );
-            self.resources.store_balance(id, stock);
-        }
-        let limit = self.parameters.active(&self.control);
-        self.staging.count_queue(invocation, queued, limit, members);
-    }
-
-    fn open_booking(&mut self, invocation: u32) -> u32 {
-        let mut queued = max_word();
-        if invocation < self.parameters.active(&self.control) {
-            self.records.set_state(
-                self.queue.buyer(invocation),
-                Code::of(BookingState::Pending),
-            );
-            queued = invocation;
-        }
-        queued
-    }
-}
-
-#[derive(CubeType)]
-pub struct Release<'a> {
-    config: &'a EconomyConfig,
-    state: Words,
-    index: ResourceIndex<'a>,
-    resources: ResourceTable,
-}
-
-#[cube]
-impl<'a> Release<'a> {
-    pub(super) fn new(input: &'a FreightSettlement) -> Self {
-        Release::<'a> {
-            config: &input.books.config,
-            state: input.books.words.clone(),
-            index: ResourceIndex::of(input),
-            resources: ResourceTable::of(input),
-        }
-    }
-
-    pub(super) fn run(&mut self, invocation: u32) {
-        let id = self.index.resource(invocation);
-        let actors = self.config.actors;
-        let resources = actors + self.config.transport.rail.region_count;
-        if id < resources {
-            let available = self.resources.budget(id);
-            let used = self.resources.consumed(id);
-            self.resources.store_balance(id, minus(available, used));
-        }
-        if id >= actors && id < resources {
-            let region = id - actors;
-            let capacity = RegionalCapacity::new(&self.config.transport.rail, region);
-            let available = self.resources.budget(id);
-            let mut ledger = Ledger::new(&self.state, self.config);
-            capacity.set(
-                &mut ledger,
-                comptime!(RailCapacityField::Available),
-                available,
-            );
-            let level = capacity.level(&ledger);
-            let before = plus(available, self.resources.consumed(id)).value;
-            let used = minus(
-                times32(level, self.config.transport.rail.units_per_level),
-                before,
-            );
-            let wanted = claims::saturated_sum(used, self.resources.demand(id));
-            let previous = capacity.value(&ledger, comptime!(RailCapacityField::Demand));
-            capacity.set(
-                &mut ledger,
-                comptime!(RailCapacityField::Demand),
-                maximum(previous, wanted),
-            );
-        }
-        self.resources.reset(id, resources);
-    }
-}
-
-#[derive(CubeType)]
-pub struct AccountSettlement<'a> {
-    config: &'a EconomyConfig,
-    control: Box<[u32]>,
-    state: Words,
-    index: ResourceIndex<'a>,
-    accounts: AccountTable,
-}
-
-#[cube]
-impl<'a> AccountSettlement<'a> {
-    pub(super) fn new(input: &'a FreightSettlement) -> Self {
-        AccountSettlement::<'a> {
-            config: &input.books.config,
-            control: input.control.words.clone(),
-            state: input.books.words.clone(),
-            index: ResourceIndex::of(input),
-            accounts: AccountTable::of(input),
-        }
-    }
-
-    pub(super) fn run(&mut self, invocation: u32) {
-        let id = self.index.resource(invocation);
-        let mut ledger = Ledger::new(&self.state, self.config);
-        if id < self.config.actors {
-            let cost = self.accounts.amount(id, comptime!(AccountWords::COST));
-            let revenue = self.accounts.amount(id, comptime!(AccountWords::REVENUE));
-            let used = self.accounts.amount(id, comptime!(AccountWords::USED));
-            let sold = self.accounts.amount(id, comptime!(AccountWords::SOLD));
-            let cash = ledger.value(Field::Cash, id);
-            let refund = self.accounts.amount(id, comptime!(AccountWords::REFUND));
-            let cash = plus(
-                minus(cash, cost),
-                plus(revenue, refund).record(&mut self.control),
-            )
-            .record(&mut self.control);
-            ledger.set(Field::Cash, id, cash);
-            let freight =
-                plus(ledger.value(Field::OutboundFreight, id), cost).record(&mut self.control);
-            ledger.set(Field::OutboundFreight, id, minus(freight, refund));
-            ledger.increase(&mut self.control, Field::RailRevenue, id, revenue);
-            record_use(&mut ledger, &mut self.control, id, used);
-            let stock = ledger.value(Field::Railway, id);
-            ledger.set(Field::Railway, id, minus(stock, sold));
-            ledger.increase(&mut self.control, Field::Sales, id, sold);
-            if !equal(sold, zero()) {
-                let coal = good_word(Good::Coal);
-                let fuel = ledger.good_value(GoodAccount::Inventory, coal, id);
-                let burned = minimum(fuel_burned(self.config, sold), fuel);
-                ledger.use_input(&mut self.control, coal, id, fuel, burned);
-            }
-        }
     }
 }

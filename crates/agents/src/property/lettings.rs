@@ -1,22 +1,20 @@
-use super::landlords::{landlord_firm, rental_units};
+use super::landlords::rental_units;
 use crate::*;
 use anyhow::Result;
-use bad_econ_compute::{
-    gpu::random::mix,
-    parallel::scatter::{ScatterGroups, ScatterSlots},
-};
+use bad_econ_compute::gpu::random::mix;
 use bad_econ_core::{
-    operator::{Fare, Ladder, PriceOrder, Sharing, Supply, TradeBook, TradeRows, Want},
-    stream::{RecordLoad, StreamStore},
-    system,
-    system::{Clock, Config, RowId},
-    tally::{Post, Tally},
+    list::{List, Listed, Listing},
+    operator::{Fare, Ladder, PriceOrder, Sharing, Supply, Trade, TradeBook, TradeRows, Want},
+    parameters, system,
+    system::{Clock, Res, RowId},
+    table::Ref,
+    tally::{Columns, Fill, Post, Sheet, Sums, Tally},
 };
 use bad_econ_domain::{codes::word_codes, landlords::COMMUTE_LIMIT_MINUTES};
 use bad_econ_world::{
-    configuration::Configuration,
     host::{Books, Control, EconomyHost},
-    tables::{Actor, LaterActor},
+    tables::{Actor, Landlord, LandlordRow, Landlords, LaterActor},
+    towns::HomeTowns,
 };
 
 const TURN_BITS: u32 = 16;
@@ -32,113 +30,84 @@ word_codes! {
     }
 }
 
+struct Seekers;
+struct Vacancies;
+struct Trades;
+
+impl List for Seekers {
+    type Row = Want;
+}
+
+impl List for Vacancies {
+    type Row = Supply;
+}
+
+impl List for Trades {
+    type Row = Trade;
+}
+
+struct Kept;
+struct Booked;
+struct Released;
+
+impl Tally for Kept {
+    type By = LaterActor;
+}
+
+impl Tally for Booked {
+    type By = LaterActor;
+}
+
+impl Tally for Released {
+    type By = LaterActor;
+}
+
+struct Census;
+
+impl Sheet for Census {
+    const COLUMNS: usize = 2;
+}
+
+const HOUSED: u32 = 0;
+const UNHOUSED: u32 = 1;
+
+#[parameters]
+struct LettingTerms {
+    seed: u32,
+}
+
 pub fn let_homes(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
-    let config = host.config();
-    match config.rental_businesses {
+    match host.rows::<Landlord>() {
         0 => Ok(()),
-        _ => Lettings::new(host).run(host, seed),
+        _ => clear_homes(host, seed),
     }
 }
 
-fn landlord_keys(config: &Configuration) -> usize {
-    (config.actors - config.first_firm).max(1) as usize
-}
-
-struct Lettings {
-    actors: usize,
-    landlords: usize,
-    keys: usize,
-}
-
-impl Lettings {
-    fn new(host: &EconomyHost<'_>) -> Self {
-        let config = host.config();
-        Self {
-            actors: config.actors as usize,
-            landlords: config.rental_businesses as usize,
-            keys: landlord_keys(config),
-        }
+fn clear_homes(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
+    let device = host.device();
+    let config = host.config();
+    let day = host.play().tune(LettingTerms { seed });
+    day.run(keep_tenancies)
+        .run(list_seekers)
+        .run(list_vacancies);
+    let seekers = day.list::<Seekers>();
+    let cleared = Ladder {
+        levels: &config.towns.nationwide(),
+        want_bits: TURN_BITS,
+        supply_bits: TURN_BITS,
+        wants: Sharing::InTurn,
+        supplies: Sharing::InTurn,
+        prices: PriceOrder::CheapestFirst,
+        fare: Fare {
+            speed: config.commute_speed,
+            reach: commute_reach(config.commute_speed),
+        },
     }
-
-    fn run(&self, host: &EconomyHost<'_>, seed: u32) -> Result<()> {
-        let device = host.device();
-        let config = host.config();
-        let width = device.workgroup();
-        let tenancies = ScatterGroups::new(device, self.actors, self.keys);
-        host.dispatch(keep_tenancies, Tiling::whole(self.actors, width), {
-            TenureInputLaunch {
-                tenancies: tenancies.buffer.buffer_arg(),
-            }
-        });
-        let committed = tenancies.sums(device);
-        let seekers = StreamStore::new::<Want>(device, "seekers", self.actors, 0);
-        host.dispatch(list_seekers, Tiling::whole(self.actors, width), {
-            SeekerInputLaunch {
-                towns: config.towns.towns.buffer_arg(),
-                grid: config.towns.grid().launch(),
-                flags: seekers.flags().buffer_arg(),
-                records: seekers.records().buffer_arg(),
-                seed,
-            }
-        });
-        let vacancies = StreamStore::new::<Supply>(device, "vacancies", self.landlords, 0);
-        host.dispatch(
-            list_vacancies,
-            Tiling::whole(self.landlords, width),
-            VacancyInputLaunch {
-                committed: committed.buffer_arg(),
-                towns: config.towns.towns.buffer_arg(),
-                grid: config.towns.grid().launch(),
-                flags: vacancies.flags().buffer_arg(),
-                records: vacancies.records().buffer_arg(),
-                seed,
-            },
-        );
-        let cleared = Ladder {
-            levels: &config.towns.nationwide(),
-            want_bits: TURN_BITS,
-            supply_bits: TURN_BITS,
-            wants: Sharing::InTurn,
-            supplies: Sharing::InTurn,
-            prices: PriceOrder::CheapestFirst,
-            fare: Fare {
-                speed: config.commute_speed,
-                reach: commute_reach(config.commute_speed),
-            },
-        }
-        .run(device, &seekers, &[&vacancies])?;
-        let book = TradeBook::by_claim(device, cleared.trades.iter(), self.actors);
-        let (trades, trade_count) = match &book {
-            Some(book) => (book.trades.records(), book.trades.capacity as u32),
-            None => (device.empty(1), 0),
-        };
-        let bookings = ScatterGroups::new(device, self.actors, self.keys);
-        let releases = ScatterGroups::new(device, self.actors, self.keys);
-        let totals = ScatterGroups::new(device, self.actors, 1);
-        host.dispatch(book_lettings, Tiling::whole(self.actors, width), {
-            BookingInputLaunch {
-                trades: trades.buffer_arg(),
-                trade_count,
-                bookings: bookings.buffer.buffer_arg(),
-                releases: releases.buffer.buffer_arg(),
-                totals: totals.buffer.buffer_arg(),
-            }
-        });
-        let booked = bookings.sums(device);
-        let released = releases.sums(device);
-        let totals = totals.sums(device);
-        host.dispatch(
-            close_lettings,
-            Tiling::whole(self.landlords, width),
-            CloseInputLaunch {
-                committed: committed.buffer_arg(),
-                booked: booked.buffer_arg(),
-                released: released.buffer_arg(),
-                totals: totals.buffer_arg(),
-            },
-        );
-        Ok(())
-    }
+    .run(device, &seekers, &[&day.list::<Vacancies>()])?;
+    day.hand_over::<Trades>(TradeBook::listed(device, &cleared.trades, seekers.capacity))
+        .run(book_lettings)
+        .run(close_lettings);
+    Ok(())
 }
 
 fn commute_reach(speed: u32) -> u32 {
@@ -225,130 +194,88 @@ impl Tenancy {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct TenureInput {
-    tenancies: Words,
-}
-
-#[system(threads)]
-fn keep_tenancies(mut books: Books, mut input: Config<TenureInput>, members: Members) {
-    let row = members.item;
+#[system(over = Actor)]
+fn keep_tenancies(id: RowId, mut books: Books, mut kept: Post<Kept>) {
+    let row = id.row;
     let config = &books.config;
-    if row < config.actors {
-        let economy = EconomyView::of(&books);
-        let household = economy.actors.kind(row).is_household();
+    let economy = EconomyView::of(&books);
+    if economy.actors.kind(row).is_household() {
         let tenancy = Tenancy::kept(&books, &economy, row);
-        let slots = ScatterSlots::new(config.actors);
         let mut ledger = Ledger::new(&books.words, config);
-        if household {
-            ledger.set_number(Field::HousingAvailable, row, tenancy.kept);
-            ledger.set_number(Field::Landlord, row, tenancy.landlord);
-        }
-        if household && tenancy.kept > 0 {
-            slots.store(
-                &mut input.value.tenancies,
-                row,
+        ledger.set_number(Field::HousingAvailable, row, tenancy.kept);
+        ledger.set_number(Field::Landlord, row, tenancy.landlord);
+        if tenancy.kept > 0 {
+            kept.post(
                 landlord_key(config, tenancy.landlord - 1),
                 tenancy.kept,
                 0u32,
             );
-        } else {
-            slots.clear(&mut input.value.tenancies, row);
         }
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct SeekerInput {
-    towns: Words,
-    grid: SpatialGrid,
-    flags: Words,
-    records: Words,
-    seed: u32,
-}
-
-#[system(threads)]
-fn list_seekers(books: Books, mut input: Config<SeekerInput>, clock: Clock, members: Members) {
-    let row = members.item;
-    let config = &books.config;
-    if row < config.actors {
-        let economy = EconomyView::of(&books);
-        let tenancy = Tenancy::current(&economy.ledger, &economy, row);
-        let seeking = economy.actors.kind(row).is_household() && tenancy.need > tenancy.kept;
-        input.value.flags.set(row, u32::cast_from(seeking));
-        if seeking {
-            let site = job_site(&economy.ledger, row);
-            let x = books.actors.x(site);
-            let y = books.actors.y(site);
-            Want::store(
-                &mut input.value.records,
-                config.actors,
-                row,
-                Want {
-                    owner: row,
-                    home: input.value.towns.get(input.value.grid.cell_at(x, y)),
-                    node: 0u32,
-                    rank: turn(row, input.value.seed, clock.day()),
-                    access: 1u32,
-                    limit: comptime!(HIGHEST_RENT),
-                    rate: 0u32,
-                    x,
-                    y,
-                    amount: ticks(tenancy.need, 0),
-                    budget: rent_budget(&economy.ledger, row),
-                },
-            );
-        }
+#[system(over = Actor)]
+fn list_seekers(
+    id: RowId,
+    books: Books,
+    towns: Res<HomeTowns>,
+    terms: LettingTerms,
+    clock: Clock,
+    mut seekers: Listing<Seekers>,
+) {
+    let row = id.row;
+    let economy = EconomyView::of(&books);
+    let tenancy = Tenancy::current(&economy.ledger, &economy, row);
+    if economy.actors.kind(row).is_household() && tenancy.need > tenancy.kept {
+        let site = job_site(&economy.ledger, row);
+        seekers.list(Want {
+            owner: row,
+            home: towns.get().of(&books.actors, site),
+            node: 0u32,
+            rank: turn(row, terms.seed, clock.day()),
+            access: 1u32,
+            limit: comptime!(HIGHEST_RENT),
+            rate: 0u32,
+            x: books.actors.x(site),
+            y: books.actors.y(site),
+            amount: ticks(tenancy.need, 0),
+            budget: rent_budget(&economy.ledger, row),
+        });
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct VacancyInput {
-    committed: Words,
-    towns: Words,
-    grid: SpatialGrid,
-    flags: Words,
-    records: Words,
-    seed: u32,
-}
-
-#[system(threads)]
-fn list_vacancies(books: Books, mut input: Config<VacancyInput>, clock: Clock, members: Members) {
-    let group = members.item;
+#[system(over = Landlord)]
+fn list_vacancies(
+    landlord: LandlordRow,
+    books: Books,
+    towns: Res<HomeTowns>,
+    terms: LettingTerms,
+    clock: Clock,
+    kept: Sums<Kept>,
+    mut vacancies: Listing<Vacancies>,
+) {
     let config = &books.config;
-    if group < config.rental_businesses {
-        let ledger = Ledger::new(&books.words, config);
-        let firm = landlord_firm(config, group);
-        let supply = ledger
-            .good_value(GoodAccount::Inventory, good_word(Good::Housing), firm)
-            .extract(LOW_WORD);
-        let committed = input.value.committed.get(2 * landlord_key(config, firm));
-        let vacancy = supply - min(supply, committed);
-        let open = vacancy > 0
-            && ledger
-                .code::<EnterpriseState>(firm)
-                .is(EnterpriseState::Operating);
-        input.value.flags.set(group, u32::cast_from(open));
-        if open {
-            let x = books.actors.x(firm);
-            let y = books.actors.y(firm);
-            Supply::store(
-                &mut input.value.records,
-                config.rental_businesses,
-                group,
-                Supply {
-                    owner: group,
-                    kind: 0u32,
-                    home: input.value.towns.get(input.value.grid.cell_at(x, y)),
-                    node: 0u32,
-                    rank: turn(firm, input.value.seed, clock.day()),
-                    price: ledger.number(Field::Price, firm),
-                    x,
-                    y,
-                    amount: ticks(vacancy, 0),
-                },
-            );
-        }
+    let ledger = Ledger::new(&books.words, config);
+    let firm = landlord.firm().row();
+    let supply = ledger
+        .good_value(GoodAccount::Inventory, good_word(Good::Housing), firm)
+        .extract(LOW_WORD);
+    let vacancy = supply - min(supply, kept.first(landlord_key(config, firm)));
+    let operating = ledger
+        .code::<EnterpriseState>(firm)
+        .is(EnterpriseState::Operating);
+    if vacancy > 0 && operating {
+        vacancies.list(Supply {
+            owner: landlord.id().row(),
+            kind: 0u32,
+            home: towns.get().of(&books.actors, firm),
+            node: 0u32,
+            rank: turn(firm, terms.seed, clock.day()),
+            price: ledger.number(Field::Price, firm),
+            x: books.actors.x(firm),
+            y: books.actors.y(firm),
+            amount: ticks(vacancy, 0),
+        });
     }
 }
 
@@ -366,7 +293,7 @@ struct Choice {
 
 #[cube]
 impl Choice {
-    fn among(config: &EconomyConfig, trades: &TradeRows, household: u32, incumbent: u32) -> Choice {
+    fn among(landlords: &Landlords, trades: &TradeRows, household: u32, incumbent: u32) -> Choice {
         let first = trades.first(household);
         let last = trades.first(household + 1);
         let mut choice = Choice {
@@ -381,7 +308,8 @@ impl Choice {
         };
         for row in first..last {
             let trade = trades.trade(row);
-            let landlord = landlord_firm(config, trade.offer) + 1;
+            let offering = landlords.at(Ref::<Landlord>::new(trade.offer));
+            let landlord = offering.firm().row() + 1;
             let units = trade.amount.extract(LOW_WORD);
             let own = landlord == incumbent;
             let better = !own && units > choice.best.units;
@@ -454,113 +382,84 @@ impl Settled {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct BookingInput {
-    trades: Words,
-    trade_count: u32,
-    bookings: Words,
-    releases: Words,
-    totals: Words,
-}
-
-#[system(threads)]
-fn book_lettings(mut books: Books, mut input: Config<BookingInput>, members: Members) {
-    let row = members.item;
+#[system(over = Actor)]
+fn book_lettings(
+    id: RowId,
+    mut books: Books,
+    landlords: Landlords,
+    trades: Listed<Trades>,
+    mut booked: Post<Booked>,
+    mut released: Post<Released>,
+    mut census: Fill<Census>,
+) {
+    let row = id.row;
     let config = &books.config;
-    if row < config.actors {
-        let economy = EconomyView::of(&books);
-        let household = economy.actors.kind(row).is_household();
+    let economy = EconomyView::of(&books);
+    if economy.actors.kind(row).is_household() {
         let tenancy = Tenancy::current(&economy.ledger, &economy, row);
-        let trades = TradeRows::new(&input.value.trades, input.value.trade_count);
-        let choice = Choice::among(config, &trades, row, tenancy.landlord);
+        let choice = Choice::among(&landlords, &trades.trades(), row, tenancy.landlord);
         let settled = Settled::of(&choice, &tenancy);
-        let slots = ScatterSlots::new(config.actors);
         let mut ledger = Ledger::new(&books.words, config);
-        if household {
-            ledger.set_number(Field::HousingAvailable, row, settled.housed);
-            ledger.set_number(Field::Landlord, row, settled.landlord);
-            slots.store(
-                &mut input.value.totals,
-                row,
-                0u32,
-                settled.housed,
-                tenancy.need - min(tenancy.need, settled.housed),
-            );
-        } else {
-            slots.clear(&mut input.value.totals, row);
-        }
-        if household && settled.booked > 0 {
-            slots.store(
-                &mut input.value.bookings,
-                row,
+        ledger.set_number(Field::HousingAvailable, row, settled.housed);
+        ledger.set_number(Field::Landlord, row, settled.landlord);
+        census.fill(HOUSED, ticks(settled.housed, 0));
+        census.fill(
+            UNHOUSED,
+            ticks(tenancy.need - min(tenancy.need, settled.housed), 0),
+        );
+        if settled.booked > 0 {
+            booked.post(
                 landlord_key(config, settled.landlord - 1),
                 settled.booked,
                 0u32,
             );
-        } else {
-            slots.clear(&mut input.value.bookings, row);
         }
-        if household && settled.released > 0 {
-            slots.store(
-                &mut input.value.releases,
-                row,
+        if settled.released > 0 {
+            released.post(
                 landlord_key(config, tenancy.landlord - 1),
                 settled.released,
                 0u32,
             );
-        } else {
-            slots.clear(&mut input.value.releases, row);
         }
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct CloseInput {
-    committed: Words,
-    booked: Words,
-    released: Words,
-    totals: Words,
-}
-
-#[system(threads)]
+#[system(over = Landlord)]
 fn close_lettings(
+    landlord: LandlordRow,
     mut books: Books,
     mut control: Control,
-    input: Config<CloseInput>,
-    members: Members,
+    kept: Sums<Kept>,
+    booked: Sums<Booked>,
+    released: Sums<Released>,
+    census: Columns<Census>,
 ) {
-    let group = members.item;
     let config = &books.config;
-    if group < config.rental_businesses {
-        let mut ledger = Ledger::new(&books.words, config);
-        let firm = landlord_firm(config, group);
-        let key = 2 * landlord_key(config, firm);
-        let housing = good_word(Good::Housing);
-        let supply = ledger.good_value(GoodAccount::Inventory, housing, firm);
-        let held = input.value.committed.get(key) + input.value.booked.get(key);
-        let let_units = minimum(
-            ticks(held - min(held, input.value.released.get(key)), 0),
-            supply,
-        );
-        let full = !lt(let_units, supply) && !equal(let_units, zero());
-        let turned_away = select(
-            full,
-            CheckedTicks::ceiling_ratio(
-                ticks(input.value.totals.get(1u32), 0),
-                let_units.extract(LOW_WORD),
-                max(input.value.totals.get(0u32), 1),
-            )
-            .value,
-            zero(),
-        );
-        ledger.set(Field::Sales, firm, let_units);
-        ledger.set(
-            Field::Demand,
-            firm,
-            plus(let_units, turned_away).record(&mut control.words),
-        );
-        ledger.use_input(&mut control.words, housing, firm, supply, let_units);
-    }
+    let mut ledger = Ledger::new(&books.words, config);
+    let firm = landlord.firm().row();
+    let key = landlord_key(config, firm);
+    let housing = good_word(Good::Housing);
+    let supply = ledger.good_value(GoodAccount::Inventory, housing, firm);
+    let held = kept.first(key) + booked.first(key);
+    let let_units = minimum(ticks(held - min(held, released.first(key)), 0), supply);
+    let full = !lt(let_units, supply) && !equal(let_units, zero());
+    let turned_away = select(
+        full,
+        CheckedTicks::ceiling_ratio(
+            census.total(UNHOUSED),
+            let_units.extract(LOW_WORD),
+            max(census.total(HOUSED).extract(LOW_WORD), 1),
+        )
+        .value,
+        zero(),
+    );
+    ledger.set(Field::Sales, firm, let_units);
+    ledger.set(
+        Field::Demand,
+        firm,
+        plus(let_units, turned_away).record(&mut control.words),
+    );
+    ledger.use_input(&mut control.words, housing, firm, supply, let_units);
 }
 
 pub(super) struct Rents;
@@ -580,13 +479,12 @@ pub(super) fn gather_rents(id: RowId, mut books: Books, mut rents: Post<Rents>) 
     if economy.actors.kind(row).is_household() {
         let housed = ledger.number(Field::HousingAvailable, row);
         ledger.set_number(Field::HousingAvailable, row, min(housed, occupants));
-        if landlord > 0 {
-            rents.post(
-                landlord_key(config, landlord - 1),
-                ledger.number(Field::RentPending, row),
-                0u32,
-            );
-            ledger.set_number(Field::RentPending, row, 0);
-        }
+    }
+    if landlord > 0 {
+        rents.post_amount(
+            landlord_key(config, landlord - 1),
+            ledger.value(Field::RentPending, row),
+        );
+        ledger.set_number(Field::RentPending, row, 0);
     }
 }

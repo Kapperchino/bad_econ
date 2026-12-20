@@ -14,20 +14,22 @@ struct Candidate {
     row: usize,
 }
 
-pub struct LivingHouseholds {
+pub struct HouseholdIndex {
     width: u32,
-    columns: Vec<Vec<Household>>,
+    ends: Vec<usize>,
+    households: Vec<Household>,
 }
 
-impl LivingHouseholds {
-    pub fn new(actors: &ActorRows, living: impl Fn(usize) -> bool) -> Self {
-        let households = (0..actors.len())
-            .filter(|&row| actors.kind(row).is_household() && living(row))
-            .map(|row| Household {
-                position: actors.at(row).position,
-                row,
-            })
-            .collect::<Vec<_>>();
+impl HouseholdIndex {
+    pub fn new(actors: &ActorRows, rows: impl Iterator<Item = usize>) -> Self {
+        let mut households = Vec::with_capacity(actors.len());
+        households.extend(
+            rows.filter(|&row| actors.kind(row).is_household())
+                .map(|row| Household {
+                    position: actors.position(row),
+                    row,
+                }),
+        );
         let extent = households
             .iter()
             .map(|household| household.position.x.saturating_add(1))
@@ -35,34 +37,63 @@ impl LivingHouseholds {
             .unwrap_or(1);
         let strips = u32::try_from(households.len().isqrt().max(1)).unwrap_or(u32::MAX);
         let width = extent.div_ceil(strips).max(1);
-        let columns = households.into_iter().fold(
-            vec![Vec::new(); extent.div_ceil(width) as usize],
-            |mut columns, household| {
-                columns[(household.position.x / width) as usize].push(household);
-                columns
-            },
-        );
-        Self { width, columns }
+        let column = |household: &Household| (household.position.x / width) as usize;
+        let mut starts = vec![0; extent.div_ceil(width) as usize + 1];
+        households
+            .iter()
+            .for_each(|household| starts[column(household) + 1] += 1);
+        starts.iter_mut().fold(0, |past, start| {
+            *start += past;
+            *start
+        });
+        let mut placed = households.clone();
+        households.into_iter().for_each(|household| {
+            let next = &mut starts[column(&household)];
+            placed[*next] = household;
+            *next += 1;
+        });
+        starts.pop();
+        Self {
+            width,
+            ends: starts,
+            households: placed,
+        }
+    }
+
+    fn columns(&self) -> usize {
+        self.ends.len()
+    }
+
+    fn column(&self, column: usize) -> &[Household] {
+        let start = match column {
+            0 => 0,
+            _ => self.ends[column - 1],
+        };
+        &self.households[start..self.ends[column]]
     }
 
     pub fn nearest(
         &self,
         property: Option<&PropertyConfig>,
         origin: Position,
+        living: impl Fn(usize) -> bool,
     ) -> Result<Option<usize>> {
         let region = property
             .map(|property| property.region(origin).map(|region| property.at(region)))
             .transpose()?;
-        let inside =
-            region.and_then(|region| self.closest(origin, |position| region.contains(position)));
+        let inside = region.and_then(|region| {
+            self.closest(origin, |household| {
+                region.contains(household.position) && living(household.row)
+            })
+        });
         Ok(inside
-            .or_else(|| self.closest(origin, |_| true))
+            .or_else(|| self.closest(origin, |household| living(household.row)))
             .map(|candidate| candidate.row))
     }
 
-    fn closest(&self, origin: Position, admits: impl Fn(Position) -> bool) -> Option<Candidate> {
-        let home = ((origin.x / self.width) as usize).min(self.columns.len() - 1);
-        let right = self.sweep(home..self.columns.len(), origin, &admits, None);
+    fn closest(&self, origin: Position, admits: impl Fn(&Household) -> bool) -> Option<Candidate> {
+        let home = ((origin.x / self.width) as usize).min(self.columns() - 1);
+        let right = self.sweep(home..self.columns(), origin, &admits, None);
         self.sweep((0..home).rev(), origin, &admits, right)
     }
 
@@ -70,15 +101,15 @@ impl LivingHouseholds {
         &self,
         mut columns: impl Iterator<Item = usize>,
         origin: Position,
-        admits: &impl Fn(Position) -> bool,
+        admits: &impl Fn(&Household) -> bool,
         best: Option<Candidate>,
     ) -> Option<Candidate> {
         let outcome = columns.try_fold(best, |best, column| match best {
             Some(found) if self.gap(column, origin.x) > found.distance => ControlFlow::Break(best),
             _ => ControlFlow::Continue(
-                self.columns[column]
+                self.column(column)
                     .iter()
-                    .filter(|household| admits(household.position))
+                    .filter(|household| admits(household))
                     .map(|household| Candidate {
                         distance: origin.distance(household.position),
                         row: household.row,

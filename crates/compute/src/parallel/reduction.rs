@@ -9,11 +9,15 @@ use crate::{
         codes::Code,
         flags::{FaultFlags, KernelFaults},
         layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
+        strip::Strip,
         tiles::Words,
-        words::{Ticks, ticks},
+        words::{CheckedTicks, Ticks, narrowed, ticks},
     },
     system,
-    system::{AsBufferArg, Binding, Config, Members, Program},
+    system::{
+        AsBufferArg, BoundArgument, Chain, Config, ConfigId, FrameArg, Instance, Members,
+        ProgramHost,
+    },
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
@@ -130,45 +134,86 @@ const ROWS_EACH: u32 = 16;
 const CREW_ROWS: u32 = CREW * ROWS_EACH;
 const PARTIAL_WORDS: usize = 2 * TICK_WORDS;
 
-pub fn sum_tick_columns(
-    device: &Device,
-    rows: &CubeTensor,
-    shape: [usize; 2],
-    control: &CubeTensor,
-) -> CubeTensor {
-    let [count, columns] = shape;
-    let crews = count.div_ceil(CREW_ROWS as usize).max(1);
-    let partials = device.empty(crews * columns * PARTIAL_WORDS);
-    let totals = device.empty(columns * TICK_WORDS);
-    Program::over(device, 1)
-        .crews(add_rows, |_| crews)
-        .crew(total_columns)
-        .build()
-        .run(
-            device,
-            &[Binding::of::<ColumnInput>(|| ColumnInputLaunch {
-                rows: rows.buffer_arg(),
-                partials: partials.buffer_arg(),
-                totals: totals.buffer_arg(),
-                control: control.buffer_arg(),
-                count: count as u32,
-                crews: crews as u32,
-                columns: columns as u32,
-            })],
-        );
-    totals
+#[derive(Clone, Copy)]
+pub struct TickRows<'a> {
+    pub words: &'a CubeTensor,
+    pub rows: usize,
+    pub columns: usize,
 }
 
-#[derive(CubeType, CubeLaunch)]
+struct Audited<'a> {
+    device: &'a Device,
+    control: &'a CubeTensor,
+}
+
+impl ProgramHost for Audited<'_> {
+    fn device(&self) -> &Device {
+        self.device
+    }
+
+    fn host(&self, _casts: &[system::Cast], launch: impl FnOnce(Vec<BoundArgument>)) {
+        launch(vec![ConfigId::argument::<FaultWords>(FaultWordsLaunch {
+            words: self.control.buffer_arg(),
+        })]);
+    }
+}
+
+impl TickRows<'_> {
+    fn crews(&self) -> usize {
+        self.rows.div_ceil(CREW_ROWS as usize).max(1)
+    }
+
+    pub fn sums(self, device: &Device, control: &CubeTensor) -> CubeTensor {
+        Self::summed(device, &[self], control).part(0)
+    }
+
+    pub fn summed(device: &Device, tables: &[Self], control: &CubeTensor) -> Strip {
+        let partials = tables
+            .iter()
+            .map(|table| table.crews() * table.columns * PARTIAL_WORDS);
+        let partials = Strip::new(device, partials).parts();
+        let totals = Strip::new(
+            device,
+            tables.iter().map(|table| table.columns * TICK_WORDS),
+        );
+        Chain::on(&Audited { device, control })
+            .crews(add_rows)
+            .crews(total_columns)
+            .launch(
+                tables
+                    .iter()
+                    .zip(partials.iter().zip(totals.parts()))
+                    .map(|(table, (partials, totals))| table.summing(partials, &totals)),
+            );
+        totals
+    }
+
+    fn summing(&self, partials: &CubeTensor, totals: &CubeTensor) -> Instance {
+        Instance::counting([self.crews(), 1]).with::<ColumnInput>(ColumnInputLaunch {
+            rows: self.words.buffer_arg(),
+            partials: partials.buffer_arg(),
+            totals: totals.buffer_arg(),
+            count: self.rows as u32,
+            crews: self.crews() as u32,
+            columns: self.columns as u32,
+        })
+    }
+}
+
+#[derive(CubeType, CubeLaunch, FrameArg)]
 struct ColumnInput {
     rows: Words,
     partials: Words,
     totals: Words,
-    control: Box<[u32]>,
     count: u32,
     crews: u32,
     #[cube(comptime)]
     columns: u32,
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct FaultWords {
+    words: Box<[u32]>,
 }
 
 #[derive(CubeType)]
@@ -240,7 +285,7 @@ fn add_rows(input: Config<ColumnInput>, members: Members) {
 }
 
 #[system(threads)]
-fn total_columns(input: Config<ColumnInput>, members: Members) {
+fn total_columns(input: Config<ColumnInput>, mut control: Config<FaultWords>, members: Members) {
     let mut input = input.value;
     let columns = comptime!(input.columns);
     let mut halves = ColumnHalves::none(columns);
@@ -274,7 +319,7 @@ fn total_columns(input: Config<ColumnInput>, members: Members) {
         }
     }
     if members.unit == 0 {
-        faults.record(&mut input.control);
+        faults.record(&mut control.value.words);
     }
 }
 
@@ -322,29 +367,46 @@ pub fn checked_sum(a: u64, b: u64, control: &mut [u32]) -> u64 {
     sum
 }
 
-#[cube]
-pub fn combine_metrics(a: u64, b: u64, operation: Code<Reduction>, control: &mut [u32]) -> u64 {
-    let mut faults = KernelFaults::none();
-    let total = combine_metric(a, b, operation, &mut faults);
-    faults.record(control);
-    total
+#[derive(CubeType, Clone, Copy)]
+pub struct Folded {
+    total: u64,
+    operation: Code<Reduction>,
+    faults: KernelFaults,
 }
 
 #[cube]
-pub fn reduce_metric(
-    total: u64,
-    operation: Code<Reduction>,
-    control: &mut [u32],
-    members: &Members,
-) -> u64 {
-    let mut tree = MetricTree {
-        values: WorkgroupTree::lanes::<u64>(total, members),
-        operation,
-        faults: KernelFaults::none(),
-    };
-    WorkgroupTree::reduce::<MetricTree>(&mut tree, members);
-    tree.faults.record(control);
-    tree.values[0usize]
+impl Folded {
+    pub fn none(operation: Code<Reduction>) -> Folded {
+        Folded {
+            total: select(operation.is(Reduction::Minimum), u64::MAX, 0u64),
+            operation,
+            faults: KernelFaults::none(),
+        }
+    }
+
+    pub fn add(&mut self, amount: u64) {
+        self.total = combine_metric(self.total, amount, self.operation, &mut self.faults);
+    }
+
+    pub fn checked(&self) -> CheckedTicks {
+        CheckedTicks {
+            value: narrowed(self.total),
+            faults: self.faults,
+        }
+    }
+
+    pub fn across(&self, members: &Members) -> CheckedTicks {
+        let mut tree = MetricTree {
+            values: WorkgroupTree::lanes::<u64>(self.total, members),
+            operation: self.operation,
+            faults: self.faults,
+        };
+        WorkgroupTree::reduce::<MetricTree>(&mut tree, members);
+        CheckedTicks {
+            value: narrowed(tree.values[0usize]),
+            faults: tree.faults,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -524,6 +586,19 @@ mod tests {
             .collect()
     }
 
+    fn amounts(rows: usize, columns: usize) -> Vec<u64> {
+        (0..(rows * columns) as u64)
+            .map(|at| at.wrapping_mul(2_654_435_761) % (1 << 40))
+            .collect()
+    }
+
+    fn column_sums(amounts: &[u64], columns: usize) -> Vec<u32> {
+        let sums = (0..columns)
+            .map(|column| amounts.iter().skip(column).step_by(columns).sum())
+            .collect::<Vec<u64>>();
+        split_words(&sums)
+    }
+
     #[test]
     fn tick_columns_sum_every_row_on_gpu() -> Result<()> {
         use crate::gpu::control::ControlBuffer;
@@ -532,20 +607,60 @@ mod tests {
         [[1, 1], [255, 3], [4096, 8], [4097, 8], [70_000, 5]]
             .into_iter()
             .try_for_each(|[rows, columns]| {
-                let values = (0..(rows * columns) as u64)
-                    .map(|at| at.wrapping_mul(2_654_435_761) % (1 << 40))
-                    .collect::<Vec<_>>();
-                let expected = (0..columns)
-                    .map(|column| values.iter().skip(column).step_by(columns).sum())
-                    .collect::<Vec<u64>>();
-                let table = device.tensor(&split_words(&values));
-                let sums = sum_tick_columns(&device, &table, [rows, columns], control.tensor());
+                let amounts = amounts(rows, columns);
+                let words = &device.tensor(&split_words(&amounts));
+                let sums = TickRows {
+                    words,
+                    rows,
+                    columns,
+                }
+                .sums(&device, control.tensor());
                 assert_eq!(
                     device.read(&sums)?,
-                    split_words(&expected),
+                    column_sums(&amounts, columns),
                     "{rows} rows of {columns}"
                 );
                 Ok::<_, anyhow::Error>(())
+            })?;
+        assert!(control.read(&device)?.fault_flags()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn several_tables_are_summed_in_one_go_on_gpu() -> Result<()> {
+        use crate::gpu::{control::ControlBuffer, profiling::Metering};
+        let device = crate::testing::device(64)?;
+        let control = ControlBuffer::new(&device);
+        [([3, 250, 1], 1), ([3, 70_000, 4097], 2)]
+            .into_iter()
+            .try_for_each(|(rows, launches)| {
+                const COLUMNS: usize = 2;
+                let amounts = rows.map(|rows| amounts(rows, COLUMNS));
+                let strip = Strip::new(&device, amounts.iter().map(|amounts| amounts.len() * 2));
+                device.write(&strip.words, &split_words(&amounts.concat()));
+                let parts = strip.parts();
+                let tables = parts
+                    .iter()
+                    .zip(rows)
+                    .map(|(words, rows)| TickRows {
+                        words,
+                        rows,
+                        columns: COLUMNS,
+                    })
+                    .collect::<Vec<_>>();
+                device.meter.start(Metering::Launches);
+                let sums = TickRows::summed(&device, &tables, control.tensor()).parts();
+                let costs = device.meter.costs();
+                let launched = costs.values().map(|cost| cost.launches).sum::<u64>();
+                assert_eq!(launched, launches, "{rows:?}");
+                sums.iter().zip(&amounts).try_for_each(|(sums, amounts)| {
+                    assert_eq!(
+                        device.read(sums)?,
+                        column_sums(amounts, COLUMNS),
+                        "{rows:?}"
+                    );
+                    Ok::<_, anyhow::Error>(())
+                })
             })?;
         assert!(control.read(&device)?.fault_flags()?.is_empty());
         Ok(())
@@ -556,8 +671,13 @@ mod tests {
         use crate::gpu::control::ControlBuffer;
         let device = crate::testing::device(64)?;
         let control = ControlBuffer::new(&device);
-        let table = device.tensor(&split_words(&[u64::from(u32::MAX), u64::MAX, 1, 1]));
-        let sums = sum_tick_columns(&device, &table, [2, 2], control.tensor());
+        let words = &device.tensor(&split_words(&[u64::from(u32::MAX), u64::MAX, 1, 1]));
+        let sums = TickRows {
+            words,
+            rows: 2,
+            columns: 2,
+        }
+        .sums(&device, control.tensor());
         assert_eq!(device.read(&sums)?, split_words(&[1 << 32, 0]));
         assert_eq!(
             control.read(&device)?.fault_flags()?,

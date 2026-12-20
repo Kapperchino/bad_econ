@@ -1,3 +1,3 @@
 pub mod audit;
+pub mod inspection;
 pub mod observation;
-pub(crate) mod summary;

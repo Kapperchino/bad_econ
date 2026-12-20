@@ -13,7 +13,20 @@ pub enum Keys {
 
 pub enum Arithmetic {
     Checked,
+    Wide,
     Plain,
+    None,
+}
+
+impl Arithmetic {
+    fn of(value: &Type) -> Self {
+        match type_name(value).as_str() {
+            "Ticks" => Self::Checked,
+            "u64" => Self::Wide,
+            "u32" | "i32" | "f32" | "Vec2" | "Vec3" => Self::Plain,
+            _ => Self::None,
+        }
+    }
 }
 
 pub struct ColumnField {
@@ -26,6 +39,7 @@ pub struct ColumnField {
     pub arithmetic: Arithmetic,
     pub opening: Opening,
     pub identity: Identity,
+    pub sight: Option<Expr>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -143,10 +157,7 @@ impl ColumnField {
         refused.map_or(Ok(()), |reason| {
             Err(syn::Error::new(field.ty.span(), reason))
         })?;
-        let arithmetic = match type_name(&value).as_str() {
-            "Ticks" => Arithmetic::Checked,
-            _ => Arithmetic::Plain,
-        };
+        let arithmetic = Arithmetic::of(&value);
         let opening = match field
             .attrs
             .iter()
@@ -170,7 +181,9 @@ impl ColumnField {
                 "an identity is one Ticks per row",
             )),
         }?;
+        let sight = attribute::<Expr>(&field.attrs, "sight")?;
         Ok(Self {
+            sight,
             identity,
             name,
             value,
@@ -227,9 +240,22 @@ impl ColumnField {
         let name = &self.name;
         let value = &self.value;
         let label = name.to_string();
+        let sighted = self.sight.as_ref().map_or_else(
+            || quote!(),
+            |reach| {
+                quote! {
+                    impl ::bad_econ_core::near::Sighted for #name {
+                        const SIGHT: ::bad_econ_core::near::Sight =
+                            ::bad_econ_core::near::Sight::new(#reach);
+                    }
+                }
+            },
+        );
         quote! {
             #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
             pub struct #name;
+
+            #sighted
 
             impl ::bad_econ_core::table::ColumnMarker for #name {
                 type Table = #table;
@@ -255,6 +281,14 @@ impl ColumnField {
             Identity::Assigned => quote!(.identity()),
             Identity::None => quote!(),
         };
+        let sight = self.sight.as_ref().map_or_else(
+            || quote!(),
+            |_| {
+                quote! {
+                    .sight(<#module::#name as ::bad_econ_core::near::Sighted>::SIGHT)
+                }
+            },
+        );
         let link = match (link_target(&self.value), &self.removal) {
             (None, _) => quote!(None),
             (Some(target), removal) => {
@@ -283,6 +317,7 @@ impl ColumnField {
             #(.policy::<#policies>())*
             #opening
             #identity
+            #sight
         }
     }
 
@@ -341,44 +376,68 @@ impl ColumnField {
         let index = self.key_index(&marker);
         let id = quote!(comptime!(<#marker as ::bad_econ_core::table::ColumnMarker>::ID));
         let setter = format_ident!("set_{name}");
+        let adder = format_ident!("add_{name}");
+        let subtracter = format_ident!("sub_{name}");
         let taker = format_ident!("take_{name}");
-        let checked = match self.arithmetic {
-            Arithmetic::Plain => quote!(),
-            Arithmetic::Checked => {
-                let adder = format_ident!("add_{name}");
-                let subtracter = format_ident!("sub_{name}");
-                let underflow = &self.underflow;
-                quote! {
-                    pub fn #adder(&mut self, #parameters amount: #value)
-                    where
-                        A: ::bad_econ_core::table::Writes<#marker>,
-                    {
-                        let key = #index;
-                        self.cells.add(#id, key, amount);
-                    }
+        let ticks = |narrow: TokenStream, native: TokenStream| {
+            let underflow = &self.underflow;
+            quote! {
+                pub fn #adder(&mut self, #parameters amount: #value)
+                where
+                    A: ::bad_econ_core::table::Writes<#marker>,
+                {
+                    let key = #index;
+                    self.cells.add(#id, key, #narrow);
+                }
 
-                    pub fn #subtracter(&mut self, #parameters amount: #value)
-                    where
-                        A: ::bad_econ_core::table::Writes<#marker>,
-                    {
-                        let key = #index;
-                        self.cells.subtract(
-                            #id,
-                            key,
-                            amount,
-                            comptime!(::bad_econ_core::fault::FaultId::of::<#underflow>()),
-                        );
-                    }
+                pub fn #subtracter(&mut self, #parameters amount: #value)
+                where
+                    A: ::bad_econ_core::table::Writes<#marker>,
+                {
+                    let key = #index;
+                    self.cells.subtract(
+                        #id,
+                        key,
+                        #narrow,
+                        comptime!(::bad_econ_core::fault::FaultId::of::<#underflow>()),
+                    );
+                }
 
-                    pub fn #taker(&mut self, #parameters) -> #value
-                    where
-                        A: ::bad_econ_core::table::Writes<#marker>,
-                    {
-                        let key = #index;
-                        self.cells.take(#id, key)
-                    }
+                pub fn #taker(&mut self, #parameters) -> #value
+                where
+                    A: ::bad_econ_core::table::Writes<#marker>,
+                {
+                    let key = #index;
+                    #native
                 }
             }
+        };
+        let checked = match self.arithmetic {
+            Arithmetic::None => quote!(),
+            Arithmetic::Checked => ticks(quote!(amount), quote!(self.cells.take(#id, key))),
+            Arithmetic::Wide => ticks(
+                quote!(::bad_econ_core::table::narrowed(amount)),
+                quote!(::bad_econ_core::table::native(self.cells.take(#id, key))),
+            ),
+            Arithmetic::Plain => quote! {
+                pub fn #adder(&mut self, #parameters amount: #value)
+                where
+                    A: ::bad_econ_core::table::Writes<#marker>,
+                {
+                    let key = #index;
+                    let held = self.cells.get::<#value>(#id, key);
+                    self.cells.set::<#value>(#id, key, held + amount);
+                }
+
+                pub fn #subtracter(&mut self, #parameters amount: #value)
+                where
+                    A: ::bad_econ_core::table::Writes<#marker>,
+                {
+                    let key = #index;
+                    let held = self.cells.get::<#value>(#id, key);
+                    self.cells.set::<#value>(#id, key, held - amount);
+                }
+            },
         };
         quote! {
             pub fn #setter(&mut self, #parameters value: #value)
@@ -403,7 +462,21 @@ impl ColumnField {
             Keys::One(_) => (quote!(key: usize,), quote!([key, 0])),
             Keys::Two(..) => (quote!(outer: usize, inner: usize,), quote!([outer, inner])),
         };
+        let filler = format_ident!("fill_{name}");
+        let filled = match &self.keys {
+            Keys::Single => quote! {
+                pub fn #filler(
+                    &mut self,
+                    values: impl IntoIterator<Item = <#value as ::bad_econ_core::table::Column>::Host>,
+                ) {
+                    self.cells.fill::<#marker>(values);
+                }
+            },
+            Keys::One(_) | Keys::Two(..) => quote!(),
+        };
         quote! {
+            #filled
+
             pub fn #name(&self, row: usize, #parameters) -> <#value as ::bad_econ_core::table::Column>::Host {
                 self.cells.get::<#marker>(row, #keys)
             }

@@ -27,6 +27,7 @@ bad_econ_markets = { path = "crates/markets" }
 bad_econ_research = { path = "crates/research" }
 bad_econ_simulation = { path = "crates/simulation" }
 bad_econ_viewer = { path = "crates/viewer" }
+bad_econ_words = { path = "crates/words" }
 bad_econ_world = { path = "crates/world" }
 accesskit = "0.24"
 anyhow = "1"

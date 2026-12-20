@@ -121,6 +121,11 @@ pub fn native(value: Ticks) -> u64 {
 }
 
 #[cube]
+pub fn narrowed(value: u64) -> Ticks {
+    ticks(u32::cast_from(value), u32::cast_from(value >> 32))
+}
+
+#[cube]
 pub fn divide(a: Ticks, b: u32) -> Ticks {
     match b {
         0 => ticks(u32::MAX, u32::MAX),
@@ -331,11 +336,7 @@ mod tests {
         system::{Config, Members, Tiling, dispatch},
     };
     use anyhow::Result;
-    use bad_econ_domain::{
-        Identity,
-        arithmetic::{DrawKey, DrawPurpose, DrawSubject},
-        ledger::TickLayout,
-    };
+    use bad_econ_words::ticks::TickLayout;
 
     word_layout!(
         #[derive(Debug)]
@@ -413,16 +414,10 @@ mod tests {
         }
     }
 
-    fn drawn(seed: u64, actor: u64) -> u64 {
-        DrawKey {
-            seed,
-            day: 0,
-            phase: 0,
-            subject: DrawSubject::Actor(Identity(actor)),
-            purpose: DrawPurpose::ActorPosition,
-            index: 0,
-        }
-        .draw()
+    fn drawn(seed: u64, index: u64) -> u64 {
+        let mixed = (seed << 32 | index).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let folded = (mixed ^ mixed >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        folded ^ folded >> 27
     }
 
     fn check(device: &Device, fixed_divisor: Option<u32>) -> Result<()> {

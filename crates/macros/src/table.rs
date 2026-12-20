@@ -95,7 +95,7 @@ fn row_view(
     let setters = columns.iter().map(|column| column.setters(&module));
     quote! {
         #[derive(::cubecl::prelude::CubeType)]
-        #visibility struct #row<A: 'static> {
+        #visibility struct #row<A: 'static = ::bad_econ_core::table::Traced> {
             cells: ::bad_econ_core::table::Cells,
             #[cube(comptime)]
             access: ::std::marker::PhantomData<A>,
@@ -125,6 +125,11 @@ fn row_view(
         impl<A: 'static> ::bad_econ_core::system::SystemParam for #row<A> {
             const TABLES: &'static [&'static str] =
                 &[<#table as ::bad_econ_core::table::TableName>::NAME];
+            const VIEW: ::bad_econ_compute::system::View = ::bad_econ_compute::system::View::Own;
+
+            fn stand_ins() -> ::bad_econ_compute::system::StandIns {
+                ::bad_econ_core::table::TableInput::stand_ins::<#table>()
+            }
 
             fn fetch(unit: &::bad_econ_core::system::Unit<'_>) -> Self::ExpandType {
                 #row::<A>::__expand_of(unit.scope, ::bad_econ_core::table::CellsExpand::own::<#table>(unit))
@@ -164,7 +169,7 @@ fn views(
         #row_view
 
         #[derive(::cubecl::prelude::CubeType)]
-        #visibility struct #view<A: 'static> {
+        #visibility struct #view<A: 'static = ::bad_econ_core::table::Traced> {
             cells: ::bad_econ_core::table::Cells,
             #[cube(comptime)]
             access: ::std::marker::PhantomData<A>,
@@ -191,9 +196,10 @@ fn views(
         };
 
         #[derive(::cubecl::prelude::CubeType)]
-        #visibility struct #rows<A: 'static> {
+        #visibility struct #rows<A: 'static = ::bad_econ_core::table::Traced> {
             cells: ::bad_econ_core::table::Cells,
             count: u32,
+            lattice: ::bad_econ_core::table::Lattice,
             #[cube(comptime)]
             access: ::std::marker::PhantomData<A>,
         }
@@ -205,10 +211,15 @@ fn views(
             #[::cubecl::prelude::cube]
             #[allow(dead_code)]
             impl<A: 'static> #rows<A> {
-                pub fn of(cells: ::bad_econ_core::table::Cells, count: u32) -> #rows<A> {
+                pub fn of(
+                    cells: ::bad_econ_core::table::Cells,
+                    count: u32,
+                    lattice: ::bad_econ_core::table::Lattice,
+                ) -> #rows<A> {
                     #rows::<A> {
                         cells,
                         count,
+                        lattice,
                         access: comptime!(::std::marker::PhantomData),
                     }
                 }
@@ -219,6 +230,49 @@ fn views(
 
                 pub fn at(&self, id: ::bad_econ_core::table::Ref<#name>) -> #view<A> {
                     #view::<A>::of(self.cells.at_row(id.row()))
+                }
+
+                pub fn x(&self, id: ::bad_econ_core::table::Ref<#name>) -> u32 {
+                    self.lattice.x(id.row())
+                }
+
+                pub fn y(&self, id: ::bad_econ_core::table::Ref<#name>) -> u32 {
+                    self.lattice.y(id.row())
+                }
+
+                pub fn cell(&self, x: u32, y: u32) -> ::bad_econ_core::table::Ref<#name> {
+                    ::bad_econ_core::table::Ref::<#name>::new(self.lattice.cell(x, y))
+                }
+
+                pub fn beside(
+                    &self,
+                    id: ::bad_econ_core::table::Ref<#name>,
+                    right: i32,
+                    down: i32,
+                ) -> ::bad_econ_core::table::Ref<#name> {
+                    ::bad_econ_core::table::Ref::<#name>::new(
+                        self.lattice.beside(id.row(), right, down),
+                    )
+                }
+
+                pub fn adjacent(
+                    &self,
+                    id: ::bad_econ_core::table::Ref<#name>,
+                ) -> ::bad_econ_core::table::Surrounding<#name> {
+                    self.lattice.surrounding::<#name>(
+                        id.row(),
+                        comptime!(::bad_econ_core::table::Reaching::Edges),
+                    )
+                }
+
+                pub fn around(
+                    &self,
+                    id: ::bad_econ_core::table::Ref<#name>,
+                ) -> ::bad_econ_core::table::Surrounding<#name> {
+                    self.lattice.surrounding::<#name>(
+                        id.row(),
+                        comptime!(::bad_econ_core::table::Reaching::EdgesAndCorners),
+                    )
                 }
 
                 pub fn claim(&self, id: ::bad_econ_core::table::Unique<#name>) -> #row<A> {
@@ -233,11 +287,16 @@ fn views(
             const TABLES: &'static [&'static str] =
                 &[<#name as ::bad_econ_core::table::TableName>::NAME];
 
+            fn stand_ins() -> ::bad_econ_compute::system::StandIns {
+                ::bad_econ_core::table::TableInput::stand_ins::<#name>()
+            }
+
             fn fetch(unit: &::bad_econ_core::system::Unit<'_>) -> Self::ExpandType {
                 #rows::<A>::__expand_of(
                     unit.scope,
                     ::bad_econ_core::table::CellsExpand::every::<#name>(unit),
                     ::bad_econ_core::table::TableInputExpand::count::<#name>(unit),
+                    ::bad_econ_core::table::TableInputExpand::lattice::<#name>(unit),
                 )
             }
         }
@@ -291,6 +350,7 @@ fn expand_table(item: &ItemStruct, growth: Growth, relation: TokenStream) -> Res
     let module = snake(name);
     let percent = growth.percent;
     let table: Type = parse_quote!(#name);
+    let mirror = format_ident!("{name}Mirror");
     let markers = markers(visibility, &module, &table, &label, &columns);
     let schemas = columns.iter().map(|column| column.schema(&module));
     let views = views(visibility, name, &table, &columns);
@@ -305,6 +365,8 @@ fn expand_table(item: &ItemStruct, growth: Growth, relation: TokenStream) -> Res
         }
 
         impl ::bad_econ_core::table::Table for #name {
+            type Mirror = #mirror;
+
             fn schema() -> ::bad_econ_core::table::TableSchema {
                 ::bad_econ_core::table::TableSchema {
                     name: #label,

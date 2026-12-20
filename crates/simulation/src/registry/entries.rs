@@ -1,14 +1,12 @@
 use super::growth::StateStride;
 use super::request::{Request, RequestWord};
-use super::staging::{Selection, StagedRows, Transfer, transfer};
+use super::staging::{StagedRows, accounts};
 use super::*;
-use bad_econ_compute::storage::layout::{TICK_WORDS, encode};
-use bad_econ_compute::system::Members;
-use bad_econ_compute::system::Tiling;
-use bad_econ_core::{
-    system,
-    system::{Config, dispatch},
+use bad_econ_compute::{
+    parallel::columns::{Places, patch_words},
+    storage::layout::TICK_WORDS,
 };
+use bad_econ_core::operator::RowCopy;
 use bad_econ_domain::{
     BASE_FIELDS, NextIdentity, Row,
     enterprise::{CommercialNetworks, EnterpriseModel},
@@ -73,19 +71,32 @@ pub(crate) struct EntryGrowth {
 }
 
 impl EntryGrowth {
+    #[cfg(test)]
     pub fn new(
         scenario: &Scenario,
         metadata: &State,
         migrations: &MigrationRegistry,
         requests: &[PendingRecord],
     ) -> Result<Option<Self>> {
+        Self::over(scenario, metadata, migrations, requests, |additions| {
+            metadata.actors.clone_for_growth(additions)
+        })
+    }
+
+    pub fn over(
+        scenario: &Scenario,
+        metadata: &State,
+        migrations: &MigrationRegistry,
+        requests: &[PendingRecord],
+        rows: impl FnOnce(usize) -> ActorRows,
+    ) -> Result<Option<Self>> {
         match EntryRequests::new(scenario, metadata.actors.len(), requests) {
-            Some(requests) => Ok(RegistryPlan::new(
+            Some(requests) => Ok(RegistryPlan::over(
                 scenario,
                 metadata,
                 migrations,
                 &requests.transitions,
-                requests.entries.len(),
+                || rows(requests.entries.len()),
             )?
             .map(|plan| Self { requests, plan })),
             None => Ok(None),
@@ -97,8 +108,9 @@ pub(crate) struct EntryBatch {
     pub metadata: State,
     pub formations: Vec<HouseholdFormation>,
     pub brokers: Vec<u32>,
-    pub selection: Selection,
-    values: CubeTensor,
+    pub changed: CubeTensor,
+    rows: Vec<u32>,
+    values: Vec<u64>,
 }
 
 impl EntryBatch {
@@ -128,8 +140,10 @@ impl EntryBatch {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let staged = StagedRows::new(device, shape, &selected, &[], "entry staging")?;
-        let gathered = staged.read_entry(device, state)?;
+        let gathered = StagedRows::new(source, &selected, &[], "entry staging")?
+            .request(device)
+            .read(device)?
+            .values();
         let owner_row = |record: &PendingRecord| {
             selected
                 .binary_search(&(record.actor as usize))
@@ -227,7 +241,7 @@ impl EntryBatch {
                 (before + offset + 1) as u64,
             );
         }
-        let indices = patches
+        let rows = patches
             .iter()
             .map(|&index| global_actor(index) as u32)
             .collect::<Vec<_>>();
@@ -253,91 +267,47 @@ impl EntryBatch {
                 .collect(),
             metadata: grown,
             formations,
-            selection: Selection::new(device, &indices, &[]),
-            values: device.tensor(bytemuck::cast_slice(&encode(&values))),
+            changed: device.tensor(&rows),
+            rows,
+            values,
         })
     }
 
-    pub(super) fn grow(
-        &self,
-        device: &Device,
-        previous: &CubeTensor,
-        shape: LedgerShape,
-        stride: StateStride,
-    ) -> CubeTensor {
-        let target = shape.with_stride(stride.rows());
+    pub(super) fn grow(&self, source: RegistrySource<'_>, stride: StateStride) -> CubeTensor {
         let grown = match stride {
-            StateStride::Retained(_) => previous.clone(),
-            StateStride::Grown(_) => StateGrowth {
-                previous,
-                source: shape,
-                target,
-            }
-            .launch(device),
+            StateStride::Retained(_) => source.state.clone(),
+            StateStride::Grown(rows) => widened(source, rows),
         };
-        transfer(
-            device,
-            &self.values,
+        let ledger = LedgerTables::of(
             &grown,
-            &self.selection,
-            target,
-            Transfer::Scatter,
+            source.shape.with_stride(stride.rows()),
+            self.metadata.actors.len(),
         );
+        let patches = accounts(&ledger.actors, self.rows.clone())
+            .written(&self.values)
+            .collect::<Vec<_>>();
+        patch_words(source.device, &grown, &patches);
         grown
     }
 }
 
-struct StateGrowth<'a> {
-    previous: &'a CubeTensor,
-    source: LedgerShape,
-    target: LedgerShape,
-}
-
-impl StateGrowth<'_> {
-    fn launch(&self, device: &Device) -> CubeTensor {
-        let grown = device.state_buffer(self.target.words());
-        dispatch(
-            device,
-            grow_fields,
-            Tiling::over(self.target.stride, device.workgroup()),
-            GrowFieldsInputLaunch {
-                source: self.previous.buffer_arg(),
-                target: grown.buffer_arg(),
-                before: self.source.launch(),
-                after: self.target.launch(),
-                fields: self.target.fields as u32,
-            },
-        );
-        grown
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct GrowFieldsInput {
-    source: Words,
-    target: Words,
-    before: StoredShape,
-    after: StoredShape,
-    fields: u32,
-}
-
-#[system(threads)]
-fn grow_fields(input: Config<GrowFieldsInput>, members: Members) {
-    let mut input = input.value;
-    let source = input.source;
-    let mut target = input.target;
-    let row = members.item;
-    if row < input.after.stride {
-        let retained = row < input.before.stride;
-        for field in 0..input.fields {
-            let held = input
-                .before
-                .logical(field)
-                .load(&source, select(retained, row, 0u32));
-            input
-                .after
-                .logical(field)
-                .store(&mut target, row, select(retained, held, zero()));
-        }
-    }
+fn widened(source: RegistrySource<'_>, stride: usize) -> CubeTensor {
+    let shape = source.shape.with_stride(stride);
+    let grown = source.device.state_buffer(shape.words());
+    let held = source.ledger();
+    let wider = LedgerTables::of(&grown, shape, stride);
+    [(&held.actors, &wider.actors), (&held.firms, &wider.firms)]
+        .into_iter()
+        .for_each(|(source_table, target)| {
+            RowCopy {
+                source: source_table,
+                target,
+                rows: target.stride,
+                places: Places::Padded {
+                    held: source_table.rows,
+                },
+            }
+            .run(source.device);
+        });
+    grown
 }

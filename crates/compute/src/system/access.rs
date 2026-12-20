@@ -32,6 +32,75 @@ impl IndexId {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SurveyKind {
+    Nearby,
+    Overall,
+    Census(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Survey {
+    pub column: ColumnId,
+    pub kind: SurveyKind,
+}
+
+impl Survey {
+    pub fn label(&self) -> String {
+        format!(
+            "{}::{} {:?}",
+            self.column.table, self.column.name, self.kind
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum GiftKind {
+    Word,
+    Wide,
+    Signed,
+    Flag,
+    Decimal,
+}
+
+impl GiftKind {
+    pub fn limbs(self, words: u32) -> u32 {
+        match self {
+            Self::Flag => 1,
+            Self::Word | Self::Wide | Self::Signed => 2,
+            Self::Decimal => 3 * words,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Settling {
+    Sum(GiftKind),
+    Winner { claimant: &'static str },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Gift {
+    pub column: ColumnId,
+    pub settling: Settling,
+}
+
+impl Gift {
+    pub fn label(&self) -> String {
+        format!(
+            "{}::{} {:?}",
+            self.column.table, self.column.name, self.settling
+        )
+    }
+
+    pub fn touch(&self) -> Touch {
+        Touch {
+            column: self.column,
+            reach: Reach::Any,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KeyCount {
     Fixed(u32),
@@ -71,6 +140,15 @@ pub enum Reach {
     Any,
 }
 
+impl Reach {
+    pub fn widened(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Own, Self::Own) => Self::Own,
+            _ => Self::Any,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AccessScope {
     #[default]
@@ -88,15 +166,23 @@ pub enum Grasp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Typed,
+    Own,
     Raw,
 }
 
 impl View {
     pub fn scope(self, grasp: Grasp) -> AccessScope {
         match (self, grasp) {
-            (Self::Typed, _) => AccessScope::Listed,
+            (Self::Typed | Self::Own, _) => AccessScope::Listed,
             (Self::Raw, Grasp::Shared) => AccessScope::Reads,
             (Self::Raw, Grasp::Mutable) => AccessScope::Everything,
+        }
+    }
+
+    pub fn untraced(self, grasp: Grasp) -> AccessScope {
+        match (self, grasp) {
+            (Self::Own | Self::Raw, Grasp::Shared) => AccessScope::Reads,
+            (Self::Typed, _) | (_, Grasp::Mutable) => AccessScope::Everything,
         }
     }
 }
@@ -112,6 +198,8 @@ pub enum Gathering {
     ByKey(&'static str),
     Running,
     Columns(usize),
+    List { words: usize },
+    Many { words: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -123,20 +211,21 @@ pub struct TallyId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TallyUse {
     Posts(TallyId),
+    PostsEach { tally: TallyId, list: &'static str },
     Reads(TallyId),
 }
 
 impl TallyUse {
     pub fn posted(self) -> Option<TallyId> {
         match self {
-            Self::Posts(id) => Some(id),
+            Self::Posts(id) | Self::PostsEach { tally: id, .. } => Some(id),
             Self::Reads(_) => None,
         }
     }
 
     pub fn read(self) -> Option<TallyId> {
         match self {
-            Self::Posts(_) => None,
+            Self::Posts(_) | Self::PostsEach { .. } => None,
             Self::Reads(id) => Some(id),
         }
     }

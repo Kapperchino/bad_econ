@@ -1,4 +1,5 @@
 use super::*;
+use bad_econ_core::table::narrowed;
 use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::railway::FUEL_UNITS;
 use bad_econ_world::firms::Workday;
@@ -36,6 +37,21 @@ impl TrackTally {
             levels: 0u32,
             next: 0u32,
         }
+    }
+
+    fn survey(ledger: &Ledger<'_>, company: u32, built: u32) -> TrackTally {
+        let network = &ledger.config.transport.rail;
+        let mut tally = TrackTally::new();
+        let tracks = rail_network::owned_segments(network, company);
+        for slot in tracks.start..tracks.end {
+            tally.add_track(network, slot, built);
+        }
+        let owned = rail_network::owned_regions(network, company);
+        for slot in owned.start..owned.end {
+            tally
+                .add_level(RegionalCapacity::new(network, network.regions.get(slot)).level(ledger));
+        }
+        tally
     }
 
     fn add_track(&mut self, network: &RailNetwork, slot: u32, built: u32) {
@@ -192,222 +208,208 @@ fn maintain(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32, units: u32,
     }
 }
 
+#[derive(CubeType)]
+struct TrackWork {
+    built: u32,
+    upkept: u32,
+    maintained: bool,
+}
+
+#[cube]
+impl TrackWork {
+    fn carry_out(
+        economy: &mut EconomyView<'_>,
+        control: &mut [u32],
+        firm: u32,
+        tally: &TrackTally,
+        cycle: u32,
+    ) -> TrackWork {
+        let built = economy.ledger.number(Field::RailBuilt, firm);
+        let active = economy
+            .ledger
+            .code::<EnterpriseState>(firm)
+            .is(EnterpriseState::Operating);
+        let workers =
+            economy.ledger.number(Field::Plan, firm) - economy.ledger.number(Field::Slots, firm);
+        let day = Workday::of(&economy.ledger, firm);
+        let crew = day.days_of(ticks(workers, 0)).extract(LOW_WORD);
+        let upkeep_crew = ceildiv(
+            built,
+            comptime!(bad_econ_domain::railway::SEGMENTS_PER_CREW),
+        );
+        let maintained = active
+            && crew >= max(upkeep_crew, 1)
+            && supplied(
+                &economy.ledger,
+                firm,
+                tally.units,
+                MaterialPlan::Maintenance,
+            );
+        let reach = upkeep_reach(&economy.ledger, firm, tally.units + tally.levels);
+        let upkept = select(maintained, max(reach, tally.units) - tally.units, 0);
+        if maintained {
+            maintain(
+                &mut economy.ledger,
+                control,
+                firm,
+                tally.units + upkept,
+                (cycle + firm % comptime!(MaterialPlan::Maintenance.track_units()))
+                    % comptime!(MaterialPlan::Maintenance.track_units()),
+            );
+        }
+        let build = maintained
+            && crew > upkeep_crew
+            && tally.next > 0
+            && supplied(
+                &economy.ledger,
+                firm,
+                tally.next,
+                MaterialPlan::Construction,
+            );
+        if build {
+            construct(&mut economy.ledger, control, firm, tally.next);
+        }
+        let rail_crews = select(maintained, upkeep_crew, 0) + u32::cast_from(build);
+        economy.ledger.set_number(
+            Field::CrewMinutes,
+            firm,
+            workers * day.shift - rail_crews * day.batch(),
+        );
+        TrackWork {
+            built: built + u32::cast_from(build),
+            upkept,
+            maintained,
+        }
+    }
+}
+
+#[cube]
+fn affordable_upgrades(ledger: &Ledger<'_>, firm: u32) -> u32 {
+    let network = &ledger.config.transport.rail;
+    let mut affordable = ticks(network.region_count, 0);
+    for index in 0..MATERIALS {
+        affordable = minimum(
+            affordable,
+            divide(
+                ledger.good_value(GoodAccount::Inventory, material(index), firm),
+                rail_network::material_units(network, MaterialPlan::Construction, index),
+            ),
+        );
+    }
+    affordable.extract(LOW_WORD)
+}
+
+#[derive(CubeType)]
+struct TrackService {
+    built: u32,
+    maintained: bool,
+    expanding: bool,
+    upkeep: u32,
+    budget: u32,
+    fuel: u32,
+    upgrades: u32,
+    capacity: u64,
+    operating: u64,
+}
+
+#[cube]
+impl TrackService {
+    fn run(&mut self, ledger: &mut Ledger<'_>, company: u32) {
+        let network = &ledger.config.transport.rail;
+        let owned = rail_network::owned_regions(network, company);
+        for slot in owned.start..owned.end {
+            self.serve(ledger, network.regions.get(slot));
+        }
+    }
+
+    fn serve(&mut self, ledger: &mut Ledger<'_>, region: u32) {
+        let network = &ledger.config.transport.rail;
+        let track = RegionalCapacity::new(network, region);
+        let standing = track.level(&*ledger);
+        let laid = u32::cast_from(
+            rail_network::region(network, region, RegionRecord::FIRST_SEGMENT) < self.built,
+        );
+        let level = max(standing, laid);
+        let demand = track.value(&*ledger, comptime!(RailCapacityField::Demand));
+        let extra = max(standing, 1) - 1;
+        let upkept = min(extra, self.upkeep);
+        self.upkeep -= upkept;
+        let wanted =
+            u32::cast_from(self.expanding && rail_network::upgrade_wanted(network, level, demand));
+        let upgraded = min(wanted, self.budget);
+        self.budget -= upgraded;
+        self.upgrades += upgraded;
+        let level = level + upgraded;
+        let served = select(level > 0, 1 + upkept + upgraded, 0) * network.units_per_level;
+        let available = min(select(self.maintained, served, 0), self.fuel);
+        self.fuel -= available;
+        track.set(ledger, comptime!(RailCapacityField::Level), ticks(level, 0));
+        track.set(
+            ledger,
+            comptime!(RailCapacityField::Available),
+            ticks(available, 0),
+        );
+        self.capacity += u64::cast_from(level * network.units_per_level);
+        self.operating += u64::cast_from(available);
+    }
+}
+
 #[cube]
 pub fn infrastructure(
     economy: &mut EconomyView<'_>,
     control: &mut [u32],
-    members: &Members,
+    company: u32,
     cycle: u32,
 ) {
     let config = economy.ledger.config;
-    let company = members.group;
-    if company < config.transport.rail.company_count {
-        let firm = rail_network::company(&config.transport.rail, company, CompanyRecord::FIRM);
-        let built = economy.ledger.number(Field::RailBuilt, firm);
-        let mut tally = TrackTally::new();
-        let tracks = rail_network::owned_segments(&config.transport.rail, company);
-        let mut slot = tracks.start + members.unit;
-        while slot < tracks.end {
-            tally.add_track(&config.transport.rail, slot, built);
-            slot += members.width;
-        }
-        let owned = rail_network::owned_regions(&config.transport.rail, company);
-        let mut slot = owned.start + members.unit;
-        while slot < owned.end {
-            let capacity = RegionalCapacity::new(
-                &config.transport.rail,
-                config.transport.rail.regions.get(slot),
-            );
-            tally.add_level(capacity.level(&economy.ledger));
-            slot += members.width;
-        }
-        let track = parallel::reduce::<u32>(tally.units, comptime!(Reduction::Sum), members);
-        let levels = parallel::reduce::<u32>(tally.levels, comptime!(Reduction::Sum), members);
-        let next = parallel::reduce::<u32>(tally.next, comptime!(Reduction::Sum), members);
-        let mut built_count = Shared::<u32>::new();
-        let mut service = Shared::<u32>::new();
-        let mut budget = Shared::<u32>::new();
-        let mut kept = Shared::<u32>::new();
-        let mut fueled = Shared::<u32>::new();
-        if members.unit == 0 {
-            let active = economy
-                .ledger
-                .code::<EnterpriseState>(firm)
-                .is(EnterpriseState::Operating);
-            let workers = economy.ledger.number(Field::Plan, firm)
-                - economy.ledger.number(Field::Slots, firm);
-            let day = Workday::of(&economy.ledger, firm);
-            let crew = day.days_of(ticks(workers, 0)).extract(LOW_WORD);
-            let upkeep_crew = ceildiv(
-                built,
-                comptime!(bad_econ_domain::railway::SEGMENTS_PER_CREW),
-            );
-            let maintained = active
-                && crew >= max(upkeep_crew, 1)
-                && supplied(&economy.ledger, firm, track, MaterialPlan::Maintenance);
-            let reach = upkeep_reach(&economy.ledger, firm, track + levels);
-            let upkept = select(maintained, max(reach, track) - track, 0);
-            if maintained {
-                maintain(
-                    &mut economy.ledger,
-                    control,
-                    firm,
-                    track + upkept,
-                    (cycle + firm % comptime!(MaterialPlan::Maintenance.track_units()))
-                        % comptime!(MaterialPlan::Maintenance.track_units()),
-                );
-            }
-            *kept = upkept;
-            let build = maintained
-                && crew > upkeep_crew
-                && next > 0
-                && supplied(&economy.ledger, firm, next, MaterialPlan::Construction);
-            if build {
-                construct(&mut economy.ledger, control, firm, next);
-            }
-            *fueled = fuel_reach(
-                config,
-                economy
-                    .ledger
-                    .good_value(GoodAccount::Inventory, good_word(Good::Coal), firm),
-            );
-            let rail_crews = select(maintained, upkeep_crew, 0) + u32::cast_from(build);
-            economy.ledger.set_number(
-                Field::CrewMinutes,
-                firm,
-                workers * day.shift - rail_crews * day.batch(),
-            );
-            *built_count = built + u32::cast_from(build);
-            *service = u32::cast_from(maintained);
-            let mut affordable = ticks(config.transport.rail.region_count, 0);
-            for index in 0..MATERIALS {
-                affordable = minimum(
-                    affordable,
-                    divide(
-                        economy
-                            .ledger
-                            .good_value(GoodAccount::Inventory, material(index), firm),
-                        rail_network::material_units(
-                            &config.transport.rail,
-                            MaterialPlan::Construction,
-                            index,
-                        ),
-                    ),
-                );
-            }
-            *budget = affordable.extract(LOW_WORD);
-            economy
-                .ledger
-                .set_number(Field::RailBuilt, firm, *built_count);
-            economy.ledger.set_number(
-                Field::RailOperating,
-                firm,
-                select(maintained, *built_count, 0),
-            );
-            let expired = economy.ledger.value(Field::Railway, firm);
-            record_use(&mut economy.ledger, control, firm, expired);
-        }
-        sync_storage();
-        let expanding = crate::firms::expands(&*economy, firm);
-        let maintained = *service != 0;
-        let mut upkeep = *kept;
-        let mut fuel = *fueled;
-        let complete = upkeep == levels;
-        let mut remaining = *budget;
-        let mut upgrades = 0u32;
-        let mut capacity = 0u64;
-        let mut operating = 0u64;
-        let mut cursor = 0u32;
-        while cursor < config.transport.rail.region_count {
-            let region = cursor + members.unit;
-            let mut own = false;
-            let mut level = 0u32;
-            let mut extra = 0u32;
-            let mut requested = 0u32;
-            if region < config.transport.rail.region_count {
-                own = rail_network::region(&config.transport.rail, region, RegionRecord::COMPANY)
-                    == company;
-                if own {
-                    let region_capacity = RegionalCapacity::new(&config.transport.rail, region);
-                    level = max(
-                        region_capacity.level(&economy.ledger),
-                        u32::cast_from(
-                            rail_network::region(
-                                &config.transport.rail,
-                                region,
-                                RegionRecord::FIRST_SEGMENT,
-                            ) < *built_count,
-                        ),
-                    );
-                    let demand = region_capacity
-                        .value(&economy.ledger, comptime!(RailCapacityField::Demand));
-                    extra = max(region_capacity.level(&economy.ledger), 1) - 1;
-                    requested = u32::cast_from(
-                        maintained
-                            && complete
-                            && expanding
-                            && rail_network::upgrade_wanted(&config.transport.rail, level, demand),
-                    );
-                }
-            }
-            let held = parallel::prefix_sum::<u32>(extra, members);
-            let preceding = held.inclusive - extra;
-            let upkept = min(extra, max(upkeep, preceding) - preceding);
-            upkeep -= min(upkeep, held.total);
-            let prefix = parallel::prefix_sum::<u32>(requested, members);
-            let upgraded = u32::cast_from(requested > 0 && prefix.inclusive <= remaining);
-            level += upgraded;
-            let applied = min(remaining, prefix.total);
-            remaining -= applied;
-            upgrades += applied;
-            let served =
-                select(level > 0, 1 + upkept + upgraded, 0) * config.transport.rail.units_per_level;
-            let offered = select(maintained, served, 0);
-            let lit = parallel::prefix_sum::<u32>(offered, members);
-            let earlier = lit.inclusive - offered;
-            let available = min(offered, max(fuel, earlier) - earlier);
-            fuel -= min(fuel, lit.total);
-            if own {
-                let region_capacity = RegionalCapacity::new(&config.transport.rail, region);
-                let units = level * config.transport.rail.units_per_level;
-                region_capacity.set(
-                    &mut economy.ledger,
-                    comptime!(RailCapacityField::Level),
-                    ticks(level, 0),
-                );
-                region_capacity.set(
-                    &mut economy.ledger,
-                    comptime!(RailCapacityField::Available),
-                    ticks(available, 0),
-                );
-                capacity += u64::cast_from(units);
-                operating += u64::cast_from(available);
-            }
-            cursor += members.width;
-        }
-        let total = parallel::sum_wide(capacity, members);
-        let served = parallel::sum_wide(operating, members);
-        if members.unit == 0 {
-            construct(&mut economy.ledger, control, firm, upgrades);
-            let capacity = ticks(
-                u32::cast_from(total.value),
-                u32::cast_from(total.value >> 32),
-            );
-            let production = ticks(
-                u32::cast_from(served.value),
-                u32::cast_from(served.value >> 32),
-            );
-            economy.ledger.set(Field::RailCapacity, firm, capacity);
-            economy.ledger.set(Field::Railway, firm, production);
-            economy
-                .ledger
-                .increase(control, Field::Produced, firm, production);
-            economy
-                .ledger
-                .increase(control, Field::UnscaledProduced, firm, production);
-            economy.ledger.set_number(Field::RailRevenue, firm, 0);
-        }
-    }
+    let firm = rail_network::company(&config.transport.rail, company, CompanyRecord::FIRM);
+    let built = economy.ledger.number(Field::RailBuilt, firm);
+    let tally = TrackTally::survey(&economy.ledger, company, built);
+    let work = TrackWork::carry_out(economy, control, firm, &tally, cycle);
+    let fuel = fuel_reach(
+        config,
+        economy
+            .ledger
+            .good_value(GoodAccount::Inventory, good_word(Good::Coal), firm),
+    );
+    let budget = affordable_upgrades(&economy.ledger, firm);
+    economy
+        .ledger
+        .set_number(Field::RailBuilt, firm, work.built);
+    economy.ledger.set_number(
+        Field::RailOperating,
+        firm,
+        select(work.maintained, work.built, 0),
+    );
+    let expired = economy.ledger.value(Field::Railway, firm);
+    record_use(&mut economy.ledger, control, firm, expired);
+    let mut service = TrackService {
+        built: work.built,
+        maintained: work.maintained,
+        expanding: work.maintained
+            && work.upkept == tally.levels
+            && crate::firms::expands(&*economy, firm),
+        upkeep: work.upkept,
+        budget,
+        fuel,
+        upgrades: 0u32,
+        capacity: 0u64,
+        operating: 0u64,
+    };
+    service.run(&mut economy.ledger, company);
+    construct(&mut economy.ledger, control, firm, service.upgrades);
+    let production = narrowed(service.operating);
+    economy
+        .ledger
+        .set(Field::RailCapacity, firm, narrowed(service.capacity));
+    economy.ledger.set(Field::Railway, firm, production);
+    economy
+        .ledger
+        .increase(control, Field::Produced, firm, production);
+    economy
+        .ledger
+        .increase(control, Field::UnscaledProduced, firm, production);
+    economy.ledger.set_number(Field::RailRevenue, firm, 0);
 }
 
 #[cube]
@@ -479,23 +481,20 @@ pub fn demand(economy: &mut EconomyView<'_>, firm: u32, good: u32) -> Ticks {
 }
 
 #[cube]
-pub fn dormant_demand(ledger: &mut Ledger<'_>, members: &Members) {
+pub fn dormant_demand(ledger: &mut Ledger<'_>, region: u32) {
     let config = ledger.config;
-    let region = members.item;
-    if region < config.transport.rail.region_count {
-        let capacity = RegionalCapacity::new(&config.transport.rail, region);
-        let units = times32(
-            capacity.level(&*ledger),
-            config.transport.rail.units_per_level,
-        );
-        let available = capacity.value(&*ledger, comptime!(RailCapacityField::Available));
-        let demand = capacity.value(&*ledger, comptime!(RailCapacityField::Demand));
-        capacity.set(
-            ledger,
-            comptime!(RailCapacityField::Demand),
-            maximum(demand, minus(units, available)),
-        );
-    }
+    let capacity = RegionalCapacity::new(&config.transport.rail, region);
+    let units = times32(
+        capacity.level(&*ledger),
+        config.transport.rail.units_per_level,
+    );
+    let available = capacity.value(&*ledger, comptime!(RailCapacityField::Available));
+    let demand = capacity.value(&*ledger, comptime!(RailCapacityField::Demand));
+    capacity.set(
+        ledger,
+        comptime!(RailCapacityField::Demand),
+        maximum(demand, minus(units, available)),
+    );
 }
 
 #[cube]
@@ -511,27 +510,24 @@ pub fn record_use(ledger: &mut Ledger<'_>, control: &mut [u32], actor: u32, unit
 }
 
 #[cube]
-pub fn close(ledger: &mut Ledger<'_>, control: &mut [u32], members: &Members) {
+pub fn close(ledger: &mut Ledger<'_>, control: &mut [u32], company: u32) {
     let config = ledger.config;
-    let company = members.item;
-    if company < config.transport.rail.company_count {
-        let firm = rail_network::company(&config.transport.rail, company, CompanyRecord::FIRM);
-        if ledger
-            .code::<EnterpriseState>(firm)
-            .at_least(EnterpriseState::Liquidating)
-        {
-            let expired = ledger.value(Field::Railway, firm);
-            record_use(ledger, control, firm, expired);
-            ledger.set_number(Field::Railway, firm, 0);
-            ledger.set_number(Field::RailOperating, firm, 0);
-            let owned = rail_network::owned_regions(&config.transport.rail, company);
-            for slot in owned.start..owned.end {
-                let capacity = RegionalCapacity::new(
-                    &config.transport.rail,
-                    config.transport.rail.regions.get(slot),
-                );
-                capacity.set(ledger, comptime!(RailCapacityField::Available), zero());
-            }
+    let firm = rail_network::company(&config.transport.rail, company, CompanyRecord::FIRM);
+    if ledger
+        .code::<EnterpriseState>(firm)
+        .at_least(EnterpriseState::Liquidating)
+    {
+        let expired = ledger.value(Field::Railway, firm);
+        record_use(ledger, control, firm, expired);
+        ledger.set_number(Field::Railway, firm, 0);
+        ledger.set_number(Field::RailOperating, firm, 0);
+        let owned = rail_network::owned_regions(&config.transport.rail, company);
+        for slot in owned.start..owned.end {
+            let capacity = RegionalCapacity::new(
+                &config.transport.rail,
+                config.transport.rail.regions.get(slot),
+            );
+            capacity.set(ledger, comptime!(RailCapacityField::Available), zero());
         }
     }
 }

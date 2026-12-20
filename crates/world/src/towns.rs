@@ -1,11 +1,16 @@
-use crate::spatial::SpatialGrid;
+use crate::{spatial::SpatialGrid, state::ActorTable};
 use bad_econ_compute::{
     Device,
-    storage::segments::{Member, Segmented},
+    storage::{
+        segments::{Member, Segmented},
+        tiles::Words,
+    },
+    system::{AsBufferArg, FrameArg, Resource},
 };
 use bad_econ_core::operator::{Level, Places};
 use bad_econ_domain::{ActorRows, OccupiedGround, Position, State};
 use burn_wgpu::CubeTensor;
+use cubecl::prelude::*;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -371,7 +376,35 @@ pub struct TownIndex {
     pub markets: Vec<Level>,
 }
 
+#[derive(CubeType, CubeLaunch, FrameArg)]
+pub struct HomeTowns {
+    towns: Words,
+    grid: SpatialGrid,
+}
+
+impl Resource for HomeTowns {
+    const NAME: &'static str = "home_towns";
+}
+
+#[cube]
+impl HomeTowns {
+    pub fn around(&self, x: u32, y: u32) -> u32 {
+        self.towns.get(self.grid.cell_at(x, y))
+    }
+
+    pub fn of(&self, actors: &ActorTable, actor: u32) -> u32 {
+        self.around(actors.x(actor), actors.y(actor))
+    }
+}
+
 impl TownIndex {
+    pub fn homes(&self) -> HomeTownsLaunch {
+        HomeTownsLaunch {
+            towns: self.towns.buffer_arg(),
+            grid: self.grid().launch(),
+        }
+    }
+
     pub fn nationwide(&self) -> Vec<Level> {
         let everywhere = Level {
             places: Places::Lots { bits: 0 },

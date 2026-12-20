@@ -240,14 +240,202 @@ Each simulated day runs the same nine phases:
 
 The codebase guide lists the exact rules in its [model reference](CODEBASE.md#model-reference).
 
+## Write your own simulation
+
+The engine underneath the economy runs any simulation made of tables of rows. You say what one row does in one step, in ordinary Rust. The engine turns that into GPU programs, runs them over every row at once and keeps them fast. You never deal with buffers, threads, workgroups or memory layout.
+
+This is a whole epidemic. A million people wander, infect whoever is near and recover:
+
+```rust
+use bad_econ_core::prelude::*;
+
+#[states]
+pub enum Health {
+    Susceptible,
+    Sick,
+    Immune,
+}
+
+#[table]
+pub struct Person {
+    #[sight(1.0)]
+    position: Vec2,
+    health: Health,
+    days_left: u32,
+}
+
+#[parameters]
+pub struct Disease {
+    contagion: f32,
+    lasting: u32,
+}
+
+#[system(over = Person)]
+fn catch(
+    mut person: PersonRow,
+    people: Persons,
+    near: Near<person::position>,
+    draw: Draw<Exposure>,
+    disease: Disease,
+) {
+    match person.health() {
+        Health::Susceptible => {
+            let mut spared = 1.0f32;
+            for other in near.within(person.position(), 1.0) {
+                if people.at(other.id).health() == Health::Sick {
+                    spared *= 1.0 - disease.contagion;
+                }
+            }
+            if draw.unit(0) > spared {
+                person.set_health(Health::Sick);
+                person.set_days_left(disease.lasting);
+            }
+        }
+        Health::Sick => {
+            person.sub_days_left(1);
+            if person.days_left() == 0 {
+                person.set_health(Health::Immune);
+            }
+        }
+        Health::Immune => {}
+    }
+}
+```
+
+```rust
+let mut builder = WorldBuilder::default();
+builder
+    .parameters(Disease { contagion: 0.05, lasting: 14 })
+    .populate::<Person>(1_000_000, |people, row| people.set_position(row, home(row)))
+    .step(wander)
+    .step(catch);
+let mut world = builder.open(7)?;
+world.run(365)?;
+let people = world.read::<Person>()?;
+```
+
+Four complete programs are in [`crates/core/examples`](crates/core/examples). Each takes a size as its argument:
+
+```sh
+cargo run --release -p bad_econ_core --example flock -- 1000000
+cargo run --release -p bad_econ_core --example epidemic -- 1000000
+cargo run --release -p bad_econ_core --example life -- 4096
+cargo run --release -p bad_econ_core --example savanna -- 1000
+```
+
+On an Apple M5 Pro these run about 300 steps a second for a million birds, 330 days a second for a million people, 900 steps a second for a 4096 by 4096 board and 460 days a second for a savanna of a million patches.
+
+**Rules of a step**
+
+- Steps run as if one after another, in the order you add them.
+- Within a step every row acts at the same moment. `people.at(other)` shows other rows as they were before the step, and `person` shows your own row with the changes you have made to it so far.
+- A row sets only its own columns. To reach other rows, take a `Give` or a `Claim`. Both settle once every row has acted.
+- The same seed gives the same result on the same GPU. Whole numbers are exact. Sums of decimals can differ in the last digit between GPUs.
+
+**Columns** hold `u32`, `u64`, `i32`, `f32`, `bool`, `Vec2`, `Vec3`, a `#[states]` enum, or a link to another row with `Ref<T>` and `Option<Ref<T>>`.
+
+**What a system can ask for**
+
+| Parameter | What it gives |
+| --- | --- |
+| `PersonRow` | The row the system runs for. Take it as `mut` to change it. |
+| `Persons` | Every row of a table: the table's name with an `s`. |
+| `Near<person::position>` | Rows within a distance. The column needs `#[sight(..)]` with the distance rows usually look. Longer searches stay correct but run slower. |
+| `Overall<person::wealth>` | The sum, mean, least and most of a column. |
+| `Census<person::health>` | How many rows are in each state. |
+| `Partition<person::employer>` | The rows that link to a given row. |
+| `Give<sheep::harm>` | Adds to a column of any other rows: `harm.give(id, 3)`, as often as you like. Works for whole numbers, decimals, vectors and flags. |
+| `Claim<sheep::hunter>` | Asks for another row: `hunter.claim(id)`. One claimant wins, drawn fairly, and its link is in the column for the next step. Rows nobody claimed hold none. |
+| A `#[parameters]` struct | Settings. `world.tune(..)` changes them between runs without recompiling. |
+| `Draw<Purpose>`, `Clock` | Repeatable random numbers, and the day. |
+
+**Births and deaths.** A system that emits `Despawn` removes rows, and a system that emits a record founds one row for each:
+
+```rust
+builder
+    .despawn::<Sheep>(fall)
+    .spawn::<Sheep, _, _>(breed_sheep, raise_lamb);
+```
+
+Both happen at the end of the day. Links to removed rows are cleared. [`savanna.rs`](crates/core/examples/savanna.rs) shows grazing, hunting, breeding and dying together.
+
+When many rows want a limited amount, such as orders for a shop's stock, emit a `#[record]` and let a `Pipeline` share it out with `allocate`.
+
+**Rules in several passes.** Some rules need one group of rows to finish before the next begins: people write orders, then shops add them up. A `Series` runs systems in turn and passes on what they collect.
+
+```rust
+struct Orders;
+impl List for Orders {
+    type Row = Order;
+}
+
+struct Sales;
+impl Tally for Sales {
+    type By = Shop;
+}
+
+#[system(over = Person)]
+fn order(person: PersonRow, mut orders: Listing<Orders>) {
+    if person.hungry() {
+        orders.list(Order { shop: person.shop(), loaves: 2 });
+    }
+}
+
+#[system(over = Listed<Orders>)]
+fn ring_up(id: RowId, orders: Listed<Orders>, mut sales: Post<Sales>) {
+    if orders.holds(id.row) {
+        let order = orders.at(id.row);
+        sales.post(order.shop.row(), order.loaves, 1);
+    }
+}
+
+#[system(over = Shop)]
+fn bake(mut shop: ShopRow, sales: Sums<Sales>) {
+    shop.set_ordered(sales.first(shop.id().row()));
+}
+
+builder.schedule().stage("bread", Series::of(order).then(ring_up).then(bake));
+```
+
+| Collect with | Read with | What it holds |
+| --- | --- | --- |
+| `Listing<L>` | `Listed<L>` | At most one record from each row. `over = Listed<L>` runs a system for every record. |
+| `ListMany<L>` | `Listed<L>` | Any number of records from each row. |
+| `Post<T>`, `PostEach<T, L>` | `Sums<T>` | Two sums for every row of another table. |
+| `Fill<S>` | `Columns<S>` | Totals over all rows. |
+| `Enter<R>` | `Shares<R>` | Running totals, for splitting an amount in proportion. |
+
+When ordinary Rust has to decide something between the passes, use a `Play` instead. It runs systems straight away and hands you the lists, so you can pass them to a market operator such as `Ladder` and continue with the result. The economy's [road haulage](crates/cartage/src/haulage.rs) is a complete example.
+
+When the same rules run for several groups, such as one market for each good, give each its own `Play` and write `Play::together(&plays).run(rule)`. The engine runs them in one GPU launch when the rule only fills lists and totals, and one after another when it changes tables. If you know every play changes different rows, `run_apart` allows one launch there too.
+
+If a single row has a lot to do, add `lanes = Workgroup` and take a `Group`. `group.split(first, last)` shares the loop between several workers, and `group.sum(..)` brings their parts together.
+
+For boards and fields, open the table with `lattice` instead of `populate`. `cells.around(id)` then visits the eight neighbours, `cells.adjacent(id)` the four that share an edge, and `cells.beside(id, right, down)` any other. `cells.cell(x, y)` finds the cell at a place. Edges wrap around.
+
+**Names.** `#[table]` and `#[record]` make a module with the snake-case name, and a system's name is a value. So a system cannot be called `lamb` beside a `Lamb` record, and a variable cannot share a system's name. Rust reports these as mismatched types or duplicate definitions.
+
+**What the engine does for you**
+
+- It traces each system once to learn which columns it reads and writes. Nothing has to be listed by hand. `#[access(..)]` still works where you want the compiler to enforce a list.
+- It runs steps together in one GPU pass when they cannot affect each other.
+- It keeps the old values of a column only if rows read their neighbours' values of a column the same step changes. When nothing else writes the column, the step saves them for the next one as it goes, without a separate copy.
+- It sorts rows into a grid for `Near` and visits them in spatial order, so neighbours are close in memory. Row numbers never change.
+- It keeps grids, totals and indexes until a column they depend on changes.
+- `world.run(days)` sends up to 64 days to the GPU at once and checks them together. If one fails, it goes back and replays them to stop at the exact day. Worlds with births, deaths or host code run day by day, which costs about 2 ms a day at a million rows.
+
+`Profile::of(&mut world, 10)` shows how long each of your systems takes. `world.schedule()` has `explain()`, which shows what runs together and why.
+
 ## Crates
 
 The workspace is split into layers. Each crate depends only on crates listed above it.
 
 | Crate | What it holds |
 | --- | --- |
+| `bad_econ_words` | Number layouts and coded enums shared by the engine and the economy. |
 | `bad_econ_domain` | Scenarios, state, goods, checkpoints and observations. Plain Rust with no GPU code. |
 | `bad_econ_compute` | The GPU device, kernel launching, parallel building blocks and audited snapshots. |
+| `bad_econ_core` | The simulation engine: tables, systems, schedules, pipelines, neighbour search and audited days. See [Write your own simulation](#write-your-own-simulation). |
 | `bad_econ_analytics` | A separate input-output solver behind the `analyze` command. |
 | `bad_econ_world` | The `World` that every subsystem shares, the `Subsystem` trait and the transport contract. |
 | `bad_econ_cartage` | Road transport: tariffs, cart crews and carter dispatch. |

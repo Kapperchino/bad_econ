@@ -22,24 +22,32 @@ pub(crate) use phantom_copy;
 mod cells;
 mod column;
 mod key;
+mod lattice;
 mod layout;
 mod mirror;
 mod reference;
 mod schema;
+mod vector;
 
-pub use bad_econ_compute::system::{ColumnId, Domain, KeyCount};
-pub use cells::{
-    Cells, CellsExpand, Holding, Storage, TableInput, TableInputExpand, TableInputLaunch,
+pub use bad_econ_compute::{
+    storage::words::{narrowed, native},
+    system::{ColumnId, Domain, KeyCount},
 };
-pub use column::{Column, ColumnLoad};
+pub use cells::{
+    Cells, CellsExpand, Holding, PastInput, PastInputExpand, PastInputLaunch, Storage, TableInput,
+    TableInputExpand, TableInputLaunch,
+};
+pub use column::{Amount, Column, ColumnLoad, Measure};
 pub use key::{At, AtExpand, Extents, Key};
-pub use layout::{ColumnSpan, TableLayout};
+pub use lattice::{Lattice, LatticeExpand, LatticeShape, Reaching, Surrounding};
+pub use layout::{ColumnSpan, TableLayout, Unlisted};
 pub use mirror::Mirror;
-pub use reference::{Cell, Link, LinksTo, Ref, Unique};
+pub use reference::{Cell, Link, LinksTo, Ref, RefExpand, Unique};
 pub use schema::{
     ColumnSchema, Extension, Identity, LinkSchema, Opening, RelationSchema, Removal, Table,
     TableName, TableSchema,
 };
+pub use vector::{Spot, SpotExpand, Vec2, Vec2Expand, Vec3, Vec3Expand};
 
 pub trait ColumnMarker: 'static {
     type Table: TableName;
@@ -50,3 +58,10 @@ pub trait ColumnMarker: 'static {
 pub trait Reads<C> {}
 
 pub trait Writes<C>: Reads<C> {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Traced;
+
+impl<C> Reads<C> for Traced {}
+
+impl<C> Writes<C> for Traced {}

@@ -5,14 +5,15 @@ use super::{
 };
 use crate::{
     fault::{Fault, FaultId, FaultKinds},
-    pipeline::Pipeline,
+    parameters::Parameters,
+    pipeline::IntoPipeline,
     policy::PolicyPlan,
-    schedule::Schedule,
+    schedule::{Cadence, ConflictRule, Schedule},
     stream::Record,
     system::{ConfigId, Moment, System},
     table::{
-        ColumnId, ColumnSchema, Extension, Extents, KeyCount, Opening, Table, TableName,
-        TableSchema,
+        ColumnId, ColumnSchema, Extension, Extents, KeyCount, LatticeShape, Opening, Table,
+        TableName, TableSchema,
     },
 };
 use anyhow::{Result, anyhow};
@@ -40,6 +41,13 @@ pub struct WorldBuilder {
     configs: BTreeMap<ConfigId, ConfigArgument>,
     schedule: Schedule,
     lifecycle: Vec<LifecycleStage>,
+    lattices: BTreeMap<&'static str, LatticeShape>,
+    openings: Vec<TableOpening>,
+}
+
+struct TableOpening {
+    table: &'static str,
+    fill: Box<dyn FnOnce(&mut World)>,
 }
 
 struct PendingExtension {
@@ -70,23 +78,64 @@ impl WorldBuilder {
         &mut self.schedule
     }
 
-    pub fn despawn<T: TableName>(&mut self, pipeline: Pipeline<Despawn<T>>) -> &mut Self {
-        self.lifecycle.push(LifecycleStage::removal(pipeline));
+    pub fn despawn<T: TableName>(&mut self, leaving: impl IntoPipeline<Despawn<T>>) -> &mut Self {
+        self.lifecycle
+            .push(LifecycleStage::removal(leaving.into_pipeline()));
         self
     }
 
     pub fn spawn<T: TableName, R: Record, S: System>(
         &mut self,
-        pipeline: Pipeline<R>,
+        arriving: impl IntoPipeline<R>,
         system: S,
     ) -> &mut Self {
-        self.lifecycle
-            .push(LifecycleStage::founding::<T, R, S>(pipeline, system));
+        self.lifecycle.push(LifecycleStage::founding::<T, R, S>(
+            arriving.into_pipeline(),
+            system,
+        ));
         self
     }
 
     pub fn rows<T: Table>(&mut self, rows: usize) -> &mut Self {
         self.rows.insert(T::NAME, rows);
+        self
+    }
+
+    pub fn populate<T: Table>(
+        &mut self,
+        rows: usize,
+        fill: impl Fn(&mut T::Mirror, usize) + 'static,
+    ) -> &mut Self {
+        self.openings.push(TableOpening {
+            table: T::NAME,
+            fill: Box::new(move |world| world.fill::<T>(fill)),
+        });
+        self.table::<T>().rows::<T>(rows)
+    }
+
+    pub fn lattice<T: Table>(
+        &mut self,
+        shape: LatticeShape,
+        fill: impl Fn(&mut T::Mirror, usize) + 'static,
+    ) -> &mut Self {
+        self.lattices.insert(T::NAME, shape);
+        self.populate::<T>(shape.rows(), fill)
+    }
+
+    pub fn parameters<P: Parameters>(&mut self, parameters: P) -> &mut Self {
+        self.source::<P>(move || parameters.launch())
+    }
+
+    pub fn step<S: System>(&mut self, system: S) -> &mut Self {
+        self.step_every(Cadence::Daily, system)
+    }
+
+    pub fn step_every<S: System>(&mut self, cadence: Cadence, system: S) -> &mut Self {
+        let name = system.spec().name;
+        self.schedule
+            .resolve_conflicts(ConflictRule::Registration)
+            .stage(name, system)
+            .every(cadence);
         self
     }
 
@@ -171,6 +220,10 @@ impl WorldBuilder {
             .flat_map(|schema| &schema.columns)
             .filter(|column| column.opening == Opening::Supplied)
             .map(|column| column.id)
+            .chain(self.openings.iter().flat_map(|opening| {
+                let columns = schemas[opening.table].columns.iter();
+                columns.map(|column| column.id)
+            }))
             .chain(policies.resets.iter().map(|reset| reset.column))
             .collect::<BTreeSet<_>>();
         let extents = self.extents;
@@ -178,14 +231,21 @@ impl WorldBuilder {
             .into_iter()
             .map(|(name, schema)| {
                 let rows = self.rows.get(name).copied().unwrap_or(0);
-                (
-                    name,
-                    TableStore::new(&device, Arc::new(schema), &extents, rows),
-                )
+                let store = TableStore::new(&device, Arc::new(schema), &extents, rows);
+                let store = match self.lattices.get(name) {
+                    Some(&shape) => store.laid_out(shape),
+                    None => store,
+                };
+                (name, Arc::new(store))
             })
             .collect();
         let policies_changed = policies.resets.iter().map(|reset| reset.column).collect();
-        let fault_kinds = FaultKinds::new(self.faults);
+        let raised = self
+            .schedule
+            .faults()
+            .into_iter()
+            .chain(self.lifecycle.iter().flat_map(LifecycleStage::faults));
+        let fault_kinds = FaultKinds::new(self.faults.into_iter().chain(raised));
         let faults = device.tensor(&vec![0; fault_kinds.words()]);
         let mut world = World {
             device,
@@ -221,6 +281,15 @@ impl WorldBuilder {
             .collect::<Vec<_>>();
         world.changed.extend(committed);
         world.schedule = Some(schedule);
+        self.openings
+            .into_iter()
+            .for_each(|opening| (opening.fill)(&mut world));
+        Ok(world)
+    }
+
+    pub fn open(self, seed: u64) -> Result<World> {
+        let mut world = self.build(Device::shared()?, seed)?;
+        world.open()?;
         Ok(world)
     }
 

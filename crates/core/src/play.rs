@@ -1,0 +1,717 @@
+use crate::{
+    list::{List, Packed},
+    operator::{line_up, pack},
+    parameters::Parameters,
+    schedule::{StageLaunch, StageTiling},
+    stream::{FieldMarker, FieldSpan, StreamStore},
+    system::{ConfigId, Echoing, Extent, Lanes, System, SystemSpec, Walk},
+    table::{LinksTo, TableName},
+    tally::{Cue, Passing, Pooled, Sheet, Tally, Totals},
+    world::World,
+};
+use anyhow::Result;
+use bad_econ_compute::{
+    Device,
+    parallel::group::key_bits,
+    system::{Cast, Chain, Footing, FrameArg, Instance, InstanceArgument, KeyCount, ProgramHost},
+};
+use burn_wgpu::CubeTensor;
+use std::{cell::RefCell, collections::BTreeMap};
+
+pub trait Theatre: ProgramHost {
+    fn world(&self) -> &World;
+    fn launch_stage(&self, launch: StageLaunch<'_>);
+}
+
+impl Theatre for World {
+    fn world(&self) -> &World {
+        self
+    }
+
+    fn launch_stage(&self, launch: StageLaunch<'_>) {
+        World::launch_stage(self, launch);
+    }
+}
+
+type Source<'a> = Box<dyn Fn() -> InstanceArgument + 'a>;
+
+pub struct Play<'a, T> {
+    theatre: &'a T,
+    totals: Totals,
+    sources: RefCell<BTreeMap<ConfigId, Source<'a>>>,
+}
+
+impl<'a, T: Theatre> Play<'a, T> {
+    pub fn new(theatre: &'a T) -> Self {
+        Self {
+            theatre,
+            totals: Totals::default(),
+            sources: RefCell::default(),
+        }
+    }
+
+    pub fn together<'p>(plays: impl IntoIterator<Item = &'p Self>) -> Plays<'p, 'a, T> {
+        Plays {
+            plays: plays.into_iter().collect(),
+        }
+    }
+
+    pub fn supply<P: FrameArg>(self, source: impl Fn() -> P::RuntimeArg + 'a) -> Self
+    where
+        P::RuntimeArg: 'static,
+    {
+        self.lend::<P>(source);
+        self
+    }
+
+    pub fn lend<P: FrameArg>(&self, source: impl Fn() -> P::RuntimeArg + 'a) -> &Self
+    where
+        P::RuntimeArg: 'static,
+    {
+        self.sources.borrow_mut().insert(
+            ConfigId::of::<P>(),
+            Box::new(move || InstanceArgument::config::<P>(source())),
+        );
+        self
+    }
+
+    pub fn tune<P: Parameters + 'a>(self, parameters: P) -> Self {
+        self.supply::<P>(move || parameters.launch())
+    }
+
+    fn sourced(&self, spec: &SystemSpec) -> Vec<InstanceArgument> {
+        let sources = self.sources.borrow();
+        spec.sources()
+            .filter_map(|config| sources.get(&config))
+            .map(|source| source())
+            .collect()
+    }
+
+    pub fn run<S: System>(&self, system: S) -> &Self {
+        let instance = self.theatre.world().instance(system);
+        let configs = self
+            .sourced(&instance.spec)
+            .into_iter()
+            .map(|argument| argument.argument)
+            .collect();
+        self.theatre.launch_stage(StageLaunch {
+            systems: &[instance],
+            configs,
+            tiling: StageTiling::Extent,
+            totals: &self.totals,
+        });
+        self
+    }
+
+    pub fn list_many<L: List>(&self, system: impl System) -> Result<StreamStore> {
+        self.totals.make_room::<L>(0);
+        self.run(system.clone());
+        match self.totals.added::<L>(&self.theatre.world().device)? {
+            0 => (),
+            rows => {
+                self.totals.make_room::<L>(rows);
+                self.run(system);
+            }
+        }
+        Ok(self.list::<L>())
+    }
+
+    pub fn list<L: List>(&self) -> StreamStore {
+        self.totals.list::<L>()
+    }
+
+    pub fn sheet<S: Sheet>(&self) -> CubeTensor {
+        self.totals.sheet::<S>()
+    }
+
+    pub fn pack<L: List>(&self) -> &Self {
+        Self::together([self]).pack::<L>();
+        self
+    }
+
+    pub fn line_up<L, By>(&self) -> &Self
+    where
+        L: List,
+        By: FieldMarker<Record = L::Row, Value: LinksTo<Target: TableName>>,
+    {
+        let world = self.theatre.world();
+        let keys = world.table(<By::Value as LinksTo>::Target::NAME).rows;
+        let lined = line_up::<L::Row>(
+            &world.device,
+            &self.list::<L>(),
+            FieldSpan::of::<By>(),
+            key_bits(keys),
+        );
+        self.hand_over::<Packed<L>>(lined)
+    }
+
+    pub fn hand_over<L: List>(&self, rows: StreamStore) -> &Self {
+        self.totals.hand_over::<L>(rows);
+        self
+    }
+
+    pub fn hand_over_sums<S: Tally>(&self, sums: &Pooled<S>) -> &Self {
+        self.totals.hand_over_sums(sums);
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Billing {
+    AtOnce,
+    InTurn,
+}
+
+impl Billing {
+    fn of(spec: &SystemSpec) -> Self {
+        let walked = match (spec.extent, spec.lanes) {
+            (
+                Extent::Rows {
+                    keys: KeyCount::Fixed(1),
+                    ..
+                }
+                | Extent::Listed { .. },
+                Lanes::Single | Lanes::Search | Lanes::Plane,
+            ) => spec.filter.is_none() && spec.walk() == Walk::InOrder,
+            _ => false,
+        };
+        let plain = spec.gifts.is_empty() && spec.echoing() == Echoing::Silent;
+        match walked && plain {
+            true => Self::AtOnce,
+            false => Self::InTurn,
+        }
+    }
+}
+
+struct Scene<'p, T> {
+    theatre: &'p T,
+    instances: Vec<Instance>,
+}
+
+pub struct Plays<'p, 'a, T> {
+    plays: Vec<&'p Play<'a, T>>,
+}
+
+impl<'p, 'a, T: Theatre> Plays<'p, 'a, T> {
+    pub fn run<S: System>(&self, system: S) -> &Self {
+        match Footing::of(&SystemSpec::shared(&system)) {
+            Footing::OwnBuffers => self.run_apart(system),
+            Footing::World => self.run_in_turn(system),
+        }
+    }
+
+    pub fn run_apart<S: System>(&self, system: S) -> &Self {
+        match (Billing::of(&SystemSpec::shared(&system)), self.plays.len()) {
+            (Billing::AtOnce, 2..) => self.run_at_once(system),
+            _ => self.run_in_turn(system),
+        }
+    }
+
+    fn run_in_turn<S: System>(&self, system: S) -> &Self {
+        self.plays.iter().for_each(|play| {
+            play.run(system.clone());
+        });
+        self
+    }
+
+    fn run_at_once<S: System>(&self, system: S) -> &Self {
+        let cast = Cast::of(&system);
+        let cues = self
+            .plays
+            .iter()
+            .map(|play| Cue {
+                world: play.theatre.world(),
+                totals: &play.totals,
+            })
+            .collect::<Vec<_>>();
+        let passing = Passing::open(&cues, [cast.spec.as_ref()]);
+        self.scenes(&cast, &cues, &passing)
+            .into_iter()
+            .for_each(|scene| {
+                Chain::on(scene.theatre)
+                    .rows(system.clone())
+                    .launch_at_once(scene.instances);
+            });
+        passing.close();
+        self
+    }
+
+    fn scenes(&self, cast: &Cast, cues: &[Cue<'_>], passing: &Passing<'_>) -> Vec<Scene<'p, T>> {
+        let spec = cast.spec.as_ref();
+        self.plays.iter().zip(cues).enumerate().fold(
+            Vec::<Scene<'p, T>>::new(),
+            |mut scenes, (at, (play, cue))| {
+                let instance = Instance::counting([cue.items(spec)])
+                    .holding(play.sourced(spec))
+                    .holding(passing.arguments(at, [spec]));
+                let staged = |scene: &&mut Scene<'p, T>| {
+                    scene.theatre.world().shares_tables(cue.world, cast)
+                };
+                match scenes.iter_mut().find(staged) {
+                    Some(scene) => scene.instances.push(instance),
+                    None => scenes.push(Scene {
+                        theatre: play.theatre,
+                        instances: vec![instance],
+                    }),
+                }
+                scenes
+            },
+        )
+    }
+
+    pub fn list<L: List>(&self) -> Vec<StreamStore> {
+        self.plays.iter().map(|play| play.list::<L>()).collect()
+    }
+
+    pub fn hand_over<L: List>(&self, rows: impl IntoIterator<Item = StreamStore>) -> &Self {
+        self.plays.iter().zip(rows).for_each(|(play, rows)| {
+            play.hand_over::<L>(rows);
+        });
+        self
+    }
+
+    pub fn pool<S: Tally>(&self, device: &Device) -> Pooled<S> {
+        Totals::pooled(device, self.plays.iter().map(|play| &play.totals))
+    }
+
+    pub fn pack<L: List>(&self) -> &Self {
+        match self.plays.as_slice() {
+            [] => self,
+            [first, ..] => {
+                let device = &first.theatre.world().device;
+                self.hand_over::<Packed<L>>(pack::<L::Row>(device, &self.list::<L>()))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Play;
+    use crate::{
+        list::{List, Listed, Listing, Packed},
+        operator::harvest,
+        parameters, record,
+        stream::Counts,
+        system,
+        system::{RowId, System},
+        table,
+        table::{At, ColumnMarker, Extents, Key, KeyCount, Ref, Table, TableName},
+        tally::{Columns, Fill, Pooled, Post, Sheet, Sums, Tally},
+        world::{TableStore, World},
+    };
+    use anyhow::Result;
+    use bad_econ_compute::{
+        Device,
+        gpu::profiling::Metering,
+        storage::{layout::decode, words::ticks},
+        system::{AccessScope, Footing},
+        testing::device,
+    };
+    use cubecl::prelude::*;
+    use std::sync::Arc;
+
+    const COOKS: usize = 7;
+    const PRICES: [u32; 4] = [3, 500, 20, 8];
+    const GUESTS: [usize; 4] = [130, 1, 0, 4000];
+
+    struct Guest;
+
+    impl TableName for Guest {
+        const NAME: &'static str = "Guest";
+    }
+
+    #[table]
+    pub struct Cook {
+        paid: u32,
+        dishes: u32,
+    }
+
+    #[record]
+    pub struct Dish {
+        guest: u32,
+        price: u32,
+    }
+
+    struct Dishes;
+    struct Bills;
+    struct Spending;
+
+    impl List for Dishes {
+        type Row = Dish;
+    }
+
+    impl Tally for Bills {
+        type By = Cook;
+    }
+
+    impl Sheet for Spending {
+        const COLUMNS: usize = 2;
+    }
+
+    #[parameters]
+    struct Menu {
+        tip: f32,
+        price: u32,
+    }
+
+    #[system(over = Guest)]
+    fn order_dishes(
+        id: RowId,
+        menu: Menu,
+        mut dishes: Listing<Dishes>,
+        mut bills: Post<Bills>,
+        mut spending: Fill<Spending>,
+    ) {
+        let price = menu.price + id.row + u32::cast_from(menu.tip);
+        if !id.row.is_multiple_of(3) {
+            dishes.list(Dish {
+                guest: id.row,
+                price,
+            });
+            bills.post(id.row % comptime!(COOKS as u32), price, 1u32);
+        }
+        spending.fill(0u32, ticks(price, 0));
+        spending.fill(1u32, ticks(1u32, 0u32));
+    }
+
+    #[system(over = Cook)]
+    fn pay_cooks(mut cook: CookRow, bills: Sums<Bills>, spending: Columns<Spending>) {
+        let row = cook.id().row();
+        let guests = spending.total(1u32).extract(0usize);
+        let paid = cook.paid() * 31 + bills.first(row) + guests;
+        cook.set_paid(paid);
+        cook.set_dishes(bills.second(row));
+    }
+
+    #[system(over = Listed<Dishes>)]
+    fn bill_again(id: RowId, menu: Menu, dishes: Listed<Dishes>, mut bills: Post<Bills>) {
+        if dishes.holds(id.row) {
+            let dish = dishes.at(id.row);
+            let cook = dish.guest % comptime!(COOKS as u32);
+            bills.post(cook, dish.price * menu.price, 1u32);
+        }
+    }
+
+    #[table]
+    pub struct Evening {
+        bills: u32,
+    }
+
+    #[system(over = Cook)]
+    fn pay_for_every_evening(mut cook: CookRow, evenings: Evenings, bills: Sums<Bills>) {
+        let row = cook.id().row();
+        let mut paid = 0u32;
+        let mut dishes = 0u32;
+        for evening in 0..evenings.count() {
+            let first = evenings.at(Ref::<Evening>::new(evening)).bills();
+            paid = paid * 31 + bills.first(first + row);
+            dishes += bills.second(first + row);
+        }
+        cook.set_paid(paid);
+        cook.set_dishes(dishes);
+    }
+
+    fn paid_for_every_evening(
+        device: &Device,
+        pool: impl Fn(&[Play<'_, World>]) -> Pooled<Bills>,
+    ) -> Result<(Vec<u32>, Vec<u32>)> {
+        let worlds = restaurants(device);
+        let pooled = pool(&evenings(&worlds));
+        let held = TableStore::filled::<Evening, EveningMirror, _>(
+            device,
+            pooled.firsts.clone(),
+            |evenings, row, first| evenings.set_bills(row, first),
+        );
+        let closing = worlds[0].beside([held]);
+        Play::new(&closing)
+            .hand_over_sums(&pooled)
+            .run(pay_for_every_evening);
+        let cooks = CookMirror::from(worlds[0].table(Cook::NAME).download(device)?);
+        Ok((0..COOKS)
+            .map(|cook| (cooks.paid(cook), cooks.dishes(cook)))
+            .unzip())
+    }
+
+    #[test]
+    fn one_rule_reads_the_sums_of_every_play_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let expected = (0..COOKS)
+            .map(|cook| {
+                GUESTS
+                    .iter()
+                    .zip(PRICES)
+                    .map(|(&guests, price)| {
+                        let dishes = (0..guests)
+                            .filter(|guest| guest % 3 != 0 && guest % COOKS == cook)
+                            .map(|guest| price + guest as u32 + 2);
+                        [dishes.clone().sum::<u32>(), dishes.count() as u32]
+                    })
+                    .fold((0u32, 0), |(paid, all), [sum, dishes]| {
+                        (paid.wrapping_mul(31).wrapping_add(sum), all + dishes)
+                    })
+            })
+            .unzip();
+        let together = paid_for_every_evening(&device, |plays| {
+            Play::together(plays).run(order_dishes).pool(&device)
+        })?;
+        let in_turn = paid_for_every_evening(&device, |plays| {
+            plays.iter().for_each(|play| {
+                play.run(order_dishes);
+            });
+            Play::together(plays).pool(&device)
+        })?;
+        assert_eq!(together, expected);
+        assert_eq!(in_turn, expected);
+        let nothing =
+            paid_for_every_evening(&device, |_| Play::<World>::together([]).pool(&device))?;
+        assert_eq!(nothing, (vec![0; COOKS], vec![0; COOKS]));
+        Ok(())
+    }
+
+    #[system(over = Guest)]
+    fn order_again(id: RowId, evenings: Evenings, mut dishes: Listing<Dishes>) {
+        if id.row < evenings.count() {
+            dishes.list(Dish {
+                guest: id.row,
+                price: evenings.at(Ref::<Evening>::new(id.row)).bills(),
+            });
+        }
+    }
+
+    #[test]
+    fn worlds_beside_one_another_share_what_they_have_in_common_on_gpu() -> Result<()> {
+        const DINERS: usize = 130;
+        const BILLS: [&[u32]; 2] = [&[40], &[7, 8, 9]];
+        let device = device(64)?;
+        let world = World::holding(
+            &device,
+            [
+                TableStore::cleared::<Cook>(&device, COOKS),
+                TableStore::numbered::<Guest>(&device, DINERS),
+            ],
+        );
+        let worlds = BILLS.map(|bills| {
+            let evenings = TableStore::filled::<Evening, EveningMirror, _>(
+                &device,
+                bills.iter().copied(),
+                |evenings, row, bills| evenings.set_bills(row, bills),
+            );
+            world.beside([evenings])
+        });
+        let plays = evenings(&worlds);
+        let together = Play::together(&plays);
+        device.meter.start(Metering::Launches);
+        together.run(order_dishes);
+        assert_eq!(device.meter.costs()["order_dishes"].launches, 1);
+        plays[1].run(pay_cooks);
+        together.run(order_again);
+        assert_eq!(device.meter.costs()["order_again"].launches, 2);
+        let cooks = CookMirror::from(world.table(Cook::NAME).download(&device)?);
+        let served = (0..COOKS).map(|cook| cooks.dishes(cook)).sum::<u32>();
+        assert_eq!(
+            served as usize,
+            (0..DINERS).filter(|row| row % 3 != 0).count()
+        );
+        assert!(!world.tables.contains_key(Evening::NAME));
+        together
+            .list::<Dishes>()
+            .iter()
+            .zip(BILLS)
+            .try_for_each(|(dishes, bills)| {
+                let ordered = harvest::<Dish>(&device, dishes)?
+                    .into_iter()
+                    .map(|placed| (placed.record.guest, placed.record.price));
+                assert!(ordered.eq((0..).zip(bills.iter().copied())));
+                Ok(())
+            })
+    }
+
+    fn restaurants(device: &Device) -> [World; 4] {
+        let cooks = TableStore::cleared::<Cook>(device, COOKS);
+        GUESTS.map(|guests| {
+            let guests = TableStore::numbered::<Guest>(device, guests);
+            World::holding(device, [cooks.clone(), guests])
+        })
+    }
+
+    fn evenings(worlds: &[World]) -> Vec<Play<'_, World>> {
+        worlds
+            .iter()
+            .zip(PRICES)
+            .map(|(world, price)| Play::new(world).tune(Menu { tip: 2.75, price }))
+            .collect()
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Takings {
+        paid: Vec<u32>,
+        dishes: Vec<Vec<DishHost>>,
+        spending: Vec<Vec<u64>>,
+    }
+
+    impl Takings {
+        fn of(worlds: &[World], plays: &[Play<'_, World>]) -> Result<Self> {
+            let device = &worlds[0].device;
+            let cooks = CookMirror::from(worlds[0].table(Cook::NAME).download(device)?);
+            let packed = Play::together(plays)
+                .pack::<Dishes>()
+                .list::<Packed<Dishes>>();
+            Ok(Self {
+                paid: (0..COOKS).map(|cook| cooks.paid(cook)).collect(),
+                dishes: packed
+                    .iter()
+                    .map(|packed| {
+                        let counts = Counts {
+                            words: packed.words.clone(),
+                        };
+                        packed.download::<Dish>(device, &counts)
+                    })
+                    .collect::<Result<_>>()?,
+                spending: plays
+                    .iter()
+                    .map(|play| Ok(decode(&device.read(&play.sheet::<Spending>())?)))
+                    .collect::<Result<_>>()?,
+            })
+        }
+    }
+
+    #[test]
+    fn plays_run_together_write_what_they_write_in_turn_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let alone = restaurants(&device);
+        let in_turn = evenings(&alone);
+        in_turn.iter().for_each(|play| {
+            play.run(order_dishes);
+        });
+        in_turn.iter().for_each(|play| {
+            play.run(pay_cooks);
+        });
+        in_turn.iter().for_each(|play| {
+            play.run(bill_again).run(pay_cooks);
+        });
+        let shared = restaurants(&device);
+        let plays = evenings(&shared);
+        let together = Play::together(&plays);
+        device.meter.start(Metering::Launches);
+        together.run(order_dishes);
+        let launches = |system: &str| {
+            let costs = device.meter.costs();
+            costs.get(system).map_or(0, |cost| cost.launches)
+        };
+        assert_eq!(launches("order_dishes"), 1);
+        together.run(pay_cooks);
+        assert_eq!(launches("pay_cooks"), PRICES.len() as u64);
+        together.run(bill_again);
+        assert_eq!(launches("bill_again"), 1);
+        together.run(pay_cooks);
+        let expected = Takings::of(&alone, &in_turn)?;
+        assert_eq!(expected.dishes[3].len(), GUESTS[3] - GUESTS[3].div_ceil(3));
+        assert_eq!(expected.dishes[0][1].price, 3 + 2 + 2);
+        assert_eq!(expected.spending[3][1], GUESTS[3] as u64);
+        assert_eq!(Takings::of(&shared, &plays)?, expected);
+        Ok(())
+    }
+
+    pub struct Course;
+
+    impl Key for Course {
+        const COUNT: KeyCount = KeyCount::Named("courses");
+    }
+
+    #[table]
+    pub struct Plate {
+        portion: Indexed<Course, u32>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Serving {
+        Single,
+        Double,
+    }
+
+    #[parameters]
+    struct Helping {
+        #[cube(comptime)]
+        serving: Serving,
+        course: u32,
+    }
+
+    #[system(over = Plate)]
+    fn serve(mut plate: PlateRow, helping: Helping) {
+        let portion = match comptime!(helping.serving) {
+            Serving::Single => 1u32,
+            Serving::Double => 2u32,
+        };
+        let row = plate.id().row();
+        plate.set_portion(
+            At::<Course>::new(helping.course),
+            portion * (row + helping.course),
+        );
+    }
+
+    struct Portions;
+
+    impl Sheet for Portions {}
+
+    #[system(over = Plate)]
+    fn weigh(plate: PlateRow, helping: Helping, mut portions: Fill<Portions>) {
+        let portion = plate.portion(At::<Course>::new(helping.course));
+        portions.fill(0u32, ticks(portion, 0));
+    }
+
+    #[test]
+    fn plays_that_keep_apart_write_one_table_at_once_on_gpu() -> Result<()> {
+        const PLATES: usize = 300;
+        let servings = [
+            Serving::Single,
+            Serving::Double,
+            Serving::Single,
+            Serving::Single,
+        ];
+        let device = device(64)?;
+        let extents = Extents::default().with("courses", servings.len() as u32);
+        let plates = TableStore::new(&device, Arc::new(Plate::schema()), &extents, PLATES);
+        let world = World::holding(&device, [plates.clone()]);
+        let plays = servings
+            .iter()
+            .enumerate()
+            .map(|(course, &serving)| {
+                Play::new(&world).tune(Helping {
+                    serving,
+                    course: course as u32,
+                })
+            })
+            .collect::<Vec<_>>();
+        device.meter.start(Metering::Launches);
+        Play::together(&plays).run_apart(serve).run(weigh);
+        let costs = device.meter.costs();
+        assert_eq!(costs["serve"].launches, 2);
+        assert_eq!(costs["weigh"].launches, 2);
+        let portions = device.read(&plates.column(plate::portion::ID))?;
+        plays
+            .iter()
+            .zip(servings)
+            .enumerate()
+            .try_for_each(|(course, (play, serving))| {
+                let expected = |row: usize| match serving {
+                    Serving::Single => row + course,
+                    Serving::Double => 2 * (row + course),
+                };
+                let served = &portions[course * plates.stride..][..PLATES];
+                (0..PLATES).for_each(|row| {
+                    assert_eq!(served[row] as usize, expected(row), "course {course}");
+                });
+                let weighed = decode(&device.read(&play.sheet::<Portions>())?);
+                assert_eq!(weighed, [(0..PLATES).map(expected).sum::<usize>() as u64]);
+                Ok(())
+            })
+    }
+
+    #[test]
+    fn a_row_that_is_not_mutable_is_only_read() {
+        assert_eq!(serve.spec().scope, AccessScope::Everything);
+        assert_eq!(weigh.spec().scope, AccessScope::Reads);
+        assert_eq!(Footing::of(&weigh.spec()), Footing::OwnBuffers);
+    }
+}

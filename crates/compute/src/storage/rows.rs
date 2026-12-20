@@ -285,16 +285,16 @@ mod tests {
     word_layout!(
         struct ProbeRecord {
             first: u32 => FIRST,
-            amount: bad_econ_domain::ledger::TickLayout => AMOUNT,
+            amount: bad_econ_words::ticks::TickLayout => AMOUNT,
             last: u32 => LAST,
         }
     );
 
     tick_layout!(
         struct ProbeTicks {
-            first: bad_econ_domain::ledger::TickLayout => FIRST,
-            many: [bad_econ_domain::ledger::TickLayout; 3] => MANY,
-            last: bad_econ_domain::ledger::TickLayout => LAST,
+            first: bad_econ_words::ticks::TickLayout => FIRST,
+            many: [bad_econ_words::ticks::TickLayout; 3] => MANY,
+            last: bad_econ_words::ticks::TickLayout => LAST,
         }
     );
 

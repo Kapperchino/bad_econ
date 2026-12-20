@@ -1,6 +1,11 @@
 use crate::*;
-use bad_econ_compute::storage::rows::{RecordView, RecordViewMut, word_layout};
+use bad_econ_core::{
+    list::{List, Listed, Listing},
+    record, system,
+    system::{Clock, Res, RowId},
+};
 use bad_econ_domain::{Economy, MOVING_FARE, codes::word_codes, enterprise::FoodAccess};
+use bad_econ_world::{host::Books, spatial::SpatialMembers, tables::LaterActor};
 
 word_codes! {
     #[derive(Clone, Copy)]
@@ -11,22 +16,17 @@ word_codes! {
     }
 }
 
-word_layout!(LocalNeedsRecord {
-    bread: u32 => BREAD,
-    coal: u32 => COAL,
-    wood: u32 => WOOD,
-});
-
-#[derive(CubeType)]
-struct LocalNeeds {
+#[record]
+pub struct LocalNeeds {
     bread: u32,
     coal: u32,
     wood: u32,
 }
 
-#[cube]
-fn local_needs_base(config: &EconomyConfig, destination: u32) -> usize {
-    (4 * config.actors + comptime!(LocalNeedsRecord::WORDS as u32) * destination) as usize
+pub struct SiteNeeds;
+
+impl List for SiteNeeds {
+    type Row = LocalNeeds;
 }
 
 #[cube]
@@ -36,31 +36,14 @@ fn sample_offset(sample: u32, length: u32, samples: u32) -> u32 {
 
 #[cube]
 impl LocalNeeds {
-    fn cached(quotes: &Words, config: &EconomyConfig, destination: u32) -> Self {
-        let record = RecordView::at(quotes, local_needs_base(config, destination));
-        LocalNeeds {
-            bread: record.number(LocalNeedsRecord::BREAD),
-            coal: record.number(LocalNeedsRecord::COAL),
-            wood: record.number(LocalNeedsRecord::WOOD),
-        }
-    }
-
-    fn store(&self, quotes: &mut Words, config: &EconomyConfig, destination: u32) {
-        let mut record = RecordViewMut::at(quotes, local_needs_base(config, destination));
-        record.set_number(LocalNeedsRecord::BREAD, self.bread);
-        record.set_number(LocalNeedsRecord::COAL, self.coal);
-        record.set_number(LocalNeedsRecord::WOOD, self.wood);
-    }
-
-    fn new(
+    fn around(
         tables: &MarketTables,
-        economy: &mut EconomyView<'_>,
-        spatial: &Words,
+        economy: &EconomyView<'_>,
+        sites: &SpatialView,
         destination: u32,
         day: u32,
-    ) -> Self {
+    ) -> LocalNeeds {
         let config = economy.ledger.config;
-        let sites = SpatialView::new(spatial, config);
         let length = sites.firm_count();
         let firms = sites.firms();
         let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
@@ -85,7 +68,7 @@ impl LocalNeeds {
                         .code::<EnterpriseState>(seller)
                         .before(EnterpriseState::Liquidating)
                         && trip <= config.search_radius
-                        && eligibility::offers(tables, &*economy, seller, good);
+                        && eligibility::offers(tables, economy, seller, good);
                     let terms =
                         eligibility::TradeFields::new(&economy.actors, config, seller, good);
                     let price = economy.ledger.number_at(terms.price, seller);
@@ -111,26 +94,27 @@ impl LocalNeeds {
     }
 }
 
-#[cube]
-pub fn prepare_quotes(
-    tables: &MarketTables,
-    economy: &mut EconomyView<'_>,
-    spatial: &Words,
-    quotes: &mut Words,
-    day: u32,
-    members: &Members,
+#[system(over = LaterActor)]
+pub fn price_needs(
+    id: RowId,
+    books: Books,
+    tables: Res<MarketTables>,
+    spatial: Res<SpatialMembers>,
+    clock: Clock,
+    mut needs: Listing<SiteNeeds>,
 ) {
-    let config = economy.ledger.config;
-    let member = members.item;
-    let sites = SpatialView::new(spatial, config);
-    if comptime!(config.home_production == HomeProduction::Available) && member < sites.firm_count()
+    let economy = EconomyView::of(&books);
+    let site = books.later(id.row);
+    if comptime!(books.config.home_production == HomeProduction::Available)
+        && !economy.actors.kind(site).is_household()
     {
-        let destination = sites.firm(member);
-        LocalNeeds::new(tables, economy, spatial, destination, day).store(
-            quotes,
-            config,
-            destination,
-        );
+        needs.list(LocalNeeds::around(
+            tables.get(),
+            &economy,
+            &spatial.get().view(&books.config),
+            site,
+            clock.day(),
+        ));
     }
 }
 
@@ -188,13 +172,12 @@ impl Mover {
 #[cube]
 fn work_target(
     economy: &mut EconomyView<'_>,
-    spatial: &Words,
-    quotes: &Words,
+    sites: &SpatialView,
+    needs: &Listed<SiteNeeds>,
     household: u32,
     day: u32,
 ) -> u32 {
     let config = economy.ledger.config;
-    let sites = SpatialView::new(spatial, config);
     let length = sites.firm_count();
     let firms = sites.firms();
     let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
@@ -310,10 +293,9 @@ fn work_target(
                 .code::<EnterpriseState>(firm)
                 .is(EnterpriseState::Operating)
             && !lt(economy.ledger.value(Field::Cash, firm), paid);
-        let needs = LocalNeeds::cached(quotes, config, firm);
         let relocation = mover.relocation(
             config,
-            &needs,
+            &needs.at(firm - config.first_firm),
             rent::household_quote(&economy.ledger, firm),
             trip,
         );
@@ -332,8 +314,8 @@ fn work_target(
 pub fn plan_move(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
-    spatial: &Words,
-    quotes: &Words,
+    sites: &SpatialView,
+    needs: &Listed<SiteNeeds>,
     household: u32,
     day: u32,
 ) {
@@ -349,7 +331,7 @@ pub fn plan_move(
     let alive = economy.ledger.number(Field::LivingMembers, household) > 0;
     let mut target = 0u32;
     if comptime!(config.economy == Economy::Industrial) && settled && alive {
-        target = work_target(economy, spatial, quotes, household, day);
+        target = work_target(economy, sites, needs, household, day);
     }
     let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
     if target == 0 && needs_food && idle && landless && settled && alive {

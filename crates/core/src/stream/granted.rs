@@ -1,7 +1,7 @@
-use super::{FieldSpan, Record, RecordLoad, StreamInputExpand, Words};
+use super::{FieldSpan, Record, RecordLoad, StreamInput, StreamInputExpand, Words};
 use crate::{
     Ticks,
-    system::{SystemParam, Unit},
+    system::{StandIns, SystemParam, Unit},
     table::Column,
 };
 use cubecl::prelude::*;
@@ -73,6 +73,10 @@ impl<R: Record> Record for Granted<R> {
 }
 
 impl<R: Record> SystemParam for Granted<R> {
+    fn stand_ins() -> StandIns {
+        StreamInput::stand_ins(R::NAME)
+    }
+
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         StreamInputExpand::record::<Granted<R>>(unit)
     }

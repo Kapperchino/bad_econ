@@ -20,10 +20,16 @@ pub struct RentalBusiness {
     pub income: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RentalAccount {
     pub landlord: usize,
     pub tenants: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tenancy {
+    pub tenant: usize,
+    pub landlord: usize,
 }
 
 #[derive(Clone)]
@@ -474,15 +480,13 @@ impl RentalRegistry {
         }
     }
 
-    pub fn words(&self) -> Vec<u32> {
-        let mut words = vec![0; (self.accounts.len() * 3).max(1)];
-        for (index, account) in self.accounts.iter().enumerate() {
-            words[index * 3] = account.landlord as u32;
-            words[index * 3 + 1] = words.len() as u32;
-            words.extend(account.tenants.iter().map(|&tenant| tenant as u32));
-            words[index * 3 + 2] = words.len() as u32;
-        }
-        words
+    pub fn tenancies(&self) -> impl Iterator<Item = Tenancy> {
+        self.accounts.iter().flat_map(|account| {
+            account.tenants.iter().map(|&tenant| Tenancy {
+                tenant,
+                landlord: account.landlord,
+            })
+        })
     }
 }
 

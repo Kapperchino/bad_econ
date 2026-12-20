@@ -1,22 +1,11 @@
 use super::layout::NO_ACTOR;
-use bad_econ_domain::codes::WordCode;
-use bad_econ_domain::{ActorKind, Good, enterprise::EnterpriseState};
+use bad_econ_words::codes::WordCode;
 use cubecl::prelude::*;
 use std::marker::PhantomData;
 
 #[cube]
 pub fn code_word<E: WordCode>(#[comptime] code: E) -> u32 {
     comptime!(code.word())
-}
-
-#[cube]
-pub fn good_word(#[comptime] good: Good) -> u32 {
-    comptime!(good.word())
-}
-
-#[cube]
-pub fn good_word_at(index: usize) -> u32 {
-    index as u32 + comptime!(Good::ALL[0].word())
 }
 
 #[cube]
@@ -76,44 +65,5 @@ impl<E: WordCode> Code<E> {
 
     pub fn select(condition: bool, then: Code<E>, otherwise: Code<E>) -> Code<E> {
         Code::<E>::load(select(condition, then.bits, otherwise.bits))
-    }
-}
-
-#[cube]
-impl Code<EnterpriseState> {
-    pub fn before(&self, #[comptime] code: EnterpriseState) -> bool {
-        self.bits < comptime!(code.word())
-    }
-
-    pub fn at_least(&self, #[comptime] code: EnterpriseState) -> bool {
-        self.bits >= comptime!(code.word())
-    }
-
-    pub fn is_trading(&self) -> bool {
-        self.bits > code_word::<EnterpriseState>(EnterpriseState::Forming)
-            && self.before(EnterpriseState::Liquidating)
-    }
-}
-
-pub type KernelActorKind = Code<ActorKind>;
-
-#[cube]
-impl Code<ActorKind> {
-    pub fn is_household(&self) -> bool {
-        self.bits == comptime!(ActorKind::HOUSEHOLD_WORD)
-    }
-
-    pub fn produces(&self, #[comptime] good: Good) -> bool {
-        self.bits == comptime!(good.word())
-    }
-
-    pub fn is_trading_firm(&self) -> bool {
-        !self.is_household()
-            && self.is_not(comptime!(ActorKind::Firm(Good::Housing)))
-            && self.is_not(comptime!(ActorKind::Firm(Good::Railway)))
-    }
-
-    pub fn produces_staple(&self) -> bool {
-        self.produces(Good::Grain) || self.produces(Good::Flour) || self.produces(Good::Bread)
     }
 }

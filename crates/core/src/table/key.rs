@@ -1,5 +1,5 @@
-use super::KeyCount;
-use bad_econ_compute::system::{SystemParam, Unit};
+use super::{KeyCount, Unlisted};
+use bad_econ_compute::system::{StandIns, SystemParam, Unit};
 use cubecl::prelude::*;
 use std::{marker::PhantomData, sync::Arc};
 
@@ -16,9 +16,17 @@ struct NamedExtent {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Extents {
     named: Arc<[NamedExtent]>,
+    unlisted: Unlisted,
 }
 
 impl Extents {
+    pub fn assumed() -> Self {
+        Self {
+            unlisted: Unlisted::Assumed,
+            ..Self::default()
+        }
+    }
+
     pub fn with(&self, name: &'static str, count: u32) -> Self {
         Self {
             named: self
@@ -28,18 +36,23 @@ impl Extents {
                 .filter(|extent| extent.name != name)
                 .chain([NamedExtent { name, count }])
                 .collect(),
+            ..*self
         }
     }
 
     pub fn count(&self, key: KeyCount) -> u32 {
         match key {
             KeyCount::Fixed(count) => count,
-            KeyCount::Named(name) => self
-                .named
-                .iter()
-                .find(|extent| extent.name == name)
-                .map(|extent| extent.count)
-                .unwrap_or_else(|| panic!("the world declares no extent named {name}")),
+            KeyCount::Named(name) => {
+                let listed = self.named.iter().find(|extent| extent.name == name);
+                match (listed, self.unlisted) {
+                    (Some(extent), _) => extent.count,
+                    (None, Unlisted::Assumed) => 1,
+                    (None, Unlisted::Refused) => {
+                        panic!("the world declares no extent named {name}")
+                    }
+                }
+            }
         }
     }
 }
@@ -68,6 +81,10 @@ impl<K: 'static> At<K> {
 }
 
 impl<K: 'static> SystemParam for At<K> {
+    fn stand_ins() -> StandIns {
+        StandIns::Known(Vec::new())
+    }
+
     fn fetch(unit: &Unit<'_>) -> AtExpand<K> {
         At::<K>::__expand_new(unit.scope, unit.place().key)
     }

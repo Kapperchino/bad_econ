@@ -10,19 +10,6 @@ use bad_econ_world::host::ResearchMismatch;
 use cubecl::prelude::*;
 
 #[system(over = Lab)]
-#[access(
-    reads(
-        discovered,
-        mastered,
-        permitted,
-        adopted,
-        LabRule::adopted,
-        LabRule::discovered,
-        LabRule::mastered,
-        LabRule::permitted
-    ),
-    faults(ResearchMismatch)
-)]
 pub fn audit_labs(row: LabRow, rules: LabRules, mut faults: Faults) {
     let rule = rules.at(Ref::<LabRule>::beside::<Lab>(row.id()));
     let discovered = row.discovered();
@@ -41,10 +28,6 @@ pub fn audit_labs(row: LabRow, rules: LabRules, mut faults: Faults) {
 }
 
 #[system(over = Project)]
-#[access(
-    reads(attempts, discoveries, exposure, outcome, probability),
-    faults(ResearchMismatch)
-)]
 pub fn audit_projects(row: ProjectRow, mut faults: Faults) {
     faults.raise(
         comptime!(FaultId::of::<ResearchMismatch>()),
@@ -56,15 +39,6 @@ pub fn audit_projects(row: ProjectRow, mut faults: Faults) {
 }
 
 #[system(over = Machine)]
-#[access(
-    reads(
-        remaining,
-        condition,
-        maintenance_restoration,
-        MachineRule::initial_service
-    ),
-    faults(ResearchMismatch)
-)]
 pub fn audit_machines(row: MachineRow, rules: MachineRules, mut faults: Faults) {
     let rule = rules.at(Ref::<MachineRule>::beside::<Machine>(row.id()));
     faults.raise(
@@ -76,7 +50,6 @@ pub fn audit_machines(row: MachineRow, rules: MachineRules, mut faults: Faults) 
 }
 
 #[system(over = Stock)]
-#[access(reads(stock, StockRule::capacity), faults(ResearchMismatch))]
 pub fn audit_stocks(row: StockRow, rules: StockRules, mut faults: Faults) {
     let rule = rules.at(Ref::<StockRule>::beside::<Stock>(row.id()));
     faults.raise(
@@ -86,7 +59,6 @@ pub fn audit_stocks(row: StockRow, rules: StockRules, mut faults: Faults) {
 }
 
 #[system(over = Strike)]
-#[access(reads(score, probability, participation), faults(ResearchMismatch))]
 pub fn audit_strikes(row: StrikeRow, mut faults: Faults) {
     faults.raise(
         comptime!(FaultId::of::<ResearchMismatch>()),

@@ -1,5 +1,31 @@
+use super::distribution;
 use crate::*;
-use bad_econ_compute::storage::flags::CONTROL_WORDS;
+use bad_econ_compute::{Device, storage::flags::CONTROL_WORDS};
+use bad_econ_core::{
+    system,
+    system::{Config, FrameArg, Res, ResMut, Resource, RowId},
+};
+use bad_econ_world::{
+    host::{Books, EconomyHost},
+    tables::{Actor, LaterActor},
+};
+use burn_wgpu::CubeTensor;
+
+#[derive(CubeType, CubeLaunch, FrameArg)]
+pub struct Feedback {
+    pub words: Box<[u32]>,
+}
+
+impl Resource for Feedback {
+    const NAME: &'static str = "feedback";
+}
+
+#[cube]
+impl Feedback {
+    pub fn turn_away(&mut self, seller: u32, units: u32) {
+        FeedbackRecord::at(unfilled_offset(seller)).add(&mut self.words, units);
+    }
+}
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum StapleRequests {
@@ -19,17 +45,58 @@ impl StapleRequests {
     }
 }
 
-#[cube]
-pub fn apply_feedback(ledger: &mut Ledger<'_>, feedback: &[u32], id: u32) {
-    let config = ledger.config;
-    if id < config.actors {
-        let unfilled = FeedbackRecord::at(unfilled_offset(id)).count(feedback);
-        ledger.set(Field::Unfilled, id, unfilled);
-    }
+pub fn apply(host: &EconomyHost<'_>, feedback: &CubeTensor) {
+    host.play()
+        .supply::<Feedback>(|| FeedbackLaunch {
+            words: feedback.buffer_arg(),
+        })
+        .run(apply_feedback);
 }
 
-pub fn words(actors: usize) -> usize {
+pub fn record_orders(
+    host: &EconomyHost<'_>,
+    feedback: &CubeTensor,
+    parameters: &EconomyParameters,
+) {
+    host.play()
+        .supply::<EconomyParameters>(|| parameters.launch())
+        .supply::<Feedback>(|| FeedbackLaunch {
+            words: feedback.buffer_arg(),
+        })
+        .run(record_retail_orders);
+}
+
+#[system(over = Actor)]
+fn apply_feedback(id: RowId, mut books: Books, feedback: Res<Feedback>) {
+    let unfilled = FeedbackRecord::at(unfilled_offset(id.row)).count(&feedback.get().words);
+    Ledger::new(&books.words, &books.config).set(Field::Unfilled, id.row, unfilled);
+}
+
+#[system(over = LaterActor)]
+fn record_retail_orders(
+    id: RowId,
+    mut books: Books,
+    terms: Config<EconomyParameters>,
+    mut feedback: ResMut<Feedback>,
+) {
+    distribution::record(
+        &mut EconomyView::of(&books),
+        &mut feedback.value.words,
+        terms.value.traded_good(),
+        books.later(id.row),
+    );
+}
+
+fn words(actors: usize) -> usize {
     CONTROL_WORDS + actors * TICK_WORDS
+}
+
+pub fn buffer(device: &Device, actors: usize) -> CubeTensor {
+    device.tensor(&vec![0; words(actors)])
+}
+
+pub fn resized(device: &Device, feedback: &CubeTensor, actors: usize) -> CubeTensor {
+    device.resize_scratch(feedback, words(actors))
 }
 
 #[cube]

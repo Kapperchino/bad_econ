@@ -35,4 +35,16 @@ impl Mirror {
         C::Value::encode(value, &mut encoded);
         self.words[at..at + C::Value::WORDS].copy_from_slice(&encoded);
     }
+
+    pub fn fill<C: ColumnMarker>(
+        &mut self,
+        values: impl IntoIterator<Item = <C::Value as Column>::Host>,
+    ) {
+        let mut encoded = Vec::with_capacity(C::Value::WORDS * self.rows);
+        values
+            .into_iter()
+            .for_each(|value| C::Value::encode(value, &mut encoded));
+        let start = self.layout.span(C::ID).word(self.stride, 0, [0, 0]);
+        self.words[start..start + encoded.len()].copy_from_slice(&encoded);
+    }
 }

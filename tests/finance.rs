@@ -185,7 +185,10 @@ fn support_rounding_preserves_treasury_and_individual_bounds_at_u64_width() -> R
     let runtime = FinanceRuntime::new(&device, &config, layout, &actors(4))?;
     let state = device.tensor(&words(&[0, 0, 0, 0, capacity]));
     let host = economy.host(&state, 0).adopting(runtime.tables(&state));
-    support_households().finish().run(host.core())?;
+    host.play()
+        .run(request_support)
+        .run(pay_support)
+        .run(debit_treasury);
     host.core().check()?;
     assert_eq!(runtime.grants(&device)?, 3);
     let result = ticks(device.read(&state)?);

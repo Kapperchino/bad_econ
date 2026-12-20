@@ -1,403 +1,101 @@
 use super::*;
-use crate::parameters::{MarketClock, MarketClockLayout, clock_word};
-use bad_econ_domain::enumerated;
-pub use bad_econ_world::transport::rail::FreightBuffers;
-
-use crate::scratch::TailSlot;
-use bad_econ_compute::storage::rows::word_layout;
-use bad_econ_core::system::Config;
+use crate::transport::TradeBooking;
+use bad_econ_core::{
+    stream::{Granted, Record},
+    table::{Extents, Ref, Table},
+    world::TableStore,
+};
 use bad_econ_domain::codes::word_codes;
-use bad_econ_domain::ledger::TickLayout;
-use bad_econ_world::host::{Books, Control};
 
-pub const FREIGHT_BOOKING_WORDS: usize = BookingWords::WORDS;
-pub const FREIGHT_QUEUE_WORDS: usize = 2;
-pub const FREIGHT_CLAIM_WORDS: usize = ClaimWords::WORDS;
-pub const FREIGHT_CLAIM_SORT_WORDS: usize = 2;
-pub const FREIGHT_PROGRESS_WORDS: usize = ProgressWords::WORDS;
-const FREIGHT_SHARE_BUDGET: usize = 1 << 22;
-const FREIGHT_SHARE_CHUNKS: usize = 64;
-
-pub(crate) fn freight_share_chunks(keys: usize) -> usize {
-    (FREIGHT_SHARE_BUDGET / (keys.max(1) * ShareWords::WORDS)).clamp(1, FREIGHT_SHARE_CHUNKS)
-}
-
-pub fn freight_share_words(keys: usize) -> usize {
-    freight_share_chunks(keys) * keys.max(1) * ShareWords::WORDS
-}
-
-word_layout!(pub struct ResourceWords {
-    balance: TickLayout => BALANCE,
-    requested: TickLayout => REQUESTED,
-    consumed: TickLayout => CONSUMED,
-    preferred: TickLayout => PREFERRED,
-    request_overflow: u32 => REQUEST_OVERFLOW,
-    preferred_overflow: u32 => PREFERRED_OVERFLOW,
-    claims: u32 => CLAIMS,
-});
-
-word_layout!(pub struct AccountWords {
-    cost: TickLayout => COST,
-    revenue: TickLayout => REVENUE,
-    used: TickLayout => USED,
-    sold: TickLayout => SOLD,
-    refund: TickLayout => REFUND,
-    denied: u32 => DENIED,
-});
-
-word_layout!(pub(super) struct ClaimWords {
-    resource: u32 => RESOURCE,
-    priority: u32 => PRIORITY,
-    buyer: u32 => BUYER,
-    amount: TickLayout => AMOUNT,
-});
-
-word_layout!(pub struct BookingWords {
-    state: u32 => STATE,
-    carrier: u32 => CARRIER,
-    preferred: u32 => PREFERRED,
-    claim: TickLayout => CLAIM,
-    committed: u32 => COMMITTED,
-    due: TickLayout => DUE,
-    refund: TickLayout => REFUND,
-    used: TickLayout => USED,
-    buyer: u32 => BUYER,
-    good: u32 => GOOD,
-    bought: u32 => BOUGHT,
-});
-
-word_layout!(pub(super) struct ShareWords {
-    primary: TickLayout => PRIMARY,
-    primary_overflow: u32 => PRIMARY_OVERFLOW,
-    secondary: TickLayout => SECONDARY,
-    secondary_overflow: u32 => SECONDARY_OVERFLOW,
-    count: u32 => COUNT,
-});
-
-word_layout!(pub(super) struct ProgressWords {
-    initial: u32 => INITIAL,
-    retry: u32 => RETRY,
-    claims: TickLayout => CLAIM_COUNT,
-    cursor: u32 => CLAIM_CURSOR,
-});
-
-pub const DISPATCH_WORDS: usize = DispatchSlot::ALL.len() * DispatchSlot::WORDS;
-
-word_layout!(pub(super) struct FreightProgress {
-    counters: ProgressWords => COUNTERS,
-    dispatches: [u32; DISPATCH_WORDS] => DISPATCHES,
-    tallies: [u32; FREIGHT_SHARE_CHUNKS] => TALLIES,
-});
-
-pub const RESOURCE_WORDS: usize = ResourceWords::WORDS;
-const CLAIM_TALLIES: usize = FreightProgress::WORDS;
-pub const ACCOUNT_WORDS: usize = AccountWords::WORDS;
-pub const CLAIM_COUNT: usize = ProgressWords::CLAIM_COUNT;
-pub const CLAIM_CURSOR: usize = ProgressWords::CLAIM_CURSOR;
-
-const _: () = assert!(
-    ShareWords::PRIMARY_OVERFLOW == ShareWords::PRIMARY + 2
-        && ShareWords::SECONDARY_OVERFLOW == ShareWords::SECONDARY + 2
-        && FreightProgress::COUNTERS == 0
-);
-
-enumerated! {
-    #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-    pub enum DispatchSlot {
-        Resource,
-        Initialize,
-        Booking,
-        BlockSort,
-        RetryResource,
-        ClaimActive,
-        ClaimResource,
-        MergeSort,
-        ClaimTotal,
-        QueueScatter,
-        ShareChunks,
-    }
-}
-
-impl DispatchSlot {
-    const WORDS: usize = 3;
-
-    pub const fn word(self) -> usize {
-        self as usize * Self::WORDS
-    }
-
-    const fn progress_word(self) -> usize {
-        FreightProgress::DISPATCHES + self.word()
-    }
-}
-
+pub mod accounts;
 pub mod booking;
 pub mod capacity;
 pub mod claims;
-pub mod compaction;
-pub mod consigning;
-pub mod dispatch;
-pub mod owners;
-pub mod storage;
-pub mod trade;
 
-use super::CompanyRecord;
-use super::layout::{ROAD, RegionRecord, RouteCell};
-use bad_econ_compute::storage::codes::code_word;
-use capacity::WordBalance;
-#[cfg(any(test, feature = "testing"))]
-pub use dispatch::launch;
-use dispatch::{
-    AdmissionTerms, AdmissionTermsLaunch, FreightParticipants, admit_bookings, admit_claims,
-    queue_bookings,
+use accounts::{
+    Account, Limit, Limits, account, limit, open_limits, release_limits, settle_accounts,
 };
-pub use dispatch::{FreightLaunch, launch_buffered};
-pub use storage::{
-    ClaimStorage, ClaimWork, freight_buffers, prepare_market_claims, reserve_active_market,
-    reserve_claims_for_replay, reserve_market_claims, updated_buffers,
+use booking::{
+    Booking, BookingRow, BookingState, Bookings, Consigned, Lot, bill_bookings, choose_carriers,
+    commit_bookings, deliver_bookings, open_bookings,
 };
-#[cfg(any(test, feature = "testing"))]
-pub use storage::{claim_tensors, prepare_claims};
-pub use trade::FreightTrade;
+use claims::{Claim, Claims, Served, file_claims, serve, turn_away};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Stage {
-    Snapshot,
-    Initialize,
-    Queue,
-    Propose,
-    CountClaims,
-    AdmitClaims,
-    EmitClaims,
-    SortClaims,
-    Resolve,
-    Commit,
-    Release,
-    Accounts,
-    Deliver,
+const PLACE_BITS: u32 = 31;
+
+enum Track {
+    Clear,
+    Crowded,
 }
 
-impl Stage {
-    fn kernels(self) -> &'static [KernelStage] {
-        match self {
-            Self::Snapshot => &[KernelStage::Snapshot],
-            Self::Initialize => &[KernelStage::Initialize, KernelStage::Queue],
-            Self::Propose => &[KernelStage::Propose, KernelStage::Fold(SharePhase::Claims)],
-            Self::CountClaims => &[KernelStage::CountClaims, KernelStage::ClaimTotal],
-            Self::EmitClaims => &[KernelStage::EmitClaims],
-            Self::Resolve => &[KernelStage::Resolve],
-            Self::Commit => &[KernelStage::Commit, KernelStage::Fold(SharePhase::Commit)],
-            Self::Release => &[KernelStage::Release],
-            Self::Accounts => &[KernelStage::Accounts],
-            Self::Deliver => &[KernelStage::Deliver],
-            Self::Queue | Self::AdmitClaims | Self::SortClaims => &[],
+pub fn consign(world: &World, trade: &TradeBooking<'_>) -> Result<()> {
+    let orders = trade.consignments.capacity;
+    let actors = world.metadata.actors.len();
+    (0..orders)
+        .step_by(actors)
+        .map(|first| first..(first + actors).min(orders))
+        .try_for_each(|lot| {
+            let bookings = scratch::<Booking>(&world.device, lot.len());
+            let host = world.hosted()?.adopting([bookings]);
+            host.play()
+                .tune(Lot {
+                    first: lot.start as u32,
+                    seller_bits: u32::BITS - (actors as u32).leading_zeros(),
+                    rotation: trade.rotation,
+                })
+                .hand_over::<Consigned>(trade.consignments.clone())
+                .run(open_bookings);
+            ship(host)
+        })
+}
+
+fn scratch<T: Table>(device: &Device, rows: usize) -> TableStore {
+    TableStore::vacant::<T>(device).sized(device, rows)
+}
+
+fn row_words<T: Table>() -> u64 {
+    T::schema().layout(&Extents::default()).row_words() as u64
+}
+
+pub fn memory_words(actors: u64, regions: u64) -> u64 {
+    2 * (actors + regions) * row_words::<Limit>()
+        + actors
+            * (2 * row_words::<Account>()
+                + row_words::<Booking>()
+                + 2 * Granted::<Claim>::WORDS as u64)
+}
+
+pub fn ship(host: EconomyHost<'_>) -> Result<()> {
+    let actors = host.config().actors as usize;
+    let regions = host.config().transport.rail.topology.region_count as usize;
+    let tables = [
+        scratch::<Limit>(host.device(), actors + regions),
+        scratch::<Account>(host.device(), actors),
+    ];
+    let host = host.adopting(tables);
+    host.run(open_limits);
+    if let Track::Crowded = book(&host)? {
+        book(&host)?;
+    }
+    host.run(bill_bookings);
+    host.run(settle_accounts);
+    host.run(deliver_bookings);
+    Ok(())
+}
+
+fn book(host: &EconomyHost<'_>) -> Result<Track> {
+    let round = host.play();
+    round.run(choose_carriers);
+    let claims = round.list_many::<Claims>(file_claims)?;
+    let track = match claims.capacity {
+        0 => Track::Clear,
+        _ => {
+            round
+                .hand_over::<Served>(serve(host, &claims))
+                .run(turn_away);
+            Track::Crowded
         }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum KernelStage {
-    Snapshot,
-    Initialize,
-    Propose,
-    CountClaims,
-    ClaimTotal,
-    EmitClaims,
-    Resolve,
-    Commit,
-    Release,
-    Accounts,
-    Deliver,
-    Queue,
-    Fold(SharePhase),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DispatchFusion {
-    Deferred,
-    Fused,
-}
-
-impl DispatchFusion {
-    pub fn of(execution: Execution, storage: ClaimStorage) -> Self {
-        match (execution, storage) {
-            (Execution::Buffered(_), ClaimStorage::Allocated) => Self::Fused,
-            _ => Self::Deferred,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SharePhase {
-    Claims,
-    Commit,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum RetryRole {
-    Stage,
-    Scatter,
-    Idle,
-}
-
-impl RetryRole {
-    fn booking(phase: SharePhase, execution: Execution) -> Self {
-        match (phase, execution.wave()) {
-            (SharePhase::Commit, Wave::Initial) => Self::Stage,
-            _ => Self::Idle,
-        }
-    }
-
-    fn folding(phase: SharePhase, execution: Execution) -> Self {
-        match (phase, execution.wave()) {
-            (SharePhase::Commit, Wave::Initial) => Self::Scatter,
-            _ => Self::Idle,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Execution {
-    Immediate(Wave),
-    Buffered(Wave),
-}
-
-impl Execution {
-    pub fn wave(self) -> Wave {
-        match self {
-            Self::Immediate(wave) | Self::Buffered(wave) => wave,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Wave {
-    Initial,
-    Retry,
-}
-
-impl Wave {
-    pub(super) const fn progress(self) -> usize {
-        match self {
-            Self::Initial => ProgressWords::INITIAL,
-            Self::Retry => ProgressWords::RETRY,
-        }
-    }
-
-    pub(super) const fn origin(self) -> TailSlot {
-        match self {
-            Self::Initial => TailSlot::InitialQueue,
-            Self::Retry => TailSlot::RetryQueue,
-        }
-    }
-
-    pub fn next(self, claims: ClaimWork) -> Option<Self> {
-        match (self, claims) {
-            (Self::Initial, ClaimWork::Ready) => Some(Self::Retry),
-            _ => None,
-        }
-    }
-}
-
-#[cube]
-fn execution_enabled(progress: &[u32], control: &[u32], #[comptime] execution: Execution) -> bool {
-    match comptime!(execution) {
-        Execution::Immediate(_) => true,
-        Execution::Buffered(Wave::Initial) => KernelFaults::load(control).is_empty(),
-        Execution::Buffered(Wave::Retry) => {
-            progress[comptime!(Wave::Retry.progress())] > 0
-                && KernelFaults::load(control).is_empty()
-        }
-    }
-}
-
-word_codes! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BookingState { Pending = 0, Ready = 1, Complete = 2, Retrying = 3 }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub struct FreightParameters {
-    #[cube(comptime)]
-    clock: MarketClock,
-    #[cube(comptime)]
-    scan: parallel::ScanMode,
-    day: u32,
-    count: u32,
-    sort_source: u32,
-}
-
-impl From<&EconomyParameters> for FreightParametersLaunch {
-    fn from(parameters: &EconomyParameters) -> Self {
-        Self {
-            clock: parameters.clock,
-            scan: parameters.scan,
-            day: parameters.day,
-            count: parameters.count,
-            sort_source: parameters.sort_source,
-        }
-    }
-}
-
-#[cube]
-impl FreightParameters {
-    fn refresh(&mut self, config: &EconomyConfig) {
-        if comptime!(self.clock == MarketClock::Device) {
-            self.day = clock_word(config, MarketClockLayout::DAY);
-        }
-    }
-
-    fn active(&self, control: &[u32]) -> u32 {
-        crate::dispatch::active(control)
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct FreightMarket {
-    spatial: Words,
-    proposals: Words,
-    scratch: Words,
-    resources: Box<[u32]>,
-    accounts: Box<[u32]>,
-    bookings: Words,
-    queue: Words,
-    claims: Words,
-    claim_source: u32,
-    claim_capacity: u32,
-    progress: Box<[u32]>,
-    share_start: u32,
-    share_chunks: u32,
-    terms: AdmissionTerms,
-    parameters: FreightParameters,
-    #[cube(comptime)]
-    fusion: DispatchFusion,
-    #[cube(comptime)]
-    execution: Execution,
-}
-
-#[derive(CubeType)]
-struct FreightSettlement {
-    books: Books,
-    control: Control,
-    market: FreightMarket,
-}
-
-#[cube]
-impl FreightSettlement {
-    fn open(books: Books, control: Control, market: Config<FreightMarket>) -> FreightSettlement {
-        let mut market = market.value;
-        market.parameters.refresh(&books.config);
-        FreightSettlement {
-            books,
-            control,
-            market,
-        }
-    }
-
-    fn enabled(&self) -> bool {
-        execution_enabled(
-            &self.market.progress,
-            &self.control.words,
-            comptime!(self.market.execution),
-        )
-    }
+    };
+    round.run(commit_bookings).run(release_limits);
+    Ok(track)
 }

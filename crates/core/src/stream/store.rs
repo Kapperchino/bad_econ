@@ -3,9 +3,10 @@ use anyhow::Result;
 use bad_econ_compute::{
     Device,
     gpu::tensor::word_slice,
+    parallel::columns::{WordPatch, patch_words},
     storage::tiles::Words,
     system,
-    system::{AsBufferArg, BoundArgument, Config, DISPATCH_WORDS, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, DISPATCH_WORDS, InstanceArgument, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -120,6 +121,12 @@ fn note_count(input: Config<NoteInput>, members: Members) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed<H> {
+    pub row: u32,
+    pub record: H,
+}
+
 #[derive(Clone)]
 pub struct StreamStore {
     pub label: std::sync::Arc<str>,
@@ -149,9 +156,91 @@ impl StreamStore {
         )
     }
 
+    pub fn vacant<R: Record>(device: &Device) -> Self {
+        Self::unfilled(device, std::any::type_name::<R>(), R::WORDS)
+    }
+
+    fn unfilled(device: &Device, label: &str, record_words: usize) -> Self {
+        Self {
+            label: label.into(),
+            words: device.tensor(&[0; FLAG_ALIGNMENT]),
+            capacity: 0,
+            slot: 0,
+            record_words,
+            base: 0,
+        }
+    }
+
+    pub fn placed<R: Record>(
+        device: &Device,
+        capacity: usize,
+        records: &[Placed<R::Host>],
+    ) -> Self {
+        let store = Self::new::<R>(device, std::any::type_name::<R>(), capacity, 0);
+        store.clear_flags(device);
+        let patches = records
+            .iter()
+            .flat_map(|placed| store.record_patches::<R>(placed))
+            .collect::<Vec<_>>();
+        patch_words(device, &store.words, &patches);
+        store
+    }
+
+    fn record_patches<R: Record>(&self, placed: &Placed<R::Host>) -> Vec<WordPatch> {
+        let words = R::encode(&[placed.record], 1);
+        R::fields()
+            .iter()
+            .flat_map(|field| {
+                let first = self.records_start()
+                    + field.start as usize * self.capacity
+                    + (placed.row * field.words) as usize;
+                words[field.start as usize..]
+                    .iter()
+                    .take(field.words as usize)
+                    .enumerate()
+                    .map(move |(word, &value)| WordPatch {
+                        at: (first + word) as u32,
+                        value,
+                    })
+            })
+            .chain([WordPatch {
+                at: placed.row,
+                value: 1,
+            }])
+            .collect()
+    }
+
+    pub(crate) fn sized(
+        device: &Device,
+        label: &str,
+        record_words: usize,
+        capacity: usize,
+    ) -> Self {
+        match capacity {
+            0 => Self::unfilled(device, label, record_words),
+            rows => Self::over(
+                device.empty(Self::raw_words(record_words, rows)),
+                label,
+                record_words,
+                rows,
+                0,
+            ),
+        }
+    }
+
     pub fn strip<R: Record>(
         device: &Device,
         label: &str,
+        capacities: impl IntoIterator<Item = usize>,
+        slot: usize,
+    ) -> Vec<Self> {
+        Self::strip_of(device, label, R::WORDS, capacities, slot)
+    }
+
+    pub fn strip_of(
+        device: &Device,
+        label: &str,
+        record_words: usize,
         capacities: impl IntoIterator<Item = usize>,
         slot: usize,
     ) -> Vec<Self> {
@@ -160,12 +249,12 @@ impl StreamStore {
             device,
             capacities
                 .iter()
-                .map(|&capacity| Self::raw_words(R::WORDS, capacity)),
+                .map(|&capacity| Self::raw_words(record_words, capacity)),
         );
         capacities
             .iter()
             .zip(strip.parts())
-            .map(|(&capacity, words)| Self::over(words, label, R::WORDS, capacity, slot))
+            .map(|(&capacity, words)| Self::over(words, label, record_words, capacity, slot))
             .collect()
     }
 
@@ -206,16 +295,16 @@ impl StreamStore {
         )
     }
 
-    pub fn emit_argument(&self) -> BoundArgument {
+    pub fn emit_argument(&self) -> InstanceArgument {
         self.argument(&self.words)
     }
 
-    pub fn read_argument(&self) -> BoundArgument {
+    pub fn read_argument(&self) -> InstanceArgument {
         self.argument(&self.records())
     }
 
-    fn argument(&self, words: &CubeTensor) -> BoundArgument {
-        BoundArgument::new::<StreamInput>(
+    fn argument(&self, words: &CubeTensor) -> InstanceArgument {
+        InstanceArgument::of::<StreamInput>(
             &self.label,
             StreamInputLaunch {
                 words: words.buffer_arg(),

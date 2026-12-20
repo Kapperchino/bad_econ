@@ -148,11 +148,7 @@ impl ScatterGroups {
     }
 
     pub fn sums(&self, device: &Device) -> CubeTensor {
-        Self::sums_of(device, std::slice::from_ref(self)).remove(0)
-    }
-
-    pub fn sums_of(device: &Device, groups: &[Self]) -> Vec<CubeTensor> {
-        Self::summed(device, groups).parts()
+        Self::summed(device, std::slice::from_ref(self)).part(0)
     }
 
     pub fn summed(device: &Device, groups: &[Self]) -> Strip {
@@ -632,7 +628,7 @@ mod tests {
             .iter()
             .zip(&tallied)
             .for_each(|(groups, tallied)| device.write(&groups.buffer, &tallied.words));
-        let sums = ScatterGroups::sums_of(&device, &groups);
+        let sums = ScatterGroups::summed(&device, &groups).parts();
         sums.iter().zip(&tallied).try_for_each(|(sums, tallied)| {
             assert_eq!(device.read(sums)?, tallied.sums);
             Ok(())

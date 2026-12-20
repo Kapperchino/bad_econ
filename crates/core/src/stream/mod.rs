@@ -12,9 +12,9 @@ pub use emit::{Emit, StreamInput, StreamInputExpand, StreamInputLaunch};
 pub use granted::{Granted, GrantedHost};
 pub use parts::{Part, PartInput, PartInputExpand, PartInputLaunch, Parts};
 pub use records::Records;
-pub use store::{Counts, DISPATCH_GROUPS, StreamStore};
+pub use store::{Counts, DISPATCH_GROUPS, Placed, StreamStore};
 
-use crate::table::Column;
+use crate::{system::System, table::Column};
 use cubecl::prelude::*;
 use std::fmt::Debug;
 
@@ -26,6 +26,10 @@ pub trait Record: RecordLoad {
     fn fields() -> Vec<FieldSpan>;
     fn decode(words: &[u32], capacity: usize, row: usize) -> Self::Host;
     fn encode(hosts: &[Self::Host], capacity: usize) -> Vec<u32>;
+}
+
+pub trait Emitting: System {
+    type Record: Record;
 }
 
 #[cube]

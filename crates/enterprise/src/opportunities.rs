@@ -1,12 +1,14 @@
 use super::ENTRY_CAPITAL;
-use crate::companies::CompanyHoldings;
+use crate::companies::{Companies, CompanyHoldings};
 use crate::placement::{MerchantMarket, MerchantMarkets};
 use anyhow::{Context, anyhow};
 use bad_econ_agents::production::farming::{CropCalendar, harvested_crop};
-use bad_econ_compute::storage::codes::good_word;
-use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::storage::words::*;
-use bad_econ_compute::system::Members;
+use bad_econ_core::{
+    list::{List, Listed, Listing},
+    record, system,
+    system::{Clock, Res, RowId},
+};
 use bad_econ_domain::GoodAccount;
 use bad_econ_domain::{
     Field, Good, MillModel, Scenario, State, StoreNetwork, Technique, UnitSizing,
@@ -18,10 +20,13 @@ use bad_econ_domain::{
 };
 use bad_econ_world::configuration::{EconomyConfig, HomeProduction, MarketTables};
 use bad_econ_world::field::LedgerField;
+use bad_econ_world::host::Books;
+use bad_econ_world::kinds::{Kind, KindExpand, good_word};
 use bad_econ_world::policy::REVIEW_DAYS;
 use bad_econ_world::registry::request::{KernelRequest, RequestKind, RequestWord};
-use bad_econ_world::spatial::SpatialView;
+use bad_econ_world::spatial::{SpatialMembers, SpatialView};
 use bad_econ_world::state::*;
+use bad_econ_world::tables::LaterActor;
 use cubecl::prelude::*;
 
 const NO_QUOTE: u32 = u32::MAX;
@@ -232,13 +237,12 @@ fn firm_at(firms: &SpatialView, offset: u32) -> u32 {
 #[cube]
 pub(super) fn purchase(
     economy: &EconomyView<'_>,
-    spatial: &Words,
-    companies: &Words,
+    firms: &SpatialView,
+    companies: &Companies,
     buyer: u32,
     day: u32,
     available: Ticks,
 ) -> u32 {
-    let config = economy.ledger.config;
     let owner = economy.actors.owner(buyer);
     let holdings = CompanyHoldings::of(companies, economy, buyer);
     let draw = economy.actors.expansion_draw(buyer);
@@ -247,9 +251,8 @@ pub(super) fn purchase(
     let mut related = 0u32;
     let mut fallback = 0u32;
     let start = buyer + draw + (day / REVIEW_DAYS) * 17;
-    let firms = SpatialView::new(spatial, config);
     for sample in 0..min(32u32, firms.firm_count()) {
-        let site = firm_at(&firms, start + sample);
+        let site = firm_at(firms, start + sample);
         let status = economy.ledger.code::<EnterpriseState>(site);
         let cash = economy.ledger.value(Field::Cash, site);
         if related == 0
@@ -272,21 +275,27 @@ pub(super) fn purchase(
 #[cube]
 fn input_price(
     economy: &EconomyView<'_>,
-    spatial: &Words,
+    firms: &SpatialView,
     site: u32,
-    good: u32,
-    quantity: u32,
     day: u32,
+    #[comptime] slot: u32,
 ) -> u32 {
     let config = economy.ledger.config;
+    let good = economy.ledger.number_at(
+        LedgerField::member(config, Field::BasicFirstInput, slot),
+        site,
+    );
+    let quantity = economy.ledger.number_at(
+        LedgerField::member(config, Field::BasicFirstInputTicks, slot),
+        site,
+    );
     let mut price = u32::new(comptime!(i64::from(NO_QUOTE)));
     if good == 0 {
         price = 0;
     }
     if good > 0 {
-        let firms = SpatialView::new(spatial, config);
         for sample in 0..min(32u32, firms.firm_count()) {
-            let supplier = firm_at(&firms, site + day * 17 + sample);
+            let supplier = firm_at(firms, site + day * 17 + sample);
             let kind = economy.actors.kind(supplier).bits();
             let stock = economy
                 .ledger
@@ -310,39 +319,34 @@ fn input_price(
     price
 }
 
-#[cube]
-fn cached_quote(config: &EconomyConfig, source: u32, slot: u32) -> u32 {
-    2 * config.actors + 2 * source + slot
+#[record]
+pub struct InputQuote {
+    first: u32,
+    second: u32,
 }
 
-#[cube]
-pub(super) fn prepare_quotes(
-    economy: &EconomyView<'_>,
-    spatial: &Words,
-    quotes: &mut Words,
-    day: u32,
-    members: &Members,
+pub struct InputQuotes;
+
+impl List for InputQuotes {
+    type Row = InputQuote;
+}
+
+#[system(over = LaterActor)]
+pub(super) fn quote_inputs(
+    id: RowId,
+    books: Books,
+    spatial: Res<SpatialMembers>,
+    clock: Clock,
+    mut quotes: Listing<InputQuotes>,
 ) {
-    let config = economy.ledger.config;
-    let member = members.item;
-    let firms = SpatialView::new(spatial, config);
-    if member < firms.firm_count() {
-        let source = firm_at(&firms, member);
-        #[unroll]
-        for slot in 0..2u32 {
-            let good = economy.ledger.number_at(
-                LedgerField::member(config, Field::BasicFirstInput, slot),
-                source,
-            );
-            let inputs = economy.ledger.number_at(
-                LedgerField::member(config, Field::BasicFirstInputTicks, slot),
-                source,
-            );
-            quotes.set(
-                cached_quote(config, source, slot),
-                input_price(economy, spatial, source, good, inputs, day),
-            );
-        }
+    let economy = EconomyView::of(&books);
+    let site = books.later(id.row);
+    if !economy.actors.kind(site).is_household() {
+        let firms = spatial.get().view(&books.config);
+        quotes.list(InputQuote {
+            first: input_price(&economy, &firms, site, clock.day(), 0u32),
+            second: input_price(&economy, &firms, site, clock.day(), 1u32),
+        });
     }
 }
 
@@ -368,8 +372,8 @@ fn founding_cost(tables: &MarketTables, config: &EconomyConfig, crew: u32) -> Ti
 pub(crate) fn discover(
     tables: &MarketTables,
     economy: &mut EconomyView<'_>,
-    spatial: &Words,
-    quotes: &Words,
+    firms: &SpatialView,
+    quotes: &Listed<InputQuotes>,
     owner: u32,
     day: u32,
 ) -> u32 {
@@ -382,9 +386,8 @@ pub(crate) fn discover(
     let mut best = zero();
     let mut first_cost = 0;
     let mut second_cost = 0;
-    let firms = SpatialView::new(spatial, config);
     for sample in 0..min(32u32, firms.firm_count()) {
-        let source = firm_at(&firms, owner + day * 17 + sample);
+        let source = firm_at(firms, owner + day * 17 + sample);
         let kind = economy.actors.kind(source).bits();
         let active = economy
             .ledger
@@ -405,8 +408,7 @@ pub(crate) fn discover(
             if producer && economy.actors.geographic_capacity(source) > 0 {
                 let first_inputs = economy.ledger.number(Field::BasicFirstInputTicks, source);
                 let second_inputs = economy.ledger.number(Field::BasicSecondInputTicks, source);
-                let first = quotes.get(cached_quote(config, source, 0));
-                let second = quotes.get(cached_quote(config, source, 1));
+                let InputQuote { first, second } = quotes.at(source - config.first_firm);
                 if first < NO_QUOTE && second < NO_QUOTE {
                     let batch_crew = max(economy.ledger.number(Field::BasicBatchCrew, source), 1);
                     let labor =

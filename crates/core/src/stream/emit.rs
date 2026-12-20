@@ -1,9 +1,10 @@
 use super::{Record, Words};
-use crate::system::{SystemParam, Unit};
+use crate::system::{StandIn, StandIns, SystemParam, Unit};
+use bad_econ_compute::system::FrameArg;
 use cubecl::prelude::*;
 use std::{cell::Ref, marker::PhantomData};
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(CubeType, CubeLaunch, FrameArg, Clone)]
 #[expand(derive(Clone))]
 pub struct StreamInput {
     pub words: Words,
@@ -11,6 +12,21 @@ pub struct StreamInput {
     pub flags: u32,
     pub count_word: u32,
     pub base: u32,
+}
+
+impl StreamInput {
+    pub fn stand_ins(record: &str) -> StandIns {
+        StandIns::Known(vec![StandIn::new::<Self>(
+            record,
+            StreamInputCompilationArg {
+                words: Words::standing(),
+                capacity: Default::default(),
+                flags: Default::default(),
+                count_word: Default::default(),
+                base: Default::default(),
+            },
+        )])
+    }
 }
 
 impl StreamInputExpand {
@@ -60,6 +76,10 @@ impl<R: Record> Emit<R> {
 }
 
 impl<R: Record> SystemParam for Emit<R> {
+    fn stand_ins() -> StandIns {
+        StreamInput::stand_ins(R::NAME)
+    }
+
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         Emit::<R>::__expand_over(
             unit.scope,

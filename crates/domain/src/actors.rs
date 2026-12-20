@@ -295,13 +295,16 @@ impl ActorRows {
         self.firms
     }
     #[inline]
+    pub fn position(&self, index: usize) -> Position {
+        Position {
+            x: self.x[index],
+            y: self.y[index],
+        }
+    }
     pub fn at(&self, index: usize) -> Actor {
         Actor {
             identity: self.identity[index],
-            position: Position {
-                x: self.x[index],
-                y: self.y[index],
-            },
+            position: self.position(index),
             kind: self.kind[index],
             owner: Row(self.owner[index] as usize),
             capacity: self.capacity[index],

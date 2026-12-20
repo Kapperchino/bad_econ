@@ -1,26 +1,34 @@
 use super::{
-    alarms::Alarms,
     assignment::Buyers,
     demand::{ConsumerQuotes, PurchaseRequest},
     earmarks,
-    search::quotes::{self, QUOTE_BLOCK, QUOTE_MASK_WORDS, QuoteSource},
+    search::quotes::{self, QUOTE_MASK_WORDS, QuoteSource, ShopIndex, ShopIndexLaunch},
+    stall::{Booth, Stall},
 };
 use crate::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
 use crate::{configuration::Configuration, *};
-use bad_econ_compute::system::FrameArg;
-use bad_econ_compute::system::{Chain, Instance};
-use bad_econ_compute::{gpu::tensor::word_slice, system::Tiling};
+use bad_econ_compute::Device;
 use bad_econ_core::{
     operator::{Pool, Room, Unspent},
+    parameters,
+    play::Play,
     system,
-    system::Config,
+    system::{Config, Res, ResMut, RowId},
+    table,
+    table::{At, ColumnMarker, Extents, Key, KeyCount, Ref, Table},
+    world::TableStore,
 };
-use bad_econ_world::host::{Books, EconomyHost};
+use bad_econ_world::{
+    host::{Books, Control, EconomyHost},
+    tables::LaterActor,
+};
 use burn_wgpu::CubeTensor;
+use std::sync::Arc;
 
 const WHOLE: u32 = 1_000_000;
 const PRECISE: u64 = 1 << 40;
 const HEADROOM: u64 = 3;
+const ERRANDS: &str = "errands";
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Budgeting {
@@ -34,47 +42,55 @@ pub enum PurseRule {
     Shared,
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
-pub struct Purse {
-    #[cube(comptime)]
-    rule: PurseRule,
-    shares: Words,
-    first_needs: Words,
-    first_share: u32,
-    first_buyer: u32,
+#[table]
+pub struct Errand {
     tier: u32,
+    requested: u32,
+}
+
+impl Key for Errand {
+    const COUNT: KeyCount = KeyCount::Named(ERRANDS);
+}
+
+#[table]
+pub struct Budget {
+    cost: Indexed<Errand, Ticks>,
+    wanted: Indexed<Errand, Ticks>,
+    needed: Indexed<Errand, Ticks>,
+    power: Indexed<Errand, Ticks>,
+    share: Indexed<Errand, u32>,
+    floor: Indexed<Errand, Ticks>,
+    reserve: Indexed<Errand, Ticks>,
+    gate: Indexed<Errand, u32>,
+    first_need: u32,
 }
 
 #[cube]
-impl Purse {
-    pub fn spendable(&self, buyer: u32, power: Ticks) -> Ticks {
-        match comptime!(self.rule) {
-            PurseRule::Earmarked => power,
-            PurseRule::Shared => {
-                ratio_fixed(
-                    power,
-                    self.shares.get(self.first_share + buyer - self.first_buyer),
-                    WHOLE,
-                )
-                .value
-            }
+pub(super) fn spendable(stall: &Stall, budgets: &Budgets, buyer: u32, power: Ticks) -> Ticks {
+    match comptime!(stall.purse) {
+        PurseRule::Earmarked => power,
+        PurseRule::Shared => {
+            let row = Ref::<Budget>::new(buyer - stall.first_buyer);
+            let share = budgets.at(row).share(At::<Errand>::new(stall.errand));
+            ratio_fixed(power, share, WHOLE).value
         }
     }
+}
 
-    pub fn opening(&self, buyer: u32, power: Ticks) -> Ticks {
-        select(
-            self.first_needs.get(buyer - self.first_buyer) == self.tier,
-            self.spendable(buyer, power),
-            zero(),
-        )
-    }
+#[cube]
+pub(super) fn opening_budget(stall: &Stall, budget: &BudgetRow) -> Ticks {
+    let errand = At::<Errand>::new(stall.errand);
+    select(
+        budget.first_need() == stall.tier,
+        ratio_fixed(budget.power(errand), budget.share(errand), WHOLE).value,
+        zero(),
+    )
 }
 
 #[derive(Clone, Copy)]
 pub struct BuyerRows {
     pub first: usize,
     pub count: usize,
-    pub side: Buyers,
 }
 
 impl BuyerRows {
@@ -82,7 +98,6 @@ impl BuyerRows {
         Self {
             first: 0,
             count: config.actors as usize,
-            side: Buyers::Shoppers,
         }
     }
 
@@ -91,209 +106,84 @@ impl BuyerRows {
         Self {
             first,
             count: config.actors as usize - first,
-            side: Buyers::Firms,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-enum Estimate {
-    Cost = 0,
-    Wanted = 2,
-    Power = 4,
-    Needed = 6,
-    End = 8,
+#[parameters]
+struct Quoting {
+    #[cube(comptime)]
+    source: QuoteSource,
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
-pub struct Estimates {
-    words: Words,
-    buyers: u32,
-}
-
-#[cube]
-impl Estimates {
-    fn at(&self, market: u32, row: u32, #[comptime] estimate: Estimate) -> u32 {
-        (market * comptime!(Estimate::End as u32) + comptime!(estimate as u32)) * self.buyers
-            + row * comptime!(TICK_WORDS as u32)
-    }
-
-    fn store(&mut self, row: u32, order: &PurchaseRequest, cost: u64) {
-        let cost_at = self.at(0u32, row, comptime!(Estimate::Cost));
-        let wanted_at = self.at(0u32, row, comptime!(Estimate::Wanted));
-        let power_at = self.at(0u32, row, comptime!(Estimate::Power));
-        let needed_at = self.at(0u32, row, comptime!(Estimate::Needed));
-        self.words.set_amount(
-            cost_at,
-            ticks(u32::cast_from(cost), u32::cast_from(cost >> 32u64)),
-        );
-        self.words.set_amount(wanted_at, order.wanted);
-        self.words
-            .set_amount(needed_at, minimum(order.needed, order.wanted));
-        self.words.set_amount(
-            power_at,
-            select(order.search, order.purchasing_power, zero()),
-        );
-    }
-
-    fn cost(&self, market: u32, row: u32) -> u64 {
-        native(
-            self.words
-                .amount(self.at(market, row, comptime!(Estimate::Cost))),
-        )
-    }
-
-    pub fn wanted(&self, row: u32) -> Ticks {
-        self.words
-            .amount(self.at(0u32, row, comptime!(Estimate::Wanted)))
-    }
-
-    pub fn power(&self, row: u32) -> Ticks {
-        self.power_of(0u32, row)
-    }
-
-    fn wanted_of(&self, market: u32, row: u32) -> Ticks {
-        self.words
-            .amount(self.at(market, row, comptime!(Estimate::Wanted)))
-    }
-
-    fn needed_of(&self, market: u32, row: u32) -> Ticks {
-        self.words
-            .amount(self.at(market, row, comptime!(Estimate::Needed)))
-    }
-
-    fn power_of(&self, market: u32, row: u32) -> Ticks {
-        self.words
-            .amount(self.at(market, row, comptime!(Estimate::Power)))
-    }
-}
-
-#[derive(Clone)]
-pub struct Budgeted {
-    pub parameters: EconomyParameters,
-    pub tier: u32,
+#[parameters]
+struct Splitting {
+    #[cube(comptime)]
+    budgeting: Budgeting,
 }
 
 pub struct Purses {
-    estimates: CubeTensor,
+    budgets: TableStore,
+    errands: TableStore,
     shares: CubeTensor,
     floors: CubeTensor,
     reserves: CubeTensor,
     gates: CubeTensor,
-    first_needs: CubeTensor,
     tiers: Vec<u32>,
-    buyers: BuyerRows,
-    rule: PurseRule,
     unspent: Unspent,
 }
 
 impl Purses {
-    pub fn earmarked(host: &EconomyHost<'_>) -> Self {
-        Self {
-            estimates: host.device().empty(1),
-            shares: host.device().empty(1),
-            floors: host.device().empty(1),
-            reserves: host.device().empty(1),
-            gates: host.device().empty(1),
-            first_needs: host.device().empty(1),
-            tiers: Vec::new(),
-            buyers: BuyerRows {
-                first: 0,
-                count: 0,
-                side: Buyers::Shoppers,
-            },
-            rule: PurseRule::Earmarked,
-            unspent: Unspent::Kept,
-        }
-    }
-
-    pub fn shared(
-        host: &EconomyHost<'_>,
-        spatial: &CubeTensor,
-        buyers: BuyerRows,
-        markets: &[Budgeted],
-        alarms: &Alarms,
-        unspent: Unspent,
-        budgeting: Budgeting,
-    ) -> Self {
-        let device = host.device();
-        let estimates = device.empty(markets.len() * buyers.count * Estimate::End as usize);
-        let shares = device.empty(markets.len() * buyers.count);
-        let [floors, reserves] =
-            [(); 2].map(|()| device.empty(markets.len() * buyers.count * TICK_WORDS));
-        let gates = device.empty(markets.len() * buyers.count);
-        let first_needs = device.empty(buyers.count);
-        let tiers = markets.iter().map(|market| market.tier).collect::<Vec<_>>();
-        let estimating = |stand: usize, quotes: QuoteSource| {
-            Instance::of::<CostInput>(
-                buyers.count,
-                CostInputLaunch {
-                    tables: host.config().tables(),
-                    spatial: spatial.buffer_arg(),
-                    estimates: estimates_of(&estimates, buyers, stand),
-                    alarm: alarms.of(stand).buffer_arg(),
-                    first_buyer: buyers.first as u32,
-                    parameters: markets[stand].parameters.launch(),
-                    side: buyers.side,
-                    quotes,
-                },
-            )
-        };
-        let source = |stand: usize| price_source(host.config(), markets[stand].parameters.market);
-        let (posted, indexed) = (0..markets.len())
-            .partition::<Vec<_>, _>(|&stand| source(stand) == QuoteSource::FromLedger);
-        let estimated = Chain::on(host).items(estimate_costs);
-        estimated.launch(
-            posted
-                .into_iter()
-                .map(|stand| estimating(stand, QuoteSource::FromLedger)),
+    pub fn new(device: &Device, buyers: BuyerRows, tiers: Vec<u32>, unspent: Unspent) -> Self {
+        let budgets = TableStore::unwritten(
+            device,
+            Arc::new(Budget::schema()),
+            &Extents::default().with(ERRANDS, tiers.len() as u32),
+            buyers.count,
         );
-        indexed.into_iter().for_each(|stand| {
-            let parameters = &markets[stand].parameters;
-            let quotes = source(stand);
-            index_prices(host, spatial, parameters);
-            if quotes == QuoteSource::Masked {
-                mask_prices(host, spatial, parameters);
-            }
-            estimated.launch([estimating(stand, quotes)]);
-        });
-        host.dispatch(share_purses, Tiling::items(buyers.count), {
-            ShareInputLaunch {
-                estimates: EstimatesLaunch {
-                    words: estimates.buffer_arg(),
-                    buyers: buyers.count as u32,
-                },
-                shares: shares.buffer_arg(),
-                floors: floors.buffer_arg(),
-                reserves: reserves.buffer_arg(),
-                gates: gates.buffer_arg(),
-                first_needs: first_needs.buffer_arg(),
-                tiers: device.tensor(&tiers).buffer_arg(),
-                markets: markets.len() as u32,
-                budgeting,
-            }
-        });
         Self {
-            estimates,
-            shares,
-            floors,
-            reserves,
-            gates,
-            first_needs,
+            shares: budgets.column(budget::share::ID),
+            floors: budgets.column(budget::floor::ID),
+            reserves: budgets.column(budget::reserve::ID),
+            gates: budgets.column(budget::gate::ID),
+            budgets,
+            errands: TableStore::filled::<Errand, ErrandMirror, _>(
+                device,
+                tiers.iter().copied(),
+                |errands, row, tier| errands.set_tier(row, tier),
+            ),
             tiers,
-            buyers,
-            rule: PurseRule::Shared,
             unspent,
         }
     }
 
-    pub fn rule(&self) -> PurseRule {
-        self.rule
+    pub fn fill(&self, booths: &[Booth<'_>], budgeting: Budgeting) {
+        let source = |booth: &Booth<'_>| price_source(booth.host.config(), booth.parameters.market);
+        let (posted, indexed) = booths
+            .iter()
+            .partition::<Vec<_>, _>(|booth| source(booth) == QuoteSource::FromLedger);
+        let quoting = |booth| {
+            let source = source(booth);
+            booth.day().tune(Quoting { source })
+        };
+        let days = posted.into_iter().map(quoting).collect::<Vec<_>>();
+        Play::together(&days).run_apart(estimate_costs);
+        indexed.into_iter().for_each(|booth| {
+            let day = quoting(booth);
+            let quoted = match source(booth) {
+                QuoteSource::FromLedger => &day,
+                QuoteSource::Indexed => day.run(index_shop_prices),
+                QuoteSource::Masked => day.run(index_shop_prices).run(mask_shop_prices),
+            };
+            quoted.run(estimate_costs);
+        });
+        booths.iter().take(1).for_each(|booth| {
+            booth.day().tune(Splitting { budgeting }).run(share_purses);
+        });
     }
 
-    pub fn estimates(&self, market: usize) -> EstimatesLaunch {
-        estimates_of(&self.estimates, self.buyers, market)
+    pub fn tables(&self) -> [TableStore; 2] {
+        [self.budgets.clone(), self.errands.clone()]
     }
 
     pub fn tiers(&self) -> &[u32] {
@@ -304,32 +194,13 @@ impl Purses {
         Pool {
             shares: &self.shares,
             floors: &self.floors,
-            buyers: self.buyers.count,
+            buyers: self.budgets.stride,
             room,
             reserves: &self.reserves,
             gates: &self.gates,
             tiers: &self.tiers,
             unspent: self.unspent,
         }
-    }
-
-    pub fn purse(&self, market: usize) -> PurseLaunch {
-        PurseLaunch {
-            rule: self.rule,
-            shares: self.shares.buffer_arg(),
-            first_needs: self.first_needs.buffer_arg(),
-            first_share: (market * self.buyers.count) as u32,
-            first_buyer: self.buyers.first as u32,
-            tier: self.tiers.get(market).copied().unwrap_or(0),
-        }
-    }
-}
-
-fn estimates_of(estimates: &CubeTensor, buyers: BuyerRows, market: usize) -> EstimatesLaunch {
-    let words = buyers.count * Estimate::End as usize;
-    EstimatesLaunch {
-        words: word_slice(estimates, market * words, words).buffer_arg(),
-        buyers: buyers.count as u32,
     }
 }
 
@@ -348,74 +219,57 @@ fn price_source(config: &Configuration, market: MarketFlag) -> QuoteSource {
     }
 }
 
+fn pricing_day<'a>(
+    host: &'a EconomyHost<'a>,
+    spatial: &'a CubeTensor,
+    parameters: EconomyParameters,
+) -> Play<'a, EconomyHost<'a>> {
+    host.play()
+        .supply::<EconomyParameters>(move || parameters.launch())
+        .supply::<ShopIndex>(|| ShopIndexLaunch {
+            words: spatial.buffer_arg(),
+        })
+}
+
 pub fn index_prices(host: &EconomyHost<'_>, spatial: &CubeTensor, parameters: &EconomyParameters) {
-    let device = host.device();
-    let firms = BuyerRows::firms(host.config()).count;
-    host.dispatch(
-        index_luxury_prices,
-        Tiling::items(firms.div_ceil(QUOTE_BLOCK as usize) * device.workgroup() as usize),
-        PriceInputLaunch {
-            tables: host.config().tables(),
-            spatial: spatial.buffer_arg(),
-            parameters: parameters.launch(),
-        },
-    );
+    pricing_day(host, spatial, *parameters).run(index_shop_prices);
 }
 
 pub fn mask_prices(host: &EconomyHost<'_>, spatial: &CubeTensor, parameters: &EconomyParameters) {
-    host.dispatch(
-        mask_shop_prices,
-        Tiling::items(BuyerRows::firms(host.config()).count),
-        PriceInputLaunch {
-            tables: host.config().tables(),
-            spatial: spatial.buffer_arg(),
-            parameters: parameters.launch(),
-        },
-    );
+    pricing_day(host, spatial, *parameters).run(mask_shop_prices);
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct PriceInput {
-    tables: MarketTables,
-    spatial: Words,
-    parameters: EconomyParameters,
-}
-
-#[system(threads)]
-fn index_luxury_prices(books: Books, mut input: Config<PriceInput>, members: Members) {
-    let books = books.timed_by(&mut input.value.parameters);
-    quotes::index_offer_prices(
-        &input.value.tables,
+#[system(over = LaterActor)]
+fn index_shop_prices(
+    id: RowId,
+    books: Books,
+    tables: Res<MarketTables>,
+    terms: Config<EconomyParameters>,
+    mut index: ResMut<ShopIndex>,
+) {
+    quotes::index_offer_price(
+        tables.get(),
         &EconomyView::of(&books),
-        &mut input.value.spatial,
-        &input.value.parameters,
-        &members,
+        &mut index.value.words,
+        &terms.value,
+        id.row,
     );
 }
 
-#[system(threads)]
-fn mask_shop_prices(books: Books, mut input: Config<PriceInput>, members: Members) {
-    let firms = SpatialView::single_cell(&input.value.spatial, &books.config).firm_count();
+#[system(over = LaterActor)]
+fn mask_shop_prices(
+    id: RowId,
+    books: Books,
+    terms: Config<EconomyParameters>,
+    mut index: ResMut<ShopIndex>,
+) {
+    let firms = SpatialView::single_cell(&index.value.words, &books.config).firm_count();
     quotes::index_quote_masks(
-        &mut input.value.spatial,
+        &mut index.value.words,
         firms,
-        comptime!(input.value.parameters.market),
-        &members,
+        comptime!(terms.value.market),
+        id.row,
     );
-}
-
-#[derive(CubeType, CubeLaunch, FrameArg)]
-struct CostInput {
-    tables: MarketTables,
-    spatial: Words,
-    estimates: Estimates,
-    alarm: Box<[u32]>,
-    first_buyer: u32,
-    parameters: EconomyParameters,
-    #[cube(comptime)]
-    side: Buyers,
-    #[cube(comptime)]
-    quotes: QuoteSource,
 }
 
 #[cube]
@@ -423,45 +277,56 @@ fn joins(actors: &ActorTable, buyer: u32, #[comptime] side: Buyers) -> bool {
     actors.kind(buyer).is_household() == comptime!(side == Buyers::Shoppers)
 }
 
-#[system(threads)]
-fn estimate_costs(books: Books, mut input: Config<CostInput>, members: Members) {
-    let books = books.timed_by(&mut input.value.parameters);
-    let row = members.item;
-    let buyer = input.value.first_buyer + row;
-    let listed = row < input.value.estimates.buyers;
-    if listed && joins(&books.actors, buyer, comptime!(input.value.side)) {
+#[system(over = Budget)]
+fn estimate_costs(
+    mut budget: BudgetRow,
+    books: Books,
+    mut control: Control,
+    tables: Res<MarketTables>,
+    index: Res<ShopIndex>,
+    stall: Stall,
+    quoting: Quoting,
+    terms: Config<EconomyParameters>,
+) {
+    let buyer = stall.first_buyer + budget.id().row();
+    let errand = At::<Errand>::new(stall.errand);
+    let mut wanted = zero();
+    let mut needed = zero();
+    let mut cost = zero();
+    let mut power = zero();
+    if joins(&books.actors, buyer, comptime!(stall.side)) {
         let mut economy = EconomyView::of(&books);
         let order = PurchaseRequest::with_quotes(
-            &input.value.tables,
+            tables.get(),
             &mut economy,
-            &input.value.spatial,
-            &mut input.value.alarm,
-            &input.value.parameters,
+            &index.get().words,
+            &mut control.words,
+            &terms.value,
             buyer,
             comptime!(ConsumerQuotes {
-                source: input.value.quotes,
+                source: quoting.source,
                 purse: PurseRule::Shared,
             }),
         );
-        let mut cost = 0u64;
+        wanted = order.wanted;
+        needed = minimum(order.needed, order.wanted);
         if order.search {
-            cost = max(
-                expected_cost(
-                    &input.value.tables,
-                    &economy,
-                    &mut input.value.alarm,
-                    &input.value.parameters,
-                    buyer,
-                    &order,
-                ),
-                1u64,
+            let expected = expected_cost(
+                tables.get(),
+                &economy,
+                &mut control.words,
+                &terms.value,
+                buyer,
+                &order,
             );
+            cost = wide(max(expected, 1u64));
+            power = order.purchasing_power;
         }
-        input.value.estimates.store(row, &order, cost);
-    } else if listed {
-        let order = PurchaseRequest::none();
-        input.value.estimates.store(row, &order, 0u64);
     }
+    budget.set_wanted(errand, wanted);
+    budget.set_needed(errand, needed);
+    budget.set_cost(errand, cost);
+    budget.set_power(errand, power);
 }
 
 #[cube]
@@ -514,20 +379,6 @@ fn booked_cost(
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct ShareInput {
-    estimates: Estimates,
-    shares: Words,
-    floors: Words,
-    reserves: Words,
-    gates: Words,
-    first_needs: Words,
-    tiers: Words,
-    markets: u32,
-    #[cube(comptime)]
-    budgeting: Budgeting,
-}
-
 #[cube]
 fn fraction(part: u64, whole: u64) -> u64 {
     let shift = select(whole > comptime!(PRECISE), 20u64, 0u64);
@@ -541,105 +392,111 @@ fn scaled(amount: u64, fraction: u64) -> u64 {
 }
 
 #[cube]
-impl ShareInput {
-    fn past(&self, first: u32) -> u32 {
-        let mut past = first + 1;
-        while past < self.markets && self.tiers.get(past) == self.tiers.get(first) {
-            past += 1;
-        }
-        past
-    }
+fn wide(amount: u64) -> Ticks {
+    ticks(u32::cast_from(amount), u32::cast_from(amount >> 32u64))
+}
 
-    fn cash(&self, row: u32) -> u64 {
-        let mut cash = 0u64;
-        for market in 0..self.markets {
-            cash = max(cash, native(self.estimates.power_of(market, row)));
-        }
-        cash
+#[cube]
+fn past(errands: &Errands, first: u32) -> u32 {
+    let tier = errands.at(Ref::<Errand>::new(first)).tier();
+    let mut past = first + 1;
+    while past < errands.count() && errands.at(Ref::<Errand>::new(past)).tier() == tier {
+        past += 1;
     }
+    past
+}
 
-    fn first_need(&self, row: u32) -> u32 {
-        let mut need = no_actor();
-        for market in 0..self.markets {
-            if self.estimates.cost(market, row) > 0u64 {
-                need = min(need, self.tiers.get(market));
-            }
-        }
-        need
+#[cube]
+fn cash(budget: &BudgetRow, errands: u32) -> u64 {
+    let mut cash = 0u64;
+    for errand in 0..errands {
+        cash = max(cash, native(budget.power(At::<Errand>::new(errand))));
     }
+    cash
+}
 
-    fn need_cost(&self, market: u32, row: u32) -> u64 {
-        match comptime!(self.budgeting) {
-            Budgeting::ByCost => 0u64,
-            Budgeting::NeedsFirst => scaled(
-                self.estimates.cost(market, row),
-                fraction(
-                    native(self.estimates.needed_of(market, row)),
-                    native(self.estimates.wanted_of(market, row)),
-                ),
-            ),
+#[cube]
+fn first_need(budget: &BudgetRow, errands: &Errands) -> u32 {
+    let mut need = no_actor();
+    for errand in 0..errands.count() {
+        if !equal(budget.cost(At::<Errand>::new(errand)), zero()) {
+            need = min(need, errands.at(Ref::<Errand>::new(errand)).tier());
         }
     }
+    need
+}
 
-    fn split(&mut self, row: u32, cash: u64, first: u32, past: u32) {
-        let mut cost = 0u64;
-        let mut needs = 0u64;
-        for market in first..past {
-            cost += self.estimates.cost(market, row);
-            needs += self.need_cost(market, row);
-        }
-        let extras = cost - needs;
-        let covered = min(cash, needs);
-        let spare = min(cash - covered, extras);
-        let urgent = fraction(covered, covered + spare);
-        let whole = u64::cast_from(WHOLE);
-        for market in first..past {
-            let need = self.need_cost(market, row);
-            let extra = self.estimates.cost(market, row) - need;
-            let share = (urgent * fraction(need, needs)
-                + (whole - urgent) * fraction(extra, extras))
-                / whole;
-            self.shares
-                .set(market * self.estimates.buyers + row, u32::cast_from(share));
-        }
-    }
-
-    fn bound(&mut self, row: u32, cash: u64) {
-        for market in 0..self.markets {
-            let at = (market * self.estimates.buyers + row) * comptime!(TICK_WORDS as u32);
-            let floor = cash - native(self.estimates.power_of(market, row));
-            let reserve = self.estimates.cost(market, row) * HEADROOM;
-            self.floors.set_amount(
-                at,
-                ticks(u32::cast_from(floor), u32::cast_from(floor >> 32u64)),
-            );
-            self.reserves.set_amount(
-                at,
-                ticks(u32::cast_from(reserve), u32::cast_from(reserve >> 32u64)),
-            );
-            let spare = native(self.estimates.wanted_of(market, row))
-                - native(self.estimates.needed_of(market, row));
-            self.gates.set(
-                market * self.estimates.buyers + row,
-                u32::cast_from(min(spare, comptime!(u64::from(u32::MAX)))),
-            );
-        }
+#[cube]
+fn need_cost(budget: &BudgetRow, errand: At<Errand>, #[comptime] budgeting: Budgeting) -> u64 {
+    match comptime!(budgeting) {
+        Budgeting::ByCost => 0u64,
+        Budgeting::NeedsFirst => scaled(
+            native(budget.cost(errand)),
+            fraction(native(budget.needed(errand)), native(budget.wanted(errand))),
+        ),
     }
 }
 
-#[system(threads)]
-fn share_purses(mut input: Config<ShareInput>, members: Members) {
-    let row = members.item;
-    if row < input.value.estimates.buyers {
-        let cash = input.value.cash(row);
-        let need = input.value.first_need(row);
-        input.value.bound(row, cash);
-        input.value.first_needs.set(row, need);
-        let mut first = 0u32;
-        while first < input.value.markets {
-            let past = input.value.past(first);
-            input.value.split(row, cash, first, past);
-            first = past;
-        }
+#[cube]
+fn split(
+    budget: &mut BudgetRow,
+    cash: u64,
+    first: u32,
+    past: u32,
+    #[comptime] budgeting: Budgeting,
+) {
+    let mut cost = 0u64;
+    let mut needs = 0u64;
+    for errand in first..past {
+        let errand = At::<Errand>::new(errand);
+        cost += native(budget.cost(errand));
+        needs += need_cost(&*budget, errand, budgeting);
+    }
+    let extras = cost - needs;
+    let covered = min(cash, needs);
+    let spare = min(cash - covered, extras);
+    let urgent = fraction(covered, covered + spare);
+    let whole = u64::cast_from(WHOLE);
+    for errand in first..past {
+        let errand = At::<Errand>::new(errand);
+        let need = need_cost(&*budget, errand, budgeting);
+        let extra = native(budget.cost(errand)) - need;
+        let share =
+            (urgent * fraction(need, needs) + (whole - urgent) * fraction(extra, extras)) / whole;
+        budget.set_share(errand, u32::cast_from(share));
+    }
+}
+
+#[cube]
+fn bound(budget: &mut BudgetRow, cash: u64, errand: At<Errand>) {
+    let floor = cash - native(budget.power(errand));
+    let reserve = native(budget.cost(errand)) * HEADROOM;
+    let spare = native(budget.wanted(errand)) - native(budget.needed(errand));
+    budget.set_floor(errand, wide(floor));
+    budget.set_reserve(errand, wide(reserve));
+    budget.set_gate(
+        errand,
+        u32::cast_from(min(spare, comptime!(u64::from(u32::MAX)))),
+    );
+}
+
+#[system(over = Budget)]
+fn share_purses(mut budget: BudgetRow, errands: Errands, splitting: Splitting) {
+    let cash = cash(&budget, errands.count());
+    budget.set_first_need(first_need(&budget, &errands));
+    for errand in 0..errands.count() {
+        bound(&mut budget, cash, At::<Errand>::new(errand));
+    }
+    let mut first = 0u32;
+    while first < errands.count() {
+        let past = past(&errands, first);
+        split(
+            &mut budget,
+            cash,
+            first,
+            past,
+            comptime!(splitting.budgeting),
+        );
+        first = past;
     }
 }

@@ -1,8 +1,7 @@
-use super::parameters::MarketClockLayout;
 use super::policy::DISCOVERY_CANDIDATES;
 use crate::commerce::{
     self as exchange,
-    bids::{MAILBOX_START, ProducerBids},
+    bids::{self, MAILBOX_START},
     directory::BrokerDirectory,
 };
 use crate::fatigue::FatigueConfig;
@@ -14,6 +13,10 @@ use crate::{
     bargaining::BargainingConfig,
     labor::LaborOrganization,
     recovery::CopyDirection,
+    tables::{
+        Carter, CarterMirror, GrainFarm, GrainFarmMirror, Landlord, LandlordMirror, Tenant,
+        TenantMirror,
+    },
     towns::{TownIndex, TownMap},
 };
 use bad_econ_compute::capabilities::{Backend, PlaneProfile};
@@ -25,6 +28,7 @@ use bad_econ_compute::{
     storage::{layout::WORD_BITS, tiles::Words},
     system::{AsBufferArg, Resource},
 };
+use bad_econ_core::world::TableStore;
 use bad_econ_domain::{
     ActorKind, ActorRows, Economy, Good, Legislation, MillModel, RetailAccount, Scenario, State,
     StoreNetwork, UnitSizing, Vehicle,
@@ -43,7 +47,7 @@ use cubecl::prelude::*;
 const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
 const TOOLS_QUOTE_WORD: usize = Good::COUNT;
 const OPENING_PRICE_WORDS: usize = (TOOLS_QUOTE_WORD + 1).next_multiple_of(4);
-pub const HARVEST_CALENDAR_START: usize = MarketClockLayout::END;
+pub const HARVEST_CALENDAR_START: usize = Good::COUNT;
 pub const STORAGE_TABLE_START: usize =
     HARVEST_CALENDAR_START + bad_econ_domain::calendar::DAYS_PER_YEAR as usize;
 pub const SERVICE_QUOTES_START: usize = STORAGE_TABLE_START + Good::COUNT;
@@ -247,13 +251,13 @@ pub struct MarketTables {
     commercial: ComptimeOption<CommercialTables>,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 pub struct PlanningTables {
     pub market: MarketTables,
 }
 
 impl EconomyConfig {
-    pub const BUFFERS: usize = RAIL_BUFFERS + 4;
+    pub const BUFFERS: usize = RAIL_BUFFERS + 2;
 }
 
 const MARKET_TABLES: &str = "market_tables";
@@ -342,15 +346,14 @@ pub struct EconomyConfig {
     #[cube(comptime)]
     pub property: PropertyModel,
     pub property_regions: Words,
-    pub grain_farms: Words,
-    pub rental_accounts: Words,
     pub rental_businesses: u32,
     pub small_business_expansion: u32,
     pub industrial_expansion: u32,
 }
 
+#[derive(Clone)]
 struct CartageAccounts {
-    accounts: CubeTensor,
+    carters: TableStore,
     firms: u32,
 }
 
@@ -360,20 +363,58 @@ impl CartageAccounts {
             .actors
             .firm_indices()
             .filter(|&row| state.actors.kind(row) == ActorKind::Firm(Good::Railway))
-            .map(|row| row as u32)
             .collect::<Vec<_>>();
-        let cartage_firms = carriers.len() as u32;
+        let firms = carriers.len() as u32;
         carriers.extend(
             state
                 .actors
                 .iter()
                 .enumerate()
                 .filter(|(_, actor)| actor.kind.is_household())
-                .map(|(row, _)| row as u32),
+                .map(|(row, _)| row),
         );
         Self {
-            accounts: device.tensor(&carriers),
-            firms: cartage_firms,
+            carters: TableStore::filled::<Carter, CarterMirror, _>(
+                device,
+                carriers,
+                |carters, row, actor| carters.set_actor(row, actor as u32),
+            ),
+            firms,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct RentalTables {
+    pub landlords: TableStore,
+    pub tenants: TableStore,
+}
+
+impl RentalTables {
+    fn new(device: &Device, rentals: &RentalRegistry) -> Self {
+        Self {
+            landlords: TableStore::vacant::<Landlord>(device),
+            tenants: TableStore::vacant::<Tenant>(device),
+        }
+        .updated(device, rentals)
+    }
+
+    fn updated(&self, device: &Device, rentals: &RentalRegistry) -> Self {
+        Self {
+            landlords: self.landlords.refilled::<LandlordMirror, _>(
+                device,
+                &rentals.accounts,
+                |landlords, row, account| landlords.set_firm(row, account.landlord as u32),
+            ),
+            tenants: self.tenants.rewritten::<TenantMirror>(
+                device,
+                rentals.tenancies().count(),
+                |tenants| {
+                    let tenancies = || rentals.tenancies();
+                    tenants.fill_actor(tenancies().map(|tenancy| tenancy.tenant as u32));
+                    tenants.fill_landlord(tenancies().map(|tenancy| tenancy.landlord as u32));
+                },
+            ),
         }
     }
 }
@@ -566,12 +607,12 @@ pub struct Configuration {
     pub tax_brackets: Vec<TaxBracket>,
     pub property: PropertyModel,
     pub property_regions: CubeTensor,
-    pub grain_farms: CubeTensor,
-    pub producer_bids: ProducerBids,
+    pub grain_farms: TableStore,
+    pub dealers: TableStore,
+    providers: TableStore,
     pub towns: TownIndex,
-    pub cartage_accounts: CubeTensor,
-    pub cartage_firms: u32,
-    pub rental_accounts: CubeTensor,
+    cartage: CartageAccounts,
+    pub rental_tables: RentalTables,
     pub rental_businesses: u32,
     pub small_business_expansion: u32,
     pub industrial_expansion: u32,
@@ -796,10 +837,7 @@ impl Configuration {
                     actor.kind.is_firm() && actor.kind != ActorKind::Firm(Good::Railway)
                 }) =>
             {
-                CartageAccounts {
-                    accounts: self.cartage_accounts.clone(),
-                    firms: self.cartage_firms,
-                }
+                self.cartage.clone()
             }
             _ => CartageAccounts::new(device, state),
         };
@@ -836,6 +874,28 @@ impl Configuration {
         }
     }
 
+    pub fn carting_firms(&self) -> u32 {
+        self.cartage.firms
+    }
+
+    pub fn rolls(&self) -> impl Iterator<Item = TableStore> {
+        [
+            &self.cartage.carters,
+            &self.rental_tables.landlords,
+            &self.rental_tables.tenants,
+            &self.grain_farms,
+            &self.transport.rail.companies.carriers,
+            &self.dealers,
+            &self.providers,
+        ]
+        .into_iter()
+        .cloned()
+    }
+
+    pub fn regions(&self) -> usize {
+        self.property_regions.meta.num_elements() / PropertyRegionRecord::WORDS
+    }
+
     pub fn relocate_brokers(&mut self, device: &Device, state: &State) {
         let directory = self
             .broker_directory
@@ -860,17 +920,8 @@ impl Configuration {
             RentalPlan::Current => (),
             plan => {
                 self.rentals.apply(plan);
-                let words = self.rentals.words();
-                let businesses = self.rentals.accounts.len() as u32;
-                match (
-                    self.rental_accounts.meta.num_elements(),
-                    self.rental_businesses,
-                ) == (words.len(), businesses)
-                {
-                    true => device.write(&self.rental_accounts, &words),
-                    false => self.rental_accounts = device.tensor(&words),
-                }
-                self.rental_businesses = businesses;
+                self.rental_tables = self.rental_tables.updated(device, &self.rentals);
+                self.rental_businesses = self.rentals.accounts.len() as u32;
             }
         }
     }
@@ -903,9 +954,8 @@ impl Configuration {
             heating_per_person: Weather::on_day(state.day).heating_units_per_person,
             small_business_expansion: config.expansion.small_business_per_mille.get(),
             industrial_expansion: config.expansion.industrial_per_mille.get(),
-            cartage_accounts: cartage.accounts,
-            cartage_firms: cartage.firms,
-            rental_accounts: device.tensor(&rentals.words()),
+            cartage,
+            rental_tables: RentalTables::new(device, &rentals),
             rental_businesses: rentals.accounts.len() as u32,
             rentals,
             actors: state.actors.len() as u32,
@@ -948,22 +998,22 @@ impl Configuration {
                 None => PropertyModel::Implicit,
                 Some(_) => PropertyModel::Regional,
             },
-            producer_bids: ProducerBids::new(
+            dealers: bids::dealers(
                 device,
                 &state.actors,
                 config.commercial_networks,
                 &broker_directory,
-                scenario.ring() as u32,
             ),
+            providers: crate::service::providers(device),
             towns,
-            grain_farms: device.tensor(
-                &state
+            grain_farms: TableStore::filled::<GrainFarm, GrainFarmMirror, _>(
+                device,
+                state
                     .actors
                     .firm_indices()
                     .filter(|&index| state.actors.kind(index) == ActorKind::Firm(Good::Grain))
-                    .map(|index| index as u32)
-                    .chain([u32::MAX])
                     .collect::<Vec<_>>(),
+                |farms, row, actor| farms.set_actor(row, actor as u32),
             ),
             property_regions: device.tensor(bytemuck::cast_slice(
                 &config.property.as_ref().map_or_else(
@@ -1001,7 +1051,6 @@ impl Configuration {
             broker_directory,
             market_table: {
                 let mut prefix = Good::ALL.map(Good::consumption_interval).to_vec();
-                prefix.resize(HARVEST_CALENDAR_START, 0);
                 prefix.extend(harvest_calendar);
                 prefix.resize(STORAGE_TABLE_START, 0);
                 prefix.extend(Good::ALL.map(Good::storage_decilitres));
@@ -1146,9 +1195,7 @@ impl Configuration {
             home_production,
             labor,
         };
-            rental_accounts: self.rental_accounts.buffer_arg(),
             property_regions: self.property_regions.buffer_arg(),
-            grain_farms: self.grain_farms.buffer_arg(),
             brokers: self.broker_directory.len() as u32,
             transport: self.transport.launch(),
             home: self.home.launch(),

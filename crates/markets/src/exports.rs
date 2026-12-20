@@ -1,13 +1,14 @@
 use crate::*;
 use bad_econ_core::{
-    schedule::{HostStage, Schedule},
+    schedule::Schedule,
     system,
-    system::Config,
+    system::{Group, Res, RowId},
 };
 use bad_econ_domain::{RetailAccount, RetailHistory};
 use bad_econ_world::{
-    host::{Books, Control, EconomyHost},
+    host::{Books, Control},
     subsystem::{Hosted, Placed, Slot},
+    tables::LaterActor,
 };
 
 #[derive(CubeType)]
@@ -38,14 +39,12 @@ impl Carriage {
         select(supplies, min(road, rail), u32::MAX)
     }
 
-    fn cheapest(&self, books: &Books, ledger: &Ledger<'_>, members: &Members) -> u32 {
+    fn cheapest(&self, books: &Books, ledger: &Ledger<'_>, group: &Group) -> u32 {
         let mut carriage = u32::MAX.runtime();
-        let mut works = books.config.first_firm + members.unit;
-        while works < self.sites {
+        for works in group.split(books.config.first_firm, self.sites) {
             carriage = min(carriage, self.from(books, ledger, works));
-            works += members.width;
         }
-        parallel::reduce::<u32>(carriage, comptime!(Reduction::Minimum), members)
+        group.minimum(carriage)
     }
 }
 
@@ -98,102 +97,81 @@ impl ForeignOrder {
             divide(self.credit, max(self.price, 1)),
         )
     }
+
+    fn ship(&self, ledger: &mut Ledger<'_>, control: &mut [u32], merchant: u32) {
+        let config = ledger.config;
+        let placed = self.placed();
+        let stock = ledger.good_value(GoodAccount::Inventory, self.good, merchant);
+        let sold = self.filled(stock);
+        let paid = times(sold, self.price).record(control);
+        ledger.consume_final(control, self.good, merchant, stock, sold);
+        ledger.increase(control, Field::Cash, merchant, paid);
+        ledger.set(Field::ForeignCredit, merchant, minus(self.credit, paid));
+        ledger.increase(control, Field::Sales, merchant, sold);
+        ledger.increase(control, Field::BusinessRevenue, merchant, paid);
+        ledger.increase(
+            control,
+            Field::PrimaryRetailUnfilled,
+            merchant,
+            minus(placed, sold),
+        );
+        ledger.increase_at(
+            control,
+            LedgerField::history(config, RetailHistory::PriorSales),
+            merchant,
+            sold,
+        );
+        ledger.increase_at(
+            control,
+            LedgerField::retail(config, self.good, comptime!(RetailAccount::Orders)),
+            merchant,
+            placed,
+        );
+        ledger.increase_at(
+            control,
+            LedgerField::retail(config, self.good, comptime!(RetailAccount::Sold)),
+            merchant,
+            sold,
+        );
+    }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct ExportInput {
-    tables: MarketTables,
-}
-
-#[system(threads)]
+#[system(over = LaterActor, lanes = Workgroup)]
 fn ship_exports(
+    id: RowId,
     mut books: Books,
     mut control: Control,
-    input: Config<ExportInput>,
-    members: Members,
+    tables: Res<MarketTables>,
+    group: Group,
 ) {
     let config = &books.config;
-    let merchant = config.first_firm + members.group;
-    if merchant < config.actors {
-        let mut ledger = Ledger::new(&books.words, config);
-        let good = books.actors.kind(merchant).bits();
-        let buying = !equal(ledger.value(Field::ForeignOrders, merchant), zero());
-        let carriage = Carriage {
+    let merchant = books.later(id.row);
+    let mut ledger = Ledger::new(&books.words, config);
+    let good = books.actors.kind(merchant).bits();
+    let buying = !equal(ledger.value(Field::ForeignOrders, merchant), zero());
+    let carriage = Carriage {
+        merchant,
+        good,
+        sites: select(buying, config.actors, config.first_firm),
+    }
+    .cheapest(&books, &ledger, &group);
+    if buying && group.leader() && carriage < u32::MAX {
+        let works = tables.get().opening_price(good - 1);
+        let ceiling = asking_price(
+            &ledger,
             merchant,
-            good,
-            sites: select(buying, config.actors, config.first_firm),
-        }
-        .cheapest(&books, &ledger, &members);
-        if buying && members.unit == 0 && carriage < u32::MAX {
-            let works = input.value.tables.opening_price(good - 1);
-            let ceiling = asking_price(
-                &ledger,
-                merchant,
-                u64::cast_from(works) + u64::cast_from(carriage),
-            );
-            ledger.set_number(Field::ForeignPrice, merchant, ceiling);
-            let order = ForeignOrder::load(&ledger, good, merchant, ceiling);
-            let placed = order.placed();
-            if !equal(placed, zero()) {
-                let words = &mut control.words;
-                let stock = ledger.good_value(GoodAccount::Inventory, order.good, merchant);
-                let sold = order.filled(stock);
-                let paid = times(sold, order.price).record(words);
-                ledger.consume_final(words, order.good, merchant, stock, sold);
-                ledger.increase(words, Field::Cash, merchant, paid);
-                ledger.set(Field::ForeignCredit, merchant, minus(order.credit, paid));
-                ledger.increase(words, Field::Sales, merchant, sold);
-                ledger.increase(words, Field::BusinessRevenue, merchant, paid);
-                ledger.increase(
-                    words,
-                    Field::PrimaryRetailUnfilled,
-                    merchant,
-                    minus(placed, sold),
-                );
-                ledger.increase_at(
-                    words,
-                    LedgerField::history(config, RetailHistory::PriorSales),
-                    merchant,
-                    sold,
-                );
-                ledger.increase_at(
-                    words,
-                    LedgerField::retail(config, order.good, comptime!(RetailAccount::Orders)),
-                    merchant,
-                    placed,
-                );
-                ledger.increase_at(
-                    words,
-                    LedgerField::retail(config, order.good, comptime!(RetailAccount::Sold)),
-                    merchant,
-                    sold,
-                );
-            }
+            u64::cast_from(works) + u64::cast_from(carriage),
+        );
+        ledger.set_number(Field::ForeignPrice, merchant, ceiling);
+        let order = ForeignOrder::load(&ledger, good, merchant, ceiling);
+        if !equal(order.placed(), zero()) {
+            order.ship(&mut ledger, &mut control.words, merchant);
         }
     }
 }
 
-pub fn ship(host: &EconomyHost<'_>) {
-    let config = host.config();
-    let width = host.device().workgroup();
-    let merchants = (config.actors - config.first_firm).max(1) as usize;
-    host.dispatch(
-        ship_exports,
-        Tiling::whole(merchants * width as usize, width),
-        ExportInputLaunch {
-            tables: config.tables(),
-        },
-    );
-}
-
 pub fn schedule_exports<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
-        .stage(
-            "ship_exports",
-            HostStage::open(|context: &mut C| {
-                ship(&context.world().hosted()?);
-                Ok(())
-            }),
-        )
+        .stage("ship_exports", ship_exports)
         .within(Phase::PhysicalClose, Slot::Main);
 }

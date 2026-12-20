@@ -378,10 +378,10 @@ fn rental_growth_preserves_assignments_and_sorted_tenants_after_gpu_days() -> Re
             );
             cached = cached.updated(&scenario, &previous, &state, RentalChanges::Compared);
             assert_eq!(selected.assignments, cached.assignments, "step {step}");
-            assert_eq!(selected.words(), cached.words(), "step {step}");
+            assert_eq!(selected.accounts, cached.accounts, "step {step}");
             let rebuilt = RentalRegistry::new(&scenario, &state);
             assert_eq!(cached.assignments, rebuilt.assignments, "step {step}");
-            assert_eq!(cached.words(), rebuilt.words(), "step {step}");
+            assert_eq!(cached.accounts, rebuilt.accounts, "step {step}");
             assert!(
                 cached
                     .accounts
@@ -438,7 +438,7 @@ fn sparse_and_dense_rental_moves_match_rebuilt_assignments_after_gpu_days() -> R
         let compared =
             original.updated(&scenario, &initial.actors, &state, RentalChanges::Compared);
         assert_eq!(selected.assignments, compared.assignments, "moves {count}");
-        assert_eq!(selected.words(), compared.words(), "moves {count}");
+        assert_eq!(selected.accounts, compared.accounts, "moves {count}");
         assert_eq!(
             original
                 .assignments
@@ -456,7 +456,7 @@ fn sparse_and_dense_rental_moves_match_rebuilt_assignments_after_gpu_days() -> R
         }
         cached.apply(plan);
         assert_eq!(cached.assignments, rebuilt.assignments, "moves {count}");
-        assert_eq!(cached.words(), rebuilt.words(), "moves {count}");
+        assert_eq!(cached.accounts, rebuilt.accounts, "moves {count}");
         assert!(
             cached
                 .accounts

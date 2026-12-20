@@ -1,5 +1,5 @@
+mod census;
 mod cohorts;
-mod households;
 mod kernels;
 pub mod runtime;
 pub mod systems;
@@ -7,28 +7,25 @@ pub mod tables;
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
-    parallel::reduction::{Reduced, reduce},
-    storage::{
-        layout::{TICK_WORDS, WORD_BYTES},
-        rows::word_layout,
-        segments::Segment,
-    },
-    system::{AsBufferArg, Tiling},
+    storage::{layout::WORD_BYTES, segments::Segment},
 };
-use bad_econ_domain::ledger::TickLayout;
+use bad_econ_core::{
+    operator::{append_rows, resize_rows, sort_rows},
+    parameters,
+    table::ColumnMarker,
+    world::TableStore,
+};
 use bad_econ_domain::{
     ActorKind, ActorRows, Field, Identity, Legislation, NextIdentity, Phase, Scenario,
     ScenarioConfig, State, Statute, codes::WordCode, demography::*,
 };
-use bad_econ_world::configuration::scalar_launch;
-use bad_econ_world::host::EconomyHost;
-use bad_econ_world::registry::records::PendingRecord;
-use burn::tensor::{DType, Shape};
+use bad_econ_world::{
+    host::EconomyHost,
+    registry::records::PendingRecord,
+    tables::{Residence, ResidenceMirror},
+};
 use burn_wgpu::CubeTensor;
-use bytemuck::Pod;
 use cubecl::prelude::*;
-use cubecl::std::tensor::TensorHandle;
-use cubek::reduce::ReduceOperation;
 pub use runtime::DemographyRuntime;
 use std::{
     collections::HashMap,
@@ -41,28 +38,41 @@ const LIVING: u32 = 0;
 const NO_WORKER: u32 = u32::MAX;
 const PERSON_DRAWS: usize = 5;
 
-word_layout!(
-    pub struct PersonLayout {
-        identity: TickLayout => IDENTITY,
-        household: u32 => HOUSEHOLD,
-        age: u32 => AGE,
-        sex_and_cold_exposure: u32 => SEX_AND_COLD_EXPOSURE,
-        cause: u32 => CAUSE,
-        death_day: u32 => DEATH_DAY,
-        employer: u32 => EMPLOYER,
-        work: u32 => WORK,
-        fatigue: u32 => FATIGUE,
-        exposure: u32 => EXPOSURE,
-        cooldown: u32 => COOLDOWN,
-    }
-);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegisteredPerson {
+    pub identity: PersonIdentity,
+    pub household: u32,
+    pub age: u32,
+    sex: Sex,
+    cause: u32,
+    death_day: u32,
+    employer: Option<u32>,
+    work: u32,
+    fatigue: u32,
+    pub famine_exposure: u32,
+    cold_exposure: u32,
+    birth_cooldown: u32,
+}
 
-impl PersonLayout {
-    const fn pack_sex(sex: Sex, cold_exposure: u32) -> u32 {
-        sex as u32 | (cold_exposure << 1)
+impl RegisteredPerson {
+    fn newborn(identity: PersonIdentity, household: u32, sex: Sex) -> Self {
+        Self {
+            identity,
+            household,
+            age: 0,
+            sex,
+            cause: LIVING,
+            death_day: 0,
+            employer: None,
+            work: 0,
+            fatigue: 0,
+            famine_exposure: 0,
+            cold_exposure: 0,
+            birth_cooldown: 0,
+        }
     }
 
-    fn encode(person: &Person, rows: &HashMap<Identity, u32>) -> Result<Self> {
+    fn enrolled(person: &Person, rows: &HashMap<Identity, u32>) -> Result<Self> {
         let household = *rows
             .get(&person.household)
             .context("unknown person household")?;
@@ -71,41 +81,70 @@ impl PersonLayout {
             LivingState::Deceased { cause, day } => (cause.word(), u32::try_from(day)?),
         };
         Ok(Self {
-            identity: person.identity.0.into(),
+            identity: person.identity,
             household,
             age: person.age_days,
-            sex_and_cold_exposure: Self::pack_sex(person.sex, person.cold_exposure),
+            sex: person.sex,
             cause,
             death_day,
             employer: person
                 .employer
                 .map(|employer| rows.get(&employer).copied().context("unknown employer"))
-                .transpose()?
-                .map_or(0, |row| row + 1),
+                .transpose()?,
             work: person.work_minutes,
             fatigue: person.fatigue,
-            exposure: person.famine_exposure,
-            cooldown: person.birth_cooldown,
+            famine_exposure: person.famine_exposure,
+            cold_exposure: person.cold_exposure,
+            birth_cooldown: person.birth_cooldown,
         })
     }
 
-    pub fn identity(&self) -> PersonIdentity {
-        PersonIdentity(self.identity.into())
+    fn table(device: &Device, people: &[Self]) -> TableStore {
+        TableStore::filled::<Resident, ResidentMirror, _>(
+            device,
+            people,
+            |residents, row, person| {
+                residents.set_identity(row, person.identity.0);
+                residents.set_household(row, person.household);
+                residents.set_age(row, person.age);
+                residents.set_sex(row, person.sex as u32);
+                residents.set_cause(row, person.cause);
+                residents.set_death_day(row, person.death_day);
+                residents.set_employer(row, person.employer);
+                residents.set_work(row, person.work);
+                residents.set_fatigue(row, person.fatigue);
+                residents.set_famine_exposure(row, person.famine_exposure);
+                residents.set_cold_exposure(row, person.cold_exposure);
+                residents.set_birth_cooldown(row, person.birth_cooldown);
+            },
+        )
+    }
+
+    pub fn download(device: &Device, residents: &TableStore) -> Result<Vec<Self>> {
+        let people = ResidentMirror::from(residents.download(device)?);
+        Ok((0..residents.rows)
+            .map(|row| Self {
+                identity: PersonIdentity(people.identity(row)),
+                household: people.household(row),
+                age: people.age(row),
+                sex: match people.sex(row) {
+                    0 => Sex::Female,
+                    _ => Sex::Male,
+                },
+                cause: people.cause(row),
+                death_day: people.death_day(row),
+                employer: people.employer(row),
+                work: people.work(row),
+                fatigue: people.fatigue(row),
+                famine_exposure: people.famine_exposure(row),
+                cold_exposure: people.cold_exposure(row),
+                birth_cooldown: people.birth_cooldown(row),
+            })
+            .collect())
     }
 
     fn living(&self) -> bool {
         self.cause == LIVING
-    }
-
-    fn sex(&self) -> Sex {
-        match self.sex_and_cold_exposure & 1 {
-            0 => Sex::Female,
-            _ => Sex::Male,
-        }
-    }
-
-    fn cold_exposure(&self) -> u32 {
-        self.sex_and_cold_exposure >> 1
     }
 
     fn living_state(&self) -> Result<LivingState> {
@@ -120,122 +159,35 @@ impl PersonLayout {
 
     fn person(&self, actors: &ActorRows) -> Result<Person> {
         Ok(Person {
-            identity: self.identity(),
+            identity: self.identity,
             household: actors.at(self.household as usize).identity,
             age_days: self.age,
-            sex: self.sex(),
+            sex: self.sex,
             state: self.living_state()?,
-            employer: self
-                .employer
-                .checked_sub(1)
-                .map(|row| actors.at(row as usize).identity),
+            employer: self.employer.map(|row| actors.at(row as usize).identity),
             work_minutes: self.work,
             fatigue: self.fatigue,
-            famine_exposure: self.exposure,
-            cold_exposure: self.cold_exposure(),
-            birth_cooldown: self.cooldown,
+            famine_exposure: self.famine_exposure,
+            cold_exposure: self.cold_exposure,
+            birth_cooldown: self.birth_cooldown,
         })
     }
 }
 
-word_layout!(
-    struct HouseholdRange {
-        start: u32 => START,
-        count: u32 => COUNT,
-    }
-);
-
-impl HouseholdRange {
-    fn contiguous(counts: &[u32]) -> Vec<Self> {
-        Segment::consecutive(counts.iter().copied())
-            .map(|segment| Self {
-                start: segment.first,
-                count: segment.count,
-            })
-            .collect()
-    }
-
-    fn occupied(people: &[PersonLayout], households: usize) -> Vec<Self> {
-        people.iter().enumerate().fold(
-            vec![Self { start: 0, count: 0 }; households],
-            |mut ranges, (index, person)| {
-                let range = &mut ranges[person.household as usize];
-                if range.count == 0 {
-                    range.start = index as u32;
-                }
-                range.count += 1;
-                ranges
-            },
-        )
-    }
+#[parameters]
+struct DemographyParameters {
+    working_age: u32,
+    retirement_age: u32,
+    births: u32,
+    spacing: u32,
+    work_food: u32,
+    reference_minutes: u32,
+    medical: u32,
+    famine: u32,
+    recovery: u32,
+    cold: u32,
 }
 
-word_layout!(
-    struct PersonTotals {
-        living: u32 => LIVING,
-        dependents: u32 => DEPENDENTS,
-        deaths: [u32; 4] => DEATHS,
-        work: u32 => WORK,
-        famine_exposure: TickLayout => FAMINE_EXPOSURE,
-        occupations: [u32; Occupation::ALL.len()] => OCCUPATIONS,
-        cold_exposure: TickLayout => COLD_EXPOSURE,
-    }
-);
-
-impl PersonTotals {
-    const fn deaths(cause: DeathCause) -> usize {
-        Self::DEATHS + cause as usize - DeathCause::Background as usize
-    }
-}
-
-fn read_record<T: Pod>(words: &[u32]) -> Result<T> {
-    let record = words
-        .get(..size_of::<T>() / WORD_BYTES)
-        .context("population totals are incomplete")?;
-    Ok(bytemuck::pod_read_unaligned(bytemuck::cast_slice(record)))
-}
-
-fn column_sums<E: Scalar>(
-    device: &Device,
-    partials: CubeTensor,
-    shape: [usize; 2],
-) -> Result<CubeTensor> {
-    let input = TensorHandle::new_contiguous(shape, partials.handle, E::elem_type_native());
-    let sums = reduce(device, &input, 0, ReduceOperation::Sum, Reduced::U64)?;
-    Ok(CubeTensor::new_contiguous(
-        device.client.clone(),
-        device.cube.clone(),
-        Shape::new([shape[1] * TICK_WORDS]),
-        sums.handle,
-        DType::U32,
-    ))
-}
-
-fn admit_people(device: &Device, people: usize, households: usize) -> Result<()> {
-    let growth = people as u64 * ((PersonLayout::WORDS * 2 + PERSON_DRAWS) * WORD_BYTES) as u64
-        + households as u64 * (HouseholdRange::WORDS * WORD_BYTES) as u64;
-    device.admit("person registry capacity exhausted", growth)?;
-    u32::try_from(people)
-        .map(drop)
-        .context("person registry capacity exhausted: too many people")
-}
-
-scalar_launch! {
-    #[derive(CubeType, CubeLaunch, Clone, Copy)]
-    #[expand(derive(Clone))]
-    struct DemographyParameters => DemographyParametersLaunch {
-        working_age: u32,
-        retirement_age: u32,
-        births: u32,
-        spacing: u32,
-        work_food: u32,
-        reference_minutes: u32,
-        medical: u32,
-        famine: u32,
-        recovery: u32,
-        cold: u32,
-    }
-}
 impl DemographyParameters {
     fn new(policy: &DemographicPolicy) -> Self {
         let mortality = &policy.mortality;
@@ -324,12 +276,6 @@ pub enum PersonSnapshot {
     Dirty,
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum WorkerRemapping {
-    Births,
-    Formations,
-}
-
 #[derive(Clone, Copy)]
 enum PersonOrder {
     Registered,
@@ -337,7 +283,7 @@ enum PersonOrder {
 }
 
 struct EncodedPeople {
-    records: Vec<PersonLayout>,
+    records: Vec<RegisteredPerson>,
     order: PersonOrder,
 }
 
@@ -346,13 +292,13 @@ impl EncodedPeople {
         let mut records = state
             .people
             .iter()
-            .map(|person| PersonLayout::encode(person, rows))
+            .map(|person| RegisteredPerson::enrolled(person, rows))
             .collect::<Result<Vec<_>>>()?;
-        records.sort_by_key(|person| (person.household, person.identity()));
+        records.sort_by_key(|person| (person.household, person.identity));
         let order = match records
             .iter()
             .zip(&state.people)
-            .any(|(person, original)| person.identity() != original.identity)
+            .any(|(person, original)| person.identity != original.identity)
         {
             true => PersonOrder::Reordered,
             false => PersonOrder::Registered,
@@ -434,12 +380,12 @@ impl WorkerSelection {
 
     fn chooses(
         self,
-        person: &PersonLayout,
+        person: &RegisteredPerson,
         chosen: Option<u64>,
         parameters: &DemographyParameters,
     ) -> bool {
         match self {
-            Self::Identity(expected) => person.identity() == expected,
+            Self::Identity(expected) => person.identity == expected,
             Self::Eligible => {
                 chosen.is_none() && person.living() && parameters.is_working_age(person.age)
             }

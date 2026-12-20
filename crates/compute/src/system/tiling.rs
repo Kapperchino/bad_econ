@@ -1,4 +1,4 @@
-use super::{LaneMode, Lanes, SystemParam, Unit};
+use super::{LaneMode, Lanes, StandIns, SystemParam, Unit};
 use crate::storage::{layout::WORD_BYTES, words::ceildiv};
 use crate::{
     Device,
@@ -55,6 +55,10 @@ impl Members {
 }
 
 impl SystemParam for Members {
+    fn stand_ins() -> StandIns {
+        StandIns::Known(Vec::new())
+    }
+
     fn fetch(unit: &Unit<'_>) -> MembersExpand {
         let place = unit.place();
         MembersExpand {

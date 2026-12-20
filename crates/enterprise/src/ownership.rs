@@ -17,6 +17,7 @@ use bad_econ_domain::{
     enterprise::{EstateStatus, Ownership},
     legislation::SETTING_SCALE,
 };
+use bad_econ_world::kinds::{Kind, KindExpand};
 use bad_econ_world::{
     host::{Books, InvalidCoordinate, raise},
     policy::POLICY_SCALE,
@@ -157,12 +158,6 @@ pub fn declare_dividends(mut row: ShareRow, books: Books, actors: Actors, mut fa
 }
 
 #[system(over = Actor)]
-#[access(
-    reads(Share::payment),
-    writes(cash),
-    index(Partition<share::holder>, Partition<share::firm>),
-    faults(ArithmeticOverflow, ArithmeticUnderflow)
-)]
 pub fn distribute_dividends(
     mut row: ActorRow,
     shares: Shares,

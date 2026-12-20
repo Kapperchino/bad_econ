@@ -57,6 +57,15 @@ pub enum Start {
     Later,
 }
 
+impl Start {
+    pub fn of(tier: u32) -> Self {
+        match tier {
+            0 => Self::Now,
+            _ => Self::Later,
+        }
+    }
+}
+
 #[cube]
 pub fn opening(
     economy: &EconomyView<'_>,

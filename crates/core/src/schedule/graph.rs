@@ -5,7 +5,9 @@ use crate::{
     table::{ColumnId, TableSchema},
 };
 use anyhow::{Result, anyhow};
-use bad_econ_compute::system::{AccessScope, Overlap, Reach, ResourceId, ResourceTouch, Sharing};
+use bad_econ_compute::system::{
+    AccessScope, FaultId, Overlap, Reach, ResourceId, ResourceTouch, Sharing,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -31,6 +33,7 @@ pub struct StageAccess {
     pub reads: Vec<Touch>,
     pub writes: Vec<Touch>,
     pub resources: Vec<ResourceTouch>,
+    pub faults: Vec<FaultId>,
     pub scope: AccessScope,
 }
 
@@ -84,6 +87,7 @@ impl StageAccess {
         let mut reads = BTreeMap::new();
         let mut writes = BTreeMap::new();
         let mut resources = Vec::new();
+        let mut faults = Vec::new();
         let mut scope = AccessScope::default();
         systems.into_iter().for_each(|spec| {
             scope = scope.max(spec.scope);
@@ -94,6 +98,7 @@ impl StageAccess {
                 .iter()
                 .for_each(|touch| widen(&mut writes, touch));
             resources.extend(&spec.resources);
+            faults.extend(&spec.faults);
         });
         let listed = |reaches: BTreeMap<ColumnId, Reach>| {
             reaches
@@ -104,6 +109,7 @@ impl StageAccess {
         Self {
             reads: listed(reads),
             writes: listed(writes),
+            faults,
             scope,
             ..Self::default()
         }

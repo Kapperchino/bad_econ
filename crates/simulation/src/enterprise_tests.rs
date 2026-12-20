@@ -2,7 +2,7 @@ use bad_econ_domain::Field;
 use bad_econ_domain::Good;
 use bad_econ_domain::enterprise::EnterpriseState;
 use bad_econ_economy::buffers::DeviceEconomy;
-use bad_econ_economy::registry::records::RecordBuffers;
+use bad_econ_economy::registry::records::PendingRecord;
 use bad_econ_enterprise::transitions::transitions;
 use bad_econ_enterprise::*;
 
@@ -54,26 +54,24 @@ pub(crate) mod tests {
         Scenario::new(config)
     }
 
-    fn records(simulation: &Simulation) -> RecordBuffers<'_> {
-        RecordBuffers {
-            requests: &simulation.enterprise_requests,
-            births: simulation.subsystems.demography.birth_buffer(),
-            scratch: &simulation.subsystems.economy.market.work.scratch,
-            records: &simulation.enterprise_records,
-        }
-    }
-
-    fn propose(simulation: &Simulation, device: &Device, day: u32) {
-        super::propose(
+    fn propose(simulation: &Simulation, device: &Device, day: u32) -> Result<Vec<RequestWord>> {
+        let petitions = super::propose(
             &DeviceEconomy {
                 device,
                 ..simulation.world.gpu()
             }
-            .hosted(&simulation.world.economy.control, day),
+            .hosted(&simulation.world.economy.control, day)
+            .adopting(simulation.subsystems.tables(&simulation.world)),
             &simulation.world.economy.spatial,
             simulation.subsystems.enterprise.management.companies(),
-            records(simulation),
         );
+        Ok(PendingRecord::read(device, &petitions)?.into_iter().fold(
+            vec![RequestWord::NONE; simulation.actors().len()],
+            |mut requests, record| {
+                requests[record.actor as usize] = record.request;
+                requests
+            },
+        ))
     }
 
     #[test]
@@ -192,7 +190,7 @@ pub(crate) mod tests {
                     }
                 }
                 actual.world.write_state(&initial.values);
-                propose(&actual, &device, day);
+                propose(&actual, &device, day)?;
                 let values = actual.world.read_state()?;
                 let start = Field::MoveTarget as usize * actual.world.metadata.actors.len();
                 let targets = &values[start..start + scenario.config().households as usize];
@@ -304,7 +302,7 @@ pub(crate) mod tests {
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
             simulation.world.economy.config.household_rent = 1;
             simulation.world.write_state(&state.values);
-            propose(&simulation, &device, 1);
+            propose(&simulation, &device, 1)?;
             let values = simulation.world.read_state()?;
             let start = Field::MoveTarget as usize * simulation.world.metadata.actors.len();
             Ok(values[start..start + landlord].to_vec())
@@ -395,17 +393,14 @@ pub(crate) mod tests {
             let mut founding_days = vec![0u64; pooled.len()];
             for day in 1..=30 {
                 simulation.world.write_state(&initial.values);
-                propose(&simulation, &device, day);
-                let requests = device.read(&simulation.enterprise_requests)?;
+                let requests = propose(&simulation, &device, day)?;
                 founding_days
                     .iter_mut()
                     .zip(&pooled)
                     .for_each(|(days, &row)| {
                         *days += u64::from(
-                            requests[row]
-                                == RequestWord::household(HouseholdSplit::SeparateOwner).bits()
-                                || RequestKind::from_code(requests[row] >> RequestWord::KIND_SHIFT)
-                                    .is_some_and(RequestKind::is_sourced_entry),
+                            requests[row] == RequestWord::household(HouseholdSplit::SeparateOwner)
+                                || requests[row].is_sourced_entry(),
                         );
                     });
             }
@@ -483,7 +478,7 @@ pub(crate) mod tests {
                 initial.set(Field::Demand, firm, demand);
             }
             simulation.world.write_state(&initial.values);
-            propose(&simulation, &device, 1);
+            propose(&simulation, &device, 1)?;
             let values = simulation.world.read_state()?;
             let stride = simulation.world.metadata.actors.len();
             let producers = (0..scenario.config().households as usize)
@@ -580,7 +575,7 @@ pub(crate) mod tests {
                 }
             }
             actual.world.write_state(&initial.values);
-            propose(&actual, &device, day);
+            propose(&actual, &device, day)?;
             let values = actual.world.read_state()?;
             let stride = actual.world.metadata.actors.len();
             let producers = (0..scenario.config().households as usize)
@@ -916,9 +911,8 @@ pub(crate) mod tests {
             let scenario = Scenario::new(config)?;
             let initial = monthly_review_state(&scenario)?;
             let simulation = Simulation::from_state(scenario, initial, device.clone())?;
-            propose(&simulation, &device, 30);
-            let requests = device.read(&simulation.enterprise_requests)?;
-            let bid = match RequestWord::from_bits(requests[4]).decode() {
+            let requests = propose(&simulation, &device, 30)?;
+            let bid = match requests[4].decode() {
                 Request::Purchase(target) => Some(target),
                 _ => None,
             };
@@ -978,15 +972,11 @@ pub(crate) mod tests {
                 initial.set(Field::Demand, firm, 0);
             }
             let mut simulation = Simulation::from_state(scenario, initial.clone(), device.clone())?;
-            propose(&simulation, &device, 27);
-            let requests = device.read(&simulation.enterprise_requests)?;
+            let requests = propose(&simulation, &device, 27)?;
             assert!(
-                matches!(
-                    RequestWord::from_bits(requests[3]).decode(),
-                    Request::Purchase(_)
-                ),
+                matches!(requests[3].decode(), Request::Purchase(_)),
                 "{funds:?} request {:?}",
-                RequestWord::from_bits(requests[3]).decode()
+                requests[3].decode()
             );
             simulation.enterprises().commit_enterprises()?;
             observed(&mut simulation)?;

@@ -8,12 +8,3 @@ pub struct HouseholdFormation {
     pub household: usize,
     pub person: PersonIdentity,
 }
-
-use anyhow::Result;
-use bad_econ_compute::{
-    Device,
-    storage::{tiles::Words, words::*},
-    system::Tiling,
-};
-use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;

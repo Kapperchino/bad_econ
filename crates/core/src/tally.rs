@@ -1,24 +1,35 @@
 use crate::{
+    fault::{ArithmeticOverflow, FaultId, Faults},
+    list::{List, ManyInput},
     operator::{prefix_words, tick_prefix},
-    system::{SystemInstance, SystemParam, Unit},
+    stream::{StreamStore, Strip},
+    system::{StandIn, StandIns, SystemInstance, SystemParam, SystemSpec, Unit},
     table::TableName,
     world::World,
 };
+use anyhow::Result;
 use bad_econ_compute::{
+    Device,
     parallel::{
-        reduction::sum_tick_columns,
-        scatter::{ScatterGroups, ScatterSlots},
+        reduction::TickRows,
+        scatter::{ScatterGroups, ScatterSize, ScatterSlots},
     },
     storage::{
-        layout::TICK_WORDS,
+        layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
         tiles::Words,
-        words::{Ticks, bounded_product_ratio, maximum, minus, ticks, zero},
+        words::{Ticks, bounded_product_ratio, lt, maximum, minus, ticks, zero},
     },
-    system::{AsBufferArg, BoundArgument, Extent, Gathering, TallyId, TallyUse},
+    system::{
+        AsBufferArg, BoundArgument, Extent, FrameArg, Gathering, InstanceArgument, TallyId,
+        TallyUse,
+    },
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use std::{any::type_name, cell::RefCell, collections::BTreeMap, marker::PhantomData};
+use std::{any::type_name, cell::RefCell, collections::BTreeMap, marker::PhantomData, rc::Rc};
+
+const HALF_BITS: u32 = u32::BITS / 2;
+const SUM_WORDS: usize = 2;
 
 pub trait Tally: 'static {
     type By: TableName;
@@ -27,7 +38,7 @@ pub trait Tally: 'static {
 pub trait Roll: 'static {}
 
 pub trait Sheet: 'static {
-    const COLUMNS: usize;
+    const COLUMNS: usize = 1;
 }
 
 fn tally<T: Tally>() -> TallyId {
@@ -51,16 +62,40 @@ fn sheet<T: Sheet>() -> TallyId {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 pub struct OpenInput {
     pub words: Words,
     pub items: u32,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, FrameArg)]
 pub struct GatheredInput {
     pub words: Words,
     pub rows: u32,
+}
+
+impl OpenInput {
+    fn stand_ins(name: &str) -> StandIns {
+        StandIns::Known(vec![StandIn::new::<Self>(
+            name,
+            OpenInputCompilationArg {
+                words: Words::standing(),
+                items: Default::default(),
+            },
+        )])
+    }
+}
+
+impl GatheredInput {
+    fn stand_ins(name: &str) -> StandIns {
+        StandIns::Known(vec![StandIn::new::<Self>(
+            name,
+            GatheredInputCompilationArg {
+                words: Words::standing(),
+                rows: Default::default(),
+            },
+        )])
+    }
 }
 
 #[derive(CubeType)]
@@ -90,9 +125,23 @@ impl<T: Tally> Post<T> {
         self.slots
             .store(&mut self.words, self.item, key, first, second);
     }
+
+    pub fn post_amount(&mut self, key: u32, amount: Ticks) {
+        let low = amount.extract(LOW_WORD);
+        let high = amount.extract(HIGH_WORD);
+        self.post(
+            key,
+            low & comptime!((1u32 << HALF_BITS) - 1),
+            (low >> comptime!(HALF_BITS)) | (high << comptime!(HALF_BITS)),
+        );
+    }
 }
 
 impl<T: Tally> SystemParam for Post<T> {
+    fn stand_ins() -> StandIns {
+        OpenInput::stand_ins(type_name::<T>())
+    }
+
     fn tallies() -> Vec<TallyUse> {
         vec![TallyUse::Posts(tally::<T>())]
     }
@@ -102,6 +151,49 @@ impl<T: Tally> SystemParam for Post<T> {
             unit.scope,
             &unit.arguments.read::<OpenInput>(type_name::<T>()),
             unit.place().item,
+        )
+    }
+}
+
+#[derive(CubeType)]
+pub struct PostEach<T: 'static, L: 'static> {
+    words: Words,
+    slots: ScatterSlots,
+    #[cube(comptime)]
+    tally: PhantomData<(T, L)>,
+}
+
+#[cube]
+impl<T: Tally, L: List> PostEach<T, L> {
+    pub fn open(input: &OpenInput) -> PostEach<T, L> {
+        PostEach::<T, L> {
+            words: input.words.clone(),
+            slots: ScatterSlots::new(input.items),
+            tally: comptime!(PhantomData),
+        }
+    }
+
+    pub fn post(&mut self, row: u32, key: u32, first: u32, second: u32) {
+        self.slots.store(&mut self.words, row, key, first, second);
+    }
+}
+
+impl<T: Tally, L: List> SystemParam for PostEach<T, L> {
+    fn stand_ins() -> StandIns {
+        OpenInput::stand_ins(type_name::<T>())
+    }
+
+    fn tallies() -> Vec<TallyUse> {
+        vec![TallyUse::PostsEach {
+            tally: tally::<T>(),
+            list: type_name::<L>(),
+        }]
+    }
+
+    fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
+        PostEach::<T, L>::__expand_open(
+            unit.scope,
+            &unit.arguments.read::<OpenInput>(type_name::<T>()),
         )
     }
 }
@@ -129,9 +221,22 @@ impl<T: Tally> Sums<T> {
     pub fn second(&self, key: u32) -> u32 {
         self.words.get(2 * key + 1)
     }
+
+    pub fn amount(&self, key: u32) -> Ticks {
+        let low = u64::cast_from(self.first(key));
+        let whole = low + (u64::cast_from(self.second(key)) << comptime!(u64::from(HALF_BITS)));
+        ticks(
+            u32::cast_from(whole),
+            u32::cast_from(whole >> comptime!(u64::from(u32::BITS))),
+        )
+    }
 }
 
 impl<T: Tally> SystemParam for Sums<T> {
+    fn stand_ins() -> StandIns {
+        GatheredInput::stand_ins(type_name::<T>())
+    }
+
     fn tallies() -> Vec<TallyUse> {
         vec![TallyUse::Reads(tally::<T>())]
     }
@@ -171,6 +276,10 @@ impl<T: Roll> Enter<T> {
 }
 
 impl<T: Roll> SystemParam for Enter<T> {
+    fn stand_ins() -> StandIns {
+        OpenInput::stand_ins(type_name::<T>())
+    }
+
     fn tallies() -> Vec<TallyUse> {
         vec![TallyUse::Posts(roll::<T>())]
     }
@@ -188,16 +297,18 @@ impl<T: Roll> SystemParam for Enter<T> {
 pub struct Shares<T: 'static> {
     words: Words,
     rows: u32,
+    faults: Faults,
     #[cube(comptime)]
     roll: PhantomData<T>,
 }
 
 #[cube]
 impl<T: Roll> Shares<T> {
-    pub fn over(input: &GatheredInput) -> Shares<T> {
+    pub fn over(input: &GatheredInput, faults: &Faults) -> Shares<T> {
         Shares::<T> {
             words: input.words.clone(),
             rows: input.rows,
+            faults: faults.clone(),
             roll: comptime!(PhantomData),
         }
     }
@@ -216,14 +327,25 @@ impl<T: Roll> Shares<T> {
 
     pub fn share(&self, row: u32, amount: Ticks) -> Ticks {
         let total = maximum(self.total(), ticks(1, 0));
+        let through = self.through(row);
+        let before = self.before(row);
+        let mut faults = self.faults.clone();
+        faults.raise(
+            comptime!(FaultId::of::<ArithmeticOverflow>()),
+            lt(through, before),
+        );
         minus(
-            bounded_product_ratio(self.through(row), amount, total),
-            bounded_product_ratio(self.before(row), amount, total),
+            bounded_product_ratio(through, amount, total),
+            bounded_product_ratio(before, amount, total),
         )
     }
 }
 
 impl<T: Roll> SystemParam for Shares<T> {
+    fn stand_ins() -> StandIns {
+        GatheredInput::stand_ins(type_name::<T>()).joined(Faults::stand_ins())
+    }
+
     fn tallies() -> Vec<TallyUse> {
         vec![TallyUse::Reads(roll::<T>())]
     }
@@ -232,6 +354,7 @@ impl<T: Roll> SystemParam for Shares<T> {
         Shares::<T>::__expand_over(
             unit.scope,
             &unit.arguments.read::<GatheredInput>(type_name::<T>()),
+            &unit.arguments.read::<Faults>(""),
         )
     }
 }
@@ -267,6 +390,10 @@ impl<T: Sheet> Fill<T> {
 }
 
 impl<T: Sheet> SystemParam for Fill<T> {
+    fn stand_ins() -> StandIns {
+        OpenInput::stand_ins(type_name::<T>())
+    }
+
     fn tallies() -> Vec<TallyUse> {
         vec![TallyUse::Posts(sheet::<T>())]
     }
@@ -302,6 +429,10 @@ impl<T: Sheet> Columns<T> {
 }
 
 impl<T: Sheet> SystemParam for Columns<T> {
+    fn stand_ins() -> StandIns {
+        GatheredInput::stand_ins(type_name::<T>())
+    }
+
     fn tallies() -> Vec<TallyUse> {
         vec![TallyUse::Reads(sheet::<T>())]
     }
@@ -315,9 +446,17 @@ impl<T: Sheet> SystemParam for Columns<T> {
 }
 
 enum Entries {
+    List(StreamStore),
+    Many {
+        rows: StreamStore,
+        added: CubeTensor,
+    },
     ByKey(ScatterGroups),
     Running(CubeTensor),
-    Columns { rows: CubeTensor, columns: usize },
+    Columns {
+        rows: CubeTensor,
+        columns: usize,
+    },
 }
 
 struct Opened {
@@ -326,91 +465,369 @@ struct Opened {
     entries: Entries,
 }
 
-impl Opened {
-    fn new(world: &World, system: &SystemInstance, id: TallyId) -> Self {
-        let device = &world.device;
-        let items = match system.spec.extent {
-            Extent::Rows { table, .. } => (world.table(table).rows * system.keys as usize).max(1),
-            Extent::Records { .. } | Extent::Dispatched => {
-                panic!("{} posts totals but runs over no table", system.spec.name)
-            }
-        };
-        Self {
-            name: id.name,
-            items,
-            entries: match id.gathering {
-                Gathering::ByKey(keys) => {
-                    Entries::ByKey(ScatterGroups::new(device, items, world.table(keys).rows))
-                }
-                Gathering::Running => Entries::Running(device.empty(prefix_words(device, items))),
-                Gathering::Columns(columns) => Entries::Columns {
-                    rows: device.empty(items * columns * TICK_WORDS),
-                    columns,
-                },
-            },
+impl Entries {
+    fn words(&self) -> &CubeTensor {
+        match self {
+            Self::List(rows) | Self::Many { rows, .. } => &rows.words,
+            Self::ByKey(groups) => &groups.buffer,
+            Self::Running(words) | Self::Columns { rows: words, .. } => words,
         }
     }
 
-    fn argument(&self) -> BoundArgument {
-        let words = match &self.entries {
-            Entries::ByKey(groups) => &groups.buffer,
-            Entries::Running(entries) => entries,
-            Entries::Columns { rows, .. } => rows,
-        };
-        BoundArgument::new::<OpenInput>(
-            self.name,
-            OpenInputLaunch {
-                words: words.buffer_arg(),
-                items: self.items as u32,
-            },
-        )
+    fn strip(device: &Device, id: TallyId, sizes: &[Size]) -> Vec<Self> {
+        let items = || sizes.iter().map(Size::items);
+        match id.gathering {
+            Gathering::List { words } => StreamStore::strip_of(device, id.name, words, items(), 0)
+                .into_iter()
+                .map(Self::List)
+                .collect(),
+            Gathering::Many { words } => sizes
+                .iter()
+                .map(|size| Self::Many {
+                    rows: StreamStore::sized(device, id.name, words, size.posting),
+                    added: device.tensor(&[0]),
+                })
+                .collect(),
+            Gathering::ByKey(_) => {
+                let groups = sizes.iter().map(|size| ScatterSize {
+                    items: size.items(),
+                    keys: size.keys,
+                });
+                ScatterGroups::strip(device, groups)
+                    .into_iter()
+                    .map(Self::ByKey)
+                    .collect()
+            }
+            Gathering::Running => {
+                Strip::new(device, items().map(|items| prefix_words(device, items)))
+                    .parts()
+                    .into_iter()
+                    .map(Self::Running)
+                    .collect()
+            }
+            Gathering::Columns(columns) => {
+                Strip::new(device, items().map(|items| items * columns * TICK_WORDS))
+                    .parts()
+                    .into_iter()
+                    .map(|rows| Self::Columns { rows, columns })
+                    .collect()
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Size {
+    posting: usize,
+    keys: usize,
+}
+
+impl Size {
+    fn items(&self) -> usize {
+        self.posting.max(1)
+    }
+}
+
+impl Opened {
+    fn new(device: &Device, name: &'static str, size: &Size, entries: Entries) -> Self {
+        match size.posting {
+            0 => device.clear(entries.words()),
+            _ => {}
+        }
+        Self {
+            name,
+            items: size.items(),
+            entries,
+        }
+    }
+
+    fn argument(&self) -> InstanceArgument {
+        match &self.entries {
+            Entries::List(list) => list.emit_argument(),
+            Entries::Many { rows, added } => ManyInput::argument(self.name, rows, added),
+            Entries::ByKey(_) | Entries::Running(_) | Entries::Columns { .. } => {
+                InstanceArgument::of::<OpenInput>(
+                    self.name,
+                    OpenInputLaunch {
+                        words: self.entries.words().buffer_arg(),
+                        items: self.items as u32,
+                    },
+                )
+            }
+        }
     }
 
     fn keyed(&self) -> Option<(&'static str, ScatterGroups)> {
         match &self.entries {
             Entries::ByKey(groups) => Some((self.name, groups.clone())),
-            Entries::Running(_) | Entries::Columns { .. } => None,
+            Entries::Running(_)
+            | Entries::Columns { .. }
+            | Entries::List(_)
+            | Entries::Many { .. } => None,
         }
     }
 
-    fn gathered(&self, world: &World) -> Option<(&'static str, Gathered)> {
-        let device = &world.device;
-        let words = match &self.entries {
-            Entries::ByKey(_) => None,
+    fn listed(&self) -> Option<(&'static str, StreamStore)> {
+        match &self.entries {
+            Entries::List(rows) | Entries::Many { rows, .. } => Some((self.name, rows.clone())),
+            Entries::ByKey(_) | Entries::Running(_) | Entries::Columns { .. } => None,
+        }
+    }
+
+    fn added(&self) -> Option<(&'static str, CubeTensor)> {
+        match &self.entries {
+            Entries::Many { added, .. } => Some((self.name, added.clone())),
+            Entries::List(_)
+            | Entries::ByKey(_)
+            | Entries::Running(_)
+            | Entries::Columns { .. } => None,
+        }
+    }
+
+    fn running(&self, device: &Device) -> Option<(&'static str, Gathered)> {
+        match &self.entries {
             Entries::Running(entries) => {
                 tick_prefix(device, entries, self.items);
-                Some(entries.clone())
+                Some((
+                    self.name,
+                    Gathered {
+                        strip: Rc::new(Strip::whole(entries.clone())),
+                        part: 0,
+                        rows: self.items,
+                    },
+                ))
             }
-            Entries::Columns { rows, columns } => {
-                let shape = [self.items, *columns];
-                Some(sum_tick_columns(device, rows, shape, &world.faults))
+            Entries::ByKey(_)
+            | Entries::List(_)
+            | Entries::Many { .. }
+            | Entries::Columns { .. } => None,
+        }
+    }
+
+    fn columns(&self) -> Option<(&'static str, TickRows<'_>)> {
+        match &self.entries {
+            Entries::Columns { rows, columns } => Some((
+                self.name,
+                TickRows {
+                    words: rows,
+                    rows: self.items,
+                    columns: *columns,
+                },
+            )),
+            Entries::ByKey(_) | Entries::List(_) | Entries::Many { .. } | Entries::Running(_) => {
+                None
             }
-        };
-        let rows = self.items;
-        words.map(|words| (self.name, Gathered { words, rows }))
+        }
     }
 }
 
+#[derive(Clone)]
 struct Gathered {
-    words: CubeTensor,
+    strip: Rc<Strip>,
+    part: usize,
     rows: usize,
 }
 
 impl Gathered {
-    fn argument(&self, name: &'static str) -> BoundArgument {
-        BoundArgument::new::<GatheredInput>(
+    fn words(&self) -> CubeTensor {
+        self.strip.part(self.part)
+    }
+
+    fn shares(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.strip, &other.strip)
+    }
+
+    fn side_by_side(device: &Device, gathered: &[Self]) -> Vec<Self> {
+        match gathered {
+            [first, others @ ..] if !others.iter().all(|other| other.shares(first)) => {
+                let words = gathered.iter().map(Self::words).collect::<Vec<_>>();
+                let strip = Rc::new(Strip::joining(device, &words));
+                gathered
+                    .iter()
+                    .enumerate()
+                    .map(|(part, gathered)| Self {
+                        strip: strip.clone(),
+                        part,
+                        rows: gathered.rows,
+                    })
+                    .collect()
+            }
+            _ => gathered.to_vec(),
+        }
+    }
+
+    fn argument(&self, name: &'static str) -> InstanceArgument {
+        InstanceArgument::of::<GatheredInput>(
             name,
             GatheredInputLaunch {
-                words: self.words.buffer_arg(),
+                words: self.words().buffer_arg(),
                 rows: self.rows as u32,
             },
         )
     }
 }
 
+pub struct Pooled<T> {
+    pub firsts: Vec<u32>,
+    words: CubeTensor,
+    tally: PhantomData<T>,
+}
+
 #[derive(Default)]
 pub struct Totals {
     gathered: RefCell<BTreeMap<&'static str, Gathered>>,
+    lists: RefCell<BTreeMap<&'static str, StreamStore>>,
+    rooms: RefCell<BTreeMap<&'static str, usize>>,
+    added: RefCell<BTreeMap<&'static str, CubeTensor>>,
+}
+
+pub(crate) struct Cue<'a> {
+    pub world: &'a World,
+    pub totals: &'a Totals,
+}
+
+impl Cue<'_> {
+    pub fn items(&self, spec: &SystemSpec) -> usize {
+        match spec.extent {
+            Extent::Rows { table, keys } => {
+                self.world.table(table).rows * self.world.extents.count(keys) as usize
+            }
+            Extent::Listed { list } => self.totals.listed(list).capacity,
+            Extent::Records { .. } | Extent::Dispatched => {
+                panic!("{} posts totals but runs over no table", spec.name)
+            }
+        }
+    }
+
+    fn size(&self, spec: &SystemSpec, tally: TallyUse, id: TallyId) -> Size {
+        let posting = match (tally, id.gathering) {
+            (TallyUse::Posts(_), Gathering::Many { .. }) => self.totals.room(id.name),
+            (TallyUse::PostsEach { list, .. }, _) => self.totals.listed(list).capacity,
+            (TallyUse::Posts(_) | TallyUse::Reads(_), _) => self.items(spec),
+        };
+        Size {
+            posting,
+            keys: match id.gathering {
+                Gathering::ByKey(table) => self.world.table(table).rows,
+                _ => 0,
+            },
+        }
+    }
+}
+
+pub(crate) struct Passing<'a> {
+    cues: &'a [Cue<'a>],
+    opened: Vec<Vec<Opened>>,
+}
+
+impl<'a> Passing<'a> {
+    pub fn open<'s>(cues: &'a [Cue<'a>], specs: impl IntoIterator<Item = &'s SystemSpec>) -> Self {
+        let posted = specs.into_iter().flat_map(|spec| {
+            spec.tallies
+                .iter()
+                .filter_map(move |&tally| tally.posted().map(|id| (spec, tally, id)))
+        });
+        let opened = posted.fold(
+            cues.iter().map(|_| Vec::new()).collect::<Vec<_>>(),
+            |mut opened, (spec, tally, id)| {
+                let sizes = cues
+                    .iter()
+                    .map(|cue| cue.size(spec, tally, id))
+                    .collect::<Vec<_>>();
+                let device = &cues[0].world.device;
+                let entries = Entries::strip(device, id, &sizes);
+                opened.iter_mut().zip(sizes.iter().zip(entries)).for_each(
+                    |(opened, (size, entries))| {
+                        opened.push(Opened::new(device, id.name, size, entries));
+                    },
+                );
+                opened
+            },
+        );
+        Self { cues, opened }
+    }
+
+    pub fn arguments<'s>(
+        &self,
+        cue: usize,
+        specs: impl IntoIterator<Item = &'s SystemSpec>,
+    ) -> Vec<InstanceArgument> {
+        let totals = self.cues[cue].totals;
+        specs
+            .into_iter()
+            .flat_map(|spec| spec.tallies.iter().filter_map(|tally| tally.read()))
+            .map(|id| (id.name, id.gathering))
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .map(|(name, gathering)| totals.argument(name, gathering))
+            .chain(self.opened[cue].iter().map(Opened::argument))
+            .collect()
+    }
+
+    pub fn close(self) {
+        let device = &self.cues[0].world.device;
+        let opened = || {
+            self.cues
+                .iter()
+                .zip(&self.opened)
+                .flat_map(|(cue, opened)| opened.iter().map(|opened| (cue.totals, opened)))
+        };
+        self.cues
+            .iter()
+            .zip(&self.opened)
+            .for_each(|(cue, opened)| cue.totals.keep(device, opened));
+        let keyed = opened().filter_map(|(totals, opened)| Some((totals, opened.keyed()?)));
+        let (keyed, groups): (Vec<_>, Vec<_>) = keyed
+            .map(|(totals, (name, groups))| {
+                (
+                    Sheaf {
+                        totals,
+                        name,
+                        rows: 0,
+                    },
+                    groups,
+                )
+            })
+            .unzip();
+        let columns = opened().filter_map(|(totals, opened)| Some((totals, opened.columns()?)));
+        let (sheets, columns): (Vec<_>, Vec<_>) = columns
+            .map(|(totals, (name, columns))| {
+                let rows = columns.rows;
+                (Sheaf { totals, name, rows }, columns)
+            })
+            .unzip();
+        if !groups.is_empty() {
+            Sheaf::store_all(keyed, ScatterGroups::summed(device, &groups));
+        }
+        if !columns.is_empty() {
+            let totals = TickRows::summed(device, &columns, &self.cues[0].world.faults);
+            Sheaf::store_all(sheets, totals);
+        }
+    }
+}
+
+struct Sheaf<'a> {
+    totals: &'a Totals,
+    name: &'static str,
+    rows: usize,
+}
+
+impl Sheaf<'_> {
+    fn store_all(sheaves: Vec<Self>, strip: Strip) {
+        let strip = Rc::new(strip);
+        sheaves.into_iter().enumerate().for_each(|(part, sheaf)| {
+            let gathered = Gathered {
+                strip: strip.clone(),
+                part,
+                rows: sheaf.rows,
+            };
+            sheaf
+                .totals
+                .gathered
+                .borrow_mut()
+                .insert(sheaf.name, gathered);
+        });
+    }
 }
 
 impl Totals {
@@ -420,35 +837,126 @@ impl Totals {
         systems: &[SystemInstance],
         launch: impl FnOnce(Vec<BoundArgument>),
     ) {
-        let uses = systems.iter().flat_map(|system| {
-            system
-                .spec
-                .tallies
-                .iter()
-                .map(move |&tally| (system, tally))
-        });
-        let opened = uses
-            .clone()
-            .filter_map(|(system, tally)| tally.posted().map(|id| Opened::new(world, system, id)))
-            .collect::<Vec<_>>();
-        let read = uses
-            .filter_map(|(_, tally)| tally.read())
-            .map(|id| self.gathered.borrow()[id.name].argument(id.name));
-        launch(read.chain(opened.iter().map(Opened::argument)).collect());
-        self.gather(world, &opened);
+        let cues = [Cue {
+            world,
+            totals: self,
+        }];
+        let specs = || systems.iter().map(|system| system.spec.as_ref());
+        let passing = Passing::open(&cues, specs());
+        launch(
+            passing
+                .arguments(0, specs())
+                .into_iter()
+                .map(|argument| argument.argument)
+                .collect(),
+        );
+        passing.close();
     }
 
-    fn gather(&self, world: &World, opened: &[Opened]) {
-        let (names, groups): (Vec<_>, Vec<_>) = opened.iter().filter_map(Opened::keyed).unzip();
-        let sums = match groups.is_empty() {
-            true => Vec::new(),
-            false => ScatterGroups::sums_of(&world.device, &groups),
+    fn argument(&self, name: &'static str, gathering: Gathering) -> InstanceArgument {
+        match gathering {
+            Gathering::List { .. } | Gathering::Many { .. } => self.listed(name).emit_argument(),
+            Gathering::ByKey(_) | Gathering::Running | Gathering::Columns(_) => {
+                self.gathered.borrow()[name].argument(name)
+            }
+        }
+    }
+
+    fn room(&self, name: &str) -> usize {
+        *self
+            .rooms
+            .borrow()
+            .get(name)
+            .unwrap_or_else(|| panic!("no room was made for the list {name}"))
+    }
+
+    pub(crate) fn make_room<L: List>(&self, rows: usize) {
+        self.rooms.borrow_mut().insert(type_name::<L>(), rows);
+    }
+
+    pub(crate) fn added<L: List>(&self, device: &Device) -> Result<usize> {
+        let added = self.added.borrow()[type_name::<L>()].clone();
+        Ok(device.read(&added)?[0] as usize)
+    }
+
+    pub fn list<L: List>(&self) -> StreamStore {
+        self.listed(type_name::<L>())
+    }
+
+    pub fn sheet<S: Sheet>(&self) -> CubeTensor {
+        let name = type_name::<S>();
+        self.gathered
+            .borrow()
+            .get(name)
+            .map(Gathered::words)
+            .unwrap_or_else(|| panic!("no earlier system fills the sheet {name}"))
+    }
+
+    fn summed<T: Tally>(&self) -> Gathered {
+        let name = type_name::<T>();
+        self.gathered
+            .borrow()
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no earlier system posts the tally {name}"))
+    }
+
+    pub(crate) fn pooled<'s, T: Tally>(
+        device: &Device,
+        totals: impl IntoIterator<Item = &'s Self>,
+    ) -> Pooled<T> {
+        let sums = totals.into_iter().map(Self::summed::<T>);
+        let sums = Gathered::side_by_side(device, &sums.collect::<Vec<_>>());
+        Pooled {
+            words: match sums.first() {
+                Some(first) => first.strip.words.clone(),
+                None => ScatterGroups::none(device, 1),
+            },
+            firsts: sums
+                .iter()
+                .map(|sums| (sums.strip.start(sums.part) / SUM_WORDS) as u32)
+                .collect(),
+            tally: PhantomData,
+        }
+    }
+
+    pub(crate) fn hand_over_sums<T: Tally>(&self, pooled: &Pooled<T>) {
+        self.gathered.borrow_mut().insert(
+            type_name::<T>(),
+            Gathered {
+                strip: Rc::new(Strip::whole(pooled.words.clone())),
+                part: 0,
+                rows: 0,
+            },
+        );
+    }
+
+    pub(crate) fn listed(&self, name: &str) -> StreamStore {
+        self.lists
+            .borrow()
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no earlier system fills the list {name}"))
+    }
+
+    pub fn hand_over<L: List>(&self, rows: StreamStore) {
+        let name = type_name::<L>();
+        let named = StreamStore {
+            label: name.into(),
+            ..rows
         };
-        let keyed = names
-            .into_iter()
-            .zip(sums)
-            .map(|(name, words)| (name, Gathered { words, rows: 0 }));
-        let others = opened.iter().filter_map(|opened| opened.gathered(world));
-        self.gathered.borrow_mut().extend(keyed.chain(others));
+        self.lists.borrow_mut().insert(name, named);
+    }
+
+    fn keep(&self, device: &Device, opened: &[Opened]) {
+        self.lists
+            .borrow_mut()
+            .extend(opened.iter().filter_map(Opened::listed));
+        self.added
+            .borrow_mut()
+            .extend(opened.iter().filter_map(Opened::added));
+        self.gathered
+            .borrow_mut()
+            .extend(opened.iter().filter_map(|opened| opened.running(device)));
     }
 }

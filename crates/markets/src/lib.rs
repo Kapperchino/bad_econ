@@ -3,7 +3,6 @@ pub mod exports;
 pub mod market;
 pub mod prelude;
 pub mod settlement;
-pub mod stage;
 pub mod households {
     pub use bad_econ_agents::households::*;
     pub mod consumption;
@@ -13,9 +12,7 @@ pub mod households {
 
 pub use bad_econ_agents::{production, property};
 pub use bad_econ_world::{
-    bargaining, buffers, clock, columns, commerce, configuration, dispatch, fatigue, faults, firms,
-    flags, layout, parameters, policy, recovery, regions, registry, scratch, spatial, state,
-    subsystem, world,
+    bargaining, buffers, clock, columns, commerce, configuration, fatigue, faults, firms, flags,
+    layout, parameters, policy, recovery, regions, registry, spatial, state, subsystem, world,
 };
 pub use prelude::*;
-pub use stage::{EconomyStage, StageExtent};

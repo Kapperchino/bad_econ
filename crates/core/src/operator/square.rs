@@ -397,7 +397,7 @@ impl<'a> Square<'a> {
             state: device.tensor(&state),
             book,
             tallies: device.empty(tallies[traders.len()].max(1)),
-            unmapped: device.empty(1),
+            unmapped: device.blank(),
             table,
             lanes,
             stands: traders.len(),

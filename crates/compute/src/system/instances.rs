@@ -1,18 +1,48 @@
 use super::{
-    AsBufferArg, Binding, BoundArgument, ConfigId, FrameArg, FrameContents, ProgramBuilder,
-    ProgramHost, Stage, System,
+    AsBufferArg, Binding, BoundArgument, CONFIG_LABEL, ConfigId, FrameArg, FrameContents,
+    ProgramBuilder, ProgramHost, Stage, System, SystemSpec,
     argument::{CompiledArgument, FrameShape, SharedSlots, scratch_settings},
-    program::{Footing, Gathering, Linked, Planned, RosterLaunch, Rows, Work},
+    frame::Scalars,
+    program::{Footing, Gathering, Linked, Planned, RosterLaunch, Rows, Taker, Work},
     stage::{Fit, Seating},
 };
 use crate::storage::layout::WORD_BYTES;
 use cubecl::{prelude::*, server::BufferBinding};
 use std::ops::Range;
 
-struct InstanceArgument {
-    config: ConfigId,
-    argument: BoundArgument,
+pub struct InstanceArgument {
+    pub argument: BoundArgument,
+    taker: Taker,
     contents: FrameContents,
+}
+
+impl InstanceArgument {
+    pub fn of<P: FrameArg>(label: &str, argument: P::RuntimeArg) -> Self
+    where
+        P::RuntimeArg: 'static,
+    {
+        Self::taken::<P>(label, Taker::Every, argument)
+    }
+
+    pub fn config<C: FrameArg>(argument: C::RuntimeArg) -> Self
+    where
+        C::RuntimeArg: 'static,
+    {
+        Self::taken::<C>(CONFIG_LABEL, Taker::Asking(ConfigId::of::<C>()), argument)
+    }
+
+    fn taken<P: FrameArg>(label: &str, taker: Taker, mut argument: P::RuntimeArg) -> Self
+    where
+        P::RuntimeArg: 'static,
+    {
+        let mut contents = FrameContents::default();
+        P::record(&mut argument, &mut contents);
+        Self {
+            argument: BoundArgument::new::<P>(label, argument),
+            taker,
+            contents,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -36,23 +66,21 @@ impl Instance {
         Self::counting([items]).with::<C>(input)
     }
 
-    pub fn with<C: FrameArg>(mut self, mut input: C::RuntimeArg) -> Self
+    pub fn with<C: FrameArg>(self, input: C::RuntimeArg) -> Self
     where
         C::RuntimeArg: 'static,
     {
-        let mut contents = FrameContents::default();
-        C::record(&mut input, &mut contents);
-        self.arguments.push(InstanceArgument {
-            config: ConfigId::of::<C>(),
-            argument: ConfigId::argument::<C>(input),
-            contents,
-        });
+        self.holding([InstanceArgument::config::<C>(input)])
+    }
+
+    pub fn holding(mut self, arguments: impl IntoIterator<Item = InstanceArgument>) -> Self {
+        self.arguments.extend(arguments);
         self
     }
 }
 
 struct ProbedArgument {
-    config: ConfigId,
+    taker: Taker,
     compiled: CompiledArgument,
     contents: FrameContents,
     shared: SharedSlots,
@@ -64,7 +92,7 @@ impl ProbedArgument {
         let compiled = instance.argument.register(&mut launcher);
         launcher.discard();
         Self {
-            config: instance.config,
+            taker: instance.taker,
             compiled,
             contents: instance.contents,
             shared: SharedSlots::default(),
@@ -84,7 +112,7 @@ impl ProbedArgument {
     fn shape(&self, start: usize, shared: SharedSlots) -> FrameShape {
         FrameShape {
             start,
-            scalars: self.contents.scalars.len(),
+            scalars: self.contents.scalars.count(),
             buffers: self.contents.buffers.len(),
             shared,
         }
@@ -101,7 +129,7 @@ impl ProbedArgument {
                 [range.start - span.start, range.end - range.start]
                     .map(|bytes| (bytes / WORD_BYTES as u64) as u32)
             });
-        self.contents.scalars.iter().copied().chain(buffers)
+        self.contents.scalars.bits().chain(buffers)
     }
 
     fn bound(&self) -> BoundArgument {
@@ -124,20 +152,18 @@ impl ProbedArgument {
             .zip(&framing.spans)
             .map(|(buffer, span)| spanning(buffer, span))
             .collect();
-        let scalars = vec![0; framing.shape.scalars];
+        let scalars = Scalars::zeros(framing.shape.scalars);
         self.compiled.framed(framing.shape, move |launcher| {
             register(launcher, buffers, scalars);
         })
     }
 }
 
-fn register(launcher: &mut KernelLauncher, buffers: Vec<BufferArg>, scalars: Vec<u32>) {
+fn register(launcher: &mut KernelLauncher, buffers: Vec<BufferArg>, scalars: Scalars) {
     buffers
         .into_iter()
         .for_each(|buffer| launcher.register_buffer(buffer, WORD_BYTES, 1));
-    scalars
-        .into_iter()
-        .for_each(|scalar| launcher.register_scalar(scalar));
+    scalars.register(launcher);
 }
 
 fn spanning(buffer: &BufferBinding, span: &Range<u64>) -> BufferArg {
@@ -182,7 +208,7 @@ impl Probed {
     fn bindings(&self) -> Vec<Binding<'_>> {
         self.arguments
             .iter()
-            .map(|argument| Binding::bound(argument.config, || argument.bound()))
+            .map(|argument| Binding::taken(argument.taker, || argument.bound()))
             .collect()
     }
 
@@ -422,15 +448,12 @@ impl Batch {
             let framed = arguments
                 .iter()
                 .zip(&framings)
-                .filter(|(argument, _)| launch.takes(argument.config))
+                .filter(|(argument, _)| launch.takes(argument.taker))
                 .map(|(argument, framing)| argument.framed(framing))
                 .collect::<Vec<_>>();
             let mut fit = Fit::Launched;
             host.host(&launch.casts, |standing| {
-                fit = framed
-                    .into_iter()
-                    .chain(standing)
-                    .fold(Stage::new(launch.systems), Stage::bind)
+                fit = Stage::holding(launch.systems, framed.into_iter().chain(standing))
                     .launch_instances(device, launch.groups, seating, launch.pace);
             });
             match fit {
@@ -452,6 +475,11 @@ impl<'a, H: ProgramHost> Chain<'a, H> {
             host,
             links: Vec::new(),
         }
+    }
+
+    pub fn rows<S: System>(self, system: S) -> Self {
+        let work = Work::over_rows(SystemSpec::shared(&system).lanes);
+        self.link(system, work)
     }
 
     fn link<S: System>(mut self, system: S, work: Work) -> Self {
@@ -484,12 +512,16 @@ impl<'a, H: ProgramHost> Chain<'a, H> {
     }
 
     pub fn launch(&self, instances: impl IntoIterator<Item = Instance>) {
-        let instances = instances.into_iter().map(Probed::of);
-        let batches = match self.footing() {
-            Footing::World => instances.map(Batch::alone).collect(),
-            Footing::OwnBuffers => Batch::gathered(instances.collect()),
-        };
-        batches
+        match self.footing() {
+            Footing::World => instances
+                .into_iter()
+                .for_each(|instance| self.launch_at_once([instance])),
+            Footing::OwnBuffers => self.launch_at_once(instances),
+        }
+    }
+
+    pub fn launch_at_once(&self, instances: impl IntoIterator<Item = Instance>) {
+        Batch::gathered(instances.into_iter().map(Probed::of).collect())
             .iter()
             .for_each(|batch| batch.launch(self.host, &self.links));
     }

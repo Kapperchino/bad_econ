@@ -6,7 +6,7 @@ use crate::{
         words::{Ticks, plus},
     },
 };
-use bad_econ_domain::codes::word_codes;
+use bad_econ_words::codes::word_codes;
 pub use cubecl::prelude::*;
 
 #[cube]
@@ -137,50 +137,6 @@ pub fn prefix_sum<T: Numeric>(value: T, members: &Members) -> PrefixSum<T> {
     let result = PrefixSum::<T> {
         inclusive: values.lanes[members.unit as usize],
         total: values.lanes[members.width as usize - 1],
-    };
-    sync_cube();
-    result
-}
-
-#[derive(CubeType)]
-pub struct WideSum {
-    pub value: u64,
-    pub overflow: u32,
-}
-
-#[derive(CubeType)]
-pub struct WideSumTree {
-    pub values: Shared<[u64]>,
-    pub flags: Shared<[u32]>,
-}
-
-#[cube]
-impl WideSumTree {
-    pub fn new(value: u64, flags: u32, members: &Members) -> Self {
-        WideSumTree {
-            values: WorkgroupTree::lanes::<u64>(value, members),
-            flags: WorkgroupTree::lanes::<u32>(flags, members),
-        }
-    }
-}
-
-#[cube]
-impl TreeStorage for WideSumTree {
-    fn merge(&mut self, destination: usize, source: usize) {
-        let previous = self.values[destination];
-        let sum = previous + self.values[source];
-        self.flags[destination] |= self.flags[source] | u32::cast_from(sum < previous);
-        self.values[destination] = sum;
-    }
-}
-
-#[cube]
-pub fn sum_wide(value: u64, members: &Members) -> WideSum {
-    let mut tree = WideSumTree::new(value, 0, members);
-    WorkgroupTree::reduce::<WideSumTree>(&mut tree, members);
-    let result = WideSum {
-        value: tree.values[0],
-        overflow: tree.flags[0],
     };
     sync_cube();
     result

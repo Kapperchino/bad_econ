@@ -146,6 +146,12 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
         };
 
         impl ::bad_econ_core::system::SystemParam for #name {
+            fn stand_ins() -> ::bad_econ_compute::system::StandIns {
+                ::bad_econ_core::stream::StreamInput::stand_ins(
+                    <#name as ::bad_econ_core::stream::Record>::NAME,
+                )
+            }
+
             fn fetch(unit: &::bad_econ_core::system::Unit<'_>) -> Self::ExpandType {
                 ::bad_econ_core::stream::StreamInputExpand::record::<#name>(unit)
             }

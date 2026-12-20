@@ -1,10 +1,13 @@
 use crate::Simulation;
 use anyhow::Result;
-use bad_econ_compute::{gpu::device::WordRange, storage::flags::FaultFlags};
+use bad_econ_compute::{
+    gpu::device::WordRange,
+    storage::flags::{CONTROL_WORDS, FaultFlags},
+};
 use bad_econ_domain::{arithmetic::add, ledger::TickLayout, *};
 use bad_econ_economy::{
-    accounting::audit::{AuditInput, ObservationBuffers, RingValidation},
-    layout::{ObservationControlLayout, SummaryLayout},
+    accounting::audit::{AuditInput, RingValidation},
+    layout::{HistogramLayout, SummaryLayout},
 };
 use burn_wgpu::CubeTensor;
 
@@ -64,17 +67,12 @@ impl<'a> Observer<'a> {
         let Simulation {
             world, subsystems, ..
         } = self.simulation;
-        let ObservationBuffers { summary, audit } = &subsystems.economy.observation;
-        let host = world.hosted()?;
-        audit.summarize(AuditInput {
-            host: &host,
-            spatial: &world.economy.spatial,
-            partials: &subsystems.economy.market.work.events,
-            summary,
+        subsystems.economy.observation.summarize(AuditInput {
+            host: world.hosted()?,
             ring_mask: world.recovery.snapshot_copy.ring_mask(),
             rings,
-        })?;
-        let population = subsystems.demography.observation_totals(&host)?;
+        });
+        let population = subsystems.demography.observation_totals(world.hosted()?);
         Ok(LaunchedObservation { population })
     }
 
@@ -84,18 +82,18 @@ impl<'a> Observer<'a> {
         } = self.simulation;
         let actors = &world.metadata.actors;
         let population = launched.population;
+        let audit = &subsystems.economy.observation;
+        let [summary, histograms] = [audit.summary(), audit.histograms()];
         let ranges = [
-            WordRange::prefix(
-                &subsystems.economy.observation.summary,
-                SummaryLayout::WORDS,
-            ),
-            WordRange::prefix(&world.economy.control, SummaryLayout::CONTROL_WORDS),
+            WordRange::prefix(&summary, SummaryLayout::WORDS),
+            WordRange::prefix(&histograms, HistogramLayout::WORDS),
+            WordRange::prefix(&world.economy.control, CONTROL_WORDS),
             WordRange::prefix(&population, population.meta.num_elements()),
         ];
-        let [totals, control, population] = world.device.read_ranges(ranges)?;
+        let [totals, histograms, control, population] = world.device.read_ranges(ranges)?;
         let totals = SummaryLayout::new(&totals)?;
-        let control = ObservationControlLayout::new(&control)?;
-        FaultFlags::gather(&control.scheduler.faults)?.into_result()?;
+        let histograms = HistogramLayout::new(&histograms)?;
+        FaultFlags::read(&control)?.into_result()?;
         let financial = subsystems
             .finance
             .as_ref()
@@ -199,8 +197,8 @@ impl<'a> Observer<'a> {
                 .distribution(),
             })
             .into(),
-            wealth_bins: control.wealth_bins.iter().map(|&n| u64::from(n)).collect(),
-            regions: control.regions.iter().map(|&n| u64::from(n)).collect(),
+            wealth_bins: histograms.wealth.map(u64::from).to_vec(),
+            regions: histograms.regions.map(u64::from).to_vec(),
         };
         snapshot.audit(world.metadata.initial_cash, world.metadata.initial_goods)?;
         Ok(snapshot)

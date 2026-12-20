@@ -4,6 +4,7 @@ use anyhow::Result;
 use bad_econ_compute::{Device, system::Sharing};
 use bad_econ_core::{
     pipeline::CompiledPipeline,
+    play::Theatre,
     schedule::{
         CompiledSchedule, ConflictRule, Context, HostStage, Schedule, StageAccess, StageLaunch,
     },

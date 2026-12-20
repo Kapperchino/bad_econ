@@ -1,161 +1,19 @@
-use super::views::{ActorColumns, WordSpan};
-use super::*;
-use bad_econ_compute::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
-use bad_econ_compute::storage::rows::word_layout;
-use bad_econ_compute::system::Members;
-use bad_econ_core::{
-    system,
-    system::{Config, dispatch},
+use bad_econ_compute::{
+    Device,
+    parallel::roster::{Roster, RosterChange},
+    storage::segments::Member,
 };
-use bad_econ_economy::spatial::{
-    SpatialGrid, SpatialIndex, SpatialIndexLayout, SpatialSegment, SpatialSegments,
-};
-
-#[derive(CubeType, CubeLaunch)]
-struct SpatialGrowth {
-    before: u32,
-    added: u32,
-    market: SpatialGrid,
-    query: SpatialGrid,
-}
-
-pub(crate) fn extend(
-    device: &Device,
-    scenario: &Scenario,
-    prior: &CubeTensor,
-    actors: &CubeTensor,
-    additions: &ActorRows,
-) -> CubeTensor {
-    let count = actors.meta.num_elements() / A::WORDS;
-    let layout = SpatialIndexLayout::new(scenario.config(), count);
-    let added = device.tensor(&SpatialIndex::from_actors(scenario, additions).words);
-    let output = device.empty(layout.words());
-    device.clear(&output);
-    dispatch(
-        device,
-        grow_spatial_index,
-        Tiling::over(
-            count.max(layout.cells().max(layout.query.cells() as usize) + 1),
-            device.workgroup(),
-        ),
-        SpatialGrowthInputLaunch {
-            prior: prior.buffer_arg(),
-            additions: added.buffer_arg(),
-            actors: actors.buffer_arg(),
-            output: output.buffer_arg(),
-            growth: SpatialGrowthLaunch {
-                before: (count - additions.len()) as u32,
-                added: additions.len() as u32,
-                market: layout.market.launch(),
-                query: layout.query.launch(),
-            },
-        },
-    );
-    output
-}
-
-#[cube]
-fn actor_cell(actors: &ActorColumns, grid: &SpatialGrid, actor: u32) -> u32 {
-    grid.cell_at(actors.x(actor), actors.y(actor))
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct SpatialGrowthInput {
-    prior: Words,
-    additions: Words,
-    actors: Words,
-    output: Words,
-    growth: SpatialGrowth,
-}
-
-#[system(threads)]
-fn grow_spatial_index(input: Config<SpatialGrowthInput>, members: Members) {
-    let mut input = input.value;
-    let prior = input.prior;
-    let additions = input.additions;
-    let actors = ActorColumns::new(input.actors, input.growth.before + input.growth.added);
-    let mut output = input.output;
-    merge(
-        &prior,
-        &additions,
-        &actors,
-        &mut output,
-        &input.growth,
-        members.item,
-    );
-}
-
-#[cube]
-fn merge(
-    prior: &Words,
-    additions: &Words,
-    actors: &ActorColumns,
-    output: &mut Words,
-    growth: &SpatialGrowth,
-    id: u32,
-) {
-    let cells = growth.market.cell_count();
-    let before = growth.before;
-    let added = growth.added;
-    let count = before + added;
-    let previous = SpatialSegments::new(cells, before);
-    let extension = SpatialSegments::new(cells, added);
-    let merged = SpatialSegments::new(cells, count);
-    #[unroll]
-    for part in 1..3u32 {
-        let old = WordSpan::at(prior, previous.part(part));
-        let extra = WordSpan::at(additions, extension.part(part));
-        let destination = merged.part(part);
-        if id <= cells {
-            output.set(destination + id, old.get(id) + extra.get(id));
-        }
-        if id < old.get(cells) {
-            let actor = old.get(cells + 1 + id);
-            let cell = actor_cell(actors, &growth.market, actor);
-            let slot = id + extra.get(cell);
-            output.set(destination + cells + 1 + slot, actor);
-        }
-        if id < extra.get(cells) {
-            let actor = extra.get(cells + 1 + id) + before;
-            let cell = actor_cell(actors, &growth.market, actor);
-            let slot = old.get(cell + 1) + id;
-            output.set(destination + cells + 1 + slot, actor);
-        }
-    }
-    let prior_query = WordSpan::at(prior, previous.query_members());
-    let added_query = WordSpan::at(additions, extension.query_members());
-    let prior_offsets = WordSpan::at(prior, previous.query_offsets());
-    let added_offsets = WordSpan::at(additions, extension.query_offsets());
-    let query = merged.query_members();
-    if id <= growth.query.cell_count() {
-        output.set(
-            merged.query_offsets() + id,
-            prior_offsets.get(id) + added_offsets.get(id),
-        );
-    }
-    if id < before {
-        let actor = prior_query.get(id);
-        let cell = actor_cell(actors, &growth.query, actor);
-        let slot = id + added_offsets.get(cell);
-        output.set(query + slot, actor);
-    }
-    if id < added {
-        let actor = added_query.get(id) + before;
-        let cell = actor_cell(actors, &growth.query, actor);
-        let slot = id + prior_offsets.get(cell + 1);
-        output.set(query + slot, actor);
-    }
-}
+use bad_econ_domain::{Actor, ActorRows, Scenario};
+use bad_econ_economy::spatial::{SpatialGrid, SpatialIndexLayout, SpatialSegment};
+use burn_wgpu::CubeTensor;
 
 pub(crate) struct SpatialMigration<'a> {
-    pub spatial: &'a CubeTensor,
-    pub actors: &'a CubeTensor,
     pub previous: &'a ActorRows,
     pub current: &'a ActorRows,
     pub arrivals: &'a [usize],
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SpatialPopulation {
     MarketActors,
     MarketFirms,
@@ -163,6 +21,8 @@ enum SpatialPopulation {
 }
 
 impl SpatialPopulation {
+    const ALL: [Self; 3] = [Self::MarketActors, Self::MarketFirms, Self::QueryActors];
+
     fn grid(self, layout: SpatialIndexLayout) -> SpatialGrid {
         match self {
             Self::MarketActors | Self::MarketFirms => layout.market,
@@ -170,303 +30,140 @@ impl SpatialPopulation {
         }
     }
 
-    fn includes(self, actor: &bad_econ_domain::Actor) -> bool {
+    fn includes(self, actor: &Actor) -> bool {
         match self {
             Self::MarketFirms => actor.kind.is_firm(),
             Self::MarketActors | Self::QueryActors => true,
         }
     }
 
-    fn segment(self, layout: SpatialIndexLayout) -> usize {
+    fn held(self, actors: &ActorRows) -> usize {
         match self {
-            Self::MarketActors => layout.segment(SpatialSegment::Actors),
-            Self::MarketFirms => layout.segment(SpatialSegment::Firms),
-            Self::QueryActors => layout.query_members(),
+            Self::MarketFirms => actors.firms(),
+            Self::MarketActors | Self::QueryActors => actors.len(),
         }
     }
 
-    fn border(self, layout: SpatialIndexLayout) -> u32 {
+    fn roster(self, words: &CubeTensor, layout: SpatialIndexLayout) -> Roster<'_> {
+        let market = |segment| Roster {
+            words,
+            offsets: layout.segment(segment),
+            members: layout.segment(segment) + layout.cells() + 1,
+        };
         match self {
-            Self::MarketActors | Self::MarketFirms => layout.cells() as u32 + 1,
-            Self::QueryActors => 0,
+            Self::MarketActors => market(SpatialSegment::Actors),
+            Self::MarketFirms => market(SpatialSegment::Firms),
+            Self::QueryActors => Roster {
+                words,
+                offsets: layout.query_offsets(),
+                members: layout.query_members(),
+            },
         }
     }
-}
 
-word_layout!(
-    struct SpatialRecord {
-        cell: u32 => CELL,
-        actor: u32 => ACTOR,
-    }
-);
-
-#[derive(CubeType, CubeLaunch)]
-struct SpatialMigrationParameters {
-    source: u32,
-    target: u32,
-    members: u32,
-    border: u32,
-    before: u32,
-    grid: SpatialGrid,
-    removed: u32,
-    inserted: u32,
-}
-
-#[cube]
-impl SpatialMigrationParameters {
-    fn removed_before(&self, changes: &Words, cell: u32, actor: u32) -> u32 {
-        changed_offset(changes, 0u32, self.removed, cell, actor)
-    }
-
-    fn inserted_before(&self, changes: &Words, cell: u32, actor: u32) -> u32 {
-        changed_offset(changes, self.removed, self.inserted, cell, actor)
-    }
-}
-
-pub(crate) fn migrate(
-    device: &Device,
-    scenario: &Scenario,
-    migration: SpatialMigration<'_>,
-) -> CubeTensor {
-    let count = migration.current.len();
-    let before = migration.previous.len();
-    let previous = SpatialIndexLayout::new(scenario.config(), before);
-    let current = SpatialIndexLayout::new(scenario.config(), count);
-    let output = device.empty(current.words());
-    device.clear(&output);
-    let records = |actors: &ActorRows, indices: &[usize], population: SpatialPopulation| {
-        let grid = population.grid(current);
-        let mut records = indices
-            .iter()
-            .filter_map(|&index| {
-                let actor = actors.at(index);
-                population.includes(&actor).then_some(SpatialRecord {
-                    cell: grid.cell(actor.position),
-                    actor: index as u32,
+    fn members(
+        self,
+        grid: SpatialGrid,
+        actors: &ActorRows,
+        rows: impl Iterator<Item = usize>,
+    ) -> Vec<Member<u32>> {
+        let mut members = rows
+            .filter_map(|row| {
+                let actor = actors.at(row);
+                self.includes(&actor).then(|| Member {
+                    group: grid.cell(actor.position) as usize,
+                    entry: row as u32,
                 })
             })
             .collect::<Vec<_>>();
-        records.sort_unstable_by_key(|record| (record.cell, record.actor));
-        records
-    };
-    let inserted = migration
-        .arrivals
-        .iter()
-        .copied()
-        .chain(before..count)
-        .collect::<Vec<_>>();
-    for population in [
-        SpatialPopulation::MarketActors,
-        SpatialPopulation::MarketFirms,
-        SpatialPopulation::QueryActors,
-    ] {
-        let mut removed = records(migration.previous, migration.arrivals, population);
-        let inserted = records(migration.current, &inserted, population);
-        let removed_count = removed.len();
-        let inserted_count = inserted.len();
-        removed.extend(inserted);
-        let changes = device.tensor(bytemuck::cast_slice(&removed));
-        let grid = population.grid(current);
-        let members = match population {
-            SpatialPopulation::MarketFirms => migration.previous.firms(),
-            SpatialPopulation::MarketActors | SpatialPopulation::QueryActors => before,
-        };
-        let parameters = SpatialMigrationParametersLaunch {
-            source: population.segment(previous) as u32,
-            target: population.segment(current) as u32,
-            members: members as u32,
-            border: population.border(current),
-            before: before as u32,
-            grid: grid.launch(),
-            removed: removed_count as u32,
-            inserted: inserted_count as u32,
-        };
-        dispatch(
-            device,
-            migrate_spatial_index,
-            Tiling::over(
-                members.max(inserted_count).max(grid.cells() as usize + 1),
-                device.workgroup(),
-            ),
-            SpatialMigrationInputLaunch {
-                prior: migration.spatial.buffer_arg(),
-                actors: migration.actors.buffer_arg(),
-                changes: changes.buffer_arg(),
-                output: output.buffer_arg(),
-                parameters,
-                population,
-            },
-        );
+        members.sort_unstable_by_key(|member| (member.group, member.entry));
+        members
     }
-    output
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct SpatialMigrationInput {
-    prior: Words,
-    actors: Words,
-    changes: Words,
-    output: Words,
-    parameters: SpatialMigrationParameters,
-    #[cube(comptime)]
+struct PopulationChange {
     population: SpatialPopulation,
+    held: usize,
+    leaving: Vec<Member<u32>>,
+    joining: Vec<Member<u32>>,
 }
 
-#[system(threads)]
-fn migrate_spatial_index(input: Config<SpatialMigrationInput>, members: Members) {
-    let mut input = input.value;
-    let prior = input.prior;
-    let actors = input.actors;
-    let changes = input.changes;
-    let mut output = input.output;
-    migrate_rows(
-        &prior,
-        &actors,
-        &changes,
-        &mut output,
-        &input.parameters,
-        comptime!(input.population),
-        members.item,
-    );
+pub(crate) struct SpatialChange {
+    before: SpatialIndexLayout,
+    after: SpatialIndexLayout,
+    populations: [PopulationChange; 3],
 }
 
-#[cube]
-fn change(changes: &Words, index: u32, #[comptime] field: usize) -> u32 {
-    changes.get(index * comptime!(SpatialRecord::WORDS as u32) + comptime!(field as u32))
-}
-
-#[derive(CubeType)]
-struct ChangeOrder {
-    changes: Words,
-    start: u32,
-    cell: u32,
-    actor: u32,
-}
-
-#[cube]
-impl SortedProbe for ChangeOrder {
-    fn precedes(&self, index: u32) -> bool {
-        let at = self.start + index;
-        let other_cell = change(&self.changes, at, SpatialRecord::CELL);
-        let other_actor = change(&self.changes, at, SpatialRecord::ACTOR);
-        other_cell < self.cell || (other_cell == self.cell && other_actor < self.actor)
-    }
-}
-
-#[cube]
-fn changed_offset(changes: &Words, start: u32, count: u32, cell: u32, actor: u32) -> u32 {
-    let order = ChangeOrder {
-        changes: changes.clone(),
-        start,
-        cell,
-        actor,
-    };
-    partition_point::<ChangeOrder>(&order, 0u32, count)
-}
-
-#[derive(CubeType)]
-struct PriorOrder {
-    members: WordSpan,
-    actors: ActorColumns,
-    grid: SpatialGrid,
-    cell: u32,
-    actor: u32,
-}
-
-#[cube]
-impl SortedProbe for PriorOrder {
-    fn precedes(&self, index: u32) -> bool {
-        let other = self.members.get(index);
-        let other_cell = actor_cell(&self.actors, &self.grid, other);
-        other_cell < self.cell || (other_cell == self.cell && other < self.actor)
-    }
-}
-
-#[cube]
-fn prior_offset(
-    prior: &Words,
-    actors: &Words,
-    parameters: &SpatialMigrationParameters,
-    cell: u32,
-    actor: u32,
-) -> u32 {
-    let order = PriorOrder {
-        members: WordSpan::at(prior, parameters.source + parameters.border),
-        actors: ActorColumns::new(actors.clone(), parameters.before),
-        grid: SpatialGrid {
-            side: parameters.grid.side,
-            tile: parameters.grid.tile,
-        },
-        cell,
-        actor,
-    };
-    partition_point::<PriorOrder>(&order, 0u32, parameters.members)
-}
-
-#[cube]
-fn migrate_rows(
-    prior: &Words,
-    actor_tile: &Words,
-    changes: &Words,
-    output: &mut Words,
-    parameters: &SpatialMigrationParameters,
-    #[comptime] population: SpatialPopulation,
-    id: u32,
-) {
-    let actors = ActorColumns::new(actor_tile.clone(), parameters.before);
-    let records = changes.clone();
-    if id <= parameters.grid.cell_count() {
-        let removed = parameters.removed_before(changes, id, 0);
-        let inserted = parameters.inserted_before(changes, id, 0);
-        let mut source = parameters.source;
-        let mut target = parameters.target;
-        if comptime!(population == SpatialPopulation::QueryActors) {
-            source += parameters.members;
-            target += parameters.members - parameters.removed + parameters.inserted;
-        }
-        output.set(
-            target + id,
-            WordSpan::at(prior, source).get(id) - removed + inserted,
-        );
-    }
-    if id < parameters.members {
-        let actor = WordSpan::at(prior, parameters.source + parameters.border).get(id);
-        let cell = actor_cell(&actors, &parameters.grid, actor);
-        let removed = parameters.removed_before(changes, cell, actor);
-        let listed = removed < parameters.removed
-            && change(&records, removed, SpatialRecord::ACTOR) == actor;
-        if !listed {
-            let inserted = parameters.inserted_before(changes, cell, actor);
-            output.set(
-                parameters.target + parameters.border + id - removed + inserted,
-                actor,
-            );
+impl SpatialChange {
+    pub fn of(scenario: &Scenario, migration: SpatialMigration<'_>) -> Self {
+        let SpatialMigration {
+            previous,
+            current,
+            arrivals,
+        } = migration;
+        let [before, after] = [previous, current]
+            .map(|actors| SpatialIndexLayout::new(scenario.config(), actors.len()));
+        let moved = || arrivals.iter().copied();
+        Self {
+            before,
+            after,
+            populations: SpatialPopulation::ALL.map(|population| {
+                let grid = population.grid(after);
+                PopulationChange {
+                    population,
+                    held: population.held(previous),
+                    leaving: population.members(grid, previous, moved()),
+                    joining: population.members(
+                        grid,
+                        current,
+                        moved().chain(previous.len()..current.len()),
+                    ),
+                }
+            }),
         }
     }
-    if id < parameters.inserted {
-        let at = parameters.removed + id;
-        let cell = change(&records, at, SpatialRecord::CELL);
-        let actor = change(&records, at, SpatialRecord::ACTOR);
-        let previous = prior_offset(prior, actor_tile, parameters, cell, actor);
-        let removed = parameters.removed_before(changes, cell, actor);
-        output.set(
-            parameters.target + parameters.border + previous - removed + id,
-            actor,
-        );
+
+    pub fn apply(self, device: &Device, spatial: &CubeTensor) -> CubeTensor {
+        let Self {
+            before,
+            after,
+            populations,
+        } = self;
+        let migrated = device.empty(after.words());
+        device.clear(&migrated);
+        populations.into_iter().for_each(|change| {
+            let PopulationChange {
+                population,
+                held,
+                leaving,
+                joining,
+            } = change;
+            RosterChange {
+                source: population.roster(spatial, before),
+                target: population.roster(&migrated, after),
+                groups: population.grid(after).cells() as usize,
+                held,
+                leaving,
+                joining,
+            }
+            .run(device);
+        });
+        migrated
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use bad_econ_domain::Experiment;
+    use super::{super::metadata::ActorProfiles, *};
+    use anyhow::Result;
+    use bad_econ_domain::{Experiment, Identity, Position};
+    use bad_econ_economy::{layout::ActorMetadataRows, spatial::SpatialIndex};
 
     #[test]
     fn migrating_spatial_growth_matches_complete_indexes_on_gpu() -> Result<()> {
         let scenario = Scenario::industrial(257, 42, Experiment::Transport)?;
         let initial = scenario.initial()?;
-        let workgroup = 64;
-        let device = bad_econ_compute::testing::device(workgroup)?;
+        let device = bad_econ_compute::testing::device(64)?;
         let mut previous = initial.actors.clone();
         for generation in 0..4 {
             let mut current = previous.clone();
@@ -497,57 +194,54 @@ mod tests {
                 };
                 actor
             }));
-            let rows = ActorMetadataRows::from_actors(&scenario, &previous);
-            let actors = device.tensor(&rows.words());
             let spatial = device.tensor(&SpatialIndex::from_actors(&scenario, &previous).words);
-            let actual = migrate(
-                &device,
+            let migrated = SpatialChange::of(
                 &scenario,
                 SpatialMigration {
-                    spatial: &spatial,
-                    actors: &actors,
                     previous: &previous,
                     current: &current,
                     arrivals: &indices,
                 },
-            );
-            let expected = SpatialIndex::from_actors(&scenario, &current);
-            let actual = device.read(&actual)?;
-            for (word, (actual, expected)) in actual.iter().zip(&expected.words).enumerate() {
-                assert_eq!(
-                    actual, expected,
-                    "workgroup {workgroup}, generation {generation}, word {word}"
-                );
-            }
-            assert_eq!(actual.len(), expected.words.len());
+            )
+            .apply(&device, &spatial);
+            let expected = SpatialIndex::from_actors(&scenario, &current).words;
+            assert_eq!(device.read(&migrated)?, expected, "generation {generation}");
             previous = current;
         }
         Ok(())
     }
 
     #[test]
-    fn incremental_spatial_growth_matches_complete_indexes_on_gpu() -> Result<()> {
+    fn incremental_growth_matches_complete_indexes_and_profiles_on_gpu() -> Result<()> {
         let scenario = Scenario::industrial(257, 42, Experiment::Transport)?;
         let initial = scenario.initial()?;
         let expected = SpatialIndex::new(&scenario, &initial);
-        let workgroup = 64;
-        let device = bad_econ_compute::testing::device(workgroup)?;
+        let complete = ActorMetadataRows::from_actors(&scenario, &initial.actors).words();
+        let device = bad_econ_compute::testing::device(64)?;
         for before in [1, 31, 128, initial.actors.len() - 1] {
             let prior = initial.actors.iter().take(before).collect::<ActorRows>();
-            let additions = initial.actors.iter().skip(before).collect::<ActorRows>();
-            let prior_rows = ActorMetadataRows::from_actors(&scenario, &prior);
-            let added_rows = ActorMetadataRows::appended(&scenario, &initial.actors, before);
-            let prior_actors = device.tensor(&prior_rows.words());
-            let actors = extend_actors(&device, &prior_actors, &added_rows);
-            let complete_rows = ActorMetadataRows::from_actors(&scenario, &initial.actors);
-            assert_eq!(device.read(&actors)?, complete_rows.words());
-            let prior_index = device.tensor(&SpatialIndex::from_actors(&scenario, &prior).words);
-            let actual = extend(&device, &scenario, &prior_index, &actors, &additions);
+            let held = ActorMetadataRows::from_actors(&scenario, &prior).words();
+            let profiles = ActorProfiles {
+                device: &device,
+                scenario: &scenario,
+                words: &device.tensor(&held),
+            };
             assert_eq!(
-                device.read(&actual)?,
-                expected.words,
-                "workgroup {workgroup}, before {before}"
+                device.read(&profiles.extended(&initial.actors))?,
+                complete,
+                "before {before}"
             );
+            let spatial = device.tensor(&SpatialIndex::from_actors(&scenario, &prior).words);
+            let migrated = SpatialChange::of(
+                &scenario,
+                SpatialMigration {
+                    previous: &prior,
+                    current: &initial.actors,
+                    arrivals: &[],
+                },
+            )
+            .apply(&device, &spatial);
+            assert_eq!(device.read(&migrated)?, expected.words, "before {before}");
         }
         Ok(())
     }

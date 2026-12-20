@@ -2,13 +2,7 @@ use crate::runtime::{PhaseTiming, RuntimeState, SimulationCommand, day::DayTurn}
 use crate::{Simulation, Trace};
 use anyhow::{Result, anyhow};
 use bad_econ_domain::*;
-use bad_econ_economy::{
-    faults::ClaimCapacityDemand,
-    recovery::CopyDirection,
-    subsystem::phase_name,
-    transport::{BookingExecution, TransportRuntime},
-};
-use bad_econ_routing::Modes;
+use bad_econ_economy::{recovery::CopyDirection, subsystem::phase_name};
 use std::time::Instant;
 
 const MILLISECONDS_PER_SECOND: f64 = 1000.0;
@@ -29,21 +23,6 @@ impl PhaseChecks {
     }
 }
 
-#[derive(Clone, Copy)]
-struct BookingReplay {
-    records: u64,
-}
-
-impl BookingReplay {
-    fn from_error(error: &anyhow::Error) -> Option<Self> {
-        error
-            .downcast_ref::<ClaimCapacityDemand>()
-            .map(|demand| Self {
-                records: demand.records.get(),
-            })
-    }
-}
-
 pub(crate) struct Lifecycle<'a> {
     simulation: &'a mut Simulation,
 }
@@ -56,7 +35,7 @@ impl<'a> Lifecycle<'a> {
     pub(crate) fn phase(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {
         self.simulation.status.operational()?;
         self.simulation.world.clock.expect(phase)?;
-        self.with_replay(|lifecycle| lifecycle.catch_up(phase, trace))
+        self.catch_up(phase, trace)
     }
 
     fn catch_up(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {
@@ -151,23 +130,7 @@ impl<'a> Lifecycle<'a> {
                 "finish the current diagnostic day before advancing"
             )),
         }?;
-        let previous_execution = self.simulation.subsystems.economy.modes.booking_execution;
-        self.simulation.subsystems.economy.modes.booking_execution = BookingExecution::Buffered;
-        let result = self.with_replay(Self::run_day);
-        self.simulation.subsystems.economy.modes.booking_execution = previous_execution;
-        result
-    }
-
-    fn with_replay<T>(&mut self, mut attempt: impl FnMut(&mut Self) -> Result<T>) -> Result<T> {
-        let previous_status = self.simulation.status.clone();
-        let mut result = attempt(self);
-        while let Some(replay) = result.as_ref().err().and_then(BookingReplay::from_error) {
-            Modes::reserve(&mut self.simulation.world, replay.records)
-                .inspect_err(|error| self.record_fault(error))?;
-            self.simulation.status = previous_status.clone();
-            result = attempt(self);
-        }
-        result
+        self.run_day()
     }
 
     fn record_fault(&mut self, error: &anyhow::Error) {
@@ -179,12 +142,9 @@ impl<'a> Lifecycle<'a> {
 
     fn run_day(&mut self) -> Result<()> {
         self.simulation.timings.clear();
-        let checks = match (
-            &self.simulation.subsystems.finance,
-            self.simulation.subsystems.economy.modes.booking_execution,
-        ) {
-            (None, BookingExecution::Buffered) => PhaseChecks::Batched,
-            _ => PhaseChecks::Immediate,
+        let checks = match &self.simulation.subsystems.finance {
+            None => PhaseChecks::Batched,
+            Some(_) => PhaseChecks::Immediate,
         };
         Phase::ALL.into_iter().try_for_each(|phase| -> Result<()> {
             let start = Instant::now();

@@ -1,13 +1,12 @@
 mod audit;
-mod claims;
 mod configuration;
 mod distribution;
 mod employment;
 mod exchange;
 mod freight;
 mod fusion;
+mod hiring;
 mod layout;
-mod orders;
 mod payroll;
 mod phases;
 mod producer_bids;

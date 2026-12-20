@@ -1,58 +1,26 @@
 use super::{
-    EconomyStage,
-    market::{feedback, pricing::REPLACEMENT_QUOTES, services},
-    parameters::EconomyParameters,
-    policy::{self, MATCHING_ROUNDS},
+    market::{quoting, services},
     recovery::CopyDirection,
     subsystem::{Hosts, Placed, Slot, Subsystem, Turn, hosted_stage, recorded_stage},
-    transport::{BookingExecution, NetworkActivity, TransportRuntime, TransportStage},
+    transport::{NetworkActivity, TransportRuntime, TransportStage},
     world::World,
 };
-use crate::accounting::audit::ObservationBuffers;
+use crate::accounting::audit::AuditTables;
 use crate::phases::{actors, opening};
 use crate::property::{self, landlords};
 use crate::routing::Modes;
-use crate::trade::{
-    MarketReplay, MarketTurn, MarketWork, Markets, MarketsRef, MatchingRound, ProvisionMarket,
-};
+use crate::trade::{Markets, ProvisionMarket};
 use anyhow::Result;
-use bad_econ_compute::capabilities;
 use bad_econ_compute::gpu::tensor;
 use bad_econ_core::schedule::{HostStage, Schedule};
-use bad_econ_domain::{Market, Phase, Scenario, State, calendar::Weather};
+use bad_econ_domain::{Phase, Scenario, State, calendar::Weather};
 use bad_econ_world::configuration::{MarketTables, PlanningTables};
-
-#[derive(Clone, Copy)]
-pub struct ExecutionModes {
-    pub(crate) market_replay: MarketReplay,
-    pub network_activity: NetworkActivity,
-    pub booking_execution: BookingExecution,
-}
-
-impl ExecutionModes {
-    pub fn initial() -> Self {
-        Self {
-            market_replay: MarketReplay::Reusable,
-            network_activity: NetworkActivity::Active,
-            booking_execution: BookingExecution::Synchronous,
-        }
-    }
-
-    pub fn after_registry_growth(self, backend: capabilities::Backend) -> Self {
-        Self {
-            market_replay: match backend {
-                capabilities::Backend::Metal => MarketReplay::Reusable,
-                capabilities::Backend::Wgpu => MarketReplay::RegistryGrowth,
-            },
-            ..self
-        }
-    }
-}
+use burn_wgpu::CubeTensor;
 
 pub struct EconomyRuntime {
-    pub market: MarketWork,
-    pub modes: ExecutionModes,
-    pub observation: ObservationBuffers,
+    pub feedback: CubeTensor,
+    pub network_activity: NetworkActivity,
+    pub observation: AuditTables,
 }
 
 type EconomyTurn<'a> = Turn<'a, EconomyRuntime>;
@@ -68,9 +36,7 @@ impl EconomyRuntime {
             schedule
                 .stage("set_weather", weather_stage())
                 .within(phase, Slot::Prepare);
-            schedule
-                .stage("quote_services", services_stage())
-                .within(phase, Slot::Prepare);
+            services::schedule_quotes(schedule, phase);
         });
         bad_econ_agents::public::medicine::schedule_appointments(schedule);
         Self::schedule_opening(schedule, scenario);
@@ -120,7 +86,7 @@ impl EconomyRuntime {
             .stage("quote_transport", transport_stage(TransportStage::Quotes))
             .within(Phase::Proposal, Slot::Main);
         schedule
-            .stage("quote_inputs", input_quote_stage(Phase::Proposal))
+            .stage("quote_inputs", input_quote_stage())
             .within(Phase::Proposal, Slot::Main);
         schedule
             .stage("survey_rivals", actors::survey_rivals)
@@ -157,10 +123,7 @@ impl EconomyRuntime {
 
     fn schedule_accounts<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
-            .stage(
-                "requote_inputs",
-                input_quote_stage(Phase::AccountsDecisions),
-            )
+            .stage("requote_inputs", input_quote_stage())
             .within(Phase::AccountsDecisions, Slot::Main);
         schedule
             .stage("update_accounts", actors::update_accounts)
@@ -179,13 +142,6 @@ fn weather_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
     })
 }
 
-fn services_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
-    HostStage::open(|context: &mut C| {
-        services::refresh(&context.world().hosted()?);
-        Ok(())
-    })
-}
-
 fn reset_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
     HostStage::open(|context: &mut C| {
         context.world().hosted()?.core().reset();
@@ -197,74 +153,29 @@ fn transport_stage<C: Hosts<EconomyRuntime>>(stage: TransportStage) -> HostStage
     HostStage::open(move |context: &mut C| Modes::run(context.world(), stage))
 }
 
-fn input_quote_stage<C: Hosts<EconomyRuntime>>(phase: Phase) -> HostStage<C> {
-    hosted_stage(move |world, runtime| launch_input_quotes(MarketsRef::new(world, runtime), phase))
+fn input_quote_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
+    HostStage::open(|context: &mut C| {
+        let world = context.world();
+        quoting::requote_inputs(world.hosted()?, &world.economy.spatial);
+        Ok(())
+    })
 }
 
 fn clear_feedback(world: &World, runtime: &mut EconomyRuntime) -> Result<()> {
-    let markets = MarketsRef::new(world, runtime);
-    let actors = markets.world.metadata.actors.len();
-    let words = feedback::words(actors);
-    let parameters = local_parameters(markets, Phase::Opening)?;
-    markets
-        .feedback()
-        .feedback_operation(EconomyStage::ClearFeedback, words, &parameters);
+    world.device.clear(&runtime.feedback);
     Ok(())
 }
-
-fn local_parameters(markets: MarketsRef<'_>, phase: Phase) -> Result<EconomyParameters> {
-    markets
-        .context()
-        .phase_parameters(phase, Market::Labor, markets.world.metadata.actors.len())
-}
-
-fn launch_input_quotes(markets: MarketsRef<'_>, phase: Phase) -> Result<()> {
-    let parameters = local_parameters(markets, phase)?;
-    let config = &markets.world.economy.config;
-    let quotes = (config.actors - config.first_firm) as usize * REPLACEMENT_QUOTES;
-    [EconomyStage::InputQuotes, EconomyStage::ApplyInputQuotes]
-        .into_iter()
-        .for_each(|stage| {
-            markets.context().run_stage(
-                stage,
-                quotes,
-                &parameters,
-                &markets.runtime.market.work.scratch,
-            )
-        });
-    Ok(())
-}
-
-const LABOR_ROUNDS: [usize; 4] = [policy::RETAINED_LABOR_ROUND, 0, 1, MATCHING_ROUNDS - 1];
 
 fn clear_labor_market(turn: EconomyTurn<'_>) -> Result<()> {
     let mut markets = Markets::new(turn.world, turn.runtime);
-    LABOR_ROUNDS.into_iter().try_for_each(|round| {
-        markets.clearing().clear_employment(
-            MarketTurn::standard(
-                Market::Labor,
-                Phase::Commitment,
-                turn.trace,
-                MatchingRound::new(round),
-            ),
-            turn.evidence,
-        )
-    })?;
+    markets.clearing().hire(turn.trace, turn.evidence)?;
     markets.clearing().market_result(turn.evidence)
 }
 
 fn pay_wages(turn: EconomyTurn<'_>) -> Result<()> {
     Markets::new(turn.world, turn.runtime)
         .clearing()
-        .clear_employment(
-            MarketTurn::standard(
-                Market::Payroll,
-                Phase::WorkPayment,
-                turn.trace,
-                MatchingRound::LAST,
-            ),
-            turn.evidence,
-        )
+        .pay_wages(turn.trace, turn.evidence)
 }
 
 fn report_market(turn: EconomyTurn<'_>) -> Result<()> {
@@ -274,11 +185,7 @@ fn report_market(turn: EconomyTurn<'_>) -> Result<()> {
 }
 
 fn clear_provision_markets(turn: EconomyTurn<'_>) -> Result<()> {
-    ProvisionMarket::provision(
-        &mut Markets::new(turn.world, turn.runtime),
-        turn.trace,
-        turn.evidence,
-    )
+    ProvisionMarket::provision(&mut Markets::new(turn.world, turn.runtime), turn.evidence)
 }
 
 impl Subsystem for EconomyRuntime {

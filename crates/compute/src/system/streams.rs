@@ -1,3 +1,4 @@
+use super::{Extent, SystemSpec};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -14,6 +15,21 @@ pub struct StreamBindings {
 }
 
 impl StreamBindings {
+    pub(super) fn named(spec: &SystemSpec) -> Self {
+        let binding = |record: &'static str| StreamBinding {
+            record,
+            label: record.into(),
+        };
+        Self {
+            input: match spec.extent {
+                Extent::Records { record } => Some(binding(record)),
+                Extent::Rows { .. } | Extent::Listed { .. } | Extent::Dispatched => None,
+            },
+            emitted: spec.emits.iter().copied().map(binding).collect(),
+            looked: spec.looks.iter().copied().map(binding).collect(),
+        }
+    }
+
     pub fn input(&self) -> &str {
         self.input
             .as_ref()

@@ -7,11 +7,11 @@ use crate::{
         Allocation, FillMode, Matching, Operator, OperatorRun, Posting, Scatter, compact, sort,
     },
     schedule::StageAccess,
-    stream::{Counts, FieldMarker, FieldSpan, Granted, Record, StreamStore},
+    stream::{Counts, Emitting, FieldMarker, FieldSpan, Granted, Record, StreamStore},
     system::{
         Extent, Reach, StreamBinding, StreamBindings, System, SystemInstance, SystemSpec, Touch,
     },
-    table::{ColumnId, ColumnMarker, KeyCount, TableName},
+    table::{Amount, ColumnId, ColumnMarker, KeyCount, TableName},
     world::{TableStore, World},
 };
 use anyhow::Result;
@@ -213,6 +213,22 @@ pub struct Pipeline<R> {
     record: PhantomData<R>,
 }
 
+pub trait IntoPipeline<R> {
+    fn into_pipeline(self) -> Pipeline<R>;
+}
+
+impl<R: Record> IntoPipeline<R> for Pipeline<R> {
+    fn into_pipeline(self) -> Pipeline<R> {
+        self
+    }
+}
+
+impl<S: Emitting> IntoPipeline<S::Record> for S {
+    fn into_pipeline(self) -> Pipeline<S::Record> {
+        Pipeline::from(self)
+    }
+}
+
 pub struct Joined<A, B> {
     pipeline: Pipeline<A>,
     right: StreamIndex,
@@ -247,7 +263,7 @@ impl<R: Record> Allocating<R> {
     pub fn against<T, C>() -> Self
     where
         T: FieldMarker<Record = R>,
-        C: ColumnMarker<Value = crate::Ticks>,
+        C: ColumnMarker<Value: Amount>,
     {
         Self {
             target: FieldSpan::of::<T>(),
@@ -262,7 +278,7 @@ impl<R: Record> Allocating<R> {
 
     pub fn asking<Q>(mut self) -> Self
     where
-        Q: FieldMarker<Record = R, Value = crate::Ticks>,
+        Q: FieldMarker<Record = R, Value: Amount>,
     {
         self.quantity = FieldSpan::of::<Q>();
         self
@@ -527,8 +543,8 @@ impl<R: Record> Pipeline<R> {
     pub fn scatter<T, V, C>(self, posting: Posting) -> Self
     where
         T: FieldMarker,
-        V: FieldMarker<Value = crate::Ticks>,
-        C: ColumnMarker<Value = crate::Ticks>,
+        V: FieldMarker<Value: Amount>,
+        C: ColumnMarker<Value: Amount>,
     {
         let mut posted = match posting {
             Posting::Credit | Posting::Debit => self.sorted(
@@ -608,6 +624,7 @@ fn gather(steps: &[PipelineStep], access: &mut StageAccess) {
                 .writes
                 .extend(writes.iter().map(|touch| anywhere(touch.column)));
             access.resources.extend(&system.spec.resources);
+            access.faults.extend(&system.spec.faults);
             access.scope = access.scope.max(system.spec.scope);
         }
         PipelineStep::Operate {

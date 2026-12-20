@@ -105,7 +105,7 @@ impl AnalysisRequest {
         let hours = plan
             .occupational_hours
             .try_map(|hours| hours.read(device))?;
-        let available_values = values.values(device)?;
+        let available_values = values.values();
         let research_values = available_values
             .try_and_then(|values| account.research_values(device, values, &weights))?;
         let plan_value = available_values.try_and_then(|values| {
@@ -126,7 +126,7 @@ impl AnalysisRequest {
             )?,
             None => Diagnostic::Inapplicable,
         };
-        let available_coupled = coupled.try_and_then(|solution| solution.values(device))?;
+        let available_coupled = coupled.try_and_then(|solution| Ok(solution.values()))?;
         let reference = self.goods.rows() + self.reference_occupation;
         let normalized = available_coupled
             .try_and_then(|values| values.normalize(device, reference, self.scale))?;

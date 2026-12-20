@@ -63,6 +63,14 @@ impl World {
     }
 
     pub fn reset(&self) {
+        let due = self
+            .policies
+            .resets
+            .iter()
+            .filter(|reset| self.moment.day.is_multiple_of(reset.days))
+            .map(|reset| reset.column)
+            .collect();
+        self.wrote(&due);
         self.tables.iter().for_each(|(&name, table)| {
             let spans = self
                 .policies

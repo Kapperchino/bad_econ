@@ -1,24 +1,19 @@
 use super::commit::{
-    apply_records, grow_births, identity_after_births, newborn_count, ring_validation,
+    apply_requests, grow_births, identity_after_births, newborn_count, ring_validation,
 };
 use super::entries::{EntryBatch, EntryGrowth, registry_stride};
 use super::{
-    Lineage, MigrationRegistry, RegistrySource, RegistryTransition, extend_actors,
-    records::{PendingRecord, upload_requests},
-    settlement::SettlementBatch,
-    spatial,
-    staging::LivingRows,
+    Lineage, MigrationRegistry, RegistrySource, records::PendingRecord,
+    settlement::SettlementBatch, staging::living_rows,
 };
 use crate::{Simulation, Subsystems, World};
 use anyhow::Result;
 use bad_econ_compute::{Device, gpu::snapshot::SnapshotCopy, storage::layout::WORD_BYTES};
 use bad_econ_domain::{ActorRows, Scenario, State};
 use bad_econ_economy::{
-    accounting::audit::{AuditBuffers, ObservationBuffers},
     buffers::{DeviceEconomy, EconomyTensors},
-    layout::ActorMetadataRows,
+    market::feedback,
     recovery::Recovery,
-    registry::records::RecordBuffers,
     runtime::EconomyRuntime,
 };
 use bad_econ_enterprise::{
@@ -112,7 +107,7 @@ impl<'a> EntryCommit<'a> {
         let count = batch.metadata.actors.len();
         let allocation = StateStride::allocate(world, &batch.metadata.actors)?;
         let shape = source.shape.with_stride(allocation.rows());
-        let state = batch.grow(device, source.state, source.shape, allocation);
+        let state = batch.grow(source, allocation);
         let grown = RegistrySource {
             metadata: &batch.metadata,
             state: &state,
@@ -126,8 +121,9 @@ impl<'a> EntryCommit<'a> {
             Lineage {
                 registry: &current.migrations,
                 changes: &plan.migrations,
+                neighbors: None,
             },
-            &LivingRows::requested(grown, &entries.transitions)?,
+            &living_rows(grown, &entries.transitions)?,
         )?;
         let mut metadata = batch.metadata;
         if let Some(mut actors) = plan.actors.take() {
@@ -157,22 +153,14 @@ impl<'a> EntryCommit<'a> {
         let RegistryRuntimes {
             ownership,
             management,
-            audit,
             scenario,
         } = runtimes?;
         config.set_state_stride(device, allocation.rows() as u32);
-        let previous_actors = extend_actors(
-            device,
-            &world.economy.actors,
-            &ActorMetadataRows::appended(&world.scenario, &metadata.actors, previous_rows.len()),
-        );
-        let enterprise_requests = upload_requests(device, &entries.transitions, count);
-        let actors = plan.patch_actors(
-            world,
-            &previous_actors,
-            &metadata.actors,
-            &enterprise_requests,
-        );
+        let previous_actors = source
+            .profiles(&world.economy.actors)
+            .extended(&metadata.actors);
+        let petitions = PendingRecord::listed(device, &entries.transitions, count);
+        let actors = plan.patch_actors(world, &previous_actors, &metadata.actors);
         let actors = match &settlement {
             Some(batch) => batch.patch_owners(world, actors, &metadata.actors),
             None => actors,
@@ -181,24 +169,15 @@ impl<'a> EntryCommit<'a> {
             .towns
             .after_moves(device, world.clock.day, &metadata.actors);
         metadata.ground.clone_from(&config.towns.map.occupied);
-        let spatial = match plan.transition {
-            RegistryTransition::Migration => plan.migrate_spatial(world, &metadata.actors),
-            _ => spatial::extend(
-                device,
-                &world.scenario,
-                &world.economy.spatial,
-                &actors,
-                &metadata.actors.iter_from(previous_rows.len()).collect(),
-            ),
-        };
+        let spatial = plan.migrate_spatial(world, &metadata.actors);
         let mut demography = match newborns {
             0 => current.subsystems.demography.clone(),
             _ => grow_births(current, births)?,
         };
         match batch.formations.as_slice() {
-            [] => demography.extend_firms(&world.hosted()?, count),
+            [] => demography.extend_firms(device, count),
             formations => {
-                demography = demography.form_households(&world.hosted()?, formations, count)?;
+                demography = demography.form_households(world.hosted()?, formations, count)?;
             }
         }
         let research = current
@@ -208,11 +187,6 @@ impl<'a> EntryCommit<'a> {
             .map(|research| research.with_actors(&metadata.actors))
             .transpose()?;
 
-        let market = self.simulation.subsystems.economy.market.resized(
-            &self.simulation.world.device,
-            &metadata.actors,
-            count,
-        );
         let current = &*self.simulation;
         let world = &current.world;
         let economy = &current.subsystems.economy;
@@ -236,14 +210,9 @@ impl<'a> EntryCommit<'a> {
             },
             subsystems: Subsystems {
                 economy: EconomyRuntime {
-                    market,
-                    modes: economy
-                        .modes
-                        .after_registry_growth(world.device.capabilities.backend),
-                    observation: ObservationBuffers {
-                        summary: economy.observation.summary.clone(),
-                        audit,
-                    },
+                    feedback: feedback::resized(&world.device, &economy.feedback, count),
+                    network_activity: economy.network_activity,
+                    observation: economy.observation.clone(),
                 },
                 demography,
                 enterprise: EnterpriseRuntime {
@@ -254,35 +223,28 @@ impl<'a> EntryCommit<'a> {
                 finance: None,
             },
             migrations: MigrationRegistry::default(),
-            enterprise_requests,
-            enterprise_records: world.device.resize_scratch(
-                &current.enterprise_records,
-                RecordBuffers::record_words(count),
-            ),
+            petitions,
             turn: current.turn.clone(),
             schedule: current.schedule.clone(),
         };
         next.world
             .device
             .clear_except_fault(&next.world.economy.control);
-        apply_records(
+        apply_requests(
             DeviceEconomy {
                 actors: &previous_actors,
                 ..next.world.gpu()
-            },
+            }
+            .hosted(&next.world.economy.control, next.world.clock.kernel_day()?),
             settlement.as_ref(),
-            &next.enterprise_requests,
-            &next.subsystems.economy.market.work.scratch,
-            &next.world.economy.control,
-            next.world.clock.kernel_day()?,
+            &next.petitions,
         );
         next.subsystems
             .demography
-            .remap_workers_from(&next.world.hosted()?, &current.subsystems.demography);
-        next.snapshot = next.observer().observe_with_control(ring_validation(
-            Some(&batch.selection.rows),
-            settlement.as_ref(),
-        ))?;
+            .remap_workers_from(next.world.hosted()?, &current.subsystems.demography);
+        next.snapshot = next
+            .observer()
+            .observe_with_control(ring_validation(Some(&batch.changed), settlement.as_ref()))?;
         next.world.device.admit("registry allocation", 0)?;
         next.migrations = std::mem::take(&mut self.simulation.migrations);
         next.migrations.update(count, plan.migrations);
@@ -294,7 +256,6 @@ impl<'a> EntryCommit<'a> {
 struct RegistryRuntimes {
     ownership: OwnershipRuntime,
     management: EnterpriseManagement,
-    audit: AuditBuffers,
     scenario: Scenario,
 }
 
@@ -312,11 +273,9 @@ impl RegistryRuntimes {
                 )
             });
             let cloned = scope.spawn(|| scenario.clone());
-            let audit = AuditBuffers::new(device, &metadata.actors);
             Ok(Self {
                 ownership: joined(ownership)?,
                 management: joined(management),
-                audit,
                 scenario: joined(cloned),
             })
         })

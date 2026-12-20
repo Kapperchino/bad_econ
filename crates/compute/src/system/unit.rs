@@ -1,6 +1,6 @@
 use super::{
-    Arguments, LaneMode, Lanes, Members, ResourceTouch, StreamBindings, System, SystemSpec,
-    TallyUse, View, declared,
+    Arguments, ConfigId, Gift, IndexId, LaneMode, Lanes, Members, ResourceTouch, StandIns,
+    StreamBindings, Survey, System, SystemSpec, TallyUse, View, declared,
 };
 use crate::capabilities::SIMDGROUP_WIDTH;
 use cubecl::prelude::*;
@@ -69,6 +69,26 @@ pub trait SystemParam: CubeType {
         Vec::new()
     }
 
+    fn configs() -> Vec<ConfigId> {
+        Vec::new()
+    }
+
+    fn indexes() -> Vec<IndexId> {
+        Vec::new()
+    }
+
+    fn surveys() -> Vec<Survey> {
+        Vec::new()
+    }
+
+    fn gifts() -> Vec<Gift> {
+        Vec::new()
+    }
+
+    fn stand_ins() -> StandIns {
+        StandIns::Unknown
+    }
+
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType;
 }
 
@@ -79,6 +99,10 @@ pub struct RowId {
 }
 
 impl SystemParam for RowId {
+    fn stand_ins() -> StandIns {
+        StandIns::Known(Vec::new())
+    }
+
     fn fetch(unit: &Unit<'_>) -> RowIdExpand {
         RowIdExpand {
             row: unit.place().row,

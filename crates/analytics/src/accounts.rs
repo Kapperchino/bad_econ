@@ -1,14 +1,15 @@
-use super::control::{AnalyticControl, single};
-use super::device::{DeviceOperator, DeviceSolution, DeviceVector};
-use super::kernels::IntervalsLaunch;
-use super::kernels::{ComparisonWords, SignedIntervalWords, SignedWords};
+use super::device::{DeviceOperator, DeviceVector};
 use super::model::{Contraction, Diagnostic, Scale, SolveBudget, SparseMatrix, TickEstimate};
 use super::request::AnalysisRequest;
-use super::systems::{ComparisonInputLaunch, compare_values};
+use super::solver::DeviceSolution;
+use super::systems::{Comparing, Pivot, compare, judge_divisor};
+use super::tables::*;
 use anyhow::{Context, Result};
 use bad_econ_compute::Device;
-use bad_econ_compute::system::AsBufferArg;
-use bad_econ_core::system::dispatch;
+use bad_econ_core::{
+    play::Play,
+    world::{TableStore, World},
+};
 use serde::{Deserialize, Serialize};
 
 struct DeviceResearch {
@@ -101,14 +102,10 @@ impl DeviceAccounts {
                         coupled.rows - self.goods.rows,
                     ))
                     .collect::<Vec<_>>();
-                let solution = coupled.solve(
-                    device,
-                    &DeviceVector::from_ticks(device, &rhs)?,
-                    certificate,
-                    budget,
-                )?;
-                let status = solution.values(device)?.map(|_| ());
-                Ok(status.map(|()| solution))
+                let rhs = DeviceVector::from_ticks(device, &rhs)?;
+                Ok(coupled
+                    .solve(device, &rhs, certificate, budget)?
+                    .available())
             }
         }
     }
@@ -146,7 +143,7 @@ impl DeviceAccounts {
             None => final_demand.clone(),
         };
         let gross_requirements = self.goods.solve(device, &demand, certificate, budget)?;
-        let occupational_hours = gross_requirements.values(device)?.try_map(|requirements| {
+        let occupational_hours = gross_requirements.values().try_map(|requirements| {
             let production = self.labor.apply(device, requirements)?;
             match research {
                 Some((research, attempts)) => {
@@ -188,23 +185,14 @@ pub struct SignedEstimate {
     pub high: SignedTicks,
 }
 
-impl From<SignedWords> for SignedTicks {
-    fn from(words: SignedWords) -> Self {
+impl From<f32> for SignedTicks {
+    fn from(difference: f32) -> Self {
         Self {
-            sign: match words.sign {
-                0 => Sign::NonNegative,
-                _ => Sign::Negative,
+            sign: match difference < 0.0 {
+                true => Sign::Negative,
+                false => Sign::NonNegative,
             },
-            magnitude: words.magnitude.into(),
-        }
-    }
-}
-
-impl From<SignedIntervalWords> for SignedEstimate {
-    fn from(words: SignedIntervalWords) -> Self {
-        Self {
-            low: words.lower.into(),
-            high: words.upper.into(),
+            magnitude: difference.abs() as u64,
         }
     }
 }
@@ -233,31 +221,34 @@ pub(super) fn comparator(
     (requirement.length == 1 && labels.iter().all(|label| !label.trim().is_empty()))
         .then_some(())
         .context("comparator requires complete context and a scalar requirement")?;
-    TickEstimate::new(living)?;
-    let output = device.empty(ComparisonWords::WORDS);
-    let control = AnalyticControl::new(device, 1);
-    dispatch(
+    let world = World::holding(
         device,
-        compare_values,
-        single(),
-        ComparisonInputLaunch {
-            requirement: IntervalsLaunch::of(&requirement.data, 1),
-            output: output.buffer_arg(),
-            status: control.status(),
-            overflow: control.overflow(1),
-            living_low: living as u32,
-            living_high: (living >> 32) as u32,
-            scale: scale.get(),
-        },
+        [
+            requirement.table::<Operand>(),
+            TableStore::cleared::<Verdict>(device, 1),
+            TableStore::cleared::<Comparison>(device, 1),
+        ],
     );
-    let status = control.reported(device)?;
-    let comparison = bytemuck::pod_read_unaligned::<ComparisonWords>(bytemuck::cast_slice(
-        &device.read(&output)?,
-    ));
+    Play::new(&world)
+        .tune(Pivot::new(0, scale))
+        .tune(Comparing {
+            living: TickEstimate::new(living)?.0,
+            scale: scale.units(),
+        })
+        .run(judge_divisor)
+        .run(compare);
+    let status = AnalyticStatus::reported(&world)?;
+    let comparison = world.read::<Comparison>()?;
     Ok(ComparatorReport {
         context,
-        surplus: comparison.surplus.into(),
-        rate: status.diagnostic(comparison.rate.into()),
+        surplus: SignedEstimate {
+            low: comparison.surplus_low(0).into(),
+            high: comparison.surplus_high(0).into(),
+        },
+        rate: status.diagnostic(SignedEstimate {
+            low: comparison.rate_low(0).into(),
+            high: comparison.rate_high(0).into(),
+        }),
         rate_scale: scale.get(),
     })
 }

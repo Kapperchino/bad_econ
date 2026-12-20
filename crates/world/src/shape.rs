@@ -149,18 +149,9 @@ impl LedgerShape {
         values.extend_from_slice(&cells[self.cells()..]);
         values
     }
-
-    pub fn launch(self) -> StoredShapeLaunch {
-        StoredShapeLaunch {
-            stride: self.stride as u32,
-            first_firm: self.first_firm as u32,
-            firm_tail: self.firm_tail as u32,
-            final_sales: self.final_sales as u32,
-        }
-    }
 }
 
-#[derive(CubeType, CubeLaunch, Clone, Copy)]
+#[derive(CubeType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct StoredShape {
     pub stride: u32,

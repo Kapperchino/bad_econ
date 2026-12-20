@@ -264,13 +264,4 @@ impl LedgerField {
             Holders::Firms | Holders::Mixed => self.stored.store(words, actor, amount),
         }
     }
-
-    pub fn posted(&self, actor: u32) -> u32 {
-        comptime!(assert!(
-            self.holders == Holders::Everyone,
-            "event legs post only to columns every actor holds"
-        ));
-        comptime!(self.columns.columns().into_iter().for_each(touch_write));
-        self.stored.cell(actor)
-    }
 }

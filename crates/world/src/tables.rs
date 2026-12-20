@@ -1,9 +1,10 @@
-use crate::host::TransitUnderflow;
+use crate::{host::TransitUnderflow, transport::rail::RouteCacheState};
+use bad_econ_compute::storage::codes::Code;
 use bad_econ_core::{
     Ticks,
     policy::{Conserved, Daily, Quantity, Reset},
     table,
-    table::{ColumnId, ColumnMarker, Extents, Key, KeyCount, Table, TableName},
+    table::{ColumnId, ColumnMarker, Extents, Key, KeyCount, Ref, Table, TableName},
 };
 use bad_econ_domain::{
     BASE_FIELDS, Field, Good, GoodAccount, LayoutColumn, RetailAccount, RetailHistory, StateLayout,
@@ -27,6 +28,15 @@ pub struct RingSlot;
 pub struct RailLedger;
 pub struct RailBlock;
 pub struct Brokerage;
+pub struct Stretch;
+
+impl Stretch {
+    pub const ALL: u32 = 16;
+}
+
+impl Key for Stretch {
+    const COUNT: KeyCount = KeyCount::Fixed(Self::ALL);
+}
 
 impl Key for EachGood {
     const COUNT: KeyCount = KeyCount::Fixed(Good::COUNT as u32);
@@ -52,6 +62,85 @@ pub struct LaterActor;
 
 impl TableName for LaterActor {
     const NAME: &'static str = "LaterActor";
+}
+
+pub struct Nation;
+
+impl TableName for Nation {
+    const NAME: &'static str = "Nation";
+}
+
+pub struct Region;
+
+impl TableName for Region {
+    const NAME: &'static str = "Region";
+}
+
+pub struct RailRegion;
+
+impl TableName for RailRegion {
+    const NAME: &'static str = "RailRegion";
+}
+
+pub struct RailRoute;
+
+impl TableName for RailRoute {
+    const NAME: &'static str = "RailRoute";
+}
+
+pub struct RailQuote;
+
+impl TableName for RailQuote {
+    const NAME: &'static str = "RailQuote";
+}
+
+#[table]
+pub struct Carrier {
+    firm: Ref<Actor>,
+    operating: u32,
+    routes: Code<RouteCacheState>,
+    quotes: Code<RouteCacheState>,
+}
+
+#[table]
+pub struct Carter {
+    actor: Ref<Actor>,
+}
+
+#[table]
+pub struct Landlord {
+    firm: Ref<Actor>,
+}
+
+#[table]
+pub struct Tenant {
+    actor: Ref<Actor>,
+    landlord: Ref<Actor>,
+}
+
+#[table]
+pub struct GrainFarm {
+    actor: Ref<Actor>,
+}
+
+#[table]
+pub struct Residence {
+    first: u32,
+    members: u32,
+    birth: u32,
+}
+
+#[table]
+pub struct Provider {
+    good: u32,
+    lowest: Indexed<Stretch, u32>,
+    value: Indexed<Stretch, Ticks>,
+    orders: Indexed<Stretch, Ticks>,
+}
+
+#[table]
+pub struct Dealer {
+    firm: Ref<Actor>,
 }
 
 #[table]

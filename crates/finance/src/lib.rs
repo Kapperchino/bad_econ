@@ -4,11 +4,8 @@ mod support;
 mod tables;
 
 pub use bank::{audit_banks, collect_loans, issue_loans};
-pub use support::{pay_support, request_support, support_households};
-pub use tables::{
-    Bank, BankReport, BankRule, Claimant, Loan, LoanDecision, LoanTerm, SupportGrant,
-    SupportRequest, Treasury,
-};
+pub use support::{debit_treasury, pay_support, request_support, support_households};
+pub use tables::{Bank, BankReport, BankRule, Claimant, Loan, LoanDecision, LoanTerm, Treasury};
 
 use anyhow::{Context, Result};
 use bad_econ_compute::{Device, storage::layout::TICK_WORDS};

@@ -2,13 +2,20 @@ use super::Domain;
 use bad_econ_compute::storage::{
     layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
     tiles::Words,
-    words::Ticks,
+    words::{Ticks, narrowed},
 };
 use cubecl::prelude::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Measure {
+    Amount,
+    Reading,
+}
 
 pub trait Column: ColumnLoad {
     const WORDS: usize;
     const LINK_BIAS: u32 = 1;
+    const MEASURE: Measure = Measure::Amount;
     type Host: Copy + Default + PartialEq + std::fmt::Debug + Send + Sync + 'static;
 
     fn encode(host: Self::Host, words: &mut Vec<u32>);
@@ -18,6 +25,12 @@ pub trait Column: ColumnLoad {
         Domain::Unbounded
     }
 }
+
+pub trait Amount: Column<Host = u64> {}
+
+impl Amount for Ticks {}
+
+impl Amount for u64 {}
 
 #[cube]
 pub trait ColumnLoad: CubeType + Sized + 'static {
@@ -50,6 +63,30 @@ impl Column for Ticks {
 }
 
 #[cube]
+impl ColumnLoad for u64 {
+    fn load(words: &Words, at: u32) -> u64 {
+        words.wide(at)
+    }
+
+    fn store(words: &mut Words, at: u32, value: u64) {
+        words.set_amount(at, narrowed(value));
+    }
+}
+
+impl Column for u64 {
+    const WORDS: usize = TICK_WORDS;
+    type Host = u64;
+
+    fn encode(host: u64, words: &mut Vec<u32>) {
+        Ticks::encode(host, words);
+    }
+
+    fn decode(words: &[u32]) -> u64 {
+        Ticks::decode(words)
+    }
+}
+
+#[cube]
 impl ColumnLoad for u32 {
     fn load(words: &Words, at: u32) -> u32 {
         words.get(at)
@@ -70,5 +107,79 @@ impl Column for u32 {
 
     fn decode(words: &[u32]) -> u32 {
         words[0]
+    }
+}
+
+#[cube]
+impl ColumnLoad for i32 {
+    fn load(words: &Words, at: u32) -> i32 {
+        i32::reinterpret(words.get(at))
+    }
+
+    fn store(words: &mut Words, at: u32, value: i32) {
+        words.set(at, u32::reinterpret(value));
+    }
+}
+
+impl Column for i32 {
+    const WORDS: usize = 1;
+    const MEASURE: Measure = Measure::Reading;
+    type Host = i32;
+
+    fn encode(host: i32, words: &mut Vec<u32>) {
+        words.push(host as u32);
+    }
+
+    fn decode(words: &[u32]) -> i32 {
+        words[0] as i32
+    }
+}
+
+#[cube]
+impl ColumnLoad for f32 {
+    fn load(words: &Words, at: u32) -> f32 {
+        f32::reinterpret(words.get(at))
+    }
+
+    fn store(words: &mut Words, at: u32, value: f32) {
+        words.set(at, u32::reinterpret(value));
+    }
+}
+
+impl Column for f32 {
+    const WORDS: usize = 1;
+    const MEASURE: Measure = Measure::Reading;
+    type Host = f32;
+
+    fn encode(host: f32, words: &mut Vec<u32>) {
+        words.push(host.to_bits());
+    }
+
+    fn decode(words: &[u32]) -> f32 {
+        f32::from_bits(words[0])
+    }
+}
+
+#[cube]
+impl ColumnLoad for bool {
+    fn load(words: &Words, at: u32) -> bool {
+        words.get(at) != 0
+    }
+
+    fn store(words: &mut Words, at: u32, value: bool) {
+        words.set(at, u32::cast_from(value));
+    }
+}
+
+impl Column for bool {
+    const WORDS: usize = 1;
+    type Host = bool;
+
+    fn encode(host: bool, words: &mut Vec<u32>) {
+        words.push(u32::from(host));
+    }
+
+    fn decode(words: &[u32]) -> bool {
+        words[0] != 0
     }
 }

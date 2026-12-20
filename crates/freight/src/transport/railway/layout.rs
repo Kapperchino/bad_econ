@@ -1,14 +1,8 @@
 use super::*;
 use bad_econ_compute::storage::rows::word_layout;
-use bad_econ_domain::codes::word_codes;
 
 pub const ROAD: u32 = u32::MAX;
 pub(super) const MAX_TRACK_LEVEL: u32 = 1000;
-
-word_layout!(pub(super) struct RouteCacheHeader {
-    routes: u32 => ROUTES,
-    quotes: u32 => QUOTES,
-});
 
 word_layout!(pub struct SegmentRecord {
     from: u32 => FROM,
@@ -50,43 +44,6 @@ impl RouteCell {
         visits: 0,
         foreign: UNREACHABLE,
     };
-}
-
-word_codes! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RouteCacheState { Unknown = 0, Dirty = 1, Clean = 2 }
-}
-
-#[derive(CubeType, Clone, Copy)]
-pub(super) struct RouteCacheWords {
-    base: u32,
-    companies: u32,
-}
-
-#[cube]
-impl RouteCacheWords {
-    pub(super) fn new(companies: u32) -> RouteCacheWords {
-        RouteCacheWords {
-            base: companies * CompanyRecord::WORDS as u32,
-            companies,
-        }
-    }
-
-    pub(super) fn routes(&self) -> u32 {
-        self.base + RouteCacheHeader::ROUTES as u32
-    }
-
-    pub(super) fn quotes(&self) -> u32 {
-        self.base + RouteCacheHeader::QUOTES as u32
-    }
-
-    pub(super) fn operating(&self, owner: u32) -> u32 {
-        self.base + RouteCacheHeader::WORDS as u32 + owner
-    }
-
-    pub(super) fn carrier(&self, carrier: u32) -> u32 {
-        self.base + RouteCacheHeader::WORDS as u32 + self.companies + carrier
-    }
 }
 
 #[derive(CubeType, Clone, Copy)]

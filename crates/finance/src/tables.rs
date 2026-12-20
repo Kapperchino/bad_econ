@@ -1,6 +1,6 @@
 use bad_econ_compute::storage::codes::Code;
 use bad_econ_core::{
-    Ticks, record, table,
+    Ticks, table,
     table::{Ref, Unique},
 };
 use bad_econ_domain::{codes::word_codes, finance::Consent, ledger::Decision};
@@ -89,19 +89,4 @@ pub struct Claimant {
     target: Ticks,
     consent: Code<Consent>,
     granted: Ticks,
-}
-
-#[record]
-pub struct SupportRequest {
-    pub claimant: Unique<Claimant>,
-    pub household: Unique<Actor>,
-    pub need: Ticks,
-}
-
-#[record]
-pub struct SupportGrant {
-    pub claimant: Unique<Claimant>,
-    pub household: Unique<Actor>,
-    pub treasury: Ref<Treasury>,
-    pub amount: Ticks,
 }

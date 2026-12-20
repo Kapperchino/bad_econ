@@ -1,19 +1,7 @@
+use crate::regions;
 use anyhow::{Context, Result};
-use bad_econ_compute::storage::flags::ControlLayout;
-use bad_econ_compute::storage::layout::WORD_BYTES;
-use bad_econ_compute::storage::rows::{row_layout, tick_layout, word_layout};
-use bad_econ_compute::storage::tiles::Words;
-use bad_econ_compute::storage::words::Ticks;
-use bad_econ_domain::{
-    ActorRows, Good, Scenario,
-    labor::Dispute,
-    ledger::{LEG_WORDS, MAX_LEGS, TickLayout},
-};
-use bytemuck::{Pod, Zeroable};
-use cubecl::prelude::*;
-use std::mem::offset_of;
-
-pub const EVENT_WORDS: usize = MAX_LEGS * LEG_WORDS;
+use bad_econ_compute::storage::rows::{row_layout, tick_layout};
+use bad_econ_domain::{ActorRows, Good, Scenario, labor::Dispute, ledger::TickLayout};
 
 row_layout!(pub ActorMetadataRows, ActorLayout {
     x: u32 => X,
@@ -27,11 +15,7 @@ row_layout!(pub ActorMetadataRows, ActorLayout {
 });
 impl ActorMetadataRows {
     pub fn from_actors(scenario: &Scenario, actors: &ActorRows) -> Self {
-        Self::appended(scenario, actors, 0)
-    }
-
-    pub fn appended(scenario: &Scenario, actors: &ActorRows, first: usize) -> Self {
-        (first..actors.len())
+        (0..actors.len())
             .map(|row| ActorLayout::new(scenario, actors, row))
             .collect()
     }
@@ -58,33 +42,6 @@ impl ActorLayout {
                 as u32,
         }
     }
-}
-
-word_layout!(
-    pub struct ProposalLayout {
-        actor: u32 => ACTOR,
-        quantity: TickLayout => QUANTITY,
-        distance: u32 => DISTANCE,
-    }
-);
-impl ProposalLayout {
-    pub const QUANTITY_LOW: usize = Self::QUANTITY + TickLayout::LOW;
-    pub const QUANTITY_HIGH: usize = Self::QUANTITY + TickLayout::HIGH;
-}
-
-#[cube]
-pub fn proposal_word(actor: u32, #[comptime] field: usize) -> u32 {
-    actor * comptime!(ProposalLayout::WORDS as u32) + comptime!(field as u32)
-}
-
-#[cube]
-pub fn proposal_quantity(proposals: &Words, actor: u32) -> Ticks {
-    proposals.amount(proposal_word(actor, ProposalLayout::QUANTITY))
-}
-
-#[cube]
-pub fn set_proposal_quantity(proposals: &mut Words, actor: u32, quantity: Ticks) {
-    proposals.set_amount(proposal_word(actor, ProposalLayout::QUANTITY), quantity);
 }
 
 tick_layout!(
@@ -152,12 +109,6 @@ tick_layout!(
 );
 impl SummaryLayout {
     pub const METRICS: usize = Self::TICKS;
-    pub const WEALTH_BINS: usize = u64::BITS as usize;
-    pub const REGION_SIDE: usize = crate::regions::SIDE;
-    pub const REGIONS: usize = crate::regions::REGIONS;
-    pub const WEALTH_START: usize = offset_of!(ObservationControlLayout, wealth_bins) / WORD_BYTES;
-    pub const REGIONS_START: usize = offset_of!(ObservationControlLayout, regions) / WORD_BYTES;
-    pub const CONTROL_WORDS: usize = size_of::<ObservationControlLayout>() / WORD_BYTES;
 
     pub fn new(words: &[u32]) -> Result<&Self> {
         let record = words
@@ -167,18 +118,17 @@ impl SummaryLayout {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub struct ObservationControlLayout {
-    pub scheduler: ControlLayout,
-    pub wealth_bins: [u32; SummaryLayout::WEALTH_BINS],
-    pub regions: [u32; SummaryLayout::REGIONS],
-}
-impl ObservationControlLayout {
+tick_layout!(
+    pub struct HistogramLayout {
+        wealth: [TickLayout; u64::BITS as usize] => WEALTH_BINS,
+        regions: [TickLayout; regions::REGIONS] => REGION_BINS,
+    }
+);
+impl HistogramLayout {
     pub fn new(words: &[u32]) -> Result<&Self> {
         let record = words
-            .get(..SummaryLayout::CONTROL_WORDS)
-            .context("incomplete observation control record")?;
+            .get(..Self::WORDS)
+            .context("incomplete histogram record")?;
         Ok(bytemuck::from_bytes(bytemuck::cast_slice(record)))
     }
 }

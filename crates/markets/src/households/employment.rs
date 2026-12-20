@@ -1,12 +1,17 @@
 pub use crate::households::{WorkerDay, team};
-use crate::*;
+use crate::{settlement::labor::Application, *};
 use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::table::Ref;
 use bad_econ_domain::{
     Economy, HiringTerm, codes::word_codes, enterprise::EnterpriseModel, labor::UnionStanding,
     legislation::SETTING_SCALE,
 };
 pub use bad_econ_world::firms::ShiftBudget;
-use bad_econ_world::{firms::shift_minutes, legislation::wage_floor};
+use bad_econ_world::{
+    firms::shift_minutes,
+    legislation::wage_floor,
+    tables::{Actor, LaterActor},
+};
 
 const UNION_DRAW: u32 = 0x5eed_0b1d;
 const UNION_RESERVE_DAYS: u32 = 30;
@@ -63,7 +68,8 @@ impl StandingJob {
 #[derive(CubeType)]
 pub(crate) struct LaborOffer {
     pub eligible: bool,
-    pub quantity: Ticks,
+    pub wage: u32,
+    pub shifts: u32,
     pub score: Ticks,
     pub trip: u32,
 }
@@ -74,7 +80,8 @@ impl LaborOffer {
         let trip = economy.actors.distance(worker, firm);
         let mut offer = LaborOffer {
             eligible: false,
-            quantity: zero(),
+            wage: 0,
+            shifts: 0,
             score: zero(),
             trip,
         };
@@ -84,11 +91,20 @@ impl LaborOffer {
         offer
     }
 
+    pub fn application(&self, config: &EconomyConfig, worker: u32, firm: u32) -> Application {
+        Application {
+            employer: Ref::<LaterActor>::new(firm - config.first_firm),
+            worker: Ref::<Actor>::new(worker),
+            wage: self.wage,
+            shifts: self.shifts,
+            trip: self.trip,
+        }
+    }
+
     fn evaluate(&mut self, economy: &EconomyView<'_>, control: &mut [u32], id: u32, firm: u32) {
         let config = economy.ledger.config;
         let shift = shift_minutes(&economy.ledger, firm);
         let mut eligible = true;
-        let mut amount = ticks(1u32, 0u32);
         let mut wage = economy.ledger.number(Field::Wage, firm);
         if comptime!(config.bargaining.wages == WageSetting::Bargained) {
             let members = payroll_members(&economy.actors, config, id);
@@ -108,14 +124,10 @@ impl LaborOffer {
             );
             eligible = eligible && negotiation.status.is(NegotiationStatus::Agreed);
             wage = negotiation.wage.extract(LOW_WORD);
-            amount = negotiation.wage;
         }
         let crew = team(&economy.ledger, id);
         let slots = economy.ledger.number(Field::Slots, firm);
         let shifts = min(slots, crew);
-        if comptime!(config.household_members == HouseholdMembers::Multiple) {
-            amount = ticks(amount.extract(LOW_WORD), shifts);
-        }
         let time = economy.ledger.number(Field::Time, id);
         let day = WorkerDay {
             capacity: time / crew,
@@ -153,7 +165,8 @@ impl LaborOffer {
             doubled.extract(HIGH_WORD),
         );
         self.eligible = eligible;
-        self.quantity = amount;
+        self.wage = wage;
+        self.shifts = shifts;
         self.score = score;
     }
 }
@@ -180,20 +193,15 @@ pub(crate) fn seeks_work(
 }
 
 #[cube]
-pub fn retained_job(economy: &EconomyView<'_>, control: &mut [u32], actor: u32) -> MarketProposal {
-    let job = StandingJob::load(&economy.ledger, actor);
-    let firm = assigned_row(job.employer);
-    let mut proposal = MarketProposal::none();
-    if available_worker(economy, actor)
+pub(crate) fn standing_employer(economy: &EconomyView<'_>, worker: u32) -> u32 {
+    let job = StandingJob::load(&economy.ledger, worker);
+    let open = available_worker(economy, worker)
         && job.active
-        && economy.ledger.number(Field::Slots, firm) > 0
-    {
-        let offer = LaborOffer::new(economy, control, actor, firm);
-        proposal.peer = select(offer.eligible, firm, proposal.peer);
-        proposal.quantity = offer.quantity;
-        proposal.trip = offer.trip;
-    }
-    proposal
+        && economy
+            .ledger
+            .number(Field::Slots, assigned_row(job.employer))
+            > 0;
+    select(open, job.employer, 0)
 }
 
 #[cube]
@@ -306,14 +314,6 @@ pub fn finish_day(economy: &mut EconomyView<'_>, control: &mut [u32], actor: u32
     economy
         .ledger
         .set_number(Field::JobDaysRemaining, actor, remaining);
-}
-
-#[cube]
-pub(crate) fn shifts(config: &EconomyConfig, quantity: Ticks) -> u32 {
-    match comptime!(config.household_members) {
-        HouseholdMembers::Multiple => max(quantity.extract(HIGH_WORD), 1),
-        HouseholdMembers::Single => u32::new(1),
-    }
 }
 
 #[cube]

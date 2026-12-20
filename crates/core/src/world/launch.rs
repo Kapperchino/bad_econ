@@ -1,30 +1,39 @@
-use super::World;
+use super::{World, past::Past};
 use crate::{
     fault::{Faults, FaultsLaunch},
     filter::ActiveSet,
+    gift::OpenGift,
     index::IndexStore,
     schedule::{StageLaunch, StageTiling},
     stream::{Counts, StreamStore, Words},
     system::{
-        ClockInput, ClockInputLaunch, ConfigId, Extent, FilterTouch, LaneMode, Lanes,
-        StreamBindings, System, SystemInstance,
+        ClockInput, ClockInputLaunch, ConfigId, Echoing, Extent, FilterTouch, LaneMode, Lanes,
+        StreamBindings, System, SystemInstance, SystemSpec,
     },
     table::{ColumnId, TableLayout},
 };
 use bad_econ_compute::{
     Device,
     capabilities::SIMDGROUP_WIDTH,
+    gpu::device::MAX_WORKGROUP_SIZE,
     memo::Memo,
-    system::{AccessScope, AsBufferArg, BoundArgument, Cast, ProgramHost, Stage, Tiling},
+    system::{AccessScope, AsBufferArg, BoundArgument, Cast, Gift, ProgramHost, Stage, Tiling},
 };
 use std::{any::TypeId, collections::BTreeSet, sync::Arc};
 
 pub(super) struct LaunchPlan {
     tables: Vec<(&'static str, TableLayout)>,
+    past: Vec<Past>,
     written: BTreeSet<ColumnId>,
 }
 
-pub(super) type LaunchPlans = Memo<Vec<TypeId>, LaunchPlan>;
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct PlanKey {
+    kinds: Vec<TypeId>,
+    adopted: Vec<u64>,
+}
+
+pub(super) type LaunchPlans = Memo<PlanKey, LaunchPlan>;
 
 #[derive(Clone)]
 pub struct StreamSet {
@@ -52,6 +61,38 @@ impl StreamSet {
     }
 }
 
+fn echoing(casts: &[Cast], table: &str) -> Echoing {
+    let silent = casts
+        .iter()
+        .filter(|cast| cast.spec.past.iter().any(|column| column.table == table))
+        .any(|cast| cast.spec.echoing() == Echoing::Silent);
+    match silent {
+        true => Echoing::Silent,
+        false => Echoing::EveryRow,
+    }
+}
+
+fn gifts(casts: &[Cast]) -> impl Iterator<Item = Gift> {
+    casts
+        .iter()
+        .flat_map(|cast| cast.spec.gifts.iter().copied())
+}
+
+struct Crew {
+    lanes: Lanes,
+    width: u32,
+}
+
+impl Crew {
+    fn over(&self, items: usize) -> Tiling {
+        let threads = match self.lanes {
+            Lanes::Single => items,
+            _ => items.max(1) * self.width as usize,
+        };
+        Tiling::whole(threads, self.width)
+    }
+}
+
 impl World {
     pub fn lane_mode(&self, lanes: Lanes) -> LaneMode {
         lanes.mode(&self.device)
@@ -62,7 +103,7 @@ impl World {
     }
 
     pub fn instance_over<S: System>(&self, system: S, streams: StreamBindings) -> SystemInstance {
-        let lanes = system.spec().lanes;
+        let lanes = SystemSpec::shared(&system).lanes;
         SystemInstance::new(system, &self.extents, self.lane_mode(lanes), streams)
     }
 
@@ -87,12 +128,19 @@ impl World {
             .iter()
             .flat_map(|cast| cast.spec.reads.iter().chain(&cast.spec.writes))
             .map(|touch| touch.column)
+            .chain(
+                casts
+                    .iter()
+                    .flat_map(|cast| &cast.spec.opened)
+                    .flat_map(|table| self.table(table).layout.spans())
+                    .map(|span| span.column),
+            )
             .collect::<BTreeSet<_>>();
         let tables = casts
             .iter()
             .filter_map(|cast| match cast.spec.extent {
                 Extent::Rows { table, .. } => Some(table),
-                Extent::Records { .. } | Extent::Dispatched => None,
+                Extent::Records { .. } | Extent::Listed { .. } | Extent::Dispatched => None,
             })
             .chain(columns.iter().map(|column| column.table))
             .chain(
@@ -101,8 +149,12 @@ impl World {
                     .flat_map(|cast| cast.spec.tables.iter().copied()),
             )
             .collect::<BTreeSet<_>>();
-        LaunchPlan {
-            tables: tables
+        let contested = casts
+            .iter()
+            .flat_map(|cast| cast.spec.past.iter().copied())
+            .collect::<BTreeSet<_>>();
+        let layouts = |tables: BTreeSet<&'static str>, columns: &BTreeSet<ColumnId>| {
+            tables
                 .into_iter()
                 .map(|name| {
                     let layout = self
@@ -111,50 +163,68 @@ impl World {
                         .retain(|column| columns.contains(&column));
                     (name, layout)
                 })
-                .collect(),
+                .collect()
+        };
+        LaunchPlan {
+            tables: layouts(tables, &columns),
+            past: layouts(
+                contested.iter().map(|column| column.table).collect(),
+                &contested,
+            )
+            .into_iter()
+            .map(|(table, columns)| Past {
+                table,
+                columns,
+                echoing: echoing(casts, table),
+            })
+            .collect(),
             written: self.written(casts),
         }
     }
 
+    fn crew(&self, instance: &SystemInstance) -> Crew {
+        let mode = self.lane_mode(instance.spec.lanes);
+        let lanes = instance.spec.lanes.under(mode);
+        let alone = match instance.spec.extent {
+            Extent::Rows { table, .. } => self.table(table).rows * instance.keys as usize == 1,
+            Extent::Records { .. } | Extent::Listed { .. } | Extent::Dispatched => false,
+        };
+        Crew {
+            lanes,
+            width: match lanes {
+                Lanes::Plane => SIMDGROUP_WIDTH,
+                Lanes::Fixed(width) => width,
+                Lanes::Workgroup if alone => MAX_WORKGROUP_SIZE,
+                Lanes::Single | Lanes::Workgroup | Lanes::Search => self.device.workgroup(),
+            },
+        }
+    }
+
     fn tiling(&self, instance: &SystemInstance, streams: &StreamSet) -> Tiling {
-        let workgroup = self.device.workgroup();
-        let lanes = instance
-            .spec
-            .lanes
-            .under(self.lane_mode(instance.spec.lanes));
-        let width = match lanes {
-            Lanes::Plane => SIMDGROUP_WIDTH,
-            Lanes::Fixed(width) => width,
-            Lanes::Single | Lanes::Workgroup | Lanes::Search => workgroup,
-        };
-        let spread = |items: usize| match lanes {
-            Lanes::Single => items,
-            _ => items.max(1) * width as usize,
-        };
+        let crew = self.crew(instance);
         match instance.spec.extent {
             Extent::Rows { table, .. } => match &instance.spec.filter {
                 Some(filter) => {
                     let active = self.active(filter);
                     let store = active.store();
-                    Tiling::whole(store.capacity, width)
+                    Tiling::whole(store.capacity, crew.width)
                         .indirect(&active.counts().words, Counts::dispatch_word(store.slot))
                 }
-                None => Tiling::whole(
-                    spread(self.table(table).rows * instance.keys as usize),
-                    width,
-                ),
+                None => crew.over(self.table(table).rows * instance.keys as usize),
             },
             Extent::Records { .. } => {
                 let store = streams.store(instance.streams.input());
-                let tiling = Tiling::whole(spread(store.capacity), width);
-                match lanes {
+                let tiling = crew.over(store.capacity);
+                match crew.lanes {
                     Lanes::Single => {
                         tiling.indirect(&streams.counts.words, Counts::dispatch_word(store.slot))
                     }
                     _ => tiling,
                 }
             }
-            Extent::Dispatched => panic!("{} needs a tiling at its launch", instance.spec.name),
+            Extent::Listed { .. } | Extent::Dispatched => {
+                panic!("{} needs a tiling at its launch", instance.spec.name)
+            }
         }
     }
 
@@ -167,6 +237,8 @@ impl World {
         instances: &[SystemInstance],
         streams: &StreamSet,
     ) -> Vec<BoundArgument> {
+        let counts = (!streams.stores.is_empty())
+            .then(|| BoundArgument::new::<Words>("counts", streams.counts.words.buffer_arg()));
         instances
             .iter()
             .flat_map(|instance| {
@@ -185,12 +257,12 @@ impl World {
                     .looked
                     .iter()
                     .map(|binding| streams.store(&binding.label).read_argument());
-                input.chain(emitted).chain(looked)
+                input
+                    .chain(emitted)
+                    .chain(looked)
+                    .map(|argument| argument.argument)
             })
-            .chain([BoundArgument::new::<Words>(
-                "counts",
-                streams.counts.words.buffer_arg(),
-            )])
+            .chain(counts)
             .collect()
     }
 
@@ -209,6 +281,16 @@ impl World {
                     })
                     .argument(id)
             })
+            .collect()
+    }
+
+    fn survey_arguments(&self, casts: &[Cast]) -> Vec<BoundArgument> {
+        casts
+            .iter()
+            .flat_map(|cast| cast.spec.surveys.iter().copied())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|survey| self.survey(survey).argument(survey))
             .collect()
     }
 
@@ -255,11 +337,17 @@ impl World {
         let streams = StreamSet::none(self);
         totals.passing(self, systems, |passed| {
             let configs = configs.into_iter().chain(passed).collect();
-            match tiling {
-                StageTiling::Extent => self.launch_bound(systems, &streams, configs),
-                StageTiling::Stated(tiling) => {
+            let listed = systems.first().and_then(|first| match first.spec.extent {
+                Extent::Listed { list } => {
+                    Some(self.crew(first).over(totals.listed(list).capacity))
+                }
+                Extent::Rows { .. } | Extent::Records { .. } | Extent::Dispatched => None,
+            });
+            match (tiling, listed) {
+                (StageTiling::Stated(tiling), _) | (StageTiling::Extent, Some(tiling)) => {
                     self.launch_with(systems, &streams, tiling, configs);
                 }
+                (StageTiling::Extent, None) => self.launch_bound(systems, &streams, configs),
             }
         });
     }
@@ -273,12 +361,35 @@ impl World {
         if let Some(first) = instances.first() {
             let tiling = self.tiling(first, streams);
             self.launch_with(instances, streams, tiling, configs);
+            let casts = instances
+                .iter()
+                .map(SystemInstance::cast)
+                .collect::<Vec<_>>();
+            self.admitted(&casts)
+                .past
+                .iter()
+                .filter(|past| past.echoing == Echoing::EveryRow)
+                .for_each(|past| past.close(self.table(past.table)));
         }
     }
 
     fn admitted(&self, casts: &[Cast]) -> Arc<LaunchPlan> {
-        let kinds = casts.iter().map(|cast| cast.kind).collect();
-        self.plans.get(kinds, || self.plan(casts))
+        let key = PlanKey {
+            kinds: casts.iter().map(|cast| cast.kind).collect(),
+            adopted: self
+                .adopted
+                .iter()
+                .map(|name| self.table(name).layout.digest())
+                .collect(),
+        };
+        self.plans.get(key, || self.plan(casts))
+    }
+
+    pub(crate) fn shares_tables(&self, other: &Self, cast: &Cast) -> bool {
+        self.admitted(std::slice::from_ref(cast))
+            .tables
+            .iter()
+            .all(|(name, _)| self.table(name).coincides(other.table(name)))
     }
 
     fn standing_arguments(&self, casts: &[Cast], plan: &LaunchPlan) -> Vec<BoundArgument> {
@@ -294,7 +405,13 @@ impl World {
             let table = self.table(name);
             [table.words_argument(), table.argument(layout.clone())]
         }))
+        .chain(
+            plan.past
+                .iter()
+                .flat_map(|past| past.open(&self.device, self.table(past.table))),
+        )
         .chain(self.index_arguments(casts))
+        .chain(self.survey_arguments(casts))
         .chain(self.active_arguments(casts))
         .collect()
     }
@@ -315,16 +432,19 @@ impl World {
             .map_or(Lanes::Single, |instance| instance.spec.lanes);
         let tiling = tiling.fitted(&self.device, lanes);
         let plan = self.admitted(&casts);
+        let gifts = OpenGift::all(self, gifts(&casts));
         let arguments = self
             .standing_arguments(&casts, &plan)
             .into_iter()
+            .chain(gifts.iter().map(OpenGift::argument))
             .chain(self.stream_arguments(instances, streams))
             .chain(configs);
-        let stage = arguments.fold(
-            Stage::new(instances.iter().map(|instance| instance.handle.clone())),
-            Stage::bind,
+        let stage = Stage::holding(
+            instances.iter().map(|instance| instance.handle.clone()),
+            arguments,
         );
         self.tracked(&casts, || stage.launch(&self.device, tiling));
+        gifts.into_iter().for_each(|gift| gift.settle(self));
         self.wrote(&plan.written);
     }
 }
@@ -336,8 +456,14 @@ impl ProgramHost for World {
 
     fn host(&self, casts: &[Cast], launch: impl FnOnce(Vec<BoundArgument>)) {
         let plan = self.admitted(casts);
-        let standing = self.standing_arguments(casts, &plan);
+        let gifts = OpenGift::all(self, gifts(casts));
+        let standing = self
+            .standing_arguments(casts, &plan)
+            .into_iter()
+            .chain(gifts.iter().map(OpenGift::argument))
+            .collect();
         self.tracked(casts, || launch(standing));
+        gifts.into_iter().for_each(|gift| gift.settle(self));
         self.wrote(&plan.written);
     }
 }

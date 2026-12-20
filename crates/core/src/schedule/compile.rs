@@ -10,13 +10,19 @@ use crate::{
     world::World,
 };
 use anyhow::{Result, anyhow};
-use bad_econ_compute::system::{AccessScope, Overlap, ResourceTouch, TallyUse};
+use bad_econ_compute::system::{AccessScope, Overlap, ResourceTouch, Settling, TallyUse};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
 };
 
 const STAGE_BINDINGS: usize = 24;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pace {
+    Stepwise,
+    Strides,
+}
 
 struct CompiledPass {
     systems: Vec<SystemInstance>,
@@ -223,7 +229,43 @@ impl<C> Schedule<C> {
             .collect()
     }
 
+    fn admitted(&self, systems: &[SystemInstance]) -> Result<()> {
+        systems
+            .iter()
+            .find_map(|instance| {
+                let spec = &instance.spec;
+                let unread = spec.emits.first().map(|record| {
+                    anyhow!(
+                        "{} emits {record}, but nothing reads it; start a Pipeline from {}",
+                        spec.name,
+                        spec.name
+                    )
+                });
+                let misclaimed =
+                    spec.gifts
+                        .iter()
+                        .find_map(|gift| match (gift.settling, spec.extent) {
+                            (Settling::Winner { claimant }, Extent::Rows { table, .. })
+                                if claimant == table =>
+                            {
+                                None
+                            }
+                            (Settling::Winner { claimant }, _) => Some(anyhow!(
+                                "{} claims {}::{}, which holds a {claimant}, so it must run over \
+                             {claimant}",
+                                spec.name,
+                                gift.column.table,
+                                gift.column.name
+                            )),
+                            (Settling::Sum(_), _) => None,
+                        });
+                unread.or(misclaimed)
+            })
+            .map_or(Ok(()), Err)
+    }
+
     fn supplied(&self, systems: &[SystemInstance], world: &World) -> Result<Vec<ConfigId>> {
+        self.admitted(systems)?;
         systems
             .iter()
             .flat_map(|instance| {
@@ -332,6 +374,17 @@ impl<C> Schedule<C> {
 }
 
 impl<C: Context> CompiledSchedule<C> {
+    pub(crate) fn pace(&self) -> Pace {
+        let hosted = self
+            .stages
+            .iter()
+            .any(|stage| matches!(stage.node, Node::Host { .. }) || stage.gate.is_some());
+        match hosted || !self.configs.is_empty() {
+            true => Pace::Stepwise,
+            false => Pace::Strides,
+        }
+    }
+
     pub fn groups(&self) -> Vec<Vec<&'static str>> {
         self.steps
             .iter()

@@ -2,27 +2,21 @@ use super::{
     labs::{cap_packets, packets_used},
     tables::*,
 };
-use bad_econ_compute::storage::{
-    codes::good_word_at, flags::KernelFaults, layout::LOW_WORD, words::*,
-};
+use bad_econ_compute::storage::{flags::KernelFaults, layout::LOW_WORD, words::*};
 use bad_econ_core::{
-    fault::{ArithmeticOverflow, FaultId, Faults},
+    fault::{FaultId, Faults},
     system,
-    system::Config,
     table::{At, Ref, Unique},
 };
 use bad_econ_domain::{Good, research::RESEARCH_SCALE};
 use bad_econ_world::{
-    host::{InvalidCoordinate, ResearchMismatch, raise},
-    tables::{Actors, EachGood, actor},
+    host::{ResearchMismatch, raise},
+    kinds::good_word_at,
+    tables::{Actors, EachGood},
 };
 use cubecl::prelude::*;
 
 #[system(over = Machine)]
-#[access(
-    reads(Actor::unscaled_produced, MachineRule::firm),
-    writes(produced_before, maintenance_restoration)
-)]
 pub fn open_machines(mut row: MachineRow, rules: MachineRules, actors: Actors) {
     let firm = rules
         .at(Ref::<MachineRule>::beside::<Machine>(row.id()))
@@ -32,83 +26,33 @@ pub fn open_machines(mut row: MachineRow, rules: MachineRules, actors: Actors) {
 }
 
 #[system(over = Stock)]
-#[access(
-    reads(Actor::unscaled_produced, StockRule::firm),
-    writes(produced_before)
-)]
 pub fn open_stocks(mut row: StockRow, rules: StockRules, actors: Actors) {
     let firm = rules.at(Ref::<StockRule>::beside::<Stock>(row.id())).firm();
     row.set_produced_before(actors.at(firm.target()).unscaled_produced());
 }
 
 #[system(over = Machine)]
-#[access(
-    reads(
-        remaining,
-        condition,
-        Actor::batch_crew,
-        Actor::batch_work,
-        Actor::labor_minutes,
-        Actor::opening_minutes,
-        MachineRule::downtime,
-        MachineRule::firm,
-        MachineRule::nameplate
-    ),
-    writes(Actor::plan, Actor::slots)
-)]
-pub fn cap_machine_plans(
-    row: MachineRow,
-    rules: MachineRules,
-    actors: Actors,
-    law: Config<WorkdayRule>,
-) {
+pub fn cap_machine_plans(row: MachineRow, rules: MachineRules, actors: Actors, law: WorkdayRule) {
     let rule = rules.at(Ref::<MachineRule>::beside::<Machine>(row.id()));
     let nominal = rule.nameplate() - rule.downtime();
     let capacity = minimum(
         row.remaining(),
         ticks(row.condition() * nominal / RESEARCH_SCALE, 0),
     );
-    cap_packets(&mut actors.claim(rule.firm()), &law.value, capacity);
+    cap_packets(&mut actors.claim(rule.firm()), &law, capacity);
 }
 
 #[system(over = Stock)]
-#[access(
-    reads(
-        stock,
-        Actor::batch_crew,
-        Actor::batch_work,
-        Actor::labor_minutes,
-        Actor::opening_minutes,
-        StockRule::extraction,
-        StockRule::firm
-    ),
-    writes(Actor::plan, Actor::slots)
-)]
-pub fn cap_extraction_plans(
-    row: StockRow,
-    rules: StockRules,
-    actors: Actors,
-    law: Config<WorkdayRule>,
-) {
+pub fn cap_extraction_plans(row: StockRow, rules: StockRules, actors: Actors, law: WorkdayRule) {
     let rule = rules.at(Ref::<StockRule>::beside::<Stock>(row.id()));
     cap_packets(
         &mut actors.claim(rule.firm()),
-        &law.value,
+        &law,
         ticks(row.stock() / rule.extraction(), 0),
     );
 }
 
 #[system(over = Machine)]
-#[access(
-    reads(
-        MachineRule::firm,
-        MachineRule::maintenance_good,
-        MachineRule::maintenance_ticks,
-        MachineRule::restoration
-    ),
-    writes(consumed, maintenance_restoration, Actor::inventory),
-    faults(ArithmeticOverflow)
-)]
 pub fn maintain_machines(mut row: MachineRow, rules: MachineRules, actors: Actors) {
     let rule = rules.at(Ref::<MachineRule>::beside::<Machine>(row.id()));
     let good = At::<EachGood>::new(rule.maintenance_good().bits() - good_word_at(0));
@@ -123,19 +67,6 @@ pub fn maintain_machines(mut row: MachineRow, rules: MachineRules, actors: Actor
 }
 
 #[system(over = Machine)]
-#[access(
-    reads(
-        Actor::batch_crew,
-        Actor::batches_finished,
-        Actor::plan,
-        Actor::slots,
-        MachineRule::firm,
-        MachineRule::maximum_packets,
-        MachineRule::wear
-    ),
-    writes(remaining, condition, maintenance_restoration),
-    faults(ResearchMismatch)
-)]
 pub fn wear_machines(mut row: MachineRow, rules: MachineRules, actors: Actors, mut faults: Faults) {
     let rule = rules.at(Ref::<MachineRule>::beside::<Machine>(row.id()));
     let firm = actors.at(rule.firm().target());
@@ -155,21 +86,6 @@ pub fn wear_machines(mut row: MachineRow, rules: MachineRules, actors: Actors, m
 }
 
 #[system(over = Stock)]
-#[access(
-    reads(
-        Actor::batch_crew,
-        Actor::batches_finished,
-        Actor::plan,
-        Actor::slots,
-        StockRule::capacity,
-        StockRule::extraction,
-        StockRule::firm,
-        StockRule::maximum_packets,
-        StockRule::renewal
-    ),
-    writes(stock, extracted),
-    faults(ArithmeticOverflow, InvalidCoordinate, ResearchMismatch)
-)]
 pub fn regrow_stocks(mut row: StockRow, rules: StockRules, actors: Actors, mut faults: Faults) {
     let rule = rules.at(Ref::<StockRule>::beside::<Stock>(row.id()));
     let firm = actors.at(rule.firm().target());
@@ -196,10 +112,6 @@ pub fn regrow_stocks(mut row: StockRow, rules: StockRules, actors: Actors, mut f
 }
 
 #[system(over = Machine)]
-#[access(
-    reads(consumed, MachineRule::maintenance_good),
-    writes(MachineReport::consumed)
-)]
 pub fn report_maintenance(row: MachineRow, rules: MachineRules, reports: MachineReports) {
     let machine = row.own();
     let maintained = rules

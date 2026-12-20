@@ -1,19 +1,11 @@
 use super::MarketsRef;
 use super::{MarketTurn, MatchingRound, Provisioning};
 use crate::{
-    EconomyStage,
-    buffers::EconomyBuffers,
-    market::producer_bids::SellerDirectory,
-    parameters::EconomyParameters,
-    policy::MATCHING_ROUNDS,
-    routing::Modes,
-    transport::{BookingPlan, TransportRuntime},
+    market::producer_bids::SellerDirectory, parameters::EconomyParameters, policy::MATCHING_ROUNDS,
 };
 use anyhow::{Context, Result};
-use bad_econ_compute::parallel;
 use bad_econ_core::stream::StreamStore;
 use bad_econ_domain::{Good, Market, Phase};
-use burn_wgpu::CubeTensor;
 
 pub struct MarketContext<'a> {
     markets: MarketsRef<'a>,
@@ -28,7 +20,6 @@ impl<'a> MarketContext<'a> {
         &self,
         phase: Phase,
         market: Market,
-        count: usize,
         round: MatchingRound,
         provisioning: Provisioning,
     ) -> Result<EconomyParameters> {
@@ -65,28 +56,8 @@ impl<'a> MarketContext<'a> {
                 Market::Household => Good::Bread as u32,
                 _ => 0,
             },
-            count: count as u32,
-            ..EconomyParameters::new(
-                parallel::ScanMode::new(&self.markets.world.device),
-                phase,
-                market.into(),
-            )
+            ..EconomyParameters::new(market.into())
         })
-    }
-
-    pub fn phase_parameters(
-        &self,
-        phase: Phase,
-        market: Market,
-        count: usize,
-    ) -> Result<EconomyParameters> {
-        self.parameters(
-            phase,
-            market,
-            count,
-            MatchingRound::LAST,
-            Provisioning::Standard,
-        )
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -94,50 +65,12 @@ impl<'a> MarketContext<'a> {
         &self,
         phase: Phase,
         market: Market,
-        count: usize,
     ) -> Result<EconomyParameters> {
-        self.parameters(
-            phase,
-            market,
-            count,
-            MatchingRound::FIRST,
-            Provisioning::Standard,
-        )
+        self.parameters(phase, market, MatchingRound::FIRST, Provisioning::Standard)
     }
 
     pub(super) fn turn_parameters(&self, turn: MarketTurn) -> Result<EconomyParameters> {
-        self.parameters(
-            turn.phase,
-            turn.market,
-            self.markets.world.metadata.actors.len(),
-            turn.round,
-            turn.provisioning,
-        )
-    }
-
-    pub fn market_buffers(&self) -> EconomyBuffers<'a> {
-        EconomyBuffers {
-            economy: self.markets.world.gpu(),
-            spatial: &self.markets.world.economy.spatial,
-            proposals: &self.markets.runtime.market.work.proposals,
-            events: &self.markets.runtime.market.work.scratch,
-            control: &self.markets.world.economy.control,
-        }
-    }
-
-    pub fn run_stage(
-        &self,
-        entry: EconomyStage,
-        count: usize,
-        parameters: &EconomyParameters,
-        output: &CubeTensor,
-    ) {
-        EconomyBuffers {
-            proposals: output,
-            events: &self.markets.runtime.market.work.events,
-            ..self.market_buffers()
-        }
-        .run(entry, count, parameters);
+        self.parameters(turn.phase, turn.market, turn.round, turn.provisioning)
     }
 
     pub(crate) fn collect_producer_bids(&self, turn: MarketTurn) -> Result<Option<StreamStore>> {
@@ -149,23 +82,12 @@ impl<'a> MarketContext<'a> {
         .map_or(Ok(None), |sellers| {
             let parameters = self.turn_parameters(turn)?;
             crate::market::producer_bids::collect(
-                &self.market_buffers().hosted(&parameters),
-                &self.markets.world.economy.spatial,
+                self.markets.world.hosted()?,
+                super::joint::ground(self.markets),
                 &parameters,
                 sellers,
-                self.markets.runtime.modes.network_activity,
-                &self.markets.runtime.market.work.feedback,
+                self.markets.runtime.network_activity,
             )
         })
-    }
-
-    pub(super) fn market_booking(&self, market: Market) -> BookingPlan {
-        match (Modes::booking(&self.markets.world.scenario), market) {
-            (BookingPlan::Skipped, _) | (_, Market::Input(Good::Construction)) => {
-                BookingPlan::Skipped
-            }
-            (_, Market::Input(_)) => BookingPlan::Booked,
-            _ => BookingPlan::Skipped,
-        }
     }
 }

@@ -11,32 +11,33 @@ pub mod runtime;
 use crate::runtime::{PhaseTiming, RuntimeState, SimulationCommand};
 use anyhow::Result;
 use bad_econ_compute::gpu::profiling::DeviceTimer;
-use bad_econ_compute::storage::layout::{TICK_WORDS, decode};
+use bad_econ_compute::storage::{
+    flags::CONTROL_WORDS,
+    layout::{TICK_WORDS, decode},
+};
 use bad_econ_compute::{Device, MemoryBudget};
-use bad_econ_core::world::TableStore;
+use bad_econ_core::{stream::StreamStore, world::TableStore};
 use bad_econ_domain::{
-    ActorKind, ActorRows, Checkpoint, Good, Inspection, InspectionRequest, Legislation, Market,
+    ActorKind, ActorRows, Checkpoint, Good, Inspection, InspectionRequest, Legislation,
     ObservationSnapshot, Phase, PhaseEvidence, Scenario, ShopDiscovery, State, StateAudit,
     property::PropertySnapshot,
 };
 pub use bad_econ_economy::subsystem::Trace;
 pub(crate) use bad_econ_economy::world::World;
 use bad_econ_economy::{
-    EconomyStage,
-    accounting::audit::{AuditBuffers, ObservationBuffers},
-    buffers::{DeviceEconomy, EconomyTensors, PhaseBuffers},
+    accounting::{audit::AuditTables, inspection},
+    buffers::{DeviceEconomy, EconomyTensors},
     clock::Clock,
     configuration,
-    layout::{ActorMetadataRows, ObservationControlLayout, SummaryLayout},
-    market::orders,
-    parameters::EconomyParameters,
+    layout::ActorMetadataRows,
+    market::feedback,
     recovery::{CopyDirection, Recovery},
-    registry::records::RecordBuffers,
-    runtime::{EconomyRuntime, ExecutionModes},
+    registry::records::Petition,
+    runtime::EconomyRuntime,
     shape::LedgerShape,
     spatial::SpatialIndex,
     subsystem::Subsystem,
-    trade::{MarketWork, MarketsRef},
+    transport::NetworkActivity,
 };
 use bad_econ_enterprise::{
     companies::CompanyRoster, management::EnterpriseManagement, ownership::OwnershipRuntime,
@@ -44,8 +45,6 @@ use bad_econ_enterprise::{
 };
 use bad_econ_finance::{FinanceRuntime, FinancialActor, FinancialActorKind};
 use bad_econ_research::ResearchRuntime;
-use burn_wgpu::CubeTensor;
-use bytemuck::Zeroable;
 use registry::{commit::EnterpriseCommit, growth::EntryCommit, transitions::TransitionCommit};
 use reporting::observation::Observer;
 use runtime::checkpoint::StateTransfer;
@@ -61,8 +60,7 @@ pub struct Simulation {
     world: World,
     subsystems: Subsystems,
     migrations: registry::MigrationRegistry,
-    enterprise_requests: CubeTensor,
-    enterprise_records: CubeTensor,
+    petitions: StreamStore,
     pub(crate) turn: DayTurn,
     pub(crate) schedule: DaySchedule,
 }
@@ -204,15 +202,10 @@ impl Simulation {
         initial.values = Vec::new();
         initial.research = None;
         initial.people = Vec::new();
-        let work = PhaseBuffers::new(&device, count);
-        let control = device.tensor(bytemuck::cast_slice(&[ObservationControlLayout::zeroed()]));
-        let summary = device.empty((scenario.fields() * TICK_WORDS).max(SummaryLayout::WORDS));
+        let control = device.tensor(&[0; CONTROL_WORDS]);
         let ownership =
             OwnershipRuntime::new(&device, initial.actors.identities(), &initial.ownership)?;
-        let enterprise_requests = device.tensor(&vec![0; initial.actors.len()]);
-        let enterprise_records = device.empty(RecordBuffers::record_words(initial.actors.len()));
-        let audit = AuditBuffers::new(&device, &initial.actors);
-        let searches = orders::SearchBuffers::new(&device, &initial.actors);
+        let petitions = StreamStore::vacant::<Petition>(&device);
         let world = World {
             scenario,
             device,
@@ -229,9 +222,9 @@ impl Simulation {
         };
         let subsystems = Subsystems {
             economy: EconomyRuntime {
-                market: MarketWork::new(work, searches),
-                modes: ExecutionModes::initial(),
-                observation: ObservationBuffers { summary, audit },
+                feedback: feedback::buffer(&world.device, count),
+                network_activity: NetworkActivity::Active,
+                observation: AuditTables::new(&world.device),
             },
             demography,
             enterprise: EnterpriseRuntime {
@@ -256,8 +249,7 @@ impl Simulation {
             world,
             subsystems,
             migrations,
-            enterprise_requests,
-            enterprise_records,
+            petitions,
             turn: DayTurn::new(Phase::Opening, Trace::Discard, PhaseChecks::Immediate),
             schedule,
         };
@@ -353,14 +345,9 @@ impl Simulation {
         let world = &self.world;
         let row = request.row(&world.metadata.actors)?;
         let fields = world.scenario.fields();
-        let summary = &self.subsystems.economy.observation.summary;
-        let context = self.markets_ref().context();
-        let parameters = EconomyParameters {
-            offset: row.word(),
-            ..context.phase_parameters(Phase::Audit, Market::Labor, 1)?
-        };
-        context.run_stage(EconomyStage::Inspect, fields, &parameters, summary);
-        let values = decode(&world.device.read_range(summary, 0, fields * TICK_WORDS)?);
+        let statement = world.device.empty(fields * TICK_WORDS);
+        inspection::inspect(world.hosted()?, row.word(), &statement);
+        let values = decode(&world.device.read(&statement)?);
         Inspection::from_fields(
             &world.scenario,
             &world.metadata,
@@ -399,8 +386,9 @@ impl Simulation {
         bad_econ_economy::trade::Markets::new(&mut self.world, &mut self.subsystems.economy)
     }
 
-    pub(crate) fn markets_ref(&self) -> MarketsRef<'_> {
-        MarketsRef::new(&self.world, &self.subsystems.economy)
+    #[cfg(test)]
+    pub(crate) fn markets_ref(&self) -> bad_econ_economy::trade::MarketsRef<'_> {
+        bad_econ_economy::trade::MarketsRef::new(&self.world, &self.subsystems.economy)
     }
 
     pub fn scenario(&self) -> &Scenario {

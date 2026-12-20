@@ -3,7 +3,7 @@ use bad_econ_compute::{
     storage::{codes::Code, tiles::Words},
     system::Members,
 };
-use bad_econ_domain::codes::WordCode;
+use bad_econ_words::codes::WordCode;
 use cubecl::prelude::*;
 use std::marker::PhantomData;
 
@@ -18,6 +18,12 @@ pub struct Ref<T: 'static> {
 }
 
 super::phantom_copy!(Ref, RefExpand);
+
+impl<T: 'static> Assign for RefExpand<T> {
+    fn __expand_assign_method(&mut self, scope: &Scope, value: Self) {
+        self.row.__expand_assign_method(scope, value.row);
+    }
+}
 
 #[cube]
 impl<T: 'static> Ref<T> {
@@ -45,6 +51,12 @@ pub struct Link<T: 'static> {
 }
 
 super::phantom_copy!(Link, LinkExpand);
+
+impl<T: 'static> Assign for LinkExpand<T> {
+    fn __expand_assign_method(&mut self, scope: &Scope, value: Self) {
+        self.stored.__expand_assign_method(scope, value.stored);
+    }
+}
 
 #[cube]
 impl<T: 'static> Link<T> {
@@ -80,6 +92,12 @@ pub struct Unique<T: 'static> {
 }
 
 super::phantom_copy!(Unique, UniqueExpand);
+
+impl<T: 'static> Assign for UniqueExpand<T> {
+    fn __expand_assign_method(&mut self, scope: &Scope, value: Self) {
+        self.row.__expand_assign_method(scope, value.row);
+    }
+}
 
 #[cube]
 impl<T: 'static> Unique<T> {

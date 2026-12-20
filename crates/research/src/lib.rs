@@ -407,13 +407,9 @@ impl ResearchRuntime {
 
     pub fn schedule<C: Hosts<Option<Self>>>(schedule: &mut Schedule<C>) {
         schedule
-            .config::<MillRule>(|context: &mut C| {
-                Ok(MillRuleLaunch {
-                    mills: running(context)?.mills,
-                })
-            })
-            .config::<WorkdayRule>(|context: &mut C| {
-                Ok(WorkdayRuleLaunch {
+            .tune(|context: &mut C| Ok(MillRule::of(running(context)?.mills)))
+            .tune(|context: &mut C| {
+                Ok(WorkdayRule {
                     limit: context.world().economy.config.legislation.workday(),
                 })
             })

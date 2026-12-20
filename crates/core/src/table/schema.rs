@@ -1,5 +1,8 @@
-use super::{Column, ColumnId, ColumnSpan, Extents, KeyCount, TableLayout};
-use crate::policy::{Policy, PolicyEntry};
+use super::{Column, ColumnId, ColumnSpan, Extents, KeyCount, Measure, Mirror, TableLayout};
+use crate::{
+    near::Sight,
+    policy::{Policy, PolicyEntry},
+};
 use bad_econ_compute::system::{Reach, Touch};
 
 const ROW_ALIGNMENT: usize = 64;
@@ -9,6 +12,8 @@ pub trait TableName: 'static {
 }
 
 pub trait Table: TableName {
+    type Mirror: From<Mirror> + Into<Mirror>;
+
     fn schema() -> TableSchema;
 }
 
@@ -49,6 +54,8 @@ pub struct ColumnSchema {
     pub policies: Vec<PolicyEntry>,
     pub opening: Opening,
     pub identity: Identity,
+    pub measure: Measure,
+    pub sight: Option<Sight>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +80,14 @@ impl ColumnSchema {
             policies: Vec::new(),
             opening: Opening::Derived,
             identity: Identity::None,
+            measure: C::MEASURE,
+            sight: None,
         }
+    }
+
+    pub fn sight(mut self, sight: Sight) -> Self {
+        self.sight = Some(sight);
+        self
     }
 
     pub fn opening(mut self) -> Self {

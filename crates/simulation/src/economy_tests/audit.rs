@@ -11,15 +11,27 @@ pub(crate) mod tests {
             request::{RequestKind, RequestWord},
         },
     };
-    use bad_econ_compute::capabilities::PlaneWidth;
-    use bad_econ_compute::{gpu::control::ControlWords, storage::layout::encode, testing::device};
+    use bad_econ_compute::{
+        gpu::{
+            control::ControlWords,
+            snapshot::{RingMaskState, SNAPSHOT_BLOCK_WORDS, reset_ring_mask},
+        },
+        storage::layout::encode,
+        testing::device,
+    };
     use bad_econ_domain::{Experiment, Scenario};
 
+    fn summary(simulation: &Simulation) -> Result<Vec<u32>> {
+        let observation = &simulation.subsystems.economy.observation;
+        simulation.world.device.read(&observation.summary())
+    }
+
     #[test]
-    fn plane_ring_masks_match_individual_marks_with_partial_actor_groups_on_gpu() -> Result<()> {
+    fn full_and_selected_audits_mark_the_same_ring_blocks_on_gpu() -> Result<()> {
         let scenario = Scenario::baseline(4097, 42, Experiment::Baseline)?;
         for workgroup in [32, 256] {
             let simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
+            let device = &simulation.world.device;
             let mut state = scenario.initial()?;
             let count = state.actors.len();
             let good = Good::COUNT - 1;
@@ -41,72 +53,22 @@ pub(crate) mod tests {
                 .snapshot_copy
                 .ring_mask()
                 .expect("ring mask");
-            let tracking = match (
-                parallel::ScanMode::new(&simulation.world.device),
-                simulation.world.device.capabilities.plane_width(),
-            ) {
-                (parallel::ScanMode::Plane, PlaneWidth::Fixed(32)) => RingTracking::ObservedPlane,
-                _ => RingTracking::Observed,
-            };
-            bad_econ_compute::gpu::snapshot::reset_ring_mask(
-                &simulation.world.device,
-                mask,
-                bad_econ_compute::gpu::snapshot::RingMaskState::Empty,
-            );
-            let histograms = simulation
-                .world
-                .device
-                .empty(count.div_ceil(workgroup as usize) * HISTOGRAM_BINS as usize);
-            let host = simulation.world.hosted()?;
-            host.dispatch(
-                audit_actor_ledgers,
-                dispatch(
-                    workgroup,
-                    count.div_ceil(workgroup as usize),
-                    Good::COUNT + 1,
-                ),
-                ValidationInputLaunch {
-                    tables: simulation.world.economy.config.tables(),
-                    ring_mask: mask.buffer_arg(),
-                    histograms: histograms.buffer_arg(),
-                    ring_tracking: tracking,
-                    ring_seeding: RingSeeding::Seeded,
-                },
-            );
-            let coalesced = simulation.world.device.read(mask)?;
-            bad_econ_compute::gpu::snapshot::reset_ring_mask(
-                &simulation.world.device,
-                mask,
-                bad_econ_compute::gpu::snapshot::RingMaskState::Empty,
-            );
-            let indices = simulation
-                .world
-                .device
-                .tensor(&(0..count as u32).collect::<Vec<_>>());
-            host.dispatch(
-                audit_selected_rings,
-                dispatch(workgroup, count.div_ceil(workgroup as usize), Good::COUNT),
-                SelectedValidationInputLaunch {
-                    indices: indices.buffer_arg(),
-                    tables: simulation.world.economy.config.tables(),
-                    ring_mask: mask.buffer_arg(),
-                    ring_tracking: RingTracking::Observed,
-                    ring_seeding: RingSeeding::Seeded,
-                },
-            );
-            assert_eq!(coalesced, simulation.world.device.read(mask)?);
+            simulation.observer().launch(RingValidation::All)?;
+            let full = device.read(mask)?;
+            reset_ring_mask(device, mask, RingMaskState::Empty);
+            let indices = device.tensor(&(0..count as u32).collect::<Vec<_>>());
+            simulation
+                .observer()
+                .launch(RingValidation::Selected(&indices))?;
+            assert_eq!(full, device.read(mask)?);
             for actor in [0, 31] {
                 let field = field + actor % 2 * Good::COUNT * scenario.ring();
                 let word = (field * simulation.world.economy.config.state_stride as usize + actor)
                     * TICK_WORDS;
-                assert_eq!(
-                    coalesced[word / bad_econ_compute::gpu::snapshot::SNAPSHOT_BLOCK_WORDS],
-                    1
-                );
+                assert_eq!(full[word / SNAPSHOT_BLOCK_WORDS], 1);
             }
             assert_eq!(
-                ControlWords::record(&simulation.world.device, &simulation.world.economy.control)?
-                    .fault_flags()?,
+                ControlWords::record(device, &simulation.world.economy.control)?.fault_flags()?,
                 FaultFlags::empty()
             );
         }
@@ -169,11 +131,7 @@ pub(crate) mod tests {
             let sparse = simulation
                 .observer()
                 .observe_rings(RingValidation::Selected(&indices));
-            let summary = simulation.world.device.read_range(
-                &simulation.subsystems.economy.observation.summary,
-                0,
-                SummaryLayout::WORDS,
-            )?;
+            let selected = summary(&simulation)?;
             let control = simulation
                 .world
                 .device
@@ -181,14 +139,7 @@ pub(crate) mod tests {
             let full = simulation.observe();
             assert_eq!(full.is_ok(), expected.is_empty());
             assert_eq!(sparse.is_ok(), full.is_ok());
-            assert_eq!(
-                summary,
-                simulation.world.device.read_range(
-                    &simulation.subsystems.economy.observation.summary,
-                    0,
-                    SummaryLayout::WORDS,
-                )?
-            );
+            assert_eq!(selected, summary(&simulation)?);
             assert_eq!(
                 control,
                 simulation
@@ -211,14 +162,7 @@ pub(crate) mod tests {
                     .device
                     .read(&simulation.world.economy.control)?
             );
-            assert_eq!(
-                summary,
-                simulation.world.device.read_range(
-                    &simulation.subsystems.economy.observation.summary,
-                    0,
-                    SummaryLayout::WORDS
-                )?,
-            );
+            assert_eq!(selected, summary(&simulation)?);
             if let (Ok(sparse), Ok(full), Ok(combined)) = (sparse, full, combined) {
                 assert_eq!(sparse, full);
                 assert_eq!(combined, full);
@@ -274,14 +218,12 @@ pub(crate) mod tests {
                 &simulation.world.economy.state,
                 bytemuck::cast_slice(&encode(&initial.values)),
             );
-            simulation.world.device.write(
-                &simulation.enterprise_requests,
-                bytemuck::cast_slice(&requests),
-            );
+            simulation.petitions =
+                registry::records::PendingRecord::listed(&simulation.world.device, &records, count);
             simulation
                 .world
                 .device
-                .write(simulation.subsystems.demography.birth_buffer(), &births);
+                .write(&simulation.subsystems.demography.birth_buffer(), &births);
             simulation.snapshot = simulation.observe()?;
             let before = simulation.snapshot.economy.household_cash;
             let plan = registry::RegistryPlan::new(
@@ -313,11 +255,12 @@ pub(crate) mod tests {
         let mut requests = vec![RequestWord::NONE; scenario.actors()];
         let firm = scenario.config().households as usize;
         requests[firm] = RequestWord::new(RequestKind::Expand, 1);
-        simulation.world.device.write(
-            &simulation.enterprise_requests,
-            bytemuck::cast_slice(&requests),
-        );
         let records = registry::records::from_dense(&requests, &vec![0; requests.len()])?;
+        simulation.petitions = registry::records::PendingRecord::listed(
+            &simulation.world.device,
+            &records,
+            requests.len(),
+        );
         let plan = registry::RegistryPlan::new(
             &scenario,
             &simulation.world.metadata,
@@ -347,12 +290,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn partitioned_audits_flag_firm_overflow_across_tiles_on_gpu() -> Result<()> {
+    fn audits_flag_firm_overflow_among_any_number_of_firms_on_gpu() -> Result<()> {
         #[derive(Clone, Copy)]
         enum Population {
             Households,
-            SparseFirms,
-            MultipleFirmTiles,
+            FewFirms,
+            ManyFirms,
         }
         #[derive(Clone, Copy)]
         enum Amounts {
@@ -362,16 +305,16 @@ pub(crate) mod tests {
         let workgroup = 64;
         for population in [
             Population::Households,
-            Population::SparseFirms,
-            Population::MultipleFirmTiles,
+            Population::FewFirms,
+            Population::ManyFirms,
         ] {
             let mut config = Scenario::baseline(4097, 42, Experiment::Baseline)?
                 .config()
                 .clone();
             config.firms = match population {
                 Population::Households => 3,
-                Population::SparseFirms => 7,
-                Population::MultipleFirmTiles => 4097,
+                Population::FewFirms => 7,
+                Population::ManyFirms => 4097,
             };
             let scenario = Scenario::new(config)?;
             let mut simulation = Simulation::new(scenario.clone(), device(workgroup)?)?;
@@ -408,11 +351,6 @@ pub(crate) mod tests {
                 .world
                 .device
                 .tensor(&SpatialIndex::new(&scenario, &initial).words);
-            simulation.subsystems.economy.observation.audit =
-                bad_econ_economy::accounting::audit::AuditBuffers::new(
-                    &simulation.world.device,
-                    &initial.actors,
-                );
             simulation.world.metadata.actors = initial.actors.clone();
             for amounts in [Amounts::Wide, Amounts::Overflow] {
                 if let Amounts::Overflow = amounts {
@@ -426,34 +364,15 @@ pub(crate) mod tests {
                     }
                 }
                 simulation.world.write_state(&initial.values);
-                let poison = match amounts {
-                    Amounts::Wide => u32::MAX,
-                    Amounts::Overflow => 0,
-                };
-                simulation.world.device.write(
-                    &simulation.subsystems.economy.market.work.events,
-                    &vec![
-                        poison;
-                        simulation
-                            .subsystems
-                            .economy
-                            .market
-                            .work
-                            .events
-                            .meta
-                            .num_elements()
-                    ],
-                );
                 let observed = simulation.observe();
                 let control = simulation
                     .world
                     .device
                     .read(&simulation.world.economy.control)?;
                 let faults = match (amounts, population) {
-                    (
-                        Amounts::Overflow,
-                        Population::SparseFirms | Population::MultipleFirmTiles,
-                    ) => FaultFlags::ARITHMETIC_OVERFLOW,
+                    (Amounts::Overflow, Population::FewFirms | Population::ManyFirms) => {
+                        FaultFlags::ARITHMETIC_OVERFLOW
+                    }
                     _ => FaultFlags::empty(),
                 };
                 assert_eq!(FaultFlags::read(&control)?, faults);

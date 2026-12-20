@@ -1,12 +1,11 @@
 use crate::Simulation;
 use bad_econ_compute::{
-    parallel::ScanMode,
     system,
     system::{Config, Group, RowId, Tiling, dispatch},
 };
 use bad_econ_domain::{
-    CommercialAccount, Experiment, FirmSeed, HouseholdSeed, Identity, Market, PerGood, Phase,
-    Population, Position, Row, Scenario, Technique,
+    CommercialAccount, Experiment, FirmSeed, HouseholdSeed, Identity, Market, PerGood, Population,
+    Position, Row, Scenario, Technique,
     commerce::{
         PORTFOLIO_HEADER, PORTFOLIO_SLOTS, PORTFOLIO_WORDS, PREVIOUS_ORDERS, RELATIONSHIP_WORDS,
         SETTLED_ORDERS,
@@ -182,11 +181,7 @@ pub(crate) mod tests {
                     tables: simulation.world.economy.config.commercial_tables(),
                     parameters: EconomyParameters {
                         day: 90,
-                        ..EconomyParameters::new(
-                            ScanMode::new(&device),
-                            Phase::ProvisionPurchase,
-                            Market::Input(Good::Tools).into(),
-                        )
+                        ..EconomyParameters::new(Market::Input(Good::Tools).into())
                     }
                     .launch(),
                     buyer: buyer as u32,
@@ -268,7 +263,7 @@ pub(crate) mod tests {
         let device = bad_econ_compute::testing::device(64)?;
         let mut simulation =
             Simulation::from_state(scenario.clone(), state.clone(), device.clone())?;
-        open_desks(&simulation.world.hosted()?);
+        open_desks(simulation.world.hosted()?);
         let live = simulation.world.economy.config.portfolios.clone();
         let quotes = simulation.world.economy.config.price_table.clone();
         let Row(broker) = scenario.row_of(Identity(9)).unwrap();
@@ -344,13 +339,13 @@ pub(crate) mod tests {
             device.write(&word_slice(history, row + TURNOVER, 2), &[24000, 0]);
             device.write(&word_slice(history, row + REFERRAL_EXPENSE, 2), &[30, 0]);
             device.write(&units, &[60, 0]);
-            open_desks(&simulation.world.hosted()?);
+            open_desks(simulation.world.hosted()?);
             let rate = device.read_range(history, row, 1)?[0];
             assert!((previous..=55).contains(&rate), "{previous} -> {rate}");
             previous = rate;
         }
         assert_eq!(previous, 55);
-        open_desks(&simulation.world.hosted()?);
+        open_desks(simulation.world.hosted()?);
         assert_eq!(device.read_range(history, row, 1)?, [55]);
         assert_eq!(device.read_range(history, row + TURNOVER, 4)?, [0; 4]);
         Ok(())
@@ -418,7 +413,7 @@ pub(crate) mod tests {
         let device = bad_econ_compute::testing::device(64)?;
         let mut simulation = Simulation::from_state(scenario, initial, device.clone())?;
         for _ in 0..14 {
-            open_desks(&simulation.world.hosted()?);
+            open_desks(simulation.world.hosted()?);
         }
         let history = simulation.world.economy.config.portfolios.clone();
         assert_eq!(device.read_range(&history, row + QUIET_DAYS, 1)?, [14]);
@@ -428,7 +423,7 @@ pub(crate) mod tests {
         simulation.world.clock.day = (broker % 7) as u64;
         assert!(desk_units(&simulation, broker)? > 0);
         device.write(&word_slice(&history, row + TURNOVER, 2), &[10000, 0]);
-        open_desks(&simulation.world.hosted()?);
+        open_desks(simulation.world.hosted()?);
         assert_eq!(device.read_range(&history, row + QUIET_DAYS, 1)?, [0]);
         Ok(())
     }

@@ -1,14 +1,9 @@
 use crate::configuration::EconomyConfig;
 use crate::field::LedgerField;
 use crate::host::Books;
+use crate::kinds::KernelActorKind;
 use crate::layout::ActorLayout;
-use crate::parameters::EconomyParameters;
-use bad_econ_compute::storage::{
-    codes::{Code, KernelActorKind},
-    layout::LOW_WORD,
-    tiles::Words,
-    words::*,
-};
+use bad_econ_compute::storage::{codes::Code, layout::LOW_WORD, tiles::Words, words::*};
 use bad_econ_domain::{Field, GoodAccount, codes::StateCode};
 use cubecl::prelude::*;
 
@@ -148,16 +143,6 @@ impl<'a> Ledger<'a> {
         amount: Ticks,
     ) {
         self.increase_at(control, LedgerField::of(self.config, field), actor, amount);
-    }
-
-    pub fn inspect(&self, proposals: &mut Words, parameters: &EconomyParameters, id: u32) {
-        if id < self.config.fields {
-            store(
-                proposals,
-                id,
-                self.value_at(LedgerField::any(self.config, id), parameters.offset),
-            );
-        }
     }
 
     pub fn use_input(

@@ -16,6 +16,7 @@ use syn::{
 enum Over {
     Table(Path),
     Stream(Type),
+    Listed(Type),
     Dispatched,
 }
 
@@ -56,12 +57,15 @@ impl Parse for SystemArguments {
                 "over" => {
                     input.parse::<Token![=]>()?;
                     let ty: Type = input.parse()?;
-                    over = Some(match (argument(&ty, "Stream"), &ty) {
-                        (Some(record), _) => Ok(Over::Stream(record.clone())),
-                        (None, Type::Path(path)) => Ok(Over::Table(path.path.clone())),
+                    let streamed = argument(&ty, "Stream");
+                    let listed = argument(&ty, "Listed");
+                    over = Some(match (streamed, listed, &ty) {
+                        (Some(record), ..) => Ok(Over::Stream(record.clone())),
+                        (None, Some(list), _) => Ok(Over::Listed(list.clone())),
+                        (None, None, Type::Path(path)) => Ok(Over::Table(path.path.clone())),
                         _ => Err(syn::Error::new(
                             ty.span(),
-                            "expected a table or Stream<Record>",
+                            "expected a table, Stream<Record> or Listed<List>",
                         )),
                     }?);
                     Ok(())
@@ -157,7 +161,7 @@ impl Touched {
                 qualified.segments.push(path.segments[0].clone());
                 Self::qualified(qualified)
             }
-            (1, Over::Stream(_) | Over::Dispatched) => Err(syn::Error::new(
+            (1, Over::Stream(_) | Over::Listed(_) | Over::Dispatched) => Err(syn::Error::new(
                 path.span(),
                 "name the table, as in Firm::price",
             )),
@@ -185,6 +189,29 @@ impl Touched {
 
     fn owner_name(&self) -> String {
         path_name(&self.owner)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Learning {
+    Listed,
+    Traced,
+}
+
+impl Learning {
+    fn of(item: &ItemFn) -> Self {
+        let listed = item
+            .attrs
+            .iter()
+            .any(|attribute| attribute.path().is_ident("access"));
+        let opaque = item.sig.inputs.iter().any(|argument| match argument {
+            FnArg::Typed(argument) => matches!(*argument.ty, Type::Reference(_)),
+            FnArg::Receiver(_) => true,
+        });
+        match listed || opaque {
+            true => Self::Listed,
+            false => Self::Traced,
+        }
     }
 }
 
@@ -232,6 +259,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .iter()
         .map(|path| Touched::new(path, &over))
         .collect::<Result<Vec<_>>>()?;
+    let learning = Learning::of(&item);
     let name = &item.sig.ident;
     let visibility = &item.vis;
     let body_name = format_ident!("{name}_body");
@@ -253,7 +281,8 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     };
     let viewing = |ty: &Type, system: Type| {
         let mut ty = ty.clone();
-        if viewed(&ty)
+        if learning == Learning::Listed
+            && viewed(&ty)
             && let Type::Path(path) = &mut ty
             && let Some(segment) = path.path.segments.last_mut()
         {
@@ -303,7 +332,15 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .iter()
         .map(|parameter| &parameter.outer)
         .collect::<Vec<_>>();
-    let grasps = held.iter().map(|parameter| parameter.grasp());
+    let walked: Option<Type> = match &over {
+        Over::Listed(list) => Some(parse_quote!(::bad_econ_core::list::Listed<#list>)),
+        Over::Table(_) | Over::Stream(_) | Over::Dispatched => None,
+    };
+    let walked = walked.iter().collect::<Vec<_>>();
+    let grasps = held
+        .iter()
+        .map(|parameter| parameter.grasp())
+        .collect::<Vec<_>>();
     let read_markers = reads.iter().map(|touched| &touched.marker);
     let write_markers = writes
         .iter()
@@ -319,7 +356,18 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let every = &access.every;
     let faults = &access.faults;
     let indexes = &access.indexes;
-    let emitted = types.iter().filter_map(|ty| argument(ty, "Emit"));
+    let emitted = types
+        .iter()
+        .filter_map(|ty| argument(ty, "Emit"))
+        .collect::<Vec<_>>();
+    let emitting = match emitted.as_slice() {
+        [record] => quote! {
+            impl ::bad_econ_core::stream::Emitting for #name {
+                type Record = #record;
+            }
+        },
+        _ => quote!(),
+    };
     let configs = types
         .iter()
         .filter_map(|ty| argument(ty, "Config"))
@@ -348,6 +396,11 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                 record: <#record as ::bad_econ_core::stream::Record>::NAME,
             }
         },
+        Over::Listed(list) => quote! {
+            ::bad_econ_compute::system::Extent::Listed {
+                list: ::std::any::type_name::<#list>(),
+            }
+        },
         Over::Dispatched => quote!(::bad_econ_compute::system::Extent::Dispatched),
     };
     let lanes = lanes.map_or_else(
@@ -361,6 +414,23 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let form = match form {
         Form::Rows => quote!(::bad_econ_compute::system::Form::Rows),
         Form::Threads => quote!(::bad_econ_compute::system::Form::Threads),
+    };
+    let learned = match learning {
+        Learning::Listed => quote!(declared),
+        Learning::Traced => quote! {
+            ::bad_econ_compute::system::traced(
+                self,
+                declared,
+                [
+                    #(::bad_econ_compute::system::Exposure::of::<#walked>(
+                        ::bad_econ_compute::system::Grasp::Shared,
+                    ),)*
+                    #(::bad_econ_compute::system::Exposure::of::<#owned>(
+                        ::bad_econ_compute::system::Grasp::#grasps,
+                    )),*
+                ],
+            )
+        },
     };
     Ok(quote! {
         #[allow(non_camel_case_types)]
@@ -393,7 +463,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             const FORM: ::bad_econ_compute::system::Form = #form;
 
             fn spec(&self) -> ::bad_econ_compute::system::SystemSpec {
-                ::bad_econ_compute::system::SystemSpec {
+                let declared = ::bad_econ_compute::system::SystemSpec {
                     name: #label,
                     form: Self::FORM,
                     extent: #extent,
@@ -412,24 +482,47 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                         #(<#every as ::bad_econ_core::table::Table>::schema().touches()),*
                     ]
                     .concat(),
-                    writes: vec![#(::bad_econ_compute::system::Touch {
-                        column: <#write_markers as ::bad_econ_core::table::ColumnMarker>::ID,
-                        reach: ::bad_econ_compute::system::Reach::#write_reach,
-                    }),*],
+                    writes: [
+                        vec![#(::bad_econ_compute::system::Touch {
+                            column: <#write_markers as ::bad_econ_core::table::ColumnMarker>::ID,
+                            reach: ::bad_econ_compute::system::Reach::#write_reach,
+                        }),*],
+                        #(<#owned as ::bad_econ_compute::system::SystemParam>::gifts()
+                            .iter()
+                            .map(::bad_econ_compute::system::Gift::touch)
+                            .collect()),*
+                    ]
+                    .concat(),
+                    gifts: [#(<#owned as ::bad_econ_compute::system::SystemParam>::gifts()),*]
+                        .concat(),
+                    past: Vec::new(),
                     faults: vec![#(::bad_econ_core::fault::FaultId::of::<#faults>()),*],
-                    indexes: vec![
-                        #(<#indexes as ::bad_econ_core::index::Index>::id()),*
-                    ],
+                    indexes: [
+                        vec![#(<#indexes as ::bad_econ_core::index::Index>::id()),*],
+                        #(<#owned as ::bad_econ_compute::system::SystemParam>::indexes()),*
+                    ]
+                    .concat(),
+                    surveys: [#(<#owned as ::bad_econ_compute::system::SystemParam>::surveys()),*]
+                        .concat(),
                     emits: vec![#(<#emitted as ::bad_econ_core::stream::Record>::NAME),*],
                     looks: [#(<#owned as ::bad_econ_compute::system::SystemParam>::looks()),*].concat(),
                     tables: [#(<#owned as ::bad_econ_compute::system::SystemParam>::TABLES),*]
                         .concat(),
-                    tallies: [#(<#owned as ::bad_econ_compute::system::SystemParam>::tallies()),*]
-                        .concat(),
-                    configs: vec![#(::bad_econ_compute::system::ConfigId::of::<#configs>()),*],
+                    opened: Vec::new(),
+                    tallies: [
+                        #(<#walked as ::bad_econ_compute::system::SystemParam>::tallies(),)*
+                        #(<#owned as ::bad_econ_compute::system::SystemParam>::tallies()),*
+                    ]
+                    .concat(),
+                    configs: [
+                        vec![#(::bad_econ_compute::system::ConfigId::of::<#configs>()),*],
+                        #(<#owned as ::bad_econ_compute::system::SystemParam>::configs()),*
+                    ]
+                    .concat(),
                     resources: [#(<#owned as ::bad_econ_compute::system::SystemParam>::resources()),*]
                         .concat(),
-                }
+                };
+                #learned
             }
 
             fn expand(&self, unit: &::bad_econ_compute::system::Unit<'_>) {
@@ -438,5 +531,6 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         }
 
         #launched
+        #emitting
     })
 }

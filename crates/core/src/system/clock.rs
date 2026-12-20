@@ -1,4 +1,4 @@
-use super::{SystemParam, Unit};
+use super::{StandIn, StandIns, SystemParam, Unit};
 use crate::table::{At, Extents, Key};
 use cubecl::prelude::*;
 
@@ -20,6 +20,22 @@ pub struct ClockInput {
     pub seed_high: u32,
     #[cube(comptime)]
     pub extents: Extents,
+}
+
+impl ClockInput {
+    pub fn stand_ins() -> StandIns {
+        StandIns::Known(vec![StandIn::new::<Self>(
+            "",
+            ClockInputCompilationArg {
+                day: Default::default(),
+                phase: Default::default(),
+                round: Default::default(),
+                seed_low: Default::default(),
+                seed_high: Default::default(),
+                extents: Extents::assumed(),
+            },
+        )])
+    }
 }
 
 impl ClockInputLaunch {
@@ -67,6 +83,10 @@ impl Clock {
 }
 
 impl SystemParam for Clock {
+    fn stand_ins() -> StandIns {
+        ClockInput::stand_ins()
+    }
+
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         Clock::__expand_over(unit.scope, &unit.arguments.read::<ClockInput>(""))
     }

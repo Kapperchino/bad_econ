@@ -1,5 +1,8 @@
 use super::*;
-use bad_econ_compute::{system, system::Tiling};
+use bad_econ_compute::{
+    system,
+    system::{Members, Tiling},
+};
 use bad_econ_economy::market::purses;
 use bad_econ_economy::market::search::quotes::{
     FirmQuotes, QUOTE_MASK_WORDS, QuotePair, QuoteSamples,
@@ -182,11 +185,10 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     assert!(state.actors.len() >= 3 * firms.len());
     let reference = device.empty(2 * firms.len());
     for good in [Good::Coal, Good::LuxuryClothes] {
-        let parameters = simulation.markets_ref().context().first_round_parameters(
-            Phase::ProvisionPurchase,
-            Market::Consumer(good),
-            state.actors.len(),
-        )?;
+        let parameters = simulation
+            .markets_ref()
+            .context()
+            .first_round_parameters(Phase::ProvisionPurchase, Market::Consumer(good))?;
         for stock in [100_000, 0] {
             for &firm in &firms {
                 for output in [good, Good::Wood] {
@@ -304,11 +306,10 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
         words[layout.segment(SpatialSegment::Firms) + layout.cells()] = firms as u32;
         assert!((QuotePair::WORDS + QUOTE_MASK_WORDS as usize) * firms <= layout.segment_words());
         for good in [Good::Coal, Good::LuxuryClothes] {
-            let parameters = simulation.markets_ref().context().first_round_parameters(
-                Phase::ProvisionPurchase,
-                Market::Consumer(good),
-                count,
-            )?;
+            let parameters = simulation
+                .markets_ref()
+                .context()
+                .first_round_parameters(Phase::ProvisionPurchase, Market::Consumer(good))?;
             let market = parameters.market;
             for member in 0..firms {
                 words[member * 2] = u32::from((member + 1) % stride == 0);

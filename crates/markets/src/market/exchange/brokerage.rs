@@ -1,42 +1,38 @@
 use super::{
-    desks::{BrokerLabor, commission_rate},
+    desks::{Broker, BrokerLabor, commission_rate},
     relationships::{AddressBook, Connection, knows_supplier, portfolio},
     *,
 };
 use crate::{
     configuration::Configuration,
     market::{
-        posting::Postings,
-        purses::{Purse, Purses},
+        posting::Deals,
+        purses::{Budgets, Errand, Errands, spendable},
+        stall::{Booth, Stall},
     },
 };
 use anyhow::Result;
-use bad_econ_compute::{
-    gpu::random::mix,
-    parallel::{
-        Reduction,
-        crew::{Chunk, one_crew},
-        scatter::{ScatterGroups, ScatterSlots},
-    },
-    system::Tiling,
-};
+use bad_econ_compute::gpu::random::mix;
 use bad_econ_core::{
+    list::{List, Listed, Listing},
     operator::{
-        self, Fare, Ladder, Level, Places, PriceOrder, Sharing, Stand, Supply, TradeBook,
-        TradeRows, Want, supply, want,
+        self, Fare, Ladder, Left, Level, Places, PriceOrder, Sharing, Stand, Supply, TradeBook,
+        TradeRows, Want,
     },
-    stream::{FieldSpan, RecordLoad, StreamStore},
-};
-use bad_econ_core::{
+    play::Play,
+    stream::StreamStore,
     system,
-    system::{Config, Group, RowId},
+    system::{Config, Group, Res, ResMut, RowId},
+    table::{Ref, Unique},
+    tally::{Columns, Fill, PostEach, Sheet, Sums, Tally},
 };
 use bad_econ_domain::commerce::{EXPECTED_FEES, REQUESTED_ORDERS, REQUESTED_UNITS, TURNOVER};
 use bad_econ_world::{
     commerce::broker_actor,
     host::{Books, Control, EconomyHost},
+    tables::Nation,
+    towns::HomeTowns,
 };
-use burn_wgpu::CubeTensor;
 
 const FEE_LIMIT: u32 = u32::MAX / 2;
 const FEE_BITS: u32 = 16;
@@ -45,54 +41,84 @@ const CASH_SHARE: u32 = 4;
 const INTRODUCTION_ROUNDS: usize = 4;
 const VALUE_SHIFT: u32 = 8;
 
-pub struct Introductions {
-    wants: StreamStore,
+const UNITS: u32 = 0;
+const ORDERS: u32 = 1;
+
+struct Strangers;
+struct Introductions;
+struct Desks;
+struct Services;
+
+impl List for Strangers {
+    type Row = Want;
 }
 
-impl Introductions {
-    pub(crate) fn sought(
-        host: &EconomyHost<'_>,
-        parameters: &EconomyParameters,
-        postings: &Postings<'_>,
-    ) -> Option<Self> {
-        let device = host.device();
-        let config = host.config();
-        let offered = config.commercial_networks == CommercialNetworks::Enabled
-            && brokered(parameters.market)
-            && config.broker_directory.len() > 0;
-        offered.then(|| {
-            let trades = postings.book.trades.capacity;
-            let wants = StreamStore::new::<Want>(device, "introductions", trades, 0);
-            host.dispatch(find_strangers, Tiling::items(trades), {
-                StrangerInputLaunch {
-                    tables: config.commercial_tables(),
-                    towns: config.towns.towns.buffer_arg(),
-                    grid: config.towns.grid().launch(),
-                    buyers: postings.buyers.buffer_arg(),
-                    trades: postings.book.trades.records().buffer_arg(),
-                    trade_count: trades as u32,
-                    first_seller: postings.sellers.first as u32,
-                    flags: wants.flags().buffer_arg(),
-                    records: wants.records().buffer_arg(),
-                    parameters: parameters.launch(),
-                }
-            });
-            Self { wants }
-        })
+impl List for Introductions {
+    type Row = Want;
+}
+
+impl List for Desks {
+    type Row = Supply;
+}
+
+impl List for Services {
+    type Row = operator::Trade;
+}
+
+struct Asked;
+struct Waiting;
+
+impl Sheet for Asked {}
+
+impl Sheet for Waiting {
+    const COLUMNS: usize = 2;
+}
+
+struct Fees;
+struct Orders;
+struct Turnover;
+
+impl Tally for Fees {
+    type By = Broker;
+}
+
+impl Tally for Orders {
+    type By = Broker;
+}
+
+impl Tally for Turnover {
+    type By = Broker;
+}
+
+impl<'a> Booth<'a> {
+    fn brokered(&self) -> bool {
+        let config = self.host.config();
+        config.commercial_networks == CommercialNetworks::Enabled
+            && brokered(self.parameters.market)
+            && config.broker_directory.len() > 0
+    }
+
+    pub fn strangers(
+        booths: &[Self],
+        days: &[Option<Play<'_, EconomyHost<'a>>>],
+    ) -> Vec<Option<StreamStore>> {
+        let offered = || {
+            booths
+                .iter()
+                .zip(days)
+                .map(|(booth, day)| day.as_ref().filter(|_| booth.brokered()))
+        };
+        Play::together(offered().flatten()).run(find_strangers);
+        offered()
+            .map(|day| day.map(|day| day.list::<Strangers>()))
+            .collect()
     }
 }
 
-pub(crate) struct IntroductionStand<'a> {
-    pub market: usize,
-    pub purses: &'a Purses,
-    pub parameters: &'a EconomyParameters,
-    pub postings: Postings<'a>,
-    pub introductions: &'a Introductions,
-}
-
-struct Payment {
-    book: TradeBook,
-    returning: CubeTensor,
+pub struct IntroductionStand<'a> {
+    pub booth: &'a Booth<'a>,
+    pub deals: StreamStore,
+    pub strangers: StreamStore,
 }
 
 fn introductions<'l>(config: &Configuration, levels: &'l [Level]) -> Ladder<'l> {
@@ -110,17 +136,15 @@ fn introductions<'l>(config: &Configuration, levels: &'l [Level]) -> Ladder<'l> 
     }
 }
 
-impl IntroductionStand<'_> {
-    pub(crate) fn settle_together(host: &EconomyHost<'_>, stands: &[Self]) -> Result<()> {
+impl<'a> IntroductionStand<'a> {
+    pub fn settle_together(host: &EconomyHost<'_>, stands: &'a [Self]) -> Result<()> {
         let device = host.device();
-        let requested = device.empty(stands.len().max(1));
-        stands.iter().enumerate().for_each(|(row, stand)| {
-            stand.fund(host);
-            stand.total_requests(host, &requested, row);
-        });
-        let desks = (0..stands.len())
-            .map(|row| stands[row].list_desks(host, &requested, row))
-            .collect::<Vec<_>>();
+        let days = stands.iter().map(Self::day).collect::<Vec<_>>();
+        let asking = Play::together(&days);
+        asking
+            .run_apart(fund_introductions)
+            .run_apart(count_requests)
+            .run_apart(list_desks);
         let levels = [Level {
             places: Places::Stalls {
                 side: host.config().map_size,
@@ -128,550 +152,290 @@ impl IntroductionStand<'_> {
             },
             shortest_trip: 0,
         }];
-        let sought = stands
+        let sought = days
             .iter()
-            .zip(&desks)
-            .map(|(stand, desks)| Stand {
-                wants: &stand.introductions.wants,
+            .map(|day| (day.list::<Introductions>(), day.list::<Desks>()))
+            .collect::<Vec<_>>();
+        let asked = sought
+            .iter()
+            .map(|(wants, desks)| Stand {
+                wants,
                 supplies: vec![desks],
             })
             .collect::<Vec<_>>();
-        let cleared =
-            introductions(host.config(), &levels).clear_together(device, &sought, None)?;
-        let payments = stands
+        let cleared = introductions(host.config(), &levels).clear_together(device, &asked, None)?;
+        let claimed = sought
             .iter()
-            .zip(&desks)
             .zip(&cleared)
-            .map(|((stand, desks), cleared)| {
-                cleared
-                    .by_claim(device, stand.introductions.wants.capacity)
-                    .map(|book| stand.pay(host, desks, book))
-            })
+            .map(|((wants, _), cleared)| cleared.claimed(wants.capacity))
             .collect::<Vec<_>>();
-        let accounts = stands
-            .iter()
-            .zip(&desks)
-            .zip(cleared.iter().zip(&payments))
-            .map(|((stand, desks), (cleared, payment))| DeskAccounts {
-                unserved: stand.unserved(host, &cleared.wants_left(device)),
-                sales: payment.as_ref().map_or_else(
-                    || DeskSales::none(host),
-                    |payment| stand.total_sales(host, desks, payment),
-                ),
-            })
-            .collect::<Vec<_>>();
-        stands
-            .iter()
-            .zip(&desks)
-            .zip(&accounts)
-            .for_each(|((stand, desks), accounts)| stand.post(host, desks, accounts));
+        days.iter().zip(&cleared).for_each(|(day, cleared)| {
+            day.lend::<Left>(cleared.left(device));
+        });
+        asking
+            .hand_over::<Services>(TradeBook::lists(device, &claimed))
+            .run(pay_brokers)
+            .run(count_unserved)
+            .run(post_desks);
         Ok(())
     }
 
-    fn fund(&self, host: &EconomyHost<'_>) {
-        let wants = &self.introductions.wants;
-        host.dispatch(fund_introductions, Tiling::items(wants.capacity), {
-            FundingInputLaunch {
-                purse: self.purses.purse(self.market),
-                buyers: self.postings.buyers.buffer_arg(),
-                trades: self.postings.book.trades.records().buffer_arg(),
-                trade_count: wants.capacity as u32,
-                flags: wants.flags().buffer_arg(),
-                records: wants.records().buffer_arg(),
-            }
+    fn day(&self) -> Play<'_, EconomyHost<'a>> {
+        let day = self.booth.day();
+        day.hand_over::<Deals>(self.deals.clone())
+            .hand_over::<Strangers>(self.strangers.clone());
+        day
+    }
+}
+
+#[system(over = Listed<Deals>)]
+fn find_strangers(
+    id: RowId,
+    books: Books,
+    tables: Res<MarketTables>,
+    towns: Res<HomeTowns>,
+    terms: Config<EconomyParameters>,
+    deals: Listed<Deals>,
+    mut strangers: Listing<Strangers>,
+) {
+    let deal = deals.at(id.row);
+    let buyer = deal.claim;
+    let seller = deal.offer;
+    let home = towns.get().of(&books.actors, buyer);
+    let away = towns.get().of(&books.actors, seller);
+    let between_firms =
+        !books.actors.kind(buyer).is_household() && !books.actors.kind(seller).is_household();
+    if between_firms
+        && home != away
+        && !knows_supplier(&books.config, tables.get(), buyer, seller, &terms.value)
+    {
+        strangers.list(Want {
+            owner: id.row,
+            home,
+            node: 0u32,
+            rank: mix(buyer ^ terms.value.settlement_rotation) >> comptime!(u32::BITS - LOT_BITS),
+            access: 1u32,
+            limit: comptime!(FEE_LIMIT),
+            rate: 0u32,
+            x: books.actors.x(buyer),
+            y: books.actors.y(buyer),
+            amount: deal.amount,
+            budget: zero(),
         });
     }
+}
 
-    fn total_requests(&self, host: &EconomyHost<'_>, requested: &CubeTensor, row: usize) {
-        let wants = &self.introductions.wants;
-        host.dispatch(
-            total_requests,
-            one_crew(),
-            RequestInputLaunch {
-                flags: wants.flags().buffer_arg(),
-                records: wants.records().buffer_arg(),
-                rows: wants.capacity as u32,
-                requested: requested.buffer_arg(),
-                stand: row as u32,
-            },
-        );
-    }
-
-    fn list_desks(
-        &self,
-        host: &EconomyHost<'_>,
-        requested: &CubeTensor,
-        row: usize,
-    ) -> StreamStore {
-        let device = host.device();
-        let config = host.config();
-        let brokers = config.broker_directory.len();
-        let desks = StreamStore::new::<Supply>(device, "desks", brokers, 0);
-        host.dispatch(
-            list_desks,
-            Tiling::items(brokers),
-            DeskInputLaunch {
-                tables: config.commercial_tables(),
-                flags: desks.flags().buffer_arg(),
-                records: desks.records().buffer_arg(),
-                requested: requested.buffer_arg(),
-                stand: row as u32,
-                parameters: self.parameters.launch(),
-            },
-        );
-        desks
-    }
-
-    fn post(&self, host: &EconomyHost<'_>, desks: &StreamStore, accounts: &DeskAccounts) {
-        let config = host.config();
-        host.dispatch(
-            post_desks,
-            Tiling::items(config.broker_directory.len()),
-            AccountInputLaunch {
-                tables: config.commercial_tables(),
-                desks: desks.records().buffer_arg(),
-                unserved: accounts.unserved.buffer_arg(),
-                fees: accounts.sales.fees.buffer_arg(),
-                orders: accounts.sales.orders.buffer_arg(),
-                values: accounts.sales.values.buffer_arg(),
-                parameters: self.parameters.launch(),
-            },
-        );
-    }
-
-    fn unserved(&self, host: &EconomyHost<'_>, left: &CubeTensor) -> CubeTensor {
-        let device = host.device();
-        let rows = self.introductions.wants.capacity;
-        let groups = ScatterGroups::new(device, rows, 1);
-        host.dispatch(count_unserved, Tiling::items(rows), {
-            UnservedInputLaunch {
-                left: left.buffer_arg(),
-                rows: rows as u32,
-                totals: groups.buffer.buffer_arg(),
-            }
-        });
-        groups.sums(device)
-    }
-
-    fn pay(&self, host: &EconomyHost<'_>, desks: &StreamStore, book: TradeBook) -> Payment {
-        let device = host.device();
-        let postings = &self.postings;
-        let rows = book.trades.capacity;
-        let returning = device.empty(rows);
-        host.dispatch(
-            pay_brokers,
-            Tiling::items(rows),
-            PaymentInputLaunch {
-                tables: host.config().commercial_tables(),
-                buyers: postings.buyers.buffer_arg(),
-                trades: postings.book.trades.records().buffer_arg(),
-                trade_count: postings.book.trades.capacity as u32,
-                first_seller: postings.sellers.first as u32,
-                services: book.trades.records().buffer_arg(),
-                service_count: rows as u32,
-                desks: desks.records().buffer_arg(),
-                returning: returning.buffer_arg(),
-                parameters: self.parameters.launch(),
-            },
-        );
-        Payment { book, returning }
-    }
-
-    fn total_sales(
-        &self,
-        host: &EconomyHost<'_>,
-        desks: &StreamStore,
-        payment: &Payment,
-    ) -> DeskSales {
-        let device = host.device();
-        let postings = &self.postings;
-        let brokers = host.config().broker_directory.len();
-        let rows = payment.book.trades.capacity;
-        let [fees, orders, values] = [(); 3].map(|()| ScatterGroups::new(device, rows, brokers));
-        host.dispatch(total_services, Tiling::items(rows), {
-            ServiceInputLaunch {
-                trades: postings.book.trades.records().buffer_arg(),
-                trade_count: postings.book.trades.capacity as u32,
-                first_seller: postings.sellers.first as u32,
-                services: payment.book.trades.records().buffer_arg(),
-                service_count: rows as u32,
-                desks: desks.records().buffer_arg(),
-                returning: payment.returning.buffer_arg(),
-                fees: fees.buffer.buffer_arg(),
-                orders: orders.buffer.buffer_arg(),
-                values: values.buffer.buffer_arg(),
-                parameters: self.parameters.launch(),
-            }
-        });
-        DeskSales {
-            fees: fees.sums(device),
-            orders: orders.sums(device),
-            values: values.sums(device),
-        }
+#[system(over = Listed<Strangers>)]
+fn fund_introductions(
+    id: RowId,
+    books: Books,
+    budgets: Budgets,
+    stall: Stall,
+    deals: Listed<Deals>,
+    strangers: Listed<Strangers>,
+    mut introductions: Listing<Introductions>,
+    mut asked: Fill<Asked>,
+) {
+    if strangers.holds(id.row) {
+        let mut want = strangers.at(id.row);
+        let deals = deals.trades();
+        let buyer = deals.trade(id.row).claim;
+        let orders = deals.first(buyer + 1) - deals.first(buyer);
+        let cash = Ledger::new(&books.words, &books.config).value(Field::Cash, buyer);
+        let cash = spendable(&stall, &budgets, buyer, cash);
+        want.budget = divide(cash, orders * comptime!(CASH_SHARE));
+        asked.fill(0u32, ticks(want.amount.extract(LOW_WORD), 0));
+        introductions.list(want);
     }
 }
 
-struct DeskAccounts {
-    unserved: CubeTensor,
-    sales: DeskSales,
-}
-
-struct DeskSales {
-    fees: CubeTensor,
-    orders: CubeTensor,
-    values: CubeTensor,
-}
-
-impl DeskSales {
-    fn none(host: &EconomyHost<'_>) -> Self {
-        let brokers = host.config().broker_directory.len();
-        let [fees, orders, values] = [(); 3].map(|()| ScatterGroups::none(host.device(), brokers));
-        Self {
-            fees,
-            orders,
-            values,
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct StrangerInput {
-    tables: MarketTables,
-    towns: Words,
-    grid: SpatialGrid,
-    buyers: Words,
-    trades: Words,
-    trade_count: u32,
-    first_seller: u32,
-    flags: Words,
-    records: Words,
-    parameters: EconomyParameters,
-}
-
-#[system(threads)]
-fn find_strangers(books: Books, mut input: Config<StrangerInput>, members: Members) {
-    let books = books.timed_by(&mut input.value.parameters);
-    let config = &books.config;
-    let row = members.item;
-    if row < input.value.trade_count {
-        let trade = TradeRows::new(&input.value.trades, input.value.trade_count).trade(row);
-        let buyer = input.value.buyers.get(trade.claim);
-        let seller = input.value.first_seller + trade.offer;
-        let x = books.actors.x(buyer);
-        let y = books.actors.y(buyer);
-        let home = input.value.towns.get(input.value.grid.cell_at(x, y));
-        let away = input.value.towns.get(
-            input
-                .value
-                .grid
-                .cell_at(books.actors.x(seller), books.actors.y(seller)),
-        );
-        let mut stranger = false;
-        let between_firms =
-            !books.actors.kind(buyer).is_household() && !books.actors.kind(seller).is_household();
-        if between_firms && home != away {
-            stranger = !knows_supplier(
-                config,
-                &input.value.tables,
-                buyer,
-                seller,
-                &input.value.parameters,
-            );
-        }
-        input.value.flags.set(row, u32::cast_from(stranger));
-        if stranger {
-            Want::store(
-                &mut input.value.records,
-                input.value.trade_count,
-                row,
-                Want {
-                    owner: row,
-                    home,
-                    node: 0u32,
-                    rank: mix(buyer ^ input.value.parameters.settlement_rotation)
-                        >> comptime!(u32::BITS - LOT_BITS),
-                    access: 1u32,
-                    limit: comptime!(FEE_LIMIT),
-                    rate: 0u32,
-                    x,
-                    y,
-                    amount: trade.amount,
-                    budget: zero(),
-                },
-            );
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct RequestInput {
-    flags: Words,
-    records: Words,
-    rows: u32,
-    requested: Words,
-    stand: u32,
-}
-
-#[system(threads)]
-fn total_requests(mut input: Config<RequestInput>, members: Members) {
-    let chunk = Chunk::of(input.value.rows, &members);
-    let mut units = 0u32;
-    for row in chunk.start..chunk.end {
-        if input.value.flags.get(row) != 0 {
-            let want = Want::load(&input.value.records, input.value.rows, row);
-            units += want.amount.extract(LOW_WORD);
-        }
-    }
-    let units = parallel::reduce::<u32>(units, comptime!(Reduction::Sum), &members);
-    if members.unit == 0 {
-        input.value.requested.set(input.value.stand, units);
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct FundingInput {
-    purse: Purse,
-    buyers: Words,
-    trades: Words,
-    trade_count: u32,
-    flags: Words,
-    records: Words,
-}
-
-#[system(threads)]
-fn fund_introductions(books: Books, mut input: Config<FundingInput>, members: Members) {
-    let row = members.item;
-    if row < input.value.trade_count && input.value.flags.get(row) != 0 {
-        let trades = TradeRows::new(&input.value.trades, input.value.trade_count);
-        let claim = trades.trade(row).claim;
-        let orders = trades.first(claim + 1) - trades.first(claim);
-        let buyer = input.value.buyers.get(claim);
-        let cash = EconomyView::of(&books).ledger.value(Field::Cash, buyer);
-        let cash = input.value.purse.spendable(buyer, cash);
-        input.value.records.set_amount(
-            comptime!(FieldSpan::of::<want::budget>().start) * input.value.trade_count
-                + row * comptime!(TICK_WORDS as u32),
-            divide(cash, orders * comptime!(CASH_SHARE)),
-        );
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct DeskInput {
-    tables: MarketTables,
-    flags: Words,
-    records: Words,
-    requested: Words,
-    stand: u32,
-    parameters: EconomyParameters,
+#[system(over = Nation)]
+fn count_requests(errands: Errands, stall: Stall, asked: Columns<Asked>) {
+    let mut errand = errands.claim(Unique::<Errand>::assume(Ref::<Errand>::new(stall.errand)));
+    errand.set_requested(asked.total(0u32).extract(LOW_WORD));
 }
 
 #[cube]
-impl DeskInput {
-    fn share(&self, units: u32) -> u32 {
-        let mut all = 0u64;
-        for stand in 0..self.requested.len() {
-            all += u64::cast_from(self.requested.get(stand));
-        }
-        let own = u64::cast_from(self.requested.get(self.stand));
-        u32::cast_from(u64::cast_from(units) * own / max(all, 1u64))
+fn requested_share(errands: &Errands, errand: u32, units: u32) -> u32 {
+    let mut all = 0u64;
+    for other in 0..errands.count() {
+        all += u64::cast_from(errands.at(Ref::<Errand>::new(other)).requested());
     }
-}
-
-#[system(threads)]
-fn list_desks(books: Books, mut input: Config<DeskInput>, members: Members) {
-    let books = books.timed_by(&mut input.value.parameters);
-    let config = &books.config;
-    let slot = members.item;
-    if slot < config.brokers {
-        let tables = &input.value.tables;
-        let broker = broker_actor(tables, slot);
-        let economy = EconomyView::of(&books);
-        let good = input.value.parameters.traded_good();
-        let labor = BrokerLabor::of(tables, &economy.ledger, broker);
-        let units = labor.units(config, tables, broker, input.value.parameters.day);
-        let units = input.value.share(units);
-        let posted = pricing::posted_price(&economy, broker, good);
-        let price = select(posted > 0, posted, tables.opening_price(good - 1));
-        let rate = commission_rate(config, tables, broker);
-        let fee = max(price * rate / comptime!(POLICY_SCALE), 1);
-        let serving = pricing::distributor(&economy.ledger, broker)
-            && economy
-                .ledger
-                .code::<EnterpriseState>(broker)
-                .is(EnterpriseState::Operating)
-            && units > 0;
-        input.value.flags.set(slot, u32::cast_from(serving));
-        Supply::store(
-            &mut input.value.records,
-            config.brokers,
-            slot,
-            Supply {
-                owner: slot,
-                kind: 0u32,
-                home: 0u32,
-                node: 0u32,
-                rank: min(fee, comptime!((1u32 << FEE_BITS) - 1)) << comptime!(LOT_BITS)
-                    | mix(broker ^ input.value.parameters.settlement_rotation)
-                        >> comptime!(u32::BITS - LOT_BITS),
-                price: fee,
-                x: books.actors.x(broker),
-                y: books.actors.y(broker),
-                amount: ticks(units, 0),
-            },
-        );
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct UnservedInput {
-    left: Words,
-    rows: u32,
-    totals: Words,
-}
-
-#[system(threads)]
-fn count_unserved(mut input: Config<UnservedInput>, members: Members) {
-    let row = members.item;
-    if row < input.value.rows {
-        let units = input
-            .value
-            .left
-            .amount(row * comptime!(TICK_WORDS as u32))
-            .extract(LOW_WORD);
-        ScatterSlots::new(input.value.rows).store(
-            &mut input.value.totals,
-            row,
-            0u32,
-            units,
-            u32::cast_from(units > 0),
-        );
-    }
+    let own = u64::cast_from(errands.at(Ref::<Errand>::new(errand)).requested());
+    u32::cast_from(u64::cast_from(units) * own / max(all, 1u64))
 }
 
 #[cube]
-fn desk_fee(desks: &Words, brokers: u32, slot: u32) -> u32 {
-    desks.get(comptime!(FieldSpan::of::<supply::price>().start) * brokers + slot)
+fn desk_fee(economy: &EconomyView<'_>, tables: &MarketTables, broker: u32, good: u32) -> u32 {
+    let posted = pricing::posted_price(economy, broker, good);
+    let price = select(posted > 0, posted, tables.opening_price(good - 1));
+    let rate = commission_rate(economy.ledger.config, tables, broker);
+    max(price * rate / comptime!(POLICY_SCALE), 1)
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct PaymentInput {
-    tables: MarketTables,
-    buyers: Words,
-    trades: Words,
-    trade_count: u32,
-    first_seller: u32,
-    services: Words,
-    service_count: u32,
-    desks: Words,
-    returning: Words,
-    parameters: EconomyParameters,
+#[system(over = Broker)]
+fn list_desks(
+    id: RowId,
+    books: Books,
+    tables: Res<MarketTables>,
+    errands: Errands,
+    stall: Stall,
+    terms: Config<EconomyParameters>,
+    mut desks: Listing<Desks>,
+) {
+    let tables = tables.get();
+    let broker = broker_actor(tables, id.row);
+    let economy = EconomyView::of(&books);
+    let labor = BrokerLabor::of(tables, &economy.ledger, broker);
+    let units = requested_share(
+        &errands,
+        stall.errand,
+        labor.units(&books.config, tables, broker, terms.value.day),
+    );
+    if pricing::distributor(&economy.ledger, broker)
+        && economy
+            .ledger
+            .code::<EnterpriseState>(broker)
+            .is(EnterpriseState::Operating)
+        && units > 0
+    {
+        let fee = desk_fee(&economy, tables, broker, terms.value.traded_good());
+        desks.list(Supply {
+            owner: id.row,
+            kind: 0u32,
+            home: 0u32,
+            node: 0u32,
+            rank: min(fee, comptime!((1u32 << FEE_BITS) - 1)) << comptime!(LOT_BITS)
+                | mix(broker ^ terms.value.settlement_rotation) >> comptime!(u32::BITS - LOT_BITS),
+            price: fee,
+            x: books.actors.x(broker),
+            y: books.actors.y(broker),
+            amount: ticks(units, 0),
+        });
+    }
+}
+
+#[system(over = Listed<Introductions>)]
+fn count_unserved(id: RowId, left: Res<Left>, mut waiting: Fill<Waiting>) {
+    let units = left.get().amount(id.row).extract(LOW_WORD);
+    if units > 0 {
+        waiting.fill(UNITS, ticks(units, 0));
+        waiting.fill(ORDERS, ticks(1u32, 0));
+    }
+}
+
+#[derive(CubeType)]
+struct Served {
+    services: TradeRows,
+    deals: TradeRows,
 }
 
 #[cube]
-impl PaymentInput {
-    fn service(&self, row: u32) -> operator::Trade {
-        TradeRows::new(&self.services, self.service_count).trade(row)
-    }
-
-    fn trade(&self, service: &operator::Trade) -> operator::Trade {
-        TradeRows::new(&self.trades, self.trade_count).trade(service.claim)
-    }
-
-    fn claim(&self, row: u32) -> u32 {
-        self.trade(&self.service(row)).claim
+impl Served {
+    fn deal(&self, row: u32) -> operator::Trade {
+        self.deals.trade(self.services.trade(row).claim)
     }
 
     fn leads(&self, row: u32) -> bool {
-        let mut leads = row < self.service_count;
-        if leads && row > 0 {
-            leads = self.claim(row - 1) != self.claim(row);
+        let mut leads = true;
+        if row > 0 {
+            leads = self.deal(row - 1).claim != self.deal(row).claim;
         }
         leads
     }
 
-    fn holds(&self, row: u32, claim: u32) -> bool {
+    fn holds(&self, row: u32, rows: u32, buyer: u32) -> bool {
         let mut holds = false;
-        if row < self.service_count {
-            holds = self.claim(row) == claim;
+        if row < rows {
+            holds = self.deal(row).claim == buyer;
         }
         holds
     }
 }
 
-#[system(threads, lanes = Search)]
+#[system(over = Listed<Services>, lanes = Search)]
 fn pay_brokers(
+    id: RowId,
     mut books: Books,
     mut control: Control,
-    mut input: Config<PaymentInput>,
-    id: RowId,
+    mut tables: ResMut<MarketTables>,
+    terms: Config<EconomyParameters>,
+    deals: Listed<Deals>,
+    services: Listed<Services>,
+    desks: Listed<Desks>,
+    mut fees: PostEach<Fees, Services>,
+    mut orders: PostEach<Orders, Services>,
+    mut turnover: PostEach<Turnover, Services>,
     group: Group,
 ) {
-    let books = books.timed_by(&mut input.value.parameters);
     let config = &books.config;
-    let mut row = id.row;
+    let rows = services.capacity();
+    let served = Served {
+        services: services.trades(),
+        deals: deals.trades(),
+    };
     let speaks = group.leader();
-    if input.value.leads(row) {
-        let good = input.value.parameters.traded_good();
-        let day = input.value.parameters.day;
-        let claim = input.value.claim(row);
-        let buyer = input.value.buyers.get(claim);
+    if served.leads(id.row) {
+        let good = terms.value.traded_good();
+        let buyer = served.deal(id.row).claim;
         let mut economy = EconomyView::of(&books);
-        let mut contacts = AddressBook::open(config, &input.value.tables, buyer, day, &group);
-        let mut fees = zero();
+        let mut contacts = AddressBook::open(config, &tables.value, buyer, terms.value.day, &group);
+        let mut row = id.row;
+        let mut owed = zero();
         let mut units = zero();
-        let mut served = zero();
+        let mut volume = zero();
         let mut value = zero();
-        let mut paying = true;
-        while paying {
-            let service = input.value.service(row);
-            let trade = input.value.trade(&service);
-            let ask = pricing::posted_price(&economy, input.value.first_seller + trade.offer, good);
-            served = plus(served, service.amount).value;
+        while served.holds(row, rows, buyer) {
+            let service = served.services.trade(row);
+            let ask = pricing::posted_price(&economy, served.deal(row).offer, good);
+            volume = plus(volume, service.amount).value;
             value = plus(value, times(service.amount, ask).value).value;
-            paying = input.value.holds(row + 1, claim);
-            let mut parting = !paying;
+            let mut parting = !served.holds(row + 1, rows, buyer);
             if !parting {
-                parting = input.value.service(row + 1).offer != service.offer;
+                parting = served.services.trade(row + 1).offer != service.offer;
             }
             let mut repeat = false;
             if parting {
-                let broker = broker_actor(&input.value.tables, service.offer);
+                let broker = broker_actor(&tables.value, service.offer);
                 repeat = contacts.record(
                     config,
-                    &mut input.value.tables,
+                    &mut tables.value,
                     &Trade {
                         buyer,
                         peer: broker,
-                        quantity: served,
+                        quantity: volume,
                         value,
                     },
                     Connection::code(good, comptime!(Connection::Broker)),
                 );
-                served = zero();
+                volume = zero();
                 value = zero();
             }
+            let fee = desks.at(service.offer).price;
             if speaks {
-                input.value.returning.set(row, u32::cast_from(repeat));
+                let quantity = service.amount.extract(LOW_WORD);
+                let worth = native(times32(quantity, ask)) >> comptime!(VALUE_SHIFT as u64);
+                fees.post(row, service.offer, quantity, quantity * fee);
+                orders.post(row, service.offer, 1u32, u32::cast_from(repeat));
+                turnover.post(row, service.offer, u32::cast_from(worth), 0u32);
             }
-            let fee = desk_fee(&input.value.desks, config.brokers, service.offer);
-            fees = plus(fees, times(service.amount, fee).value).record(&mut control.words);
+            owed = plus(owed, times(service.amount, fee).value).record(&mut control.words);
             units = plus(units, service.amount).value;
             row += 1;
         }
-        if speaks && !equal(fees, zero()) {
+        if speaks && !equal(owed, zero()) {
             let cash = economy.ledger.value(Field::Cash, buyer);
-            if lt(cash, fees) {
+            if lt(cash, owed) {
                 KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS))
                     .record(&mut control.words);
             }
-            economy.ledger.set(Field::Cash, buyer, positive(cash, fees));
+            economy.ledger.set(Field::Cash, buyer, positive(cash, owed));
             charge_inputs(
                 &mut economy,
                 &mut control.words,
                 buyer,
                 good,
-                u32::cast_from(native(fees) / max(native(units), 1u64)),
+                u32::cast_from(native(owed) / max(native(units), 1u64)),
             );
         }
     }
@@ -708,140 +472,82 @@ fn charge_inputs(
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct ServiceInput {
-    trades: Words,
-    trade_count: u32,
-    first_seller: u32,
-    services: Words,
-    service_count: u32,
-    desks: Words,
-    returning: Words,
-    fees: Words,
-    orders: Words,
-    values: Words,
-    parameters: EconomyParameters,
-}
-
-#[system(threads)]
-fn total_services(books: Books, mut input: Config<ServiceInput>, members: Members) {
-    let books = books.timed_by(&mut input.value.parameters);
-    let row = members.item;
-    if row < input.value.service_count {
-        let service = TradeRows::new(&input.value.services, input.value.service_count).trade(row);
-        let trade =
-            TradeRows::new(&input.value.trades, input.value.trade_count).trade(service.claim);
-        let units = service.amount.extract(LOW_WORD);
-        let fee = desk_fee(&input.value.desks, books.config.brokers, service.offer);
-        let ask = pricing::posted_price(
-            &EconomyView::of(&books),
-            input.value.first_seller + trade.offer,
-            input.value.parameters.traded_good(),
-        );
-        let value = native(times32(units, ask)) >> comptime!(VALUE_SHIFT as u64);
-        let slots = ScatterSlots::new(input.value.service_count);
-        slots.store(
-            &mut input.value.fees,
-            row,
-            service.offer,
-            units,
-            units * fee,
-        );
-        let repeat = input.value.returning.get(row);
-        slots.store(&mut input.value.orders, row, service.offer, 1u32, repeat);
-        slots.store(
-            &mut input.value.values,
-            row,
-            service.offer,
-            u32::cast_from(value),
-            0u32,
-        );
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct AccountInput {
-    tables: MarketTables,
-    desks: Words,
-    unserved: Words,
-    fees: Words,
-    orders: Words,
-    values: Words,
-    parameters: EconomyParameters,
-}
-
-#[system(threads)]
+#[system(over = Broker)]
 fn post_desks(
+    id: RowId,
     mut books: Books,
     mut control: Control,
-    mut input: Config<AccountInput>,
-    members: Members,
+    mut tables: ResMut<MarketTables>,
+    terms: Config<EconomyParameters>,
+    fees: Sums<Fees>,
+    orders: Sums<Orders>,
+    turnover: Sums<Turnover>,
+    waiting: Columns<Waiting>,
 ) {
-    let books = books.timed_by(&mut input.value.parameters);
     let config = &books.config;
-    let slot = members.item;
-    if slot < config.brokers {
-        let tables = &mut input.value.tables;
-        let broker = broker_actor(tables, slot);
-        let mut ledger = Ledger::new(&books.words, config);
-        let units = input.value.fees.get(2 * slot);
-        let fees = ticks(input.value.fees.get(2 * slot + 1), 0);
-        let orders = input.value.orders.get(2 * slot);
-        let repeat = input.value.orders.get(2 * slot + 1);
-        let turnover =
-            u64::cast_from(input.value.values.get(2 * slot)) << comptime!(VALUE_SHIFT as u64);
-        let requested_units = units + ceildiv(input.value.unserved.get(0u32), config.brokers);
-        let requested_orders = orders + ceildiv(input.value.unserved.get(1u32), config.brokers);
-        let fee = desk_fee(&input.value.desks, config.brokers, slot);
-        if units > 0 {
-            let labor = BrokerLabor::of(tables, &ledger, broker);
-            let admin = labor.administration(orders) as u32;
-            let open = ledger.value(Field::RetailOpen, broker);
-            ledger.set(Field::RetailOpen, broker, positive(open, ticks(admin, 0)));
-            ledger.increase_at(
-                &mut control.words,
-                LedgerField::commercial(config, comptime!(CommercialAccount::BrokerageUnits)),
-                broker,
-                ticks(units, 0),
-            );
-            ledger.increase(&mut control.words, Field::Cash, broker, fees);
-            ledger.increase(&mut control.words, Field::BusinessRevenue, broker, fees);
-            ledger.increase_at(
-                &mut control.words,
-                LedgerField::commercial(config, comptime!(CommercialAccount::Commission)),
-                broker,
-                fees,
-            );
-        }
-        let at = portfolio(config, broker);
-        let history = &mut tables.commercial_mut().portfolios;
-        history[at + comptime!(SETTLED_ORDERS)] += orders;
-        history[at + comptime!(REPEAT_ORDERS)] += repeat;
-        add_pair(
-            history,
-            at,
-            comptime!(TURNOVER),
-            ticks(turnover as u32, (turnover >> 32) as u32),
+    let slot = id.row;
+    let tables = &mut tables.value;
+    let broker = broker_actor(tables, slot);
+    let economy = EconomyView::of(&books);
+    let fee = desk_fee(&economy, tables, broker, terms.value.traded_good());
+    let mut ledger = economy.ledger;
+    let units = fees.first(slot);
+    let earned = ticks(fees.second(slot), 0);
+    let settled = orders.first(slot);
+    let repeat = orders.second(slot);
+    let turnover = u64::cast_from(turnover.first(slot)) << comptime!(VALUE_SHIFT as u64);
+    let unserved_units = waiting.total(UNITS).extract(LOW_WORD);
+    let unserved_orders = waiting.total(ORDERS).extract(LOW_WORD);
+    let requested_units = units + ceildiv(unserved_units, config.brokers);
+    let requested_orders = settled + ceildiv(unserved_orders, config.brokers);
+    if units > 0 {
+        let labor = BrokerLabor::of(tables, &ledger, broker);
+        let admin = labor.administration(settled) as u32;
+        let open = ledger.value(Field::RetailOpen, broker);
+        ledger.set(Field::RetailOpen, broker, positive(open, ticks(admin, 0)));
+        ledger.increase_at(
+            &mut control.words,
+            LedgerField::commercial(config, comptime!(CommercialAccount::BrokerageUnits)),
+            broker,
+            ticks(units, 0),
         );
-        add_pair(
-            history,
-            at,
-            comptime!(REQUESTED_UNITS),
-            ticks(requested_units, 0),
-        );
-        add_pair(
-            history,
-            at,
-            comptime!(REQUESTED_ORDERS),
-            ticks(requested_orders, 0),
-        );
-        add_pair(
-            history,
-            at,
-            comptime!(EXPECTED_FEES),
-            times32(requested_units, fee),
+        ledger.increase(&mut control.words, Field::Cash, broker, earned);
+        ledger.increase(&mut control.words, Field::BusinessRevenue, broker, earned);
+        ledger.increase_at(
+            &mut control.words,
+            LedgerField::commercial(config, comptime!(CommercialAccount::Commission)),
+            broker,
+            earned,
         );
     }
+    let at = portfolio(config, broker);
+    let history = &mut tables.commercial_mut().portfolios;
+    history[at + comptime!(SETTLED_ORDERS)] += settled;
+    history[at + comptime!(REPEAT_ORDERS)] += repeat;
+    add_pair(
+        history,
+        at,
+        comptime!(TURNOVER),
+        ticks(turnover as u32, (turnover >> 32) as u32),
+    );
+    add_pair(
+        history,
+        at,
+        comptime!(REQUESTED_UNITS),
+        ticks(requested_units, 0),
+    );
+    add_pair(
+        history,
+        at,
+        comptime!(REQUESTED_ORDERS),
+        ticks(requested_orders, 0),
+    );
+    add_pair(
+        history,
+        at,
+        comptime!(EXPECTED_FEES),
+        times32(requested_units, fee),
+    );
 }
 
 #[cube]

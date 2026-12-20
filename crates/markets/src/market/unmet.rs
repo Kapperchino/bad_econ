@@ -1,0 +1,493 @@
+use super::{
+    assignment::{Assignment, BuyerTerms, Buyers, Shelves, Wants},
+    distribution,
+    eligibility::Stock,
+    feedback::{Feedback, StapleRequests},
+    posting::Deals,
+    purses::Budget,
+    stall::{Booth, Seller, Stall, whole},
+};
+use crate::*;
+use bad_econ_compute::{Device, gpu::random::mix};
+use bad_econ_core::{
+    list::{List, Listed, Listing, Packed},
+    operator::{Left, TradeRows},
+    parameters,
+    play::Play,
+    record,
+    stream::StreamStore,
+    system,
+    system::{Config, Res, ResMut, RowId},
+    table,
+    table::Ref,
+    tally::{Pooled, Post, Sums, Tally},
+    world::TableStore,
+};
+use bad_econ_domain::{codes::word_codes, enterprise::FoodAccess};
+use bad_econ_world::host::{Books, Control, EconomyHost};
+
+const COMPARED_SHOPS: u32 = 8;
+const SHELF_WINDOW: u32 = 128;
+const UNOBSERVED: u32 = u32::MAX;
+
+#[record]
+pub struct Display {
+    seller: u32,
+    kind: u32,
+    opened: u32,
+    quote: u32,
+    available: Ticks,
+}
+
+#[record]
+pub struct Trip {
+    access: u32,
+}
+
+struct Displays;
+struct Trips;
+
+impl List for Displays {
+    type Row = Display;
+}
+
+impl List for Trips {
+    type Row = Trip;
+}
+
+#[table]
+pub struct Shortage {
+    good: u32,
+    first_seller: u32,
+    missed: u32,
+    turned_away: u32,
+}
+
+struct ShortageHost {
+    good: u32,
+    first_seller: u32,
+    missed: u32,
+    turned_away: u32,
+}
+
+struct Missed;
+struct TurnedAway;
+
+impl Tally for Missed {
+    type By = Seller;
+}
+
+impl Tally for TurnedAway {
+    type By = Seller;
+}
+
+fn compared_shops(side: Buyers, market: MarketFlag) -> u32 {
+    match (side, market) {
+        (Buyers::Firms, _) | (_, MarketFlag::Household) => SHELF_WINDOW,
+        _ => COMPARED_SHOPS,
+    }
+}
+
+fn staples(side: Buyers, stores: StoreNetwork, market: MarketFlag) -> StapleRequests {
+    match side {
+        Buyers::Shoppers => StapleRequests::of(stores, market),
+        Buyers::Firms => StapleRequests::Unobserved,
+    }
+}
+
+pub struct Shortfall<'a> {
+    pub booth: &'a Booth<'a>,
+    pub assignment: &'a Assignment,
+    pub deals: StreamStore,
+}
+
+impl<'a> Shortfall<'a> {
+    pub fn report(shortfalls: &'a [Self]) {
+        let days = shortfalls.iter().map(Self::day).collect::<Vec<_>>();
+        let reports = || shortfalls.iter().zip(&days);
+        let reporting = Play::together(&days);
+        reporting
+            .run(arrange_displays)
+            .pack::<Displays>()
+            .run(name_unmet);
+        let hungry = reports()
+            .filter(|(shortfall, _)| shortfall.booth.parameters.market == MarketFlag::Household);
+        Play::together(hungry.map(|(_, day)| day)).run(note_food_access);
+        let observed =
+            reports().filter(|(shortfall, _)| shortfall.staples() == StapleRequests::Observed);
+        let refusing = Play::together(observed.map(|(_, day)| day));
+        refusing.run(count_turned_away);
+        match shortfalls {
+            [] => {}
+            [Self { booth, .. }, ..] => {
+                let device = booth.host.device();
+                let missed = reporting.pool::<Missed>(device);
+                let turned_away = refusing.pool::<TurnedAway>(device);
+                let first_seller = Self::first_seller(shortfalls);
+                let host = booth.host.beside([
+                    Seller::rows(device, booth.host.config(), first_seller),
+                    Self::shortages(device, shortfalls, &missed, &turned_away),
+                ]);
+                booth
+                    .reporting(&host)
+                    .tune(Reporting { first_seller })
+                    .hand_over_sums(&missed)
+                    .hand_over_sums(&turned_away)
+                    .run(report_unmet);
+            }
+        }
+    }
+
+    fn first_seller(shortfalls: &[Self]) -> u32 {
+        shortfalls
+            .iter()
+            .map(|shortfall| shortfall.booth.stall.first_seller)
+            .min()
+            .unwrap_or_default()
+    }
+
+    fn shortages(
+        device: &Device,
+        shortfalls: &[Self],
+        missed: &Pooled<Missed>,
+        turned_away: &Pooled<TurnedAway>,
+    ) -> TableStore {
+        let mut turned_away = turned_away.firsts.iter().copied();
+        let shortages = shortfalls
+            .iter()
+            .zip(&missed.firsts)
+            .map(|(shortfall, &missed)| {
+                let Booth {
+                    stall, parameters, ..
+                } = shortfall.booth;
+                ShortageHost {
+                    good: parameters.good,
+                    first_seller: stall.first_seller,
+                    missed,
+                    turned_away: match shortfall.staples() {
+                        StapleRequests::Observed => turned_away.next(),
+                        StapleRequests::Unobserved => None,
+                    }
+                    .unwrap_or(UNOBSERVED),
+                }
+            })
+            .collect::<Vec<_>>();
+        TableStore::filled::<Shortage, ShortageMirror, _>(
+            device,
+            shortages,
+            |shortages, row, shortage| {
+                shortages.set_good(row, shortage.good);
+                shortages.set_first_seller(row, shortage.first_seller);
+                shortages.set_missed(row, shortage.missed);
+                shortages.set_turned_away(row, shortage.turned_away);
+            },
+        )
+    }
+
+    fn staples(&self) -> StapleRequests {
+        staples(
+            self.booth.stall.side,
+            self.booth.host.config().store_network,
+            self.booth.parameters.market,
+        )
+    }
+
+    fn day(&self) -> Play<'_, EconomyHost<'a>> {
+        let device = self.booth.host.device();
+        let day = self
+            .booth
+            .day()
+            .supply::<Left>(self.assignment.cleared.left(device));
+        day.hand_over::<Wants>(self.assignment.wants.clone())
+            .hand_over::<Shelves>(self.assignment.shelves.clone())
+            .hand_over::<Deals>(self.deals.clone());
+        day
+    }
+}
+
+#[system(over = Seller)]
+fn arrange_displays(
+    id: RowId,
+    books: Books,
+    tables: Res<MarketTables>,
+    stall: Stall,
+    terms: Config<EconomyParameters>,
+    shelves: Listed<Shelves>,
+    mut displays: Listing<Displays>,
+) {
+    if shelves.holds(id.row) {
+        let shelf = shelves.at(id.row);
+        let seller = stall.first_seller + id.row;
+        let stock = Stock::new(
+            tables.get(),
+            &EconomyView::of(&books),
+            seller,
+            terms.value.traded_good(),
+        );
+        displays.list(Display {
+            seller,
+            kind: shelf.kind,
+            opened: u32::cast_from(!equal(shelf.amount, zero())),
+            quote: stock.quote,
+            available: select(stock.offered, stock.available, zero()),
+        });
+    }
+}
+
+#[system(over = Listed<Deals>)]
+fn count_turned_away(
+    id: RowId,
+    books: Books,
+    tables: Res<MarketTables>,
+    stall: Stall,
+    terms: Config<EconomyParameters>,
+    wants: Listed<Wants>,
+    deals: Listed<Deals>,
+    mut turned_away: Post<TurnedAway>,
+) {
+    let row = id.row;
+    let deals = deals.trades();
+    let deal = deals.trade(row);
+    let shelf = Stock::new(
+        tables.get(),
+        &EconomyView::of(&books),
+        deal.offer,
+        terms.value.traded_good(),
+    );
+    if !shelf.offered {
+        let mut bought = deal.amount;
+        for earlier in deals.first(deal.claim)..row {
+            bought = plus(bought, deals.trade(earlier).amount).value;
+        }
+        let want = wants.at(deal.claim - stall.first_buyer);
+        let funded = minimum(want.amount, divide(want.budget, max(shelf.quote, 1)));
+        let missed = positive(funded, bought);
+        if !equal(missed, zero()) {
+            turned_away.post(deal.offer - stall.first_seller, whole(missed), 1u32);
+        }
+    }
+}
+
+#[derive(CubeType)]
+struct NamedSeller {
+    seller: u32,
+    shelf: u32,
+    cost: u32,
+    compared: u32,
+    seen_supply: bool,
+}
+
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shelf {
+    Stocked = 0,
+    SoldOut = 1,
+    Empty = 2,
+    Unseen = 3,
+}
+}
+
+#[cube]
+impl NamedSeller {
+    fn unseen() -> NamedSeller {
+        NamedSeller {
+            seller: no_actor(),
+            shelf: Code::<Shelf>::of(Shelf::Unseen).bits(),
+            cost: max_word(),
+            compared: 0u32,
+            seen_supply: false,
+        }
+    }
+
+    fn compare(&mut self, seller: u32, shelf: Code<Shelf>, cost: u32) {
+        if shelf.bits() < self.shelf || (shelf.bits() == self.shelf && cost < self.cost) {
+            self.seller = seller;
+            self.shelf = shelf.bits();
+            self.cost = cost;
+        }
+    }
+
+    fn access(&self) -> Code<FoodAccess> {
+        let stocked = Code::<Shelf>::load(self.shelf).is(Shelf::Stocked);
+        let named = Code::select(
+            stocked,
+            Code::<FoodAccess>::of(FoodAccess::MatchingFailure),
+            Code::<FoodAccess>::of(FoodAccess::MissingSupply),
+        );
+        let unnamed = Code::select(
+            self.seen_supply,
+            Code::<FoodAccess>::of(FoodAccess::Unaffordable),
+            Code::<FoodAccess>::of(FoodAccess::MissingSupply),
+        );
+        Code::select(self.seller != NO_ACTOR, named, unnamed)
+    }
+}
+
+#[cube]
+fn look(
+    display: &Display,
+    economy: &EconomyView<'_>,
+    buying: &BuyerTerms,
+    buyer: u32,
+    purse: Ticks,
+    named: &mut NamedSeller,
+) {
+    let offered = !equal(display.available, zero());
+    let trip = economy.actors.distance(buyer, display.seller);
+    if display.seller != buyer && trip <= economy.ledger.config.search_radius {
+        named.seen_supply = named.seen_supply || offered;
+        let cost =
+            display.quote + ceildiv(trip, economy.ledger.config.shipment_speed) * buying.rate;
+        if display.quote > 0
+            && (buying.access >> display.kind) & 1 == 1
+            && cost <= buying.limit
+            && !lt(purse, ticks(cost, 0))
+        {
+            let sold_out = Code::select(
+                display.opened != 0,
+                Code::<Shelf>::of(Shelf::SoldOut),
+                Code::<Shelf>::of(Shelf::Empty),
+            );
+            let shelf = Code::select(offered, Code::<Shelf>::of(Shelf::Stocked), sold_out);
+            named.compared += display.opened;
+            named.compare(display.seller, shelf, cost);
+        }
+    }
+}
+
+#[cube]
+fn browse(
+    displays: &Packed<Displays>,
+    economy: &EconomyView<'_>,
+    buying: &BuyerTerms,
+    buyer: u32,
+    purse: Ticks,
+    rotation: u32,
+    #[comptime] compared: u32,
+) -> NamedSeller {
+    let mut named = NamedSeller::unseen();
+    let length = displays.count();
+    let start = mix(buyer ^ mix(rotation)) % max(length, 1);
+    let window = min(length, comptime!(SHELF_WINDOW));
+    let mut step = 0u32;
+    while step < window && named.compared < compared {
+        let display = displays.at((start + step) % max(length, 1));
+        look(&display, economy, buying, buyer, purse, &mut named);
+        step += 1;
+    }
+    named
+}
+
+#[cube]
+fn visited(deals: &TradeRows, buyer: u32, seller: u32) -> bool {
+    let mut visited = false;
+    let mut row = deals.first(buyer);
+    while deals.holds(row, buyer) {
+        visited = visited || deals.trade(row).offer == seller;
+        row += 1;
+    }
+    visited
+}
+
+#[system(over = Budget)]
+fn name_unmet(
+    id: RowId,
+    books: Books,
+    mut control: Control,
+    stall: Stall,
+    terms: Config<EconomyParameters>,
+    left: Res<Left>,
+    displays: Packed<Displays>,
+    deals: Listed<Deals>,
+    mut missed: Post<Missed>,
+    mut trips: Listing<Trips>,
+) {
+    let wanted = left.get().amount(id.row);
+    let purse = left.get().budget(id.row);
+    if !equal(wanted, zero()) && !equal(purse, zero()) {
+        let buyer = stall.first_buyer + id.row;
+        let economy = EconomyView::of(&books);
+        let buying = BuyerTerms::new(
+            &economy,
+            &mut control.words,
+            &terms.value,
+            buyer,
+            comptime!(stall.side),
+        );
+        let named = browse(
+            &displays,
+            &economy,
+            &buying,
+            buyer,
+            purse,
+            terms.value.settlement_rotation,
+            comptime!(compared_shops(stall.side, terms.value.market)),
+        );
+        if comptime!(terms.value.market == MarketFlag::Household) {
+            trips.list(Trip {
+                access: named.access().bits(),
+            });
+        }
+        let affordable = minimum(wanted, divide(purse, max(named.cost, 1)));
+        let mut counted = false;
+        if comptime!(
+            staples(stall.side, books.config.store_network, terms.value.market)
+                == StapleRequests::Observed
+        ) {
+            counted = visited(&deals.trades(), buyer, named.seller);
+        }
+        if named.seller != NO_ACTOR && !equal(affordable, zero()) && !counted {
+            missed.post(named.seller - stall.first_seller, whole(affordable), 1u32);
+        }
+    }
+}
+
+#[system(over = Listed<Trips>)]
+fn note_food_access(id: RowId, mut books: Books, stall: Stall, trips: Listed<Trips>) {
+    if trips.holds(id.row) {
+        let buyer = stall.first_buyer + id.row;
+        let access = trips.at(id.row).access;
+        EconomyView::of(&books)
+            .ledger
+            .set_number(Field::FoodAccess, buyer, access);
+    }
+}
+
+#[parameters]
+struct Reporting {
+    first_seller: u32,
+}
+
+#[system(over = Seller)]
+fn report_unmet(
+    id: RowId,
+    mut books: Books,
+    reporting: Reporting,
+    shortages: Shortages,
+    missed: Sums<Missed>,
+    turned_away: Sums<TurnedAway>,
+    mut feedback: ResMut<Feedback>,
+) {
+    let seller = reporting.first_seller + id.row;
+    for row in 0..shortages.count() {
+        let shortage = shortages.at(Ref::<Shortage>::new(row));
+        if seller >= shortage.first_seller() {
+            let shelf = seller - shortage.first_seller();
+            let refused = shortage.turned_away();
+            feedback
+                .value
+                .turn_away(seller, missed.first(shortage.missed() + shelf));
+            if refused != comptime!(UNOBSERVED) {
+                feedback
+                    .value
+                    .turn_away(seller, turned_away.first(refused + shelf));
+            }
+            distribution::record(
+                &mut EconomyView::of(&books),
+                &mut feedback.value.words,
+                shortage.good(),
+                seller,
+            );
+        }
+    }
+}

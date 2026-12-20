@@ -1,33 +1,38 @@
 use crate::{
     buffers::DeviceEconomy,
-    configuration::{Configuration, EconomyConfig},
-    parameters::EconomyParameters,
+    configuration::{Configuration, EconomyConfig, MarketTables, PlanningTables},
+    shape::LedgerShape,
     state::ActorTable,
-    tables::{self, Actor, Firm, LaterActor},
+    tables::{self, Actor, Firm, LaterActor, Nation, RailQuote, RailRegion, RailRoute, Region},
+    towns::HomeTowns,
 };
 use bad_econ_compute::Device;
 use bad_econ_compute::memo::Memo;
 use bad_econ_compute::storage::{
-    flags::{FAULT_WORD, FaultFlags, KernelFaults},
+    flags::{FAULT_KINDS, FAULT_WORD, FaultFlags, KernelFaults},
     layout::TICK_WORDS,
     tiles::Words,
 };
 use bad_econ_compute::system::{
-    AsBufferArg, BoundArgument, Cast, Input, Launched, ProgramHost, ResourceTouch, Sharing, Tiling,
-    View,
+    AsBufferArg, BoundArgument, Cast, ProgramHost, ResourceTouch, Sharing, View,
 };
 use bad_econ_core::{
-    fault::{ArithmeticOverflow, ArithmeticUnderflow, Fault, FaultId, FaultKinds, Faults},
+    fault::{
+        ArithmeticOverflow, ArithmeticUnderflow, DanglingReference, Fault, FaultId, FaultKinds,
+        Faults,
+    },
+    gift::GiftOutOfRange,
+    play::{Play, Theatre},
     policy::PolicyPlan,
     schedule::{StageLaunch, StageTiling},
-    system::{ConfigId, Moment, System, SystemParam, Unit},
-    table::{Extents, Storage, TableName},
+    system::{Moment, System, SystemParam, Unit},
+    table::{Storage, TableName},
     tally::Totals,
-    world::{Derived, HostedShape, Hosting, StreamSet, TableShape, TableStore, World as CoreWorld},
+    world::{HostedShape, Hosting, TableShape, TableStore, World as CoreWorld},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 macro_rules! faults {
     ($($fault:ident),+ $(,)?) => {
@@ -37,17 +42,26 @@ macro_rules! faults {
             impl Fault for $fault {}
         )+
 
+        fn flagged() -> [FaultId; FAULT_KINDS] {
+            [
+                FaultId::of::<ArithmeticOverflow>(),
+                $(FaultId::of::<$fault>()),+
+            ]
+        }
+
         fn fault_kinds() -> FaultKinds {
-            FaultKinds::mapped(
-                FAULT_WORD,
-                [
-                    FaultId::of::<ArithmeticOverflow>(),
-                    $(FaultId::of::<$fault>()),+
-                ],
-            )
+            FaultKinds::mapped(FAULT_WORD, flagged())
             .recording(
                 FaultId::of::<ArithmeticUnderflow>(),
                 FaultId::of::<ArithmeticOverflow>(),
+            )
+            .recording(
+                FaultId::of::<GiftOutOfRange>(),
+                FaultId::of::<ArithmeticOverflow>(),
+            )
+            .recording(
+                FaultId::of::<DanglingReference>(),
+                FaultId::of::<InvalidCoordinate>(),
             )
         }
     };
@@ -58,12 +72,9 @@ faults!(
     TransitUnderflow,
     TransitMismatch,
     UnsettledCommitments,
-    DemandOverflow,
     PayrollMismatch,
     ResearchMismatch,
     PropertyCapacity,
-    ClaimCapacity,
-    StapleObservationCapacity,
 );
 
 #[cube]
@@ -89,12 +100,6 @@ pub struct Books {
 
 #[cube]
 impl Books {
-    pub fn timed_by(self, parameters: &mut EconomyParameters) -> Books {
-        let mut books = self;
-        parameters.refresh(&mut books.config);
-        books
-    }
-
     pub fn firm(&self, row: u32) -> u32 {
         self.config.shape().first_firm + row
     }
@@ -161,6 +166,11 @@ struct HostedLedger {
     later: TableShape,
     actor: TableShape,
     firm: TableShape,
+    nation: TableShape,
+    region: TableShape,
+    rail_region: TableShape,
+    rail_route: TableShape,
+    rail_quote: TableShape,
     shape: HostedShape,
 }
 
@@ -183,13 +193,22 @@ impl HostedLedger {
                 [&actor.layout, &firm.layout],
             ),
             later: TableShape::rows::<LaterActor>(),
+            nation: TableShape::rows::<Nation>(),
+            region: TableShape::rows::<Region>(),
+            rail_region: TableShape::rows::<RailRegion>(),
+            rail_route: TableShape::rows::<RailRoute>(),
+            rail_quote: TableShape::rows::<RailQuote>(),
             actor,
             firm,
         }
     }
 
-    fn shared(extents: ActorExtents) -> Arc<Self> {
+    fn of(shape: LedgerShape) -> Arc<Self> {
         static LEDGERS: Memo<ActorExtents, HostedLedger> = Memo::new();
+        let extents = ActorExtents {
+            ring: shape.ring as u32,
+            fields: shape.fields as u32,
+        };
         LEDGERS.get(extents, || Self::new(extents))
     }
 }
@@ -200,64 +219,68 @@ pub struct EconomyHost<'a> {
     core: CoreWorld,
 }
 
-fn control_shape() -> &'static HostedShape {
-    static SHAPE: OnceLock<HostedShape> = OnceLock::new();
-    SHAPE.get_or_init(|| {
-        HostedShape::new(Extents::default(), PolicyPlan::default(), fault_kinds(), [])
-    })
-}
-
-pub struct ControlHost<'a> {
-    control: &'a CubeTensor,
-    core: CoreWorld,
-}
-
-impl<'a> ControlHost<'a> {
-    pub fn new(device: &Device, control: &'a CubeTensor) -> Self {
-        Self {
-            control,
-            core: CoreWorld::hosted(Hosting {
-                device: device.clone(),
-                moment: Moment::default(),
-                shape: control_shape(),
-                tables: Vec::new(),
-                faults: control.clone(),
-            }),
-        }
+fn ledger_table(
+    state: &CubeTensor,
+    hosted: &TableShape,
+    base: usize,
+    stride: usize,
+    rows: usize,
+) -> TableStore {
+    TableStore {
+        stride,
+        ..TableStore::within(
+            hosted,
+            state.clone(),
+            Storage { owner: Actor::NAME },
+            base,
+            rows,
+        )
     }
+}
 
-    pub fn dispatch<S: Launched>(&self, system: S, tiling: Tiling, input: Input<S>) {
-        self.core.launch_with(
-            &[self.core.instance(system)],
-            &StreamSet::none(&self.core),
-            tiling,
-            vec![
-                BoundArgument::new::<Box<[u32]>>(CONTROL, self.control.buffer_arg()),
-                ConfigId::argument::<S::Input>(input),
-            ],
-        );
+pub struct LedgerTables {
+    pub actors: TableStore,
+    pub firms: TableStore,
+}
+
+impl LedgerTables {
+    pub fn of(state: &CubeTensor, shape: LedgerShape, actors: usize) -> Self {
+        let ledger = HostedLedger::of(shape);
+        Self {
+            actors: ledger_table(state, &ledger.actor, 0, shape.stride, actors),
+            firms: ledger_table(
+                state,
+                &ledger.firm,
+                shape.firm_cells() * TICK_WORDS,
+                shape.firm_rows(),
+                actors - shape.first_firm,
+            ),
+        }
     }
 }
 
 impl<'a> DeviceEconomy<'a> {
     pub fn hosted(self, control: &'a CubeTensor, day: u32) -> EconomyHost<'a> {
         let shape = self.config.shape();
-        let ledger = HostedLedger::shared(ActorExtents {
-            ring: self.config.ring,
-            fields: self.config.fields,
-        });
+        let ledger = HostedLedger::of(shape);
         let actors = self.config.actors as usize;
         let households = self.config.first_firm as usize;
-        let table = |hosted: &TableShape, base, stride, rows| TableStore {
-            schema: hosted.schema.clone(),
-            layout: hosted.layout.clone(),
-            buffer: self.state.clone(),
-            storage: Storage { owner: Actor::NAME },
-            base,
-            stride,
-            rows,
-            derived: Derived::default(),
-        };
+        let rail = &self.config.transport.rail.topology;
+        let books = LedgerTables::of(self.state, shape, actors);
+        let rows = |hosted, rows| ledger_table(self.state, hosted, 0, shape.stride, rows);
+        let standing = [
+            rows(&ledger.later, actors - households),
+            books.actors,
+            books.firms,
+            rows(&ledger.nation, 1),
+            rows(&ledger.region, self.config.regions()),
+            rows(&ledger.rail_region, rail.region_count as usize),
+            rows(&ledger.rail_route, rail.route_rows as usize),
+            rows(
+                &ledger.rail_quote,
+                rail.quote_rows(self.config.ring) as usize,
+            ),
+        ];
         EconomyHost {
             economy: self,
             control,
@@ -268,16 +291,7 @@ impl<'a> DeviceEconomy<'a> {
                     ..Moment::default()
                 },
                 shape: &ledger.shape,
-                tables: vec![
-                    table(&ledger.later, 0, shape.stride, actors - households),
-                    table(&ledger.actor, 0, shape.stride, actors),
-                    table(
-                        &ledger.firm,
-                        shape.firm_cells() * TICK_WORDS,
-                        shape.firm_rows(),
-                        actors - shape.first_firm,
-                    ),
-                ],
+                tables: standing.into_iter().chain(self.config.rolls()).collect(),
                 faults: control.clone(),
             }),
         }
@@ -302,8 +316,21 @@ impl EconomyHost<'_> {
         self
     }
 
+    pub fn beside(&self, tables: impl IntoIterator<Item = TableStore>) -> Self {
+        Self {
+            economy: self.economy,
+            control: self.control,
+            core: self.core.beside(tables),
+        }
+    }
+
     pub fn run<S: System>(&self, system: S) {
-        self.launch(&[self.core.instance(system)], Vec::new());
+        self.launch_stage(StageLaunch {
+            systems: &[self.core.instance(system)],
+            configs: Vec::new(),
+            tiling: StageTiling::Extent,
+            totals: &Totals::default(),
+        });
     }
 
     pub fn economy(&self) -> DeviceEconomy<'_> {
@@ -322,23 +349,6 @@ impl EconomyHost<'_> {
         self.control
     }
 
-    pub fn run_tiled<S: System>(&self, system: S, tiling: Tiling) {
-        self.launch_tiled(system, tiling, None);
-    }
-
-    pub fn dispatch<S: Launched>(&self, system: S, tiling: Tiling, input: Input<S>) {
-        self.launch_tiled(system, tiling, Some(ConfigId::argument::<S::Input>(input)));
-    }
-
-    fn launch_tiled<S: System>(&self, system: S, tiling: Tiling, config: Option<BoundArgument>) {
-        self.core.launch_with(
-            &[self.core.instance(system)],
-            &StreamSet::none(&self.core),
-            tiling,
-            self.shared().chain(config).collect(),
-        );
-    }
-
     fn shared(&self) -> impl Iterator<Item = BoundArgument> {
         [
             BoundArgument::new::<ActorTable>(PROFILE, self.economy.actors.buffer_arg()),
@@ -352,21 +362,92 @@ impl EconomyHost<'_> {
         &self.core
     }
 
-    pub fn launch(
-        &self,
-        instances: &[bad_econ_core::system::SystemInstance],
-        configs: Vec<BoundArgument>,
-    ) {
-        self.launch_stage(StageLaunch {
-            systems: instances,
-            configs,
-            tiling: StageTiling::Extent,
-            totals: &Totals::default(),
-        });
+    pub fn play(&self) -> Play<'_, Self> {
+        Play::new(self)
+            .supply::<MarketTables>(|| self.config().tables())
+            .supply::<PlanningTables>(|| self.config().planning_tables())
+            .supply::<HomeTowns>(|| self.config().towns.homes())
     }
 
-    pub fn launch_stage(&self, launch: StageLaunch<'_>) {
+    pub fn rows<T: TableName>(&self) -> usize {
+        self.core.table(T::NAME).rows
+    }
+}
+
+impl Theatre for EconomyHost<'_> {
+    fn world(&self) -> &CoreWorld {
+        &self.core
+    }
+
+    fn launch_stage(&self, launch: StageLaunch<'_>) {
         let configs = launch.configs.into_iter().chain(self.shared()).collect();
         self.core.launch_stage(StageLaunch { configs, ..launch });
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+mod probing {
+    use super::*;
+    use bad_econ_compute::system::{Input, Launched, Tiling};
+    use bad_econ_core::{
+        system::{ConfigId, SystemInstance},
+        world::StreamSet,
+    };
+
+    impl EconomyHost<'_> {
+        pub fn dispatch<S: Launched>(&self, system: S, tiling: Tiling, input: Input<S>) {
+            self.core.launch_with(
+                &[self.core.instance(system)],
+                &StreamSet::none(&self.core),
+                tiling,
+                self.shared()
+                    .chain([ConfigId::argument::<S::Input>(input)])
+                    .collect(),
+            );
+        }
+
+        pub fn launch(&self, systems: &[SystemInstance]) {
+            self.launch_stage(StageLaunch {
+                systems,
+                configs: Vec::new(),
+                tiling: StageTiling::Extent,
+                totals: &Totals::default(),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_fault_is_reported_under_its_own_name() {
+        let flags = [
+            FaultFlags::ARITHMETIC_OVERFLOW,
+            FaultFlags::INVALID_COORDINATE,
+            FaultFlags::TRANSIT_UNDERFLOW,
+            FaultFlags::TRANSIT_MISMATCH,
+            FaultFlags::UNSETTLED_COMMITMENTS,
+            FaultFlags::PAYROLL_MISMATCH,
+            FaultFlags::RESEARCH_MISMATCH,
+            FaultFlags::PROPERTY_CAPACITY,
+        ];
+        flags.into_iter().zip(flagged()).for_each(|(flag, fault)| {
+            let words = [vec![0; FAULT_WORD], flag.words().to_vec()].concat();
+            assert_eq!(fault_kinds().raised(&words), [fault]);
+            assert_eq!(
+                flag.iter_names().map(|(name, _)| name).collect::<String>(),
+                fault
+                    .name()
+                    .chars()
+                    .enumerate()
+                    .flat_map(|(at, letter)| {
+                        let gap = (at > 0 && letter.is_uppercase()).then_some('_');
+                        gap.into_iter().chain([letter.to_ascii_uppercase()])
+                    })
+                    .collect::<String>()
+            );
+        });
     }
 }

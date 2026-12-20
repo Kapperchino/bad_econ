@@ -1,4 +1,4 @@
-use super::{ConfigId, SystemParam, Unit, config::CONFIG_LABEL};
+use super::{ConfigId, StandIn, StandIns, SystemParam, Unit, config::CONFIG_LABEL};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::fmt;
@@ -17,6 +17,16 @@ impl fmt::Display for ResourceId {
 pub trait Resource: LaunchArg {
     const NAME: &'static str;
     const BINDINGS: usize = 1;
+
+    fn standing() -> Option<Self::CompilationArg> {
+        None
+    }
+}
+
+fn stand_ins<T: Resource>() -> StandIns {
+    T::standing().map_or(StandIns::Unknown, |standing| {
+        StandIns::Known(vec![StandIn::new::<T>(CONFIG_LABEL, standing)])
+    })
 }
 
 pub trait Constant: LaunchArg {}
@@ -100,6 +110,10 @@ impl<T: Resource> SystemParam for Res<T> {
         vec![ResourceTouch::of::<T>(Sharing::Read)]
     }
 
+    fn stand_ins() -> StandIns {
+        stand_ins::<T>()
+    }
+
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         ResExpand {
             value: unit.arguments.read::<T>(CONFIG_LABEL).clone_unchecked(),
@@ -115,6 +129,10 @@ pub struct ResMut<T: Resource> {
 impl<T: Resource> SystemParam for ResMut<T> {
     fn resources() -> Vec<ResourceTouch> {
         vec![ResourceTouch::of::<T>(Sharing::Write)]
+    }
+
+    fn stand_ins() -> StandIns {
+        stand_ins::<T>()
     }
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {

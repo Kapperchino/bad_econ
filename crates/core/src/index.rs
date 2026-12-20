@@ -1,6 +1,6 @@
 use crate::{
     system,
-    system::{SystemParam, Unit},
+    system::{StandIn, StandIns, SystemParam, Unit},
     table::{Column, ColumnMarker, ColumnSpan, Domain, LinksTo, Ref, Unique},
     world::{TableStore, World},
 };
@@ -176,6 +176,21 @@ pub struct IndexInput {
     domain: u32,
 }
 
+impl IndexInput {
+    fn stand_ins(id: IndexId) -> StandIns {
+        StandIns::Known(vec![StandIn::new::<Self>(
+            &id.label(),
+            IndexInputCompilationArg {
+                order: Words::standing(),
+                ranges: Words::standing(),
+                items: Default::default(),
+                region: Default::default(),
+                domain: Default::default(),
+            },
+        )])
+    }
+}
+
 #[derive(CubeType)]
 pub struct Partition<C: 'static> {
     input: IndexInput,
@@ -257,6 +272,14 @@ impl<C: ColumnMarker> Index for SortedBy<C> {
 }
 
 impl<C: ColumnMarker> SystemParam for Partition<C> {
+    fn indexes() -> Vec<IndexId> {
+        vec![Self::id()]
+    }
+
+    fn stand_ins() -> StandIns {
+        IndexInput::stand_ins(Self::id())
+    }
+
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         let input = unit.arguments.read::<IndexInput>(&Self::id().label());
         Partition::<C>::__expand_over(unit.scope, &input)
@@ -264,6 +287,14 @@ impl<C: ColumnMarker> SystemParam for Partition<C> {
 }
 
 impl<C: ColumnMarker> SystemParam for SortedBy<C> {
+    fn indexes() -> Vec<IndexId> {
+        vec![Self::id()]
+    }
+
+    fn stand_ins() -> StandIns {
+        IndexInput::stand_ins(Self::id())
+    }
+
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         let input = unit.arguments.read::<IndexInput>(&Self::id().label());
         SortedBy::<C>::__expand_over(unit.scope, &input)

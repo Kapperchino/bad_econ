@@ -9,7 +9,7 @@ use super::terms::{Fare, PriceOrder, Sharing};
 use super::trades::{Booked, Claimed, TradeBook};
 use crate::{
     Ticks, record,
-    stream::{Counts, FieldSpan, Part, Parts, Record, StreamStore, Strip},
+    stream::{Counts, FieldSpan, Part, Parts, Record, RecordLoad, StreamStore, Strip},
     system,
 };
 use anyhow::{Context, Result};
@@ -17,8 +17,14 @@ use bad_econ_compute::{
     Device,
     gpu::{device::WordRange, sightings::Site, tensor::word_slice},
     parallel::group::KeyGroups,
-    storage::{layout::TICK_WORDS, tiles::Words},
-    system::{AsBufferArg, Binding, Config, Members, Program},
+    storage::{
+        layout::TICK_WORDS,
+        tiles::Words,
+        words::{equal, zero},
+    },
+    system::{
+        AsBufferArg, Binding, Config, FrameArg, Members, Program, Resource, Tiling, dispatch,
+    },
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -498,6 +504,28 @@ impl Cleared {
         self.leftovers.list(device, 2 * self.place + 1)
     }
 
+    pub fn keep_unmet(&self, device: &Device, wants: &StreamStore) {
+        dispatch(
+            device,
+            keep_remainders,
+            Tiling::items(wants.capacity),
+            RemainderInputLaunch {
+                left: self.wants_left(device).buffer_arg(),
+                flags: wants.flags().buffer_arg(),
+                records: wants.records().buffer_arg(),
+                rows: wants.capacity as u32,
+            },
+        );
+    }
+
+    pub fn left(&self, device: &Device) -> impl Fn() -> LeftLaunch + 'static {
+        let [amounts, budgets] = [self.wants_left(device), self.budgets_left(device)];
+        move || LeftLaunch {
+            amounts: amounts.buffer_arg(),
+            budgets: budgets.buffer_arg(),
+        }
+    }
+
     pub fn supplies_left(&self, device: &Device, class: usize) -> CubeTensor {
         self.supplies[class].left(device, FieldSpan::of::<supply::amount>())
     }
@@ -511,6 +539,48 @@ impl Cleared {
             parts: self.trades.iter().collect(),
             claims,
         }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct RemainderInput {
+    left: Words,
+    flags: Words,
+    records: Words,
+    rows: u32,
+}
+
+#[system(threads)]
+fn keep_remainders(input: Config<RemainderInput>, members: Members) {
+    let mut input = input.value;
+    let row = members.item;
+    if row < input.rows && input.flags.get(row) != 0 {
+        let mut want = Want::load(&input.records, input.rows, row);
+        let left = input.left.amount(want.owner * comptime!(TICK_WORDS as u32));
+        want.amount = left;
+        Want::store(&mut input.records, input.rows, row, want);
+        input.flags.set(row, u32::cast_from(!equal(left, zero())));
+    }
+}
+
+#[derive(CubeType, CubeLaunch, FrameArg)]
+pub struct Left {
+    amounts: Words,
+    budgets: Words,
+}
+
+impl Resource for Left {
+    const NAME: &'static str = "left";
+}
+
+#[cube]
+impl Left {
+    pub fn amount(&self, owner: u32) -> Ticks {
+        self.amounts.amount(owner * comptime!(TICK_WORDS as u32))
+    }
+
+    pub fn budget(&self, owner: u32) -> Ticks {
+        self.budgets.amount(owner * comptime!(TICK_WORDS as u32))
     }
 }
 
@@ -1381,7 +1451,7 @@ impl<'a> Ladder<'a> {
         } = shelves;
         let selling = rows.iter().map(|rows| rows.len() - 1).sum::<usize>();
         let mut stalls = 0..selling;
-        let areas = device.empty(1);
+        let areas = device.blank();
         let laid = RefCell::new(Vec::new());
         let fairs = stands
             .iter()
@@ -1599,11 +1669,19 @@ fn arranged(device: &Device, listed: Listed, levels: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use super::super::harvest;
     use super::super::room::Room;
     use super::super::terms::{Trade, TradeHost, Welcome};
     use super::super::testing::raw_stream;
     use super::*;
-    use bad_econ_compute::testing::device;
+    use crate::{
+        list::{List, Listing as Listings},
+        play::Play,
+        system::{Res, RowId},
+        table::TableName,
+        world::{TableStore, World},
+    };
+    use bad_econ_compute::{gpu::profiling::Metering, testing::device};
     use std::collections::BTreeMap;
 
     fn mixed(value: usize, span: usize) -> usize {
@@ -2028,6 +2106,78 @@ mod tests {
         let left = device.read(&cleared.wants_left(&device))?;
         assert!(left.iter().all(|&word| word == 0));
         Ok(())
+    }
+
+    struct Buyer;
+
+    impl TableName for Buyer {
+        const NAME: &'static str = "Buyer";
+    }
+
+    #[record]
+    pub struct Remainder {
+        amount: Ticks,
+        budget: Ticks,
+    }
+
+    struct Remainders;
+
+    impl List for Remainders {
+        type Row = Remainder;
+    }
+
+    #[system(over = Buyer)]
+    fn note_left(id: RowId, left: Res<Left>, mut remainders: Listings<Remainders>) {
+        let amount = left.get().amount(id.row);
+        if !equal(amount, zero()) {
+            remainders.list(Remainder {
+                amount,
+                budget: left.get().budget(id.row),
+            });
+        }
+    }
+
+    #[test]
+    fn rules_read_what_every_market_left_unmet_in_one_launch_on_gpu() -> Result<()> {
+        const BUYERS: usize = 3_000;
+        let device = device(64)?;
+        let streams = [64, 40].map(|sellers| {
+            let (wants, supplies) = market(BUYERS, sellers);
+            (
+                stream::<Want>(&device, &wants, 0),
+                stream::<Supply>(&device, &supplies, 1),
+            )
+        });
+        let stands = streams
+            .each_ref()
+            .map(|(wants, supplies)| stand(wants, supplies));
+        let cleared = browsing(&encore()).clear_together(&device, &stands, None)?;
+        let world = World::holding(&device, [TableStore::numbered::<Buyer>(&device, BUYERS)]);
+        let plays = cleared
+            .iter()
+            .map(|cleared| Play::new(&world).supply::<Left>(cleared.left(&device)))
+            .collect::<Vec<_>>();
+        device.meter.start(Metering::Launches);
+        Play::together(&plays).run(note_left);
+        assert_eq!(device.meter.costs()["note_left"].launches, 1);
+        cleared.iter().zip(&plays).try_for_each(|(cleared, play)| {
+            let noted = harvest::<Remainder>(&device, &play.list::<Remainders>())?
+                .into_iter()
+                .map(|placed| (placed.row, placed.record.amount, placed.record.budget))
+                .collect::<Vec<_>>();
+            let wanted = amounts(&device, &cleared.wants_left(&device))?;
+            let budgets = amounts(&device, &cleared.budgets_left(&device))?;
+            let expected = wanted
+                .into_iter()
+                .zip(budgets)
+                .enumerate()
+                .filter(|(_, (wanted, _))| *wanted > 0)
+                .map(|(row, (wanted, budget))| (row as u32, wanted, budget))
+                .collect::<Vec<_>>();
+            assert!(!expected.is_empty() && expected.len() < BUYERS);
+            assert_eq!(noted, expected);
+            Ok(())
+        })
     }
 
     #[test]

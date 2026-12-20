@@ -11,6 +11,7 @@ workspace = true
 testing = []
 
 [dependencies]
+bad_econ_words.workspace = true
 anyhow.workspace = true
 bitflags.workspace = true
 bytemuck.workspace = true

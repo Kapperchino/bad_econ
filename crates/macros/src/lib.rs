@@ -1,7 +1,9 @@
 mod columns;
 mod filter;
 mod frame;
+mod parameters;
 mod record;
+mod states;
 mod system;
 mod table;
 
@@ -31,6 +33,16 @@ pub fn extension(arguments: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn record(_arguments: TokenStream, item: TokenStream) -> TokenStream {
     expanded(record::expand(item.into()))
+}
+
+#[proc_macro_attribute]
+pub fn parameters(_arguments: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(parameters::expand(item.into()))
+}
+
+#[proc_macro_attribute]
+pub fn states(_arguments: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(states::expand(item.into()))
 }
 
 #[proc_macro_attribute]

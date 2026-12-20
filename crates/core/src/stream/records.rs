@@ -1,5 +1,5 @@
 use super::{Record, StreamInput, Words};
-use crate::system::{SystemParam, Unit};
+use crate::system::{StandIns, SystemParam, Unit};
 use cubecl::prelude::*;
 use std::marker::PhantomData;
 
@@ -29,6 +29,10 @@ impl<R: Record> Records<R> {
 impl<R: Record> SystemParam for Records<R> {
     fn looks() -> Vec<&'static str> {
         vec![R::NAME]
+    }
+
+    fn stand_ins() -> StandIns {
+        StreamInput::stand_ins(R::NAME)
     }
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {

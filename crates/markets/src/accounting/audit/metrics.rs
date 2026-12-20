@@ -1,21 +1,26 @@
 use super::*;
-use bad_econ_compute::parallel::reduction::{checked_sum, combine_metrics, reduce_metric};
-use bad_econ_compute::parallel::workgroup::Reduction;
-use bad_econ_compute::parallel::workgroup::WorkgroupTree;
+use bad_econ_compute::{
+    parallel::{
+        reduction::{Folded, checked_sum},
+        workgroup::Reduction,
+    },
+    system::Group,
+};
 use bad_econ_core::{
-    policy::Quantity,
-    table::{ColumnSpan, TableName},
+    policy::{PolicyPlan, Quantity},
+    table,
+    table::{At, ColumnSpan, Extents, Key, KeyCount, Table},
+    world::TableStore,
 };
 use bad_econ_domain::{
-    ActorRows, Economy, HousingState,
-    codes::{WordCode, word_codes},
+    Economy, HousingState, RetailAccount,
+    codes::word_codes,
     enterprise::EnterpriseModel,
     labor::{Dispute, UnionStanding},
 };
-use bytemuck::{Pod, Zeroable};
+use bad_econ_world::tables::Cash;
 use std::sync::Arc;
 
-const METRIC_PLANE_WIDTH: u32 = PlaneProfile::WIDTH;
 const HOUSING_BUSINESS_TYPE: u32 = 3;
 
 word_codes! {
@@ -48,24 +53,69 @@ impl MetricScope {
     }
 }
 
-#[repr(C)]
-#[derive(CubeType, Clone, Copy, Pod, Zeroable)]
-struct Metric {
-    field: u32,
-    kind: u32,
-    operation: u32,
-    source: u32,
+word_codes! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Source {
+        Field = 0,
+        Cash = 1 => CASH,
+        Inventory = 2 => INVENTORY,
+        Produced = 3 => PRODUCED,
+        QuotedFirm = 4 => QUOTED_FIRM,
+        Distributor = 5 => DISTRIBUTOR,
+        Closure = 6 => CLOSURE,
+        QuoteSquare = 7 => QUOTE_SQUARE,
+        Homeless = 8 => HOMELESS,
+        Labor = 9 => LABOR,
+        ActiveFirm = 10 => ACTIVE_FIRM,
+        BusinessType = 11 => BUSINESS_TYPE,
+        BusinessState = 12 => BUSINESS_STATE,
+        QuoteField = 13,
+        PriceField = 14 => PRICE_FIELD,
+        PriceSquare = 15 => PRICE_SQUARE,
+        PricedFirm = 16 => PRICED_FIRM,
+        RuralEmployed = 17 => RURAL_EMPLOYED,
+        TransportEmployment = 18 => TRANSPORT_EMPLOYMENT,
+        Strikers = 19 => STRIKERS,
+        Strikebreakers = 20 => STRIKEBREAKERS,
+        Blacklisted = 21 => BLACKLISTED,
+        Dispute = 22 => DISPUTE,
+    }
 }
 
-impl Metric {
-    fn definition(metric: u32) -> Self {
+const PARTS: u32 = 16;
+
+pub struct Part;
+
+impl Key for Part {
+    const COUNT: KeyCount = KeyCount::Fixed(PARTS);
+}
+
+#[table]
+pub struct Metric {
+    field: u32,
+    kind: u32,
+    operation: Code<Reduction>,
+    source: Code<Source>,
+    parts: Indexed<Part, Ticks>,
+    total: Ticks,
+}
+
+struct MetricDefinition {
+    field: u32,
+    scope: MetricScope,
+    operation: Reduction,
+    source: Source,
+}
+
+impl MetricDefinition {
+    fn of(metric: u32) -> Self {
         use SummaryLayout as S;
         let goods = Good::COUNT as u32;
-        let measured = |source: Source, field, scope: MetricScope, operation: Reduction| Self {
-            source: source.word(),
+        let measured = |source, field, scope, operation| Self {
+            source,
             field,
-            kind: scope.word(),
-            operation: operation.word(),
+            scope,
+            operation,
         };
         let sum = |source, field, scope| measured(source, field, scope, Reduction::Sum);
         let field = |coordinate: Field, scope| sum(Source::Field, coordinate as u32, scope);
@@ -232,211 +282,34 @@ impl Metric {
             S::DISPUTES.. => sum(Source::Dispute, metric - S::DISPUTES, MetricScope::Firms),
         }
     }
-
-    fn population(&self) -> MetricPopulation {
-        match self.kind {
-            ActorKind::HOUSEHOLD_WORD | NO_ACTOR => MetricPopulation::Actors,
-            _ => MetricPopulation::Firms,
-        }
-    }
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum MetricPopulation {
-    Actors,
-    Firms,
+pub(super) fn metric_table(device: &Device) -> TableStore {
+    TableStore::filled::<Metric, MetricMirror, _>(
+        device,
+        (0..SummaryLayout::METRICS).map(|row| MetricDefinition::of(row as u32)),
+        |metrics, row, definition| {
+            metrics.set_field(row, definition.field);
+            metrics.set_kind(row, definition.scope.word());
+            metrics.set_operation(row, definition.operation.into());
+            metrics.set_source(row, definition.source.into());
+        },
+    )
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum MetricReduction {
-    Shared,
-    PlaneSum,
-}
-
-struct MetricSet {
-    ids: CubeTensor,
-    groups: usize,
-    population: MetricPopulation,
-    reduction: MetricReduction,
-}
-
-impl MetricSet {
-    fn new(
-        device: &Device,
-        metrics: &[Metric],
-        actors: &ActorRows,
-        population: MetricPopulation,
-    ) -> Self {
-        let ids = metrics
-            .iter()
-            .enumerate()
-            .filter_map(|(index, metric)| {
-                (metric.population() == population).then_some(index as u32)
-            })
-            .collect::<Vec<_>>();
-        let count = match population {
-            MetricPopulation::Actors => actors.len(),
-            MetricPopulation::Firms => actors.firms(),
-        };
-        let reduction = match (
-            population,
-            device.capabilities.plane_profile(device.workgroup()),
-            ids.iter()
-                .all(|&id| metrics[id as usize].operation == Reduction::Sum.word()),
-        ) {
-            (MetricPopulation::Actors, PlaneProfile::Wide, true)
-                if !cfg!(all(target_os = "macos", target_arch = "x86_64")) =>
-            {
-                MetricReduction::PlaneSum
-            }
-            _ => MetricReduction::Shared,
-        };
-        Self {
-            ids: device.tensor(&ids),
-            groups: count.div_ceil(TILE_ACTORS).max(1),
-            population,
-            reduction,
-        }
-    }
-}
-
-word_codes! {
-    #[derive(Clone, Copy)]
-    enum Source {
-        Field = 0,
-        Cash = 1 => CASH,
-        Inventory = 2 => INVENTORY,
-        Produced = 3 => PRODUCED,
-        QuotedFirm = 4 => QUOTED_FIRM,
-        Distributor = 5 => DISTRIBUTOR,
-        Closure = 6 => CLOSURE,
-        QuoteSquare = 7 => QUOTE_SQUARE,
-        Homeless = 8 => HOMELESS,
-        Labor = 9 => LABOR,
-        ActiveFirm = 10 => ACTIVE_FIRM,
-        BusinessType = 11 => BUSINESS_TYPE,
-        BusinessState = 12 => BUSINESS_STATE,
-        QuoteField = 13,
-        PriceField = 14 => PRICE_FIELD,
-        PriceSquare = 15 => PRICE_SQUARE,
-        PricedFirm = 16 => PRICED_FIRM,
-        RuralEmployed = 17 => RURAL_EMPLOYED,
-        TransportEmployment = 18 => TRANSPORT_EMPLOYMENT,
-        Strikers = 19 => STRIKERS,
-        Strikebreakers = 20 => STRIKEBREAKERS,
-        Blacklisted = 21 => BLACKLISTED,
-        Dispute = 22 => DISPUTE,
-    }
-}
-
-pub struct AuditBuffers {
-    metrics: CubeTensor,
-    sets: [MetricSet; 2],
-    groups: CubeTensor,
-}
-
-impl AuditBuffers {
-    pub fn new(device: &Device, actors: &ActorRows) -> Self {
-        let metrics = (0..SummaryLayout::METRICS as u32)
-            .map(Metric::definition)
-            .collect::<Vec<_>>();
-        let sets = [MetricPopulation::Actors, MetricPopulation::Firms]
-            .map(|population| MetricSet::new(device, &metrics, actors, population));
-        let groups = metrics
-            .iter()
-            .map(|metric| sets[metric.population() as usize].groups as u32)
-            .collect::<Vec<_>>();
-        Self {
-            metrics: device.tensor(bytemuck::cast_slice(&metrics)),
-            sets,
-            groups: device.tensor(&groups),
-        }
-    }
-
-    pub fn summarize(&self, input: AuditInput<'_>) -> Result<()> {
-        input.check_actors();
-        let host = input.host;
-        let device = host.device();
-        for set in &self.sets {
-            host.dispatch(
-                measure_metrics,
-                dispatch(device.workgroup(), set.groups, set.ids.meta.num_elements()),
-                SummaryInputLaunch {
-                    spatial: input.spatial.buffer_arg(),
-                    metrics: self.metrics.buffer_arg(),
-                    ids: set.ids.buffer_arg(),
-                    output: input.partials.buffer_arg(),
-                    groups: set.groups as u32,
-                    population: set.population,
-                    reduction: set.reduction,
-                    cash: conserved_columns::<Cash>(host),
-                },
-            );
-        }
-        crate::accounting::summary::summary(
-            device,
-            input.partials,
-            input.summary,
-            &host.core().faults,
-            &self.groups,
-        )
-    }
-}
-
-fn conserved_columns<Q: Quantity>(host: &EconomyHost<'_>) -> Arc<[ColumnSpan]> {
-    let core = host.core();
-    core.policies.conserved[Q::NAME]
+fn conserved_columns<Q: Quantity>() -> Arc<[ColumnSpan]> {
+    let schema = Actor::schema();
+    let layout = schema.layout(&Extents::assumed());
+    PolicyPlan::of([&schema]).conserved[Q::NAME]
         .held
         .iter()
-        .map(|&column| core.table(Actor::NAME).layout.span(column))
+        .map(|&column| layout.span(column))
         .collect()
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct SummaryInput {
-    spatial: Words,
-    metrics: Words,
-    ids: Words,
-    output: Words,
-    groups: u32,
-    #[cube(comptime)]
-    population: MetricPopulation,
-    #[cube(comptime)]
-    reduction: MetricReduction,
-    #[cube(comptime)]
-    cash: Arc<[ColumnSpan]>,
-}
-
-#[system(threads)]
-fn measure_metrics(
-    books: Books,
-    mut control: Control,
-    input: Config<SummaryInput>,
-    members: Members,
-) {
-    let mut input = input.value;
-
-    let block = members.group;
-    if block < input.groups {
-        let metric = input.ids.get(members.part);
-        let total = input.measure(&books, &mut control.words, metric, block, &members);
-        if members.unit == 0 {
-            let base = block * SummaryLayout::METRICS as u32 + metric;
-            input.output.set_amount(
-                base * comptime!(TICK_WORDS as u32),
-                ticks(u32::cast_from(total), u32::cast_from(total >> 32)),
-            );
-        }
-    }
-}
-
 #[cube]
-fn held_total(
-    ledger: &Ledger<'_>,
-    control: &mut [u32],
-    actor: u32,
-    #[comptime] columns: Arc<[ColumnSpan]>,
-) -> u64 {
+fn held_total(ledger: &Ledger<'_>, control: &mut [u32], actor: u32) -> u64 {
+    let columns = comptime!(conserved_columns::<Cash>());
     let mut total = 0u64;
     #[unroll]
     for index in 0..comptime!(columns.len()) {
@@ -459,34 +332,108 @@ fn held_total(
     total
 }
 
+#[system(over = Metric, per = Part, lanes = Workgroup)]
+pub(super) fn measure_parts(
+    mut metric: MetricRow,
+    part: At<Part>,
+    books: Books,
+    mut control: Control,
+    group: Group,
+) {
+    let EconomyView { ledger, actors } = EconomyView::of(&books);
+    let measure = Measure::of(&metric);
+    let actors_measured = measure.part(&books.config, part.index());
+    let mut lane = Folded::none(measure.operation);
+    for actor in group.split(actors_measured.first, actors_measured.end) {
+        let kind = actors.kind(actor).bits();
+        if measure.includes(&ledger, actor, kind) {
+            lane.add(measure.value(&ledger, &actors, &mut control.words, actor, kind));
+        }
+        if measure.needs_stock() && kind > 0 && resells(&ledger, actor) {
+            measure.add_resale(&ledger, actor, kind, &mut lane);
+        }
+    }
+    let measured = group.folded(&lane).record(&mut control.words);
+    if group.leader() {
+        metric.set_parts(part, measured);
+    }
+}
+
+#[system(over = Metric)]
+pub(super) fn total_metrics(mut metric: MetricRow, mut control: Control) {
+    let operation = metric.operation();
+    let mut parts = Folded::none(operation);
+    for part in 0..PARTS {
+        parts.add(native(metric.parts(At::<Part>::new(part))));
+    }
+    let total = parts.checked().record(&mut control.words);
+    let unmeasured = operation.is(Reduction::Minimum) && native(total) == u64::MAX;
+    metric.set_total(select(unmeasured, zero(), total));
+}
+
+#[derive(CubeType, Clone, Copy)]
+struct Stretch {
+    first: u32,
+    end: u32,
+}
+
+#[derive(CubeType, Clone, Copy)]
+struct Measure {
+    field: u32,
+    kind: u32,
+    operation: Code<Reduction>,
+    source: Code<Source>,
+}
+
 #[cube]
-impl Metric {
-    fn of(metrics: &Words, metric: u32) -> Self {
-        let base = metric * 4;
-        Metric {
-            field: metrics.get(base),
-            kind: metrics.get(base + 1),
-            operation: metrics.get(base + 2),
-            source: metrics.get(base + 3),
+fn resells(ledger: &Ledger<'_>, firm: u32) -> bool {
+    ledger
+        .code::<EnterpriseModel>(firm)
+        .is_not(EnterpriseModel::Producer)
+        && ledger.code::<EnterpriseState>(firm).is_trading()
+}
+
+#[cube]
+impl Measure {
+    fn of(metric: &MetricRow) -> Measure {
+        Measure {
+            field: metric.field(),
+            kind: metric.kind(),
+            operation: metric.operation(),
+            source: metric.source(),
         }
     }
 
-    pub fn reduction(&self) -> Code<Reduction> {
-        Code::<Reduction>::load(self.operation)
+    fn part(&self, config: &EconomyConfig, part: u32) -> Stretch {
+        let everyone = self.kind == NO_ACTOR || self.kind == comptime!(ActorKind::HOUSEHOLD_WORD);
+        let first = select(everyone, 0u32, config.first_firm);
+        let length = ceildiv(config.actors - first, PARTS);
+        let start = min(first + part * length, config.actors);
+        Stretch {
+            first: start,
+            end: min(start + length, config.actors),
+        }
     }
 
-    fn identity(&self) -> u64 {
-        select(self.reduction().is(Reduction::Minimum), u64::MAX, 0u64)
+    fn includes(&self, ledger: &Ledger<'_>, actor: u32, kind: u32) -> bool {
+        let mut included = self.includes_kind(kind);
+        if self.needs_quote() && included {
+            included = ledger.code::<EnterpriseState>(actor).is_trading();
+        }
+        if self.needs_stock() && included {
+            included = pricing::stocked(ledger, actor, kind);
+        }
+        included
     }
 
     fn includes_kind(&self, kind: u32) -> bool {
         self.kind == NO_ACTOR
             || self.kind == kind
-            || (self.kind == Good::COUNT as u32 + 1 && kind > 0)
+            || (self.kind == comptime!(MetricScope::FIRMS_WORD) && kind > 0)
     }
 
     fn needs_stock(&self) -> bool {
-        match self.source {
+        match self.source.bits() {
             Source::PRICE_FIELD | Source::PRICE_SQUARE | Source::PRICED_FIRM => true,
             _ => false,
         }
@@ -494,9 +441,32 @@ impl Metric {
 
     fn needs_quote(&self) -> bool {
         self.needs_stock()
-            || self.source == code_word::<Source>(Source::QuoteField)
-            || self.source == code_word::<Source>(Source::QuoteSquare)
-            || self.source == code_word::<Source>(Source::QuotedFirm)
+            || self.source.is(Source::QuoteField)
+            || self.source.is(Source::QuoteSquare)
+            || self.source.is(Source::QuotedFirm)
+    }
+
+    fn add_resale(&self, ledger: &Ledger<'_>, firm: u32, kind: u32, lane: &mut Folded) {
+        let everything = self.kind == comptime!(MetricScope::FIRMS_WORD);
+        let first = select(everything, 1, self.kind);
+        let last = select(everything, comptime!(Good::COUNT as u32), self.kind);
+        for good in first..last + 1 {
+            let stock = ledger.good_value(GoodAccount::Inventory, good, firm);
+            if good != kind && !equal(stock, zero()) {
+                let quote = ledger.number_at(
+                    LedgerField::retail(ledger.config, good, comptime!(RetailAccount::Quote)),
+                    firm,
+                );
+                if quote > 0 {
+                    let price = u64::cast_from(quote);
+                    lane.add(match self.source.bits() {
+                        Source::PRICED_FIRM => 1u64,
+                        Source::PRICE_SQUARE => price * price,
+                        _ => price,
+                    });
+                }
+            }
+        }
     }
 
     fn value(
@@ -506,12 +476,11 @@ impl Metric {
         control: &mut [u32],
         actor: u32,
         actor_kind: u32,
-        #[comptime] cash: Arc<[ColumnSpan]>,
     ) -> u64 {
         let config = ledger.config;
         let mut amount = native(ledger.value_at(LedgerField::any(config, self.field), actor));
-        match self.source {
-            Source::CASH => amount = held_total(ledger, control, actor, cash),
+        match self.source.bits() {
+            Source::CASH => amount = held_total(ledger, control, actor),
             Source::INVENTORY => {
                 if actor_kind == self.field {
                     amount = checked_sum(
@@ -658,168 +627,4 @@ impl Metric {
         }
         amount
     }
-}
-
-#[cube]
-impl SummaryInput {
-    fn firm_index_offset(config: &EconomyConfig) -> u32 {
-        SpatialSegments::new(config.spatial_side * config.spatial_side, config.actors)
-            .total(SpatialSegment::Firms)
-    }
-
-    fn members(&self, config: &EconomyConfig, firms: u32) -> u32 {
-        match comptime!(self.population) {
-            MetricPopulation::Actors => config.actors,
-            MetricPopulation::Firms => self.spatial.get(firms),
-        }
-    }
-
-    fn member_actor(
-        spatial: &Words,
-        #[comptime] population: MetricPopulation,
-        firms: u32,
-        member: u32,
-    ) -> u32 {
-        match comptime!(population) {
-            MetricPopulation::Actors => member,
-            MetricPopulation::Firms => WordWindow::at(spatial, firms + 1).get(member),
-        }
-    }
-
-    fn measure(
-        &self,
-        books: &Books,
-        control: &mut [u32],
-        metric: u32,
-        group: u32,
-        members: &Members,
-    ) -> u64 {
-        let EconomyView { ledger, actors } = EconomyView::of(books);
-        let definition = Metric::of(&self.metrics, metric);
-        let mut total = definition.identity();
-        let firms = Self::firm_index_offset(&books.config);
-        let end = min(
-            (group + 1) * TILE_ACTORS as u32,
-            self.members(&books.config, firms),
-        );
-        let mut member = group * TILE_ACTORS as u32 + members.unit;
-        if definition.source == code_word::<Source>(Source::Field) {
-            while member < end {
-                let actor =
-                    Self::member_actor(&self.spatial, comptime!(self.population), firms, member);
-                let mut selected = true;
-                if definition.kind != NO_ACTOR {
-                    selected = definition.includes_kind(actors.kind(actor).bits());
-                }
-                if selected {
-                    total = checked_sum(
-                        total,
-                        native(
-                            ledger
-                                .value_at(LedgerField::any(ledger.config, definition.field), actor),
-                        ),
-                        control,
-                    );
-                }
-                member += members.width;
-            }
-        }
-        let priced = definition.needs_stock();
-        let quoted = definition.needs_quote();
-        while member < end {
-            let actor =
-                Self::member_actor(&self.spatial, comptime!(self.population), firms, member);
-            let actor_kind = actors.kind(actor).bits();
-            let mut selected = definition.includes_kind(actor_kind);
-            if quoted && selected {
-                selected = ledger.code::<EnterpriseState>(actor).is_trading();
-            }
-            if priced && selected {
-                selected = pricing::stocked(&ledger, actor, actor_kind);
-            }
-            if selected {
-                let value = definition.value(
-                    &ledger,
-                    &actors,
-                    control,
-                    actor,
-                    actor_kind,
-                    comptime!(self.cash.clone()),
-                );
-                total = combine_metrics(total, value, definition.reduction(), control);
-            }
-            if priced
-                && ledger
-                    .code::<EnterpriseModel>(actor)
-                    .is_not(EnterpriseModel::Producer)
-            {
-                let trading = ledger.code::<EnterpriseState>(actor).is_trading();
-                if trading {
-                    let global = definition.kind > Good::COUNT as u32;
-                    let first = select(global, 1, definition.kind);
-                    let last = select(global, Good::COUNT as u32, definition.kind);
-                    for good in first..last + 1 {
-                        if good != actor_kind
-                            && !equal(
-                                ledger.good_value(GoodAccount::Inventory, good, actor),
-                                zero(),
-                            )
-                        {
-                            let quote = ledger.number_at(
-                                LedgerField::retail(
-                                    &books.config,
-                                    good,
-                                    comptime!(bad_econ_domain::RetailAccount::Quote),
-                                ),
-                                actor,
-                            );
-                            if quote > 0 {
-                                let price = u64::cast_from(quote);
-                                let amount = match definition.source {
-                                    Source::PRICED_FIRM => 1u64,
-                                    Source::PRICE_SQUARE => price * price,
-                                    _ => price,
-                                };
-                                total =
-                                    combine_metrics(total, amount, definition.reduction(), control);
-                            }
-                        }
-                    }
-                }
-            }
-            member += members.width;
-        }
-        match comptime!(self.reduction) {
-            MetricReduction::Shared => {
-                reduce_metric(total, definition.reduction(), control, members)
-            }
-            MetricReduction::PlaneSum => reduce_actor_sum(total, control, members),
-        }
-    }
-}
-
-#[cube]
-fn sum_plane_word(word: u32) -> u64 {
-    u64::cast_from(plane_sum(word & 0xffff)) + (u64::cast_from(plane_sum(word >> 16)) << 16)
-}
-
-#[cube]
-fn reduce_actor_sum(value: u64, control: &mut [u32], members: &Members) -> u64 {
-    let low = sum_plane_word(u32::cast_from(value));
-    let high = sum_plane_word(u32::cast_from(value >> 32)) + (low >> 32);
-    let mut subtotals = WorkgroupTree::planes::<u64>();
-    if UNIT_POS_PLANE == 0 {
-        if high > u32::MAX as u64 {
-            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
-        }
-        subtotals[PLANE_POS as usize] = (high << 32) | u64::cast_from(u32::cast_from(low));
-    }
-    sync_cube();
-    let mut total = 0u64;
-    if members.unit == 0 {
-        for plane in 0..members.width / METRIC_PLANE_WIDTH {
-            total = checked_sum(total, subtotals[plane as usize], control);
-        }
-    }
-    total
 }

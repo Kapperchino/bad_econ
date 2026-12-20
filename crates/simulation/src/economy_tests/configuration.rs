@@ -144,7 +144,7 @@ pub(crate) mod tests {
             RentalChange::Capacity,
         ] {
             let previous = state.actors.clone();
-            let previous_accounts = cached.rental_accounts.clone();
+            let previous_accounts = cached.rental_tables.tenants.clone();
             let previous_businesses = cached.rental_businesses;
             let housing = state
                 .actors
@@ -209,25 +209,34 @@ pub(crate) mod tests {
             }
             let rebuilt =
                 Configuration::new(&device, &scenario, &state, &bad_econ_routing::Transports);
-            if (
-                previous.len(),
-                previous_accounts.meta.num_elements(),
-                previous_businesses,
-            ) == (
-                state.actors.len(),
-                rebuilt.rental_accounts.meta.num_elements(),
-                rebuilt.rental_businesses,
-            ) {
+            if (previous.len(), previous_accounts.rows, previous_businesses)
+                == (
+                    state.actors.len(),
+                    rebuilt.rental_tables.tenants.rows,
+                    rebuilt.rental_businesses,
+                )
+            {
                 assert!(bad_econ_compute::gpu::tensor::same_buffer(
-                    &previous_accounts,
-                    &cached.rental_accounts,
+                    &previous_accounts.buffer,
+                    &cached.rental_tables.tenants.buffer,
                 ));
             }
             assert_eq!(cached.rental_businesses, rebuilt.rental_businesses);
-            assert_eq!(
-                device.read(&cached.rental_accounts)?,
-                device.read(&rebuilt.rental_accounts)?
-            );
+            let cached = [
+                &cached.rental_tables.landlords,
+                &cached.rental_tables.tenants,
+            ];
+            let rebuilt = [
+                &rebuilt.rental_tables.landlords,
+                &rebuilt.rental_tables.tenants,
+            ];
+            cached
+                .iter()
+                .zip(rebuilt)
+                .try_for_each(|(cached, rebuilt)| {
+                    assert_eq!(cached.download(&device)?, rebuilt.download(&device)?);
+                    anyhow::Ok(())
+                })?;
         }
         Ok(())
     }

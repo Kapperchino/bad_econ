@@ -3,200 +3,115 @@ use crate::road::{
     kilogram_rate, load_day_value, waiting_field, worth,
 };
 use anyhow::Result;
-use bad_econ_compute::{
-    gpu::random::mix,
-    parallel::scatter::{ScatterGroups, ScatterSlots},
-    system::{AsBufferArg, Members, Tiling},
-};
+use bad_econ_compute::{gpu::random::mix, system::Res};
 use bad_econ_core::{
-    operator::{Cleared, Fare, Ladder, PriceOrder, Sharing, Supply, TradeBook, TradeRows, Want},
-    stream::{RecordLoad, StreamStore},
+    list::{List, Listed, Listing},
+    operator::{
+        Cleared, Fare, Ladder, PriceOrder, Sharing, Supply, Trade, TradeBook, TradeRows, Want,
+    },
+    parameters,
+    stream::StreamStore,
+    system,
+    system::{Clock, RowId},
+    table::Ref,
+    tally::{Columns, Fill, PostEach, Sheet, Sums, Tally},
 };
-use bad_econ_core::{system, system::Clock, system::Config};
 use bad_econ_domain::arithmetic::PRICE_LIMIT;
 use bad_econ_world::{
     host::{Books, Control, EconomyHost},
     policy::COMMUTE_LEGS,
     service::{Service, going_price},
+    tables::{Actor, Carter, CarterRow, Carters},
+    towns::HomeTowns,
     *,
 };
-use burn_wgpu::CubeTensor;
 
 const TURN_BITS: u32 = 16;
 const BID_BITS: u32 = u32::BITS - PRICE_LIMIT.leading_zeros();
 const BID_TURN_BITS: u32 = u32::BITS - BID_BITS;
 const HIGHEST_FEE: u32 = u32::MAX / 2;
-const HAUL_WORDS: u32 = 2 * TICK_WORDS as u32;
+
+struct Loads;
+struct Crews;
+struct Neighbours;
+struct Trades;
+
+impl List for Loads {
+    type Row = Want;
+}
+
+impl List for Crews {
+    type Row = Supply;
+}
+
+impl List for Neighbours {
+    type Row = Supply;
+}
+
+impl List for Trades {
+    type Row = Trade;
+}
+
+struct Fares;
+
+impl Tally for Fares {
+    type By = Carter;
+}
+
+struct Needed;
+struct Crewed;
+
+impl Sheet for Needed {}
+
+impl Sheet for Crewed {}
+
+#[parameters]
+struct HaulTerms {
+    seed: u32,
+    firms: u32,
+}
 
 pub fn haul(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
+    match host.rows::<Carter>() {
+        0 => Ok(()),
+        _ => dispatch_carters(host, seed),
+    }
+}
+
+fn dispatch_carters(host: &EconomyHost<'_>, seed: u32) -> Result<()> {
     let device = host.device();
     let config = host.config();
-    let carters = config.cartage_accounts.meta.num_elements();
-    match carters {
-        0 => Ok(()),
-        _ => {
-            let clients = config.actors as usize;
-            let loads = StreamStore::new::<Want>(device, "loads", clients, 0);
-            host.dispatch(
-                list_loads,
-                Tiling::items(clients),
-                LoadInputLaunch {
-                    tables: config.tables(),
-                    towns: config.towns.towns.buffer_arg(),
-                    grid: config.towns.grid().launch(),
-                    flags: loads.flags().buffer_arg(),
-                    records: loads.records().buffer_arg(),
-                    seed,
-                },
-            );
-            let needed = needed(host, &loads);
-            let firms = Fleet::Firms.assign(host, seed, &loads)?;
-            let left = firms.wants_left(device);
-            host.dispatch(keep_remainders, Tiling::items(clients), {
-                RemainderInputLaunch {
-                    left: left.buffer_arg(),
-                    flags: loads.flags().buffer_arg(),
-                    records: loads.records().buffer_arg(),
-                    clients: clients as u32,
-                }
-            });
-            let households = Fleet::Households.assign(host, seed, &loads)?;
-            let trades = firms.trades.iter().chain(&households.trades);
-            let shifts = match TradeBook::by_claim(device, trades, clients) {
-                Some(book) => Shifts::worked(host, clients, &book),
-                None => Shifts::idle(host),
-            };
-            shifts.pay(host, &needed);
-            Ok(())
-        }
-    }
+    let day = host.play().tune(HaulTerms {
+        seed,
+        firms: config.carting_firms(),
+    });
+    day.run(list_loads).run(list_carts);
+    let loads = day.list::<Loads>();
+    let crews = assign(host, &loads, &day.list::<Crews>())?;
+    crews.keep_unmet(device, &loads);
+    let neighbours = assign(host, &loads, &day.list::<Neighbours>())?;
+    let booked = crews.trades.iter().chain(&neighbours.trades);
+    day.hand_over::<Trades>(TradeBook::listed(device, booked, loads.capacity))
+        .run(load_carts)
+        .run(pay_carters);
+    Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Fleet {
-    Firms,
-    Households,
-}
-
-impl Fleet {
-    fn assign(self, host: &EconomyHost<'_>, seed: u32, loads: &StreamStore) -> Result<Cleared> {
-        let device = host.device();
-        let config = host.config();
-        let carters = config.cartage_accounts.meta.num_elements();
-        let carts = StreamStore::new::<Supply>(device, "carts", carters, 0);
-        host.dispatch(
-            list_carts,
-            Tiling::items(carters),
-            CartInputLaunch {
-                drivers: config.cartage_accounts.buffer_arg(),
-                firms: config.cartage_firms,
-                fleet: self,
-                towns: config.towns.towns.buffer_arg(),
-                grid: config.towns.grid().launch(),
-                flags: carts.flags().buffer_arg(),
-                records: carts.records().buffer_arg(),
-                seed,
-            },
-        );
-        Ladder {
-            levels: &config.towns.nationwide(),
-            want_bits: u32::BITS,
-            supply_bits: TURN_BITS,
-            wants: Sharing::InTurn,
-            supplies: Sharing::InTurn,
-            prices: PriceOrder::CheapestFirst,
-            fare: Fare {
-                speed: config.commute_speed,
-                reach: u32::MAX,
-            },
-        }
-        .run(device, loads, &[&carts])
-    }
-}
-
-struct Shifts {
-    carters: CubeTensor,
-    fleet: CubeTensor,
-}
-
-impl Shifts {
-    fn idle(host: &EconomyHost<'_>) -> Self {
-        let carters = host.config().cartage_accounts.meta.num_elements();
-        let [carters, fleet] = [carters, 1].map(|keys| ScatterGroups::none(host.device(), keys));
-        Self { carters, fleet }
-    }
-
-    fn worked(host: &EconomyHost<'_>, clients: usize, book: &TradeBook) -> Self {
-        let device = host.device();
-        let config = host.config();
-        let rows = book.trades.capacity;
-        let carters = config.cartage_accounts.meta.num_elements();
-        let trades = book.trades.records();
-        let hauled = device.empty(rows * HAUL_WORDS as usize);
-        host.dispatch(
-            load_carts,
-            Tiling::items(clients),
-            HaulInputLaunch {
-                tables: config.tables(),
-                drivers: config.cartage_accounts.buffer_arg(),
-                firms: config.cartage_firms,
-                trades: trades.buffer_arg(),
-                trade_count: rows as u32,
-                hauled: hauled.buffer_arg(),
-            },
-        );
-        let [shifts, fleet] = [carters, 1].map(|keys| ScatterGroups::new(device, rows, keys));
-        host.dispatch(
-            share_fares,
-            Tiling::items(rows),
-            ShareInputLaunch {
-                drivers: config.cartage_accounts.buffer_arg(),
-                firms: config.cartage_firms,
-                trades: trades.buffer_arg(),
-                trade_count: rows as u32,
-                hauled: hauled.buffer_arg(),
-                shifts: shifts.buffer.buffer_arg(),
-                fleet: fleet.buffer.buffer_arg(),
-            },
-        );
-        Self {
-            carters: shifts.sums(device),
-            fleet: fleet.sums(device),
-        }
-    }
-
-    fn pay(&self, host: &EconomyHost<'_>, needed: &CubeTensor) {
-        let config = host.config();
-        let carters = config.cartage_accounts.meta.num_elements();
-        host.dispatch(
-            pay_carters,
-            Tiling::items(carters),
-            WageInputLaunch {
-                drivers: config.cartage_accounts.buffer_arg(),
-                firms: config.cartage_firms,
-                shifts: self.carters.buffer_arg(),
-                fleet: self.fleet.buffer_arg(),
-                needed: needed.buffer_arg(),
-            },
-        );
-    }
-}
-
-fn needed(host: &EconomyHost<'_>, loads: &StreamStore) -> CubeTensor {
-    let device = host.device();
-    let clients = loads.capacity;
-    let totals = ScatterGroups::new(device, clients, 1);
-    host.dispatch(
-        total_needs,
-        Tiling::items(clients),
-        NeedInputLaunch {
-            flags: loads.flags().buffer_arg(),
-            records: loads.records().buffer_arg(),
-            clients: clients as u32,
-            totals: totals.buffer.buffer_arg(),
+fn assign(host: &EconomyHost<'_>, loads: &StreamStore, carts: &StreamStore) -> Result<Cleared> {
+    let config = host.config();
+    Ladder {
+        levels: &config.towns.nationwide(),
+        want_bits: u32::BITS,
+        supply_bits: TURN_BITS,
+        wants: Sharing::InTurn,
+        supplies: Sharing::InTurn,
+        prices: PriceOrder::CheapestFirst,
+        fare: Fare {
+            speed: config.commute_speed,
+            reach: u32::MAX,
         },
-    );
-    totals.sums(device)
+    }
+    .run(host.device(), loads, &[carts])
 }
 
 #[cube]
@@ -204,55 +119,37 @@ fn turn(actor: u32, seed: u32, day: u32) -> u32 {
     mix(actor ^ mix(seed ^ day)) >> comptime!(u32::BITS - TURN_BITS)
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct LoadInput {
-    tables: MarketTables,
-    towns: Words,
-    grid: SpatialGrid,
-    flags: Words,
-    records: Words,
-    seed: u32,
-}
-
-#[system(threads)]
+#[system(over = Actor)]
 fn list_loads(
+    client: RowId,
     books: Books,
     mut control: Control,
-    mut input: Config<LoadInput>,
+    tables: Res<MarketTables>,
+    towns: Res<HomeTowns>,
+    terms: HaulTerms,
     clock: Clock,
-    members: Members,
+    mut loads: Listing<Loads>,
+    mut needed: Fill<Needed>,
 ) {
-    let config = &books.config;
-    let client = members.item;
-    if client < config.actors {
-        let economy = EconomyView::of(&books);
-        let consignment =
-            Consignment::waiting(&input.value.tables, &economy, &mut control.words, client);
-        input
-            .value
-            .flags
-            .set(client, u32::cast_from(consignment.minutes > 0));
-        if consignment.minutes > 0 {
-            let x = books.actors.x(client);
-            let y = books.actors.y(client);
-            Want::store(
-                &mut input.value.records,
-                config.actors,
-                client,
-                Want {
-                    owner: client,
-                    home: input.value.towns.get(input.value.grid.cell_at(x, y)),
-                    node: 0u32,
-                    rank: consignment.rank(turn(client, input.value.seed, clock.day())),
-                    access: 1u32,
-                    limit: consignment.bid,
-                    rate: 0u32,
-                    x,
-                    y,
-                    amount: ticks(consignment.minutes, 0),
-                    budget: ticks(0u32, comptime!(HIGHEST_FEE)),
-                },
-            );
+    let client = client.row;
+    let economy = EconomyView::of(&books);
+    let consignment = Consignment::waiting(tables.get(), &economy, &mut control.words, client);
+    if consignment.minutes > 0 {
+        loads.list(Want {
+            owner: client,
+            home: towns.get().of(&books.actors, client),
+            node: 0u32,
+            rank: consignment.rank(turn(client, terms.seed, clock.day())),
+            access: 1u32,
+            limit: consignment.bid,
+            rate: 0u32,
+            x: books.actors.x(client),
+            y: books.actors.y(client),
+            amount: ticks(consignment.minutes, 0),
+            budget: ticks(0u32, comptime!(HIGHEST_FEE)),
+        });
+        if consignment.bid >= going_price(&books.config, comptime!(Service::Haulage)) {
+            needed.fill(0u32, ticks(consignment.minutes, 0));
         }
     }
 }
@@ -312,19 +209,6 @@ impl Consignment {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct CartInput {
-    drivers: Words,
-    firms: u32,
-    #[cube(comptime)]
-    fleet: Fleet,
-    towns: Words,
-    grid: SpatialGrid,
-    flags: Words,
-    records: Words,
-    seed: u32,
-}
-
 #[cube]
 fn crew_minutes(ledger: &Ledger<'_>, firm: u32) -> u32 {
     ledger.number(Field::CrewMinutes, firm)
@@ -340,6 +224,15 @@ fn spare_minutes(ledger: &Ledger<'_>, household: u32) -> u32 {
 }
 
 #[cube]
+fn free_minutes(ledger: &Ledger<'_>, driver: u32, crewed: bool) -> u32 {
+    select(
+        crewed,
+        crew_minutes(ledger, driver),
+        spare_minutes(ledger, driver),
+    )
+}
+
+#[cube]
 fn carter_price(ledger: &Ledger<'_>, driver: u32, crewed: bool) -> u32 {
     select(
         crewed,
@@ -348,115 +241,88 @@ fn carter_price(ledger: &Ledger<'_>, driver: u32, crewed: bool) -> u32 {
     )
 }
 
-#[system(threads)]
-fn list_carts(books: Books, mut input: Config<CartInput>, clock: Clock, members: Members) {
-    let row = members.item;
-    let carters = input.value.drivers.len();
-    if row < carters {
-        let driver = input.value.drivers.get(row);
-        let ledger = Ledger::new(&books.words, &books.config);
-        let crewed = row < input.value.firms;
-        let available = match comptime!(input.value.fleet) {
-            Fleet::Firms => select(crewed, crew_minutes(&ledger, driver), 0u32),
-            Fleet::Households => select(crewed, 0u32, spare_minutes(&ledger, driver)),
+#[system(over = Carter)]
+fn list_carts(
+    carter: CarterRow,
+    books: Books,
+    towns: Res<HomeTowns>,
+    terms: HaulTerms,
+    clock: Clock,
+    mut crews: Listing<Crews>,
+    mut neighbours: Listing<Neighbours>,
+) {
+    let row = carter.id().row();
+    let driver = carter.actor().row();
+    let ledger = Ledger::new(&books.words, &books.config);
+    let crewed = row < terms.firms;
+    let minutes = min(
+        free_minutes(&ledger, driver, crewed),
+        fed_minutes(&ledger, driver),
+    );
+    if minutes > 0 {
+        let cart = Supply {
+            owner: row,
+            kind: 0u32,
+            home: towns.get().of(&books.actors, driver),
+            node: 0u32,
+            rank: turn(driver, terms.seed, clock.day()),
+            price: carter_price(&ledger, driver, crewed),
+            x: books.actors.x(driver),
+            y: books.actors.y(driver),
+            amount: ticks(minutes, 0),
         };
-        let minutes = min(available, fed_minutes(&ledger, driver));
-        input.value.flags.set(row, u32::cast_from(minutes > 0));
-        if minutes > 0 {
-            let x = books.actors.x(driver);
-            let y = books.actors.y(driver);
-            Supply::store(
-                &mut input.value.records,
-                carters,
-                row,
-                Supply {
-                    owner: row,
-                    kind: 0u32,
-                    home: input.value.towns.get(input.value.grid.cell_at(x, y)),
-                    node: 0u32,
-                    rank: turn(driver, input.value.seed, clock.day()),
-                    price: carter_price(&ledger, driver, crewed),
-                    x,
-                    y,
-                    amount: ticks(minutes, 0),
-                },
-            );
+        if crewed {
+            crews.list(cart);
+        } else {
+            neighbours.list(cart);
         }
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct RemainderInput {
-    left: Words,
-    flags: Words,
-    records: Words,
-    clients: u32,
-}
-
-#[system(threads)]
-fn keep_remainders(mut input: Config<RemainderInput>, members: Members) {
-    let client = members.item;
-    if client < input.value.clients && input.value.flags.get(client) != 0 {
-        let left = input
-            .value
-            .left
-            .amount(client * comptime!(TICK_WORDS as u32));
-        let mut want = Want::load(&input.value.records, input.value.clients, client);
-        want.amount = left;
-        Want::store(&mut input.value.records, input.value.clients, client, want);
-        input
-            .value
-            .flags
-            .set(client, u32::cast_from(!equal(left, zero())));
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct HaulInput {
-    tables: MarketTables,
-    drivers: Words,
-    firms: u32,
-    trades: Words,
-    trade_count: u32,
-    hauled: Words,
-}
-
-#[system(threads)]
+#[system(over = Actor)]
 fn load_carts(
+    client: RowId,
     mut books: Books,
     mut control: Control,
-    mut input: Config<HaulInput>,
+    tables: Res<MarketTables>,
+    carters: Carters,
+    terms: HaulTerms,
     clock: Clock,
-    members: Members,
+    trades: Listed<Trades>,
+    mut fares: PostEach<Fares, Trades>,
+    mut crewed: Fill<Crewed>,
 ) {
-    let client = members.item;
-    if client < books.config.actors {
-        let trades = TradeRows::new(&input.value.trades, input.value.trade_count);
-        let first = trades.first(client);
-        let last = trades.first(client + 1);
-        if first < last {
-            let mut economy = EconomyView::of(&books);
-            let mut haul = Haul {
-                tables: input.value.tables,
-                drivers: input.value.drivers,
-                firms: input.value.firms,
-                hauled: input.value.hauled,
-                client,
-                day: clock.day(),
-            };
-            haul.carry(&mut economy, &mut control.words, &trades, first, last);
-        }
+    let client = client.row;
+    let trades = trades.trades();
+    let haul = Haul {
+        client,
+        goods: tables.get().ring_goods(client),
+        firms: terms.firms,
+        day: clock.day(),
+        first: trades.first(client),
+        last: trades.first(client + 1),
+    };
+    if haul.first < haul.last {
+        let mut economy = EconomyView::of(&books);
+        let minutes = haul.carry(
+            &mut economy,
+            &mut control.words,
+            &carters,
+            &trades,
+            &mut fares,
+        );
+        crewed.fill(0u32, ticks(minutes, 0));
     }
 }
 
 #[derive(CubeType)]
 struct Haul {
-    tables: MarketTables,
-    drivers: Words,
-    firms: u32,
-    hauled: Words,
     client: u32,
+    goods: u32,
+    firms: u32,
     day: u32,
+    first: u32,
+    last: u32,
 }
 
 #[derive(CubeType)]
@@ -505,27 +371,28 @@ impl FreightPurse {
 #[cube]
 impl Haul {
     fn carry(
-        &mut self,
+        &self,
         economy: &mut EconomyView<'_>,
         control: &mut [u32],
+        carters: &Carters,
         trades: &TradeRows,
-        first: u32,
-        last: u32,
-    ) {
+        fares: &mut PostEach<Fares, Trades>,
+    ) -> u32 {
         let config = economy.ledger.config;
         let client = self.client;
         let mut purse = FreightPurse::load(&economy.ledger, control, client);
         let mut waiting = economy.ledger.value(Field::RoadFreight, client);
-        let candidates = self.tables.ring_goods(client);
-        for row in first..last {
+        let mut crewed_minutes = 0u32;
+        for row in self.first..self.last {
             let trade = trades.trade(row);
-            let driver = self.drivers.get(trade.offer);
-            let price = carter_price(&economy.ledger, driver, trade.offer < self.firms);
+            let crewed = trade.offer < self.firms;
+            let driver = carters.at(Ref::<Carter>::new(trade.offer)).actor().row();
+            let price = carter_price(&economy.ledger, driver, crewed);
             let offered = trade.amount.extract(LOW_WORD);
             let mut minutes = offered;
             let mut income = zero();
             for days in 1..config.ring {
-                let mut goods = candidates;
+                let mut goods = self.goods;
                 while goods != 0 && minutes > 0 {
                     let good = goods.trailing_zeros() + 1;
                     let field = waiting_field(config, good, days);
@@ -565,152 +432,73 @@ impl Haul {
                     goods &= goods - 1;
                 }
             }
-            let at = row * comptime!(HAUL_WORDS);
-            self.hauled.set_amount(at, ticks(offered - minutes, 0));
-            self.hauled
-                .set_amount(at + comptime!(TICK_WORDS as u32), income);
+            let worked = offered - minutes;
+            let travel = ceildiv(
+                economy.actors.distance(driver, client),
+                config.commute_speed,
+            ) * comptime!(COMMUTE_LEGS);
+            fares.post(
+                row,
+                trade.offer,
+                select(worked > 0, worked + travel, 0u32),
+                income.extract(LOW_WORD),
+            );
+            crewed_minutes += select(crewed, worked, 0u32);
         }
         purse.store(&mut economy.ledger, client);
         economy.ledger.set(Field::RoadFreight, client, waiting);
+        crewed_minutes
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct ShareInput {
-    drivers: Words,
-    firms: u32,
-    trades: Words,
-    trade_count: u32,
-    hauled: Words,
-    shifts: Words,
-    fleet: Words,
-}
-
-#[system(threads)]
-fn share_fares(books: Books, mut input: Config<ShareInput>, members: Members) {
-    let row = members.item;
-    if row < input.value.trade_count {
-        let trade = TradeRows::new(&input.value.trades, input.value.trade_count).trade(row);
-        let at = row * comptime!(HAUL_WORDS);
-        let minutes = input.value.hauled.amount(at).extract(LOW_WORD);
-        let income = input
-            .value
-            .hauled
-            .amount(at + comptime!(TICK_WORDS as u32))
-            .extract(LOW_WORD);
-        let driver = input.value.drivers.get(trade.offer);
-        let travel = ceildiv(
-            books.actors.distance(driver, trade.claim),
-            books.config.commute_speed,
-        ) * comptime!(COMMUTE_LEGS);
-        let slots = ScatterSlots::new(input.value.trade_count);
-        slots.store(
-            &mut input.value.shifts,
-            row,
-            trade.offer,
-            select(minutes > 0, minutes + travel, 0u32),
-            income,
-        );
-        slots.store(
-            &mut input.value.fleet,
-            row,
-            0u32,
-            select(trade.offer < input.value.firms, minutes, 0u32),
-            0u32,
-        );
+#[system(over = Carter)]
+fn pay_carters(
+    carter: CarterRow,
+    mut books: Books,
+    mut control: Control,
+    terms: HaulTerms,
+    fares: Sums<Fares>,
+    crewed_minutes: Columns<Crewed>,
+    needed: Columns<Needed>,
+) {
+    let row = carter.id().row();
+    let driver = carter.actor().row();
+    let crewed = row < terms.firms;
+    let mut ledger = Ledger::new(&books.words, &books.config);
+    let free = free_minutes(&ledger, driver, crewed);
+    let offered = min(free, fed_minutes(&ledger, driver));
+    let worked = min(fares.first(row), free);
+    let income = ticks(fares.second(row), 0);
+    if worked > 0 {
+        let fodder = good_word(Good::Fodder);
+        let stock = ledger.good_value(GoodAccount::Inventory, fodder, driver);
+        let fed = eaten(&ledger, driver, worked);
+        ledger.use_input(&mut control.words, fodder, driver, stock, fed);
     }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct NeedInput {
-    flags: Words,
-    records: Words,
-    clients: u32,
-    totals: Words,
-}
-
-#[system(threads)]
-fn total_needs(books: Books, mut input: Config<NeedInput>, members: Members) {
-    let client = members.item;
-    if client < input.value.clients {
-        let mut minutes = 0u32;
-        if input.value.flags.get(client) != 0 {
-            let want = Want::load(&input.value.records, input.value.clients, client);
-            minutes = select(
-                want.limit >= going_price(&books.config, comptime!(Service::Haulage)),
-                want.amount.extract(LOW_WORD),
-                0u32,
-            );
-        }
-        ScatterSlots::new(input.value.clients).store(
-            &mut input.value.totals,
-            client,
-            0u32,
-            minutes,
-            0u32,
-        );
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct WageInput {
-    drivers: Words,
-    firms: u32,
-    shifts: Words,
-    fleet: Words,
-    needed: Words,
-}
-
-#[system(threads)]
-fn pay_carters(mut books: Books, mut control: Control, input: Config<WageInput>, members: Members) {
-    let row = members.item;
-    if row < input.value.drivers.len() {
-        let driver = input.value.drivers.get(row);
-        let crewed = row < input.value.firms;
-        let mut ledger = Ledger::new(&books.words, &books.config);
-        let free = select(
-            crewed,
-            crew_minutes(&ledger, driver),
-            spare_minutes(&ledger, driver),
-        );
-        let offered = min(free, fed_minutes(&ledger, driver));
-        let worked = min(input.value.shifts.get(2 * row), free);
-        let income = ticks(input.value.shifts.get(2 * row + 1), 0);
-        if worked > 0 {
-            let fodder = good_word(Good::Fodder);
-            let stock = ledger.good_value(GoodAccount::Inventory, fodder, driver);
-            let fed = eaten(&ledger, driver, worked);
-            ledger.use_input(&mut control.words, fodder, driver, stock, fed);
-        }
-        if crewed {
-            let stranded = input.value.needed.get(0u32) - input.value.fleet.get(0u32);
-            ledger.set_number(Field::CrewMinutes, driver, free - worked);
-            ledger.increase(
-                &mut control.words,
-                Field::Unfilled,
-                driver,
-                select(
-                    worked >= offered,
-                    CheckedTicks::ceiling_ratio(
-                        ticks(stranded, 0),
-                        worked,
-                        max(input.value.fleet.get(0u32), 1),
-                    )
-                    .value,
-                    zero(),
-                ),
-            );
-        } else {
-            let time = ledger.number(Field::Time, driver);
-            ledger.set_number(Field::Time, driver, time - worked);
-        }
+    if crewed {
+        let carried = crewed_minutes.total(0u32).extract(LOW_WORD);
+        let stranded = needed.total(0u32).extract(LOW_WORD) - carried;
+        ledger.set_number(Field::CrewMinutes, driver, free - worked);
         ledger.increase(
             &mut control.words,
-            Field::CartageMinutes,
+            Field::Unfilled,
             driver,
-            ticks(worked, 0),
+            select(
+                worked >= offered,
+                CheckedTicks::ceiling_ratio(ticks(stranded, 0), worked, max(carried, 1)).value,
+                zero(),
+            ),
         );
-        ledger.increase(&mut control.words, Field::Cash, driver, income);
-        ledger.set(Field::CartageIncome, driver, income);
+    } else {
+        let time = ledger.number(Field::Time, driver);
+        ledger.set_number(Field::Time, driver, time - worked);
     }
+    ledger.increase(
+        &mut control.words,
+        Field::CartageMinutes,
+        driver,
+        ticks(worked, 0),
+    );
+    ledger.increase(&mut control.words, Field::Cash, driver, income);
+    ledger.set(Field::CartageIncome, driver, income);
 }

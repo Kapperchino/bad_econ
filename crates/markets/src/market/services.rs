@@ -1,12 +1,17 @@
 use crate::*;
-use bad_econ_core::{system, system::Config};
+use bad_econ_core::{
+    schedule::{Schedule, Series},
+    system,
+    system::{Group, ResMut},
+    table::{At, Ref},
+};
 use bad_econ_domain::enterprise::{EnterpriseModel, EnterpriseState};
 use bad_econ_world::{
     host::{Books, Control, EconomyHost},
-    service::{Service, ServiceBook, post_going_price},
+    service::{Provision, Service, ServiceBook, post_going_price},
+    subsystem::{Hosted, Placed, Slot},
+    tables::{Nation, Provider, ProviderRow, Providers, Stretch},
 };
-
-const QUOTE_WORDS: u32 = 5;
 
 #[cube]
 pub fn construction_book(ledger: &Ledger<'_>, builder: u32) -> ServiceBook {
@@ -16,259 +21,149 @@ pub fn construction_book(ledger: &Ledger<'_>, builder: u32) -> ServiceBook {
         ledger.value(Field::Unfilled, builder),
     )
 }
-const CELL_WORDS: u32 = 2 * QUOTE_WORDS + 1;
-
-#[derive(CubeType, CubeLaunch)]
-struct QuoteCells {
-    tables: MarketTables,
-    cells: Words,
-}
 
 #[derive(CubeType)]
-struct Quote {
+struct Quotes {
     lowest: u32,
     value: Ticks,
     orders: Ticks,
 }
 
 #[cube]
-fn total(amount: Ticks, control: &mut [u32], members: &Members) -> Ticks {
-    let mut tree = TickTree::new(amount, members);
-    WorkgroupTree::reduce::<TickTree>(&mut tree, members);
-    tree.faults.record(control);
-    tree.values[0]
-}
-
-#[cube]
-impl Quote {
-    fn offer(provides: bool, price: u32, orders: Ticks, control: &mut [u32]) -> Quote {
-        let orders = select(provides, orders, zero());
-        Quote {
-            lowest: select(provides, price, max_word()),
-            value: times(orders, price).record(control),
-            orders,
-        }
-    }
-
-    fn empty() -> Quote {
-        Quote {
+impl Quotes {
+    fn none() -> Quotes {
+        Quotes {
             lowest: max_word(),
             value: zero(),
             orders: zero(),
         }
     }
 
-    fn reduce(&self, control: &mut [u32], members: &Members) -> Quote {
-        Quote {
-            lowest: parallel::reduce::<u32>(self.lowest, comptime!(Reduction::Minimum), members),
-            value: total(self.value, control, members),
-            orders: total(self.orders, control, members),
-        }
-    }
-
-    fn store(&self, cells: &mut Words, at: u32) {
-        cells.set(at, self.lowest);
-        cells.set(at + 1, self.value.extract(LOW_WORD));
-        cells.set(at + 2, self.value.extract(HIGH_WORD));
-        cells.set(at + 3, self.orders.extract(LOW_WORD));
-        cells.set(at + 4, self.orders.extract(HIGH_WORD));
-    }
-
-    fn load(cells: &Words, at: u32) -> Quote {
-        Quote {
-            lowest: cells.get(at),
-            value: ticks(cells.get(at + 1), cells.get(at + 2)),
-            orders: ticks(cells.get(at + 3), cells.get(at + 4)),
-        }
-    }
-
-    fn absorb(&mut self, other: &Quote, control: &mut [u32]) {
+    fn add(&mut self, other: &Quotes, control: &mut [u32]) {
         self.lowest = min(self.lowest, other.lowest);
         self.value = plus(self.value, other.value).record(control);
         self.orders = plus(self.orders, other.orders).record(control);
     }
 
-    fn going_price(&self, ceiling: u32, unquoted: u32, control: &mut [u32]) -> u32 {
-        let scale = ceiling + 1;
+    fn offer(ledger: &Ledger<'_>, firm: u32, control: &mut [u32]) -> Quotes {
+        let price = ledger.number(Field::Price, firm);
+        let orders = ledger.value(Field::Demand, firm);
+        Quotes {
+            lowest: price,
+            value: times(orders, price).record(control),
+            orders,
+        }
+    }
+
+    fn of(providers: &Providers, #[comptime] provision: Provision, control: &mut [u32]) -> Quotes {
+        let provider = providers.at(Ref::<Provider>::new(comptime!(provision as u32)));
+        let mut quotes = Quotes::none();
+        for stretch in 0..comptime!(Stretch::ALL) {
+            let stretch = At::<Stretch>::new(stretch);
+            quotes.add(
+                &Quotes {
+                    lowest: provider.lowest(stretch),
+                    value: provider.value(stretch),
+                    orders: provider.orders(stretch),
+                },
+                control,
+            );
+        }
+        quotes
+    }
+
+    fn going_price(&self, unquoted: u32, control: &mut [u32]) -> u32 {
+        let scale = comptime!(PRICE_LIMIT + 1);
         let average = bounded_product_ratio(
             self.value,
             ticks(scale, 0),
             times(maximum(self.orders, ticks(1, 0)), scale).record(control),
         )
         .extract(LOW_WORD);
-        let lowest = select(self.lowest == max_word(), unquoted, self.lowest);
-        select(equal(self.orders, zero()), lowest, average)
+        select(
+            equal(self.orders, zero()),
+            select(self.lowest == max_word(), unquoted, self.lowest),
+            average,
+        )
     }
-}
-
-#[derive(CubeType)]
-struct ServiceQuotes {
-    construction: Quote,
-    haulage: Quote,
-    tools: u32,
 }
 
 #[cube]
-impl ServiceQuotes {
-    fn offer(
-        eligible: bool,
-        kind: KernelActorKind,
-        price: u32,
-        orders: Ticks,
-        control: &mut [u32],
-    ) -> ServiceQuotes {
-        ServiceQuotes {
-            construction: Quote::offer(
-                eligible && kind.produces(comptime!(Service::Construction.provider())),
-                price,
-                orders,
-                control,
-            ),
-            haulage: Quote::offer(
-                eligible && kind.produces(comptime!(Service::Haulage.provider())),
-                price,
-                orders,
-                control,
-            ),
-            tools: select(eligible && kind.produces(Good::Tools), price, max_word()),
-        }
-    }
-
-    fn empty() -> ServiceQuotes {
-        ServiceQuotes {
-            construction: Quote::empty(),
-            haulage: Quote::empty(),
-            tools: max_word(),
-        }
-    }
-
-    fn reduce(&self, control: &mut [u32], members: &Members) -> ServiceQuotes {
-        ServiceQuotes {
-            construction: self.construction.reduce(control, members),
-            haulage: self.haulage.reduce(control, members),
-            tools: parallel::reduce::<u32>(self.tools, comptime!(Reduction::Minimum), members),
-        }
-    }
-
-    fn store(&self, cells: &mut Words, cell: u32) {
-        let at = cell * comptime!(CELL_WORDS);
-        self.construction.store(cells, at);
-        self.haulage.store(cells, at + comptime!(QUOTE_WORDS));
-        cells.set(at + comptime!(2 * QUOTE_WORDS), self.tools);
-    }
-
-    fn load(cells: &Words, cell: u32) -> ServiceQuotes {
-        let at = cell * comptime!(CELL_WORDS);
-        ServiceQuotes {
-            construction: Quote::load(cells, at),
-            haulage: Quote::load(cells, at + comptime!(QUOTE_WORDS)),
-            tools: cells.get(at + comptime!(2 * QUOTE_WORDS)),
-        }
-    }
-
-    fn absorb(&mut self, other: &ServiceQuotes, control: &mut [u32]) {
-        self.construction.absorb(&other.construction, control);
-        self.haulage.absorb(&other.haulage, control);
-        self.tools = min(self.tools, other.tools);
-    }
+fn offers_service(ledger: &Ledger<'_>, firm: u32) -> bool {
+    ledger
+        .code::<EnterpriseModel>(firm)
+        .is(EnterpriseModel::Producer)
+        && ledger
+            .code::<EnterpriseState>(firm)
+            .is(EnterpriseState::Operating)
 }
 
-#[system(threads)]
-fn post_service_quotes(
+#[system(over = Provider, per = Stretch, lanes = Workgroup)]
+fn survey_providers(
+    mut provider: ProviderRow,
+    stretch: At<Stretch>,
     books: Books,
     mut control: Control,
-    mut input: Config<QuoteCells>,
-    members: Members,
+    group: Group,
 ) {
-    let economy = EconomyView::of(&books);
-    let config = economy.ledger.config;
-    let listed = config.first_firm + members.item;
-    let valid = listed < config.actors;
-    let firm = select(valid, listed, config.first_firm);
-    let eligible = valid
-        && economy.ledger.number(Field::EnterpriseModel, firm)
-            == comptime!(EnterpriseModel::Producer as u32)
-        && economy
-            .ledger
-            .code::<EnterpriseState>(firm)
-            .is(EnterpriseState::Operating);
-    let quotes = ServiceQuotes::offer(
-        eligible,
-        economy.actors.kind(firm),
-        economy.ledger.number(Field::Price, firm),
-        economy.ledger.value(Field::Demand, firm),
-        &mut control.words,
-    );
-    let reduced = quotes.reduce(&mut control.words, &members);
-    if members.unit == 0 {
-        reduced.store(&mut input.value.cells, members.group);
+    let EconomyView { ledger, actors } = EconomyView::of(&books);
+    let config = ledger.config;
+    let length = ceildiv(config.actors - config.first_firm, comptime!(Stretch::ALL));
+    let first = min(config.first_firm + stretch.index() * length, config.actors);
+    let mut quotes = Quotes::none();
+    for firm in group.split(first, min(first + length, config.actors)) {
+        if actors.kind(firm).bits() == provider.good() && offers_service(&ledger, firm) {
+            let offer = Quotes::offer(&ledger, firm, &mut control.words);
+            quotes.add(&offer, &mut control.words);
+        }
+    }
+    let lowest = group.minimum(quotes.lowest);
+    let value = group.total(quotes.value).record(&mut control.words);
+    let orders = group.total(quotes.orders).record(&mut control.words);
+    if group.leader() {
+        provider.set_lowest(stretch, lowest);
+        provider.set_value(stretch, value);
+        provider.set_orders(stretch, orders);
     }
 }
 
-#[system(threads)]
-fn fold_service_quotes(
+#[system(over = Nation)]
+fn quote_services(
     mut books: Books,
     mut control: Control,
-    mut input: Config<QuoteCells>,
-    members: Members,
+    mut tables: ResMut<MarketTables>,
+    providers: Providers,
 ) {
-    let groups = ceildiv(
-        max(books.config.actors - books.config.first_firm, 1),
-        members.width,
+    let control = &mut control.words;
+    let construction = Quotes::of(&providers, comptime!(Provision::Construction), control);
+    let haulage = Quotes::of(&providers, comptime!(Provision::Haulage), control);
+    let tools = Quotes::of(&providers, comptime!(Provision::Tools), control);
+    let opening = tables
+        .value
+        .opening_price(comptime!(Good::Construction as u32 - 1));
+    let minutes = books.config.starting_wage * books.config.cart_minutes * 3 / 2;
+    post_going_price(
+        &mut books.config.market_table,
+        comptime!(Service::Construction),
+        construction.going_price(opening, control),
     );
-    let mut quotes = ServiceQuotes::empty();
-    let mut cell = members.unit;
-    while cell < groups {
-        quotes.absorb(
-            &ServiceQuotes::load(&input.value.cells, cell),
-            &mut control.words,
-        );
-        cell += members.width;
-    }
-    let reduced = quotes.reduce(&mut control.words, &members);
-    if members.unit == 0 {
-        let ceiling = comptime!(PRICE_LIMIT);
-        let construction = reduced.construction.going_price(
-            ceiling,
-            input
-                .value
-                .tables
-                .opening_price(comptime!(Good::Construction as u32 - 1)),
-            &mut control.words,
-        );
-        let haulage = reduced.haulage.going_price(
-            ceiling,
-            books.config.starting_wage * books.config.cart_minutes * 3 / 2,
-            &mut control.words,
-        );
-        post_going_price(
-            &mut books.config.market_table,
-            comptime!(Service::Construction),
-            construction,
-        );
-        post_going_price(
-            &mut books.config.market_table,
-            comptime!(Service::Haulage),
-            haulage,
-        );
-        input.value.tables.set_tools_quote(reduced.tools);
-    }
+    post_going_price(
+        &mut books.config.market_table,
+        comptime!(Service::Haulage),
+        haulage.going_price(minutes, control),
+    );
+    tables.value.set_tools_quote(tools.lowest);
 }
 
 pub fn refresh(host: &EconomyHost<'_>) {
-    let device = host.device();
-    let config = host.config();
-    let width = device.workgroup();
-    let firms = (config.actors - config.first_firm).max(1) as usize;
-    let cells = device.empty(CELL_WORDS as usize * firms.div_ceil(width as usize));
-    let input = || QuoteCellsLaunch {
-        tables: config.tables(),
-        cells: cells.buffer_arg(),
-    };
-    host.dispatch(post_service_quotes, Tiling::whole(firms, width), input());
-    host.dispatch(
-        fold_service_quotes,
-        Tiling::whole(width as usize, width),
-        input(),
-    );
+    host.play().run(survey_providers).run(quote_services);
+}
+
+pub fn schedule_quotes<C: Hosted>(schedule: &mut Schedule<C>, phase: Phase) {
+    schedule
+        .stage(
+            "quote_services",
+            Series::of(survey_providers).then(quote_services),
+        )
+        .within(phase, Slot::Prepare);
 }

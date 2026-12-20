@@ -1,12 +1,10 @@
 use super::*;
-use crate::subsystem::Trace;
 use crate::transport::{
-    BookingExecution, BookingPlan, BookingStorage, NetworkActivity, OperatorDemand,
-    RouteAvailability, TradeBooking, TradeSession, TransportRuntime, TransportStage,
+    BookingPlan, NetworkActivity, OperatorDemand, RouteAvailability, TradeBooking,
+    TransportRuntime, TransportStage,
 };
 use anyhow::Result;
 use bad_econ_domain::Scenario;
-use freight::{ClaimStorage, FreightTrade};
 
 pub struct Railways;
 
@@ -57,7 +55,7 @@ impl TransportRuntime for Railways {
         }
     }
 
-    fn open_trade(world: &mut World, session: TradeSession) -> Result<NetworkActivity> {
+    fn open_trade(world: &mut World) -> Result<NetworkActivity> {
         let activity = match world.scenario.config().railway.companies.len() {
             0 => NetworkActivity::Dormant,
             _ => observed(operating_counts(
@@ -65,11 +63,6 @@ impl TransportRuntime for Railways {
                 &world.device,
             )?),
         };
-        if let (NetworkActivity::Active, BookingExecution::Buffered, Trace::Discard) =
-            (activity, session.execution, session.trace)
-        {
-            freight::reserve_active_market(&world.device, &mut world.economy.config)?;
-        }
         world
             .economy
             .config
@@ -79,7 +72,7 @@ impl TransportRuntime for Railways {
         Ok(activity)
     }
 
-    fn close_trade(world: &mut World, _session: TradeSession) -> Result<()> {
+    fn close_trade(world: &mut World) -> Result<()> {
         super::run(world, RailStage::DormantDemand)?;
         world
             .economy
@@ -98,21 +91,13 @@ impl TransportRuntime for Railways {
     }
 
     fn consign(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
-        match Self::booking(&world.scenario) {
-            BookingPlan::Booked => FreightTrade::new(trade).consign(world),
-            BookingPlan::Skipped => Ok(()),
+        match (
+            Self::booking(&world.scenario),
+            world.economy.config.transport.rail.availability,
+        ) {
+            (BookingPlan::Booked, RouteAvailability::Available) => freight::consign(world, trade),
+            (BookingPlan::Skipped, _) | (_, RouteAvailability::Dormant) => Ok(()),
         }
-    }
-
-    fn storage(config: &Configuration) -> BookingStorage {
-        match ClaimStorage::new(config) {
-            ClaimStorage::Allocated => BookingStorage::Allocated,
-            ClaimStorage::Unallocated => BookingStorage::Unallocated,
-        }
-    }
-
-    fn reserve(world: &mut World, bookings: u64) -> Result<()> {
-        freight::reserve_claims_for_replay(&world.device, &mut world.economy.config, bookings)
     }
 
     fn memory_words(scenario: &Scenario, actors: u64) -> u64 {
@@ -136,15 +121,10 @@ fn memory_words(scenario: &Scenario, actors: u64) -> u64 {
             let stations = config.railway.stations().len() as u64;
             let growth = (actors / 64).next_power_of_two().clamp(64, 16_384);
             let freight_actors = (actors + growth).next_multiple_of(growth);
-            (freight_actors + scenario.rail_geography().regions.len() as u64)
-                * (freight::RESOURCE_WORDS + 2) as u64
-                + freight_actors
-                    * (freight::ACCOUNT_WORDS
-                        + freight::FREIGHT_BOOKING_WORDS
-                        + freight::FREIGHT_QUEUE_WORDS
-                        + 4
-                        + 2 * (freight::FREIGHT_CLAIM_WORDS + freight::FREIGHT_CLAIM_SORT_WORDS))
-                        as u64
+            freight::memory_words(
+                freight_actors,
+                scenario.rail_geography().regions.len() as u64,
+            ) + 4 * freight_actors
                 + match config.railway.route_storage(stations as usize) {
                     RouteStorage::Indexed => {
                         let rows = config.railway.route_origins();
@@ -154,17 +134,12 @@ fn memory_words(scenario: &Scenario, actors: u64) -> u64 {
                     }
                     RouteStorage::Dense => companies * stations.pow(2) * RouteCell::WORDS as u64,
                 }
-                + freight::freight_share_words(
-                    scenario.rail_geography().regions.len() + companies as usize,
-                ) as u64
                 + 4 * stations.pow(2) * scenario.ring() as u64
                 + companies.pow(2)
-                + 2 * companies
-                + 2
+                + 8 * companies
                 + stations
                 + 1
                 + 2 * config.railway.segments.len() as u64
-                + freight::FreightProgress::WORDS as u64
         }
     }
 }

@@ -1,19 +1,20 @@
 use super::{
-    self as registry, RegistryPlan,
-    entries::EntryGrowth,
-    records::{PendingRecord, RecordBuffers},
-    request::RequestWord,
-    settlement::SettlementBatch,
+    self as registry, RegistryPlan, entries::EntryGrowth, records::PendingRecord,
+    request::RequestWord, settlement::SettlementBatch,
 };
 use crate::Simulation;
 use anyhow::{Context, Result};
+use bad_econ_core::stream::StreamStore;
 use bad_econ_demography::DemographyRuntime;
 use bad_econ_domain::{
-    NextIdentity,
+    ActorRows, NextIdentity,
     demography::{LivingState, Person, PopulationObservation},
 };
-use bad_econ_economy::{accounting::audit::RingValidation, buffers::DeviceEconomy};
+use bad_econ_economy::accounting::audit::RingValidation;
+use bad_econ_enterprise::HouseholdIndex;
+use bad_econ_world::host::EconomyHost;
 use burn_wgpu::CubeTensor;
+use std::cell::Cell;
 
 const REBUILD_VALUE_BYTES: u64 = 24;
 const REBUILD_PERSON_BYTES: u64 = 144;
@@ -24,11 +25,11 @@ pub(super) fn ring_validation<'a>(
 ) -> RingValidation<'a> {
     match (entries, settlement) {
         (None, None) => RingValidation::Unchanged,
-        (None, Some(batch)) => RingValidation::Selected(&batch.selection.rows),
+        (None, Some(batch)) => RingValidation::Selected(&batch.settled),
         (Some(entries), None) => RingValidation::Selected(entries),
         (Some(entries), Some(batch)) => RingValidation::Changed {
             entries,
-            settlements: &batch.selection.rows,
+            settlements: &batch.settled,
         },
     }
 }
@@ -40,17 +41,14 @@ pub(super) fn newborn_count(records: &[PendingRecord]) -> usize {
         .count()
 }
 
-pub(super) fn apply_records(
-    gpu: DeviceEconomy<'_>,
+pub(super) fn apply_requests(
+    host: EconomyHost<'_>,
     settlement: Option<&SettlementBatch>,
-    requests: &CubeTensor,
-    scratch: &CubeTensor,
-    control: &CubeTensor,
-    day: u32,
+    petitions: &StreamStore,
 ) {
     match settlement {
-        Some(batch) => batch.apply(gpu, requests, control, day),
-        None => registry::apply(gpu, requests, scratch, control, day),
+        Some(batch) => batch.apply(host, petitions.clone()),
+        None => registry::apply(&host, petitions.clone()),
     }
 }
 
@@ -70,9 +68,11 @@ pub(super) fn observe_grown_population(
     simulation: &Simulation,
     grown: &DemographyRuntime,
 ) -> Result<PopulationObservation> {
-    let host = simulation.world.hosted()?;
-    grown.remap_workers_from(&host, &simulation.subsystems.demography);
-    grown.observation(&host)
+    grown.remap_workers_from(
+        simulation.world.hosted()?,
+        &simulation.subsystems.demography,
+    );
+    grown.observation(simulation.world.hosted()?)
 }
 
 pub(super) fn grow_births(
@@ -80,11 +80,26 @@ pub(super) fn grow_births(
     births: &[PendingRecord],
 ) -> Result<DemographyRuntime> {
     simulation.subsystems.demography.grow_births(
-        &simulation.world.hosted()?,
+        &simulation.world.device,
         births,
         simulation.world.metadata.next_identity,
-        &simulation.subsystems.economy.market.work.scratch,
     )
+}
+
+struct Foresight {
+    rows: ActorRows,
+    neighbors: HouseholdIndex,
+}
+
+impl Foresight {
+    const ENTRIES: usize = 4_096;
+
+    fn of(actors: &ActorRows) -> Self {
+        Self {
+            rows: actors.clone_for_growth(Self::ENTRIES),
+            neighbors: HouseholdIndex::new(actors, 0..actors.len()),
+        }
+    }
 }
 
 pub(crate) struct EnterpriseCommit<'a> {
@@ -97,21 +112,15 @@ impl<'a> EnterpriseCommit<'a> {
     }
 
     pub(crate) fn commit_enterprises(&mut self) -> Result<()> {
-        let world = &self.simulation.world;
-        let market = &self.simulation.subsystems.economy.market;
-        let buffers = RecordBuffers {
-            requests: &self.simulation.enterprise_requests,
-            births: self.simulation.subsystems.demography.birth_buffer(),
-            scratch: &market.work.scratch,
-            records: &self.simulation.enterprise_records,
-        };
-        bad_econ_enterprise::propose(
-            &world.hosted()?,
-            &world.economy.spatial,
+        let petitions = bad_econ_enterprise::propose(
+            &self.simulation.hosted()?,
+            &self.simulation.world.economy.spatial,
             self.simulation.subsystems.enterprise.management.companies(),
-            buffers,
         );
-        let records = buffers.read(&world.device)?;
+        self.simulation.world.device.flush()?;
+        let foresight = Foresight::of(&self.simulation.world.metadata.actors);
+        let records = PendingRecord::read(&self.simulation.world.device, &petitions)?;
+        self.simulation.petitions = petitions;
         let requests = records
             .iter()
             .filter(|record| record.request.is_some())
@@ -120,7 +129,7 @@ impl<'a> EnterpriseCommit<'a> {
         match (requests, newborns) {
             (0, 0) => Ok(()),
             (0, _) => self.commit_births(&records, newborns),
-            _ => self.commit_requests(&records, requests, newborns),
+            _ => self.commit_requests(&records, requests, newborns, foresight),
         }
     }
 
@@ -129,13 +138,24 @@ impl<'a> EnterpriseCommit<'a> {
         records: &[PendingRecord],
         requests: usize,
         newborns: usize,
+        foresight: Foresight,
     ) -> Result<()> {
         let scenario = &self.simulation.world.scenario;
         let metadata = &self.simulation.world.metadata;
         let migrations = &self.simulation.migrations;
-        match RegistryPlan::new(scenario, metadata, migrations, records, 0)? {
-            Some(plan) => self.simulation.transitions().commit_registry(plan, records),
-            None => match EntryGrowth::new(scenario, metadata, migrations, records)? {
+        let Foresight { rows, neighbors } = foresight;
+        let copied = Cell::new(Some(rows));
+        let rows = |additions| {
+            copied
+                .take()
+                .unwrap_or_else(|| metadata.actors.clone_for_growth(additions))
+        };
+        match RegistryPlan::over(scenario, metadata, migrations, records, || rows(0))? {
+            Some(plan) => self
+                .simulation
+                .transitions()
+                .commit_registry(plan.knowing(neighbors), records),
+            None => match EntryGrowth::over(scenario, metadata, migrations, records, rows)? {
                 Some(growth) => self.simulation.entries().commit_entries(growth, records),
                 None => self.rebuild_enterprises(records, requests, newborns),
             },

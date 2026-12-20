@@ -1,24 +1,27 @@
 use crate::system::AsBufferArg;
 use crate::system::Members;
 pub mod bits;
+pub mod columns;
 pub mod crew;
 pub mod group;
 pub mod reduction;
+pub mod roster;
 pub mod scatter;
 pub mod search;
 pub mod sort;
+pub mod sparse;
 mod systems;
 pub mod workgroup;
 use super::{
     Device,
     storage::words::ceildiv,
-    system::{DISPATCH_WORDS, Tiling, dispatch},
+    system::{Tiling, dispatch},
 };
 use crate::capabilities::{PlaneOps, PlaneSizes, PlaneWidth};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use systems::*;
-pub use workgroup::{PrefixSum, Reduction, prefix_sum, reduce, sum_wide};
+pub use workgroup::{PrefixSum, Reduction, prefix_sum, reduce};
 
 pub struct ScanLevel {
     pub offset: usize,
@@ -272,109 +275,6 @@ mod tests {
     }
 }
 
-pub const ACTIVE_SCAN_ITEMS: u32 = 8;
-
-#[derive(Clone, Copy)]
-pub struct HistogramLayout {
-    pub bins: u32,
-    pub source_workgroup: u32,
-}
-
-#[derive(Clone, Copy)]
-pub enum ActiveScanTile {
-    Scalar,
-    Tiled,
-}
-
-impl ActiveScanTile {
-    pub fn new(device: &Device, bound: usize) -> Self {
-        match bound > (device.workgroup() * device.workgroup()) as usize {
-            true => Self::Tiled,
-            false => Self::Scalar,
-        }
-    }
-
-    pub fn items(self) -> u32 {
-        match self {
-            Self::Scalar => 1,
-            Self::Tiled => ACTIVE_SCAN_ITEMS,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct HistogramDispatch<'a> {
-    pub buffer: &'a CubeTensor,
-    pub slot: usize,
-}
-
-pub fn scan_active(
-    device: &Device,
-    buffer: &CubeTensor,
-    offset: usize,
-    count: usize,
-    control: &CubeTensor,
-    dispatches: HistogramDispatch<'_>,
-) {
-    scan_histogram(
-        device,
-        buffer,
-        offset,
-        count,
-        control,
-        dispatches,
-        HistogramLayout {
-            bins: 16,
-            source_workgroup: device.workgroup(),
-        },
-    );
-}
-
-pub fn scan_histogram(
-    device: &Device,
-    buffer: &CubeTensor,
-    offset: usize,
-    count: usize,
-    control: &CubeTensor,
-    dispatches: HistogramDispatch<'_>,
-    layout: HistogramLayout,
-) {
-    let items = ActiveScanTile::new(device, count).items();
-    let mode = ScanMode::new(device);
-    let span = device.workgroup() * items;
-    let hierarchy = ScanHierarchy::new(offset, count, span, 1);
-    let _words = buffer.meta.num_elements();
-    let _control_words = control.meta.num_elements();
-    let launch = |index: usize, level: &ScanLevel, pass| {
-        dispatch(
-            device,
-            accumulate_histogram,
-            Tiling::over(
-                level.blocks * device.workgroup() as usize,
-                device.workgroup(),
-            )
-            .indirect(dispatches.buffer, dispatches.slot + index * DISPATCH_WORDS),
-            HistogramInputLaunch {
-                buffer: buffer.buffer_arg(),
-                control: control.buffer_arg(),
-                offset: level.offset as u32,
-                bound: level.count as u32,
-                divisor: span.pow(index as u32),
-                items,
-                pass,
-                histogram_bins: layout.bins,
-                source_workgroup: layout.source_workgroup,
-            },
-        );
-    };
-    for (index, level) in hierarchy.levels.iter().enumerate() {
-        launch(index, level, HistogramPass::Scan(mode));
-    }
-    for (index, level) in hierarchy.offset_levels().iter().enumerate().skip(1).rev() {
-        launch(index, level, HistogramPass::AddOffsets);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum ScanMode {
     Shared,
@@ -398,35 +298,6 @@ fn scan_planes(planes: PlaneSizes) -> PlaneWidth {
         (false, 1..) => planes.width(),
         _ => PlaneWidth::Varying,
     }
-}
-
-#[cube]
-pub fn scan_blocks(
-    words: &mut crate::storage::tiles::Words,
-    start: u32,
-    blocks: u32,
-    origin: u32,
-    members: &Members,
-) -> u32 {
-    let span = ceildiv(blocks, members.width);
-    let first = min(members.unit * span, blocks);
-    let last = min(first + span, blocks);
-    let mut sum = 0u32;
-    let mut block = first;
-    while block < last {
-        sum += words.get(start + block);
-        block += 1;
-    }
-    let prefix = prefix_sum::<u32>(sum, members);
-    let mut base = origin + prefix.inclusive - sum;
-    block = first;
-    while block < last {
-        let count = words.get(start + block);
-        words.set(start + block, base);
-        base += count;
-        block += 1;
-    }
-    origin + prefix.total
 }
 
 #[cube]

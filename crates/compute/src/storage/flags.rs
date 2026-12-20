@@ -12,8 +12,6 @@ pub const PROGRESS_WORD: usize = offset_of!(ControlLayout, progress) / size_of::
 pub const FAULT_WORD: usize = offset_of!(ControlLayout, faults) / size_of::<u32>();
 pub const COMPLETED_WORD: usize = offset_of!(ControlLayout, completed) / size_of::<u32>();
 pub const PHASE_DATA_WORD: usize = offset_of!(ControlLayout, phase_data) / size_of::<u32>();
-pub const CONSTRUCTED_EVENTS_WORD: usize = PHASE_DATA_WORD;
-pub const LATCH_WORD: usize = CONTROL_WORDS;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
@@ -35,7 +33,6 @@ bitflags::bitflags! {
         const PAYROLL_MISMATCH = 1 << 5;
         const RESEARCH_MISMATCH = 1 << 6;
         const PROPERTY_CAPACITY = 1 << 7;
-        const CLAIM_CAPACITY = 1 << 8;
     }
 }
 impl FaultFlags {

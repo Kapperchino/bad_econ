@@ -89,7 +89,7 @@ impl ValuationRequest {
                     &analysis.goods_certificate,
                     analysis.budget,
                 )?;
-                let occupational_hours = solution.values(device)?.try_map(|requirements| {
+                let occupational_hours = solution.values().try_map(|requirements| {
                     account.labor.apply(device, requirements)?.read(device)
                 })?;
                 Ok(ValuationRecord {

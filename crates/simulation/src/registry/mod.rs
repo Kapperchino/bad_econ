@@ -1,8 +1,3 @@
-use bad_econ_core::system::dispatch;
-use bad_econ_economy::buffers::DeviceEconomy;
-use bad_econ_economy::configuration::{Configuration, PropertyModel};
-use bad_econ_economy::shape::{LedgerShape, StoredShape};
-use bad_econ_economy::world::World;
 pub(super) mod commit;
 pub(super) mod entries;
 pub(super) mod growth;
@@ -14,24 +9,22 @@ mod systems;
 #[cfg(test)]
 mod tests;
 pub(super) mod transitions;
-mod views;
 use anyhow::{Context, Result};
-use bad_econ_compute::{
-    Device,
-    storage::{layout::NO_ACTOR, tiles::Words, words::*},
-    system::{AsBufferArg, Tiling},
-};
-use bad_econ_domain::{ActorRows, Economy, Field, Identity, Position, Scenario, State};
-use bad_econ_economy::layout::{ActorLayout as A, ActorMetadataRows};
+use bad_econ_compute::{Device, parallel::columns::WordPatch};
+use bad_econ_core::stream::StreamStore;
+use bad_econ_domain::{ActorRows, Field, Identity, Position, Scenario, State};
 pub(crate) use bad_econ_economy::registry::{records, request};
+use bad_econ_economy::{shape::LedgerShape, world::World};
+use bad_econ_enterprise::HouseholdIndex;
+use bad_econ_world::host::{EconomyHost, LedgerTables};
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
-use records::PendingRecord;
-use request::{KernelRequest, Request, RequestKind};
+use metadata::ActorProfiles;
+use records::{PendingRecord, Petitions};
+use request::{Request, RequestKind};
 use settlement::SettlementBatch;
+use spatial::{SpatialChange, SpatialMigration};
 use std::collections::BTreeMap;
-use systems::*;
-use views::{ActorColumns, StateWords};
+use systems::{apply_petitions, count_arrivals};
 
 #[derive(Clone, Copy)]
 pub(crate) struct RegistrySource<'a> {
@@ -50,6 +43,18 @@ impl<'a> RegistrySource<'a> {
             metadata: &world.metadata,
             state: &world.economy.state,
             shape: world.economy.config.shape(),
+        }
+    }
+
+    fn ledger(&self) -> LedgerTables {
+        LedgerTables::of(self.state, self.shape, self.metadata.actors.len())
+    }
+
+    fn profiles(&self, words: &'a CubeTensor) -> ActorProfiles<'a> {
+        ActorProfiles {
+            device: self.device,
+            scenario: self.scenario,
+            words,
         }
     }
 }
@@ -139,6 +144,7 @@ impl MigrationRegistry {
 pub(crate) struct Lineage<'a> {
     pub registry: &'a MigrationRegistry,
     pub changes: &'a MigrationChanges,
+    pub neighbors: Option<&'a HouseholdIndex>,
 }
 
 impl<'a> Lineage<'a> {
@@ -154,15 +160,9 @@ impl<'a> Lineage<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum CapacityUpdate {
-    Patch,
-    Rebuild,
-}
-
-#[derive(Clone, Copy)]
 pub(crate) enum RegistryTransition {
     Unchanged,
-    Capacity(CapacityUpdate),
+    Capacity,
     Migration,
 }
 
@@ -171,19 +171,62 @@ pub(super) struct RegistryBuffers {
     pub spatial: CubeTensor,
 }
 
+pub(super) struct PlannedBuffers {
+    profiles: Option<Vec<WordPatch>>,
+    spatial: Option<SpatialChange>,
+}
+
+impl PlannedBuffers {
+    pub fn apply(self, world: &World) -> RegistryBuffers {
+        RegistryBuffers {
+            spatial: match self.spatial {
+                Some(change) => change.apply(&world.device, &world.economy.spatial),
+                None => world.economy.spatial.clone(),
+            },
+            actors: match self.profiles {
+                Some(patches) => RegistrySource::of(world)
+                    .profiles(&world.economy.actors)
+                    .patched(&patches),
+                None => world.economy.actors.clone(),
+            },
+        }
+    }
+}
+
 pub(crate) struct RegistryPlan {
     pub transition: RegistryTransition,
     pub actors: Option<ActorRows>,
     pub changes: Vec<PendingRecord>,
     pub migrations: MigrationChanges,
+    pub neighbors: Option<HouseholdIndex>,
 }
 impl RegistryPlan {
+    pub fn knowing(self, neighbors: HouseholdIndex) -> Self {
+        Self {
+            neighbors: Some(neighbors),
+            ..self
+        }
+    }
+
+    #[cfg(test)]
     pub fn new(
         scenario: &Scenario,
         metadata: &State,
         migrations: &MigrationRegistry,
         requests: &[PendingRecord],
         additions: usize,
+    ) -> Result<Option<Self>> {
+        Self::over(scenario, metadata, migrations, requests, || {
+            metadata.actors.clone_for_growth(additions)
+        })
+    }
+
+    pub fn over(
+        scenario: &Scenario,
+        metadata: &State,
+        migrations: &MigrationRegistry,
+        requests: &[PendingRecord],
+        rows: impl FnOnce() -> ActorRows,
     ) -> Result<Option<Self>> {
         let requested = |kind: RequestKind| requests.iter().any(|record| record.request.is(kind));
         let arriving = requested(RequestKind::Arrive);
@@ -203,9 +246,7 @@ impl RegistryPlan {
             .then(|| -> Result<Self> {
                 let initial = PlannedRegistry {
                     migrations: MigrationChanges::default(),
-                    actors: (arriving || expanding)
-                        .then(|| metadata.actors.clone_for_growth(additions)),
-                    capacity: CapacityUpdate::Patch,
+                    actors: (arriving || expanding).then(rows),
                 };
                 let planned = requests.iter().try_fold(initial, |planned, record| {
                     planned.apply(record, metadata, migrations)
@@ -213,7 +254,7 @@ impl RegistryPlan {
                 Ok(Self {
                     transition: match (arriving, expanding) {
                         (true, _) => RegistryTransition::Migration,
-                        (_, true) => RegistryTransition::Capacity(planned.capacity),
+                        (_, true) => RegistryTransition::Capacity,
                         _ => RegistryTransition::Unchanged,
                     },
                     actors: planned.actors,
@@ -226,6 +267,7 @@ impl RegistryPlan {
                         })
                         .collect(),
                     migrations: planned.migrations,
+                    neighbors: None,
                 })
             })
             .transpose()
@@ -249,61 +291,54 @@ impl RegistryPlan {
         )
     }
 
-    fn buffers(&self, world: &World, requests: &CubeTensor) -> Result<RegistryBuffers> {
-        let rows = match self.transition {
-            RegistryTransition::Capacity(CapacityUpdate::Rebuild)
-            | RegistryTransition::Migration => {
-                self.actors.as_ref().context("missing changed actor rows")?
-            }
-            _ => self.actors.as_ref().unwrap_or(&world.metadata.actors),
-        };
-        Ok(RegistryBuffers {
+    fn buffers(&self, source: RegistrySource<'_>, profiles: &CubeTensor) -> PlannedBuffers {
+        let rows = self.actors.as_ref().unwrap_or(&source.metadata.actors);
+        PlannedBuffers {
             spatial: match self.transition {
-                RegistryTransition::Migration => self.migrate_spatial(world, rows),
-                _ => world.economy.spatial.clone(),
+                RegistryTransition::Migration => Some(self.spatial_change(source, rows)),
+                RegistryTransition::Unchanged | RegistryTransition::Capacity => None,
             },
-            actors: self.patch_actors(world, &world.economy.actors, rows, requests),
-        })
-    }
-
-    fn patch_actors(
-        &self,
-        world: &World,
-        buffer: &CubeTensor,
-        rows: &ActorRows,
-        requests: &CubeTensor,
-    ) -> CubeTensor {
-        let World {
-            device, scenario, ..
-        } = world;
-        match self.transition {
-            RegistryTransition::Unchanged => buffer.clone(),
-            RegistryTransition::Capacity(CapacityUpdate::Patch) => {
-                patch_capacity(device, buffer, requests)
-            }
-            RegistryTransition::Capacity(CapacityUpdate::Rebuild)
-            | RegistryTransition::Migration => metadata::patch_actors(
-                device,
-                scenario,
-                buffer,
-                rows,
-                self.changes.iter().map(|record| record.actor as usize),
-            ),
+            profiles: self.profile_patches(source, profiles, rows),
         }
     }
 
-    fn migrate_spatial(&self, world: &World, current: &ActorRows) -> CubeTensor {
-        spatial::migrate(
-            &world.device,
-            &world.scenario,
-            spatial::SpatialMigration {
-                spatial: &world.economy.spatial,
-                actors: &world.economy.actors,
-                previous: &world.metadata.actors,
+    fn profile_patches(
+        &self,
+        source: RegistrySource<'_>,
+        profiles: &CubeTensor,
+        rows: &ActorRows,
+    ) -> Option<Vec<WordPatch>> {
+        match self.transition {
+            RegistryTransition::Unchanged => None,
+            RegistryTransition::Capacity | RegistryTransition::Migration => {
+                let changed = self.changes.iter().map(|record| record.actor as usize);
+                Some(source.profiles(profiles).patches(rows, changed))
+            }
+        }
+    }
+
+    fn patch_actors(&self, world: &World, buffer: &CubeTensor, rows: &ActorRows) -> CubeTensor {
+        let source = RegistrySource::of(world);
+        match self.profile_patches(source, buffer, rows) {
+            Some(patches) => source.profiles(buffer).patched(&patches),
+            None => buffer.clone(),
+        }
+    }
+
+    fn spatial_change(&self, source: RegistrySource<'_>, current: &ActorRows) -> SpatialChange {
+        SpatialChange::of(
+            source.scenario,
+            SpatialMigration {
+                previous: &source.metadata.actors,
                 current,
                 arrivals: &self.arrivals().collect::<Vec<_>>(),
             },
         )
+    }
+
+    fn migrate_spatial(&self, world: &World, current: &ActorRows) -> CubeTensor {
+        self.spatial_change(RegistrySource::of(world), current)
+            .apply(&world.device, &world.economy.spatial)
     }
 }
 
@@ -331,7 +366,6 @@ fn staged_state(metadata: &State, actors: ActorRows, values: Vec<u64>) -> State 
 struct PlannedRegistry {
     migrations: MigrationChanges,
     actors: Option<ActorRows>,
-    capacity: CapacityUpdate,
 }
 
 impl PlannedRegistry {
@@ -369,10 +403,6 @@ impl PlannedRegistry {
             Request::Expand(capacity) => {
                 let rows = self.actors.as_mut().context("missing capacity registry")?;
                 let mut actor = rows.at(index);
-                self.capacity = match actor.capacity {
-                    0 => CapacityUpdate::Rebuild,
-                    _ => self.capacity,
-                };
                 actor.capacity = actor
                     .capacity
                     .checked_add(capacity)
@@ -385,177 +415,9 @@ impl PlannedRegistry {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum LandReset {
-    Cleared,
-    Kept,
-}
-
-impl LandReset {
-    fn new(config: &Configuration) -> Self {
-        match (config.property, config.economy) {
-            (PropertyModel::Regional, _) | (_, Economy::Industrial) => Self::Cleared,
-            _ => Self::Kept,
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct Relocation {
-    actors: u32,
-    state_stride: u32,
-    actor_stride: u32,
-    shipment_speed: u32,
-    day: u32,
-    #[cube(comptime)]
-    land: LandReset,
-}
-
-impl Relocation {
-    fn of(gpu: &DeviceEconomy<'_>, day: u32) -> RelocationLaunch {
-        RelocationLaunch {
-            actors: gpu.config.actors,
-            state_stride: gpu.config.state_stride,
-            actor_stride: (gpu.actors.meta.num_elements() / A::WORDS) as u32,
-            shipment_speed: gpu.config.shipment_speed,
-            day,
-            land: LandReset::new(gpu.config),
-        }
-    }
-}
-
-#[cube]
-fn move_actor(
-    state: &mut StateWords,
-    actors: &ActorColumns,
-    requests: &Words,
-    actor: u32,
-    relocation: &Relocation,
-) {
-    let request = KernelRequest::load(requests.get(actor));
-    let destination = request.destination(relocation.actors);
-    if destination != NO_ACTOR {
-        let x = actors.x(actor);
-        let y = actors.y(actor);
-        let arrived = KernelRequest::load(requests.get(destination)).is(RequestKind::Arrive)
-            && destination < actor;
-        let dx = select(
-            arrived,
-            state.number(Field::MoveX, destination),
-            actors.x(destination),
-        );
-        let dy = select(
-            arrived,
-            state.number(Field::MoveY, destination),
-            actors.y(destination),
-        );
-        let distance = max(x, dx) - min(x, dx) + max(y, dy) - min(y, dy);
-        let speed = relocation.shipment_speed;
-        let duration = max(distance.div_ceil(speed), 1);
-        state.set_number(Field::PreviousX, actor, x);
-        state.set_number(Field::PreviousY, actor, y);
-        state.set_number(Field::MoveX, actor, dx);
-        state.set_number(Field::MoveY, actor, dy);
-        state.set(
-            Field::MoveDue,
-            actor,
-            plus(ticks(relocation.day, 0), ticks(duration, 0)).value,
-        );
-    }
-    let settled = request.is(RequestKind::Arrive) || request.is(RequestKind::WageDependency);
-    if settled {
-        state.set(Field::MoveDue, actor, zero());
-        state.set(Field::MoveTarget, actor, zero());
-        match comptime!(relocation.land) {
-            LandReset::Cleared => {
-                state.set(Field::LandPlots, actor, zero());
-                state.set(Field::CropWork, actor, zero());
-            }
-            LandReset::Kept => {}
-        }
-    }
-}
-
-pub(super) fn apply(
-    gpu: DeviceEconomy<'_>,
-    requests: &CubeTensor,
-    scratch: &CubeTensor,
-    control: &CubeTensor,
-    day: u32,
-) {
-    let DeviceEconomy {
-        device,
-        state,
-        actors,
-        config,
-    } = gpu;
-    let tiling = || Tiling::over(requests.meta.num_elements(), device.workgroup());
-    dispatch(device, clear_incoming, tiling(), {
-        IncomingClearInputLaunch {
-            incoming: scratch.buffer_arg(),
-            actors: config.actors,
-        }
-    });
-    dispatch(device, count_incoming, tiling(), {
-        IncomingCountInputLaunch {
-            requests: requests.buffer_arg(),
-            incoming: scratch.buffer_arg(),
-            actors: config.actors,
-        }
-    });
-    dispatch(device, apply_transitions, tiling(), {
-        TransitionInputLaunch {
-            state: state.buffer_arg(),
-            actors: actors.buffer_arg(),
-            requests: requests.buffer_arg(),
-            incoming: scratch.buffer_arg(),
-            control: control.buffer_arg(),
-            relocation: Relocation::of(&gpu, day),
-        }
-    });
-}
-
-fn patch_capacity(device: &Device, actors: &CubeTensor, requests: &CubeTensor) -> CubeTensor {
-    let words = actors.meta.num_elements();
-    let count = requests.meta.num_elements();
-    let output = device.empty(words);
-    dispatch(
-        device,
-        patch_capacities,
-        Tiling::over(words, device.workgroup()),
-        CapacityInputLaunch {
-            actors: actors.buffer_arg(),
-            requests: requests.buffer_arg(),
-            output: output.buffer_arg(),
-            words: words as u32,
-            count: count as u32,
-        },
-    );
-    output
-}
-
-pub(super) fn extend_actors(
-    device: &Device,
-    actors: &CubeTensor,
-    additions: &ActorMetadataRows,
-) -> CubeTensor {
-    let additions = device.tensor(&additions.words());
-    let before = actors.meta.num_elements();
-    let added = additions.meta.num_elements();
-    let words = before + added;
-    let output = device.empty(words);
-    dispatch(
-        device,
-        append_actors,
-        Tiling::over(words, device.workgroup()),
-        ActorGrowthInputLaunch {
-            actors: actors.buffer_arg(),
-            additions: additions.buffer_arg(),
-            output: output.buffer_arg(),
-            words: words as u32,
-            before: (before / A::WORDS) as u32,
-            added: (added / A::WORDS) as u32,
-        },
-    );
-    output
+pub(super) fn apply(host: &EconomyHost<'_>, petitions: StreamStore) {
+    host.play()
+        .hand_over::<Petitions>(petitions)
+        .run(count_arrivals)
+        .run(apply_petitions);
 }

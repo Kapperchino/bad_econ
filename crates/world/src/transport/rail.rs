@@ -1,10 +1,15 @@
 use super::RouteAvailability;
 use crate::configuration::launch_copy;
+#[cfg(test)]
+use crate::tables::Carrier;
+#[cfg(test)]
 use bad_econ_compute::Device;
 use bad_econ_compute::storage::rows::word_layout;
 use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::system::AsBufferArg;
+use bad_econ_core::world::TableStore;
 use bad_econ_domain::Identity;
+use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::railway::RouteStorage;
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -76,7 +81,6 @@ pub struct RailTopology {
 
 pub struct Network {
     pub availability: RouteAvailability,
-    pub freight: FreightBuffers,
     pub firms: u32,
     pub topology: RailTopology,
     pub companies: CompanyBuffers,
@@ -86,6 +90,7 @@ pub struct Network {
 pub struct CompanyBuffers {
     pub companies: CubeTensor,
     pub access_rights: CubeTensor,
+    pub carriers: TableStore,
     pub records: CompanyRecords,
 }
 
@@ -102,68 +107,23 @@ word_layout!(#[derive(Debug, PartialEq, Eq)] pub struct CompanyRecord {
     founder: u32 => FOUNDER,
 });
 
-pub struct FreightBuffers {
-    pub sorting: SortMethod,
-    pub resources: CubeTensor,
-    pub accounts: CubeTensor,
-    pub bookings: CubeTensor,
-    pub queue: CubeTensor,
-    pub claims: CubeTensor,
-    pub claim_capacity: usize,
-    pub counters: CubeTensor,
-    pub dispatches: CubeTensor,
-    pub progress: CubeTensor,
-    pub share_chunks: usize,
-}
-
-pub const SORT_TILE: usize = 2048;
-
+word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SortMethod {
-    Merge,
-    Block2048,
+pub enum RouteCacheState { Unknown = 0, Dirty = 1, Clean = 2 }
 }
 
-impl SortMethod {
-    pub fn tile(self) -> usize {
-        match self {
-            Self::Merge => 1,
-            Self::Block2048 => SORT_TILE,
-        }
-    }
-
-    pub fn for_device(self, device: &Device) -> Self {
-        let hardware = &device.client.properties().hardware;
-        match (
-            hardware.max_shared_memory_size >= self.tile() * 12,
-            hardware.max_units_per_cube >= 256,
-            hardware.max_cube_dim.0 >= 256,
-        ) {
-            (true, true, true) => self,
-            _ => Self::Merge,
-        }
+impl RailTopology {
+    pub fn quote_rows(&self, ring: u32) -> u32 {
+        self.nodes * self.nodes * ring
     }
 }
 
 impl Network {
     #[cfg(test)]
     pub fn absent(device: &Device) -> Self {
-        let empty = || device.empty(1);
+        let empty = || device.blank();
         Network {
             availability: RouteAvailability::Dormant,
-            freight: FreightBuffers {
-                sorting: SortMethod::Merge,
-                resources: empty(),
-                accounts: empty(),
-                bookings: empty(),
-                queue: empty(),
-                claims: empty(),
-                claim_capacity: 0,
-                counters: empty(),
-                dispatches: empty(),
-                progress: empty(),
-                share_chunks: 0,
-            },
             firms: 0,
             topology: RailTopology {
                 indexing: RouteStorage::Dense,
@@ -191,6 +151,7 @@ impl Network {
             companies: CompanyBuffers {
                 companies: empty(),
                 access_rights: empty(),
+                carriers: TableStore::vacant::<Carrier>(device),
                 records: CompanyRecords {
                     companies: Vec::new(),
                     identities: Vec::new(),

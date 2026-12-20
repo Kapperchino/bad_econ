@@ -1,7 +1,9 @@
 mod topology;
 
 use super::*;
+use bad_econ_core::world::TableStore;
 use bad_econ_domain::{Identity, Row};
+use bad_econ_world::tables::CarrierMirror;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use topology::NetworkTopology;
@@ -61,22 +63,12 @@ pub fn company_records(
     }
 }
 
-pub fn company_words(records: &CompanyRecords) -> Vec<u32> {
-    let unknown = u32::from(RouteCacheState::Unknown);
-    bytemuck::cast_slice::<CompanyRecord, u32>(&records.companies)
-        .iter()
-        .copied()
-        .chain(
-            bytemuck::cast_slice::<RouteCacheHeader, u32>(&[RouteCacheHeader {
-                routes: unknown,
-                quotes: unknown,
-            }])
-            .iter()
-            .copied(),
-        )
-        .chain(std::iter::repeat_n(0, records.companies.len()))
-        .chain(std::iter::repeat_n(unknown, records.companies.len()))
-        .collect()
+fn carriers(device: &Device, records: &CompanyRecords) -> TableStore {
+    TableStore::filled::<Carrier, CarrierMirror, _>(
+        device,
+        &records.companies,
+        |carriers, row, company| carriers.set_firm(row, company.firm),
+    )
 }
 
 pub fn company_buffers(
@@ -117,8 +109,9 @@ pub fn company_buffers(
         })
         .collect::<Vec<_>>();
     CompanyBuffers {
-        companies: device.tensor(&self::company_words(&records)),
+        companies: device.tensor(bytemuck::cast_slice(&records.companies)),
         access_rights: device.tensor(&access_rights),
+        carriers: self::carriers(device, &records),
         records,
     }
 }
@@ -133,16 +126,10 @@ pub fn updated_companies(
         true => CompanyBuffers {
             companies: companies.companies.clone(),
             access_rights: companies.access_rights.clone(),
+            carriers: companies.carriers.clone(),
             records,
         },
         false => self::company_buffers(device, scenario, records),
-    }
-}
-
-fn freight_actors(companies: usize, actors: usize) -> usize {
-    match companies {
-        0 => 0,
-        _ => actors,
     }
 }
 
@@ -152,12 +139,9 @@ fn access_buffer(device: &Device, actors: usize) -> CubeTensor {
 }
 
 pub fn operating_counts(network: &Network, device: &Device) -> anyhow::Result<Vec<u32>> {
-    let companies = network.topology.company_count as usize;
-    device.read_range(
-        &network.companies.companies,
-        companies * CompanyRecord::WORDS + RouteCacheHeader::WORDS,
-        companies,
-    )
+    let store = &network.companies.carriers;
+    let carriers = CarrierMirror::from(store.download(device)?);
+    Ok((0..store.rows).map(|row| carriers.operating(row)).collect())
 }
 
 pub fn build(
@@ -182,12 +166,6 @@ pub fn build_with_stations(
     let companies = self::company_buffers(device, scenario, self::company_records(scenario, state));
     let topology = NetworkTopology::new(config, geography, stations);
     let tables = topology.route_tables(device, config.companies.len(), storage);
-    let freight = freight::freight_buffers(
-        device,
-        freight_actors(config.companies.len(), state.actors.len()),
-        geography.regions.len(),
-        config.companies.len(),
-    );
     let station_positions = device.tensor(
         &stations
             .iter()
@@ -198,7 +176,6 @@ pub fn build_with_stations(
     Network {
         availability: RouteAvailability::Available,
         firms: state.actors.firms() as u32,
-        freight,
         topology: RailTopology {
             indexing: storage,
             nodes: stations.len() as u32,
@@ -222,7 +199,7 @@ pub fn build_with_stations(
             ),
             routes: tables.routes,
             quotes: device.tensor(&vec![
-                0;
+                u32::MAX;
                 (4 * stations.len() * stations.len() * scenario.ring())
                     .max(1)
             ]),
@@ -259,13 +236,6 @@ pub fn updated(
             state.actors.len() * StationAccess::WORDS * 2,
         )
         .unwrap_or_else(|| self::access_buffer(device, state.actors.len())),
-        freight: freight::updated_buffers(
-            &network.freight,
-            device,
-            freight_actors(network.topology.company_count as usize, state.actors.len()),
-            network.topology.region_count as usize,
-            network.topology.company_count as usize,
-        ),
         topology: network.topology.clone(),
     }
 }

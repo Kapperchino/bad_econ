@@ -1,8 +1,9 @@
 pub use bad_econ_compute::system::{Fault, FaultId};
 
+use crate::{gift::GiftOutOfRange, table::Unlisted};
 use bad_econ_compute::{
     storage::tiles::Words,
-    system::{SystemParam, Unit},
+    system::{StandIn, StandIns, SystemParam, Unit, touch_fault},
 };
 use cubecl::prelude::*;
 use std::sync::Arc;
@@ -26,14 +27,23 @@ pub struct FaultKinds {
     kinds: Arc<[FaultId]>,
     aliases: Arc<[Alias]>,
     base: u32,
+    unlisted: Unlisted,
 }
 
 impl FaultKinds {
+    fn assumed() -> Self {
+        Self {
+            unlisted: Unlisted::Assumed,
+            ..Self::mapped(0, [])
+        }
+    }
+
     pub fn new(declared: impl IntoIterator<Item = FaultId>) -> Self {
         let mut kinds = [
             FaultId::of::<ArithmeticOverflow>(),
             FaultId::of::<ArithmeticUnderflow>(),
             FaultId::of::<DanglingReference>(),
+            FaultId::of::<GiftOutOfRange>(),
         ]
         .into_iter()
         .chain(declared)
@@ -44,6 +54,7 @@ impl FaultKinds {
             kinds: kinds.into(),
             aliases: Arc::default(),
             base: 0,
+            unlisted: Unlisted::Refused,
         }
     }
 
@@ -52,6 +63,7 @@ impl FaultKinds {
             kinds: kinds.into_iter().collect(),
             aliases: Arc::default(),
             base: base as u32,
+            unlisted: Unlisted::Refused,
         }
     }
 
@@ -77,10 +89,12 @@ impl FaultKinds {
             .iter()
             .find(|alias| alias.fault == fault)
             .map_or(fault, |alias| alias.recorded);
-        self.kinds
-            .iter()
-            .position(|kind| *kind == fault)
-            .unwrap_or_else(|| panic!("{} was never declared", fault.name())) as u32
+        let listed = self.kinds.iter().position(|kind| *kind == fault);
+        match (listed, self.unlisted) {
+            (Some(kind), _) => kind as u32,
+            (None, Unlisted::Assumed) => 0,
+            (None, Unlisted::Refused) => panic!("{} was never declared", fault.name()),
+        }
     }
 
     fn word(&self, fault: FaultId) -> u32 {
@@ -114,6 +128,7 @@ impl FaultsLaunch {
 #[cube]
 impl Faults {
     pub fn raise(&mut self, #[comptime] fault: FaultId, condition: bool) {
+        comptime!(touch_fault(fault));
         if condition {
             self.words.set(
                 comptime!(self.kinds.word(fault)),
@@ -123,7 +138,23 @@ impl Faults {
     }
 }
 
+impl Faults {
+    pub fn stand_in() -> StandIn {
+        StandIn::new::<Self>(
+            "",
+            FaultsCompilationArg {
+                words: Words::standing(),
+                kinds: FaultKinds::assumed(),
+            },
+        )
+    }
+}
+
 impl SystemParam for Faults {
+    fn stand_ins() -> StandIns {
+        StandIns::Known(vec![Self::stand_in()])
+    }
+
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         unit.arguments.read::<Faults>("").clone()
     }

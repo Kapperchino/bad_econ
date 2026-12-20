@@ -1,7 +1,15 @@
 use super::*;
 use bad_econ_compute::storage::rows::word_layout;
+use bad_econ_core::system::{FrameArg, Resource};
 
-pub const QUOTE_BLOCK: u32 = 128;
+#[derive(CubeType, CubeLaunch, FrameArg)]
+pub struct ShopIndex {
+    pub words: Words,
+}
+
+impl Resource for ShopIndex {
+    const NAME: &'static str = "shop_index";
+}
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum QuoteSource {
@@ -48,20 +56,18 @@ pub(crate) fn firm_cells(config: &EconomyConfig, cells: u32) -> SegmentCells {
 }
 
 #[cube]
-pub(crate) fn index_offer_prices(
+pub(crate) fn index_offer_price(
     tables: &MarketTables,
     economy: &EconomyView<'_>,
     spatial: &mut Words,
     parameters: &EconomyParameters,
-    members: &Members,
+    member: u32,
 ) {
     let config = economy.ledger.config;
     let cells = SpatialGrid::trading(config).cell_count();
     let segment = firm_cells(config, cells);
     let firms = spatial.get(segment.total());
-    let first = members.group * QUOTE_BLOCK;
-    let mut member = first + members.unit;
-    while member < min(first + QUOTE_BLOCK, firms) {
+    if member < firms {
         let seller = spatial.get(segment.member(member));
         let quote = FirmQuotes::new(firms).offer(member);
         match comptime!(parameters.market) {
@@ -80,7 +86,6 @@ pub(crate) fn index_offer_prices(
                 pricing::offer_price(tables, economy, seller, parameters.traded_good()),
             ),
         }
-        member += members.width;
     }
 }
 
@@ -89,9 +94,8 @@ pub(crate) fn index_quote_masks(
     spatial: &mut Words,
     firms: u32,
     #[comptime] market: MarketFlag,
-    members: &Members,
+    rotation: u32,
 ) {
-    let rotation = members.item;
     let quotes = FirmQuotes::new(firms);
     if rotation < firms {
         let samples = min(firms, HOUSEHOLD_SEARCH_SAMPLES);

@@ -14,7 +14,10 @@ use bad_econ_compute::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(CubeType)]
 pub struct Despawn<T: TableName> {
@@ -95,14 +98,17 @@ pub struct LifecycleStage {
     table: &'static str,
     plan: CompiledPipeline,
     pub(super) written: BTreeSet<ColumnId>,
+    faults: Vec<FaultId>,
     change: Change,
 }
 
 impl LifecycleStage {
     pub(super) fn removal<T: TableName>(pipeline: Pipeline<Despawn<T>>) -> Self {
+        let access = pipeline.access();
         Self {
             table: T::NAME,
-            written: pipeline.access().written(),
+            written: access.written(),
+            faults: access.faults,
             plan: pipeline.finish(),
             change: Change::Remove,
         }
@@ -112,17 +118,23 @@ impl LifecycleStage {
         pipeline: Pipeline<R>,
         system: S,
     ) -> Self {
+        let access = pipeline.access();
+        let spec = system.spec();
         Self {
             table: T::NAME,
-            written: pipeline
-                .access()
+            written: access
                 .written()
                 .into_iter()
-                .chain(system.spec().writes.iter().map(|touch| touch.column))
+                .chain(spec.writes.iter().map(|touch| touch.column))
                 .collect(),
+            faults: [access.faults, spec.faults].concat(),
             plan: pipeline.finish(),
             change: Change::Found(instantiate(system)),
         }
+    }
+
+    pub(super) fn faults(&self) -> impl Iterator<Item = FaultId> {
+        self.faults.iter().copied()
     }
 }
 
@@ -379,7 +391,7 @@ impl World {
     }
 
     fn replace(&mut self, name: &'static str, table: TableStore) {
-        let previous = self.tables.insert(name, table);
+        let previous = self.tables.insert(name, Arc::new(table));
         previous.into_iter().for_each(|previous| {
             self.retired.entry(name).or_insert(previous);
         });

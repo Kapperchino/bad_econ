@@ -1,31 +1,66 @@
-use super::{AccessScope, ColumnId, SystemSpec, Touch};
+use super::{AccessScope, ColumnId, FaultId, SystemSpec, Touch, trace::Trace};
 use std::cell::RefCell;
 
 thread_local! {
-    static EXPANDING: RefCell<Option<SystemSpec>> = const { RefCell::new(None) };
+    static EXPANDING: RefCell<Expanding> = const { RefCell::new(Expanding::Idle) };
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Access {
     Read,
     Write,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Standpoint {
+    Own,
+    Claimed,
+    Viewed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Glimpse {
+    pub access: Access,
+    pub column: ColumnId,
+    pub standpoint: Standpoint,
+}
+
+enum Expanding {
+    Idle,
+    Checking(SystemSpec),
+    Watching(Trace),
+}
+
 struct Expansion {
-    outer: Option<SystemSpec>,
+    outer: Expanding,
+}
+
+impl Expansion {
+    fn begin(expanding: Expanding) -> Self {
+        Self {
+            outer: EXPANDING.replace(expanding),
+        }
+    }
 }
 
 impl Drop for Expansion {
     fn drop(&mut self) {
-        EXPANDING.set(self.outer.take());
+        EXPANDING.set(std::mem::replace(&mut self.outer, Expanding::Idle));
     }
 }
 
 pub(super) fn expanding<T>(spec: &SystemSpec, expand: impl FnOnce() -> T) -> T {
-    let _expansion = Expansion {
-        outer: EXPANDING.replace(Some(spec.clone())),
-    };
+    let _expansion = Expansion::begin(Expanding::Checking(spec.clone()));
     expand()
+}
+
+pub(super) fn watching(expand: impl FnOnce()) -> Trace {
+    let _expansion = Expansion::begin(Expanding::Watching(Trace::default()));
+    expand();
+    match EXPANDING.replace(Expanding::Idle) {
+        Expanding::Watching(trace) => trace,
+        Expanding::Idle | Expanding::Checking(_) => Trace::default(),
+    }
 }
 
 fn admit(spec: &SystemSpec, access: Access, column: ColumnId) {
@@ -43,11 +78,19 @@ fn admit(spec: &SystemSpec, access: Access, column: ColumnId) {
     );
 }
 
+pub fn glimpse(glimpse: Glimpse) {
+    EXPANDING.with_borrow_mut(|expanding| match expanding {
+        Expanding::Idle => {}
+        Expanding::Checking(spec) => admit(spec, glimpse.access, glimpse.column),
+        Expanding::Watching(trace) => trace.saw(glimpse),
+    });
+}
+
 pub fn touch(access: Access, column: ColumnId) {
-    EXPANDING.with_borrow(|expanding| {
-        expanding
-            .iter()
-            .for_each(|spec| admit(spec, access, column));
+    glimpse(Glimpse {
+        access,
+        column,
+        standpoint: Standpoint::Claimed,
     });
 }
 
@@ -57,4 +100,11 @@ pub fn touch_read(column: ColumnId) {
 
 pub fn touch_write(column: ColumnId) {
     touch(Access::Write, column);
+}
+
+pub fn touch_fault(fault: FaultId) {
+    EXPANDING.with_borrow_mut(|expanding| match expanding {
+        Expanding::Watching(trace) => trace.raises(fault),
+        Expanding::Idle | Expanding::Checking(_) => {}
+    });
 }

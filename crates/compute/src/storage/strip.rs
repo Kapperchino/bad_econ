@@ -1,4 +1,7 @@
-use crate::{Device, gpu::tensor::word_slice};
+use crate::{
+    Device,
+    gpu::tensor::{copy_contiguous, word_slice},
+};
 use burn_wgpu::CubeTensor;
 use std::ops::Range;
 
@@ -35,6 +38,22 @@ impl Strip {
             },
             starts,
         }
+    }
+
+    pub fn whole(words: CubeTensor) -> Self {
+        Self {
+            starts: vec![0, words.meta.num_elements()],
+            words,
+        }
+    }
+
+    pub fn joining(device: &Device, parts: &[CubeTensor]) -> Self {
+        let strip = Self::new(device, parts.iter().map(|part| part.meta.num_elements()));
+        parts
+            .iter()
+            .zip(strip.parts())
+            .for_each(|(part, target)| copy_contiguous(device, part, &target));
+        strip
     }
 
     pub fn start(&self, part: usize) -> usize {

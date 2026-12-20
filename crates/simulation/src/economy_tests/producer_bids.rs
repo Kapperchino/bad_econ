@@ -7,7 +7,10 @@ mod tests {
         Population, Position, Row, Scenario, Technique,
         enterprise::{CommercialNetworks, MerchantSite},
     };
-    use bad_econ_economy::market::producer_bids::{self, SellerDirectory};
+    use bad_econ_economy::market::{
+        producer_bids::{self, SellerDirectory},
+        stall::Ground,
+    };
 
     #[test]
     fn a_dealer_buys_from_the_producer_on_its_own_spot_on_gpu() -> Result<()> {
@@ -60,18 +63,19 @@ mod tests {
         let Row(seller) = scenario.row_of(Identity(3)).expect("seeded producer");
         let mut simulation = Simulation::new(scenario, device.clone())?;
         let opening = simulation.download()?;
-        let parameters = simulation.markets_ref().context().first_round_parameters(
-            Phase::ProvisionPurchase,
-            Market::Input(Good::Tools),
-            opening.actors.len(),
-        )?;
+        let parameters = simulation
+            .markets_ref()
+            .context()
+            .first_round_parameters(Phase::ProvisionPurchase, Market::Input(Good::Tools))?;
         producer_bids::collect(
-            &simulation.world.hosted()?,
-            &simulation.world.economy.spatial,
+            simulation.world.hosted()?,
+            Ground {
+                spatial: &simulation.world.economy.spatial,
+                feedback: &simulation.subsystems.economy.feedback,
+            },
             &parameters,
             SellerDirectory::Firms,
             bad_econ_economy::transport::NetworkActivity::Dormant,
-            &simulation.subsystems.economy.market.work.feedback,
         )?;
         simulation.world.faults().check()?;
         let closing = simulation.download()?;

@@ -1,11 +1,13 @@
-use super::{World, lifecycle::Population};
+use super::{World, lifecycle::Population, totals::ColumnTotals};
 use crate::{
     policy::QuantityColumns,
+    schedule::{CompiledSchedule, Pace},
     system,
     table::{ColumnId, ColumnSpan},
 };
 use anyhow::{Context, Result, anyhow};
 use bad_econ_compute::{
+    gpu::device::WordRange,
     storage::{
         layout::{TICK_WORDS, decode},
         tiles::Words,
@@ -27,6 +29,63 @@ pub struct DayReport {
     pub day: u32,
     pub totals: Vec<QuantityTotal>,
     pub metrics: BTreeMap<&'static str, u64>,
+}
+
+const LONGEST_STRIDE: u32 = 64;
+
+struct Tally {
+    day: u32,
+    totals: BTreeMap<ColumnId, ColumnTotals>,
+}
+
+struct DaySums {
+    day: u32,
+    sums: BTreeMap<ColumnId, Vec<u64>>,
+}
+
+impl DaySums {
+    fn summed(&self, columns: &[ColumnId]) -> Result<Vec<u64>> {
+        columns.iter().try_fold(Vec::new(), |mut sums, column| {
+            let keys = &self.sums[column];
+            sums.resize(sums.len().max(keys.len()), 0u64);
+            keys.iter()
+                .zip(sums.iter_mut())
+                .try_for_each(|(&value, sum)| {
+                    *sum = sum
+                        .checked_add(value)
+                        .context("an audited total overflows")?;
+                    Ok::<_, anyhow::Error>(())
+                })?;
+            Ok(sums)
+        })
+    }
+
+    fn balanced(
+        &self,
+        quantity: &'static str,
+        columns: &QuantityColumns,
+        opening: &[u64],
+    ) -> Result<QuantityTotal> {
+        let held = self.summed(&columns.held)?;
+        let produced = self.summed(&columns.produced)?;
+        let consumed = self.summed(&columns.consumed)?;
+        let at = |values: &[u64], key: usize| u128::from(values.get(key).copied().unwrap_or(0));
+        (0..held.len())
+            .find(|&key| {
+                at(opening, key) + at(&produced, key) != at(&held, key) + at(&consumed, key)
+            })
+            .map_or(Ok(()), |key| {
+                Err(anyhow!(
+                    "day {}: {quantity}[{key}] opened at {}, produced {}, consumed {} but holds {}",
+                    self.day,
+                    at(opening, key),
+                    at(&produced, key),
+                    at(&consumed, key),
+                    held[key]
+                ))
+            })?;
+        Ok(QuantityTotal { quantity, held })
+    }
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -82,100 +141,92 @@ impl World {
         });
     }
 
-    fn summed(&self, columns: &[ColumnId]) -> Result<Vec<u64>> {
-        let totals = columns
-            .iter()
-            .map(|&column| self.column_totals(column))
-            .collect::<Vec<_>>();
-        totals.iter().try_fold(Vec::new(), |mut sums, total| {
-            let words =
-                self.device
-                    .read_range(&total.words, total.start, total.channels * TICK_WORDS)?;
-            sums.resize(sums.len().max(total.channels), 0u64);
-            decode(&words)
+    fn tally(&self, columns: impl IntoIterator<Item = ColumnId>) -> Tally {
+        Tally {
+            day: self.moment.day,
+            totals: columns
                 .into_iter()
-                .zip(sums.iter_mut())
-                .try_for_each(|(value, sum)| {
-                    *sum = sum
-                        .checked_add(value)
-                        .context("an audited total overflows")?;
-                    Ok::<_, anyhow::Error>(())
-                })?;
-            Ok(sums)
-        })
+                .map(|column| (column, self.column_totals(column)))
+                .collect(),
+        }
+    }
+
+    fn read_tallies(&self, tallies: &[Tally]) -> Result<Vec<DaySums>> {
+        let ranges = tallies.iter().flat_map(|tally| {
+            tally.totals.values().map(|total| WordRange {
+                tensor: &total.words,
+                start: total.start,
+                words: total.channels * TICK_WORDS,
+            })
+        });
+        let mut read = self.device.read_batch(ranges)?.into_iter();
+        Ok(tallies
+            .iter()
+            .map(|tally| DaySums {
+                day: tally.day,
+                sums: tally
+                    .totals
+                    .keys()
+                    .copied()
+                    .zip(read.by_ref().map(|words| decode(&words)))
+                    .collect(),
+            })
+            .collect())
     }
 
     pub fn totals(&self) -> Result<Vec<QuantityTotal>> {
+        let held = self.policies.conserved.values();
+        let columns = held
+            .flat_map(|quantity| quantity.held.iter().copied())
+            .collect::<BTreeSet<_>>();
+        let sums = self.read_tallies(&[self.tally(columns)])?;
         self.policies
             .conserved
             .iter()
-            .map(|(&quantity, columns)| {
-                Ok(QuantityTotal {
-                    quantity,
-                    held: self.summed(&columns.held)?,
+            .flat_map(|(&quantity, columns)| {
+                sums.iter().map(move |day| {
+                    Ok(QuantityTotal {
+                        quantity,
+                        held: day.summed(&columns.held)?,
+                    })
                 })
             })
             .collect()
     }
 
-    fn balanced(
-        &self,
-        quantity: &'static str,
-        columns: &QuantityColumns,
-        opening: &[u64],
-    ) -> Result<QuantityTotal> {
-        let held = self.summed(&columns.held)?;
-        let produced = self.summed(&columns.produced)?;
-        let consumed = self.summed(&columns.consumed)?;
-        let at = |values: &[u64], key: usize| u128::from(values.get(key).copied().unwrap_or(0));
-        (0..held.len())
-            .find(|&key| {
-                at(opening, key) + at(&produced, key) != at(&held, key) + at(&consumed, key)
-            })
-            .map_or(Ok(()), |key| {
-                Err(anyhow!(
-                    "day {}: {quantity}[{key}] opened at {}, produced {}, consumed {} but holds {}",
-                    self.moment.day,
-                    at(opening, key),
-                    at(&produced, key),
-                    at(&consumed, key),
-                    held[key]
-                ))
-            })?;
-        Ok(QuantityTotal { quantity, held })
-    }
-
-    pub(super) fn audit(&self) -> Result<DayReport> {
-        self.check()?;
+    fn audit(&self, opening: &[QuantityTotal], sums: &DaySums) -> Result<DayReport> {
         let totals = self
             .policies
             .conserved
             .iter()
             .map(|(&quantity, columns)| {
-                let opening = self
-                    .report
-                    .totals
+                let opening = opening
                     .iter()
                     .find(|total| total.quantity == quantity)
                     .map(|total| total.held.as_slice())
                     .unwrap_or_default();
-                self.balanced(quantity, columns, opening)
+                sums.balanced(quantity, columns, opening)
             })
             .collect::<Result<Vec<_>>>()?;
         let metrics = self
             .policies
             .observed
             .iter()
-            .map(|(&metric, &column)| {
-                let sums = self.summed(&[column])?;
-                Ok((metric, sums.iter().sum()))
-            })
+            .map(|(&metric, &column)| Ok((metric, sums.summed(&[column])?.iter().sum())))
             .collect::<Result<BTreeMap<_, _>>>()?;
         Ok(DayReport {
-            day: self.moment.day + 1,
+            day: sums.day + 1,
             totals,
             metrics,
         })
+    }
+
+    fn settle(&self, tallies: &[Tally]) -> Result<DayReport> {
+        self.read_tallies(tallies)?
+            .iter()
+            .try_fold(self.report.clone(), |report, sums| {
+                self.audit(&report.totals, sums)
+            })
     }
 
     fn rebase(&mut self, renewed: &BTreeSet<&'static str>) {
@@ -227,7 +278,11 @@ impl World {
         let outcome = schedule
             .run(self)
             .and_then(|()| self.commit())
-            .and_then(|lifecycle| self.audit().map(|report| (lifecycle, report)));
+            .and_then(|lifecycle| {
+                self.check()?;
+                let tally = self.tally(self.policies.tallied());
+                self.settle(&[tally]).map(|report| (lifecycle, report))
+            });
         self.schedule = Some(schedule);
         match outcome {
             Ok((lifecycle, report)) => {
@@ -245,5 +300,66 @@ impl World {
                 Err(error)
             }
         }
+    }
+
+    fn pace(&self) -> Pace {
+        let schedule = self.schedule.as_ref();
+        match (
+            self.lifecycle.as_slice(),
+            schedule.map(CompiledSchedule::pace),
+        ) {
+            ([], Some(pace)) => pace,
+            _ => Pace::Stepwise,
+        }
+    }
+
+    fn each_day(&mut self, days: u32) -> Result<()> {
+        (0..days).try_for_each(|_| self.advance().map(|_| ()))
+    }
+
+    fn unchecked_days(&mut self, schedule: &CompiledSchedule, days: u32) -> Result<DayReport> {
+        let tallies = (0..days)
+            .map(|_| {
+                self.reset();
+                schedule.run(self)?;
+                let tally = self.tally(self.policies.tallied());
+                self.moment.day += 1;
+                Ok(tally)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.check()?;
+        self.settle(&tallies)
+    }
+
+    fn stride(&mut self, days: u32) -> Result<()> {
+        let opening = self.moment;
+        let schedule = self
+            .schedule
+            .take()
+            .context("open the world before advancing it")?;
+        let outcome = self.unchecked_days(&schedule, days);
+        self.schedule = Some(schedule);
+        match outcome {
+            Ok(report) => {
+                self.report = report;
+                self.copy_audited(Direction::Save);
+                Ok(())
+            }
+            Err(_) => {
+                self.rewind();
+                self.moment = opening;
+                self.each_day(days)
+            }
+        }
+    }
+
+    pub fn run(&mut self, days: u32) -> Result<&DayReport> {
+        match self.pace() {
+            Pace::Stepwise => self.each_day(days),
+            Pace::Strides => (0..days)
+                .step_by(LONGEST_STRIDE as usize)
+                .try_for_each(|day| self.stride(LONGEST_STRIDE.min(days - day))),
+        }?;
+        Ok(&self.report)
     }
 }

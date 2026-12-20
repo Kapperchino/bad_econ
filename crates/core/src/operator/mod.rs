@@ -1,11 +1,16 @@
 mod allocate;
+mod arrange;
 mod clearing;
 mod climb;
 mod crews;
+mod excerpt;
 mod extreme;
 mod forecast;
+mod harvest;
 mod interface;
+mod join;
 mod ladder;
+mod mask;
 mod order;
 mod pool;
 mod prefix;
@@ -17,13 +22,18 @@ mod square;
 mod terms;
 mod trades;
 
-pub use allocate::{Allocation, FillMode};
+pub use allocate::{Allocation, FillMode, Precedence};
+pub use arrange::{RowCopy, append_rows, resize_rows, sort_rows};
 pub use clearing::{Clearing, Leftovers, Side, Sorted, Terms};
+pub use excerpt::Excerpt;
+pub use harvest::harvest;
 pub use interface::{Matching, Operator, OperatorRun};
+pub use join::{join, line_up, pack};
 pub use ladder::{
-    Bazaar, Cleared, LOT_BITS, Ladder, Level, Places, Rung, Stand, Supply, SupplyHost, Turn, Want,
-    WantHost, supply, want,
+    Bazaar, Cleared, LOT_BITS, Ladder, Left, LeftLaunch, Level, Places, Rung, Stand, Supply,
+    SupplyHost, Turn, Want, WantHost, supply, want,
 };
+pub use mask::RowMask;
 pub use order::{Compaction, OrderKey, Ordering, compact, sort, sort_whole};
 pub use pool::{Pool, Unspent};
 pub use prefix::{prefix_words, tick_prefix, tick_prefix_at};
@@ -61,7 +71,7 @@ mod tests {
     use super::{testing::raw_stream, *};
     use crate::{
         Ticks, record,
-        stream::{Counts, FieldSpan, Granted, StreamStore},
+        stream::{Counts, FieldSpan, Granted, Record, StreamStore},
         table,
         table::{ColumnMarker, Ref},
         world::{World, WorldBuilder},
@@ -153,6 +163,100 @@ mod tests {
                 && proposal.referrer == (proposal.buyer % 3 == 0).then_some(proposal.buyer / 3)
         }));
         Ok(())
+    }
+
+    #[test]
+    fn listed_rows_line_up_stably_by_a_field_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        for rows in [1, 300, 20_000] {
+            let proposals = (0..rows)
+                .map(|buyer| ProposalHost {
+                    buyer: buyer as u32,
+                    seller: (buyer * 31 % SELLERS) as u32,
+                    quantity: 1 + buyer as u64,
+                    priority: 0,
+                    referrer: None,
+                })
+                .collect::<Vec<_>>();
+            let listed =
+                raw_stream::<Proposal>(&device, &proposals, |buyer| proposed(buyer as u32 + 1), 0);
+            let lined =
+                line_up::<Proposal>(&device, &listed, FieldSpan::of::<proposal::seller>(), 6);
+            let count = device.read_range(&lined.words, Counts::count_word(lined.slot), 1)?[0];
+            let words = device.read(&lined.records())?;
+            let actual = (0..count as usize)
+                .map(|row| Proposal::decode(&words, rows, row))
+                .collect::<Vec<_>>();
+            let mut expected = proposals
+                .into_iter()
+                .filter(|proposal| proposed(proposal.buyer + 1))
+                .collect::<Vec<_>>();
+            expected.sort_by_key(|proposal| proposal.seller);
+            assert_eq!(actual, expected, "{rows} rows");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn requests_listed_in_any_order_are_served_in_turn_on_gpu() -> Result<()> {
+        let stock = |seller: usize| [0, 40, u64::from(u32::MAX) * 5, u64::MAX][seller % 4];
+        let world = market(stock)?;
+        let device = &world.device;
+        let wide = |seller: usize| u64::from(u32::MAX) * u64::from(seller % 4 == 2);
+        for requests in [1, 300, CAPACITY] {
+            let mut proposals = (0..requests)
+                .flat_map(|buyer| std::iter::repeat_n(buyer, 1 + buyer % 2))
+                .map(|buyer| {
+                    let seller = buyer * 31 % SELLERS;
+                    ProposalHost {
+                        buyer: buyer as u32,
+                        seller: seller as u32,
+                        quantity: wide(seller) + 1 + (buyer * 17 % 11) as u64,
+                        priority: (buyer as u32 / 5).wrapping_mul(2_654_435_761) >> 1,
+                        referrer: None,
+                    }
+                })
+                .collect::<Vec<_>>();
+            proposals.reverse();
+            let listed = raw_stream::<Proposal>(device, &proposals, |_| true, 0);
+            let granted = Allocation {
+                target: FieldSpan::of::<proposal::seller>(),
+                quantity: FieldSpan::of::<proposal::quantity>(),
+                capacity: seller::stock::ID,
+                mode: FillMode::Whole,
+            }
+            .in_turn::<Proposal>(
+                device,
+                world.table("Seller"),
+                &listed,
+                &[
+                    Precedence {
+                        field: FieldSpan::of::<proposal::priority>(),
+                        bits: 31,
+                    },
+                    Precedence {
+                        field: FieldSpan::of::<proposal::buyer>(),
+                        bits: 13,
+                    },
+                ],
+            );
+            let counts = Counts::full(device, &granted);
+            let actual = granted.download::<Granted<Proposal>>(device, &counts)?;
+            proposals.sort_by_key(|proposal| (proposal.seller, proposal.priority, proposal.buyer));
+            let mut asked = BTreeMap::<u32, u64>::new();
+            assert_eq!(actual.len(), proposals.len());
+            proposals
+                .iter()
+                .zip(&actual)
+                .for_each(|(proposal, actual)| {
+                    let asked = asked.entry(proposal.seller).or_default();
+                    *asked += proposal.quantity;
+                    let served = *asked <= stock(proposal.seller as usize);
+                    assert_eq!(actual.request, *proposal);
+                    assert_eq!(actual.granted, proposal.quantity * u64::from(served));
+                });
+        }
+        world.check()
     }
 
     #[test]

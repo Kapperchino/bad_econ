@@ -1,3 +1,4 @@
+use super::frame::ScalarCount;
 use crate::{
     memo::Memo,
     storage::tiles::{Words, WordsExpand},
@@ -119,6 +120,11 @@ fn frame_word(table: &Words, row: u32, #[comptime] word: u32) -> u32 {
     table.get(row + word)
 }
 
+#[cube]
+fn frame_decimal(table: &Words, row: u32, #[comptime] word: u32) -> f32 {
+    f32::reinterpret(table.get(row + word))
+}
+
 impl Frame {
     pub fn new(
         scope: &Scope,
@@ -163,13 +169,21 @@ impl Frame {
         usize::__expand_cast_from(scope, self.word(scope, word)).read_value(scope)
     }
 
+    fn decimal(&self, scope: &Scope, word: usize) -> NativeExpand<f32> {
+        frame_decimal::expand(scope, &self.table, self.row, word as u32)
+    }
+
     fn laid_out(&self, scope: &Scope, shape: FrameShape) -> FrameRow {
+        let decimals = shape.start + shape.scalars.words;
         FrameRow {
-            scalars: (0..shape.scalars)
-                .map(|scalar| self.word(scope, shape.start + scalar).read_value(scope))
+            words: (shape.start..decimals)
+                .map(|word| self.word(scope, word).read_value(scope))
+                .collect(),
+            decimals: (decimals..decimals + shape.scalars.decimals)
+                .map(|word| self.decimal(scope, word).read_value(scope))
                 .collect(),
             windows: (0..shape.buffers)
-                .map(|buffer| shape.start + shape.scalars + 2 * buffer)
+                .map(|buffer| shape.start + shape.scalars.all() + 2 * buffer)
                 .map(|word| Window {
                     offset: self.index(scope, word),
                     length: self.index(scope, word + 1),
@@ -185,7 +199,8 @@ struct Window {
 }
 
 struct FrameRow {
-    scalars: Vec<Value>,
+    words: Vec<Value>,
+    decimals: Vec<Value>,
     windows: Vec<Window>,
 }
 
@@ -243,14 +258,14 @@ impl<P: LaunchArg> ErasedArgument for Registered<P> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct FrameShape {
     pub start: usize,
-    pub scalars: usize,
+    pub scalars: ScalarCount,
     pub buffers: usize,
     pub shared: SharedSlots,
 }
 
 impl FrameShape {
     pub fn end(self) -> usize {
-        self.start + self.scalars + 2 * self.buffers
+        self.start + self.scalars.all() + 2 * self.buffers
     }
 }
 
@@ -336,29 +351,40 @@ fn buffer_position(scope: &Scope, value: Value) -> Option<usize> {
 impl Framed {
     fn redirect(&self, scope: &Scope, reads: Reads, row: &FrameRow, frame: &Frame) {
         let ctx = scope.ctx();
-        let native = u32::__expand_as_type(scope);
         let Reads {
-            mut scalars,
+            scalars,
             mut lengths,
             slices,
         } = reads;
+        let read_as = |native| {
+            let mut read = scalars
+                .iter()
+                .filter(|scalar| scalar.get_result(ctx).get_type(ctx) == native)
+                .collect::<Vec<_>>();
+            read.sort_by_key(|scalar| scalar.id(ctx).0);
+            read
+        };
+        let words = read_as(u32::__expand_as_type(scope));
+        let decimals = read_as(f32::__expand_as_type(scope));
         assert_eq!(
-            [scalars.len(), lengths.len()],
-            [self.shape.scalars, self.shape.buffers],
-            "an instanced launch reads only u32 scalars and plain buffers"
+            [words.len(), decimals.len(), scalars.len(), lengths.len()],
+            [
+                self.shape.scalars.words,
+                self.shape.scalars.decimals,
+                self.shape.scalars.all(),
+                self.shape.buffers
+            ],
+            "an instanced launch reads only u32 and f32 scalars and plain buffers"
         );
-        scalars.sort_by_key(|scalar| scalar.id(ctx).0);
-        scalars.iter().zip(&row.scalars).for_each(|(scalar, word)| {
-            let read = scalar.get_result(ctx);
-            assert!(
-                read.get_type(ctx) == native,
-                "an instanced launch reads only u32 scalars"
-            );
-            frame
-                .redirected
-                .borrow_mut()
-                .push(Redirected { read, word: *word });
-        });
+        let read = words.into_iter().chain(decimals);
+        let framed = row.words.iter().chain(&row.decimals);
+        frame
+            .redirected
+            .borrow_mut()
+            .extend(read.zip(framed).map(|(scalar, word)| Redirected {
+                read: scalar.get_result(ctx),
+                word: *word,
+            }));
         lengths.sort_by_key(|length| length.buffer_idx(ctx).0);
         let first = lengths.first().map_or(0, |length| length.buffer_idx(ctx).0);
         frame.shared.borrow_mut().extend(
@@ -458,6 +484,26 @@ pub(super) struct CompiledArgument {
     argument: Arc<dyn ErasedArgument>,
 }
 
+#[derive(Clone, Debug)]
+pub struct StandIn {
+    compiled: CompiledArgument,
+}
+
+impl StandIn {
+    pub fn new<P: LaunchArg>(label: &str, argument: P::CompilationArg) -> Self {
+        Self {
+            compiled: CompiledArgument {
+                key: ArgumentKey::of::<P>(label),
+                argument: Arc::new(Registered::<P> { argument }),
+            },
+        }
+    }
+
+    pub(super) fn key(&self) -> &ArgumentKey {
+        &self.compiled.key
+    }
+}
+
 impl CompiledArgument {
     pub fn buffers(&self) -> usize {
         self.argument.buffers()
@@ -538,13 +584,30 @@ impl Arguments {
         }
     }
 
-    fn cell<P: LaunchArg>(&self, label: &str) -> &RefCell<P::ExpandType> {
-        let key = ArgumentKey::of::<P>(label);
+    pub(super) fn standing(stand_ins: &[StandIn], builder: &mut KernelBuilder) -> Self {
+        let compiled = stand_ins
+            .iter()
+            .map(|stand_in| stand_in.compiled.clone())
+            .collect::<Vec<_>>();
+        Self::expand(&compiled, builder, None)
+    }
+
+    fn held<P: LaunchArg>(&self, key: &ArgumentKey) -> Option<&RefCell<P::ExpandType>> {
         self.values
             .iter()
-            .find(|argument| argument.key == key)
+            .find(|argument| argument.key == *key)
             .and_then(|argument| argument.value.downcast_ref())
+    }
+
+    fn cell<P: LaunchArg>(&self, label: &str) -> &RefCell<P::ExpandType> {
+        let key = ArgumentKey::of::<P>(label);
+        self.held::<P>(&key)
             .unwrap_or_else(|| panic!("the stage does not bind {key:?}"))
+    }
+
+    pub fn find<P: LaunchArg>(&self, label: &str) -> Option<Ref<'_, P::ExpandType>> {
+        self.held::<P>(&ArgumentKey::of::<P>(label))
+            .map(RefCell::borrow)
     }
 
     pub fn read<P: LaunchArg>(&self, label: &str) -> Ref<'_, P::ExpandType> {

@@ -13,7 +13,10 @@ use anyhow::{Context, Result, anyhow};
 use burn::tensor::{DType, Shape};
 use burn_wgpu::{CubeTensor, WgpuSetup, wgpu};
 use cubecl::{client::Client, server::Handle};
-use std::pin::Pin;
+use std::{
+    pin::Pin,
+    sync::{Arc, OnceLock},
+};
 
 pub const MAX_WORKGROUP_SIZE: u32 = 256;
 const WORKGROUP_SIZES: [u32; 4] = [32, 64, 128, MAX_WORKGROUP_SIZE];
@@ -92,6 +95,7 @@ pub struct Device {
     pub meter: LaunchMeter,
     pub sightings: Sightings,
     pub(crate) launchers: Launchers,
+    blank: Arc<OnceLock<CubeTensor>>,
 }
 #[derive(Clone, Copy)]
 pub struct WordRange<'a> {
@@ -110,7 +114,18 @@ impl<'a> WordRange<'a> {
     }
 }
 
+const SHARED_WORKGROUP: u32 = 64;
+
 impl Device {
+    pub fn shared() -> Result<Self> {
+        static SHARED: std::sync::OnceLock<std::result::Result<Device, String>> =
+            std::sync::OnceLock::new();
+        SHARED
+            .get_or_init(|| Self::headless(SHARED_WORKGROUP).map_err(|error| format!("{error:#}")))
+            .clone()
+            .map_err(anyhow::Error::msg)
+    }
+
     pub fn metered(mut self) -> Self {
         self.readbacks = ReadbackMeter::default();
         self
@@ -261,6 +276,7 @@ impl Device {
             meter: LaunchMeter::default(),
             sightings: Sightings::default(),
             launchers: Launchers::default(),
+            blank: Arc::default(),
         }
     }
     pub fn tensor(&self, words: &[u32]) -> CubeTensor {
@@ -313,6 +329,9 @@ impl Device {
             bytes => self.client.empty(bytes),
         };
         self.contiguous([words], handle, DType::U32)
+    }
+    pub fn blank(&self) -> CubeTensor {
+        self.blank.get_or_init(|| self.empty(1)).clone()
     }
     pub fn resize_scratch(&self, previous: &CubeTensor, words: usize) -> CubeTensor {
         let bytes = (words * WORD_BYTES) as u64;
@@ -453,6 +472,25 @@ impl Device {
             );
         }
         Ok(())
+    }
+
+    pub fn read_counted(
+        &self,
+        tensor: &CubeTensor,
+        width: usize,
+        expected: usize,
+    ) -> Result<Vec<u32>> {
+        let available = word_count(tensor).saturating_sub(1);
+        let opening = self.read_range(tensor, 0, 1 + (expected * width).min(available))?;
+        let words = opening[0] as usize * width;
+        let remaining = words.saturating_sub(opening.len() - 1);
+        let remainder = self.read_range(tensor, opening.len(), remaining)?;
+        Ok(opening
+            .into_iter()
+            .skip(1)
+            .chain(remainder)
+            .take(words)
+            .collect())
     }
 
     pub fn request_word(&self, tensor: &CubeTensor, word: usize) -> PendingWord {

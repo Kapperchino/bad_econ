@@ -1,437 +1,239 @@
-use super::control::{AnalyticControl, items};
-use super::kernels::{
-    AnalyticStatus, BOUNDS, Bounds, CertificateWords, ComparisonWords, Intervals, IntervalsLaunch,
-    RangeCheck, SignedIntervalWords, StatusWord, divide_product, number, set_number,
-    signed_difference, status_code, sum,
-};
-pub use bad_econ_compute::{
-    Device,
-    storage::{tiles::Words, words::Rounding},
-    system::Members,
-};
+use super::model::{Contraction, Scale, SolveBudget};
+use super::tables::*;
 use bad_econ_core::{
-    system,
-    system::{Config, dispatch},
+    fault::{ArithmeticOverflow, FaultId, Faults},
+    overall::Overall,
+    parameters, system,
+    table::Ref,
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct RescaleInput {
-    values: Intervals,
-    overflow: Words,
+#[parameters]
+pub(super) struct Scaling {
     scale: f32,
-    count: u32,
 }
 
-pub(super) fn launch_rescaling(
-    device: &Device,
-    values: &CubeTensor,
-    control: &AnalyticControl,
+#[parameters]
+pub(super) struct Pivot {
+    reference: u32,
     scale: f32,
-) {
-    let count = values.meta.num_elements() / BOUNDS;
-    if count > 0 {
-        dispatch(device, rescale_vector, items(device, count), {
-            RescaleInputLaunch {
-                values: IntervalsLaunch::of(values, count),
-                overflow: control.overflow(count),
-                scale,
-                count: count as u32,
-            }
-        });
+}
+
+impl Pivot {
+    pub(super) fn new(reference: usize, scale: Scale) -> Self {
+        Self {
+            reference: reference as u32,
+            scale: scale.units(),
+        }
     }
 }
 
-#[system(threads)]
-pub(super) fn rescale_vector(input: Config<RescaleInput>, members: Members) {
-    let mut input = input.value;
-    if members.item < input.count {
-        rescale(
-            &mut input.values,
-            &input.overflow,
-            input.scale,
-            members.item,
-        );
+#[parameters]
+pub(super) struct Contracting {
+    numerator: u32,
+    denominator: u32,
+    tolerance: f32,
+}
+
+impl Contracting {
+    pub(super) fn new(certificate: &Contraction, budget: SolveBudget) -> Self {
+        Self {
+            numerator: certificate.numerator,
+            denominator: certificate.denominator,
+            tolerance: budget.weighted_tolerance as f32,
+        }
     }
+}
+
+#[parameters]
+pub(super) struct Comparing {
+    living: f32,
+    scale: f32,
 }
 
 #[cube]
-pub(super) fn rescale(values: &mut Intervals, overflow: &Words, scale: f32, index: u32) {
-    let range = RangeCheck::of(overflow, index);
-    let value = values.read(index).divided(scale, &range);
-    values.store(index, value);
+fn in_range(value: f32, faults: &mut Faults) -> f32 {
+    faults.raise(
+        comptime!(FaultId::of::<ArithmeticOverflow>()),
+        !(value >= 0.0 && value < 18446744073709551616.0),
+    );
+    value
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct AdditionInput {
-    left: Intervals,
-    right: Intervals,
-    output: Intervals,
-    overflow: Words,
-    count: u32,
+#[cube]
+fn sum(held: f32, added: f32, faults: &mut Faults) -> f32 {
+    let held = in_range(held, faults);
+    in_range(held + added, faults)
 }
 
-pub(super) fn launch_addition(
-    device: &Device,
-    left: &CubeTensor,
-    right: &CubeTensor,
-    output: &CubeTensor,
-    control: &AnalyticControl,
+#[cube]
+fn rounded_down(difference: f32, faults: &mut Faults) -> f32 {
+    let rounded = f32::floor(difference);
+    in_range(f32::abs(rounded), faults);
+    rounded
+}
+
+#[cube]
+fn rounded_up(difference: f32, faults: &mut Faults) -> f32 {
+    let rounded = f32::ceil(difference);
+    in_range(f32::abs(rounded), faults);
+    rounded
+}
+
+#[system(over = Image)]
+pub(super) fn rescale(mut image: ImageRow, scaling: Scaling, mut faults: Faults) {
+    let lower = in_range(image.lower() / scaling.scale, &mut faults);
+    let upper = in_range(image.upper() / scaling.scale, &mut faults);
+    image.set_lower(lower);
+    image.set_upper(upper);
+}
+
+#[system(over = Image)]
+pub(super) fn add_operand(mut image: ImageRow, operands: Operands, mut faults: Faults) {
+    let operand = operands.at(Ref::<Operand>::beside::<Image>(image.id()));
+    let lower = sum(image.lower(), operand.lower(), &mut faults);
+    let upper = sum(image.upper(), operand.upper(), &mut faults);
+    image.set_lower(lower);
+    image.set_upper(upper);
+}
+
+#[system(over = Unknown)]
+pub(super) fn iterate(
+    mut unknown: UnknownRow,
+    images: Images,
+    operands: Operands,
+    mut faults: Faults,
 ) {
-    let count = output.meta.num_elements() / BOUNDS;
-    if count > 0 {
-        dispatch(device, add_vectors, items(device, count), {
-            AdditionInputLaunch {
-                left: IntervalsLaunch::of(left, count),
-                right: IntervalsLaunch::of(right, count),
-                output: IntervalsLaunch::of(output, count),
-                overflow: control.overflow(count),
-                count: count as u32,
-            }
-        });
+    let image = images.at(Ref::<Image>::beside::<Unknown>(unknown.id()));
+    let operand = operands.at(Ref::<Operand>::beside::<Unknown>(unknown.id()));
+    let lower = sum(image.lower(), operand.lower(), &mut faults);
+    let upper = sum(image.upper(), operand.upper(), &mut faults);
+    unknown.set_lower(lower);
+    unknown.set_upper(upper);
+}
+
+#[system(over = Equation)]
+pub(super) fn certify(
+    mut equation: EquationRow,
+    images: Images,
+    contraction: Contracting,
+    mut faults: Faults,
+) {
+    let image = images.at(Ref::<Image>::beside::<Equation>(equation.id()));
+    let lower = in_range(image.lower(), &mut faults);
+    let upper = in_range(image.upper(), &mut faults);
+    let weight = equation.weight();
+    let numerator = contraction.numerator as f32;
+    let denominator = contraction.denominator as f32;
+    equation.set_contracting(numerator < denominator && upper <= weight * numerator / denominator);
+    equation.set_expanding(lower >= weight);
+}
+
+#[system(over = Equation)]
+pub(super) fn measure_residual(mut equation: EquationRow, images: Images, unknowns: Unknowns) {
+    let image = images.at(Ref::<Image>::beside::<Equation>(equation.id()));
+    let unknown = unknowns.at(Ref::<Unknown>::beside::<Equation>(equation.id()));
+    let farthest = max(
+        f32::abs(image.lower() - unknown.lower()),
+        f32::abs(image.upper() - unknown.upper()),
+    );
+    let weight = equation.weight();
+    equation.set_residual(farthest / weight);
+}
+
+#[system(over = Verdict)]
+pub(super) fn judge_solution(
+    mut verdict: VerdictRow,
+    contracting: Overall<equation::contracting>,
+    expanding: Overall<equation::expanding>,
+    residual: Overall<equation::residual>,
+    contraction: Contracting,
+    mut faults: Faults,
+) {
+    let slack = (contraction.denominator - contraction.numerator) as f32;
+    let error = in_range(
+        max(residual.most, 0.0) * contraction.denominator as f32 / slack,
+        &mut faults,
+    );
+    verdict.set_error(error);
+    if !contracting.least || error > contraction.tolerance {
+        verdict.set_status(AnalyticStatus::Unresolved);
+    }
+    if !contracting.least && expanding.least {
+        verdict.set_status(AnalyticStatus::Inadmissible);
     }
 }
 
-#[system(threads)]
-pub(super) fn add_vectors(input: Config<AdditionInput>, members: Members) {
-    let mut input = input.value;
-    let left = input.left;
-    let right = input.right;
-    let mut output = input.output;
-    let mut overflow = input.overflow;
-    if members.item < input.count {
-        let range = RangeCheck::of(&overflow, members.item);
-        let augend = left.read(members.item);
-        let addend = right.read(members.item);
-        output.store(members.item, augend.plus(&addend, &range));
+#[system(over = Unknown)]
+pub(super) fn widen(
+    mut unknown: UnknownRow,
+    equations: Equations,
+    verdicts: Verdicts,
+    mut faults: Faults,
+) {
+    let verdict = verdicts.at(Ref::<Verdict>::new(0u32));
+    if verdict.status() == AnalyticStatus::Available {
+        let equation = equations.at(Ref::<Equation>::beside::<Unknown>(unknown.id()));
+        let margin = in_range(verdict.error() * equation.weight(), &mut faults);
+        let lower = max(unknown.lower() - margin, 0.0);
+        let upper = in_range(unknown.upper() + margin, &mut faults);
+        unknown.set_lower(lower);
+        unknown.set_upper(upper);
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct NormalizationInput {
-    pub(super) values: Intervals,
-    pub(super) output: Intervals,
-    pub(super) status: Words,
-    pub(super) overflow: Words,
-    pub(super) length: u32,
-    pub(super) reference: u32,
-    pub(super) scale: u32,
-}
-
-#[system(threads)]
-pub(super) fn normalize_vector(input: Config<NormalizationInput>, members: Members) {
-    let mut input = input.value;
-    let values = input.values;
-    let mut output = input.output;
-    let mut status = input.status;
-    let mut overflow = input.overflow;
-    let index = members.item;
-    if index < input.length {
-        let divisor = values.read(input.reference);
-        let reference = index == input.reference;
-        if reference {
-            let mut word = StatusWord::of(&status);
-            word.set(select(
-                divisor.lower == 0.0,
-                status_code(AnalyticStatus::Unresolved),
-                status_code(AnalyticStatus::Available),
-            ));
-        }
-        if divisor.lower > 0.0 {
-            let range = RangeCheck::of(&overflow, members.item);
-            let value = values.read(members.item);
-            let scale = input.scale as f32;
-            output.store(
-                members.item,
-                Bounds {
-                    lower: select(
-                        reference,
-                        scale,
-                        divide_product(value.lower, scale, divisor.upper, &range).lower,
-                    ),
-                    upper: select(
-                        reference,
-                        scale,
-                        divide_product(value.upper, scale, divisor.lower, &range).upper,
-                    ),
-                },
-            );
-        }
+#[system(over = Verdict)]
+pub(super) fn judge_divisor(mut verdict: VerdictRow, operands: Operands, pivot: Pivot) {
+    let divisor = operands.at(Ref::<Operand>::new(pivot.reference));
+    if divisor.lower() == 0.0 {
+        verdict.set_status(AnalyticStatus::Unresolved);
+    }
+    if divisor.upper() == 0.0 {
+        verdict.set_status(AnalyticStatus::Inapplicable);
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct CertificateRowInput {
-    pub(super) product: Intervals,
-    pub(super) weights: Intervals,
-    pub(super) flags: Words,
-    pub(super) rows: u32,
-    pub(super) numerator: u32,
-    pub(super) denominator: u32,
-}
-
-#[system(threads)]
-pub(super) fn certify_rows(input: Config<CertificateRowInput>, members: Members) {
-    let mut input = input.value;
-    let product = input.product;
-    let weights = input.weights;
-    let mut flags = input.flags;
-    if members.item < input.rows {
-        let value = product.read(members.item);
-        let weight = weights.read(members.item).lower;
-        let mut row = flags.window(members.item * comptime!(CertificateWords::WORDS as u32));
-        row.set(
-            comptime!(CertificateWords::CONTRACTING as u32),
-            u32::cast_from(
-                (input.numerator as f32) < input.denominator as f32
-                    && value.upper <= weight * input.numerator as f32 / input.denominator as f32,
-            ),
-        );
-        row.set(
-            comptime!(CertificateWords::EXPANDING as u32),
-            u32::cast_from(value.lower >= weight),
-        );
+#[system(over = Image)]
+pub(super) fn normalize(mut image: ImageRow, operands: Operands, pivot: Pivot, mut faults: Faults) {
+    let divisor = operands.at(Ref::<Operand>::new(pivot.reference));
+    if divisor.lower() > 0.0 {
+        let value = operands.at(Ref::<Operand>::beside::<Image>(image.id()));
+        let lower = in_range(value.lower() * pivot.scale / divisor.upper(), &mut faults);
+        let upper = in_range(value.upper() * pivot.scale / divisor.lower(), &mut faults);
+        let reference = image.id().row() == pivot.reference;
+        image.set_lower(select(reference, pivot.scale, lower));
+        image.set_upper(select(reference, pivot.scale, upper));
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct CertificateStatusInput {
-    pub(super) flags: Words,
-    pub(super) status: Words,
-}
-
-#[system(threads)]
-pub(super) fn certify_status(input: Config<CertificateStatusInput>, members: Members) {
-    let mut input = input.value;
-    let flags = input.flags;
-    let mut status = input.status;
-    if members.item == 0 {
-        let mut word = StatusWord::of(&status);
-        word.set(select(
-            flags.get(CertificateWords::CONTRACTING as u32) != 0,
-            status_code(AnalyticStatus::Available),
-            select(
-                flags.get(CertificateWords::EXPANDING as u32) != 0,
-                status_code(AnalyticStatus::Inadmissible),
-                status_code(AnalyticStatus::Unresolved),
-            ),
-        ));
+#[system(over = Image)]
+pub(super) fn invert(mut image: ImageRow, operands: Operands, pivot: Pivot, mut faults: Faults) {
+    let divisor = operands.at(Ref::<Operand>::new(pivot.reference));
+    if divisor.lower() > 0.0 {
+        let lower = in_range(pivot.scale * pivot.scale / divisor.upper(), &mut faults);
+        let upper = in_range(pivot.scale * pivot.scale / divisor.lower(), &mut faults);
+        image.set_lower(lower);
+        image.set_upper(upper);
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct ResidualInput {
-    pub(super) product: Intervals,
-    pub(super) estimate: Intervals,
-    pub(super) weights: Words,
-    pub(super) residuals: Words,
-    pub(super) rows: u32,
-}
-
-#[system(threads)]
-pub(super) fn measure_residual(input: Config<ResidualInput>, members: Members) {
-    let mut input = input.value;
-    let product = input.product;
-    let estimate = input.estimate;
-    let weights = input.weights;
-    let mut residuals = input.residuals;
-    let row = members.item;
-    if row < input.rows {
-        let product = product.read(members.item);
-        let approximate = estimate.read(members.item);
-        set_number(
-            &mut residuals,
-            row,
-            max(
-                f32::abs(product.lower - approximate.lower),
-                f32::abs(product.upper - approximate.upper),
-            ) / weights.get(row) as f32,
-        );
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct SolutionErrorInput {
-    pub(super) norm: Words,
-    pub(super) error: Words,
-    pub(super) status: Words,
-    pub(super) overflow: Words,
-    pub(super) numerator: u32,
-    pub(super) denominator: u32,
-    pub(super) tolerance: f32,
-}
-
-#[system(threads)]
-pub(super) fn measure_error(input: Config<SolutionErrorInput>, members: Members) {
-    let mut input = input.value;
-    let norm = input.norm;
-    let mut error = input.error;
-    let mut status = input.status;
-    let mut overflow = input.overflow;
-    if members.item == 0 {
-        let range = RangeCheck::of(&overflow, members.item);
-        let bound = range.checked(
-            max(number(&norm, 0u32), 0.0) * input.denominator as f32
-                / (input.denominator - input.numerator) as f32,
-        );
-        set_number(&mut error, 0u32, bound);
-        let mut word = StatusWord::of(&status);
-        let reported = word.analytic();
-        word.set(select(
-            reported.is(AnalyticStatus::Available) && bound > input.tolerance,
-            status_code(AnalyticStatus::Unresolved),
-            reported.bits(),
-        ));
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct SolutionBoundsInput {
-    pub(super) estimate: Intervals,
-    pub(super) weights: Words,
-    pub(super) error: Words,
-    pub(super) output: Intervals,
-    pub(super) status: Words,
-    pub(super) overflow: Words,
-    pub(super) rows: u32,
-}
-
-#[system(threads)]
-pub(super) fn bound_solution(input: Config<SolutionBoundsInput>, members: Members) {
-    let mut input = input.value;
-    let estimate = input.estimate;
-    let weights = input.weights;
-    let error = input.error;
-    let mut output = input.output;
-    let status = StatusWord::of(&input.status);
-    let mut overflow = input.overflow;
-    let row = members.item;
-    if row < input.rows && status.analytic().is(AnalyticStatus::Available) {
-        let range = RangeCheck::of(&overflow, members.item);
-        let bound = range.checked(number(&error, 0u32) * weights.get(row) as f32);
-        let value = estimate.read(members.item);
-        output.store(
-            members.item,
-            Bounds {
-                lower: max(value.lower - bound, 0.0),
-                upper: sum(value.upper, bound, &range),
-            },
-        );
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct ComparisonInput {
-    pub(super) requirement: Intervals,
-    pub(super) output: Words,
-    pub(super) status: Words,
-    pub(super) overflow: Words,
-    pub(super) living_low: u32,
-    pub(super) living_high: u32,
-    pub(super) scale: u32,
-}
-
-#[system(threads)]
-pub(super) fn compare_values(input: Config<ComparisonInput>, members: Members) {
-    let mut input = input.value;
-    let requirement = input.requirement;
-    let mut output = input.output;
-    let mut status = input.status;
-    let mut overflow = input.overflow;
-    if members.item == 0 {
-        let living =
-            (u64::cast_from(input.living_low) | (u64::cast_from(input.living_high) << 32)) as f32;
-        let value = requirement.read(members.item);
-        let range = RangeCheck::of(&overflow, members.item);
-        let mut row = output.clone();
-        signed_difference(
-            &mut row,
-            comptime!(ComparisonWords::SURPLUS + SignedIntervalWords::LOWER),
-            living,
-            value.upper,
-            Rounding::Floor,
-            &range,
-        );
-        signed_difference(
-            &mut row,
-            comptime!(ComparisonWords::SURPLUS + SignedIntervalWords::UPPER),
-            living,
-            value.lower,
-            Rounding::Ceiling,
-            &range,
-        );
-        let mut word = StatusWord::of(&status);
-        word.set(select(
-            value.lower == 0.0,
-            select(
-                value.upper == 0.0,
-                status_code(AnalyticStatus::Inapplicable),
-                status_code(AnalyticStatus::Unresolved),
-            ),
-            status_code(AnalyticStatus::Available),
-        ));
-        if value.lower > 0.0 {
-            signed_difference(
-                &mut row,
-                comptime!(ComparisonWords::RATE + SignedIntervalWords::LOWER),
-                living * input.scale as f32 / value.upper,
-                input.scale as f32,
-                Rounding::Floor,
-                &range,
-            );
-            signed_difference(
-                &mut row,
-                comptime!(ComparisonWords::RATE + SignedIntervalWords::UPPER),
-                living * input.scale as f32 / value.lower,
-                input.scale as f32,
-                Rounding::Ceiling,
-                &range,
-            );
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct ReciprocalInput {
-    pub(super) values: Intervals,
-    pub(super) output: Intervals,
-    pub(super) status: Words,
-    pub(super) overflow: Words,
-    pub(super) reference: u32,
-    pub(super) scale: u32,
-}
-
-#[system(threads)]
-pub(super) fn invert_reference(input: Config<ReciprocalInput>, members: Members) {
-    let mut input = input.value;
-    let values = input.values;
-    let mut output = input.output;
-    let mut status = input.status;
-    let mut overflow = input.overflow;
-    if members.item == 0 {
-        let divisor = values.read(input.reference);
-        let mut word = StatusWord::of(&status);
-        word.set(select(
-            divisor.upper == 0.0,
-            status_code(AnalyticStatus::Inapplicable),
-            select(
-                divisor.lower == 0.0,
-                status_code(AnalyticStatus::Unresolved),
-                status_code(AnalyticStatus::Available),
-            ),
-        ));
-        if !(divisor.lower == 0.0) {
-            let range = RangeCheck::of(&overflow, members.item);
-            let units = input.scale as f32;
-            output.store(
-                members.item,
-                Bounds {
-                    lower: divide_product(units, units, divisor.upper, &range).lower,
-                    upper: divide_product(units, units, divisor.lower, &range).upper,
-                },
-            );
-        }
+#[system(over = Comparison)]
+pub(super) fn compare(
+    mut comparison: ComparisonRow,
+    operands: Operands,
+    comparing: Comparing,
+    mut faults: Faults,
+) {
+    let requirement = operands.at(Ref::<Operand>::new(0u32));
+    let lower = requirement.lower();
+    let upper = requirement.upper();
+    let living = comparing.living;
+    let scale = comparing.scale;
+    comparison.set_surplus_low(rounded_down(living - upper, &mut faults));
+    comparison.set_surplus_high(rounded_up(living - lower, &mut faults));
+    if lower > 0.0 {
+        comparison.set_rate_low(rounded_down(living * scale / upper - scale, &mut faults));
+        comparison.set_rate_high(rounded_up(living * scale / lower - scale, &mut faults));
     }
 }
 
@@ -439,30 +241,38 @@ pub(super) fn invert_reference(input: Config<ReciprocalInput>, members: Members)
 mod tests {
     use super::*;
     use anyhow::Result;
-    pub use bad_econ_compute::gpu::{floats, profiling::DeviceTimer};
+    use bad_econ_compute::gpu::{floats, profiling::DeviceTimer};
+    use bad_econ_core::{
+        play::Play,
+        world::{TableStore, World},
+    };
 
     #[test]
     #[ignore = "GPU addition benchmark"]
     fn benchmark_f32_addition_on_gpu() -> Result<()> {
-        let repeats = 64;
+        let repeats = 64u32;
         for workgroup in [32, 64, 256] {
             let device = bad_econ_compute::testing::device(workgroup)?;
             for length in [524_288, 524_289] {
-                let values = (0..length * BOUNDS)
+                let values = (0..length * 2)
                     .map(|i| (i % 251) as f32)
                     .collect::<Vec<_>>();
-                let left = floats::upload(&device, [BOUNDS, length], &values);
-                let right = floats::upload(&device, [BOUNDS, length], &vec![1.0; length * BOUNDS]);
-                let output = floats::empty(&device, [BOUNDS, length]);
-                let control = AnalyticControl::new(&device, length);
-                let addition = || launch_addition(&device, &left, &right, &output, &control);
-                device.write(&output, &vec![f32::NAN.to_bits(); length * BOUNDS]);
-                addition();
+                let total = floats::upload(&device, [2, length], &values);
+                let ones = floats::upload(&device, [2, length], &vec![1.0; length * 2]);
+                let world = World::holding(
+                    &device,
+                    [
+                        TableStore::laid_over::<Image>(&total, length),
+                        TableStore::laid_over::<Operand>(&ones, length),
+                    ],
+                );
+                let play = Play::new(&world);
+                play.run(add_operand);
                 device.sync()?;
                 let timer = DeviceTimer::device(&device)?;
-                for _ in 0..repeats {
-                    addition();
-                }
+                (0..repeats).for_each(|_| {
+                    play.run(add_operand);
+                });
                 let span = timer.stop(&device)?.expect("running GPU timer");
                 let method = span.method();
                 let elapsed = span.elapsed().expect("timed GPU additions");
@@ -470,14 +280,12 @@ mod tests {
                     "ADD length={length} workgroup={workgroup} timing={method} ms={:.4}",
                     elapsed.as_secs_f64() * 1000.0 / f64::from(repeats)
                 );
-                let actual = device.client.read_one(output.handle.clone())?;
-                assert!(
-                    bytemuck::cast_slice::<_, f32>(&actual)[..length * BOUNDS]
-                        .iter()
-                        .zip(&values)
-                        .all(|(&actual, &left)| actual == left + 1.0)
-                );
-                control.check(&device)?;
+                world.check()?;
+                let expected = values
+                    .iter()
+                    .map(|opening| (opening + (repeats + 1) as f32).to_bits())
+                    .collect::<Vec<_>>();
+                assert_eq!(device.read(&total)?, expected);
             }
         }
         Ok(())

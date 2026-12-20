@@ -1,7 +1,7 @@
 use super::{
     assets::{SiteBook, TransferableAssets, forfeit_land},
     shares::{ProRata, SHARE_UNITS},
-    succession::LivingHouseholds,
+    succession::HouseholdIndex,
 };
 use anyhow::{Context, Result};
 use bad_econ_domain::{
@@ -76,20 +76,21 @@ fn successor(
     scenario: &Scenario,
     state: &State,
     heirs: &HashMap<Identity, usize>,
-    households: &OnceCell<LivingHouseholds>,
+    households: &OnceCell<HouseholdIndex>,
     estate: usize,
 ) -> Result<Option<usize>> {
     match heirs.get(&state.actors.at(estate).identity) {
         Some(&heir) => Ok(Some(heir)),
         None => households
             .get_or_init(|| {
-                LivingHouseholds::new(&state.actors, |candidate| {
-                    state.get(Field::LivingMembers, candidate) > 0
-                })
+                let living = (0..state.actors.len())
+                    .filter(|&candidate| state.get(Field::LivingMembers, candidate) > 0);
+                HouseholdIndex::new(&state.actors, living)
             })
             .nearest(
                 scenario.config().property.as_ref(),
                 state.actors.at(estate).position,
+                |_| true,
             ),
     }
 }

@@ -1,5 +1,6 @@
 use super::{
     clearing::{Side, Sorted},
+    order::sort_whole,
     rows::{Records, RecordsLaunch, RowCount, RowCountLaunch},
     segments::{SegmentBuffers, Segments},
 };
@@ -11,6 +12,7 @@ use crate::{
 };
 use bad_econ_compute::{
     Device,
+    parallel::group::key_bits,
     storage::{
         layout::TICK_WORDS,
         tiles::Words,
@@ -25,6 +27,12 @@ use std::sync::Arc;
 pub enum FillMode {
     Partial,
     Whole,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Precedence {
+    pub field: FieldSpan,
+    pub bits: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -84,6 +92,29 @@ fn grant_requests(input: Config<GrantInput>, members: Members) {
 }
 
 impl Allocation {
+    pub fn in_turn<R: Record>(
+        &self,
+        device: &Device,
+        table: &TableStore,
+        requests: &StreamStore,
+        turns: &[Precedence],
+    ) -> StreamStore {
+        let target = Precedence {
+            field: self.target,
+            bits: key_bits(table.rows),
+        };
+        let sorted = std::iter::once(&target)
+            .chain(turns)
+            .rev()
+            .fold(requests.clone(), |rows, turn| {
+                sort_whole::<R>(device, &rows, turn.field, turn.bits)
+            });
+        let granted = StreamStore::new::<Granted<R>>(device, "granted", requests.capacity, 1);
+        let counts = Counts::full(device, &granted);
+        self.run::<R>(device, &counts, table, &sorted, &granted);
+        granted
+    }
+
     pub fn run<R: Record>(
         &self,
         device: &Device,

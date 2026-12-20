@@ -1,26 +1,44 @@
-use super::households::{FormationInputLaunch, FormationRecord, split_households};
-use super::kernels::{HouseholdRegistry, HouseholdRegistryLaunch};
+use super::census::{self, Births, Census, count_cohorts, count_residents};
 use super::*;
+use bad_econ_compute::{
+    gpu::tensor::{copy_contiguous, same_buffer},
+    storage::layout::decode,
+};
 use bad_econ_core::schedule::Schedule;
 use bad_econ_world::recovery::CopyDirection;
 use bad_econ_world::registry::HouseholdFormation;
 use bad_econ_world::subsystem::{Hosts, Placed, Slot, Subsystem};
 use bad_econ_world::world::World;
 
+struct Newborn {
+    household: u32,
+    sex: Sex,
+}
+
 #[derive(Clone)]
 pub struct DemographyRuntime {
-    pub people: CubeTensor,
-    pub audited: CubeTensor,
+    pub residents: TableStore,
+    pub audited: TableStore,
     pub snapshot: Arc<Mutex<PersonSnapshot>>,
-    pub(super) ranges: CubeTensor,
+    pub residences: TableStore,
     pub(super) policy: Policy,
-    pub(super) births: CubeTensor,
-    pub count: usize,
     pub model: PopulationModel,
-    pub(super) range_counts: Vec<u32>,
+    pub(super) members: Vec<u32>,
     pub(super) initial_population: u64,
     pub(super) seed: u64,
 }
+
+fn settled(device: &Device, members: &[u32]) -> TableStore {
+    TableStore::filled::<Residence, ResidenceMirror, _>(
+        device,
+        Segment::consecutive(members.iter().copied()).collect::<Vec<_>>(),
+        |residences, row, home| {
+            residences.set_first(row, home.first);
+            residences.set_members(row, home.count);
+        },
+    )
+}
+
 impl DemographyRuntime {
     pub fn new(device: &Device, scenario: &Scenario, state: &mut State) -> Result<Self> {
         let rows = state
@@ -38,59 +56,72 @@ impl DemographyRuntime {
             &policy.parameters.enacting(&state.legislation),
         );
         people.restore_order(state, &rows);
-        let ranges = HouseholdRange::occupied(&people.records, state.actors.len());
+        let members =
+            people
+                .records
+                .iter()
+                .fold(vec![0; state.actors.len()], |mut members, person| {
+                    members[person.household as usize] += 1;
+                    members
+                });
+        let residents = RegisteredPerson::table(device, &people.records);
         Ok(Self {
-            people: device.record_tensor(&people.records),
-            audited: device.record_tensor(&people.records),
+            audited: residents.duplicate(device),
+            residents,
             snapshot: Arc::new(Mutex::new(PersonSnapshot::Current)),
-            ranges: device.tensor(bytemuck::cast_slice(&ranges)),
+            residences: settled(device, &members),
             policy,
-            births: device.tensor(&vec![0; state.actors.len()]),
-            count: people.records.len(),
             model: PopulationModel::of(scenario.config()),
-            range_counts: ranges.iter().map(|range| range.count).collect(),
+            members,
             initial_population: state.initial_population,
             seed: scenario.config().seed,
         })
     }
 
-    fn successor(
+    fn rehoused(
         &self,
         device: &Device,
-        count: usize,
-        ranges: CubeTensor,
-        range_counts: Vec<u32>,
-        births: CubeTensor,
+        residents: &TableStore,
+        members: Vec<u32>,
         snapshot: PersonSnapshot,
     ) -> Self {
+        let residents = sort_rows(device, residents, resident::household::ID, members.len());
         Self {
-            people: device.empty(count.max(1) * PersonLayout::WORDS),
-            audited: device.empty(count.max(1) * PersonLayout::WORDS),
+            audited: residents.duplicate(device),
+            residents,
             snapshot: Arc::new(Mutex::new(snapshot)),
-            ranges,
+            residences: settled(device, &members),
             policy: self.policy.clone(),
-            births,
-            count,
             model: self.model,
-            range_counts,
+            members,
             initial_population: self.initial_population,
             seed: self.seed,
         }
     }
 
-    fn registry(&self, legislation: &Legislation) -> HouseholdRegistryLaunch {
-        *self.snapshot.lock().expect("person snapshot state") = PersonSnapshot::Dirty;
-        HouseholdRegistryLaunch {
-            people: People::launch(&self.people),
-            ranges: RangeTable::launch(&self.ranges),
-            policy: PolicyTables::launch(&self.policy, legislation),
-            births: self.births.buffer_arg(),
-            model: self.model,
-        }
+    pub fn tables(&self) -> [TableStore; 2] {
+        [self.residents.clone(), self.residences.clone()]
     }
 
-    fn households(&self, device: &Device) -> Tiling {
-        Tiling::over(self.range_counts.len(), device.workgroup())
+    fn admit(&self, device: &Device, people: usize, households: usize) -> Result<()> {
+        let words = people * (2 * self.residents.layout.row_words() + PERSON_DRAWS)
+            + households * self.residences.layout.row_words();
+        device.admit(
+            "person registry capacity exhausted",
+            (words * WORD_BYTES) as u64,
+        )?;
+        u32::try_from(people)
+            .map(drop)
+            .context("person registry capacity exhausted: too many people")
+    }
+
+    fn parameters(&self, legislation: &Legislation) -> DemographyParameters {
+        self.policy.parameters.enacting(legislation)
+    }
+
+    fn practice(&self, legislation: &Legislation) -> PolicyTablesLaunch {
+        *self.snapshot.lock().expect("person snapshot state") = PersonSnapshot::Dirty;
+        PolicyTables::launch(&self.policy, legislation, self.model)
     }
 
     fn mortality(&self, device: &Device, day: u32) -> Result<SamplesLaunch> {
@@ -100,18 +131,18 @@ impl DemographyRuntime {
             u64::from(day),
             bad_econ_compute::gpu::random::Stream::Demography,
             self.model
-                .mortality_draws(self.count, self.range_counts.len()),
+                .mortality_draws(self.residents.rows, self.members.len()),
         )?;
         Ok(Samples::launch(&samples))
     }
 
     pub fn schedule<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
-            .resource::<HouseholdRegistry>(|context: &mut C| {
+            .resource::<PolicyTables>(|context: &mut C| {
                 let turn = context.turn();
                 Ok(turn
                     .runtime
-                    .registry(&turn.world.economy.config.legislation))
+                    .practice(&turn.world.economy.config.legislation))
             })
             .resource::<Samples>(|context: &mut C| {
                 let turn = context.turn();
@@ -129,24 +160,24 @@ impl DemographyRuntime {
         });
         match PopulationModel::of(scenario.config()) {
             PopulationModel::Cohorts => schedule.stage("age_population", age_cohorts),
-            PopulationModel::Individuals => schedule.stage("age_population", age_people),
+            PopulationModel::Individuals => schedule.stage("age_population", age_residents),
         }
         .within(Phase::PhysicalClose, Slot::Close);
     }
 
     pub fn copy(&self, device: &Device, direction: CopyDirection) {
         let mut snapshot = self.snapshot.lock().expect("person snapshot state");
+        let copied = |source: &TableStore, target: &TableStore| {
+            copy_contiguous(device, &source.buffer, &target.buffer);
+        };
         match (direction, *snapshot) {
-            (CopyDirection::Save, PersonSnapshot::Dirty) => {
-                bad_econ_compute::gpu::tensor::copy_contiguous(device, &self.people, &self.audited);
-            }
-            (CopyDirection::Restore, _) => {
-                bad_econ_compute::gpu::tensor::copy_contiguous(device, &self.audited, &self.people);
-            }
+            (CopyDirection::Save, PersonSnapshot::Dirty) => copied(&self.residents, &self.audited),
+            (CopyDirection::Restore, _) => copied(&self.audited, &self.residents),
             (CopyDirection::Save, PersonSnapshot::Current) => (),
         }
         *snapshot = PersonSnapshot::Current;
     }
+
     pub fn download(
         &self,
         device: &Device,
@@ -154,224 +185,125 @@ impl DemographyRuntime {
         direction: CopyDirection,
     ) -> Result<Vec<Person>> {
         let source = match direction {
-            CopyDirection::Save => &self.people,
+            CopyDirection::Save => &self.residents,
             CopyDirection::Restore => &self.audited,
         };
-        let words = device.read(source)?;
-        bytemuck::cast_slice::<u32, PersonLayout>(&words)
+        RegisteredPerson::download(device, source)?
             .iter()
-            .take(self.count)
             .map(|person| person.person(&state.actors))
             .collect()
     }
-    pub fn observation(&self, host: &EconomyHost<'_>) -> Result<PopulationObservation> {
-        let buffer = self.observation_totals(host)?;
-        self.observation_from_words(&host.device().read(&buffer)?)
+
+    pub fn observation(&self, host: EconomyHost<'_>) -> Result<PopulationObservation> {
+        let device = host.device().clone();
+        self.observation_from_words(&device.read(&self.observation_totals(host))?)
     }
 
-    pub fn observation_totals(&self, host: &EconomyHost<'_>) -> Result<CubeTensor> {
+    pub fn observation_totals(&self, host: EconomyHost<'_>) -> CubeTensor {
+        let parameters = self.parameters(&host.config().legislation);
+        let host = host.adopting(self.tables());
+        let count = host.play().tune(parameters);
         match self.model {
-            PopulationModel::Cohorts => cohorts::totals(
-                host,
-                self.policy.parameters.enacting(&host.config().legislation),
-            ),
-            PopulationModel::Individuals => self.individual_totals(host),
+            PopulationModel::Cohorts => count.run(count_cohorts),
+            PopulationModel::Individuals => count.run(count_residents),
         }
-    }
-
-    fn individual_totals(&self, host: &EconomyHost<'_>) -> Result<CubeTensor> {
-        let device = host.device();
-        let lanes = PartialLanes::new(device);
-        let partials = lanes.partials(device, self.count);
-        let buffer = device.empty(partials * PersonTotals::WORDS);
-        let output = device.empty(PersonTotals::WORDS);
-        host.dispatch(
-            count_people,
-            Tiling::whole(self.count, device.workgroup()),
-            PopulationInputLaunch {
-                people: People::launch(&self.people),
-                partials: buffer.buffer_arg(),
-                parameters: self
-                    .policy
-                    .parameters
-                    .enacting(&host.config().legislation)
-                    .launch(),
-                count: self.count as u32,
-                lanes,
-            },
-        );
-        let sums = column_sums::<u32>(device, buffer, [partials, PersonTotals::WORDS])?;
-        host.dispatch(
-            fold_population_totals,
-            Tiling::over(PersonTotals::WORDS, device.workgroup()),
-            PopulationTotalsInputLaunch {
-                sums: sums.buffer_arg(),
-                output: output.buffer_arg(),
-            },
-        );
-        Ok(output)
+        .sheet::<Census>()
     }
 
     pub fn observation_from_words(&self, totals: &[u32]) -> Result<PopulationObservation> {
-        match self.model {
-            PopulationModel::Cohorts => cohorts::observation(totals, self.initial_population),
-            PopulationModel::Individuals => self.individual_observation(totals),
+        let births = match self.model {
+            PopulationModel::Cohorts => Births::Recorded,
+            PopulationModel::Individuals => {
+                Births::Registered(self.residents.rows as u64 - self.initial_population)
+            }
+        };
+        census::observation(totals, self.initial_population, births)
+    }
+
+    pub fn remap_workers_from(&self, host: EconomyHost<'_>, previous: &Self) {
+        if !same_buffer(&self.residents.buffer, &previous.residents.buffer) {
+            let parameters = self.parameters(&host.config().legislation);
+            let host = host.adopting(previous.tables());
+            let workers = host.play().run(name_workers).list::<Employees>();
+            let host = host.adopting(self.tables());
+            host.play()
+                .tune(parameters)
+                .hand_over::<Employees>(workers)
+                .run(reseat_workers);
         }
     }
 
-    fn individual_observation(&self, words: &[u32]) -> Result<PopulationObservation> {
-        let totals = read_record::<PersonTotals>(words)?;
-        let [background, occupational, famine, cold] = totals.deaths.map(u64::from);
-        let classified = u64::from(totals.living) + background + occupational + famine + cold;
-        let violence = (self.count as u64)
-            .checked_sub(classified)
-            .context("classified population exceeds the person registry")?;
-        Ok(PopulationObservation {
-            occupations: totals.occupations.map(u64::from).into(),
-            living: totals.living.into(),
-            dependents: totals.dependents.into(),
-            births: self.count as u64 - self.initial_population,
-            deaths: [background, occupational, famine, cold, violence].into(),
-            work_minutes: totals.work.into(),
-            famine_exposure: totals.famine_exposure.into(),
-            cold_exposure: totals.cold_exposure.into(),
-        })
-    }
-    pub fn remap_workers_from(&self, host: &EconomyHost<'_>, previous: &Self) {
-        if !bad_econ_compute::gpu::tensor::same_buffer(&self.people, &previous.people) {
-            let remapping = match self
-                .range_counts
-                .iter()
-                .skip(previous.range_counts.len())
-                .any(|&count| count > 0)
-            {
-                true => WorkerRemapping::Formations,
-                false => WorkerRemapping::Births,
-            };
-            host.dispatch(
-                remap_workers,
-                self.households(host.device()),
-                WorkerRegistryLaunch {
-                    people: People::launch(&self.people),
-                    ranges: RangeTable::launch(&self.ranges),
-                    previous_people: People::launch(&previous.people),
-                    previous_ranges: RangeTable::launch(&previous.ranges),
-                    parameters: self
-                        .policy
-                        .parameters
-                        .enacting(&host.config().legislation)
-                        .launch(),
-                    remapping,
-                },
-            );
-        }
-    }
     pub fn grow_births(
         &self,
-        host: &EconomyHost<'_>,
+        device: &Device,
         births: &[PendingRecord],
         next_identity: NextIdentity,
-        scratch: &CubeTensor,
     ) -> Result<Self> {
-        let device = host.device();
-        let newborns = births.iter().filter(|record| record.birth.sex().is_some());
-        let count = self.count + newborns.clone().count();
-        let actors = self.range_counts.len();
-        admit_people(device, count, actors)?;
-        let range_counts = newborns.fold(self.range_counts.clone(), |mut counts, record| {
-            counts[record.actor as usize] += 1;
-            counts
-        });
-        let grown = self.successor(
+        let newborns = births
+            .iter()
+            .filter_map(|record| {
+                Some(Newborn {
+                    household: record.actor,
+                    sex: record.birth.sex()?,
+                })
+            })
+            .collect::<Vec<_>>();
+        self.admit(
             device,
-            count,
-            device.empty(actors * HouseholdRange::WORDS),
-            range_counts,
-            self.births.clone(),
-            PersonSnapshot::Current,
+            self.residents.rows + newborns.len(),
+            self.members.len(),
+        )?;
+        let members = newborns
+            .iter()
+            .fold(self.members.clone(), |mut members, newborn| {
+                members[newborn.household as usize] += 1;
+                members
+            });
+        let people = newborns
+            .iter()
+            .zip(next_identity.word()..)
+            .map(|(newborn, identity)| {
+                RegisteredPerson::newborn(PersonIdentity(identity), newborn.household, newborn.sex)
+            })
+            .collect::<Vec<_>>();
+        let joined = append_rows(
+            device,
+            &self.residents,
+            &RegisteredPerson::table(device, &people),
         );
-        let groups = actors.div_ceil(device.workgroup() as usize);
-        let words = self.count * PersonLayout::WORDS;
-        host.dispatch(
-            count_births,
-            Tiling::whole(actors, device.workgroup()),
-            BirthCountInputLaunch {
-                births: self.births.buffer_arg(),
-                scratch: scratch.buffer_arg(),
-                count: actors as u32,
-            },
-        );
-        bad_econ_compute::parallel::scan(device, scratch, actors, groups);
-        host.dispatch(extend_member_ranges, self.households(device), {
-            BirthRangeInputLaunch {
-                old: RangeTable::launch(&self.ranges),
-                births: self.births.buffer_arg(),
-                scratch: scratch.buffer_arg(),
-                ranges: RangeTable::launch(&grown.ranges),
-                count: actors as u32,
-            }
-        });
-        host.dispatch(
-            shift_people,
-            Tiling::over(words, device.workgroup()),
-            PopulationGrowthInputLaunch {
-                source: self.people.buffer_arg(),
-                target: grown.people.buffer_arg(),
-                audited: grown.audited.buffer_arg(),
-                old_ranges: RangeTable::launch(&self.ranges),
-                new_ranges: RangeTable::launch(&grown.ranges),
-                words: words as u32,
-            },
-        );
-        host.dispatch(register_newborns, self.households(device), {
-            NewbornInputLaunch {
-                target: People::launch(&grown.people),
-                audited: People::launch(&grown.audited),
-                old_ranges: RangeTable::launch(&self.ranges),
-                new_ranges: RangeTable::launch(&grown.ranges),
-                births: self.births.buffer_arg(),
-                next_low: next_identity.word() as u32,
-                next_high: (next_identity.word() >> 32) as u32,
-                count: actors as u32,
-            }
-        });
+        let grown = self.rehoused(device, &joined, members, PersonSnapshot::Current);
         device.admit("person registry allocation", 0)?;
         Ok(grown)
     }
-    pub fn extend_firms(&mut self, host: &EconomyHost<'_>, count: usize) {
-        let device = host.device();
-        let ranges = device.empty(count * HouseholdRange::WORDS);
-        let births = device.empty(count);
-        host.dispatch(
-            extend_firm_registry,
-            Tiling::over(count, device.workgroup()),
-            FirmExtensionInputLaunch {
-                previous: RangeTable::launch(&self.ranges),
-                ranges: RangeTable::launch(&ranges),
-                births: births.buffer_arg(),
-                people: self.count as u32,
-                previous_count: self.range_counts.len() as u32,
-                count: count as u32,
-            },
-        );
-        self.range_counts.resize(count, 0);
-        self.ranges = ranges;
-        self.births = births;
+
+    pub fn extend_firms(&mut self, device: &Device, count: usize) {
+        self.members.resize(count, 0);
+        self.residences = resize_rows(device, &self.residences, count);
     }
-    pub fn birth_buffer(&self) -> &CubeTensor {
-        &self.births
+
+    #[cfg(any(test, feature = "testing"))]
+    pub fn birth_buffer(&self) -> CubeTensor {
+        let births = self
+            .residences
+            .layout
+            .span(bad_econ_world::tables::residence::birth::ID);
+        bad_econ_compute::gpu::tensor::word_slice(
+            &self.residences.buffer,
+            births.start as usize * self.residences.stride,
+            self.residences.rows,
+        )
     }
 
     pub fn form_households(
         &self,
-        host: &EconomyHost<'_>,
+        host: EconomyHost<'_>,
         formations: &[HouseholdFormation],
         actors: usize,
     ) -> Result<Self> {
         match self.model {
             PopulationModel::Cohorts => {
                 let mut grown = self.clone();
-                grown.extend_firms(host, actors);
+                grown.extend_firms(host.device(), actors);
                 Ok(grown)
             }
             PopulationModel::Individuals => {
@@ -382,63 +314,38 @@ impl DemographyRuntime {
 
     fn form_individual_households(
         &self,
-        host: &EconomyHost<'_>,
+        host: EconomyHost<'_>,
         formations: &[HouseholdFormation],
         actors: usize,
     ) -> Result<Self> {
-        let device = host.device();
-        let required =
-            (self.count.max(1) * PersonLayout::WORDS * 2 + actors * 3) as u64 * WORD_BYTES as u64;
-        device.admit("household formation", required)?;
-        let mut resized = self.range_counts.clone();
+        let device = host.device().clone();
+        self.admit(&device, self.residents.rows, actors)?;
+        let mut resized = self.members.clone();
         resized.resize(actors, 0);
-        let range_counts = formations
+        let members = formations
             .iter()
-            .try_fold(resized, |mut counts, formation| {
-                counts[formation.parent] = counts[formation.parent]
+            .try_fold(resized, |mut members, formation| {
+                members[formation.parent] = members[formation.parent]
                     .checked_sub(1)
                     .context("household formation requires a person")?;
-                counts[formation.household] = 1;
-                anyhow::Ok(counts)
+                members[formation.household] = 1;
+                anyhow::Ok(members)
             })?;
-        let ranges = HouseholdRange::contiguous(&range_counts);
-        let mut records = formations
-            .iter()
-            .map(FormationRecord::from)
-            .collect::<Vec<_>>();
-        records.sort_by_key(|record| record.parent);
-        let records = device.tensor(bytemuck::cast_slice(&records));
-        let households = self.range_counts.len();
-        let faults = device.tensor(&vec![0; households.max(1)]);
-        let next = self.successor(
-            device,
-            self.count,
-            device.tensor(bytemuck::cast_slice(&ranges)),
-            range_counts,
-            device.tensor(&vec![0; actors]),
-            PersonSnapshot::Dirty,
-        );
-        host.dispatch(
-            split_households,
-            Tiling::over(actors.max(households), device.workgroup()),
-            FormationInputLaunch {
-                source: People::launch(&self.people),
-                target: People::launch(&next.people),
-                previous: RangeTable::launch(&self.ranges),
-                ranges: RangeTable::launch(&next.ranges),
-                formations: records.buffer_arg(),
-                faults: faults.buffer_arg(),
-                count: households as u32,
-                formations_count: formations.len() as u32,
+        let departures = TableStore::filled::<Departure, DepartureMirror, _>(
+            &device,
+            formations,
+            |departures, row, formation| {
+                departures.set_parent(row, formation.parent as u32);
+                departures.set_household(row, formation.household as u32);
+                departures.set_person(row, formation.person.0);
             },
         );
-        match device
-            .read_range(&faults, 0, households)?
-            .into_iter()
-            .fold(0, |bits, word| bits | word)
-        {
-            0 => Ok(next),
-            _ => Err(anyhow::anyhow!(
+        let moved = self.residents.duplicate(&device);
+        let host = host.adopting([moved.clone(), self.residences.clone(), departures]);
+        let departed = host.play().run(leave_home).sheet::<Departed>();
+        match decode(&device.read(&departed)?) == [formations.len() as u64] {
+            true => Ok(self.rehoused(&device, &moved, members, PersonSnapshot::Dirty)),
+            false => Err(anyhow::anyhow!(
                 "household formation requires a living household member"
             )),
         }
@@ -446,6 +353,10 @@ impl DemographyRuntime {
 }
 
 impl Subsystem for DemographyRuntime {
+    fn tables(&self, _world: &World) -> Vec<TableStore> {
+        self.tables().into()
+    }
+
     fn preserve(&self, world: &World, direction: CopyDirection) -> Result<()> {
         self.copy(&world.device, direction);
         Ok(())

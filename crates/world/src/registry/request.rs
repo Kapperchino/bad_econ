@@ -1,7 +1,6 @@
 use bad_econ_compute::storage::layout::NO_ACTOR;
 use bad_econ_domain::Good;
 use bad_econ_domain::enumerated;
-use bytemuck::{Pod, Zeroable};
 use cubecl::prelude::*;
 
 enumerated! {
@@ -70,7 +69,7 @@ pub enum Request {
 }
 
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct RequestWord(u32);
 
 impl RequestWord {
@@ -101,7 +100,6 @@ impl RequestWord {
         Self::new(RequestKind::Household, split as u32)
     }
 
-    #[cfg(any(test, feature = "testing"))]
     pub const fn from_bits(bits: u32) -> Self {
         Self(bits)
     }

@@ -5,7 +5,7 @@ use super::{
 use bad_econ_compute::storage::{codes::Code, words::zero};
 use bad_econ_core::{system, system::Res, table::Ref};
 use bad_econ_domain::research::RESEARCH_SCALE;
-use bad_econ_world::tables::{Actors, actor};
+use bad_econ_world::tables::Actors;
 use cubecl::prelude::*;
 
 const STRIKE_BIAS: u32 = 1500;
@@ -45,19 +45,6 @@ impl StrikeScore {
 }
 
 #[system(over = Strike)]
-#[access(
-    reads(
-        StrikeRule::cost,
-        StrikeRule::efficacy,
-        StrikeRule::grievance,
-        StrikeRule::household,
-        StrikeRule::peers,
-        StrikeRule::risk,
-        StrikeRule::solidarity,
-        StrikeRule::trust
-    ),
-    writes(score, probability, participation, Actor::time)
-)]
 pub fn call_strikes(
     mut row: StrikeRow,
     rules: StrikeRules,

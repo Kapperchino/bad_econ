@@ -34,11 +34,10 @@ fn registry_plan(
     registry::RegistryPlan::new(scenario, &gpu.world.metadata, &gpu.migrations, records, 0)
 }
 
-fn pending_requests(gpu: &Simulation, requests: &[RequestWord]) -> Result<Vec<PendingRecord>> {
-    gpu.world
-        .device
-        .write(&gpu.enterprise_requests, bytemuck::cast_slice(requests));
-    registry::records::from_dense(requests, &vec![0; requests.len()])
+fn pending_requests(gpu: &mut Simulation, requests: &[RequestWord]) -> Result<Vec<PendingRecord>> {
+    let pending = registry::records::from_dense(requests, &vec![0; requests.len()])?;
+    gpu.petitions = PendingRecord::listed(&gpu.world.device, &pending, requests.len());
+    Ok(pending)
 }
 
 fn observed(simulation: &mut Simulation) -> Result<()> {
@@ -252,7 +251,7 @@ fn gpu_estate_settlement_preserves_the_owner_of_the_heirs_migration_destination(
     let mut requests = vec![RequestWord::NONE; gpu.actors().len()];
     requests[0] = RequestWord::bare(RequestKind::Estate);
     requests[1] = RequestWord::targeting(RequestKind::Move, destination);
-    let pending = pending_requests(&gpu, &requests)?;
+    let pending = pending_requests(&mut gpu, &requests)?;
     let plan = registry_plan(&scenario, &gpu, &pending)?.context("sparse settlement")?;
     gpu.transitions().commit_registry(plan, &pending)?;
     observed(&mut gpu)?;
@@ -275,7 +274,7 @@ fn gpu_unfunded_dense_migration_records_an_overflow_fault() -> Result<()> {
     let mut gpu = Simulation::from_state(scenario.clone(), initial, device(64)?)?;
     let mut requests = vec![RequestWord::NONE; gpu.actors().len()];
     requests[1] = RequestWord::targeting(RequestKind::Move, scenario.population_rows());
-    let pending = pending_requests(&gpu, &requests)?;
+    let pending = pending_requests(&mut gpu, &requests)?;
     let plan = registry_plan(&scenario, &gpu, &pending)?.context("dense migration")?;
     assert!(gpu.transitions().commit_registry(plan, &[]).is_err());
     let faults = FaultFlags::read(&gpu.world.device.read(&gpu.world.economy.control)?)?;
@@ -295,22 +294,8 @@ fn gpu_moves_without_a_valid_destination_count_no_arrival_and_stay_put() -> Resu
         let before = gpu.download()?;
         let mut requests = vec![RequestWord::NONE; actors];
         requests[1] = request;
-        gpu.world
-            .device
-            .write(&gpu.enterprise_requests, bytemuck::cast_slice(&requests));
-        let incoming = gpu.world.device.tensor(&vec![0u32; 2 * actors]);
-        registry::apply(
-            gpu.world.gpu(),
-            &gpu.enterprise_requests,
-            &incoming,
-            &gpu.world.economy.control,
-            1,
-        );
-        assert_eq!(
-            gpu.world.device.read(&incoming)?,
-            vec![0; 2 * actors],
-            "{request:?}"
-        );
+        pending_requests(&mut gpu, &requests)?;
+        registry::apply(&gpu.world.hosted()?, gpu.petitions.clone());
         assert_eq!(gpu.download()?, before, "{request:?}");
         assert_eq!(
             FaultFlags::read(&gpu.world.device.read(&gpu.world.economy.control)?)?,
@@ -541,22 +526,15 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
         let pending = registry::records::from_dense(&requests, &births)?;
         let mut gpu = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)
             .context("initial inheritance state")?;
+        gpu.petitions = PendingRecord::listed(&gpu.world.device, &pending, requests.len());
         gpu.world
             .device
-            .write(&gpu.enterprise_requests, bytemuck::cast_slice(&requests));
-        gpu.world
-            .device
-            .write(gpu.subsystems.demography.birth_buffer(), &births);
+            .write(&gpu.subsystems.demography.birth_buffer(), &births);
         let mut expected = gpu.download()?;
         let people = gpu
             .subsystems
             .demography
-            .grow_births(
-                &gpu.world.hosted()?,
-                &pending,
-                expected.next_identity,
-                &gpu.subsystems.economy.market.work.scratch,
-            )?
+            .grow_births(&gpu.world.device, &pending, expected.next_identity)?
             .download(&gpu.world.device, &expected, CopyDirection::Save)?;
         replace_people_preserving_workers(&mut expected, people);
         expected.next_identity = expected
@@ -684,7 +662,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
         simulation
             .world
             .device
-            .write(simulation.subsystems.demography.birth_buffer(), &births);
+            .write(&simulation.subsystems.demography.birth_buffer(), &births);
     }
     let pending = registry::records::from_dense(&requests, &births)?;
     let growth = registry::entries::EntryGrowth::new(
@@ -699,12 +677,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
     let people = reference
         .subsystems
         .demography
-        .grow_births(
-            &reference.world.hosted()?,
-            &pending,
-            expected.next_identity,
-            &reference.subsystems.economy.market.work.scratch,
-        )?
+        .grow_births(&reference.world.device, &pending, expected.next_identity)?
         .download(&reference.world.device, &expected, CopyDirection::Save)?;
     replace_people_preserving_workers(&mut expected, people);
     expected.next_identity = expected
@@ -754,7 +727,7 @@ fn gpu_household_growth_matches_rebuilds_and_keeps_unrelated_estates_sparse() ->
     assert!(
         gpu.subsystems
             .demography
-            .form_households(&gpu.world.hosted()?, &invalid, gpu.actors().len() + 1)
+            .form_households(gpu.world.hosted()?, &invalid, gpu.actors().len() + 1)
             .is_err()
     );
     assert_eq!(gpu.download()?, before);
@@ -830,7 +803,7 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
             simulation
                 .world
                 .device
-                .write(simulation.subsystems.demography.birth_buffer(), &births);
+                .write(&simulation.subsystems.demography.birth_buffer(), &births);
         }
         let pending = registry::records::from_dense(&requests, &births)?;
         if day == 0 {
@@ -880,12 +853,7 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
         let people = reference
             .subsystems
             .demography
-            .grow_births(
-                &reference.world.hosted()?,
-                &pending,
-                expected.next_identity,
-                &reference.subsystems.economy.market.work.scratch,
-            )?
+            .grow_births(&reference.world.device, &pending, expected.next_identity)?
             .download(&reference.world.device, &expected, CopyDirection::Save)?;
         replace_people_preserving_workers(&mut expected, people);
         expected.next_identity = expected
@@ -987,7 +955,7 @@ fn sparse_settlements_match_rebuilds_with_shared_assets_migration_and_investment
         requests[8] = RequestWord::targeting(RequestKind::Invest, firm + 1);
         requests[firm] = RequestWord::bare(RequestKind::Close);
         requests[firm + 2] = RequestWord::new(RequestKind::Expand, 3);
-        let pending = pending_requests(&gpu, &requests)?;
+        let pending = pending_requests(&mut gpu, &requests)?;
         let plan = registry_plan(&scenario, &gpu, &pending)?.context("sparse settlements")?;
         let budget = gpu.world.device.memory_budget;
         gpu.world.device.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
@@ -1046,7 +1014,7 @@ fn company_investment_updates_every_site_and_closing_one_site_preserves_the_othe
     let mut requests = vec![RequestWord::NONE; expected.actors.len()];
     requests[2] = RequestWord::targeting(RequestKind::Invest, 9);
     requests[9] = RequestWord::bare(RequestKind::Close);
-    let pending = pending_requests(&gpu, &requests)?;
+    let pending = pending_requests(&mut gpu, &requests)?;
     let plan = registry_plan(&scenario, &gpu, &pending)?.context("company settlement")?;
     gpu.transitions().commit_registry(plan, &pending)?;
     observed(&mut gpu)?;
@@ -1106,10 +1074,8 @@ fn capacity_changes_preserve_gpu_metadata_spatial_membership_and_rollback() -> R
             .world
             .device
             .read(&simulation.world.economy.spatial)?;
-        simulation.world.device.write(
-            &simulation.enterprise_requests,
-            bytemuck::cast_slice(&requests),
-        );
+        simulation.petitions =
+            PendingRecord::listed(&simulation.world.device, &pending, requests.len());
         let plan = |simulation: &Simulation| {
             registry::RegistryPlan::new(
                 &scenario,
@@ -1178,8 +1144,13 @@ fn registry_indexes_match_a_rebuild_after_every_day_on_gpu() -> Result<()> {
         );
         let rebuilt = Configuration::new(device, &scenario, &state, &bad_econ_routing::Transports);
         assert!(
-            device.read(&world.economy.config.rental_accounts)?
-                == device.read(&rebuilt.rental_accounts)?,
+            world
+                .economy
+                .config
+                .rental_tables
+                .tenants
+                .download(device)?
+                == rebuilt.rental_tables.tenants.download(device)?,
             "day {day} rentals"
         );
         let members = SpatialIndexLayout::new(scenario.config(), state.actors.len())

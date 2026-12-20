@@ -1,53 +1,20 @@
 use super::super::{
-    PendingRecord, Relocation, move_actor,
-    request::{KernelRequest, Request},
-    views::{ActorColumns, StateWords},
+    PendingRecord,
+    records::Petitions,
+    request::Request,
+    systems::{MoveAccount, MoveAccountMirror, settle_moves},
 };
-use bad_econ_compute::system::Members;
-use bad_econ_compute::{
-    Device,
-    storage::{
-        flags::{FaultFlags, KernelFaults},
-        layout::NO_ACTOR,
-        rows::word_layout,
-        segments::{Member, Segmented},
-        tiles::Words,
-        words::*,
-    },
-    system::{AsBufferArg, Tiling},
-};
-use bad_econ_core::{
-    system,
-    system::{Config, dispatch},
-};
-use bad_econ_domain::{Field, MOVING_FARE};
-use bad_econ_economy::buffers::DeviceEconomy;
-use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
-use std::cmp::Ordering;
+use bad_econ_core::{stream::StreamStore, world::TableStore};
+use bad_econ_world::host::EconomyHost;
+use std::{cmp::Ordering, collections::BTreeMap};
 
-word_layout!(
-    #[derive(Default)]
-    struct MoveAccount {
-        actor: u32 => ACTOR,
-        earlier: u32 => EARLIER,
-        later: u32 => LATER,
-    }
-);
-
-struct MoveAccounts {
-    rows: Vec<Option<MoveAccount>>,
+#[derive(Clone, Copy, Default)]
+struct Arrivals {
+    earlier: u32,
+    later: u32,
 }
 
-impl MoveAccounts {
-    fn of(&mut self, actor: u32) -> &mut MoveAccount {
-        self.rows[actor as usize].get_or_insert(MoveAccount {
-            actor,
-            ..MoveAccount::default()
-        })
-    }
-}
-
+#[derive(Clone, Copy)]
 struct Movement {
     from: usize,
     to: usize,
@@ -65,14 +32,8 @@ impl Movement {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Settling {
-    Apart,
-    Together,
-}
-
 pub(super) struct SettlingRows {
-    rows: Vec<Settling>,
+    words: Vec<u64>,
 }
 
 impl SettlingRows {
@@ -81,172 +42,99 @@ impl SettlingRows {
         requests: &[PendingRecord],
         selected: impl Iterator<Item = usize>,
     ) -> Self {
-        let neighbors = Segmented::grouped(
-            actors,
-            requests
-                .iter()
-                .filter_map(Movement::of)
-                .flat_map(|Movement { from, to }| {
-                    [
-                        Member {
-                            group: from,
-                            entry: to,
-                        },
-                        Member {
-                            group: to,
-                            entry: from,
-                        },
-                    ]
-                }),
-        );
+        let movements = requests.iter().filter_map(Movement::of).collect::<Vec<_>>();
         let mut settling = Self {
-            rows: vec![Settling::Apart; actors],
+            words: vec![0; actors.div_ceil(u64::BITS as usize)],
         };
-        let mut connected = selected
-            .filter(|&actor| settling.join(actor) == Settling::Apart)
-            .collect::<Vec<_>>();
-        while let Some(actor) = connected.pop() {
-            connected.extend(
-                neighbors
-                    .group(actor)
-                    .iter()
-                    .copied()
-                    .filter(|&other| settling.join(other) == Settling::Apart),
-            );
-        }
+        selected.for_each(|actor| settling.join(actor));
+        while settling.spread(&movements) > 0 {}
         settling
     }
 
-    fn join(&mut self, actor: usize) -> Settling {
-        std::mem::replace(&mut self.rows[actor], Settling::Together)
+    fn join(&mut self, actor: usize) {
+        self.words[actor / u64::BITS as usize] |= 1 << (actor % u64::BITS as usize);
+    }
+
+    fn holds(&self, actor: usize) -> bool {
+        self.words[actor / u64::BITS as usize] >> (actor % u64::BITS as usize) & 1 != 0
+    }
+
+    fn spread(&mut self, movements: &[Movement]) -> usize {
+        movements.iter().fold(0, |joined, &Movement { from, to }| {
+            match self.holds(from) == self.holds(to) {
+                true => joined,
+                false => {
+                    self.join(from);
+                    self.join(to);
+                    joined + 1
+                }
+            }
+        })
     }
 
     pub fn rows(&self) -> Vec<usize> {
-        self.rows
+        self.words
             .iter()
             .enumerate()
-            .filter(|&(_, &settling)| settling == Settling::Together)
-            .map(|(actor, _)| actor)
+            .filter(|(_, word)| **word != 0)
+            .flat_map(|(at, &word)| {
+                let first = at * u64::BITS as usize;
+                (0..u64::BITS as usize)
+                    .filter(move |bit| word >> bit & 1 != 0)
+                    .map(move |bit| first + bit)
+            })
             .collect()
     }
 }
 
 pub(super) struct IndependentMoves {
-    accounts: Option<CubeTensor>,
+    accounts: BTreeMap<usize, Arrivals>,
 }
 
 impl IndependentMoves {
-    pub fn new(device: &Device, requests: &[PendingRecord], settling: &SettlingRows) -> Self {
-        let mut accounts = MoveAccounts {
-            rows: vec![None; settling.rows.len()],
-        };
+    pub fn new(requests: &[PendingRecord], settling: &SettlingRows) -> Self {
+        let mut accounts = BTreeMap::<usize, Arrivals>::new();
         for record in requests
             .iter()
-            .filter(|record| settling.rows[record.actor as usize] == Settling::Apart)
+            .filter(|record| !settling.holds(record.actor as usize))
         {
+            let actor = record.actor as usize;
             match record.request.decode() {
                 Request::Move(target) => {
-                    accounts.of(record.actor);
-                    let target = target as u32;
-                    let receiver = accounts.of(target);
-                    match record.actor.cmp(&target) {
+                    accounts.entry(actor).or_default();
+                    let receiver = accounts.entry(target).or_default();
+                    match actor.cmp(&target) {
                         Ordering::Less => receiver.earlier += 1,
                         Ordering::Equal | Ordering::Greater => receiver.later += 1,
                     }
                 }
                 Request::Arrive => {
-                    accounts.of(record.actor);
+                    accounts.entry(actor).or_default();
                 }
                 _ => (),
             }
         }
-        let accounts = accounts.rows.into_iter().flatten().collect::<Vec<_>>();
-        Self {
-            accounts: (!accounts.is_empty()).then(|| device.record_tensor(&accounts)),
-        }
+        Self { accounts }
     }
 
-    pub fn apply(
-        &self,
-        gpu: DeviceEconomy<'_>,
-        requests: &CubeTensor,
-        control: &CubeTensor,
-        day: u32,
-    ) {
-        if let Some(accounts) = &self.accounts {
-            let count = accounts.meta.num_elements() / MoveAccount::WORDS;
-            dispatch(
-                gpu.device,
-                post_moves,
-                Tiling::over(count, gpu.device.workgroup()),
-                MoveInputLaunch {
-                    state: gpu.state.buffer_arg(),
-                    actors: gpu.actors.buffer_arg(),
-                    requests: requests.buffer_arg(),
-                    accounts: accounts.buffer_arg(),
-                    control: control.buffer_arg(),
-                    relocation: Relocation::of(&gpu, day),
-                    count: count as u32,
-                },
-            );
+    pub fn apply(&self, host: EconomyHost<'_>, petitions: StreamStore) {
+        match self.accounts.len() {
+            0 => {}
+            _ => {
+                let accounts = TableStore::filled::<MoveAccount, MoveAccountMirror, _>(
+                    host.device(),
+                    &self.accounts,
+                    |moves, row, (&actor, arrivals)| {
+                        moves.set_actor(row, actor as u32);
+                        moves.set_earlier(row, arrivals.earlier);
+                        moves.set_later(row, arrivals.later);
+                    },
+                );
+                host.adopting([accounts])
+                    .play()
+                    .hand_over::<Petitions>(petitions)
+                    .run(settle_moves);
+            }
         }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct MoveInput {
-    state: Words,
-    actors: Words,
-    requests: Words,
-    accounts: Words,
-    control: Box<[u32]>,
-    relocation: Relocation,
-    count: u32,
-}
-
-#[system(threads)]
-fn post_moves(input: Config<MoveInput>, members: Members) {
-    let mut input = input.value;
-    let mut state = StateWords::new(input.state, input.relocation.state_stride);
-    let actors = ActorColumns::new(input.actors, input.relocation.actor_stride);
-    let requests = input.requests;
-    let accounts = input.accounts;
-    let control: &mut [u32] = &mut input.control;
-    if members.item < input.count {
-        let account = accounts.window(members.item * comptime!(MoveAccount::WORDS as u32));
-        let actor = account.get(comptime!(MoveAccount::ACTOR as u32));
-        let mut faults = KernelFaults::none();
-        let available = plus(
-            state.value(Field::Cash, actor),
-            times32(
-                account.get(comptime!(MoveAccount::EARLIER as u32)),
-                MOVING_FARE,
-            ),
-        )
-        .accumulate(&mut faults);
-        let cost = ticks(
-            select(
-                KernelRequest::load(requests.get(actor)).destination(input.relocation.actors)
-                    != NO_ACTOR,
-                MOVING_FARE,
-                0u32,
-            ),
-            0,
-        );
-        faults.insert(KernelFaults::when(
-            lt(available, cost),
-            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
-        ));
-        let total = plus(
-            minus(available, cost),
-            times32(
-                account.get(comptime!(MoveAccount::LATER as u32)),
-                MOVING_FARE,
-            ),
-        )
-        .accumulate(&mut faults);
-        state.set(Field::Cash, actor, total);
-        move_actor(&mut state, &actors, &requests, actor, &input.relocation);
-        faults.record(control);
     }
 }

@@ -1,0 +1,348 @@
+use crate::{
+    gift::AtomicWords,
+    operator::{Trade, TradeRows},
+    stream::{FieldMarker, FieldSpan, Record, StreamInput, StreamStore, Words},
+    system::{StandIn, StandIns, SystemParam, Unit},
+};
+use bad_econ_compute::{
+    parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
+    system::{AsBufferArg, FrameArg, Gathering, InstanceArgument, TallyId, TallyUse},
+};
+use burn_wgpu::CubeTensor;
+use cubecl::prelude::*;
+use std::{any::type_name, marker::PhantomData};
+
+pub trait List: 'static {
+    type Row: Record;
+}
+
+fn id<L: List>() -> TallyId {
+    TallyId {
+        name: type_name::<L>(),
+        gathering: Gathering::List {
+            words: L::Row::WORDS,
+        },
+    }
+}
+
+fn many<L: List>() -> TallyId {
+    TallyId {
+        name: type_name::<L>(),
+        gathering: Gathering::Many {
+            words: L::Row::WORDS,
+        },
+    }
+}
+
+#[derive(CubeType)]
+struct Slots<R: 'static> {
+    words: Words,
+    capacity: u32,
+    flags: u32,
+    #[cube(comptime)]
+    record: PhantomData<R>,
+}
+
+#[cube]
+impl<R: Record> Slots<R> {
+    #[allow(dead_code)]
+    fn over(input: &StreamInput) -> Slots<R> {
+        Slots::<R> {
+            words: input.words.clone(),
+            capacity: input.capacity,
+            flags: input.flags,
+            record: comptime!(PhantomData),
+        }
+    }
+
+    fn holds(&self, at: u32) -> bool {
+        self.fits(at) && self.words.get(at) != 0
+    }
+
+    fn fits(&self, at: u32) -> bool {
+        at < self.capacity
+    }
+
+    fn load(&self, at: u32) -> R {
+        R::load(&self.words.window(self.flags), self.capacity, at)
+    }
+
+    fn store(&mut self, at: u32, record: R) {
+        let mut records = self.words.window(self.flags);
+        R::store(&mut records, self.capacity, at, record);
+        self.words.set(at, 1u32);
+    }
+
+    fn strike(&mut self, at: u32) {
+        self.words.set(at, 0u32);
+    }
+}
+
+#[derive(CubeType)]
+pub struct Listing<L: List> {
+    slots: Slots<L::Row>,
+    at: u32,
+}
+
+#[cube]
+impl<L: List> Listing<L> {
+    #[allow(dead_code)]
+    fn open(input: &StreamInput, at: u32) -> Listing<L> {
+        let mut slots = Slots::<L::Row>::over(input);
+        slots.strike(at);
+        Listing::<L> { slots, at }
+    }
+
+    pub fn list(&mut self, row: L::Row) {
+        self.slots.store(self.at, row);
+    }
+}
+
+impl<L: List> SystemParam for Listing<L> {
+    fn tallies() -> Vec<TallyUse> {
+        vec![TallyUse::Posts(id::<L>())]
+    }
+
+    fn stand_ins() -> StandIns {
+        StreamInput::stand_ins(type_name::<L>())
+    }
+
+    fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
+        Listing::<L>::__expand_open(
+            unit.scope,
+            &unit.arguments.read::<StreamInput>(type_name::<L>()),
+            unit.place().item,
+        )
+    }
+}
+
+#[derive(CubeType, CubeLaunch, FrameArg)]
+pub struct ManyInput {
+    words: Words,
+    added: AtomicWords,
+    capacity: u32,
+    flags: u32,
+}
+
+impl ManyInput {
+    pub(crate) fn argument(name: &str, rows: &StreamStore, added: &CubeTensor) -> InstanceArgument {
+        InstanceArgument::of::<Self>(
+            name,
+            ManyInputLaunch {
+                words: rows.words.buffer_arg(),
+                added: added.buffer_arg(),
+                capacity: rows.capacity as u32,
+                flags: rows.records_start() as u32,
+            },
+        )
+    }
+
+    fn stand_ins(name: &str) -> StandIns {
+        StandIns::Known(vec![StandIn::new::<Self>(
+            name,
+            ManyInputCompilationArg {
+                words: Words::standing(),
+                added: Words::standing(),
+                capacity: Default::default(),
+                flags: Default::default(),
+            },
+        )])
+    }
+}
+
+#[derive(CubeType)]
+pub struct ListMany<L: List> {
+    slots: Slots<L::Row>,
+    added: AtomicWords,
+}
+
+#[cube]
+impl<L: List> ListMany<L> {
+    #[allow(dead_code)]
+    fn over(input: &ManyInput) -> ListMany<L> {
+        ListMany::<L> {
+            slots: Slots::<L::Row> {
+                words: input.words.clone(),
+                capacity: input.capacity,
+                flags: input.flags,
+                record: comptime!(PhantomData),
+            },
+            added: input.added.clone(),
+        }
+    }
+
+    pub fn list(&mut self, row: L::Row) {
+        let at = self.added[0].fetch_add(1u32);
+        if self.slots.fits(at) {
+            self.slots.store(at, row);
+        }
+    }
+}
+
+impl<L: List> SystemParam for ListMany<L> {
+    fn tallies() -> Vec<TallyUse> {
+        vec![TallyUse::Posts(many::<L>())]
+    }
+
+    fn stand_ins() -> StandIns {
+        ManyInput::stand_ins(type_name::<L>())
+    }
+
+    fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
+        ListMany::<L>::__expand_over(
+            unit.scope,
+            &unit.arguments.read::<ManyInput>(type_name::<L>()),
+        )
+    }
+}
+
+#[derive(CubeType)]
+pub struct Listed<L: List> {
+    slots: Slots<L::Row>,
+}
+
+#[cube]
+impl<L: List> Listed<L> {
+    #[allow(dead_code)]
+    fn over(input: &StreamInput) -> Listed<L> {
+        Listed::<L> {
+            slots: Slots::<L::Row>::over(input),
+        }
+    }
+
+    pub fn capacity(&self) -> u32 {
+        self.slots.capacity
+    }
+
+    pub fn holds(&self, at: u32) -> bool {
+        self.slots.holds(at)
+    }
+
+    pub fn at(&self, at: u32) -> L::Row {
+        self.slots.load(at)
+    }
+}
+
+#[cube]
+impl<L: List<Row = Trade>> Listed<L> {
+    pub fn trades(&self) -> TradeRows {
+        TradeRows::new(
+            &self.slots.words.window(self.slots.flags),
+            self.slots.capacity,
+        )
+    }
+}
+
+impl<L: List> List for Packed<L> {
+    type Row = L::Row;
+}
+
+#[derive(CubeType)]
+struct FieldProbe {
+    words: Words,
+    first: u32,
+    value: u32,
+}
+
+#[cube]
+impl SortedProbe for FieldProbe {
+    fn precedes(&self, index: u32) -> bool {
+        self.words.get(self.first + index) < self.value
+    }
+}
+
+#[derive(CubeType)]
+pub struct Queue {
+    first: u32,
+    length: u32,
+    lead: u32,
+}
+
+#[cube]
+impl Queue {
+    pub fn length(&self) -> u32 {
+        self.length
+    }
+
+    pub fn place(&self, turn: u32) -> u32 {
+        self.first + (self.lead + turn) % self.length
+    }
+}
+
+#[derive(CubeType)]
+pub struct Packed<L: List> {
+    slots: Slots<L::Row>,
+    count: u32,
+}
+
+#[cube]
+impl<L: List> Packed<L> {
+    #[allow(dead_code)]
+    fn over(input: &StreamInput) -> Packed<L> {
+        Packed::<L> {
+            slots: Slots::<L::Row>::over(input),
+            count: input.words.get(input.count_word),
+        }
+    }
+
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    fn reach<F: FieldMarker>(&self, first: u32, last: u32, value: u32) -> u32 {
+        let probe = FieldProbe {
+            words: self.slots.words.window(self.slots.flags),
+            first: comptime!(FieldSpan::of::<F>().start) * self.slots.capacity,
+            value,
+        };
+        partition_point::<FieldProbe>(&probe, first, last)
+    }
+
+    pub fn queue<By: FieldMarker, Seat: FieldMarker>(&self, key: u32, from: u32) -> Queue {
+        let first = self.reach::<By>(0u32, self.count, key);
+        let last = self.reach::<By>(first, self.count, key + 1);
+        Queue {
+            first,
+            length: last - first,
+            lead: self.reach::<Seat>(first, last, from) - first,
+        }
+    }
+
+    pub fn at(&self, at: u32) -> L::Row {
+        self.slots.load(at)
+    }
+}
+
+impl<L: List> SystemParam for Packed<L> {
+    fn tallies() -> Vec<TallyUse> {
+        vec![TallyUse::Reads(id::<Self>())]
+    }
+
+    fn stand_ins() -> StandIns {
+        StreamInput::stand_ins(type_name::<Self>())
+    }
+
+    fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
+        Packed::<L>::__expand_over(
+            unit.scope,
+            &unit.arguments.read::<StreamInput>(type_name::<Self>()),
+        )
+    }
+}
+
+impl<L: List> SystemParam for Listed<L> {
+    fn tallies() -> Vec<TallyUse> {
+        vec![TallyUse::Reads(id::<L>())]
+    }
+
+    fn stand_ins() -> StandIns {
+        StreamInput::stand_ins(type_name::<L>())
+    }
+
+    fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
+        Listed::<L>::__expand_over(
+            unit.scope,
+            &unit.arguments.read::<StreamInput>(type_name::<L>()),
+        )
+    }
+}

@@ -21,10 +21,8 @@ fn collected(scenario: &Scenario, initial: &State, launching: Launching) -> Resu
         host.core().instance(collect_household_rent),
     ];
     match launching {
-        Launching::Separate => systems
-            .chunks(1)
-            .for_each(|system| host.launch(system, Vec::new())),
-        Launching::Fused => host.launch(&systems, Vec::new()),
+        Launching::Separate => systems.chunks(1).for_each(|system| host.launch(system)),
+        Launching::Fused => host.launch(&systems),
     }
     simulation.world.faults().check()?;
     simulation.download()

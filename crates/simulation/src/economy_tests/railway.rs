@@ -1,18 +1,18 @@
 use bad_econ_compute::Device;
 use bad_econ_compute::{
     system,
-    system::{Config, dispatch},
+    system::{Config, Members, Tiling, dispatch},
 };
 use bad_econ_domain::railway::RouteStorage;
 use bad_econ_economy::buffers::DeviceEconomy;
 use bad_econ_economy::configuration::Configuration;
 use bad_econ_economy::prelude::*;
-use bad_econ_economy::*;
 use bad_econ_freight::transport::railway::layout::*;
 use bad_econ_freight::transport::railway::routing::FreightRequest;
 use bad_econ_freight::transport::railway::routing::FreightRoute;
 use bad_econ_freight::transport::railway::*;
 use bad_econ_routing::TransportMode;
+use bad_econ_world::tables::CarrierMirror;
 
 pub(crate) mod tests {
     use super::*;
@@ -20,7 +20,6 @@ pub(crate) mod tests {
     use anyhow::{Context, Result};
     use bad_econ_domain::{Experiment, Scenario, company::Company};
     use bad_econ_domain::{Identity, Row};
-    use bad_econ_economy::scratch::ScratchRegion;
 
     fn operators(scenario: &Scenario, state: &bad_econ_domain::State) -> Vec<usize> {
         scenario
@@ -222,27 +221,34 @@ pub(crate) mod tests {
         }
     }
 
-    fn route_cache_states(simulation: &Simulation) -> Result<Vec<u32>> {
-        simulation.world.device.read_range(
-            &simulation
-                .world
-                .economy
-                .config
-                .transport
-                .rail
-                .companies
-                .companies,
-            simulation
-                .world
-                .economy
-                .config
-                .transport
-                .rail
-                .topology
-                .company_count as usize
-                * CompanyRecord::WORDS,
-            2,
-        )
+    fn carriers(simulation: &Simulation) -> Result<CarrierMirror> {
+        let network = &simulation.world.economy.config.transport.rail;
+        Ok(network
+            .companies
+            .carriers
+            .download(&simulation.world.device)?
+            .into())
+    }
+
+    fn carrier_routes(simulation: &Simulation) -> Result<Vec<u32>> {
+        let carriers = carriers(simulation)?;
+        Ok((0..carriers.cells.rows)
+            .map(|row| carriers.routes(row))
+            .collect())
+    }
+
+    fn route_cache_states(simulation: &Simulation) -> Result<[u32; 2]> {
+        let carriers = carriers(simulation)?;
+        let stalest = |state: fn(&CarrierMirror, usize) -> u32| {
+            (0..carriers.cells.rows)
+                .map(|row| state(&carriers, row))
+                .min()
+                .context("no carriers")
+        };
+        Ok([
+            stalest(CarrierMirror::routes)?,
+            stalest(CarrierMirror::quotes)?,
+        ])
     }
 
     #[test]
@@ -575,22 +581,7 @@ pub(crate) mod tests {
                     bad_econ_freight::transport::railway::run(&simulation.world, stage)?;
                 }
                 let companies = operators.len();
-                let cache = companies * CompanyRecord::WORDS + 2 + companies;
-                assert_eq!(
-                    simulation.world.device.read_range(
-                        &simulation
-                            .world
-                            .economy
-                            .config
-                            .transport
-                            .rail
-                            .companies
-                            .companies,
-                        cache,
-                        companies
-                    )?,
-                    [dirty, dirty],
-                );
+                assert_eq!(carrier_routes(&simulation)?, [dirty, dirty],);
                 let row_words = (simulation
                     .world
                     .economy
@@ -650,18 +641,7 @@ pub(crate) mod tests {
                         Access::Shared | Access::Unified => [dirty, dirty],
                     };
                     assert_eq!(
-                        simulation.world.device.read_range(
-                            &simulation
-                                .world
-                                .economy
-                                .config
-                                .transport
-                                .rail
-                                .companies
-                                .companies,
-                            cache,
-                            companies
-                        )?,
+                        carrier_routes(&simulation)?,
                         flags,
                         "workgroup {workgroup}, access {access:?}, owner {owner}",
                     );
@@ -710,21 +690,7 @@ pub(crate) mod tests {
                         &simulation.world,
                         RailStage::Routes,
                     )?;
-                    assert_eq!(
-                        simulation.world.device.read_range(
-                            &simulation
-                                .world
-                                .economy
-                                .config
-                                .transport
-                                .rail
-                                .companies
-                                .companies,
-                            cache,
-                            companies
-                        )?,
-                        [clean, clean],
-                    );
+                    assert_eq!(carrier_routes(&simulation)?, [clean, clean],);
                 }
             }
         }
@@ -847,88 +813,6 @@ pub(crate) mod tests {
                 );
                 assert_eq!(device.read(&mismatches)?, [0]);
             }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn repeated_input_initialization_resets_orders_and_preserves_faults_on_gpu() -> Result<()> {
-        use bad_econ_compute::storage::flags::FAULT_WORD;
-        use bad_econ_domain::Market;
-
-        #[derive(Clone, Copy, Debug)]
-        enum ResetCase {
-            Clear,
-            Fault,
-        }
-
-        let workgroup = 64;
-        let device = bad_econ_compute::testing::device(workgroup)?;
-        for case in [ResetCase::Clear, ResetCase::Fault] {
-            let scenario = Scenario::industrial(67, 42, Experiment::Transport)?;
-            let mut initial = scenario.initial()?;
-            initial.set(Field::Bread, 0, 0);
-            let simulation = Simulation::new(scenario, device.clone())?;
-            let count = initial.actors.len();
-            let parameters = simulation.markets_ref().context().first_round_parameters(
-                Phase::ProvisionPurchase,
-                Market::Input(Good::Bread),
-                count,
-            )?;
-            simulation.world.write_state(&initial.values);
-            let mut control = vec![0; simulation.world.economy.control.meta.num_elements()];
-            device.write(&simulation.world.economy.control, &control);
-            simulation
-                .markets_ref()
-                .context()
-                .market_buffers()
-                .start(market::MarketStart::ResetOrders, &parameters);
-            let clean_statuses = device.read_range(
-                &simulation.subsystems.economy.market.work.scratch,
-                ScratchRegion::Statuses.start(count),
-                count,
-            )?;
-            control[FAULT_WORD] = match case {
-                ResetCase::Fault => FaultFlags::ARITHMETIC_OVERFLOW.bits(),
-                ResetCase::Clear => 0,
-            };
-            let sentinel = 0x1234_5678;
-            device.write(&simulation.world.economy.control, &control);
-            device.write(
-                &simulation.subsystems.economy.market.work.scratch,
-                &vec![
-                    sentinel;
-                    simulation
-                        .subsystems
-                        .economy
-                        .market
-                        .work
-                        .scratch
-                        .meta
-                        .num_elements()
-                ],
-            );
-            simulation
-                .markets_ref()
-                .context()
-                .market_buffers()
-                .start(market::MarketStart::ResetOrders, &parameters);
-            let expected_statuses = match case {
-                ResetCase::Fault => vec![sentinel; count],
-                ResetCase::Clear => clean_statuses,
-            };
-            assert_eq!(
-                device.read_range(
-                    &simulation.subsystems.economy.market.work.scratch,
-                    ScratchRegion::Statuses.start(count),
-                    count
-                )?,
-                expected_statuses,
-                "{case:?}, workgroup {workgroup}, statuses"
-            );
-            let actual_control = device.read(&simulation.world.economy.control)?;
-            assert_eq!(actual_control[FAULT_WORD], control[FAULT_WORD]);
-            assert_eq!(actual_control[LATCH_WORD], control[FAULT_WORD]);
         }
         Ok(())
     }

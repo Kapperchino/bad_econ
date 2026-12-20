@@ -9,17 +9,14 @@ use bad_econ_compute::storage::{
     words::*,
 };
 use bad_econ_core::{
-    fault::{ArithmeticOverflow, Faults},
+    fault::Faults,
     index::Partition,
     system,
     system::Clock,
     table::{Ref, Unique},
 };
 use bad_econ_domain::finance::{Consent, FINANCE_SCALE, LoanStatus};
-use bad_econ_world::{
-    host::{InvalidCoordinate, raise},
-    tables::{Actors, actor},
-};
+use bad_econ_world::{host::raise, tables::Actors};
 use cubecl::prelude::*;
 
 #[derive(CubeType)]
@@ -44,39 +41,6 @@ impl BankBook {
 }
 
 #[system(over = Bank)]
-#[access(
-    reads(
-        BankRule::minimum_capital,
-        BankRule::risk_weight,
-        LoanTerm::advance,
-        LoanTerm::borrower,
-        LoanTerm::collateral,
-        LoanTerm::consent,
-        LoanTerm::daily_rate,
-        LoanTerm::debt_service,
-        LoanTerm::first_day,
-        LoanTerm::requested,
-        LoanTerm::secured,
-        LoanTerm::service_fraction,
-        LoanTerm::surplus,
-        LoanTerm::target_cash,
-        LoanTerm::term
-    ),
-    writes(
-        reserve,
-        equity,
-        risk_assets,
-        Actor::cash,
-        Loan::due,
-        Loan::last_accrual,
-        Loan::principal,
-        Loan::risk_assets,
-        Loan::status,
-        LoanTerm::decision
-    ),
-    index(Partition<loan_term::bank>),
-    faults(ArithmeticOverflow, InvalidCoordinate)
-)]
 pub fn issue_loans(
     mut row: BankRow,
     rules: BankRules,
@@ -162,24 +126,6 @@ pub fn issue_loans(
 }
 
 #[system(over = Bank)]
-#[access(
-    reads(LoanTerm::borrower, LoanTerm::daily_rate, Loan::due),
-    writes(
-        reserve,
-        equity,
-        risk_assets,
-        Actor::cash,
-        Loan::interest,
-        Loan::interest_remainder,
-        Loan::last_accrual,
-        Loan::principal,
-        Loan::risk_assets,
-        Loan::status,
-        LoanTerm::decision
-    ),
-    index(Partition<loan_term::bank>),
-    faults(ArithmeticOverflow, InvalidCoordinate)
-)]
 pub fn collect_loans(
     mut row: BankRow,
     loans: Loans,
@@ -304,35 +250,6 @@ impl BankAudit {
 }
 
 #[system(over = Bank)]
-#[access(
-    reads(
-        reserve,
-        equity,
-        risk_assets,
-        BankRule::risk_weight,
-        Loan::due,
-        Loan::interest,
-        Loan::interest_remainder,
-        Loan::last_accrual,
-        Loan::principal,
-        Loan::risk_assets,
-        Loan::status,
-        LoanTerm::consent,
-        LoanTerm::first_day,
-        LoanTerm::requested,
-        LoanTerm::target_cash,
-        LoanTerm::term
-    ),
-    writes(
-        BankReport::active,
-        BankReport::interest,
-        BankReport::overdue,
-        BankReport::principal,
-        BankReport::reserve
-    ),
-    index(Partition<loan_term::bank>),
-    faults(ArithmeticOverflow, InvalidCoordinate)
-)]
 pub fn audit_banks(
     row: BankRow,
     rules: BankRules,

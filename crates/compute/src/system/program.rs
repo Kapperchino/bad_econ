@@ -1,6 +1,6 @@
 use super::{
     AccessScope, BoundArgument, Cast, ConfigId, LaneMode, Lanes, Members, Sharing, Stage,
-    StageInput, System, SystemHandle,
+    StageInput, System, SystemHandle, SystemSpec,
 };
 use crate::{
     Device,
@@ -25,6 +25,16 @@ pub(super) enum Work {
     Items,
     Teams,
     Crews,
+}
+
+impl Work {
+    pub fn over_rows(lanes: Lanes) -> Self {
+        match lanes {
+            Lanes::Single | Lanes::Search => Self::Items,
+            Lanes::Plane => Self::Teams,
+            Lanes::Workgroup | Lanes::Fixed(_) => Self::Crews,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -289,23 +299,28 @@ pub(super) struct Linked {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Footing {
+pub enum Footing {
     OwnBuffers,
     World,
 }
 
-impl Linked {
-    pub fn footing(&self) -> Footing {
-        let spec = &self.cast.spec;
+impl Footing {
+    pub fn of(spec: &SystemSpec) -> Self {
         let holds = spec
             .resources
             .iter()
             .any(|resource| resource.source.is_none() && resource.sharing == Sharing::Write);
         let writes = spec.scope == AccessScope::Everything || !spec.writes.is_empty();
         match holds || writes || !spec.emits.is_empty() {
-            true => Footing::World,
-            false => Footing::OwnBuffers,
+            true => Self::World,
+            false => Self::OwnBuffers,
         }
+    }
+}
+
+impl Linked {
+    pub fn footing(&self) -> Footing {
+        Footing::of(&self.cast.spec)
     }
 
     pub fn new<S: System>(device: &Device, system: S, work: Work) -> Self {
@@ -578,24 +593,38 @@ pub(super) struct Launch {
     pub past_groups: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Taker {
+    Every,
+    Asking(ConfigId),
+}
+
 impl Launch {
-    pub fn takes(&self, config: ConfigId) -> bool {
-        self.casts
-            .iter()
-            .flat_map(|cast| cast.spec.sources())
-            .any(|source| source == config)
+    pub fn takes(&self, taker: Taker) -> bool {
+        match taker {
+            Taker::Every => true,
+            Taker::Asking(config) => self
+                .casts
+                .iter()
+                .flat_map(|cast| cast.spec.sources())
+                .any(|source| source == config),
+        }
     }
 }
 
 pub struct Binding<'a> {
-    config: ConfigId,
+    taker: Taker,
     argument: Box<dyn Fn() -> BoundArgument + 'a>,
 }
 
 impl<'a> Binding<'a> {
     pub fn bound(config: ConfigId, argument: impl Fn() -> BoundArgument + 'a) -> Self {
+        Self::taken(Taker::Asking(config), argument)
+    }
+
+    pub(super) fn taken(taker: Taker, argument: impl Fn() -> BoundArgument + 'a) -> Self {
         Self {
-            config,
+            taker,
             argument: Box::new(argument),
         }
     }
@@ -604,10 +633,9 @@ impl<'a> Binding<'a> {
     where
         C::RuntimeArg: 'static,
     {
-        Self {
-            config: ConfigId::of::<C>(),
-            argument: Box::new(move || ConfigId::argument::<C>(argument())),
-        }
+        Self::bound(ConfigId::of::<C>(), move || {
+            ConfigId::argument::<C>(argument())
+        })
     }
 }
 
@@ -658,12 +686,11 @@ impl Program {
     pub fn run(&self, host: &impl ProgramHost, bindings: &[Binding<'_>]) {
         self.launches.iter().for_each(|launch| {
             host.host(&launch.casts, |standing| {
-                bindings
+                let bound = bindings
                     .iter()
-                    .filter(|binding| launch.takes(binding.config))
-                    .map(|binding| (binding.argument)())
-                    .chain(standing)
-                    .fold(Stage::new(launch.systems.iter().cloned()), Stage::bind)
+                    .filter(|binding| launch.takes(binding.taker))
+                    .map(|binding| (binding.argument)());
+                Stage::holding(launch.systems.iter().cloned(), bound.chain(standing))
                     .launch_program(
                         host.device(),
                         launch.groups,

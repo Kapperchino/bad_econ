@@ -1,30 +1,28 @@
-use super::ANALYTICAL_PROFILE;
-use super::control::{AnalyticControl, items, reduced, single};
-use super::kernels::CertificateWords;
-use super::kernels::IntervalsLaunch;
 use super::model::{
-    ApproximateValues, Contraction, Diagnostic, Estimate, MAX_DIMENSION, Scale, SolveBudget,
-    SparseMatrix, TickEstimate,
+    Contraction, Diagnostic, Estimate, MAX_DIMENSION, Scale, SolveBudget, SparseMatrix,
+    TickEstimate,
 };
-use super::solver::IterationBuffers;
+use super::solver::DeviceSolution;
 use super::systems::{
-    CertificateRowInputLaunch, CertificateStatusInputLaunch, NormalizationInputLaunch,
-    ReciprocalInputLaunch, ResidualInputLaunch, SolutionBoundsInputLaunch,
-    SolutionErrorInputLaunch, bound_solution, certify_rows, certify_status, invert_reference,
-    launch_addition, launch_rescaling, measure_error, measure_residual, normalize_vector,
+    Contracting, Pivot, Scaling, add_operand, certify, invert, iterate, judge_divisor,
+    judge_solution, measure_residual, normalize, rescale, widen,
 };
+use super::tables::*;
 use anyhow::{Context, Result};
-use bad_econ_compute::system::AsBufferArg;
-pub use bad_econ_compute::{
-    Device, gpu::floats, storage::layout::MIN_BUFFER_WORDS, system::Tiling,
+use bad_econ_compute::{
+    Device,
+    gpu::{floats, tensor},
 };
-use bad_econ_core::system::dispatch;
+use bad_econ_core::{
+    play::Play,
+    table::Table,
+    world::{TableStore, World},
+};
 use burn_wgpu::CubeTensor;
-use cubek::reduce::ReduceOperation;
 
 #[derive(Clone)]
 pub struct DeviceVector {
-    pub(super) data: CubeTensor,
+    data: CubeTensor,
     pub(super) length: usize,
 }
 
@@ -59,20 +57,36 @@ impl DeviceVector {
         }
     }
 
-    pub(super) fn empty(device: &Device, length: usize) -> Self {
+    fn empty(device: &Device, length: usize) -> Self {
         Self {
             data: floats::empty(device, [2, length]),
             length,
         }
     }
 
+    fn duplicate(&self, device: &Device) -> Self {
+        let copied = Self::empty(device, self.length);
+        match self.length {
+            0 => {}
+            _ => tensor::copy(device, &self.data, &copied.data),
+        }
+        copied
+    }
+
+    fn column(&self) -> CubeTensor {
+        floats::reshape(&self.data, [2, self.length, 1])
+    }
+
+    pub(super) fn table<T: Table>(&self) -> TableStore {
+        TableStore::laid_over::<T>(&self.data, self.length)
+    }
+
     pub fn read(&self, device: &Device) -> Result<Vec<Estimate>> {
-        let bytes = device.client.read_one(self.data.handle.clone())?;
-        let values = bytemuck::cast_slice::<u8, f32>(&bytes);
+        let image = ImageMirror::from(self.table::<Image>().download(device)?);
         (0..self.length)
-            .map(|index| {
-                let low = values[index];
-                let high = values[self.length + index];
+            .map(|row| {
+                let low = image.lower(row);
+                let high = image.upper(row);
                 (low.is_finite()
                     && high.is_finite()
                     && low >= 0.0
@@ -87,14 +101,25 @@ impl DeviceVector {
             .collect()
     }
 
+    fn rescaled(self, device: &Device, scale: Scale) -> Result<Self> {
+        let world = World::holding(device, [self.table::<Image>()]);
+        Play::new(&world)
+            .tune(Scaling {
+                scale: scale.units(),
+            })
+            .run(rescale);
+        world.check()?;
+        Ok(self)
+    }
+
     pub fn add(&self, device: &Device, other: &Self) -> Result<Self> {
         (self.length == other.length)
             .then_some(())
             .context("analytical vector dimensions disagree")?;
-        let output = Self::empty(device, self.length);
-        let control = AnalyticControl::new(device, self.length);
-        launch_addition(device, &self.data, &other.data, &output.data, &control);
-        control.check(device)?;
+        let output = self.duplicate(device);
+        let world = World::holding(device, [output.table::<Image>(), other.table::<Operand>()]);
+        Play::new(&world).run(add_operand);
+        world.check()?;
         Ok(output)
     }
 
@@ -103,14 +128,9 @@ impl DeviceVector {
             .then_some(())
             .context("dot product requires equal dimensions")?;
         let output = Self::empty(device, 1);
-        let control = AnalyticControl::new(device, 1);
-        let left = floats::reshape(&self.data, [2, 1, self.length]);
-        let right = floats::reshape(&other.data, [2, self.length, 1]);
-        let product = floats::reshape(&output.data, [2, 1, 1]);
-        floats::matmul(device, &left, &right, &product)?;
-        launch_rescaling(device, &output.data, &control, scale.units());
-        control.check(device)?;
-        Ok(output)
+        let row = floats::reshape(&self.data, [2, 1, self.length]);
+        floats::matmul(device, &row, &other.column(), &output.column())?;
+        output.rescaled(device, scale)
     }
 
     pub fn normalize(
@@ -123,22 +143,15 @@ impl DeviceVector {
             .then_some(())
             .context("normalization requires an existing reference")?;
         let output = Self::empty(device, self.length);
-        let control = AnalyticControl::new(device, self.length);
-        dispatch(
-            device,
-            normalize_vector,
-            items(device, self.length),
-            NormalizationInputLaunch {
-                values: IntervalsLaunch::of(&self.data, self.length),
-                output: IntervalsLaunch::of(&output.data, self.length),
-                status: control.status(),
-                overflow: control.overflow(self.length),
-                length: self.length as u32,
-                reference: reference as u32,
-                scale: scale.get(),
-            },
-        );
-        Ok(control.reported(device)?.diagnostic(output))
+        let world = self.against(device, &output);
+        Play::new(&world)
+            .tune(Pivot::new(reference, scale))
+            .run(judge_divisor)
+            .run(normalize);
+        Ok(match AnalyticStatus::reported(&world)? {
+            AnalyticStatus::Available => Diagnostic::Available(output),
+            _ => Diagnostic::UnresolvedAccuracy,
+        })
     }
 
     pub fn reciprocal_reference(
@@ -151,23 +164,28 @@ impl DeviceVector {
             .then_some(())
             .context("reciprocal reference requires an existing index")?;
         let output = Self::empty(device, 1);
-        let control = AnalyticControl::new(device, 1);
-        dispatch(device, invert_reference, single(), {
-            ReciprocalInputLaunch {
-                values: IntervalsLaunch::of(&self.data, self.length),
-                output: IntervalsLaunch::of(&output.data, 1),
-                status: control.status(),
-                overflow: control.overflow(1),
-                reference: reference as u32,
-                scale: scale.get(),
-            }
-        });
-        Ok(control.reported(device)?.diagnostic(output))
+        let world = self.against(device, &output);
+        Play::new(&world)
+            .tune(Pivot::new(reference, scale))
+            .run(judge_divisor)
+            .run(invert);
+        Ok(AnalyticStatus::reported(&world)?.diagnostic(output))
+    }
+
+    fn against(&self, device: &Device, output: &Self) -> World {
+        World::holding(
+            device,
+            [
+                self.table::<Operand>(),
+                output.table::<Image>(),
+                TableStore::cleared::<Verdict>(device, 1),
+            ],
+        )
     }
 }
 
 pub struct DeviceOperator {
-    pub(super) data: CubeTensor,
+    data: CubeTensor,
     pub(super) rows: usize,
     columns: usize,
 }
@@ -194,68 +212,17 @@ impl DeviceOperator {
         }
     }
 
+    fn multiply(&self, device: &Device, vector: &DeviceVector, image: &DeviceVector) -> Result<()> {
+        floats::matmul(device, &self.data, &vector.column(), &image.column())
+    }
+
     pub fn apply(&self, device: &Device, vector: &DeviceVector) -> Result<DeviceVector> {
         (self.columns == vector.length)
             .then_some(())
             .context("matrix product dimensions disagree")?;
-        let output = DeviceVector {
-            data: floats::empty(device, [2, self.rows, 1]),
-            length: self.rows,
-        };
-        let control = AnalyticControl::new(device, self.rows);
-        let right = floats::reshape(&vector.data, [2, vector.length, 1]);
-        floats::matmul(device, &self.data, &right, &output.data)?;
-        launch_rescaling(device, &output.data, &control, Scale::ONE.units());
-        control.check(device)?;
-        Ok(output)
-    }
-
-    fn certificate(
-        &self,
-        device: &Device,
-        certificate: &Contraction,
-        control: &AnalyticControl,
-    ) -> Result<()> {
-        let weights = DeviceVector::from_ticks(
-            device,
-            &certificate
-                .weights
-                .iter()
-                .map(|&value| u64::from(value))
-                .collect::<Vec<_>>(),
-        )?;
-        let product = DeviceVector::empty(device, self.rows);
-        floats::matmul(
-            device,
-            &self.data,
-            &floats::reshape(&weights.data, [2, self.columns, 1]),
-            &floats::reshape(&product.data, [2, self.rows, 1]),
-        )?;
-        launch_rescaling(device, &product.data, control, Scale::ONE.units());
-        let rows = device.empty(self.rows.max(1) * CertificateWords::WORDS);
-        dispatch(device, certify_rows, items(device, self.rows), {
-            CertificateRowInputLaunch {
-                product: IntervalsLaunch::of(&product.data, self.rows),
-                weights: IntervalsLaunch::of(&weights.data, self.rows),
-                flags: rows.buffer_arg(),
-                rows: self.rows as u32,
-                numerator: certificate.numerator,
-                denominator: certificate.denominator,
-            }
-        });
-        let flags = reduced(
-            device,
-            &rows,
-            &[self.rows, CertificateWords::WORDS],
-            ReduceOperation::All,
-        )?;
-        dispatch(device, certify_status, Tiling::over(1, 1), {
-            CertificateStatusInputLaunch {
-                flags: flags.buffer_arg(),
-                status: control.status(),
-            }
-        });
-        Ok(())
+        let image = DeviceVector::empty(device, self.rows);
+        self.multiply(device, vector, &image)?;
+        image.rescaled(device, Scale::ONE)
     }
 
     pub fn solve(
@@ -284,93 +251,36 @@ impl DeviceOperator {
         admitted
             .then_some(())
             .context("analytical solve dimensions are invalid")?;
-        let weights = device.tensor(&minimum_buffer(certificate.weights.clone()));
-        let control = AnalyticControl::new(device, self.rows);
-        self.certificate(device, certificate, &control)?;
-        let mut buffers = IterationBuffers::new(device, initial);
+        let weights = DeviceVector::from_ticks(device, &certificate.ticks())?;
+        let unknown = initial.duplicate(device);
+        let image = DeviceVector::empty(device, self.rows);
+        let world = World::holding(
+            device,
+            [
+                unknown.table::<Unknown>(),
+                image.table::<Image>(),
+                rhs.table::<Operand>(),
+                certificate.equations(device),
+                TableStore::cleared::<Verdict>(device, 1),
+            ],
+        );
+        let play = Play::new(&world).tune(Contracting::new(certificate, budget));
         let iterations = match self.rows {
             0 => 0,
             _ => budget.iterations,
         };
+        self.multiply(device, &weights, &image)?;
+        play.run(certify);
         (0..iterations).try_for_each(|_| {
-            buffers.step(device, self, rhs, &control)?;
-            buffers.advance();
+            self.multiply(device, &unknown, &image)?;
+            play.run(iterate);
             Ok::<_, anyhow::Error>(())
         })?;
-        buffers.step(device, self, rhs, &control)?;
-        let residuals = floats::empty(device, [self.rows]);
-        dispatch(device, measure_residual, items(device, self.rows), {
-            ResidualInputLaunch {
-                product: IntervalsLaunch::of(&buffers.next, self.rows),
-                estimate: IntervalsLaunch::of(&buffers.current, self.rows),
-                weights: weights.buffer_arg(),
-                residuals: residuals.buffer_arg(),
-                rows: self.rows as u32,
-            }
-        });
-        let norm = reduced(device, &residuals, &[self.rows], ReduceOperation::Max)?;
-        let error = floats::empty(device, [1]);
-        dispatch(device, measure_error, single(), {
-            SolutionErrorInputLaunch {
-                norm: norm.buffer_arg(),
-                error: error.buffer_arg(),
-                status: control.status(),
-                overflow: control.overflow(1),
-                numerator: certificate.numerator,
-                denominator: certificate.denominator,
-                tolerance: budget.weighted_tolerance as f32,
-            }
-        });
-        let output = DeviceVector::empty(device, self.rows);
-        dispatch(
-            device,
-            bound_solution,
-            items(device, self.rows),
-            SolutionBoundsInputLaunch {
-                estimate: IntervalsLaunch::of(&buffers.current, self.rows),
-                weights: weights.buffer_arg(),
-                error: error.buffer_arg(),
-                output: IntervalsLaunch::of(&output.data, self.rows),
-                status: control.status(),
-                overflow: control.overflow(self.rows),
-                rows: self.rows as u32,
-            },
-        );
-        control.check(device)?;
-        Ok(DeviceSolution {
-            values: output,
-            control,
-            error,
-            iterations,
-        })
+        self.multiply(device, &unknown, &image)?;
+        play.run(add_operand)
+            .run(measure_residual)
+            .run(judge_solution)
+            .run(widen);
+        DeviceSolution::reported(&world, unknown, iterations)
     }
-}
-
-pub struct DeviceSolution {
-    values: DeviceVector,
-    control: AnalyticControl,
-    error: CubeTensor,
-    iterations: u32,
-}
-
-impl DeviceSolution {
-    pub fn values(&self, device: &Device) -> Result<Diagnostic<&DeviceVector>> {
-        Ok(self.control.reported(device)?.diagnostic(&self.values))
-    }
-
-    pub fn read(&self, device: &Device) -> Result<Diagnostic<ApproximateValues>> {
-        self.values(device)?.try_map(|values| {
-            Ok(ApproximateValues {
-                values: values.read(device)?,
-                weighted_error: f32::from_bits(device.read(&self.error)?[0]).ceil() as u64,
-                iterations: self.iterations,
-                profile: ANALYTICAL_PROFILE,
-            })
-        })
-    }
-}
-
-fn minimum_buffer(mut words: Vec<u32>) -> Vec<u32> {
-    words.resize(words.len().max(MIN_BUFFER_WORDS), 0);
-    words
 }

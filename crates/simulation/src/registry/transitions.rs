@@ -1,10 +1,10 @@
 use super::commit::{
-    apply_records, grow_births, identity_after_births, newborn_count, observe_grown_population,
+    apply_requests, grow_births, identity_after_births, newborn_count, observe_grown_population,
     ring_validation,
 };
 use super::{
     Lineage, RegistryBuffers, RegistryPlan, RegistrySource, RegistryTransition, growth::joined,
-    records::PendingRecord, request::Request, settlement::SettlementBatch, staging::LivingRows,
+    records::PendingRecord, request::Request, settlement::SettlementBatch, staging::living_rows,
 };
 use crate::{Simulation, World};
 use anyhow::Result;
@@ -284,19 +284,24 @@ impl<'a> TransitionCommit<'a> {
         let current = &*self.simulation;
         let world = &current.world;
         let source = RegistrySource::of(world);
-        let living = LivingRows::requested(source, births)?;
-        let mut buffers = plan.buffers(world, &current.enterprise_requests)?;
-        world.device.flush()?;
-        let mut settlement = SettlementBatch::new(
-            source,
-            births,
-            world.clock.day,
-            Lineage {
-                registry: &current.migrations,
-                changes: &plan.migrations,
-            },
-            &living,
-        )?;
+        let living = living_rows(source, births)?;
+        let (planned, settlement) = std::thread::scope(|scope| {
+            let planned = scope.spawn(|| plan.buffers(source, &world.economy.actors));
+            let settlement = SettlementBatch::new(
+                source,
+                births,
+                world.clock.day,
+                Lineage {
+                    registry: &current.migrations,
+                    changes: &plan.migrations,
+                    neighbors: plan.neighbors.as_ref(),
+                },
+                &living,
+            );
+            (joined(planned), settlement)
+        });
+        let mut settlement = settlement?;
+        let mut buffers = planned.apply(world);
         if let Some(batch) = settlement.as_ref().filter(|batch| !batch.owners.is_empty()) {
             let rows = plan
                 .actors
@@ -317,14 +322,7 @@ impl<'a> TransitionCommit<'a> {
             .device
             .admit("registry capacity while preparing GPU transitions", 0)?;
         world.device.clear_except_fault(&world.economy.control);
-        apply_records(
-            world.gpu(),
-            settlement.as_ref(),
-            &current.enterprise_requests,
-            &current.subsystems.economy.market.work.scratch,
-            &world.economy.control,
-            world.clock.kernel_day()?,
-        );
+        apply_requests(world.hosted()?, settlement.as_ref(), &current.petitions);
         let population = grown
             .as_ref()
             .map(|grown| observe_grown_population(current, grown))

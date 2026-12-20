@@ -1,5 +1,5 @@
 use super::tables::*;
-use super::{LIVING, NO_WORKER, PersonLayout as P, PopulationModel};
+use super::{LIVING, NO_WORKER, PopulationModel};
 use bad_econ_agents::{
     households::{
         NORMAL_WORK_MINUTES, daily_capacity,
@@ -11,23 +11,27 @@ use bad_econ_agents::{
     property::rent,
     public::medicine::{officers_in_post, practice_day},
 };
-use bad_econ_compute::storage::tiles::Words;
 use bad_econ_compute::storage::{
-    codes::{Code, code_word, good_word},
+    codes::{Code, code_word},
     flags::{FaultFlags, KernelFaults},
     layout::{HIGH_WORD, LOW_WORD},
     words::*,
 };
-use bad_econ_core::system::Resource;
+use bad_econ_core::table::{Link, Ref, Unique};
 use bad_econ_domain::{
     Economy, Field, Good, HousingState,
     codes::word_codes,
     demography::{DAYS_PER_YEAR, DeathCause, PROBABILITY_SCALE},
     legislation::{CARE_MINUTES_PER_HEAD, HEALTH_MORTALITY_EFFECT},
 };
+use bad_econ_world::kinds::good_word;
 use bad_econ_world::state::*;
 use bad_econ_world::{
-    configuration::HouseholdMembers, field::LedgerField, host::Books, policy::POLICY_SCALE,
+    configuration::HouseholdMembers,
+    field::LedgerField,
+    host::Books,
+    policy::POLICY_SCALE,
+    tables::{Actor, Residence, ResidenceRow, Residences},
 };
 use cubecl::prelude::*;
 
@@ -340,27 +344,12 @@ enum LaborRecords {
     Kept,
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct HouseholdRegistry {
-    pub people: People,
-    pub ranges: RangeTable,
-    pub policy: PolicyTables,
-    pub births: Words,
-    #[cube(comptime)]
-    pub model: PopulationModel,
-}
-
-impl Resource for HouseholdRegistry {
-    const NAME: &'static str = "household_registry";
-    const BINDINGS: usize = 8;
-}
-
 #[derive(CubeType)]
 pub(super) struct HouseholdDay<'a> {
     ledger: Ledger<'a>,
-    people: People,
+    residents: Residents,
+    residence: ResidenceRow,
     policy: PolicyTables,
-    births: Words,
     day: u32,
     household: u32,
     members: MemberSpan,
@@ -368,15 +357,24 @@ pub(super) struct HouseholdDay<'a> {
 
 #[cube]
 impl<'a> HouseholdDay<'a> {
-    pub fn new(books: &'a Books, registry: &HouseholdRegistry, day: u32, household: u32) -> Self {
+    pub fn new(
+        books: &'a Books,
+        residents: Residents,
+        residences: Residences,
+        policy: &PolicyTables,
+        day: u32,
+        household: u32,
+    ) -> Self {
         HouseholdDay::<'a> {
             ledger: Ledger::new(&books.words, &books.config),
-            people: registry.people.clone(),
-            policy: registry.policy.clone(),
-            births: registry.births.clone(),
+            residents,
+            residence: residences.claim(Unique::<Residence>::assume(Ref::<Residence>::new(
+                household,
+            ))),
+            policy: policy.clone(),
             day,
             household,
-            members: registry.ranges.span(household),
+            members: MemberSpan::of(&residences, household),
         }
     }
 
@@ -437,19 +435,19 @@ impl<'a> HouseholdDay<'a> {
         for offset in 0..self.members.count {
             let index = self.members.start
                 + (offset + self.day % max(self.members.count, 1)) % max(self.members.count, 1);
-            let mut person = self.people.at(index);
+            let mut person = member(&self.residents, index);
             if comptime!(labor == LaborRecords::Cleared) {
-                person.set_number(P::EMPLOYER, 0);
-                person.set_number(P::WORK, 0);
+                person.set_employer(Link::<Actor>::none());
+                person.set_work(0);
             }
-            if person.number(P::CAUSE) == LIVING {
-                let age = person.number(P::AGE);
+            if person.cause() == LIVING {
+                let age = person.age();
                 profile.living += 1;
                 profile.pensioners += u32::cast_from(age >= self.policy.parameters.retirement_age);
                 profile.demand +=
                     u64::cast_from(self.policy.food(band(age)) * config.household_need);
                 let eligible = self.policy.parameters.is_working_age(age);
-                let capacity = daily_capacity(config, person.number(P::FATIGUE));
+                let capacity = daily_capacity(config, person.fatigue());
                 profile.household_time += select(eligible, capacity, 0);
                 profile.household_work += select(eligible, working_capacity(capacity), 0);
                 if eligible && capacity > 0 {
@@ -467,7 +465,7 @@ impl<'a> HouseholdDay<'a> {
 
     pub fn observe(&mut self, #[comptime] model: PopulationModel) {
         let config = self.ledger.config;
-        self.births.set(self.household, 0);
+        self.residence.set_birth(0);
         self.set_number(Field::SplitPerson, 0);
         let profile = self.profile(LaborRecords::Cleared, model);
         self.set_number(Field::LivingMembers, profile.living);
@@ -612,13 +610,13 @@ impl<'a> HouseholdDay<'a> {
             let first = select(selected == NO_WORKER, self.members.start, selected + 1);
             let index = self.members.start
                 + (first - self.members.start + offset) % max(self.members.count, 1);
-            let mut person = self.people.at(index);
-            if person.number(P::CAUSE) == LIVING {
-                let age = person.number(P::AGE);
+            let mut person = member(&self.residents, index);
+            if person.cause() == LIVING {
+                let age = person.age();
                 let group = band(age);
                 let mut work = select(index == selected, minutes, 0);
                 let eligible = self.policy.parameters.is_working_age(age);
-                let capacity = daily_capacity(config, person.number(P::FATIGUE));
+                let capacity = daily_capacity(config, person.fatigue());
                 if comptime!(config.household_members == HouseholdMembers::Multiple) {
                     let hired = paid_workers > 0 && shift > 0 && eligible && capacity >= shift;
                     work = select(hired, shift, 0);
@@ -632,19 +630,17 @@ impl<'a> HouseholdDay<'a> {
                 home_remaining -= home_work;
                 let cartage = select(eligible, min(cartage_remaining, spare - home_work), 0);
                 cartage_remaining -= cartage;
-                let prior = person.number(P::EXPOSURE);
+                let prior = person.famine_exposure();
                 let exposure = famine_exposure(prior, deficit, self.policy.parameters.recovery);
-                person.set_number(P::EXPOSURE, exposure);
-                let sex_and_cold_exposure = person.number(P::SEX_AND_COLD_EXPOSURE);
-                let sex = sex_and_cold_exposure & 1;
+                person.set_famine_exposure(exposure);
                 let cold_exposure = cold_exposure(
-                    sex_and_cold_exposure >> 1,
+                    person.cold_exposure(),
                     cold_deficit,
                     self.policy.parameters.recovery,
                 );
-                person.set_number(P::SEX_AND_COLD_EXPOSURE, sex | (cold_exposure << 1));
-                person.set_number(P::EMPLOYER, select(work > 0, employer, 0));
-                person.set_number(P::WORK, duties + home_work + cartage);
+                person.set_cold_exposure(cold_exposure);
+                person.set_employer(Link::<Actor>::stored(select(work > 0, employer, 0)));
+                person.set_work(duties + home_work + cartage);
                 let background = ratio_fixed(
                     rate(self.policy.background(group)),
                     medical_care(&self.ledger, self.household),
@@ -658,23 +654,21 @@ impl<'a> HouseholdDay<'a> {
                         actors,
                         employer - 1,
                         work,
-                        person.number(P::FATIGUE),
+                        person.fatigue(),
                     );
                 }
                 if medical > 0 {
-                    let medical_risk = self.policy.medical_risk(medical, person.number(P::FATIGUE));
+                    let medical_risk = self.policy.medical_risk(medical, person.fatigue());
                     occupational = plus(occupational, medical_risk).value;
                 }
                 if home_work > 0 {
-                    let household_risk = self
-                        .policy
-                        .household_risk(home_work, person.number(P::FATIGUE));
+                    let household_risk = self.policy.household_risk(home_work, person.fatigue());
                     occupational = plus(occupational, household_risk).value;
                 }
                 if cartage > 0 {
                     occupational = plus(
                         occupational,
-                        self.policy.cartage_risk(cartage, person.number(P::FATIGUE)),
+                        self.policy.cartage_risk(cartage, person.fatigue()),
                     )
                     .value;
                 }
@@ -703,40 +697,36 @@ impl<'a> HouseholdDay<'a> {
                     code_word::<DeathCause>(DeathCause::Violence),
                     natural,
                 );
-                person.set_number(P::CAUSE, cause);
+                person.set_cause(cause);
                 officers = select(index == selected && cause > 0, 0, officers);
                 living -= u32::cast_from(cause > 0);
                 if comptime!(config.household_members == HouseholdMembers::Multiple)
                     && eligible
                     && cause == LIVING
                 {
-                    delegate = person.amount(P::IDENTITY);
+                    delegate = person.identity();
                 }
                 let independent = age >= ADULTHOOD
                     && age < comptime!(INDEPENDENCE_END)
                     && index != selected
                     && cause == LIVING;
                 if independent
-                    && (self.day + person.number(P::IDENTITY)).is_multiple_of(DAYS_PER_YEAR)
+                    && (self.day + person.identity().extract(LOW_WORD))
+                        .is_multiple_of(DAYS_PER_YEAR)
                     && living > 1
                 {
-                    self.ledger.set(
-                        Field::SplitPerson,
-                        self.household,
-                        person.amount(P::IDENTITY),
-                    );
+                    self.ledger
+                        .set(Field::SplitPerson, self.household, person.identity());
                 }
-                person.set_number(P::DEATH_DAY, select(cause > 0, self.day + 1, 0));
-                person.set_number(P::AGE, person.number(P::AGE) + 1);
-                let fatigue = config
-                    .fatigue
-                    .exerted(person.number(P::FATIGUE), person.number(P::WORK));
-                person.set_number(P::FATIGUE, fatigue);
-                let cooldown = person.number(P::COOLDOWN);
-                person.set_number(P::COOLDOWN, max(cooldown, 1) - 1);
+                person.set_death_day(select(cause > 0, self.day + 1, 0));
+                person.set_age(age + 1);
+                let fatigue = config.fatigue.exerted(person.fatigue(), person.work());
+                person.set_fatigue(fatigue);
+                let cooldown = person.birth_cooldown();
+                person.set_birth_cooldown(max(cooldown, 1) - 1);
                 let fertile = age >= ADULTHOOD
                     && age < comptime!(FERTILITY_END)
-                    && sex == 0
+                    && person.sex() == 0
                     && cooldown == 0
                     && cause == LIVING;
                 let birth_draw = samples.draw(index, BIRTH_DRAW);
@@ -746,12 +736,10 @@ impl<'a> HouseholdDay<'a> {
                     zero(),
                     supported_births,
                 );
-                if fertile && lt(birth_draw, fertility) && self.births.get(self.household) == 0 {
-                    self.births.set(
-                        self.household,
-                        1 + u32::cast_from(samples.person(index, TWIN_DRAW) >= 0.5),
-                    );
-                    person.set_number(P::COOLDOWN, self.policy.parameters.spacing);
+                if fertile && lt(birth_draw, fertility) && self.residence.birth() == 0 {
+                    self.residence
+                        .set_birth(1 + u32::cast_from(samples.person(index, TWIN_DRAW) >= 0.5));
+                    person.set_birth_cooldown(self.policy.parameters.spacing);
                 }
             }
         }

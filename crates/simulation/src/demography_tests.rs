@@ -1,6 +1,7 @@
 use anyhow::Context;
 use anyhow::Result;
-use bad_econ_demography::*;
+use bad_econ_core::table::ColumnMarker;
+use bad_econ_demography::{tables::resident, *};
 use bad_econ_domain::Field;
 use bad_econ_domain::Identity;
 use bad_econ_domain::Scenario;
@@ -60,12 +61,11 @@ mod tests {
                         simulation.download()?.get(Field::CohortFamineExposure, 0)
                     }
                     PopulationModel::Individuals => {
-                        let words = device.read(&simulation.subsystems.demography.people)?;
-                        bytemuck::cast_slice::<u32, PersonLayout>(&words)
+                        let residents = &simulation.subsystems.demography.residents;
+                        RegisteredPerson::download(&device, residents)?
                             .iter()
-                            .take(simulation.subsystems.demography.count)
                             .filter(|person| person.household == 0)
-                            .map(|person| u64::from(person.exposure))
+                            .map(|person| u64::from(person.famine_exposure))
                             .max()
                             .context("household 0 has members")?
                     }
@@ -107,12 +107,11 @@ mod tests {
             simulation
                 .world
                 .device
-                .write(simulation.subsystems.demography.birth_buffer(), &births);
+                .write(&simulation.subsystems.demography.birth_buffer(), &births);
             let fused = simulation.subsystems.demography.grow_births(
-                &simulation.world.hosted()?,
+                &simulation.world.device,
                 &records,
                 simulation.world.metadata.next_identity,
-                &simulation.subsystems.economy.market.work.scratch,
             )?;
             assert!(!Arc::ptr_eq(
                 &simulation.subsystems.demography.snapshot,
@@ -122,8 +121,8 @@ mod tests {
                 *fused.snapshot.lock().expect("person snapshot state"),
                 PersonSnapshot::Current,
             );
-            let grown = simulation.world.device.read(&fused.people)?;
-            assert_eq!(grown, simulation.world.device.read(&fused.audited)?);
+            let grown = simulation.world.device.read(&fused.residents.buffer)?;
+            assert_eq!(grown, simulation.world.device.read(&fused.audited.buffer)?);
             let shared = fused.clone();
             assert!(Arc::ptr_eq(&shared.snapshot, &fused.snapshot));
             let original = std::mem::replace(&mut simulation.subsystems.demography, fused.clone());
@@ -141,39 +140,48 @@ mod tests {
                 *fused.snapshot.lock().expect("person snapshot state"),
                 PersonSnapshot::Current,
             );
-            let observed = simulation.world.device.read(&fused.people)?;
-            assert_eq!(observed, simulation.world.device.read(&fused.audited)?);
-            let person = bytemuck::cast_slice::<u32, PersonLayout>(&observed)[0];
+            let observed = simulation.world.device.read(&fused.residents.buffer)?;
+            assert_eq!(
+                observed,
+                simulation.world.device.read(&fused.audited.buffer)?
+            );
+            let people = RegisteredPerson::download(&simulation.world.device, &fused.residents)?;
             let formations = [HouseholdFormation {
                 parent: 0,
                 household: actors,
-                person: person.identity(),
+                person: people[0].identity,
             }];
             let formed =
-                fused.form_households(&simulation.world.hosted()?, &formations, actors + 1)?;
+                fused.form_households(simulation.world.hosted()?, &formations, actors + 1)?;
             assert!(!Arc::ptr_eq(&formed.snapshot, &fused.snapshot));
             assert_eq!(
                 *formed.snapshot.lock().expect("person snapshot state"),
                 PersonSnapshot::Dirty,
             );
             formed.copy(&simulation.world.device, CopyDirection::Save);
-            let households = simulation.world.device.read(&formed.people)?;
-            assert_eq!(households, simulation.world.device.read(&formed.audited)?);
+            let households = simulation.world.device.read(&formed.residents.buffer)?;
+            assert_eq!(
+                households,
+                simulation.world.device.read(&formed.audited.buffer)?
+            );
             let mut corrupted = households.clone();
-            corrupted[PersonLayout::AGE] ^= 0x1234_5678;
-            simulation.world.device.write(&formed.people, &corrupted);
+            let age = formed.residents.layout.span(resident::age::ID);
+            corrupted[age.word(formed.residents.stride, 0, [0, 0])] ^= 0x1234_5678;
+            simulation
+                .world
+                .device
+                .write(&formed.residents.buffer, &corrupted);
             formed.copy(&simulation.world.device, CopyDirection::Restore);
-            assert_eq!(households, simulation.world.device.read(&formed.people)?);
+            assert_eq!(
+                households,
+                simulation.world.device.read(&formed.residents.buffer)?
+            );
             let mut constrained = simulation.world.device.clone();
             constrained.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
             assert!(
                 fused
                     .grow_births(
-                        &DeviceEconomy {
-                            device: &constrained,
-                            ..simulation.world.gpu()
-                        }
-                        .hosted(&simulation.world.economy.control, 0),
+                        &constrained,
                         &records,
                         simulation
                             .world
@@ -181,12 +189,17 @@ mod tests {
                             .next_identity
                             .advanced(3)
                             .context("identity capacity exhausted")?,
-                        &simulation.subsystems.economy.market.work.scratch,
                     )
                     .is_err()
             );
-            assert_eq!(observed, simulation.world.device.read(&fused.people)?);
-            assert_eq!(observed, simulation.world.device.read(&fused.audited)?);
+            assert_eq!(
+                observed,
+                simulation.world.device.read(&fused.residents.buffer)?
+            );
+            assert_eq!(
+                observed,
+                simulation.world.device.read(&fused.audited.buffer)?
+            );
             assert_eq!(
                 *fused.snapshot.lock().expect("person snapshot state"),
                 PersonSnapshot::Current,
@@ -250,26 +263,25 @@ mod remapping_tests {
         let before = simulation
             .subsystems
             .demography
-            .observation(&simulation.world.hosted()?)?;
+            .observation(simulation.world.hosted()?)?;
         let mut births = vec![0; previous.actors.len()];
         births[0] = 1;
         births[3] = 2;
         simulation
             .world
             .device
-            .write(simulation.subsystems.demography.birth_buffer(), &births);
+            .write(&simulation.subsystems.demography.birth_buffer(), &births);
         let records = crate::registry::records::from_dense(
             &vec![crate::registry::request::RequestWord::NONE; births.len()],
             &births,
         )?;
         let grown = simulation.subsystems.demography.grow_births(
-            &simulation.world.hosted()?,
+            &simulation.world.device,
             &records,
             previous.next_identity,
-            &simulation.subsystems.economy.market.work.scratch,
         )?;
         grown.remap_workers_from(
-            &simulation.world.hosted()?,
+            simulation.world.hosted()?,
             &simulation.subsystems.demography,
         );
         let mut actual = previous.clone();
@@ -286,7 +298,7 @@ mod remapping_tests {
                 worker_identity(&previous, household)
             );
         }
-        let after = grown.observation(&simulation.world.hosted()?)?;
+        let after = grown.observation(simulation.world.hosted()?)?;
         for occupation in Occupation::ALL {
             let additional = match occupation {
                 Occupation::Dependent => 2,
@@ -338,7 +350,7 @@ mod remapping_tests {
                     simulation
                         .world
                         .device
-                        .write(simulation.subsystems.demography.birth_buffer(), &births);
+                        .write(&simulation.subsystems.demography.birth_buffer(), &births);
                     let records = crate::registry::records::from_dense(
                         &vec![crate::registry::request::RequestWord::NONE; births.len()],
                         &births,
@@ -361,10 +373,9 @@ mod remapping_tests {
                         .advanced(1)
                         .context("identity capacity exhausted")?;
                     simulation.subsystems.demography.grow_births(
-                        &simulation.world.hosted()?,
+                        &simulation.world.device,
                         &records,
                         original.next_identity,
-                        &simulation.subsystems.economy.market.work.scratch,
                     )?
                 }
             };
@@ -377,7 +388,7 @@ mod remapping_tests {
             bad_econ_enterprise::transitions(&mut expected, &simulation.world.scenario, &requests)?;
             let household = original.actors.len();
             let formed = grown.form_households(
-                &simulation.world.hosted()?,
+                simulation.world.hosted()?,
                 &[bad_econ_economy::registry::HouseholdFormation {
                     parent,
                     household,
@@ -394,7 +405,7 @@ mod remapping_tests {
                 simulation.world.device.clone(),
             )?;
             formed.remap_workers_from(
-                &DeviceEconomy {
+                DeviceEconomy {
                     state: &target,
                     ..reference.world.gpu()
                 }
@@ -416,7 +427,7 @@ mod remapping_tests {
             assert_eq!(actual, reference.download()?);
             assert_eq!(
                 formed.observation(
-                    &DeviceEconomy {
+                    DeviceEconomy {
                         state: &target,
                         ..reference.world.gpu()
                     }

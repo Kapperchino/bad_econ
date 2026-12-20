@@ -2,7 +2,6 @@ use anyhow::Result;
 use bad_econ_compute::storage::flags::CONTROL_WORDS;
 use bad_econ_domain::Good;
 use bad_econ_domain::Market;
-use bad_econ_economy::subsystem::Trace;
 use bad_econ_economy::trade::Provisioning;
 use bad_econ_economy::trade::provision::*;
 
@@ -49,24 +48,24 @@ pub(crate) mod tests {
             initial.values[(retail + Good::Bread.index()) * actors + shop] = 20;
         }
         let device = bad_econ_compute::testing::device(64)?;
-        let cleared = |trace| -> Result<State> {
+        let cleared = || -> Result<State> {
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
             upload(&simulation, &initial);
             ProvisionMarket {
                 market: Market::Household,
                 provisioning: Provisioning::Minimum,
             }
-            .clear(&mut simulation.markets(), trace)?;
+            .clear(&mut simulation.markets())?;
             simulation.download()
         };
-        let pooled = cleared(Trace::Discard)?;
-        let separate = cleared(Trace::Record)?;
+        let pooled = cleared()?;
+        let repeated = cleared()?;
         assert_eq!(
             pooled
                 .values
                 .iter()
-                .zip(&separate.values)
-                .position(|(pooled, separate)| pooled != separate)
+                .zip(&repeated.values)
+                .position(|(pooled, repeated)| pooled != repeated)
                 .map(|index| (index / actors, index % actors)),
             None
         );
@@ -132,10 +131,7 @@ pub(crate) mod tests {
             Market::Input(Good::Flour),
             Market::Input(Good::Grain),
         ] {
-            for (simulation, trace) in [
-                (&mut actual, Trace::Discard),
-                (&mut reference, Trace::Record),
-            ] {
+            for simulation in [&mut actual, &mut reference] {
                 ProvisionMarket {
                     market,
                     provisioning: match market {
@@ -143,7 +139,7 @@ pub(crate) mod tests {
                         _ => Provisioning::Standard,
                     },
                 }
-                .clear(&mut simulation.markets(), trace)?;
+                .clear(&mut simulation.markets())?;
             }
             let observed = actual.download()?;
             let expected = reference.download()?;
@@ -160,12 +156,12 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 device.read_range(
-                    &actual.subsystems.economy.market.work.feedback,
+                    &actual.subsystems.economy.feedback,
                     CONTROL_WORDS,
                     actors * TICK_WORDS
                 )?,
                 device.read_range(
-                    &reference.subsystems.economy.market.work.feedback,
+                    &reference.subsystems.economy.feedback,
                     CONTROL_WORDS,
                     actors * TICK_WORDS
                 )?
@@ -346,108 +342,104 @@ mod seller_feedback_canary {
         let device = metal()?;
         eprintln!("backend={}", device.name);
         for case in [Case::AlternateStore, Case::NamedEmpty, Case::TwoShortfalls] {
-            for trace in [Trace::Discard, Trace::Record] {
-                let mut full = fixture(&device, case)?;
-                ProvisionMarket {
-                    market: Market::Household,
-                    provisioning: Provisioning::Choice,
-                }
-                .clear(&mut full.markets(), trace)?;
-                full.world.faults().check()?;
-                let records = full.download()?;
-                let order_field = full.world.scenario.layout().column(LayoutColumn::Retail {
-                    account: RetailAccount::Orders,
-                    good: Good::Bread,
-                });
-                let stores = [FIRST_STORE, SECOND_STORE, THIRD_STORE];
-                let orders = stores.map(|seller| records.get(order_field, seller));
-                let missing =
-                    stores.map(|seller| records.get(Field::PrimaryRetailUnfilled, seller));
-                let sales = stores.map(|seller| records.get(Field::Sales, seller));
-                let cash = stores.map(|seller| records.get(Field::Cash, seller));
-                let stock = stores.map(|seller| records.get(Field::Bread, seller));
-                let mut bread = [0, 1, 2].map(|buyer| records.get(Field::Bread, buyer));
-                bread.sort();
-                match case {
-                    Case::AlternateStore => {
-                        assert_eq!(orders, [8, 3, 0]);
-                        assert_eq!(missing, [3, 0, 0]);
-                        assert_eq!(sales, [5, 3, 0]);
-                        assert_eq!(cash, [1050, 1033, 1000]);
-                        assert_eq!(stock, [0, 21, 24]);
-                        assert_eq!(bread, [0, 4, 4]);
-                    }
-                    Case::NamedEmpty => {
-                        assert_eq!(orders, [8, 0, 0]);
-                        assert_eq!(missing, [3, 0, 0]);
-                        assert_eq!(sales, [5, 0, 0]);
-                        assert_eq!(cash, [1050, 1000, 1000]);
-                        assert_eq!(stock, [0, 24, 24]);
-                        assert_eq!(bread, [0, 1, 4]);
-                    }
-                    Case::TwoShortfalls => {
-                        assert_eq!(orders, [16, 7, 5]);
-                        assert_eq!(missing, [7, 5, 0]);
-                        assert_eq!(sales, [9, 2, 5]);
-                        assert_eq!(cash, [1090, 1022, 1060]);
-                        assert_eq!(stock, [0, 0, 19]);
-                        assert_eq!(bread, [0, 8, 8]);
-                    }
-                }
-                eprintln!(
-                    "{case:?} {trace:?} orders={orders:?} sales={sales:?} unfilled={missing:?} stock={stock:?} bread={bread:?}"
-                );
+            let mut full = fixture(&device, case)?;
+            ProvisionMarket {
+                market: Market::Household,
+                provisioning: Provisioning::Choice,
             }
+            .clear(&mut full.markets())?;
+            full.world.faults().check()?;
+            let records = full.download()?;
+            let order_field = full.world.scenario.layout().column(LayoutColumn::Retail {
+                account: RetailAccount::Orders,
+                good: Good::Bread,
+            });
+            let stores = [FIRST_STORE, SECOND_STORE, THIRD_STORE];
+            let orders = stores.map(|seller| records.get(order_field, seller));
+            let missing = stores.map(|seller| records.get(Field::PrimaryRetailUnfilled, seller));
+            let sales = stores.map(|seller| records.get(Field::Sales, seller));
+            let cash = stores.map(|seller| records.get(Field::Cash, seller));
+            let stock = stores.map(|seller| records.get(Field::Bread, seller));
+            let mut bread = [0, 1, 2].map(|buyer| records.get(Field::Bread, buyer));
+            bread.sort();
+            match case {
+                Case::AlternateStore => {
+                    assert_eq!(orders, [8, 3, 0]);
+                    assert_eq!(missing, [3, 0, 0]);
+                    assert_eq!(sales, [5, 3, 0]);
+                    assert_eq!(cash, [1050, 1033, 1000]);
+                    assert_eq!(stock, [0, 21, 24]);
+                    assert_eq!(bread, [0, 4, 4]);
+                }
+                Case::NamedEmpty => {
+                    assert_eq!(orders, [8, 0, 0]);
+                    assert_eq!(missing, [3, 0, 0]);
+                    assert_eq!(sales, [5, 0, 0]);
+                    assert_eq!(cash, [1050, 1000, 1000]);
+                    assert_eq!(stock, [0, 24, 24]);
+                    assert_eq!(bread, [0, 1, 4]);
+                }
+                Case::TwoShortfalls => {
+                    assert_eq!(orders, [16, 7, 5]);
+                    assert_eq!(missing, [7, 5, 0]);
+                    assert_eq!(sales, [9, 2, 5]);
+                    assert_eq!(cash, [1090, 1022, 1060]);
+                    assert_eq!(stock, [0, 0, 19]);
+                    assert_eq!(bread, [0, 8, 8]);
+                }
+            }
+            eprintln!(
+                "{case:?} orders={orders:?} sales={sales:?} unfilled={missing:?} stock={stock:?} bread={bread:?}"
+            );
         }
         Ok(())
     }
     #[test]
     fn observed_home_flour_orders_survive_retries() -> Result<()> {
         let device = metal()?;
-        for trace in [Trace::Discard, Trace::Record] {
-            let mut simulation = fixture(&device, Case::AlternateStore)?;
-            let mut initial = simulation.download()?;
-            for household in 0..3 {
-                initial.set(Field::LandPlots, household, 1);
-                initial.set(Field::LivingMembers, household, 4);
-                initial.set(Field::FoodNeed, household, 4);
-                initial.set(Field::NutritionNeed, household, 4);
-                initial.set(Field::HouseholdBudget, household, 960);
-            }
-            let layout = simulation.world.scenario.layout();
-            let flour = |account| {
-                layout.column(LayoutColumn::Retail {
-                    account,
-                    good: Good::Flour,
-                })
-            };
-            let stores = [FIRST_STORE, SECOND_STORE, THIRD_STORE];
-            for ((seller, stock), quote) in stores.into_iter().zip([5, 24, 24]).zip([10, 11, 1001])
-            {
-                initial.set(Field::Flour, seller, stock);
-                initial.set(flour(RetailAccount::Quote), seller, quote);
-            }
-            super::tests::upload(&simulation, &initial);
-            ProvisionMarket {
-                market: Market::Input(Good::Flour),
-                provisioning: Provisioning::Standard,
-            }
-            .clear(&mut simulation.markets(), trace)?;
-            simulation.world.faults().check()?;
-            let state = simulation.download()?;
-            let mut purchases = [0, 1, 2].map(|buyer| state.get(Field::Flour, buyer));
-            purchases.sort();
-            let orders = stores.map(|seller| state.get(flour(RetailAccount::Orders), seller));
-            let sales = stores.map(|seller| state.get(Field::Sales, seller));
-            let stock = stores.map(|seller| state.get(Field::Flour, seller));
-            eprintln!(
-                "market=Flour trace={trace:?} orders={orders:?} sales={sales:?} stock={stock:?} purchases={purchases:?}"
-            );
-            assert_eq!(purchases, [0, 4, 4]);
-            assert_eq!(orders, [8, 3, 0]);
-            assert_eq!(sales, [5, 3, 0]);
-            assert_eq!(stock, [0, 21, 24]);
+
+        let mut simulation = fixture(&device, Case::AlternateStore)?;
+        let mut initial = simulation.download()?;
+        for household in 0..3 {
+            initial.set(Field::LandPlots, household, 1);
+            initial.set(Field::LivingMembers, household, 4);
+            initial.set(Field::FoodNeed, household, 4);
+            initial.set(Field::NutritionNeed, household, 4);
+            initial.set(Field::HouseholdBudget, household, 960);
         }
+        let layout = simulation.world.scenario.layout();
+        let flour = |account| {
+            layout.column(LayoutColumn::Retail {
+                account,
+                good: Good::Flour,
+            })
+        };
+        let stores = [FIRST_STORE, SECOND_STORE, THIRD_STORE];
+        for ((seller, stock), quote) in stores.into_iter().zip([5, 24, 24]).zip([10, 11, 1001]) {
+            initial.set(Field::Flour, seller, stock);
+            initial.set(flour(RetailAccount::Quote), seller, quote);
+        }
+        super::tests::upload(&simulation, &initial);
+        ProvisionMarket {
+            market: Market::Input(Good::Flour),
+            provisioning: Provisioning::Standard,
+        }
+        .clear(&mut simulation.markets())?;
+        simulation.world.faults().check()?;
+        let state = simulation.download()?;
+        let mut purchases = [0, 1, 2].map(|buyer| state.get(Field::Flour, buyer));
+        purchases.sort();
+        let orders = stores.map(|seller| state.get(flour(RetailAccount::Orders), seller));
+        let sales = stores.map(|seller| state.get(Field::Sales, seller));
+        let stock = stores.map(|seller| state.get(Field::Flour, seller));
+        eprintln!(
+            "market=Flour orders={orders:?} sales={sales:?} stock={stock:?} purchases={purchases:?}"
+        );
+        assert_eq!(purchases, [0, 4, 4]);
+        assert_eq!(orders, [8, 3, 0]);
+        assert_eq!(sales, [5, 3, 0]);
+        assert_eq!(stock, [0, 21, 24]);
+
         Ok(())
     }
 }
@@ -481,7 +473,7 @@ mod dormant_rail {
                 );
             }
             assert_eq!(
-                simulation.subsystems.economy.modes.network_activity,
+                simulation.subsystems.economy.network_activity,
                 NetworkActivity::Dormant
             );
         }
@@ -544,14 +536,14 @@ mod shop_knowledge {
         )
     }
 
-    fn shop(device: &Device, information: Information, trace: Trace) -> Result<State> {
+    fn shop(device: &Device, information: Information) -> Result<State> {
         let mut simulation = fixture(device)?;
         simulation.set_shop_discovery(information.discovery()?);
         ProvisionMarket {
             market: Market::Household,
             provisioning: Provisioning::Choice,
         }
-        .clear(&mut simulation.markets(), trace)?;
+        .clear(&mut simulation.markets())?;
         simulation.world.faults().check()?;
         simulation.download()
     }
@@ -560,9 +552,9 @@ mod shop_knowledge {
     fn households_compare_bread_prices_only_at_shops_they_know_on_gpu() -> Result<()> {
         let device = bad_econ_compute::testing::device(64)?;
         for information in [Information::Unaware, Information::Informed] {
-            let checkout = shop(&device, information, Trace::Discard)?;
-            let traced = shop(&device, information, Trace::Record)?;
-            assert_eq!(checkout.values, traced.values, "{information:?}");
+            let checkout = shop(&device, information)?;
+            let repeated = shop(&device, information)?;
+            assert_eq!(checkout.values, repeated.values, "{information:?}");
             let regulars = (0..SHOPPERS)
                 .map(|buyer| checkout.get(Field::BreadShop, buyer))
                 .collect::<Vec<_>>();

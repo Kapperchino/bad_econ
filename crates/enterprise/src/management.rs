@@ -12,7 +12,7 @@ use bad_econ_core::{
     world::TableStore,
 };
 use bad_econ_domain::{ActorRows, Row, enterprise::EnterpriseState};
-use bad_econ_world::tables::{Actor, Actors, actor};
+use bad_econ_world::tables::{Actor, Actors};
 use cubecl::prelude::*;
 
 #[table]
@@ -83,16 +83,6 @@ impl EnterpriseManagement {
 }
 
 #[system(over = Owner)]
-#[access(
-    reads(
-        household,
-        Actor::enterprise_status,
-        Actor::living_members,
-        OwnedFirm::firm
-    ),
-    writes(Actor::investment_firm),
-    index(Partition<owned_firm::owner>)
-)]
 pub fn assign_owner_firms(
     row: OwnerRow,
     firms: OwnedFirms,

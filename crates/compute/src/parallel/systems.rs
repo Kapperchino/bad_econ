@@ -1,9 +1,6 @@
 use super::{LevelSlots, ScanMode, ceildiv, scan_prefix};
 use crate::{
-    storage::{
-        flags::{CONSTRUCTED_EVENTS_WORD, KernelFaults, LATCH_WORD},
-        tiles::Words,
-    },
+    storage::tiles::Words,
     system,
     system::{Config, Members},
 };
@@ -104,89 +101,5 @@ pub(super) fn carry_block_totals(input: Config<BlockOffsetInput>, members: Membe
     if id < input.count && block > 0 {
         let total = words.get(level.value(id)) + words.get(level.preceding_total(block));
         words.set(level.value(id), total);
-    }
-}
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(super) enum HistogramPass {
-    Scan(ScanMode),
-    AddOffsets,
-}
-
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct HistogramInput {
-    pub buffer: Words,
-    pub control: Words,
-    pub offset: u32,
-    pub bound: u32,
-    pub divisor: u32,
-    #[cube(comptime)]
-    pub histogram_bins: u32,
-    #[cube(comptime)]
-    pub source_workgroup: u32,
-    #[cube(comptime)]
-    pub items: u32,
-    #[cube(comptime)]
-    pub pass: HistogramPass,
-}
-
-#[system(threads)]
-pub(super) fn accumulate_histogram(input: Config<HistogramInput>, members: Members) {
-    let mut input = input.value;
-    let control = input.control;
-    let mut words = input.buffer;
-    let events = control.get(CONSTRUCTED_EVENTS_WORD as u32);
-    let clear = (control.get(LATCH_WORD as u32) | KernelFaults::gather(&control, 0).bits()) == 0;
-    let count = ceildiv(
-        input.histogram_bins * ceildiv(events, input.source_workgroup),
-        input.divisor,
-    );
-    let items = comptime!(input.items);
-    let level = LevelSlots::new(input.offset, input.bound);
-
-    let block = members.group;
-    let block_start = block * members.width * items;
-    match comptime!(input.pass) {
-        HistogramPass::Scan(mode) => {
-            if block_start < count && clear {
-                let start = block_start + members.unit * items;
-                let mut values = Array::<u32>::new(items as usize);
-                let mut total = 0u32;
-                #[unroll]
-                for item in 0..items {
-                    let id = start + item;
-                    if id < count {
-                        total += words.get(level.value(id));
-                    }
-                    values[item as usize] = total;
-                }
-                let prefix = scan_prefix(total, mode, &members);
-                let preceding = prefix.inclusive - total;
-                #[unroll]
-                for item in 0..items {
-                    let id = start + item;
-                    if id < count {
-                        words.set(level.value(id), preceding + values[item as usize]);
-                    }
-                }
-                if members.unit == 0 {
-                    words.set(level.block_total(block), prefix.total);
-                }
-            }
-        }
-        HistogramPass::AddOffsets => {
-            let start = block_start + members.unit;
-            if start < count && block > 0 && clear {
-                let preceding = words.get(level.preceding_total(block));
-                #[unroll]
-                for item in 0..items {
-                    let id = start + item * members.width;
-                    if id < count {
-                        let value = words.get(level.value(id)) + preceding;
-                        words.set(level.value(id), value);
-                    }
-                }
-            }
-        }
     }
 }

@@ -1,4 +1,4 @@
-use bad_econ_domain::ledger::TickLayout;
+use bad_econ_words::ticks::TickLayout;
 
 pub const WORD_BYTES: usize = size_of::<u32>();
 pub const TICK_BYTES: usize = size_of::<u64>();

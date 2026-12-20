@@ -14,6 +14,16 @@ pub struct ColumnSpan {
 }
 
 impl ColumnSpan {
+    fn assumed(column: ColumnId) -> Self {
+        Self {
+            column,
+            start: 0,
+            words: 1,
+            outer: 2,
+            inner: 1,
+        }
+    }
+
     pub fn keys(&self) -> u32 {
         self.outer * self.inner
     }
@@ -32,9 +42,17 @@ impl ColumnSpan {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Unlisted {
+    #[default]
+    Refused,
+    Assumed,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableLayout {
     spans: Arc<[ColumnSpan]>,
+    unlisted: Unlisted,
     digest: u64,
 }
 
@@ -51,8 +69,35 @@ impl TableLayout {
         spans.hash(&mut hasher);
         Self {
             digest: hasher.finish(),
+            unlisted: Unlisted::Refused,
             spans,
         }
+    }
+
+    pub fn assumed() -> Self {
+        Self {
+            unlisted: Unlisted::Assumed,
+            ..Self::new([])
+        }
+    }
+
+    pub fn packed(&self) -> Self {
+        Self::new(self.spans.iter().scan(0, |start, span| {
+            let packed = ColumnSpan {
+                start: *start,
+                ..*span
+            };
+            *start += span.row_words();
+            Some(packed)
+        }))
+    }
+
+    pub fn digest(&self) -> u64 {
+        self.digest
+    }
+
+    pub fn lists(&self, column: ColumnId) -> bool {
+        self.spans.iter().any(|span| span.column == column)
     }
 
     pub fn spans(&self) -> &[ColumnSpan] {
@@ -67,11 +112,18 @@ impl TableLayout {
     }
 
     pub fn span(&self, column: ColumnId) -> ColumnSpan {
-        self.spans
+        let listed = self
+            .spans
             .iter()
             .copied()
-            .find(|span| span.column == column)
-            .unwrap_or_else(|| panic!("{}::{} is not declared here", column.table, column.name))
+            .find(|span| span.column == column);
+        match (listed, self.unlisted) {
+            (Some(span), _) => span,
+            (None, Unlisted::Assumed) => ColumnSpan::assumed(column),
+            (None, Unlisted::Refused) => {
+                panic!("{}::{} is not declared here", column.table, column.name)
+            }
+        }
     }
 
     pub fn retain(&self, keep: impl Fn(ColumnId) -> bool) -> Self {

@@ -1,26 +1,36 @@
 use super::*;
 use crate::{
     Ticks, extension,
-    fault::Fault,
+    fault::{ArithmeticOverflow, Fault, FaultId, Faults},
     filter,
     index::Partition,
-    operator::{Clearing, Posting, Side, Terms, Trade},
+    list::{List, ListMany, Listed, Listing, Packed},
+    operator::{Clearing, Posting, Side, Terms, Trade, join},
+    parameters,
     pipeline::{Allocating, KeyWidth, Pipeline},
+    play::Play,
     policy::{Conserved, Consumes, Daily, Metric, Observed, Produces, Quantity, Reset},
     record, relation,
     schedule::{Cadence, ConflictRule, HostStage, Schedule, Series, StageAccess, tiled},
-    stream::{Emit, FieldSpan, Granted, Records},
+    stream::{Counts, Emit, FieldSpan, Granted, Records, StreamStore},
     system,
-    system::{Clock, Config, Constant, Draw, Purpose, Res, ResMut, Resource, System, Transient},
+    system::{
+        Clock, Config, Constant, Draw, Group, Purpose, Res, ResMut, Resource, System, Transient,
+    },
     table,
-    table::{ColumnMarker, Link, Ref, TableName, Unique},
-    tally::{Columns, Enter, Fill, Post, Roll as Rolled, Shares, Sheet, Sums, Tally},
+    table::{At, ColumnMarker, Extents, Key, KeyCount, Link, Ref, Table, TableName, Unique},
+    tally::{Columns, Enter, Fill, Post, PostEach, Roll as Rolled, Shares, Sheet, Sums, Tally},
 };
 use anyhow::Result;
 use bad_econ_compute::{
+    gpu::device::MAX_WORKGROUP_SIZE,
+    parallel::{Reduction, reduction::Folded},
     storage::{
+        codes::Code,
+        flags::FaultFlags,
+        layout::decode,
         tiles::Words,
-        words::{lt, ticks, times, zero},
+        words::{lt, native, ticks, times, zero},
     },
     system::{
         AccessScope, AsBufferArg, Members, RowId, SystemParam, Tiling, Unit, View, touch_read,
@@ -29,6 +39,7 @@ use bad_econ_compute::{
     testing::device,
 };
 use cubecl::prelude::*;
+use std::sync::Arc;
 
 pub struct Cash;
 pub struct Bread;
@@ -718,8 +729,8 @@ impl Resource for Roll {
 }
 
 #[system(over = Household)]
-fn call_roll(row: HouseholdRow, mut roll: ResMut<Roll>) {
-    let household = row.id().row();
+fn call_roll(id: RowId, mut roll: ResMut<Roll>) {
+    let household = id.row;
     roll.value.words.set(household, household + 5);
 }
 
@@ -1275,6 +1286,697 @@ fn a_birth_fills_spare_rows_without_moving_the_table_on_gpu() -> Result<()> {
     assert_eq!(resumed.digest()?, digest);
     resumed.advance()?;
     assert_eq!(resumed.digest()?, world.digest()?);
+    Ok(())
+}
+
+struct Diners;
+struct Bills;
+struct Takings;
+struct Served;
+
+#[record]
+pub struct Seat {
+    firm: Ref<Firm>,
+    bill: u32,
+}
+
+impl List for Diners {
+    type Row = Seat;
+}
+
+impl Tally for Takings {
+    type By = Firm;
+}
+
+impl Tally for Served {
+    type By = Firm;
+}
+
+impl Tally for Bills {
+    type By = Firm;
+}
+
+#[parameters]
+struct Menu {
+    dish: u32,
+}
+
+#[system(over = Household)]
+fn sit_down(id: RowId, menu: Menu, mut diners: Listing<Diners>, mut bills: Post<Bills>) {
+    let firm = id.row % comptime!(FIRMS as u32);
+    if id.row.is_multiple_of(2) {
+        diners.list(Seat {
+            firm: Ref::<Firm>::new(firm),
+            bill: menu.dish + id.row,
+        });
+    }
+    bills.post_amount(firm, ticks(u32::MAX - id.row, 3));
+}
+
+#[system(over = Household)]
+#[access(writes(staff))]
+fn eat_out(
+    mut household: HouseholdRow,
+    diners: Listed<Diners>,
+    mut takings: PostEach<Takings, Diners>,
+    mut served: PostEach<Served, Diners>,
+) {
+    let row = household.id().row();
+    let neighbour = row ^ 1;
+    let seated = diners.holds(neighbour);
+    let mut bill = 0u32;
+    let mut firm = 0u32;
+    if seated {
+        let seat = diners.at(neighbour);
+        bill = seat.bill;
+        firm = seat.firm.row();
+    }
+    household.set_staff(bill);
+    takings.post(row, firm, bill, 0u32);
+    served.post(row, firm, 0u32, u32::cast_from(seated));
+}
+
+#[system(over = Firm)]
+#[access(writes(price, output, stock))]
+fn cash_up(mut firm: FirmRow, takings: Sums<Takings>, served: Sums<Served>, bills: Sums<Bills>) {
+    let row = firm.id().row();
+    firm.set_price(takings.first(row));
+    firm.set_output(served.second(row));
+    firm.set_stock(bills.amount(row));
+}
+
+struct Guests;
+
+impl Tally for Guests {
+    type By = Firm;
+}
+
+#[system(over = Listed<Diners>)]
+fn greet(id: RowId, diners: Listed<Diners>, households: Households, mut guests: Post<Guests>) {
+    if diners.holds(id.row) {
+        let seat = diners.at(id.row);
+        let staff = households.at(Ref::<Household>::new(id.row ^ 1)).staff();
+        guests.post(seat.firm.row(), staff, seat.bill);
+    }
+}
+
+#[system(over = Firm)]
+fn settle_up(mut firm: FirmRow, guests: Sums<Guests>) {
+    let row = firm.id().row();
+    firm.set_price(guests.first(row));
+    firm.set_output(guests.second(row));
+}
+
+#[test]
+fn a_system_runs_over_the_rows_of_a_list_on_gpu() -> Result<()> {
+    let mut world = scheduled(|_| {})?;
+    world.open()?;
+    let play = Play::new(&world).tune(Menu { dish: 7 });
+    play.run(sit_down).run(eat_out).run(greet).run(settle_up);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    (0..FIRMS).for_each(|firm| {
+        let billed = (0..HOUSEHOLDS)
+            .filter(|row| row.is_multiple_of(2) && row % FIRMS == firm)
+            .map(|row| 7 + row)
+            .sum::<usize>();
+        assert_eq!(firms.price(firm) as usize, billed);
+        assert_eq!(firms.output(firm) as usize, billed);
+    });
+    play.hand_over::<Diners>(StreamStore::vacant::<Seat>(&world.device))
+        .run(greet)
+        .run(settle_up);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    (0..FIRMS).for_each(|firm| assert_eq!(firms.price(firm), 0));
+    Ok(())
+}
+
+#[test]
+fn a_scheduled_series_passes_lists_on_gpu() -> Result<()> {
+    let mut world = scheduled(|world| {
+        world.parameters(Menu { dish: 7 }).schedule().stage(
+            "supper",
+            Series::of(sit_down)
+                .then(eat_out)
+                .then(greet)
+                .then(settle_up),
+        );
+    })?;
+    world.open()?;
+    (0..2).try_for_each(|_| world.advance().map(|_| ()))?;
+    let firms = world.download::<Firm, FirmMirror>()?;
+    (0..FIRMS).for_each(|firm| {
+        let billed = (0..HOUSEHOLDS)
+            .filter(|row| row.is_multiple_of(2) && row % FIRMS == firm)
+            .map(|row| 7 + row)
+            .sum::<usize>();
+        assert_eq!(firms.price(firm) as usize, billed);
+        assert_eq!(firms.output(firm) as usize, billed);
+    });
+    Ok(())
+}
+
+#[test]
+fn a_play_passes_lists_and_totals_between_its_systems_on_gpu() -> Result<()> {
+    let mut world = scheduled(|_| {})?;
+    world.open()?;
+    let play = Play::new(&world).tune(Menu { dish: 100 });
+    play.run(sit_down).run(eat_out).run(cash_up);
+    let diners = play.list::<Diners>();
+    play.hand_over::<Diners>(StreamStore::vacant::<Seat>(&world.device))
+        .hand_over::<Diners>(diners);
+    let households = world.download::<Household, HouseholdMirror>()?;
+    let firms = world.download::<Firm, FirmMirror>()?;
+    let seated = |row: usize| (row ^ 1).is_multiple_of(2) && (row ^ 1) < HOUSEHOLDS;
+    let bill = |row: usize| match seated(row) {
+        true => 100 + (row ^ 1),
+        false => 0,
+    };
+    (0..HOUSEHOLDS).for_each(|row| assert_eq!(households.staff(row) as usize, bill(row)));
+    (0..FIRMS).for_each(|firm| {
+        let guests =
+            || (0..HOUSEHOLDS).filter(move |&row| seated(row) && (row ^ 1) % FIRMS == firm);
+        let owed = (0..HOUSEHOLDS)
+            .filter(|row| row % FIRMS == firm)
+            .map(|row| (3u64 << 32) + u64::from(u32::MAX) - row as u64)
+            .sum::<u64>();
+        assert_eq!(
+            firms.price(firm) as usize,
+            guests().map(bill).sum::<usize>()
+        );
+        assert_eq!(firms.output(firm) as usize, guests().count());
+        assert_eq!(firms.stock(firm), owed);
+    });
+    Ok(())
+}
+
+struct Census;
+
+impl Sheet for Census {
+    const COLUMNS: usize = 2;
+}
+
+#[system(over = Household)]
+#[access(reads(cash))]
+fn take_census(household: HouseholdRow, mut census: Fill<Census>) {
+    census.fill(0u32, ticks(1, 0));
+    census.fill(1u32, household.cash());
+}
+
+#[test]
+fn the_host_reads_the_totals_of_a_sheet_on_gpu() -> Result<()> {
+    let mut world = scheduled(|_| {})?;
+    world.open()?;
+    let households = world.download::<Household, HouseholdMirror>()?;
+    let cash = (0..HOUSEHOLDS).map(|row| households.cash(row)).sum::<u64>();
+    let counted = |world: &World| {
+        let counted = Play::new(world).run(take_census).sheet::<Census>();
+        world.device.read(&counted).map(|words| decode(&words))
+    };
+    assert_eq!(counted(&world)?, [HOUSEHOLDS as u64, cash]);
+    let vacant = world.table("Household").with_rows(0);
+    world.adopt([vacant]);
+    assert_eq!(counted(&world)?, [0, 0]);
+    Ok(())
+}
+
+#[table]
+pub struct Stretch {
+    low: u32,
+    high: u32,
+}
+
+#[system(over = Stretch)]
+fn pull_stretch(mut stretch: StretchRow, menu: Menu, mut faults: Faults) {
+    let high = stretch.low() + stretch.high() + menu.dish;
+    stretch.set_high(high);
+    faults.raise(comptime!(FaultId::of::<ArithmeticOverflow>()), high > 1000);
+}
+
+#[test]
+fn a_small_world_holds_tables_laid_over_buffers_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let stretched = |dish: u32, rows: usize| -> Result<(Vec<u32>, Result<()>)> {
+        let buffer = device.tensor(&[1, 2, 3, 10, 20, 30]);
+        let world = World::holding(&device, [TableStore::laid_over::<Stretch>(&buffer, rows)]);
+        Play::new(&world).tune(Menu { dish }).run(pull_stretch);
+        Ok((device.read(&buffer)?, world.check()))
+    };
+    let (words, checked) = stretched(100, 3)?;
+    assert_eq!(words, [1, 2, 3, 111, 122, 133]);
+    assert!(checked.is_ok());
+    assert!(stretched(980, 3)?.1.is_err());
+    let (words, checked) = stretched(980, 0)?;
+    assert_eq!(words, [1, 2, 3, 10, 20, 30]);
+    assert!(checked.is_ok());
+    Ok(())
+}
+
+struct Rounds;
+
+impl List for Rounds {
+    type Row = Seat;
+}
+
+#[system(over = Household)]
+fn order_rounds(id: RowId, menu: Menu, mut rounds: ListMany<Rounds>) {
+    for round in 0..id.row % menu.dish {
+        rounds.list(Seat {
+            firm: Ref::<Firm>::new(id.row % comptime!(FIRMS as u32)),
+            bill: round + 1,
+        });
+    }
+}
+
+#[system(over = Listed<Rounds>)]
+fn pour(id: RowId, rounds: Listed<Rounds>, mut guests: Post<Guests>) {
+    let seat = rounds.at(id.row);
+    guests.post(seat.firm.row(), seat.bill, 1u32);
+}
+
+#[test]
+fn a_row_lists_any_number_of_records_on_gpu() -> Result<()> {
+    let mut world = scheduled(|_| {})?;
+    world.open()?;
+    let rounds = |row: usize| row % 7;
+    let play = Play::new(&world).tune(Menu { dish: 7 });
+    let listed = play.list_many::<Rounds>(order_rounds)?;
+    assert_eq!(listed.capacity, (0..HOUSEHOLDS).map(rounds).sum::<usize>());
+    play.run(pour).run(settle_up);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    (0..FIRMS).for_each(|firm| {
+        let poured = (firm..HOUSEHOLDS).step_by(FIRMS).map(rounds);
+        assert_eq!(
+            firms.price(firm) as usize,
+            poured
+                .clone()
+                .map(|rounds| rounds * (rounds + 1) / 2)
+                .sum::<usize>()
+        );
+        assert_eq!(firms.output(firm) as usize, poured.sum::<usize>());
+    });
+    let dry = Play::new(&world).tune(Menu { dish: 1 });
+    assert_eq!(dry.list_many::<Rounds>(order_rounds)?.capacity, 0);
+    dry.run(pour).run(settle_up);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    (0..FIRMS).for_each(|firm| assert_eq!(firms.output(firm), 0));
+    Ok(())
+}
+
+#[system(over = Firm)]
+fn read_the_board(mut firm: FirmRow, diners: Packed<Diners>) {
+    let row = firm.id().row();
+    firm.set_price(diners.count());
+    firm.set_output(diners.at(row % max(diners.count(), 1)).bill);
+}
+
+#[test]
+fn a_packed_list_holds_its_rows_in_order_and_knows_their_number_on_gpu() -> Result<()> {
+    let mut world = scheduled(|_| {})?;
+    world.open()?;
+    let play = Play::new(&world).tune(Menu { dish: 100 });
+    play.run(sit_down).pack::<Diners>().run(read_the_board);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    let seated = HOUSEHOLDS.div_ceil(2);
+    (0..FIRMS).for_each(|firm| {
+        assert_eq!(firms.price(firm) as usize, seated);
+        assert_eq!(firms.output(firm) as usize, 100 + 2 * (firm % seated));
+    });
+    play.hand_over::<Diners>(StreamStore::vacant::<Seat>(&world.device))
+        .pack::<Diners>()
+        .run(read_the_board);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    (0..FIRMS).for_each(|firm| assert_eq!(firms.price(firm), 0));
+    Ok(())
+}
+
+#[parameters]
+struct Opening {
+    first: u32,
+}
+
+#[system(over = Firm)]
+fn serve_the_queue(mut firm: FirmRow, opening: Opening, diners: Packed<Diners>) {
+    let queue = diners.queue::<seat::firm, seat::bill>(firm.id().row(), opening.first);
+    let mut served = 0u32;
+    for turn in 0..queue.length() {
+        served = served * 31 + diners.at(queue.place(turn)).bill;
+    }
+    firm.set_price(served);
+    firm.set_output(queue.length());
+}
+
+#[test]
+fn a_lined_up_list_is_served_in_turn_from_any_seat_on_gpu() -> Result<()> {
+    let mut world = scheduled(|_| {})?;
+    world.open()?;
+    [0, 100, 477, 100 + HOUSEHOLDS as u32]
+        .into_iter()
+        .try_for_each(|first| {
+            let play = Play::new(&world)
+                .tune(Menu { dish: 100 })
+                .tune(Opening { first });
+            play.run(sit_down)
+                .line_up::<Diners, seat::firm>()
+                .run(serve_the_queue);
+            let firms = world.download::<Firm, FirmMirror>()?;
+            (0..FIRMS).for_each(|firm| {
+                let seated = (0..HOUSEHOLDS)
+                    .filter(|row| row.is_multiple_of(2) && row % FIRMS == firm)
+                    .map(|row| 100 + row as u32);
+                let (waiting, ahead) = seated.partition::<Vec<_>, _>(|&bill| bill < first);
+                let served = ahead.iter().chain(&waiting).fold(0u32, |served, bill| {
+                    served.wrapping_mul(31).wrapping_add(*bill)
+                });
+                assert_eq!(firms.price(firm), served, "firm {firm} from {first}");
+                assert_eq!(firms.output(firm) as usize, ahead.len() + waiting.len());
+            });
+            play.hand_over::<Diners>(StreamStore::vacant::<Seat>(&world.device))
+                .line_up::<Diners, seat::firm>()
+                .run(serve_the_queue);
+            let firms = world.download::<Firm, FirmMirror>()?;
+            (0..FIRMS).for_each(|firm| assert_eq!(firms.output(firm), 0));
+            Ok(())
+        })
+}
+
+#[test]
+fn joined_lists_follow_one_another_without_gaps_on_gpu() -> Result<()> {
+    let mut world = scheduled(|_| {})?;
+    world.open()?;
+    let seated = |dish: u32| {
+        Play::new(&world)
+            .tune(Menu { dish })
+            .run(sit_down)
+            .list::<Diners>()
+    };
+    let lists = [
+        seated(1),
+        StreamStore::vacant::<Seat>(&world.device),
+        seated(1000),
+    ];
+    let joined = join::<Seat>(&world.device, &lists)?.expect("seated diners");
+    let counts = Counts::full(&world.device, &joined);
+    let bills = joined
+        .download::<Seat>(&world.device, &counts)?
+        .iter()
+        .map(|seat| seat.bill as usize)
+        .collect::<Vec<_>>();
+    let expected = [1, 1000]
+        .into_iter()
+        .flat_map(|dish| (0..HOUSEHOLDS).step_by(2).map(move |row| dish + row))
+        .collect::<Vec<_>>();
+    assert_eq!(bills, expected);
+    assert!(join::<Seat>(&world.device, &lists[1..2])?.is_none());
+    Ok(())
+}
+
+pub struct Course;
+
+impl Key for Course {
+    const COUNT: KeyCount = KeyCount::Named("courses");
+}
+
+#[table]
+pub struct Plate {
+    portion: Indexed<Course, u32>,
+    total: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Serving {
+    Single,
+    Double,
+}
+
+#[parameters]
+struct Helping {
+    #[cube(comptime)]
+    serving: Serving,
+    course: u32,
+}
+
+#[system(over = Plate)]
+fn serve_course(mut plate: PlateRow, helping: Helping) {
+    let portion = match comptime!(helping.serving) {
+        Serving::Single => 1u32,
+        Serving::Double => 2u32,
+    };
+    let row = plate.id().row();
+    plate.set_portion(
+        At::<Course>::new(helping.course),
+        portion * (row + helping.course),
+    );
+}
+
+#[parameters]
+struct Meal {
+    courses: u32,
+}
+
+#[system(over = Plate)]
+fn clear_plate(mut plate: PlateRow, meal: Meal) {
+    let mut total = 0u32;
+    for course in 0..meal.courses {
+        total += plate.portion(At::<Course>::new(course));
+    }
+    plate.set_total(total);
+}
+
+#[test]
+fn an_adopted_table_may_change_its_number_of_keys_between_plays_on_gpu() -> Result<()> {
+    const PLATES: usize = 130;
+    [2, 3, 2].into_iter().try_for_each(|courses: u32| {
+        let mut world = scheduled(|_| {})?;
+        world.open()?;
+        (1..=courses).try_for_each(|courses| {
+            let plates = TableStore::new(
+                &world.device,
+                Arc::new(Plate::schema()),
+                &Extents::default().with("courses", courses),
+                PLATES,
+            );
+            world.adopt([plates.clone()]);
+            (0..courses).for_each(|course| {
+                Play::new(&world)
+                    .tune(Helping {
+                        serving: match course {
+                            0 => Serving::Double,
+                            _ => Serving::Single,
+                        },
+                        course,
+                    })
+                    .run(serve_course);
+            });
+            Play::new(&world).tune(Meal { courses }).run(clear_plate);
+            let served = PlateMirror::from(plates.download(&world.device)?);
+            let portions = world.device.read(&plates.column(plate::portion::ID))?;
+            (0..PLATES).for_each(|row| {
+                let expected = |course: u32| match course {
+                    0 => 2 * row as u32,
+                    course => row as u32 + course,
+                };
+                assert_eq!(
+                    served.total(row),
+                    (0..courses).map(expected).sum::<u32>(),
+                    "plate {row} of {courses} courses"
+                );
+                (0..courses).for_each(|course| {
+                    let at = course as usize * plates.stride + row;
+                    assert_eq!(portions[at], expected(course));
+                });
+            });
+            Ok(())
+        })
+    })
+}
+
+pub struct Stool;
+
+impl TableName for Stool {
+    const NAME: &'static str = "Stool";
+}
+
+#[system(over = Stool)]
+fn rent_stool(id: RowId, mut guests: Post<Guests>) {
+    guests.post(id.row % comptime!(FIRMS as u32), id.row, 1u32);
+}
+
+#[test]
+fn a_system_runs_over_rows_that_hold_nothing_on_gpu() -> Result<()> {
+    const STOOLS: usize = 500;
+    let mut world = scheduled(|_| {})?;
+    world.open()?;
+    world.adopt([TableStore::numbered::<Stool>(&world.device, STOOLS)]);
+    Play::new(&world).run(rent_stool).run(settle_up);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    (0..FIRMS).for_each(|firm| {
+        let rented = || (0..STOOLS).filter(move |stool| stool % FIRMS == firm);
+        assert_eq!(firms.price(firm) as usize, rented().sum::<usize>());
+        assert_eq!(firms.output(firm) as usize, rented().count());
+    });
+    Ok(())
+}
+
+#[test]
+fn a_list_nobody_fills_is_named() {
+    let failed = std::panic::catch_unwind(|| {
+        crate::tally::Totals::default().list::<Diners>();
+    });
+    assert!(failed.is_err());
+}
+
+struct Crowd;
+
+impl Sheet for Crowd {}
+
+#[system(over = Firm, lanes = Workgroup)]
+#[access(writes(stock, price), reads(Household::cash))]
+fn pool_savings(mut firm: FirmRow, households: Households, group: Group, mut crowd: Fill<Crowd>) {
+    let mut saved = u64::new(0);
+    let mut held = zero();
+    for row in group.split(firm.id().row(), households.count()) {
+        let cash = households.at(Ref::<Household>::new(row)).cash();
+        saved += u64::cast_from(cash.extract(0usize));
+        held = ticks(held.extract(0usize) + 1, 0);
+    }
+    let total = group.sum64(saved);
+    let visited = group.total(held);
+    if group.leader() {
+        firm.set_stock(ticks(u32::cast_from(total), 0));
+        firm.set_price(visited.value.extract(0usize));
+        crowd.fill(0u32, visited.value);
+    }
+}
+
+#[table]
+pub struct Purse {
+    saved: u64,
+    lanes: u32,
+}
+
+#[system(over = Purse, lanes = Workgroup)]
+fn collect_savings(mut purse: PurseRow, households: Households, group: Group) {
+    let mut saved = u64::new(0);
+    for row in group.split(0u32, households.count()) {
+        saved += native(households.at(Ref::<Household>::new(row)).cash());
+    }
+    let total = group.sum64(saved);
+    if group.leader() {
+        purse.set_saved(total);
+        purse.set_lanes(group.width());
+    }
+}
+
+#[test]
+fn a_row_that_works_alone_gets_the_widest_group_on_gpu() -> Result<()> {
+    let mut world = scheduled(|_| {})?;
+    world.open()?;
+    let households = world.download::<Household, HouseholdMirror>()?;
+    let saved = (0..HOUSEHOLDS).map(|row| households.cash(row)).sum::<u64>();
+    [(1, MAX_WORKGROUP_SIZE), (3, world.device.workgroup())]
+        .into_iter()
+        .try_for_each(|(rows, lanes)| {
+            let purses = TableStore::cleared::<Purse>(&world.device, rows);
+            world.adopt([purses.clone()]);
+            Play::new(&world).run(collect_savings);
+            let purses = PurseMirror::from(purses.download(&world.device)?);
+            (0..rows).for_each(|row| {
+                assert_eq!(purses.saved(row), saved);
+                assert_eq!(purses.lanes(row), lanes);
+            });
+            Ok(())
+        })
+}
+
+#[table]
+pub struct Shopper {
+    spent: Ticks,
+    shop: Ref<Firm>,
+    visits: u32,
+}
+
+#[test]
+fn a_table_filled_by_columns_holds_what_its_rows_would_on_gpu() -> Result<()> {
+    const SHOPPERS: usize = 133;
+    let device = device(64)?;
+    let spent = |row: usize| (row as u64) << (row % 40);
+    let visited = |row: usize| (row * 7 % FIRMS) as u32;
+    let by_rows = TableStore::filled::<Shopper, ShopperMirror, _>(
+        &device,
+        0..SHOPPERS,
+        |shoppers, row, shopper| {
+            shoppers.set_spent(row, spent(shopper));
+            shoppers.set_shop(row, visited(shopper));
+        },
+    );
+    let by_columns = TableStore::vacant::<Shopper>(&device).rewritten::<ShopperMirror>(
+        &device,
+        SHOPPERS,
+        |shoppers| {
+            shoppers.fill_spent((0..SHOPPERS).map(spent));
+            shoppers.fill_shop((0..SHOPPERS).map(visited));
+        },
+    );
+    assert_eq!(by_columns.download(&device)?, by_rows.download(&device)?);
+    let shoppers = ShopperMirror::from(by_columns.download(&device)?);
+    (0..SHOPPERS).for_each(|row| {
+        assert_eq!(shoppers.spent(row), spent(row));
+        assert_eq!(shoppers.shop(row), visited(row));
+        assert_eq!(shoppers.visits(row), 0);
+    });
+    Ok(())
+}
+
+#[test]
+fn a_group_splits_a_walk_between_its_lanes_on_gpu() -> Result<()> {
+    let mut world = scheduled(|_| {})?;
+    world.open()?;
+    let cash = world.download::<Household, HouseholdMirror>()?;
+    Play::new(&world).run(pool_savings);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    (0..FIRMS).for_each(|firm| {
+        let saved = (firm..HOUSEHOLDS).map(|row| cash.cash(row)).sum::<u64>();
+        assert_eq!(firms.stock(firm), saved);
+        assert_eq!(firms.price(firm) as usize, HOUSEHOLDS - firm);
+    });
+    Ok(())
+}
+
+#[system(over = Firm, lanes = Workgroup)]
+#[access(writes(stock, price), reads(Household::cash))]
+fn weigh_savings(mut firm: FirmRow, households: Households, group: Group) {
+    let operations = comptime!(Reduction::ALL.len() as u32);
+    let mut weighed = Folded::none(Code::<Reduction>::load(firm.id().row() % operations));
+    let mut overflowing = Folded::none(Code::<Reduction>::of(Reduction::Sum));
+    for row in group.split(firm.id().row(), households.count()) {
+        weighed.add(native(households.at(Ref::<Household>::new(row)).cash()));
+        overflowing.add(1u64 << 63);
+    }
+    let weighed = group.folded(&weighed);
+    let overflowing = group.folded(&overflowing);
+    if group.leader() {
+        firm.set_stock(weighed.value);
+        firm.set_price(overflowing.faults.bits() | weighed.faults.bits() << 16);
+    }
+}
+
+#[test]
+fn a_group_folds_by_an_operation_each_row_chooses_on_gpu() -> Result<()> {
+    let mut world = scheduled(|_| {})?;
+    world.open()?;
+    let cash = world.download::<Household, HouseholdMirror>()?;
+    Play::new(&world).run(weigh_savings);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    (0..FIRMS).for_each(|firm| {
+        let savings = (firm..HOUSEHOLDS).map(|row| cash.cash(row));
+        let expected = match Reduction::ALL[firm % Reduction::ALL.len()] {
+            Reduction::Sum => savings.sum::<u64>(),
+            Reduction::Minimum => savings.min().unwrap_or(u64::MAX),
+            Reduction::Maximum => savings.max().unwrap_or_default(),
+        };
+        assert_eq!(firms.stock(firm), expected);
+        assert_eq!(firms.price(firm), FaultFlags::ARITHMETIC_OVERFLOW.bits(),);
+    });
     Ok(())
 }
 
