@@ -48,7 +48,7 @@ impl Rivals {
 
     fn consider(&mut self, economy: &EconomyView<'_>, site: u32, firm: u32, good: u32) {
         let ledger = &economy.ledger;
-        if economy.actors.kind(firm).bits() == good
+        if economy.profiles.at(Ref::new(firm)).kind().bits() == good
             && firm != site
             && pricing::distributor(ledger, firm)
             && ledger
@@ -56,7 +56,8 @@ impl Rivals {
                 .is(EnterpriseState::Operating)
         {
             let ask = pricing::posted_price(economy, firm, good);
-            let distance = economy.actors.distance(site, firm);
+            let site_at = economy.profiles.at(Ref::new(site)).location();
+            let distance = site_at.distance(&economy.profiles.at(Ref::new(firm)).location());
             let stocked = !equal(
                 ledger.good_value(GoodAccount::Inventory, good, firm),
                 zero(),

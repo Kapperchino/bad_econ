@@ -14,8 +14,10 @@ pub use crate::{
     labor::{LaborOrganization, Workplace, agreed_wage},
     layout::*,
     legislation::Statutes,
+    location::Location,
     spatial::*,
     state::*,
+    tables::{Profile, ProfileView, Profiles},
 };
 pub use bad_econ_compute::{
     parallel::{self, Reduction},
@@ -28,7 +30,7 @@ pub use bad_econ_compute::{
     },
     system::System,
 };
-pub use bad_econ_core::parameters::Parameters;
+pub use bad_econ_core::{parameters::Parameters, table::Ref};
 pub use bad_econ_domain::{
     ActorKind, BASE_FIELDS, Field, Good, GoodAccount, MillModel, PRODUCTION_FIELDS, Phase, Statute,
     StoreNetwork, TRANSIT_FIELDS, arithmetic::PRICE_LIMIT, enterprise::EnterpriseState,

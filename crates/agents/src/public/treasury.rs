@@ -184,7 +184,7 @@ fn assess_households(
 ) {
     let household = id.row;
     let config = &books.config;
-    if books.actors.kind(household).is_household() {
+    if books.profiles.at(Ref::new(household)).kind().is_household() {
         let control = &mut control.words;
         let mut ledger = Ledger::new(&books.words, config);
         let cash = ledger.value(Field::Cash, household);
@@ -212,7 +212,7 @@ fn assess_funds(id: RowId, books: Books, mut funds: Enter<Funds>) {
 #[system(over = LaterActor)]
 fn assess_ratepayers(id: RowId, books: Books, mut control: Control, mut means: Enter<Means>) {
     let firm = books.later(id.row);
-    if !books.actors.kind(firm).is_household() {
+    if !books.profiles.at(Ref::new(firm)).kind().is_household() {
         let ledger = Ledger::new(&books.words, &books.config);
         means.enter(rateable(&ledger, &mut control.words, firm));
     }
@@ -231,7 +231,7 @@ fn levy_poor_rate(
 ) {
     let config = &books.config;
     let firm = books.later(id.row);
-    if !books.actors.kind(firm).is_household() {
+    if !books.profiles.at(Ref::new(firm)).kind().is_household() {
         let control = &mut control.words;
         let mut ledger = Ledger::new(&books.words, config);
         let budget = Budget {
@@ -293,7 +293,7 @@ fn pay_households(
 ) {
     let household = id.row;
     let config = &books.config;
-    if books.actors.kind(household).is_household() {
+    if books.profiles.at(Ref::new(household)).kind().is_household() {
         let control = &mut control.words;
         let mut ledger = Ledger::new(&books.words, config);
         let budget = Budget {

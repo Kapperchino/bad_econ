@@ -82,7 +82,7 @@ pub(crate) fn firm_reserve(
 #[cube]
 fn pooled(economy: &EconomyView<'_>, household: u32) -> bool {
     comptime!(economy.ledger.config.household_members == HouseholdMembers::Multiple)
-        && economy.actors.capacity(household) > 1
+        && economy.profiles.at(Ref::new(household)).capacity() > 1
 }
 
 #[derive(CubeType)]
@@ -111,7 +111,10 @@ impl FoundingInterest {
             drawn += u32::cast_from(draw < u64::cast_from(per_mille));
         }
         let individual = u32::cast_from(
-            economy.actors.entrepreneurial_interest(household)
+            economy
+                .profiles
+                .at(Ref::new(household))
+                .entrepreneurial_interest()
                 == code_word::<EntrepreneurialInterest>(EntrepreneurialInterest::Interested),
         );
         FoundingInterest {
@@ -204,7 +207,7 @@ fn petition(
 ) -> u32 {
     let config = economy.ledger.config;
     let mut action = KernelRequest::none();
-    let kind = economy.actors.kind(actor);
+    let kind = economy.profiles.at(Ref::new(actor)).kind();
     let household = kind.is_household();
     if comptime!(config.home_production == HomeProduction::Available) && household {
         mobility::plan_move(tables, economy, firms, needs, actor, day);
@@ -263,7 +266,9 @@ fn petition(
     let moving = economy.ledger.number(Field::MoveDue, actor);
     let destination = economy.ledger.number(Field::MoveTarget, actor);
     if destination > 0 && moving == 0 {
-        let distance = economy.actors.distance(actor, destination - 1);
+        let actor_at = economy.profiles.at(Ref::new(actor)).location();
+        let distance =
+            actor_at.distance(&economy.profiles.at(Ref::new(destination - 1)).location());
         let rural = !equal(economy.ledger.value(Field::LandPlots, actor), zero());
         let nearby = rural && distance <= config.commute_speed;
         let migration = select(
@@ -315,13 +320,14 @@ fn petition(
         && (day.is_multiple_of(REVIEW_DAYS) || pending_investment)
     {
         let samples = select(pending_investment, 1u32, 16u32);
+        let actor_at = economy.profiles.at(Ref::new(actor)).location();
         for sample in 0..samples {
             let candidate = select(
                 pending_investment,
                 investment.target(),
                 actor + day * 17 + sample * 31,
             ) % config.actors;
-            let candidate_kind = economy.actors.kind(candidate);
+            let candidate_kind = economy.profiles.at(Ref::new(candidate)).kind();
             let status = economy.ledger.code::<EnterpriseState>(candidate);
             let sales = economy.ledger.value(Field::Sales, candidate);
             let demand = economy.ledger.value(Field::Demand, candidate);
@@ -346,7 +352,8 @@ fn petition(
             )
             .value;
             let profitable = !equal(sales, zero()) && lt(packet_cost, times32(price, output));
-            let nearby = economy.actors.distance(actor, candidate) <= config.search_radius;
+            let nearby = actor_at.distance(&economy.profiles.at(Ref::new(candidate)).location())
+                <= config.search_radius;
             if action.is_none()
                 && !candidate_kind.is_household()
                 && status.before(EnterpriseState::Liquidating)

@@ -96,7 +96,7 @@ fn call_applicants(
 ) {
     let config = &books.config;
     let household = id.row;
-    if books.actors.kind(household).is_household() {
+    if books.profiles.at(Ref::new(household)).kind().is_household() {
         let ledger = Ledger::new(&books.words, config);
         let wage = Census::of(returns).going_wage(config);
         let willing = Earner { household }.applicants(&ledger, wage);
@@ -116,7 +116,7 @@ fn appoint_officers(
 ) {
     let config = &books.config;
     let household = id.row;
-    if books.actors.kind(household).is_household() {
+    if books.profiles.at(Ref::new(household)).kind().is_household() {
         let mut ledger = Ledger::new(&books.words, config);
         let posts = Establishment::review(&Census::of(returns), config, &mut control.words);
         let hired = applicants.share(household, minimum(posts.vacancies, applicants.total()));

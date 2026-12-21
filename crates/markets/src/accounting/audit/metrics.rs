@@ -6,6 +6,7 @@ use bad_econ_compute::{
     },
     system::Group,
 };
+use bad_econ_core::table::Reading;
 use bad_econ_core::{
     policy::{PolicyPlan, Quantity},
     table,
@@ -340,14 +341,14 @@ pub(super) fn measure_parts(
     mut control: Control,
     group: Group,
 ) {
-    let EconomyView { ledger, actors } = EconomyView::of(&books);
+    let EconomyView { ledger, profiles } = EconomyView::of(&books);
     let measure = Measure::of(&metric);
     let actors_measured = measure.part(&books.config, part.index());
     let mut lane = Folded::none(measure.operation);
     for actor in group.split(actors_measured.first, actors_measured.end) {
-        let kind = actors.kind(actor).bits();
+        let kind = profiles.at(Ref::new(actor)).kind().bits();
         if measure.includes(&ledger, actor, kind) {
-            lane.add(measure.value(&ledger, &actors, &mut control.words, actor, kind));
+            lane.add(measure.value(&ledger, profiles, &mut control.words, actor, kind));
         }
         if measure.needs_stock() && kind > 0 && resells(&ledger, actor) {
             measure.add_resale(&ledger, actor, kind, &mut lane);
@@ -472,7 +473,7 @@ impl Measure {
     fn value(
         &self,
         ledger: &Ledger<'_>,
-        actors: &ActorTable,
+        profiles: &Profiles<Reading>,
         control: &mut [u32],
         actor: u32,
         actor_kind: u32,
@@ -556,8 +557,9 @@ impl Measure {
                 amount *= u64::cast_from(
                     employer > 0
                         && employer <= config.actors
-                        && actors
-                            .kind(min(max(employer, 1), config.actors) - 1)
+                        && profiles
+                            .at(Ref::new(min(max(employer, 1), config.actors) - 1))
+                            .kind()
                             .produces(Good::Railway),
                 );
             }

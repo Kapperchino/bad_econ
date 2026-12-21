@@ -47,7 +47,7 @@ fn quote_index(#[comptime] service: Service) -> u32 {
 
 #[cube]
 pub fn going_price(config: &EconomyConfig, #[comptime] service: Service) -> u32 {
-    config.market_table.get(quote_index(service))
+    config.market.at(Ref::new(quote_index(service))).value()
 }
 
 #[cube]

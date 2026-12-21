@@ -594,14 +594,14 @@ pub(crate) mod tests {
     #[cube]
     impl Railway {
         fn agrees(&self, books: &Books, buyer: u32, seller: u32, actual: &Route) -> bool {
-            let actors = &books.actors;
+            let profiles = &books.profiles;
             let config = &books.config;
             let good = good_word(Good::Grain);
             let timetable = &self.rail.timetable;
             let stops = &self.rail.map.stops;
-            let request = FreightRequest::new(actors, config, timetable, buyer, seller, good);
+            let request = FreightRequest::new(profiles, config, timetable, buyer, seller, good);
             let origin = timetable.terminal(seller).station().row();
-            let mut expected = FreightRoute::by_road(actors, config, buyer, seller);
+            let mut expected = FreightRoute::by_road(profiles, config, buyer, seller);
             for stop in 0..stops.count() {
                 if stops.at(Ref::<Stop>::new(stop)).station().row() == origin {
                     let path = self.rail.candidate(config, &request, stop);
@@ -611,8 +611,9 @@ pub(crate) mod tests {
                 }
             }
             let quoted = request.quoted(timetable);
-            let x = actors.x(buyer);
-            let y = actors.y(buyer);
+            let place = profiles.at(Ref::new(buyer)).location();
+            let x = place.x;
+            let y = place.y;
             let node = rail_network::nearest_station(&self.stations, x, y);
             let terminal = timetable.terminal(buyer);
             same_quote(actual, &expected.route())
@@ -632,11 +633,12 @@ pub(crate) mod tests {
         railway: ComptimeOption<Railway>,
         mut mismatches: Fill<Mismatches>,
     ) {
-        let actors = &books.actors;
+        let profiles = &books.profiles;
         let config = &books.config;
         let buyer = id.row / config.actors;
         let seller = id.row % config.actors;
-        let trip = actors.distance(buyer, seller);
+        let buyer_at = profiles.at(Ref::new(buyer)).location();
+        let trip = buyer_at.distance(&profiles.at(Ref::new(seller)).location());
         if trip <= config.search_radius {
             let delivery =
                 bad_econ_routing::Delivery::new(buyer, seller, trip, good_word(Good::Grain));

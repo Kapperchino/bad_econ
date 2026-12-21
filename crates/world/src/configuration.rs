@@ -12,17 +12,14 @@ use crate::{
     tables::{
         BidTray, Carter, CarterMirror, GoodPrice, GoodPriceMirror, GoodPrices, GrainFarm,
         GrainFarmMirror, Landlord, LandlordMirror, LaterActor, MarketTerm, MarketTermMirror,
-        PricePoint, PricePointMirror, PricePoints, Region, RegionMirror, RingMark, RingMarks,
-        Tenant, TenantMirror,
+        MarketTerms, PricePoint, PricePointMirror, PricePoints, Region, RegionMirror, RingMark,
+        RingMarks, Tenant, TenantMirror,
     },
     towns::{TownIndex, TownMap},
 };
 use bad_econ_compute::capabilities::{Backend, PlaneProfile};
-use bad_econ_compute::{
-    Device,
-    storage::{layout::WORD_BITS, tiles::Words},
-    system::Resource,
-};
+use bad_econ_compute::{Device, storage::layout::WORD_BITS, system::Resource};
+use bad_econ_core::table::Reading;
 use bad_econ_core::{
     bundle, parameters,
     parameters::Parameters,
@@ -203,7 +200,7 @@ impl Resource for EconomyTerms {
 
 #[derive(CubeType)]
 pub struct EconomyConfig {
-    pub market_table: Words,
+    pub market: MarketTerms<Reading>,
     terms: EconomyTerms,
 }
 
@@ -467,11 +464,8 @@ impl RingGoods {
 
 #[cube]
 impl EconomyConfig {
-    pub fn new(market_table: &Words, terms: EconomyTerms) -> EconomyConfig {
-        EconomyConfig {
-            market_table: market_table.clone(),
-            terms,
-        }
+    pub fn new(market: MarketTerms<Reading>, terms: EconomyTerms) -> EconomyConfig {
+        EconomyConfig { market, terms }
     }
 
     pub fn shape(&self) -> StoredShape {

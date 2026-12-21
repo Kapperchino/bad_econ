@@ -31,6 +31,7 @@ use bad_econ_world::{
     host::{Books, Control},
     tables::{
         Broker, BrokerRow, Brokers, Contacts, Nation, Portfolio, Portfolios, contact, ground,
+        profile,
     },
     towns::HomeTowns,
     world::World,
@@ -195,7 +196,10 @@ impl<'a> IntroductionStand<'a> {
     Contact::peer,
     Contact::volume,
     Contact::weight,
-    Ground::town
+    Ground::town,
+    Profile::kind,
+    Profile::x,
+    Profile::y
 ))]
 fn find_strangers(
     id: RowId,
@@ -209,10 +213,13 @@ fn find_strangers(
     let deal = deals.at(id.row);
     let buyer = deal.claim;
     let seller = deal.offer;
-    let home = towns.of(&books.actors, buyer);
-    let away = towns.of(&books.actors, seller);
+    let buyer_profile = books.profiles.at(Ref::new(buyer));
+    let seller_profile = books.profiles.at(Ref::new(seller));
+    let buyer_at = buyer_profile.location();
+    let home = towns.of(buyer_at);
+    let away = towns.of(seller_profile.location());
     let between_firms =
-        !books.actors.kind(buyer).is_household() && !books.actors.kind(seller).is_household();
+        !buyer_profile.kind().is_household() && !seller_profile.kind().is_household();
     if between_firms
         && home != away
         && !knows_supplier::<find_strangers>(&books.config, &contacts, buyer, seller, &terms.value)
@@ -225,8 +232,8 @@ fn find_strangers(
             access: 1u32,
             limit: comptime!(FEE_LIMIT),
             rate: 0u32,
-            x: books.actors.x(buyer),
-            y: books.actors.y(buyer),
+            x: buyer_at.x,
+            y: buyer_at.y,
             amount: deal.amount,
             budget: zero(),
         });
@@ -324,6 +331,7 @@ fn list_desks(
             broker,
             terms.value.traded_good(),
         );
+        let place = books.profiles.at(Ref::new(broker)).location();
         desks.list(Supply {
             owner: desk.id().row(),
             kind: 0u32,
@@ -332,8 +340,8 @@ fn list_desks(
             rank: min(fee, comptime!((1u32 << FEE_BITS) - 1)) << comptime!(LOT_BITS)
                 | mix(broker ^ terms.value.settlement_rotation) >> comptime!(u32::BITS - LOT_BITS),
             price: fee,
-            x: books.actors.x(broker),
-            y: books.actors.y(broker),
+            x: place.x,
+            y: place.y,
             amount: ticks(units, 0),
         });
     }
@@ -492,7 +500,11 @@ fn charge_inputs(
         }
     }
     if pricing::merchant(&economy.ledger, buyer) {
-        let field = pricing::cost_field(config, economy.actors.kind(buyer).bits(), good);
+        let field = pricing::cost_field(
+            config,
+            economy.profiles.at(Ref::new(buyer)).kind().bits(),
+            good,
+        );
         economy
             .ledger
             .increase_at(control, field, buyer, ticks(fee, 0));

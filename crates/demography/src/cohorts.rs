@@ -5,11 +5,12 @@ use bad_econ_compute::{
     storage::{codes::code_word, words::*},
 };
 use bad_econ_core::lookup::Lookup;
+use bad_econ_core::table::Reading;
 use bad_econ_domain::{
     Economy, Field,
     demography::{ADOLESCENCE_DAYS, DAYS_PER_YEAR, PROBABILITY_SCALE, WORKFORCE_DITHER},
 };
-use bad_econ_world::{field::LedgerField, state::*};
+use bad_econ_world::{field::LedgerField, state::*, tables::Profiles};
 use cubecl::prelude::*;
 
 #[cube]
@@ -88,7 +89,7 @@ impl CohortWorkforce {
 #[cube]
 pub(super) fn advance(
     ledger: &mut Ledger<'_>,
-    actors: &ActorTable,
+    profiles: &Profiles<Reading>,
     policy: &PolicyTables,
     samples: &Lookup<Fates>,
     control: &mut [u32],
@@ -128,7 +129,7 @@ pub(super) fn advance(
         if employer > 0 && paid > 0 {
             let shift = ledger.number(Field::Hours, row) / paid;
             workplace =
-                native(policy.workplace_risk(&*ledger, actors, employer - 1, shift, fatigue))
+                native(policy.workplace_risk(&*ledger, profiles, employer - 1, shift, fatigue))
                     * u64::cast_from(paid)
                     / u64::cast_from(max(workforce.total(), 1));
         }

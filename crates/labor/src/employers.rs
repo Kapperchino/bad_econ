@@ -267,11 +267,12 @@ pub(crate) fn settle_disputes(
 ) {
     let config = &books.config;
     let firm = books.later(id.row);
-    if !books.actors.kind(firm).is_household() {
+    let profile = books.profiles.at(Ref::new(firm));
+    if !profile.kind().is_household() {
         let mut ledger = Ledger::new(&books.words, config);
         let rules = rules.value;
         let local = Local::tallied(&roll, &mood, firm, id.row);
-        let owner = Owner::of(config, &rules, books.actors.owner(firm));
+        let owner = Owner::of(config, &rules, profile.owner().row());
         let stakes = Stakes::weigh(&ledger, &rules, &local, &owner);
         ledger.set_number(Field::Workforce, firm, local.workforce);
         ledger.set_number(Field::UnionMembers, firm, local.members);
@@ -334,7 +335,7 @@ pub(crate) fn hold_inquests(
     let config = &books.config;
     let row = id.row;
     let firm = books.later(row);
-    if !books.actors.kind(firm).is_household() {
+    if !books.profiles.at(Ref::new(firm)).kind().is_household() {
         let mut ledger = Ledger::new(&books.words, config);
         let rules = rules.value;
         let victims = toll.first(row);
@@ -428,7 +429,7 @@ pub(crate) fn hold_inquests(
             compensation.extract(HIGH_WORD),
         );
         if verdict.is(Verdict::Hanged) {
-            hangings.post(books.actors.owner(firm), 1u32, 0u32);
+            hangings.post(books.profiles.at(Ref::new(firm)).owner().row(), 1u32, 0u32);
         }
     }
 }

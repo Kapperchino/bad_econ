@@ -95,7 +95,7 @@ impl Paycheck {
                 charge: zero(),
             },
             PayrollTax::Withheld => {
-                let members = employment::payroll_members(&economy.actors, config, payee);
+                let members = employment::payroll_members(economy.profiles, config, payee);
                 let before = PayrollAccrual::new(earned, members, config, control);
                 let after = PayrollAccrual::new(gross_income, members, config, control);
                 let reserve = ledger.value(Field::PayrollReserve, payee);

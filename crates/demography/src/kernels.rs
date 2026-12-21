@@ -17,6 +17,7 @@ use bad_econ_compute::storage::{
     layout::{HIGH_WORD, LOW_WORD},
     words::*,
 };
+use bad_econ_core::table::Reading;
 use bad_econ_core::{
     lookup::Lookup,
     table::{Link, Ref, Unique},
@@ -34,7 +35,7 @@ use bad_econ_world::{
     field::LedgerField,
     host::Books,
     policy::POLICY_SCALE,
-    tables::{Actor, Residence, ResidenceRow, Residences},
+    tables::{Actor, Profiles, Residence, ResidenceRow, Residences},
 };
 use cubecl::prelude::*;
 
@@ -569,7 +570,7 @@ impl<'a> HouseholdDay<'a> {
     pub fn age_people(
         &mut self,
         control: &mut [u32],
-        actors: &ActorTable,
+        profiles: &Profiles<Reading>,
         samples: &Lookup<Fates>,
     ) {
         let config = self.ledger.config;
@@ -659,7 +660,7 @@ impl<'a> HouseholdDay<'a> {
                 if employer > 0 && work > 0 {
                     occupational = self.policy.workplace_risk(
                         &self.ledger,
-                        actors,
+                        profiles,
                         employer - 1,
                         work,
                         person.fatigue(),

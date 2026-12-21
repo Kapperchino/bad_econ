@@ -7,6 +7,7 @@ use bad_econ_compute::storage::{
     layout::NO_ACTOR,
     words::*,
 };
+use bad_econ_core::table::Reading;
 use bad_econ_core::{
     list::Listed,
     system,
@@ -19,8 +20,9 @@ use bad_econ_domain::{Economy, Field, MOVING_FARE};
 use bad_econ_world::{
     configuration::PropertyModel,
     host::{Books, Control},
-    state::{ActorTable, Ledger},
-    tables::Actor,
+    location::Location,
+    state::Ledger,
+    tables::{Actor, Profiles},
 };
 use cubecl::prelude::*;
 
@@ -78,7 +80,7 @@ fn pay_fare(
 #[cube]
 fn relocate(
     ledger: &mut Ledger<'_>,
-    actors: &ActorTable,
+    profiles: &Profiles<Reading>,
     petitions: &Listed<Petitions>,
     actor: u32,
     day: u32,
@@ -87,26 +89,19 @@ fn relocate(
     let request = requested(petitions, actor);
     let destination = request.destination(config.actors);
     if destination != NO_ACTOR {
-        let x = actors.x(actor);
-        let y = actors.y(actor);
+        let here = profiles.at(Ref::new(actor)).location();
+        let there = profiles.at(Ref::new(destination)).location();
         let arrived =
             requested(petitions, destination).is(RequestKind::Arrive) && destination < actor;
-        let dx = select(
-            arrived,
-            ledger.number(Field::MoveX, destination),
-            actors.x(destination),
+        let target = Location::new(
+            select(arrived, ledger.number(Field::MoveX, destination), there.x),
+            select(arrived, ledger.number(Field::MoveY, destination), there.y),
         );
-        let dy = select(
-            arrived,
-            ledger.number(Field::MoveY, destination),
-            actors.y(destination),
-        );
-        let distance = max(x, dx) - min(x, dx) + max(y, dy) - min(y, dy);
-        let duration = max(distance.div_ceil(config.shipment_speed), 1);
-        ledger.set_number(Field::PreviousX, actor, x);
-        ledger.set_number(Field::PreviousY, actor, y);
-        ledger.set_number(Field::MoveX, actor, dx);
-        ledger.set_number(Field::MoveY, actor, dy);
+        let duration = max(here.distance(&target).div_ceil(config.shipment_speed), 1);
+        ledger.set_number(Field::PreviousX, actor, here.x);
+        ledger.set_number(Field::PreviousY, actor, here.y);
+        ledger.set_number(Field::MoveX, actor, target.x);
+        ledger.set_number(Field::MoveY, actor, target.y);
         ledger.set(
             Field::MoveDue,
             actor,
@@ -138,7 +133,7 @@ pub(super) fn apply_petitions(
     let mut ledger = Ledger::new(&books.words, &books.config);
     let received = fares(arrivals.first(actor));
     pay_fare(&mut ledger, &mut control.words, &petitions, actor, received);
-    relocate(&mut ledger, &books.actors, &petitions, actor, clock.day());
+    relocate(&mut ledger, &books.profiles, &petitions, actor, clock.day());
     if requested(&petitions, actor).is(RequestKind::Expand) {
         ledger.set(Field::PendingCapacity, actor, zero());
     }
@@ -162,5 +157,5 @@ pub(super) fn settle_moves(
         actor,
         fares(account.later()),
     );
-    relocate(&mut ledger, &books.actors, &petitions, actor, clock.day());
+    relocate(&mut ledger, &books.profiles, &petitions, actor, clock.day());
 }

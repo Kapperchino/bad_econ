@@ -1,6 +1,6 @@
 use crate::{
+    location::Location,
     spatial::SpatialGrid,
-    state::ActorTable,
     tables::{Ground, GroundMirror, Grounds},
 };
 use bad_econ_compute::{
@@ -405,8 +405,8 @@ impl HomeTowns {
             .town()
     }
 
-    pub fn of(&self, actors: &ActorTable, actor: u32) -> u32 {
-        self.around(actors.x(actor), actors.y(actor))
+    pub fn of(&self, location: Location) -> u32 {
+        self.around(location.x, location.y)
     }
 }
 

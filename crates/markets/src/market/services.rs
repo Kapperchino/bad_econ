@@ -110,13 +110,15 @@ fn survey_providers(
     mut control: Control,
     group: Group,
 ) {
-    let EconomyView { ledger, actors } = EconomyView::of(&books);
+    let EconomyView { ledger, profiles } = EconomyView::of(&books);
     let config = ledger.config;
     let length = ceildiv(config.actors - config.first_firm, comptime!(Stretch::ALL));
     let first = min(config.first_firm + stretch.index() * length, config.actors);
     let mut quotes = Quotes::none();
     for firm in group.split(first, min(first + length, config.actors)) {
-        if actors.kind(firm).bits() == provider.good() && offers_service(&ledger, firm) {
+        if profiles.at(Ref::new(firm)).kind().bits() == provider.good()
+            && offers_service(&ledger, firm)
+        {
             let offer = Quotes::offer(&ledger, firm, &mut control.words);
             quotes.add(&offer, &mut control.words);
         }

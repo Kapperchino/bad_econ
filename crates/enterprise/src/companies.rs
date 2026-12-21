@@ -169,8 +169,9 @@ impl CompanyHoldings {
                 .code::<EnterpriseState>(row)
                 .is(EnterpriseState::Closed);
             let model = economy.ledger.code::<EnterpriseModel>(row);
-            let line = select(open, 1u32 << economy.actors.kind(row).bits(), 0u32);
-            workers += select(open, economy.actors.capacity(row), 0u32);
+            let profile = economy.profiles.at(Ref::new(row));
+            let line = select(open, 1u32 << profile.kind().bits(), 0u32);
+            workers += select(open, profile.capacity(), 0u32);
             sites += u32::cast_from(open);
             production |= select(model.is(EnterpriseModel::Producer), line, 0u32);
             distribution |= select(model.is(EnterpriseModel::Distributor), line, 0u32);
@@ -179,7 +180,7 @@ impl CompanyHoldings {
         CompanyHoldings {
             group: members.group,
             site,
-            diversified: economy.actors.kind(site).is_household()
+            diversified: economy.profiles.at(Ref::new(site)).kind().is_household()
                 || workers >= comptime!(DIVERSIFYING_WORKERS)
                 || sites >= comptime!(DIVERSIFYING_SITES),
             production,

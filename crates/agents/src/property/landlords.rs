@@ -16,7 +16,7 @@ use bad_econ_world::{
 
 #[system(over = Actor)]
 fn reset_rentals(id: RowId, mut books: Books) {
-    if !books.actors.kind(id.row).is_household() {
+    if !books.profiles.at(Ref::new(id.row)).kind().is_household() {
         let mut ledger = Ledger::new(&books.words, &books.config);
         ledger.set_number(Field::HousingAvailable, id.row, 0);
         ledger.set_number(Field::Landlord, id.row, 0);
@@ -32,7 +32,7 @@ fn open_rentals(landlord: LandlordRow, mut books: Books, mut control: Control) {
 #[system(over = Tenant)]
 fn register_premises(tenant: TenantRow, mut books: Books) {
     let actor = tenant.actor().row();
-    if !books.actors.kind(actor).is_household() {
+    if !books.profiles.at(Ref::new(actor)).kind().is_household() {
         let landlord = tenant.landlord().row() + 1;
         Ledger::new(&books.words, &books.config).set_number(Field::Landlord, actor, landlord);
     }
@@ -171,7 +171,7 @@ fn turned_away(ledger: &Ledger<'_>, firm: u32) -> Ticks {
 
 #[cube]
 pub(super) fn rental_units(economy: &EconomyView<'_>, tenant: u32) -> u32 {
-    let renter = economy.actors.kind(tenant).is_household()
+    let renter = economy.profiles.at(Ref::new(tenant)).kind().is_household()
         && economy.ledger.number(Field::LandPlots, tenant) == 0
         && economy.ledger.number(Field::LivingMembers, tenant) > 0;
     select(
@@ -276,7 +276,7 @@ impl Building {
             ticks(wanted, 0),
         )
         .extract(LOW_WORD);
-        let owner = economy.actors.owner(firm);
+        let owner = economy.profiles.at(Ref::new(firm)).owner().row();
         let willing = enterprises::expands(&*economy, firm)
             && ledger
                 .code::<EnterpriseState>(firm)

@@ -104,7 +104,7 @@ pub fn survey_rivals(
     group: Group,
 ) {
     let firm = books.firm(id.row);
-    if !books.actors.kind(firm).is_household() {
+    if !books.profiles.at(Ref::new(firm)).kind().is_household() {
         let mut economy = EconomyView::of(&books);
         market::distribution::survey_rivals(
             &mut economy,

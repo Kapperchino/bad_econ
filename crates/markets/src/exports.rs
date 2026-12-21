@@ -28,7 +28,8 @@ impl Carriage {
         works: u32,
     ) -> u32 {
         let config = &books.config;
-        let trip = books.actors.distance(self.merchant, works);
+        let merchant_at = books.profiles.at(Ref::new(self.merchant)).location();
+        let trip = merchant_at.distance(&books.profiles.at(Ref::new(works)).location());
         let road = cartage::trip_deposit(config, self.good, trip);
         let route = routing::route(
             config,
@@ -40,7 +41,7 @@ impl Carriage {
             cartage::rail_fare(config, self.good, route.fee),
             road,
         );
-        let supplies = books.actors.kind(works).bits() == self.good
+        let supplies = books.profiles.at(Ref::new(works)).kind().bits() == self.good
             && !firms::merchant(ledger, works)
             && trip <= config.search_radius;
         select(supplies, min(road, rail), u32::MAX)
@@ -161,7 +162,7 @@ fn ship_exports(
     let config = &books.config;
     let merchant = books.later(id.row);
     let mut ledger = Ledger::new(&books.words, config);
-    let good = books.actors.kind(merchant).bits();
+    let good = books.profiles.at(Ref::new(merchant)).kind().bits();
     let buying = !equal(ledger.value(Field::ForeignOrders, merchant), zero());
     let carriage = Carriage {
         merchant,

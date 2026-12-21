@@ -23,7 +23,7 @@ word_codes! {
 
 #[cube]
 fn consignee(economy: &EconomyView<'_>, client: u32) -> Code<Consignee> {
-    let kind = economy.actors.kind(client);
+    let kind = economy.profiles.at(Ref::new(client)).kind();
     let business = Code::<Consignee>::select(
         firms::merchant(&economy.ledger, client),
         Code::<Consignee>::of(Consignee::Merchant),
@@ -55,7 +55,7 @@ pub fn worth(tables: &MarketTables, economy: &EconomyView<'_>, client: u32, good
     let opening = tables.opening_price(good - 1);
     let value = match consignee(economy, client).bits() {
         Consignee::MERCHANT_WORD => ledger.number_at(
-            TradeFields::new(&economy.actors, ledger.config, client, good).price,
+            TradeFields::new(economy.profiles, ledger.config, client, good).price,
             client,
         ),
         Consignee::PRODUCER_WORD => select(
@@ -86,15 +86,21 @@ pub fn load_day_value(worth: Ticks, kilogram_days: Ticks) -> u32 {
 #[cube]
 pub fn cart_grams(config: &EconomyConfig, good: u32) -> u32 {
     config
-        .market_table
-        .get(comptime!(CART_FREIGHT_TABLE_START as u32) + good - 1)
+        .market
+        .at(Ref::new(
+            comptime!(CART_FREIGHT_TABLE_START as u32) + good - 1,
+        ))
+        .value()
 }
 
 #[cube]
 pub fn wagon_grams(config: &EconomyConfig, good: u32) -> u32 {
     config
-        .market_table
-        .get(comptime!(WAGON_FREIGHT_TABLE_START as u32) + good - 1)
+        .market
+        .at(Ref::new(
+            comptime!(WAGON_FREIGHT_TABLE_START as u32) + good - 1,
+        ))
+        .value()
 }
 
 #[cube]
@@ -244,8 +250,12 @@ pub fn fed_crews(ledger: &Ledger<'_>, firm: u32) -> u32 {
 
 #[cube]
 pub fn feed_demand(economy: &EconomyView<'_>, firm: u32, good: u32) -> OperatorDemand {
-    let carter =
-        good == good_word(Good::Fodder) && economy.actors.kind(firm).produces(Good::Railway);
+    let carter = good == good_word(Good::Fodder)
+        && economy
+            .profiles
+            .at(Ref::new(firm))
+            .kind()
+            .produces(Good::Railway);
     OperatorDemand::running(times32(
         select(
             carter,

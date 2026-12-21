@@ -8,6 +8,7 @@ use bad_econ_core::{
     list::{List, Listed, Listing},
     record, system,
     system::{Clock, RowId},
+    table::Ref,
 };
 use bad_econ_domain::GoodAccount;
 use bad_econ_domain::{
@@ -243,10 +244,11 @@ pub(super) fn purchase(
     day: u32,
     available: Ticks,
 ) -> u32 {
-    let owner = economy.actors.owner(buyer);
+    let profile = economy.profiles.at(Ref::new(buyer));
+    let owner = profile.owner().row();
     let holdings = CompanyHoldings::of(companies, economy, buyer);
-    let draw = economy.actors.expansion_draw(buyer);
-    let product = economy.actors.kind(buyer).bits();
+    let draw = profile.expansion_draw();
+    let product = profile.kind().bits();
     let model = economy.ledger.number(Field::EnterpriseModel, buyer);
     let mut related = 0u32;
     let mut fallback = 0u32;
@@ -255,15 +257,16 @@ pub(super) fn purchase(
         let site = firm_at(firms, start + sample);
         let status = economy.ledger.code::<EnterpriseState>(site);
         let cash = economy.ledger.value(Field::Cash, site);
+        let seen = economy.profiles.at(Ref::new(site));
         if related == 0
             && site < RequestWord::PAYLOAD_MASK
-            && economy.actors.owner(site) != owner
+            && seen.owner().row() != owner
             && (status.is(EnterpriseState::Operating) || status.is(EnterpriseState::Dormant))
             && !lt(available, maximum(ticks(1, 0), divide(cash, 2)))
             && holdings.permits(&CompanyHoldings::of(companies, economy, site))
         {
             let request = KernelRequest::targeting(RequestKind::Purchase, site).bits();
-            let similar = economy.actors.kind(site).bits() == product
+            let similar = seen.kind().bits() == product
                 && economy.ledger.number(Field::EnterpriseModel, site) == model;
             related = select(similar, request, related);
             fallback = select(fallback == 0, request, fallback);
@@ -294,9 +297,10 @@ fn input_price(
         price = 0;
     }
     if good > 0 {
+        let site_at = economy.profiles.at(Ref::new(site)).location();
         for sample in 0..min(32u32, firms.total()) {
             let supplier = firm_at(firms, site + day * 17 + sample);
-            let kind = economy.actors.kind(supplier).bits();
+            let kind = economy.profiles.at(Ref::new(supplier)).kind().bits();
             let stock = economy
                 .ledger
                 .good_value(GoodAccount::Inventory, good, supplier);
@@ -310,7 +314,8 @@ fn input_price(
                     .code::<EnterpriseState>(supplier)
                     .is(EnterpriseState::Operating)
                 && !lt(stock, ticks(quantity, 0))
-                && economy.actors.distance(site, supplier) <= config.search_radius
+                && site_at.distance(&economy.profiles.at(Ref::new(supplier)).location())
+                    <= config.search_radius
             {
                 price = min(price, economy.ledger.number(Field::Price, supplier));
             }
@@ -341,7 +346,7 @@ pub(super) fn quote_inputs(
 ) {
     let economy = EconomyView::of(&books);
     let site = books.later(id.row);
-    if !economy.actors.kind(site).is_household() {
+    if !economy.profiles.at(Ref::new(site)).kind().is_household() {
         quotes.list(InputQuote {
             first: input_price(&economy, &firms, site, clock.day(), 0u32),
             second: input_price(&economy, &firms, site, clock.day(), 1u32),
@@ -385,9 +390,10 @@ pub(crate) fn discover(
     let mut best = zero();
     let mut first_cost = 0;
     let mut second_cost = 0;
+    let owner_at = economy.profiles.at(Ref::new(owner)).location();
     for sample in 0..min(32u32, firms.total()) {
         let source = firm_at(firms, owner + day * 17 + sample);
-        let kind = economy.actors.kind(source).bits();
+        let kind = economy.profiles.at(Ref::new(source)).kind().bits();
         let active = economy
             .ledger
             .code::<EnterpriseState>(source)
@@ -401,10 +407,11 @@ pub(crate) fn discover(
             && (producer
                 || (comptime!(config.store_network == StoreNetwork::Separate)
                     && bad_econ_world::firms::distributor(&economy.ledger, source)))
-            && economy.actors.distance(owner, source) <= config.search_radius
+            && owner_at.distance(&economy.profiles.at(Ref::new(source)).location())
+                <= config.search_radius
         {
             let price = economy.ledger.number(Field::Price, source);
-            if producer && economy.actors.geographic_capacity(source) > 0 {
+            if producer && economy.profiles.at(Ref::new(source)).geographic_capacity() > 0 {
                 let first_inputs = economy.ledger.number(Field::BasicFirstInputTicks, source);
                 let second_inputs = economy.ledger.number(Field::BasicSecondInputTicks, source);
                 let InputQuote { first, second } = quotes.at(source - config.first_firm);
@@ -430,7 +437,7 @@ pub(crate) fn discover(
                     )
                     .value;
                     let supply = times32(
-                        economy.actors.capacity(source)
+                        economy.profiles.at(Ref::new(source)).capacity()
                             / bad_econ_world::firms::batch_crew(&economy.ledger, source),
                         economy.ledger.number(Field::OutputTicks, source),
                     );
@@ -477,11 +484,11 @@ pub(crate) fn discover(
                 || kind == good_word(Good::Wood)
                 || kind == good_word(Good::Coal)
                 || (comptime!(config.economy == bad_econ_domain::Economy::Industrial)
-                    && config.market_table.get(kind - 1) > 1);
+                    && config.market.at(Ref::new(kind - 1)).value() > 1);
             let small = producer
                 && !bad_econ_agents::production::outlets::sells_direct(
                     &economy.ledger,
-                    &economy.actors,
+                    economy.profiles,
                     source,
                 );
             let outlet_needed = !producer || small;

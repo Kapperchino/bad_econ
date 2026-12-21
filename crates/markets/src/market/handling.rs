@@ -15,7 +15,7 @@ impl Load {
         let ledger = &economy.ledger;
         let stock = native(ledger.good_value(GoodAccount::Inventory, good, seller));
         let daily = select(
-            economy.actors.kind(seller).bits() == good,
+            economy.profiles.at(Ref::new(seller)).kind().bits() == good,
             ledger.value(Field::Demand, seller),
             ledger.value_at(
                 LedgerField::retail(ledger.config, good, comptime!(RetailAccount::Demand)),

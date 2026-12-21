@@ -21,7 +21,7 @@ use bad_econ_world::kinds::{Kind, KindExpand};
 use bad_econ_world::{
     host::{Books, InvalidCoordinate, raise},
     policy::POLICY_SCALE,
-    tables::{Actor, ActorRow, Actors, actor},
+    tables::{Actor, ActorRow, Actors, actor, profile},
 };
 use cubecl::prelude::*;
 use std::collections::HashMap;
@@ -114,7 +114,8 @@ pub fn shares<'a>(
         Actor::business_opening_cash,
         Actor::cash,
         Actor::estate_settled,
-        Actor::operating_reserve
+        Actor::operating_reserve,
+        Profile::kind
     ),
     writes(payment),
     faults(ArithmeticOverflow, InvalidCoordinate)
@@ -124,7 +125,7 @@ pub fn declare_dividends(mut row: ShareRow, books: Books, actors: Actors, mut fa
     let mut raised = KernelFaults::none();
     let reserve = firm_reserve(
         &books.config,
-        books.actors.kind(firm.id().row()),
+        books.profiles.at(Ref::beside(firm.id())).kind(),
         firm.operating_reserve(),
     );
     let profit = positive(firm.business_closing_cash(), firm.business_opening_cash());
@@ -162,12 +163,11 @@ pub fn distribute_dividends(
 
 #[system(over = Actor)]
 #[access(
-    reads(business_opening_cash),
+    reads(business_opening_cash, Profile::kind),
     writes(business_closing_cash, cash, public_funds, public_revenue),
     faults(ArithmeticOverflow, ArithmeticUnderflow)
 )]
 pub fn levy_corporate_tax(mut row: ActorRow, books: Books, mut faults: Faults) {
-    let firm = row.id().row();
     let mut raised = KernelFaults::none();
     let closing = row.business_closing_cash();
     let profit = positive(closing, row.business_opening_cash());
@@ -178,7 +178,11 @@ pub fn levy_corporate_tax(mut row: ActorRow, books: Books, mut faults: Faults) {
     )
     .accumulate(&mut raised);
     let tax = select(
-        books.actors.kind(firm).is_household(),
+        books
+            .profiles
+            .at(Ref::beside(row.id()))
+            .kind()
+            .is_household(),
         zero(),
         minimum(due, row.cash()),
     );

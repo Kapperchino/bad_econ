@@ -129,7 +129,8 @@ fn job_site(ledger: &Ledger<'_>, household: u32) -> u32 {
 #[cube]
 fn within_reach(books: &Books, from: u32, to: u32) -> bool {
     let speed = books.config.commute_speed;
-    books.actors.distance(from, to)
+    let origin = books.profiles.at(Ref::new(from)).location();
+    origin.distance(&books.profiles.at(Ref::new(to)).location())
         <= select(
             speed > u32::MAX / comptime!(COMMUTE_LIMIT_MINUTES),
             u32::MAX,
@@ -200,7 +201,7 @@ fn keep_tenancies(id: RowId, mut books: Books, mut kept: Post<Kept>) {
     let row = id.row;
     let config = &books.config;
     let economy = EconomyView::of(&books);
-    if economy.actors.kind(row).is_household() {
+    if economy.profiles.at(Ref::new(row)).kind().is_household() {
         let tenancy = Tenancy::kept(&books, &economy, row);
         let mut ledger = Ledger::new(&books.words, config);
         ledger.set_number(Field::HousingAvailable, row, tenancy.kept);
@@ -227,18 +228,19 @@ fn list_seekers(
     let row = id.row;
     let economy = EconomyView::of(&books);
     let tenancy = Tenancy::current(&economy.ledger, &economy, row);
-    if economy.actors.kind(row).is_household() && tenancy.need > tenancy.kept {
+    if economy.profiles.at(Ref::new(row)).kind().is_household() && tenancy.need > tenancy.kept {
         let site = job_site(&economy.ledger, row);
+        let place = books.profiles.at(Ref::new(site)).location();
         seekers.list(Want {
             owner: row,
-            home: towns.of(&books.actors, site),
+            home: towns.of(place),
             node: 0u32,
             rank: turn(row, terms.seed, clock.day()),
             access: 1u32,
             limit: comptime!(HIGHEST_RENT),
             rate: 0u32,
-            x: books.actors.x(site),
-            y: books.actors.y(site),
+            x: place.x,
+            y: place.y,
             amount: ticks(tenancy.need, 0),
             budget: rent_budget(&economy.ledger, row),
         });
@@ -266,15 +268,16 @@ fn list_vacancies(
         .code::<EnterpriseState>(firm)
         .is(EnterpriseState::Operating);
     if vacancy > 0 && operating {
+        let place = books.profiles.at(Ref::new(firm)).location();
         vacancies.list(Supply {
             owner: landlord.id().row(),
             kind: 0u32,
-            home: towns.of(&books.actors, firm),
+            home: towns.of(place),
             node: 0u32,
             rank: turn(firm, terms.seed, clock.day()),
             price: ledger.number(Field::Price, firm),
-            x: books.actors.x(firm),
-            y: books.actors.y(firm),
+            x: place.x,
+            y: place.y,
             amount: ticks(vacancy, 0),
         });
     }
@@ -396,7 +399,7 @@ fn book_lettings(
     let row = id.row;
     let config = &books.config;
     let economy = EconomyView::of(&books);
-    if economy.actors.kind(row).is_household() {
+    if economy.profiles.at(Ref::new(row)).kind().is_household() {
         let tenancy = Tenancy::current(&economy.ledger, &economy, row);
         let choice = Choice::among(&landlords, &trades.trades(), row, tenancy.landlord);
         let settled = Settled::of(&choice, &tenancy);
@@ -477,7 +480,7 @@ pub(super) fn gather_rents(id: RowId, mut books: Books, mut rents: Post<Rents>) 
     let occupants = rental_units(&economy, row);
     let mut ledger = Ledger::new(&books.words, config);
     let landlord = ledger.number(Field::Landlord, row);
-    if economy.actors.kind(row).is_household() {
+    if economy.profiles.at(Ref::new(row)).kind().is_household() {
         let housed = ledger.number(Field::HousingAvailable, row);
         ledger.set_number(Field::HousingAvailable, row, min(housed, occupants));
     }

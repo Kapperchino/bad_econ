@@ -65,3 +65,8 @@ pub struct Traced;
 impl<C> Reads<C> for Traced {}
 
 impl<C> Writes<C> for Traced {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Reading;
+
+impl<C> Reads<C> for Reading {}

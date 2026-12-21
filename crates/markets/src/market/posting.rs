@@ -245,7 +245,11 @@ impl Purchase {
             ledger.set_code(buyer, Code::<FoodAccess>::of(FoodAccess::Satisfied));
         }
         if comptime!(market == MarketFlag::Input(InputMarket::Construction))
-            && economy.actors.kind(buyer).produces(Good::Housing)
+            && economy
+                .profiles
+                .at(Ref::new(buyer))
+                .kind()
+                .produces(Good::Housing)
         {
             economy
                 .ledger
@@ -297,7 +301,7 @@ fn sell(
 ) {
     let config = economy.ledger.config;
     let terms =
-        eligibility::TradeFields::new(&economy.actors, config, seller, parameters.traded_good());
+        eligibility::TradeFields::new(economy.profiles, config, seller, parameters.traded_good());
     let quantity = ticks(sold, 0);
     let proceeds = times32(sold, economy.ledger.number_at(terms.price, seller));
     economy
@@ -310,7 +314,7 @@ fn sell(
     economy
         .ledger
         .increase_at(control, terms.sales, seller, quantity);
-    if used > 0 && !economy.actors.kind(seller).is_household() {
+    if used > 0 && !economy.profiles.at(Ref::new(seller)).kind().is_household() {
         let finally = LedgerField::retail(
             config,
             parameters.traded_good(),
@@ -353,10 +357,9 @@ impl Receipt {
         if units > 0 {
             let config = economy.ledger.config;
             let quantity = ticks(units, 0);
-            let days = ceildiv(
-                economy.actors.distance(buyer, seller),
-                config.shipment_speed,
-            );
+            let buyer_at = economy.profiles.at(Ref::new(buyer)).location();
+            let trip = buyer_at.distance(&economy.profiles.at(Ref::new(seller)).location());
+            let days = ceildiv(trip, config.shipment_speed);
             let price = pricing::posted_price(&*economy, seller, parameters.traded_good());
             let field = cartage::booking_field(
                 config,
@@ -411,7 +414,13 @@ impl Receipt {
             .increase(control, Field::Purchased, buyer, self.units);
         let delivered = CheckedTicks::ceiling_ratio(cost, 1, max(self.units.extract(LOW_WORD), 1))
             .record(control);
-        InputGoods::record_cost(&mut economy.ledger, &economy.actors, buyer, good, delivered);
+        InputGoods::record_cost(
+            &mut economy.ledger,
+            economy.profiles,
+            buyer,
+            good,
+            delivered,
+        );
     }
 }
 
@@ -465,7 +474,7 @@ fn remember_suppliers(
     let mut row = id.row;
     if deals.leads(row) {
         let buyer = deals.trade(row).claim;
-        if !books.actors.kind(buyer).is_household() {
+        if !books.profiles.at(Ref::new(buyer)).kind().is_household() {
             let economy = EconomyView::of(&books);
             let mut book =
                 exchange::AddressBook::open(config, &contacts, buyer, terms.value.day, &group);

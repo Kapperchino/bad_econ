@@ -4,7 +4,11 @@ use bad_econ_domain::{ProductionMethod, food::FlourMill};
 #[cube]
 pub fn historical(economy: &EconomyView<'_>, firm: u32) -> bool {
     comptime!(economy.ledger.config.mills == MillModel::Historical)
-        && economy.actors.kind(firm).produces(Good::Flour)
+        && economy
+            .profiles
+            .at(Ref::new(firm))
+            .kind()
+            .produces(Good::Flour)
         && !crate::firms::merchant(&economy.ledger, firm)
 }
 
@@ -53,7 +57,7 @@ fn scheduled_shifts(weekday: u32, days: u32, weekly: u32) -> u32 {
 
 #[cube]
 fn weekday(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
-    (day % 7 + economy.actors.x(firm) % 7) % 7
+    (day % 7 + economy.profiles.at(Ref::new(firm)).x() % 7) % 7
 }
 
 #[cube]
@@ -141,7 +145,7 @@ fn scheduled_batches(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
 pub fn positions(economy: &EconomyView<'_>, firm: u32) -> u32 {
     select(
         historical(economy, firm),
-        economy.actors.geographic_capacity(firm),
+        economy.profiles.at(Ref::new(firm)).geographic_capacity(),
         crate::firms::staffing(economy, firm),
     )
 }

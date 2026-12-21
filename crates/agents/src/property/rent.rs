@@ -47,7 +47,7 @@ pub fn collect(
 ) {
     let config = economy.ledger.config;
     if actor < config.actors {
-        let household = economy.actors.kind(actor).is_household();
+        let household = economy.profiles.at(Ref::new(actor)).kind().is_household();
         let selected = match tenants {
             Tenants::Households => household,
             Tenants::Firms => !household,
@@ -78,7 +78,11 @@ pub fn collect(
                         .code::<EnterpriseState>(actor)
                         .before(EnterpriseState::Liquidating),
                     select(
-                        economy.actors.kind(actor).produces(Good::Housing),
+                        economy
+                            .profiles
+                            .at(Ref::new(actor))
+                            .kind()
+                            .produces(Good::Housing),
                         zero(),
                         crate::firms::premises_rent(&*economy, actor),
                     ),

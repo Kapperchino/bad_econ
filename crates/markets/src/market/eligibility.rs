@@ -14,7 +14,8 @@ pub(crate) fn reserve(
 ) -> Ticks {
     let config = economy.ledger.config;
     let mut held = zero();
-    if economy.actors.kind(actor).is_household() && good == good_word(Good::Bread) {
+    if economy.profiles.at(Ref::new(actor)).kind().is_household() && good == good_word(Good::Bread)
+    {
         held = ticks(
             economy.ledger.number(Field::FoodNeed, actor)
                 * (food::HouseholdRation::shopping_days(config) + 1),
@@ -38,7 +39,7 @@ pub(crate) fn reserve(
 #[cube]
 pub(crate) fn supplier(economy: &EconomyView<'_>, actor: u32, good: u32) -> bool {
     let config = economy.ledger.config;
-    let k = economy.actors.kind(actor);
+    let k = economy.profiles.at(Ref::new(actor)).kind();
     let farming = comptime!(config.home_production == HomeProduction::Available)
         && economy.ledger.number(Field::LivingMembers, actor) > 0;
     let fodder_quote = economy.ledger.number_at(
@@ -71,7 +72,7 @@ pub(crate) struct Stock {
 #[cube]
 impl Stock {
     pub fn new(tables: &MarketTables, economy: &EconomyView<'_>, actor: u32, good: u32) -> Self {
-        let terms = TradeFields::new(&economy.actors, economy.ledger.config, actor, good);
+        let terms = TradeFields::new(economy.profiles, economy.ledger.config, actor, good);
         let available = positive(
             economy.ledger.value_at(terms.stock, actor),
             reserve(tables, economy, actor, good),
@@ -112,7 +113,7 @@ pub(crate) fn counterparty(
 ) -> bool {
     let buyer_is_dealer = pricing::distributor(&economy.ledger, buyer);
     let seller_is_dealer = pricing::distributor(&economy.ledger, seller);
-    let output = economy.actors.kind(seller).bits();
+    let output = economy.profiles.at(Ref::new(seller)).kind().bits();
     if good == good_word(Good::Construction) {
         output == good && !seller_is_dealer
     } else if buyer_is_dealer && seller_is_dealer {
@@ -120,18 +121,18 @@ pub(crate) fn counterparty(
             economy, timetables, buyer, seller, good, quote, trip,
         )
     } else if comptime!(economy.ledger.config.store_network == StoreNetwork::Separate) {
-        let buyer_kind = economy.actors.kind(buyer);
+        let buyer_kind = economy.profiles.at(Ref::new(buyer)).kind();
         let store = pricing::shop(&economy.ledger, seller);
         let factory = output > 0 && !pricing::merchant(&economy.ledger, seller);
         let direct =
-            factory && production::outlets::sells_direct(&economy.ledger, &economy.actors, seller);
+            factory && production::outlets::sells_direct(&economy.ledger, economy.profiles, seller);
         if buyer_kind.is_household() {
             store
         } else if pricing::shop(&economy.ledger, buyer) {
             seller_is_dealer
                 || direct
                 || (factory
-                    && economy.actors.capacity(buyer)
+                    && economy.profiles.at(Ref::new(buyer)).capacity()
                         >= comptime!(EnterpriseModel::FACTORY_PURCHASE_CAPACITY))
         } else if buyer_is_dealer {
             !pricing::merchant(&economy.ledger, seller)
@@ -142,7 +143,7 @@ pub(crate) fn counterparty(
         !seller_is_dealer
     } else if good == good_word(Good::Grain) {
         seller_is_dealer
-            || (economy.actors.kind(buyer).bits() == good_word(Good::Flour)
+            || (economy.profiles.at(Ref::new(buyer)).kind().bits() == good_word(Good::Flour)
                 && farming::FarmSite::new(seller, output).sells_direct(&economy.ledger))
     } else {
         output > 0
@@ -178,7 +179,7 @@ pub(super) fn discoverable(
 ) -> bool {
     let good = parameters.traded_good();
     let distributor = pricing::merchant(&economy.ledger, firm);
-    let k = economy.actors.kind(firm);
+    let k = economy.profiles.at(Ref::new(firm)).kind();
     let trading = economy
         .ledger
         .code::<EnterpriseState>(firm)

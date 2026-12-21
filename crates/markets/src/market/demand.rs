@@ -95,7 +95,7 @@ impl PurchaseRequest {
         #[comptime] quotes: ConsumerQuotes,
     ) -> Self {
         let config = economy.ledger.config;
-        let kind = economy.actors.kind(id);
+        let kind = economy.profiles.at(Ref::new(id)).kind();
         let good = parameters.traded_good();
         let cash = economy.ledger.value(Field::Cash, id);
         let mut order = PurchaseRequest {
@@ -261,7 +261,7 @@ impl PurchaseRequest {
         day: u32,
     ) {
         let config = economy.ledger.config;
-        let k = economy.actors.kind(id);
+        let k = economy.profiles.at(Ref::new(id)).kind();
         let mut search = !k.is_household()
             && (economy.ledger.number(Field::FirstInput, id) == good
                 || economy.ledger.number(Field::SecondInput, id) == good);

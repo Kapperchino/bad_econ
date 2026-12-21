@@ -61,7 +61,11 @@ pub fn survey_parish(id: RowId, books: Books, mut control: Control, mut returns:
     returns.fill(column(Return::Funds), ledger.value(Field::PublicFunds, row));
     returns.fill(
         column(Return::Means),
-        select(books.actors.kind(row).is_household(), zero(), means),
+        select(
+            books.profiles.at(Ref::new(row)).kind().is_household(),
+            zero(),
+            means,
+        ),
     );
     returns.fill(
         column(Return::Claims),

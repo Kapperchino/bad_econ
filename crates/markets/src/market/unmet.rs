@@ -333,7 +333,8 @@ fn look(
     named: &mut NamedSeller,
 ) {
     let offered = !equal(display.available, zero());
-    let trip = economy.actors.distance(buyer, display.seller);
+    let buyer_at = economy.profiles.at(Ref::new(buyer)).location();
+    let trip = buyer_at.distance(&economy.profiles.at(Ref::new(display.seller)).location());
     if display.seller != buyer && trip <= economy.ledger.config.search_radius {
         named.seen_supply = named.seen_supply || offered;
         let cost =

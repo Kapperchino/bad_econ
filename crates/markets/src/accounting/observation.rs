@@ -1,4 +1,5 @@
 use crate::*;
+use bad_econ_core::table::Reading;
 
 #[cube]
 pub(crate) fn wealth_bin(ledger: &Ledger<'_>, actor: u32, members: u32) -> u32 {
@@ -13,9 +14,14 @@ pub(crate) fn wealth_bin(ledger: &Ledger<'_>, actor: u32, members: u32) -> u32 {
 }
 
 #[cube]
-pub(crate) fn histogram_region(actors: &ActorTable, config: &EconomyConfig, actor: u32) -> u32 {
+pub(crate) fn histogram_region(
+    profiles: &Profiles<Reading>,
+    config: &EconomyConfig,
+    actor: u32,
+) -> u32 {
     let side = comptime!(regions::SIDE as u32);
-    let x = actors.x(actor) * side / config.map_size;
-    let y = actors.y(actor) * side / config.map_size;
+    let place = profiles.at(Ref::new(actor)).location();
+    let x = place.x * side / config.map_size;
+    let y = place.y * side / config.map_size;
     y * side + x
 }

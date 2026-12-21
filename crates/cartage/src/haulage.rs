@@ -137,16 +137,17 @@ fn list_loads(
     let economy = EconomyView::of(&books);
     let consignment = Consignment::waiting(&tables, &rings, &economy, &mut control.words, client);
     if consignment.minutes > 0 {
+        let place = books.profiles.at(Ref::new(client)).location();
         loads.list(Want {
             owner: client,
-            home: towns.of(&books.actors, client),
+            home: towns.of(place),
             node: 0u32,
             rank: consignment.rank(turn(client, terms.seed, clock.day())),
             access: 1u32,
             limit: consignment.bid,
             rate: 0u32,
-            x: books.actors.x(client),
-            y: books.actors.y(client),
+            x: place.x,
+            y: place.y,
             amount: ticks(consignment.minutes, 0),
             budget: ticks(0u32, comptime!(HIGHEST_FEE)),
         });
@@ -263,15 +264,16 @@ fn list_carts(
         fed_minutes(&ledger, driver),
     );
     if minutes > 0 {
+        let place = books.profiles.at(Ref::new(driver)).location();
         let cart = Supply {
             owner: row,
             kind: 0u32,
-            home: towns.of(&books.actors, driver),
+            home: towns.of(place),
             node: 0u32,
             rank: turn(driver, terms.seed, clock.day()),
             price: carter_price(&ledger, driver, crewed),
-            x: books.actors.x(driver),
-            y: books.actors.y(driver),
+            x: place.x,
+            y: place.y,
             amount: ticks(minutes, 0),
         };
         if crewed {
@@ -436,10 +438,9 @@ impl Haul {
                 }
             }
             let worked = offered - minutes;
-            let travel = ceildiv(
-                economy.actors.distance(driver, client),
-                config.commute_speed,
-            ) * comptime!(COMMUTE_LEGS);
+            let driver_at = economy.profiles.at(Ref::new(driver)).location();
+            let trip = driver_at.distance(&economy.profiles.at(Ref::new(client)).location());
+            let travel = ceildiv(trip, config.commute_speed) * comptime!(COMMUTE_LEGS);
             fares.post(
                 row,
                 trade.offer,

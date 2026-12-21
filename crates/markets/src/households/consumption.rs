@@ -5,6 +5,7 @@ use crate::{
     *,
 };
 use bad_econ_core::system::Group;
+use bad_econ_core::table::Reading;
 use bad_econ_domain::food::FoodIncome;
 
 #[cube]
@@ -22,7 +23,7 @@ pub fn durable_use(
     day: u32,
 ) -> Ticks {
     if scaled_luxury(config, good) {
-        let interval = max(config.market_table.get(good - 1), 1);
+        let interval = max(config.market.at(Ref::new(good - 1)).value(), 1);
         let whole = divide(stock, interval);
         let remainder = minus(stock, times(whole, interval).value).extract(LOW_WORD);
         plus(whole, ticks(u32::cast_from(day % interval < remainder), 0)).value
@@ -86,7 +87,7 @@ impl<'a, 'b, 'c> HouseholdPurchase<'a, 'b, 'c> {
         if comptime!(matches!(market, MarketFlag::Consumer(ConsumerMarket::Fuel))) {
             order.wanted = self.fuel_target(control, good);
             let held = economy.ledger.stock_with_transit(good, id).record(control);
-            order.search = living_household(&economy.ledger, &economy.actors, id)
+            order.search = living_household(&economy.ledger, economy.profiles, id)
                 && (comptime!(quotes.purse == PurseRule::Shared)
                     || !lt(
                         economy.ledger.value(Field::Bread, id),
@@ -104,7 +105,7 @@ impl<'a, 'b, 'c> HouseholdPurchase<'a, 'b, 'c> {
                 market,
                 MarketFlag::Consumer(ConsumerMarket::Luxury)
             ));
-            let interval = config.market_table.get(good - 1);
+            let interval = config.market.at(Ref::new(good - 1)).value();
             let until_due =
                 (interval - (parameters.day + id) % max(interval, 1)) % max(interval, 1);
             let wants = ticks(consumers(&economy.ledger, id), 0);
@@ -116,7 +117,7 @@ impl<'a, 'b, 'c> HouseholdPurchase<'a, 'b, 'c> {
             let reserve =
                 ConsumerFoodReserve::calculate(&economy.ledger, control, id, parameters.day);
             order.search = order.search
-                && living_household(&economy.ledger, &economy.actors, id)
+                && living_household(&economy.ledger, economy.profiles, id)
                 && reserve.food_available
                 && lt(reserve.cash, order.purchasing_power);
             order.purchasing_power = minimum(
@@ -167,7 +168,7 @@ impl<'a, 'b, 'c> HouseholdPurchase<'a, 'b, 'c> {
                 pricing::ReplacementMarket::new(self.shops, &roads, parameters.day, Group::alone());
             let quote = market.quote(tables, control, economy, household, good, comptime!(quotes));
             let price = select(quote > 0, quote, comptime!(PRICE_LIMIT));
-            let interval = config.market_table.get(good - 1);
+            let interval = config.market.at(Ref::new(good - 1)).value();
             let allowance = times(
                 divide_fixed(budget, 180u32),
                 interval + food::HouseholdRation::shopping_days(config) + 1,
@@ -218,7 +219,9 @@ impl<'a, 'b, 'c> HouseholdPurchase<'a, 'b, 'c> {
                     && pricing::household_seller(&economy.ledger, seller)
                     && !lt(cash, ticks(price, 0))
                 {
-                    let trip = economy.actors.distance(household, seller);
+                    let household_at = economy.profiles.at(Ref::new(household)).location();
+                    let trip =
+                        household_at.distance(&economy.profiles.at(Ref::new(seller)).location());
                     let units = select(output == good_word(Good::Coal), 2u32, 1u32);
                     let score = price * (2 / units);
                     if trip <= config.search_radius && score < best {
@@ -273,8 +276,9 @@ struct DurableTarget {
 }
 
 #[cube]
-fn living_household(ledger: &Ledger<'_>, actors: &ActorTable, actor: u32) -> bool {
-    actors.kind(actor).is_household() && ledger.number(Field::LivingMembers, actor) > 0
+fn living_household(ledger: &Ledger<'_>, profiles: &Profiles<Reading>, actor: u32) -> bool {
+    profiles.at(Ref::new(actor)).kind().is_household()
+        && ledger.number(Field::LivingMembers, actor) > 0
 }
 
 #[derive(CubeType)]

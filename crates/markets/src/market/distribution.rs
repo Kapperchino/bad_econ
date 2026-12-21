@@ -112,7 +112,7 @@ pub(crate) fn flour_reserve(
     let ledger = &economy.ledger;
     let mut reserve = zero();
     if good == good_word(Good::Flour) {
-        let output = economy.actors.kind(firm).bits();
+        let output = economy.profiles.at(Ref::new(firm)).kind().bits();
         let field = LedgerField::retail(ledger.config, good, comptime!(RetailAccount::Quote));
         let ask = ledger.number_at(field, firm);
         let clearance = FlourClearance::new(tables, ledger, firm, output, good, ask);
@@ -136,7 +136,7 @@ pub fn survey_rivals(
     group: &Group,
 ) {
     let config = economy.ledger.config;
-    let output = economy.actors.kind(firm).bits();
+    let output = economy.profiles.at(Ref::new(firm)).kind().bits();
     let rival_field = LedgerField::retail(config, good, comptime!(RetailAccount::Rival));
     let demand_field = LedgerField::retail(config, good, comptime!(RetailAccount::Demand));
     let watched = good == output
@@ -244,7 +244,7 @@ impl RetailTerms {
         let payroll = pricing::batch_pay(ledger, firm);
         RetailTerms {
             firm,
-            output: economy.actors.kind(firm).bits(),
+            output: economy.profiles.at(Ref::new(firm)).kind().bits(),
             handling: CheckedTicks::ceiling_ratio(
                 payroll,
                 1,
@@ -351,7 +351,7 @@ pub fn record(
     firm: u32,
 ) {
     let config = economy.ledger.config;
-    if firm < config.actors && !economy.actors.kind(firm).is_household() {
+    if firm < config.actors && !economy.profiles.at(Ref::new(firm)).kind().is_household() {
         let units = record_sales(economy, control, good, firm);
         if pricing::merchant(&economy.ledger, firm) {
             record_orders(economy, refusals, control, good, firm, units);
@@ -362,8 +362,8 @@ pub fn record(
 #[cube]
 fn record_sales(economy: &mut EconomyView<'_>, control: &mut [u32], good: u32, firm: u32) -> Ticks {
     let config = economy.ledger.config;
-    let seller =
-        pricing::merchant(&economy.ledger, firm) || economy.actors.kind(firm).bits() == good;
+    let seller = pricing::merchant(&economy.ledger, firm)
+        || economy.profiles.at(Ref::new(firm)).kind().bits() == good;
     let ledger = &mut economy.ledger;
     let sales = ledger.value(Field::Sales, firm);
     let prior_sales = LedgerField::history(config, RetailHistory::PriorSales);
@@ -390,8 +390,8 @@ fn record_orders(
     units: Ticks,
 ) {
     let config = economy.ledger.config;
-    let output = economy.actors.kind(firm).bits();
-    let terms = eligibility::TradeFields::new(&economy.actors, config, firm, good);
+    let output = economy.profiles.at(Ref::new(firm)).kind().bits();
+    let terms = eligibility::TradeFields::new(economy.profiles, config, firm, good);
     let ledger = &mut economy.ledger;
     let unfilled = refusals.at(Ref::<Refusal>::new(firm)).units();
     let prior_unfilled = LedgerField::history(config, RetailHistory::PriorUnfilled);
@@ -417,7 +417,7 @@ pub fn plan_shifts(
     day: u32,
 ) -> Ticks {
     let batch = firms::HandlingBatch::of(&economy.ledger, firm);
-    let workers = max(economy.actors.capacity(firm), 1);
+    let workers = max(economy.profiles.at(Ref::new(firm)).capacity(), 1);
     let mut demand = handling_demand(&*economy, control, firm);
     if comptime!(
         economy.ledger.config.commercial_networks

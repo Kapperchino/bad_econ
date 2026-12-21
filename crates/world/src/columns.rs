@@ -1,4 +1,5 @@
 use crate::*;
+use bad_econ_core::table::Reading;
 use bad_econ_domain::RetailAccount;
 
 #[cube]
@@ -28,8 +29,14 @@ pub struct TradeFields {
 
 #[cube]
 impl TradeFields {
-    pub fn new(actors: &ActorTable, config: &EconomyConfig, seller: u32, good: u32) -> Self {
-        let grain = good == good_word(Good::Grain) && actors.kind(seller).is_household();
+    pub fn new(
+        profiles: &Profiles<Reading>,
+        config: &EconomyConfig,
+        seller: u32,
+        good: u32,
+    ) -> Self {
+        let kind = profiles.at(Ref::new(seller)).kind();
+        let grain = good == good_word(Good::Grain) && kind.is_household();
         TradeFields {
             stock: trade_stock_field(config, good),
             price: LedgerField::either(
@@ -37,8 +44,8 @@ impl TradeFields {
                 LedgerField::of(config, Field::GrainQuote),
                 LedgerField::either(
                     good > 0
-                        && actors.kind(seller).bits() != good
-                        && (!actors.kind(seller).is_household() || good == good_word(Good::Fodder)),
+                        && kind.bits() != good
+                        && (!kind.is_household() || good == good_word(Good::Fodder)),
                     LedgerField::retail(config, good, comptime!(RetailAccount::Quote)),
                     LedgerField::of(config, Field::Price),
                 ),
@@ -106,7 +113,7 @@ impl InputGoods {
 
     pub fn lower_cost(
         ledger: &mut Ledger<'_>,
-        actors: &ActorTable,
+        profiles: &Profiles<Reading>,
         buyer: u32,
         good: u32,
         saving: Ticks,
@@ -119,7 +126,11 @@ impl InputGoods {
             }
         }
         if crate::firms::merchant(&*ledger, buyer) {
-            let field = crate::columns::cost_field(ledger.config, actors.kind(buyer).bits(), good);
+            let field = crate::columns::cost_field(
+                ledger.config,
+                profiles.at(Ref::new(buyer)).kind().bits(),
+                good,
+            );
             let cost = ledger.value_at(field, buyer);
             ledger.set_at(field, buyer, positive(cost, saving));
         }
@@ -127,7 +138,7 @@ impl InputGoods {
 
     pub fn record_cost(
         ledger: &mut Ledger<'_>,
-        actors: &ActorTable,
+        profiles: &Profiles<Reading>,
         buyer: u32,
         good: u32,
         cost: Ticks,
@@ -138,7 +149,11 @@ impl InputGoods {
             }
         }
         if crate::firms::merchant(&*ledger, buyer) {
-            let field = crate::columns::cost_field(ledger.config, actors.kind(buyer).bits(), good);
+            let field = crate::columns::cost_field(
+                ledger.config,
+                profiles.at(Ref::new(buyer)).kind().bits(),
+                good,
+            );
             ledger.set_at(field, buyer, cost);
         }
     }

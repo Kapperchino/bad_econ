@@ -10,6 +10,7 @@ use super::{
 use crate::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
 use crate::{configuration::Configuration, *};
 use bad_econ_compute::Device;
+use bad_econ_core::table::Reading;
 use bad_econ_core::{
     operator::{Pool, Room, Unspent},
     parameters,
@@ -266,8 +267,8 @@ pub fn mask_shop_prices(mut quote: ShopQuoteRow, quotes: ShopQuotes) {
 }
 
 #[cube]
-fn joins(actors: &ActorTable, buyer: u32, #[comptime] side: Buyers) -> bool {
-    actors.kind(buyer).is_household() == comptime!(side == Buyers::Shoppers)
+fn joins(profiles: &Profiles<Reading>, buyer: u32, #[comptime] side: Buyers) -> bool {
+    profiles.at(Ref::new(buyer)).kind().is_household() == comptime!(side == Buyers::Shoppers)
 }
 
 #[system(over = Budget)]
@@ -290,7 +291,7 @@ fn estimate_costs(
     let mut needed = zero();
     let mut cost = zero();
     let mut power = zero();
-    if joins(&books.actors, buyer, comptime!(stall.side)) {
+    if joins(&books.profiles, buyer, comptime!(stall.side)) {
         let mut economy = EconomyView::of(&books);
         let shops = Shops::new(&firms, &quotes, &trays);
         let order = PurchaseRequest::with_quotes(

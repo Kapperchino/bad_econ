@@ -1,11 +1,9 @@
 use crate::configuration::EconomyConfig;
 use crate::field::LedgerField;
 use crate::host::Books;
-use crate::kinds::KernelActorKind;
-use crate::profiles::profile_layout;
-use crate::tables::profile;
+use crate::tables::Profiles;
 use bad_econ_compute::storage::{codes::Code, layout::LOW_WORD, tiles::Words, words::*};
-use bad_econ_core::table::{ColumnId, ColumnMarker};
+use bad_econ_core::table::Reading;
 use bad_econ_domain::{Field, GoodAccount, codes::StateCode};
 use cubecl::prelude::*;
 
@@ -13,7 +11,7 @@ use cubecl::prelude::*;
 #[expand(derive(Clone))]
 pub struct EconomyView<'a> {
     pub ledger: Ledger<'a>,
-    pub actors: ActorTable,
+    pub profiles: &'a Profiles<Reading>,
 }
 
 #[cube]
@@ -21,7 +19,7 @@ impl<'a> EconomyView<'a> {
     pub fn of(books: &'a Books) -> Self {
         EconomyView::<'a> {
             ledger: Ledger::new(&books.words, &books.config),
-            actors: books.actors.clone(),
+            profiles: &books.profiles,
         }
     }
 }
@@ -179,68 +177,5 @@ impl<'a> Ledger<'a> {
     pub fn produce_at_home(&mut self, control: &mut [u32], good: u32, actor: u32, amount: Ticks) {
         self.increase_good(control, GoodAccount::Inventory, good, actor, amount);
         self.increase_good(control, GoodAccount::HouseholdOutput, good, actor, amount);
-    }
-}
-
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
-pub struct ActorTable {
-    lines: Words,
-    actors: u32,
-}
-
-#[cube]
-impl ActorTable {
-    pub fn over(lines: &Words) -> ActorTable {
-        ActorTable {
-            lines: lines.clone(),
-            actors: lines.len() / comptime!(profile_layout().row_words() as u32),
-        }
-    }
-
-    fn column(&self, #[comptime] column: ColumnId, actor: u32) -> u32 {
-        let start = comptime!(profile_layout().span(column).start);
-        let value = self.lines.get(start * self.actors + actor);
-        select(actor < self.actors, value, 0u32)
-    }
-
-    pub fn kind(&self, actor: u32) -> KernelActorKind {
-        KernelActorKind::load(self.column(comptime!(profile::kind::ID), actor))
-    }
-
-    pub fn x(&self, actor: u32) -> u32 {
-        self.column(comptime!(profile::x::ID), actor)
-    }
-
-    pub fn y(&self, actor: u32) -> u32 {
-        self.column(comptime!(profile::y::ID), actor)
-    }
-
-    pub fn owner(&self, actor: u32) -> u32 {
-        self.column(comptime!(profile::owner::ID), actor)
-    }
-
-    pub fn capacity(&self, actor: u32) -> u32 {
-        self.column(comptime!(profile::capacity::ID), actor)
-    }
-
-    pub fn geographic_capacity(&self, actor: u32) -> u32 {
-        self.column(comptime!(profile::geographic_capacity::ID), actor)
-    }
-
-    pub fn expansion_draw(&self, actor: u32) -> u32 {
-        self.column(comptime!(profile::expansion_draw::ID), actor)
-    }
-
-    pub fn entrepreneurial_interest(&self, actor: u32) -> u32 {
-        self.column(comptime!(profile::entrepreneurial_interest::ID), actor)
-    }
-
-    pub fn distance(&self, a: u32, b: u32) -> u32 {
-        let ax = self.x(a);
-        let ay = self.y(a);
-        let bx = self.x(b);
-        let by = self.y(b);
-        max(ax, bx) - min(ax, bx) + max(ay, by) - min(ay, by)
     }
 }

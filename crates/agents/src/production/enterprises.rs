@@ -99,7 +99,7 @@ pub fn expand(
     let owned = economy.ledger.number(Field::InvestmentFirm, owner);
     if owned > 0 {
         let firm = owned - 1;
-        let kind = economy.actors.kind(firm);
+        let kind = economy.profiles.at(Ref::new(firm)).kind();
         let site = property::PropertySite::new(firm);
         let growth = Expansion::plan(tables, &*economy, control, firm);
         if growth.units > 0
@@ -263,7 +263,7 @@ impl FirmPolicy {
             economy.ledger.number(Field::Wage, firm),
             crate::firms::shift_minutes(&economy.ledger, firm),
         );
-        let good = economy.actors.kind(firm).bits();
+        let good = economy.profiles.at(Ref::new(firm)).kind().bits();
         let crop = farming::FarmSite::new(firm, good).is_farm(&economy.ledger);
         let payroll = select(
             crop && !farming::CropCalendar::new(config).on(day).fieldwork(good),
@@ -329,7 +329,7 @@ impl FirmPolicy {
                 demand: economy.ledger.value(Field::Demand, firm),
                 finished: economy.ledger.good_value(
                     GoodAccount::Inventory,
-                    economy.actors.kind(firm).bits(),
+                    economy.profiles.at(Ref::new(firm)).kind().bits(),
                     firm,
                 ),
                 pipeline: economy.ledger.value(Field::Pipeline, firm),
@@ -429,6 +429,7 @@ impl FirmPolicy {
     ) {
         let firm = self.firm;
         let config = economy.ledger.config;
+        let output_good = economy.profiles.at(Ref::new(firm)).kind().bits();
         let distributor = crate::firms::merchant(&economy.ledger, firm);
         if comptime!(config.home_production == HomeProduction::Available)
             || distributor
@@ -449,11 +450,10 @@ impl FirmPolicy {
             ) + config.ring;
             let replacement = times(input_cost, coverage).record(control);
             let payroll_days = select(
-                farming::FarmSite::new(firm, economy.actors.kind(firm).bits())
-                    .is_farm(&economy.ledger),
+                farming::FarmSite::new(firm, output_good).is_farm(&economy.ledger),
                 max(
                     coverage,
-                    farming::CropCalendar::new(config).paid_days(economy.actors.kind(firm).bits()),
+                    farming::CropCalendar::new(config).paid_days(output_good),
                 ),
                 coverage,
             );
@@ -487,10 +487,11 @@ impl FirmPolicy {
     pub fn construction_budget(&self, control: &mut [u32], economy: &EconomyView<'_>) -> Ticks {
         let firm = self.firm;
         let config = economy.ledger.config;
+        let kind = economy.profiles.at(Ref::new(firm)).kind();
         let cash = economy.ledger.value(Field::Cash, firm);
         let distributor = crate::firms::merchant(&economy.ledger, firm);
         let mut available = cash;
-        if !economy.actors.kind(firm).is_household()
+        if !kind.is_household()
             && (comptime!(config.home_production == HomeProduction::Available) || distributor)
         {
             let labor = crate::firms::batch_payroll(&economy.ledger, firm);
@@ -512,7 +513,7 @@ impl FirmPolicy {
                 let days = config.ring;
                 let stock = economy
                     .ledger
-                    .stock_with_transit(economy.actors.kind(firm).bits(), firm)
+                    .stock_with_transit(kind.bits(), firm)
                     .record(control);
                 let handling = CheckedTicks::ceiling_ratio(stock, 1, output).record(control);
                 let planned = minimum(forecast, capacity);
@@ -526,7 +527,7 @@ impl FirmPolicy {
             }
             available = positive(cash, payroll);
         }
-        if !economy.actors.kind(firm).is_household() {
+        if !kind.is_household() {
             available = positive(available, rent::obligation(&economy.ledger, control, firm));
         }
         available

@@ -3,17 +3,9 @@ use crate::{
     tables::{Profile, ProfileMirror},
 };
 use bad_econ_compute::Device;
-use bad_econ_core::{
-    table::{Extents, Table, TableLayout},
-    world::TableStore,
-};
+use bad_econ_core::world::TableStore;
 use bad_econ_domain::{Actor, ActorRows, Scenario, enterprise::ExpansionPolicy};
-use std::{ops::Range, sync::OnceLock};
-
-pub fn profile_layout() -> &'static TableLayout {
-    static LAYOUT: OnceLock<TableLayout> = OnceLock::new();
-    LAYOUT.get_or_init(|| Profile::schema().layout(&Extents::default()))
-}
+use std::ops::Range;
 
 #[derive(Clone, Copy)]
 pub struct ProfileSource<'a> {

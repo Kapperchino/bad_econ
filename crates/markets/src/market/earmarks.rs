@@ -19,7 +19,7 @@ pub fn stock_target(
 ) -> Ticks {
     let ledger = &economy.ledger;
     let config = ledger.config;
-    let output = economy.actors.kind(firm).bits();
+    let output = economy.profiles.at(Ref::new(firm)).kind().bits();
     if good == output {
         let forecast = maximum(ledger.value(Field::Demand, firm), ticks(1, 0));
         pricing::FirmPricing::new(firm, output).distributor_target(control, economy, forecast, day)
@@ -75,7 +75,7 @@ pub fn restocking_cost(
 ) -> u64 {
     let ledger = &economy.ledger;
     let config = ledger.config;
-    let output = economy.actors.kind(firm).bits();
+    let output = economy.profiles.at(Ref::new(firm)).kind().bits();
     let booked = ledger.number_at(pricing::cost_field(config, output, good), firm);
     let price = pricing::posted_price(economy, firm, good);
     let expected = u32::cast_from(

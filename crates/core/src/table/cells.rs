@@ -151,6 +151,12 @@ enum Version {
     Past,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Reach {
+    Bounded,
+    Assured,
+}
+
 impl Holding {
     fn standpoint(self) -> Standpoint {
         match self {
@@ -166,6 +172,13 @@ impl Holding {
             column,
             standpoint: self.standpoint(),
         });
+    }
+
+    fn reach(self) -> Reach {
+        match self {
+            Self::Viewed => Reach::Bounded,
+            Self::Claimed | Self::Row | Self::Key => Reach::Assured,
+        }
     }
 
     fn version(self, past: &TableLayout, column: ColumnId) -> Version {
@@ -215,6 +228,7 @@ pub struct Cells {
     faults: Faults,
     base: u32,
     stride: u32,
+    rows: u32,
     row: u32,
     #[cube(comptime)]
     layout: TableLayout,
@@ -238,6 +252,7 @@ impl Cells {
             faults: faults.clone(),
             base: table.base,
             stride: table.stride,
+            rows: table.rows,
             row,
             layout: comptime!(table.layout.clone()),
             holding,
@@ -255,6 +270,7 @@ impl Cells {
             faults: self.faults.clone(),
             base: self.base,
             stride: self.stride,
+            rows: self.rows,
             row,
             layout: comptime!(self.layout.clone()),
             holding,
@@ -305,11 +321,24 @@ impl Cells {
             + self.row * comptime!(span.words)
     }
 
+    fn reached(&self, at: u32, end: u32) -> u32 {
+        match comptime!(self.holding.reach()) {
+            Reach::Bounded => select(self.row < self.rows, at, end),
+            Reach::Assured => at,
+        }
+    }
+
     pub fn get<C: Column>(&self, #[comptime] column: ColumnId, key: u32) -> C {
         comptime!(self.holding.sees(Access::Read, column));
         match comptime!(self.holding.version(&self.past.layout, column)) {
-            Version::Live => C::load(&self.words, self.at(column, key)),
-            Version::Past => C::load(&self.past.words, self.past_at(column, key)),
+            Version::Live => C::load(
+                &self.words,
+                self.reached(self.at(column, key), self.words.len()),
+            ),
+            Version::Past => C::load(
+                &self.past.words,
+                self.reached(self.past_at(column, key), self.past.words.len()),
+            ),
         }
     }
 
@@ -389,5 +418,171 @@ impl CellsExpand {
 
     pub fn every<T: TableName>(unit: &Unit<'_>) -> Self {
         Self::at_place::<T>(unit, 0u32.into_expand(unit.scope), Holding::Viewed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        Ticks,
+        play::Play,
+        system, table,
+        table::{At, Extents, Key, KeyCount, Ref, Table, Vec3},
+        world::{TableStore, World},
+    };
+    use anyhow::Result;
+    use bad_econ_compute::{Device, storage::codes::Code, testing::device};
+    use bad_econ_words::word_codes;
+    use cubecl::prelude::*;
+
+    const PARCELS: usize = 5;
+    const SPARE_WORDS: usize = 16;
+
+    word_codes! {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Grade {
+            Low = 1,
+            High = 2,
+        }
+    }
+
+    pub struct Side;
+
+    impl Key for Side {
+        const COUNT: KeyCount = KeyCount::Fixed(2);
+    }
+
+    #[table]
+    pub struct Parcel {
+        count: u32,
+        weight: Ticks,
+        place: Vec3,
+        shelf: Ref<Probe>,
+        next: Option<Ref<Probe>>,
+        grade: Code<Grade>,
+        sides: Indexed<Side, u32>,
+    }
+
+    #[table]
+    pub struct Probe {
+        target: u32,
+        count: u32,
+        weight: Ticks,
+        place: Vec3,
+        shelf: u32,
+        next: u32,
+        grade: u32,
+        side: u32,
+    }
+
+    #[system(over = Probe)]
+    fn look_up(mut seeker: ProbeRow, parcels: Parcels) {
+        let seen = parcels.at(Ref::<Parcel>::new(seeker.target()));
+        let next = seen.next();
+        seeker.set_count(seen.count());
+        seeker.set_weight(seen.weight());
+        seeker.set_place(seen.place());
+        seeker.set_shelf(seen.shelf().row());
+        seeker.set_next(select(next.is_some(), next.target().row() + 1, 0u32));
+        seeker.set_grade(seen.grade().bits());
+        seeker.set_side(seen.sides(At::<Side>::new(1u32)));
+    }
+
+    #[system(over = Parcel)]
+    fn pass_along(mut item: ParcelRow, parcels: Parcels) {
+        let row = item.id().row();
+        let from = parcels.at(Ref::<Parcel>::new(select(
+            row % 2u32 == 0u32,
+            row + 1,
+            u32::MAX,
+        )));
+        item.set_count(from.count());
+        item.set_weight(from.weight());
+    }
+
+    #[derive(Debug, Default, PartialEq)]
+    struct Seen {
+        count: u32,
+        weight: u64,
+        place: Vec3,
+        shelf: u32,
+        next: u32,
+        grade: u32,
+        side: u32,
+    }
+
+    impl Seen {
+        fn held(parcels: &ParcelMirror, row: usize) -> Self {
+            Self {
+                count: parcels.count(row),
+                weight: parcels.weight(row),
+                place: parcels.place(row),
+                shelf: parcels.shelf(row),
+                next: parcels.next(row).map_or(0, |next| next + 1),
+                grade: parcels.grade(row),
+                side: parcels.sides(row, 1),
+            }
+        }
+
+        fn probed(probes: &ProbeMirror, row: usize) -> Self {
+            Self {
+                count: probes.count(row),
+                weight: probes.weight(row),
+                place: probes.place(row),
+                shelf: probes.shelf(row),
+                next: probes.next(row),
+                grade: probes.grade(row),
+                side: probes.side(row),
+            }
+        }
+
+        fn at(parcels: &ParcelMirror, row: u32) -> Self {
+            Some(row as usize)
+                .filter(|&row| row < PARCELS)
+                .map_or_else(Self::default, |row| Self::held(parcels, row))
+        }
+    }
+
+    fn parcels(device: &Device) -> TableStore {
+        let rows = Parcel::schema().layout(&Extents::default()).row_words() * PARCELS;
+        let words = (0..(rows + SPARE_WORDS) as u32)
+            .map(|word| 0x4000_0000 | (word * 7 + 1))
+            .collect::<Vec<_>>();
+        TableStore::laid_over::<Parcel>(&device.tensor(&words), PARCELS)
+    }
+
+    #[test]
+    fn a_viewed_row_outside_its_table_reads_zero_in_every_column_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let rows = PARCELS as u32;
+        let targets = [0, 3, rows - 1, rows, rows + 1, u32::MAX - 1, u32::MAX];
+        let probes =
+            TableStore::filled::<Probe, ProbeMirror, _>(&device, targets, |probes, row, target| {
+                probes.set_target(row, target);
+            });
+        let world = World::holding(&device, [parcels(&device), probes]);
+        let held = world.read::<Parcel>()?;
+        assert!((0..PARCELS).all(|row| Seen::held(&held, row) != Seen::default()));
+        Play::new(&world).run(look_up);
+        let probes = world.read::<Probe>()?;
+        targets.iter().enumerate().for_each(|(row, &target)| {
+            assert_eq!(
+                Seen::probed(&probes, row),
+                Seen::at(&held, target),
+                "row {target}"
+            );
+        });
+        Play::new(&world).run(pass_along);
+        let passed = world.read::<Parcel>()?;
+        (0..PARCELS).for_each(|row| {
+            let from = match row % 2 {
+                0 => Seen::at(&held, row as u32 + 1),
+                _ => Seen::default(),
+            };
+            assert_eq!(passed.count(row), from.count, "row {row}");
+            assert_eq!(passed.weight(row), from.weight, "row {row}");
+            assert_eq!(passed.place(row), held.place(row));
+        });
+        Ok(())
     }
 }

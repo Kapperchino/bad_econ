@@ -4,6 +4,7 @@ pub mod premises;
 pub mod rent;
 
 use crate::*;
+use bad_econ_core::table::Reading;
 use bad_econ_core::{
     schedule::Schedule,
     system,
@@ -170,7 +171,11 @@ fn consolidation_status(economy: &EconomyView<'_>, farm: u32) -> Code<Consolidat
 fn local_plots(economy: &EconomyView<'_>, household: u32) -> u64 {
     let plots = economy.ledger.number(Field::LandPlots, household);
     u64::cast_from(select(
-        economy.actors.kind(household).is_household(),
+        economy
+            .profiles
+            .at(Ref::new(household))
+            .kind()
+            .is_household(),
         plots,
         0,
     ))
@@ -187,9 +192,10 @@ struct LandNeighborhood {
 
 #[cube]
 impl LandNeighborhood {
-    fn new(actors: &ActorTable, config: &EconomyConfig, farm: u32, radius: u32) -> Self {
-        let x = actors.x(farm);
-        let y = actors.y(farm);
+    fn new(profiles: &Profiles<Reading>, config: &EconomyConfig, farm: u32, radius: u32) -> Self {
+        let place = profiles.at(Ref::new(farm)).location();
+        let x = place.x;
+        let y = place.y;
         let size = ceildiv(config.map_size, QUERY_GRID);
         let side = ceildiv(config.map_size, size);
         let lower_x = (max(x, radius) - radius) / size;
@@ -224,7 +230,8 @@ fn nearby_plots(
     group: &Group,
 ) -> u64 {
     let config = economy.ledger.config;
-    let neighborhood = LandNeighborhood::new(&economy.actors, config, farm, radius);
+    let neighborhood = LandNeighborhood::new(economy.profiles, config, farm, radius);
+    let farm_at = economy.profiles.at(Ref::new(farm)).location();
     let mut plots = u64::new(0);
     for index in 0..neighborhood.width * neighborhood.height {
         let cell = neighborhood.cell(index);
@@ -232,7 +239,7 @@ fn nearby_plots(
             let household = land.listed(member).row();
             let grant = local_plots(economy, household);
             plots += select(
-                economy.actors.distance(farm, household) <= radius,
+                farm_at.distance(&economy.profiles.at(Ref::new(household)).location()) <= radius,
                 grant,
                 u64::new(0),
             );
@@ -268,7 +275,8 @@ fn consolidate_farm(
             high = select(short, high, radius);
         }
         let radius = low;
-        let neighborhood = LandNeighborhood::new(&economy.actors, config, farm, radius);
+        let neighborhood = LandNeighborhood::new(economy.profiles, config, farm, radius);
+        let farm_at = economy.profiles.at(Ref::new(farm)).location();
         let block = ceildiv(config.actors, group.width());
         let start = group.lane() * block;
         let end = min(start + block, config.actors);
@@ -281,7 +289,7 @@ fn consolidate_farm(
             for member in first..last {
                 let household = land.listed(member).row();
                 let plots = local_plots(&*economy, household);
-                let trip = economy.actors.distance(farm, household);
+                let trip = farm_at.distance(&economy.profiles.at(Ref::new(household)).location());
                 closer += select(trip < radius, plots, u64::new(0));
                 boundary += select(trip == radius, plots, u64::new(0));
             }
@@ -302,7 +310,8 @@ fn consolidate_farm(
                     for member in first..last {
                         let household = land.listed(member).row();
                         plots += select(
-                            economy.actors.distance(farm, household) == radius,
+                            farm_at.distance(&economy.profiles.at(Ref::new(household)).location())
+                                == radius,
                             local_plots(&*economy, household),
                             u64::new(0),
                         );
@@ -321,7 +330,7 @@ fn consolidate_farm(
             for member in group.split(land.first(cell), land.past(cell)) {
                 let household = land.listed(member).row();
                 let plots = local_plots(&*economy, household);
-                let trip = economy.actors.distance(farm, household);
+                let trip = farm_at.distance(&economy.profiles.at(Ref::new(household)).location());
                 let selected =
                     plots > u64::new(0) && (trip < radius || trip == radius && household <= cutoff);
                 if selected {
@@ -353,9 +362,10 @@ fn consolidate_farm(
 }
 
 #[cube]
-fn contains(region: &RegionView, actors: &ActorTable, actor: u32) -> bool {
-    let x = actors.x(actor);
-    let y = actors.y(actor);
+fn contains(region: &RegionView, profiles: &Profiles<Reading>, actor: u32) -> bool {
+    let place = profiles.at(Ref::new(actor)).location();
+    let x = place.x;
+    let y = place.y;
     x >= region.lower_x() && y >= region.lower_y() && x < region.upper_x() && y < region.upper_y()
 }
 
@@ -383,7 +393,9 @@ fn allocate(economy: &mut EconomyView<'_>, control: &mut [u32], area: &RegionVie
         }
     }
     for actor in 0..config.actors {
-        if economy.actors.kind(actor).is_household() && contains(area, &economy.actors, actor) {
+        if economy.profiles.at(Ref::new(actor)).kind().is_household()
+            && contains(area, economy.profiles, actor)
+        {
             free = PropertySite::new(actor).allocate(&mut economy.ledger, control, free);
         }
     }
@@ -447,7 +459,7 @@ impl PropertySite {
         for region in 0..regions.count() {
             let area = regions.at(Ref::<Region>::new(region));
             selected = select(
-                current == 0 && contains(&area, &economy.actors, actor),
+                current == 0 && contains(&area, economy.profiles, actor),
                 region + 1,
                 selected,
             );
@@ -457,7 +469,7 @@ impl PropertySite {
             .set_number(Field::PropertyRegion, actor, selected);
         let usage = self.usage(&*economy);
         economy.ledger.set_code(actor, usage);
-        let kind = economy.actors.kind(actor);
+        let kind = economy.profiles.at(Ref::new(actor)).kind();
         let status = economy.ledger.code::<EnterpriseState>(actor);
         let abandoned = select(
             kind.is_household(),
@@ -482,7 +494,7 @@ impl PropertySite {
 
     fn usage(&self, economy: &EconomyView<'_>) -> Code<PropertyUse> {
         let actor = self.actor;
-        let kind = economy.actors.kind(actor);
+        let kind = economy.profiles.at(Ref::new(actor)).kind();
         let natural = comptime!(
             Good::ALL
                 .into_iter()
@@ -644,7 +656,12 @@ impl PropertySite {
 
     pub fn construct(&self, economy: &mut EconomyView<'_>, control: &mut [u32]) {
         let actor = self.actor;
-        if economy.actors.kind(actor).produces(Good::Housing) {
+        if economy
+            .profiles
+            .at(Ref::new(actor))
+            .kind()
+            .produces(Good::Housing)
+        {
             landlords::maintain(&mut economy.ledger, control, actor);
         }
         premises::maintain(economy, control, actor);
@@ -712,14 +729,15 @@ impl PropertySite {
     fn finish_construction(&self, economy: &mut EconomyView<'_>, control: &mut [u32]) {
         let actor = self.actor;
         let days = self.construction_days(&*economy);
+        let profile = economy.profiles.at(Ref::new(actor));
         let ledger = &mut economy.ledger;
         let plots = ledger.value(Field::OccupiedPlots, actor);
         let built = ledger.value(Field::ReservedPlots, actor);
-        let firm = !economy.actors.kind(actor).is_household();
+        let firm = !profile.kind().is_household();
         let workers = ledger.number(Field::WorkersPerPlot, actor);
         let developed = plus(plots, built).record(control);
         let target = times(developed, workers).record(control);
-        let capacity = economy.actors.capacity(actor);
+        let capacity = profile.capacity();
         let regional = comptime!(ledger.config.property == PropertyModel::Regional);
         let expansion = select(
             firm && regional,

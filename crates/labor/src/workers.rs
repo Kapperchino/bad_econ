@@ -190,7 +190,7 @@ pub(crate) fn canvass_workers(
 ) {
     let config = &books.config;
     let worker = id.row;
-    if books.actors.kind(worker).is_household() {
+    if books.profiles.at(Ref::new(worker)).kind().is_household() {
         let mut ledger = Ledger::new(&books.words, config);
         let visited = Hand::at(&ledger, worker);
         let grievance = visited.grievance(&ledger);
@@ -316,7 +316,7 @@ pub(crate) fn take_sides(
 ) {
     let config = &books.config;
     let worker = id.row;
-    if books.actors.kind(worker).is_household() {
+    if books.profiles.at(Ref::new(worker)).kind().is_household() {
         let mut ledger = Ledger::new(&books.words, config);
         let hand = Hand::at(&ledger, worker);
         let rules = rules.value;
@@ -365,7 +365,7 @@ pub(crate) fn mourn(
 ) {
     let config = &books.config;
     let household = id.row;
-    if books.actors.kind(household).is_household() {
+    if books.profiles.at(Ref::new(household)).kind().is_household() {
         let mut ledger = Ledger::new(&books.words, config);
         let hand = Hand::at(&ledger, household);
         let key = hand.key(config);

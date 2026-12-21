@@ -68,7 +68,7 @@ pub(super) fn age_residents(
 ) {
     HouseholdDay::new(&books, residents, residences, &policy, clock.day(), id.row).age_people(
         &mut control.words,
-        &books.actors,
+        &books.profiles,
         samples.get(),
     );
 }
@@ -83,7 +83,7 @@ pub(super) fn age_cohorts(
 ) {
     cohorts::advance(
         &mut Ledger::new(&books.words, &books.config),
-        &books.actors,
+        &books.profiles,
         &policy,
         samples.get(),
         &mut control.words,

@@ -53,7 +53,7 @@ impl ActorDay {
         let id = self.actor;
         let day = self.day;
         let config = economy.ledger.config;
-        let kind = economy.actors.kind(id);
+        let kind = economy.profiles.at(Ref::new(id)).kind();
         let previous_plan = economy.ledger.number(Field::Plan, id);
         let previous_vacancies = economy.ledger.number(Field::Slots, id);
         if !kind.is_household() {
@@ -98,7 +98,7 @@ impl ActorDay {
         let id = self.actor;
         let day = self.day;
         let config = economy.ledger.config;
-        let kind = economy.actors.kind(id);
+        let kind = economy.profiles.at(Ref::new(id)).kind();
         employment::post_wage(&mut economy.ledger, control, id);
         let mut demand = economy.ledger.value(Field::Demand, id);
         if kind.produces_staple() {
@@ -179,7 +179,7 @@ impl ActorDay {
         let id = self.actor;
         let day = self.day;
         let config = economy.ledger.config;
-        let kind = economy.actors.kind(id);
+        let kind = economy.profiles.at(Ref::new(id)).kind();
         economy.ledger.set_number(Field::CartageMinutes, id, 0);
         if kind.produces(Good::Railway) {
             let crew =
@@ -299,7 +299,7 @@ impl ActorDay {
         let id = self.actor;
         let day = self.day;
         let config = economy.ledger.config;
-        let kind = economy.actors.kind(id);
+        let kind = economy.profiles.at(Ref::new(id)).kind();
         match kind.bits() {
             ActorKind::HOUSEHOLD_WORD => {
                 let paid = home_production::PaidWork::load(&economy.ledger, control, id);
@@ -338,7 +338,7 @@ impl ActorDay {
                 );
                 if comptime!(config.economy == Economy::Industrial) {
                     for offset in 0..Good::COUNT {
-                        let interval = config.market_table.get(offset as u32);
+                        let interval = config.market.at(Ref::new(offset as u32)).value();
                         if interval > 1
                             && ((day + id).is_multiple_of(max(interval, 1))
                                 || consumption::scaled_luxury(config, offset as u32 + 1))
@@ -448,7 +448,7 @@ impl ActorDay {
         let id = self.actor;
         let day = self.day;
         let config = economy.ledger.config;
-        let kind = economy.actors.kind(id);
+        let kind = economy.profiles.at(Ref::new(id)).kind();
         if !kind.is_household() {
             let business = code_word::<RevenueSource>(RevenueSource::Rentals)
                 * u32::cast_from(kind.produces(Good::Housing))
@@ -516,7 +516,7 @@ impl ActorDay {
                 );
                 let packets = select(
                     pricing::merchant(&economy.ledger, id),
-                    min(packets, economy.actors.capacity(id)),
+                    min(packets, economy.profiles.at(Ref::new(id)).capacity()),
                     packets,
                 );
                 firm.maintain(control, &mut economy.ledger, packets);

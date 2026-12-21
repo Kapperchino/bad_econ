@@ -15,7 +15,7 @@ fn upkeep(economy: &EconomyView<'_>, firm: u32) -> Ticks {
 
 #[cube]
 fn occupies(economy: &EconomyView<'_>, firm: u32) -> bool {
-    let kind = economy.actors.kind(firm);
+    let kind = economy.profiles.at(Ref::new(firm)).kind();
     !kind.is_household() && !kind.produces(Good::Housing) && !kind.produces(Good::Railway)
 }
 

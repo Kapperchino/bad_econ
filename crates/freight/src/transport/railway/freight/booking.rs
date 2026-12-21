@@ -108,7 +108,9 @@ fn reserved_fare(
     quantity: Ticks,
 ) -> Ticks {
     let config = &books.config;
-    let fare = cartage::trip_deposit(config, good, books.actors.distance(buyer, seller));
+    let buyer_at = books.profiles.at(Ref::new(buyer)).location();
+    let trip = buyer_at.distance(&books.profiles.at(Ref::new(seller)).location());
+    let fare = cartage::trip_deposit(config, good, trip);
     minimum(
         Ledger::new(&books.words, config).value(Field::DeliveryEscrow, buyer),
         times(quantity, fare).record(control),
@@ -128,8 +130,14 @@ impl Shipment {
         let seller = booking.seller().row();
         let good = booking.good();
         let quantity = booking.quantity();
-        let request =
-            FreightRequest::new(&books.actors, config, &rail.timetable, buyer, seller, good);
+        let request = FreightRequest::new(
+            &books.profiles,
+            config,
+            &rail.timetable,
+            buyer,
+            seller,
+            good,
+        );
         Shipment {
             buyer,
             seller,
@@ -152,7 +160,8 @@ impl Shipment {
 
     fn charges(&self, books: &Books, map: &RailMap, control: &mut [u32]) -> Charges {
         let config = &books.config;
-        let distance = books.actors.distance(self.buyer, self.seller);
+        let buyer_at = books.profiles.at(Ref::new(self.buyer)).location();
+        let distance = buyer_at.distance(&books.profiles.at(Ref::new(self.seller)).location());
         let cost = self.cost(control);
         Charges {
             due: positive(cost, self.reserved),
@@ -314,7 +323,7 @@ pub(super) fn choose_carriers(
         let control = &mut control.words;
         let shipment = Shipment::of(&books, &rail, control, &bookings.at(booking.id()));
         let request = FreightRequest::new(
-            &books.actors,
+            &books.profiles,
             config,
             &rail.timetable,
             shipment.buyer,
@@ -491,7 +500,7 @@ pub(super) fn deliver_bookings(
         if !same_good {
             InputGoods::lower_cost(
                 &mut Ledger::new(&books.words, &books.config),
-                &books.actors,
+                &books.profiles,
                 booking.buyer().row(),
                 good,
                 divide(saved, max(booking.bought(), 1)),

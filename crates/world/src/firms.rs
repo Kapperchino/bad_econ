@@ -44,7 +44,7 @@ pub fn unit_building(ledger: &Ledger<'_>, firm: u32, method: u32) -> u32 {
 
 #[cube]
 fn equips(economy: &EconomyView<'_>, firm: u32) -> bool {
-    let kind = economy.actors.kind(firm);
+    let kind = economy.profiles.at(Ref::new(firm)).kind();
     !kind.is_household()
         && !kind.produces(Good::Housing)
         && !kind.produces(Good::Railway)
@@ -124,7 +124,7 @@ pub fn unit_crew(ledger: &Ledger<'_>, firm: u32) -> u32 {
 #[cube]
 pub fn installed_units(economy: &EconomyView<'_>, firm: u32) -> u32 {
     ceildiv(
-        economy.actors.capacity(firm),
+        economy.profiles.at(Ref::new(firm)).capacity(),
         unit_crew(&economy.ledger, firm),
     )
 }
@@ -309,7 +309,7 @@ pub fn shift_minutes(ledger: &Ledger<'_>, firm: u32) -> u32 {
 pub fn batches_staffed(economy: &EconomyView<'_>, firm: u32) -> u32 {
     let ledger = &economy.ledger;
     let relieved = ceildiv(
-        economy.actors.capacity(firm) * HandlingBatch::of(ledger, firm).daily,
+        economy.profiles.at(Ref::new(firm)).capacity() * HandlingBatch::of(ledger, firm).daily,
         max(ledger.number(Field::OutputTicks, firm), 1),
     );
     select(
@@ -333,7 +333,7 @@ pub fn crew_at(ledger: &Ledger<'_>, firm: u32, output: u32) -> u32 {
 #[cube]
 pub fn staffing_at(economy: &EconomyView<'_>, firm: u32, output: u32) -> u32 {
     min(
-        economy.actors.geographic_capacity(firm),
+        economy.profiles.at(Ref::new(firm)).geographic_capacity(),
         installed_units(economy, firm) * crew_at(&economy.ledger, firm, output),
     )
 }
@@ -447,8 +447,11 @@ pub fn premises_rent(economy: &EconomyView<'_>, firm: u32) -> Ticks {
 #[cube]
 pub fn storage_decilitres(config: &EconomyConfig, good: u32) -> u32 {
     config
-        .market_table
-        .get(comptime!(crate::configuration::STORAGE_TABLE_START as u32) + good - 1)
+        .market
+        .at(Ref::new(
+            comptime!(crate::configuration::STORAGE_TABLE_START as u32) + good - 1,
+        ))
+        .value()
 }
 
 #[cube]
@@ -477,7 +480,8 @@ pub fn storage_used(economy: &EconomyView<'_>, control: &mut [u32], firm: u32) -
 #[cube]
 pub fn expands(economy: &EconomyView<'_>, firm: u32) -> bool {
     let config = economy.ledger.config;
-    let kind = economy.actors.kind(firm);
+    let profile = economy.profiles.at(Ref::new(firm));
+    let kind = profile.kind();
     let industrial_goods = comptime!(
         Good::ALL
             .into_iter()
@@ -489,7 +493,7 @@ pub fn expands(economy: &EconomyView<'_>, firm: u32) -> bool {
             .ledger
             .code::<EnterpriseModel>(firm)
             .is(EnterpriseModel::Producer);
-    let workers = economy.actors.capacity(firm);
+    let workers = profile.capacity();
     let homes = times32(
         economy.ledger.number(Field::OccupiedPlots, firm),
         economy.ledger.number(Field::OutputTicks, firm),
@@ -499,7 +503,7 @@ pub fn expands(economy: &EconomyView<'_>, firm: u32) -> bool {
         capacity,
         ticks(comptime!(BusinessScale::INDUSTRIAL_CAPACITY), 0),
     );
-    let draw = economy.actors.expansion_draw(firm);
+    let draw = profile.expansion_draw();
     draw < select(
         industrial_producer || at_industrial_capacity,
         config.industrial_expansion,
@@ -566,7 +570,7 @@ impl PriceQuote {
 #[cube]
 pub fn daily_handling_capacity(economy: &EconomyView<'_>, firm: u32) -> Ticks {
     times32(
-        economy.actors.capacity(firm),
+        economy.profiles.at(Ref::new(firm)).capacity(),
         HandlingBatch::of(&economy.ledger, firm).daily,
     )
 }
@@ -574,7 +578,7 @@ pub fn daily_handling_capacity(economy: &EconomyView<'_>, firm: u32) -> Ticks {
 #[cube]
 pub fn handling_demand(economy: &EconomyView<'_>, control: &mut [u32], firm: u32) -> Ticks {
     let ledger = &economy.ledger;
-    let primary = economy.actors.kind(firm).bits();
+    let primary = economy.profiles.at(Ref::new(firm)).kind().bits();
     let stock = ledger.good_value(GoodAccount::Inventory, primary, firm);
     let demand = maximum(ledger.value(Field::Demand, firm), ticks(1, 0));
     let mut total = minimum(stock, demand);

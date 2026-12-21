@@ -12,6 +12,7 @@ pub mod kinds;
 pub mod labor;
 pub mod layout;
 pub mod legislation;
+pub mod location;
 pub mod parameters;
 pub mod policy;
 pub mod prelude;

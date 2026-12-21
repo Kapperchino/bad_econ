@@ -1,9 +1,9 @@
-use crate::host::TransitUnderflow;
+use crate::{host::TransitUnderflow, kinds::KernelActorKind, location::Location};
 use bad_econ_core::{
     Ticks,
     policy::{Conserved, Daily, Quantity, Reset},
     table,
-    table::{ColumnId, ColumnMarker, Extents, Key, KeyCount, Ref, Table, TableName},
+    table::{ColumnId, ColumnMarker, Extents, Key, KeyCount, Reads, Ref, Table, TableName},
 };
 use bad_econ_domain::{
     BASE_FIELDS, Field, Good, GoodAccount, LayoutColumn, RetailAccount, RetailHistory, StateLayout,
@@ -85,7 +85,7 @@ impl TableName for Nation {
 pub struct Profile {
     x: u32,
     y: u32,
-    kind: u32,
+    kind: KernelActorKind,
     owner: Ref<Actor>,
     capacity: u32,
     geographic_capacity: u32,
@@ -93,6 +93,16 @@ pub struct Profile {
     expansion_draw: u32,
     trade_cell: Option<Ref<TradeCell>>,
     land_cell: Ref<LandCell>,
+}
+
+#[cube]
+impl<A: 'static> ProfileView<A> {
+    pub fn location(&self) -> Location
+    where
+        A: Reads<profile::x> + Reads<profile::y>,
+    {
+        Location::new(self.x(), self.y())
+    }
 }
 
 #[table]

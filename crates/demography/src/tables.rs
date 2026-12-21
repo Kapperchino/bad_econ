@@ -1,6 +1,7 @@
 use super::kernels::{OccupationalExposure, probability_draw};
 use super::{DemographyParameters, LIVING, NO_WORKER, PERSON_DRAWS, PopulationModel};
 use bad_econ_compute::storage::words::*;
+use bad_econ_core::table::Reading;
 use bad_econ_core::{
     bundle,
     lookup::{Lookup, Numbers},
@@ -9,7 +10,8 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{Field, Good};
 use bad_econ_world::{
-    state::{ActorTable, Ledger},
+    state::Ledger,
+    tables::Profiles,
     tables::{Actor, Residence, Residences},
 };
 use cubecl::prelude::*;
@@ -160,7 +162,7 @@ impl PolicyTables {
     pub fn workplace_risk(
         &self,
         ledger: &Ledger<'_>,
-        actors: &ActorTable,
+        profiles: &Profiles<Reading>,
         firm: u32,
         minutes: u32,
         fatigue: u32,
@@ -173,7 +175,7 @@ impl PolicyTables {
             method: ledger.number(Field::ActiveMethod, firm),
         }
         .risk(
-            self.occupational(actors.kind(firm).bits() - 1),
+            self.occupational(profiles.at(Ref::new(firm)).kind().bits() - 1),
             self.parameters.reference_minutes,
         )
     }

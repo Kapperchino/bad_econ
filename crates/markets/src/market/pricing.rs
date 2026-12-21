@@ -108,8 +108,11 @@ impl MerchantCoverage {
             min(
                 reserve,
                 config
-                    .market_table
-                    .get(comptime!(configuration::HARVEST_CALENDAR_START as u32) + date),
+                    .market
+                    .at(Ref::new(
+                        comptime!(configuration::HARVEST_CALENDAR_START as u32) + date,
+                    ))
+                    .value(),
             )
         } else {
             0u32
@@ -452,7 +455,7 @@ pub fn offer_price(
     } else {
         eligibility::offers(tables, economy, seller, good)
     };
-    let available = (economy.actors.kind(seller).bits() == good
+    let available = (economy.profiles.at(Ref::new(seller)).kind().bits() == good
         || merchant(&economy.ledger, seller))
         && status.before(EnterpriseState::Liquidating)
         && offered;
@@ -465,7 +468,8 @@ pub fn offer_price(
 
 #[cube]
 pub(crate) fn posted_price(economy: &EconomyView<'_>, seller: u32, good: u32) -> u32 {
-    let terms = eligibility::TradeFields::new(&economy.actors, economy.ledger.config, seller, good);
+    let terms =
+        eligibility::TradeFields::new(economy.profiles, economy.ledger.config, seller, good);
     economy.ledger.number_at(terms.price, seller)
 }
 
@@ -530,7 +534,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
         input: u32,
     ) -> u32 {
         let ledger = &economy.ledger;
-        let output = economy.actors.kind(buyer).bits();
+        let output = economy.profiles.at(Ref::new(buyer)).kind().bits();
         let good = match input {
             0 | 1 => ledger.number_at(
                 LedgerField::member(economy.ledger.config, Field::FirstInput, input),
@@ -593,8 +597,10 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
         let shops = self.shops;
         let config = economy.ledger.config;
         let grid = SpatialGrid::trading(config);
-        let columns = NearbyCells::around(economy.actors.x(buyer), config);
-        let rows = NearbyCells::around(economy.actors.y(buyer), config);
+        let profile = economy.profiles.at(Ref::new(buyer));
+        let buyer_at = profile.location();
+        let columns = NearbyCells::around(buyer_at.x, config);
+        let rows = NearbyCells::around(buyer_at.y, config);
         let mut quote = 0u32;
         let mut best = ticks(u32::MAX, u32::MAX);
         let mut order = max_word();
@@ -616,7 +622,8 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                         QuoteSource::FromLedger => offer_price(tables, economy, seller, good),
                     };
                     if price > 0 && seller != buyer {
-                        let trip = economy.actors.distance(buyer, seller);
+                        let trip =
+                            buyer_at.distance(&economy.profiles.at(Ref::new(seller)).location());
                         let construction = good == good_word(Good::Construction);
                         if trip <= config.search_radius
                             && eligibility::counterparty(
@@ -629,7 +636,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                                 trip,
                             )
                         {
-                            let shelf_price = economy.actors.kind(buyer).is_household();
+                            let shelf_price = profile.kind().is_household();
                             let mut days = 0u32;
                             let mut delivered = price;
                             if !construction && !shelf_price {

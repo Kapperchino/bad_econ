@@ -58,12 +58,9 @@ pub fn consign_deals(
     let deals = deals.trades();
     let deal = deals.trade(id.row);
     let good = terms.value.traded_good();
-    let delivery = routing::Delivery::new(
-        deal.claim,
-        deal.offer,
-        books.actors.distance(deal.claim, deal.offer),
-        good,
-    );
+    let claim_at = books.profiles.at(Ref::new(deal.claim)).location();
+    let trip = claim_at.distance(&books.profiles.at(Ref::new(deal.offer)).location());
+    let delivery = routing::Delivery::new(deal.claim, deal.offer, trip, good);
     if routing::route(&books.config, &timetables, &delivery).networked() {
         shipped.list(Consignment {
             buyer: deal.claim,

@@ -1,7 +1,6 @@
 use crate::{
     configuration::{EconomyConfig, EconomyTerms},
-    state::ActorTable,
-    tables::{Actor, MarketTerm, Profile},
+    tables::{Actor, MarketTerms, Profiles},
 };
 use bad_econ_compute::storage::{
     flags::{FAULT_KINDS, FAULT_WORD, FaultFlags, KernelFaults},
@@ -9,6 +8,7 @@ use bad_econ_compute::storage::{
 };
 use bad_econ_compute::system::{AccessScope, CONFIG_LABEL, ResourceTouch, Sharing, View};
 pub use bad_econ_core::fault::FaultWords as Control;
+use bad_econ_core::table::Reading;
 use bad_econ_core::{
     fault::{
         ArithmeticOverflow, ArithmeticUnderflow, DanglingReference, Fault, FaultId, FaultKinds,
@@ -80,7 +80,7 @@ pub fn raise(faults: &mut Faults, raised: KernelFaults) {
 #[derive(CubeType)]
 pub struct Books {
     pub words: Words,
-    pub actors: ActorTable,
+    pub profiles: Profiles<Reading>,
     pub config: EconomyConfig,
 }
 
@@ -99,7 +99,20 @@ impl SystemParam for Books {
     const VIEW: View = View::Raw;
 
     fn tables() -> Vec<&'static str> {
-        vec![Actor::NAME, Profile::NAME, MarketTerm::NAME]
+        [
+            vec![Actor::NAME],
+            <Profiles<Reading> as SystemParam>::tables(),
+            <MarketTerms<Reading> as SystemParam>::tables(),
+        ]
+        .concat()
+    }
+
+    fn opened() -> Vec<&'static str> {
+        [
+            <Profiles<Reading> as SystemParam>::opened(),
+            <MarketTerms<Reading> as SystemParam>::opened(),
+        ]
+        .concat()
     }
 
     fn loose(scope: &dyn Fn(View) -> AccessScope) -> Vec<&'static str> {
@@ -112,13 +125,12 @@ impl SystemParam for Books {
 
     fn fetch(unit: &Unit<'_>) -> BooksExpand {
         let arguments = unit.arguments;
-        let words = |table| arguments.read::<Words>(table);
         BooksExpand {
-            words: words(Actor::NAME).clone_unchecked(),
-            actors: ActorTable::__expand_over(unit.scope, &words(Profile::NAME)),
+            words: arguments.read::<Words>(Actor::NAME).clone_unchecked(),
+            profiles: <Profiles<Reading> as SystemParam>::fetch(unit),
             config: EconomyConfig::__expand_new(
                 unit.scope,
-                &words(MarketTerm::NAME),
+                <MarketTerms<Reading> as SystemParam>::fetch(unit),
                 arguments
                     .read::<EconomyTerms>(CONFIG_LABEL)
                     .clone_unchecked(),

@@ -154,7 +154,7 @@ pub fn offer_crew_jobs(
         Modes::crews(&*economy, networks, firm),
         comptime!(MAXIMUM_CREW_CAPACITY),
     );
-    let limit = economy.actors.capacity(firm);
+    let limit = economy.profiles.at(Ref::new(firm)).capacity();
     let day = Workday::of(&economy.ledger, firm);
     let requested = day.workers_for(ticks(crews, 0));
     let budget = ShiftBudget::new(&economy.ledger, control, firm);

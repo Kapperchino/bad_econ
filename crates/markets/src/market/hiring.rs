@@ -127,9 +127,10 @@ fn list_seekers(
     let worker = id.row;
     let economy = EconomyView::of(&books);
     if seeks_work(&economy, &mut control.words, &terms.value, worker) {
+        let place = books.profiles.at(Ref::new(worker)).location();
         seekers.list(Want {
             owner: worker,
-            home: towns.of(&books.actors, worker),
+            home: towns.of(place),
             node: 0u32,
             rank: mix(worker ^ mix(terms.value.settlement_rotation))
                 >> comptime!(u32::BITS - LOTTERY_BITS),
@@ -140,8 +141,8 @@ fn list_seekers(
                     / comptime!(USUAL_SHIFT_MINUTES),
                 1,
             ),
-            x: books.actors.x(worker),
-            y: books.actors.y(worker),
+            x: place.x,
+            y: place.y,
             amount: ticks(team(&economy.ledger, worker), 0),
             budget: ticks(0u32, comptime!(u32::MAX / 2)),
         });
@@ -176,17 +177,18 @@ fn list_vacancies(
     if slots > 0 && recruits(&ledger, firm) {
         let pay = min(advertised_pay(&ledger, firm), comptime!(HIGHEST_PAY));
         let asked = comptime!(HIGHEST_PAY) - pay;
+        let place = books.profiles.at(Ref::new(firm)).location();
         vacancies.list(Supply {
             owner: id.row,
             kind: gate(&ledger, firm),
-            home: towns.of(&books.actors, firm),
+            home: towns.of(place),
             node: 0u32,
             rank: asked << comptime!(TURN_BITS)
                 | mix(firm ^ mix(terms.value.settlement_rotation))
                     >> comptime!(u32::BITS - TURN_BITS),
             price: asked,
-            x: books.actors.x(firm),
-            y: books.actors.y(firm),
+            x: place.x,
+            y: place.y,
             amount: ticks(slots, 0),
         });
     }

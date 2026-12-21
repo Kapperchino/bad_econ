@@ -132,7 +132,7 @@ pub(crate) mod tests {
     fn grain_path(books: &Books, rail: &Rail, seller: u32, carrier: u32) -> FreightRoute {
         let timetable = &rail.timetable;
         let request = FreightRequest::new(
-            &books.actors,
+            &books.profiles,
             &books.config,
             timetable,
             0,

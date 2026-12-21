@@ -18,8 +18,8 @@ pub(super) fn count_households(
 ) {
     let household = household.row;
     let config = &books.config;
-    let EconomyView { ledger, actors } = EconomyView::of(&books);
-    if actors.kind(household).is_household() {
+    let EconomyView { ledger, profiles } = EconomyView::of(&books);
+    if profiles.at(Ref::new(household)).kind().is_household() {
         let living = select(
             comptime!(config.household_members == HouseholdMembers::Multiple),
             ledger.number(Field::LivingMembers, household),
@@ -31,7 +31,7 @@ pub(super) fn count_households(
             ticks(living, 0),
         );
         if shortage > 0 {
-            let region = observation::histogram_region(&actors, config, household);
+            let region = observation::histogram_region(profiles, config, household);
             bins.give(
                 Ref::<HistogramBin>::new(comptime!(HistogramLayout::REGION_BINS) + region),
                 ticks(shortage, 0),

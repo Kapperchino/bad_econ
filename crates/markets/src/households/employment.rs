@@ -1,6 +1,7 @@
 pub use crate::households::{WorkerDay, team};
 use crate::{settlement::labor::Application, *};
 use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::table::Reading;
 use bad_econ_core::table::Ref;
 use bad_econ_domain::{
     Economy, HiringTerm, codes::word_codes, enterprise::EnterpriseModel, labor::UnionStanding,
@@ -52,7 +53,7 @@ impl StandingJob {
         if self.active && economy.ledger.number(Field::Plan, firm) == 0 {
             let budget = ShiftBudget::new(&economy.ledger, control, firm);
             let seasonal = config.home.seasonal()
-                && farming::FarmSite::new(firm, economy.actors.kind(firm).bits())
+                && farming::FarmSite::new(firm, economy.profiles.at(Ref::new(firm)).kind().bits())
                     .is_farm(&economy.ledger);
             let funded = Code::<OutsideWork>::select(
                 seasonal,
@@ -77,7 +78,8 @@ pub(crate) struct LaborOffer {
 #[cube]
 impl LaborOffer {
     pub fn new(economy: &EconomyView<'_>, control: &mut [u32], worker: u32, firm: u32) -> Self {
-        let trip = economy.actors.distance(worker, firm);
+        let worker_at = economy.profiles.at(Ref::new(worker)).location();
+        let trip = worker_at.distance(&economy.profiles.at(Ref::new(firm)).location());
         let mut offer = LaborOffer {
             eligible: false,
             wage: 0,
@@ -107,7 +109,7 @@ impl LaborOffer {
         let mut eligible = true;
         let mut wage = economy.ledger.number(Field::Wage, firm);
         if comptime!(config.bargaining.wages == WageSetting::Bargained) {
-            let members = payroll_members(&economy.actors, config, id);
+            let members = payroll_members(economy.profiles, config, id);
             let negotiation = negotiate(
                 NegotiationRequest {
                     prior_gross: divide(economy.ledger.value(Field::GrossIncome, id), members),
@@ -206,7 +208,7 @@ pub(crate) fn standing_employer(economy: &EconomyView<'_>, worker: u32) -> u32 {
 
 #[cube]
 fn available_worker(economy: &EconomyView<'_>, actor: u32) -> bool {
-    economy.actors.kind(actor).is_household()
+    economy.profiles.at(Ref::new(actor)).kind().is_household()
         && economy.ledger.number(Field::Employed, actor) == 0
         && economy.ledger.number(Field::Time, actor) > 0
         && !blacklisted(&economy.ledger, actor)
@@ -250,7 +252,12 @@ fn struck(ledger: &Ledger<'_>, firm: u32) -> bool {
 fn rest_workers(economy: &mut EconomyView<'_>, actor: u32, employer: u32) {
     let crew = team(&economy.ledger, actor);
     let hired = economy.ledger.number(Field::Employed, actor);
-    let trip = economy.actors.distance(actor, max(employer, 1) - 1);
+    let actor_at = economy.profiles.at(Ref::new(actor)).location();
+    let workplace_at = economy
+        .profiles
+        .at(Ref::new(max(employer, 1) - 1))
+        .location();
+    let trip = actor_at.distance(&workplace_at);
     let shift = economy.ledger.number(Field::Hours, actor) / max(hired, 1);
     let commute = ceildiv(trip, economy.ledger.config.commute_speed) * COMMUTE_LEGS;
     let day = WorkerDay {
@@ -277,7 +284,7 @@ pub fn finish_day(economy: &mut EconomyView<'_>, control: &mut [u32], actor: u32
     let mut days = select(continuing, job.days, 0);
     if employer > 0 && !continuing {
         let firm = employer - 1;
-        let good = economy.actors.kind(firm).bits();
+        let good = economy.profiles.at(Ref::new(firm)).kind().bits();
         let producer = economy
             .ledger
             .code::<EnterpriseModel>(firm)
@@ -317,9 +324,13 @@ pub fn finish_day(economy: &mut EconomyView<'_>, control: &mut [u32], actor: u32
 }
 
 #[cube]
-pub(crate) fn payroll_members(actors: &ActorTable, config: &EconomyConfig, actor: u32) -> u32 {
+pub(crate) fn payroll_members(
+    profiles: &Profiles<Reading>,
+    config: &EconomyConfig,
+    actor: u32,
+) -> u32 {
     match comptime!(config.household_members) {
-        HouseholdMembers::Multiple => max(actors.capacity(actor), 1),
+        HouseholdMembers::Multiple => max(profiles.at(Ref::new(actor)).capacity(), 1),
         HouseholdMembers::Single => u32::new(1),
     }
 }

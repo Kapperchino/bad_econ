@@ -398,7 +398,13 @@ pub fn demand(economy: &EconomyView<'_>, tracks: &Tracks, firm: u32, good: u32) 
     let requested_material = good == good_word(Good::Coal)
         || good == good_word(Good::Steel)
         || good == good_word(Good::Locomotives);
-    if requested_material && economy.actors.kind(firm).produces(Good::Railway) {
+    if requested_material
+        && economy
+            .profiles
+            .at(Ref::new(firm))
+            .kind()
+            .produces(Good::Railway)
+    {
         for carrier in 0..tracks.carriers.count() {
             if tracks.firm(carrier) == firm {
                 let built = economy.ledger.number(Field::RailBuilt, firm);

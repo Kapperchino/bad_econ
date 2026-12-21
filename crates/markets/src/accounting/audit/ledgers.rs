@@ -51,7 +51,7 @@ fn check_payroll(economy: &EconomyView<'_>, actor: u32, control: &mut [u32]) {
     let config = ledger.config;
     let accrued = PayrollAccrual::new(
         ledger.value(Field::GrossIncome, actor),
-        employment::payroll_members(&economy.actors, config, actor),
+        employment::payroll_members(economy.profiles, config, actor),
         config,
         control,
     );

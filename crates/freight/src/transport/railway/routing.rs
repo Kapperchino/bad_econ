@@ -1,4 +1,5 @@
 use super::{rail_network::RailMap, *};
+use bad_econ_core::table::Reading;
 use bad_econ_core::table::Ref;
 use bad_econ_domain::codes::word_codes;
 use bad_econ_world::transport::rail::{
@@ -59,14 +60,15 @@ pub struct FreightRequest {
 #[cube]
 impl FreightRequest {
     pub fn new(
-        actors: &ActorTable,
+        profiles: &Profiles<Reading>,
         config: &EconomyConfig,
         timetable: &Timetable,
         buyer: u32,
         seller: u32,
         good: u32,
     ) -> Self {
-        let trip = actors.distance(buyer, seller);
+        let buyer_at = profiles.at(Ref::new(buyer)).location();
+        let trip = buyer_at.distance(&profiles.at(Ref::new(seller)).location());
         let mut origin = 0u32;
         let mut destination = 0u32;
         let mut access_days = 0u32;
@@ -362,11 +364,15 @@ impl RouteWalk {
 
 #[cube]
 impl FreightRoute {
-    pub fn by_road(actors: &ActorTable, config: &EconomyConfig, buyer: u32, seller: u32) -> Self {
-        FreightRoute::road(travel_days(
-            actors.distance(buyer, seller),
-            config.shipment_speed,
-        ))
+    pub fn by_road(
+        profiles: &Profiles<Reading>,
+        config: &EconomyConfig,
+        buyer: u32,
+        seller: u32,
+    ) -> Self {
+        let buyer_at = profiles.at(Ref::new(buyer)).location();
+        let trip = buyer_at.distance(&profiles.at(Ref::new(seller)).location());
+        FreightRoute::road(travel_days(trip, config.shipment_speed))
     }
 
     pub fn traverse(&self, map: &RailMap) -> RouteTraversal {

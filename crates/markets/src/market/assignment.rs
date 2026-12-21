@@ -7,6 +7,7 @@ use super::{
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
 use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::table::Reading;
 use bad_econ_core::{
     list::{List, Listing},
     operator::{
@@ -132,13 +133,13 @@ impl SellerKind {
 #[cube]
 fn seller_kind(economy: &EconomyView<'_>, seller: u32) -> u32 {
     let mut kind = Code::<SellerKind>::of(SellerKind::Factory);
-    if economy.actors.kind(seller).is_household() {
+    if economy.profiles.at(Ref::new(seller)).kind().is_household() {
         kind.set(SellerKind::Home);
     } else if pricing::distributor(&economy.ledger, seller) {
         kind.set(SellerKind::Dealer);
     } else if pricing::merchant(&economy.ledger, seller) {
         kind.set(SellerKind::Store);
-    } else if production::outlets::sells_direct(&economy.ledger, &economy.actors, seller) {
+    } else if production::outlets::sells_direct(&economy.ledger, economy.profiles, seller) {
         kind.set(SellerKind::Direct);
     }
     kind.bits()
@@ -235,7 +236,7 @@ fn permitted(economy: &EconomyView<'_>, buyer: u32, good: u32) -> u32 {
     match comptime!(config.store_network) {
         StoreNetwork::Separate => {
             let large = pricing::shop(&economy.ledger, buyer)
-                && economy.actors.capacity(buyer)
+                && economy.profiles.at(Ref::new(buyer)).capacity()
                     >= comptime!(EnterpriseModel::FACTORY_PURCHASE_CAPACITY);
             let restocking = select(
                 grain,
@@ -254,7 +255,8 @@ fn permitted(economy: &EconomyView<'_>, buyer: u32, good: u32) -> u32 {
                 HomeProduction::Unavailable => SellerKind::EVERYONE,
                 HomeProduction::Available => SellerKind::FIRMS,
             });
-            let milling = economy.actors.kind(buyer).bits() == good_word(Good::Flour);
+            let milling =
+                economy.profiles.at(Ref::new(buyer)).kind().bits() == good_word(Good::Flour);
             let grain_sellers = select(
                 milling,
                 comptime!(SellerKind::OUTLETS),
@@ -275,7 +277,7 @@ fn processing_limit(
 ) -> u32 {
     let ledger = &economy.ledger;
     let config = ledger.config;
-    let output = economy.actors.kind(buyer).bits();
+    let output = economy.profiles.at(Ref::new(buyer)).kind().bits();
     let processor = output == good_word(Good::Flour) || output == good_word(Good::Bread);
     let mut limit = u32::new(comptime!(LIMITLESS as i64));
     if comptime!(config.economy == Economy::Industrial)
@@ -487,13 +489,13 @@ fn circle(actor: u32, parameters: &EconomyParameters) -> u32 {
 fn home(
     pitch: &Pitch,
     towns: &HomeTowns,
-    actors: &ActorTable,
+    profiles: &Profiles<Reading>,
     parameters: &EconomyParameters,
     actor: u32,
     regular: u32,
 ) -> u32 {
     match comptime!(pitch.homes) {
-        Homes::Towns => towns.of(actors, actor),
+        Homes::Towns => towns.of(profiles.at(Ref::new(actor)).location()),
         Homes::Circles => circle(regular, parameters),
     }
 }
@@ -523,16 +525,24 @@ fn list_buyers(
         );
         let shop = economy.ledger.number(Field::BreadShop, buyer);
         let regular = select(shop > 0, shop - 1, buyer);
+        let place = books.profiles.at(Ref::new(buyer)).location();
         wants.list(Want {
             owner: row,
-            home: home(&pitch, &towns, &books.actors, &terms.value, buyer, regular),
+            home: home(
+                &pitch,
+                &towns,
+                &books.profiles,
+                &terms.value,
+                buyer,
+                regular,
+            ),
             node: 0u32,
             rank: buying.keenness << comptime!(TURN_BITS) | place_in_line(buyer, &terms.value),
             access: buying.access,
             limit: buying.limit,
             rate: buying.rate,
-            x: books.actors.x(buyer),
-            y: books.actors.y(buyer),
+            x: place.x,
+            y: place.y,
             amount: ticks(whole(budget.wanted(errand)), 0),
             budget: opening_budget(&stall, &budget),
         });
@@ -550,7 +560,13 @@ struct Shop {
 
 #[cube]
 impl Shop {
-    fn offer(&self, actors: &ActorTable, parameters: &EconomyParameters, amount: Ticks) -> Supply {
+    fn offer(
+        &self,
+        profiles: &Profiles<Reading>,
+        parameters: &EconomyParameters,
+        amount: Ticks,
+    ) -> Supply {
+        let place = profiles.at(Ref::new(self.seller)).location();
         Supply {
             owner: self.row,
             kind: self.kind,
@@ -560,8 +576,8 @@ impl Shop {
                 | self.kind << comptime!(TURN_BITS - KIND_BITS)
                 | place_in_line(self.seller, parameters) >> comptime!(KIND_BITS),
             price: self.quote,
-            x: actors.x(self.seller),
-            y: actors.y(self.seller),
+            x: place.x,
+            y: place.y,
             amount: ticks(whole(amount), 0),
         }
     }
@@ -598,10 +614,17 @@ fn list_shops(
                 row: id.row,
                 seller,
                 kind,
-                home: home(&pitch, &towns, &books.actors, &terms.value, seller, seller),
+                home: home(
+                    &pitch,
+                    &towns,
+                    &books.profiles,
+                    &terms.value,
+                    seller,
+                    seller,
+                ),
                 quote: stock.quote,
             };
-            shelves.list(shop.offer(&books.actors, &terms.value, stock.available));
+            shelves.list(shop.offer(&books.profiles, &terms.value, stock.available));
             let opening = handling::opening(
                 &economy,
                 seller,
@@ -612,7 +635,7 @@ fn list_shops(
                 comptime!(pitch.start),
             );
             if stock.offered && !equal(minimum(opening.stock, opening.capacity), zero()) {
-                counters.list(shop.offer(&books.actors, &terms.value, opening.offered));
+                counters.list(shop.offer(&books.profiles, &terms.value, opening.offered));
                 room.value.open(id.row, &opening);
             }
         }
