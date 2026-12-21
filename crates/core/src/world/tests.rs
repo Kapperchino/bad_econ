@@ -14,9 +14,7 @@ use crate::{
     schedule::{Cadence, ConflictRule, HostStage, Schedule, Series, StageAccess, tiled},
     stream::{Counts, Emit, FieldSpan, Granted, Records, StreamStore},
     system,
-    system::{
-        Clock, Config, Constant, Draw, Group, Purpose, Res, ResMut, Resource, System, Transient,
-    },
+    system::{Clock, Config, Constant, Draw, Group, Purpose, Res, ResMut, Resource, System},
     table,
     table::{At, ColumnMarker, Extents, Key, KeyCount, Link, Ref, Table, TableName, Unique},
     tally::{Columns, Enter, Fill, Post, PostEach, Roll as Rolled, Shares, Sheet, Sums, Tally},
@@ -1948,14 +1946,10 @@ fn a_table_filled_by_columns_holds_what_its_rows_would_on_gpu() -> Result<()> {
             shoppers.set_shop(row, visited(shopper));
         },
     );
-    let by_columns = TableStore::vacant::<Shopper>(&device).rewritten::<ShopperMirror>(
-        &device,
-        SHOPPERS,
-        |shoppers| {
-            shoppers.fill_spent((0..SHOPPERS).map(spent));
-            shoppers.fill_shop((0..SHOPPERS).map(visited));
-        },
-    );
+    let by_columns = TableStore::written::<Shopper, ShopperMirror>(&device, SHOPPERS, |shoppers| {
+        shoppers.fill_spent((0..SHOPPERS).map(spent));
+        shoppers.fill_shop((0..SHOPPERS).map(visited));
+    });
     assert_eq!(by_columns.download(&device)?, by_rows.download(&device)?);
     let shoppers = ShopperMirror::from(by_columns.download(&device)?);
     (0..SHOPPERS).for_each(|row| {
@@ -2016,104 +2010,6 @@ fn a_group_folds_by_an_operation_each_row_chooses_on_gpu() -> Result<()> {
         assert_eq!(firms.stock(firm), expected);
         assert_eq!(firms.price(firm), FaultFlags::ARITHMETIC_OVERFLOW.bits(),);
     });
-    Ok(())
-}
-
-macro_rules! ledgers {
-    ($($ledger:ident => $name:literal, $write:ident, $read:ident;)+) => {
-        $(
-            #[derive(CubeType, CubeLaunch)]
-            struct $ledger {
-                words: Words,
-            }
-
-            impl Resource for $ledger {
-                const NAME: &'static str = $name;
-            }
-
-            impl Transient for $ledger {
-                fn bind(buffer: &burn_wgpu::CubeTensor) -> Self::RuntimeArg {
-                    Self::RuntimeArg {
-                        words: buffer.buffer_arg(),
-                    }
-                }
-            }
-
-            #[system(over = Household)]
-            #[access(reads(staff))]
-            fn $write(row: HouseholdRow, mut ledger: ResMut<$ledger>) {
-                ledger.value.words.set(row.id().row(), row.staff() + 1);
-            }
-
-            #[system(over = Household)]
-            #[access(writes(staff))]
-            fn $read(mut row: HouseholdRow, ledger: Res<$ledger>) {
-                let held = ledger.get().words.get(row.id().row());
-                row.set_staff(held * 2);
-            }
-        )+
-    };
-}
-
-ledgers! {
-    Morning => "morning", write_morning, read_morning;
-    Noon => "noon", write_noon, read_noon;
-    Night => "night", write_night, read_night;
-}
-
-fn sized(world: &World) -> usize {
-    world.table("Household").rows
-}
-
-#[test]
-fn transient_resources_share_memory_once_they_are_dead_on_gpu() -> Result<()> {
-    let mut world = scheduled(|world| {
-        world
-            .schedule()
-            .resolve_conflicts(ConflictRule::Registration)
-            .transient::<Morning>(sized)
-            .transient::<Noon>(sized)
-            .transient::<Night>(sized)
-            .stage("recount", recount)
-            .stage("write_morning", write_morning)
-            .stage("read_morning", read_morning)
-            .stage("write_noon", write_noon)
-            .stage("read_noon", read_noon)
-            .stage("write_night", write_night)
-            .stage("read_night", read_night);
-    })?;
-    let buffers = world.schedule().map(|schedule| schedule.scratch_buffers());
-    assert_eq!(buffers, Some(2));
-    world.open()?;
-    for _ in 0..2 {
-        world.advance()?;
-        let households = world.download::<Household, HouseholdMirror>()?;
-        assert!((0..HOUSEHOLDS).all(|row| households.staff(row) == 14));
-    }
-    let unwritten = refusal(scheduled(|world| {
-        world
-            .schedule()
-            .transient::<Morning>(sized)
-            .stage("read_morning", read_morning);
-    }));
-    assert_eq!(
-        unwritten,
-        "step 1 of the day reads the transient morning before anything writes it"
-    );
-    let stranded = refusal(scheduled(|world| {
-        world
-            .schedule()
-            .resolve_conflicts(ConflictRule::Registration)
-            .transient::<Morning>(sized)
-            .stage("recount", recount)
-            .stage("write_morning", write_morning)
-            .every(Cadence::EveryDays(2))
-            .stage("read_morning", read_morning);
-    }));
-    assert_eq!(
-        stranded,
-        "step 3 of the day uses the transient morning on days its writer may not run"
-    );
     Ok(())
 }
 
@@ -2213,8 +2109,11 @@ struct Shelves {
 }
 
 impl SystemParam for Shelves {
-    const TABLES: &'static [&'static str] = &[Firm::NAME];
     const VIEW: View = View::Raw;
+
+    fn tables() -> Vec<&'static str> {
+        vec![Firm::NAME]
+    }
 
     fn fetch(unit: &Unit<'_>) -> ShelvesExpand {
         ShelvesExpand {

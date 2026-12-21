@@ -33,25 +33,23 @@ impl StandIns {
 
 pub struct Exposure {
     stand_ins: StandIns,
-    opened: &'static [&'static str],
-    loose: &'static [&'static str],
+    opened: Vec<&'static str>,
+    loose: Vec<&'static str>,
     untraced: AccessScope,
 }
 
 impl Exposure {
     pub fn of<P: SystemParam>(grasp: Grasp) -> Self {
-        let opened = match P::VIEW {
-            View::Typed | View::Own => P::TABLES,
-            View::Raw => &[],
-        };
+        let untraced = |view: View| view.untraced(grasp);
+        let opened = P::opened();
         Self {
             stand_ins: P::stand_ins(),
-            opened,
-            loose: P::VIEW.untraced(grasp).loose(P::LOOSE),
-            untraced: match opened {
-                [] => AccessScope::Listed,
-                _ => P::VIEW.untraced(grasp),
+            loose: P::loose(&untraced),
+            untraced: match opened.is_empty() {
+                true => AccessScope::Listed,
+                false => P::scope(&untraced),
             },
+            opened,
         }
     }
 }

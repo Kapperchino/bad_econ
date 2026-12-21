@@ -141,20 +141,42 @@ pub(crate) struct MigrationRegistry {
 }
 impl MigrationRegistry {
     pub fn new(state: &State) -> Self {
+        Self::of(state.actors.len(), |field, actor| state.get(field, actor))
+    }
+
+    pub fn read(world: &World) -> Result<Self> {
+        let rows = 0..world.metadata.actors.len();
+        let columns = [
+            Field::MoveDue,
+            Field::MoveX,
+            Field::MoveY,
+            Field::ParentHousehold,
+        ]
+        .into_iter()
+        .map(|field| Ok((field, world.read_column(field, rows.clone())?)))
+        .collect::<Result<Vec<_>>>()?;
+        let value = |field, actor: usize| {
+            let column = columns.iter().find(|(read, _)| *read == field);
+            column.map_or(0, |(_, values)| values[actor])
+        };
+        Ok(Self::of(rows.len(), value))
+    }
+
+    fn of(actors: usize, value: impl Fn(Field, usize) -> u64) -> Self {
         Self {
-            destinations: (0..state.actors.len())
+            destinations: (0..actors)
                 .map(|actor| {
-                    (state.get(Field::MoveDue, actor) > 0).then(|| Position {
-                        x: state.get(Field::MoveX, actor) as u32,
-                        y: state.get(Field::MoveY, actor) as u32,
+                    (value(Field::MoveDue, actor) > 0).then(|| Position {
+                        x: value(Field::MoveX, actor) as u32,
+                        y: value(Field::MoveY, actor) as u32,
                     })
                 })
                 .collect(),
-            children: (0..state.actors.len())
-                .filter(|&actor| state.get(Field::ParentHousehold, actor) > 0)
+            children: (0..actors)
+                .filter(|&actor| value(Field::ParentHousehold, actor) > 0)
                 .fold(BTreeMap::new(), |mut children, actor| {
                     children
-                        .entry(Identity(state.get(Field::ParentHousehold, actor)))
+                        .entry(Identity(value(Field::ParentHousehold, actor)))
                         .or_default()
                         .push(actor);
                     children
@@ -327,6 +349,18 @@ impl RegistryPlan {
                 },
             )
         })
+    }
+}
+
+pub(super) fn with_actors(metadata: &State, actors: ActorRows) -> State {
+    State {
+        ownership: metadata.ownership.clone(),
+        companies: metadata.companies.clone(),
+        commercial_history: metadata.commercial_history.clone(),
+        people: metadata.people.clone(),
+        research: metadata.research.clone(),
+        ground: metadata.ground.clone(),
+        ..staged_state(metadata, actors, metadata.values.clone())
     }
 }
 

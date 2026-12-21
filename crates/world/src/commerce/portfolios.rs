@@ -130,11 +130,27 @@ pub fn accounts(device: &Device, firms: usize, history: &[u32]) -> [TableStore; 
     ]
 }
 
+#[cfg(any(test, feature = "testing"))]
 pub fn growth(firms: usize) -> [Growth; 2] {
+    let rows = Rows::of(firms);
     [
-        Growth::to::<Portfolio>(SavedTable::Accounts.rows(firms)),
-        Growth::to::<Contact>(SavedTable::Contacts.rows(firms)),
+        Growth::to::<Portfolio>(rows.accounts),
+        Growth::to::<Contact>(rows.contacts),
     ]
+}
+
+pub struct Rows {
+    pub accounts: usize,
+    pub contacts: usize,
+}
+
+impl Rows {
+    pub fn of(firms: usize) -> Self {
+        Self {
+            accounts: SavedTable::Accounts.rows(firms),
+            contacts: SavedTable::Contacts.rows(firms),
+        }
+    }
 }
 
 pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {

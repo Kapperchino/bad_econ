@@ -396,7 +396,7 @@ pub(crate) mod tests {
             }
             let world = &simulation.world;
             let rows = world.config().actors as usize + world.rows::<RailRegion>();
-            let limits = TableStore::vacant::<Limit>(&device).sized(&device, rows);
+            let limits = TableStore::cleared::<Limit>(&device, rows);
             Ok(Self { simulation, limits })
         }
 

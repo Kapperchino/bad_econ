@@ -15,15 +15,9 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
     let expanded = format_ident!("{name}Expand");
     let names = fields.iter().map(|field| &field.ident);
     let parts = fields.iter().map(|field| &field.ty).collect::<Vec<_>>();
-    let constants = ["TABLES", "LOOSE"].map(|constant| {
-        let constant = format_ident!("{constant}");
-        quote! {
-            const #constant: &'static [&'static str] = &::bad_econ_compute::system::joined::<{
-                0 #(+ <#parts as ::bad_econ_compute::system::SystemParam>::#constant.len())*
-            }>(&[#(<#parts as ::bad_econ_compute::system::SystemParam>::#constant),*]);
-        }
-    });
     let lists = [
+        ("tables", quote!(&'static str)),
+        ("opened", quote!(&'static str)),
         (
             "resources",
             quote!(::bad_econ_compute::system::ResourceTouch),
@@ -48,8 +42,22 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
         #item
 
         impl ::bad_econ_compute::system::SystemParam for #name {
-            #(#constants)*
-            const VIEW: ::bad_econ_compute::system::View = ::bad_econ_compute::system::View::Own;
+            fn scope(
+                scope: &dyn Fn(::bad_econ_compute::system::View) -> ::bad_econ_compute::system::AccessScope,
+            ) -> ::bad_econ_compute::system::AccessScope {
+                let bundled = |view: ::bad_econ_compute::system::View| scope(view.bundled());
+                [#(<#parts as ::bad_econ_compute::system::SystemParam>::scope(&bundled)),*]
+                    .into_iter()
+                    .max()
+                    .unwrap_or_default()
+            }
+
+            fn loose(
+                scope: &dyn Fn(::bad_econ_compute::system::View) -> ::bad_econ_compute::system::AccessScope,
+            ) -> Vec<&'static str> {
+                let bundled = |view: ::bad_econ_compute::system::View| scope(view.bundled());
+                [#(<#parts as ::bad_econ_compute::system::SystemParam>::loose(&bundled)),*].concat()
+            }
 
             fn spare() -> ::bad_econ_compute::system::Spare {
                 ::bad_econ_compute::system::Spare::joined([

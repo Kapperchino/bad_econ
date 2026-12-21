@@ -190,11 +190,8 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
             }
             simulation.world.write_state(&state.values);
             let stage = simulation.world.beside([quotes.clone(), offers.clone()]);
-            purses::index_prices(&stage, &parameters);
-            stage
-                .play()
-                .supply::<EconomyParameters>(|| parameters.launch())
-                .run(firm_offers);
+            stage.play().tune(parameters).run(purses::index_shop_prices);
+            stage.play().tune(parameters).run(firm_offers);
             let places = stage.grouped::<FirmsByCell>()?.concat();
             let quotes = ShopQuoteMirror::from(quotes.download(&device)?);
             let offers = OfferMirror::from(offers.download(&device)?);
@@ -265,7 +262,7 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
             );
             let searches = TableStore::cleared::<Search>(&device, width);
             let stage = simulation.world.beside([quotes, searches.clone()]);
-            purses::mask_prices(&stage);
+            stage.play().run(purses::mask_shop_prices);
             for origin in [0, firms.saturating_sub(1) as u32, u32::MAX] {
                 let found = |source| {
                     stage

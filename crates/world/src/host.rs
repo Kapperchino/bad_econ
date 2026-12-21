@@ -7,7 +7,7 @@ use bad_econ_compute::storage::{
     flags::{FAULT_KINDS, FAULT_WORD, FaultFlags, KernelFaults},
     tiles::Words,
 };
-use bad_econ_compute::system::{CONFIG_LABEL, ResourceTouch, Sharing, View};
+use bad_econ_compute::system::{AccessScope, CONFIG_LABEL, ResourceTouch, Sharing, View};
 pub use bad_econ_core::fault::FaultWords as Control;
 use bad_econ_core::{
     fault::{
@@ -96,9 +96,15 @@ impl Books {
 }
 
 impl SystemParam for Books {
-    const TABLES: &'static [&'static str] = &[Actor::NAME, Profile::NAME, MarketTerm::NAME];
-    const LOOSE: &'static [&'static str] = &[Actor::NAME];
     const VIEW: View = View::Raw;
+
+    fn tables() -> Vec<&'static str> {
+        vec![Actor::NAME, Profile::NAME, MarketTerm::NAME]
+    }
+
+    fn loose(scope: &dyn Fn(View) -> AccessScope) -> Vec<&'static str> {
+        scope(Self::VIEW).loose(vec![Actor::NAME])
+    }
 
     fn resources() -> Vec<ResourceTouch> {
         vec![ResourceTouch::of::<EconomyTerms>(Sharing::Read)]

@@ -1,6 +1,7 @@
 use super::{
     Store, TableStore, Tables,
     footprint::Trail,
+    store::Supplies,
     written::{Written, WrittenColumns},
 };
 use crate::{policy::PolicyPlan, system::Moment, table::ColumnId};
@@ -13,11 +14,7 @@ use bad_econ_compute::{
     },
 };
 use burn_wgpu::CubeTensor;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Clone)]
 pub(super) struct Boundary {
@@ -25,32 +22,56 @@ pub(super) struct Boundary {
     pub policies: Arc<PolicyPlan>,
     pub identities: BTreeMap<&'static str, u64>,
     pub moment: Moment,
+    pub supplies: Supplies,
 }
 
 struct AuditedStore {
     store: Store,
-    words: usize,
     audited: AuditedBuffer,
     copy: SnapshotCopy,
 }
 
+enum Kept {
+    Pending,
+    Saved(AuditedStore),
+}
+
+impl Kept {
+    fn saved(&self) -> Option<&AuditedStore> {
+        match self {
+            Self::Pending => None,
+            Self::Saved(saved) => Some(saved),
+        }
+    }
+
+    fn into_saved(self) -> Option<AuditedStore> {
+        match self {
+            Self::Pending => None,
+            Self::Saved(saved) => Some(saved),
+        }
+    }
+}
+
 fn changed(store: &Store, columns: &WrittenColumns, words: usize) -> Blocks {
-    let spans = store.tables().iter().flat_map(|table| {
-        let written = table.layout.spans().iter();
-        written
-            .filter(|span| columns.contains(&span.column))
-            .map(|span| table.cells(span))
-    });
+    let spans = store
+        .tables()
+        .iter()
+        .flat_map(|table| table.cells_of(|column| columns.contains(&column)));
     Blocks::covering(spans, words)
 }
 
 impl AuditedStore {
+    fn words(&self) -> usize {
+        self.store
+            .buffer()
+            .map_or(0, |live| live.meta.num_elements())
+    }
+
     fn sized(held: Option<Self>, device: &Device, store: Store, words: usize) -> Self {
         match held {
-            Some(held) if held.words == words => Self { store, ..held },
+            Some(held) if held.words() == words => Self { store, ..held },
             held => Self {
                 store,
-                words,
                 audited: held
                     .map(|held| held.audited)
                     .unwrap_or_default()
@@ -81,7 +102,7 @@ impl AuditedStore {
 
     fn restore(&self, device: &Device, columns: &WrittenColumns) {
         self.store.buffer().iter().for_each(|live| {
-            let blocks = changed(&self.store, columns, self.words);
+            let blocks = changed(&self.store, columns, live.meta.num_elements());
             self.audited.restore_blocks(device, live, &blocks);
         });
     }
@@ -89,20 +110,28 @@ impl AuditedStore {
 
 #[derive(Default)]
 pub(super) struct Archive {
-    owners: BTreeSet<&'static str>,
-    stores: BTreeMap<&'static str, AuditedStore>,
+    kept: BTreeMap<&'static str, Kept>,
     trails: BTreeMap<&'static str, Trail>,
     boundary: Option<Boundary>,
 }
 
 impl Archive {
     pub fn keep(&mut self, owner: &'static str) {
-        self.owners.insert(owner);
-        self.lose_trail(owner);
+        self.kept.entry(owner).or_insert(Kept::Pending);
     }
 
     pub fn keeps(&self, table: &TableStore) -> bool {
-        self.owners.contains(table.storage.owner)
+        self.kept.contains_key(table.storage.owner)
+    }
+
+    fn saved(&self, owner: &str) -> Option<&AuditedStore> {
+        self.kept.get(owner).and_then(Kept::saved)
+    }
+
+    fn held(&self, name: &str) -> Result<&AuditedStore> {
+        let owner = self.table(name)?.storage.owner;
+        self.saved(owner)
+            .with_context(|| format!("no audited copy of {name} is kept"))
     }
 
     pub fn holds_a_day(&self) -> bool {
@@ -120,8 +149,7 @@ impl Archive {
     pub fn retrace(&self, device: &Device, table: &TableStore, columns: &[ColumnId]) {
         let owner = table.storage.owner;
         let marks = self
-            .stores
-            .get(owner)
+            .saved(owner)
             .filter(|held| held.store.tables().iter().any(|kept| kept.lies_like(table)))
             .and_then(|held| held.copy.marks());
         let trail = self
@@ -138,40 +166,38 @@ impl Archive {
     }
 
     pub fn store(&self, name: &str) -> Result<&Store> {
-        Ok(&self.stores[self.table(name)?.storage.owner].store)
+        Ok(&self.held(name)?.store)
     }
 
     pub fn recall(&self, device: &Device, name: &str) -> Result<Store> {
-        let held = &self.stores[self.table(name)?.storage.owner];
-        let buffer = device.state_buffer(held.words);
+        let held = self.held(name)?;
+        let buffer = device.state_buffer(held.words());
         held.audited.restore(device, &buffer);
         Ok(held.store.moved(&buffer))
     }
 
     pub fn additional_words(&self, owner: &str, words: usize) -> usize {
-        self.stores
-            .get(owner)
+        self.saved(owner)
             .map_or(words, |held| held.audited.additional_words(words))
     }
 
     pub fn save(&mut self, device: &Device, boundary: Boundary, written: &Written) {
         let columns = &written.take();
-        let mut held = std::mem::take(&mut self.stores);
-        self.stores = boundary
+        let mut held = std::mem::take(&mut self.kept);
+        self.kept = boundary
             .tables
             .stores()
             .into_iter()
-            .filter(|(owner, _)| self.owners.contains(owner))
-            .map(|(owner, tables)| {
+            .filter_map(|(owner, tables)| Some((owner, held.remove(owner)?, tables)))
+            .map(|(owner, kept, tables)| {
                 let store = Store::of(owner, tables.into_iter().cloned().collect());
                 let live = store.buffer().expect("a store holds a table").clone();
                 let marked = self.trails.get(owner).map_or(0..0, Trail::region);
-                let held = held.remove(owner);
-                let saved = AuditedStore::saved(held, device, &live, store, columns, marked);
-                (owner, saved)
+                let saved =
+                    AuditedStore::saved(kept.into_saved(), device, &live, store, columns, marked);
+                (owner, Kept::Saved(saved))
             })
             .collect();
-        self.owners = self.stores.keys().copied().collect();
         self.trails.values().for_each(Trail::lose);
         self.boundary = Some(boundary);
     }
@@ -180,10 +206,11 @@ impl Archive {
         let boundary = self.boundary.clone()?;
         let columns = &written.take();
         self.trails.values().for_each(Trail::lose);
-        self.stores
+        self.kept.retain(|_, kept| matches!(kept, Kept::Saved(_)));
+        self.kept
             .values()
+            .filter_map(Kept::saved)
             .for_each(|store| store.restore(device, columns));
-        self.owners = self.stores.keys().copied().collect();
         Some(boundary)
     }
 
@@ -191,7 +218,7 @@ impl Archive {
         self.boundary
             .as_ref()
             .and_then(|boundary| boundary.tables.get(name))
-            .filter(|table| self.stores.contains_key(table.storage.owner))
+            .filter(|table| self.saved(table.storage.owner).is_some())
             .with_context(|| format!("no audited copy of {name} is kept"))
     }
 
@@ -200,6 +227,7 @@ impl Archive {
         table: &TableStore,
         words: Range<usize>,
     ) -> impl Iterator<Item = WordRange<'_>> {
-        self.stores[table.storage.owner].audited.pieces(words)
+        let held = self.saved(table.storage.owner).expect("an audited store");
+        held.audited.pieces(words)
     }
 }

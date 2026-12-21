@@ -5,7 +5,7 @@ use bad_econ_core::{
     system,
     system::{Config, RowId},
     table,
-    table::{Ref, TableName, Unique},
+    table::{Ref, Unique},
     world::{TableStore, World as CoreWorld},
 };
 use bad_econ_world::{
@@ -50,10 +50,7 @@ pub fn apply(world: &World) {
 }
 
 pub fn record_orders(world: &World, parameters: &EconomyParameters) {
-    world
-        .play()
-        .supply::<EconomyParameters>(|| parameters.launch())
-        .run(record_retail_orders);
+    world.play().tune(*parameters).run(record_retail_orders);
 }
 
 #[system(over = Actor)]
@@ -84,5 +81,5 @@ pub fn table(device: &Device, actors: usize) -> TableStore {
 }
 
 pub fn clear(world: &CoreWorld) {
-    world.device.clear(&world.table(Refusal::NAME).buffer);
+    world.clear::<Refusal>();
 }

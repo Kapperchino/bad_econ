@@ -26,6 +26,6 @@ pub(crate) fn state(simulation: &Simulation, version: Version) -> Result<State> 
             .as_ref()
             .map(|research| research.snapshot(world, version))
             .transpose()?,
-        ..world.metadata.clone()
+        ..State::clone(&world.metadata)
     })
 }

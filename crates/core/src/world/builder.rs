@@ -1,6 +1,5 @@
 use super::{
     Despawn, Hosting, Plot, Store, TableShape,
-    layered::Layered,
     lifecycle::LifecycleStage,
     store::{Supply, World},
 };
@@ -39,7 +38,7 @@ pub struct WorldBuilder {
     rows: BTreeMap<&'static str, usize>,
     extents: Extents,
     faults: Vec<FaultId>,
-    supplies: Layered<ConfigId, Supply>,
+    supplies: BTreeMap<ConfigId, Supply>,
     owners: BTreeMap<&'static str, &'static str>,
     schedule: Schedule,
     lifecycle: Vec<LifecycleStage>,
@@ -185,7 +184,7 @@ impl WorldBuilder {
     {
         self.supplies.insert(
             ConfigId::of::<C>(),
-            Supply::fixed(move || ConfigId::argument::<C>(argument())),
+            Arc::new(move || ConfigId::argument::<C>(argument())),
         );
         self
     }
@@ -229,23 +228,16 @@ impl WorldBuilder {
                     layout: schema.layout(&self.extents),
                     schema: Arc::new(schema),
                 };
-                plots.entry(owner).or_default().push(Plot::new(shape, rows));
+                plots.entry(owner).or_default().push(Plot {
+                    lattice: self.lattices.get(name).copied(),
+                    ..Plot::new(shape, rows)
+                });
                 plots
             },
         );
         plots
             .into_iter()
-            .map(|(owner, plots)| {
-                let tables = Store::laid(device, owner, plots).into_tables();
-                let shaped =
-                    tables
-                        .into_iter()
-                        .map(|table| match self.lattices.get(table.schema.name) {
-                            Some(&shape) => table.laid_out(shape),
-                            None => table,
-                        });
-                Store::of(owner, shaped.collect())
-            })
+            .map(|(owner, plots)| Store::laid(device, owner, plots))
             .collect()
     }
 
@@ -285,7 +277,7 @@ impl WorldBuilder {
             .into_iter()
             .for_each(|store| world.keep(store));
         world.unopened = Arc::new(unopened);
-        world.supplies = self.supplies;
+        world.supplies = Arc::new(self.supplies);
         world.lifecycle = self.lifecycle;
         world.schedule = Some(self.schedule.compile(&world)?);
         self.openings

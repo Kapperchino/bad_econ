@@ -4,7 +4,7 @@ use crate::{
     Device,
     capabilities::{PlaneOps, Platform, SIMDGROUP_WIDTH},
     gpu::{
-        device::WordRange,
+        device::{WordRange, joined},
         tensor::{copy_contiguous, word_slice},
     },
     storage::tiles::Words,
@@ -23,14 +23,6 @@ pub const SNAPSHOT_BLOCK_WORDS: usize =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blocks {
     spans: Vec<Range<usize>>,
-}
-
-fn joined(mut spans: Vec<Range<usize>>, next: Range<usize>) -> Vec<Range<usize>> {
-    match spans.last_mut() {
-        Some(last) if next.start <= last.end => last.end = last.end.max(next.end),
-        _ => spans.push(next),
-    }
-    spans
 }
 
 impl Blocks {

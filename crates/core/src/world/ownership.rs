@@ -291,6 +291,34 @@ fn tables_in_one_buffer_run_save_and_rewind_together_on_gpu() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn clears_overwrites_and_supplies_rewind_with_the_world_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let mut world = bank(&device);
+    let mut books = Books::opening();
+    let terms = Terms { gift: 9, every: 3 };
+    world.tune(terms);
+    world.play().run(visit_office).run(count_deposits);
+    books.visit(terms);
+    books.count_deposits();
+    world.save();
+    let stored = device.read(&world.table(Saver::NAME).buffer)?;
+    world.clear::<Office>();
+    world.save();
+    let cleared = Books::read(&world, Version::Audited)?;
+    assert!(cleared.offices == vec![OfficeCells::default(); OFFICES]);
+    assert!(cleared.savers == books.savers);
+    world.overwrite::<Saver>(&stored);
+    world.save();
+    assert!(Books::read(&world, Version::Audited)? == books);
+    world.tune(Terms { gift: 1, every: 1 });
+    world.rewind();
+    world.play().run(visit_office);
+    books.visit(terms);
+    assert!(Books::read(&world, Version::Live)? == books);
+    Ok(())
+}
+
 fn launches(device: &Device, label: &str) -> u64 {
     let costs = device.meter.costs();
     let named = costs.iter().filter(|(name, _)| name.contains(label));
@@ -431,7 +459,7 @@ fn chosen_columns_are_read_without_the_others_on_gpu() -> Result<()> {
     let words = 2 * world.table(Saver::NAME).stride + world.table(Office::NAME).stride;
     assert_eq!(device.readbacks.bytes() - before, 4 * words as u64);
     let live = live.table::<Saver>();
-    let audited = world.read_audited::<Saver>()?;
+    let audited = world.read_at::<Saver>(Version::Audited)?;
     (0..SAVERS).for_each(|row| {
         assert_eq!(live.visits(row), u32::from(row % 2 == 0));
         assert_eq!(live.office(row), (row * 5 % OFFICES) as u32);
@@ -603,87 +631,6 @@ fn what_a_world_supplies_reaches_every_launch_and_yields_to_a_play_on_gpu() -> R
     assert_eq!(quoted, [53, 13, 53, 70, 8].map(|one| one * OFFICES as u64));
     world.play().run(hire);
     assert_eq!(staff(&world)?, 93);
-    drop(plays);
-    world.withdraw::<Rate>();
-    assert!(!world.supplies(crate::system::ConfigId::of::<Rate>()));
-    Ok(())
-}
-
-#[derive(CubeType, CubeLaunch, FrameArg)]
-struct Desks {
-    words: Words,
-}
-
-impl Resource for Desks {
-    const NAME: &'static str = "desks";
-    const COLUMNS: &'static [ColumnId] = &[clerk::office::ID];
-
-    fn standing() -> Option<DesksCompilationArg> {
-        Some(DesksCompilationArg {
-            words: Words::standing(),
-        })
-    }
-}
-
-#[system(over = Clerk)]
-fn shift_desks(id: RowId, mut desks: ResMut<Desks>) {
-    let held = desks.value.words.get(id.row);
-    desks.value.words.set(id.row, held + 1);
-}
-
-#[system(over = Office)]
-fn count_desks(id: RowId, desks: Res<Desks>, mut quotes: Fill<Quotes>) {
-    quotes.fill(0u32, ticks(desks.get().words.get(id.row % 3), 0));
-}
-
-#[test]
-fn a_supply_over_a_table_follows_it_and_its_writes_are_saved_on_gpu() -> Result<()> {
-    let device = device(64)?;
-    let mut world = bank(&device);
-    let clerks = |first: u32, rows: u32| {
-        TableStore::filled::<Clerk, ClerkMirror, _>(
-            &device,
-            first..first + rows,
-            |clerks, row, office| clerks.set_office(row, office),
-        )
-    };
-    let desks = |world: &World, version| -> Result<Vec<u32>> {
-        let mut held = world.read_columns(version, &[clerk::office::ID])?;
-        let held = held.table::<Clerk>();
-        Ok((0..held.cells.rows).map(|row| held.office(row)).collect())
-    };
-    world.keep(clerks(10, 3));
-    world.supply_over::<Clerk, Desks>(|clerks| DesksLaunch {
-        words: clerks.buffer.buffer_arg(),
-    });
-    world.save();
-    world.play().run(shift_desks);
-    assert_eq!(desks(&world, Version::Live)?, [11, 12, 13]);
-    assert_eq!(desks(&world, Version::Audited)?, [10, 11, 12]);
-    world.save();
-    assert_eq!(desks(&world, Version::Audited)?, [11, 12, 13]);
-    world.grow([Growth::to::<Clerk>(400)]);
-    world.play().run(shift_desks);
-    let grown = desks(&world, Version::Live)?;
-    assert_eq!(grown[..4], [12, 13, 14, 1]);
-    assert!(grown[4..].iter().all(|&desk| desk == 1));
-    world.rewind();
-    assert_eq!(desks(&world, Version::Live)?, [11, 12, 13]);
-    world.play().run(shift_desks);
-    assert_eq!(desks(&world, Version::Live)?, [12, 13, 14]);
-    let elsewhere = world.beside([clerks(100, 3)]);
-    elsewhere.play().run(shift_desks);
-    assert_eq!(desks(&elsewhere, Version::Live)?, [101, 102, 103]);
-    assert_eq!(desks(&world, Version::Live)?, [12, 13, 14]);
-    let plays = [world.play(), elsewhere.play(), world.play()];
-    Play::together(&plays).run(count_desks);
-    let counted = plays
-        .iter()
-        .map(|play| Ok(decode(&device.read(&play.sheet::<Quotes>())?)[0]))
-        .collect::<Result<Vec<_>>>()?;
-    let expected = |desks: [u64; 3]| (0..OFFICES).map(|row| desks[row % 3]).sum::<u64>();
-    let here = expected([12, 13, 14]);
-    assert_eq!(counted, [here, expected([101, 102, 103]), here]);
     Ok(())
 }
 
@@ -847,6 +794,7 @@ impl Trial {
     fn new(device: &Device) -> Self {
         let mut world = bank(device);
         world.follow::<Trays>();
+        world.save();
         Self {
             world,
             live: Books::opening(),
@@ -900,23 +848,22 @@ impl Trial {
     }
 
     fn append(&mut self, dice: &mut Dice) {
-        let more = (0..1 + dice.below(60))
-            .map(|row| SaverCells {
-                purse: dice.below(1 << 30) as u64,
-                office: (row % self.live.offices.len()) as u32,
-                ..SaverCells::default()
-            })
+        let purses = (0..1 + dice.below(60))
+            .map(|_| dice.below(1 << 30) as u64)
             .collect::<Vec<_>>();
-        self.world
-            .append(&TableStore::filled::<Saver, SaverMirror, _>(
-                &self.world.device,
-                &more,
-                |savers, row, saver| {
-                    savers.set_purse(row, saver.purse);
-                    savers.set_office(row, saver.office);
-                },
-            ));
-        self.settle(more.into_iter());
+        let rows = self.live.savers.len();
+        self.world.grow([Growth::to::<Saver>(rows + purses.len())]);
+        let added = Excerpt::new(
+            self.world.table(Saver::NAME),
+            (rows..rows + purses.len()).map(|row| row as u32).collect(),
+            |column| column == saver::purse::ID,
+        );
+        let patches = added.written(&purses).collect::<Vec<_>>();
+        self.world.amend::<Saver>(&patches);
+        self.settle(purses.into_iter().map(|purse| SaverCells {
+            purse,
+            ..SaverCells::default()
+        }));
     }
 
     fn amend(&mut self, dice: &mut Dice) {

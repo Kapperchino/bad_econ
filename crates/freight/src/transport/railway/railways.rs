@@ -4,7 +4,6 @@ use crate::transport::{
     TransportRuntime, TransportStage,
 };
 use anyhow::Result;
-use bad_econ_core::table::{Extents, Table};
 use bad_econ_domain::Scenario;
 use bad_econ_world::transport::{
     Networks, Timetables,
@@ -99,13 +98,13 @@ impl TransportRuntime for Railways {
             None => NetworkActivity::Dormant,
             Some(_) => activity(world)?,
         };
-        announce(world, activity.availability());
+        world.announce_routes(activity.availability());
         Ok(activity)
     }
 
     fn close_trade(world: &mut World) {
         super::run(world, RailStage::DormantDemand);
-        announce(world, RouteAvailability::Available);
+        world.announce_routes(RouteAvailability::Available);
     }
 
     fn booking(scenario: &Scenario) -> BookingPlan {
@@ -128,18 +127,6 @@ impl TransportRuntime for Railways {
     }
 }
 
-fn announce(world: &mut World, availability: RouteAvailability) {
-    if world.config().transport.rail.is_some() {
-        world.configure(|config| {
-            config
-                .transport
-                .rail
-                .iter_mut()
-                .for_each(|network| network.availability = availability);
-        });
-    }
-}
-
 fn activity(world: &World) -> Result<NetworkActivity> {
     let carriers = world.read::<Carrier>()?;
     let running = (0..carriers.cells.rows).any(|row| carriers.operating(row) != 0);
@@ -147,10 +134,6 @@ fn activity(world: &World) -> Result<NetworkActivity> {
         true => NetworkActivity::Active,
         false => NetworkActivity::Dormant,
     })
-}
-
-fn table_words<T: Table>(rows: u64) -> u64 {
-    rows * T::schema().layout(&Extents::default()).row_words() as u64
 }
 
 fn memory_words(scenario: &Scenario, actors: u64) -> u64 {
@@ -165,17 +148,17 @@ fn memory_words(scenario: &Scenario, actors: u64) -> u64 {
             let regions = scenario.rail_geography().regions.len() as u64;
             let growth = (actors / 64).next_power_of_two().clamp(64, 16_384);
             let freight_actors = (actors + growth).next_multiple_of(growth);
-            let saved = table_words::<Terminal>(freight_actors)
-                + table_words::<Carrier>(companies)
-                + table_words::<RailRoute>(stops * stations)
-                + table_words::<RailQuote>(stations.pow(2) * scenario.ring() as u64);
+            let saved = freight_actors * freight::row_words::<Terminal>()
+                + companies * freight::row_words::<Carrier>()
+                + stops * stations * freight::row_words::<RailRoute>()
+                + stations.pow(2) * scenario.ring() as u64 * freight::row_words::<RailQuote>();
             freight::memory_words(freight_actors, regions)
                 + 2 * saved
-                + table_words::<TrackRight>(companies.pow(2))
-                + table_words::<Station>(stations)
-                + table_words::<Stop>(stops)
-                + table_words::<Segment>(segments)
-                + table_words::<RailRegion>(regions)
+                + companies.pow(2) * freight::row_words::<TrackRight>()
+                + stations * freight::row_words::<Station>()
+                + stops * freight::row_words::<Stop>()
+                + segments * freight::row_words::<Segment>()
+                + regions * freight::row_words::<RailRegion>()
         }
     }
 }

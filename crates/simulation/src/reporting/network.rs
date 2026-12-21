@@ -1,9 +1,13 @@
 use crate::Simulation;
 use anyhow::Result;
 use bad_econ_compute::gpu::device::WordRange;
+use bad_econ_core::table::TableName;
 use bad_econ_domain::network::{Geometry, NetworkProbe, NetworkSample, Observation};
 use bad_econ_domain::railway::Carting;
-use bad_econ_world::service::{Service, quote_word};
+use bad_econ_world::{
+    service::{Service, quote_word},
+    tables::MarketTerm,
+};
 
 pub struct NetworkReport {
     probe: NetworkProbe,
@@ -39,7 +43,7 @@ pub fn geometry(simulation: &Simulation) -> Result<Geometry> {
     let nominal =
         Carting::of(simulation.world.scenario.config().shifts).nominal_fare(config.starting_wage);
     let [going] = simulation.world.device.read_ranges([WordRange {
-        tensor: &config.market_terms.buffer,
+        tensor: &simulation.world.table(MarketTerm::NAME).buffer,
         start: quote_word(Service::Haulage),
         words: 1,
     }])?;

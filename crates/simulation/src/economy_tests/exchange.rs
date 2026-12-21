@@ -18,13 +18,17 @@ use bad_econ_domain::{
     enterprise::{CommercialNetworks, MerchantSite},
 };
 use bad_econ_economy::{
+    configuration::Configured,
     market::exchange::{Trade, desks::BrokerLabor, open_desks, relationships::Connection},
     prelude::*,
 };
 use bad_econ_world::{
     commerce::portfolios,
     host::Books,
-    tables::{Actor, BrokerMirror, Contacts, Nation, Portfolio, PortfolioMirror, Portfolios},
+    tables::{
+        Actor, Broker, BrokerMirror, Contacts, Nation, Portfolio, PortfolioMirror, Portfolios,
+        PricePoint,
+    },
 };
 
 pub(crate) mod tests {
@@ -106,11 +110,7 @@ pub(crate) mod tests {
     ) -> anyhow::Result<()> {
         let mut mirror = read(simulation)?;
         change(&mut mirror);
-        simulation
-            .world
-            .device
-            .write(&accounts(simulation).buffer, &mirror.cells.words);
-        simulation.world.wrote_store::<Portfolio>();
+        simulation.world.overwrite::<Portfolio>(&mirror.cells.words);
         Ok(())
     }
 
@@ -261,7 +261,7 @@ pub(crate) mod tests {
                 Simulation::from_state(scenario.clone(), opening.clone(), device.clone())?;
             let host = simulation.world.beside([purchases.clone()]);
             host.play()
-                .supply::<EconomyParameters>(move || terms.launch())
+                .tune(terms)
                 .tune(Remembering {
                     buyer: buyer as u32,
                     reading,
@@ -340,18 +340,21 @@ pub(crate) mod tests {
             Simulation::from_state(scenario.clone(), state.clone(), device.clone())?;
         open_desks(&simulation.world);
         let live = accounts(&simulation).buffer.clone();
-        let quotes = simulation.world.config().price_table.buffer.clone();
+        let quotes = simulation.world.table(PricePoint::NAME).buffer.clone();
         let Row(broker) = scenario.row_of(Identity(9)).unwrap();
         let mut actor = state.actors.at(broker);
         actor.position = Position { x: 100, y: 100 };
         state.actors.set(broker, actor);
-        simulation
-            .world
-            .configure(|config| config.relocate_brokers(&device, &state));
+        let mut config = simulation.world.config().clone();
+        let brokers = config.relocate_brokers(&device, &state);
+        simulation.world.reconfigure(Configured {
+            config,
+            rolls: brokers.into_iter().collect(),
+        });
         assert!(same_buffer(&live, &accounts(&simulation).buffer));
         assert!(same_buffer(
             &quotes,
-            &simulation.world.config().price_table.buffer
+            &simulation.world.table(PricePoint::NAME).buffer
         ));
         let history = history(&simulation)?;
         let rates = [8, 9, 10].map(|id| {
@@ -359,11 +362,11 @@ pub(crate) mod tests {
         });
         assert_eq!(rates, [22, 22, 57]);
         let config = simulation.world.config();
-        let brokers = BrokerMirror::from(config.brokers.download(&device)?);
+        let brokers = simulation.world.table(Broker::NAME);
+        let rows = brokers.rows;
+        let brokers = BrokerMirror::from(brokers.download(&device)?);
         assert_eq!(
-            (0..config.brokers.rows)
-                .map(|slot| brokers.firm(slot))
-                .collect::<Vec<_>>(),
+            (0..rows).map(|slot| brokers.firm(slot)).collect::<Vec<_>>(),
             config.broker_directory.actors.as_ref()
         );
         assert_eq!(

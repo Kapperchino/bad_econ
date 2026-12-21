@@ -32,14 +32,12 @@ pub use frame::{FrameArg, FrameContents};
 pub use group::{Group, LaneMode, Winner};
 pub use instances::{Chain, Instance, InstanceArgument};
 pub use program::{Binding, Footing, Program, ProgramBuilder, ProgramHost, Rows};
-pub use resource::{
-    Constant, Overlap, Res, ResMut, Resource, ResourceId, ResourceTouch, Sharing, Transient,
-};
+pub use resource::{Constant, Overlap, Res, ResMut, Resource, ResourceId, ResourceTouch, Sharing};
 pub use stage::{Stage, StageInput};
 pub use streams::{StreamBinding, StreamBindings};
 pub use tiling::*;
 pub use trace::{Exposure, StandIns, Trace, traced};
-pub use unit::{Place, PlaceExpand, RowId, Spare, SystemParam, Unit, joined};
+pub use unit::{Place, PlaceExpand, RowId, Spare, SystemParam, Unit};
 
 use crate::{Device, memo::Memo};
 use cubecl::prelude::LaunchArg;

@@ -1,7 +1,10 @@
 use super::TableStore;
 use crate::table::{ColumnId, Mirror, Table, TableLayout};
 use anyhow::Result;
-use bad_econ_compute::{Device, gpu::device::WordRange};
+use bad_econ_compute::{
+    Device,
+    gpu::device::{WordRange, joined},
+};
 use std::{collections::BTreeMap, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,26 +19,17 @@ pub(super) struct Request<'a> {
     pieces: Vec<WordRange<'a>>,
 }
 
-fn joined(mut runs: Vec<Range<usize>>, next: Range<usize>) -> Vec<Range<usize>> {
-    match runs.last_mut() {
-        Some(last) if last.end == next.start => last.end = next.end,
-        _ => runs.push(next),
-    }
-    runs
-}
-
 impl<'a> Request<'a> {
     pub fn new<P: IntoIterator<Item = WordRange<'a>>>(
         table: &'a TableStore,
         columns: &[ColumnId],
         pieces: impl Fn(Range<usize>) -> P,
     ) -> Self {
-        let layout = table.layout.retain(|column| columns.contains(&column));
-        let cells = layout.spans().iter().map(|span| table.cells(span));
-        let runs = cells.fold(Vec::new(), joined);
+        let listed = |column| columns.contains(&column);
+        let runs = table.cells_of(listed).fold(Vec::new(), joined);
         Self {
             pieces: runs.into_iter().flat_map(pieces).collect(),
-            layout: layout.packed(),
+            layout: table.layout.retain(listed).packed(),
             table,
         }
     }

@@ -1,5 +1,5 @@
 use crate::{
-    rekey::{KeyMoves, KeyedRows, KeyedRowsLaunch, Rekey},
+    rekey::{KeyedRows, KeyedRowsLaunch},
     system,
     system::{StandIn, StandIns, SystemParam, Unit},
     table::{Column, ColumnMarker, Domain, LinksTo, Ref, Unique},
@@ -92,7 +92,6 @@ impl From<GroupedOrder> for OrderPlace {
 }
 
 pub struct IndexStore {
-    pub(crate) keys: CubeTensor,
     pub(crate) order: CubeTensor,
     pub(crate) ranges: CubeTensor,
     pub(crate) place: OrderPlace,
@@ -106,10 +105,6 @@ impl IndexStore {
             Domain::Codes(codes) => codes as usize,
             Domain::Unbounded => 1,
         }
-    }
-
-    pub fn spans(&self, domain: usize) -> bool {
-        self.domain == domain
     }
 
     pub fn build(device: &Device, table: &TableStore, id: IndexId, world: &World) -> Self {
@@ -145,28 +140,11 @@ impl IndexStore {
             }
         }
         Self {
-            keys: groups.keys,
             order: groups.buffer,
             ranges,
             place: sorted.into(),
             domain,
         }
-    }
-
-    pub fn rekeyed(
-        &self,
-        device: &Device,
-        table: &TableStore,
-        id: IndexId,
-        moves: &KeyMoves,
-    ) -> Self {
-        Rekey {
-            held: self,
-            table,
-            id,
-            moves,
-        }
-        .run(device)
     }
 
     pub fn read(&self, device: &Device) -> Result<Vec<Vec<u32>>> {
@@ -182,16 +160,17 @@ impl IndexStore {
     }
 
     pub fn argument(&self, id: IndexId) -> BoundArgument {
-        BoundArgument::new::<IndexInput>(
-            &id.label(),
-            IndexInputLaunch {
-                order: self.order.buffer_arg(),
-                ranges: self.ranges.buffer_arg(),
-                first: self.place.first,
-                total: self.place.total,
-                domain: self.domain as u32,
-            },
-        )
+        BoundArgument::new::<IndexInput>(&id.label(), self.input())
+    }
+
+    pub(crate) fn input(&self) -> IndexInputLaunch {
+        IndexInputLaunch {
+            order: self.order.buffer_arg(),
+            ranges: self.ranges.buffer_arg(),
+            first: self.place.first,
+            total: self.place.total,
+            domain: self.domain as u32,
+        }
     }
 }
 
@@ -207,12 +186,20 @@ pub struct IndexInput {
 
 #[cube]
 impl IndexInput {
-    fn count(&self) -> u32 {
+    pub(crate) fn count(&self) -> u32 {
         self.order.get(self.total)
     }
 
-    fn row(&self, at: u32) -> u32 {
+    pub(crate) fn row(&self, at: u32) -> u32 {
         self.order.get(self.first + at)
+    }
+
+    pub(crate) fn first(&self, key: u32) -> u32 {
+        self.ranges.get(key)
+    }
+
+    pub(crate) fn past(&self, key: u32) -> u32 {
+        self.ranges.get(self.domain + key)
     }
 }
 

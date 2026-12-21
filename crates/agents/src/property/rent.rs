@@ -195,7 +195,7 @@ pub fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::configuration::Configuration;
+    use crate::configuration::Configured;
     use anyhow::Result;
     use bad_econ_compute::testing::device;
     use bad_econ_core::{system, system::RowId, world::Version};
@@ -220,7 +220,7 @@ mod tests {
 
     fn collect_rent(workgroup: u32, scenario: &Scenario, initial: &State) -> Result<State> {
         let device = device(workgroup)?;
-        let config = Configuration::new(&device, scenario, initial, &bad_econ_routing::Transports);
+        let config = Configured::new(&device, scenario, initial, &bad_econ_routing::Transports);
         let opening = Opening {
             scenario: scenario.clone(),
             state: initial.clone(),

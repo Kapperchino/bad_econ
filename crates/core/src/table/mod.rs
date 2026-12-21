@@ -40,7 +40,7 @@ pub use cells::{
 pub use column::{Amount, Column, ColumnLoad, Measure};
 pub use key::{At, AtExpand, Extents, Key};
 pub use lattice::{Lattice, LatticeExpand, LatticeShape, Reaching, Surrounding};
-pub use layout::{ColumnSpan, TableLayout, Unlisted};
+pub use layout::{ColumnSpan, TableLayout, Unlisted, cell_word};
 pub use mirror::Mirror;
 pub use reference::{Cell, Link, LinksTo, Ref, RefExpand, Unique};
 pub use schema::{

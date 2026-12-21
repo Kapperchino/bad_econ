@@ -397,7 +397,7 @@ pub(super) fn commit_bookings(
 
 #[cube]
 fn account_of(map: &RailMap, carrier: u32) -> Ref<Account> {
-    Ref::<Account>::new(map.firm(carrier))
+    Ref::<Account>::new(map.carriers.at(Ref::<Carrier>::new(carrier)).firm().row())
 }
 
 #[system(over = Booking)]

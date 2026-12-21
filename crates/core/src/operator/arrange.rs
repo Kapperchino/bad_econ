@@ -99,12 +99,14 @@ fn key_rows(input: Config<RowKeyInput>, members: Members) {
 }
 
 pub fn resize_rows(device: &Device, table: &TableStore, rows: usize) -> TableStore {
-    let resized = table.sized(device, rows);
+    let resized = table.reallocated(device, rows);
     RowCopy {
         source: table,
         target: &resized,
-        rows: table.rows.min(rows),
-        places: Places::After(0),
+        rows: resized.stride,
+        places: Places::Padded {
+            held: table.rows.min(rows),
+        },
     }
     .run(device);
     resized

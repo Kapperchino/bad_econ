@@ -55,7 +55,7 @@ pub fn consign(world: &World, trade: &TradeBooking<'_>) -> Result<()> {
         .step_by(actors)
         .map(|first| first..(first + actors).min(orders))
         .try_for_each(|lot| {
-            let bookings = scratch::<Booking>(&world.device, lot.len());
+            let bookings = TableStore::cleared::<Booking>(&world.device, lot.len());
             let lots = world.beside([bookings]);
             lots.play()
                 .tune(Lot {
@@ -69,11 +69,7 @@ pub fn consign(world: &World, trade: &TradeBooking<'_>) -> Result<()> {
         })
 }
 
-fn scratch<T: Table>(device: &Device, rows: usize) -> TableStore {
-    TableStore::vacant::<T>(device).sized(device, rows)
-}
-
-fn row_words<T: Table>() -> u64 {
+pub(super) fn row_words<T: Table>() -> u64 {
     T::schema().layout(&Extents::default()).row_words() as u64
 }
 
@@ -90,8 +86,8 @@ pub fn ship(world: &World, lots: &CoreWorld) -> Result<()> {
     let actors = config.actors as usize;
     let regions = world.table(RailRegion::NAME).rows;
     let yard = lots.beside([
-        scratch::<Limit>(&world.device, actors + regions),
-        scratch::<Account>(&world.device, actors),
+        TableStore::cleared::<Limit>(&world.device, actors + regions),
+        TableStore::cleared::<Account>(&world.device, actors),
     ]);
     let day = yard.play();
     day.run(open_limits);

@@ -94,7 +94,7 @@ impl<'a> Booth<'a> {
         } = self;
         stage
             .play()
-            .supply::<EconomyParameters>(|| parameters.launch())
+            .tune(*parameters)
             .tune(*stall)
             .tune(self.pitch())
     }

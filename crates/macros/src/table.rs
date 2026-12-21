@@ -123,9 +123,11 @@ fn row_view(
         };
 
         impl<A: 'static> ::bad_econ_core::system::SystemParam for #row<A> {
-            const TABLES: &'static [&'static str] =
-                &[<#table as ::bad_econ_core::table::TableName>::NAME];
             const VIEW: ::bad_econ_compute::system::View = ::bad_econ_compute::system::View::Own;
+
+            fn tables() -> Vec<&'static str> {
+                vec![<#table as ::bad_econ_core::table::TableName>::NAME]
+            }
 
             fn stand_ins() -> ::bad_econ_compute::system::StandIns {
                 ::bad_econ_core::table::TableInput::stand_ins::<#table>()
@@ -284,8 +286,9 @@ fn views(
         };
 
         impl<A: 'static> ::bad_econ_core::system::SystemParam for #rows<A> {
-            const TABLES: &'static [&'static str] =
-                &[<#name as ::bad_econ_core::table::TableName>::NAME];
+            fn tables() -> Vec<&'static str> {
+                vec![<#name as ::bad_econ_core::table::TableName>::NAME]
+            }
 
             fn stand_ins() -> ::bad_econ_compute::system::StandIns {
                 ::bad_econ_core::table::TableInput::stand_ins::<#name>()

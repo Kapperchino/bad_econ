@@ -1,5 +1,5 @@
 use crate::{
-    index::{IndexId, IndexStore, OrderPlace},
+    index::{IndexId, IndexInput, IndexStore, OrderPlace},
     system,
     table::{ColumnSpan, Domain, Mirror},
     world::TableStore,
@@ -15,7 +15,8 @@ use cubecl::prelude::*;
 const SEAT_WORDS: u32 = 2;
 const REKEYED: OrderPlace = OrderPlace { first: 1, total: 0 };
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, Clone)]
+#[expand(derive(Clone))]
 pub(crate) struct KeyedRows {
     table: Words,
     base: u32,
@@ -156,19 +157,8 @@ impl SeatListLaunch {
 
 #[cube]
 impl SeatList {
-    fn seat(&self, index: u32) -> Seat {
-        Seat {
-            key: self.words.get(index * SEAT_WORDS),
-            row: self.words.get(index * SEAT_WORDS + 1),
-        }
-    }
-
     fn before(&self, seat: Seat) -> u32 {
-        let probe = ListedSeat {
-            list: self.clone(),
-            seat,
-        };
-        partition_point::<ListedSeat>(&probe, 0u32, self.count)
+        seats_before::<SeatList>(self.clone(), seat, self.count)
     }
 
     fn holds(&self, index: u32, seat: Seat) -> bool {
@@ -176,72 +166,78 @@ impl SeatList {
     }
 }
 
+#[cube]
+trait Seats: CubeType {
+    fn seat(&self, index: u32) -> Seat;
+}
+
+#[cube]
+impl Seats for SeatList {
+    fn seat(&self, index: u32) -> Seat {
+        Seat {
+            key: self.words.get(index * SEAT_WORDS),
+            row: self.words.get(index * SEAT_WORDS + 1),
+        }
+    }
+}
+
+#[cube]
+impl Seats for HeldSeats {
+    fn seat(&self, place: u32) -> Seat {
+        let row = self.index.row(place);
+        Seat {
+            key: self.table.stored(row) - 1,
+            row,
+        }
+    }
+}
+
 #[derive(CubeType)]
-struct ListedSeat {
-    list: SeatList,
+struct SeatProbe<S: Seats> {
+    seats: S,
     seat: Seat,
 }
 
 #[cube]
-impl SortedProbe for ListedSeat {
+impl<S: Seats> SortedProbe for SeatProbe<S> {
     fn precedes(&self, index: u32) -> bool {
-        self.list.seat(index).precedes(self.seat)
+        self.seats.seat(index).precedes(self.seat)
     }
+}
+
+#[cube]
+fn seats_before<S: Seats>(seats: S, seat: Seat, count: u32) -> u32 {
+    let probe = SeatProbe::<S> { seats, seat };
+    partition_point::<SeatProbe<S>>(&probe, 0u32, count)
 }
 
 #[derive(CubeType, CubeLaunch, Clone)]
 #[expand(derive(Clone))]
 struct HeldSeats {
-    keys: Words,
-    order: Words,
-    ranges: Words,
-    first: u32,
-    total: u32,
+    index: IndexInput,
+    table: KeyedRows,
 }
 
 #[cube]
 impl HeldSeats {
     fn count(&self) -> u32 {
-        self.order.get(self.total)
-    }
-
-    fn seat(&self, place: u32) -> Seat {
-        let row = self.order.get(self.first + place);
-        Seat {
-            key: self.keys.get(row) - 1,
-            row,
-        }
+        self.index.count()
     }
 
     fn before(&self, seat: Seat) -> u32 {
-        let probe = HeldSeat {
-            held: self.clone(),
-            seat,
-        };
-        partition_point::<HeldSeat>(&probe, 0u32, self.count())
+        seats_before::<HeldSeats>(self.clone(), seat, self.count())
     }
-}
 
-#[derive(CubeType)]
-struct HeldSeat {
-    held: HeldSeats,
-    seat: Seat,
-}
-
-#[cube]
-impl SortedProbe for HeldSeat {
-    fn precedes(&self, index: u32) -> bool {
-        self.held.seat(index).precedes(self.seat)
+    fn range(&self, key: u32) -> u32 {
+        self.index.past(key) - self.index.first(key)
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct RekeyInput {
-    table: KeyedRows,
     held: HeldSeats,
     leaving: SeatList,
     joining: SeatList,
-    keys: Words,
     order: Words,
     ranges: Words,
     domain: u32,
@@ -273,12 +269,12 @@ impl RekeyInput {
         let closing = Seat::opening(key + 1);
         let left = self.leaving.before(opening);
         let joined = self.joining.before(opening);
-        let held = self.held.ranges.get(self.domain + key) - self.held.ranges.get(key);
+        let held = self.held.range(key);
         let count =
             held + self.joining.before(closing) - joined + left - self.leaving.before(closing);
         let mut start = 0u32;
         if count > 0 {
-            start = self.held.ranges.get(key);
+            start = self.held.index.first(key);
             if held == 0 {
                 start = self.held.before(opening);
             }
@@ -300,9 +296,6 @@ fn rekey_rows(input: Config<RekeyInput>, members: Members) {
             held - input.leaving.count + input.joining.count,
         );
     }
-    if item < input.table.rows {
-        input.keys.set(item, input.table.stored(item));
-    }
     if item < held {
         input.keep(item);
     }
@@ -316,7 +309,8 @@ fn rekey_rows(input: Config<RekeyInput>, members: Members) {
 
 pub(crate) struct Rekey<'a> {
     pub held: &'a IndexStore,
-    pub table: &'a TableStore,
+    pub before: &'a TableStore,
+    pub rows: usize,
     pub id: IndexId,
     pub moves: &'a KeyMoves,
 }
@@ -325,13 +319,13 @@ impl Rekey<'_> {
     pub fn run(self, device: &Device) -> IndexStore {
         let Self {
             held,
-            table,
+            before,
+            rows,
             id,
             moves,
         } = self;
-        let rows = table.rows.max(1);
+        let rows = rows.max(1);
         let rekeyed = IndexStore {
-            keys: device.empty(rows),
             order: device.empty(rows + 1),
             ranges: device.empty(2 * held.domain),
             place: REKEYED,
@@ -342,17 +336,12 @@ impl Rekey<'_> {
             rekey_rows,
             Tiling::items(rows.max(held.domain)),
             RekeyInputLaunch {
-                table: KeyedRowsLaunch::of(table, id),
                 held: HeldSeatsLaunch {
-                    keys: held.keys.buffer_arg(),
-                    order: held.order.buffer_arg(),
-                    ranges: held.ranges.buffer_arg(),
-                    first: held.place.first,
-                    total: held.place.total,
+                    index: held.input(),
+                    table: KeyedRowsLaunch::of(before, id),
                 },
                 leaving: SeatListLaunch::of(device, &moves.leaving),
                 joining: SeatListLaunch::of(device, &moves.joining),
-                keys: rekeyed.keys.buffer_arg(),
                 order: rekeyed.order.buffer_arg(),
                 ranges: rekeyed.ranges.buffer_arg(),
                 domain: rekeyed.domain as u32,

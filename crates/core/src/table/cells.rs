@@ -1,6 +1,6 @@
 use super::{
     Column, ColumnId, ColumnSpan, KeyCount, Lattice, LatticeExpand, Link, Ref, TableLayout,
-    TableName, Unique,
+    TableName, Unique, cell_word,
 };
 use crate::fault::{ArithmeticOverflow, FaultId, Faults};
 use bad_econ_compute::{
@@ -71,9 +71,7 @@ fn echo_row(live: &Words, table: &TableInput, next: &PastInput, row: u32) {
         let target = comptime!(next.layout.spans()[at]);
         let source = comptime!(table.layout.span(target.column));
         for key in 0..comptime!(target.keys()) {
-            let from = table.base
-                + (comptime!(source.start) + key * comptime!(source.words)) * table.stride
-                + row * comptime!(source.words);
+            let from = cell_word(source, table.base, table.stride, row, key);
             let to = (comptime!(target.start) + key * comptime!(target.words)) * next.stride
                 + row * comptime!(target.words);
             #[unroll]
@@ -298,9 +296,7 @@ impl Cells {
 
     fn at(&self, #[comptime] column: ColumnId, key: u32) -> u32 {
         let span = comptime!(self.layout.span(column));
-        self.base
-            + (comptime!(span.start) + key * comptime!(span.words)) * self.stride
-            + self.row * comptime!(span.words)
+        cell_word(span, self.base, self.stride, self.row, key)
     }
 
     fn past_at(&self, #[comptime] column: ColumnId, key: u32) -> u32 {

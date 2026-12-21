@@ -158,10 +158,10 @@ pub enum AccessScope {
 }
 
 impl AccessScope {
-    pub fn loose(self, tables: &'static [&'static str]) -> &'static [&'static str] {
+    pub fn loose(self, tables: Vec<&'static str>) -> Vec<&'static str> {
         match self {
             Self::Everything => tables,
-            Self::Listed | Self::Reads => &[],
+            Self::Listed | Self::Reads => Vec::new(),
         }
     }
 }
@@ -185,6 +185,13 @@ impl View {
             (Self::Typed | Self::Own, _) => AccessScope::Listed,
             (Self::Raw, Grasp::Shared) => AccessScope::Reads,
             (Self::Raw, Grasp::Mutable) => AccessScope::Everything,
+        }
+    }
+
+    pub fn bundled(self) -> Self {
+        match self {
+            Self::Raw => Self::Raw,
+            Self::Typed | Self::Own => Self::Own,
         }
     }
 

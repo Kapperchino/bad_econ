@@ -469,8 +469,11 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                     extent: #extent,
                     filter: #filter,
                     lanes: #lanes,
-                    scope: [#(<#owned as ::bad_econ_compute::system::SystemParam>::VIEW
-                        .scope(::bad_econ_compute::system::Grasp::#grasps)),*]
+                    scope: [#(<#owned as ::bad_econ_compute::system::SystemParam>::scope(
+                        &|view: ::bad_econ_compute::system::View| {
+                            view.scope(::bad_econ_compute::system::Grasp::#grasps)
+                        },
+                    )),*]
                         .into_iter()
                         .max()
                         .unwrap_or_default(),
@@ -506,12 +509,14 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                         .concat(),
                     emits: vec![#(<#emitted as ::bad_econ_core::stream::Record>::NAME),*],
                     looks: [#(<#owned as ::bad_econ_compute::system::SystemParam>::looks()),*].concat(),
-                    tables: [#(<#owned as ::bad_econ_compute::system::SystemParam>::TABLES),*]
+                    tables: [#(<#owned as ::bad_econ_compute::system::SystemParam>::tables()),*]
                         .concat(),
                     opened: Vec::new(),
-                    loose: [#(<#owned as ::bad_econ_compute::system::SystemParam>::VIEW
-                        .scope(::bad_econ_compute::system::Grasp::#grasps)
-                        .loose(<#owned as ::bad_econ_compute::system::SystemParam>::LOOSE)),*]
+                    loose: [#(<#owned as ::bad_econ_compute::system::SystemParam>::loose(
+                        &|view: ::bad_econ_compute::system::View| {
+                            view.scope(::bad_econ_compute::system::Grasp::#grasps)
+                        },
+                    )),*]
                         .concat(),
                     spare: ::bad_econ_compute::system::Spare::joined([
                         #(<#owned as ::bad_econ_compute::system::SystemParam>::spare()),*

@@ -11,6 +11,7 @@ use bad_econ_world::registry::HouseholdFormation;
 use bad_econ_world::subsystem::{Hosts, Placed, Slot};
 use bad_econ_world::world::World;
 use burn_wgpu::CubeTensor;
+use std::sync::Arc;
 
 struct Newborn {
     household: u32,
@@ -21,7 +22,7 @@ struct Newborn {
 pub struct DemographyRuntime {
     pub(super) policy: Policy,
     pub model: PopulationModel,
-    pub(super) members: Vec<u32>,
+    pub(super) members: Arc<Vec<u32>>,
     pub(super) initial_population: u64,
     pub(super) seed: u64,
 }
@@ -75,7 +76,7 @@ impl DemographyRuntime {
             runtime: Self {
                 policy,
                 model: PopulationModel::of(scenario.config()),
-                members,
+                members: Arc::new(members),
                 initial_population: state.initial_population,
                 seed: scenario.config().seed,
             },
@@ -138,10 +139,7 @@ impl DemographyRuntime {
     }
 
     pub fn people(&self, world: &World, version: Version) -> Result<Vec<Person>> {
-        let residents = match version {
-            Version::Live => world.read::<Resident>(),
-            Version::Audited => world.read_audited::<Resident>(),
-        }?;
+        let residents = world.read_at::<Resident>(version)?;
         RegisteredPerson::read(&residents)
             .iter()
             .map(|person| person.person(&world.metadata.actors))
@@ -200,7 +198,7 @@ impl Populace {
             residents: sort_rows(device, residents, resident::household::ID, members.len()),
             residences: settled(device, &members),
             runtime: DemographyRuntime {
-                members,
+                members: Arc::new(members),
                 ..self.runtime.clone()
             },
         }
@@ -258,7 +256,7 @@ impl Populace {
             .collect::<Vec<_>>();
         let held = &self.runtime.members;
         self.admit(device, self.residents.rows + newborns.len(), held.len())?;
-        let members = newborns.iter().fold(held.clone(), |mut members, newborn| {
+        let members = newborns.iter().fold(held.to_vec(), |mut members, newborn| {
             members[newborn.household as usize] += 1;
             members
         });
@@ -280,7 +278,7 @@ impl Populace {
     }
 
     pub fn with_firms(mut self, device: &Device, count: usize) -> Self {
-        self.runtime.members.resize(count, 0);
+        Arc::make_mut(&mut self.runtime.members).resize(count, 0);
         self.residences = resize_rows(device, &self.residences, count);
         self
     }
@@ -307,7 +305,7 @@ impl Populace {
     ) -> Result<Self> {
         let device = &world.device;
         self.admit(device, self.residents.rows, actors)?;
-        let mut resized = self.runtime.members.clone();
+        let mut resized = self.runtime.members.to_vec();
         resized.resize(actors, 0);
         let members = formations
             .iter()

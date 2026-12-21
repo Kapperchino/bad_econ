@@ -115,6 +115,14 @@ impl<'a> WordRange<'a> {
     }
 }
 
+pub fn joined(mut spans: Vec<Range<usize>>, next: Range<usize>) -> Vec<Range<usize>> {
+    match spans.last_mut() {
+        Some(last) if next.start <= last.end => last.end = last.end.max(next.end),
+        _ => spans.push(next),
+    }
+    spans
+}
+
 const SHARED_WORKGROUP: u32 = 64;
 
 impl Device {

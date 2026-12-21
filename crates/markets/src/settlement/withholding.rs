@@ -92,7 +92,7 @@ impl PayrollAccrual {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::configuration::{Configuration, TaxBracket};
+    use crate::configuration::{Configured, TaxBracket};
     use crate::policy::{KernelStarts, proposed_starts};
     use anyhow::Result;
     use bad_econ_core::{system, table, world::TableStore};
@@ -142,11 +142,10 @@ mod tests {
         let scenario =
             bad_econ_domain::Scenario::baseline(1, 42, bad_econ_domain::Experiment::Baseline)?;
         let state = scenario.initial()?;
-        let mut config =
-            Configuration::new(&device, &scenario, &state, &bad_econ_routing::Transports);
-        config.tax_base_rate = 100;
-        config.employee_charge = 50;
-        config.tax_brackets = vec![TaxBracket {
+        let mut config = Configured::new(&device, &scenario, &state, &bad_econ_routing::Transports);
+        config.config.tax_base_rate = 100;
+        config.config.employee_charge = 50;
+        config.config.tax_brackets = vec![TaxBracket {
             low: 10_000,
             high: 0,
             rate: 300,

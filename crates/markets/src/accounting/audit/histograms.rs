@@ -7,7 +7,7 @@ pub struct HistogramBin {
 }
 
 pub(super) fn bin_table(device: &Device) -> TableStore {
-    TableStore::vacant::<HistogramBin>(device).sized(device, HistogramLayout::TICKS)
+    TableStore::cleared::<HistogramBin>(device, HistogramLayout::TICKS)
 }
 
 #[system(over = Actor)]

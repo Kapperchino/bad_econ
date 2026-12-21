@@ -2,21 +2,18 @@ use super::{
     self as registry, RegistryPlan, entries::EntryGrowth, records::PendingRecord,
     request::RequestWord, settlement::SettlementBatch,
 };
-use crate::{
-    Simulation,
-    runtime::{day::admit_memory, undo::Undo},
-};
+use crate::{Simulation, runtime::day::admit_memory};
 use anyhow::{Context, Result};
 use bad_econ_core::{stream::StreamStore, world::TableStore};
 use bad_econ_demography::Populace;
 use bad_econ_domain::{
-    ActorRows, NextIdentity, Phase,
+    ActorRows, NextIdentity, Phase, State,
     demography::{LivingState, Person, PopulationObservation},
 };
 use bad_econ_economy::accounting::audit::RingValidation;
 use bad_econ_enterprise::HouseholdIndex;
 use bad_econ_world::world::World;
-use std::cell::Cell;
+use std::{cell::Cell, sync::Arc};
 
 const REBUILD_VALUE_BYTES: u64 = 24;
 const REBUILD_PERSON_BYTES: u64 = 144;
@@ -119,7 +116,7 @@ impl<'a> EnterpriseCommit<'a> {
         let newborns = newborn_count(&records);
         match (requests, newborns) {
             (0, 0) => admit_memory(&self.simulation.world, Phase::Audit),
-            (0, _) => self.commit_births(&records, newborns),
+            (0, _) => self.commit_births(&records, newborns, foresight),
             _ => self.commit_requests(&records, petitions, newborns, foresight),
         }
     }
@@ -154,7 +151,12 @@ impl<'a> EnterpriseCommit<'a> {
         }
     }
 
-    fn commit_births(&mut self, records: &[PendingRecord], newborns: usize) -> Result<()> {
+    fn commit_births(
+        &mut self,
+        records: &[PendingRecord],
+        newborns: usize,
+        foresight: Foresight,
+    ) -> Result<()> {
         let next_identity = identity_after_births(self.simulation, newborns)?;
         let grown = grow_births(self.simulation, records)?;
         let population = observe_grown_population(self.simulation, &grown)?;
@@ -163,15 +165,13 @@ impl<'a> EnterpriseCommit<'a> {
             .device
             .admit("person registry capacity while observing growth", 0)?;
         let simulation = &mut *self.simulation;
-        let grown = grown.settle(&mut simulation.world);
-        let demography = std::mem::replace(&mut simulation.demography, grown);
-        let metadata = &mut simulation.world.metadata;
-        let next_identity = std::mem::replace(&mut metadata.next_identity, next_identity);
-        simulation.snapshot.population = population;
-        simulation.revise(|revision| {
-            revision.demography = Some(demography);
-            revision.next_identity = Some(next_identity);
+        simulation.demography = grown.settle(&mut simulation.world);
+        let world = &mut simulation.world;
+        world.metadata = Arc::new(State {
+            next_identity,
+            ..registry::with_actors(&world.metadata, foresight.rows)
         });
+        simulation.snapshot.population = population;
         Ok(())
     }
 
@@ -231,7 +231,7 @@ impl<'a> EnterpriseCommit<'a> {
         rebuilt.timings.clone_from(&held.timings);
         rebuilt.world.device.readbacks.carry(held.readback_bytes());
         let before = std::mem::replace(self.simulation, rebuilt);
-        self.simulation.undo = Some(Undo::Rebuilt(Box::new(before)));
+        self.simulation.previous = Some(Box::new(before));
         Ok(())
     }
 }

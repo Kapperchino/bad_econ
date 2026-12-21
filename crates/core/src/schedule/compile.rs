@@ -1,7 +1,6 @@
 use super::{
     Cadence, ConfigSource, Driver, Gate, Gating, Node, Schedule, StageDeclaration, StageLaunch,
     graph::{Edge, EdgeReason, Graph, StageAccess},
-    scratch::{Running, Scratch, ScratchUse},
 };
 use crate::{
     system::{ConfigId, Extent, Reach, SystemInstance},
@@ -9,7 +8,7 @@ use crate::{
     world::World,
 };
 use anyhow::{Result, anyhow};
-use bad_econ_compute::system::{AccessScope, Overlap, ResourceTouch, Settling, TallyUse};
+use bad_econ_compute::system::{AccessScope, Overlap, Settling, TallyUse};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -34,33 +33,8 @@ enum CompiledStep {
     Stage(usize),
 }
 
-impl CompiledStep {
-    fn launches(&self) -> usize {
-        match self {
-            Self::Passes(passes) => passes.len(),
-            Self::Stage(_) => 1,
-        }
-    }
-
-    fn touches<C>(&self, graph: &Graph<'_, C>) -> Vec<Vec<ResourceTouch>> {
-        match self {
-            Self::Passes(passes) => passes
-                .iter()
-                .map(|pass| {
-                    pass.systems
-                        .iter()
-                        .flat_map(|system| system.spec.resources.iter().copied())
-                        .collect()
-                })
-                .collect(),
-            Self::Stage(stage) => vec![graph.access(*stage).resources.clone()],
-        }
-    }
-}
-
 struct PlannedStep<C> {
     stages: Vec<usize>,
-    first_launch: usize,
     step: CompiledStep,
     cadence: Cadence,
     phase: Option<&'static str>,
@@ -72,7 +46,6 @@ pub struct CompiledSchedule<C = World> {
     steps: Vec<PlannedStep<C>>,
     edges: Vec<Edge>,
     configs: BTreeMap<ConfigId, ConfigSource<C>>,
-    scratch: Scratch<C>,
 }
 
 fn crosses(writer: &StageAccess, other: &StageAccess) -> bool {
@@ -279,8 +252,7 @@ impl<C> Schedule<C> {
                 spec.sources().map(move |config| (spec, config))
             })
             .filter_map(|(spec, config)| {
-                let scheduled =
-                    self.configs.contains_key(&config) || self.transients.contains_key(&config);
+                let scheduled = self.configs.contains_key(&config);
                 let held = world.supplies(config) || spec.spare.configs.contains(&config);
                 match (scheduled, held) {
                     (true, _) => Some(Ok(config)),
@@ -332,42 +304,16 @@ impl<C> Schedule<C> {
                     cadence: first.cadence,
                     phase: first.phase,
                     gate: first.gate,
-                    first_launch: 0,
                     stages,
                 })
             })
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .scan(0, |next, step| {
-                let first_launch = *next;
-                *next += step.step.launches();
-                Some(PlannedStep {
-                    first_launch,
-                    ..step
-                })
-            })
-            .collect();
-        let touches = steps
-            .iter()
-            .flat_map(|step| {
-                let running = Running {
-                    cadence: step.cadence,
-                    gate: step.gate.map(|gate| gate as usize),
-                };
-                step.step
-                    .touches(&graph)
-                    .into_iter()
-                    .map(move |touches| ScratchUse { touches, running })
-            })
-            .collect::<Vec<_>>();
-        let scratch = Scratch::plan(self.transients, &touches)?;
+            .collect::<Result<_>>()?;
         let edges = graph.edges;
         Ok(CompiledSchedule {
             stages: self.stages,
             steps,
             edges,
             configs: self.configs,
-            scratch,
         })
     }
 }
@@ -400,10 +346,6 @@ impl<C: Driver> CompiledSchedule<C> {
         self.steps
             .iter()
             .try_for_each(|planned| self.run_planned(planned, context))
-    }
-
-    pub fn scratch_buffers(&self) -> usize {
-        self.scratch.slots()
     }
 
     pub fn run_phase(&self, phase: &'static str, context: &mut C) -> Result<()> {
@@ -442,15 +384,11 @@ impl<C: Driver> CompiledSchedule<C> {
                 passes
                     .iter()
                     .zip(declared)
-                    .zip(planned.first_launch..)
-                    .try_for_each(|((pass, declared), at)| {
+                    .try_for_each(|(pass, declared)| {
                         let configs = pass
                             .configs
                             .iter()
-                            .map(|&config| match self.scratch.holds(config) {
-                                true => Ok(self.scratch.argument(config, at, context)),
-                                false => self.configs[&config](context),
-                            })
+                            .map(|config| self.configs[config](context))
                             .collect::<Result<_>>()?;
                         context.world().launch_stage(StageLaunch {
                             systems: &pass.systems,

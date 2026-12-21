@@ -175,12 +175,9 @@ impl SettlementBatch {
     ) -> Result<Self> {
         let RegistrySource { world, metadata } = source;
         let World {
-            scenario,
-            clock,
-            core,
-            ..
+            scenario, clock, ..
         } = world;
-        let device = &core.device;
+        let device = &world.device;
         let requested = |kind: RequestKind| requests.iter().any(|record| record.request.is(kind));
         let context = SettlementContext {
             scenario,

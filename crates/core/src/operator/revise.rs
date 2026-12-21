@@ -1,6 +1,6 @@
-use super::arrange::RowCopy;
+use super::arrange::{RowCopy, resize_rows};
 use crate::{
-    rekey::KeyMoves,
+    rekey::{KeyMoves, Rekey},
     table::{Mirror, Storage},
     world::{TableShape, TableStore},
 };
@@ -58,14 +58,7 @@ pub struct RowRevision<'a> {
 
 impl RowRevision<'_> {
     fn copied(&self, device: &Device) -> TableStore {
-        let revised = self.table.sized(device, self.rows);
-        RowCopy {
-            source: self.table,
-            target: &revised,
-            rows: self.table.rows,
-            places: Places::After(0),
-        }
-        .run(device);
+        let revised = resize_rows(device, self.table, self.rows);
         let schema = self.table.schema.clone();
         RowCopy {
             source: &TableStore::within(
@@ -92,7 +85,16 @@ impl RowRevision<'_> {
             let moves = KeyMoves::between(id, &self.places, &self.before, &self.after);
             match moves.is_empty() && self.rows == self.table.rows {
                 true => held.clone(),
-                false => Arc::new(held.rekeyed(device, &revised, id, &moves)),
+                false => Arc::new(
+                    Rekey {
+                        held,
+                        before: self.table,
+                        rows: self.rows,
+                        id,
+                        moves: &moves,
+                    }
+                    .run(device),
+                ),
             }
         });
         revised

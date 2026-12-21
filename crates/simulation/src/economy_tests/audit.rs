@@ -316,7 +316,9 @@ pub(crate) mod tests {
             }
             .table(&simulation.world.device);
             simulation.world.adopt([profiles]);
-            simulation.world.metadata.actors = initial.actors.clone();
+            simulation
+                .world
+                .revise(|metadata| metadata.actors = initial.actors.clone());
             for amounts in [Amounts::Wide, Amounts::Overflow] {
                 if let Amounts::Overflow = amounts {
                     for index in 0..initial.actors.len() {

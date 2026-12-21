@@ -13,7 +13,7 @@ use crate::{
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
-    system::{AccessScope, View},
+    system::{AccessScope, Grasp, View},
     testing::device,
 };
 use cubecl::prelude::*;
@@ -143,15 +143,33 @@ struct Shelves {
 }
 
 impl SystemParam for Shelves {
-    const TABLES: &'static [&'static str] = &[Baker::NAME, Oven::NAME];
-    const LOOSE: &'static [&'static str] = &[Baker::NAME];
     const VIEW: View = View::Raw;
+
+    fn tables() -> Vec<&'static str> {
+        vec![Baker::NAME, Oven::NAME]
+    }
+
+    fn loose(scope: &dyn Fn(View) -> AccessScope) -> Vec<&'static str> {
+        scope(Self::VIEW).loose(vec![Baker::NAME])
+    }
 
     fn fetch(unit: &Unit<'_>) -> ShelvesExpand {
         ShelvesExpand {
             words: unit.arguments.read::<Words>(Baker::NAME).clone_unchecked(),
         }
     }
+}
+
+#[bundle]
+struct Pantry {
+    shelves: Shelves,
+    kitchen: Kitchen,
+}
+
+#[system(over = Baker)]
+fn restock(id: RowId, mut pantry: Pantry) {
+    let baked = pantry.kitchen.output(id.row);
+    pantry.shelves.words.set(id.row, baked);
 }
 
 #[system(over = Baker)]
@@ -259,6 +277,16 @@ fn a_bundle_is_only_read_by_rules_that_write_other_tables_on_gpu() -> Result<()>
     world.play().run(stock).run(bake);
     assert!(Arc::ptr_eq(&before, &owned()));
     Ok(())
+}
+
+#[test]
+fn a_raw_part_keeps_its_reach_inside_a_bundle() {
+    let mutable = |view: View| view.scope(Grasp::Mutable);
+    assert_eq!(Pantry::scope(&mutable), AccessScope::Everything);
+    assert_eq!(Pantry::loose(&mutable), [Baker::NAME]);
+    assert_eq!(Pantry::opened(), Kitchen::opened());
+    assert_eq!(restock.spec().scope, AccessScope::Everything);
+    assert!(restock.spec().loose.contains(&Baker::NAME));
 }
 
 #[test]

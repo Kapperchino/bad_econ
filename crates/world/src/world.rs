@@ -1,11 +1,16 @@
 use super::{
     clock::Clock,
     commerce::portfolios,
-    configuration::{Configuration, EconomyTerms},
+    configuration::{Configuration, Configured, EconomyTerms},
     host::fault_kinds,
     profiles::ProfileSource,
-    tables::{Actor, Firm, LandCell, LaterActor, Nation, Rings, TradeCell, extents},
-    transport::rail::{Network, Terminal},
+    tables::{
+        Actor, Contact, Firm, LandCell, Nation, Portfolio, RingMark, Rings, TradeCell, extents,
+    },
+    transport::{
+        RouteAvailability,
+        rail::{Network, Terminal},
+    },
 };
 use anyhow::{Context, Result};
 use bad_econ_compute::{
@@ -32,17 +37,51 @@ use std::{
 pub struct Opening {
     pub scenario: Scenario,
     pub state: State,
-    pub config: Configuration,
+    pub config: Configured,
     pub balances: Vec<Plot>,
 }
 
 pub struct World {
     pub scenario: Scenario,
-    pub metadata: State,
+    pub metadata: Arc<State>,
     pub clock: Clock,
-    pub core: CoreWorld,
+    core: CoreWorld,
     config: Arc<Configuration>,
-    audited: Arc<Configuration>,
+    audited: Audited,
+}
+
+struct Audited {
+    metadata: Arc<State>,
+    config: Arc<Configuration>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Settings {
+    legislation: Legislation,
+    bill: Option<Legislation>,
+    shop_discovery: ShopDiscovery,
+}
+
+impl Settings {
+    fn of(state: &State) -> Self {
+        Self {
+            legislation: state.legislation,
+            bill: state.bill,
+            shop_discovery: state.shop_discovery,
+        }
+    }
+
+    fn keep(self, state: &mut Arc<State>) {
+        match Self::of(state) == self {
+            true => (),
+            false => {
+                let state = Arc::make_mut(state);
+                state.legislation = self.legislation;
+                state.bill = self.bill;
+                state.shop_discovery = self.shop_discovery;
+            }
+        }
+    }
 }
 
 impl Deref for World {
@@ -68,7 +107,7 @@ impl World {
         let Opening {
             scenario,
             mut state,
-            config,
+            config: Configured { config, rolls },
             balances,
         } = opening;
         let shape = config.shape();
@@ -96,28 +135,50 @@ impl World {
         });
         core.keep(ledger);
         core.follow::<Rings>();
+        let rail = config.transport.rail.as_ref();
         config
-            .quotes()
+            .quotes(device, &scenario)
             .into_iter()
-            .for_each(|table| core.keep(table));
-        portfolios::accounts(device, config.trading_firms(), &state.commercial_history)
-            .into_iter()
+            .chain(portfolios::accounts(
+                device,
+                config.trading_firms(),
+                &std::mem::take(&mut state.commercial_history),
+            ))
+            .chain(rail.into_iter().flat_map(Network::service).cloned())
+            .chain(rail.map(|_| Network::terminals(device, config.actors as usize)))
             .for_each(|table| core.keep(table));
         let profiles = ProfileSource {
             scenario: &scenario,
             actors: &state.actors,
         };
-        core.adopt([profiles.table(device)]);
+        core.adopt(
+            rolls
+                .into_iter()
+                .chain(Configuration::constants(device))
+                .chain([
+                    profiles.table(device),
+                    config.towns.grounds.clone(),
+                    TableStore::numbered::<Nation>(device, 1),
+                    TableStore::numbered::<TradeCell>(device, config.trading.cells() as usize),
+                    TableStore::numbered::<LandCell>(device, config.land.cells() as usize),
+                ])
+                .chain(rail.into_iter().flat_map(Network::geography).cloned()),
+        );
+        core.adopt(config.ring_marks(device));
         let config = Arc::new(config);
+        let metadata = Arc::new(state);
         let mut world = Self {
-            clock: Clock::opening(state.day),
-            metadata: state,
+            clock: Clock::opening(metadata.day),
+            audited: Audited {
+                metadata: metadata.clone(),
+                config: config.clone(),
+            },
+            metadata,
             scenario,
             core,
-            audited: config.clone(),
             config,
         };
-        world.list_rolls();
+        world.supply_terms();
         Ok(world)
     }
 
@@ -130,43 +191,53 @@ impl World {
         self.supply_terms();
     }
 
-    pub fn reconfigure(&mut self, config: Configuration) {
+    pub fn reconfigure(&mut self, configured: Configured) {
+        let Configured { config, rolls } = configured;
+        let rerouted = match (&self.config.transport.rail, &config.transport.rail) {
+            (Some(held), Some(rail)) if held.companies.records != rail.companies.records => {
+                Some(rail.companies.clone())
+            }
+            _ => None,
+        };
+        self.core.adopt(rolls);
+        rerouted.into_iter().for_each(|companies| {
+            self.core.keep(companies.carriers);
+            self.core.adopt([companies.rights]);
+        });
         self.config = Arc::new(config);
-        self.list_rolls();
-    }
-
-    fn list_rolls(&mut self) {
-        let config = self.config.clone();
-        let device = self.core.device.clone();
-        self.core.adopt(config.rolls().chain([
-            TableStore::numbered::<LaterActor>(
-                &device,
-                (config.actors - config.first_firm) as usize,
-            ),
-            TableStore::numbered::<Nation>(&device, 1),
-            TableStore::numbered::<TradeCell>(&device, config.trading.cells() as usize),
-            TableStore::numbered::<LandCell>(&device, config.land.cells() as usize),
-        ]));
-        if let Some(rail) = &config.transport.rail {
-            self.keep_service(rail);
-        }
+        self.fit();
         self.supply_terms();
     }
 
-    fn keep_service(&mut self, rail: &Network) {
-        rail.service().into_iter().for_each(|table| {
-            if !self.core.holds(table) {
-                self.core.keep(table.clone());
-            }
+    fn fit(&mut self) {
+        let firms = portfolios::Rows::of(self.config.trading_firms());
+        let growths = [
+            self.grown::<Terminal>(self.config.actors as usize),
+            self.grown::<RingMark>(self.config.state_stride as usize),
+            self.grown::<Portfolio>(firms.accounts),
+            self.grown::<Contact>(firms.contacts),
+        ];
+        self.core.grow(growths.into_iter().flatten());
+    }
+
+    fn grown<T: TableName>(&self, rows: usize) -> Option<Growth> {
+        let held = self.core.tables.get(T::NAME);
+        held.filter(|table| table.rows < rows)
+            .map(|_| Growth::to::<T>(rows))
+    }
+
+    pub fn announce_routes(&mut self, availability: RouteAvailability) {
+        let rail = self.config.transport.rail.as_ref();
+        let changed = rail
+            .filter(|rail| rail.availability != availability)
+            .map(|rail| Network {
+                availability,
+                ..rail.clone()
+            });
+        changed.into_iter().for_each(|rail| {
+            self.core.tune(rail.terms());
+            Arc::make_mut(&mut self.config).transport.rail = Some(rail);
         });
-        let actors = self.config.actors as usize;
-        match self.core.tables.contains_key(Terminal::NAME) {
-            true => self.core.grow([Growth::to::<Terminal>(actors)]),
-            false => {
-                let terminals = Network::terminals(&self.core.device, actors);
-                self.core.keep(terminals);
-            }
-        }
     }
 
     fn supply_terms(&mut self) {
@@ -176,6 +247,13 @@ impl World {
         if let Some(rail) = &self.config.transport.rail {
             self.core.tune(rail.terms());
         }
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub fn track_rings(&mut self) {
+        let marks =
+            TableStore::cleared::<RingMark>(&self.core.device, self.config.state_stride as usize);
+        self.core.adopt([marks]);
     }
 
     pub fn aside(&self, tables: impl IntoIterator<Item = TableStore>) -> CoreWorld {
@@ -200,20 +278,31 @@ impl World {
 
     pub fn save(&mut self) -> Result<()> {
         self.core.save();
-        self.audited = self.config.clone();
+        self.audited = Audited {
+            metadata: self.metadata.clone(),
+            config: self.config.clone(),
+        };
         self.core.device.sync()
     }
 
     pub fn rewind(&mut self) -> Result<()> {
         self.core.rewind();
         self.clock.rewind();
-        self.config = self.audited.clone();
-        let legislation = self.metadata.legislation;
-        let discovery = self.metadata.shop_discovery;
-        self.configure(|config| {
-            config.legislation = legislation;
-            config.shop_discovery = discovery.per_mille();
-        });
+        let settings = Settings::of(&self.metadata);
+        self.metadata = self.audited.metadata.clone();
+        settings.keep(&mut self.metadata);
+        self.config = self.audited.config.clone();
+        let discovery = settings.shop_discovery.per_mille();
+        match (
+            self.config.legislation == settings.legislation,
+            self.config.shop_discovery == discovery,
+        ) {
+            (true, true) => (),
+            _ => self.configure(|config| {
+                config.legislation = settings.legislation;
+                config.shop_discovery = discovery;
+            }),
+        }
         self.core.device.sync()
     }
 
@@ -260,15 +349,19 @@ impl World {
 
     #[cfg(any(test, feature = "testing"))]
     pub fn write_state(&self, values: &[u64]) {
-        let words = self.state_words(values);
-        self.core
-            .device
-            .write(&self.core.table(Actor::NAME).buffer, &words);
-        self.core.wrote_store::<Actor>();
+        self.core.overwrite::<Actor>(&self.state_words(values));
+    }
+
+    pub fn revise(&mut self, change: impl FnOnce(&mut State)) {
+        change(Arc::make_mut(&mut self.metadata));
     }
 
     pub fn set_shop_discovery(&mut self, discovery: ShopDiscovery) {
-        self.metadata.shop_discovery = discovery;
+        Settings {
+            shop_discovery: discovery,
+            ..Settings::of(&self.metadata)
+        }
+        .keep(&mut self.metadata);
         self.configure(|config| config.shop_discovery = discovery.per_mille());
     }
 
@@ -277,7 +370,12 @@ impl World {
     }
 
     pub fn enact(&mut self, legislation: Legislation) {
-        self.metadata.bill = (legislation != self.metadata.legislation).then_some(legislation);
+        let held = Settings::of(&self.metadata);
+        Settings {
+            bill: (legislation != held.legislation).then_some(legislation),
+            ..held
+        }
+        .keep(&mut self.metadata);
     }
 
     pub fn open_session(&mut self) {
@@ -286,8 +384,12 @@ impl World {
     }
 
     pub fn close_session(&mut self) {
-        self.metadata.legislation = self.config.legislation;
-        self.metadata.bill = None;
+        Settings {
+            legislation: self.config.legislation,
+            bill: None,
+            ..Settings::of(&self.metadata)
+        }
+        .keep(&mut self.metadata);
     }
 }
 

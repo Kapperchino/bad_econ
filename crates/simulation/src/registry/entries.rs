@@ -117,8 +117,8 @@ impl EntryBatch {
         next_identity: NextIdentity,
     ) -> Result<Self> {
         let RegistrySource { world, metadata } = source;
-        let World { scenario, core, .. } = world;
-        let device = &core.device;
+        let World { scenario, .. } = world;
+        let device = &world.device;
         let selected = entries
             .entries
             .iter()

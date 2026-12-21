@@ -97,7 +97,7 @@ impl<'a> Booth<'a> {
         let config = self.world.config();
         config.commercial_networks == CommercialNetworks::Enabled
             && brokered(self.parameters.market)
-            && config.brokers.rows > 0
+            && config.brokers() > 0
     }
 
     pub fn strangers(booths: &[Self], days: &[Option<Play<'_>>]) -> Vec<Option<StreamStore>> {

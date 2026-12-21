@@ -1,6 +1,5 @@
 mod compile;
 mod graph;
-mod scratch;
 
 pub use bad_econ_compute::system::AccessScope;
 pub use compile::CompiledSchedule;
@@ -16,10 +15,7 @@ use crate::{
     world::World,
 };
 use anyhow::Result;
-use bad_econ_compute::system::{
-    BoundArgument, Constant, FaultId, Resource, ResourceId, ResourceTouch, Tiling, Transient,
-};
-use burn_wgpu::CubeTensor;
+use bad_econ_compute::system::{BoundArgument, Constant, FaultId, Resource, ResourceTouch, Tiling};
 use cubecl::prelude::LaunchArg;
 use std::collections::BTreeMap;
 
@@ -70,12 +66,6 @@ pub type Gate<C> = fn(&C) -> Gating;
 type Instantiate = Box<dyn Fn(&World) -> SystemInstance + Send + Sync>;
 type HostRun<C> = Box<dyn Fn(&mut C) -> Result<()> + Send + Sync>;
 type TilingSource<C> = Box<dyn Fn(&C) -> Tiling + Send + Sync>;
-struct TransientSource<C> {
-    resource: ResourceId,
-    words: Box<dyn Fn(&C) -> usize + Send + Sync>,
-    bind: Box<dyn Fn(&CubeTensor) -> BoundArgument + Send + Sync>,
-}
-
 type ConfigSource<C> = Box<dyn Fn(&mut C) -> Result<BoundArgument> + Send + Sync>;
 
 pub struct Pass<C> {
@@ -275,7 +265,6 @@ pub struct Schedule<C = World> {
     pub(crate) phases: Vec<&'static str>,
     pub(crate) conflicts: ConflictRule,
     configs: BTreeMap<ConfigId, ConfigSource<C>>,
-    transients: BTreeMap<ConfigId, TransientSource<C>>,
 }
 
 impl<C> Default for Schedule<C> {
@@ -285,7 +274,6 @@ impl<C> Default for Schedule<C> {
             phases: Vec::new(),
             conflicts: ConflictRule::default(),
             configs: BTreeMap::new(),
-            transients: BTreeMap::new(),
         }
     }
 }
@@ -349,24 +337,6 @@ impl<C> Schedule<C> {
         P::RuntimeArg: 'static,
     {
         self.source::<P>(source)
-    }
-
-    pub fn transient<P: Transient>(
-        &mut self,
-        words: impl Fn(&C) -> usize + Send + Sync + 'static,
-    ) -> &mut Self
-    where
-        P::RuntimeArg: 'static,
-    {
-        self.transients.insert(
-            ConfigId::of::<P>(),
-            TransientSource {
-                resource: ResourceId { name: P::NAME },
-                words: Box::new(words),
-                bind: Box::new(|buffer| ConfigId::argument::<P>(P::bind(buffer))),
-            },
-        );
-        self
     }
 
     pub(crate) fn faults(&self) -> Vec<FaultId> {

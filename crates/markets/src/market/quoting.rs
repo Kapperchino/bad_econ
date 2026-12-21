@@ -30,7 +30,7 @@ pub struct InputQuote {
 
 pub fn requote_inputs(world: &World) {
     let config = world.config();
-    let quotes = TableStore::new(
+    let quotes = TableStore::unwritten(
         &world.device,
         Arc::new(InputQuote::schema()),
         &Extents::default(),

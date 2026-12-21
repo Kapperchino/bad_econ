@@ -4,7 +4,7 @@ use bad_econ_core::world::Version;
 use bad_econ_domain::{Experiment, Field, Identity, Scenario, finance::*};
 use bad_econ_finance::*;
 use bad_econ_world::{
-    configuration::Configuration,
+    configuration::Configured,
     world::{Opening, World},
 };
 
@@ -22,7 +22,7 @@ impl Economy {
             .for_each(|(row, &cash)| state.set(Field::Cash, row, cash));
         let layout = finance.layout(state.values.len())?;
         state.values.extend(finance.initial_values());
-        let config = Configuration::new(device, &scenario, &state, &bad_econ_routing::Transports);
+        let config = Configured::new(device, &scenario, &state, &bad_econ_routing::Transports);
         let contracts = Contracts::new(device, finance, &actors(cash.len()))?;
         let opening = Opening {
             scenario,

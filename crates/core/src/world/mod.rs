@@ -6,7 +6,6 @@ mod footprint;
 mod growth;
 mod identity;
 mod launch;
-mod layered;
 mod lifecycle;
 mod past;
 mod profile;

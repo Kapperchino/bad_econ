@@ -63,7 +63,7 @@ fn settling_stage(phase: Phase) -> HostStage<Simulation> {
 
 fn checking_stage(phase: Phase) -> HostStage<Simulation> {
     match phase {
-        Phase::Audit => idle_stage(),
+        Phase::AccountsDecisions | Phase::Audit => idle_stage(),
         _ => control_stage(Sharing::Read, check_faults),
     }
 }

@@ -6,7 +6,7 @@ use bad_econ_core::{
     tally::{Fill, Sheet},
     world::TableStore,
 };
-use bad_econ_economy::configuration::Configuration;
+use bad_econ_economy::configuration::Configured;
 use bad_econ_economy::prelude::*;
 use bad_econ_freight::transport::railway::freight::Rail;
 use bad_econ_freight::transport::railway::routing::FreightRequest;
@@ -191,13 +191,21 @@ pub(crate) mod tests {
         quotes: RailQuoteMirror,
     }
 
-    fn priced(simulation: &mut Simulation, config: &Configuration) {
-        let held = simulation.world.config().clone();
-        simulation.world.reconfigure(config.clone());
+    fn lay(simulation: &mut Simulation, rail: &Network) {
+        let world = &mut simulation.world;
+        rail.service()
+            .into_iter()
+            .for_each(|table| world.keep(table.clone()));
+        world.adopt(rail.geography().cloned());
+    }
+
+    fn priced(simulation: &mut Simulation, rail: &Network) {
+        let held = network(simulation).clone();
+        lay(simulation, rail);
         [RailStage::Routes, RailStage::Quotes]
             .into_iter()
             .for_each(|stage| run(&simulation.world, stage));
-        simulation.world.reconfigure(held);
+        lay(simulation, &held);
     }
 
     impl RailTables {
@@ -231,14 +239,15 @@ pub(crate) mod tests {
         }
 
         fn rebuilt(simulation: &mut Simulation, state: &bad_econ_domain::State) -> Result<Self> {
-            let config = Configuration::new(
+            let config = Configured::new(
                 &simulation.world.device,
                 &simulation.world.scenario,
                 state,
                 &bad_econ_routing::Transports,
-            );
-            priced(simulation, &config);
+            )
+            .config;
             let network = config.transport.rail.as_ref().expect("a railway");
+            priced(simulation, network);
             Self::read(&simulation.world.device, network)
         }
     }
@@ -385,7 +394,7 @@ pub(crate) mod tests {
             &state,
         );
         let before = network(&simulation);
-        let after = updated.transport.rail.as_ref().expect("a railway");
+        let after = updated.config.transport.rail.as_ref().expect("a railway");
         let kept = |network: &Network| {
             let tracks = network.tracks.tables().iter();
             tracks
@@ -409,13 +418,13 @@ pub(crate) mod tests {
             route_cache_states(&simulation)?,
             [u32::from(RouteCacheState::Unknown); 2]
         );
-        let rebuilt = Configuration::new(
+        let rebuilt = Configured::new(
             &simulation.world.device,
             &scenario,
             &state,
             &bad_econ_routing::Transports,
         );
-        let rebuilt = rebuilt.transport.rail.as_ref().expect("a railway");
+        let rebuilt = rebuilt.config.transport.rail.as_ref().expect("a railway");
         let device = &simulation.world.device;
         let companies = |network: &Network| -> Result<_> {
             let Companies {

@@ -23,7 +23,6 @@ pub use bad_econ_compute::{
         codes::{Code, assigned_row, code_word, max_word, no_actor},
         flags::{COMPLETED_WORD, FaultFlags, KernelFaults, PROGRESS_WORD},
         layout::*,
-        rows::offset_word,
         tiles::Words,
         words::*,
     },

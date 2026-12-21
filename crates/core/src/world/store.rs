@@ -3,7 +3,6 @@ use super::{
     archive::{Archive, Boundary},
     growth::Capacities,
     launch::LaunchPlans,
-    layered::Layered,
     lifecycle::LifecycleStage,
     reading::Request,
     written::Written,
@@ -42,27 +41,8 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-type Source = Arc<dyn Fn(&World) -> BoundArgument + Send + Sync>;
-
-#[derive(Clone)]
-pub(super) struct Supply {
-    pub source: Source,
-    over: Option<&'static str>,
-}
-
-impl Supply {
-    pub fn fixed(source: impl Fn() -> BoundArgument + Send + Sync + 'static) -> Self {
-        Self {
-            source: Arc::new(move |_| source()),
-            over: None,
-        }
-    }
-
-    pub fn shared(&self, own: &World, other: &Self, world: &World) -> bool {
-        let together = |name| own.table(name).coincides(world.table(name));
-        Arc::ptr_eq(&self.source, &other.source) && self.over.is_none_or(together)
-    }
-}
+pub(super) type Supply = Arc<dyn Fn() -> BoundArgument + Send + Sync>;
+pub(super) type Supplies = Arc<BTreeMap<ConfigId, Supply>>;
 
 #[derive(Clone)]
 pub struct TableStore {
@@ -160,13 +140,11 @@ impl TableStore {
         fill: impl Fn(&mut M, usize, R),
     ) -> Self {
         let records = records.into_iter();
-        Self::unwritten(
-            device,
-            Arc::new(T::schema()),
-            &Extents::default(),
-            records.len(),
-        )
-        .refilled::<M, R>(device, records, fill)
+        Self::written::<T, M>(device, records.len(), |mirror| {
+            records
+                .enumerate()
+                .for_each(|(row, record)| fill(mirror, row, record));
+        })
     }
 
     pub fn written<T: Table, M: From<Mirror> + Into<Mirror>>(
@@ -174,8 +152,11 @@ impl TableStore {
         rows: usize,
         write: impl FnOnce(&mut M),
     ) -> Self {
-        Self::unwritten(device, Arc::new(T::schema()), &Extents::default(), rows)
-            .rewritten::<M>(device, rows, write)
+        let store = Self::unwritten(device, Arc::new(T::schema()), &Extents::default(), rows);
+        let mut mirror = M::from(store.mirror());
+        write(&mut mirror);
+        store.write(device, &mirror.into());
+        store
     }
 
     pub fn numbered<T: TableName>(device: &Device, rows: usize) -> Self {
@@ -190,39 +171,6 @@ impl TableStore {
 
     pub fn vacant<T: Table>(device: &Device) -> Self {
         Self::cleared::<T>(device, 0)
-    }
-
-    pub fn refilled<M: From<Mirror> + Into<Mirror>, R>(
-        &self,
-        device: &Device,
-        records: impl IntoIterator<Item = R, IntoIter: ExactSizeIterator>,
-        fill: impl Fn(&mut M, usize, R),
-    ) -> Self {
-        let records = records.into_iter();
-        self.rewritten::<M>(device, records.len(), |mirror| {
-            records
-                .enumerate()
-                .for_each(|(row, record)| fill(mirror, row, record));
-        })
-    }
-
-    pub fn rewritten<M: From<Mirror> + Into<Mirror>>(
-        &self,
-        device: &Device,
-        rows: usize,
-        write: impl FnOnce(&mut M),
-    ) -> Self {
-        let store = match rows == self.rows {
-            true => Self {
-                derived: Derived::default(),
-                ..self.clone()
-            },
-            false => self.reallocated(device, rows),
-        };
-        let mut mirror = M::from(store.mirror());
-        write(&mut mirror);
-        store.write(device, &mirror.into());
-        store
     }
 
     pub(super) fn write(&self, device: &Device, mirror: &Mirror) {
@@ -299,6 +247,16 @@ impl TableStore {
         start..start + span.row_words() as usize * self.stride
     }
 
+    pub(super) fn cells_of(
+        &self,
+        kept: impl Fn(ColumnId) -> bool,
+    ) -> impl Iterator<Item = Range<usize>> {
+        let spans = self.layout.spans().iter();
+        spans
+            .filter(move |span| kept(span.column))
+            .map(|span| self.cells(span))
+    }
+
     pub(super) fn columns(&self) -> impl Iterator<Item = ColumnId> {
         self.layout.spans().iter().map(|span| span.column)
     }
@@ -328,15 +286,8 @@ impl TableStore {
         self.reallocated(device, rows).wiped(device)
     }
 
-    fn reallocated(&self, device: &Device, rows: usize) -> Self {
+    pub(crate) fn reallocated(&self, device: &Device, rows: usize) -> Self {
         Self::allocated(device, self.schema.clone(), self.layout.clone(), rows)
-    }
-
-    pub fn laid_out(self, lattice: LatticeShape) -> Self {
-        Self {
-            lattice: Some(lattice),
-            ..self
-        }
     }
 
     pub fn with_rows(&self, rows: usize) -> Self {
@@ -398,7 +349,7 @@ pub struct World {
     pub report: DayReport,
     pub(super) unopened: Arc<BTreeSet<ColumnId>>,
     pub(super) plans: Arc<LaunchPlans>,
-    pub(super) supplies: Layered<ConfigId, Supply>,
+    pub(super) supplies: Supplies,
     pub(super) written: Written,
     pub(super) schedule: Option<CompiledSchedule>,
     pub(super) lifecycle: Vec<LifecycleStage>,
@@ -503,7 +454,7 @@ impl Derived {
             .stores()
             .indexes
             .get(&id)
-            .filter(|index| index.spans(domain))
+            .filter(|index| index.domain == domain)
             .cloned();
         known.unwrap_or_else(|| {
             let built = Arc::new(build());
@@ -651,7 +602,7 @@ impl World {
             report: DayReport::default(),
             unopened: Arc::default(),
             plans: Arc::default(),
-            supplies: Layered::default(),
+            supplies: Arc::default(),
             written: Written::default(),
             schedule: None,
             lifecycle: Vec::new(),
@@ -676,22 +627,19 @@ impl World {
 
     pub fn beside(&self, tables: impl IntoIterator<Item = TableStore>) -> Self {
         let mut world = Self {
-            device: self.device.clone(),
-            moment: self.moment,
-            extents: self.extents.clone(),
             tables: self.tables.clone(),
             policies: self.policies.clone(),
-            fault_kinds: self.fault_kinds.clone(),
-            faults: self.faults.clone(),
-            report: DayReport::default(),
             unopened: self.unopened.clone(),
             plans: self.plans.clone(),
             supplies: self.supplies.clone(),
             written: self.written.clone(),
-            schedule: None,
-            lifecycle: Vec::new(),
-            archive: Archive::default(),
-            identities: BTreeMap::new(),
+            ..Self::hosted(Hosting {
+                device: self.device.clone(),
+                moment: self.moment,
+                extents: self.extents.clone(),
+                fault_kinds: self.fault_kinds.clone(),
+                faults: self.faults.clone(),
+            })
         };
         world.adopt(tables);
         world
@@ -734,35 +682,13 @@ impl World {
     {
         self.source(
             ConfigId::of::<P>(),
-            Supply::fixed(move || ConfigId::argument::<P>(source())),
-        )
-    }
-
-    pub fn supply_over<T: TableName, P: LaunchArg>(
-        &mut self,
-        source: impl Fn(&TableStore) -> P::RuntimeArg + Send + Sync + 'static,
-    ) -> &mut Self
-    where
-        P::RuntimeArg: 'static,
-    {
-        self.source(
-            ConfigId::of::<P>(),
-            Supply {
-                source: Arc::new(move |world| {
-                    ConfigId::argument::<P>(source(world.table(T::NAME)))
-                }),
-                over: Some(T::NAME),
-            },
+            Arc::new(move || ConfigId::argument::<P>(source())),
         )
     }
 
     fn source(&mut self, config: ConfigId, supply: Supply) -> &mut Self {
-        self.supplies.insert(config, supply);
+        Arc::make_mut(&mut self.supplies).insert(config, supply);
         self
-    }
-
-    pub fn withdraw<P: 'static>(&mut self) {
-        self.supplies.remove(&ConfigId::of::<P>());
     }
 
     pub fn tune<P: Parameters>(&mut self, parameters: P) {
@@ -775,7 +701,7 @@ impl World {
         let blank = self.device.blank();
         self.source(
             ConfigId::of::<R>(),
-            Supply::fixed(move || trail.argument::<R>(&blank)),
+            Arc::new(move || trail.argument::<R>(&blank)),
         );
     }
 
@@ -799,12 +725,38 @@ impl World {
     }
 
     pub fn read<T: Table>(&self) -> Result<T::Mirror> {
-        self.download::<T, T::Mirror>()
+        self.read_at::<T>(Version::Live)
     }
 
-    pub fn read_audited<T: Table>(&self) -> Result<T::Mirror> {
-        let columns = self.archive.table(T::NAME)?.columns().collect::<Vec<_>>();
-        Ok(self.read_columns(Version::Audited, &columns)?.table::<T>())
+    pub fn read_at<T: Table>(&self, version: Version) -> Result<T::Mirror> {
+        let columns = self
+            .located(version, T::NAME)?
+            .columns()
+            .collect::<Vec<_>>();
+        Ok(self.read_columns(version, &columns)?.table::<T>())
+    }
+
+    fn located(&self, version: Version, name: &str) -> Result<&TableStore> {
+        match version {
+            Version::Live => Ok(self.table(name)),
+            Version::Audited => self.archive.table(name),
+        }
+    }
+
+    fn pieces<'a>(
+        &'a self,
+        version: Version,
+        table: &'a TableStore,
+        words: Range<usize>,
+    ) -> Vec<WordRange<'a>> {
+        match version {
+            Version::Live => vec![WordRange {
+                tensor: &table.buffer,
+                start: words.start,
+                words: words.len(),
+            }],
+            Version::Audited => self.archive.pieces(table, words).collect(),
+        }
     }
 
     pub fn read_columns(&self, version: Version, columns: &[ColumnId]) -> Result<Readings> {
@@ -812,46 +764,32 @@ impl World {
         let requests = tables
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .map(|name| match version {
-                Version::Live => {
-                    let table = self.table(name);
-                    Ok(Request::new(table, columns, |run| {
-                        [WordRange {
-                            tensor: &table.buffer,
-                            start: run.start,
-                            words: run.len(),
-                        }]
-                    }))
-                }
-                Version::Audited => {
-                    let table = self.archive.table(name)?;
-                    Ok(Request::new(table, columns, |run| {
-                        self.archive.pieces(table, run)
-                    }))
-                }
+            .map(|name| {
+                let table = self.located(version, name)?;
+                Ok(Request::new(table, columns, |run| {
+                    self.pieces(version, table, run)
+                }))
             })
             .collect::<Result<Vec<_>>>()?;
         Readings::read(&self.device, &requests)
     }
 
     pub fn read_store<T: TableName>(&self, version: Version) -> Result<Vec<u32>> {
-        let pieces = match version {
-            Version::Live => {
-                let table = self.table(T::NAME);
-                vec![WordRange {
-                    tensor: &table.buffer,
-                    start: 0,
-                    words: self.store(table.storage.owner).words(),
-                }]
-            }
-            Version::Audited => {
-                let words = self.archive.store(T::NAME)?.words();
-                self.archive
-                    .pieces(self.archive.table(T::NAME)?, 0..words)
-                    .collect()
-            }
+        let table = self.located(version, T::NAME)?;
+        let words = match version {
+            Version::Live => self.store(table.storage.owner).words(),
+            Version::Audited => self.archive.store(T::NAME)?.words(),
         };
-        Ok(self.device.read_pieces(&pieces)?.concat())
+        let pieces = self
+            .device
+            .read_pieces(&self.pieces(version, table, 0..words))?;
+        Ok(pieces
+            .into_iter()
+            .reduce(|mut words, piece| {
+                words.extend(piece);
+                words
+            })
+            .unwrap_or_default())
     }
 
     pub fn recall<T: TableName>(&self) -> Result<Store> {
@@ -880,7 +818,7 @@ impl World {
         let mirror = &self.identified(name, mirror);
         self.resize(&[Growth::named(name, mirror.rows).holding(mirror.stride)]);
         self.table(name).write(&self.device, mirror);
-        self.wrote_all(name);
+        self.written.note(&self.table(name).columns().collect());
         self.forget_derived();
     }
 
@@ -898,12 +836,6 @@ impl World {
             Arc::make_mut(&mut self.unopened).retain(|column| column.table != name);
         }
         self.tables.insert(table);
-    }
-
-    pub fn holds(&self, table: &TableStore) -> bool {
-        self.tables
-            .get(table.schema.name)
-            .is_some_and(|held| held.coincides(table))
     }
 
     pub(super) fn kept(&self) -> impl Iterator<Item = &TableStore> {
@@ -963,12 +895,12 @@ impl World {
     pub fn save(&mut self) {
         if self.kept().next().is_some() {
             self.stamp_unidentified();
-            self.tables.merge();
             let boundary = Boundary {
                 tables: self.tables.clone(),
                 policies: self.policies.clone(),
                 identities: self.identities.clone(),
                 moment: self.moment,
+                supplies: self.supplies.clone(),
             };
             self.archive.save(&self.device, boundary, &self.written);
         }
@@ -980,6 +912,7 @@ impl World {
             self.policies = boundary.policies;
             self.identities = boundary.identities;
             self.moment = boundary.moment;
+            self.supplies = boundary.supplies;
         }
         self.clear_faults();
         self.forget_derived();
@@ -1035,29 +968,23 @@ impl World {
         (words.sum::<usize>() * size_of::<u32>()) as u64
     }
 
-    pub fn append(&mut self, more: &TableStore) {
-        let name = more.schema.name;
-        let rows = self.table(name).rows;
-        let numbered = self.identity_column(name);
-        self.grow([Growth::named(name, rows + more.rows)]);
-        RowCopy {
-            source: &TableStore {
-                layout: more.layout.retain(|column| Some(column) != numbered),
-                ..more.clone()
-            },
-            target: self.table(name),
-            rows: more.rows,
-            places: Places::After(rows),
-        }
-        .run(&self.device);
-    }
-
     pub fn amend<T: TableName>(&self, patches: &[WordPatch]) {
         patch_words(&self.device, &self.table(T::NAME).buffer, patches);
         self.wrote_store::<T>();
     }
 
-    pub fn wrote_store<T: TableName>(&self) {
+    pub fn overwrite<T: TableName>(&self, words: &[u32]) {
+        self.device.write(&self.table(T::NAME).buffer, words);
+        self.wrote_store::<T>();
+    }
+
+    pub fn clear<T: TableName>(&self) {
+        let table = self.table(T::NAME);
+        self.clear_rows(table, table.layout.spans().into(), 0..table.stride);
+        self.wrote_all(T::NAME);
+    }
+
+    fn wrote_store<T: TableName>(&self) {
         self.wrote(&self.stored_with(&[T::NAME]));
     }
 

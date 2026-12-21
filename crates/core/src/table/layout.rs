@@ -1,4 +1,5 @@
 use super::ColumnId;
+use cubecl::prelude::*;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
@@ -40,6 +41,12 @@ impl ColumnSpan {
         let key = outer * self.inner as usize + inner;
         (self.start as usize + key * self.words as usize) * stride + row * self.words as usize
     }
+}
+
+#[cube]
+pub fn cell_word(#[comptime] span: ColumnSpan, base: u32, stride: u32, row: u32, key: u32) -> u32 {
+    base + (comptime!(span.start) + key * comptime!(span.words)) * stride
+        + row * comptime!(span.words)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

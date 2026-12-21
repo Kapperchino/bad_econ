@@ -178,14 +178,6 @@ impl<C: ColumnIndex> ColumnsMut<C> {
     }
 }
 
-#[cube]
-pub fn offset_word(base: u32, #[comptime] offset: usize) -> u32 {
-    match offset {
-        0 => base,
-        _ => base + comptime!(offset as u32),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

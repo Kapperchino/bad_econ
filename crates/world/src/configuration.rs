@@ -4,16 +4,16 @@ use crate::fatigue::FatigueConfig;
 use crate::legislation::Statutes;
 use crate::service::Service;
 use crate::shape::{FIRM_ALIGNMENT, LedgerShape, StoredShape};
-use crate::transport::{Transport, TransportNetworks, rail::Network};
+use crate::transport::{Transport, TransportNetworks};
 use crate::{
     bargaining::BargainingConfig,
     labor::LaborOrganization,
     spatial::SpatialGrid,
     tables::{
         BidTray, Carter, CarterMirror, GoodPrice, GoodPriceMirror, GoodPrices, GrainFarm,
-        GrainFarmMirror, Landlord, LandlordMirror, MarketTerm, MarketTermMirror, PricePoint,
-        PricePointMirror, PricePoints, Region, RegionMirror, RingMark, RingMarks, Tenant,
-        TenantMirror,
+        GrainFarmMirror, Landlord, LandlordMirror, LaterActor, MarketTerm, MarketTermMirror,
+        PricePoint, PricePointMirror, PricePoints, Region, RegionMirror, RingMark, RingMarks,
+        Tenant, TenantMirror,
     },
     towns::{TownIndex, TownMap},
 };
@@ -24,9 +24,7 @@ use bad_econ_compute::{
     system::Resource,
 };
 use bad_econ_core::{
-    bundle,
-    operator::resize_rows,
-    parameters,
+    bundle, parameters,
     parameters::Parameters,
     table::{Ref, Table, Unique},
     world::TableStore,
@@ -293,7 +291,6 @@ pub struct EconomyTerms {
     pub industrial_expansion: u32,
 }
 
-#[derive(Clone)]
 struct CartageAccounts {
     carters: TableStore,
     firms: u32,
@@ -326,7 +323,6 @@ impl CartageAccounts {
     }
 }
 
-#[derive(Clone)]
 pub struct RentalTables {
     pub landlords: TableStore,
     pub tenants: TableStore,
@@ -353,17 +349,67 @@ impl RentalTables {
     }
 }
 
+impl IntoIterator for RentalTables {
+    type Item = TableStore;
+    type IntoIter = std::array::IntoIter<TableStore, 2>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        [self.landlords, self.tenants].into_iter()
+    }
+}
+
 struct ConfigurationTables {
     rentals: RentalRegistry,
     transport: TransportNetworks,
     modes: &'static dyn Transport,
-    cartage: CartageAccounts,
-    prices: TableStore,
-    ring_marks: RingRoll,
-    price_table: TableStore,
-    brokers: TableStore,
+    carting_firms: u32,
     broker_directory: BrokerDirectory,
     towns: TownIndex,
+}
+
+pub struct Configured {
+    pub config: Configuration,
+    pub rolls: Vec<TableStore>,
+}
+
+impl Configured {
+    pub fn new(
+        device: &Device,
+        scenario: &Scenario,
+        state: &State,
+        modes: &'static dyn Transport,
+    ) -> Self {
+        let rentals = RentalRegistry::new(scenario, state);
+        let networks = modes.networks(device, scenario, state);
+        let directory = BrokerDirectory::new(
+            state,
+            scenario.config().map_size,
+            scenario.config().commercial_networks,
+        );
+        let cartage = CartageAccounts::new(device, state);
+        let brokers = directory.table(device);
+        let configured = Configuration::from_tables(
+            device,
+            scenario,
+            state,
+            ConfigurationTables {
+                rentals,
+                transport: networks,
+                modes,
+                carting_firms: cartage.firms,
+                broker_directory: directory,
+                towns: TownIndex::new(device, TownMap::of(scenario.config().map_size, state)),
+            },
+        );
+        configured.with([cartage.carters, brokers])
+    }
+
+    fn with(self, rolls: impl IntoIterator<Item = TableStore>) -> Self {
+        Self {
+            rolls: self.rolls.into_iter().chain(rolls).collect(),
+            ..self
+        }
+    }
 }
 
 #[cube]
@@ -440,30 +486,6 @@ impl EconomyConfig {
 
     pub fn brokerages(&self) -> u32 {
         self.fields - self.firm_tail - comptime!(RetailAccount::FIELDS as u32)
-    }
-}
-
-#[derive(Clone)]
-enum RingRoll {
-    Untracked,
-    Tracked(TableStore),
-}
-
-impl RingRoll {
-    fn table(&self) -> Option<&TableStore> {
-        match self {
-            Self::Untracked => None,
-            Self::Tracked(marks) => Some(marks),
-        }
-    }
-
-    fn grown(&self, device: &Device, rows: usize) -> Self {
-        match self {
-            Self::Tracked(marks) if marks.rows < rows => {
-                Self::Tracked(resize_rows(device, marks, rows))
-            }
-            _ => self.clone(),
-        }
     }
 }
 
@@ -555,10 +577,6 @@ pub struct Configuration {
     pub economy: Economy,
     pub household_members: HouseholdMembers,
     pub home: HomeProductionTerms,
-    prices: TableStore,
-    ring_marks: RingRoll,
-    trays: TableStore,
-    pub market_terms: TableStore,
     pub commercial_networks: CommercialNetworks,
     pub work_cap: u32,
     pub reserved_minutes: u32,
@@ -585,20 +603,13 @@ pub struct Configuration {
     pub firm_rent: u32,
     pub legislation: Legislation,
     pub bargaining: BargainingConfig,
-    pub price_table: TableStore,
-    pub brokers: TableStore,
     pub broker_directory: BrokerDirectory,
     pub home_production: HomeProduction,
     pub labor: LaborOrganization,
     pub tax_brackets: Vec<TaxBracket>,
     pub property: PropertyModel,
-    regions: TableStore,
-    pub grain_farms: TableStore,
-    pub dealers: TableStore,
-    providers: TableStore,
     pub towns: TownIndex,
-    cartage: CartageAccounts,
-    pub rental_tables: RentalTables,
+    carting_firms: u32,
     pub rental_businesses: u32,
     pub small_business_expansion: u32,
     pub industrial_expansion: u32,
@@ -621,53 +632,38 @@ impl Configuration {
         MarketTerm::schema().capacity(FREIGHT_TABLE_END)
     }
 
-    pub fn new(
-        device: &Device,
-        scenario: &Scenario,
-        state: &State,
-        modes: &'static dyn Transport,
-    ) -> Self {
-        let rentals = RentalRegistry::new(scenario, state);
-        let networks = modes.networks(device, scenario, state);
-        let directory = BrokerDirectory::new(
-            state,
-            scenario.config().map_size,
-            scenario.config().commercial_networks,
+    pub fn quotes(&self, device: &Device, scenario: &Scenario) -> [TableStore; 2] {
+        let harvest_calendar = calendar::dealer_harvest_calendar(
+            self.home.harvest_start,
+            self.home.harvest_days,
+            self.ring,
         );
-        Self::from_tables(
-            device,
-            scenario,
-            state,
-            ConfigurationTables {
-                rentals,
-                transport: networks,
-                modes,
-                cartage: CartageAccounts::new(device, state),
-                prices: opening_prices(device, scenario),
-                ring_marks: RingRoll::Untracked,
-                price_table: price_points(device),
-                brokers: directory.table(device),
-                broker_directory: directory,
-                towns: TownIndex::new(device, TownMap::of(scenario.config().map_size, state)),
-            },
-        )
+        [
+            opening_prices(device, scenario),
+            market_terms(device, scenario, harvest_calendar),
+        ]
     }
 
-    pub fn initialize_ring_occupancy(&mut self, device: &Device) {
-        if let (true, Backend::Metal, RING_OCCUPANCY_MIN_ACTORS.., PlaneProfile::Wide, 1..=32) = (
+    pub fn constants(device: &Device) -> [TableStore; 2] {
+        [price_points(device), crate::service::providers(device)]
+    }
+
+    pub fn ring_marks(&self, device: &Device) -> Option<TableStore> {
+        match (
             cfg!(all(target_os = "macos", target_arch = "aarch64")),
             device.capabilities.backend,
             self.actors,
             device.capabilities.plane_profile(self.state_stride),
             Good::COUNT,
         ) {
-            self.enable_ring_occupancy(device);
+            (true, Backend::Metal, RING_OCCUPANCY_MIN_ACTORS.., PlaneProfile::Wide, 1..=32) => {
+                Some(TableStore::cleared::<RingMark>(
+                    device,
+                    self.state_stride as usize,
+                ))
+            }
+            _ => None,
         }
-    }
-
-    pub fn enable_ring_occupancy(&mut self, device: &Device) {
-        let rows = self.state_stride as usize;
-        self.ring_marks = RingRoll::Tracked(TableStore::cleared::<RingMark>(device, rows));
     }
 
     pub fn shape(&self) -> LedgerShape {
@@ -681,11 +677,6 @@ impl Configuration {
         }
     }
 
-    pub fn set_state_stride(&mut self, device: &Device, stride: u32) {
-        self.ring_marks = self.ring_marks.grown(device, stride as usize);
-        self.state_stride = stride;
-    }
-
     #[cfg(any(test, feature = "testing"))]
     pub fn updated(
         &self,
@@ -693,7 +684,7 @@ impl Configuration {
         scenario: &Scenario,
         previous: &ActorRows,
         state: &State,
-    ) -> Self {
+    ) -> Configured {
         self.updated_using(
             device,
             scenario,
@@ -720,7 +711,7 @@ impl Configuration {
         state: &State,
         changes: &[usize],
         brokers: &[u32],
-    ) -> Self {
+    ) -> Configured {
         self.updated_using(
             device,
             scenario,
@@ -740,20 +731,21 @@ impl Configuration {
         state: &State,
         changes: RentalChanges<'_>,
         directory: BrokerDirectory,
-    ) -> Self {
+    ) -> Configured {
         let cartage = match changes {
             RentalChanges::Selected(_)
                 if state.actors.iter_from(previous.len()).all(|actor| {
                     actor.kind.is_firm() && actor.kind != ActorKind::Firm(Good::Railway)
                 }) =>
             {
-                self.cartage.clone()
+                None
             }
-            _ => CartageAccounts::new(device, state),
+            _ => Some(CartageAccounts::new(device, state)),
         };
+        let brokers = (directory != self.broker_directory).then(|| directory.table(device));
         let rentals = self.rentals.updated(scenario, previous, state, changes);
         let networks = self.modes.updated(&self.transport, device, scenario, state);
-        let updated = Self::from_tables(
+        let Configured { config, rolls } = Self::from_tables(
             device,
             scenario,
             state,
@@ -761,59 +753,46 @@ impl Configuration {
                 rentals,
                 transport: networks,
                 modes: self.modes,
-                cartage,
-                prices: self.prices.clone(),
-                ring_marks: self.ring_marks.clone(),
-                price_table: self.price_table.clone(),
-                brokers: match directory == self.broker_directory {
-                    true => self.brokers.clone(),
-                    false => directory.table(device),
-                },
+                carting_firms: cartage
+                    .as_ref()
+                    .map_or(self.carting_firms, |cartage| cartage.firms),
                 broker_directory: directory,
                 towns: self.towns.clone(),
             },
         );
-        Self {
-            legislation: self.legislation,
-            ..updated
+        Configured {
+            config: Self {
+                legislation: self.legislation,
+                ..config
+            },
+            rolls,
         }
+        .with(
+            cartage
+                .map(|cartage| cartage.carters)
+                .into_iter()
+                .chain(brokers),
+        )
     }
 
     pub fn carting_firms(&self) -> u32 {
-        self.cartage.firms
+        self.carting_firms
     }
 
-    pub fn rolls(&self) -> impl Iterator<Item = TableStore> {
-        [
-            &self.cartage.carters,
-            &self.rental_tables.landlords,
-            &self.rental_tables.tenants,
-            &self.grain_farms,
-            &self.dealers,
-            &self.providers,
-            &self.brokers,
-            &self.regions,
-            &self.trays,
-            &self.price_table,
-            &self.towns.grounds,
-        ]
-        .into_iter()
-        .chain(self.ring_marks.table())
-        .chain(self.transport.rail.iter().flat_map(Network::geography))
-        .cloned()
+    pub fn brokers(&self) -> u32 {
+        self.broker_directory.actors.len() as u32
     }
 
-    pub fn quotes(&self) -> [TableStore; 2] {
-        [self.prices.clone(), self.market_terms.clone()]
-    }
-
-    pub fn relocate_brokers(&mut self, device: &Device, state: &State) {
+    pub fn relocate_brokers(&mut self, device: &Device, state: &State) -> Option<TableStore> {
         let directory = self
             .broker_directory
             .updated(&state.actors, self.map_size, &[]);
-        if directory != self.broker_directory {
-            self.brokers = directory.table(device);
-            self.broker_directory = directory;
+        match directory == self.broker_directory {
+            true => None,
+            false => {
+                self.broker_directory = directory;
+                Some(self.broker_directory.table(device))
+            }
         }
     }
 
@@ -833,10 +812,13 @@ impl Configuration {
         }
     }
 
-    pub fn let_by(&mut self, device: &Device, rentals: RentalRegistry) {
-        self.rental_tables = RentalTables::new(device, &rentals);
+    pub fn let_by(&mut self, rentals: RentalRegistry) {
         self.rental_businesses = rentals.accounts.len() as u32;
         self.rentals = Arc::new(rentals);
+    }
+
+    pub fn rental_tables(&self, device: &Device) -> RentalTables {
+        RentalTables::new(device, &self.rentals)
     }
 
     fn from_tables(
@@ -847,28 +829,44 @@ impl Configuration {
             rentals,
             transport,
             modes,
-            cartage,
-            prices,
-            ring_marks,
-            price_table,
-            brokers,
+            carting_firms,
             broker_directory,
             towns,
         }: ConfigurationTables,
-    ) -> Self {
+    ) -> Configured {
         let config = scenario.config();
         let home = HomeProductionTerms::new(config.household_production, config.prices[0]);
-        let harvest_calendar = calendar::dealer_harvest_calendar(
-            home.harvest_start,
-            home.harvest_days,
-            scenario.ring() as u32,
-        );
-        Self {
+        let rolls = RentalTables::new(device, &rentals)
+            .into_iter()
+            .chain([
+                bids::dealers(
+                    device,
+                    &state.actors,
+                    config.commercial_networks,
+                    &broker_directory,
+                ),
+                TableStore::filled::<GrainFarm, GrainFarmMirror, _>(
+                    device,
+                    state
+                        .actors
+                        .firm_indices()
+                        .filter(|&index| state.actors.kind(index) == ActorKind::Firm(Good::Grain))
+                        .collect::<Vec<_>>(),
+                    |farms, row, actor| farms.set_actor(row, actor as u32),
+                ),
+                property_regions(device, scenario, &state.actors),
+                TableStore::cleared::<BidTray>(device, state.actors.len()),
+                TableStore::numbered::<LaterActor>(
+                    device,
+                    state.actors.len() - scenario.population_rows(),
+                ),
+            ])
+            .collect();
+        let configuration = Self {
             heating_per_person: Weather::on_day(state.day).heating_units_per_person,
             small_business_expansion: config.expansion.small_business_per_mille.get(),
             industrial_expansion: config.expansion.industrial_per_mille.get(),
-            cartage,
-            rental_tables: RentalTables::new(device, &rentals),
+            carting_firms,
             rental_businesses: rentals.accounts.len() as u32,
             rentals: Arc::new(rentals),
             actors: state.actors.len() as u32,
@@ -911,24 +909,7 @@ impl Configuration {
                 None => PropertyModel::Implicit,
                 Some(_) => PropertyModel::Regional,
             },
-            dealers: bids::dealers(
-                device,
-                &state.actors,
-                config.commercial_networks,
-                &broker_directory,
-            ),
-            providers: crate::service::providers(device),
             towns,
-            grain_farms: TableStore::filled::<GrainFarm, GrainFarmMirror, _>(
-                device,
-                state
-                    .actors
-                    .firm_indices()
-                    .filter(|&index| state.actors.kind(index) == ActorKind::Firm(Good::Grain))
-                    .collect::<Vec<_>>(),
-                |farms, row, actor| farms.set_actor(row, actor as u32),
-            ),
-            regions: property_regions(device, scenario, &state.actors),
             home_production: match config.household_production {
                 HouseholdProduction::Unavailable => HomeProduction::Unavailable,
                 HouseholdProduction::Available { .. } => HomeProduction::Available,
@@ -937,12 +918,8 @@ impl Configuration {
                 None => LaborOrganization::Individual,
                 Some(_) => LaborOrganization::Unions,
             },
-            prices,
-            ring_marks,
-            trays: TableStore::cleared::<BidTray>(device, state.actors.len()),
             commercial_networks: config.commercial_networks,
             broker_directory,
-            market_terms: market_terms(device, scenario, harvest_calendar),
             work_cap: config.work_cap,
             reserved_minutes: config.reserved_minutes,
             forecast_weight: config.forecast_weight.get(),
@@ -989,8 +966,10 @@ impl Configuration {
                         .collect()
                 })
                 .unwrap_or_default(),
-            price_table,
-            brokers,
+        };
+        Configured {
+            config: configuration,
+            rolls,
         }
     }
     pub fn launch(&self) -> EconomyTermsLaunch {
@@ -1043,7 +1022,7 @@ impl Configuration {
             labor,
         };
             spatial_side: self.trading.side,
-            brokers: self.brokers.rows as u32,
+            brokers: self.brokers(),
             home: self.home.launch(),
             food: self.food.launch(),
             fatigue: self.fatigue.launch(),

@@ -177,9 +177,7 @@ mod tests {
         let input = || FlagInputLaunch {
             control: control.buffer_arg(),
         };
-        let raised = || -> Result<FaultFlags> {
-            FaultFlags::gather(&ControlWords::record(&device, &control)?.layout()?.faults)
-        };
+        let raised = || ControlWords::record(&device, &control)?.fault_flags();
         dispatch(&device, raise_overflow, tiling(), input());
         dispatch(&device, raise_underflow, tiling(), input());
         assert_eq!(

@@ -32,10 +32,6 @@ impl RailMap {
         self.stops.at(Ref::<Stop>::new(stop)).carrier().row()
     }
 
-    pub(super) fn firm(&self, carrier: u32) -> u32 {
-        self.carriers.at(Ref::<Carrier>::new(carrier)).firm().row()
-    }
-
     pub(super) fn freight_rate(&self, carrier: u32) -> u32 {
         self.carriers
             .at(Ref::<Carrier>::new(carrier))

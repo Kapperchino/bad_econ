@@ -422,7 +422,7 @@ fn drawn<C: Hosts<Option<ResearchRuntime>>>(context: &mut C, stream: Stream) -> 
 mod tests {
     use super::*;
     use bad_econ_domain::{Experiment, Identity};
-    use bad_econ_world::{configuration::Configuration, world::Opening};
+    use bad_econ_world::{configuration::Configured, world::Opening};
 
     struct Fixture {
         world: World,
@@ -439,12 +439,7 @@ mod tests {
             let laboratories = Laboratories::new(device, config, scenario, &initial)?;
             let researched = initial.research.clone();
             let opening = Opening {
-                config: Configuration::new(
-                    device,
-                    scenario,
-                    &initial,
-                    &bad_econ_routing::Transports,
-                ),
+                config: Configured::new(device, scenario, &initial, &bad_econ_routing::Transports),
                 scenario: scenario.clone(),
                 state: initial,
                 balances: Vec::new(),

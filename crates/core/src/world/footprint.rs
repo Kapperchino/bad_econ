@@ -1,7 +1,7 @@
 use super::TableStore;
 use crate::{
     system::{ConfigId, StandIn, StandIns, SystemParam, Unit},
-    table::{ColumnId, ColumnMarker, TableLayout},
+    table::{ColumnId, ColumnMarker, TableLayout, cell_word},
 };
 use bad_econ_compute::{
     gpu::snapshot::SNAPSHOT_BLOCK_WORDS,
@@ -52,9 +52,9 @@ pub(super) struct Trail {
     marks: Arc<Mutex<Option<Marks>>>,
 }
 
-fn region(table: &TableStore, layout: &TableLayout) -> Range<usize> {
-    let cells = layout.spans().iter().map(|span| table.cells(span));
-    cells
+fn region(table: &TableStore, columns: &[ColumnId]) -> Range<usize> {
+    table
+        .cells_of(|column| columns.contains(&column))
         .reduce(|region, cells| {
             assert!(
                 region.end == cells.start,
@@ -81,7 +81,7 @@ impl Trail {
             blocks,
             base: table.base,
             stride: table.stride,
-            region: region(table, &layout),
+            region: region(table, columns),
             layout,
         });
     }
@@ -134,9 +134,7 @@ impl<R: Region> Footprint<R> {
     pub fn mark<C: ColumnMarker>(&mut self, row: u32, key: u32, holds: bool) {
         if comptime!(self.input.following == Following::Blocks) && holds {
             let span = comptime!(self.input.layout.span(C::ID));
-            let first = self.input.base
-                + (comptime!(span.start) + key * comptime!(span.words)) * self.input.stride
-                + row * comptime!(span.words);
+            let first = cell_word(span, self.input.base, self.input.stride, row, key);
             let last = first + comptime!(span.words) - 1;
             let width = comptime!(SNAPSHOT_BLOCK_WORDS as u32);
             self.input.blocks.set(first / width, 1u32);
@@ -156,7 +154,6 @@ impl<R: Region> SystemParam for Footprint<R> {
             source: Some(ConfigId::of::<R>()),
             sharing: Sharing::Commute,
             bindings: 1,
-            columns: &[],
         }]
     }
 

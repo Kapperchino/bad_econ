@@ -1,7 +1,7 @@
 use super::{TableShape, TableStore};
 use crate::{
     operator::RowCopy,
-    table::{Extents, Storage, Table},
+    table::{Extents, LatticeShape, Storage, Table},
 };
 use bad_econ_compute::{
     Device,
@@ -14,6 +14,7 @@ pub struct Plot {
     pub shape: TableShape,
     pub rows: usize,
     pub capacity: usize,
+    pub lattice: Option<LatticeShape>,
 }
 
 impl Plot {
@@ -22,6 +23,7 @@ impl Plot {
             capacity: shape.schema.capacity(rows),
             shape,
             rows,
+            lattice: None,
         }
     }
 
@@ -41,6 +43,20 @@ impl Plot {
 
     fn words(&self) -> usize {
         self.shape.layout.row_words() * self.capacity
+    }
+}
+
+impl From<&TableStore> for Plot {
+    fn from(table: &TableStore) -> Self {
+        Self {
+            shape: TableShape {
+                schema: table.schema.clone(),
+                layout: table.layout.clone(),
+            },
+            rows: table.rows,
+            capacity: table.stride,
+            lattice: table.lattice,
+        }
     }
 }
 
@@ -76,6 +92,7 @@ impl Store {
             *next += plot.words();
             Some(TableStore {
                 stride: plot.capacity,
+                lattice: plot.lattice,
                 ..TableStore::within(
                     &plot.shape,
                     buffer.clone(),
@@ -94,15 +111,7 @@ impl Store {
         tables: impl IntoIterator<Item = TableStore>,
     ) -> Self {
         let tables = tables.into_iter().collect::<Vec<_>>();
-        let plots = tables.iter().map(|table| Plot {
-            shape: TableShape {
-                schema: table.schema.clone(),
-                layout: table.layout.clone(),
-            },
-            rows: table.rows,
-            capacity: table.stride,
-        });
-        let gathered = Self::laid(device, owner, plots);
+        let gathered = Self::laid(device, owner, tables.iter().map(Plot::from));
         tables
             .iter()
             .zip(&gathered.tables)
@@ -172,22 +181,13 @@ impl Store {
     }
 
     pub(super) fn relaid(&self, device: &Device, capacity: impl Fn(&TableStore) -> usize) -> Self {
-        let words = self
-            .tables
-            .iter()
-            .map(|table| table.layout.row_words() * capacity(table));
-        let buffer = allocated(device, words.sum());
-        let tables = self.tables.iter().scan(0, |next, table| {
-            let laid = TableStore {
-                buffer: buffer.clone(),
-                base: *next,
-                stride: capacity(table),
-                ..table.fresh()
-            };
-            *next = laid.region().end;
-            Some(laid)
+        let plots = self.tables.iter().map(|table| Plot {
+            capacity: capacity(table),
+            ..Plot::from(table)
         });
-        Self::of(self.owner, tables.collect())
+        let plots = plots.collect::<Vec<_>>();
+        let buffer = allocated(device, plots.iter().map(Plot::words).sum());
+        Self::over(buffer, self.owner, plots)
     }
 
     pub(super) fn widened(&self, device: &Device, capacity: impl Fn(&TableStore) -> usize) -> Self {

@@ -36,7 +36,7 @@ pub fn histograms(world: &World) -> CubeTensor {
 }
 
 pub fn summarize(world: &World, rings: &RingValidation<'_>) {
-    world.device.clear(world.table(HistogramBin::NAME).owned());
+    world.clear::<HistogramBin>();
     rings.check(world);
     world
         .play()

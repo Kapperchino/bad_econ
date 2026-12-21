@@ -1,27 +1,30 @@
-use super::{TableStore, layered::Layered};
-use std::{collections::BTreeMap, sync::Arc};
-
-const OWNER_FACTOR: u64 = 0x0100_0000_01b3;
+use super::TableStore;
+use std::{
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
 
 #[derive(Clone, Default)]
 pub struct Tables {
-    layers: Layered<&'static str, Arc<TableStore>>,
+    held: Arc<BTreeMap<&'static str, Arc<TableStore>>>,
     digest: u64,
 }
 
 fn signature(table: &TableStore) -> u64 {
-    let digest = table.layout.digest();
-    match table.storage.owner == table.schema.name {
-        true => digest,
-        false => table.storage.owner.bytes().fold(digest, |mixed, byte| {
-            (mixed ^ u64::from(byte)).wrapping_mul(OWNER_FACTOR)
-        }),
-    }
+    let mut hasher = DefaultHasher::new();
+    (
+        table.schema.name,
+        table.storage.owner,
+        table.layout.digest(),
+    )
+        .hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Tables {
     pub fn get(&self, name: &str) -> Option<&TableStore> {
-        self.layers.get(name).map(Arc::as_ref)
+        self.held.get(name).map(Arc::as_ref)
     }
 
     pub fn contains_key(&self, name: &str) -> bool {
@@ -29,7 +32,7 @@ impl Tables {
     }
 
     pub fn values(&self) -> impl Iterator<Item = &TableStore> {
-        self.layers.values().map(Arc::as_ref)
+        self.held.values().map(Arc::as_ref)
     }
 
     pub(super) fn digest(&self) -> u64 {
@@ -39,16 +42,12 @@ impl Tables {
     pub(super) fn insert(&mut self, table: TableStore) {
         let name = table.schema.name;
         self.digest ^= self.get(name).map_or(0, signature) ^ signature(&table);
-        self.layers.insert(name, Arc::new(table));
+        Arc::make_mut(&mut self.held).insert(name, Arc::new(table));
     }
 
     pub(super) fn remove(&mut self, name: &'static str) {
         self.digest ^= self.get(name).map_or(0, signature);
-        self.layers.remove(&name);
-    }
-
-    pub(super) fn merge(&mut self) {
-        self.layers.merge();
+        Arc::make_mut(&mut self.held).remove(name);
     }
 
     pub(super) fn stores(&self) -> BTreeMap<&'static str, Vec<&TableStore>> {
@@ -72,7 +71,7 @@ impl FromIterator<TableStore> for Tables {
             digest: held
                 .values()
                 .fold(0, |digest, table| digest ^ signature(table)),
-            layers: held.into(),
+            held: Arc::new(held),
         }
     }
 }

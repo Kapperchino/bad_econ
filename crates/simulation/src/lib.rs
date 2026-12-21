@@ -43,7 +43,6 @@ use runtime::day::{self, DaySchedule, DayTurn};
 use runtime::lifecycle::{Lifecycle, PhaseChecks};
 pub use runtime::memory::MemoryEstimate;
 use runtime::memory::{STATE_COPIES, TICK_BYTES};
-use runtime::undo::{Revision, Undo};
 
 pub struct Simulation {
     pub status: RuntimeState,
@@ -54,7 +53,8 @@ pub struct Simulation {
     demography: DemographyRuntime,
     research: Option<ResearchRuntime>,
     migrations: registry::MigrationRegistry,
-    undo: Option<Undo>,
+    audited_demography: DemographyRuntime,
+    previous: Option<Box<Simulation>>,
     pub(crate) turn: DayTurn,
     pub(crate) schedule: DaySchedule,
 }
@@ -150,13 +150,13 @@ impl Simulation {
         device.reclaim_memory(required)?;
         StateAudit::new(&scenario, &initial)?;
         let populace = DemographyRuntime::enrolled(&device, &scenario, &mut initial)?;
-        let mut config = configuration::Configuration::new(
+        let mut config = configuration::Configured::new(
             &device,
             &scenario,
             &initial,
             &bad_econ_routing::Transports,
         );
-        initial.ground.clone_from(&config.towns.map.occupied);
+        initial.ground.clone_from(&config.config.towns.map.occupied);
         let count = initial.actors.len();
         let stride = match (count, scenario.config().finance.as_ref()) {
             (4096.., None) => registry::entries::registry_stride(
@@ -166,8 +166,7 @@ impl Simulation {
             ),
             _ => count,
         };
-        config.state_stride = stride as u32;
-        config.initialize_ring_occupancy(&device);
+        config.config.state_stride = stride as u32;
         let laboratories = scenario
             .config()
             .research
@@ -214,10 +213,11 @@ impl Simulation {
             economy: EconomyRuntime {
                 network_activity: NetworkActivity::Active,
             },
+            audited_demography: demography.clone(),
             demography,
             research,
             migrations,
-            undo: None,
+            previous: None,
             turn: DayTurn::new(Phase::Opening, Trace::Discard, PhaseChecks::Immediate),
         };
         simulation.snapshot = simulation.observe()?;
@@ -366,37 +366,22 @@ impl Simulation {
         self.world.device.memory_budget = budget;
     }
 
-    pub(crate) fn revise(&mut self, change: impl FnOnce(&mut Revision)) {
-        match &mut self.undo {
-            Some(Undo::Revised(revision)) => change(revision),
-            Some(Undo::Rebuilt(_)) => (),
-            None => {
-                let mut revision = Revision::default();
-                change(&mut revision);
-                self.undo = Some(Undo::Revised(Box::new(revision)));
-            }
-        }
-    }
-
     pub(crate) fn save(&mut self) -> Result<()> {
         self.world.save()?;
-        self.undo = None;
+        self.audited_demography = self.demography.clone();
+        self.previous = None;
         Ok(())
     }
 
     pub(crate) fn rewind(&mut self) -> Result<()> {
-        let rewound = self.world.rewind();
-        match self.undo.take() {
-            None => rewound,
-            Some(Undo::Revised(revision)) => {
-                let reversed = revision.reverse(self);
-                rewound.and(reversed)
-            }
-            Some(Undo::Rebuilt(before)) => {
-                *self = *before;
-                self.world.rewind()
-            }
+        match self.previous.take() {
+            Some(before) => *self = *before,
+            None => (),
         }
+        self.demography = self.audited_demography.clone();
+        self.world.rewind()?;
+        self.migrations = registry::MigrationRegistry::read(&self.world)?;
+        Ok(())
     }
 
     pub(crate) fn observer(&self) -> Observer<'_> {

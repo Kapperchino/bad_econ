@@ -5,18 +5,20 @@ use super::commit::{
 use super::{
     Lineage, RegistryPlan, RegistrySource, RegistryTransition, growth::joined,
     records::PendingRecord, request::Request, settlement::SettlementBatch, staging::living_rows,
+    with_actors,
 };
 use crate::{Simulation, World};
 use anyhow::Result;
 use bad_econ_core::{stream::StreamStore, table::TableName, world::TableStore};
-use bad_econ_domain::{ObservationSnapshot, OccupiedGround, State, landlords::RentalRegistry};
+use bad_econ_domain::{ObservationSnapshot, State, landlords::RentalRegistry};
 use bad_econ_economy::{
-    configuration::{Configuration, PropertyModel},
+    configuration::{Configuration, Configured, PropertyModel},
     towns::TownIndex,
     transport::TransportNetworks,
 };
 use bad_econ_enterprise::{companies, management, ownership};
 use bad_econ_world::tables::Profile;
+use std::sync::Arc;
 
 enum RegistryObservation {
     Existing,
@@ -49,12 +51,9 @@ struct Reorganization {
 impl Reorganization {
     fn prepare(world: &World, batch: &SettlementBatch) -> Result<Self> {
         let World {
-            scenario,
-            metadata,
-            core,
-            ..
+            scenario, metadata, ..
         } = world;
-        let device = &core.device;
+        let device = &world.device;
         let actors = &metadata.actors;
         let config = world.config();
         let sites = batch.companies.as_deref();
@@ -69,7 +68,7 @@ impl Reorganization {
             let state = State {
                 companies: sites.to_vec(),
                 ownership: batch.issued(metadata).into_iter().cloned().collect(),
-                ..metadata.clone()
+                ..State::clone(metadata)
             };
             config
                 .modes()
@@ -151,25 +150,40 @@ impl RegistryIndexes {
         })
     }
 
-    fn commit(self, world: &mut World, trade: TradeSites) -> Option<Vec<OccupiedGround>> {
+    fn commit(self, world: &mut World, trade: TradeSites) {
+        let device = world.device.clone();
         let mut config = world.config().clone();
-        if let Some(rentals) = self.rentals {
-            config.let_by(&world.device, rentals);
-        }
-        let ground = self.towns.map(|towns| {
+        self.towns.iter().for_each(|towns| {
             let occupied = towns.map.occupied.clone();
-            config.towns = towns;
-            std::mem::replace(&mut world.metadata.ground, occupied)
+            world.revise(|metadata| metadata.ground = occupied);
         });
-        if let Some(transport) = self.reorganization.transport {
-            config.transport = transport;
+        let rentals = self.rentals.map(|rentals| {
+            config.let_by(rentals);
+            config.rental_tables(&device)
+        });
+        let grounds = self.towns.map(|towns| {
+            let grounds = towns.grounds.clone();
+            config.towns = towns;
+            grounds
+        });
+        let transport = self.reorganization.transport;
+        let rerouted = transport.is_some();
+        config.transport = transport.unwrap_or(config.transport);
+        let brokers = match trade {
+            TradeSites::Moved => config.relocate_brokers(&device, &world.metadata),
+            TradeSites::Settled => None,
+        };
+        let rolls = rentals
+            .into_iter()
+            .flatten()
+            .chain(grounds)
+            .chain(brokers)
+            .collect::<Vec<_>>();
+        match (rerouted, rolls.is_empty()) {
+            (false, true) => (),
+            _ => world.reconfigure(Configured { config, rolls }),
         }
-        if let TradeSites::Moved = trade {
-            config.relocate_brokers(&world.device, &world.metadata);
-        }
-        world.reconfigure(config);
         world.adopt(self.reorganization.holdings);
-        ground
     }
 }
 
@@ -290,34 +304,26 @@ impl<'a> TransitionCommit<'a> {
             .transpose()?;
         let world = &mut simulation.world;
         world.adopt(profiles);
-        let actors = plan
-            .actors
-            .take()
-            .map(|rows| std::mem::replace(&mut world.metadata.actors, rows));
-        simulation.revise(|revision| revision.actors = actors);
+        plan.actors.take().into_iter().for_each(|rows| {
+            world.metadata = Arc::new(with_actors(&world.metadata, rows));
+        });
         let AuditedRegistry { snapshot, indexes } =
             AuditedRegistry::observe(simulation, &plan, births, settlement.as_ref())?;
         let world = &mut simulation.world;
-        let ground = indexes.commit(world, trade);
-        if let Some(batch) = &mut settlement {
-            batch.exchange_shares(&mut world.metadata);
-        }
-        let next_identity = std::mem::replace(&mut world.metadata.next_identity, next_identity);
-        let demography = grown
-            .map(|grown| grown.settle(world))
-            .map(|grown| std::mem::replace(&mut simulation.demography, grown));
+        indexes.commit(world, trade);
+        settlement
+            .iter_mut()
+            .for_each(|batch| world.revise(|metadata| batch.exchange_shares(metadata)));
+        grown.into_iter().for_each(|grown| {
+            world.revise(|metadata| metadata.next_identity = next_identity);
+            simulation.demography = grown.settle(world);
+        });
         let actors = world.metadata.actors.len();
         simulation.migrations.update(actors, plan.migrations);
         simulation.snapshot = snapshot;
         if let Some(population) = population {
             simulation.snapshot.population = population;
         }
-        simulation.revise(|revision| {
-            revision.settlement = settlement;
-            revision.ground = ground;
-            revision.next_identity = Some(next_identity);
-            revision.demography = demography;
-        });
         Ok(())
     }
 }

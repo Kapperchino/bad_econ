@@ -20,7 +20,7 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{demography::PersonIdentity, *};
 use bad_econ_economy::{
-    configuration::Configuration,
+    configuration::Configured,
     profiles::ProfileSource,
     spatial::{ActorsByLand, FirmsByCell},
 };
@@ -29,7 +29,7 @@ use bad_econ_enterprise::{
     management::{OwnedFirm, Owner},
     ownership::{Share, ShareMirror},
 };
-use bad_econ_world::tables::{Actor as ActorTable, Profile, Residence, residence};
+use bad_econ_world::tables::{Actor as ActorTable, Profile, Residence, Tenant, residence};
 use burn_wgpu::CubeTensor;
 
 pub(crate) fn births(simulation: &Simulation) -> CubeTensor {
@@ -907,8 +907,7 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
     let mut corrupted = gpu.world.device.read(&ledger)?;
     let cash = Field::Cash as usize * gpu.world.config().state_stride as usize * TICK_WORDS;
     corrupted[cash..cash + TICK_WORDS].fill(u32::MAX);
-    gpu.world.device.write(&ledger, &corrupted);
-    gpu.world.wrote_store::<ActorTable>();
+    gpu.world.overwrite::<ActorTable>(&corrupted);
     assert!(gpu.advance().is_err());
     assert_eq!(gpu.download()?, before);
     Ok(())
@@ -1175,10 +1174,14 @@ fn registry_indexes_match_a_rebuild_after_every_day_on_gpu() -> Result<()> {
             simulation.migrations == registry::MigrationRegistry::new(&state),
             "day {day} migrations"
         );
-        let rebuilt = Configuration::new(device, &scenario, &state, &bad_econ_routing::Transports);
+        let rebuilt = Configured::new(device, &scenario, &state, &bad_econ_routing::Transports);
         assert!(
-            world.config().rental_tables.tenants.download(device)?
-                == rebuilt.rental_tables.tenants.download(device)?,
+            world.table(Tenant::NAME).download(device)?
+                == rebuilt
+                    .config
+                    .rental_tables(device)
+                    .tenants
+                    .download(device)?,
             "day {day} rentals"
         );
         let profiles = ProfileSource {

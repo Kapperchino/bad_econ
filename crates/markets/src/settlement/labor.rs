@@ -43,12 +43,9 @@ pub fn hire(
     parameters: EconomyParameters,
     trace: Trace,
 ) -> Result<Decisions> {
-    let day = world
-        .play()
-        .supply::<EconomyParameters>(move || parameters.launch())
-        .tune(Rotation {
-            start: parameters.settlement_rotation,
-        });
+    let day = world.play().tune(parameters).tune(Rotation {
+        start: parameters.settlement_rotation,
+    });
     match recruitment {
         Recruitment::Retained => {
             day.run(return_to_work);

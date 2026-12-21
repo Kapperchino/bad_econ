@@ -1,6 +1,6 @@
 use super::{
-    Arguments, ConfigId, Gift, IndexId, LaneMode, Lanes, Members, ResourceTouch, StandIns,
-    StreamBindings, Survey, System, SystemSpec, TallyUse, View, declared,
+    AccessScope, Arguments, ConfigId, Gift, IndexId, LaneMode, Lanes, Members, ResourceTouch,
+    StandIns, StreamBindings, Survey, System, SystemSpec, TallyUse, View, declared,
 };
 use crate::capabilities::SIMDGROUP_WIDTH;
 use cubecl::prelude::*;
@@ -70,9 +70,26 @@ impl Spare {
 }
 
 pub trait SystemParam: CubeType {
-    const TABLES: &'static [&'static str] = &[];
-    const LOOSE: &'static [&'static str] = Self::TABLES;
     const VIEW: View = View::Typed;
+
+    fn tables() -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    fn opened() -> Vec<&'static str> {
+        match Self::VIEW {
+            View::Typed | View::Own => Self::tables(),
+            View::Raw => Vec::new(),
+        }
+    }
+
+    fn scope(scope: &dyn Fn(View) -> AccessScope) -> AccessScope {
+        scope(Self::VIEW)
+    }
+
+    fn loose(scope: &dyn Fn(View) -> AccessScope) -> Vec<&'static str> {
+        scope(Self::VIEW).loose(Self::tables())
+    }
 
     fn spare() -> Spare {
         Spare::default()
@@ -111,22 +128,6 @@ pub trait SystemParam: CubeType {
     }
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType;
-}
-
-pub const fn joined<const ALL: usize>(parts: &[&[&'static str]]) -> [&'static str; ALL] {
-    let mut all = [""; ALL];
-    let mut filled = 0;
-    let mut part = 0;
-    while part < parts.len() {
-        let mut at = 0;
-        while at < parts[part].len() {
-            all[filled] = parts[part][at];
-            filled += 1;
-            at += 1;
-        }
-        part += 1;
-    }
-    all
 }
 
 #[derive(CubeType, Clone, Copy)]

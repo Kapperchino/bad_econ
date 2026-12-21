@@ -106,7 +106,9 @@ mod tests {
     use crate::Simulation;
     use anyhow::Result;
     use bad_econ_compute::testing::device;
+    use bad_econ_core::table::TableName;
     use bad_econ_domain::{CohortSizes, Economy, Experiment, Scenario};
+    use bad_econ_world::tables::{Broker, MarketTerm, PricePoint};
 
     fn industrial_simulation() -> Result<Simulation> {
         let scenario = Scenario::for_people(
@@ -132,11 +134,14 @@ mod tests {
     #[test]
     fn memory_estimate_counts_the_allocated_market_tables_on_gpu() -> Result<()> {
         let simulation = industrial_simulation()?;
-        let config = simulation.world.config();
-        assert!(config.brokers.rows > 0);
+        let world = &simulation.world;
+        assert!(world.rows::<Broker>() > 0);
         assert_eq!(
             super::MemoryEstimate::of(simulation.scenario()).market_words(),
-            config.market_terms.words() + config.price_table.words() + config.brokers.words()
+            [MarketTerm::NAME, PricePoint::NAME, Broker::NAME]
+                .into_iter()
+                .map(|name| world.table(name).words())
+                .sum::<usize>()
         );
         Ok(())
     }

@@ -18,7 +18,7 @@ use bad_econ_core::{
     system::Config,
     table,
     table::{At, ColumnMarker, Extents, Key, KeyCount, Ref, Table},
-    world::{TableStore, World as CoreWorld},
+    world::TableStore,
 };
 use bad_econ_world::{
     host::{Books, Control},
@@ -243,19 +243,8 @@ pub fn shop_quotes(device: &Device, config: &Configuration) -> TableStore {
     )
 }
 
-pub fn index_prices(world: &CoreWorld, parameters: &EconomyParameters) {
-    world
-        .play()
-        .supply::<EconomyParameters>(|| parameters.launch())
-        .run(index_shop_prices);
-}
-
-pub fn mask_prices(world: &CoreWorld) {
-    world.play().run(mask_shop_prices);
-}
-
 #[system(over = ShopQuote)]
-fn index_shop_prices(
+pub fn index_shop_prices(
     mut quote: ShopQuoteRow,
     firms: FirmsByCell,
     books: Books,
@@ -272,7 +261,7 @@ fn index_shop_prices(
 }
 
 #[system(over = ShopQuote)]
-fn mask_shop_prices(mut quote: ShopQuoteRow, quotes: ShopQuotes) {
+pub fn mask_shop_prices(mut quote: ShopQuoteRow, quotes: ShopQuotes) {
     quotes::index_quote_masks(&quotes, &mut quote);
 }
 

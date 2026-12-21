@@ -7,7 +7,7 @@ use crate::{
     stream::{Counts, StreamStore, Words},
     system::{
         ClockInput, ClockInputLaunch, ConfigId, Echoing, Extent, FilterTouch, LaneMode, Lanes,
-        StreamBindings, System, SystemInstance, SystemSpec,
+        StreamBindings, System, SystemInstance, SystemSpec, Touch,
     },
     table::{ColumnId, TableLayout},
 };
@@ -123,80 +123,80 @@ impl World {
         SystemInstance::new(system, &self.extents, self.lane_mode(lanes), streams)
     }
 
-    pub(super) fn written(&self, casts: &[Cast]) -> BTreeSet<ColumnId> {
-        casts
+    fn lent(&self, spec: &SystemSpec) -> SystemSpec {
+        let lends = |table: &'static str| {
+            !spec.spare.tables.contains(&table) || self.tables.contains_key(table)
+        };
+        let held = |tables: &[&'static str]| {
+            let tables = tables.iter().copied();
+            tables.filter(|&table| lends(table)).collect()
+        };
+        let touched = |touches: &[Touch]| {
+            let touches = touches.iter().copied();
+            touches.filter(|touch| lends(touch.column.table)).collect()
+        };
+        let indexes = spec.indexes.iter().copied();
+        SystemSpec {
+            reads: touched(&spec.reads),
+            writes: touched(&spec.writes),
+            indexes: indexes.filter(|index| lends(index.column.table)).collect(),
+            tables: held(&spec.tables),
+            opened: held(&spec.opened),
+            loose: held(&spec.loose),
+            ..spec.clone()
+        }
+    }
+
+    pub(super) fn lent_all(&self, casts: &[Cast]) -> Vec<SystemSpec> {
+        casts.iter().map(|cast| self.lent(&cast.spec)).collect()
+    }
+
+    pub(super) fn written(&self, specs: &[SystemSpec]) -> BTreeSet<ColumnId> {
+        specs
             .iter()
-            .flat_map(|cast| match cast.spec.scope {
-                AccessScope::Everything => {
-                    self.stored_with(&self.held(&cast.spec, &cast.spec.loose))
-                }
+            .flat_map(|spec| match spec.scope {
+                AccessScope::Everything => self.stored_with(&spec.loose),
                 AccessScope::Listed | AccessScope::Reads => BTreeSet::new(),
             })
             .chain(
-                casts
+                specs
                     .iter()
-                    .flat_map(|cast| &cast.spec.writes)
+                    .flat_map(|spec| &spec.writes)
                     .map(|touch| touch.column),
-            )
-            .chain(
-                casts
-                    .iter()
-                    .flat_map(|cast| &cast.spec.resources)
-                    .flat_map(|touch| touch.written())
-                    .copied(),
             )
             .collect()
     }
 
-    fn lends(&self, spec: &SystemSpec, table: &'static str) -> bool {
-        !spec.spare.tables.contains(&table) || self.tables.contains_key(table)
-    }
-
-    fn held(&self, spec: &SystemSpec, tables: &[&'static str]) -> Vec<&'static str> {
-        let tables = tables.iter().copied();
-        tables.filter(|table| self.lends(spec, table)).collect()
-    }
-
     fn plan(&self, casts: &[Cast]) -> LaunchPlan {
-        let columns = casts
+        let specs = self.lent_all(casts);
+        let columns = specs
             .iter()
-            .flat_map(|cast| {
-                let touches = cast.spec.reads.iter().chain(&cast.spec.writes);
-                touches
-                    .map(|touch| touch.column)
-                    .filter(|column| self.lends(&cast.spec, column.table))
-            })
+            .flat_map(|spec| spec.reads.iter().chain(&spec.writes))
+            .map(|touch| touch.column)
             .chain(
-                casts
+                specs
                     .iter()
-                    .flat_map(|cast| self.held(&cast.spec, &cast.spec.opened))
+                    .flat_map(|spec| &spec.opened)
                     .flat_map(|table| self.table(table).layout.spans())
                     .map(|span| span.column),
             )
             .collect::<BTreeSet<_>>();
-        let tables = casts
+        let tables = specs
             .iter()
-            .filter_map(|cast| match cast.spec.extent {
+            .filter_map(|spec| match spec.extent {
                 Extent::Rows { table, .. } => Some(table),
                 Extent::Records { .. } | Extent::Listed { .. } | Extent::Dispatched => None,
             })
             .chain(columns.iter().map(|column| column.table))
-            .chain(
-                casts
-                    .iter()
-                    .flat_map(|cast| self.held(&cast.spec, &cast.spec.tables)),
-            )
+            .chain(specs.iter().flat_map(|spec| spec.tables.iter().copied()))
             .collect::<BTreeSet<_>>();
-        let indexes = casts
+        let indexes = specs
             .iter()
-            .flat_map(|cast| {
-                let indexes = cast.spec.indexes.iter().copied();
-                indexes.filter(|index| self.lends(&cast.spec, index.column.table))
-            })
+            .flat_map(|spec| spec.indexes.iter().copied())
             .collect::<BTreeSet<_>>();
-        let contested = casts
+        let contested = specs
             .iter()
-            .flat_map(|cast| cast.spec.past.iter().copied())
+            .flat_map(|spec| spec.past.iter().copied())
             .collect::<BTreeSet<_>>();
         let layouts = |tables: BTreeSet<&'static str>, columns: &BTreeSet<ColumnId>| {
             tables
@@ -224,7 +224,7 @@ impl World {
                 echoing: echoing(casts, table),
             })
             .collect(),
-            written: self.plans.written(self.written(casts)),
+            written: self.plans.written(self.written(&specs)),
         }
     }
 
@@ -347,7 +347,7 @@ impl World {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .filter_map(|config| self.supplies.get(&config))
-            .map(|supply| (supply.source)(self))
+            .map(|supply| supply())
             .collect()
     }
 
@@ -417,7 +417,7 @@ impl World {
             .all(|(name, _)| self.table(name).coincides(other.table(name)));
         let sources = cast.spec.sources().all(|config| {
             match (self.supplies.get(&config), other.supplies.get(&config)) {
-                (Some(own), Some(theirs)) => own.shared(self, theirs, other),
+                (Some(own), Some(theirs)) => Arc::ptr_eq(own, theirs),
                 (None, None) => true,
                 _ => false,
             }
@@ -465,22 +465,15 @@ impl World {
             .first()
             .map_or(Lanes::Single, |instance| instance.spec.lanes);
         let tiling = tiling.fitted(&self.device, lanes);
-        let plan = self.admitted(&casts);
-        let gifts = OpenGift::all(self, gifts(&casts));
-        let arguments = self
-            .standing_arguments(&casts, &plan)
-            .into_iter()
-            .chain(gifts.iter().map(OpenGift::argument))
-            .chain(self.stream_arguments(instances, streams))
-            .chain(configs)
-            .chain(self.supplied(&casts));
-        let stage = Stage::holding(
-            instances.iter().map(|instance| instance.handle.clone()),
-            arguments,
-        );
-        self.tracked(&casts, || stage.launch(&self.device, tiling));
-        gifts.into_iter().for_each(|gift| gift.settle(self));
-        self.launched(&plan.written);
+        let own = self.stream_arguments(instances, streams);
+        self.host(&casts, |standing| {
+            let arguments = own.into_iter().chain(configs).chain(standing);
+            Stage::holding(
+                instances.iter().map(|instance| instance.handle.clone()),
+                arguments,
+            )
+            .launch(&self.device, tiling);
+        });
     }
 }
 

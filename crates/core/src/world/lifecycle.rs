@@ -6,7 +6,7 @@ use crate::{
     stream::{Counts, FieldSpan, Record, RecordLoad, Words},
     system,
     system::{StreamBinding, StreamBindings, System},
-    table::{Column, ColumnLoad, ColumnSpan, Link, LinkSchema, Ref, Removal, TableName},
+    table::{Column, ColumnLoad, ColumnSpan, Link, LinkSchema, Ref, Removal, TableName, cell_word},
 };
 use anyhow::Result;
 use bad_econ_compute::{
@@ -183,21 +183,17 @@ fn move_rows(input: Config<MoveInput>, members: Members) {
     if row < input.rows && input.fates.get(row) == 0 {
         let place = input.places.get(row) - 1;
         for key in 0..comptime!(input.span.outer * input.span.inner) {
-            let column = comptime!(input.span.start) + key * comptime!(input.span.words);
+            let to = cell_word(
+                input.span,
+                input.target_base,
+                input.target_stride,
+                place,
+                key,
+            );
+            let from = cell_word(input.span, input.source_base, input.source_stride, row, key);
             #[unroll]
             for word in 0..comptime!(input.span.words) {
-                target.set(
-                    input.target_base
-                        + column * input.target_stride
-                        + place * comptime!(input.span.words)
-                        + word,
-                    input.source.get(
-                        input.source_base
-                            + column * input.source_stride
-                            + row * comptime!(input.span.words)
-                            + word,
-                    ),
-                );
+                target.set(to + word, input.source.get(from + word));
             }
         }
     }
@@ -226,7 +222,7 @@ fn relink_rows(input: Config<RelinkInput>, members: Members) {
     let item = members.item;
     let row = item % input.rows;
     let key = item / input.rows;
-    let at = input.base + (comptime!(input.span.start) + key) * input.stride + row;
+    let at = cell_word(input.span, input.base, input.stride, row, key);
     let bias = comptime!(input.link.bias);
     if key < keys && input.table.get(at) >= bias {
         let linked = input.table.get(at) - bias;
@@ -347,17 +343,18 @@ impl World {
             true => table.schema.capacity(fates.survivors),
             false => table.stride,
         });
-        next.buffer()
-            .iter()
-            .for_each(|buffer| self.device.clear(buffer));
         let pairs = store.tables().iter().zip(next.tables());
         pairs.for_each(|(source, target)| match source.schema.name == name {
-            true => self.move_survivors(source, target, fates),
+            true => {
+                self.move_survivors(source, target, fates);
+                let spans = target.layout.spans().into();
+                self.clear_rows(target, spans, fates.survivors..target.stride);
+            }
             false => RowCopy {
                 source,
                 target,
-                rows: source.rows,
-                places: Places::After(0),
+                rows: target.stride,
+                places: Places::Padded { held: source.rows },
             }
             .run(&self.device),
         });

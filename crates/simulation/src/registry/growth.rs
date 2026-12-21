@@ -10,11 +10,9 @@ use crate::{Simulation, World};
 use anyhow::Result;
 use bad_econ_core::{operator::append_rows, table::TableName};
 use bad_econ_domain::ActorRows;
-use bad_econ_economy::market::feedback;
-use bad_econ_world::{
-    commerce::portfolios,
-    tables::{Actor, Profile},
-};
+use bad_econ_economy::{configuration::Configured, market::feedback};
+use bad_econ_world::tables::{Actor, Profile};
+use std::sync::Arc;
 
 const ACTOR_GROWTH_BYTES: u64 = 192;
 
@@ -93,7 +91,7 @@ impl<'a> EntryCommit<'a> {
             .collect::<Vec<_>>();
         let source = RegistrySource::of(world);
         let previous = &world.metadata.actors;
-        let (mut config, holdings) = std::thread::scope(|scope| {
+        let (configured, holdings) = std::thread::scope(|scope| {
             let holdings = scope.spawn(|| {
                 super::holdings(
                     device,
@@ -113,7 +111,8 @@ impl<'a> EntryCommit<'a> {
             (config, joined(holdings))
         });
         let holdings = holdings?;
-        config.set_state_stride(device, stride as u32);
+        let Configured { mut config, rolls } = configured;
+        config.state_stride = stride as u32;
         let profiles = world.table(Profile::NAME);
         let extended = append_rows(
             device,
@@ -140,9 +139,11 @@ impl<'a> EntryCommit<'a> {
                 },
             )
             .run(device);
-        config.towns = config
+        let towns = config
             .towns
-            .after_moves(device, world.clock.day, &metadata.actors);
+            .resurveyed(device, world.clock.day, &metadata.actors);
+        let grounds = towns.as_ref().map(|towns| towns.grounds.clone());
+        config.towns = towns.unwrap_or(config.towns);
         metadata.ground.clone_from(&config.towns.map.occupied);
         let held = simulation.populace();
         let populace = match newborns {
@@ -158,20 +159,17 @@ impl<'a> EntryCommit<'a> {
 
         let world = &mut simulation.world;
         let returns = feedback::table(&world.device, count);
-        world.grow(portfolios::growth(config.trading_firms()));
-        world.reconfigure(config);
+        world.reconfigure(Configured {
+            config,
+            rolls: rolls.into_iter().chain(grounds).collect(),
+        });
         world.adopt(holdings.into_iter().chain([extended, returns]));
         world.clear_progress();
         apply_requests(world, settlement.as_ref(), petitions);
         world.adopt([described]);
-        let demography = populace.clone().settle(world);
+        simulation.demography = populace.clone().settle(world);
         populace.remap_workers_from(world, &held);
-        let metadata = std::mem::replace(&mut world.metadata, metadata);
-        let demography = std::mem::replace(&mut simulation.demography, demography);
-        simulation.revise(|revision| {
-            revision.metadata = Some(metadata);
-            revision.demography = Some(demography);
-        });
+        world.metadata = Arc::new(metadata);
         let rings = ring_validation(Some(&batch.changed), settlement.as_ref());
         simulation.snapshot = simulation.observer().observe_with_control(rings)?;
         simulation.world.device.admit("registry allocation", 0)?;

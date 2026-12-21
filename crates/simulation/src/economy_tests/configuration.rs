@@ -57,9 +57,7 @@ pub(crate) mod tests {
         let mut simulation = Simulation::new(scenario, device.clone())?;
         assert_eq!(simulation.world.config().state_stride % 32, 0);
         assert_eq!(simulation.snapshot.transit, PerGood::default());
-        let mut config = simulation.world.config().clone();
-        config.enable_ring_occupancy(&device);
-        simulation.world.reconfigure(config);
+        simulation.world.track_rings();
         simulation.advance()?;
         let tracked = simulation
             .observer()
@@ -95,7 +93,7 @@ pub(crate) mod tests {
         let mut history = (1..=(firms * PORTFOLIO_WORDS) as u32).collect::<Vec<_>>();
         state.commercial_history.clone_from(&history);
         let opening = Opening {
-            config: Configuration::new(&device, &scenario, &state, &bad_econ_routing::Transports),
+            config: Configured::new(&device, &scenario, &state, &bad_econ_routing::Transports),
             scenario,
             state,
             balances: Vec::new(),
@@ -134,7 +132,7 @@ pub(crate) mod tests {
         let device = bad_econ_compute::testing::device(64)?;
         let mut state = scenario.initial()?;
         let mut cached =
-            Configuration::new(&device, &scenario, &state, &bad_econ_routing::Transports);
+            Configured::new(&device, &scenario, &state, &bad_econ_routing::Transports).config;
         for change in [
             RentalChange::Migration,
             RentalChange::Ownership,
@@ -202,25 +200,18 @@ pub(crate) mod tests {
                 true => {
                     if let Some(rentals) = cached.plan_rentals(&scenario, &state.actors, [changed])
                     {
-                        cached.let_by(&device, rentals);
+                        cached.let_by(rentals);
                     }
                 }
-                false => cached = cached.updated(&device, &scenario, &previous, &state),
+                false => cached = cached.updated(&device, &scenario, &previous, &state).config,
             }
             let rebuilt =
-                Configuration::new(&device, &scenario, &state, &bad_econ_routing::Transports);
+                Configured::new(&device, &scenario, &state, &bad_econ_routing::Transports).config;
             assert_eq!(cached.rental_businesses, rebuilt.rental_businesses);
-            let cached = [
-                &cached.rental_tables.landlords,
-                &cached.rental_tables.tenants,
-            ];
-            let rebuilt = [
-                &rebuilt.rental_tables.landlords,
-                &rebuilt.rental_tables.tenants,
-            ];
             cached
-                .iter()
-                .zip(rebuilt)
+                .rental_tables(&device)
+                .into_iter()
+                .zip(rebuilt.rental_tables(&device))
                 .try_for_each(|(cached, rebuilt)| {
                     assert_eq!(cached.download(&device)?, rebuilt.download(&device)?);
                     anyhow::Ok(())

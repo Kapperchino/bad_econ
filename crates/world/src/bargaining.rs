@@ -391,7 +391,7 @@ pub fn negotiate(
 mod tests {
     use super::*;
     use crate::{
-        configuration::{Configuration, TaxBracket},
+        configuration::{Configured, TaxBracket},
         host::{Books, Control},
         world::{Opening, World},
     };
@@ -454,10 +454,10 @@ mod tests {
                 bad_econ_domain::Scenario::baseline(1, 42, bad_econ_domain::Experiment::Baseline)?;
             let state = scenario.initial()?;
             let mut config =
-                Configuration::new(device, &scenario, &state, &crate::transport::NoTransport);
-            config.tax_base_rate = self.rates[0];
-            config.employee_charge = self.employee_charge;
-            config.tax_brackets = self
+                Configured::new(device, &scenario, &state, &crate::transport::NoTransport);
+            config.config.tax_base_rate = self.rates[0];
+            config.config.employee_charge = self.employee_charge;
+            config.config.tax_brackets = self
                 .thresholds
                 .iter()
                 .zip(&self.rates[1..])

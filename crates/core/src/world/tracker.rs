@@ -27,14 +27,14 @@ type Contents = BTreeMap<&'static str, Vec<u32>>;
 impl World {
     fn contents(&self) -> Contents {
         self.tables
-            .values()
-            .map(|table| {
-                let name = table.schema.name;
+            .stores()
+            .into_iter()
+            .map(|(owner, tables)| {
                 let words = self
                     .device
-                    .read(&table.buffer)
-                    .unwrap_or_else(|error| panic!("tracking {name} failed: {error}"));
-                (name, words)
+                    .read(&tables[0].buffer)
+                    .unwrap_or_else(|error| panic!("tracking {owner} failed: {error}"));
+                (owner, words)
             })
             .collect()
     }
@@ -43,10 +43,10 @@ impl World {
         self.tables
             .values()
             .flat_map(|table| {
-                let name = table.schema.name;
+                let owner = table.storage.owner;
                 table.layout.spans().iter().filter_map(move |span| {
                     let cells = table.cells(span);
-                    (before[name][cells.clone()] != after[name][cells]).then_some(span.column)
+                    (before[owner][cells.clone()] != after[owner][cells]).then_some(span.column)
                 })
             })
             .collect()
@@ -59,7 +59,7 @@ impl World {
                 let before = self.contents();
                 launch();
                 let changed = self.changed_columns(&before, &self.contents());
-                let admitted = self.written(casts);
+                let admitted = self.written(&self.lent_all(casts));
                 let undeclared = changed.difference(&admitted).copied().collect::<Vec<_>>();
                 assert!(
                     undeclared.is_empty(),
