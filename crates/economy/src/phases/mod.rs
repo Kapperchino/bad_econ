@@ -8,12 +8,13 @@ use crate::market::{
 use crate::*;
 use bad_econ_core::table::{At, Reading, Unique};
 use bad_econ_domain::{Economy, codes::word_codes};
-use bad_econ_world::columns::INPUT_SLOTS;
+use bad_econ_world::columns::{INPUT_SLOTS, by_product};
 use bad_econ_world::{
     business::{self, ShiftBudget, Workday},
     stock::{consume_final, each_good, return_input, use_input},
     tables::{
-        Actor, ActorRow, ActorView, Actors, FirmRow, Firms, InputTicks, Inputs, Portfolios, Regions,
+        Actor, ActorRow, ActorView, Actors, FirmRow, FirmView, Firms, InputTicks, Inputs,
+        Portfolios, Regions,
     },
 };
 
@@ -313,7 +314,7 @@ fn close_accounts(
     let config = market.config;
     let kind = market.profiles.at(Ref::beside(actor.id())).kind();
     if !kind.is_household() {
-        book_revenue(actor, kind, control);
+        book_revenue(actor, &retail.view(), kind, control);
     }
     if kind.is_household() && comptime!(config.home_production == HomeProduction::Available) {
         home_production::adjust_bread_quote(config, actor, control);
@@ -328,7 +329,12 @@ fn close_accounts(
 }
 
 #[cube]
-fn book_revenue(firm: &mut ActorRow, kind: Code<ActorKind>, control: &mut [u32]) {
+fn book_revenue(
+    firm: &mut ActorRow,
+    retail: &FirmView,
+    kind: Code<ActorKind>,
+    control: &mut [u32],
+) {
     let business = code_word::<RevenueSource>(RevenueSource::Rentals)
         * u32::cast_from(kind.produces(Good::Housing))
         + code_word::<RevenueSource>(RevenueSource::Railway)
@@ -342,12 +348,27 @@ fn book_revenue(firm: &mut ActorRow, kind: Code<ActorKind>, control: &mut [u32])
         RevenueSource::MERCHANT_WORD => firm.business_revenue(),
         RevenueSource::RAILWAY_WORD => zero(),
         RevenueSource::RENTALS_WORD => minus(firm.rental_income(), firm.business_opening_rent()),
-        _ => times(firm.sales(), firm.price().extract(LOW_WORD)).record(control),
+        _ => {
+            let product = times(firm.sales(), firm.price().extract(LOW_WORD)).record(control);
+            plus(product, by_product_revenue(retail, kind, control)).record(control)
+        }
     };
     let cash = firm.cash();
     firm.set_business_closing_cash(cash);
     let carriage = routing::operator_revenue(&firm.view(), control);
     firm.set_business_revenue(plus(revenue, carriage).record(control));
+}
+
+#[cube]
+fn by_product_revenue(retail: &FirmView, kind: Code<ActorKind>, control: &mut [u32]) -> Ticks {
+    let good = by_product(kind.bits());
+    let mut revenue = zero();
+    if good > 0 {
+        let at = each_good(good);
+        let price = retail.retail_quote(at).extract(LOW_WORD);
+        revenue = times(retail.retail_sold(at), price).record(control);
+    }
+    revenue
 }
 
 #[cube]

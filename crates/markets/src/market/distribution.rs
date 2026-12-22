@@ -7,6 +7,7 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{
     Economy,
+    codes::word_codes,
     enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
     position::PositionState,
 };
@@ -143,23 +144,12 @@ pub fn survey_rivals(
     day: u32,
     group: &Group,
 ) {
-    let trader = Trader::new(firm, retail.view());
-    if watches_rivals(contest.profiles, &trader, good, day) {
-        let rivals = Rivals::around(contest, &trader.actor, good, group);
+    if business::merchant(&firm) && reviewing(firm.id().row(), day) {
+        let rivals = Rivals::around(contest, &firm, good, group);
         if group.leader() {
             post_rivals(retail, &rivals, good);
         }
     }
-}
-
-#[cube]
-fn watches_rivals(profiles: &Profiles<Reading>, trader: &Trader, good: u32, day: u32) -> bool {
-    let firm = &trader.actor;
-    let output = profiles.at(Ref::beside(firm.id())).kind().bits();
-    let watched = good == output
-        || !equal(trader.retail.retail_demand(each_good(good)), zero())
-        || !equal(firm.inventory(each_good(good)), zero());
-    business::merchant(firm) && watched && reviewing(trader.row(), day)
 }
 
 #[cube]
@@ -171,11 +161,21 @@ fn post_rivals(retail: &mut FirmRow, rivals: &Rivals, good: u32) {
     );
 }
 
+word_codes! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Shelf {
+        Stocked = 0,
+        SoldOut = 1 => SOLD_OUT_WORD,
+        Empty = 2 => EMPTY_WORD,
+    }
+}
+
 #[derive(CubeType)]
 struct RetailVolumes {
     orders: Ticks,
     sold: Ticks,
     stock: Ticks,
+    arriving: Ticks,
     target: Ticks,
     demand: Ticks,
     season: u32,
@@ -189,6 +189,7 @@ impl RetailVolumes {
             orders: retail.retail_orders(at),
             sold: retail.retail_sold(at),
             stock: firm.inventory(at),
+            arriving: firm.goods_transit(at),
             target,
             demand: retail.retail_demand(at),
             season,
@@ -222,12 +223,26 @@ impl RetailVolumes {
         select(going > 0, bounded, PRICE_SCALE)
     }
 
-    fn multiplier(&self, tables: &MarketTables, response: u32, price: u32, going: u32) -> u32 {
-        select(
+    fn shelf(&self) -> Code<Shelf> {
+        Code::<Shelf>::select(
             equal(self.stock, zero()),
-            self.discovering(tables, response, price, going),
-            self.selling(tables, response),
+            Code::<Shelf>::select(
+                lt(self.arriving, positive(self.orders, self.sold)),
+                Code::<Shelf>::of(Shelf::SoldOut),
+                Code::<Shelf>::of(Shelf::Empty),
+            ),
+            Code::<Shelf>::of(Shelf::Stocked),
         )
+    }
+
+    fn multiplier(&self, tables: &MarketTables, response: u32, price: u32, going: u32) -> u32 {
+        let selling = self.selling(tables, response);
+        let discovering = self.discovering(tables, response, price, going);
+        match self.shelf().bits() {
+            Shelf::SOLD_OUT_WORD => max(selling, discovering),
+            Shelf::EMPTY_WORD => discovering,
+            _ => selling,
+        }
     }
 }
 

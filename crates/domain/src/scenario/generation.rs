@@ -7,6 +7,7 @@ use crate::{
     shifts::{ShiftLengths, Trade},
 };
 use anyhow::{Result, anyhow};
+use std::collections::BTreeSet;
 
 pub(super) struct IndustrialPopulation {
     pub(super) households: u32,
@@ -84,6 +85,10 @@ impl IndustrialPopulation {
         let commercial_farm_spacing =
             employment::InitialSettlement::new(&config).commercial_farm_spacing();
         let mut grain_businesses = 0usize;
+        let export_houses = Good::produced()
+            .filter(|good| good.exported_per_mille() > 0)
+            .filter_map(|good| export_house(&config, good))
+            .collect::<BTreeSet<_>>();
         (config.stores, config.distributors) = (0..config.firms)
             .map(|firm| (firm, generated_good(&config, firm as usize)))
             .filter(|&(firm, good)| match good {
@@ -94,7 +99,7 @@ impl IndustrialPopulation {
                     merchant
                 }
                 Good::Construction | Good::Housing | Good::Railway => false,
-                _ => firm >= Good::produced().count() as u32 && firm % 6 == 1,
+                _ => ordinary_dealer(firm) || export_houses.contains(&firm),
             })
             .map(|(firm, good)| (firm, good, generated_model(firm, good)))
             .map(|(firm, good, model)| (firm, good, model, merchant_shift(&config, model)))
@@ -171,6 +176,20 @@ impl IndustrialPopulation {
             scenario.basis.config.map_size,
         );
         scenario.with_railway(railway)
+    }
+}
+
+fn ordinary_dealer(firm: u32) -> bool {
+    firm >= Good::produced().count() as u32 && firm % 6 == 1
+}
+
+fn export_house(config: &ScenarioConfig, good: Good) -> Option<u32> {
+    let firms = (Good::produced().count() as u32..config.firms)
+        .filter(|&firm| generated_good(config, firm as usize) == good)
+        .collect::<Vec<_>>();
+    match firms.iter().copied().any(ordinary_dealer) {
+        true => None,
+        false => firms.last().copied(),
     }
 }
 

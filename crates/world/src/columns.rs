@@ -1,3 +1,4 @@
+use crate::business::merchant;
 use crate::tables::{ActorView, FirmView, actor, firm};
 use crate::*;
 use bad_econ_core::table::{ColumnMarker, Pick, Reading};
@@ -10,6 +11,11 @@ pub fn by_product(output: u32) -> u32 {
         good_word(Good::Fodder),
         0u32,
     )
+}
+
+#[cube]
+pub fn sells_by_product(kind: Code<ActorKind>, seller: &ActorView, good: u32) -> bool {
+    by_product(kind.bits()) == good && !merchant(seller)
 }
 
 #[cube]
@@ -61,7 +67,11 @@ impl TradeCells {
                 ),
             sales: seller
                 .pick(actor::sales::ID, 0u32)
-                .or(home_grain, &seller.pick(actor::grain_sales::ID, 0u32)),
+                .or(home_grain, &seller.pick(actor::grain_sales::ID, 0u32))
+                .or(
+                    sells_by_product(kind, seller, good),
+                    &retail.pick(firm::retail_sold::ID, good - 1),
+                ),
             home_fodder,
         }
     }

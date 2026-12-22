@@ -26,6 +26,7 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{codes::word_codes, enterprise::FoodAccess};
 use bad_econ_world::{
+    columns::sells_by_product,
     host::Control,
     tables::{Actor, Actors, Firms},
 };
@@ -503,13 +504,19 @@ fn report_unmet(
     let seat = Unique::<Actor>::assume(Ref::<Actor>::new(seller));
     let mut claimed = actors.claim(seat);
     let mut retail = firms.claim_of(seat);
+    let kind = profiles.at(Ref::beside(claimed.id())).kind();
     for row in 0..shortages.count() {
         let shortage = shortages.at(Ref::<Shortage>::new(row));
         if seller >= shortage.first_seller() {
             let shelf = seller - shortage.first_seller();
             let refused = shortage.turned_away();
-            turn_away(&refusals, seller, missed.first(shortage.missed() + shelf));
-            if refused != comptime!(UNOBSERVED) {
+            let by_product = sells_by_product(kind, &claimed.view(), shortage.good());
+            turn_away(
+                &refusals,
+                seller,
+                select(by_product, 0u32, missed.first(shortage.missed() + shelf)),
+            );
+            if refused != comptime!(UNOBSERVED) && !by_product {
                 turn_away(&refusals, seller, turned_away.first(refused + shelf));
             }
             distribution::record(

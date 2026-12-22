@@ -868,6 +868,54 @@ fn farm_households_in_every_row_sell_fodder_on_gpu() -> Result<()> {
 }
 
 #[test]
+fn a_wheat_farm_books_fodder_apart_from_its_wheat_on_gpu() -> Result<()> {
+    let mut config = grain_dealer_scenario(0, 100_000)?.config().clone();
+    config.economy = Economy::Industrial;
+    let seed = &mut config.population.as_mut().unwrap().firms[2];
+    seed.good = Good::Grain;
+    seed.position.x = 500;
+    seed.inventories = PerGood::default();
+    seed.inventories[Good::Fodder] = 50;
+    let scenario = Scenario::new(config)?;
+    let Row(dealer) = scenario.row_of(Identity(14)).unwrap();
+    let Row(farm) = scenario.row_of(Identity(15)).unwrap();
+    let dealing = |account| {
+        scenario.layout().column(LayoutColumn::Retail {
+            account,
+            good: Good::Fodder,
+        })
+    };
+    let mut state = scenario.initial()?;
+    state.set(Field::Job, 1, dealer as u64 + 1);
+    state.set(Field::JobDaysRemaining, 1, 7);
+    state.set(dealing(RetailAccount::Demand), dealer, 100);
+    state.set(dealing(RetailAccount::Quote), dealer, 10_000);
+    let mut simulation = resume_state(&scenario, &state)?;
+    for phase in &Phase::ALL[..5] {
+        simulation.phase(*phase, bad_econ_simulation::Trace::Discard)?;
+    }
+    let opening = simulation.download()?;
+    simulation.phase(
+        Phase::ProvisionPurchase,
+        bad_econ_simulation::Trace::Discard,
+    )?;
+    let traded = simulation.download()?;
+    for phase in &Phase::ALL[6..] {
+        simulation.phase(*phase, bad_econ_simulation::Trace::Discard)?;
+    }
+    let closed = simulation.download()?;
+    let sold = opening.get(Field::Fodder, farm) - traded.get(Field::Fodder, farm);
+    let proceeds = traded.get(Field::Cash, farm) - opening.get(Field::Cash, farm);
+    assert!(sold > 0);
+    assert_eq!(traded.get(dealing(RetailAccount::Sold), farm), sold);
+    assert_eq!(closed.get(Field::BusinessRevenue, farm), proceeds);
+    assert_eq!(closed.get(Field::Sales, farm), 0);
+    assert_eq!(closed.get(Field::Unfilled, farm), 0);
+    assert!(closed.get(Field::Demand, farm) <= opening.get(Field::Demand, farm));
+    Ok(())
+}
+
+#[test]
 fn grain_distributor_orders_only_what_its_staff_can_handle_on_gpu() -> Result<()> {
     let mut config = grain_dealer_scenario(100_000, 100_000)?.config().clone();
     for household in config

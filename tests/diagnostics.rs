@@ -50,6 +50,18 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
     {
         let rent_received =
             closing.get(Field::RentalIncome, index) - opening.get(Field::RentalIncome, index);
+        let sold = |good| {
+            opening.get(Field::inventory(good), index) - trading.get(Field::inventory(good), index)
+        };
+        let quote = |good| {
+            trading.get(
+                scenario.layout().column(LayoutColumn::Retail {
+                    account: RetailAccount::Quote,
+                    good,
+                }),
+                index,
+            )
+        };
         let revenue = match actor.kind {
             ActorKind::Firm(Good::Housing) => rent_received,
             ActorKind::Firm(Good::Railway) => {
@@ -58,22 +70,18 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
             _ if trading.get(Field::EnterpriseModel, index) != 0 => Good::ALL
                 .into_iter()
                 .map(|good| {
-                    let sold = opening.get(Field::inventory(good), index)
-                        - trading.get(Field::inventory(good), index);
                     let price = if ActorKind::Firm(good) == actor.kind {
                         trading.get(Field::Price, index)
                     } else {
-                        trading.get(
-                            scenario.layout().column(LayoutColumn::Retail {
-                                account: RetailAccount::Quote,
-                                good,
-                            }),
-                            index,
-                        )
+                        quote(good)
                     };
-                    sold * price
+                    sold(good) * price
                 })
                 .sum(),
+            ActorKind::Firm(Good::Grain) => {
+                sold(Good::Grain) * trading.get(Field::Price, index)
+                    + sold(Good::Fodder) * quote(Good::Fodder)
+            }
             _ => trading.get(Field::Sales, index) * trading.get(Field::Price, index),
         };
         assert_eq!(

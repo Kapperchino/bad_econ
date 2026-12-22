@@ -9,15 +9,54 @@ use bad_econ_core::{
     schedule::{Gating, Schedule, Series},
     system,
     system::RowId,
+    table::Reading,
     tally::{Columns, Enter, Roll, Shares},
 };
 use bad_econ_domain::{Chapter, legislation::SETTING_SCALE};
 use bad_econ_world::{
+    columns::TradeCells,
     host::Control,
     stock::stock_with_transit,
     subsystem::{Hosted, Placed, Slot},
-    tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
+    tables::{Actor, ActorRow, ActorView, Actors, FirmView, Firms, LaterActor},
 };
+
+#[derive(CubeType)]
+struct Grocer {
+    seller: ActorView,
+    retail: FirmView,
+    known: bool,
+}
+
+#[cube]
+impl Grocer {
+    fn of(actors: &Actors, firms: &Firms, household: &ActorView) -> Grocer {
+        let shop = household.bread_shop().extract(LOW_WORD);
+        let known = shop > 0;
+        let row = Ref::<Actor>::new(select(known, shop - 1, household.id().row()));
+        Grocer {
+            seller: actors.at(row),
+            retail: firms.of(row),
+            known,
+        }
+    }
+
+    fn asks(&self, tables: &MarketTables, profiles: &Profiles<Reading>, good: u32) -> u32 {
+        let posted = TradeCells::of(profiles, &self.seller, &self.retail, good).price();
+        select(
+            self.known && posted > 0,
+            posted,
+            tables.opening_price(good - 1),
+        )
+    }
+
+    fn fuel_price(&self, tables: &MarketTables, profiles: &Profiles<Reading>) -> u32 {
+        min(
+            self.asks(tables, profiles, good_word(Good::Wood)),
+            ceildiv(self.asks(tables, profiles, good_word(Good::Coal)), 2),
+        )
+    }
+}
 
 #[derive(CubeType)]
 struct Pauper {
@@ -26,18 +65,11 @@ struct Pauper {
 
 #[cube]
 impl Pauper {
-    fn fuel_price(tables: &MarketTables) -> u32 {
-        min(
-            tables.opening_price(good_word(Good::Wood) - 1),
-            ceildiv(tables.opening_price(good_word(Good::Coal) - 1), 2),
-        )
-    }
-
     fn need(
         &self,
         config: &EconomyConfig,
-        tables: &MarketTables,
         household: &ActorView,
+        fuel_price: u32,
         control: &mut [u32],
     ) -> Ticks {
         let living = household.living_members().extract(LOW_WORD);
@@ -60,7 +92,7 @@ impl Pauper {
         );
         let scale = plus(
             times(bread, household.food_price().extract(LOW_WORD)).record(control),
-            times(fuel, Pauper::fuel_price(tables)).record(control),
+            times(fuel, fuel_price).record(control),
         )
         .record(control);
         select(
@@ -76,9 +108,9 @@ impl Pauper {
 #[cube]
 fn benefits_due(
     config: &EconomyConfig,
-    tables: &MarketTables,
     actors: &Actors,
     household: &ActorView,
+    fuel_price: u32,
     salary: Ticks,
     control: &mut [u32],
 ) -> Ticks {
@@ -86,7 +118,7 @@ fn benefits_due(
     let relief = Pauper {
         days: statutes.setting(Statute::PoorRelief),
     }
-    .need(config, tables, household, control);
+    .need(config, household, fuel_price, control);
     let earnings = plus(private_wages(household), salary).record(control);
     let net = positive(earnings, income_tax(config, earnings, control));
     let living = household.living_members().extract(LOW_WORD);
@@ -169,6 +201,7 @@ fn assess_households(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
+    firms: Firms,
     mut control: Control,
     tables: MarketTables,
     returns: Columns<Parish>,
@@ -186,7 +219,8 @@ fn assess_households(
         row.add_public_revenue(tax);
         let duty = row.medical_minutes();
         let salary = times(duty, Census::of(returns).going_wage(&config)).record(control);
-        let claim = benefits_due(&config, &tables, &actors, &row.view(), salary, control);
+        let fuel_price = Grocer::of(&actors, &firms, &row.view()).fuel_price(&tables, &profiles);
+        let claim = benefits_due(&config, &actors, &row.view(), fuel_price, salary, control);
         let care = care_needed(&config, &row.view(), control);
         row.set_public_claims(claim);
         claims.enter(claim);

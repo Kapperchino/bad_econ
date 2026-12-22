@@ -482,6 +482,44 @@ fn secondary_shelf_prices_follow_sales_not_what_the_dealer_paid_on_gpu() -> Resu
 }
 
 #[test]
+fn an_empty_shelf_grows_dearer_only_while_buyers_are_turned_away_on_gpu() -> Result<()> {
+    for (buyer, raised) in [(Good::Locomotives, true), (Good::Bread, false)] {
+        let mut config = ScenarioFixture::of(&economy()?).fixed_wages().config();
+        config.economy = Economy::Industrial;
+        config.household_production = HouseholdProduction::industrial();
+        config.behavior.price_response = PerMille::literal(250);
+        let firms = &mut config.population.as_mut().unwrap().firms;
+        firms[0].good = buyer;
+        firms[0].position = firms[1].position;
+        firms[0].technique = Technique::new(60, 1, 1)?;
+        firms[0].inventories = PerGood::default();
+        firms[1].inventories[Good::Bread] = 4;
+        let scenario = Scenario::new(config)?;
+        let layout = scenario.layout();
+        let steel = |account: RetailAccount| {
+            layout.column(LayoutColumn::Retail {
+                account,
+                good: Good::Steel,
+            })
+        };
+        let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
+        let mut initial = scenario.initial()?;
+        initial.set(steel(RetailAccount::Quote), dealer, 100);
+        initial.set(steel(RetailAccount::Cost), dealer, 60);
+        let mut simulation = resume_state(&scenario, &initial)?;
+        simulation.advance()?;
+        let after = simulation.download()?;
+        assert_eq!(after.get(Field::Steel, dealer), 0);
+        assert_eq!(after.get(steel(RetailAccount::Sold), dealer), 0);
+        assert_eq!(after.get(steel(RetailAccount::Orders), dealer) > 0, raised);
+        let quote = after.get(steel(RetailAccount::Quote), dealer);
+        assert_eq!(quote > 100, raised, "quote {quote} for a {buyer:?} buyer");
+        assert_eq!(quote < 100, !raised, "quote {quote} for a {buyer:?} buyer");
+    }
+    Ok(())
+}
+
+#[test]
 fn stores_source_at_the_capacity_threshold_and_households_shop_in_person_on_gpu() -> Result<()> {
     let device = support::device(64)?;
     for capacity in [49, 50] {
@@ -752,11 +790,6 @@ fn rival_survey_matches_the_cheapest_delivered_stocked_dealer_ask_per_good_on_gp
                 .filter(|&firm| state.get(Field::EnterpriseModel, firm) != 0)
                 .filter(|&firm| (day + firm as u64).is_multiple_of(7))
                 .flat_map(|firm| Good::ALL.into_iter().map(move |good| (firm, good)))
-                .filter(|&(firm, good)| {
-                    state.actors.kind(firm).good() == Some(good)
-                        || state.get(retail(RetailAccount::Demand, good), firm) > 0
-                        || state.get(Field::inventory(good), firm) > 0
-                })
                 .map(|(site, good)| {
                     let origin = state.actors.at(site).position;
                     let expected = firms
