@@ -1,10 +1,14 @@
+use bad_econ_core::table::Reading;
 use bad_econ_domain::arithmetic::PRICE_LIMIT;
 use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::measures::GRAMS_PER_KILOGRAM;
 use bad_econ_domain::railway::{CART_FEED_PER_SHIFT, CART_LOAD_KILOGRAMS, MAXIMUM_CREW_CAPACITY};
-use bad_econ_world::columns::{TradeFields, input_ticks_of};
+use bad_econ_world::business::{input_ticks_of, merchant};
+use bad_econ_world::columns::TradeCells;
 use bad_econ_world::configuration::{CART_FREIGHT_TABLE_START, WAGON_FREIGHT_TABLE_START};
 use bad_econ_world::service::{Service, ServiceBook, going_price};
+use bad_econ_world::stock::each_good;
+use bad_econ_world::tables::{ActorView, FirmView};
 use bad_econ_world::transport::{OperatorDemand, Route};
 use bad_econ_world::*;
 
@@ -22,10 +26,10 @@ word_codes! {
 }
 
 #[cube]
-fn consignee(economy: &EconomyView<'_>, client: u32) -> Code<Consignee> {
-    let kind = economy.profiles.at(Ref::new(client)).kind();
+fn consignee(profiles: &Profiles<Reading>, client: &ActorView) -> Code<Consignee> {
+    let kind = profiles.at(Ref::beside(client.id())).kind();
     let business = Code::<Consignee>::select(
-        firms::merchant(&economy.ledger, client),
+        merchant(client),
         Code::<Consignee>::of(Consignee::Merchant),
         Code::<Consignee>::of(Consignee::Producer),
     );
@@ -42,30 +46,35 @@ fn consignee(economy: &EconomyView<'_>, client: u32) -> Code<Consignee> {
 }
 
 #[cube]
-fn output_per_input(ledger: &Ledger<'_>, client: u32, good: u32) -> u32 {
-    let revenue = u64::cast_from(ledger.number(Field::Price, client))
-        * u64::cast_from(ledger.number(Field::OutputTicks, client));
-    let inputs = u64::cast_from(max(input_ticks_of(ledger, client, good), 1));
+fn output_per_input(client: &ActorView, good: u32) -> u32 {
+    let revenue = u64::cast_from(client.price().extract(LOW_WORD))
+        * u64::cast_from(client.output_ticks().extract(LOW_WORD));
+    let inputs = u64::cast_from(max(input_ticks_of(client, good), 1));
     u32::cast_from(min(revenue / inputs, comptime!(PRICE_LIMIT as u64)))
 }
 
 #[cube]
-pub fn worth(tables: &MarketTables, economy: &EconomyView<'_>, client: u32, good: u32) -> u32 {
-    let ledger = &economy.ledger;
+pub fn worth(
+    tables: &MarketTables,
+    profiles: &Profiles<Reading>,
+    client: &ActorView,
+    retail: &FirmView,
+    good: u32,
+) -> u32 {
     let opening = tables.opening_price(good - 1);
-    let value = match consignee(economy, client).bits() {
-        Consignee::MERCHANT_WORD => ledger.number_at(
-            TradeFields::new(economy.profiles, ledger.config, client, good).price,
-            client,
-        ),
+    let value = match consignee(profiles, client).bits() {
+        Consignee::MERCHANT_WORD => TradeCells::of(profiles, client, retail, good)
+            .price
+            .get::<Ticks>()
+            .extract(LOW_WORD),
         Consignee::PRODUCER_WORD => select(
-            input_ticks_of(ledger, client, good) > 0,
-            output_per_input(ledger, client, good),
+            input_ticks_of(client, good) > 0,
+            output_per_input(client, good),
             0u32,
         ),
         Consignee::CARTER_WORD => select(
             good == good_word(Good::Fodder),
-            ledger.number(Field::Price, client) / comptime!(CART_FEED_PER_SHIFT),
+            client.price().extract(LOW_WORD) / comptime!(CART_FEED_PER_SHIFT),
             0u32,
         ),
         _ => 0u32,
@@ -232,50 +241,54 @@ pub fn haul_capacity(config: &EconomyConfig, good: u32, minutes: u32, days: u32)
 }
 
 #[cube]
-pub fn carting_crews(economy: &EconomyView<'_>, firm: u32) -> u32 {
+pub fn carting_crews(firm: &ActorView) -> u32 {
     1 + min(
-        economy.ledger.number(Field::Demand, firm),
+        firm.demand().extract(LOW_WORD),
         comptime!(MAXIMUM_CREW_CAPACITY),
     )
 }
 
 #[cube]
-pub fn fed_crews(ledger: &Ledger<'_>, firm: u32) -> u32 {
+pub fn fed_crews(firm: &ActorView) -> u32 {
     minimum(
-        divide(feed(ledger, firm), comptime!(CART_FEED_PER_SHIFT)),
+        divide(feed(firm), comptime!(CART_FEED_PER_SHIFT)),
         ticks(comptime!(MAXIMUM_CREW_CAPACITY), 0),
     )
     .extract(LOW_WORD)
 }
 
 #[cube]
-pub fn feed_demand(economy: &EconomyView<'_>, firm: u32, good: u32) -> OperatorDemand {
+pub fn feed_demand(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    good: u32,
+) -> OperatorDemand {
     let carter = good == good_word(Good::Fodder)
-        && economy
-            .profiles
-            .at(Ref::new(firm))
+        && profiles
+            .at(Ref::beside(firm.id()))
             .kind()
             .produces(Good::Railway);
     OperatorDemand::running(times32(
         select(
             carter,
-            carting_crews(economy, firm) * comptime!(CART_FEED_PER_SHIFT),
+            carting_crews(firm) * comptime!(CART_FEED_PER_SHIFT),
             0u32,
         ),
-        economy.ledger.config.coverage,
+        config.coverage,
     ))
 }
 
 #[cube]
-pub fn feed(ledger: &Ledger<'_>, carter: u32) -> Ticks {
-    ledger.good_value(GoodAccount::Inventory, good_word(Good::Fodder), carter)
+pub fn feed(carter: &ActorView) -> Ticks {
+    carter.inventory(each_good(good_word(Good::Fodder)))
 }
 
 #[cube]
-pub fn fed_minutes(ledger: &Ledger<'_>, carter: u32) -> u32 {
+pub fn fed_minutes(config: &EconomyConfig, carter: &ActorView) -> u32 {
     minimum(
         divide(
-            times(feed(ledger, carter), ledger.config.cart_minutes).value,
+            times(feed(carter), config.cart_minutes).value,
             comptime!(CART_FEED_PER_SHIFT),
         ),
         ticks(u32::MAX, 0),
@@ -284,32 +297,27 @@ pub fn fed_minutes(ledger: &Ledger<'_>, carter: u32) -> u32 {
 }
 
 #[cube]
-pub fn eaten(ledger: &Ledger<'_>, carter: u32, minutes: u32) -> Ticks {
+pub fn eaten(config: &EconomyConfig, carter: &ActorView, minutes: u32) -> Ticks {
     minimum(
         ticks(
             ceildiv(
                 minutes * comptime!(CART_FEED_PER_SHIFT),
-                ledger.config.cart_minutes,
+                config.cart_minutes,
             ),
             0,
         ),
-        feed(ledger, carter),
+        feed(carter),
     )
 }
 
 #[cube]
-pub fn haulage_book(economy: &EconomyView<'_>, firm: u32) -> ServiceBook {
-    let ledger = &economy.ledger;
-    let served = ledger.value(Field::CartageMinutes, firm);
+pub fn haulage_book(config: &EconomyConfig, firm: &ActorView) -> ServiceBook {
+    let served = firm.cartage_minutes();
     let idle = min(
-        ledger.number(Field::CrewMinutes, firm),
-        fed_minutes(ledger, firm),
+        firm.crew_minutes().extract(LOW_WORD),
+        fed_minutes(config, firm),
     );
-    ServiceBook::new(
-        plus(served, ticks(idle, 0)).value,
-        served,
-        ledger.value(Field::Unfilled, firm),
-    )
+    ServiceBook::new(plus(served, ticks(idle, 0)).value, served, firm.unfilled())
 }
 
 #[cube]
@@ -328,25 +336,5 @@ pub fn route_fare(config: &EconomyConfig, good: u32, trip: u32, route: &Route) -
         route.networked(),
         rail_fare(config, good, route.fee),
         trip_rate(config, good, trip),
-    )
-}
-
-#[cube]
-pub fn waiting_field(config: &EconomyConfig, good: u32, days: u32) -> LedgerField {
-    LedgerField::awaiting(config, good - 1, days)
-}
-
-#[cube]
-pub fn booking_field(
-    config: &EconomyConfig,
-    good: u32,
-    day: u32,
-    days: u32,
-    distance: u32,
-) -> LedgerField {
-    LedgerField::either(
-        distance == 0,
-        LedgerField::shipment(config, good - 1, (day + days) % config.ring),
-        waiting_field(config, good, days),
     )
 }

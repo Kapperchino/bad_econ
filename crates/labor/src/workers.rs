@@ -4,19 +4,19 @@ use crate::{
 };
 use bad_econ_agents::{
     households::{food::HouseholdRation, team},
-    public::earner::Earner,
+    public::earner::able_workers,
 };
 use bad_econ_core::{
     system,
-    system::{Config, RowId},
     tally::{Post, Sums, Tally},
 };
 use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::labor::{Dispute, EmployerTactic, UnionStanding};
 use bad_econ_world::{
-    firms::shift_minutes,
-    host::{Books, Control},
-    tables::{Actor, LaterActor},
+    business::shift_minutes,
+    host::Control,
+    labor::Workplace,
+    tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
     *,
 };
 
@@ -27,8 +27,10 @@ const OUTRAGE: u32 = 300;
 const GRIEVANCE_MEMORY: u32 = 7;
 const LIVING_COST: u32 = 1600;
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(CubeType)]
 struct Hand {
+    household: ActorView,
+    employer: ActorView,
     worker: u32,
     firm: u32,
     crew: u32,
@@ -39,21 +41,25 @@ struct Hand {
 
 #[cube]
 impl Hand {
-    fn at(ledger: &Ledger<'_>, worker: u32) -> Self {
-        let job = ledger.number(Field::Job, worker);
+    fn at(config: &EconomyConfig, actors: &Actors, household: ActorView) -> Self {
+        let job = household.job().extract(LOW_WORD);
         let firm = assigned_row(job);
-        let able = Earner { household: worker }.workers(ledger) > 0;
+        let able = able_workers(config, &household) > 0;
+        let employer = actors.at(Ref::<Actor>::new(firm));
+        let hired = job > 0
+            && able
+            && employer
+                .code::<EnterpriseState>()
+                .before(EnterpriseState::Liquidating);
         Hand {
-            worker,
+            worker: household.id().row(),
             firm,
-            crew: team(ledger, worker),
+            crew: team(config, &household),
             able,
-            hired: job > 0
-                && able
-                && ledger
-                    .code::<EnterpriseState>(firm)
-                    .before(EnterpriseState::Liquidating),
-            standing: ledger.code::<UnionStanding>(worker),
+            hired,
+            standing: household.code::<UnionStanding>(),
+            household,
+            employer,
         }
     }
 
@@ -67,62 +73,58 @@ impl Hand {
         max(self.firm, config.first_firm) - config.first_firm
     }
 
-    fn daily_bread(&self, ledger: &Ledger<'_>) -> u64 {
-        u64::cast_from(HouseholdRation::new(ledger, self.worker).minimum())
-            * u64::cast_from(ledger.number(Field::FoodPrice, self.worker))
+    fn daily_bread(&self) -> u64 {
+        u64::cast_from(HouseholdRation::of(&self.household).minimum())
+            * u64::cast_from(self.household.food_price().extract(LOW_WORD))
     }
 
-    fn fund_share(&self, ledger: &Ledger<'_>) -> u64 {
-        let members = max(ledger.number(Field::UnionMembers, self.firm), self.crew);
-        native(ledger.value(Field::StrikeFund, self.firm)) / u64::cast_from(members)
+    fn fund_share(&self) -> u64 {
+        let members = max(self.employer.union_members().extract(LOW_WORD), self.crew);
+        native(self.employer.strike_fund()) / u64::cast_from(members) * u64::cast_from(self.crew)
+    }
+
+    fn strike_pay(&self) -> u64 {
+        min(self.fund_share(), self.daily_bread())
+    }
+
+    fn daily_wages(&self, config: &EconomyConfig) -> u64 {
+        u64::cast_from(self.employer.wage().extract(LOW_WORD))
+            * u64::cast_from(shift_minutes(config, &self.employer))
             * u64::cast_from(self.crew)
     }
 
-    fn strike_pay(&self, ledger: &Ledger<'_>) -> u64 {
-        min(self.fund_share(ledger), self.daily_bread(ledger))
-    }
-
-    fn daily_wages(&self, ledger: &Ledger<'_>) -> u64 {
-        u64::cast_from(ledger.number(Field::Wage, self.firm))
-            * u64::cast_from(shift_minutes(ledger, self.firm))
-            * u64::cast_from(self.crew)
-    }
-
-    fn endurance(&self, ledger: &Ledger<'_>) -> u32 {
-        let bread = max(self.daily_bread(ledger), 1);
-        let means = native(ledger.value(Field::Cash, self.worker)) + self.fund_share(ledger);
+    fn endurance(&self) -> u32 {
+        let bread = max(self.daily_bread(), 1);
+        let means = native(self.household.cash()) + self.fund_share();
         u32::cast_from(min(means / bread, u64::cast_from(LONGEST_HOLDOUT)))
     }
 
-    fn grievance(&self, ledger: &Ledger<'_>) -> u32 {
-        let cost =
-            self.daily_bread(ledger) * u64::cast_from(LIVING_COST) / u64::cast_from(POLICY_SCALE);
-        let income =
-            native(ledger.value(Field::IncomeForecast, self.worker)) / u64::cast_from(POLICY_SCALE);
+    fn grievance(&self) -> u32 {
+        let cost = self.daily_bread() * u64::cast_from(LIVING_COST) / u64::cast_from(POLICY_SCALE);
+        let income = native(self.household.income_forecast()) / u64::cast_from(POLICY_SCALE);
         let hardship = u32::cast_from(
             (cost - min(cost, income)) * u64::cast_from(POLICY_SCALE) / max(cost, 1),
         );
-        let care = (ledger.number(Field::EquipmentCondition, self.firm)
-            + ledger.number(Field::SafetyProvision, self.firm))
+        let care = (self.employer.equipment_condition().extract(LOW_WORD)
+            + self.employer.safety_provision().extract(LOW_WORD))
             / 2;
         let danger = select(self.hired, POLICY_SCALE - min(care, POLICY_SCALE), 0);
-        let felt = (2 * hardship + ledger.number(Field::Fatigue, self.worker) + danger) / 4;
-        (ledger.number(Field::Grievance, self.worker) * (GRIEVANCE_MEMORY - 1) + felt)
+        let felt = (2 * hardship + self.household.fatigue().extract(LOW_WORD) + danger) / 4;
+        (self.household.grievance().extract(LOW_WORD) * (GRIEVANCE_MEMORY - 1) + felt)
             / GRIEVANCE_MEMORY
     }
 
     fn canvassed(
         &self,
-        ledger: &Ledger<'_>,
+        config: &EconomyConfig,
         rules: &LaborRules,
         grievance: u32,
     ) -> Code<UnionStanding> {
-        let config = ledger.config;
         let density = density(
-            ledger.number(Field::UnionMembers, self.firm),
-            ledger.number(Field::Workforce, self.firm),
+            self.employer.union_members().extract(LOW_WORD),
+            self.employer.workforce().extract(LOW_WORD),
         );
-        let intimidation = ledger.number(Field::Intimidation, self.firm);
+        let intimidation = self.employer.intimidation().extract(LOW_WORD);
         let joins = self.hired
             && self.standing.is(UnionStanding::Unorganized)
             && rules.happens(
@@ -182,29 +184,28 @@ impl Tally for Toll {
 
 #[system(over = Actor)]
 pub(crate) fn canvass_workers(
-    id: RowId,
-    mut books: Books,
-    rules: Config<LaborRules>,
+    mut worker: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    rules: LaborRules,
     mut roll: Post<UnionRoll>,
     mut mood: Post<Mood>,
 ) {
-    let config = &books.config;
-    let worker = id.row;
-    if books.profiles.at(Ref::new(worker)).kind().is_household() {
-        let mut ledger = Ledger::new(&books.words, config);
-        let visited = Hand::at(&ledger, worker);
-        let grievance = visited.grievance(&ledger);
-        let standing = visited.canvassed(&ledger, &rules.value, grievance);
-        ledger.set_number(Field::Grievance, worker, grievance);
-        ledger.set_code(worker, standing);
-        let hand = Hand::at(&ledger, worker);
+    if profiles.at(Ref::beside(worker.id())).kind().is_household() {
+        let visited = Hand::at(&config, &actors, worker.view());
+        let grievance = visited.grievance();
+        let standing = visited.canvassed(&config, &rules, grievance);
+        worker.set_grievance(ticks(grievance, 0));
+        worker.set_code(standing);
+        let hand = Hand::at(&config, &actors, worker.view());
         if hand.hired {
             let member_crew = select(hand.organized(), hand.crew, 0);
-            roll.post(hand.key(config), hand.crew, member_crew);
+            roll.post(hand.key(&config), hand.crew, member_crew);
             mood.post(
-                hand.key(config),
+                hand.key(&config),
                 member_crew * grievance,
-                member_crew * hand.endurance(&ledger),
+                member_crew * hand.endurance(),
             );
         }
     }
@@ -223,26 +224,25 @@ word_codes! {
 
 #[cube]
 impl Hand {
-    fn fate(&self, ledger: &Ledger<'_>, rules: &LaborRules) -> Code<Fate> {
-        let workplace = Workplace::at(ledger, self.firm);
+    fn fate(&self, config: &EconomyConfig, rules: &LaborRules) -> Code<Fate> {
+        let place = Workplace::of(&self.employer);
         let organized = self.organized();
-        let struck = organized && workplace.struck();
-        let fed = native(ledger.value(Field::Cash, self.worker)) + self.strike_pay(ledger)
-            >= self.daily_bread(ledger);
-        let back = organized && self.standing.is(UnionStanding::Striking) && !workplace.struck();
+        let struck = organized && place.struck();
+        let fed = native(self.household.cash()) + self.strike_pay() >= self.daily_bread();
+        let back = organized && self.standing.is(UnionStanding::Striking) && !place.struck();
         let beaten = back
-            && workplace.dispute.is(Dispute::Defeat)
-            && workplace.tactic.is_not(EmployerTactic::Tolerate);
+            && place.dispute.is(Dispute::Defeat)
+            && place.tactic.is_not(EmployerTactic::Tolerate);
         let informed_on = organized
-            && workplace.tactic.is(EmployerTactic::Bust)
+            && place.tactic.is(EmployerTactic::Bust)
             && rules.happens(
-                ledger.config,
+                config,
                 self.worker,
                 rules.informers * (MILLION / POLICY_SCALE),
                 Chance::Informing,
             );
         let resolved = Code::<Fate>::select(
-            (beaten || informed_on) && !rules.protects(ledger.config, self.worker),
+            (beaten || informed_on) && !rules.protects(config, self.worker),
             Code::<Fate>::of(Fate::Dismissal),
             Code::<Fate>::select(
                 back,
@@ -261,45 +261,37 @@ impl Hand {
         )
     }
 
-    fn dues(&self, ledger: &Ledger<'_>, rules: &LaborRules) -> u64 {
+    fn dues(&self, config: &EconomyConfig, rules: &LaborRules) -> u64 {
         let dues =
-            self.daily_wages(ledger) * u64::cast_from(rules.dues) / u64::cast_from(POLICY_SCALE);
-        let bread = self.daily_bread(ledger);
-        let spared = native(ledger.value(Field::Cash, self.worker))
-            >= dues + bread * u64::cast_from(SAVINGS_DAYS);
-        let wanting = self.fund_share(ledger) < bread * u64::cast_from(LONGEST_HOLDOUT);
+            self.daily_wages(config) * u64::cast_from(rules.dues) / u64::cast_from(POLICY_SCALE);
+        let bread = self.daily_bread();
+        let spared = native(self.household.cash()) >= dues + bread * u64::cast_from(SAVINGS_DAYS);
+        let wanting = self.fund_share() < bread * u64::cast_from(LONGEST_HOLDOUT);
         select(spared && wanting, dues, 0u64)
     }
 
-    fn targeted(&self, ledger: &Ledger<'_>, rules: &LaborRules) -> bool {
-        let members = max(ledger.number(Field::UnionMembers, self.firm), 1);
-        Workplace::at(ledger, self.firm)
+    fn targeted(&self, config: &EconomyConfig, rules: &LaborRules) -> bool {
+        let members = max(self.employer.union_members().extract(LOW_WORD), 1);
+        Workplace::of(&self.employer)
             .tactic
             .is(EmployerTactic::Murder)
-            && below(
-                rules.draw(ledger.config, self.worker, Chance::Killing),
-                members,
-            ) < self.crew
+            && below(rules.draw(config, self.worker, Chance::Killing), members) < self.crew
     }
+}
 
-    fn lose_job(&self, ledger: &mut Ledger<'_>) {
-        ledger.set_number(Field::Job, self.worker, 0);
-        ledger.set_number(Field::JobDaysRemaining, self.worker, 0);
-        ledger.set_code(
-            self.worker,
-            Code::<UnionStanding>::of(UnionStanding::Blacklisted),
-        );
-    }
+#[cube]
+fn lose_job(worker: &mut ActorRow) {
+    worker.set_job(ticks(0, 0));
+    worker.set_job_days_remaining(ticks(0, 0));
+    worker.set_code(Code::<UnionStanding>::of(UnionStanding::Blacklisted));
+}
 
-    fn down_tools(&self, ledger: &mut Ledger<'_>) {
-        let days = ledger.number(Field::JobDaysRemaining, self.worker);
-        ledger.set_number(Field::JobDaysRemaining, self.worker, max(days, STRIKE_TERM));
-        ledger.set_number(Field::Time, self.worker, 0);
-        ledger.set_code(
-            self.worker,
-            Code::<UnionStanding>::of(UnionStanding::Striking),
-        );
-    }
+#[cube]
+fn down_tools(worker: &mut ActorRow) {
+    let days = worker.job_days_remaining().extract(LOW_WORD);
+    worker.set_job_days_remaining(ticks(max(days, STRIKE_TERM), 0));
+    worker.set_time(ticks(0, 0));
+    worker.set_code(Code::<UnionStanding>::of(UnionStanding::Striking));
 }
 
 #[cube]
@@ -309,80 +301,74 @@ fn wide(amount: u64) -> Ticks {
 
 #[system(over = Actor)]
 pub(crate) fn take_sides(
-    id: RowId,
-    mut books: Books,
-    rules: Config<LaborRules>,
+    mut worker: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    rules: LaborRules,
     mut toll: Post<Toll>,
 ) {
-    let config = &books.config;
-    let worker = id.row;
-    if books.profiles.at(Ref::new(worker)).kind().is_household() {
-        let mut ledger = Ledger::new(&books.words, config);
-        let hand = Hand::at(&ledger, worker);
-        let rules = rules.value;
-        let cash = native(ledger.value(Field::Cash, worker));
+    if profiles.at(Ref::beside(worker.id())).kind().is_household() {
+        let hand = Hand::at(&config, &actors, worker.view());
+        let cash = native(worker.cash());
         let mut moved = 0u64;
-        match hand.fate(&ledger, &rules).bits() {
+        match hand.fate(&config, &rules).bits() {
             Fate::WALKOUT => {
-                moved = hand.strike_pay(&ledger);
-                ledger.set(Field::Cash, worker, wide(cash + moved));
-                hand.down_tools(&mut ledger);
+                moved = hand.strike_pay();
+                worker.set_cash(wide(cash + moved));
+                down_tools(&mut worker);
             }
             Fate::SURRENDER => {
-                ledger.set_code(
-                    worker,
-                    Code::<UnionStanding>::of(UnionStanding::Unorganized),
-                );
+                worker.set_code(Code::<UnionStanding>::of(UnionStanding::Unorganized));
             }
             Fate::RETURN => {
-                ledger.set_code(worker, Code::<UnionStanding>::of(UnionStanding::Member));
+                worker.set_code(Code::<UnionStanding>::of(UnionStanding::Member));
             }
             Fate::DISMISSAL => {
-                hand.lose_job(&mut ledger);
+                lose_job(&mut worker);
             }
             _ => {
-                moved = select(hand.organized(), hand.dues(&ledger, &rules), 0u64);
-                ledger.set(Field::Cash, worker, wide(cash - moved));
+                moved = select(hand.organized(), hand.dues(&config, &rules), 0u64);
+                worker.set_cash(wide(cash - moved));
             }
         }
-        let remaining = Hand::at(&ledger, worker);
-        let victims = u32::cast_from(remaining.organized() && remaining.targeted(&ledger, &rules));
-        ledger.set_number(Field::MarkedWorkers, worker, victims);
+        let remaining = Hand::at(&config, &actors, worker.view());
+        let victims = u32::cast_from(remaining.organized() && remaining.targeted(&config, &rules));
+        worker.set_marked_workers(ticks(victims, 0));
         if hand.organized() {
-            toll.post(hand.key(config), victims, u32::cast_from(moved));
+            toll.post(hand.key(&config), victims, u32::cast_from(moved));
         }
     }
 }
 
 #[system(over = Actor)]
 pub(crate) fn mourn(
-    id: RowId,
-    mut books: Books,
+    mut household: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     mut control: Control,
     verdicts: Sums<Verdicts>,
     compensations: Sums<Compensation>,
     hangings: Sums<Hangings>,
 ) {
-    let config = &books.config;
-    let household = id.row;
-    if books.profiles.at(Ref::new(household)).kind().is_household() {
-        let mut ledger = Ledger::new(&books.words, config);
-        let hand = Hand::at(&ledger, household);
-        let key = hand.key(config);
+    if profiles
+        .at(Ref::beside(household.id()))
+        .kind()
+        .is_household()
+    {
+        let hand = Hand::at(&config, &actors, household.view());
+        let key = hand.key(&config);
         let outraged = hand.hired && Code::<Verdict>::load(verdicts.first(key)).is(Verdict::Hanged);
-        let killed = ledger.number(Field::MarkedWorkers, household);
+        let killed = household.marked_workers().extract(LOW_WORD);
         if outraged {
             let awarded = ticks(compensations.first(key), compensations.second(key));
             let compensation = times(awarded, killed).record(&mut control.words);
-            ledger.increase(&mut control.words, Field::Cash, household, compensation);
-            let grievance = ledger.number(Field::Grievance, household);
-            ledger.set_number(
-                Field::Grievance,
-                household,
-                min(grievance + OUTRAGE, POLICY_SCALE),
-            );
+            household.add_cash(compensation);
+            let grievance = household.grievance().extract(LOW_WORD);
+            household.set_grievance(ticks(min(grievance + OUTRAGE, POLICY_SCALE), 0));
         }
-        let hanged = min(hangings.first(household), 1);
-        ledger.set_number(Field::MarkedWorkers, household, killed + hanged);
+        let hanged = min(hangings.first(household.id().row()), 1);
+        household.set_marked_workers(ticks(killed + hanged, 0));
     }
 }

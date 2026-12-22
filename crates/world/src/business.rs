@@ -1,11 +1,16 @@
+use crate::columns::{INPUT_SLOTS, cost_cell};
 use crate::configuration::HomeProduction;
 use crate::fatigue::DAY_MINUTES;
 use crate::legislation::workday_limit;
 use crate::service::{Service, going_price};
+use crate::stock;
+use crate::tables::{ActorRow, ActorView, FirmRow, FirmView, InputCosts, InputTicks, Inputs};
 use crate::*;
-use bad_econ_domain::RetailAccount;
+use bad_econ_core::table::At;
+use bad_econ_core::table::Reading;
 use bad_econ_domain::enterprise::{BusinessScale, EnterpriseModel};
 use bad_econ_domain::industry::{Plant, ProductionMethod};
+use bad_econ_domain::labor::Dispute;
 
 #[derive(Clone, Copy)]
 enum PlantPart {
@@ -38,110 +43,127 @@ fn plant_rate(method: u32, #[comptime] part: PlantPart) -> u32 {
 }
 
 #[cube]
-pub fn unit_building(ledger: &Ledger<'_>, firm: u32, method: u32) -> u32 {
-    unit_crew(ledger, firm) * plant_rate(method, comptime!(PlantPart::Building))
+fn number(value: Ticks) -> u32 {
+    value.extract(LOW_WORD)
 }
 
 #[cube]
-fn equips(economy: &EconomyView<'_>, firm: u32) -> bool {
-    let kind = economy.profiles.at(Ref::new(firm)).kind();
+pub fn unit_building(firm: &ActorView, method: u32) -> u32 {
+    unit_crew(firm) * plant_rate(method, comptime!(PlantPart::Building))
+}
+
+#[cube]
+fn equips(profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
+    let kind = profiles.at(Ref::beside(firm.id())).kind();
     !kind.is_household()
         && !kind.produces(Good::Housing)
         && !kind.produces(Good::Railway)
-        && !merchant(&economy.ledger, firm)
+        && !merchant(firm)
 }
 
 #[cube]
-pub fn machine_tools(economy: &EconomyView<'_>, firm: u32, units: u32, method: u32) -> u32 {
-    let config = economy.ledger.config;
+pub fn machine_tools(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    units: u32,
+    method: u32,
+) -> u32 {
     let mut tools = 0u32;
-    if comptime!(config.home_production == HomeProduction::Available) && equips(economy, firm) {
-        tools = units
-            * unit_crew(&economy.ledger, firm)
-            * plant_rate(method, comptime!(PlantPart::Tools));
+    if comptime!(config.home_production == HomeProduction::Available) && equips(profiles, firm) {
+        tools = units * unit_crew(firm) * plant_rate(method, comptime!(PlantPart::Tools));
     }
     tools
 }
 
 #[cube]
-pub fn plant_units(economy: &EconomyView<'_>, firm: u32) -> u32 {
-    installed_units(economy, firm)
-        + ceildiv(
-            economy.ledger.number(Field::PendingCapacity, firm),
-            unit_crew(&economy.ledger, firm),
-        )
-        + economy.ledger.number(Field::ReservedPlots, firm)
+pub fn plant_units(profiles: &Profiles<Reading>, firm: &ActorView) -> u32 {
+    installed_units(profiles, firm)
+        + ceildiv(number(firm.pending_capacity()), unit_crew(firm))
+        + number(firm.reserved_plots())
 }
 
 #[cube]
-pub fn machine_shortfall(economy: &EconomyView<'_>, firm: u32) -> u32 {
+pub fn machine_shortfall(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+) -> u32 {
     let required = machine_tools(
-        economy,
+        config,
+        profiles,
         firm,
-        plant_units(economy, firm),
-        economy.ledger.number(Field::PlantMethod, firm),
+        plant_units(profiles, firm),
+        number(firm.plant_method()),
     );
-    required - min(required, economy.ledger.number(Field::InstalledTools, firm))
+    required - min(required, number(firm.installed_tools()))
 }
 
 #[cube]
-pub fn fitted(economy: &EconomyView<'_>, firm: u32, method: u32) -> bool {
-    economy.ledger.number(Field::InstalledTools, firm)
-        >= machine_tools(economy, firm, installed_units(economy, firm), method)
+pub fn fitted(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    method: u32,
+) -> bool {
+    number(firm.installed_tools())
+        >= machine_tools(
+            config,
+            profiles,
+            firm,
+            installed_units(profiles, firm),
+            method,
+        )
 }
 
 #[cube]
-pub fn distributor(ledger: &Ledger<'_>, firm: u32) -> bool {
-    ledger
-        .code::<EnterpriseModel>(firm)
+pub fn distributor(firm: &ActorView) -> bool {
+    firm.code::<EnterpriseModel>()
         .is(EnterpriseModel::Distributor)
 }
 
 #[cube]
-pub fn merchant(ledger: &Ledger<'_>, firm: u32) -> bool {
-    ledger
-        .code::<EnterpriseModel>(firm)
+pub fn merchant(firm: &ActorView) -> bool {
+    firm.code::<EnterpriseModel>()
         .is_not(EnterpriseModel::Producer)
 }
 
 #[cube]
-pub fn shop(ledger: &Ledger<'_>, firm: u32) -> bool {
-    ledger
-        .code::<EnterpriseModel>(firm)
-        .is(EnterpriseModel::Store)
+pub fn shop(firm: &ActorView) -> bool {
+    firm.code::<EnterpriseModel>().is(EnterpriseModel::Store)
 }
 
 #[cube]
-pub fn construction_commitment(ledger: &Ledger<'_>, firm: u32) -> u32 {
-    ledger.number(Field::ConstructionRemaining, firm) + ledger.number(Field::RequestedWork, firm)
+pub fn construction_commitment(firm: &ActorView) -> u32 {
+    number(firm.construction_remaining()) + number(firm.requested_work())
 }
 
 #[cube]
-pub fn unit_crew(ledger: &Ledger<'_>, firm: u32) -> u32 {
-    max(ledger.number(Field::WorkersPerPlot, firm), 1)
+pub fn unit_crew(firm: &ActorView) -> u32 {
+    max(number(firm.workers_per_plot()), 1)
 }
 
 #[cube]
-pub fn installed_units(economy: &EconomyView<'_>, firm: u32) -> u32 {
+pub fn installed_units(profiles: &Profiles<Reading>, firm: &ActorView) -> u32 {
     ceildiv(
-        economy.profiles.at(Ref::new(firm)).capacity(),
-        unit_crew(&economy.ledger, firm),
+        profiles.at(Ref::beside(firm.id())).capacity(),
+        unit_crew(firm),
     )
 }
 
 #[cube]
-pub fn batch_crew(ledger: &Ledger<'_>, firm: u32) -> u32 {
-    max(ledger.number(Field::BatchCrew, firm), 1)
+pub fn batch_crew(firm: &ActorView) -> u32 {
+    max(number(firm.batch_crew()), 1)
 }
 
 #[cube]
-pub fn batch_labor(ledger: &Ledger<'_>, firm: u32) -> u32 {
-    ledger.number(Field::LaborMinutes, firm) * batch_crew(ledger, firm)
+pub fn batch_labor(firm: &ActorView) -> u32 {
+    number(firm.labor_minutes()) * batch_crew(firm)
 }
 
 #[cube]
-pub fn batch_payroll(ledger: &Ledger<'_>, firm: u32) -> Ticks {
-    times32(ledger.number(Field::Wage, firm), batch_labor(ledger, firm))
+pub fn batch_payroll(firm: &ActorView) -> Ticks {
+    times32(number(firm.wage()), batch_labor(firm))
 }
 
 #[derive(CubeType)]
@@ -183,6 +205,15 @@ pub struct Workday {
 
 #[cube]
 impl Workday {
+    pub fn of(config: &EconomyConfig, firm: &ActorView) -> Self {
+        Workday::within(
+            workday_limit(config),
+            number(firm.opening_minutes()),
+            number(firm.labor_minutes()),
+            batch_crew(firm),
+        )
+    }
+
     pub fn within(limit: u32, open: u32, labor: u32, crew: u32) -> Self {
         let day = BusinessDay::new(open, labor, limit);
         let shift = day.shift(labor);
@@ -193,15 +224,6 @@ impl Workday {
             customary_turns: day.turns(labor),
             shift,
         }
-    }
-
-    pub fn of(ledger: &Ledger<'_>, firm: u32) -> Self {
-        Workday::within(
-            workday_limit(ledger.config),
-            ledger.number(Field::OpeningMinutes, firm),
-            ledger.number(Field::LaborMinutes, firm),
-            batch_crew(ledger, firm),
-        )
     }
 
     pub fn roster(&self, positions: u32) -> u32 {
@@ -295,56 +317,50 @@ fn wide(value: u64) -> Ticks {
 }
 
 #[cube]
-pub fn shift_minutes(ledger: &Ledger<'_>, firm: u32) -> u32 {
-    let labor = ledger.number(Field::LaborMinutes, firm);
-    BusinessDay::new(
-        ledger.number(Field::OpeningMinutes, firm),
-        labor,
-        workday_limit(ledger.config),
-    )
-    .shift(labor)
+pub fn shift_minutes(config: &EconomyConfig, firm: &ActorView) -> u32 {
+    let labor = number(firm.labor_minutes());
+    BusinessDay::new(number(firm.opening_minutes()), labor, workday_limit(config)).shift(labor)
 }
 
 #[cube]
-pub fn batches_staffed(economy: &EconomyView<'_>, firm: u32) -> u32 {
-    let ledger = &economy.ledger;
+pub fn batches_staffed(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+) -> u32 {
     let relieved = ceildiv(
-        economy.profiles.at(Ref::new(firm)).capacity() * HandlingBatch::of(ledger, firm).daily,
-        max(ledger.number(Field::OutputTicks, firm), 1),
+        profiles.at(Ref::beside(firm.id())).capacity() * HandlingBatch::of(config, firm).daily,
+        max(number(firm.output_ticks()), 1),
     );
     select(
-        merchant(ledger, firm) && HandlingBatch::of(ledger, firm).relieved(),
+        merchant(firm) && HandlingBatch::of(config, firm).relieved(),
         relieved,
-        staffing(economy, firm) / batch_crew(ledger, firm),
+        staffing(profiles, firm) / batch_crew(firm),
     )
 }
 
 #[cube]
-pub fn crew_at(ledger: &Ledger<'_>, firm: u32, output: u32) -> u32 {
-    let crew = unit_crew(ledger, firm);
-    let basic = max(ledger.number(Field::BasicOutputTicks, firm), 1);
+pub fn crew_at(firm: &ActorView, output: u32) -> u32 {
+    let crew = unit_crew(firm);
+    let basic = max(number(firm.basic_output_ticks()), 1);
     select(
-        merchant(ledger, firm),
+        merchant(firm),
         crew,
         max(ceildiv(crew * basic, max(output, 1)), 1),
     )
 }
 
 #[cube]
-pub fn staffing_at(economy: &EconomyView<'_>, firm: u32, output: u32) -> u32 {
+pub fn staffing_at(profiles: &Profiles<Reading>, firm: &ActorView, output: u32) -> u32 {
     min(
-        economy.profiles.at(Ref::new(firm)).geographic_capacity(),
-        installed_units(economy, firm) * crew_at(&economy.ledger, firm, output),
+        profiles.at(Ref::beside(firm.id())).geographic_capacity(),
+        installed_units(profiles, firm) * crew_at(firm, output),
     )
 }
 
 #[cube]
-pub fn staffing(economy: &EconomyView<'_>, firm: u32) -> u32 {
-    staffing_at(
-        economy,
-        firm,
-        economy.ledger.number(Field::OutputTicks, firm),
-    )
+pub fn staffing(profiles: &Profiles<Reading>, firm: &ActorView) -> u32 {
+    staffing_at(profiles, firm, number(firm.output_ticks()))
 }
 
 #[derive(CubeType)]
@@ -356,24 +372,20 @@ pub struct ShiftBudget {
 
 #[cube]
 impl ShiftBudget {
-    pub fn new(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Self {
-        let config = ledger.config;
-        let cash = positive(
-            ledger.value(Field::BusinessOpeningCash, firm),
-            obligation(ledger, control, firm),
-        );
+    pub fn of(config: &EconomyConfig, firm: &ActorView, control: &mut [u32]) -> Self {
+        let cash = positive(firm.business_opening_cash(), obligation(firm, control));
         let wage = match comptime!(config.bargaining.wages) {
             WageSetting::Bargained => legal_grid_rate(config),
-            WageSetting::Posted => ledger.number(Field::Wage, firm),
+            WageSetting::Posted => number(firm.wage()),
         };
-        ShiftBudget::at(ledger, firm, cash, wage)
+        ShiftBudget::paying(config, firm, cash, wage)
     }
 
-    pub fn at(ledger: &Ledger<'_>, firm: u32, cash: Ticks, wage: u32) -> Self {
+    pub fn paying(config: &EconomyConfig, firm: &ActorView, cash: Ticks, wage: u32) -> Self {
         ShiftBudget {
             cash,
-            pay: wage * shift_minutes(ledger, firm),
-            customary: wage * ledger.number(Field::LaborMinutes, firm),
+            pay: wage * shift_minutes(config, firm),
+            customary: wage * number(firm.labor_minutes()),
         }
     }
 }
@@ -389,17 +401,12 @@ pub struct HandlingBatch {
 
 #[cube]
 impl HandlingBatch {
-    pub fn of(ledger: &Ledger<'_>, firm: u32) -> Self {
-        let config = ledger.config;
-        let customary = max(ledger.number(Field::BasicLaborMinutes, firm), 1);
-        let handled = ledger.number(Field::BasicOutputTicks, firm);
+    pub fn of(config: &EconomyConfig, firm: &ActorView) -> Self {
+        let customary = max(number(firm.basic_labor_minutes()), 1);
+        let handled = number(firm.basic_output_ticks());
         let batches = min(config.work_cap, DAY_MINUTES - config.reserved_minutes) / customary;
         let full = max(batches, 1) * customary;
-        let day = BusinessDay::new(
-            ledger.number(Field::OpeningMinutes, firm),
-            full,
-            workday_limit(config),
-        );
+        let day = BusinessDay::new(number(firm.opening_minutes()), full, workday_limit(config));
         let shift = day.shift(full);
         let minutes = min(customary, shift);
         let units = select(
@@ -424,24 +431,25 @@ impl HandlingBatch {
 }
 
 #[cube]
-pub fn obligation(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks {
+pub fn obligation(firm: &ActorView, control: &mut [u32]) -> Ticks {
     plus(
-        ledger.value(Field::RentArrears, firm),
+        firm.rent_arrears(),
         select(
-            ledger.number(Field::LaborMinutes, firm) == 0,
+            number(firm.labor_minutes()) == 0,
             zero(),
-            ledger.value(Field::PremisesRent, firm),
+            firm.premises_rent(),
         ),
     )
     .record(control)
 }
 
 #[cube]
-pub fn premises_rent(economy: &EconomyView<'_>, firm: u32) -> Ticks {
-    times32(
-        installed_units(economy, firm),
-        economy.ledger.config.firm_rent,
-    )
+pub fn premises_rent(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+) -> Ticks {
+    times32(installed_units(profiles, firm), config.firm_rent)
 }
 
 #[cube]
@@ -455,22 +463,18 @@ pub fn storage_decilitres(config: &EconomyConfig, good: u32) -> u32 {
 }
 
 #[cube]
-pub fn storage_capacity(economy: &EconomyView<'_>, firm: u32) -> Ticks {
+pub fn storage_capacity(profiles: &Profiles<Reading>, firm: &ActorView) -> Ticks {
     times32(
-        installed_units(economy, firm),
-        economy.ledger.number(Field::StorageSpace, firm),
+        installed_units(profiles, firm),
+        number(firm.storage_space()),
     )
 }
 
 #[cube]
-pub fn storage_used(economy: &EconomyView<'_>, control: &mut [u32], firm: u32) -> Ticks {
-    let config = economy.ledger.config;
+pub fn storage_used(config: &EconomyConfig, firm: &ActorView, control: &mut [u32]) -> Ticks {
     let mut used = zero();
     for good in 1..Good::COUNT as u32 + 1 {
-        let held = economy
-            .ledger
-            .stock_with_transit(good, firm)
-            .record(control);
+        let held = stock::stock_with_transit(firm, good).record(control);
         let space = times(held, storage_decilitres(config, good)).record(control);
         used = plus(used, space).record(control);
     }
@@ -478,9 +482,8 @@ pub fn storage_used(economy: &EconomyView<'_>, control: &mut [u32], firm: u32) -
 }
 
 #[cube]
-pub fn expands(economy: &EconomyView<'_>, firm: u32) -> bool {
-    let config = economy.ledger.config;
-    let profile = economy.profiles.at(Ref::new(firm));
+pub fn expands(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
+    let profile = profiles.at(Ref::beside(firm.id()));
     let kind = profile.kind();
     let industrial_goods = comptime!(
         Good::ALL
@@ -489,15 +492,9 @@ pub fn expands(economy: &EconomyView<'_>, firm: u32) -> bool {
             .fold(0u32, |mask, good| mask | (1 << good as u32))
     );
     let industrial_producer = industrial_goods & (1u32 << kind.bits()) != 0
-        && economy
-            .ledger
-            .code::<EnterpriseModel>(firm)
-            .is(EnterpriseModel::Producer);
+        && firm.code::<EnterpriseModel>().is(EnterpriseModel::Producer);
     let workers = profile.capacity();
-    let homes = times32(
-        economy.ledger.number(Field::OccupiedPlots, firm),
-        economy.ledger.number(Field::OutputTicks, firm),
-    );
+    let homes = times32(number(firm.occupied_plots()), number(firm.output_ticks()));
     let capacity = select(kind.produces(Good::Housing), homes, ticks(workers, 0));
     let at_industrial_capacity = !lt(
         capacity,
@@ -512,8 +509,8 @@ pub fn expands(economy: &EconomyView<'_>, firm: u32) -> bool {
 }
 
 #[cube]
-pub fn household_seller(ledger: &Ledger<'_>, firm: u32) -> bool {
-    comptime!(ledger.config.store_network == StoreNetwork::Combined) || shop(ledger, firm)
+pub fn household_seller(config: &EconomyConfig, firm: &ActorView) -> bool {
+    comptime!(config.store_network == StoreNetwork::Combined) || shop(firm)
 }
 
 #[cube]
@@ -526,69 +523,72 @@ fn rounded_price(precise: Ticks, control: &mut [u32]) -> Ticks {
 
 #[derive(CubeType)]
 pub struct PriceQuote {
-    actor: u32,
     price: Ticks,
     precise: Ticks,
 }
 
 #[cube]
 impl PriceQuote {
-    pub fn load(ledger: &Ledger<'_>, actor: u32) -> Self {
+    pub fn of(actor: &ActorView) -> Self {
         PriceQuote {
-            actor,
-            price: ledger.value(Field::Price, actor),
-            precise: ledger.value(Field::PriceQuote, actor),
+            price: actor.price(),
+            precise: actor.price_quote(),
         }
     }
 
-    pub fn post(ledger: &mut Ledger<'_>, actor: u32, price: u32) {
-        ledger.set(Field::PriceQuote, actor, times32(price, PRICE_SCALE));
-        ledger.set_number(Field::Price, actor, price);
-    }
-
-    pub fn adjust(&self, ledger: &mut Ledger<'_>, control: &mut [u32], multiplier: u32) {
-        let actor = self.actor;
-        let config = ledger.config;
+    pub fn adjust(
+        &self,
+        config: &EconomyConfig,
+        actor: &mut ActorRow,
+        multiplier: u32,
+        control: &mut [u32],
+    ) {
         let price = self.price;
         let previous = self.precise;
         let rounded = rounded_price(previous, control);
-        let quote = select(
+        let held = select(
             equal(rounded, price),
             previous,
             times(price, PRICE_SCALE).record(control),
         );
-        let next = divide(times(quote, multiplier).record(control), PRICE_SCALE);
+        let next = divide(times(held, multiplier).record(control), PRICE_SCALE);
         let next = minimum(
             maximum(next, times32(config.minimum_price, PRICE_SCALE)),
             times32(comptime!(PRICE_LIMIT), PRICE_SCALE),
         );
-        ledger.set(Field::PriceQuote, actor, next);
-        ledger.set(Field::Price, actor, rounded_price(next, control));
+        actor.set_price_quote(next);
+        actor.set_price(rounded_price(next, control));
     }
 }
 
 #[cube]
-pub fn daily_handling_capacity(economy: &EconomyView<'_>, firm: u32) -> Ticks {
+pub fn daily_handling_capacity(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+) -> Ticks {
     times32(
-        economy.profiles.at(Ref::new(firm)).capacity(),
-        HandlingBatch::of(&economy.ledger, firm).daily,
+        profiles.at(Ref::beside(firm.id())).capacity(),
+        HandlingBatch::of(config, firm).daily,
     )
 }
 
 #[cube]
-pub fn handling_demand(economy: &EconomyView<'_>, control: &mut [u32], firm: u32) -> Ticks {
-    let ledger = &economy.ledger;
-    let primary = economy.profiles.at(Ref::new(firm)).kind().bits();
-    let stock = ledger.good_value(GoodAccount::Inventory, primary, firm);
-    let demand = maximum(ledger.value(Field::Demand, firm), ticks(1, 0));
+pub fn handling_demand(
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    retail: &FirmView,
+    control: &mut [u32],
+) -> Ticks {
+    let primary = profiles.at(Ref::beside(firm.id())).kind().bits();
+    let stock = firm.inventory(stock::each_good(primary));
+    let demand = maximum(firm.demand(), ticks(1, 0));
     let mut total = minimum(stock, demand);
     for good in 1..Good::COUNT as u32 + 1 {
         if good != primary {
-            let forecast = ledger.value_at(
-                LedgerField::retail(ledger.config, good, comptime!(RetailAccount::Demand)),
-                firm,
-            );
-            let stock = ledger.good_value(GoodAccount::Inventory, good, firm);
+            let at = stock::each_good(good);
+            let forecast = retail.retail_demand(at);
+            let stock = firm.inventory(at);
             total = plus(total, minimum(stock, maximum(forecast, ticks(1, 0)))).record(control);
         }
     }
@@ -611,16 +611,14 @@ pub fn tools_cost(tables: &MarketTables, units: u32) -> Ticks {
 #[cube]
 pub fn capital_commitment(
     tables: &MarketTables,
-    economy: &EconomyView<'_>,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
     control: &mut [u32],
-    firm: u32,
 ) -> Ticks {
     plus(
-        cost(
-            economy.ledger.config,
-            construction_commitment(&economy.ledger, firm),
-        ),
-        tools_cost(tables, machine_shortfall(economy, firm)),
+        cost(config, construction_commitment(firm)),
+        tools_cost(tables, machine_shortfall(config, profiles, firm)),
     )
     .record(control)
 }
@@ -633,4 +631,67 @@ pub fn construction_price(config: &EconomyConfig) -> u32 {
 #[cube]
 pub fn cost(config: &EconomyConfig, units: u32) -> Ticks {
     times32(units, construction_price(config))
+}
+
+#[cube]
+pub fn input_ticks_of(firm: &ActorView, good: u32) -> u32 {
+    let mut amount = 0u32;
+    for slot in 0u32..INPUT_SLOTS {
+        if number(firm.inputs(At::<Inputs>::new(slot))) == good {
+            amount += number(firm.input_ticks(At::<InputTicks>::new(slot)));
+        }
+    }
+    amount
+}
+
+#[cube]
+pub fn lower_input_cost(
+    buyer: &mut ActorRow,
+    retail: &mut FirmRow,
+    profiles: &Profiles<Reading>,
+    good: u32,
+    saving: Ticks,
+) {
+    for input in 0u32..INPUT_SLOTS {
+        let slot = At::<InputCosts>::new(input);
+        if number(buyer.inputs(At::<Inputs>::new(input))) == good {
+            let cost = buyer.input_costs(slot);
+            buyer.set_input_costs(slot, positive(cost, saving));
+        }
+    }
+    if merchant(&buyer.view()) {
+        let output = profiles.at(Ref::beside(buyer.id())).kind().bits();
+        let mut cell = cost_cell(&buyer.view(), &retail.view(), output, good);
+        let cost = cell.get::<Ticks>();
+        cell.set::<Ticks>(positive(cost, saving));
+    }
+}
+
+#[cube]
+pub fn record_input_cost(
+    buyer: &mut ActorRow,
+    retail: &mut FirmRow,
+    profiles: &Profiles<Reading>,
+    good: u32,
+    cost: Ticks,
+) {
+    for input in 0u32..INPUT_SLOTS {
+        if number(buyer.inputs(At::<Inputs>::new(input))) == good {
+            buyer.set_input_costs(At::<InputCosts>::new(input), cost);
+        }
+    }
+    if merchant(&buyer.view()) {
+        let output = profiles.at(Ref::beside(buyer.id())).kind().bits();
+        let mut cell = cost_cell(&buyer.view(), &retail.view(), output, good);
+        cell.set::<Ticks>(cost);
+    }
+}
+
+#[cube]
+pub fn agreed_wage(firm: &ActorView) -> u32 {
+    select(
+        Workplace::of(firm).dispute.is(Dispute::Agreement),
+        number(firm.agreed_wage()),
+        0,
+    )
 }

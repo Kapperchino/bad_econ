@@ -19,9 +19,10 @@ use bad_econ_domain::{
 };
 use bad_econ_world::kinds::{Kind, KindExpand};
 use bad_econ_world::{
-    host::{Books, InvalidCoordinate, raise},
+    configuration::EconomyConfig,
+    host::{InvalidCoordinate, raise},
     policy::POLICY_SCALE,
-    tables::{Actor, ActorRow, Actors, actor, profile},
+    tables::{Actor, ActorRow, Actors, Profiles, actor, profile},
 };
 use cubecl::prelude::*;
 use std::collections::HashMap;
@@ -120,18 +121,24 @@ pub fn shares<'a>(
     writes(payment),
     faults(ArithmeticOverflow, InvalidCoordinate)
 )]
-pub fn declare_dividends(mut row: ShareRow, books: Books, actors: Actors, mut faults: Faults) {
+pub fn declare_dividends(
+    mut row: ShareRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    mut faults: Faults,
+) {
     let firm = actors.at(row.firm());
     let mut raised = KernelFaults::none();
     let reserve = firm_reserve(
-        &books.config,
-        books.profiles.at(Ref::beside(firm.id())).kind(),
+        &config,
+        profiles.at(Ref::beside(firm.id())).kind(),
         firm.operating_reserve(),
     );
     let profit = positive(firm.business_closing_cash(), firm.business_opening_cash());
     let distributed = ratio(
         minimum(profit, positive(firm.cash(), reserve)),
-        books.config.distribution_rate,
+        config.distribution_rate,
         POLICY_SCALE,
     )
     .accumulate(&mut raised);
@@ -167,22 +174,23 @@ pub fn distribute_dividends(
     writes(business_closing_cash, cash, public_funds, public_revenue),
     faults(ArithmeticOverflow, ArithmeticUnderflow)
 )]
-pub fn levy_corporate_tax(mut row: ActorRow, books: Books, mut faults: Faults) {
+pub fn levy_corporate_tax(
+    mut row: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    mut faults: Faults,
+) {
     let mut raised = KernelFaults::none();
     let closing = row.business_closing_cash();
     let profit = positive(closing, row.business_opening_cash());
     let due = ratio(
         profit,
-        books.config.statutes.setting(Statute::CorporateTax),
+        config.statutes.setting(Statute::CorporateTax),
         SETTING_SCALE,
     )
     .accumulate(&mut raised);
     let tax = select(
-        books
-            .profiles
-            .at(Ref::beside(row.id()))
-            .kind()
-            .is_household(),
+        profiles.at(Ref::beside(row.id())).kind().is_household(),
         zero(),
         minimum(due, row.cash()),
     );

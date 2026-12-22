@@ -6,9 +6,11 @@ use bad_econ_core::{
     tally::{Post, Sums, Tally},
 };
 use bad_econ_world::{
-    host::{Books, Control},
+    business::batch_payroll,
+    host::Control,
+    stock::{each_good, stock_with_transit},
     subsystem::{Hosted, Placed, Slot},
-    tables::{Actor, LaterActor},
+    tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
 };
 
 const GRAIN_PER_FLOUR: u32 = 5;
@@ -21,9 +23,9 @@ fn grain_for(flour: u32) -> u32 {
 }
 
 #[cube]
-fn toll(ledger: &Ledger<'_>, mill: u32) -> u32 {
-    let wages = native(crate::firms::batch_payroll(ledger, mill));
-    let output = u64::cast_from(max(ledger.number(Field::OutputTicks, mill), 1));
+fn toll(mill: &ActorView) -> u32 {
+    let wages = native(batch_payroll(mill));
+    let output = u64::cast_from(max(mill.output_ticks().extract(LOW_WORD), 1));
     let scaled = wages * u64::cast_from(TOLL_PER_MILLE_OF_WAGES);
     let divisor = output * u64::cast_from(POLICY_SCALE);
     let toll = scaled.div_ceil(divisor);
@@ -31,14 +33,20 @@ fn toll(ledger: &Ledger<'_>, mill: u32) -> u32 {
 }
 
 #[cube]
-fn grinds_own_grain(ledger: &Ledger<'_>, household: u32) -> bool {
-    let miller = ledger.number(Field::Miller, household);
-    miller > 0
-        && food::HomeKitchen::available(ledger, household)
-        && ledger.number(Field::LivingMembers, household) > 0
-        && ledger
-            .code::<EnterpriseState>(max(miller, 1) - 1)
+fn grinds_own_grain(config: &EconomyConfig, mill: &ActorView, household: &ActorView) -> bool {
+    household.miller().extract(LOW_WORD) > 0
+        && food::HomeKitchen::available(config, household)
+        && household.living_members().extract(LOW_WORD) > 0
+        && mill
+            .code::<EnterpriseState>()
             .is(EnterpriseState::Operating)
+}
+
+#[cube]
+fn flour_in_stock(actors: &Actors, mill: u32) -> Ticks {
+    actors
+        .live(Ref::<Actor>::new(mill))
+        .inventory(each_good(good_word(Good::Flour)))
 }
 
 #[derive(CubeType)]
@@ -50,38 +58,36 @@ struct GristOrder {
 
 #[cube]
 impl GristOrder {
-    fn new(ledger: &Ledger<'_>, control: &mut [u32], household: u32) -> GristOrder {
-        let config = ledger.config;
-        let mill = max(ledger.number(Field::Miller, household), 1) - 1;
-        let served = grinds_own_grain(ledger, household);
+    fn new(
+        config: &EconomyConfig,
+        actors: &Actors,
+        household: &ActorView,
+        control: &mut [u32],
+    ) -> GristOrder {
+        let mill = max(household.miller().extract(LOW_WORD), 1) - 1;
+        let miller = actors.at(Ref::<Actor>::new(mill));
+        let served = grinds_own_grain(config, &miller, household);
         let days = food::HouseholdRation::shopping_days(config);
-        let bread = ledger
-            .stock_with_transit(good_word(Good::Bread), household)
-            .record(control);
+        let bread = stock_with_transit(household, good_word(Good::Bread)).record(control);
         let needed = positive(
-            times32(ledger.number(Field::FoodNeed, household), days),
+            times32(household.food_need().extract(LOW_WORD), days),
             bread,
         );
         let baked = minimum(
-            food::HomeKitchen::new(ledger, household).flour_for_bread(control, needed),
-            food::HomeKitchen::flour_capacity(ledger, household, days),
+            food::HomeKitchen::of(config, household).flour_for_bread(control, needed),
+            food::HomeKitchen::flour_capacity(config, household, days),
         );
-        let held = ledger
-            .stock_with_transit(good_word(Good::Flour), household)
-            .record(control);
+        let held = stock_with_transit(household, good_word(Good::Flour)).record(control);
         let grain = positive(
-            ledger.value(Field::Grain, household),
-            home_production::seed_reserve(ledger, control, household),
+            household.inventory(each_good(good_word(Good::Grain))),
+            home_production::seed_reserve(config, household, control),
         );
         let grist = divide(
             times(grain, FLOUR_PER_GRAIN).record(control),
             GRAIN_PER_FLOUR,
         );
-        let toll = toll(ledger, mill);
-        let cash = positive(
-            ledger.value(Field::Cash, household),
-            ledger.value(Field::CartagePayable, household),
-        );
+        let toll = toll(&miller);
+        let cash = positive(household.cash(), household.cartage_payable());
         let ceiling = ticks(min(u32::MAX / toll, u32::MAX / GRAIN_PER_FLOUR), 0);
         let flour = minimum(
             minimum(positive(baked, held), grist),
@@ -116,85 +122,64 @@ impl Tally for Tolled {
 }
 
 #[system(over = Actor)]
-fn request_grist(id: RowId, books: Books, mut control: Control, mut requested: Post<Requested>) {
-    let config = &books.config;
-    let ledger = Ledger::new(&books.words, config);
-    let order = GristOrder::new(&ledger, &mut control.words, id.row);
+fn request_grist(
+    row: ActorRow,
+    config: EconomyConfig,
+    actors: Actors,
+    mut control: Control,
+    mut requested: Post<Requested>,
+) {
+    let order = GristOrder::new(&config, &actors, &row.view(), &mut control.words);
     if order.flour > 0 {
-        requested.post(order.key(config), order.flour, 0u32);
+        requested.post(order.key(&config), order.flour, 0u32);
     }
 }
 
 #[system(over = Actor)]
 fn serve_grist(
-    id: RowId,
-    mut books: Books,
+    mut row: ActorRow,
+    config: EconomyConfig,
+    actors: Actors,
     mut control: Control,
     requested: Sums<Requested>,
     mut exchanged: Post<Exchanged>,
     mut tolled: Post<Tolled>,
 ) {
-    let row = id.row;
-    let config = &books.config;
-    let mut ledger = Ledger::new(&books.words, config);
-    let order = GristOrder::new(&ledger, &mut control.words, row);
+    let order = GristOrder::new(&config, &actors, &row.view(), &mut control.words);
     if order.flour > 0 {
-        let key = order.key(config);
+        let key = order.key(&config);
         let requested = max(requested.first(key), order.flour);
-        let stock = minimum(
-            ledger.good_value(GoodAccount::Inventory, good_word(Good::Flour), order.mill),
-            ticks(requested, 0),
-        )
-        .extract(LOW_WORD);
+        let stock =
+            minimum(flour_in_stock(&actors, order.mill), ticks(requested, 0)).extract(LOW_WORD);
         let flour = u32::cast_from(
             u64::cast_from(order.flour) * u64::cast_from(stock) / u64::cast_from(requested),
         );
         let grain = grain_for(flour);
         let fee = flour * order.toll;
-        ledger.set(
-            Field::Cash,
-            row,
-            minus(ledger.value(Field::Cash, row), ticks(fee, 0)),
-        );
-        ledger.set(
-            Field::Grain,
-            row,
-            minus(ledger.value(Field::Grain, row), ticks(grain, 0)),
-        );
-        ledger.increase(&mut control.words, Field::Flour, row, ticks(flour, 0));
-        ledger.increase(&mut control.words, Field::Purchased, row, ticks(flour, 0));
+        let grain_at = each_good(good_word(Good::Grain));
+        let flour_at = each_good(good_word(Good::Flour));
+        let cash = row.cash();
+        row.set_cash(minus(cash, ticks(fee, 0)));
+        let held = row.inventory(grain_at);
+        row.set_inventory(grain_at, minus(held, ticks(grain, 0)));
+        row.add_inventory(flour_at, ticks(flour, 0));
+        row.add_purchased(ticks(flour, 0));
         exchanged.post(key, flour, grain);
         tolled.post(key, fee, order.flour - flour);
     }
 }
 
 #[system(over = LaterActor)]
-fn settle_grist(
-    id: RowId,
-    mut books: Books,
-    mut control: Control,
-    exchanged: Sums<Exchanged>,
-    tolled: Sums<Tolled>,
-) {
-    let mill = books.later(id.row);
-    let control = &mut control.words;
+fn settle_grist(id: RowId, mut row: ActorRow, exchanged: Sums<Exchanged>, tolled: Sums<Tolled>) {
     let flour = ticks(exchanged.first(id.row), 0);
     let grain = ticks(exchanged.second(id.row), 0);
-    let mut ledger = Ledger::new(&books.words, &books.config);
-    ledger.set(
-        Field::Flour,
-        mill,
-        minus(ledger.value(Field::Flour, mill), flour),
-    );
-    ledger.increase(control, Field::Grain, mill, grain);
-    ledger.increase(control, Field::Cash, mill, ticks(tolled.first(id.row), 0));
-    ledger.increase(control, Field::Sales, mill, flour);
-    ledger.increase(
-        control,
-        Field::Unfilled,
-        mill,
-        ticks(tolled.second(id.row), 0),
-    );
+    let flour_at = each_good(good_word(Good::Flour));
+    let held = row.inventory(flour_at);
+    row.set_inventory(flour_at, minus(held, flour));
+    row.add_inventory(each_good(good_word(Good::Grain)), grain);
+    row.add_cash(ticks(tolled.first(id.row), 0));
+    row.add_sales(flour);
+    row.add_unfilled(ticks(tolled.second(id.row), 0));
 }
 
 fn farming<C: Hosted>(context: &C) -> Gating {

@@ -1,35 +1,32 @@
+use crate::market::eligibility::{Marketplace, Trader};
 use crate::*;
-use bad_econ_domain::RetailAccount;
-use bad_econ_world::policy::MATCHING_ROUNDS;
+use bad_econ_world::{
+    columns::cost_cell,
+    policy::MATCHING_ROUNDS,
+    stock::{each_good, stock_with_transit},
+    tables::{FirmRow, FirmView},
+};
 
 const SHARE_SCALE: u32 = 1_000_000;
 
 #[cube]
-fn earmarked_field(config: &EconomyConfig, good: u32) -> LedgerField {
-    LedgerField::retail(config, good, comptime!(RetailAccount::Earmarked))
-}
-
-#[cube]
 pub fn stock_target(
-    economy: &EconomyView<'_>,
-    control: &mut [u32],
-    firm: u32,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    trader: &Trader,
     good: u32,
     day: u32,
+    control: &mut [u32],
 ) -> Ticks {
-    let ledger = &economy.ledger;
-    let config = ledger.config;
-    let output = economy.profiles.at(Ref::new(firm)).kind().bits();
+    let firm = &trader.actor;
+    let output = profiles.at(Ref::beside(firm.id())).kind().bits();
     if good == output {
-        let forecast = maximum(ledger.value(Field::Demand, firm), ticks(1, 0));
-        pricing::FirmPricing::new(firm, output).distributor_target(control, economy, forecast, day)
+        let forecast = maximum(firm.demand(), ticks(1, 0));
+        pricing::distributor_target(config, profiles, firm, output, forecast, day, control)
     } else {
-        let position = market::positions::Position::load(ledger, firm, good);
-        let demand = ledger.value_at(
-            LedgerField::retail(config, good, comptime!(RetailAccount::Demand)),
-            firm,
-        );
-        let coverage = pricing::MerchantCoverage::new(ledger, firm, day);
+        let position = market::positions::Position::of(&trader.retail, good);
+        let demand = trader.retail.retail_demand(each_good(good));
+        let coverage = pricing::MerchantCoverage::new(config, firm, day);
         select(
             position.stocks(),
             times(demand, coverage.secondary_days(good)).record(control),
@@ -40,57 +37,43 @@ pub fn stock_target(
 
 #[cube]
 fn claim(
-    tables: &MarketTables,
-    economy: &EconomyView<'_>,
-    control: &mut [u32],
-    firm: u32,
+    market: &Marketplace<'_>,
+    trader: &Trader,
     good: u32,
     day: u32,
+    control: &mut [u32],
 ) -> u64 {
-    let target = stock_target(economy, control, firm, good, day);
-    let held = economy
-        .ledger
-        .stock_with_transit(good, firm)
-        .record(control);
-    restocking_cost(
-        tables,
-        economy,
-        control,
-        firm,
-        good,
-        positive(target, held),
-        1u32,
-    )
+    let target = stock_target(market.config, market.profiles, trader, good, day, control);
+    let held = stock_with_transit(&trader.actor, good).record(control);
+    restocking_cost(market, trader, good, positive(target, held), 1u32, control)
 }
 
 #[cube]
 pub fn restocking_cost(
-    tables: &MarketTables,
-    economy: &EconomyView<'_>,
-    control: &mut [u32],
-    firm: u32,
+    market: &Marketplace<'_>,
+    trader: &Trader,
     good: u32,
     want: Ticks,
     visits: u32,
+    control: &mut [u32],
 ) -> u64 {
-    let ledger = &economy.ledger;
-    let config = ledger.config;
-    let output = economy.profiles.at(Ref::new(firm)).kind().bits();
-    let booked = ledger.number_at(pricing::cost_field(config, output, good), firm);
-    let price = pricing::posted_price(economy, firm, good);
+    let firm = &trader.actor;
+    let retail = &trader.retail;
+    let output = market.profiles.at(Ref::beside(firm.id())).kind().bits();
+    let booked = cost_cell(firm, retail, output, good)
+        .get::<Ticks>()
+        .extract(LOW_WORD);
+    let price = pricing::posted_price(market.profiles, trader, good);
     let expected = u32::cast_from(
         u64::cast_from(price) * u64::cast_from(POLICY_SCALE)
-            / u64::cast_from(POLICY_SCALE + ledger.number(Field::RetailMargin, firm)),
+            / u64::cast_from(POLICY_SCALE + firm.retail_margin().extract(LOW_WORD)),
     );
-    let quoted = select(price == 0, tables.opening_price(good - 1), expected);
+    let quoted = select(price == 0, market.tables.opening_price(good - 1), expected);
     let cost = max(select(booked == 0, quoted, booked), 1);
     let daily = select(
         good == output,
-        ledger.value(Field::Demand, firm),
-        ledger.value_at(
-            LedgerField::retail(config, good, comptime!(RetailAccount::Demand)),
-            firm,
-        ),
+        firm.demand(),
+        retail.retail_demand(each_good(good)),
     );
     let gap = native(times(want, cost).record(control));
     let turnover = native(times(daily, cost).record(control)) * u64::cast_from(visits);
@@ -98,39 +81,35 @@ pub fn restocking_cost(
 }
 
 #[cube]
-pub fn earmark(
-    tables: &MarketTables,
-    economy: &mut EconomyView<'_>,
-    control: &mut [u32],
-    firm: u32,
+pub fn earmark_restocking(
+    market: &Marketplace<'_>,
+    trader: &Trader,
+    retail: &mut FirmRow,
     day: u32,
+    control: &mut [u32],
 ) {
     let mut later = 0u64;
     for step in 0..Good::COUNT as u32 {
         let good = Good::COUNT as u32 - step;
-        let own = claim(tables, &*economy, control, firm, good, day);
+        let own = claim(market, trader, good, day, control);
         let total = own + later;
         let shift = select(total > comptime!(1u64 << 40), 20u64, 0u64);
         let share = (later >> shift) * u64::cast_from(SHARE_SCALE) / max(total >> shift, 1);
-        let config = economy.ledger.config;
-        economy
-            .ledger
-            .set_number_at(earmarked_field(config, good), firm, u32::cast_from(share));
+        retail.set_retail_earmarked(each_good(good), ticks(u32::cast_from(share), 0));
         later += own;
     }
 }
 
 #[cube]
 pub fn spendable(
-    ledger: &Ledger<'_>,
-    control: &mut [u32],
-    firm: u32,
+    retail: &FirmView,
     good: u32,
     power: Ticks,
     visits: u32,
+    control: &mut [u32],
 ) -> Ticks {
     let share = min(
-        ledger.number_at(earmarked_field(ledger.config, good), firm),
+        retail.retail_earmarked(each_good(good)).extract(LOW_WORD),
         SHARE_SCALE,
     );
     let mut kept = power;

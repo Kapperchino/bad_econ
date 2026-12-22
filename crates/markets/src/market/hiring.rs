@@ -1,5 +1,6 @@
 use crate::{
-    employment::{LaborOffer, seeks_work, team},
+    employment::Seeker,
+    households,
     settlement::labor::{Application, Applications},
     *,
 };
@@ -15,8 +16,9 @@ use bad_econ_core::{
 };
 use bad_econ_domain::labor::UnionStanding;
 use bad_econ_world::{
-    host::{Books, Control},
-    tables::{Actor, LaterActor},
+    host::Control,
+    labor::Workplace,
+    tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
     towns::HomeTowns,
     world::World,
 };
@@ -40,12 +42,12 @@ impl Gate {
 }
 
 #[cube]
-fn passable(ledger: &Ledger<'_>, worker: u32) -> u32 {
-    match comptime!(ledger.config.labor) {
+fn passable(config: &EconomyConfig, worker: &ActorView) -> u32 {
+    match comptime!(config.labor) {
         LaborOrganization::Individual => u32::new(comptime!(i64::from(Gate::OPEN))),
         LaborOrganization::Unions => select(
-            ledger
-                .code::<UnionStanding>(worker)
+            worker
+                .code::<UnionStanding>()
                 .is(UnionStanding::Unorganized),
             comptime!(Gate::EVERY),
             comptime!(Gate::OPEN),
@@ -54,11 +56,11 @@ fn passable(ledger: &Ledger<'_>, worker: u32) -> u32 {
 }
 
 #[cube]
-fn gate(ledger: &Ledger<'_>, firm: u32) -> u32 {
-    match comptime!(ledger.config.labor) {
+fn gate(config: &EconomyConfig, firm: &ActorView) -> u32 {
+    match comptime!(config.labor) {
         LaborOrganization::Individual => u32::new(comptime!(Gate::Open as i64)),
         LaborOrganization::Unions => select(
-            Workplace::at(ledger, firm).struck(),
+            Workplace::of(firm).struck(),
             comptime!(Gate::Picketed as u32),
             comptime!(Gate::Open as u32),
         ),
@@ -66,10 +68,10 @@ fn gate(ledger: &Ledger<'_>, firm: u32) -> u32 {
 }
 
 #[cube]
-fn recruits(ledger: &Ledger<'_>, firm: u32) -> bool {
-    match comptime!(ledger.config.labor) {
+fn recruits(config: &EconomyConfig, firm: &ActorView) -> bool {
+    match comptime!(config.labor) {
         LaborOrganization::Individual => true,
-        LaborOrganization::Unions => !Workplace::at(ledger, firm).idled(),
+        LaborOrganization::Unions => !Workplace::of(firm).idled(),
     }
 }
 
@@ -117,46 +119,49 @@ pub fn offer_jobs(world: &World, day: &Play<'_>) -> Result<()> {
 
 #[system(over = Actor)]
 fn list_seekers(
-    id: RowId,
-    books: Books,
+    worker: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     mut control: Control,
     towns: HomeTowns,
     terms: Config<EconomyParameters>,
     mut seekers: Listing<Seekers>,
 ) {
-    let worker = id.row;
-    let economy = EconomyView::of(&books);
-    if seeks_work(&economy, &mut control.words, &terms.value, worker) {
-        let place = books.profiles.at(Ref::new(worker)).location();
+    let seeker = Seeker::new(&config, &profiles, &actors);
+    let view = worker.view();
+    if seeker.seeks_work(&view, &terms.value, &mut control.words) {
+        let row = view.id().row();
+        let place = profiles.at(Ref::beside(view.id())).location();
         seekers.list(Want {
-            owner: worker,
+            owner: row,
             home: towns.of(place),
             node: 0u32,
-            rank: mix(worker ^ mix(terms.value.settlement_rotation))
+            rank: mix(row ^ mix(terms.value.settlement_rotation))
                 >> comptime!(u32::BITS - LOTTERY_BITS),
-            access: passable(&economy.ledger, worker),
+            access: passable(&config, &view),
             limit: comptime!(u32::MAX / 2),
             rate: max(
-                books.config.starting_wage * comptime!(PAY_SCALE * crate::policy::COMMUTE_LEGS)
+                config.starting_wage * comptime!(PAY_SCALE * crate::policy::COMMUTE_LEGS)
                     / comptime!(USUAL_SHIFT_MINUTES),
                 1,
             ),
             x: place.x,
             y: place.y,
-            amount: ticks(team(&economy.ledger, worker), 0),
+            amount: ticks(households::team(&config, &view), 0),
             budget: ticks(0u32, comptime!(u32::MAX / 2)),
         });
     }
 }
 
 #[cube]
-fn advertised_pay(ledger: &Ledger<'_>, firm: u32) -> u32 {
-    let pay = ledger.number(Field::Wage, firm) * comptime!(PAY_SCALE);
-    match comptime!(ledger.config.home_production) {
+fn advertised_pay(config: &EconomyConfig, firm: &ActorView) -> u32 {
+    let pay = firm.wage().extract(LOW_WORD) * comptime!(PAY_SCALE);
+    match comptime!(config.home_production) {
         HomeProduction::Available => {
             let conditions = 500
-                + ledger.number(Field::EquipmentCondition, firm) / 2
-                + ledger.number(Field::SafetyProvision, firm) / 4;
+                + firm.equipment_condition().extract(LOW_WORD) / 2
+                + firm.safety_provision().extract(LOW_WORD) / 4;
             pay * conditions / 1000
         }
         HomeProduction::Unavailable => pay,
@@ -166,25 +171,26 @@ fn advertised_pay(ledger: &Ledger<'_>, firm: u32) -> u32 {
 #[system(over = LaterActor)]
 fn list_vacancies(
     id: RowId,
-    books: Books,
+    firm: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
     towns: HomeTowns,
     terms: Config<EconomyParameters>,
     mut vacancies: Listing<Vacancies>,
 ) {
-    let firm = books.later(id.row);
-    let ledger = Ledger::new(&books.words, &books.config);
-    let slots = ledger.number(Field::Slots, firm);
-    if slots > 0 && recruits(&ledger, firm) {
-        let pay = min(advertised_pay(&ledger, firm), comptime!(HIGHEST_PAY));
+    let firm = firm.view();
+    let slots = firm.slots().extract(LOW_WORD);
+    if slots > 0 && recruits(&config, &firm) {
+        let pay = min(advertised_pay(&config, &firm), comptime!(HIGHEST_PAY));
         let asked = comptime!(HIGHEST_PAY) - pay;
-        let place = books.profiles.at(Ref::new(firm)).location();
+        let place = profiles.at(Ref::beside(firm.id())).location();
         vacancies.list(Supply {
             owner: id.row,
-            kind: gate(&ledger, firm),
+            kind: gate(&config, &firm),
             home: towns.of(place),
             node: 0u32,
             rank: asked << comptime!(TURN_BITS)
-                | mix(firm ^ mix(terms.value.settlement_rotation))
+                | mix(firm.id().row() ^ mix(terms.value.settlement_rotation))
                     >> comptime!(u32::BITS - TURN_BITS),
             price: asked,
             x: place.x,
@@ -197,7 +203,9 @@ fn list_vacancies(
 #[system(over = Listed<Hires>)]
 fn apply_for_jobs(
     id: RowId,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     mut control: Control,
     hires: Listed<Hires>,
     mut applications: Listing<Applications>,
@@ -205,32 +213,47 @@ fn apply_for_jobs(
     let hires = hires.trades();
     if hires.leads(id.row) {
         let hire = hires.trade(id.row);
-        let worker = hire.claim;
-        let economy = EconomyView::of(&books);
-        let newcomer = books.later(hire.offer);
-        let employer = economy.ledger.number(Field::Job, worker);
-        let firm = if employer > 0 && economy.ledger.number(Field::Slots, employer - 1) > 0 {
-            preferred(&economy, &mut control.words, worker, employer - 1, newcomer)
+        let seeker = Seeker::new(&config, &profiles, &actors);
+        let worker = actors.at(Ref::<Actor>::new(hire.claim));
+        let newcomer = config.first_firm + hire.offer;
+        let employer = worker.job().extract(LOW_WORD);
+        let firm = if employer > 0
+            && actors
+                .at(Ref::<Actor>::new(employer - 1))
+                .slots()
+                .extract(LOW_WORD)
+                > 0
+        {
+            preferred(&seeker, &worker, employer - 1, newcomer, &mut control.words)
         } else {
             newcomer
         };
-        let offer = LaborOffer::new(&economy, &mut control.words, worker, firm);
+        let chosen = actors.at(Ref::<Actor>::new(firm));
+        let offer = seeker.offer(&worker, &chosen, &mut control.words);
         if offer.eligible {
-            applications.list(offer.application(&books.config, worker, firm));
+            applications.list(offer.application(&config, &worker, &chosen));
         }
     }
 }
 
 #[cube]
 fn preferred(
-    economy: &EconomyView<'_>,
-    control: &mut [u32],
-    worker: u32,
+    seeker: &Seeker<'_>,
+    worker: &ActorView,
     employer: u32,
     newcomer: u32,
+    control: &mut [u32],
 ) -> u32 {
-    let current = LaborOffer::new(economy, control, worker, employer);
-    let rival = LaborOffer::new(economy, control, worker, newcomer);
+    let current = seeker.offer(
+        worker,
+        &seeker.actors.at(Ref::<Actor>::new(employer)),
+        control,
+    );
+    let rival = seeker.offer(
+        worker,
+        &seeker.actors.at(Ref::<Actor>::new(newcomer)),
+        control,
+    );
     let stays = current.eligible && !(rival.eligible && lt(current.score, rival.score));
     select(stays, employer, newcomer)
 }

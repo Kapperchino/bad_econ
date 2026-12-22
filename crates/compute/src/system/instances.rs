@@ -1,7 +1,7 @@
 use super::{
-    AsBufferArg, Binding, BoundArgument, CONFIG_LABEL, ConfigId, FrameArg, FrameContents,
-    ProgramBuilder, ProgramHost, Stage, System, SystemSpec,
-    argument::{CompiledArgument, FrameShape, SharedSlots, scratch_settings},
+    AsBufferArg, Binding, BoundArgument, CONFIG_LABEL, Cast, ConfigId, FrameArg, FrameContents,
+    ProgramBuilder, ProgramHost, Stage, Standings, System,
+    argument::{CompiledArgument, FrameShape, SharedSlots},
     frame::Scalars,
     program::{Footing, Gathering, Linked, Planned, RosterLaunch, Rows, Taker, Work},
     stage::{Fit, Seating},
@@ -88,12 +88,9 @@ struct ProbedArgument {
 
 impl ProbedArgument {
     fn of(instance: InstanceArgument) -> Self {
-        let mut launcher = KernelLauncher::new(scratch_settings());
-        let compiled = instance.argument.register(&mut launcher);
-        launcher.discard();
         Self {
             taker: instance.taker,
-            compiled,
+            compiled: instance.argument.compiled(),
             contents: instance.contents,
             shared: SharedSlots::default(),
         }
@@ -478,13 +475,21 @@ impl<'a, H: ProgramHost> Chain<'a, H> {
     }
 
     pub fn rows<S: System>(self, system: S) -> Self {
-        let work = Work::over_rows(SystemSpec::shared(&system).lanes);
-        self.link(system, work)
+        self.rows_under(system, &Standings::Withheld)
+    }
+
+    pub fn rows_under<S: System>(mut self, system: S, standings: &Standings) -> Self {
+        let cast = Cast::under(&system, standings);
+        let work = Work::over_rows(cast.spec.lanes);
+        self.links
+            .push(Linked::new(self.host.device(), system, cast, work));
+        self
     }
 
     fn link<S: System>(mut self, system: S, work: Work) -> Self {
+        let cast = Cast::of(&system);
         self.links
-            .push(Linked::new(self.host.device(), system, work));
+            .push(Linked::new(self.host.device(), system, cast, work));
         self
     }
 

@@ -93,7 +93,7 @@ serde_json.workspace = true
 burn-wgpu.workspace = true
 bytemuck.workspace = true
 bad_econ_compute = { workspace = true, features = ["testing"] }
-bad_econ_core.workspace = true
+bad_econ_core = { workspace = true, features = ["testing"] }
 bad_econ_domain = { workspace = true, features = ["testing"] }
 bad_econ_finance.workspace = true
 bad_econ_research.workspace = true

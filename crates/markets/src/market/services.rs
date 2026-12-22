@@ -8,21 +8,22 @@ use bad_econ_core::{
 use bad_econ_domain::enterprise::{EnterpriseModel, EnterpriseState};
 use bad_econ_world::{
     configuration::post_tools_quote,
-    host::{Books, Control},
+    host::Control,
     service::{Provision, Service, ServiceBook, post_going_price},
     subsystem::{Hosted, Placed, Slot},
     tables::{
-        GoodPrice, GoodPrices, MarketTerms, Nation, Provider, ProviderRow, Providers, Stretch,
+        Actor, ActorView, Actors, GoodPrice, GoodPrices, MarketTerms, Nation, Provider,
+        ProviderRow, Providers, Stretch,
     },
     world::World,
 };
 
 #[cube]
-pub fn construction_book(ledger: &Ledger<'_>, builder: u32) -> ServiceBook {
+pub fn construction_book(builder: &ActorView) -> ServiceBook {
     ServiceBook::new(
-        ledger.value(Field::FinishedToday, builder),
-        ledger.value(Field::Sales, builder),
-        ledger.value(Field::Unfilled, builder),
+        builder.finished_today(),
+        builder.sales(),
+        builder.unfilled(),
     )
 }
 
@@ -49,9 +50,9 @@ impl Quotes {
         self.orders = plus(self.orders, other.orders).record(control);
     }
 
-    fn offer(ledger: &Ledger<'_>, firm: u32, control: &mut [u32]) -> Quotes {
-        let price = ledger.number(Field::Price, firm);
-        let orders = ledger.value(Field::Demand, firm);
+    fn offer(firm: &ActorView, control: &mut [u32]) -> Quotes {
+        let price = firm.price().extract(LOW_WORD);
+        let orders = firm.demand();
         Quotes {
             lowest: price,
             value: times(orders, price).record(control),
@@ -93,12 +94,10 @@ impl Quotes {
 }
 
 #[cube]
-fn offers_service(ledger: &Ledger<'_>, firm: u32) -> bool {
-    ledger
-        .code::<EnterpriseModel>(firm)
-        .is(EnterpriseModel::Producer)
-        && ledger
-            .code::<EnterpriseState>(firm)
+fn offers_service(firm: &ActorView) -> bool {
+    firm.code::<EnterpriseModel>().is(EnterpriseModel::Producer)
+        && firm
+            .code::<EnterpriseState>()
             .is(EnterpriseState::Operating)
 }
 
@@ -106,20 +105,21 @@ fn offers_service(ledger: &Ledger<'_>, firm: u32) -> bool {
 fn survey_providers(
     mut provider: ProviderRow,
     stretch: At<Stretch>,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     mut control: Control,
     group: Group,
 ) {
-    let EconomyView { ledger, profiles } = EconomyView::of(&books);
-    let config = ledger.config;
     let length = ceildiv(config.actors - config.first_firm, comptime!(Stretch::ALL));
     let first = min(config.first_firm + stretch.index() * length, config.actors);
     let mut quotes = Quotes::none();
     for firm in group.split(first, min(first + length, config.actors)) {
-        if profiles.at(Ref::new(firm)).kind().bits() == provider.good()
-            && offers_service(&ledger, firm)
+        let seller = actors.at(Ref::<Actor>::new(firm));
+        if profiles.at(Ref::beside(seller.id())).kind().bits() == provider.good()
+            && offers_service(&seller)
         {
-            let offer = Quotes::offer(&ledger, firm, &mut control.words);
+            let offer = Quotes::offer(&seller, &mut control.words);
             quotes.add(&offer, &mut control.words);
         }
     }
@@ -135,19 +135,18 @@ fn survey_providers(
 
 #[system(over = Nation)]
 fn quote_services(
-    books: Books,
+    config: EconomyConfig,
     mut terms: MarketTerms,
     mut prices: GoodPrices,
     mut control: Control,
     providers: Providers,
 ) {
-    let config = &books.config;
     let control = &mut control.words;
     let construction = Quotes::of(&providers, comptime!(Provision::Construction), control);
     let haulage = Quotes::of(&providers, comptime!(Provision::Haulage), control);
     let tools = Quotes::of(&providers, comptime!(Provision::Tools), control);
     let opening = prices
-        .at(Ref::<GoodPrice>::new(comptime!(
+        .live(Ref::<GoodPrice>::new(comptime!(
             Good::Construction.index() as u32
         )))
         .price();

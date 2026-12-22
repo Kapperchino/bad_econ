@@ -3,15 +3,14 @@ use bad_econ_core::{
     parameters,
     stream::StreamStore,
     system,
-    system::{Clock, RowId},
-    table::Ref,
+    system::Clock,
+    table::{Reading, Ref},
 };
-use bad_econ_markets::households::mobility::{self, SiteNeeds};
+use bad_econ_markets::households::mobility::{self, SiteNeeds, Traders};
 use bad_econ_world::{
-    host::Books,
+    business::batch_crew,
     spatial::FirmsByCell,
-    state::*,
-    tables::{Actor, Regions, Residence, Residences},
+    tables::{Actor, ActorRow, ActorView, Actors, Firms, Profiles, Regions, Residence, Residences},
     world::World,
 };
 pub mod acquisitions;
@@ -35,12 +34,14 @@ pub use placement::{MarketQuery, MerchantMarkets};
 pub use succession::HouseholdIndex;
 pub use transitions::{transitions, transitions_in_rows};
 
+use bad_econ_agents::property;
 use bad_econ_compute::gpu::random::mix;
-use bad_econ_compute::storage::codes::code_word;
 use bad_econ_compute::storage::words::*;
+use bad_econ_compute::storage::{codes::code_word, layout::LOW_WORD};
 use bad_econ_domain::{
-    ActorKind, Field, Good, MOVING_FARE,
+    ActorKind, Good, MOVING_FARE,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
+    property::ProjectStatus,
 };
 use bad_econ_world::configuration::{
     EconomyConfig, HomeProduction, HouseholdMembers, MarketTables,
@@ -80,9 +81,9 @@ pub(crate) fn firm_reserve(
 }
 
 #[cube]
-fn pooled(economy: &EconomyView<'_>, household: u32) -> bool {
-    comptime!(economy.ledger.config.household_members == HouseholdMembers::Multiple)
-        && economy.profiles.at(Ref::new(household)).capacity() > 1
+fn pooled(config: &EconomyConfig, profiles: &Profiles<Reading>, household: &ActorView) -> bool {
+    comptime!(config.household_members == HouseholdMembers::Multiple)
+        && profiles.at(Ref::beside(household.id())).capacity() > 1
 }
 
 #[derive(CubeType)]
@@ -92,18 +93,22 @@ struct FoundingInterest {
 
 #[cube]
 impl FoundingInterest {
-    fn new(economy: &EconomyView<'_>, household: u32, day: u32, per_mille: u32) -> Self {
-        let config = economy.ledger.config;
-        let pooled = pooled(economy, household);
+    fn new(
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        household: &ActorView,
+        day: u32,
+        per_mille: u32,
+    ) -> Self {
+        let row = household.id().row();
+        let pooled = pooled(config, profiles, household);
         let adults = select(
             pooled,
-            economy.ledger.number(Field::YoungAdults, household)
-                + economy.ledger.number(Field::OlderAdults, household),
+            household.young_adults().extract(LOW_WORD) + household.older_adults().extract(LOW_WORD),
             0u32,
         );
-        let cycle = (day + household) / comptime!(REVIEW_DAYS);
-        let salt =
-            mix(household ^ mix(cycle ^ mix(config.checkout_seed ^ comptime!(FOUNDING_STREAM))));
+        let cycle = (day + row) / comptime!(REVIEW_DAYS);
+        let salt = mix(row ^ mix(cycle ^ mix(config.checkout_seed ^ comptime!(FOUNDING_STREAM))));
         let mut drawn = 0u32;
         for adult in 0..adults {
             let draw =
@@ -111,9 +116,8 @@ impl FoundingInterest {
             drawn += u32::cast_from(draw < u64::cast_from(per_mille));
         }
         let individual = u32::cast_from(
-            economy
-                .profiles
-                .at(Ref::new(household))
+            profiles
+                .at(Ref::beside(household.id()))
                 .entrepreneurial_interest()
                 == code_word::<EntrepreneurialInterest>(EntrepreneurialInterest::Interested),
         );
@@ -133,9 +137,13 @@ impl FoundingInterest {
 }
 
 #[cube]
-pub(crate) fn founder_shares(economy: &EconomyView<'_>, household: u32) -> u32 {
-    let living = economy.ledger.number(Field::LivingMembers, household);
-    select(pooled(economy, household), max(living, 1), 1)
+pub(crate) fn founder_shares(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    household: &ActorView,
+) -> u32 {
+    let living = household.living_members().extract(LOW_WORD);
+    select(pooled(config, profiles, household), max(living, 1), 1)
 }
 
 #[parameters]
@@ -145,8 +153,11 @@ struct FoundingTerms {
 
 #[system(over = Actor)]
 fn propose_enterprises(
-    id: RowId,
-    mut books: Books,
+    mut petitioner: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    retail: Firms,
     residences: Residences,
     tables: MarketTables,
     firms: FirmsByCell,
@@ -160,20 +171,19 @@ fn propose_enterprises(
     clock: Clock,
     mut petitions: Listing<Petitions>,
 ) {
-    let mut economy = EconomyView::of(&books);
     let request = petition(
-        &tables,
-        &mut economy,
-        &firms,
+        &Traders::new(&tables, &config, &profiles, &actors, &retail, &firms),
         &Companies::new(&sites, &by_firm, &by_company),
         &regions,
         &inputs,
         &needs,
-        id.row,
+        &mut petitioner,
         clock.day(),
         terms.entrepreneurship,
     );
-    let birth = residences.at(Ref::<Residence>::new(id.row)).birth();
+    let birth = residences
+        .at(Ref::<Residence>::new(petitioner.id().row()))
+        .birth();
     if request > 0 || birth > 0 {
         petitions.list(Petition { request, birth });
     }
@@ -194,31 +204,32 @@ fn changes_ownership(request: &KernelRequest) -> bool {
 
 #[cube]
 fn petition(
-    tables: &MarketTables,
-    economy: &mut EconomyView<'_>,
-    firms: &FirmsByCell,
+    traders: &Traders<'_>,
     companies: &Companies<'_>,
     regions: &Regions,
     inputs: &Listed<InputQuotes>,
     needs: &Listed<SiteNeeds>,
-    actor: u32,
+    petitioner: &mut ActorRow,
     day: u32,
     entrepreneurship: u32,
 ) -> u32 {
-    let config = economy.ledger.config;
+    let config = traders.config;
+    let profiles = traders.profiles;
+    let actor = petitioner.id().row();
     let mut action = KernelRequest::none();
-    let kind = economy.profiles.at(Ref::new(actor)).kind();
+    let kind = profiles.at(Ref::beside(petitioner.id())).kind();
     let household = kind.is_household();
     if comptime!(config.home_production == HomeProduction::Available) && household {
-        mobility::plan_move(tables, economy, firms, needs, actor, day);
+        mobility::plan_move(traders, needs, petitioner, day);
     }
-    let target = economy.ledger.value(Field::InvestmentGood, actor);
-    let cash = economy.ledger.value(Field::Cash, actor);
-    let arrears = economy.ledger.value(Field::RentArrears, actor);
-    let invested = economy.ledger.value(Field::InvestmentFirm, actor);
-    let living = economy.ledger.value(Field::LivingMembers, actor);
-    let people = founder_shares(&*economy, actor);
-    let interest = FoundingInterest::new(&*economy, actor, day, entrepreneurship);
+    let target = petitioner.investment_good();
+    let cash = petitioner.cash();
+    let arrears = petitioner.rent_arrears();
+    let invested = petitioner.investment_firm();
+    let living = petitioner.living_members();
+    let people = founder_shares(config, profiles, &petitioner.view());
+    let interest =
+        FoundingInterest::new(config, profiles, &petitioner.view(), day, entrepreneurship);
     let capital = divide(cash, people);
     let investment = KernelRequest::load(target.extract(0usize));
     let pending_investment = comptime!(config.household_members == HouseholdMembers::Multiple)
@@ -237,7 +248,7 @@ fn petition(
     let mut proposal = 0;
     let review = !equal(target, zero()) || interest.reviews(actor, day);
     if eligible && review {
-        let founding = opportunities::discover(tables, economy, firms, inputs, actor, day);
+        let founding = opportunities::discover(traders, inputs, petitioner, day);
         let discovered = KernelRequest::load(founding);
         let source = select(
             discovered.is(RequestKind::ProducerEntry),
@@ -245,31 +256,27 @@ fn petition(
             actor,
         );
         let located = source < config.actors;
-        let authorized = located
-            && bad_econ_agents::property::PropertySite::new(select(located, source, actor))
-                .authorized(&economy.ledger, regions, actor);
+        let site = traders.at(select(located, source, actor));
+        let authorized = located && property::authorized(config, regions, &site, actor);
         let founded = select(authorized, founding, 0u32);
         proposal = select(
             founded > 0,
             founded,
-            opportunities::purchase(&*economy, firms, companies, actor, day, divide(cash, 2)),
+            opportunities::purchase(traders, companies, &petitioner.view(), day, divide(cash, 2)),
         );
         action = KernelRequest::load(proposal);
     }
-    economy
-        .ledger
-        .set(Field::InvestmentGood, actor, ticks(proposal, 0));
-    let split = economy.ledger.value(Field::SplitPerson, actor);
+    petitioner.set_investment_good(ticks(proposal, 0));
+    let split = petitioner.split_person();
     if !equal(split, zero()) && !lt(cash, ticks(5000, 0)) {
         action = KernelRequest::household(HouseholdSplit::Form);
     }
-    let moving = economy.ledger.number(Field::MoveDue, actor);
-    let destination = economy.ledger.number(Field::MoveTarget, actor);
+    let home = profiles.at(Ref::beside(petitioner.id())).location();
+    let moving = petitioner.move_due().extract(LOW_WORD);
+    let destination = petitioner.move_target().extract(LOW_WORD);
     if destination > 0 && moving == 0 {
-        let actor_at = economy.profiles.at(Ref::new(actor)).location();
-        let distance =
-            actor_at.distance(&economy.profiles.at(Ref::new(destination - 1)).location());
-        let rural = !equal(economy.ledger.value(Field::LandPlots, actor), zero());
+        let distance = home.distance(&traders.location(destination - 1));
+        let rural = !equal(petitioner.land_plots(), zero());
         let nearby = rural && distance <= config.commute_speed;
         let migration = select(
             !lt(cash, ticks(MOVING_FARE, 0)),
@@ -285,12 +292,12 @@ fn petition(
     if moving > 0 && moving <= day {
         action = KernelRequest::bare(RequestKind::Arrive);
     }
-    let status = economy.ledger.code::<EnterpriseState>(actor);
-    let living = economy.ledger.number(Field::LivingMembers, actor);
+    let status = petitioner.code::<EnterpriseState>();
+    let living = petitioner.living_members().extract(LOW_WORD);
     if household && living == 0 && needs_living_household(&action) {
         action = KernelRequest::none();
     }
-    let estate = economy.ledger.number(Field::EstateSettled, actor);
+    let estate = petitioner.estate_settled().extract(LOW_WORD);
     if !household && status.is(EnterpriseState::Liquidating) {
         action = KernelRequest::bare(RequestKind::Close);
     }
@@ -303,15 +310,14 @@ fn petition(
     {
         action = KernelRequest::bare(RequestKind::Estate);
     }
-    let pending = economy.ledger.number(Field::PendingCapacity, actor);
-    let building = economy
-        .ledger
-        .code::<bad_econ_domain::property::ProjectStatus>(actor)
-        .is(bad_econ_domain::property::ProjectStatus::Building);
+    let pending = petitioner.pending_capacity().extract(LOW_WORD);
+    let building = petitioner
+        .code::<ProjectStatus>()
+        .is(ProjectStatus::Building);
     if !household && status.is(EnterpriseState::Operating) && pending > 0 && !building {
         action = KernelRequest::new(RequestKind::Expand, pending);
     }
-    let invested = economy.ledger.value(Field::EquityInvested, actor);
+    let invested = petitioner.equity_invested();
     if action.is_none()
         && household
         && living > 0
@@ -320,47 +326,40 @@ fn petition(
         && (day.is_multiple_of(REVIEW_DAYS) || pending_investment)
     {
         let samples = select(pending_investment, 1u32, 16u32);
-        let actor_at = economy.profiles.at(Ref::new(actor)).location();
         for sample in 0..samples {
             let candidate = select(
                 pending_investment,
                 investment.target(),
                 actor + day * 17 + sample * 31,
             ) % config.actors;
-            let candidate_kind = economy.profiles.at(Ref::new(candidate)).kind();
-            let status = economy.ledger.code::<EnterpriseState>(candidate);
-            let sales = economy.ledger.value(Field::Sales, candidate);
-            let demand = economy.ledger.value(Field::Demand, candidate);
-            let operating = economy.ledger.value(Field::OperatingReserve, candidate);
-            let funds = economy.ledger.value(Field::Cash, candidate);
-            let price = economy.ledger.number(Field::Price, candidate);
-            let wage = economy.ledger.number(Field::Wage, candidate);
-            let labor = economy.ledger.number(Field::LaborMinutes, candidate);
-            let output = economy.ledger.number(Field::OutputTicks, candidate);
+            let candidate_kind = profiles.at(Ref::new(candidate)).kind();
+            let firm = traders.live(candidate);
             let first_cost = times32(
-                economy.ledger.number(Field::FirstInputTicks, candidate),
-                economy.ledger.number(Field::FirstInputCost, candidate),
+                firm.first_input_ticks().extract(LOW_WORD),
+                firm.first_input_cost().extract(LOW_WORD),
             );
             let second_cost = times32(
-                economy.ledger.number(Field::SecondInputTicks, candidate),
-                economy.ledger.number(Field::SecondInputCost, candidate),
+                firm.second_input_ticks().extract(LOW_WORD),
+                firm.second_input_cost().extract(LOW_WORD),
             );
-            let crew = bad_econ_world::firms::batch_crew(&economy.ledger, candidate);
-            let packet_cost = plus(
-                times32(wage, labor * crew),
-                plus(first_cost, second_cost).value,
-            )
-            .value;
-            let profitable = !equal(sales, zero()) && lt(packet_cost, times32(price, output));
-            let nearby = actor_at.distance(&economy.profiles.at(Ref::new(candidate)).location())
-                <= config.search_radius;
+            let wage = firm.wage().extract(LOW_WORD);
+            let labor = firm.labor_minutes().extract(LOW_WORD) * batch_crew(&firm);
+            let packet_cost = plus(times32(wage, labor), plus(first_cost, second_cost).value).value;
+            let packet_value = times32(
+                firm.price().extract(LOW_WORD),
+                firm.output_ticks().extract(LOW_WORD),
+            );
+            let profitable = !equal(firm.sales(), zero()) && lt(packet_cost, packet_value);
+            let nearby = home.distance(&traders.location(candidate)) <= config.search_radius;
             if action.is_none()
                 && !candidate_kind.is_household()
-                && status.before(EnterpriseState::Liquidating)
+                && firm
+                    .code::<EnterpriseState>()
+                    .before(EnterpriseState::Liquidating)
                 && profitable
                 && nearby
-                && !equal(demand, zero())
-                && lt(funds, operating)
+                && !equal(firm.demand(), zero())
+                && lt(firm.cash(), firm.operating_reserve())
             {
                 action = KernelRequest::targeting(RequestKind::Invest, candidate);
             }
@@ -371,22 +370,19 @@ fn petition(
         && !household
         && status.is(EnterpriseState::Operating)
     {
-        let reserve = economy.ledger.value(Field::OperatingReserve, actor);
+        let reserve = petitioner.operating_reserve();
         action = KernelRequest::load(opportunities::purchase(
-            &*economy,
-            firms,
+            traders,
             companies,
-            actor,
+            &petitioner.view(),
             day,
             positive(cash, firm_reserve(config, kind, reserve)),
         ));
     }
     if people > 1 && changes_ownership(&action) {
-        economy
-            .ledger
-            .set(Field::InvestmentGood, actor, ticks(action.bits(), 0));
-        let person = economy.ledger.value(Field::CohortDelegate, actor);
-        economy.ledger.set(Field::SplitPerson, actor, person);
+        petitioner.set_investment_good(ticks(action.bits(), 0));
+        let person = petitioner.cohort_delegate();
+        petitioner.set_split_person(person);
         action = KernelRequest::load(select(
             equal(person, zero()),
             0,

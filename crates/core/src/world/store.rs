@@ -38,7 +38,10 @@ use cubecl::prelude::LaunchArg;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub(super) type Supply = Arc<dyn Fn() -> BoundArgument + Send + Sync>;
@@ -53,6 +56,7 @@ pub struct TableStore {
     pub base: usize,
     pub stride: usize,
     pub rows: usize,
+    pub origin: usize,
     pub lattice: Option<LatticeShape>,
     pub derived: Derived,
 }
@@ -96,9 +100,14 @@ impl TableStore {
             base,
             stride: rows,
             rows,
+            origin: 0,
             lattice: None,
             derived: Derived::default(),
         }
+    }
+
+    pub fn from_row(self, origin: usize) -> Self {
+        Self { origin, ..self }
     }
 
     pub fn new(device: &Device, schema: Arc<TableSchema>, extents: &Extents, rows: usize) -> Self {
@@ -202,6 +211,7 @@ impl TableStore {
             base: 0,
             stride,
             rows,
+            origin: 0,
             lattice: None,
             derived: Derived::default(),
         }
@@ -220,6 +230,7 @@ impl TableStore {
                 stride: self.stride as u32,
                 rows: self.rows as u32,
                 width: self.lattice.map_or(self.rows, LatticeShape::width).max(1) as u32,
+                origin: self.origin as u32,
                 layout,
             },
         )
@@ -227,19 +238,36 @@ impl TableStore {
 
     pub(super) fn coincides(&self, other: &Self) -> bool {
         let columnless = self.layout.row_words() == 0 && self.storage.owner == self.schema.name;
-        let placed = (self.base, self.stride, self.rows) == (other.base, other.stride, other.rows);
+        let placed = (self.base, self.stride, self.rows, self.origin)
+            == (other.base, other.stride, other.rows, other.origin);
         columnless || placed && tensor::same_buffer(&self.buffer, &other.buffer)
     }
 
     pub(super) fn lies_like(&self, other: &Self) -> bool {
-        (self.schema.name, self.storage, self.base, self.stride)
-            == (other.schema.name, other.storage, other.base, other.stride)
-            && self.layout.digest() == other.layout.digest()
+        (
+            self.schema.name,
+            self.storage,
+            self.base,
+            self.stride,
+            self.origin,
+        ) == (
+            other.schema.name,
+            other.storage,
+            other.base,
+            other.stride,
+            other.origin,
+        ) && self.layout.digest() == other.layout.digest()
             && tensor::same_buffer(&self.buffer, &other.buffer)
     }
 
-    pub(super) fn region(&self) -> Range<usize> {
+    pub fn region(&self) -> Range<usize> {
         self.base..self.base + self.layout.row_words() * self.stride
+    }
+
+    pub fn strip(&self, column: ColumnId, key: u32) -> Range<usize> {
+        let span = self.layout.span(column);
+        let start = self.base + span.word(self.stride, 0, [0, key as usize]);
+        start..start + self.rows * span.words as usize
     }
 
     pub(super) fn cells(&self, span: &ColumnSpan) -> Range<usize> {
@@ -288,6 +316,7 @@ impl TableStore {
 
     pub(crate) fn reallocated(&self, device: &Device, rows: usize) -> Self {
         Self::allocated(device, self.schema.clone(), self.layout.clone(), rows)
+            .from_row(self.origin)
     }
 
     pub fn with_rows(&self, rows: usize) -> Self {
@@ -433,6 +462,7 @@ pub(super) struct OpenPast {
 #[derive(Clone, Default)]
 pub struct Derived {
     stores: Arc<Mutex<DerivedStores>>,
+    used: Arc<AtomicBool>,
 }
 
 impl Derived {
@@ -440,8 +470,16 @@ impl Derived {
         self.stores.lock().expect("derived stores")
     }
 
+    fn keeping(&self) -> MutexGuard<'_, DerivedStores> {
+        let stores = self.stores();
+        self.used.store(true, Ordering::Release);
+        stores
+    }
+
     pub fn clear(&self) {
-        *self.stores() = DerivedStores::default();
+        let mut stores = self.stores();
+        *stores = DerivedStores::default();
+        self.used.store(false, Ordering::Release);
     }
 
     pub(super) fn index(
@@ -458,7 +496,7 @@ impl Derived {
             .cloned();
         known.unwrap_or_else(|| {
             let built = Arc::new(build());
-            self.stores().indexes.insert(id, built.clone());
+            self.keeping().indexes.insert(id, built.clone());
             built
         })
     }
@@ -469,7 +507,7 @@ impl Derived {
         rekey: impl Fn(IndexId, &Arc<IndexStore>) -> Arc<IndexStore>,
     ) {
         let held = from.stores().indexes.clone();
-        self.stores().indexes = held
+        self.keeping().indexes = held
             .iter()
             .map(|(&id, index)| (id, rekey(id, index)))
             .collect();
@@ -479,7 +517,7 @@ impl Derived {
         let known = self.stores().surveys.get(&survey).cloned();
         known.unwrap_or_else(|| {
             let taken = Arc::new(take());
-            self.stores().surveys.insert(survey, taken.clone());
+            self.keeping().surveys.insert(survey, taken.clone());
             taken
         })
     }
@@ -492,7 +530,7 @@ impl Derived {
         let known = self.stores().active.get(name).cloned();
         known.unwrap_or_else(|| {
             let built = Arc::new(build());
-            self.stores().active.insert(name, built.clone());
+            self.keeping().active.insert(name, built.clone());
             built
         })
     }
@@ -515,7 +553,7 @@ impl Derived {
         words: usize,
         echoing: Echoing,
     ) -> OpenPast {
-        let mut stores = self.stores();
+        let mut stores = self.keeping();
         let known = stores
             .pasts
             .remove(&columns)
@@ -561,23 +599,25 @@ impl Derived {
     }
 
     fn wrote(&self, columns: &BTreeSet<ColumnId>) {
-        let mut stores = self.stores();
-        stores
-            .pasts
-            .iter_mut()
-            .filter(|(kept, past)| {
-                past.echo == Echo::Fresh && kept.iter().any(|column| columns.contains(column))
-            })
-            .for_each(|(_, past)| past.echo = Echo::Spoiled);
-        stores
-            .indexes
-            .retain(|index, _| !columns.contains(&index.column));
-        stores
-            .surveys
-            .retain(|survey, _| !columns.contains(&survey.column));
-        stores
-            .active
-            .retain(|_, active| active.reads.iter().all(|column| !columns.contains(column)));
+        if self.used.load(Ordering::Acquire) {
+            let mut stores = self.stores();
+            stores
+                .pasts
+                .iter_mut()
+                .filter(|(kept, past)| {
+                    past.echo == Echo::Fresh && kept.iter().any(|column| columns.contains(column))
+                })
+                .for_each(|(_, past)| past.echo = Echo::Spoiled);
+            stores
+                .indexes
+                .retain(|index, _| !columns.contains(&index.column));
+            stores
+                .surveys
+                .retain(|survey, _| !columns.contains(&survey.column));
+            stores
+                .active
+                .retain(|_, active| active.reads.iter().all(|column| !columns.contains(column)));
+        }
     }
 }
 
@@ -736,7 +776,7 @@ impl World {
         Ok(self.read_columns(version, &columns)?.table::<T>())
     }
 
-    fn located(&self, version: Version, name: &str) -> Result<&TableStore> {
+    pub fn located(&self, version: Version, name: &str) -> Result<&TableStore> {
         match version {
             Version::Live => Ok(self.table(name)),
             Version::Audited => self.archive.table(name),
@@ -969,8 +1009,26 @@ impl World {
     }
 
     pub fn amend<T: TableName>(&self, patches: &[WordPatch]) {
-        patch_words(&self.device, &self.table(T::NAME).buffer, patches);
-        self.wrote_store::<T>();
+        let table = self.table(T::NAME);
+        patch_words(&self.device, &table.buffer, patches);
+        let words = patches
+            .iter()
+            .map(|patch| patch.at as usize)
+            .collect::<BTreeSet<_>>();
+        self.wrote(&self.columns_at(table.storage.owner, &words));
+    }
+
+    fn columns_at(&self, owner: &str, words: &BTreeSet<usize>) -> BTreeSet<ColumnId> {
+        let tables = self.tables.values();
+        tables
+            .filter(|table| table.storage.owner == owner)
+            .flat_map(|table| {
+                let spans = table.layout.spans().iter();
+                spans
+                    .filter(|span| words.range(table.cells(span)).next().is_some())
+                    .map(|span| span.column)
+            })
+            .collect()
     }
 
     pub fn overwrite<T: TableName>(&self, words: &[u32]) {

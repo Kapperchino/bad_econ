@@ -1,13 +1,14 @@
 use super::*;
+use crate::market::eligibility::{Marketplace, Trader};
 use bad_econ_core::{
     table,
     table::{At, Key, KeyCount, Ref},
 };
-use bad_econ_world::tables::BidTrays;
+use bad_econ_world::tables::{Actors, BidTrays, Firms};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum QuoteSource {
-    FromLedger,
+    Posted,
     Indexed,
     Masked,
 }
@@ -32,16 +33,30 @@ pub struct Shops<'a> {
     pub firms: &'a FirmsByCell,
     pub quotes: &'a ShopQuotes,
     pub trays: &'a BidTrays,
+    pub actors: &'a Actors,
+    retail: &'a Firms,
 }
 
 #[cube]
 impl<'a> Shops<'a> {
-    pub fn new(firms: &'a FirmsByCell, quotes: &'a ShopQuotes, trays: &'a BidTrays) -> Self {
+    pub fn new(
+        firms: &'a FirmsByCell,
+        quotes: &'a ShopQuotes,
+        trays: &'a BidTrays,
+        actors: &'a Actors,
+        retail: &'a Firms,
+    ) -> Self {
         Shops::<'a> {
             firms,
             quotes,
             trays,
+            actors,
+            retail,
         }
+    }
+
+    pub fn keeper(&self, place: u32) -> Trader {
+        Trader::at(self.actors, self.retail, self.firms.listed(place).row())
     }
 
     pub fn quote(&self, place: u32) -> ShopQuoteView {
@@ -51,32 +66,27 @@ impl<'a> Shops<'a> {
 
 #[cube]
 pub(crate) fn index_offer_price(
-    tables: &MarketTables,
-    economy: &EconomyView<'_>,
-    firms: &FirmsByCell,
+    market: &Marketplace<'_>,
+    seller: &Trader,
     parameters: &EconomyParameters,
     quote: &mut ShopQuoteRow,
 ) {
-    let seller = firms.listed(quote.id().row()).row();
     match comptime!(parameters.market) {
         MarketFlag::Consumer(ConsumerMarket::Fuel) => {
-            quote.set_primary(pricing::offer_price(
-                tables,
-                economy,
+            quote.set_primary(pricing::offered_price(
+                market,
                 seller,
                 good_word(Good::Coal),
             ));
-            quote.set_secondary(pricing::offer_price(
-                tables,
-                economy,
+            quote.set_secondary(pricing::offered_price(
+                market,
                 seller,
                 good_word(Good::Wood),
             ));
         }
         _ => {
-            quote.set_primary(pricing::offer_price(
-                tables,
-                economy,
+            quote.set_primary(pricing::offered_price(
+                market,
                 seller,
                 parameters.traded_good(),
             ));

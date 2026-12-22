@@ -441,6 +441,7 @@ mod tests {
             let opening = Opening {
                 config: Configured::new(device, scenario, &initial, &bad_econ_routing::Transports),
                 scenario: scenario.clone(),
+                capacity: initial.actors.len(),
                 state: initial,
                 balances: Vec::new(),
             };

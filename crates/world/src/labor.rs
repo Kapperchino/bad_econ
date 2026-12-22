@@ -1,3 +1,4 @@
+use crate::tables::ActorView;
 use crate::*;
 use bad_econ_domain::labor::{Dispute, EmployerTactic};
 
@@ -15,10 +16,10 @@ pub struct Workplace {
 
 #[cube]
 impl Workplace {
-    pub fn at(ledger: &Ledger<'_>, firm: u32) -> Self {
+    pub fn of(firm: &ActorView) -> Self {
         Workplace {
-            dispute: ledger.code::<Dispute>(firm),
-            tactic: ledger.code::<EmployerTactic>(firm),
+            dispute: firm.code::<Dispute>(),
+            tactic: firm.code::<EmployerTactic>(),
         }
     }
 
@@ -29,13 +30,4 @@ impl Workplace {
     pub fn idled(&self) -> bool {
         self.struck() && self.tactic.is(EmployerTactic::Tolerate)
     }
-}
-
-#[cube]
-pub fn agreed_wage(ledger: &Ledger<'_>, firm: u32) -> u32 {
-    select(
-        Workplace::at(ledger, firm).dispute.is(Dispute::Agreement),
-        ledger.number(Field::AgreedWage, firm),
-        0,
-    )
 }

@@ -16,9 +16,9 @@ use std::sync::Arc;
 
 const ACTOR_GROWTH_BYTES: u64 = 192;
 
-fn make_room(world: &mut World, actors: &ActorRows) -> Result<usize> {
+fn make_room(world: &mut World, actors: &ActorRows) -> Result<()> {
     let count = actors.len();
-    let held = world.config().state_stride as usize;
+    let held = world.table(Actor::NAME).stride;
     let actor_bytes = count as u64 * ACTOR_GROWTH_BYTES;
     let bytes = |stride| world.growth_bytes(&world.ledger_growth(count, stride)) + actor_bytes;
     let stride = match count > held {
@@ -32,7 +32,7 @@ fn make_room(world: &mut World, actors: &ActorRows) -> Result<usize> {
     world.device.admit("registry growth", bytes(stride))?;
     let growth = world.ledger_growth(count, stride);
     world.grow(growth);
-    Ok(stride)
+    Ok(())
 }
 
 pub(crate) struct EntryCommit<'a> {
@@ -59,7 +59,7 @@ impl<'a> EntryCommit<'a> {
         let source = RegistrySource::of(&simulation.world);
         let batch = EntryBatch::new(source, &entries, &mut plan, next_identity)?;
         let count = batch.metadata.actors.len();
-        let stride = make_room(&mut simulation.world, &batch.metadata.actors)?;
+        make_room(&mut simulation.world, &batch.metadata.actors)?;
         let world = &simulation.world;
         let device = &world.device;
         world.amend::<Actor>(&batch.patches(world.table(Actor::NAME)));
@@ -112,7 +112,6 @@ impl<'a> EntryCommit<'a> {
         });
         let holdings = holdings?;
         let Configured { mut config, rolls } = configured;
-        config.state_stride = stride as u32;
         let profiles = world.table(Profile::NAME);
         let extended = append_rows(
             device,

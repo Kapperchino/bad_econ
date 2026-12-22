@@ -1,4 +1,4 @@
-use super::{ArgumentKey, BoundArgument, SystemParam, Unit};
+use super::{ArgumentKey, BoundArgument, StandIns, SystemParam, Unit};
 use cubecl::prelude::*;
 use std::{any::type_name, fmt};
 
@@ -44,6 +44,10 @@ pub struct Config<C: LaunchArg> {
 }
 
 impl<C: LaunchArg> SystemParam for Config<C> {
+    fn stand_ins() -> StandIns {
+        StandIns::supplied(ConfigId::of::<C>())
+    }
+
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         ConfigExpand {
             value: unit.arguments.read::<C>(CONFIG_LABEL).clone_unchecked(),

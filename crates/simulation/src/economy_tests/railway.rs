@@ -13,14 +13,11 @@ use bad_econ_freight::transport::railway::routing::FreightRequest;
 use bad_econ_freight::transport::railway::routing::FreightRoute;
 use bad_econ_freight::transport::railway::*;
 use bad_econ_routing::{Timetables, TransportMode};
-use bad_econ_world::{
-    host::Books,
-    transport::{
-        Route,
-        rail::{
-            Carrier, CarrierMirror, Companies, RailQuoteMirror, RailRouteMirror, Stations, Stop,
-            StopMirror,
-        },
+use bad_econ_world::transport::{
+    Route,
+    rail::{
+        Carrier, CarrierMirror, Companies, RailQuoteMirror, RailRouteMirror, Stations, Stop,
+        StopMirror,
     },
 };
 
@@ -593,9 +590,14 @@ pub(crate) mod tests {
 
     #[cube]
     impl Railway {
-        fn agrees(&self, books: &Books, buyer: u32, seller: u32, actual: &Route) -> bool {
-            let profiles = &books.profiles;
-            let config = &books.config;
+        fn agrees(
+            &self,
+            config: &EconomyConfig,
+            profiles: &Profiles<Reading>,
+            buyer: u32,
+            seller: u32,
+            actual: &Route,
+        ) -> bool {
             let good = good_word(Good::Grain);
             let timetable = &self.rail.timetable;
             let stops = &self.rail.map.stops;
@@ -628,13 +630,12 @@ pub(crate) mod tests {
     #[system(over = Trip)]
     fn check_quote(
         id: RowId,
-        books: Books,
+        config: EconomyConfig,
+        profiles: Profiles<Reading>,
         timetables: Timetables,
         railway: ComptimeOption<Railway>,
         mut mismatches: Fill<Mismatches>,
     ) {
-        let profiles = &books.profiles;
-        let config = &books.config;
         let buyer = id.row / config.actors;
         let seller = id.row % config.actors;
         let buyer_at = profiles.at(Ref::new(buyer)).location();
@@ -642,14 +643,17 @@ pub(crate) mod tests {
         if trip <= config.search_radius {
             let delivery =
                 bad_econ_routing::Delivery::new(buyer, seller, trip, good_word(Good::Grain));
-            let actual = bad_econ_routing::route(config, &timetables, &delivery);
-            let doubled =
-                bad_econ_routing::Both::<Railways, Railways>::offer(config, &timetables, &delivery);
+            let actual = bad_econ_routing::route(&config, &timetables, &delivery);
+            let doubled = bad_econ_routing::Both::<Railways, Railways>::offer(
+                &config,
+                &timetables,
+                &delivery,
+            );
             let mut equal = same_quote(&doubled, &actual);
             #[comptime]
             match railway {
                 ComptimeOption::Some(railway) => {
-                    equal = equal && railway.agrees(&books, buyer, seller, &actual);
+                    equal = equal && railway.agrees(&config, &profiles, buyer, seller, &actual);
                 }
                 ComptimeOption::None => equal = equal && !actual.networked(),
             }

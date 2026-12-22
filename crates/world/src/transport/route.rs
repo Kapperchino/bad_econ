@@ -1,7 +1,8 @@
 use super::{Networks, Timetables};
 use crate::configuration::EconomyConfig;
-use crate::state::{EconomyView, Ledger};
+use crate::tables::{ActorView, Actors, Profiles};
 use bad_econ_compute::storage::words::{Ticks, ceildiv, plus, zero};
+use bad_econ_core::table::Reading;
 use bad_econ_domain::codes::word_codes;
 use cubecl::prelude::*;
 
@@ -106,15 +107,17 @@ pub trait TransportMode: Send + Sync + 'static {
     fn offer(config: &EconomyConfig, timetables: &Timetables, delivery: &Delivery) -> Route;
 
     fn demand(
-        economy: &EconomyView<'_>,
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        actors: &Actors,
         networks: &Networks,
-        actor: u32,
+        firm: &ActorView,
         good: u32,
     ) -> OperatorDemand;
 
-    fn crews(economy: &EconomyView<'_>, networks: &Networks, firm: u32) -> u32;
+    fn crews(networks: &Networks, firm: &ActorView) -> u32;
 
-    fn workload(economy: &EconomyView<'_>, firm: u32) -> u32;
+    fn workload(firm: &ActorView) -> u32;
 
-    fn revenue(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks;
+    fn revenue(firm: &ActorView, control: &mut [u32]) -> Ticks;
 }

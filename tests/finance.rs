@@ -26,6 +26,7 @@ impl Economy {
         let contracts = Contracts::new(device, finance, &actors(cash.len()))?;
         let opening = Opening {
             scenario,
+            capacity: state.actors.len(),
             state,
             config,
             balances: balances(finance),

@@ -115,8 +115,6 @@ pub struct RailTerms {
     pub length_unit: u32,
     pub units_per_level: u32,
     pub fuel: u32,
-    pub first_block: u32,
-    pub blocks: u32,
     pub block_rows: u32,
 }
 

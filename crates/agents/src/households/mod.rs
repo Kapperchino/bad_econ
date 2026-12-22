@@ -7,6 +7,7 @@ pub use heating::{HeatingDemand, freezing_need};
 
 use crate::*;
 use bad_econ_compute::storage::words::*;
+use bad_econ_world::tables::ActorView;
 use cubecl::prelude::*;
 
 #[cube]
@@ -21,10 +22,9 @@ pub fn blend(previous: Ticks, observed: Ticks, weight: u32, control: &mut [u32])
 }
 
 #[cube]
-pub fn consumers(ledger: &Ledger<'_>, actor: u32) -> u32 {
-    let config = ledger.config;
+pub fn consumers(config: &EconomyConfig, household: &ActorView) -> u32 {
     match comptime!(config.household_members) {
-        HouseholdMembers::Multiple => ledger.number(Field::LivingMembers, actor),
+        HouseholdMembers::Multiple => household.living_members().extract(LOW_WORD),
         HouseholdMembers::Single => u32::new(1),
     }
 }
@@ -68,10 +68,9 @@ impl WorkerDay {
 }
 
 #[cube]
-pub fn team(ledger: &Ledger<'_>, actor: u32) -> u32 {
-    let config = ledger.config;
+pub fn team(config: &EconomyConfig, household: &ActorView) -> u32 {
     match comptime!(config.household_members) {
-        HouseholdMembers::Multiple => max(ledger.number(Field::EligibleWorkers, actor), 1),
+        HouseholdMembers::Multiple => max(household.eligible_workers().extract(LOW_WORD), 1),
         HouseholdMembers::Single => u32::new(1),
     }
 }

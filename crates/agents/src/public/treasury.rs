@@ -1,6 +1,6 @@
 use super::{
     census::{Census, Parish, survey_parish},
-    earner::{Earner, income_tax},
+    earner::{income_tax, on_strike, private_wages, unemployed_workers},
     medicine::care_needed,
 };
 use crate::households::{food, heating};
@@ -13,14 +13,14 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{Chapter, legislation::SETTING_SCALE};
 use bad_econ_world::{
-    host::{Books, Control},
+    host::Control,
+    stock::stock_with_transit,
     subsystem::{Hosted, Placed, Slot},
-    tables::{Actor, LaterActor},
+    tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
 };
 
 #[derive(CubeType)]
 struct Pauper {
-    household: u32,
     days: u32,
 }
 
@@ -33,45 +33,41 @@ impl Pauper {
         )
     }
 
-    fn need(&self, ledger: &Ledger<'_>, tables: &MarketTables, control: &mut [u32]) -> Ticks {
-        let household = self.household;
-        let living = ledger.number(Field::LivingMembers, household);
+    fn need(
+        &self,
+        config: &EconomyConfig,
+        tables: &MarketTables,
+        household: &ActorView,
+        control: &mut [u32],
+    ) -> Ticks {
+        let living = household.living_members().extract(LOW_WORD);
         let bread = positive(
-            times32(
-                food::HouseholdRation::new(ledger, household).minimum(),
-                self.days,
-            ),
-            ledger
-                .stock_with_transit(good_word(Good::Bread), household)
-                .record(control),
+            times32(food::HouseholdRation::of(household).minimum(), self.days),
+            stock_with_transit(household, good_word(Good::Bread)).record(control),
         );
         let heat = plus(
             times(
-                ledger
-                    .stock_with_transit(good_word(Good::Coal), household)
-                    .record(control),
+                stock_with_transit(household, good_word(Good::Coal)).record(control),
                 2,
             )
             .record(control),
-            ledger
-                .stock_with_transit(good_word(Good::Wood), household)
-                .record(control),
+            stock_with_transit(household, good_word(Good::Wood)).record(control),
         )
         .record(control);
         let fuel = positive(
-            times32(heating::freezing_need(ledger.config, living), self.days),
+            times32(heating::freezing_need(config, living), self.days),
             heat,
         );
         let scale = plus(
-            times(bread, ledger.number(Field::FoodPrice, household)).record(control),
+            times(bread, household.food_price().extract(LOW_WORD)).record(control),
             times(fuel, Pauper::fuel_price(tables)).record(control),
         )
         .record(control);
         select(
             living > 0
-                && ledger.number(Field::LandPlots, household) == 0
-                && !Earner { household }.striking(ledger),
-            positive(scale, ledger.value(Field::Cash, household)),
+                && household.land_plots().extract(LOW_WORD) == 0
+                && !on_strike(config, household),
+            positive(scale, household.cash()),
             zero(),
         )
     }
@@ -79,30 +75,29 @@ impl Pauper {
 
 #[cube]
 fn benefits_due(
-    ledger: &Ledger<'_>,
+    config: &EconomyConfig,
     tables: &MarketTables,
-    control: &mut [u32],
-    household: u32,
+    actors: &Actors,
+    household: &ActorView,
     salary: Ticks,
+    control: &mut [u32],
 ) -> Ticks {
-    let statutes = &ledger.config.statutes;
-    let earner = Earner { household };
+    let statutes = &config.statutes;
     let relief = Pauper {
-        household,
         days: statutes.setting(Statute::PoorRelief),
     }
-    .need(ledger, tables, control);
-    let earnings = plus(earner.private_wages(ledger), salary).record(control);
-    let net = positive(earnings, income_tax(ledger, control, earnings));
-    let living = ledger.number(Field::LivingMembers, household);
+    .need(config, tables, household, control);
+    let earnings = plus(private_wages(household), salary).record(control);
+    let net = positive(earnings, income_tax(config, earnings, control));
+    let living = household.living_members().extract(LOW_WORD);
     let floor = positive(times32(statutes.setting(Statute::IncomeFloor), living), net);
     let pension = times32(
         statutes.setting(Statute::Pensions),
-        ledger.number(Field::Seniors, household),
+        household.seniors().extract(LOW_WORD),
     );
     let dole = times32(
         statutes.setting(Statute::UnemploymentBenefit),
-        earner.unemployed(ledger),
+        unemployed_workers(config, actors, household),
     );
     plus(
         plus(relief, floor).record(control),
@@ -112,18 +107,15 @@ fn benefits_due(
 }
 
 #[cube]
-fn spare_cash(ledger: &Ledger<'_>, firm: u32) -> Ticks {
-    positive(
-        ledger.value(Field::Cash, firm),
-        ledger.value(Field::OperatingReserve, firm),
-    )
+fn spare_cash(firm: &ActorView) -> Ticks {
+    positive(firm.cash(), firm.operating_reserve())
 }
 
 #[cube]
-pub fn rateable(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks {
+pub fn rateable(config: &EconomyConfig, firm: &ActorView, control: &mut [u32]) -> Ticks {
     ratio(
-        spare_cash(ledger, firm),
-        ledger.config.statutes.setting(Statute::PoorRate),
+        spare_cash(firm),
+        config.statutes.setting(Statute::PoorRate),
         SETTING_SCALE,
     )
     .record(control)
@@ -173,8 +165,10 @@ impl Budget {
 
 #[system(over = Actor)]
 fn assess_households(
-    id: RowId,
-    mut books: Books,
+    mut row: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     mut control: Control,
     tables: MarketTables,
     returns: Columns<Parish>,
@@ -182,22 +176,19 @@ fn assess_households(
     mut duties: Enter<Duty>,
     mut patients: Enter<Patients>,
 ) {
-    let household = id.row;
-    let config = &books.config;
-    if books.profiles.at(Ref::new(household)).kind().is_household() {
+    if profiles.at(Ref::beside(row.id())).kind().is_household() {
         let control = &mut control.words;
-        let mut ledger = Ledger::new(&books.words, config);
-        let cash = ledger.value(Field::Cash, household);
-        let wages = Earner { household }.private_wages(&ledger);
-        let tax = minimum(income_tax(&ledger, control, wages), cash);
-        ledger.set(Field::Cash, household, minus(cash, tax));
-        ledger.increase(control, Field::PublicFunds, household, tax);
-        ledger.increase(control, Field::PublicRevenue, household, tax);
-        let duty = ledger.value(Field::MedicalMinutes, household);
-        let salary = times(duty, Census::of(returns).going_wage(config)).record(control);
-        let claim = benefits_due(&ledger, &tables, control, household, salary);
-        let care = care_needed(&ledger, control, household);
-        ledger.set(Field::PublicClaims, household, claim);
+        let cash = row.cash();
+        let wages = private_wages(&row.view());
+        let tax = minimum(income_tax(&config, wages, control), cash);
+        row.set_cash(minus(cash, tax));
+        row.add_public_funds(tax);
+        row.add_public_revenue(tax);
+        let duty = row.medical_minutes();
+        let salary = times(duty, Census::of(returns).going_wage(&config)).record(control);
+        let claim = benefits_due(&config, &tables, &actors, &row.view(), salary, control);
+        let care = care_needed(&config, &row.view(), control);
+        row.set_public_claims(claim);
         claims.enter(claim);
         duties.enter(duty);
         patients.enter(care);
@@ -205,23 +196,29 @@ fn assess_households(
 }
 
 #[system(over = Actor)]
-fn assess_funds(id: RowId, books: Books, mut funds: Enter<Funds>) {
-    funds.enter(Ledger::new(&books.words, &books.config).value(Field::PublicFunds, id.row));
+fn assess_funds(row: ActorRow, mut funds: Enter<Funds>) {
+    funds.enter(row.public_funds());
 }
 
 #[system(over = LaterActor)]
-fn assess_ratepayers(id: RowId, books: Books, mut control: Control, mut means: Enter<Means>) {
-    let firm = books.later(id.row);
-    if !books.profiles.at(Ref::new(firm)).kind().is_household() {
-        let ledger = Ledger::new(&books.words, &books.config);
-        means.enter(rateable(&ledger, &mut control.words, firm));
+fn assess_ratepayers(
+    row: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    mut control: Control,
+    mut means: Enter<Means>,
+) {
+    if !profiles.at(Ref::beside(row.id())).kind().is_household() {
+        means.enter(rateable(&config, &row.view(), &mut control.words));
     }
 }
 
 #[system(over = LaterActor)]
 fn levy_poor_rate(
     id: RowId,
-    mut books: Books,
+    mut row: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
     mut control: Control,
     returns: Columns<Parish>,
     claims: Shares<Claims>,
@@ -229,61 +226,57 @@ fn levy_poor_rate(
     funds: Shares<Funds>,
     means: Shares<Means>,
 ) {
-    let config = &books.config;
-    let firm = books.later(id.row);
-    if !books.profiles.at(Ref::new(firm)).kind().is_household() {
+    if !profiles.at(Ref::beside(row.id())).kind().is_household() {
         let control = &mut control.words;
-        let mut ledger = Ledger::new(&books.words, config);
         let budget = Budget {
-            wage: Census::of(returns).going_wage(config),
+            wage: Census::of(returns).going_wage(&config),
             claims: claims.total(),
             duty: duty.total(),
             funds: funds.total(),
         };
         let paid = minimum(
             means.share(id.row, budget.shortfall(control)),
-            rateable(&ledger, control, firm),
+            rateable(&config, &row.view(), control),
         );
-        let cash = ledger.value(Field::Cash, firm);
-        ledger.set(Field::Cash, firm, minus(cash, paid));
-        ledger.increase(control, Field::PoorRate, firm, paid);
-        ledger.increase(control, Field::PublicFunds, firm, paid);
-        ledger.increase(control, Field::PublicRevenue, firm, paid);
+        let cash = row.cash();
+        row.set_cash(minus(cash, paid));
+        row.add_poor_rate(paid);
+        row.add_public_funds(paid);
+        row.add_public_revenue(paid);
     }
 }
 
 #[system(over = Actor)]
-fn assess_treasury(id: RowId, books: Books, mut treasury: Enter<Treasury>) {
-    treasury.enter(Ledger::new(&books.words, &books.config).value(Field::PublicFunds, id.row));
+fn assess_treasury(row: ActorRow, mut treasury: Enter<Treasury>) {
+    treasury.enter(row.public_funds());
 }
 
 #[system(over = Actor)]
 fn draw_treasury(
-    id: RowId,
-    mut books: Books,
+    mut row: ActorRow,
+    config: EconomyConfig,
     returns: Columns<Parish>,
     claims: Shares<Claims>,
     duty: Shares<Duty>,
     treasury: Shares<Treasury>,
 ) {
-    let config = &books.config;
-    let mut ledger = Ledger::new(&books.words, config);
     let budget = Budget {
-        wage: Census::of(returns).going_wage(config),
+        wage: Census::of(returns).going_wage(&config),
         claims: claims.total(),
         duty: duty.total(),
         funds: treasury.total(),
     };
     let spent = plus(budget.payroll(), budget.benefits()).value;
-    let drawn = treasury.share(id.row, spent);
-    let funds = ledger.value(Field::PublicFunds, id.row);
-    ledger.set(Field::PublicFunds, id.row, minus(funds, drawn));
+    let drawn = treasury.share(row.id().row(), spent);
+    let funds = row.public_funds();
+    row.set_public_funds(minus(funds, drawn));
 }
 
 #[system(over = Actor)]
 fn pay_households(
-    id: RowId,
-    mut books: Books,
+    mut row: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
     mut control: Control,
     returns: Columns<Parish>,
     claims: Shares<Claims>,
@@ -291,32 +284,30 @@ fn pay_households(
     patients: Shares<Patients>,
     treasury: Shares<Treasury>,
 ) {
-    let household = id.row;
-    let config = &books.config;
-    if books.profiles.at(Ref::new(household)).kind().is_household() {
+    let household = row.id().row();
+    if profiles.at(Ref::beside(row.id())).kind().is_household() {
         let control = &mut control.words;
-        let mut ledger = Ledger::new(&books.words, config);
         let budget = Budget {
-            wage: Census::of(returns).going_wage(config),
+            wage: Census::of(returns).going_wage(&config),
             claims: claims.total(),
             duty: duty.total(),
             funds: treasury.total(),
         };
         let benefit = claims.share(household, budget.benefits());
-        ledger.increase(control, Field::Cash, household, benefit);
-        ledger.increase(control, Field::PoorRelief, household, benefit);
+        row.add_cash(benefit);
+        row.add_poor_relief(benefit);
         let funded = budget.funded_minutes();
         let minutes = duty.share(household, funded);
         let salary = times(minutes, budget.wage).record(control);
-        let tax = income_tax(&ledger, control, salary);
-        ledger.set(Field::MedicalMinutes, household, minutes);
-        ledger.set(Field::PublicPay, household, salary);
-        ledger.increase(control, Field::PublicWages, household, salary);
-        ledger.increase(control, Field::Cash, household, minus(salary, tax));
-        ledger.increase(control, Field::PublicFunds, household, tax);
-        ledger.increase(control, Field::PublicRevenue, household, tax);
+        let tax = income_tax(&config, salary, control);
+        row.set_medical_minutes(minutes);
+        row.set_public_pay(salary);
+        row.add_public_wages(salary);
+        row.add_cash(minus(salary, tax));
+        row.add_public_funds(tax);
+        row.add_public_revenue(tax);
         let care = patients.share(household, minimum(funded, patients.total()));
-        ledger.set(Field::MedicalCare, household, care);
+        row.set_medical_care(care);
     }
 }
 

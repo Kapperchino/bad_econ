@@ -392,7 +392,7 @@ mod tests {
     use super::*;
     use crate::{
         configuration::{Configured, TaxBracket},
-        host::{Books, Control},
+        host::Control,
         world::{Opening, World},
     };
     use anyhow::Result;
@@ -417,7 +417,7 @@ mod tests {
     }
 
     #[system(over = Income)]
-    fn gross_up(mut income: IncomeRow, books: Books, mut control: Control) {
+    fn gross_up(mut income: IncomeRow, config: EconomyConfig, mut control: Control) {
         let need = NetAmount {
             whole: income.whole(),
             remainder: income.remainder(),
@@ -426,7 +426,7 @@ mod tests {
             income.prior(),
             need,
             income.denominator(),
-            &books.config,
+            &config,
             &mut control.words,
         );
         income.set_gross(gross);
@@ -471,6 +471,7 @@ mod tests {
                 device,
                 Opening {
                     scenario,
+                    capacity: state.actors.len(),
                     state,
                     config,
                     balances: Vec::new(),

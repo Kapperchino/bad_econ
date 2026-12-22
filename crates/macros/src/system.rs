@@ -415,22 +415,26 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         Form::Rows => quote!(::bad_econ_compute::system::Form::Rows),
         Form::Threads => quote!(::bad_econ_compute::system::Form::Threads),
     };
-    let learned = match learning {
-        Learning::Listed => quote!(declared),
-        Learning::Traced => quote! {
-            ::bad_econ_compute::system::traced(
-                self,
-                declared,
-                [
-                    #(::bad_econ_compute::system::Exposure::of::<#walked>(
-                        ::bad_econ_compute::system::Grasp::Shared,
-                    ),)*
-                    #(::bad_econ_compute::system::Exposure::of::<#owned>(
-                        ::bad_econ_compute::system::Grasp::#grasps,
-                    )),*
-                ],
-            )
-        },
+    let (standings, learned) = match learning {
+        Learning::Listed => (quote!(_standings), quote!(declared)),
+        Learning::Traced => (
+            quote!(standings),
+            quote! {
+                ::bad_econ_compute::system::traced(
+                    self,
+                    declared,
+                    [
+                        #(::bad_econ_compute::system::Exposure::of::<#walked>(
+                            ::bad_econ_compute::system::Grasp::Shared,
+                        ),)*
+                        #(::bad_econ_compute::system::Exposure::of::<#owned>(
+                            ::bad_econ_compute::system::Grasp::#grasps,
+                        )),*
+                    ],
+                    standings,
+                )
+            },
+        ),
     };
     Ok(quote! {
         #[allow(non_camel_case_types)]
@@ -462,7 +466,10 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         impl ::bad_econ_compute::system::System for #name {
             const FORM: ::bad_econ_compute::system::Form = #form;
 
-            fn spec(&self) -> ::bad_econ_compute::system::SystemSpec {
+            fn spec_under(
+                &self,
+                #standings: &::bad_econ_compute::system::Standings,
+            ) -> ::bad_econ_compute::system::SystemSpec {
                 let declared = ::bad_econ_compute::system::SystemSpec {
                     name: #label,
                     form: Self::FORM,
@@ -533,6 +540,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                     .concat(),
                     resources: [#(<#owned as ::bad_econ_compute::system::SystemParam>::resources()),*]
                         .concat(),
+                    tracing: ::bad_econ_compute::system::Tracing::Listed,
                 };
                 #learned
             }

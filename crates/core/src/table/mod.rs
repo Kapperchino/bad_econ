@@ -27,6 +27,8 @@ mod layout;
 mod mirror;
 mod reference;
 mod schema;
+#[cfg(test)]
+mod tests;
 mod vector;
 
 pub use bad_econ_compute::{
@@ -34,8 +36,8 @@ pub use bad_econ_compute::{
     system::{ColumnId, Domain, KeyCount},
 };
 pub use cells::{
-    Cells, CellsExpand, Holding, PastInput, PastInputExpand, PastInputLaunch, Storage, TableInput,
-    TableInputExpand, TableInputLaunch,
+    Cells, CellsExpand, Holding, PastInput, PastInputExpand, PastInputLaunch, Pick, PickExpand,
+    Storage, TableInput, TableInputExpand, TableInputLaunch,
 };
 pub use column::{Amount, Column, ColumnLoad, Measure};
 pub use key::{At, AtExpand, Extents, Key};
@@ -44,8 +46,8 @@ pub use layout::{ColumnSpan, TableLayout, Unlisted, cell_word};
 pub use mirror::Mirror;
 pub use reference::{Cell, Link, LinksTo, Ref, RefExpand, Unique};
 pub use schema::{
-    ColumnSchema, Extension, Identity, LinkSchema, Opening, RelationSchema, Removal, Table,
-    TableName, TableSchema,
+    ColumnSchema, Extension, Identity, LinkSchema, Opening, RelationSchema, Removal, Run, Table,
+    TableName, TableSchema, column_of,
 };
 pub use vector::{Spot, SpotExpand, Vec2, Vec2Expand, Vec3, Vec3Expand};
 

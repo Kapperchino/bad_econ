@@ -19,6 +19,7 @@ use bad_econ_compute::{
     Device,
     capabilities::{PlaneOps, Platform},
     gpu::{profiling::Metering, tensor::same_buffer},
+    parallel::columns::WordPatch,
     storage::{
         layout::decode,
         tiles::Words,
@@ -352,6 +353,16 @@ fn a_save_looks_only_at_what_was_written_since_the_last_on_gpu() -> Result<()> {
         "{visited} and {filled}"
     );
     assert_eq!(saving(|_| ()), 0);
+    let amended = saving(|world| {
+        let savers = world.table(Saver::NAME);
+        let purse = savers.layout.span(saver::purse::ID);
+        let at = savers.base + purse.word(savers.stride, 5, [0, 0]);
+        world.amend::<Saver>(&[WordPatch {
+            at: at as u32,
+            value: 3,
+        }]);
+    });
+    assert!(0 < amended && amended < visited, "{amended} and {visited}");
     Ok(())
 }
 

@@ -4,6 +4,7 @@ use super::{
     purses::{Budget, BudgetRow, Errand, Purses, opening_budget},
     stall::{Booth, Pitch, Seller, Stall, whole},
 };
+use crate::market::eligibility::{Marketplace, Trader};
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
 use bad_econ_compute::gpu::random::mix;
@@ -22,7 +23,10 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{Economy, Market, codes::word_codes, enterprise::EnterpriseModel};
 use bad_econ_world::{
-    host::{Books, Control},
+    business::{batch_payroll, distributor, merchant, shop},
+    host::Control,
+    stock::stock_with_transit,
+    tables::{ActorView, Actors, Firms},
     towns::HomeTowns,
     world::World,
 };
@@ -131,15 +135,15 @@ impl SellerKind {
 }
 
 #[cube]
-fn seller_kind(economy: &EconomyView<'_>, seller: u32) -> u32 {
+fn seller_kind(profiles: &Profiles<Reading>, seller: &ActorView) -> u32 {
     let mut kind = Code::<SellerKind>::of(SellerKind::Factory);
-    if economy.profiles.at(Ref::new(seller)).kind().is_household() {
+    if profiles.at(Ref::beside(seller.id())).kind().is_household() {
         kind.set(SellerKind::Home);
-    } else if pricing::distributor(&economy.ledger, seller) {
+    } else if distributor(seller) {
         kind.set(SellerKind::Dealer);
-    } else if pricing::merchant(&economy.ledger, seller) {
+    } else if merchant(seller) {
         kind.set(SellerKind::Store);
-    } else if production::outlets::sells_direct(&economy.ledger, economy.profiles, seller) {
+    } else if production::outlets::sells_direct(profiles, seller) {
         kind.set(SellerKind::Direct);
     }
     kind.bits()
@@ -156,11 +160,12 @@ pub struct BuyerTerms {
 #[cube]
 impl BuyerTerms {
     pub fn new(
-        economy: &EconomyView<'_>,
-        control: &mut [u32],
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        buyer: &Trader,
         parameters: &EconomyParameters,
-        buyer: u32,
         #[comptime] buyers: Buyers,
+        control: &mut [u32],
     ) -> BuyerTerms {
         match comptime!(buyers) {
             Buyers::Shoppers => BuyerTerms {
@@ -169,20 +174,20 @@ impl BuyerTerms {
                 rate: 0u32,
                 keenness: 0u32,
             },
-            Buyers::Firms => BuyerTerms::for_firm(economy, control, parameters, buyer),
+            Buyers::Firms => BuyerTerms::for_firm(config, profiles, buyer, parameters, control),
         }
     }
 
     fn for_firm(
-        economy: &EconomyView<'_>,
-        control: &mut [u32],
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        buyer: &Trader,
         parameters: &EconomyParameters,
-        buyer: u32,
+        control: &mut [u32],
     ) -> BuyerTerms {
-        let config = economy.ledger.config;
         let good = parameters.traded_good();
         let mut terms = BuyerTerms {
-            access: permitted(economy, buyer, good),
+            access: permitted(config, profiles, &buyer.actor, good),
             limit: comptime!(LIMITLESS),
             rate: cartage::rate(config, good, 1),
             keenness: 0u32,
@@ -190,16 +195,16 @@ impl BuyerTerms {
         if good == good_word(Good::Construction) {
             terms.access = comptime!(SellerKind::PRODUCERS);
             terms.rate = 0;
-        } else if pricing::merchant(&economy.ledger, buyer) {
-            let ceiling = market::distribution::resale_ceiling(economy, buyer, good);
+        } else if merchant(&buyer.actor) {
+            let ceiling = market::distribution::resale_ceiling(profiles, buyer, good);
             terms.limit = ceiling - min(ceiling, 1);
             terms.access |= select(
-                pricing::distributor(&economy.ledger, buyer),
+                distributor(&buyer.actor),
                 comptime!(Welcome::exempt(SellerKind::EVERYONE & !SellerKind::DEALERS)),
                 0u32,
             );
         } else {
-            terms.limit = processing_limit(economy, control, parameters, buyer);
+            terms.limit = processing_limit(config, profiles, &buyer.actor, parameters, control);
         }
         terms.keenness = min(terms.limit, comptime!(HIGHEST_PRICE));
         terms
@@ -229,14 +234,18 @@ fn listed_kinds(
 }
 
 #[cube]
-fn permitted(economy: &EconomyView<'_>, buyer: u32, good: u32) -> u32 {
-    let config = economy.ledger.config;
-    let dealer = pricing::distributor(&economy.ledger, buyer);
+fn permitted(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    buyer: &ActorView,
+    good: u32,
+) -> u32 {
+    let dealer = distributor(buyer);
     let grain = good == good_word(Good::Grain);
     match comptime!(config.store_network) {
         StoreNetwork::Separate => {
-            let large = pricing::shop(&economy.ledger, buyer)
-                && economy.profiles.at(Ref::new(buyer)).capacity()
+            let large = shop(buyer)
+                && profiles.at(Ref::beside(buyer.id())).capacity()
                     >= comptime!(EnterpriseModel::FACTORY_PURCHASE_CAPACITY);
             let restocking = select(
                 grain,
@@ -256,7 +265,7 @@ fn permitted(economy: &EconomyView<'_>, buyer: u32, good: u32) -> u32 {
                 HomeProduction::Available => SellerKind::FIRMS,
             });
             let milling =
-                economy.profiles.at(Ref::new(buyer)).kind().bits() == good_word(Good::Flour);
+                profiles.at(Ref::beside(buyer.id())).kind().bits() == good_word(Good::Flour);
             let grain_sellers = select(
                 milling,
                 comptime!(SellerKind::OUTLETS),
@@ -270,33 +279,30 @@ fn permitted(economy: &EconomyView<'_>, buyer: u32, good: u32) -> u32 {
 
 #[cube]
 fn processing_limit(
-    economy: &EconomyView<'_>,
-    control: &mut [u32],
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    buyer: &ActorView,
     parameters: &EconomyParameters,
-    buyer: u32,
+    control: &mut [u32],
 ) -> u32 {
-    let ledger = &economy.ledger;
-    let config = ledger.config;
-    let output = economy.profiles.at(Ref::new(buyer)).kind().bits();
+    let output = profiles.at(Ref::beside(buyer.id())).kind().bits();
     let processor = output == good_word(Good::Flour) || output == good_word(Good::Bread);
     let mut limit = u32::new(comptime!(LIMITLESS as i64));
     if comptime!(config.economy == Economy::Industrial)
         && config.price_response > 0
         && processor
-        && ledger
-            .code::<EnterpriseModel>(buyer)
+        && buyer
+            .code::<EnterpriseModel>()
             .is(EnterpriseModel::Producer)
-        && ledger.number(Field::FirstInput, buyer) == parameters.traded_good()
+        && buyer.first_input().extract(LOW_WORD) == parameters.traded_good()
     {
-        let inputs = ledger.number(Field::FirstInputTicks, buyer);
-        let stock = ledger
-            .stock_with_transit(parameters.traded_good(), buyer)
-            .record(control);
+        let inputs = buyer.first_input_ticks().extract(LOW_WORD);
+        let stock = stock_with_transit(buyer, parameters.traded_good()).record(control);
         if !lt(stock, ticks(inputs, 0)) {
-            let labor = firms::batch_payroll(ledger, buyer);
+            let labor = batch_payroll(buyer);
             let revenue = times32(
-                ledger.number(Field::Price, buyer),
-                ledger.number(Field::OutputTicks, buyer),
+                buyer.price().extract(LOW_WORD),
+                buyer.output_ticks().extract(LOW_WORD),
             );
             limit = min(
                 whole(divide(positive(revenue, labor), max(inputs, 1))),
@@ -503,7 +509,10 @@ fn home(
 #[system(over = Budget)]
 fn list_buyers(
     budget: BudgetRow,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     mut control: Control,
     towns: HomeTowns,
     stall: Stall,
@@ -515,27 +524,21 @@ fn list_buyers(
     if !equal(budget.power(errand), zero()) {
         let row = budget.id().row();
         let buyer = stall.first_buyer + row;
-        let economy = EconomyView::of(&books);
+        let shopper = Trader::at(&actors, &firms, buyer);
         let buying = BuyerTerms::new(
-            &economy,
-            &mut control.words,
+            &config,
+            &profiles,
+            &shopper,
             &terms.value,
-            buyer,
             comptime!(stall.side),
+            &mut control.words,
         );
-        let shop = economy.ledger.number(Field::BreadShop, buyer);
+        let shop = shopper.actor.bread_shop().extract(LOW_WORD);
         let regular = select(shop > 0, shop - 1, buyer);
-        let place = books.profiles.at(Ref::new(buyer)).location();
+        let place = profiles.at(Ref::new(buyer)).location();
         wants.list(Want {
             owner: row,
-            home: home(
-                &pitch,
-                &towns,
-                &books.profiles,
-                &terms.value,
-                buyer,
-                regular,
-            ),
+            home: home(&pitch, &towns, &profiles, &terms.value, buyer, regular),
             node: 0u32,
             rank: buying.keenness << comptime!(TURN_BITS) | place_in_line(buyer, &terms.value),
             access: buying.access,
@@ -586,7 +589,10 @@ impl Shop {
 #[system(over = Seller)]
 fn list_shops(
     id: RowId,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     tables: MarketTables,
     towns: HomeTowns,
     stall: Stall,
@@ -597,37 +603,30 @@ fn list_shops(
     mut shelves: Listing<Shelves>,
 ) {
     let seller = stall.first_seller + id.row;
-    let tables = &tables;
-    let economy = EconomyView::of(&books);
-    if discoverable(tables, &economy, &terms.value, seller) {
+    let market = Marketplace::new(&tables, &config, &profiles);
+    let trader = Trader::at(&actors, &firms, seller);
+    if discoverable(&market, &terms.value, &trader) {
         let good = terms.value.traded_good();
-        let stock = Stock::new(tables, &economy, seller, good);
-        let kind = seller_kind(&economy, seller);
+        let stock = Stock::new(&market, &trader, good);
+        let kind = seller_kind(&profiles, &trader.actor);
         let listed = comptime!(listed_kinds(
             stall.side,
             terms.value.market,
-            books.config.store_network,
-            books.config.home_production,
+            config.store_network,
+            config.home_production,
         ));
         if stock.quote > 0 && (listed >> kind) & 1 == 1 {
             let shop = Shop {
                 row: id.row,
                 seller,
                 kind,
-                home: home(
-                    &pitch,
-                    &towns,
-                    &books.profiles,
-                    &terms.value,
-                    seller,
-                    seller,
-                ),
+                home: home(&pitch, &towns, &profiles, &terms.value, seller, seller),
                 quote: stock.quote,
             };
-            shelves.list(shop.offer(&books.profiles, &terms.value, stock.available));
+            shelves.list(shop.offer(&profiles, &terms.value, stock.available));
             let opening = handling::opening(
-                &economy,
-                seller,
+                &market,
+                &trader,
                 good,
                 stall.goods,
                 stock.available,
@@ -635,7 +634,7 @@ fn list_shops(
                 comptime!(pitch.start),
             );
             if stock.offered && !equal(minimum(opening.stock, opening.capacity), zero()) {
-                counters.list(shop.offer(&books.profiles, &terms.value, opening.offered));
+                counters.list(shop.offer(&profiles, &terms.value, opening.offered));
                 room.value.open(id.row, &opening);
             }
         }

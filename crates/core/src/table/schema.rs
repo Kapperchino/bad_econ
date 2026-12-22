@@ -11,6 +11,17 @@ pub trait TableName: 'static {
     const NAME: &'static str;
 }
 
+pub fn column_of<T: TableName>(column: ColumnId) -> ColumnId {
+    assert!(
+        column.table == T::NAME,
+        "{}::{} is not a column of {}",
+        column.table,
+        column.name,
+        T::NAME
+    );
+    column
+}
+
 pub trait Table: TableName {
     type Mirror: From<Mirror> + Into<Mirror>;
 
@@ -106,12 +117,42 @@ impl ColumnSchema {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Run {
+    pub name: &'static str,
+    pub columns: &'static [ColumnId],
+}
+
+impl Run {
+    pub fn first(&self) -> ColumnId {
+        self.columns[0]
+    }
+
+    fn check(&self, layout: &TableLayout) {
+        let spans = self
+            .columns
+            .iter()
+            .map(|&column| layout.span(column))
+            .collect::<Vec<_>>();
+        let single = spans.iter().all(|span| span.keys() == 1);
+        let adjoining = spans.windows(2).all(|pair| {
+            pair[1].words == pair[0].words && pair[1].start == pair[0].start + pair[0].words
+        });
+        assert!(
+            single && adjoining && !spans.is_empty(),
+            "the run {} is not a block of single cells of one width side by side",
+            self.name
+        );
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TableSchema {
     pub name: &'static str,
     pub spare_percent: u32,
     pub relation: Option<RelationSchema>,
     pub columns: Vec<ColumnSchema>,
+    pub runs: Vec<Run>,
 }
 
 impl TableSchema {
@@ -121,6 +162,7 @@ impl TableSchema {
             spare_percent: 0,
             relation: None,
             columns: Vec::new(),
+            runs: Vec::new(),
         }
     }
 
@@ -139,7 +181,7 @@ impl TableSchema {
     }
 
     pub fn layout(&self, extents: &Extents) -> TableLayout {
-        TableLayout::new(self.columns.iter().scan(0, |start, column| {
+        let layout = TableLayout::new(self.columns.iter().scan(0, |start, column| {
             let [outer, inner] = column.extents.map(|count| extents.count(count));
             let span = ColumnSpan {
                 column: column.id,
@@ -150,7 +192,9 @@ impl TableSchema {
             };
             *start += span.row_words();
             Some(span)
-        }))
+        }));
+        self.runs.iter().for_each(|run| run.check(&layout));
+        layout
     }
 
     pub fn capacity(&self, rows: usize) -> usize {

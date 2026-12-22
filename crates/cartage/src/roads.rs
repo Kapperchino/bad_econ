@@ -1,7 +1,9 @@
 use crate::haulage::haul;
 use crate::road::{carting_crews, fed_crews, feed_demand};
 use anyhow::Result;
+use bad_econ_core::table::Reading;
 use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
+use bad_econ_world::tables::{ActorView, Actors};
 use bad_econ_world::transport::{
     Delivery, Networks, OperatorDemand, Route, Timetables, TransportMode, TransportRuntime,
     travel_days,
@@ -22,28 +24,23 @@ impl TransportMode for Roads {
     }
 
     fn demand(
-        economy: &EconomyView<'_>,
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        _actors: &Actors,
         _networks: &Networks,
-        actor: u32,
+        firm: &ActorView,
         good: u32,
     ) -> OperatorDemand {
-        feed_demand(economy, actor, good)
+        feed_demand(config, profiles, firm, good)
     }
 
-    fn crews(economy: &EconomyView<'_>, _networks: &Networks, firm: u32) -> u32 {
-        min(
-            carting_crews(economy, firm),
-            fed_crews(&economy.ledger, firm),
-        )
+    fn crews(_networks: &Networks, firm: &ActorView) -> u32 {
+        min(carting_crews(firm), fed_crews(firm))
     }
 
-    fn workload(economy: &EconomyView<'_>, firm: u32) -> u32 {
-        let minutes = plus(
-            economy.ledger.value(Field::CartageMinutes, firm),
-            economy.ledger.value(Field::Unfilled, firm),
-        )
-        .value;
-        let shift = max(economy.ledger.number(Field::LaborMinutes, firm), 1);
+    fn workload(firm: &ActorView) -> u32 {
+        let minutes = plus(firm.cartage_minutes(), firm.unfilled()).value;
+        let shift = max(firm.labor_minutes().extract(LOW_WORD), 1);
         minimum(
             CheckedTicks::ceiling_ratio(minutes, 1, shift).value,
             ticks(comptime!(MAXIMUM_CREW_CAPACITY), 0),
@@ -51,8 +48,8 @@ impl TransportMode for Roads {
         .extract(LOW_WORD)
     }
 
-    fn revenue(ledger: &Ledger<'_>, _control: &mut [u32], firm: u32) -> Ticks {
-        ledger.value(Field::CartageIncome, firm)
+    fn revenue(firm: &ActorView, _control: &mut [u32]) -> Ticks {
+        firm.cartage_income()
     }
 }
 

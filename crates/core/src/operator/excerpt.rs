@@ -38,7 +38,7 @@ impl Excerpt {
                         span.column.table,
                         span.column.name
                     );
-                    (0..span.keys() as usize).map(|key| span.start as usize + key * words)
+                    span.starts(table.stride).map(|start| table.base + start)
                 })
                 .collect(),
             shape: TableShape {
@@ -100,7 +100,7 @@ impl Excerpt {
         let width = <Ticks as Column>::WORDS;
         let row = self.rows[at % self.rows.len()] as usize;
         let start = self.starts[at / self.rows.len()];
-        let word = self.table.base + start * self.table.stride + row * width;
+        let word = start + row * width;
         [
             WordPatch {
                 at: word as u32,

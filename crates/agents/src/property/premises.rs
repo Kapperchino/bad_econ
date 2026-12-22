@@ -3,69 +3,67 @@ use bad_econ_domain::{
     enterprise::EnterpriseState,
     property::{REPAIR_CYCLE_DAYS, REPAIRS_PER_MILLE},
 };
+use bad_econ_world::{
+    business::{installed_units, unit_building},
+    stock::{each_good, use_input},
+    tables::{ActorRow, ActorView},
+};
 
 #[cube]
-fn upkeep(economy: &EconomyView<'_>, firm: u32) -> Ticks {
-    let ledger = &economy.ledger;
-    let method = ledger.number(Field::PlantMethod, firm);
-    let work = crate::firms::installed_units(economy, firm)
-        * crate::firms::unit_building(ledger, firm, method);
+fn upkeep(profiles: &Profiles<Reading>, firm: &ActorView) -> Ticks {
+    let method = firm.plant_method().extract(LOW_WORD);
+    let work = installed_units(profiles, firm) * unit_building(firm, method);
     ticks(ceildiv(work * REPAIRS_PER_MILLE, POLICY_SCALE), 0)
 }
 
 #[cube]
-fn occupies(economy: &EconomyView<'_>, firm: u32) -> bool {
-    let kind = economy.profiles.at(Ref::new(firm)).kind();
+fn occupies(profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
+    let kind = profiles.at(Ref::beside(firm.id())).kind();
     !kind.is_household() && !kind.produces(Good::Housing) && !kind.produces(Good::Railway)
 }
 
 #[cube]
-fn expired(economy: &EconomyView<'_>, firm: u32) -> bool {
-    occupies(economy, firm)
-        && economy.ledger.number(Field::MaintenanceDays, firm) == 0
-        && economy
-            .ledger
-            .code::<EnterpriseState>(firm)
+fn expired(profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
+    occupies(profiles, firm)
+        && firm.maintenance_days().extract(LOW_WORD) == 0
+        && firm
+            .code::<EnterpriseState>()
             .is(EnterpriseState::Operating)
 }
 
 #[cube]
-pub fn maintenance_due(economy: &EconomyView<'_>, firm: u32) -> Ticks {
+pub fn maintenance_due(profiles: &Profiles<Reading>, firm: &ActorView) -> Ticks {
     select(
-        expired(economy, firm),
-        positive(
-            upkeep(economy, firm),
-            economy.ledger.value(Field::MaintenanceWork, firm),
-        ),
+        expired(profiles, firm),
+        positive(upkeep(profiles, firm), firm.maintenance_work()),
         zero(),
     )
 }
 
 #[cube]
-pub fn neglected(economy: &EconomyView<'_>, firm: u32) -> bool {
-    !equal(maintenance_due(economy, firm), zero())
+pub fn neglected(profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
+    !equal(maintenance_due(profiles, firm), zero())
 }
 
 #[cube]
-pub fn maintain(economy: &mut EconomyView<'_>, control: &mut [u32], firm: u32) {
-    if occupies(&*economy, firm) {
-        let due = maintenance_due(&*economy, firm);
-        let lapsed = expired(&*economy, firm);
-        let ledger = &mut economy.ledger;
-        let stock = ledger.value(Field::Construction, firm);
+pub fn maintain(profiles: &Profiles<Reading>, firm: &mut ActorRow) {
+    if occupies(profiles, &firm.view()) {
+        let due = maintenance_due(profiles, &firm.view());
+        let lapsed = expired(profiles, &firm.view());
+        let construction = each_good(good_word(Good::Construction));
+        let stock = firm.inventory(construction);
         let work = minimum(due, stock);
         if !equal(work, zero()) {
-            ledger.use_input(control, good_word(Good::Construction), firm, stock, work);
-            ledger.increase(control, Field::MaintenanceWork, firm, work);
+            use_input(firm, good_word(Good::Construction), stock, work);
+            firm.add_maintenance_work(work);
         }
         let complete = lapsed && equal(work, due);
-        let days = ledger.number(Field::MaintenanceDays, firm);
-        let done = ledger.value(Field::MaintenanceWork, firm);
-        ledger.set_number(
-            Field::MaintenanceDays,
-            firm,
+        let days = firm.maintenance_days().extract(LOW_WORD);
+        let done = firm.maintenance_work();
+        firm.set_maintenance_days(ticks(
             select(complete, REPAIR_CYCLE_DAYS, max(days, 1) - 1),
-        );
-        ledger.set(Field::MaintenanceWork, firm, select(complete, zero(), done));
+            0,
+        ));
+        firm.set_maintenance_work(select(complete, zero(), done));
     }
 }

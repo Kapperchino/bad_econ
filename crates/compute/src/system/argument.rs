@@ -47,6 +47,12 @@ impl ArgumentKey {
 #[derive(Default)]
 struct QuickHasher(u64);
 
+pub(super) fn digest(value: &impl Hash) -> u64 {
+    let mut state = QuickHasher::default();
+    value.hash(&mut state);
+    state.finish()
+}
+
 impl Hasher for QuickHasher {
     fn write(&mut self, bytes: &[u8]) {
         bytes.chunks(size_of::<u64>()).for_each(|chunk| {
@@ -476,6 +482,17 @@ impl BoundArgument {
             argument: (self.register)(launcher),
         }
     }
+
+    pub(super) fn compiled(self) -> CompiledArgument {
+        let mut launcher = KernelLauncher::new(scratch_settings());
+        let compiled = self.register(&mut launcher);
+        launcher.discard();
+        compiled
+    }
+
+    pub fn stand_in(self) -> StandIn {
+        StandIn::of(self.compiled())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -484,19 +501,31 @@ pub(super) struct CompiledArgument {
     argument: Arc<dyn ErasedArgument>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StandIn {
     compiled: CompiledArgument,
+    digest: u64,
+}
+
+impl Hash for StandIn {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.digest.hash(state);
+    }
 }
 
 impl StandIn {
-    pub fn new<P: LaunchArg>(label: &str, argument: P::CompilationArg) -> Self {
+    fn of(compiled: CompiledArgument) -> Self {
         Self {
-            compiled: CompiledArgument {
-                key: ArgumentKey::of::<P>(label),
-                argument: Arc::new(Registered::<P> { argument }),
-            },
+            digest: digest(&compiled),
+            compiled,
         }
+    }
+
+    pub fn new<P: LaunchArg>(label: &str, argument: P::CompilationArg) -> Self {
+        Self::of(CompiledArgument {
+            key: ArgumentKey::of::<P>(label),
+            argument: Arc::new(Registered::<P> { argument }),
+        })
     }
 
     pub(super) fn key(&self) -> &ArgumentKey {
@@ -545,7 +574,8 @@ impl CompiledArgument {
 
 impl PartialEq for CompiledArgument {
     fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.argument.matches(other.argument.as_ref())
+        let same = Arc::ptr_eq(&self.argument, &other.argument);
+        self.key == other.key && (same || self.argument.matches(other.argument.as_ref()))
     }
 }
 

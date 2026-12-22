@@ -2,7 +2,7 @@ use bad_econ_compute::Device;
 use bad_econ_core::{
     index::Partition,
     table,
-    table::{Ref, TableName},
+    table::{Reading, Ref, TableName},
     world::TableStore,
 };
 use bad_econ_domain::{
@@ -12,8 +12,7 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     kinds::{Kind, KindExpand},
-    state::*,
-    tables::Actor,
+    tables::{Actor, Actors, Profiles},
 };
 use cubecl::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,7 +129,7 @@ impl CompanyMembers {
         members
     }
 
-    fn member(&self, companies: &Companies<'_>, index: u32) -> u32 {
+    fn member(&self, companies: &Companies<'_>, index: u32) -> Ref<Actor> {
         let mut firm = self.site;
         if self.group > 0 {
             firm = companies
@@ -139,7 +138,7 @@ impl CompanyMembers {
                 .firm()
                 .row();
         }
-        firm
+        Ref::<Actor>::new(firm)
     }
 }
 
@@ -155,21 +154,24 @@ pub struct CompanyHoldings {
 
 #[cube]
 impl CompanyHoldings {
-    pub fn of(companies: &Companies<'_>, economy: &EconomyView<'_>, site: u32) -> CompanyHoldings {
-        let members = CompanyMembers::of(companies, site);
+    pub fn of(
+        companies: &Companies<'_>,
+        profiles: &Profiles<Reading>,
+        actors: &Actors,
+        site: Ref<Actor>,
+    ) -> CompanyHoldings {
+        let site_row = site.row();
+        let members = CompanyMembers::of(companies, site_row);
         let mut workers = 0u32;
         let mut sites = 0u32;
         let mut production = 0u32;
         let mut distribution = 0u32;
         let mut retail = 0u32;
         for index in 0..members.count {
-            let row = members.member(companies, index);
-            let open = !economy
-                .ledger
-                .code::<EnterpriseState>(row)
-                .is(EnterpriseState::Closed);
-            let model = economy.ledger.code::<EnterpriseModel>(row);
-            let profile = economy.profiles.at(Ref::new(row));
+            let firm = actors.at(members.member(companies, index));
+            let open = !firm.code::<EnterpriseState>().is(EnterpriseState::Closed);
+            let model = firm.code::<EnterpriseModel>();
+            let profile = profiles.at(Ref::beside(firm.id()));
             let line = select(open, 1u32 << profile.kind().bits(), 0u32);
             workers += select(open, profile.capacity(), 0u32);
             sites += u32::cast_from(open);
@@ -179,8 +181,8 @@ impl CompanyHoldings {
         }
         CompanyHoldings {
             group: members.group,
-            site,
-            diversified: economy.profiles.at(Ref::new(site)).kind().is_household()
+            site: site_row,
+            diversified: profiles.at(Ref::beside(site)).kind().is_household()
                 || workers >= comptime!(DIVERSIFYING_WORKERS)
                 || sites >= comptime!(DIVERSIFYING_SITES),
             production,

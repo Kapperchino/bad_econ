@@ -1,6 +1,10 @@
 use super::*;
-use bad_econ_core::{system, table};
-use bad_econ_world::host::{Books, Control};
+use bad_econ_core::{system, table, table::Unique};
+use bad_econ_world::{
+    host::Control,
+    stock::{each_good, use_input},
+    tables::Actor,
+};
 
 #[table]
 pub struct Limit {
@@ -36,32 +40,43 @@ pub(super) fn contested(limits: &Limits, limit: Ref<Limit>) -> bool {
 }
 
 #[system(over = Limit)]
-pub(super) fn open_limits(mut limit: LimitRow, books: Books, terms: RailTerms) {
-    let config = &books.config;
-    let ledger = Ledger::new(&books.words, config);
+pub(super) fn open_limits(
+    mut limit: LimitRow,
+    config: EconomyConfig,
+    actors: Actors,
+    terms: RailTerms,
+) {
     let row = limit.id().row();
     if row < config.actors {
-        limit.set_available(ledger.value(Field::Cash, row));
+        limit.set_available(actors.at(Ref::beside(limit.id())).cash());
     } else {
         let capacity = RegionalCapacity::new(&terms, row - config.actors);
-        limit.set_available(capacity.value(&ledger, comptime!(RailCapacityField::Available)));
+        limit.set_available(capacity.value(
+            &actors.at(capacity.holder()),
+            comptime!(RailCapacityField::Available),
+        ));
     }
 }
 
 #[system(over = Limit)]
-pub(super) fn release_limits(mut limit: LimitRow, mut books: Books, terms: RailTerms) {
+pub(super) fn release_limits(
+    mut limit: LimitRow,
+    config: EconomyConfig,
+    actors: Actors,
+    terms: RailTerms,
+) {
     let row = limit.id().row();
     let held = limit.available();
     let left = minus(held, limit.taken());
-    if row >= books.config.actors {
+    if row >= config.actors {
         let demand = maximum(limit.wanted(), limit.preferred());
-        let capacity = RegionalCapacity::new(&terms, row - books.config.actors);
-        let mut ledger = Ledger::new(&books.words, &books.config);
+        let capacity = RegionalCapacity::new(&terms, row - config.actors);
+        let mut holder = actors.claim(Unique::<Actor>::assume(capacity.holder()));
         let carried = minus(
-            times32(capacity.level(&ledger), terms.units_per_level),
+            times32(capacity.level(&holder.view()), terms.units_per_level),
             held,
         );
-        record_track(&mut ledger, &capacity, left, saturated_sum(carried, demand));
+        record_track(&mut holder, &capacity, left, saturated_sum(carried, demand));
     }
     limit.set_available(left);
     limit.set_wanted(zero());
@@ -70,11 +85,11 @@ pub(super) fn release_limits(mut limit: LimitRow, mut books: Books, terms: RailT
 }
 
 #[cube]
-fn record_track(ledger: &mut Ledger<'_>, capacity: &RegionalCapacity, left: Ticks, demand: Ticks) {
-    let previous = capacity.value(&*ledger, comptime!(RailCapacityField::Demand));
-    capacity.set(ledger, comptime!(RailCapacityField::Available), left);
+fn record_track(holder: &mut ActorRow, capacity: &RegionalCapacity, left: Ticks, demand: Ticks) {
+    let previous = capacity.value(&holder.view(), comptime!(RailCapacityField::Demand));
+    capacity.set(holder, comptime!(RailCapacityField::Available), left);
     capacity.set(
-        ledger,
+        holder,
         comptime!(RailCapacityField::Demand),
         maximum(previous, demand),
     );
@@ -89,35 +104,33 @@ fn saturated_sum(left: Ticks, right: Ticks) -> Ticks {
 #[system(over = Account)]
 pub(super) fn settle_accounts(
     account: AccountRow,
-    mut books: Books,
+    actors: Actors,
     mut control: Control,
     terms: RailTerms,
 ) {
-    let config = &books.config;
     let control = &mut control.words;
-    let mut ledger = Ledger::new(&books.words, config);
-    let id = account.id().row();
+    let mut holder = actors.claim(Unique::<Actor>::beside(account.own()));
     let cost = account.cost();
     let revenue = account.revenue();
     let refund = account.refund();
     let sold = account.sold();
     let cash = plus(
-        minus(ledger.value(Field::Cash, id), cost),
+        minus(holder.cash(), cost),
         plus(revenue, refund).record(control),
     )
     .record(control);
-    ledger.set(Field::Cash, id, cash);
-    let freight = plus(ledger.value(Field::OutboundFreight, id), cost).record(control);
-    ledger.set(Field::OutboundFreight, id, minus(freight, refund));
-    ledger.increase(control, Field::RailRevenue, id, revenue);
-    record_use(&mut ledger, control, id, account.used());
-    let stock = ledger.value(Field::Railway, id);
-    ledger.set(Field::Railway, id, minus(stock, sold));
-    ledger.increase(control, Field::Sales, id, sold);
+    holder.set_cash(cash);
+    let freight = plus(holder.outbound_freight(), cost).record(control);
+    holder.set_outbound_freight(minus(freight, refund));
+    holder.add_rail_revenue(revenue);
+    record_use(&mut holder, account.used());
+    let stock = holder.inventory(railway());
+    holder.set_inventory(railway(), minus(stock, sold));
+    holder.add_sales(sold);
     if !equal(sold, zero()) {
         let coal = good_word(Good::Coal);
-        let fuel = ledger.good_value(GoodAccount::Inventory, coal, id);
+        let fuel = holder.inventory(each_good(coal));
         let burned = minimum(fuel_burned(&terms, sold), fuel);
-        ledger.use_input(control, coal, id, fuel, burned);
+        use_input(&mut holder, coal, fuel, burned);
     }
 }

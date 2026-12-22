@@ -113,11 +113,6 @@ impl DemographyRuntime {
                 let turn = context.turn();
                 Ok(turn.runtime.parameters(&turn.world.config().legislation))
             })
-            .tune(|context: &mut C| {
-                Ok(Population {
-                    model: context.turn().runtime.model,
-                })
-            })
             .resource::<Lookup<Fates>>(|context: &mut C| {
                 let turn = context.turn();
                 turn.runtime.mortality(turn.world)
@@ -174,6 +169,9 @@ impl DemographyRuntime {
 
 impl Populace {
     pub fn settle(self, world: &mut CoreWorld) -> DemographyRuntime {
+        world.tune(Population {
+            model: self.runtime.model,
+        });
         world.keep(self.residents);
         let Policy { ages, trades, .. } = self.runtime.policy.clone();
         world.adopt([self.residences, ages, trades]);

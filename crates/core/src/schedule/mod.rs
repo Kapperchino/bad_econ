@@ -10,9 +10,11 @@ use crate::{
     parameters::Parameters,
     pipeline::{CompiledPipeline, Pipeline},
     stream::Record,
-    system::{ConfigId, Extent, Form, Lanes, System, SystemInstance, SystemSpec, Walk},
+    system::{
+        ConfigId, Extent, Form, Lanes, StreamBindings, System, SystemInstance, SystemSpec, Walk,
+    },
     tally::Totals,
-    world::World,
+    world::{Offer, World},
 };
 use anyhow::Result;
 use bad_econ_compute::system::{BoundArgument, Constant, FaultId, Resource, ResourceTouch, Tiling};
@@ -63,7 +65,7 @@ impl Driver for World {
 }
 
 pub type Gate<C> = fn(&C) -> Gating;
-type Instantiate = Box<dyn Fn(&World) -> SystemInstance + Send + Sync>;
+type Instantiate = Box<dyn Fn(&World, &dyn Fn(ConfigId) -> Offer) -> SystemInstance + Send + Sync>;
 type HostRun<C> = Box<dyn Fn(&mut C) -> Result<()> + Send + Sync>;
 type TilingSource<C> = Box<dyn Fn(&C) -> Tiling + Send + Sync>;
 type ConfigSource<C> = Box<dyn Fn(&mut C) -> Result<BoundArgument> + Send + Sync>;
@@ -78,7 +80,9 @@ impl<C> Pass<C> {
     fn of<S: System>(system: S, tiling: Option<TilingSource<C>>) -> Self {
         Self {
             spec: system.spec(),
-            instantiate: Box::new(move |world| world.instance(system.clone())),
+            instantiate: Box::new(move |world, offered| {
+                world.instance_offered(system.clone(), StreamBindings::default(), offered)
+            }),
             tiling,
         }
     }

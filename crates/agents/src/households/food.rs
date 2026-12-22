@@ -1,5 +1,6 @@
 use crate::*;
 use bad_econ_domain::food::{FoodIncome, FoodPolicy};
+use bad_econ_world::tables::ActorView;
 
 const BAKING_FLOUR_UNITS: u32 = 25;
 const BAKING_BREAD_UNITS: u32 = 64;
@@ -29,10 +30,10 @@ pub struct HouseholdRation {
 
 #[cube]
 impl HouseholdRation {
-    pub fn new(ledger: &Ledger<'_>, household: u32) -> Self {
+    pub fn of(household: &ActorView) -> Self {
         HouseholdRation {
-            desired: ledger.number(Field::FoodNeed, household),
-            nutrition: ledger.number(Field::NutritionNeed, household),
+            desired: household.food_need().extract(LOW_WORD),
+            nutrition: household.nutrition_need().extract(LOW_WORD),
         }
     }
 
@@ -74,40 +75,38 @@ pub struct HomeKitchen {
 
 #[cube]
 impl HomeKitchen {
-    pub fn available(ledger: &Ledger<'_>, household: u32) -> bool {
-        comptime!(ledger.config.home_production == HomeProduction::Available)
-            && ledger.number(Field::LandPlots, household) > 0
+    pub fn available(config: &EconomyConfig, household: &ActorView) -> bool {
+        comptime!(config.home_production == HomeProduction::Available)
+            && household.land_plots().extract(LOW_WORD) > 0
     }
 
-    pub fn budget_days(ledger: &Ledger<'_>, household: u32, day: u32) -> u32 {
-        let seasonal = Self::available(ledger, household) && ledger.config.home.seasonal();
+    pub fn budget_days(config: &EconomyConfig, household: &ActorView, day: u32) -> u32 {
+        let seasonal = HomeKitchen::available(config, household) && config.home.seasonal();
         select(
             seasonal,
             max(
                 90,
-                farming::CropCalendar::new(ledger.config)
-                    .on(day)
-                    .days_to_harvest(),
+                farming::CropCalendar::new(config).on(day).days_to_harvest(),
             ),
             90,
         )
     }
 
-    pub fn flour_capacity(ledger: &Ledger<'_>, household: u32, days: u32) -> Ticks {
-        let budget = ledger.number(Field::HouseholdBudget, household);
-        let paid = ledger.number(Field::Hours, household);
+    pub fn flour_capacity(config: &EconomyConfig, household: &ActorView, days: u32) -> Ticks {
+        let budget = household.household_budget().extract(LOW_WORD);
+        let paid = household.hours().extract(LOW_WORD);
         times32(
-            (max(budget, paid) - paid) / max(ledger.config.home.baking_minutes, 1),
+            (max(budget, paid) - paid) / max(config.home.baking_minutes, 1),
             days,
         )
     }
 
-    pub fn new(ledger: &Ledger<'_>, household: u32) -> Self {
-        let calibrated = ledger.config.food.wheat_kg_per_hectare > 0;
+    pub fn of(config: &EconomyConfig, household: &ActorView) -> Self {
+        let calibrated = config.food.wheat_kg_per_hectare > 0;
         HomeKitchen {
             flour_units: select(calibrated, BAKING_FLOUR_UNITS, 1u32),
             bread_units: select(calibrated, BAKING_BREAD_UNITS, 1u32),
-            remainder: ledger.number(Field::BakingRemainder, household),
+            remainder: household.baking_remainder().extract(LOW_WORD),
         }
     }
 

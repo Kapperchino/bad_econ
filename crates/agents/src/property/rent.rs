@@ -1,6 +1,11 @@
 use crate::*;
 use bad_econ_domain::{FIRM_RENT_GRACE_DAYS, HousingState, food::FoodIncome};
-pub use bad_econ_world::firms::obligation;
+use bad_econ_world::{
+    business::premises_rent,
+    tables::{Actor, ActorRow, ActorView, Actors},
+};
+
+use crate::households;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Tenants {
@@ -9,105 +14,112 @@ pub enum Tenants {
 }
 
 #[cube]
-pub fn household_quote(ledger: &Ledger<'_>, actor: u32) -> u32 {
-    let quote = ledger.config.household_rent;
-    let landlord = ledger.number(Field::Landlord, actor);
+pub fn landlord_of(actors: &Actors, household: &ActorView) -> ActorView {
+    actors.at(Ref::<Actor>::new(assigned_row(
+        household.landlord().extract(LOW_WORD),
+    )))
+}
+
+#[cube]
+fn household_quote(config: &EconomyConfig, household: &ActorView, landlord: &ActorView) -> u32 {
+    let quote = config.household_rent;
     select(
-        quote > 0 && landlord > 0,
-        ledger.number(Field::Price, max(landlord, 1) - 1),
+        quote > 0 && household.landlord().extract(LOW_WORD) > 0,
+        landlord.price().extract(LOW_WORD),
         quote,
     )
 }
 
 #[cube]
-pub fn household_due(ledger: &Ledger<'_>, actor: u32) -> Ticks {
-    let config = ledger.config;
-    let units = select(
-        config.rental_businesses > 0,
-        ledger.number(Field::HousingAvailable, actor),
-        crate::households::consumers(ledger, actor),
-    );
-    let charged = ledger.number(Field::LivingMembers, actor) > 0
-        && ledger.number(Field::LandPlots, actor) == 0
-        && (config.rental_businesses == 0 || ledger.number(Field::Landlord, actor) > 0);
-    let daily = select(
-        charged,
-        times32(household_quote(ledger, actor), units),
-        zero(),
-    );
-    plus(ledger.value(Field::RentArrears, actor), daily).value
+pub fn current_quote(config: &EconomyConfig, actors: &Actors, household: &ActorView) -> u32 {
+    household_quote(config, household, &landlord_of(actors, household))
 }
 
 #[cube]
-pub fn collect(
-    economy: &mut EconomyView<'_>,
-    control: &mut [u32],
-    actor: u32,
+pub fn household_due(config: &EconomyConfig, household: &ActorView, landlord: &ActorView) -> Ticks {
+    let units = select(
+        config.rental_businesses > 0,
+        household.housing_available().extract(LOW_WORD),
+        households::consumers(config, household),
+    );
+    let charged = household.living_members().extract(LOW_WORD) > 0
+        && household.land_plots().extract(LOW_WORD) == 0
+        && (config.rental_businesses == 0 || household.landlord().extract(LOW_WORD) > 0);
+    let daily = select(
+        charged,
+        times32(household_quote(config, household, landlord), units),
+        zero(),
+    );
+    plus(household.rent_arrears(), daily).value
+}
+
+#[cube]
+pub fn settle_rent(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    tenant: &mut ActorRow,
+    landlord: &ActorView,
     #[comptime] tenants: Tenants,
+    control: &mut [u32],
 ) {
-    let config = economy.ledger.config;
-    if actor < config.actors {
-        let household = economy.profiles.at(Ref::new(actor)).kind().is_household();
+    if tenant.id().row() < config.actors {
+        let household = profiles.at(Ref::beside(tenant.id())).kind().is_household();
         let selected = match tenants {
             Tenants::Households => household,
             Tenants::Firms => !household,
         };
         if selected {
-            let assigned =
-                config.rental_businesses == 0 || economy.ledger.number(Field::Landlord, actor) > 0;
+            let assigned = config.rental_businesses == 0 || tenant.landlord().extract(LOW_WORD) > 0;
             let mut units = 0u32;
             let mut quote = 0u32;
             if comptime!(tenants == Tenants::Households) {
                 units = select(
                     config.rental_businesses > 0,
-                    economy.ledger.number(Field::HousingAvailable, actor),
-                    crate::households::consumers(&economy.ledger, actor),
+                    tenant.housing_available().extract(LOW_WORD),
+                    households::consumers(config, &tenant.view()),
                 );
-                quote = household_quote(&economy.ledger, actor);
+                quote = household_quote(config, &tenant.view(), landlord);
             }
             let mut daily = match tenants {
                 Tenants::Households => select(
-                    economy.ledger.number(Field::LivingMembers, actor) > 0
-                        && economy.ledger.number(Field::LandPlots, actor) == 0,
+                    tenant.living_members().extract(LOW_WORD) > 0
+                        && tenant.land_plots().extract(LOW_WORD) == 0,
                     times32(quote, units),
                     zero(),
                 ),
                 Tenants::Firms => select(
-                    economy
-                        .ledger
-                        .code::<EnterpriseState>(actor)
+                    tenant
+                        .code::<EnterpriseState>()
                         .before(EnterpriseState::Liquidating),
                     select(
-                        economy
-                            .profiles
-                            .at(Ref::new(actor))
+                        profiles
+                            .at(Ref::beside(tenant.id()))
                             .kind()
                             .produces(Good::Housing),
                         zero(),
-                        crate::firms::premises_rent(&*economy, actor),
+                        premises_rent(config, profiles, &tenant.view()),
                     ),
                     zero(),
                 ),
             };
             daily = select(assigned, daily, zero());
             if comptime!(tenants == Tenants::Firms) {
-                economy.ledger.set(Field::PremisesRent, actor, daily);
+                tenant.set_premises_rent(daily);
             }
-            let arrears = economy.ledger.value(Field::RentArrears, actor);
+            let arrears = tenant.rent_arrears();
             let obligation = plus(arrears, daily).record(control);
-            let cash = economy.ledger.value(Field::Cash, actor);
+            let cash = tenant.cash();
             let mut available = cash;
             if comptime!(tenants == Tenants::Households) {
-                let ledger = &economy.ledger;
-                let uncommitted = positive(cash, ledger.value(Field::CartagePayable, actor));
+                let uncommitted = positive(cash, tenant.cartage_payable());
                 let mut funded = uncommitted;
                 if comptime!(config.food.income == FoodIncome::PurchasingPower)
                     && quote > config.household_rent
                 {
-                    let ration = food::HouseholdRation::new(ledger, actor);
+                    let ration = food::HouseholdRation::of(&tenant.view());
                     let next_order = times(
                         times32(ration.minimum(), config.coverage),
-                        ledger.number(Field::FoodPrice, actor),
+                        tenant.food_price().extract(LOW_WORD),
                     )
                     .record(control);
                     let base_rent = times32(config.household_rent, units);
@@ -121,12 +133,12 @@ pub fn collect(
             available = select(assigned, available, zero());
             let mut housing = 0u32;
             if comptime!(tenants == Tenants::Households) {
-                let previous = economy.ledger.code::<HousingState>(actor);
+                let previous = tenant.code::<HousingState>();
                 let supplied = config.rental_businesses == 0
-                    || economy.ledger.number(Field::HousingAvailable, actor) > 0;
+                    || tenant.housing_available().extract(LOW_WORD) > 0;
                 let exempt = config.household_rent == 0
-                    || economy.ledger.number(Field::LandPlots, actor) > 0
-                    || economy.ledger.number(Field::LivingMembers, actor) == 0;
+                    || tenant.land_plots().extract(LOW_WORD) > 0
+                    || tenant.living_members().extract(LOW_WORD) == 0;
                 let sheltered = exempt
                     || (assigned
                         && supplied
@@ -148,26 +160,23 @@ pub fn collect(
                     let partial = comptime!(config.household_members == HouseholdMembers::Multiple)
                         && charged
                         && config.rental_businesses > 0
-                        && economy.ledger.number(Field::HousingAvailable, actor)
-                            < crate::households::consumers(&economy.ledger, actor);
+                        && tenant.housing_available().extract(LOW_WORD)
+                            < households::consumers(config, &tenant.view());
                     let evicted = partial || (charged && !equal(remaining, zero()));
-                    economy.ledger.set_code(
-                        actor,
-                        Code::<HousingState>::select(
-                            evicted,
-                            Code::<HousingState>::of(HousingState::Homeless),
-                            Code::<HousingState>::load(housing),
-                        ),
-                    );
+                    tenant.set_code(Code::<HousingState>::select(
+                        evicted,
+                        Code::<HousingState>::of(HousingState::Homeless),
+                        Code::<HousingState>::load(housing),
+                    ));
                 }
                 Tenants::Firms => {
-                    let previous = economy.ledger.number(Field::RentOverdueDays, actor);
+                    let previous = tenant.rent_overdue_days().extract(LOW_WORD);
                     let days = select(
                         equal(remaining, zero()),
                         0,
                         min(previous + 1, FIRM_RENT_GRACE_DAYS),
                     );
-                    let status = economy.ledger.code::<EnterpriseState>(actor).bits();
+                    let status = tenant.code::<EnterpriseState>().bits();
                     let next = select(
                         days == FIRM_RENT_GRACE_DAYS,
                         max(
@@ -176,22 +185,14 @@ pub fn collect(
                         ),
                         status,
                     );
-                    economy
-                        .ledger
-                        .set_number(Field::RentOverdueDays, actor, days);
-                    economy
-                        .ledger
-                        .set_code(actor, Code::<EnterpriseState>::load(next));
+                    tenant.set_rent_overdue_days(ticks(days, 0));
+                    tenant.set_code(Code::<EnterpriseState>::load(next));
                 }
             }
-            economy
-                .ledger
-                .increase(control, Field::RentPending, actor, paid);
-            economy.ledger.set(Field::Cash, actor, minus(cash, paid));
-            economy.ledger.set(Field::RentArrears, actor, remaining);
-            economy
-                .ledger
-                .increase(control, Field::RentTreasury, actor, paid);
+            tenant.add_rent_pending(paid);
+            tenant.set_cash(minus(cash, paid));
+            tenant.set_rent_arrears(remaining);
+            tenant.add_rent_treasury(paid);
         }
     }
 }
@@ -202,23 +203,37 @@ mod tests {
     use crate::configuration::Configured;
     use anyhow::Result;
     use bad_econ_compute::testing::device;
-    use bad_econ_core::{system, system::RowId, world::Version};
+    use bad_econ_core::{system, world::Version};
     use bad_econ_domain::{Experiment, RentPolicy, Scenario, State};
     use bad_econ_world::{
-        host::{Books, Control},
-        tables::Actor,
+        host::Control,
         world::{Opening, World},
     };
 
     #[system(over = Actor)]
-    fn rent_collection(id: RowId, mut books: Books, mut control: Control) {
-        let mut economy = EconomyView::of(&books);
-        collect(&mut economy, &mut control.words, id.row, Tenants::Firms);
-        collect(
-            &mut economy,
+    fn rent_collection(
+        mut row: ActorRow,
+        config: EconomyConfig,
+        profiles: Profiles<Reading>,
+        actors: Actors,
+        mut control: Control,
+    ) {
+        let landlord = landlord_of(&actors, &row.view());
+        settle_rent(
+            &config,
+            &profiles,
+            &mut row,
+            &landlord,
+            Tenants::Firms,
             &mut control.words,
-            id.row,
+        );
+        settle_rent(
+            &config,
+            &profiles,
+            &mut row,
+            &landlord,
             Tenants::Households,
+            &mut control.words,
         );
     }
 
@@ -229,6 +244,7 @@ mod tests {
             scenario: scenario.clone(),
             state: initial.clone(),
             config,
+            capacity: initial.actors.len(),
             balances: Vec::new(),
         };
         let world = World::new(&device, opening)?;

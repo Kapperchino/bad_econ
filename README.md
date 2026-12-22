@@ -327,7 +327,7 @@ On an Apple M5 Pro these run about 300 steps a second for a million birds, 330 d
 
 - Steps run as if one after another, in the order you add them.
 - Within a step every row acts at the same moment. `people.at(other)` shows other rows as they were before the step, and `person` shows your own row with the changes you have made to it so far.
-- A row sets only its own columns. To reach other rows, take a `Give` or a `Claim`. Both settle once every row has acted.
+- A row sets only its own columns. To reach other rows, take a `Give` or a `Claim`. Both settle once every row has acted. If you know that no other row wants the same one, [change it directly](#rows-of-other-tables).
 - The same seed gives the same result on the same GPU. Whole numbers are exact. Sums of decimals can differ in the last digit between GPUs.
 
 **Columns** hold `u32`, `u64`, `i32`, `f32`, `bool`, `Vec2`, `Vec3`, a `#[states]` enum, or a link to another row with `Ref<T>` and `Option<Ref<T>>`.
@@ -474,11 +474,69 @@ builder
 
 Tables in one store can have different numbers of rows. When one outgrows its room, the engine moves the whole store to a larger buffer. A world that is already running takes a store from `Store::laid`.
 
+<a id="rows-of-other-tables"></a>**Rows of other tables.** A rule can hold a row in four ways:
+
+| In a rule | What it shows |
+| --- | --- |
+| `mut person: PersonRow` | Your own row, with the changes you have made so far. |
+| `people.at(id)` | Any row as it was before the step. You can only read it. |
+| `people.live(id)` | Any row as it is at this moment. You can only read it, and the engine keeps no old values for it. |
+| `people.claim(id)` | Another row to read and change like your own. |
+
+`claim` takes a `Unique<Person>`, which promises that no two rows of the step name the same person. A column can hold one, and `Unique::assume(id)` makes one when you know it is true. In tests the engine checks the promise: when two threads write the same cell of claimed rows in one step, the day fails with `DoubleClaim`. The `testing` feature turns this on for other crates.
+
+Use `live` only for cells that no other row changes in the same step. Otherwise the result depends on which thread comes first.
+
+**Runs and overlays.** A run lets you pick one of several neighbouring columns of one type by number. An overlay adds columns to the rows of another table from some row on, so the first rows do not pay for them:
+
+```rust
+#[table]
+pub struct Person {
+    cash: u32,
+    #[run(Hours, 3)]
+    morning: u32,
+    afternoon: u32,
+    evening: u32,
+}
+
+#[table(within = Person)]
+pub struct Trader {
+    takings: u32,
+}
+
+#[table]
+pub struct Job {
+    worker: Unique<Person>,
+    trader: Ref<Person>,
+    part: u32,
+}
+
+#[system(over = Job)]
+fn work(job: JobRow, people: Persons, traders: Traders) {
+    let mut worker = people.claim(job.worker());
+    worker.set_hours(At::<Hours>::new(job.part()), 4);
+    worker.add_cash(traders.of(job.trader()).takings() / 10);
+}
+
+#[system(over = Trader)]
+fn pocket(mut person: PersonRow, mut trader: TraderRow) {
+    person.add_cash(trader.takings());
+    trader.set_takings(0);
+}
+```
+
+- `person.hours(at)`, `set_hours` and `add_hours` reach the run. The columns keep their own names too.
+- `traders.of(id)` reads the overlay of a person, `live_of(id)` reads it at this moment, `beside(&person)` gives the overlay of a row you hold, and `claim_of(id)` claims it. A person without one reads as zeros, and writes to it are dropped.
+- A rule over the overlay can take the person as well, as `pocket` does.
+- The overlay lies in the same store as its table: `Store::laid(&device, "Person", [Plot::of::<Person>(&extents, people), Plot::of::<Trader>(&extents, traders).from_row(first)])`.
+
+When the column itself depends on the row, `person.pick(person::cash::ID, 0).or(late, &person.pick(person::evening::ID, 0))` chooses a cell first and then reads or writes it once with `get` or `set`. The names of columns come from `bad_econ_core::table::ColumnMarker`.
+
 **Names.** `#[table]` and `#[record]` make a module with the snake-case name, and a system's name is a value. So a system cannot be called `lamb` beside a `Lamb` record, and a variable cannot share a system's name. Rust reports these as mismatched types or duplicate definitions.
 
 **What the engine does for you**
 
-- It traces each system once to learn which columns it reads and writes. Nothing has to be listed by hand. `#[access(..)]` still works where you want the compiler to enforce a list.
+- It traces each system to learn which columns it reads and writes. Nothing has to be listed by hand. A system that decides something with `comptime!` from a setting is traced once for each value of that setting, so it only counts the columns it uses under that value. `#[access(..)]` still works where you want the compiler to enforce a list.
 - It runs steps together in one GPU pass when they cannot affect each other.
 - It keeps the old values of a column only if rows read their neighbours' values of a column the same step changes. When nothing else writes the column, the step saves them for the next one as it goes, without a separate copy.
 - It sorts rows into a grid for `Near` and visits them in spatial order, so neighbours are close in memory. Row numbers never change.

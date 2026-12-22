@@ -1,12 +1,16 @@
 use crate::{host::TransitUnderflow, kinds::KernelActorKind, location::Location};
+use bad_econ_compute::storage::{codes::Code, layout::LOW_WORD, words::ticks};
 use bad_econ_core::{
     Ticks,
     policy::{Conserved, Daily, Quantity, Reset},
     table,
-    table::{ColumnId, ColumnMarker, Extents, Key, KeyCount, Reads, Ref, Table, TableName},
+    table::{
+        ColumnId, ColumnMarker, Extents, Key, KeyCount, Reads, Ref, Table, TableLayout, TableName,
+        Unique,
+    },
 };
 use bad_econ_domain::{
-    BASE_FIELDS, Field, Good, GoodAccount, LayoutColumn, RetailAccount, RetailHistory, StateLayout,
+    BASE_FIELDS, ColumnIndex, Good, RetailAccount, StateLayout, codes::StateCode,
     railway::RailCapacityField,
 };
 use cubecl::prelude::*;
@@ -107,17 +111,17 @@ impl<A: 'static> ProfileView<A> {
 
 #[table]
 pub struct Carter {
-    actor: Ref<Actor>,
+    actor: Unique<Actor>,
 }
 
 #[table]
 pub struct Landlord {
-    firm: Ref<Actor>,
+    firm: Unique<Actor>,
 }
 
 #[table]
 pub struct Tenant {
-    actor: Ref<Actor>,
+    actor: Unique<Actor>,
     landlord: Ref<Actor>,
 }
 
@@ -265,10 +269,13 @@ pub struct Actor {
     charge_treasury: Ticks,
     #[policy(Reset<Daily>)]
     research_minutes: Ticks,
+    #[run(Recipe, 7)]
     labor_minutes: Ticks,
+    #[run(InputTicks, 2)]
     first_input_ticks: Ticks,
     second_input_ticks: Ticks,
     output_ticks: Ticks,
+    #[run(Inputs, 2)]
     first_input: Ticks,
     second_input: Ticks,
     batch_crew: Ticks,
@@ -305,15 +312,19 @@ pub struct Actor {
     move_y: Ticks,
     parent_household: Ticks,
     estate_settled: Ticks,
+    #[run(BasicRecipe, 7)]
     basic_labor_minutes: Ticks,
+    #[run(BasicInputTicks, 2)]
     basic_first_input_ticks: Ticks,
     basic_second_input_ticks: Ticks,
     basic_output_ticks: Ticks,
+    #[run(BasicInputs, 2)]
     basic_first_input: Ticks,
     basic_second_input: Ticks,
     basic_batch_crew: Ticks,
     food_access: Ticks,
     home_time: Ticks,
+    #[run(InputCosts, 2)]
     first_input_cost: Ticks,
     second_input_cost: Ticks,
     operating_reserve: Ticks,
@@ -367,12 +378,15 @@ pub struct Actor {
     job_days_remaining: Ticks,
     eligible_workers: Ticks,
     cohort_delegate: Ticks,
+    #[run(Ages, 5)]
     infants: Ticks,
     children: Ticks,
     young_adults: Ticks,
     older_adults: Ticks,
     seniors: Ticks,
+    #[run(CohortMetrics, 8)]
     cohort_births: Ticks,
+    #[run(Deaths, 5)]
     background_deaths: Ticks,
     occupational_deaths: Ticks,
     famine_deaths: Ticks,
@@ -380,6 +394,7 @@ pub struct Actor {
     violent_deaths: Ticks,
     cohort_famine_exposure: Ticks,
     cohort_cold_exposure: Ticks,
+    #[run(FemaleAges, 5)]
     female_infants: Ticks,
     female_children: Ticks,
     female_young_adults: Ticks,
@@ -462,7 +477,7 @@ pub struct Actor {
     retail_sold_final: Indexed<EachGood, Ticks>,
 }
 
-#[table]
+#[table(within = Actor)]
 pub struct Firm {
     brokerage: Indexed<Brokerage, Ticks>,
     retail_quote: Indexed<EachGood, Ticks>,
@@ -479,28 +494,38 @@ pub struct Firm {
     prior_unfilled: Ticks,
 }
 
-fn brokerages(ring: usize, fields: usize) -> usize {
-    (fields - StateLayout::ring_end_for(ring) - RetailAccount::FIELDS) % RailCapacityField::COUNT
+#[cube]
+impl<A: 'static> ActorView<A> {
+    pub fn code<E: StateCode>(&self) -> Code<E> {
+        let cell = comptime!(LedgerCell::of(E::FIELD));
+        Code::<E>::load(
+            self.column::<Ticks>(comptime!(cell.column), comptime!(cell.key).runtime())
+                .extract(LOW_WORD),
+        )
+    }
 }
 
-pub fn firm_tail(layout: StateLayout) -> usize {
-    layout.fields() - RetailAccount::FIELDS - brokerages(layout.ring(), layout.fields())
+#[cube]
+impl<A: 'static> ActorRow<A> {
+    pub fn code<E: StateCode>(&self) -> Code<E> {
+        self.view().code::<E>()
+    }
+
+    pub fn set_code<E: StateCode>(&mut self, code: Code<E>) {
+        let cell = comptime!(LedgerCell::of(E::FIELD));
+        self.set_column::<Ticks>(
+            comptime!(cell.column),
+            comptime!(cell.key).runtime(),
+            ticks(code.bits(), 0u32),
+        );
+    }
 }
 
-pub fn final_sales(layout: StateLayout) -> usize {
-    layout
-        .column(LayoutColumn::Retail {
-            account: RetailAccount::SoldFinal,
-            good: Good::ALL[0],
-        })
-        .get()
-}
-
-pub fn extents(ring: usize, fields: usize) -> Extents {
-    let brokerages = brokerages(ring, fields);
-    let tail = fields - StateLayout::ring_end_for(ring) - RetailAccount::FIELDS;
+pub fn extents(layout: StateLayout) -> Extents {
+    let tail = layout.fields() - layout.ring_end() - RetailAccount::FIELDS;
+    let brokerages = tail % RailCapacityField::COUNT;
     Extents::default()
-        .with(RING, ring as u32)
+        .with(RING, layout.ring() as u32)
         .with(BROKERAGES, brokerages as u32)
         .with(
             RAIL_BLOCKS,
@@ -508,448 +533,56 @@ pub fn extents(ring: usize, fields: usize) -> Extents {
         )
 }
 
-pub fn field_columns() -> &'static [ColumnId] {
-    static COLUMNS: OnceLock<Vec<ColumnId>> = OnceLock::new();
-    COLUMNS.get_or_init(|| {
-        let extents = Extents::default();
-        Actor::schema()
-            .columns
-            .iter()
-            .flat_map(|column| {
-                let [outer, inner] = column.extents.map(|keys| extents.count(keys));
-                std::iter::repeat_n(column.id, (outer * inner) as usize)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LedgerCell {
+    pub column: ColumnId,
+    pub key: u32,
+}
+
+impl LedgerCell {
+    pub fn of(field: impl Into<ColumnIndex>) -> Self {
+        base_cells()[field.into().get()]
+    }
+
+    pub fn ordinal(self) -> u32 {
+        let actors = Actor::schema().layout(&Extents::assumed());
+        actors.span(self.column).ordinal(self.key)
+    }
+}
+
+pub fn logical_cells(actors: &TableLayout, firms: &TableLayout) -> Vec<LedgerCell> {
+    let final_sales = actors.span(actor::retail_sold_final::ID);
+    let own = actors
+        .spans()
+        .iter()
+        .copied()
+        .filter(|span| *span != final_sales);
+    let retail = firms.spans().iter().flat_map(|&span| {
+        let next = (span.column == firm::retail_sold::ID).then_some(final_sales);
+        std::iter::once(span).chain(next)
+    });
+    own.chain(retail)
+        .flat_map(|span| {
+            (0..span.keys()).map(move |key| LedgerCell {
+                column: span.column,
+                key,
             })
-            .take(BASE_FIELDS)
-            .collect()
+        })
+        .collect()
+}
+
+pub fn base_cells() -> &'static [LedgerCell] {
+    static CELLS: OnceLock<Vec<LedgerCell>> = OnceLock::new();
+    CELLS.get_or_init(|| {
+        let extents = Extents::assumed();
+        let mut cells = logical_cells(
+            &Actor::schema().layout(&extents),
+            &Firm::schema().layout(&extents),
+        );
+        cells.truncate(BASE_FIELDS);
+        cells
     })
 }
 
-pub fn field_column(field: Field) -> ColumnId {
-    field_columns()[field as usize]
-}
-
-pub fn account_column(account: GoodAccount) -> ColumnId {
-    match account {
-        GoodAccount::Inventory => actor::inventory::ID,
-        GoodAccount::Used => actor::goods_used::ID,
-        GoodAccount::Transit => actor::goods_transit::ID,
-        GoodAccount::Consumption => actor::goods_consumed::ID,
-        GoodAccount::HouseholdOutput => actor::household_output::ID,
-    }
-}
-
-pub fn retail_column(account: RetailAccount) -> ColumnId {
-    match account {
-        RetailAccount::Quote => firm::retail_quote::ID,
-        RetailAccount::Cost => firm::retail_cost::ID,
-        RetailAccount::Demand => firm::retail_demand::ID,
-        RetailAccount::Orders => firm::retail_orders::ID,
-        RetailAccount::Sold => firm::retail_sold::ID,
-        RetailAccount::SoldFinal => actor::retail_sold_final::ID,
-        RetailAccount::Rival => firm::retail_rival::ID,
-        RetailAccount::Position => firm::retail_position::ID,
-        RetailAccount::Earmarked => firm::retail_earmarked::ID,
-    }
-}
-
-pub fn history_column(history: RetailHistory) -> ColumnId {
-    match history {
-        RetailHistory::PriorSales => firm::prior_sales::ID,
-        RetailHistory::PriorUnfilled => firm::prior_unfilled::ID,
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::shape::{LedgerShape, Segment};
-    use anyhow::Result;
-    use bad_econ_core::table::{Column, TableLayout, TableName};
-    use bad_econ_domain::{
-        CohortSizes, CommercialAccount, Economy, Experiment, LayoutColumn, Scenario,
-        ScenarioConfig, StateColumn, TRANSIT_FIELDS,
-    };
-
-    fn actor_layout(layout: StateLayout) -> TableLayout {
-        Actor::schema().layout(&extents(layout.ring(), layout.fields()))
-    }
-
-    fn firm_layout(layout: StateLayout) -> TableLayout {
-        Firm::schema().layout(&extents(layout.ring(), layout.fields()))
-    }
-
-    const FIELDS: [Field; 220] = [
-        Field::Cash,
-        Field::Grain,
-        Field::Flour,
-        Field::Bread,
-        Field::Iron,
-        Field::Coal,
-        Field::Steel,
-        Field::Flax,
-        Field::Linen,
-        Field::Cloth,
-        Field::Clothes,
-        Field::Wood,
-        Field::Tools,
-        Field::Furniture,
-        Field::Cotton,
-        Field::Dye,
-        Field::Glass,
-        Field::Construction,
-        Field::Housing,
-        Field::Locomotives,
-        Field::Railway,
-        Field::LuxuryClothes,
-        Field::LuxuryFurniture,
-        Field::Fodder,
-        Field::Escrow,
-        Field::Slots,
-        Field::Wage,
-        Field::Price,
-        Field::Demand,
-        Field::Pipeline,
-        Field::Time,
-        Field::Fatigue,
-        Field::Employer,
-        Field::Due,
-        Field::Employed,
-        Field::Transit,
-        Field::Sales,
-        Field::Unfilled,
-        Field::Produced,
-        Field::Used,
-        Field::Consumed,
-        Field::Shortage,
-        Field::Plan,
-        Field::Purchased,
-        Field::Hours,
-        Field::GrossIncome,
-        Field::PayrollReserve,
-        Field::TaxTreasury,
-        Field::ChargeTreasury,
-        Field::ResearchMinutes,
-        Field::LaborMinutes,
-        Field::FirstInputTicks,
-        Field::SecondInputTicks,
-        Field::OutputTicks,
-        Field::FirstInput,
-        Field::SecondInput,
-        Field::BatchCrew,
-        Field::ActiveMethod,
-        Field::BatchWork,
-        Field::FoodNeed,
-        Field::FoodFraction,
-        Field::LivingMembers,
-        Field::Worker,
-        Field::EquipmentCondition,
-        Field::SafetyProvision,
-        Field::HomeMinutes,
-        Field::LandPlots,
-        Field::CropWork,
-        Field::HarvestYear,
-        Field::EnterpriseStatus,
-        Field::InvestmentGood,
-        Field::InvestmentFirm,
-        Field::ConstructionRemaining,
-        Field::IdleDays,
-        Field::InstalledCapital,
-        Field::PlantMethod,
-        Field::InstalledTools,
-        Field::EnterpriseModel,
-        Field::StockCoverage,
-        Field::RetailMargin,
-        Field::ReplacementCost,
-        Field::RetailOpen,
-        Field::SplitPerson,
-        Field::MoveTarget,
-        Field::MoveDue,
-        Field::MoveX,
-        Field::MoveY,
-        Field::ParentHousehold,
-        Field::EstateSettled,
-        Field::BasicLaborMinutes,
-        Field::BasicFirstInputTicks,
-        Field::BasicSecondInputTicks,
-        Field::BasicOutputTicks,
-        Field::BasicFirstInput,
-        Field::BasicSecondInput,
-        Field::BasicBatchCrew,
-        Field::FoodAccess,
-        Field::HomeTime,
-        Field::FirstInputCost,
-        Field::SecondInputCost,
-        Field::OperatingReserve,
-        Field::HouseholdBudget,
-        Field::EquityInvested,
-        Field::PreviousX,
-        Field::PreviousY,
-        Field::PendingCapacity,
-        Field::Job,
-        Field::RentTreasury,
-        Field::RentArrears,
-        Field::PropertyRegion,
-        Field::PropertyUse,
-        Field::OccupiedPlots,
-        Field::RequestedPlots,
-        Field::RequestedWork,
-        Field::ReservedPlots,
-        Field::DisplacedPlots,
-        Field::ProjectStatus,
-        Field::HousingStatus,
-        Field::RentOverdueDays,
-        Field::WorkersPerPlot,
-        Field::UnscaledProduced,
-        Field::ScaleRemainder,
-        Field::RentPending,
-        Field::Landlord,
-        Field::RentalIncome,
-        Field::HousingAvailable,
-        Field::MaintenanceDays,
-        Field::BusinessOpeningCash,
-        Field::BusinessClosingCash,
-        Field::BusinessOpeningRent,
-        Field::BusinessRevenue,
-        Field::RailBuilt,
-        Field::RailOperating,
-        Field::FreightEscrow,
-        Field::RailRevenue,
-        Field::RailCapacity,
-        Field::HeatingNeed,
-        Field::HeatingServed,
-        Field::NutritionNeed,
-        Field::Miller,
-        Field::BakingRemainder,
-        Field::FarmHectares,
-        Field::HarvestedThisYear,
-        Field::OpeningGrossIncome,
-        Field::PriceQuote,
-        Field::IncomeForecast,
-        Field::FoodPrice,
-        Field::JobDaysRemaining,
-        Field::EligibleWorkers,
-        Field::CohortDelegate,
-        Field::Infants,
-        Field::Children,
-        Field::YoungAdults,
-        Field::OlderAdults,
-        Field::Seniors,
-        Field::CohortBirths,
-        Field::BackgroundDeaths,
-        Field::OccupationalDeaths,
-        Field::FamineDeaths,
-        Field::ColdDeaths,
-        Field::ViolentDeaths,
-        Field::CohortFamineExposure,
-        Field::CohortColdExposure,
-        Field::FemaleInfants,
-        Field::FemaleChildren,
-        Field::FemaleYoungAdults,
-        Field::FemaleOlderAdults,
-        Field::FemaleSeniors,
-        Field::RecoveringMothers,
-        Field::GrainReserve,
-        Field::GrainQuote,
-        Field::GrainSales,
-        Field::ExpectedGrainSales,
-        Field::RoadFreight,
-        Field::CartageMinutes,
-        Field::CartageIncome,
-        Field::CartagePayable,
-        Field::CrewMinutes,
-        Field::MaintenanceWork,
-        Field::ConstructionDaysRemaining,
-        Field::GrainReviewEarnings,
-        Field::GrainReviewMinutes,
-        Field::GrainReviewSales,
-        Field::PrimaryRetailUnfilled,
-        Field::UncappedWage,
-        Field::FinishedToday,
-        Field::DeliveryEscrow,
-        Field::OutboundFreight,
-        Field::MillSteamAccess,
-        Field::BreadShop,
-        Field::StorageSpace,
-        Field::StorageWanted,
-        Field::PremisesRent,
-        Field::ForeignCredit,
-        Field::ForeignOrders,
-        Field::ForeignPrice,
-        Field::PoorRate,
-        Field::PoorRelief,
-        Field::PublicFunds,
-        Field::PublicRevenue,
-        Field::MedicalCare,
-        Field::MedicalOfficers,
-        Field::MedicalMinutes,
-        Field::PublicPay,
-        Field::PublicWages,
-        Field::PublicClaims,
-        Field::BatchesFinished,
-        Field::OpeningMinutes,
-        Field::UnionStanding,
-        Field::Grievance,
-        Field::MarkedWorkers,
-        Field::Dispute,
-        Field::DisputeDays,
-        Field::AgreedWage,
-        Field::EmployerTactic,
-        Field::Workforce,
-        Field::UnionMembers,
-        Field::StrikeFund,
-        Field::Intimidation,
-        Field::Notoriety,
-    ];
-
-    fn snake(field: Field) -> String {
-        format!("{field:?}")
-            .chars()
-            .flat_map(|letter| {
-                letter
-                    .is_uppercase()
-                    .then_some('_')
-                    .into_iter()
-                    .chain(letter.to_lowercase())
-            })
-            .skip(1)
-            .collect()
-    }
-
-    fn place(state: StateLayout, column: ColumnId, keys: [usize; 2]) -> Segment {
-        let start =
-            |layout: TableLayout| layout.span(column).word(1, 0, keys) / <Ticks as Column>::WORDS;
-        match column.table == Firm::NAME {
-            true => Segment::Firms(start(firm_layout(state))),
-            false => Segment::Actors(start(actor_layout(state))),
-        }
-    }
-
-    fn shape(state: StateLayout) -> LedgerShape {
-        LedgerShape {
-            stride: 1,
-            first_firm: 0,
-            ring: state.ring(),
-            fields: state.fields(),
-            firm_tail: firm_tail(state),
-            final_sales: final_sales(state),
-        }
-    }
-
-    fn check(scenario: &Scenario) {
-        let state = scenario.layout();
-        let layout = actor_layout(state);
-        let shape = shape(state);
-        let logical = |column: usize| shape.segment(column);
-        assert_eq!(FIELDS.len() + Good::COUNT, TRANSIT_FIELDS);
-        FIELDS.iter().enumerate().for_each(|(index, &field)| {
-            let good = Good::ALL
-                .into_iter()
-                .position(|good| Field::inventory(good) as usize == index);
-            let name = good.map_or_else(|| snake(field), |_| "inventory".to_string());
-            assert_eq!(field as usize, index);
-            assert_eq!(field_column(field).name, name);
-            assert_eq!(
-                place(state, field_column(field), [good.unwrap_or(0), 0]),
-                logical(index)
-            );
-        });
-        Good::ALL.into_iter().for_each(|good| {
-            let at = good.index();
-            [
-                GoodAccount::Inventory,
-                GoodAccount::Used,
-                GoodAccount::Transit,
-                GoodAccount::Consumption,
-                GoodAccount::HouseholdOutput,
-            ]
-            .into_iter()
-            .for_each(|account| {
-                assert_eq!(
-                    place(state, account_column(account), [at, 0]),
-                    logical(StateColumn::index(account.column(good)))
-                );
-            });
-            (0..state.ring()).for_each(|slot| {
-                assert_eq!(
-                    place(state, actor::shipments::ID, [at, slot]),
-                    logical(state.column(LayoutColumn::Shipment { good, slot }).get())
-                );
-                assert_eq!(
-                    place(state, actor::awaiting_cartage::ID, [at, slot]),
-                    logical(
-                        state
-                            .column(LayoutColumn::Cartage { good, days: slot })
-                            .get()
-                    )
-                );
-            });
-            RetailAccount::ALL.into_iter().for_each(|account| {
-                assert_eq!(
-                    place(state, retail_column(account), [at, 0]),
-                    logical(state.column(LayoutColumn::Retail { account, good }).get())
-                );
-            });
-        });
-        [
-            (RetailHistory::PriorSales, firm::prior_sales::ID),
-            (RetailHistory::PriorUnfilled, firm::prior_unfilled::ID),
-        ]
-        .into_iter()
-        .for_each(|(history, column)| {
-            assert_eq!(
-                place(state, column, [0, 0]),
-                logical(state.fields() - history.offset())
-            );
-        });
-        let rail = layout.span(actor::rail_ledger::ID);
-        (0..rail.outer as usize).for_each(|ledger| {
-            (0..rail.inner as usize).for_each(|block| {
-                let offset = ledger * rail.inner as usize + block;
-                assert_eq!(
-                    place(state, actor::rail_ledger::ID, [ledger, block]),
-                    logical(state.column(LayoutColumn::RailCapacity(offset)).get())
-                );
-            });
-        });
-        let brokerage = firm_layout(state).span(firm::brokerage::ID);
-        CommercialAccount::ALL
-            .into_iter()
-            .take(brokerage.outer as usize)
-            .enumerate()
-            .for_each(|(at, account)| {
-                assert_eq!(
-                    place(state, firm::brokerage::ID, [at, 0]),
-                    logical(state.column(LayoutColumn::Commercial(account)).get())
-                );
-            });
-        assert_eq!(
-            layout.row_words() + firm_layout(state).row_words(),
-            state.fields() * <Ticks as Column>::WORDS
-        );
-    }
-
-    #[test]
-    fn the_tables_place_every_logical_column_where_the_shape_expects() -> Result<()> {
-        check(&Scenario::for_people(
-            2000,
-            CohortSizes::default(),
-            Economy::Industrial,
-            42,
-            Experiment::Baseline,
-        )?);
-        [
-            "railway",
-            "institutions",
-            "property",
-            "baseline",
-            "industrial",
-        ]
-        .into_iter()
-        .try_for_each(|name| {
-            let path = format!("{}/../../scenarios/{name}.json", env!("CARGO_MANIFEST_DIR"));
-            let config: ScenarioConfig = serde_json::from_slice(&std::fs::read(path)?)?;
-            check(&Scenario::new(config)?);
-            Ok(())
-        })
-    }
-}
+mod tests;

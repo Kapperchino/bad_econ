@@ -15,9 +15,10 @@ pub(crate) mod tests {
     #[test]
     fn empty_ring_tracking_preserves_new_bookings_and_dense_audits_on_gpu() -> Result<()> {
         use crate::Simulation;
-        use bad_econ_core::world::Version;
+        use bad_econ_core::{table::TableName, world::Version};
         use bad_econ_domain::{FirmSeed, HouseholdSeed, PerGood, Population, Technique};
         use bad_econ_economy::accounting::audit::RingValidation;
+        use bad_econ_world::tables::Actor as ActorTable;
 
         let device = bad_econ_compute::testing::device(64)?;
         let mut config = Scenario::baseline(29, 42, Experiment::Transport)?
@@ -55,7 +56,7 @@ pub(crate) mod tests {
         });
         let scenario = Scenario::new(config)?;
         let mut simulation = Simulation::new(scenario, device.clone())?;
-        assert_eq!(simulation.world.config().state_stride % 32, 0);
+        assert_eq!(simulation.world.table(ActorTable::NAME).stride % 32, 0);
         assert_eq!(simulation.snapshot.transit, PerGood::default());
         simulation.world.track_rings();
         simulation.advance()?;
@@ -76,10 +77,11 @@ pub(crate) mod tests {
 
     #[test]
     fn grown_portfolios_keep_firm_rows_on_gpu() -> Result<()> {
-        use bad_econ_core::world::Version;
+        use bad_econ_core::world::{Growth, Version};
         use bad_econ_domain::commerce::PORTFOLIO_WORDS;
         use bad_econ_world::{
             commerce::portfolios,
+            tables::{Contact, Portfolio},
             world::{Opening, World},
         };
         let device = bad_econ_compute::testing::device(64)?;
@@ -95,20 +97,26 @@ pub(crate) mod tests {
         let opening = Opening {
             config: Configured::new(&device, &scenario, &state, &bad_econ_routing::Transports),
             scenario,
+            capacity: state.actors.len(),
             state,
             balances: Vec::new(),
         };
         let mut world = World::new(&device, opening)?;
         world.save()?;
         [3, 70].into_iter().try_for_each(|entries| {
-            world.grow(portfolios::growth(firms + entries));
+            let rows = portfolios::Rows::of(firms + entries);
+            let growth = [
+                Growth::to::<Portfolio>(rows.accounts),
+                Growth::to::<Contact>(rows.contacts),
+            ];
+            world.grow(growth);
             let mut grown = history.clone();
             grown.resize((firms + entries) * PORTFOLIO_WORDS, 0);
             assert_eq!(portfolios::history(&world, Version::Live)?, grown);
             assert_eq!(portfolios::history(&world, Version::Audited)?, history);
             world.rewind()?;
             assert_eq!(portfolios::history(&world, Version::Live)?, history);
-            world.grow(portfolios::growth(firms + entries));
+            world.grow(growth);
             world.save()?;
             history.clone_from(&grown);
             world.rewind()?;

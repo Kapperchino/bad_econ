@@ -1,12 +1,12 @@
 use super::*;
 use bad_econ_core::{
     system::Group,
-    table::{Reads, Ref, Traced, Unique},
+    table::{Reads, Ref, Unique},
 };
 use bad_econ_domain::commerce::{PORTFOLIO_SLOTS, RELATIONSHIPS_PER_GOOD};
 use bad_econ_world::{
     commerce::portfolios::contact_of,
-    tables::{Contact, Contacts, contact},
+    tables::{Contact, ContactView, Contacts, contact},
 };
 
 pub trait ReadsContacts:
@@ -99,8 +99,7 @@ impl Entry {
         self.weight = next.weight;
     }
 
-    fn load<A: ReadsContacts>(contacts: &Contacts<A>, at: Ref<Contact>) -> Entry {
-        let contact = contacts.at(at);
+    fn of<A: ReadsContacts>(contact: &ContactView<A>) -> Entry {
         Entry {
             key: contact.key(),
             peer: contact.peer(),
@@ -108,6 +107,10 @@ impl Entry {
             volume: contact.volume(),
             weight: contact.weight(),
         }
+    }
+
+    fn live(contacts: &Contacts, at: Ref<Contact>) -> Entry {
+        Entry::of(&contacts.live(at))
     }
 
     fn store(&self, contacts: &Contacts, at: Ref<Contact>) {
@@ -189,7 +192,7 @@ pub(super) fn knows_supplier<A: ReadsContacts>(
     for slot in 0..comptime!(PORTFOLIO_SLOTS as u32) {
         let at = contact_of(config, buyer, slot);
         if contacts.at(at).key() == good {
-            let contact = Entry::load::<A>(contacts, at);
+            let contact = Entry::of::<A>(&contacts.at(at));
             known =
                 known || (contact.peer == seller && contact.current(config, buyer, parameters.day));
         }
@@ -251,7 +254,7 @@ impl AddressBook {
         AddressBook {
             buyer,
             day,
-            first: Entry::load::<Traced>(contacts, contact_of(config, buyer, group.lane())),
+            first: Entry::live(contacts, contact_of(config, buyer, group.lane())),
             group: group.clone(),
         }
     }
@@ -263,7 +266,7 @@ impl AddressBook {
     fn contact(&self, config: &EconomyConfig, contacts: &Contacts, at: u32) -> Entry {
         let mut contact = self.first.clone();
         if at > 0 {
-            contact.hold(&Entry::load::<Traced>(
+            contact.hold(&Entry::live(
                 contacts,
                 contact_of(config, self.buyer, self.slot(at)),
             ));

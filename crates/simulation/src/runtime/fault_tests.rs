@@ -14,7 +14,7 @@ use bad_econ_core::{
 };
 use bad_econ_demography::tables::Resident;
 use bad_econ_domain::{
-    CohortSizes, Economy, Experiment, Field, ObservationSnapshot, PerMille, Phase, Scenario, State,
+    CohortSizes, Economy, Experiment, ObservationSnapshot, PerMille, Phase, Scenario, State,
     finance::{BankIdentity, BankSeed, FinanceConfig},
 };
 use bad_econ_economy::{
@@ -26,10 +26,10 @@ use bad_econ_enterprise::{
     management::{OwnedFirm, Owner},
 };
 use bad_econ_world::{
-    host::{Books, InvalidCoordinate},
+    host::InvalidCoordinate,
     tables::{
-        Actor, Broker, Carter, Contact, Dealer, Firm, GoodPrice, GrainFarm, Landlord, LaterActor,
-        MarketTerm, Nation, Portfolio, Profile, Region, Residence, Tenant,
+        Actor, ActorRow, Broker, Carter, Contact, Dealer, Firm, GoodPrice, GrainFarm, Landlord,
+        LaterActor, MarketTerm, Nation, Portfolio, Profile, Region, Residence, Tenant,
     },
 };
 use std::{
@@ -46,10 +46,10 @@ fn raise_alarm(nation: RowId, mut faults: Faults) {
 }
 
 #[system(over = Actor)]
-fn spoil_books(actor: RowId, mut books: Books) {
-    let mut ledger = Ledger::new(&books.words, &books.config);
-    ledger.set(Field::Cash, actor.row, ticks(actor.row, 7));
-    ledger.set(Field::Wage, actor.row, ticks(3, actor.row));
+fn spoil_books(mut row: ActorRow) {
+    let actor = row.id().row();
+    row.set_cash(ticks(actor, 7));
+    row.set_wage(ticks(3, actor));
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -137,7 +137,7 @@ struct Boundary {
     audited: State,
     snapshot: ObservationSnapshot,
     next_phase: Phase,
-    stride: u32,
+    stride: usize,
     rental_businesses: u32,
     brokers: Vec<u32>,
     rows: BTreeMap<&'static str, usize>,
@@ -180,7 +180,7 @@ impl Boundary {
         Ok(Self {
             snapshot: simulation.snapshot.clone(),
             next_phase: world.clock.next_phase,
-            stride: config.state_stride,
+            stride: world.table(Actor::NAME).stride,
             rental_businesses: config.rental_businesses,
             brokers: config.broker_directory.actors.to_vec(),
             rows: world

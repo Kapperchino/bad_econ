@@ -2,27 +2,24 @@ use super::{DemographyParameters, LIVING, cohorts::CohortWorkforce, tables::*};
 use anyhow::{Context, Result};
 use bad_econ_compute::storage::{
     codes::{assigned_row, code_word},
+    layout::LOW_WORD,
     rows::tick_layout,
     words::*,
 };
 use bad_econ_core::{
     system,
-    system::RowId,
+    table::{At, Ref},
     tally::{Fill, Sheet},
 };
 use bad_econ_domain::{
-    Field,
     demography::{DeathCause, Occupation, PopulationObservation},
     enterprise::EnterpriseState,
     ledger::TickLayout,
 };
 use bad_econ_world::{
-    configuration::HouseholdMembers,
-    field::LedgerField,
-    host::Books,
+    configuration::{EconomyConfig, HouseholdMembers},
     kinds::{Trading, TradingExpand},
-    state::Ledger,
-    tables::Actor,
+    tables::{Actor, ActorRow, Actors, CohortMetrics},
 };
 use cubecl::prelude::*;
 
@@ -63,28 +60,32 @@ fn fill_occupation(census: &mut Fill<Census>, #[comptime] occupation: Occupation
 
 #[system(over = Actor)]
 pub(super) fn count_cohorts(
-    id: RowId,
-    books: Books,
+    row: ActorRow,
+    actors: Actors,
     parameters: DemographyParameters,
     mut census: Fill<Census>,
 ) {
-    let row = id.row;
-    let ledger = Ledger::new(&books.words, &books.config);
-    let living = ledger.number(Field::LivingMembers, row);
-    let workforce = CohortWorkforce::of(&ledger, row, &parameters).total();
-    let investment = ledger.number(Field::InvestmentFirm, row);
-    let officers = min(workforce, ledger.number(Field::MedicalOfficers, row));
+    let household = row.view();
+    let living = household.living_members().extract(LOW_WORD);
+    let workforce = CohortWorkforce::of(&household, &parameters).total();
+    let investment = household.investment_firm().extract(LOW_WORD);
+    let officers = min(workforce, household.medical_officers().extract(LOW_WORD));
     let adults = workforce - officers;
     let owner = u32::cast_from(
         adults > 0
             && investment > 0
-            && ledger
-                .code::<EnterpriseState>(assigned_row(investment))
+            && actors
+                .at(Ref::<Actor>::new(assigned_row(investment)))
+                .code::<EnterpriseState>()
                 .before(EnterpriseState::Closed),
     );
-    let farmers = select(ledger.number(Field::LandPlots, row) > 0, adults - owner, 0);
+    let farmers = select(
+        household.land_plots().extract(LOW_WORD) > 0,
+        adults - owner,
+        0,
+    );
     let paid = min(
-        ledger.number(Field::Employed, row),
+        household.employed().extract(LOW_WORD),
         adults - owner - farmers,
     );
     let dependents = living - workforce;
@@ -95,23 +96,20 @@ pub(super) fn count_cohorts(
         u64::cast_from(dependents),
     );
     for metric in 0..comptime!(DeathCause::ALL.len() as u32 + 1) {
-        let recorded = ledger.value_at(
-            LedgerField::member(ledger.config, Field::CohortBirths, metric),
-            row,
-        );
+        let recorded = household.cohort_metrics(At::<CohortMetrics>::new(metric));
         census.fill(CensusLayout::BIRTHS + metric, recorded);
     }
-    let work = u64::cast_from(ledger.number(Field::Hours, row))
-        + u64::cast_from(ledger.number(Field::MedicalMinutes, row))
+    let work = u64::cast_from(household.hours().extract(LOW_WORD))
+        + u64::cast_from(household.medical_minutes().extract(LOW_WORD))
         + u64::cast_from(select(
-            ledger.number(Field::HouseholdBudget, row) > 0,
-            ledger.number(Field::CartageMinutes, row),
+            household.household_budget().extract(LOW_WORD) > 0,
+            household.cartage_minutes().extract(LOW_WORD),
             0,
         ))
-        + u64::cast_from(ledger.number(Field::HomeMinutes, row));
+        + u64::cast_from(household.home_minutes().extract(LOW_WORD));
     fill(&mut census, CensusLayout::WORK_MINUTES, work);
-    let famine = ledger.number(Field::CohortFamineExposure, row);
-    let cold = ledger.number(Field::CohortColdExposure, row);
+    let famine = household.cohort_famine_exposure().extract(LOW_WORD);
+    let cold = household.cohort_cold_exposure().extract(LOW_WORD);
     fill(
         &mut census,
         CensusLayout::FAMINE_EXPOSURE,
@@ -136,20 +134,21 @@ pub(super) fn count_cohorts(
 
 #[cube]
 fn occupation(
+    config: &EconomyConfig,
+    actors: &Actors,
     resident: &ResidentRow,
-    ledger: &Ledger<'_>,
     parameters: &DemographyParameters,
 ) -> u32 {
-    let household = resident.household().row();
-    let selected = ledger.number(Field::Worker, household) == resident.id().row();
-    let firm = ledger.number(Field::InvestmentFirm, household);
+    let household = actors.at(resident.household());
+    let selected = household.worker().extract(LOW_WORD) == resident.id().row();
+    let firm = household.investment_firm().extract(LOW_WORD);
     let owner = firm > 0
-        && ledger
-            .code::<EnterpriseState>(assigned_row(firm))
+        && actors
+            .at(Ref::<Actor>::new(assigned_row(firm)))
+            .code::<EnterpriseState>()
             .before(EnterpriseState::Closed);
-    let farmer = ledger.number(Field::LandPlots, household) > 0;
-    let participant =
-        selected || comptime!(ledger.config.household_members == HouseholdMembers::Multiple);
+    let farmer = household.land_plots().extract(LOW_WORD) > 0;
+    let participant = selected || comptime!(config.household_members == HouseholdMembers::Multiple);
     let mut category = select(
         participant,
         code_word::<Occupation>(Occupation::Unemployed),
@@ -171,7 +170,7 @@ fn occupation(
         category,
     );
     category = select(
-        selected && ledger.number(Field::MedicalOfficers, household) > 0,
+        selected && household.medical_officers().extract(LOW_WORD) > 0,
         code_word::<Occupation>(Occupation::MedicalOfficer),
         category,
     );
@@ -185,16 +184,16 @@ fn occupation(
 #[system(over = Resident)]
 pub(super) fn count_residents(
     resident: ResidentRow,
-    books: Books,
+    config: EconomyConfig,
+    actors: Actors,
     parameters: DemographyParameters,
     mut census: Fill<Census>,
 ) {
     let one = ticks(1, 0);
     let cause = resident.cause();
     if cause == LIVING {
-        let ledger = Ledger::new(&books.words, &books.config);
         let dependent = parameters.is_dependent(resident.age());
-        let category = occupation(&resident, &ledger, &parameters);
+        let category = occupation(&config, &actors, &resident, &parameters);
         census.fill(CensusLayout::LIVING, one);
         census.fill(
             CensusLayout::DEPENDENTS,

@@ -1,8 +1,12 @@
+use crate::table::snake;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    Attribute, Expr, Field, GenericArgument, Ident, Path, PathArguments, Result, Type, TypePath,
-    parse_quote, spanned::Spanned,
+    Attribute, Expr, Field, GenericArgument, Ident, LitInt, Path, PathArguments, Result, Token,
+    Type, TypePath, Visibility,
+    parse::{Parse, ParseStream},
+    parse_quote,
+    spanned::Spanned,
 };
 
 pub enum Keys {
@@ -11,6 +15,7 @@ pub enum Keys {
     Two(Type, Type),
 }
 
+#[derive(Clone, Copy)]
 pub enum Arithmetic {
     Checked,
     Wide,
@@ -40,6 +45,21 @@ pub struct ColumnField {
     pub opening: Opening,
     pub identity: Identity,
     pub sight: Option<Expr>,
+    pub runs: Vec<RunMark>,
+}
+
+pub struct RunMark {
+    pub name: Ident,
+    count: usize,
+}
+
+impl Parse for RunMark {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let name = input.parse()?;
+        input.parse::<Token![,]>()?;
+        let count = input.parse::<LitInt>()?.base10_parse()?;
+        Ok(Self { name, count })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -182,7 +202,14 @@ impl ColumnField {
             )),
         }?;
         let sight = attribute::<Expr>(&field.attrs, "sight")?;
+        let runs = field
+            .attrs
+            .iter()
+            .filter(|attribute| attribute.path().is_ident("run"))
+            .map(|attribute| attribute.parse_args::<RunMark>())
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
+            runs,
             sight,
             identity,
             name,
@@ -194,6 +221,14 @@ impl ColumnField {
             arithmetic,
             opening,
         })
+    }
+
+    fn runs_along(&self, first: &Self) -> bool {
+        let value = &self.value;
+        let leading = &first.value;
+        matches!(self.keys, Keys::Single)
+            && self.identity == Identity::None
+            && quote!(#value).to_string() == quote!(#leading).to_string()
     }
 
     fn key_parameters(&self) -> TokenStream {
@@ -489,6 +524,146 @@ impl ColumnField {
             ) {
                 self.cells.set::<#marker>(row, #keys, value);
             }
+        }
+    }
+}
+
+pub struct RunField {
+    key: Ident,
+    value: Type,
+    arithmetic: Arithmetic,
+    columns: Vec<Ident>,
+}
+
+impl RunField {
+    pub fn all(columns: &[ColumnField]) -> Result<Vec<Self>> {
+        columns
+            .iter()
+            .enumerate()
+            .flat_map(|(at, column)| {
+                column
+                    .runs
+                    .iter()
+                    .map(move |mark| Self::new(&columns[at..], mark))
+            })
+            .collect()
+    }
+
+    fn new(columns: &[ColumnField], mark: &RunMark) -> Result<Self> {
+        let first = &columns[0];
+        let block = columns
+            .get(..mark.count)
+            .filter(|block| !block.is_empty())
+            .filter(|block| block.iter().all(|column| column.runs_along(first)))
+            .ok_or_else(|| {
+                syn::Error::new(
+                    mark.name.span(),
+                    format!(
+                        "a run of {} needs that many single columns of one type side by side",
+                        mark.count
+                    ),
+                )
+            })?;
+        Ok(Self {
+            key: mark.name.clone(),
+            value: first.value.clone(),
+            arithmetic: first.arithmetic,
+            columns: block.iter().map(|column| column.name.clone()).collect(),
+        })
+    }
+
+    fn markers(&self, module: &Ident) -> Vec<TokenStream> {
+        self.columns
+            .iter()
+            .map(|column| quote!(#module::#column))
+            .collect()
+    }
+
+    pub fn declaration(&self, visibility: &Visibility, module: &Ident) -> TokenStream {
+        let key = &self.key;
+        let label = key.to_string();
+        let count = self.columns.len() as u32;
+        let markers = self.markers(module);
+        quote! {
+            #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+            #visibility struct #key;
+
+            impl ::bad_econ_core::table::Key for #key {
+                const COUNT: ::bad_econ_core::table::KeyCount =
+                    ::bad_econ_core::table::KeyCount::Fixed(#count);
+            }
+
+            impl #key {
+                pub const RUN: ::bad_econ_core::table::Run = ::bad_econ_core::table::Run {
+                    name: #label,
+                    columns: &[#(<#markers as ::bad_econ_core::table::ColumnMarker>::ID),*],
+                };
+            }
+        }
+    }
+
+    pub fn schema(&self) -> TokenStream {
+        let key = &self.key;
+        quote!(#key::RUN)
+    }
+
+    pub fn getter(&self, module: &Ident) -> TokenStream {
+        let key = &self.key;
+        let value = &self.value;
+        let name = snake(key);
+        let markers = self.markers(module);
+        quote! {
+            pub fn #name(&self, key: ::bad_econ_core::table::At<#key>) -> #value
+            where
+                #(A: ::bad_econ_core::table::Reads<#markers>,)*
+            {
+                self.cells.run_get::<#value>(comptime!(#key::RUN), key.index())
+            }
+        }
+    }
+
+    pub fn setters(&self, module: &Ident) -> TokenStream {
+        let key = &self.key;
+        let value = &self.value;
+        let name = snake(key);
+        let setter = format_ident!("set_{name}");
+        let adder = format_ident!("add_{name}");
+        let markers = self.markers(module);
+        let bounds = quote!(#(A: ::bad_econ_core::table::Writes<#markers>,)*);
+        let added = |amount: TokenStream| {
+            quote! {
+                pub fn #adder(&mut self, key: ::bad_econ_core::table::At<#key>, amount: #value)
+                where
+                    #bounds
+                {
+                    self.cells.run_add(comptime!(#key::RUN), key.index(), #amount);
+                }
+            }
+        };
+        let adds = match self.arithmetic {
+            Arithmetic::None => quote!(),
+            Arithmetic::Checked => added(quote!(amount)),
+            Arithmetic::Wide => added(quote!(::bad_econ_core::table::narrowed(amount))),
+            Arithmetic::Plain => quote! {
+                pub fn #adder(&mut self, key: ::bad_econ_core::table::At<#key>, amount: #value)
+                where
+                    #bounds
+                {
+                    let held = self.cells.run_get::<#value>(comptime!(#key::RUN), key.index());
+                    self.cells
+                        .run_set::<#value>(comptime!(#key::RUN), key.index(), held + amount);
+                }
+            },
+        };
+        quote! {
+            pub fn #setter(&mut self, key: ::bad_econ_core::table::At<#key>, value: #value)
+            where
+                #bounds
+            {
+                self.cells.run_set::<#value>(comptime!(#key::RUN), key.index(), value);
+            }
+
+            #adds
         }
     }
 }

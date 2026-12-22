@@ -1,20 +1,19 @@
 use super::{
-    earner::{Earner, income_tax},
+    earner::{income_tax, private_wages},
     medicine::{care_needed, practice_day},
     treasury::rateable,
 };
 use crate::{households::daily_capacity, *};
 use bad_econ_core::{
     system,
-    system::RowId,
     tally::{Columns, Fill, Sheet},
 };
 use bad_econ_domain::codes::word_codes;
 use bad_econ_world::{
-    host::{Books, Control},
+    host::Control,
     legislation::wage_floor,
     policy::MAXIMUM_WAGE,
-    tables::Actor,
+    tables::{Actor, ActorRow},
 };
 
 word_codes! {
@@ -38,39 +37,43 @@ impl Sheet for Parish {
 }
 
 #[system(over = Actor)]
-pub fn survey_parish(id: RowId, books: Books, mut control: Control, mut returns: Fill<Parish>) {
-    let row = id.row;
-    let config = &books.config;
-    let ledger = Ledger::new(&books.words, config);
+pub fn survey_parish(
+    row: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    mut control: Control,
+    mut returns: Fill<Parish>,
+) {
+    let resident = row.view();
     let control = &mut control.words;
-    let wages = Earner { household: row }.private_wages(&ledger);
-    let capacity = daily_capacity(config, ledger.number(Field::Fatigue, row));
+    let wages = private_wages(&resident);
+    let capacity = daily_capacity(&config, resident.fatigue().extract(LOW_WORD));
     let duty = times32(
-        ledger.number(Field::MedicalOfficers, row),
-        practice_day(config, capacity),
+        resident.medical_officers().extract(LOW_WORD),
+        practice_day(&config, capacity),
     );
-    let means = rateable(&ledger, control, row);
-    returns.fill(column(Return::Patients), care_needed(&ledger, control, row));
+    let means = rateable(&config, &resident, control);
+    returns.fill(
+        column(Return::Patients),
+        care_needed(&config, &resident, control),
+    );
     returns.fill(column(Return::Duty), duty);
     returns.fill(column(Return::Wages), wages);
-    returns.fill(column(Return::Hours), ledger.value(Field::Hours, row));
+    returns.fill(column(Return::Hours), resident.hours());
     returns.fill(
         column(Return::Receipts),
-        income_tax(&ledger, control, wages),
+        income_tax(&config, wages, control),
     );
-    returns.fill(column(Return::Funds), ledger.value(Field::PublicFunds, row));
+    returns.fill(column(Return::Funds), resident.public_funds());
     returns.fill(
         column(Return::Means),
         select(
-            books.profiles.at(Ref::new(row)).kind().is_household(),
+            profiles.at(Ref::beside(row.id())).kind().is_household(),
             zero(),
             means,
         ),
     );
-    returns.fill(
-        column(Return::Claims),
-        ledger.value(Field::PublicClaims, row),
-    );
+    returns.fill(column(Return::Claims), resident.public_claims());
 }
 
 #[cube]

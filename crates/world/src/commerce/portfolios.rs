@@ -6,7 +6,7 @@ use anyhow::Result;
 use bad_econ_compute::Device;
 use bad_econ_core::{
     table::{ColumnId, ColumnMarker, Mirror, Ref, Table},
-    world::{Growth, TableStore, Version, World as CoreWorld},
+    world::{TableStore, Version, World as CoreWorld},
 };
 use bad_econ_domain::commerce::*;
 use cubecl::prelude::*;
@@ -127,15 +127,6 @@ pub fn accounts(device: &Device, firms: usize, history: &[u32]) -> [TableStore; 
     [
         SavedTable::Accounts.load::<Portfolio>(device, firms, history),
         SavedTable::Contacts.load::<Contact>(device, firms, history),
-    ]
-}
-
-#[cfg(any(test, feature = "testing"))]
-pub fn growth(firms: usize) -> [Growth; 2] {
-    let rows = Rows::of(firms);
-    [
-        Growth::to::<Portfolio>(rows.accounts),
-        Growth::to::<Contact>(rows.contacts),
     ]
 }
 

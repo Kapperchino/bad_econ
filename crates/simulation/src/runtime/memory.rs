@@ -1,7 +1,7 @@
 use bad_econ_core::table::Table;
 use bad_econ_domain::{DemographicRecords, Scenario, commerce, enterprise, finance, research};
 use bad_econ_economy::configuration::Configuration;
-use bad_econ_economy::shape::LedgerShape;
+use bad_econ_economy::ledger::ledger_ticks;
 use bad_econ_economy::towns::TownIndex;
 use bad_econ_economy::transport::TransportRuntime;
 use bad_econ_routing::Modes;
@@ -66,7 +66,7 @@ impl<'a> MemoryEstimate<'a> {
     }
 
     fn state_cells(&self) -> usize {
-        LedgerShape::of(self.scenario, self.scenario.actors()).cells()
+        ledger_ticks(self.scenario, self.scenario.actors())
             + self
                 .scenario
                 .config()
@@ -108,7 +108,7 @@ mod tests {
     use bad_econ_compute::testing::device;
     use bad_econ_core::table::TableName;
     use bad_econ_domain::{CohortSizes, Economy, Experiment, Scenario};
-    use bad_econ_world::tables::{Broker, MarketTerm, PricePoint};
+    use bad_econ_world::tables::{Actor, Broker, Firm, MarketTerm, PricePoint};
 
     fn industrial_simulation() -> Result<Simulation> {
         let scenario = Scenario::for_people(
@@ -126,7 +126,11 @@ mod tests {
         let simulation = industrial_simulation()?;
         assert_eq!(
             super::MemoryEstimate::of(simulation.scenario()).state_cells(),
-            simulation.world.config().shape().cells()
+            [Actor::NAME, Firm::NAME]
+                .map(|name| simulation.world.table(name).words())
+                .iter()
+                .sum::<usize>()
+                / 2
         );
         Ok(())
     }

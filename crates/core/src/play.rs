@@ -4,16 +4,18 @@ use crate::{
     parameters::Parameters,
     schedule::{StageLaunch, StageTiling},
     stream::{FieldMarker, FieldSpan, StreamStore},
-    system::{ConfigId, Echoing, Extent, Lanes, Sharing, System, SystemSpec, Walk},
+    system::{ConfigId, Echoing, Extent, Lanes, Sharing, StreamBindings, System, SystemSpec, Walk},
     table::{LinksTo, TableName},
     tally::{Cue, Passing, Pooled, Sheet, Tally, Totals},
-    world::World,
+    world::{Offer, World},
 };
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
     parallel::group::key_bits,
-    system::{Cast, Chain, Footing, FrameArg, Instance, InstanceArgument, KeyCount},
+    system::{
+        Cast, Chain, Footing, FrameArg, Instance, InstanceArgument, KeyCount, StandIn, Standings,
+    },
 };
 use burn_wgpu::CubeTensor;
 use std::{cell::RefCell, collections::BTreeMap};
@@ -24,6 +26,7 @@ pub struct Play<'a> {
     world: &'a World,
     totals: Totals,
     sources: RefCell<BTreeMap<ConfigId, Source<'a>>>,
+    stand_ins: RefCell<BTreeMap<ConfigId, StandIn>>,
 }
 
 impl<'a> Play<'a> {
@@ -32,6 +35,7 @@ impl<'a> Play<'a> {
             world,
             totals: Totals::default(),
             sources: RefCell::default(),
+            stand_ins: RefCell::default(),
         }
     }
 
@@ -57,6 +61,7 @@ impl<'a> Play<'a> {
             ConfigId::of::<P>(),
             Box::new(move || InstanceArgument::config::<P>(source())),
         );
+        self.stand_ins.borrow_mut().remove(&ConfigId::of::<P>());
         self
     }
 
@@ -66,6 +71,26 @@ impl<'a> Play<'a> {
 
     fn lends(&self, source: ConfigId) -> bool {
         self.sources.borrow().contains_key(&source)
+    }
+
+    fn offer(&self, source: ConfigId) -> Offer {
+        let sources = self.sources.borrow();
+        sources.get(&source).map_or(Offer::Elsewhere, |lent| {
+            Offer::Given(self.stand_in(source, lent))
+        })
+    }
+
+    fn stand_in(&self, source: ConfigId, lent: &Source<'a>) -> StandIn {
+        let held = self.stand_ins.borrow().get(&source).cloned();
+        held.unwrap_or_else(|| {
+            let stand_in = lent().argument.stand_in();
+            self.stand_ins.borrow_mut().insert(source, stand_in.clone());
+            stand_in
+        })
+    }
+
+    fn standings<S: System>(&self, system: &S) -> Standings {
+        self.world.standings(system, &|source| self.offer(source))
     }
 
     fn lends_like(&self, other: &Self, spec: &SystemSpec) -> bool {
@@ -82,7 +107,11 @@ impl<'a> Play<'a> {
     }
 
     pub fn run<S: System>(&self, system: S) -> &Self {
-        let instance = self.world.instance(system);
+        let instance = self
+            .world
+            .instance_offered(system, StreamBindings::default(), &|source| {
+                self.offer(source)
+            });
         let configs = self
             .sourced(&instance.spec)
             .into_iter()
@@ -190,6 +219,8 @@ impl Billing {
 
 struct Scene<'p, 'a> {
     opening: &'p Play<'a>,
+    standings: Standings,
+    cast: Cast,
     instances: Vec<Instance>,
 }
 
@@ -198,21 +229,43 @@ pub struct Plays<'p, 'a> {
 }
 
 impl<'p, 'a> Plays<'p, 'a> {
+    fn standings<S: System>(&self, system: &S) -> Vec<Standings> {
+        self.plays
+            .iter()
+            .map(|play| play.standings(system))
+            .collect()
+    }
+
     pub fn run<S: System>(&self, system: S) -> &Self {
-        match Footing::of(&SystemSpec::shared(&system)) {
-            Footing::OwnBuffers => self.run_apart(system),
+        let standings = self.standings(&system);
+        let footing = standings
+            .iter()
+            .map(|standings| Footing::of(&SystemSpec::under(&system, standings)))
+            .find(|footing| *footing == Footing::World)
+            .unwrap_or(Footing::OwnBuffers);
+        match footing {
+            Footing::OwnBuffers => self.run_apart_under(system, standings),
             Footing::World => self.run_in_turn(system),
         }
     }
 
     pub fn run_apart<S: System>(&self, system: S) -> &Self {
+        let standings = self.standings(&system);
+        self.run_apart_under(system, standings)
+    }
+
+    fn run_apart_under<S: System>(&self, system: S, standings: Vec<Standings>) -> &Self {
         let lent = |source: ConfigId| match self.plays.iter().all(|play| play.lends(source)) {
             true => Ownership::Play,
             false => Ownership::World,
         };
-        let billing = Billing::of(&SystemSpec::shared(&system), lent);
+        let billing = standings
+            .iter()
+            .map(|standings| Billing::of(&SystemSpec::under(&system, standings), lent))
+            .find(|billing| *billing == Billing::InTurn)
+            .unwrap_or(Billing::AtOnce);
         match (billing, self.plays.len()) {
-            (Billing::AtOnce, 2..) => self.run_at_once(system),
+            (Billing::AtOnce, 2..) => self.run_at_once(system, standings),
             _ => self.run_in_turn(system),
         }
     }
@@ -224,8 +277,8 @@ impl<'p, 'a> Plays<'p, 'a> {
         self
     }
 
-    fn run_at_once<S: System>(&self, system: S) -> &Self {
-        let cast = Cast::of(&system);
+    fn run_at_once<S: System>(&self, system: S, standings: Vec<Standings>) -> &Self {
+        let spec = SystemSpec::shared(&system);
         let cues = self
             .plays
             .iter()
@@ -234,34 +287,45 @@ impl<'p, 'a> Plays<'p, 'a> {
                 totals: &play.totals,
             })
             .collect::<Vec<_>>();
-        let passing = Passing::open(&cues, [cast.spec.as_ref()]);
-        self.scenes(&cast, &cues, &passing)
+        let passing = Passing::open(&cues, [spec.as_ref()]);
+        self.scenes(&system, standings, &cues, &passing)
             .into_iter()
             .for_each(|scene| {
                 Chain::on(scene.opening.world)
-                    .rows(system.clone())
+                    .rows_under(system.clone(), &scene.standings)
                     .launch_at_once(scene.instances);
             });
         passing.close();
         self
     }
 
-    fn scenes(&self, cast: &Cast, cues: &[Cue<'_>], passing: &Passing<'_>) -> Vec<Scene<'p, 'a>> {
-        let spec = cast.spec.as_ref();
-        self.plays.iter().zip(cues).enumerate().fold(
+    fn scenes<S: System>(
+        &self,
+        system: &S,
+        standings: Vec<Standings>,
+        cues: &[Cue<'_>],
+        passing: &Passing<'_>,
+    ) -> Vec<Scene<'p, 'a>> {
+        self.plays.iter().zip(cues).zip(standings).enumerate().fold(
             Vec::<Scene<'p, 'a>>::new(),
-            |mut scenes, (at, (play, cue))| {
+            |mut scenes, (at, ((play, cue), standings))| {
+                let cast = Cast::under(system, &standings);
+                let spec = cast.spec.as_ref();
                 let instance = Instance::counting([cue.items(spec)])
                     .holding(play.sourced(spec))
                     .holding(passing.arguments(at, [spec]));
                 let staged = |scene: &&mut Scene<'p, 'a>| {
                     let opening = scene.opening;
-                    opening.lends_like(play, spec) && opening.world.shares_stage(cue.world, cast)
+                    scene.cast.key == cast.key
+                        && opening.lends_like(play, spec)
+                        && opening.world.shares_stage(cue.world, &cast)
                 };
                 match scenes.iter_mut().find(staged) {
                     Some(scene) => scene.instances.push(instance),
                     None => scenes.push(Scene {
                         opening: play,
+                        standings,
+                        cast,
                         instances: vec![instance],
                     }),
                 }
@@ -302,7 +366,10 @@ mod tests {
     use crate::{
         list::{List, Listed, Listing, Packed},
         operator::harvest,
-        parameters, record,
+        parameters,
+        parameters::Parameters,
+        record,
+        schedule::{CompiledSchedule, Schedule},
         stream::Counts,
         system,
         system::{RowId, System},
@@ -316,7 +383,7 @@ mod tests {
         Device,
         gpu::profiling::Metering,
         storage::{layout::decode, words::ticks},
-        system::{AccessScope, Footing},
+        system::{AccessScope, ConfigId, Footing, Reach, SystemSpec, Touch, Tracing},
         testing::device,
     };
     use cubecl::prelude::*;
@@ -723,5 +790,186 @@ mod tests {
         assert_eq!(serve.spec().scope, AccessScope::Everything);
         assert_eq!(weigh.spec().scope, AccessScope::Reads);
         assert_eq!(Footing::of(&weigh.spec()), Footing::OwnBuffers);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Hand {
+        Left,
+        Right,
+    }
+
+    #[table]
+    pub struct Glove {
+        left: u32,
+        right: u32,
+    }
+
+    #[parameters]
+    struct Fitting {
+        #[cube(comptime)]
+        hand: Hand,
+        size: u32,
+    }
+
+    #[system(over = Glove)]
+    fn fit(mut glove: GloveRow, fitting: Fitting) {
+        let row = glove.id().row();
+        match comptime!(fitting.hand) {
+            Hand::Left => glove.set_left(row + fitting.size),
+            Hand::Right => glove.set_right(row * fitting.size),
+        }
+    }
+
+    const GLOVES: usize = 300;
+
+    fn fitting(hand: Hand) -> Fitting {
+        Fitting {
+            hand,
+            size: match hand {
+                Hand::Left => 3,
+                Hand::Right => 5,
+            },
+        }
+    }
+
+    fn gloves(device: &Device) -> World {
+        World::holding(device, [TableStore::cleared::<Glove>(device, GLOVES)])
+    }
+
+    fn written(world: &World, hand: Hand) -> Vec<Touch> {
+        let play = Play::new(world).tune(fitting(hand));
+        SystemSpec::under(&fit, &play.standings(&fit))
+            .writes
+            .clone()
+    }
+
+    fn fitted(world: &World) -> Result<Vec<(u32, u32)>> {
+        let gloves = GloveMirror::from(world.table(Glove::NAME).download(&world.device)?);
+        Ok((0..GLOVES)
+            .map(|row| (gloves.left(row), gloves.right(row)))
+            .collect())
+    }
+
+    fn worn(hands: &[Hand]) -> Vec<(u32, u32)> {
+        (0..GLOVES as u32)
+            .map(|row| {
+                let left = hands.contains(&Hand::Left).then_some(row + 3);
+                let right = hands.contains(&Hand::Right).then_some(row * 5);
+                (left.unwrap_or(0), right.unwrap_or(0))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_rule_is_traced_apart_under_each_comptime_input_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let traced = gloves(&device);
+        let touched = |name| Touch {
+            column: crate::table::ColumnId {
+                table: Glove::NAME,
+                name,
+            },
+            reach: Reach::Own,
+        };
+        assert_eq!(written(&traced, Hand::Left), [touched("left")]);
+        assert_eq!(written(&traced, Hand::Right), [touched("right")]);
+        Play::new(&traced).tune(fitting(Hand::Right)).run(fit);
+        assert_eq!(fitted(&traced)?, worn(&[Hand::Right]));
+        Play::new(&traced).tune(fitting(Hand::Left)).run(fit);
+        assert_eq!(fitted(&traced)?, worn(&[Hand::Left, Hand::Right]));
+        let together = gloves(&device);
+        let plays = [Hand::Left, Hand::Right].map(|hand| Play::new(&together).tune(fitting(hand)));
+        device.meter.start(Metering::Launches);
+        Play::together(&plays).run_apart(fit);
+        assert_eq!(device.meter.costs()["fit"].launches, 2);
+        assert_eq!(fitted(&together)?, worn(&[Hand::Left, Hand::Right]));
+        let spec = SystemSpec::shared(&fit);
+        assert_eq!(
+            spec.tracing,
+            Tracing::Awaiting(vec![ConfigId::of::<Fitting>()])
+        );
+        assert_eq!(spec.scope, AccessScope::Everything);
+        Ok(())
+    }
+
+    #[test]
+    fn a_comptime_input_supplied_again_is_traced_again_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let mut world = gloves(&device);
+        let touched = |name| {
+            vec![Touch {
+                column: crate::table::ColumnId {
+                    table: Glove::NAME,
+                    name,
+                },
+                reach: Reach::Own,
+            }]
+        };
+        let writes = |play: &Play<'_>| {
+            SystemSpec::under(&fit, &play.standings(&fit))
+                .writes
+                .clone()
+        };
+        let play = Play::new(&world).tune(fitting(Hand::Left));
+        assert_eq!(writes(&play), touched("left"));
+        assert_eq!(writes(&play), touched("left"));
+        play.lend::<Fitting>(|| Parameters::launch(fitting(Hand::Right)));
+        assert_eq!(writes(&play), touched("right"));
+        drop(play);
+        world.tune(fitting(Hand::Left));
+        assert_eq!(writes(&Play::new(&world)), touched("left"));
+        world.tune(fitting(Hand::Right));
+        assert_eq!(writes(&Play::new(&world)), touched("right"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_schedule_refuses_a_comptime_input_changed_after_it_was_traced_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let mut world = gloves(&device);
+        world.tune(fitting(Hand::Left));
+        let mut schedule = Schedule::<World>::default();
+        schedule.stage("fit", fit);
+        let compiled = schedule.compile(&world)?;
+        compiled.run(&mut world)?;
+        assert_eq!(fitted(&world)?, worn(&[Hand::Left]));
+        world.tune(fitting(Hand::Right));
+        let refused = compiled.run(&mut world).unwrap_err().to_string();
+        assert!(
+            refused.starts_with("fit was traced under other comptime inputs"),
+            "{refused}"
+        );
+        assert_eq!(fitted(&world)?, worn(&[Hand::Left]));
+        Ok(())
+    }
+
+    #[system(over = Glove)]
+    fn polish(mut glove: GloveRow) {
+        let row = glove.id().row();
+        glove.set_right(row * 7);
+    }
+
+    fn fitted_and_polished(device: &Device) -> Result<(World, CompiledSchedule)> {
+        let mut world = gloves(device);
+        world.tune(fitting(Hand::Left));
+        let mut schedule = Schedule::<World>::default();
+        schedule.stage("fit", fit).stage("polish", polish);
+        let compiled = schedule.compile(&world)?;
+        compiled.run(&mut world)?;
+        Ok((world, compiled))
+    }
+
+    #[test]
+    fn traced_rules_that_write_other_columns_share_a_launch_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let (world, compiled) = fitted_and_polished(&device)?;
+        assert_eq!(compiled.groups(), [vec!["fit", "polish"]]);
+        assert_eq!(
+            fitted(&world)?,
+            (0..GLOVES as u32)
+                .map(|row| (row + 3, row * 7))
+                .collect::<Vec<_>>()
+        );
+        Ok(())
     }
 }

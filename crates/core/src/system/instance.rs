@@ -10,14 +10,15 @@ use crate::{
 };
 use bad_econ_compute::{
     storage::tiles::Words,
-    system::{Arguments, Cast, MembersExpand, SystemBody, SystemHandle},
+    system::{Arguments, Cast, MembersExpand, SpecKey, Standings, SystemBody, SystemHandle},
 };
 use cubecl::{frontend::branch::if_expand, prelude::*};
-use std::{any::TypeId, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Scheduled<S> {
     system: S,
+    standings: Standings,
     name: &'static str,
     form: Form,
     extent: Extent,
@@ -108,7 +109,7 @@ impl<S: System> Scheduled<S> {
     }
 
     fn expand_at(&self, scope: &Scope, arguments: &Arguments, place: PlaceExpand) {
-        let spec = SystemSpec::shared(&self.system);
+        let spec = SystemSpec::under(&self.system, &self.standings);
         Unit {
             scope,
             arguments,
@@ -145,7 +146,8 @@ impl<S: System> SystemBody for Scheduled<S> {
 
 #[derive(Clone, Debug)]
 pub struct SystemInstance {
-    pub kind: TypeId,
+    pub key: SpecKey,
+    pub standings: Standings,
     pub spec: Arc<SystemSpec>,
     pub keys: u32,
     pub streams: StreamBindings,
@@ -155,24 +157,26 @@ pub struct SystemInstance {
 impl SystemInstance {
     pub fn cast(&self) -> Cast {
         Cast {
-            kind: self.kind,
+            key: self.key,
             spec: self.spec.clone(),
         }
     }
 
     pub fn new<S: System>(
         system: S,
+        standings: Standings,
         extents: &Extents,
         lane_mode: LaneMode,
         streams: StreamBindings,
     ) -> Self {
-        let spec = SystemSpec::shared(&system);
+        let spec = SystemSpec::under(&system, &standings);
         let keys = match spec.extent {
             Extent::Rows { keys, .. } => extents.count(keys),
             Extent::Records { .. } | Extent::Listed { .. } | Extent::Dispatched => 1,
         };
         let handle = SystemHandle::new(Scheduled {
             system,
+            standings: standings.clone(),
             name: spec.name,
             form: spec.form,
             extent: spec.extent,
@@ -184,7 +188,8 @@ impl SystemInstance {
             streams: streams.clone(),
         });
         Self {
-            kind: TypeId::of::<S>(),
+            key: SpecKey::of::<S>(&standings),
+            standings,
             spec,
             keys,
             streams,

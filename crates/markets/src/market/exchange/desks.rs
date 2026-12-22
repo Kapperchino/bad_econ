@@ -1,8 +1,15 @@
 use super::*;
-use bad_econ_core::{system, table::Unique};
+use crate::market::eligibility::Trader;
+use bad_econ_core::{
+    system,
+    table::{At, Unique},
+};
+use bad_econ_world::{
+    business::HandlingBatch,
+    tables::{Actor, ActorView, Actors, Brokerage, FirmView, Firms},
+};
 use bad_econ_world::{
     commerce::portfolios::portfolio_of,
-    host::Books,
     tables::{Broker, BrokerRow, Portfolio, PortfolioRow, Portfolios},
     world::World,
 };
@@ -11,19 +18,15 @@ const DESK_MINUTES: u64 = 15;
 const PRESSURE_SCALE: u32 = 1000;
 
 #[cube]
-pub fn capacity(ledger: &Ledger<'_>, firm: u32) -> Ticks {
-    let mut available = positive(
-        ledger.value(Field::RetailOpen, firm),
-        ledger.value(Field::Sales, firm),
-    );
+pub fn capacity(config: &EconomyConfig, firm: &ActorView, retail: &FirmView) -> Ticks {
+    let mut available = positive(firm.retail_open(), firm.sales());
     if comptime!(matches!(
-        ledger.config.commercial_networks,
+        config.commercial_networks,
         CommercialNetworks::Enabled
     )) {
-        let units = ledger.value_at(
-            LedgerField::commercial(ledger.config, comptime!(CommercialAccount::BrokerageUnits)),
-            firm,
-        );
+        let units = retail.brokerage(At::<Brokerage>::new(comptime!(
+            CommercialAccount::BrokerageUnits as u32
+        )));
         available = positive(available, units);
     }
     available
@@ -39,12 +42,16 @@ pub struct BrokerLabor {
 
 #[cube]
 impl BrokerLabor {
-    pub fn of(portfolios: &Portfolios, ledger: &Ledger<'_>, broker: u32) -> Self {
-        let batch = firms::HandlingBatch::of(ledger, broker);
+    pub fn of(config: &EconomyConfig, portfolios: &Portfolios, broker: &Trader) -> Self {
+        let batch = HandlingBatch::of(config, &broker.actor);
         BrokerLabor {
-            capacity: minimum(capacity(ledger, broker), ticks(u32::MAX - 1, 0)).extract(LOW_WORD),
+            capacity: minimum(
+                capacity(config, &broker.actor, &broker.retail),
+                ticks(u32::MAX - 1, 0),
+            )
+            .extract(LOW_WORD),
             prior_orders: portfolios
-                .at(portfolio_of(ledger.config, broker))
+                .live(portfolio_of(config, broker.row()))
                 .settled_orders(),
             minutes: batch.minutes,
             output: batch.units,
@@ -106,9 +113,9 @@ fn sustainable_rate(turnover: u64, cost: u64, markup: u32) -> u32 {
 
 #[cube]
 fn adjust_rate(
+    config: &EconomyConfig,
     portfolio: &mut PortfolioRow,
-    ledger: &Ledger<'_>,
-    broker: u32,
+    broker: &ActorView,
     pressure: u32,
     units: Ticks,
 ) {
@@ -122,15 +129,15 @@ fn adjust_rate(
     let quiet = portfolio.quiet_days();
     let mut stalled = equal(turnover, zero());
     if !equal(turnover, zero()) {
-        let batch = firms::HandlingBatch::of(ledger, broker);
+        let batch = HandlingBatch::of(config, broker);
         let mut faults = KernelFaults::none();
         let handling = CheckedTicks::ceiling_ratio(units, batch.minutes, max(batch.units, 1))
             .accumulate(&mut faults);
         let administration = plus(ticks(orders, 0), ticks(comptime!(DESK_MINUTES as u32), 0)).value;
         let work = plus(handling, administration).accumulate(&mut faults);
-        let wages = times(work, max(ledger.number(Field::Wage, broker), 1)).accumulate(&mut faults);
+        let wages = times(work, max(broker.wage().extract(LOW_WORD), 1)).accumulate(&mut faults);
         let cost = plus(wages, referrals).accumulate(&mut faults);
-        let margin = min(ledger.number(Field::RetailMargin, broker), 1000);
+        let margin = min(broker.retail_margin().extract(LOW_WORD), 1000);
         let retained = returning >= ceildiv(previous, 2) && orders >= previous;
         let markup = select(
             pressure >= 850 && retained,
@@ -177,13 +184,14 @@ fn forecast(held: u32, observed: Ticks) -> u32 {
 
 #[cube]
 pub(crate) fn staffing(
+    config: &EconomyConfig,
     portfolios: &Portfolios,
-    ledger: &Ledger<'_>,
-    control: &mut [u32],
-    broker: u32,
+    desk: &ActorView,
+    retail: &FirmView,
     day: u32,
+    control: &mut [u32],
 ) -> Ticks {
-    let config = ledger.config;
+    let broker = desk.id().row();
     let mut portfolio = portfolios.claim(Unique::<Portfolio>::assume(portfolio_of(config, broker)));
     let requests = portfolio.requested_orders();
     let units = portfolio.requested_units();
@@ -191,15 +199,14 @@ pub(crate) fn staffing(
     portfolio.set_requested_orders(zero());
     portfolio.set_requested_units(zero());
     portfolio.set_expected_fees(zero());
-    let sold = ledger.value_at(
-        LedgerField::commercial(config, comptime!(CommercialAccount::BrokerageUnits)),
-        broker,
-    );
+    let sold = retail.brokerage(At::<Brokerage>::new(comptime!(
+        CommercialAccount::BrokerageUnits as u32
+    )));
     let orders = portfolio.settled_orders();
-    let batch = firms::HandlingBatch::of(ledger, broker);
+    let batch = HandlingBatch::of(config, desk);
     let minutes = batch.minutes;
     let output = max(batch.units, 1);
-    let wage = max(ledger.number(Field::Wage, broker), 1);
+    let wage = max(desk.wage().extract(LOW_WORD), 1);
     let observed_units = maximum(units, sold);
     let observed_orders = maximum(requests, ticks(orders, 0));
     let handling = CheckedTicks::ceiling_ratio(observed_units, minutes, output).record(control);
@@ -208,10 +215,9 @@ pub(crate) fn staffing(
         ticks(comptime!(DESK_MINUTES as u32), 0),
     )
     .record(control);
-    let earned = ledger.value_at(
-        LedgerField::commercial(config, comptime!(CommercialAccount::Commission)),
-        broker,
-    );
+    let earned = retail.brokerage(At::<Brokerage>::new(comptime!(
+        CommercialAccount::Commission as u32
+    )));
     let viable = !lt(divide(maximum(earned, fees), wage), work);
     let mut expected_units = forecast(
         portfolio.forecast_units(),
@@ -251,14 +257,19 @@ pub fn open_desks(world: &World) {
 }
 
 #[system(over = Broker)]
-fn open_broker_accounts(broker: BrokerRow, mut books: Books, portfolios: Portfolios) {
-    let actor = broker.firm().row();
-    let mut ledger = Ledger::new(&books.words, &books.config);
-    let units =
-        LedgerField::commercial(&books.config, comptime!(CommercialAccount::BrokerageUnits));
-    let revenue = LedgerField::commercial(&books.config, comptime!(CommercialAccount::Commission));
-    let used = ledger.value_at(units, actor);
-    let open = max(native(ledger.value(Field::RetailOpen, actor)), 1);
+fn open_broker_accounts(
+    broker: BrokerRow,
+    config: EconomyConfig,
+    actors: Actors,
+    firms: Firms,
+    portfolios: Portfolios,
+) {
+    let firm = desk_of(&broker);
+    let desk = actors.at(firm.target());
+    let mut retail = firms.claim_of(firm);
+    let units = At::<Brokerage>::new(comptime!(CommercialAccount::BrokerageUnits as u32));
+    let used = retail.brokerage(units);
+    let open = max(native(desk.retail_open()), 1);
     let used_units = min(native(used), open);
     let pressure = if used_units <= u64::MAX / (PRESSURE_SCALE as u64) {
         u32::cast_from(used_units * (PRESSURE_SCALE as u64) / open)
@@ -266,16 +277,24 @@ fn open_broker_accounts(broker: BrokerRow, mut books: Books, portfolios: Portfol
         u32::cast_from(used_units / (open / (PRESSURE_SCALE as u64)))
     };
     let mut portfolio = portfolios.claim(Unique::<Portfolio>::assume(portfolio_of(
-        &books.config,
-        actor,
+        &config,
+        firm.row(),
     )));
     adjust_rate(
+        &config,
         &mut portfolio,
-        &ledger,
-        actor,
+        &desk,
         min(pressure, PRESSURE_SCALE),
         used,
     );
-    ledger.set_at(units, actor, zero());
-    ledger.set_at(revenue, actor, zero());
+    retail.set_brokerage(units, zero());
+    retail.set_brokerage(
+        At::<Brokerage>::new(comptime!(CommercialAccount::Commission as u32)),
+        zero(),
+    );
+}
+
+#[cube]
+pub(super) fn desk_of(broker: &BrokerRow) -> Unique<Actor> {
+    Unique::<Actor>::assume(broker.firm())
 }

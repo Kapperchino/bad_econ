@@ -1,8 +1,8 @@
 use super::{
-    Column, ColumnId, ColumnSpan, KeyCount, Lattice, LatticeExpand, Link, Ref, TableLayout,
-    TableName, Unique, cell_word,
+    Column, ColumnId, ColumnSpan, KeyCount, Lattice, LatticeExpand, Link, Ref, Run, Table,
+    TableLayout, TableName, TableSchema, Unique, cell_word,
 };
-use crate::fault::{ArithmeticOverflow, FaultId, Faults};
+use crate::fault::{ArithmeticOverflow, Claims, FaultId, Faults};
 use bad_econ_compute::{
     parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
     storage::{
@@ -28,6 +28,7 @@ pub struct TableInput {
     pub stride: u32,
     pub rows: u32,
     pub width: u32,
+    pub origin: u32,
     #[cube(comptime)]
     pub storage: Storage,
     #[cube(comptime)]
@@ -45,6 +46,7 @@ impl TableInput {
                     stride: Default::default(),
                     rows: Default::default(),
                     width: Default::default(),
+                    origin: Default::default(),
                     storage: Storage { owner: T::NAME },
                     layout: TableLayout::assumed(),
                 },
@@ -140,6 +142,7 @@ impl TableInputExpand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Holding {
     Viewed,
+    Live,
     Claimed,
     Row,
     Key,
@@ -157,10 +160,20 @@ enum Reach {
     Assured,
 }
 
+impl Reach {
+    fn whole(self, table: &str) {
+        assert!(
+            self == Self::Assured,
+            "an overlaid {table} row may lie outside its table, so no thread owns it"
+        );
+    }
+}
+
 impl Holding {
     fn standpoint(self) -> Standpoint {
         match self {
             Self::Viewed => Standpoint::Viewed,
+            Self::Live => Standpoint::Live,
             Self::Claimed => Standpoint::Claimed,
             Self::Row | Self::Key => Standpoint::Own,
         }
@@ -176,7 +189,7 @@ impl Holding {
 
     fn reach(self) -> Reach {
         match self {
-            Self::Viewed => Reach::Bounded,
+            Self::Viewed | Self::Live => Reach::Bounded,
             Self::Claimed | Self::Row | Self::Key => Reach::Assured,
         }
     }
@@ -186,6 +199,52 @@ impl Holding {
             (Self::Viewed, true) => Version::Past,
             _ => Version::Live,
         }
+    }
+
+    fn run_version(self, past: &TableLayout, run: Run) -> Version {
+        let kept = run.columns.iter().filter(|&&column| past.lists(column));
+        match (self, kept.count()) {
+            (Self::Viewed, 0) | (Self::Live | Self::Claimed | Self::Row | Self::Key, _) => {
+                Version::Live
+            }
+            (Self::Viewed, kept) if kept == run.columns.len() => Version::Past,
+            (Self::Viewed, _) => panic!(
+                "a view of the run {} would read some of its columns as they were before the \
+                 launch and others live",
+                run.name
+            ),
+        }
+    }
+
+    fn writes(self, layout: &TableLayout, column: ColumnId) {
+        self.sees(Access::Write, column);
+        self.admit(layout.span(column));
+    }
+
+    fn sees_every(
+        self,
+        schema: &TableSchema,
+        words: usize,
+        layout: &TableLayout,
+        past: &TableLayout,
+    ) -> u32 {
+        schema.columns.iter().for_each(|column| {
+            let ColumnId { table, name } = column.id;
+            assert!(
+                column.words as usize == words,
+                "{table}::{name} is not {words} words wide, so its rows cannot be read by index"
+            );
+            assert!(
+                self.version(past, column.id) == Version::Live,
+                "{table}::{name} is read by index, so this system cannot also write it"
+            );
+            self.sees(Access::Read, column.id);
+        });
+        schema
+            .columns
+            .iter()
+            .map(|column| layout.span(column.id).keys())
+            .sum()
     }
 
     fn of(extent: Extent) -> Self {
@@ -208,7 +267,9 @@ impl Holding {
             (Self::Key, _) => panic!(
                 "{table}::{name} has one cell per row, but every key of the row would write it"
             ),
-            (Self::Viewed, _) => panic!("{table}::{name} belongs to a row this thread only views"),
+            (Self::Viewed | Self::Live, _) => {
+                panic!("{table}::{name} belongs to a row this thread only views")
+            }
         }
     }
 
@@ -226,14 +287,25 @@ pub struct Cells {
     words: Words,
     past: PastInput,
     faults: Faults,
+    claims: ComptimeOption<Claims>,
     base: u32,
     stride: u32,
     rows: u32,
+    origin: u32,
     row: u32,
+    #[cube(comptime)]
+    storage: Storage,
     #[cube(comptime)]
     layout: TableLayout,
     #[cube(comptime)]
     holding: Holding,
+    #[cube(comptime)]
+    reach: Reach,
+}
+
+#[cube]
+fn lent_row(row: u32, origin: u32) -> u32 {
+    row + origin
 }
 
 #[cube]
@@ -243,6 +315,7 @@ impl Cells {
         table: &TableInput,
         past: &PastInput,
         faults: &Faults,
+        claims: &ComptimeOption<Claims>,
         row: u32,
         #[comptime] holding: Holding,
     ) -> Cells {
@@ -250,12 +323,16 @@ impl Cells {
             words: words.clone(),
             past: past.clone(),
             faults: faults.clone(),
+            claims: claims.clone(),
             base: table.base,
             stride: table.stride,
             rows: table.rows,
+            origin: table.origin,
             row,
+            storage: comptime!(table.storage),
             layout: comptime!(table.layout.clone()),
             holding,
+            reach: comptime!(holding.reach()),
         }
     }
 
@@ -263,22 +340,46 @@ impl Cells {
         self.row
     }
 
-    fn held(&self, row: u32, #[comptime] holding: Holding) -> Cells {
+    pub fn origin(&self) -> u32 {
+        self.origin
+    }
+
+    fn placed(&self, row: u32, #[comptime] holding: Holding, #[comptime] reach: Reach) -> Cells {
         Cells {
             words: self.words.clone(),
             past: self.past.clone(),
             faults: self.faults.clone(),
+            claims: self.claims.clone(),
             base: self.base,
             stride: self.stride,
             rows: self.rows,
+            origin: self.origin,
             row,
+            storage: comptime!(self.storage),
             layout: comptime!(self.layout.clone()),
             holding,
+            reach,
         }
+    }
+
+    fn held(&self, row: u32, #[comptime] holding: Holding) -> Cells {
+        self.placed(row, holding, comptime!(holding.reach()))
+    }
+
+    pub fn overlaid(&self, base: u32, #[comptime] holding: Holding) -> Cells {
+        self.placed(base - self.origin, holding, comptime!(Reach::Bounded))
+    }
+
+    pub fn beside(&self, base: &Cells) -> Cells {
+        self.overlaid(base.row, comptime!(base.holding))
     }
 
     pub fn at_row(&self, row: u32) -> Cells {
         self.held(row, comptime!(Holding::Viewed))
+    }
+
+    pub fn live(&self, row: u32) -> Cells {
+        self.held(row, comptime!(Holding::Live))
     }
 
     pub fn claimed(&self, row: u32) -> Cells {
@@ -303,6 +404,7 @@ impl Cells {
 
     pub fn own<T: TableName>(&self) -> Unique<T> {
         comptime!(self.holding.whole(T::NAME));
+        comptime!(self.reach.whole(T::NAME));
         Unique::<T>::assume(Ref::<T>::new(self.row))
     }
 
@@ -322,7 +424,7 @@ impl Cells {
     }
 
     fn reached(&self, at: u32, end: u32) -> u32 {
-        match comptime!(self.holding.reach()) {
+        match comptime!(self.reach) {
             Reach::Bounded => select(self.row < self.rows, at, end),
             Reach::Assured => at,
         }
@@ -330,6 +432,7 @@ impl Cells {
 
     pub fn get<C: Column>(&self, #[comptime] column: ColumnId, key: u32) -> C {
         comptime!(self.holding.sees(Access::Read, column));
+        comptime!(self.layout.fit(column, C::WORDS));
         match comptime!(self.holding.version(&self.past.layout, column)) {
             Version::Live => C::load(
                 &self.words,
@@ -343,9 +446,19 @@ impl Cells {
     }
 
     pub fn set<C: Column>(&mut self, #[comptime] column: ColumnId, key: u32, value: C) {
-        comptime!(self.holding.sees(Access::Write, column));
-        comptime!(self.holding.admit(self.layout.span(column)));
-        let at = self.at(column, key);
+        comptime!(self.holding.writes(&self.layout, column));
+        comptime!(self.layout.fit(column, C::WORDS));
+        self.put::<C>(self.reached(self.at(column, key), self.words.len()), value);
+    }
+
+    fn put<C: Column>(&mut self, at: u32, value: C) {
+        if comptime!(self.holding == Holding::Claimed) {
+            #[comptime]
+            match &self.claims {
+                ComptimeOption::Some(claims) => claims.mark(at, &mut self.faults),
+                ComptimeOption::None => (),
+            }
+        }
         C::store(&mut self.words, at, value);
     }
 
@@ -374,6 +487,168 @@ impl Cells {
         let held = self.get::<Ticks>(column, key);
         self.set::<Ticks>(column, key, zero());
         held
+    }
+
+    pub fn run_get<C: Column>(&self, #[comptime] run: Run, index: u32) -> C {
+        comptime!(
+            run.columns
+                .iter()
+                .for_each(|&column| self.holding.sees(Access::Read, column))
+        );
+        let first = comptime!(run.first());
+        comptime!(self.layout.fit(first, C::WORDS));
+        match comptime!(self.holding.run_version(&self.past.layout, run)) {
+            Version::Live => C::load(
+                &self.words,
+                self.reached(self.at(first, index), self.words.len()),
+            ),
+            Version::Past => C::load(
+                &self.past.words,
+                self.reached(self.past_at(first, index), self.past.words.len()),
+            ),
+        }
+    }
+
+    pub fn run_set<C: Column>(&mut self, #[comptime] run: Run, index: u32, value: C) {
+        comptime!(
+            run.columns
+                .iter()
+                .for_each(|&column| self.holding.writes(&self.layout, column))
+        );
+        let first = comptime!(run.first());
+        comptime!(self.layout.fit(first, C::WORDS));
+        self.put::<C>(self.reached(self.at(first, index), self.words.len()), value);
+    }
+
+    pub fn run_add(&mut self, #[comptime] run: Run, index: u32, amount: Ticks) {
+        let sum = plus(self.run_get::<Ticks>(run, index), amount);
+        self.faults.raise(
+            comptime!(FaultId::of::<ArithmeticOverflow>()),
+            !sum.faults.is_empty(),
+        );
+        self.run_set::<Ticks>(run, index, sum.value);
+    }
+
+    pub fn pick(&self, #[comptime] column: ColumnId, key: u32) -> Pick {
+        Pick {
+            words: self.words.clone(),
+            faults: self.faults.clone(),
+            claims: self.claims.clone(),
+            at: self.reached(self.at(column, key), self.words.len()),
+            chosen: comptime!(vec![Chosen {
+                holding: self.holding,
+                storage: self.storage,
+                column,
+                layout: self.layout.clone(),
+                past: self.past.layout.clone(),
+            }]),
+        }
+    }
+
+    pub fn by_index<T: Table, C: Column>(&self, index: u32) -> C {
+        let cells = comptime!(self.holding.sees_every(
+            &T::schema(),
+            C::WORDS,
+            &self.layout,
+            &self.past.layout
+        ));
+        let words = comptime!(C::WORDS as u32);
+        let end = self.words.len();
+        let at = self.base + (index * self.stride + self.row) * words;
+        C::load(
+            &self.words,
+            self.reached(select(index < cells, at, end), end),
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Chosen {
+    holding: Holding,
+    storage: Storage,
+    column: ColumnId,
+    layout: TableLayout,
+    past: TableLayout,
+}
+
+impl Chosen {
+    fn together(chosen: Vec<Self>) -> Vec<Self> {
+        let stores = chosen
+            .iter()
+            .filter(|chosen| !chosen.layout.assumes())
+            .map(|chosen| chosen.storage.owner)
+            .collect::<Vec<_>>();
+        assert!(
+            stores.windows(2).all(|pair| pair[0] == pair[1]),
+            "cells of the stores {stores:?} cannot be picked between, as they lie apart"
+        );
+        chosen
+    }
+
+    fn reads(&self, words: usize) {
+        let ColumnId { table, name } = self.column;
+        self.holding.sees(Access::Read, self.column);
+        self.layout.fit(self.column, words);
+        assert!(
+            self.holding.version(&self.past, self.column) == Version::Live,
+            "{table}::{name} is picked among other cells, so it is read as it is now"
+        );
+    }
+
+    fn writes(&self, words: usize) {
+        self.holding.writes(&self.layout, self.column);
+        self.layout.fit(self.column, words);
+    }
+
+    fn claimed(&self) -> bool {
+        self.holding == Holding::Claimed
+    }
+}
+
+#[derive(CubeType, Clone)]
+#[expand(derive(Clone))]
+pub struct Pick {
+    words: Words,
+    faults: Faults,
+    claims: ComptimeOption<Claims>,
+    at: u32,
+    #[cube(comptime)]
+    chosen: Vec<Chosen>,
+}
+
+#[cube]
+impl Pick {
+    pub fn or(&self, chosen: bool, other: &Pick) -> Pick {
+        Pick {
+            words: self.words.clone(),
+            faults: self.faults.clone(),
+            claims: self.claims.clone(),
+            at: select(chosen, other.at, self.at),
+            chosen: comptime!(Chosen::together(
+                [self.chosen.clone(), other.chosen.clone()].concat()
+            )),
+        }
+    }
+
+    pub fn get<C: Column>(&self) -> C {
+        comptime!(self.chosen.iter().for_each(|chosen| chosen.reads(C::WORDS)));
+        C::load(&self.words, self.at)
+    }
+
+    pub fn set<C: Column>(&mut self, value: C) {
+        comptime!(
+            self.chosen
+                .iter()
+                .for_each(|chosen| chosen.writes(C::WORDS))
+        );
+        if comptime!(self.chosen.iter().any(Chosen::claimed)) {
+            #[comptime]
+            match &self.claims {
+                ComptimeOption::Some(claims) => claims.mark(self.at, &mut self.faults),
+                ComptimeOption::None => (),
+            }
+        }
+        C::store(&mut self.words, self.at, value);
     }
 }
 
@@ -407,13 +682,27 @@ impl CellsExpand {
             &table,
             &PastInputExpand::kept::<T>(unit, &words),
             &unit.arguments.read::<Faults>(""),
+            &Claims::audited(unit, table.storage.owner),
             row,
             holding,
         )
     }
 
     pub fn own<T: TableName>(unit: &Unit<'_>) -> Self {
-        Self::at_place::<T>(unit, unit.place().row, Holding::of(unit.spec.extent))
+        let lent = match unit.spec.extent {
+            Extent::Rows { table, .. } if table != T::NAME => unit
+                .arguments
+                .find::<TableInput>(table)
+                .map(|input| input.origin),
+            Extent::Rows { .. }
+            | Extent::Records { .. }
+            | Extent::Listed { .. }
+            | Extent::Dispatched => None,
+        };
+        let row = lent.map_or(unit.place().row, |origin| {
+            lent_row::expand(unit.scope, unit.place().row, origin)
+        });
+        Self::at_place::<T>(unit, row, Holding::of(unit.spec.extent))
     }
 
     pub fn every<T: TableName>(unit: &Unit<'_>) -> Self {

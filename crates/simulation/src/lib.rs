@@ -11,10 +11,11 @@ pub mod runtime;
 use crate::runtime::{PhaseTiming, RuntimeState, SimulationCommand};
 use anyhow::Result;
 use bad_econ_compute::gpu::profiling::DeviceTimer;
-use bad_econ_compute::storage::layout::decode;
 use bad_econ_compute::{Device, MemoryBudget};
 use bad_econ_core::{
+    operator::Excerpt,
     schedule::Driver,
+    table::TableName,
     world::{Version, World as CoreWorld},
 };
 use bad_econ_demography::{DemographyRuntime, Populace};
@@ -26,17 +27,18 @@ use bad_econ_domain::{
 pub use bad_econ_economy::subsystem::Trace;
 pub(crate) use bad_econ_economy::world::World;
 use bad_econ_economy::{
-    accounting::{audit, inspection},
+    accounting::audit,
     configuration,
+    ledger::ledger_ticks,
     market::feedback,
     runtime::EconomyRuntime,
-    shape::LedgerShape,
     subsystem::{Hosted, Hosts, Turn},
     transport::NetworkActivity,
     world::Opening,
 };
 use bad_econ_finance::{Contracts, FinancialActor, FinancialActorKind};
 use bad_econ_research::{Laboratories, ResearchRuntime};
+use bad_econ_world::tables::Actor;
 use registry::{commit::EnterpriseCommit, growth::EntryCommit, transitions::TransitionCommit};
 use reporting::observation::Observer;
 use runtime::day::{self, DaySchedule, DayTurn};
@@ -141,7 +143,7 @@ impl Simulation {
         }
         let required = MemoryEstimate::of(&scenario).bytes().max(
             initial.values.len() as u64 * size_of::<u64>() as u64
-                + LedgerShape::of(&scenario, initial.actors.len()).cells() as u64
+                + ledger_ticks(&scenario, initial.actors.len()) as u64
                     * (STATE_COPIES * TICK_BYTES)
                 + initial.people.len() as u64 * 144
                 + initial.actors.len() as u64 * 160,
@@ -150,7 +152,7 @@ impl Simulation {
         device.reclaim_memory(required)?;
         StateAudit::new(&scenario, &initial)?;
         let populace = DemographyRuntime::enrolled(&device, &scenario, &mut initial)?;
-        let mut config = configuration::Configured::new(
+        let config = configuration::Configured::new(
             &device,
             &scenario,
             &initial,
@@ -158,7 +160,7 @@ impl Simulation {
         );
         initial.ground.clone_from(&config.config.towns.map.occupied);
         let count = initial.actors.len();
-        let stride = match (count, scenario.config().finance.as_ref()) {
+        let capacity = match (count, scenario.config().finance.as_ref()) {
             (4096.., None) => registry::entries::registry_stride(
                 &scenario,
                 &initial.actors,
@@ -166,7 +168,6 @@ impl Simulation {
             ),
             _ => count,
         };
-        config.config.state_stride = stride as u32;
         let laboratories = scenario
             .config()
             .research
@@ -193,6 +194,7 @@ impl Simulation {
                 scenario,
                 state: initial,
                 config,
+                capacity,
                 balances,
             },
         )?;
@@ -309,8 +311,8 @@ impl Simulation {
     pub fn inspect(&mut self, request: InspectionRequest) -> Result<Inspection> {
         let world = &self.world;
         let row = request.row(&world.metadata.actors)?;
-        let statement = inspection::inspect(world, row.word());
-        let values = decode(&world.device.read(&statement)?);
+        let account = registry::accounts(world.table(Actor::NAME), vec![row.word()]);
+        let values = Excerpt::read(&world.device, &[account])?.values();
         Inspection::from_fields(
             &world.scenario,
             &world.metadata,

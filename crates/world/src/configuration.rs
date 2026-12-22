@@ -3,7 +3,6 @@ use crate::commerce::{bids, directory::BrokerDirectory};
 use crate::fatigue::FatigueConfig;
 use crate::legislation::Statutes;
 use crate::service::Service;
-use crate::shape::{FIRM_ALIGNMENT, LedgerShape, StoredShape};
 use crate::transport::{Transport, TransportNetworks};
 use crate::{
     bargaining::BargainingConfig,
@@ -18,7 +17,11 @@ use crate::{
     towns::{TownIndex, TownMap},
 };
 use bad_econ_compute::capabilities::{Backend, PlaneProfile};
-use bad_econ_compute::{Device, storage::layout::WORD_BITS, system::Resource};
+use bad_econ_compute::{
+    Device,
+    storage::layout::WORD_BITS,
+    system::{Res, Resource},
+};
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
     bundle, parameters,
@@ -27,8 +30,8 @@ use bad_econ_core::{
     world::TableStore,
 };
 use bad_econ_domain::{
-    ActorKind, ActorRows, Economy, Good, Legislation, MillModel, RetailAccount, Scenario, State,
-    StoreNetwork, UnitSizing, Vehicle,
+    ActorKind, ActorRows, Economy, Good, Legislation, MillModel, Scenario, State, StoreNetwork,
+    UnitSizing, Vehicle,
     arithmetic::PRICE_TABLE,
     calendar::{self, DAYS_PER_YEAR, Weather},
     enterprise::{CommercialNetworks, HouseholdProduction},
@@ -198,10 +201,10 @@ impl Resource for EconomyTerms {
     const BINDINGS: usize = 0;
 }
 
-#[derive(CubeType)]
+#[bundle]
 pub struct EconomyConfig {
     pub market: MarketTerms<Reading>,
-    terms: EconomyTerms,
+    terms: Res<EconomyTerms>,
 }
 
 impl Deref for EconomyConfig {
@@ -224,10 +227,6 @@ impl Deref for EconomyConfigExpand {
 pub struct EconomyTerms {
     pub heating_per_person: u32,
     pub actors: u32,
-    pub state_stride: u32,
-    pub fields: u32,
-    pub firm_tail: u32,
-    pub final_sales: u32,
     pub ring: u32,
     pub first_firm: u32,
     pub brokers: u32,
@@ -462,27 +461,6 @@ impl RingGoods {
     }
 }
 
-#[cube]
-impl EconomyConfig {
-    pub fn new(market: MarketTerms<Reading>, terms: EconomyTerms) -> EconomyConfig {
-        EconomyConfig { market, terms }
-    }
-
-    pub fn shape(&self) -> StoredShape {
-        StoredShape {
-            stride: self.state_stride,
-            first_firm: self.first_firm / comptime!(FIRM_ALIGNMENT as u32)
-                * comptime!(FIRM_ALIGNMENT as u32),
-            firm_tail: self.firm_tail,
-            final_sales: self.final_sales,
-        }
-    }
-
-    pub fn brokerages(&self) -> u32 {
-        self.fields - self.firm_tail - comptime!(RetailAccount::FIELDS as u32)
-    }
-}
-
 fn opening_prices(device: &Device, scenario: &Scenario) -> TableStore {
     let prices = Good::ALL
         .map(|good| scenario.initial_price(good))
@@ -548,10 +526,6 @@ pub struct Configuration {
     pub heating_per_person: u32,
     rentals: Arc<RentalRegistry>,
     pub actors: u32,
-    pub state_stride: u32,
-    pub fields: u32,
-    pub firm_tail: u32,
-    pub final_sales: u32,
     pub ring: u32,
     pub first_firm: u32,
     pub retail_rotation: u32,
@@ -642,32 +616,18 @@ impl Configuration {
         [price_points(device), crate::service::providers(device)]
     }
 
-    pub fn ring_marks(&self, device: &Device) -> Option<TableStore> {
+    pub fn ring_marks(&self, device: &Device, capacity: usize) -> Option<TableStore> {
         match (
             cfg!(all(target_os = "macos", target_arch = "aarch64")),
             device.capabilities.backend,
             self.actors,
-            device.capabilities.plane_profile(self.state_stride),
+            device.capabilities.plane_profile(capacity as u32),
             Good::COUNT,
         ) {
             (true, Backend::Metal, RING_OCCUPANCY_MIN_ACTORS.., PlaneProfile::Wide, 1..=32) => {
-                Some(TableStore::cleared::<RingMark>(
-                    device,
-                    self.state_stride as usize,
-                ))
+                Some(TableStore::cleared::<RingMark>(device, capacity))
             }
             _ => None,
-        }
-    }
-
-    pub fn shape(&self) -> LedgerShape {
-        LedgerShape {
-            stride: self.state_stride as usize,
-            first_firm: self.first_firm as usize / FIRM_ALIGNMENT * FIRM_ALIGNMENT,
-            ring: self.ring as usize,
-            fields: self.fields as usize,
-            firm_tail: self.firm_tail as usize,
-            final_sales: self.final_sales as usize,
         }
     }
 
@@ -853,7 +813,8 @@ impl Configuration {
                 TableStore::numbered::<LaterActor>(
                     device,
                     state.actors.len() - scenario.population_rows(),
-                ),
+                )
+                .from_row(scenario.population_rows()),
             ])
             .collect();
         let configuration = Self {
@@ -864,10 +825,6 @@ impl Configuration {
             rental_businesses: rentals.accounts.len() as u32,
             rentals: Arc::new(rentals),
             actors: state.actors.len() as u32,
-            state_stride: state.actors.len() as u32,
-            fields: scenario.fields() as u32,
-            firm_tail: crate::tables::firm_tail(scenario.layout()) as u32,
-            final_sales: crate::tables::final_sales(scenario.layout()) as u32,
             ring: scenario.ring() as u32,
             first_firm: scenario.population_rows() as u32,
             store_network: config.store_network(),
@@ -974,10 +931,6 @@ impl Configuration {
             rental_businesses,
             property,
             actors,
-            state_stride,
-            fields,
-            firm_tail,
-            final_sales,
             ring,
             first_firm,
             retail_rotation,

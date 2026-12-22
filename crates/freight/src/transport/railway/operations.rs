@@ -1,8 +1,10 @@
 use super::{rail_network::upgrade_wanted, *};
-use bad_econ_core::table::{Ref, narrowed};
+use bad_econ_core::table::{At, Ref, Unique, narrowed};
 use bad_econ_domain::railway::FUEL_UNITS;
 use bad_econ_world::{
-    firms::Workday,
+    business::{Workday, expands},
+    stock::{each_good, use_input},
+    tables::{Actor, ActorRow, ActorView, EachGood},
     transport::rail::{TrackMaterial, TrackMaterialView, Tracks},
 };
 
@@ -23,12 +25,12 @@ impl TrackTally {
         }
     }
 
-    fn survey(ledger: &Ledger<'_>, tracks: &Tracks, carrier: u32, built: u32) -> TrackTally {
+    fn survey(actors: &Actors, tracks: &Tracks, carrier: u32, built: u32) -> TrackTally {
         let mut tally = TrackTally::new();
         tally.add_tracks(tracks, carrier, built);
         for at in 0..tracks.held.count(carrier) {
-            let region = tracks.held.nth(carrier, at).row();
-            tally.add_level(RegionalCapacity::new(&tracks.terms, region).level(ledger));
+            let capacity = RegionalCapacity::new(&tracks.terms, tracks.held.nth(carrier, at).row());
+            tally.add_level(capacity.level(&actors.live(capacity.holder())));
         }
         tally
     }
@@ -61,6 +63,16 @@ impl MaterialPlan {
             Self::Maintenance => bad_econ_domain::railway::MAINTENANCE_TRACK_UNITS,
         }
     }
+}
+
+#[cube]
+pub(super) fn railway() -> At<EachGood> {
+    each_good(good_word(Good::Railway))
+}
+
+#[cube]
+fn held(actors: &Actors, capacity: &RegionalCapacity) -> ActorRow {
+    actors.claim(Unique::<Actor>::assume(capacity.holder()))
 }
 
 #[cube]
@@ -120,19 +132,13 @@ pub fn fuel_burned(terms: &RailTerms, units: Ticks) -> Ticks {
 }
 
 #[cube]
-fn supplied(
-    ledger: &Ledger<'_>,
-    tracks: &Tracks,
-    firm: u32,
-    units: u32,
-    #[comptime] plan: MaterialPlan,
-) -> bool {
+fn supplied(firm: &ActorView, tracks: &Tracks, units: u32, #[comptime] plan: MaterialPlan) -> bool {
     let mut funded = true;
     for index in 0..tracks.materials.count() {
         let material = material(tracks, index);
         funded = funded
             && !lt(
-                ledger.good_value(GoodAccount::Inventory, material.good(), firm),
+                firm.inventory(each_good(material.good())),
                 required(&material, units, plan),
             );
     }
@@ -140,13 +146,13 @@ fn supplied(
 }
 
 #[cube]
-fn upkeep_reach(ledger: &Ledger<'_>, tracks: &Tracks, firm: u32, units: u32) -> u32 {
+fn upkeep_reach(firm: &ActorView, tracks: &Tracks, units: u32) -> u32 {
     let mut reach = ticks(units, 0);
     for index in 0..tracks.materials.count() {
         let material = material(tracks, index);
         let required = material.maintenance();
         let stocked = ratio(
-            ledger.good_value(GoodAccount::Inventory, material.good(), firm),
+            firm.inventory(each_good(material.good())),
             comptime!(MaterialPlan::Maintenance.track_units()),
             max(required, 1),
         )
@@ -157,33 +163,26 @@ fn upkeep_reach(ledger: &Ledger<'_>, tracks: &Tracks, firm: u32, units: u32) -> 
 }
 
 #[cube]
-fn draw(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32, good: u32, amount: Ticks) {
-    let stock = ledger.good_value(GoodAccount::Inventory, good, firm);
-    ledger.use_input(control, good, firm, stock, amount);
+fn draw(firm: &mut ActorRow, good: u32, amount: Ticks) {
+    let stock = firm.inventory(each_good(good));
+    use_input(firm, good, stock, amount);
 }
 
 #[cube]
-fn construct(ledger: &mut Ledger<'_>, tracks: &Tracks, control: &mut [u32], firm: u32, units: u32) {
+fn construct(firm: &mut ActorRow, tracks: &Tracks, units: u32) {
     for index in 0..tracks.materials.count() {
         let material = material(tracks, index);
         let amount = required(&material, units, MaterialPlan::Construction);
-        draw(ledger, control, firm, material.good(), amount);
+        draw(firm, material.good(), amount);
     }
 }
 
 #[cube]
-fn maintain(
-    ledger: &mut Ledger<'_>,
-    tracks: &Tracks,
-    control: &mut [u32],
-    firm: u32,
-    units: u32,
-    phase: u32,
-) {
+fn maintain(firm: &mut ActorRow, tracks: &Tracks, units: u32, phase: u32) {
     for index in 0..tracks.materials.count() {
         let material = material(tracks, index);
         let amount = wear(&material, units, phase);
-        draw(ledger, control, firm, material.good(), amount);
+        draw(firm, material.good(), amount);
     }
 }
 
@@ -197,21 +196,18 @@ struct TrackWork {
 #[cube]
 impl TrackWork {
     fn carry_out(
-        economy: &mut EconomyView<'_>,
+        config: &EconomyConfig,
+        firm: &mut ActorRow,
         tracks: &Tracks,
-        control: &mut [u32],
-        firm: u32,
         tally: &TrackTally,
         cycle: u32,
     ) -> TrackWork {
-        let built = economy.ledger.number(Field::RailBuilt, firm);
-        let active = economy
-            .ledger
-            .code::<EnterpriseState>(firm)
+        let built = firm.rail_built().extract(LOW_WORD);
+        let active = firm
+            .code::<EnterpriseState>()
             .is(EnterpriseState::Operating);
-        let workers =
-            economy.ledger.number(Field::Plan, firm) - economy.ledger.number(Field::Slots, firm);
-        let day = Workday::of(&economy.ledger, firm);
+        let workers = firm.plan().extract(LOW_WORD) - firm.slots().extract(LOW_WORD);
+        let day = Workday::of(config, &firm.view());
         let crew = day.days_of(ticks(workers, 0)).extract(LOW_WORD);
         let upkeep_crew = ceildiv(
             built,
@@ -219,45 +215,24 @@ impl TrackWork {
         );
         let maintained = active
             && crew >= max(upkeep_crew, 1)
-            && supplied(
-                &economy.ledger,
-                tracks,
-                firm,
-                tally.units,
-                MaterialPlan::Maintenance,
-            );
-        let reach = upkeep_reach(&economy.ledger, tracks, firm, tally.units + tally.levels);
+            && supplied(&firm.view(), tracks, tally.units, MaterialPlan::Maintenance);
+        let reach = upkeep_reach(&firm.view(), tracks, tally.units + tally.levels);
         let upkept = select(maintained, max(reach, tally.units) - tally.units, 0);
         if maintained {
-            maintain(
-                &mut economy.ledger,
-                tracks,
-                control,
-                firm,
-                tally.units + upkept,
-                (cycle + firm % comptime!(MaterialPlan::Maintenance.track_units()))
-                    % comptime!(MaterialPlan::Maintenance.track_units()),
-            );
+            let phase = (cycle
+                + firm.id().row() % comptime!(MaterialPlan::Maintenance.track_units()))
+                % comptime!(MaterialPlan::Maintenance.track_units());
+            maintain(firm, tracks, tally.units + upkept, phase);
         }
         let build = maintained
             && crew > upkeep_crew
             && tally.next > 0
-            && supplied(
-                &economy.ledger,
-                tracks,
-                firm,
-                tally.next,
-                MaterialPlan::Construction,
-            );
+            && supplied(&firm.view(), tracks, tally.next, MaterialPlan::Construction);
         if build {
-            construct(&mut economy.ledger, tracks, control, firm, tally.next);
+            construct(firm, tracks, tally.next);
         }
         let rail_crews = select(maintained, upkeep_crew, 0) + u32::cast_from(build);
-        economy.ledger.set_number(
-            Field::CrewMinutes,
-            firm,
-            workers * day.shift - rail_crews * day.batch(),
-        );
+        firm.set_crew_minutes(ticks(workers * day.shift - rail_crews * day.batch(), 0));
         TrackWork {
             built: built + u32::cast_from(build),
             upkept,
@@ -267,14 +242,14 @@ impl TrackWork {
 }
 
 #[cube]
-fn affordable_upgrades(ledger: &Ledger<'_>, tracks: &Tracks, firm: u32) -> u32 {
+fn affordable_upgrades(firm: &ActorView, tracks: &Tracks) -> u32 {
     let mut affordable = ticks(tracks.regions.count(), 0);
     for index in 0..tracks.materials.count() {
         let material = material(tracks, index);
         affordable = minimum(
             affordable,
             divide(
-                ledger.good_value(GoodAccount::Inventory, material.good(), firm),
+                firm.inventory(each_good(material.good())),
                 material.construction(),
             ),
         );
@@ -297,19 +272,20 @@ struct TrackService {
 
 #[cube]
 impl TrackService {
-    fn run(&mut self, ledger: &mut Ledger<'_>, tracks: &Tracks, carrier: u32) {
+    fn run(&mut self, actors: &Actors, tracks: &Tracks, carrier: u32) {
         for at in 0..tracks.held.count(carrier) {
-            self.serve(ledger, tracks, tracks.held.nth(carrier, at));
+            self.serve(actors, tracks, tracks.held.nth(carrier, at));
         }
     }
 
-    fn serve(&mut self, ledger: &mut Ledger<'_>, tracks: &Tracks, region: Ref<RailRegion>) {
+    fn serve(&mut self, actors: &Actors, tracks: &Tracks, region: Ref<RailRegion>) {
         let terms = &tracks.terms;
         let track = RegionalCapacity::new(terms, region.row());
-        let standing = track.level(&*ledger);
+        let mut holder = held(actors, &track);
+        let standing = track.level(&holder.view());
         let laid = u32::cast_from(tracks.regions.at(region).first_segment() < self.built);
         let level = max(standing, laid);
-        let demand = track.value(&*ledger, comptime!(RailCapacityField::Demand));
+        let demand = track.value(&holder.view(), comptime!(RailCapacityField::Demand));
         let extra = max(standing, 1) - 1;
         let upkept = min(extra, self.upkeep);
         self.upkeep -= upkept;
@@ -321,9 +297,13 @@ impl TrackService {
         let served = select(level > 0, 1 + upkept + upgraded, 0) * terms.units_per_level;
         let available = min(select(self.maintained, served, 0), self.fuel);
         self.fuel -= available;
-        track.set(ledger, comptime!(RailCapacityField::Level), ticks(level, 0));
         track.set(
-            ledger,
+            &mut holder,
+            comptime!(RailCapacityField::Level),
+            ticks(level, 0),
+        );
+        track.set(
+            &mut holder,
             comptime!(RailCapacityField::Available),
             ticks(available, 0),
         );
@@ -334,39 +314,32 @@ impl TrackService {
 
 #[cube]
 pub fn infrastructure(
-    economy: &mut EconomyView<'_>,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &mut ActorRow,
+    actors: &Actors,
     tracks: &Tracks,
-    control: &mut [u32],
     carrier: u32,
     cycle: u32,
 ) {
-    let firm = tracks.firm(carrier);
-    let built = economy.ledger.number(Field::RailBuilt, firm);
-    let tally = TrackTally::survey(&economy.ledger, tracks, carrier, built);
-    let work = TrackWork::carry_out(economy, tracks, control, firm, &tally, cycle);
+    let built = firm.rail_built().extract(LOW_WORD);
+    let tally = TrackTally::survey(actors, tracks, carrier, built);
+    let work = TrackWork::carry_out(config, firm, tracks, &tally, cycle);
     let fuel = fuel_reach(
         &tracks.terms,
-        economy
-            .ledger
-            .good_value(GoodAccount::Inventory, good_word(Good::Coal), firm),
+        firm.inventory(each_good(good_word(Good::Coal))),
     );
-    let budget = affordable_upgrades(&economy.ledger, tracks, firm);
-    economy
-        .ledger
-        .set_number(Field::RailBuilt, firm, work.built);
-    economy.ledger.set_number(
-        Field::RailOperating,
-        firm,
-        select(work.maintained, work.built, 0),
-    );
-    let expired = economy.ledger.value(Field::Railway, firm);
-    record_use(&mut economy.ledger, control, firm, expired);
+    let budget = affordable_upgrades(&firm.view(), tracks);
+    firm.set_rail_built(ticks(work.built, 0));
+    firm.set_rail_operating(ticks(select(work.maintained, work.built, 0), 0));
+    let expired = firm.inventory(railway());
+    record_use(firm, expired);
     let mut service = TrackService {
         built: work.built,
         maintained: work.maintained,
         expanding: work.maintained
             && work.upkept == tally.levels
-            && crate::firms::expands(&*economy, firm),
+            && expands(config, profiles, &firm.view()),
         upkeep: work.upkept,
         budget,
         fuel,
@@ -374,51 +347,50 @@ pub fn infrastructure(
         capacity: 0u64,
         operating: 0u64,
     };
-    service.run(&mut economy.ledger, tracks, carrier);
-    construct(&mut economy.ledger, tracks, control, firm, service.upgrades);
+    service.run(actors, tracks, carrier);
+    construct(firm, tracks, service.upgrades);
     let production = narrowed(service.operating);
-    economy
-        .ledger
-        .set(Field::RailCapacity, firm, narrowed(service.capacity));
-    economy.ledger.set(Field::Railway, firm, production);
-    economy
-        .ledger
-        .increase(control, Field::Produced, firm, production);
-    economy
-        .ledger
-        .increase(control, Field::UnscaledProduced, firm, production);
-    economy.ledger.set_number(Field::RailRevenue, firm, 0);
+    firm.set_rail_capacity(narrowed(service.capacity));
+    firm.set_inventory(railway(), production);
+    firm.add_produced(production);
+    firm.add_unscaled_produced(production);
+    firm.set_rail_revenue(ticks(0, 0));
 }
 
 #[cube]
-pub fn demand(economy: &EconomyView<'_>, tracks: &Tracks, firm: u32, good: u32) -> Ticks {
-    let config = economy.ledger.config;
+pub fn demand(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    actors: &Actors,
+    tracks: &Tracks,
+    firm: &ActorView,
+    good: u32,
+) -> Ticks {
     let terms = &tracks.terms;
     let mut wanted = zero();
     let requested_material = good == good_word(Good::Coal)
         || good == good_word(Good::Steel)
         || good == good_word(Good::Locomotives);
     if requested_material
-        && economy
-            .profiles
-            .at(Ref::new(firm))
+        && profiles
+            .at(Ref::beside(firm.id()))
             .kind()
             .produces(Good::Railway)
     {
         for carrier in 0..tracks.carriers.count() {
-            if tracks.firm(carrier) == firm {
-                let built = economy.ledger.number(Field::RailBuilt, firm);
+            if tracks.firm(carrier) == firm.id().row() {
+                let built = firm.rail_built().extract(LOW_WORD);
                 let mut tally = TrackTally::new();
                 tally.add_tracks(tracks, carrier, built);
-                let expanding = crate::firms::expands(economy, firm);
+                let expanding = expands(config, profiles, firm);
                 let mut carried = 0u32;
                 for at in 0..tracks.held.count(carrier) {
                     let region = tracks.held.nth(carrier, at).row();
                     let capacity = RegionalCapacity::new(terms, region);
-                    let level = capacity.level(&economy.ledger);
+                    let holder = actors.at(capacity.holder());
+                    let level = capacity.level(&holder);
                     carried += level * terms.units_per_level;
-                    let demand =
-                        capacity.value(&economy.ledger, comptime!(RailCapacityField::Demand));
+                    let demand = capacity.value(&holder, comptime!(RailCapacityField::Demand));
                     tally.add_level(level);
                     tally.next += u32::cast_from(expanding && upgrade_wanted(terms, level, demand));
                 }
@@ -450,45 +422,37 @@ pub fn demand(economy: &EconomyView<'_>, tracks: &Tracks, firm: u32, good: u32) 
 }
 
 #[cube]
-pub fn dormant_demand(ledger: &mut Ledger<'_>, terms: &RailTerms, region: u32) {
-    let capacity = RegionalCapacity::new(terms, region);
-    let units = times32(capacity.level(&*ledger), terms.units_per_level);
-    let available = capacity.value(&*ledger, comptime!(RailCapacityField::Available));
-    let demand = capacity.value(&*ledger, comptime!(RailCapacityField::Demand));
+pub fn dormant_demand(holder: &mut ActorRow, capacity: &RegionalCapacity, terms: &RailTerms) {
+    let units = times32(capacity.level(&holder.view()), terms.units_per_level);
+    let available = capacity.value(&holder.view(), comptime!(RailCapacityField::Available));
+    let demand = capacity.value(&holder.view(), comptime!(RailCapacityField::Demand));
     capacity.set(
-        ledger,
+        holder,
         comptime!(RailCapacityField::Demand),
         maximum(demand, minus(units, available)),
     );
 }
 
 #[cube]
-pub fn record_use(ledger: &mut Ledger<'_>, control: &mut [u32], actor: u32, units: Ticks) {
-    ledger.increase_good(
-        control,
-        GoodAccount::Used,
-        good_word(Good::Railway),
-        actor,
-        units,
-    );
-    ledger.increase(control, Field::Used, actor, units);
+pub fn record_use(actor: &mut ActorRow, units: Ticks) {
+    actor.add_goods_used(each_good(good_word(Good::Railway)), units);
+    actor.add_used(units);
 }
 
 #[cube]
-pub fn close(ledger: &mut Ledger<'_>, tracks: &Tracks, control: &mut [u32], carrier: u32) {
-    let firm = tracks.firm(carrier);
-    if ledger
-        .code::<EnterpriseState>(firm)
+pub fn close(firm: &mut ActorRow, actors: &Actors, tracks: &Tracks, carrier: u32) {
+    if firm
+        .code::<EnterpriseState>()
         .at_least(EnterpriseState::Liquidating)
     {
-        let expired = ledger.value(Field::Railway, firm);
-        record_use(ledger, control, firm, expired);
-        ledger.set_number(Field::Railway, firm, 0);
-        ledger.set_number(Field::RailOperating, firm, 0);
+        let expired = firm.inventory(railway());
+        record_use(firm, expired);
+        firm.set_inventory(railway(), ticks(0, 0));
+        firm.set_rail_operating(ticks(0, 0));
         for at in 0..tracks.held.count(carrier) {
-            let region = tracks.held.nth(carrier, at).row();
-            RegionalCapacity::new(&tracks.terms, region).set(
-                ledger,
+            let capacity = RegionalCapacity::new(&tracks.terms, tracks.held.nth(carrier, at).row());
+            capacity.set(
+                &mut held(actors, &capacity),
                 comptime!(RailCapacityField::Available),
                 zero(),
             );

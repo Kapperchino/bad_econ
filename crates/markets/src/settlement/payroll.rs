@@ -10,12 +10,12 @@ use bad_econ_core::{
     list::{List, Listed, Listing, Packed},
     record, system,
     system::RowId,
-    table::Ref,
+    table::{Reading, Ref, Unique},
 };
 use bad_econ_world::{
-    host::{Books, Control},
+    host::Control,
     subsystem::Trace,
-    tables::{Actor, LaterActor},
+    tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
     world::World,
 };
 
@@ -50,19 +50,20 @@ pub fn pay_wages(world: &World, start: u32, trace: Trace) -> Result<Decisions> {
 
 #[system(over = Actor)]
 fn draw_paychecks(
-    id: RowId,
-    books: Books,
+    worker: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
     mut control: Control,
     mut paychecks: Listing<Paychecks>,
 ) {
-    let economy = EconomyView::of(&books);
-    let employer = economy.ledger.number(Field::Employer, id.row);
-    if employer > 0 && !equal(economy.ledger.value(Field::Due, id.row), zero()) {
+    let employer = worker.employer().extract(LOW_WORD);
+    if employer > 0 && !equal(worker.due(), zero()) {
         paychecks.list(Paycheck::drawn(
-            &economy,
+            &config,
+            &profiles,
+            &worker.view(),
+            Ref::<LaterActor>::new(employer - 1 - config.first_firm),
             &mut control.words,
-            Ref::<Actor>::new(id.row),
-            Ref::<LaterActor>::new(employer - 1 - books.config.first_firm),
         ));
     }
 }
@@ -70,17 +71,16 @@ fn draw_paychecks(
 #[cube]
 impl Paycheck {
     fn drawn(
-        economy: &EconomyView<'_>,
-        control: &mut [u32],
-        worker: Ref<Actor>,
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        payee: &ActorView,
         employer: Ref<LaterActor>,
+        control: &mut [u32],
     ) -> Paycheck {
-        let ledger = &economy.ledger;
-        let config = ledger.config;
-        let payee = worker.row();
-        let due = ledger.value(Field::Due, payee);
-        let earned = ledger.value(Field::GrossIncome, payee);
-        let cash = ledger.value(Field::Cash, payee);
+        let worker = payee.id();
+        let due = payee.due();
+        let earned = payee.gross_income();
+        let cash = payee.cash();
         let gross_income = plus(earned, due).record(control);
         match comptime!(config.payroll) {
             PayrollTax::Untaxed => Paycheck {
@@ -95,10 +95,10 @@ impl Paycheck {
                 charge: zero(),
             },
             PayrollTax::Withheld => {
-                let members = employment::payroll_members(economy.profiles, config, payee);
+                let members = employment::payroll_members(profiles, config, payee.id());
                 let before = PayrollAccrual::new(earned, members, config, control);
                 let after = PayrollAccrual::new(gross_income, members, config, control);
-                let reserve = ledger.value(Field::PayrollReserve, payee);
+                let reserve = payee.payroll_reserve();
                 Paycheck {
                     employer,
                     worker,
@@ -107,29 +107,25 @@ impl Paycheck {
                     cash: plus(cash, minus(after.net, before.net)).record(control),
                     gross_income,
                     reserve: after.reserve,
-                    tax: plus(
-                        ledger.value(Field::TaxTreasury, payee),
-                        minus(after.tax, before.tax),
-                    )
-                    .record(control),
-                    charge: plus(
-                        ledger.value(Field::ChargeTreasury, payee),
-                        minus(after.charge, before.charge),
-                    )
-                    .record(control),
+                    tax: plus(payee.tax_treasury(), minus(after.tax, before.tax)).record(control),
+                    charge: plus(payee.charge_treasury(), minus(after.charge, before.charge))
+                        .record(control),
                 }
             }
         }
     }
 
-    fn cash_in(&self, ledger: &mut Ledger<'_>) {
-        let worker = self.worker.row();
-        ledger.set(Field::Cash, worker, self.cash);
-        ledger.set(Field::GrossIncome, worker, self.gross_income);
-        if comptime!(ledger.config.payroll == PayrollTax::Withheld) {
-            ledger.set(Field::PayrollReserve, worker, self.reserve);
-            ledger.set(Field::TaxTreasury, worker, self.tax);
-            ledger.set(Field::ChargeTreasury, worker, self.charge);
+    fn payee(&self) -> Unique<Actor> {
+        Unique::<Actor>::assume(self.worker)
+    }
+
+    fn cash_in(&self, config: &EconomyConfig, worker: &mut ActorRow) {
+        worker.set_cash(self.cash);
+        worker.set_gross_income(self.gross_income);
+        if comptime!(config.payroll == PayrollTax::Withheld) {
+            worker.set_payroll_reserve(self.reserve);
+            worker.set_tax_treasury(self.tax);
+            worker.set_charge_treasury(self.charge);
         }
     }
 }
@@ -137,24 +133,23 @@ impl Paycheck {
 #[system(over = LaterActor)]
 fn pay_in_turn(
     id: RowId,
-    mut books: Books,
+    mut employer: ActorRow,
+    actors: Actors,
     rotation: Rotation,
     paychecks: Packed<Paychecks>,
     mut turnouts: Listing<Turnouts>,
 ) {
-    let employer = books.later(id.row);
     let staff = paychecks.queue::<paycheck::employer, paycheck::worker>(id.row, rotation.start);
     if staff.length() > 0 {
-        let mut ledger = Ledger::new(&books.words, &books.config);
-        let mut escrow = ledger.value(Field::Escrow, employer);
+        let mut escrow = employer.escrow();
         for turn in 0..staff.length() {
             let paycheck = paychecks.at(staff.place(turn));
             if paycheck.sound != 0 && !lt(escrow, paycheck.due) {
                 escrow = minus(escrow, paycheck.due);
-                ledger.set(Field::Due, paycheck.worker.row(), zero());
+                actors.claim(paycheck.payee()).set_due(zero());
             }
         }
-        ledger.set(Field::Escrow, employer, escrow);
+        employer.set_escrow(escrow);
         turnouts.list(Turnout {
             orders: staff.length(),
         });
@@ -162,12 +157,12 @@ fn pay_in_turn(
 }
 
 #[system(over = Listed<Paychecks>)]
-fn cash_paychecks(id: RowId, mut books: Books, paychecks: Listed<Paychecks>) {
+fn cash_paychecks(id: RowId, config: EconomyConfig, actors: Actors, paychecks: Listed<Paychecks>) {
     if paychecks.holds(id.row) {
         let paycheck = paychecks.at(id.row);
-        let mut ledger = Ledger::new(&books.words, &books.config);
-        if equal(ledger.value(Field::Due, paycheck.worker.row()), zero()) {
-            paycheck.cash_in(&mut ledger);
+        let mut worker = actors.claim(paycheck.payee());
+        if equal(worker.due(), zero()) {
+            paycheck.cash_in(&config, &mut worker);
         }
     }
 }
@@ -175,16 +170,15 @@ fn cash_paychecks(id: RowId, mut books: Books, paychecks: Listed<Paychecks>) {
 #[system(over = Listed<Paychecks>)]
 fn confirm_pay(
     id: RowId,
-    books: Books,
+    actors: Actors,
     paychecks: Listed<Paychecks>,
     mut verdicts: Listing<Verdicts>,
 ) {
     if paychecks.holds(id.row) {
         let worker = paychecks.at(id.row).worker;
-        let due = Ledger::new(&books.words, &books.config).value(Field::Due, worker.row());
         verdicts.list(Verdict {
             worker,
-            accepted: u32::cast_from(equal(due, zero())),
+            accepted: u32::cast_from(equal(actors.at(worker).due(), zero())),
         });
     }
 }

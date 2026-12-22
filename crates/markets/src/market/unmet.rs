@@ -7,6 +7,7 @@ use super::{
     purses::Budget,
     stall::{Booth, Seller, Stall, whole},
 };
+use crate::market::eligibility::{Marketplace, Trader};
 use crate::*;
 use bad_econ_compute::{Device, gpu::random::mix};
 use bad_econ_core::{
@@ -19,12 +20,15 @@ use bad_econ_core::{
     system,
     system::{Config, Res, RowId},
     table,
-    table::Ref,
+    table::{Ref, Unique},
     tally::{Pooled, Post, Sums, Tally},
     world::TableStore,
 };
 use bad_econ_domain::{codes::word_codes, enterprise::FoodAccess};
-use bad_econ_world::host::{Books, Control};
+use bad_econ_world::{
+    host::Control,
+    tables::{Actor, Actors, Firms},
+};
 
 const COMPARED_SHOPS: u32 = 8;
 const SHELF_WINDOW: u32 = 128;
@@ -208,7 +212,10 @@ impl<'a> Shortfall<'a> {
 #[system(over = Seller)]
 fn arrange_displays(
     id: RowId,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     tables: MarketTables,
     stall: Stall,
     terms: Config<EconomyParameters>,
@@ -219,9 +226,8 @@ fn arrange_displays(
         let shelf = shelves.at(id.row);
         let seller = stall.first_seller + id.row;
         let stock = Stock::new(
-            &tables,
-            &EconomyView::of(&books),
-            seller,
+            &Marketplace::new(&tables, &config, &profiles),
+            &Trader::at(&actors, &firms, seller),
             terms.value.traded_good(),
         );
         displays.list(Display {
@@ -237,7 +243,10 @@ fn arrange_displays(
 #[system(over = Listed<Deals>)]
 fn count_turned_away(
     id: RowId,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     tables: MarketTables,
     stall: Stall,
     terms: Config<EconomyParameters>,
@@ -249,9 +258,8 @@ fn count_turned_away(
     let deals = deals.trades();
     let deal = deals.trade(row);
     let shelf = Stock::new(
-        &tables,
-        &EconomyView::of(&books),
-        deal.offer,
+        &Marketplace::new(&tables, &config, &profiles),
+        &Trader::at(&actors, &firms, deal.offer),
         terms.value.traded_good(),
     );
     if !shelf.offered {
@@ -323,26 +331,33 @@ impl NamedSeller {
     }
 }
 
+#[derive(CubeType)]
+struct Visitor {
+    buyer: u32,
+    at: Location,
+    purse: Ticks,
+}
+
 #[cube]
 fn look(
     display: &Display,
-    economy: &EconomyView<'_>,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
     buying: &BuyerTerms,
-    buyer: u32,
-    purse: Ticks,
+    visitor: &Visitor,
     named: &mut NamedSeller,
 ) {
     let offered = !equal(display.available, zero());
-    let buyer_at = economy.profiles.at(Ref::new(buyer)).location();
-    let trip = buyer_at.distance(&economy.profiles.at(Ref::new(display.seller)).location());
-    if display.seller != buyer && trip <= economy.ledger.config.search_radius {
+    let trip = visitor
+        .at
+        .distance(&profiles.at(Ref::new(display.seller)).location());
+    if display.seller != visitor.buyer && trip <= config.search_radius {
         named.seen_supply = named.seen_supply || offered;
-        let cost =
-            display.quote + ceildiv(trip, economy.ledger.config.shipment_speed) * buying.rate;
+        let cost = display.quote + ceildiv(trip, config.shipment_speed) * buying.rate;
         if display.quote > 0
             && (buying.access >> display.kind) & 1 == 1
             && cost <= buying.limit
-            && !lt(purse, ticks(cost, 0))
+            && !lt(visitor.purse, ticks(cost, 0))
         {
             let sold_out = Code::select(
                 display.opened != 0,
@@ -359,21 +374,21 @@ fn look(
 #[cube]
 fn browse(
     displays: &Packed<Displays>,
-    economy: &EconomyView<'_>,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
     buying: &BuyerTerms,
-    buyer: u32,
-    purse: Ticks,
+    visitor: &Visitor,
     rotation: u32,
     #[comptime] compared: u32,
 ) -> NamedSeller {
     let mut named = NamedSeller::unseen();
     let length = displays.count();
-    let start = mix(buyer ^ mix(rotation)) % max(length, 1);
+    let start = mix(visitor.buyer ^ mix(rotation)) % max(length, 1);
     let window = min(length, comptime!(SHELF_WINDOW));
     let mut step = 0u32;
     while step < window && named.compared < compared {
         let display = displays.at((start + step) % max(length, 1));
-        look(&display, economy, buying, buyer, purse, &mut named);
+        look(&display, config, profiles, buying, visitor, &mut named);
         step += 1;
     }
     named
@@ -393,7 +408,10 @@ fn visited(deals: &TradeRows, buyer: u32, seller: u32) -> bool {
 #[system(over = Budget)]
 fn name_unmet(
     id: RowId,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     mut control: Control,
     stall: Stall,
     terms: Config<EconomyParameters>,
@@ -407,20 +425,26 @@ fn name_unmet(
     let purse = left.get().budget(id.row);
     if !equal(wanted, zero()) && !equal(purse, zero()) {
         let buyer = stall.first_buyer + id.row;
-        let economy = EconomyView::of(&books);
+        let trader = Trader::at(&actors, &firms, buyer);
         let buying = BuyerTerms::new(
-            &economy,
-            &mut control.words,
+            &config,
+            &profiles,
+            &trader,
             &terms.value,
-            buyer,
             comptime!(stall.side),
+            &mut control.words,
         );
+        let visitor = Visitor {
+            buyer,
+            at: profiles.at(Ref::beside(trader.actor.id())).location(),
+            purse,
+        };
         let named = browse(
             &displays,
-            &economy,
+            &config,
+            &profiles,
             &buying,
-            buyer,
-            purse,
+            &visitor,
             terms.value.settlement_rotation,
             comptime!(compared_shops(stall.side, terms.value.market)),
         );
@@ -432,7 +456,7 @@ fn name_unmet(
         let affordable = minimum(wanted, divide(purse, max(named.cost, 1)));
         let mut counted = false;
         if comptime!(
-            staples(stall.side, books.config.store_network, terms.value.market)
+            staples(stall.side, config.store_network, terms.value.market)
                 == StapleRequests::Observed
         ) {
             counted = visited(&deals.trades(), buyer, named.seller);
@@ -444,14 +468,16 @@ fn name_unmet(
 }
 
 #[system(over = Listed<Trips>)]
-fn note_food_access(id: RowId, mut books: Books, stall: Stall, trips: Listed<Trips>) {
+fn note_food_access(id: RowId, actors: Actors, stall: Stall, trips: Listed<Trips>) {
     if trips.holds(id.row) {
-        let buyer = stall.first_buyer + id.row;
-        let access = trips.at(id.row).access;
-        EconomyView::of(&books)
-            .ledger
-            .set_number(Field::FoodAccess, buyer, access);
+        let mut buyer = actors.claim(traveller(&stall, id.row));
+        buyer.set_food_access(ticks(trips.at(id.row).access, 0));
     }
+}
+
+#[cube]
+fn traveller(stall: &Stall, trip: u32) -> Unique<Actor> {
+    Unique::<Actor>::assume(Ref::<Actor>::new(stall.first_buyer + trip))
 }
 
 #[parameters]
@@ -462,7 +488,10 @@ struct Reporting {
 #[system(over = Seller)]
 fn report_unmet(
     id: RowId,
-    mut books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     reporting: Reporting,
     shortages: Shortages,
     missed: Sums<Missed>,
@@ -471,6 +500,9 @@ fn report_unmet(
     mut control: Control,
 ) {
     let seller = reporting.first_seller + id.row;
+    let seat = Unique::<Actor>::assume(Ref::<Actor>::new(seller));
+    let mut claimed = actors.claim(seat);
+    let mut retail = firms.claim_of(seat);
     for row in 0..shortages.count() {
         let shortage = shortages.at(Ref::<Shortage>::new(row));
         if seller >= shortage.first_seller() {
@@ -481,11 +513,13 @@ fn report_unmet(
                 turn_away(&refusals, seller, turned_away.first(refused + shelf));
             }
             distribution::record(
-                &mut EconomyView::of(&books),
+                &config,
+                &profiles,
                 &refusals,
-                &mut control.words,
+                &mut claimed,
+                &mut retail,
                 shortage.good(),
-                seller,
+                &mut control.words,
             );
         }
     }

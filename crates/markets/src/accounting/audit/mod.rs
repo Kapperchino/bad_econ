@@ -7,15 +7,10 @@ use crate::*;
 use bad_econ_compute::Device;
 use bad_econ_core::{
     system,
-    system::RowId,
     table::{ColumnMarker, TableName},
     world::TableStore,
 };
-use bad_econ_world::{
-    host::{Books, Control},
-    tables::Actor,
-    world::World,
-};
+use bad_econ_world::{host::Control, tables::Actor, world::World};
 use burn_wgpu::CubeTensor;
 use histograms::{HistogramBin, histogram_bin};
 use metrics::{Metric, metric};

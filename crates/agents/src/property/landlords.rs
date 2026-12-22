@@ -3,59 +3,66 @@ use crate::*;
 use bad_econ_core::{
     schedule::{Gating, HostStage, Schedule, Series},
     system,
-    system::RowId,
     tally::Sums,
 };
 use bad_econ_domain::property::{CONSTRUCTION_WORK_PER_PLOT, REPAIR_CYCLE_DAYS};
 use bad_econ_world::{
-    host::{Books, Control},
+    business::{construction_commitment, construction_price, expands},
+    host::Control,
     service::ServiceBook,
+    stock::{each_good, use_input},
     subsystem::{Hosted, Placed, Slot},
-    tables::{Actor, Landlord, LandlordRow, Regions, Tenant, TenantRow},
+    tables::{
+        Actor, ActorRow, ActorView, Actors, Landlord, LandlordRow, Regions, Tenant, TenantRow,
+    },
 };
 
 #[system(over = Actor)]
-fn reset_rentals(id: RowId, mut books: Books) {
-    if !books.profiles.at(Ref::new(id.row)).kind().is_household() {
-        let mut ledger = Ledger::new(&books.words, &books.config);
-        ledger.set_number(Field::HousingAvailable, id.row, 0);
-        ledger.set_number(Field::Landlord, id.row, 0);
+fn reset_rentals(mut row: ActorRow, profiles: Profiles<Reading>) {
+    if !profiles.at(Ref::beside(row.id())).kind().is_household() {
+        row.set_housing_available(zero());
+        row.set_landlord(zero());
     }
 }
 
 #[system(over = Landlord)]
-fn open_rentals(landlord: LandlordRow, mut books: Books, mut control: Control) {
-    let mut ledger = Ledger::new(&books.words, &books.config);
-    Building::of(&landlord).open(&mut control.words, &mut ledger);
+fn open_rentals(landlord: LandlordRow, config: EconomyConfig, actors: Actors) {
+    open_homes(&config, &mut actors.claim(landlord.firm()));
 }
 
 #[system(over = Tenant)]
-fn register_premises(tenant: TenantRow, mut books: Books) {
-    let actor = tenant.actor().row();
-    if !books.profiles.at(Ref::new(actor)).kind().is_household() {
-        let landlord = tenant.landlord().row() + 1;
-        Ledger::new(&books.words, &books.config).set_number(Field::Landlord, actor, landlord);
+fn register_premises(tenant: TenantRow, profiles: Profiles<Reading>, actors: Actors) {
+    let mut occupant = actors.claim(tenant.actor());
+    if !profiles
+        .at(Ref::beside(occupant.id()))
+        .kind()
+        .is_household()
+    {
+        occupant.set_landlord(ticks(tenant.landlord().row() + 1, 0));
     }
 }
 
 #[system(over = Landlord)]
 fn settle_rentals(
     landlord: LandlordRow,
-    mut books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     mut control: Control,
     tables: MarketTables,
     regions: Regions,
     rents: Sums<Rents>,
 ) {
-    let mut economy = EconomyView::of(&books);
-    let building = Building::of(&landlord);
-    let collected = rents.amount(building.firm - books.config.first_firm);
-    building.close(
+    let mut firm = actors.claim(landlord.firm());
+    let collected = rents.amount(firm.id().row() - config.first_firm);
+    close_homes(
         &tables,
         &regions,
-        &mut control.words,
-        &mut economy,
+        &config,
+        &profiles,
+        &mut firm,
         collected,
+        &mut control.words,
     );
 }
 
@@ -99,199 +106,170 @@ pub fn schedule_settlement<C: Hosted>(schedule: &mut Schedule<C>) {
 }
 
 #[cube]
-fn maintenance(ledger: &Ledger<'_>, firm: u32) -> Ticks {
-    let built = ledger.number(Field::OccupiedPlots, firm);
+fn maintenance(config: &EconomyConfig, firm: &ActorView) -> Ticks {
+    let built = firm.occupied_plots().extract(LOW_WORD);
     let rented = ceildiv(
-        ledger.number(Field::Sales, firm),
-        max(ledger.number(Field::OutputTicks, firm), 1),
+        firm.sales().extract(LOW_WORD),
+        max(firm.output_ticks().extract(LOW_WORD), 1),
     );
-    let plots = select(ledger.config.household_rent > 0, min(built, rented), built);
-    times32(plots, ledger.number(Field::FirstInputTicks, firm))
+    let plots = select(config.household_rent > 0, min(built, rented), built);
+    times32(plots, firm.first_input_ticks().extract(LOW_WORD))
 }
 
 #[cube]
-fn upkeep_cost(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks {
-    times(
-        maintenance(ledger, firm),
-        firms::construction_price(ledger.config),
-    )
-    .record(control)
+fn upkeep_cost(config: &EconomyConfig, firm: &ActorView, control: &mut [u32]) -> Ticks {
+    times(maintenance(config, firm), construction_price(config)).record(control)
 }
 
 #[cube]
-pub fn maintenance_due(ledger: &Ledger<'_>, firm: u32) -> Ticks {
+pub fn maintenance_due(config: &EconomyConfig, firm: &ActorView) -> Ticks {
     select(
-        maintenance_expired(ledger, firm),
-        positive(
-            maintenance(ledger, firm),
-            ledger.value(Field::MaintenanceWork, firm),
-        ),
+        maintenance_expired(firm),
+        positive(maintenance(config, firm), firm.maintenance_work()),
         zero(),
     )
 }
 
 #[cube]
-fn maintenance_expired(ledger: &Ledger<'_>, firm: u32) -> bool {
-    ledger.number(Field::MaintenanceDays, firm) == 0
-        && ledger
-            .code::<EnterpriseState>(firm)
+fn maintenance_expired(firm: &ActorView) -> bool {
+    firm.maintenance_days().extract(LOW_WORD) == 0
+        && firm
+            .code::<EnterpriseState>()
             .is(EnterpriseState::Operating)
 }
 
 #[cube]
-pub(super) fn maintain(ledger: &mut Ledger<'_>, control: &mut [u32], firm: u32) {
-    let due = maintenance_due(&*ledger, firm);
-    let stock = ledger.value(Field::Construction, firm);
+pub(super) fn maintain(config: &EconomyConfig, firm: &mut ActorRow) {
+    let due = maintenance_due(config, &firm.view());
+    let stock = firm.inventory(each_good(good_word(Good::Construction)));
     let work = minimum(due, stock);
     if !equal(work, zero()) {
-        ledger.use_input(control, good_word(Good::Construction), firm, stock, work);
-        ledger.increase(control, Field::MaintenanceWork, firm, work);
+        use_input(firm, good_word(Good::Construction), stock, work);
+        firm.add_maintenance_work(work);
     }
-    if maintenance_expired(&*ledger, firm) && equal(work, due) {
-        ledger.set_number(Field::MaintenanceDays, firm, REPAIR_CYCLE_DAYS);
-        ledger.set(Field::MaintenanceWork, firm, zero());
+    if maintenance_expired(&firm.view()) && equal(work, due) {
+        firm.set_maintenance_days(ticks(REPAIR_CYCLE_DAYS, 0));
+        firm.set_maintenance_work(zero());
     }
 }
 
 #[cube]
-fn homes(ledger: &Ledger<'_>, firm: u32) -> Ticks {
+fn homes(firm: &ActorView) -> Ticks {
     times32(
-        ledger.number(Field::OccupiedPlots, firm),
-        ledger.number(Field::OutputTicks, firm),
+        firm.occupied_plots().extract(LOW_WORD),
+        firm.output_ticks().extract(LOW_WORD),
     )
 }
 
 #[cube]
-fn turned_away(ledger: &Ledger<'_>, firm: u32) -> Ticks {
-    positive(
-        ledger.value(Field::Demand, firm),
-        ledger.value(Field::Sales, firm),
-    )
+fn turned_away(firm: &ActorView) -> Ticks {
+    positive(firm.demand(), firm.sales())
 }
 
 #[cube]
-pub(super) fn rental_units(economy: &EconomyView<'_>, tenant: u32) -> u32 {
-    let renter = economy.profiles.at(Ref::new(tenant)).kind().is_household()
-        && economy.ledger.number(Field::LandPlots, tenant) == 0
-        && economy.ledger.number(Field::LivingMembers, tenant) > 0;
-    select(
-        renter,
-        crate::households::consumers(&economy.ledger, tenant),
+pub(super) fn rental_units(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    tenant: &ActorView,
+) -> u32 {
+    let renter = profiles.at(Ref::beside(tenant.id())).kind().is_household()
+        && tenant.land_plots().extract(LOW_WORD) == 0
+        && tenant.living_members().extract(LOW_WORD) > 0;
+    select(renter, households::consumers(config, tenant), 0)
+}
+
+#[cube]
+fn open_homes(config: &EconomyConfig, firm: &mut ActorRow) {
+    let housing = each_good(good_word(Good::Housing));
+    let expired = firm.inventory(housing);
+    use_input(firm, good_word(Good::Housing), expired, expired);
+    let days = firm.maintenance_days().extract(LOW_WORD);
+    let operating = firm
+        .code::<EnterpriseState>()
+        .is(EnterpriseState::Operating);
+    let open = operating && (days > 0 || config.household_rent > 0);
+    let supply = select(open, homes(&firm.view()), zero());
+    firm.set_maintenance_days(ticks(
+        select(operating && days > 0, max(days, 1) - 1, days),
         0,
-    )
-}
-
-#[derive(CubeType)]
-struct Building {
-    firm: u32,
+    ));
+    firm.set_inventory(housing, supply);
+    firm.add_produced(supply);
+    firm.add_unscaled_produced(supply);
 }
 
 #[cube]
-impl Building {
-    fn of(landlord: &LandlordRow) -> Building {
-        Building {
-            firm: landlord.firm().row(),
-        }
-    }
+fn close_homes(
+    tables: &MarketTables,
+    regions: &Regions,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &mut ActorRow,
+    collected: Ticks,
+    control: &mut [u32],
+) {
+    firm.add_cash(collected);
+    firm.add_rental_income(collected);
+    let cash = firm.cash();
+    let revenue = minus(firm.rental_income(), firm.business_opening_rent());
+    firm.set_business_closing_cash(cash);
+    firm.set_business_revenue(revenue);
+    let book = ServiceBook::new(homes(&firm.view()), firm.sales(), turned_away(&firm.view()));
+    book.reprice(tables, config, firm, control);
+    let upkeep = upkeep_cost(config, &firm.view(), control);
+    develop_homes(regions, config, profiles, firm, upkeep);
+    let price = construction_price(config);
+    let reserve = plus(
+        upkeep,
+        times32(construction_commitment(&firm.view()), price),
+    )
+    .record(control);
+    firm.set_operating_reserve(reserve);
+}
 
-    fn open(&self, control: &mut [u32], ledger: &mut Ledger<'_>) {
-        let firm = self.firm;
-        let expired = ledger.value(Field::Housing, firm);
-        ledger.use_input(control, good_word(Good::Housing), firm, expired, expired);
-        let days = ledger.number(Field::MaintenanceDays, firm);
-        let operating = ledger
-            .code::<EnterpriseState>(firm)
-            .is(EnterpriseState::Operating);
-        let open = operating && (days > 0 || ledger.config.household_rent > 0);
-        let supply = select(open, homes(&*ledger, firm), zero());
-        ledger.set_number(
-            Field::MaintenanceDays,
+#[cube]
+fn develop_homes(
+    regions: &Regions,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &mut ActorRow,
+    upkeep: Ticks,
+) {
+    let built = firm.view();
+    let per_plot = max(built.output_ticks().extract(LOW_WORD), 1);
+    let underway = (built.requested_plots().extract(LOW_WORD)
+        + built.reserved_plots().extract(LOW_WORD))
+        * per_plot;
+    let turned_away = turned_away(&built).extract(LOW_WORD);
+    let wanted = ceildiv(turned_away - min(turned_away, underway), per_plot);
+    let price = construction_price(config);
+    let cost = times32(CONSTRUCTION_WORK_PER_PLOT, price);
+    let committed = times32(construction_commitment(&built), price);
+    let available = positive(positive(built.cash(), upkeep), committed);
+    let affordable = minimum(
+        bounded_product_ratio(available, ticks(1, 0), maximum(cost, ticks(1, 0))),
+        ticks(wanted, 0),
+    )
+    .extract(LOW_WORD);
+    let owner = profiles.at(Ref::beside(built.id())).owner().row();
+    let willing = expands(config, profiles, &built)
+        && built
+            .code::<EnterpriseState>()
+            .is(EnterpriseState::Operating)
+        && equal(maintenance_due(config, &built), zero())
+        && property::authorized(config, regions, &built, owner);
+    let plots = select(willing, affordable, 0u32);
+    if plots > 0 {
+        let reserved = firm.reserved_plots().extract(LOW_WORD);
+        property::extend_construction(
+            config,
+            profiles,
             firm,
-            select(operating && days > 0, max(days, 1) - 1, days),
+            plots,
+            plots * CONSTRUCTION_WORK_PER_PLOT,
         );
-        ledger.set(Field::Housing, firm, supply);
-        ledger.increase(control, Field::Produced, firm, supply);
-        ledger.increase(control, Field::UnscaledProduced, firm, supply);
-    }
-
-    fn close(
-        &self,
-        tables: &MarketTables,
-        regions: &Regions,
-        control: &mut [u32],
-        economy: &mut EconomyView<'_>,
-        collected: Ticks,
-    ) {
-        let firm = self.firm;
-        economy
-            .ledger
-            .increase(control, Field::Cash, firm, collected);
-        economy
-            .ledger
-            .increase(control, Field::RentalIncome, firm, collected);
-        let cash = economy.ledger.value(Field::Cash, firm);
-        let revenue = minus(
-            economy.ledger.value(Field::RentalIncome, firm),
-            economy.ledger.value(Field::BusinessOpeningRent, firm),
-        );
-        economy.ledger.set(Field::BusinessClosingCash, firm, cash);
-        economy.ledger.set(Field::BusinessRevenue, firm, revenue);
-        ServiceBook::new(
-            homes(&economy.ledger, firm),
-            economy.ledger.value(Field::Sales, firm),
-            turned_away(&economy.ledger, firm),
-        )
-        .reprice(tables, &mut economy.ledger, control, firm);
-        let upkeep = upkeep_cost(&economy.ledger, control, firm);
-        self.develop(economy, regions, upkeep);
-        let price = firms::construction_price(economy.ledger.config);
-        let reserve = plus(
-            upkeep,
-            times32(
-                crate::firms::construction_commitment(&economy.ledger, firm),
-                price,
-            ),
-        )
-        .record(control);
-        economy.ledger.set(Field::OperatingReserve, firm, reserve);
-    }
-
-    fn develop(&self, economy: &mut EconomyView<'_>, regions: &Regions, upkeep: Ticks) {
-        let firm = self.firm;
-        let config = economy.ledger.config;
-        let site = property::PropertySite::new(firm);
-        let ledger = &economy.ledger;
-        let per_plot = max(ledger.number(Field::OutputTicks, firm), 1);
-        let underway = (ledger.number(Field::RequestedPlots, firm)
-            + ledger.number(Field::ReservedPlots, firm))
-            * per_plot;
-        let turned_away = turned_away(ledger, firm).extract(LOW_WORD);
-        let wanted = ceildiv(turned_away - min(turned_away, underway), per_plot);
-        let price = firms::construction_price(config);
-        let cost = times32(CONSTRUCTION_WORK_PER_PLOT, price);
-        let committed = times32(crate::firms::construction_commitment(ledger, firm), price);
-        let available = positive(positive(ledger.value(Field::Cash, firm), upkeep), committed);
-        let affordable = minimum(
-            bounded_product_ratio(available, ticks(1, 0), maximum(cost, ticks(1, 0))),
-            ticks(wanted, 0),
-        )
-        .extract(LOW_WORD);
-        let owner = economy.profiles.at(Ref::new(firm)).owner().row();
-        let willing = enterprises::expands(&*economy, firm)
-            && ledger
-                .code::<EnterpriseState>(firm)
-                .is(EnterpriseState::Operating)
-            && equal(maintenance_due(ledger, firm), zero())
-            && site.authorized(ledger, regions, owner);
-        let plots = select(willing, affordable, 0u32);
-        if plots > 0 {
-            let reserved = economy.ledger.number(Field::ReservedPlots, firm);
-            site.extend_construction(economy, plots, plots * CONSTRUCTION_WORK_PER_PLOT);
-            if comptime!(config.property == PropertyModel::Implicit) {
-                economy
-                    .ledger
-                    .set_number(Field::ReservedPlots, firm, reserved + plots);
-            }
+        if comptime!(config.property == PropertyModel::Implicit) {
+            firm.set_reserved_plots(ticks(reserved + plots, 0));
         }
     }
 }

@@ -1,6 +1,6 @@
 use super::{ConfigId, StandIn, StandIns, SystemParam, Unit, config::CONFIG_LABEL};
 use cubecl::prelude::*;
-use std::fmt;
+use std::{fmt, ops::Deref};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ResourceId {
@@ -23,9 +23,10 @@ pub trait Resource: LaunchArg {
 }
 
 fn stand_ins<T: Resource>() -> StandIns {
-    T::standing().map_or(StandIns::Unknown, |standing| {
-        StandIns::Known(vec![StandIn::new::<T>(CONFIG_LABEL, standing)])
-    })
+    T::standing().map_or_else(
+        || StandIns::supplied(ConfigId::of::<T>()),
+        |standing| StandIns::Known(vec![StandIn::new::<T>(CONFIG_LABEL, standing)]),
+    )
 }
 
 pub trait Constant: LaunchArg {}
@@ -96,6 +97,22 @@ pub struct Res<T: Resource> {
 #[cube]
 impl<T: Resource> Res<T> {
     pub fn get(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T: Resource> Deref for Res<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T: Resource> Deref for ResExpand<T> {
+    type Target = T::ExpandType;
+
+    fn deref(&self) -> &T::ExpandType {
         &self.value
     }
 }

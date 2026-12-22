@@ -1,64 +1,93 @@
-use super::{DemographyParameters, LIVING, NO_WORKER, cohorts, kernels::HouseholdDay, tables::*};
-use bad_econ_compute::storage::words::*;
+use super::{DemographyParameters, LIVING, cohorts, kernels::HouseholdDay, tables::*};
+use bad_econ_agents::public::earner::NO_WORKER;
+use bad_econ_compute::storage::{layout::LOW_WORD, words::*};
 use bad_econ_core::{
     list::{List, Listed, Listing},
     lookup::Lookup,
     record, system,
-    system::{Clock, Res, RowId},
-    table::Ref,
+    system::{Clock, Res},
+    table::{Reading, Ref},
     tally::{Fill, Sheet},
 };
-use bad_econ_domain::Field;
 use bad_econ_world::{
-    host::{Books, Control},
-    state::Ledger,
-    tables::{Actor, Residences},
+    configuration::EconomyConfig,
+    host::Control,
+    tables::{Actor, ActorRow, Actors, Profiles, Residences},
 };
 use cubecl::prelude::*;
 
 #[system(over = Actor)]
 pub(super) fn observe_households(
-    id: RowId,
-    mut books: Books,
+    row: ActorRow,
+    config: EconomyConfig,
+    actors: Actors,
     residents: Residents,
     residences: Residences,
     policy: PolicyTables,
     clock: Clock,
 ) {
-    HouseholdDay::new(&books, residents, residences, &policy, clock.day(), id.row)
-        .observe(comptime!(policy.population.model));
+    HouseholdDay::new(
+        &config,
+        &actors,
+        row,
+        residents,
+        residences,
+        &policy,
+        clock.day(),
+    )
+    .observe(comptime!(policy.population.model));
 }
 
 #[system(over = Actor)]
 pub(super) fn plan_household_diets(
-    id: RowId,
-    mut books: Books,
+    row: ActorRow,
+    config: EconomyConfig,
+    actors: Actors,
     residents: Residents,
     residences: Residences,
     policy: PolicyTables,
     clock: Clock,
 ) {
-    HouseholdDay::new(&books, residents, residences, &policy, clock.day(), id.row)
-        .plan_diet(comptime!(policy.population.model));
+    HouseholdDay::new(
+        &config,
+        &actors,
+        row,
+        residents,
+        residences,
+        &policy,
+        clock.day(),
+    )
+    .plan_diet(comptime!(policy.population.model));
 }
 
 #[system(over = Actor)]
 pub(super) fn assess_food_requirements(
-    id: RowId,
-    mut books: Books,
+    row: ActorRow,
+    config: EconomyConfig,
+    actors: Actors,
     residents: Residents,
     residences: Residences,
     policy: PolicyTables,
     clock: Clock,
 ) {
-    HouseholdDay::new(&books, residents, residences, &policy, clock.day(), id.row)
-        .require_food(comptime!(policy.population.model));
+    HouseholdDay::new(
+        &config,
+        &actors,
+        row,
+        residents,
+        residences,
+        &policy,
+        clock.day(),
+    )
+    .require_food(comptime!(policy.population.model));
 }
 
 #[system(over = Actor)]
 pub(super) fn age_residents(
-    id: RowId,
-    mut books: Books,
+    row: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     mut control: Control,
     residents: Residents,
     residences: Residences,
@@ -66,28 +95,36 @@ pub(super) fn age_residents(
     samples: Res<Lookup<Fates>>,
     clock: Clock,
 ) {
-    HouseholdDay::new(&books, residents, residences, &policy, clock.day(), id.row).age_people(
-        &mut control.words,
-        &books.profiles,
-        samples.get(),
-    );
+    HouseholdDay::new(
+        &config,
+        &actors,
+        row,
+        residents,
+        residences,
+        &policy,
+        clock.day(),
+    )
+    .age_people(&mut control.words, &profiles, samples.get());
 }
 
 #[system(over = Actor)]
 pub(super) fn age_cohorts(
-    id: RowId,
-    mut books: Books,
+    mut row: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     mut control: Control,
     policy: PolicyTables,
     samples: Res<Lookup<Fates>>,
 ) {
     cohorts::advance(
-        &mut Ledger::new(&books.words, &books.config),
-        &books.profiles,
+        &config,
+        &profiles,
+        &actors,
+        &mut row,
         &policy,
         samples.get(),
         &mut control.words,
-        id.row,
     );
 }
 
@@ -104,15 +141,15 @@ impl List for Employees {
 
 #[system(over = Actor)]
 pub(super) fn name_workers(
-    id: RowId,
-    books: Books,
+    row: ActorRow,
     residents: Residents,
     residences: Residences,
     mut workers: Listing<Employees>,
 ) {
-    if id.row < residences.count() {
-        let worker = Ledger::new(&books.words, &books.config).number(Field::Worker, id.row);
-        if MemberSpan::of(&residences, id.row).holds(worker) {
+    let household = row.id().row();
+    if household < residences.count() {
+        let worker = row.worker().extract(LOW_WORD);
+        if MemberSpan::of(&residences, household).holds(worker) {
             workers.list(Employee {
                 identity: residents.at(Ref::<Resident>::new(worker)).identity(),
             });
@@ -122,25 +159,24 @@ pub(super) fn name_workers(
 
 #[system(over = Actor)]
 pub(super) fn reseat_workers(
-    id: RowId,
-    mut books: Books,
+    mut row: ActorRow,
     residents: Residents,
     residences: Residences,
     parameters: DemographyParameters,
     workers: Listed<Employees>,
 ) {
-    let mut ledger = Ledger::new(&books.words, &books.config);
-    let members = MemberSpan::of(&residences, id.row);
-    let inhabited = members.count > 0 || workers.holds(id.row);
-    if inhabited && ledger.number(Field::Worker, id.row) != NO_WORKER {
+    let household = row.id().row();
+    let members = MemberSpan::of(&residences, household);
+    let inhabited = members.count > 0 || workers.holds(household);
+    if inhabited && row.worker().extract(LOW_WORD) != NO_WORKER {
         let mut worker = u32::new(comptime!(i64::from(NO_WORKER)));
-        if workers.holds(id.row) {
-            worker = members.find(&residents, workers.at(id.row).identity);
+        if workers.holds(household) {
+            worker = members.find(&residents, workers.at(household).identity);
         }
         if worker == NO_WORKER {
             worker = members.first_eligible(&residents, &parameters);
         }
-        ledger.set_number(Field::Worker, id.row, worker);
+        row.set_worker(ticks(worker, 0));
     }
 }
 

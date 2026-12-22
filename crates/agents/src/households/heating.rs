@@ -1,10 +1,13 @@
 use crate::households::food;
 use crate::*;
 use bad_econ_domain::food::FoodIncome;
+use bad_econ_world::{
+    stock::{consume_final, each_good, stock_with_transit},
+    tables::{ActorRow, ActorView},
+};
 
 #[derive(CubeType)]
 pub struct HeatingDemand {
-    household: u32,
     comfort: u32,
     freezing: u32,
 }
@@ -16,52 +19,53 @@ pub fn freezing_need(config: &EconomyConfig, living: u32) -> u32 {
 
 #[cube]
 impl HeatingDemand {
-    pub fn new(ledger: &Ledger<'_>, household: u32) -> Self {
+    pub fn of(config: &EconomyConfig, household: &ActorView) -> Self {
         HeatingDemand {
-            household,
-            comfort: ledger.number(Field::HeatingNeed, household),
-            freezing: freezing_need(
-                ledger.config,
-                ledger.number(Field::LivingMembers, household),
-            ),
+            comfort: household.heating_need().extract(LOW_WORD),
+            freezing: freezing_need(config, household.living_members().extract(LOW_WORD)),
         }
     }
 
-    pub fn reserve(&self, ledger: &Ledger<'_>, control: &mut [u32], good: u32) -> Ticks {
-        self.stock_target(ledger, control, good, self.comfort)
+    pub fn reserve(
+        &self,
+        config: &EconomyConfig,
+        household: &ActorView,
+        good: u32,
+        control: &mut [u32],
+    ) -> Ticks {
+        self.stock_target(config, household, good, self.comfort, control)
     }
 
     pub fn purchase_target(
         &self,
-        ledger: &Ledger<'_>,
-        control: &mut [u32],
+        config: &EconomyConfig,
         parameters: &EconomyParameters,
+        household: &ActorView,
         good: u32,
+        control: &mut [u32],
     ) -> Ticks {
-        let config = ledger.config;
         let need = select(
             comptime!(config.food.income == FoodIncome::PurchasingPower)
                 && parameters.early_round(),
             self.freezing,
             self.comfort,
         );
-        self.stock_target(ledger, control, good, need)
+        self.stock_target(config, household, good, need, control)
     }
 
     fn stock_target(
         &self,
-        ledger: &Ledger<'_>,
-        control: &mut [u32],
+        config: &EconomyConfig,
+        household: &ActorView,
         good: u32,
         need: u32,
+        control: &mut [u32],
     ) -> Ticks {
-        let household = self.household;
-        let config = ledger.config;
         let coal = good == good_word(Good::Coal);
         let other = select(coal, good_word(Good::Wood), good_word(Good::Coal));
         let units = select(coal, 2u32, 1u32);
         let other_units = select(coal, 1u32, 2u32);
-        let other_stock = ledger.stock_with_transit(other, household).record(control);
+        let other_stock = stock_with_transit(household, other).record(control);
         let target = times32(need, food::HouseholdRation::shopping_days(config));
         let remaining = positive(
             target,
@@ -70,11 +74,9 @@ impl HeatingDemand {
         divide_up(remaining, units, control)
     }
 
-    pub fn serve(&self, ledger: &mut Ledger<'_>, control: &mut [u32]) {
-        let household = self.household;
-        let config = ledger.config;
-        let coal_stock = ledger.value(Field::Coal, household);
-        let wood_stock = ledger.value(Field::Wood, household);
+    pub fn serve(&self, config: &EconomyConfig, household: &mut ActorRow, control: &mut [u32]) {
+        let coal_stock = household.inventory(each_good(good_word(Good::Coal)));
+        let wood_stock = household.inventory(each_good(good_word(Good::Wood)));
         let mut need = self.comfort;
         if comptime!(config.food.income == FoodIncome::PurchasingPower) {
             let freezing = self.freezing;
@@ -97,19 +99,13 @@ impl HeatingDemand {
             let unmet = remaining - wood.extract(LOW_WORD);
             let additional = minimum(minus(coal_stock, coal), ticks(unmet.div_ceil(2), 0));
             let burned_coal = plus(coal, additional).record(control);
-            ledger.consume_final(
-                control,
-                good_word(Good::Coal),
-                household,
-                coal_stock,
-                burned_coal,
-            );
-            ledger.consume_final(control, good_word(Good::Wood), household, wood_stock, wood);
+            consume_final(household, good_word(Good::Coal), coal_stock, burned_coal);
+            consume_final(household, good_word(Good::Wood), wood_stock, wood);
             served = min(
                 need,
                 burned_coal.extract(LOW_WORD) * 2 + wood.extract(LOW_WORD),
             );
         }
-        ledger.set_number(Field::HeatingServed, household, served);
+        household.set_heating_served(ticks(served, 0));
     }
 }

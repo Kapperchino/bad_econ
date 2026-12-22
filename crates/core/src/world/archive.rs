@@ -57,7 +57,7 @@ fn changed(store: &Store, columns: &WrittenColumns, words: usize) -> Blocks {
         .tables()
         .iter()
         .flat_map(|table| table.cells_of(|column| columns.contains(&column)));
-    Blocks::covering(spans, words)
+    Blocks::covering(spans, words).bridged()
 }
 
 impl AuditedStore {

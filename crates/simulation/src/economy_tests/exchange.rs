@@ -7,7 +7,10 @@ use bad_econ_core::{
     testing::run_cases,
     world::TableStore,
 };
-use bad_econ_core::{table::TableName, world::Version};
+use bad_econ_core::{
+    table::{ColumnMarker, TableName},
+    world::Version,
+};
 use bad_econ_domain::{
     CommercialAccount, Experiment, FirmSeed, HouseholdSeed, Identity, Market, PerGood, Population,
     Position, Row, Scenario, Technique,
@@ -19,15 +22,17 @@ use bad_econ_domain::{
 };
 use bad_econ_economy::{
     configuration::Configured,
-    market::exchange::{Trade, desks::BrokerLabor, open_desks, relationships::Connection},
+    market::{
+        eligibility::Trader,
+        exchange::{Trade, desks::BrokerLabor, open_desks, relationships::Connection},
+    },
     prelude::*,
 };
 use bad_econ_world::{
     commerce::portfolios,
-    host::Books,
     tables::{
-        Actor, Broker, BrokerMirror, Contacts, Nation, Portfolio, PortfolioMirror, Portfolios,
-        PricePoint,
+        Actors, Broker, BrokerMirror, Contacts, Firm, Firms, Nation, Portfolio, PortfolioMirror,
+        Portfolios, PricePoint, firm,
     },
 };
 
@@ -140,7 +145,7 @@ pub(crate) mod tests {
 
     #[system(over = Nation, lanes = Search)]
     fn remember_purchases(
-        books: Books,
+        config: EconomyConfig,
         tables: MarketTables,
         contacts: Contacts,
         terms: Config<EconomyParameters>,
@@ -152,7 +157,7 @@ pub(crate) mod tests {
             Reading::Alone => {
                 if group.leader() {
                     remember_each(
-                        &books,
+                        &config,
                         &tables,
                         &contacts,
                         terms.value,
@@ -163,7 +168,7 @@ pub(crate) mod tests {
                 }
             }
             Reading::Together => remember_each(
-                &books,
+                &config,
                 &tables,
                 &contacts,
                 terms.value,
@@ -176,7 +181,7 @@ pub(crate) mod tests {
 
     #[cube]
     fn remember_each(
-        books: &Books,
+        config: &EconomyConfig,
         tables: &MarketTables,
         contacts: &Contacts,
         terms: EconomyParameters,
@@ -195,7 +200,7 @@ pub(crate) mod tests {
                 value: purchase.value(),
             }
             .remember(
-                &books.config,
+                config,
                 tables,
                 contacts,
                 &terms,
@@ -389,22 +394,15 @@ pub(crate) mod tests {
         state.set(Field::Wage, broker, 10);
         state.set(Field::RetailMargin, broker, 100);
         state.set(Field::RetailOpen, broker, 100);
-        let field = scenario
-            .layout()
-            .column(bad_econ_domain::LayoutColumn::Commercial(
-                CommercialAccount::BrokerageUnits,
-            ));
         let device = bad_econ_compute::testing::device(64)?;
         let simulation = Simulation::from_state(scenario, state, device.clone())?;
+        let firms = simulation.world.table(Firm::NAME);
+        let account = CommercialAccount::BrokerageUnits as u32;
+        let units = firms.strip(firm::brokerage::ID, account).start;
         let units = word_slice(
-            &simulation.world.table(Actor::NAME).buffer,
-            2 * simulation
-                .world
-                .config()
-                .shape()
-                .cell(field, broker)
-                .expect("brokers are firms"),
-            2,
+            &firms.buffer,
+            units + (broker - firms.origin) * TICK_WORDS,
+            TICK_WORDS,
         );
         let mut previous = 25u32;
         for _ in 0..24 {
@@ -436,11 +434,18 @@ pub(crate) mod tests {
     }
 
     #[system(over = Desk)]
-    fn measure_desk(mut desk: DeskRow, books: Books, portfolios: Portfolios, clock: Clock) {
-        let ledger = Ledger::new(&books.words, &books.config);
+    fn measure_desk(
+        mut desk: DeskRow,
+        config: EconomyConfig,
+        actors: Actors,
+        firms: Firms,
+        portfolios: Portfolios,
+        clock: Clock,
+    ) {
         let broker = desk.broker();
-        let units = BrokerLabor::of(&portfolios, &ledger, broker).units(
-            &books.config,
+        let trader = Trader::at(&actors, &firms, broker);
+        let units = BrokerLabor::of(&config, &portfolios, &trader).units(
+            &config,
             &portfolios,
             broker,
             clock.day(),

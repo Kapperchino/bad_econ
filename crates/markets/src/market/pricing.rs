@@ -1,19 +1,21 @@
 use crate::market::search::quotes::{QuoteSamples, QuoteSource, Shops};
-use bad_econ_core::system::Group;
-pub use bad_econ_world::columns::cost_field;
-pub use bad_econ_world::firms::{PriceQuote, household_seller};
-pub use bad_econ_world::firms::{distributor, merchant, shop};
+use bad_econ_core::{
+    system::Group,
+    table::{At, ColumnMarker, Pick, Reading},
+};
 
 use crate::*;
 use bad_econ_compute::storage::codes::code_word;
 use bad_econ_domain::{
-    Economy, RetailAccount, calendar::DAYS_PER_YEAR, codes::word_codes, enterprise::EnterpriseState,
+    Economy, calendar::DAYS_PER_YEAR, codes::word_codes, enterprise::EnterpriseState,
 };
-
-#[cube]
-pub(super) fn batch_pay(ledger: &Ledger<'_>, firm: u32) -> Ticks {
-    firms::batch_payroll(ledger, firm)
-}
+use bad_econ_world::{
+    business::{self, PriceQuote},
+    columns::{INPUT_SLOTS, TradeCells},
+    stock::{each_good, stock_with_transit},
+    tables::{ActorRow, ActorView, InputCosts, InputTicks, Inputs, actor},
+};
+use eligibility::{Marketplace, Trader};
 
 word_codes! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,26 +47,25 @@ word_codes! {
 
 #[derive(CubeType)]
 pub struct ProductOrders {
+    good: u32,
     pub requested: Ticks,
     pub unfilled: Ticks,
 }
 
 #[cube]
 impl ProductOrders {
-    pub fn load(ledger: &Ledger<'_>, control: &mut [u32], firm: u32, primary: u32) -> Self {
-        let config = ledger.config;
-        let mut unfilled = ledger.value(Field::Unfilled, firm);
-        let mut requested = plus(ledger.value(Field::Sales, firm), unfilled).record(control);
-        if merchant(ledger, firm) {
-            let ordered = ledger.value_at(
-                LedgerField::retail(config, primary, comptime!(RetailAccount::Orders)),
-                firm,
-            );
-            unfilled = ledger.value(Field::PrimaryRetailUnfilled, firm);
-            let stock = ledger.good_value(GoodAccount::Inventory, primary, firm);
+    pub fn of(trader: &Trader, good: u32, control: &mut [u32]) -> Self {
+        let firm = &trader.actor;
+        let mut unfilled = firm.unfilled();
+        let mut requested = plus(firm.sales(), unfilled).record(control);
+        if business::merchant(firm) {
+            let ordered = trader.retail.retail_orders(each_good(good));
+            unfilled = firm.primary_retail_unfilled();
+            let stock = firm.inventory(each_good(good));
             requested = sensed_demand(control, ordered, positive(ordered, unfilled), stock);
         }
         ProductOrders {
+            good,
             requested,
             unfilled,
         }
@@ -83,11 +84,8 @@ pub fn sensed_demand(control: &mut [u32], ordered: Ticks, sold: Ticks, stock: Ti
 }
 
 #[cube]
-pub(super) fn secondary_coverage(ledger: &Ledger<'_>, firm: u32) -> u32 {
-    min(
-        ledger.config.coverage,
-        ledger.number(Field::StockCoverage, firm),
-    )
+pub(super) fn secondary_coverage(config: &EconomyConfig, firm: &ActorView) -> u32 {
+    min(config.coverage, firm.stock_coverage().extract(LOW_WORD))
 }
 
 #[derive(CubeType)]
@@ -100,10 +98,9 @@ pub(crate) struct MerchantCoverage {
 
 #[cube]
 impl MerchantCoverage {
-    pub fn new(ledger: &Ledger<'_>, firm: u32, day: u32) -> Self {
-        let config = ledger.config;
-        let reserve = ledger.number(Field::StockCoverage, firm);
-        let harvest = if reserve > 1 && distributor(ledger, firm) {
+    pub fn new(config: &EconomyConfig, firm: &ActorView, day: u32) -> Self {
+        let reserve = firm.stock_coverage().extract(LOW_WORD);
+        let harvest = if reserve > 1 && business::distributor(firm) {
             let date = day % comptime!(DAYS_PER_YEAR);
             min(
                 reserve,
@@ -119,7 +116,7 @@ impl MerchantCoverage {
         };
         MerchantCoverage {
             primary: reserve,
-            secondary: secondary_coverage(ledger, firm),
+            secondary: secondary_coverage(config, firm),
             harvest,
             delivery: config.ring,
         }
@@ -146,342 +143,322 @@ impl MerchantCoverage {
     }
 }
 
-#[derive(CubeType)]
-pub struct FirmPricing {
-    firm: u32,
-    good: u32,
-}
-
 #[cube]
-impl FirmPricing {
-    pub fn new(firm: u32, good: u32) -> Self {
-        FirmPricing { firm, good }
-    }
-
-    fn packet_cost(&self, control: &mut [u32], ledger: &Ledger<'_>) -> Ticks {
-        let firm = self.firm;
-        let good = self.good;
-        let config = ledger.config;
-        let payroll = batch_pay(ledger, firm);
-        let mut cost = select(
-            farming::FarmSite::new(firm, good).is_farm(ledger) && config.home.seasonal(),
-            divide(
-                times(payroll, farming::CropCalendar::new(config).paid_days(good)).record(control),
-                365,
-            ),
-            payroll,
-        );
-        for input in 0..2u32 {
-            if ledger.number_at(LedgerField::member(config, Field::FirstInput, input), firm) > 0 {
-                cost = plus(
-                    cost,
-                    times32(
-                        ledger.number_at(
-                            LedgerField::member(config, Field::FirstInputTicks, input),
-                            firm,
-                        ),
-                        ledger.number_at(
-                            LedgerField::member(config, Field::FirstInputCost, input),
-                            firm,
-                        ),
-                    ),
-                )
-                .record(control);
-            }
-        }
-        if merchant(ledger, firm) {
+fn packet_cost(config: &EconomyConfig, firm: &ActorView, good: u32, control: &mut [u32]) -> Ticks {
+    let payroll = business::batch_payroll(firm);
+    let mut cost = select(
+        farming::is_farm(firm, good) && config.home.seasonal(),
+        divide(
+            times(payroll, farming::CropCalendar::new(config).paid_days(good)).record(control),
+            365,
+        ),
+        payroll,
+    );
+    for input in 0..INPUT_SLOTS {
+        if firm.inputs(At::<Inputs>::new(input)).extract(LOW_WORD) > 0 {
             cost = plus(
                 cost,
                 times32(
-                    ledger.number(Field::OutputTicks, firm),
-                    ledger.number(Field::ReplacementCost, firm),
+                    firm.input_ticks(At::<InputTicks>::new(input))
+                        .extract(LOW_WORD),
+                    firm.input_costs(At::<InputCosts>::new(input))
+                        .extract(LOW_WORD),
                 ),
             )
             .record(control);
         }
-        cost
     }
-
-    pub(crate) fn covers_batch(&self, control: &mut [u32], ledger: &Ledger<'_>) -> bool {
-        let firm = self.firm;
-        let revenue = times32(
-            ledger.number(Field::Price, firm),
-            ledger.number(Field::OutputTicks, firm),
-        );
-        !lt(revenue, self.packet_cost(control, ledger))
-    }
-
-    fn quote_rule(
-        &self,
-        ledger: &Ledger<'_>,
-        excess: Ticks,
-        orders: &ProductOrders,
-    ) -> Code<QuoteRule> {
-        let firm = self.firm;
-        let rule = if equal(excess, zero()) {
-            let fulfilled = equal(orders.unfilled, zero())
-                && (self.good <= good_word(Good::Bread) || equal(orders.requested, zero()));
-            select(
-                fulfilled,
-                code_word::<QuoteRule>(QuoteRule::CostPlusMargin),
-                code_word::<QuoteRule>(QuoteRule::Scarcity),
-            )
-        } else {
-            let dealer = merchant(ledger, firm);
-            let stale_retail = dealer
-                && equal(orders.requested, zero())
-                && lt(
-                    ledger.value(Field::Demand, firm),
-                    ledger.value(Field::BasicOutputTicks, firm),
-                );
-            let operating = (ledger.number(Field::FirstInput, firm) > 0 || dealer)
-                && !stale_retail
-                && ledger
-                    .code::<EnterpriseState>(firm)
-                    .is(EnterpriseState::Operating);
-            select(
-                operating,
-                code_word::<QuoteRule>(QuoteRule::DiscountToCost),
-                code_word::<QuoteRule>(QuoteRule::Market),
-            )
-        };
-        Code::<QuoteRule>::load(rule)
-    }
-
-    fn response(
-        &self,
-        control: &mut [u32],
-        ledger: &Ledger<'_>,
-        excess: Ticks,
-        orders: &ProductOrders,
-        inventory_response: u32,
-    ) -> u32 {
-        let firm = self.firm;
-        let config = ledger.config;
-        let mut response = inventory_response;
-        let repricing = self.quote_rule(ledger, excess, orders);
-        if comptime!(config.economy == Economy::Industrial)
-            && comptime!(config.home_production == HomeProduction::Available)
-            && config.price_response > 0
-            && repricing.is_not(QuoteRule::Market)
-        {
-            let cost = self.packet_cost(control, ledger);
-            let labor = batch_pay(ledger, firm);
-            let margin_base = select(
-                self.good <= good_word(Good::Bread)
-                    && (ledger.number(Field::FirstInput, firm) > 0 || merchant(ledger, firm)),
-                labor,
-                cost,
-            );
-            let target = select(
-                repricing.is(QuoteRule::DiscountToCost),
-                cost,
-                plus(cost, divide(margin_base, 4)).record(control),
-            );
-            let output = max(ledger.number(Field::OutputTicks, firm), 1);
-            let quote = minimum(
-                divide(plus(target, ticks(output - 1, 0)).record(control), output),
-                ticks(comptime!(PRICE_LIMIT), 0),
-            );
-            let price = max(ledger.number(Field::Price, firm), 1);
-            let next = plus(
-                times32(price, POLICY_SCALE - config.price_response),
-                times(quote, config.price_response).record(control),
-            )
-            .record(control);
-            let correction = minimum(
-                divide(
-                    times(next, PRICE_SCALE / POLICY_SCALE).record(control),
-                    price,
-                ),
-                ticks(u32::MAX, 0),
-            )
-            .extract(LOW_WORD);
-            response = match repricing.bits() {
-                QuoteRule::DISCOUNT_TO_COST_WORD => max(
-                    inventory_response,
-                    select(
-                        equal(orders.requested, zero()),
-                        min(correction, PRICE_SCALE),
-                        correction,
-                    ),
-                ),
-                QuoteRule::COST_PLUS_MARGIN_WORD => correction,
-                _ => max(inventory_response, correction),
-            };
-        }
-        response
-    }
-
-    fn finished_stock_policy(
-        &self,
-        ledger: &Ledger<'_>,
-        orders: &ProductOrders,
-    ) -> Code<FinishedStockPolicy> {
-        let firm = self.firm;
-        let stock = ledger.good_value(GoodAccount::Inventory, self.good, firm);
-        let policy = if comptime!(ledger.config.economy == Economy::Industrial)
-            && ledger.number(Field::FirstInput, firm) > 0
-            && !equal(stock, zero())
-            && equal(orders.requested, zero())
-            && lt(
-                ledger.value(Field::Demand, firm),
-                ledger.value(Field::OutputTicks, firm),
-            ) {
-            select(
-                equal(stock, ledger.value(Field::FinishedToday, firm)),
-                code_word::<FinishedStockPolicy>(FinishedStockPolicy::FirstOffer),
-                code_word::<FinishedStockPolicy>(FinishedStockPolicy::Clearance),
-            )
-        } else {
-            code_word::<FinishedStockPolicy>(FinishedStockPolicy::Market)
-        };
-        Code::<FinishedStockPolicy>::load(policy)
-    }
-
-    pub fn reprice(
-        &self,
-        tables: &MarketTables,
-        control: &mut [u32],
-        ledger: &mut Ledger<'_>,
-        excess: Ticks,
-        orders: &ProductOrders,
-        inventory_response: u32,
-    ) {
-        let config = ledger.config;
-        let response = match self.finished_stock_policy(&*ledger, orders).bits() {
-            FinishedStockPolicy::FIRST_OFFER_WORD => u32::new(comptime!(i64::from(PRICE_SCALE))),
-            FinishedStockPolicy::CLEARANCE_WORD => {
-                PRICE_SCALE
-                    - (PRICE_SCALE - tables.multiplier(0u32)) * config.price_response / POLICY_SCALE
-            }
-            _ => self.response(control, &*ledger, excess, orders, inventory_response),
-        };
-        let quote = PriceQuote::load(&*ledger, self.firm);
-        quote.adjust(ledger, control, response);
-    }
-
-    pub(crate) fn distributor_target(
-        &self,
-        control: &mut [u32],
-        economy: &EconomyView<'_>,
-        demand: Ticks,
-        day: u32,
-    ) -> Ticks {
-        let actor = self.firm;
-        let config = economy.ledger.config;
-        let coverage = MerchantCoverage::new(&economy.ledger, actor, day);
-        let days = if self.good == good_word(Good::Grain) && shop(&economy.ledger, actor) {
-            min(
-                coverage.primary,
-                farming::CropCalendar::new(config).on(day).days_to_harvest(),
-            ) + config.ring
-        } else {
-            coverage.days(self.good, coverage.primary)
-        };
-        let daily = if self.good == good_word(Good::Grain) {
-            let units = economy.ledger.number(Field::BasicOutputTicks, actor);
-            let capacity = market::distribution::daily_handling_capacity(economy, actor);
-            minimum(capacity, maximum(demand, ticks(units, 0)))
-        } else {
-            demand
-        };
-        times(daily, days).record(control)
-    }
-
-    pub fn inventory_target(
-        &self,
-        control: &mut [u32],
-        economy: &EconomyView<'_>,
-        demand: Ticks,
-        day: u32,
-    ) -> Ticks {
-        let firm = self.firm;
-        let good = self.good;
-        let config = economy.ledger.config;
-        let policy = Code::<InventoryPolicy>::select(
-            farming::FarmSite::new(firm, good).is_farm(&economy.ledger),
-            Code::<InventoryPolicy>::of(InventoryPolicy::Seasonal),
-            Code::<InventoryPolicy>::select(
-                merchant(&economy.ledger, firm),
-                Code::<InventoryPolicy>::of(InventoryPolicy::Distributor),
-                Code::<InventoryPolicy>::of(InventoryPolicy::Producer),
+    if business::merchant(firm) {
+        cost = plus(
+            cost,
+            times32(
+                firm.output_ticks().extract(LOW_WORD),
+                firm.replacement_cost().extract(LOW_WORD),
             ),
+        )
+        .record(control);
+    }
+    cost
+}
+
+#[cube]
+pub(crate) fn covers_batch(
+    config: &EconomyConfig,
+    firm: &ActorView,
+    good: u32,
+    control: &mut [u32],
+) -> bool {
+    let revenue = times32(
+        firm.price().extract(LOW_WORD),
+        firm.output_ticks().extract(LOW_WORD),
+    );
+    !lt(revenue, packet_cost(config, firm, good, control))
+}
+
+#[cube]
+fn quote_rule(firm: &ActorView, orders: &ProductOrders, excess: Ticks) -> Code<QuoteRule> {
+    let rule = if equal(excess, zero()) {
+        let fulfilled = equal(orders.unfilled, zero())
+            && (orders.good <= good_word(Good::Bread) || equal(orders.requested, zero()));
+        select(
+            fulfilled,
+            code_word::<QuoteRule>(QuoteRule::CostPlusMargin),
+            code_word::<QuoteRule>(QuoteRule::Scarcity),
+        )
+    } else {
+        let dealer = business::merchant(firm);
+        let stale_retail = dealer
+            && equal(orders.requested, zero())
+            && lt(firm.demand(), firm.basic_output_ticks());
+        let operating = (firm.first_input().extract(LOW_WORD) > 0 || dealer)
+            && !stale_retail
+            && firm
+                .code::<EnterpriseState>()
+                .is(EnterpriseState::Operating);
+        select(
+            operating,
+            code_word::<QuoteRule>(QuoteRule::DiscountToCost),
+            code_word::<QuoteRule>(QuoteRule::Market),
+        )
+    };
+    Code::<QuoteRule>::load(rule)
+}
+
+#[cube]
+fn price_response(
+    config: &EconomyConfig,
+    firm: &ActorView,
+    orders: &ProductOrders,
+    excess: Ticks,
+    inventory_response: u32,
+    control: &mut [u32],
+) -> u32 {
+    let mut response = inventory_response;
+    let repricing = quote_rule(firm, orders, excess);
+    if comptime!(config.economy == Economy::Industrial)
+        && comptime!(config.home_production == HomeProduction::Available)
+        && config.price_response > 0
+        && repricing.is_not(QuoteRule::Market)
+    {
+        let cost = packet_cost(config, firm, orders.good, control);
+        let labor = business::batch_payroll(firm);
+        let margin_base = select(
+            orders.good <= good_word(Good::Bread)
+                && (firm.first_input().extract(LOW_WORD) > 0 || business::merchant(firm)),
+            labor,
+            cost,
         );
-        match policy.bits() {
-            InventoryPolicy::PRODUCER_WORD => {
-                let daily = select(
-                    good <= good_word(Good::Bread),
-                    farming::production_target(control, demand),
-                    demand,
-                );
-                let batch = economy.ledger.number(Field::OutputTicks, firm);
-                plus(
-                    times(daily, config.coverage).record(control),
-                    ticks(max(batch, 1) - 1, 0),
-                )
-                .record(control)
-            }
-            InventoryPolicy::DISTRIBUTOR_WORD => {
-                self.distributor_target(control, economy, demand, day)
-            }
-            _ => farming::CropCalendar::new(config)
-                .on(day)
-                .inventory_target(control, demand),
+        let target = select(
+            repricing.is(QuoteRule::DiscountToCost),
+            cost,
+            plus(cost, divide(margin_base, 4)).record(control),
+        );
+        let output = max(firm.output_ticks().extract(LOW_WORD), 1);
+        let quote = minimum(
+            divide(plus(target, ticks(output - 1, 0)).record(control), output),
+            ticks(comptime!(PRICE_LIMIT), 0),
+        );
+        let price = max(firm.price().extract(LOW_WORD), 1);
+        let next = plus(
+            times32(price, POLICY_SCALE - config.price_response),
+            times(quote, config.price_response).record(control),
+        )
+        .record(control);
+        let correction = minimum(
+            divide(
+                times(next, PRICE_SCALE / POLICY_SCALE).record(control),
+                price,
+            ),
+            ticks(u32::MAX, 0),
+        )
+        .extract(LOW_WORD);
+        response = match repricing.bits() {
+            QuoteRule::DISCOUNT_TO_COST_WORD => max(
+                inventory_response,
+                select(
+                    equal(orders.requested, zero()),
+                    min(correction, PRICE_SCALE),
+                    correction,
+                ),
+            ),
+            QuoteRule::COST_PLUS_MARGIN_WORD => correction,
+            _ => max(inventory_response, correction),
+        };
+    }
+    response
+}
+
+#[cube]
+fn finished_stock_policy(
+    config: &EconomyConfig,
+    firm: &ActorView,
+    orders: &ProductOrders,
+) -> Code<FinishedStockPolicy> {
+    let stock = firm.inventory(each_good(orders.good));
+    let policy = if comptime!(config.economy == Economy::Industrial)
+        && firm.first_input().extract(LOW_WORD) > 0
+        && !equal(stock, zero())
+        && equal(orders.requested, zero())
+        && lt(firm.demand(), firm.output_ticks())
+    {
+        select(
+            equal(stock, firm.finished_today()),
+            code_word::<FinishedStockPolicy>(FinishedStockPolicy::FirstOffer),
+            code_word::<FinishedStockPolicy>(FinishedStockPolicy::Clearance),
+        )
+    } else {
+        code_word::<FinishedStockPolicy>(FinishedStockPolicy::Market)
+    };
+    Code::<FinishedStockPolicy>::load(policy)
+}
+
+#[cube]
+pub fn reprice_output(
+    tables: &MarketTables,
+    config: &EconomyConfig,
+    firm: &mut ActorRow,
+    orders: &ProductOrders,
+    excess: Ticks,
+    inventory_response: u32,
+    control: &mut [u32],
+) {
+    let response = match finished_stock_policy(config, &firm.view(), orders).bits() {
+        FinishedStockPolicy::FIRST_OFFER_WORD => u32::new(comptime!(i64::from(PRICE_SCALE))),
+        FinishedStockPolicy::CLEARANCE_WORD => {
+            PRICE_SCALE
+                - (PRICE_SCALE - tables.multiplier(0u32)) * config.price_response / POLICY_SCALE
         }
+        _ => price_response(
+            config,
+            &firm.view(),
+            orders,
+            excess,
+            inventory_response,
+            control,
+        ),
+    };
+    let quote = PriceQuote::of(&firm.view());
+    quote.adjust(config, firm, response, control);
+}
+
+#[cube]
+pub(crate) fn distributor_target(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    good: u32,
+    demand: Ticks,
+    day: u32,
+    control: &mut [u32],
+) -> Ticks {
+    let coverage = MerchantCoverage::new(config, firm, day);
+    let days = if good == good_word(Good::Grain) && business::shop(firm) {
+        min(
+            coverage.primary,
+            farming::CropCalendar::new(config).on(day).days_to_harvest(),
+        ) + config.ring
+    } else {
+        coverage.days(good, coverage.primary)
+    };
+    let daily = if good == good_word(Good::Grain) {
+        let units = firm.basic_output_ticks().extract(LOW_WORD);
+        let capacity = business::daily_handling_capacity(config, profiles, firm);
+        minimum(capacity, maximum(demand, ticks(units, 0)))
+    } else {
+        demand
+    };
+    times(daily, days).record(control)
+}
+
+#[cube]
+pub fn inventory_target(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    good: u32,
+    demand: Ticks,
+    day: u32,
+    control: &mut [u32],
+) -> Ticks {
+    let policy = Code::<InventoryPolicy>::select(
+        farming::is_farm(firm, good),
+        Code::<InventoryPolicy>::of(InventoryPolicy::Seasonal),
+        Code::<InventoryPolicy>::select(
+            business::merchant(firm),
+            Code::<InventoryPolicy>::of(InventoryPolicy::Distributor),
+            Code::<InventoryPolicy>::of(InventoryPolicy::Producer),
+        ),
+    );
+    match policy.bits() {
+        InventoryPolicy::PRODUCER_WORD => {
+            let daily = select(
+                good <= good_word(Good::Bread),
+                farming::production_target(control, demand),
+                demand,
+            );
+            let batch = firm.output_ticks().extract(LOW_WORD);
+            plus(
+                times(daily, config.coverage).record(control),
+                ticks(max(batch, 1) - 1, 0),
+            )
+            .record(control)
+        }
+        InventoryPolicy::DISTRIBUTOR_WORD => {
+            distributor_target(config, profiles, firm, good, demand, day, control)
+        }
+        _ => farming::CropCalendar::new(config)
+            .on(day)
+            .inventory_target(control, demand),
     }
 }
 
 #[cube]
-pub(crate) fn stocked(ledger: &Ledger<'_>, actor: u32, good: u32) -> bool {
+pub(crate) fn stocked(actor: &ActorView, good: u32) -> bool {
     good == good_word(Good::Housing)
         || good == good_word(Good::Railway)
-        || !equal(
-            ledger.good_value(GoodAccount::Inventory, good, actor),
-            zero(),
-        )
+        || !equal(actor.inventory(each_good(good)), zero())
 }
 
 #[cube]
-pub fn offer_price(
-    tables: &MarketTables,
-    economy: &EconomyView<'_>,
-    seller: u32,
-    good: u32,
-) -> u32 {
-    let status = economy.ledger.code::<EnterpriseState>(seller);
+pub fn offered_price(market: &Marketplace<'_>, seller: &Trader, good: u32) -> u32 {
+    let status = seller.actor.code::<EnterpriseState>();
     let offered = if good == good_word(Good::Construction) {
         status.is(EnterpriseState::Operating)
     } else {
-        eligibility::offers(tables, economy, seller, good)
+        eligibility::offers(market, seller, good)
     };
-    let available = (economy.profiles.at(Ref::new(seller)).kind().bits() == good
-        || merchant(&economy.ledger, seller))
+    let available = (market
+        .profiles
+        .at(Ref::beside(seller.actor.id()))
+        .kind()
+        .bits()
+        == good
+        || business::merchant(&seller.actor))
         && status.before(EnterpriseState::Liquidating)
         && offered;
     if available {
-        posted_price(economy, seller, good)
+        posted_price(market.profiles, seller, good)
     } else {
         0u32
     }
 }
 
 #[cube]
-pub(crate) fn posted_price(economy: &EconomyView<'_>, seller: u32, good: u32) -> u32 {
-    let terms =
-        eligibility::TradeFields::new(economy.profiles, economy.ledger.config, seller, good);
-    economy.ledger.number_at(terms.price, seller)
+pub(crate) fn posted_price(profiles: &Profiles<Reading>, seller: &Trader, good: u32) -> u32 {
+    TradeCells::of(profiles, &seller.actor, &seller.retail, good)
+        .price
+        .get::<Ticks>()
+        .extract(LOW_WORD)
 }
 
 pub const REPLACEMENT_QUOTES: usize = 3;
 
 #[cube]
-pub fn replacement_field(config: &EconomyConfig, input: u32) -> LedgerField {
-    LedgerField::either(
-        input < 2,
-        LedgerField::member(config, Field::FirstInputCost, input),
-        LedgerField::of(config, Field::ReplacementCost),
-    )
+pub fn replacement_cell(buyer: &ActorView, input: u32) -> Pick {
+    buyer
+        .pick(actor::replacement_cost::ID, 0u32)
+        .or(input == 0, &buyer.pick(actor::first_input_cost::ID, 0u32))
+        .or(input == 1, &buyer.pick(actor::second_input_cost::ID, 0u32))
 }
 
 #[derive(CubeType)]
@@ -503,6 +480,7 @@ impl NearbyCells {
 
 #[derive(CubeType)]
 pub struct ReplacementMarket<'a, 'b> {
+    market: &'a Marketplace<'b>,
     shops: &'a Shops<'b>,
     timetables: &'a routing::Timetables,
     day: u32,
@@ -512,12 +490,14 @@ pub struct ReplacementMarket<'a, 'b> {
 #[cube]
 impl<'a, 'b> ReplacementMarket<'a, 'b> {
     pub fn new(
+        market: &'a Marketplace<'b>,
         shops: &'a Shops<'b>,
         timetables: &'a routing::Timetables,
         day: u32,
         group: Group,
     ) -> Self {
         ReplacementMarket::<'a, 'b> {
+            market,
             shops,
             timetables,
             day,
@@ -525,23 +505,18 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
         }
     }
 
-    pub fn replacement(
-        &self,
-        tables: &MarketTables,
-        control: &mut [u32],
-        economy: &EconomyView<'_>,
-        buyer: u32,
-        input: u32,
-    ) -> u32 {
-        let ledger = &economy.ledger;
-        let output = economy.profiles.at(Ref::new(buyer)).kind().bits();
+    pub fn replacement(&self, buyer: &Trader, input: u32, control: &mut [u32]) -> u32 {
+        let firm = &buyer.actor;
+        let output = self
+            .market
+            .profiles
+            .at(Ref::beside(firm.id()))
+            .kind()
+            .bits();
         let good = match input {
-            0 | 1 => ledger.number_at(
-                LedgerField::member(economy.ledger.config, Field::FirstInput, input),
-                buyer,
-            ),
+            0 | 1 => firm.inputs(At::<Inputs>::new(input)).extract(LOW_WORD),
             _ => select(
-                merchant(ledger, buyer) && output != good_word(Good::Grain),
+                business::merchant(firm) && output != good_word(Good::Grain),
                 output,
                 0,
             ),
@@ -549,37 +524,30 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
         let mut quote = 0u32;
         if good > 0
             && output != 0
-            && ledger
-                .code::<EnterpriseState>(buyer)
+            && firm
+                .code::<EnterpriseState>()
                 .before(EnterpriseState::Liquidating)
         {
-            let stock = ledger.stock_with_transit(good, buyer).record(control);
+            let stock = stock_with_transit(firm, good).record(control);
             let batch = max(
                 select(
                     input < 2,
-                    ledger.number_at(
-                        LedgerField::member(ledger.config, Field::FirstInputTicks, min(input, 1)),
-                        buyer,
-                    ),
+                    firm.input_ticks(At::<InputTicks>::new(min(input, 1)))
+                        .extract(LOW_WORD),
                     0,
                 ),
                 1,
             );
-            let stocked = comptime!(ledger.config.economy == Economy::Industrial)
+            let stocked = comptime!(self.market.config.economy == Economy::Industrial)
                 && input < 2
                 && !lt(stock, ticks(batch, 0))
-                && ledger.number_at(replacement_field(ledger.config, input), buyer) > 0;
-            let orders = !equal(ledger.value(Field::Sales, buyer), zero())
-                || !equal(ledger.value(Field::Unfilled, buyer), zero());
+                && replacement_cell(firm, input)
+                    .get::<Ticks>()
+                    .extract(LOW_WORD)
+                    > 0;
+            let orders = !equal(firm.sales(), zero()) || !equal(firm.unfilled(), zero());
             if !stocked || orders {
-                quote = self.quote(
-                    tables,
-                    control,
-                    economy,
-                    buyer,
-                    good,
-                    comptime!(QuoteSource::FromLedger),
-                );
+                quote = self.quote(buyer, good, comptime!(QuoteSource::Posted), control);
             }
         }
         quote
@@ -587,17 +555,16 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
 
     pub(crate) fn quote(
         &self,
-        tables: &MarketTables,
-        control: &mut [u32],
-        economy: &EconomyView<'_>,
-        buyer: u32,
+        buyer: &Trader,
         good: u32,
         #[comptime] quotes: QuoteSource,
+        control: &mut [u32],
     ) -> u32 {
+        let market = self.market;
         let shops = self.shops;
-        let config = economy.ledger.config;
+        let config = market.config;
         let grid = SpatialGrid::trading(config);
-        let profile = economy.profiles.at(Ref::new(buyer));
+        let profile = market.profiles.at(Ref::beside(buyer.actor.id()));
         let buyer_at = profile.location();
         let columns = NearbyCells::around(buyer_at.x, config);
         let rows = NearbyCells::around(buyer_at.y, config);
@@ -612,25 +579,28 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                 let cell = row * grid.side + column;
                 let begin = shops.firms.first(cell);
                 let length = shops.firms.past(cell) - begin;
-                let samples = QuoteSamples::new(length, self.day + buyer);
+                let samples = QuoteSamples::new(length, self.day + buyer.row());
                 let mut sample = samples.next(shops.quotes, self.group.lane(), comptime!(quotes));
                 while sample < samples.count() {
                     let place = begin + samples.member(sample);
-                    let seller = shops.firms.listed(place).row();
+                    let seller = shops.keeper(place);
                     let price = match comptime!(quotes) {
                         QuoteSource::Indexed | QuoteSource::Masked => shops.quote(place).primary(),
-                        QuoteSource::FromLedger => offer_price(tables, economy, seller, good),
+                        QuoteSource::Posted => offered_price(market, &seller, good),
                     };
-                    if price > 0 && seller != buyer {
-                        let trip =
-                            buyer_at.distance(&economy.profiles.at(Ref::new(seller)).location());
+                    if price > 0 && seller.row() != buyer.row() {
+                        let seller_at = market
+                            .profiles
+                            .at(Ref::beside(seller.actor.id()))
+                            .location();
+                        let trip = buyer_at.distance(&seller_at);
                         let construction = good == good_word(Good::Construction);
                         if trip <= config.search_radius
                             && eligibility::counterparty(
-                                economy,
+                                market,
                                 self.timetables,
                                 buyer,
-                                seller,
+                                &seller,
                                 good,
                                 price,
                                 trip,
@@ -641,11 +611,11 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                             let mut delivered = price;
                             if !construction && !shelf_price {
                                 let shipment = routing::Shipment::new(
-                                    economy,
+                                    config,
                                     self.timetables,
                                     &routing::Delivery {
-                                        buyer,
-                                        seller,
+                                        buyer: buyer.row(),
+                                        seller: seller.row(),
                                         trip,
                                         good,
                                     },

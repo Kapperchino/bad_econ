@@ -268,12 +268,13 @@ impl Reachable {
 impl<'a, C> Graph<'a, C> {
     pub fn new(
         stages: &'a [StageDeclaration<C>],
+        access: Vec<StageAccess>,
         phases: &[&'static str],
         rule: ConflictRule,
     ) -> Result<Self> {
         let mut graph = Self {
             stages,
-            access: stages.iter().map(|stage| stage.node.access()).collect(),
+            access,
             edges: Vec::new(),
         };
         graph.edges = graph.declared()?;

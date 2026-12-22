@@ -1,4 +1,5 @@
 use super::{
+    eligibility::{Marketplace, Trader},
     pricing,
     search::quotes::{ShopQuote, ShopQuotes, Shops},
 };
@@ -7,12 +8,12 @@ use bad_econ_core::{
     system,
     system::{Clock, Group},
     table,
-    table::{At, Extents, Key, KeyCount, Table},
+    table::{At, Extents, Key, KeyCount, Ref, Table, Unique},
     world::TableStore,
 };
 use bad_econ_world::{
-    host::{Books, Control},
-    tables::BidTrays,
+    host::Control,
+    tables::{Actor, Actors, BidTrays, Firms},
     world::World,
 };
 use std::sync::Arc;
@@ -48,26 +49,28 @@ pub fn requote_inputs(world: &World) {
 fn quote_inputs(
     mut quote: InputQuoteRow,
     slot: At<InputSlot>,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     mut control: Control,
     tables: MarketTables,
-    firms: FirmsByCell,
+    places: FirmsByCell,
     quotes: ShopQuotes,
     trays: BidTrays,
     timetables: routing::Timetables,
     clock: Clock,
     group: Group,
 ) {
-    let buyer = books.later(quote.id().row());
+    let buyer = quoted_firm(&config, &quote).row();
     let speaks = group.leader();
-    let shops = Shops::new(&firms, &quotes, &trays);
-    let price = pricing::ReplacementMarket::new(&shops, &timetables, clock.day(), group)
+    let market = Marketplace::new(&tables, &config, &profiles);
+    let shops = Shops::new(&places, &quotes, &trays, &actors, &firms);
+    let price = pricing::ReplacementMarket::new(&market, &shops, &timetables, clock.day(), group)
         .replacement(
-            &tables,
-            &mut control.words,
-            &EconomyView::of(&books),
-            buyer,
+            &Trader::at(&actors, &firms, buyer),
             slot.index(),
+            &mut control.words,
         );
     if speaks {
         quote.set_price(slot, price);
@@ -75,14 +78,21 @@ fn quote_inputs(
 }
 
 #[system(over = InputQuote, per = InputSlot)]
-fn apply_input_quotes(quote: InputQuoteRow, slot: At<InputSlot>, mut books: Books) {
+fn apply_input_quotes(
+    quote: InputQuoteRow,
+    slot: At<InputSlot>,
+    config: EconomyConfig,
+    actors: Actors,
+) {
     let price = quote.price(slot);
     if price > 0 {
-        let mut ledger = Ledger::new(&books.words, &books.config);
-        ledger.set_number_at(
-            pricing::replacement_field(&books.config, slot.index()),
-            books.later(quote.id().row()),
-            price,
-        );
+        let buyer = actors.claim(quoted_firm(&config, &quote));
+        let mut cost = pricing::replacement_cell(&buyer.view(), slot.index());
+        cost.set::<Ticks>(ticks(price, 0));
     }
+}
+
+#[cube]
+fn quoted_firm(config: &EconomyConfig, quote: &InputQuoteRow) -> Unique<Actor> {
+    Unique::<Actor>::assume(Ref::<Actor>::new(quote.id().row() + config.first_firm))
 }

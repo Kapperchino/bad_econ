@@ -8,13 +8,12 @@ use bad_econ_compute::storage::codes::{Code, code_word};
 use bad_econ_core::{
     system,
     system::{Clock, Group, RowId},
-    table::{Link, Ref},
+    table::{Link, Ref, Unique},
 };
 use bad_econ_domain::enterprise::EnterpriseState;
 use bad_econ_domain::railway::{MAINTENANCE_TRACK_UNITS, RailCapacityField};
 use bad_econ_world::{
-    host::{Books, Control},
-    tables::{Actors, Profile, Profiles},
+    tables::{Actor, ActorRow, Actors, Profile, Profiles},
     transport::rail::{
         Carrier, CarrierRow, Carriers, RailQuote, RailQuoteRow, RailRoutes, RailTerms, Station,
         Stations, Stop, StopRow, Stops, Terminal, TerminalRow, TrackRights, Tracks,
@@ -34,7 +33,7 @@ pub mod regional;
 pub mod routing;
 
 use layout::*;
-use operations::{close, dormant_demand, fuel_burned, infrastructure, record_use};
+use operations::{close, dormant_demand, fuel_burned, infrastructure, railway, record_use};
 use rail_network::{RailMap, RouteTree, StopsAt, Survey};
 use regional::RegionalCapacity;
 
@@ -55,28 +54,39 @@ pub enum RailStage {
     Close,
 }
 
+#[cube]
+fn operator(actors: &Actors, carrier: &CarrierRow) -> ActorRow {
+    actors.claim(Unique::<Actor>::assume(carrier.firm()))
+}
+
 #[system(over = Carrier)]
 fn operate_railways(
     carrier: CarrierRow,
     tracks: Tracks,
-    mut books: Books,
-    mut control: Control,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     clock: Clock,
 ) {
-    let mut economy = EconomyView::of(&books);
     infrastructure(
-        &mut economy,
+        &config,
+        &profiles,
+        &mut operator(&actors, &carrier),
+        &actors,
         &tracks,
-        &mut control.words,
         carrier.id().row(),
         clock.day() % comptime!(MAINTENANCE_TRACK_UNITS),
     );
 }
 
 #[system(over = RailRegion)]
-fn record_dormant_demand(region: RowId, terms: RailTerms, mut books: Books) {
-    let mut ledger = Ledger::new(&books.words, &books.config);
-    dormant_demand(&mut ledger, &terms, region.row);
+fn record_dormant_demand(region: RowId, terms: RailTerms, actors: Actors) {
+    let capacity = RegionalCapacity::new(&terms, region.row);
+    dormant_demand(
+        &mut actors.claim(Unique::<Actor>::assume(capacity.holder())),
+        &capacity,
+        &terms,
+    );
 }
 
 #[system(over = Terminal)]
@@ -193,11 +203,11 @@ fn complete_rail_quotes(mut carrier: CarrierRow) {
 }
 
 #[system(over = Carrier)]
-fn close_railways(carrier: CarrierRow, tracks: Tracks, mut books: Books, mut control: Control) {
+fn close_railways(carrier: CarrierRow, tracks: Tracks, actors: Actors) {
     close(
-        &mut Ledger::new(&books.words, &books.config),
+        &mut operator(&actors, &carrier),
+        &actors,
         &tracks,
-        &mut control.words,
         carrier.id().row(),
     );
 }

@@ -4,7 +4,9 @@ use crate::transport::{
     TransportRuntime, TransportStage,
 };
 use anyhow::Result;
+use bad_econ_core::table::Reading;
 use bad_econ_domain::Scenario;
+use bad_econ_world::tables::{ActorView, Actors};
 use bad_econ_world::transport::{
     Networks, Timetables,
     rail::{RailRoute, Segment, Station, TrackRight},
@@ -41,28 +43,32 @@ impl TransportMode for Railways {
     }
 
     fn demand(
-        economy: &EconomyView<'_>,
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        actors: &Actors,
         networks: &Networks,
-        actor: u32,
+        firm: &ActorView,
         good: u32,
     ) -> OperatorDemand {
         let mut wanted = zero();
         #[comptime]
         match networks {
-            ComptimeOption::Some(tracks) => wanted = demand(economy, tracks, actor, good),
+            ComptimeOption::Some(tracks) => {
+                wanted = demand(config, profiles, actors, tracks, firm, good)
+            }
             ComptimeOption::None => (),
         }
         OperatorDemand::deferrable(wanted)
     }
 
-    fn crews(economy: &EconomyView<'_>, networks: &Networks, firm: u32) -> u32 {
-        let built = economy.ledger.number(Field::RailBuilt, firm);
+    fn crews(networks: &Networks, firm: &ActorView) -> u32 {
+        let built = firm.rail_built().extract(LOW_WORD);
         let mut segments = 0;
         #[comptime]
         match networks {
             ComptimeOption::Some(tracks) => {
                 for carrier in 0..tracks.carriers.count() {
-                    if tracks.firm(carrier) == firm {
+                    if tracks.firm(carrier) == firm.id().row() {
                         segments += tracks.laid.count(carrier);
                     }
                 }
@@ -75,12 +81,12 @@ impl TransportMode for Railways {
         ) + u32::cast_from(segments > built)
     }
 
-    fn workload(_economy: &EconomyView<'_>, _firm: u32) -> u32 {
+    fn workload(_firm: &ActorView) -> u32 {
         0u32
     }
 
-    fn revenue(ledger: &Ledger<'_>, _control: &mut [u32], firm: u32) -> Ticks {
-        ledger.value(Field::RailRevenue, firm)
+    fn revenue(firm: &ActorView, _control: &mut [u32]) -> Ticks {
+        firm.rail_revenue()
     }
 }
 

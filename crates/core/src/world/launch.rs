@@ -1,13 +1,18 @@
-use super::{World, past::Past};
+use super::{
+    World,
+    audit::{Auditing, CLAIMS, ClaimMarks},
+    past::Past,
+    store::Supply,
+};
 use crate::{
-    fault::{Faults, FaultsLaunch},
+    fault::{DoubleClaim, FaultId, Faults, FaultsLaunch},
     filter::ActiveSet,
     gift::OpenGift,
     schedule::{StageLaunch, StageTiling},
     stream::{Counts, StreamStore, Words},
     system::{
         ClockInput, ClockInputLaunch, ConfigId, Echoing, Extent, FilterTouch, LaneMode, Lanes,
-        StreamBindings, System, SystemInstance, SystemSpec, Touch,
+        Reach, StreamBindings, System, SystemInstance, SystemSpec, Touch,
     },
     table::{ColumnId, TableLayout},
 };
@@ -17,10 +22,14 @@ use bad_econ_compute::{
     gpu::device::MAX_WORKGROUP_SIZE,
     memo::Memo,
     system::{
-        AccessScope, AsBufferArg, BoundArgument, Cast, Gift, IndexId, ProgramHost, Stage, Tiling,
+        AccessScope, AsBufferArg, BoundArgument, Cast, Gift, IndexId, ProgramHost, SpecKey, Stage,
+        StandIn, Standings, Tiling, Tracing,
     },
 };
-use std::{any::TypeId, collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
 
 pub(super) struct LaunchPlan {
     tables: Vec<(&'static str, TableLayout)>,
@@ -31,17 +40,49 @@ pub(super) struct LaunchPlan {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct PlanKey {
-    kinds: Vec<TypeId>,
+    kinds: Vec<SpecKey>,
     tables: u64,
+}
+
+pub enum Offer {
+    Given(StandIn),
+    Unknown,
+    Elsewhere,
+}
+
+struct Standing {
+    supply: Supply,
+    stand_in: StandIn,
 }
 
 #[derive(Default)]
 pub(super) struct LaunchPlans {
     plans: Memo<PlanKey, LaunchPlan>,
     written: Memo<BTreeSet<ColumnId>, BTreeSet<ColumnId>>,
+    standings: Mutex<BTreeMap<ConfigId, Standing>>,
+    claims: ClaimMarks,
 }
 
 impl LaunchPlans {
+    fn standing(&self, config: ConfigId, supply: &Supply) -> StandIn {
+        let mut standings = self.standings.lock().expect("standings");
+        let held = standings
+            .get(&config)
+            .filter(|standing| Arc::ptr_eq(&standing.supply, supply))
+            .map(|standing| standing.stand_in.clone());
+        held.unwrap_or_else(|| {
+            let stand_in = supply().stand_in();
+            standings.insert(
+                config,
+                Standing {
+                    supply: supply.clone(),
+                    stand_in: stand_in.clone(),
+                },
+            );
+            stand_in
+        })
+    }
+
     fn plan(&self, key: PlanKey, build: impl FnOnce() -> LaunchPlan) -> Arc<LaunchPlan> {
         self.plans.get(key, build)
     }
@@ -88,6 +129,16 @@ fn echoing(casts: &[Cast], table: &str) -> Echoing {
     }
 }
 
+fn claimed(spec: &SystemSpec) -> Vec<&'static str> {
+    let gifted = |column: ColumnId| spec.gifts.iter().any(|gift| gift.column == column);
+    spec.writes
+        .iter()
+        .filter(|touch| touch.reach == Reach::Any && !gifted(touch.column))
+        .map(|touch| touch.column.table)
+        .chain(spec.scope.loose(spec.loose.clone()))
+        .collect()
+}
+
 fn gifts(casts: &[Cast]) -> impl Iterator<Item = Gift> {
     casts
         .iter()
@@ -119,8 +170,54 @@ impl World {
     }
 
     pub fn instance_over<S: System>(&self, system: S, streams: StreamBindings) -> SystemInstance {
+        self.instance_offered(system, streams, &|_| Offer::Elsewhere)
+    }
+
+    pub fn instance_offered<S: System>(
+        &self,
+        system: S,
+        streams: StreamBindings,
+        offered: &dyn Fn(ConfigId) -> Offer,
+    ) -> SystemInstance {
+        let standings = self.standings(&system, offered);
         let lanes = SystemSpec::shared(&system).lanes;
-        SystemInstance::new(system, &self.extents, self.lane_mode(lanes), streams)
+        SystemInstance::new(
+            system,
+            standings,
+            &self.extents,
+            self.lane_mode(lanes),
+            streams,
+        )
+    }
+
+    pub fn standings<S: System>(
+        &self,
+        system: &S,
+        offered: &dyn Fn(ConfigId) -> Offer,
+    ) -> Standings {
+        match &SystemSpec::shared(system).tracing {
+            Tracing::Awaiting(configs) => self.given(configs, offered),
+            Tracing::Listed | Tracing::Traced | Tracing::Untraced => Standings::Withheld,
+        }
+    }
+
+    fn given(&self, configs: &[ConfigId], offered: &dyn Fn(ConfigId) -> Offer) -> Standings {
+        Standings::given(
+            configs
+                .iter()
+                .filter_map(|&config| {
+                    let stand_in = match offered(config) {
+                        Offer::Given(stand_in) => Some(stand_in),
+                        Offer::Unknown => None,
+                        Offer::Elsewhere => self
+                            .supplies
+                            .get(&config)
+                            .map(|supply| self.plans.standing(config, supply)),
+                    };
+                    stand_in.map(|stand_in| (config, stand_in))
+                })
+                .collect(),
+        )
     }
 
     fn lent(&self, spec: &SystemSpec) -> SystemSpec {
@@ -403,7 +500,7 @@ impl World {
 
     fn admitted(&self, casts: &[Cast]) -> Arc<LaunchPlan> {
         let key = PlanKey {
-            kinds: casts.iter().map(|cast| cast.kind).collect(),
+            kinds: casts.iter().map(|cast| cast.key).collect(),
             tables: self.tables.digest(),
         };
         self.plans.plan(key, || self.plan(casts))
@@ -423,6 +520,32 @@ impl World {
             }
         });
         tables && sources
+    }
+
+    fn claim_audits(&self, casts: &[Cast], plan: &LaunchPlan) -> Vec<BoundArgument> {
+        match CLAIMS {
+            Auditing::Off => Vec::new(),
+            Auditing::On => self.audited(casts, plan),
+        }
+    }
+
+    fn audited(&self, casts: &[Cast], plan: &LaunchPlan) -> Vec<BoundArgument> {
+        let recorded = self.fault_kinds.records(FaultId::of::<DoubleClaim>());
+        let claimed = casts
+            .iter()
+            .flat_map(|cast| claimed(&cast.spec))
+            .filter(|_| recorded)
+            .collect::<BTreeSet<_>>();
+        plan.tables
+            .iter()
+            .filter(|(name, _)| claimed.contains(name))
+            .map(|(name, _)| self.table(name))
+            .filter(|table| table.layout.row_words() > 0)
+            .map(|table| (table.storage.owner, &table.buffer))
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .map(|(owner, store)| self.plans.claims.audit(&self.device, owner, store))
+            .collect()
     }
 
     fn standing_arguments(&self, casts: &[Cast], plan: &LaunchPlan) -> Vec<BoundArgument> {
@@ -447,6 +570,7 @@ impl World {
         .chain(plan.indexes.iter().map(|&id| self.index(id).argument(id)))
         .chain(self.survey_arguments(casts))
         .chain(self.active_arguments(casts))
+        .chain(self.claim_audits(casts, plan))
         .collect()
     }
 

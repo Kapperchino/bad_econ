@@ -8,10 +8,11 @@ use bad_econ_core::{
     world::TableStore,
 };
 use bad_econ_economy::market::{
+    eligibility::{Marketplace, Trader},
     purses,
     search::quotes::{QuoteSamples, ShopQuote, ShopQuoteMirror, ShopQuotes},
 };
-use bad_econ_world::{host::Books, tables::Actor};
+use bad_econ_world::tables::{Actor, Actors, Firms};
 
 pub struct Sample;
 
@@ -127,32 +128,32 @@ struct Sampling {
 #[system(over = Offer)]
 fn firm_offers(
     mut offer: OfferRow,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     tables: MarketTables,
     parameters: Config<EconomyParameters>,
 ) {
-    let economy = EconomyView::of(&books);
-    let firm = offer.firm().row();
+    let market = Marketplace::new(&tables, &config, &profiles);
+    let seller = Trader::at(&actors, &firms, offer.firm().row());
     match comptime!(parameters.value.market) {
         MarketFlag::Consumer(ConsumerMarket::Fuel) => {
-            offer.set_primary(pricing::offer_price(
-                &tables,
-                &economy,
-                firm,
+            offer.set_primary(pricing::offered_price(
+                &market,
+                &seller,
                 good_word(Good::Coal),
             ));
-            offer.set_secondary(pricing::offer_price(
-                &tables,
-                &economy,
-                firm,
+            offer.set_secondary(pricing::offered_price(
+                &market,
+                &seller,
                 good_word(Good::Wood),
             ));
         }
         _ => {
-            offer.set_primary(pricing::offer_price(
-                &tables,
-                &economy,
-                firm,
+            offer.set_primary(pricing::offered_price(
+                &market,
+                &seller,
                 parameters.value.traded_good(),
             ));
             offer.set_secondary(0u32);

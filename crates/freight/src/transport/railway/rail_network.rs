@@ -7,9 +7,9 @@ use bad_econ_core::{
 use bad_econ_world::{
     tables::{Actor, Actors},
     transport::rail::{
-        Carriers, Crossings, Junctions, RailRegions, RailRoute, RailRouteRow, RailRoutes, Segment,
-        SegmentView, Segments, Station, Stations, Stop, Stops, TrackRight, TrackRights, junction,
-        stop,
+        Carriers, Crossings, Junctions, RailRegions, RailRoute, RailRouteRow, RailRouteView,
+        RailRoutes, Segment, SegmentView, Segments, Station, Stations, Stop, Stops, TrackRight,
+        TrackRights, junction, stop,
     },
 };
 
@@ -135,11 +135,13 @@ impl<'a> RouteTree<'a> {
             .is(RouteCacheState::Dirty)
     }
 
+    fn seat(&self, node: u32) -> Ref<RailRoute> {
+        Ref::<RailRoute>::new(self.stop * self.stations + node)
+    }
+
     fn route(&self, node: u32) -> RailRouteRow {
         self.routes
-            .claim(Unique::<RailRoute>::assume(Ref::<RailRoute>::new(
-                self.stop * self.stations + node,
-            )))
+            .claim(Unique::<RailRoute>::assume(self.seat(node)))
     }
 
     pub(super) fn draw(&self, survey: &Survey, group: &Group) {
@@ -178,7 +180,7 @@ impl<'a> RouteTree<'a> {
     fn nearest(&self, group: &Group) -> RouteCandidate {
         let mut candidate = RouteCandidate::none(self.stations);
         for node in group.split(0u32, self.stations) {
-            candidate.consider(&self.route(node), node);
+            candidate.consider(&self.routes.live(self.seat(node)), node);
         }
         candidate.across(group)
     }
@@ -257,7 +259,7 @@ impl RouteCandidate {
         }
     }
 
-    fn consider(&mut self, route: &RailRouteRow, node: u32) {
+    fn consider(&mut self, route: &RailRouteView, node: u32) {
         let foreign = route.foreign();
         let distance = route.distance();
         let improve = route.visits() == 0

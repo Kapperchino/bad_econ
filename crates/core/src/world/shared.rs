@@ -14,6 +14,7 @@ pub struct Plot {
     pub shape: TableShape,
     pub rows: usize,
     pub capacity: usize,
+    pub origin: usize,
     pub lattice: Option<LatticeShape>,
 }
 
@@ -23,6 +24,7 @@ impl Plot {
             capacity: shape.schema.capacity(rows),
             shape,
             rows,
+            origin: 0,
             lattice: None,
         }
     }
@@ -41,7 +43,11 @@ impl Plot {
         Self { capacity, ..self }
     }
 
-    fn words(&self) -> usize {
+    pub fn from_row(self, origin: usize) -> Self {
+        Self { origin, ..self }
+    }
+
+    pub fn words(&self) -> usize {
         self.shape.layout.row_words() * self.capacity
     }
 }
@@ -55,6 +61,7 @@ impl From<&TableStore> for Plot {
             },
             rows: table.rows,
             capacity: table.stride,
+            origin: table.origin,
             lattice: table.lattice,
         }
     }
@@ -92,6 +99,7 @@ impl Store {
             *next += plot.words();
             Some(TableStore {
                 stride: plot.capacity,
+                origin: plot.origin,
                 lattice: plot.lattice,
                 ..TableStore::within(
                     &plot.shape,

@@ -6,9 +6,7 @@ pub(crate) mod tests {
     use crate::Simulation;
     use anyhow::{Context, Result};
     use bad_econ_compute::testing::device;
-    use bad_econ_core::table::TableName;
     use bad_econ_domain::{Checkpoint, Experiment, Scenario};
-    use bad_econ_world::tables::Actor;
 
     #[derive(Clone, Copy, Debug)]
     enum WageDecision {
@@ -184,7 +182,6 @@ pub(crate) mod tests {
                 for &(field, value) in defaults.iter().chain(case.changes) {
                     initial.set(field, firm, value);
                 }
-                let stride = sim.world.config().state_stride as usize;
                 sim.world.write_state(&initial.values);
                 sim.world.begin(opening.day)?;
                 sim.run_stage(match case.decision {
@@ -192,12 +189,9 @@ pub(crate) mod tests {
                     WageDecision::Review => "update_accounts",
                 })?;
                 sim.world.check()?;
-                let word = (Field::Wage as usize * stride + firm) * TICK_WORDS + LOW_WORD;
                 assert_eq!(
-                    sim.world
-                        .device
-                        .read_range(&sim.world.table(Actor::NAME).buffer, word, 1)?[0],
-                    case.wage,
+                    sim.world.read_column(Field::Wage, firm..firm + 1)?,
+                    [u64::from(case.wage)],
                     "{case:?}, increment {increment}"
                 );
             }

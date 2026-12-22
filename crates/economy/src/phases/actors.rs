@@ -1,115 +1,166 @@
-use super::ActorDay;
-use crate::*;
+use super::{Neighbors, close_accounts, close_day, finish_day, plan_day, run_batches};
+use crate::{
+    market::{eligibility::Marketplace, rivals::Contest},
+    *,
+};
 use bad_econ_core::{
     system,
-    system::{Clock, Group, RowId},
+    system::{Clock, Group},
     table::At,
 };
 use bad_econ_world::{
-    host::{Books, Control},
-    tables::{Actor, Brokers, EachGood, Firm, Portfolios, Regions},
+    host::Control,
+    tables::{
+        Actor, ActorRow, Actors, Brokers, EachGood, Firm, FirmRow, Firms, Portfolios, Regions,
+    },
 };
 
 #[system(over = Actor)]
 pub fn plan_production(
-    id: RowId,
-    mut books: Books,
+    mut actor: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    firms: Firms,
     tables: MarketTables,
     portfolios: Portfolios,
     networks: routing::Networks,
     mut control: Control,
     clock: Clock,
 ) {
-    let mut economy = EconomyView::of(&books);
-    ActorDay::new(id.row, clock.day()).plan_production(
-        &tables,
+    let mut retail = firms.beside(&actor);
+    plan_day(
+        &Marketplace::new(&tables, &config, &profiles),
         &portfolios,
         &networks,
+        &mut actor,
+        &mut retail,
+        clock.day(),
         &mut control.words,
-        &mut economy,
     );
 }
 
 #[system(over = Actor)]
 pub fn finish_work(
-    id: RowId,
-    mut books: Books,
+    mut actor: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     tables: MarketTables,
     regions: Regions,
     mut control: Control,
     clock: Clock,
 ) {
-    let mut economy = EconomyView::of(&books);
-    ActorDay::new(id.row, clock.day()).finish_work(
-        &tables,
-        &regions,
+    let mut retail = firms.beside(&actor);
+    finish_day(
+        &Marketplace::new(&tables, &config, &profiles),
+        &Neighbors::new(&actors, &firms, &regions),
+        &mut actor,
+        &mut retail,
+        clock.day(),
         &mut control.words,
-        &mut economy,
     );
 }
 
 #[system(over = Actor)]
-pub fn produce_batches(id: RowId, mut books: Books, mut control: Control, clock: Clock) {
-    let mut economy = EconomyView::of(&books);
-    ActorDay::new(id.row, clock.day()).produce_batches(&mut control.words, &mut economy);
+pub fn produce_batches(mut row: ActorRow, config: EconomyConfig) {
+    run_batches(&config, &mut row);
 }
 
 #[system(over = Actor)]
-pub fn close_production(id: RowId, mut books: Books, mut control: Control, clock: Clock) {
-    let mut economy = EconomyView::of(&books);
-    ActorDay::new(id.row, clock.day()).close_production(&mut control.words, &mut economy);
+pub fn close_production(
+    mut actor: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    mut control: Control,
+    clock: Clock,
+) {
+    close_day(
+        &config,
+        &profiles,
+        &mut actor,
+        clock.day(),
+        &mut control.words,
+    );
 }
 
 #[system(over = Actor)]
 pub fn update_accounts(
-    id: RowId,
-    mut books: Books,
+    mut actor: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    firms: Firms,
     tables: MarketTables,
     mut control: Control,
     clock: Clock,
 ) {
-    let mut economy = EconomyView::of(&books);
-    ActorDay::new(id.row, clock.day()).update_accounts(&tables, &mut control.words, &mut economy);
-}
-
-#[system(over = Actor)]
-pub fn collect_firm_rent(id: RowId, mut books: Books, mut control: Control) {
-    let mut economy = EconomyView::of(&books);
-    rent::collect(
-        &mut economy,
+    let mut retail = firms.beside(&actor);
+    close_accounts(
+        &Marketplace::new(&tables, &config, &profiles),
+        &mut actor,
+        &mut retail,
+        clock.day(),
         &mut control.words,
-        id.row,
-        rent::Tenants::Firms,
     );
 }
 
 #[system(over = Actor)]
-pub fn collect_household_rent(id: RowId, mut books: Books, mut control: Control) {
-    let mut economy = EconomyView::of(&books);
-    rent::collect(
-        &mut economy,
+pub fn collect_firm_rent(
+    mut firm: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    mut control: Control,
+) {
+    let landlord = rent::landlord_of(&actors, &firm.view());
+    rent::settle_rent(
+        &config,
+        &profiles,
+        &mut firm,
+        &landlord,
+        rent::Tenants::Firms,
         &mut control.words,
-        id.row,
+    );
+}
+
+#[system(over = Actor)]
+pub fn collect_household_rent(
+    mut household: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    mut control: Control,
+) {
+    let landlord = rent::landlord_of(&actors, &household.view());
+    rent::settle_rent(
+        &config,
+        &profiles,
+        &mut household,
+        &landlord,
         rent::Tenants::Households,
+        &mut control.words,
     );
 }
 
 #[system(over = Firm, per = EachGood, lanes = Plane)]
 pub fn survey_rivals(
-    id: RowId,
+    row: ActorRow,
+    mut retail: FirmRow,
     good: At<EachGood>,
-    mut books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     brokers: Brokers,
     clock: Clock,
     group: Group,
 ) {
-    let firm = books.firm(id.row);
-    if !books.profiles.at(Ref::new(firm)).kind().is_household() {
-        let mut economy = EconomyView::of(&books);
+    if !profiles.at(Ref::beside(row.id())).kind().is_household() {
+        let contest = Contest::new(&config, &profiles, &actors, &firms, &brokers);
         market::distribution::survey_rivals(
-            &mut economy,
-            &brokers,
-            firm,
+            &contest,
+            row.view(),
+            &mut retail,
             good.index() + 1,
             clock.day(),
             &group,

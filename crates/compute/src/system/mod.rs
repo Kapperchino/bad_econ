@@ -36,7 +36,7 @@ pub use resource::{Constant, Overlap, Res, ResMut, Resource, ResourceId, Resourc
 pub use stage::{Stage, StageInput};
 pub use streams::{StreamBinding, StreamBindings};
 pub use tiling::*;
-pub use trace::{Exposure, StandIns, Trace, traced};
+pub use trace::{Exposure, StandIns, Standings, Trace, Tracing, traced};
 pub use unit::{Place, PlaceExpand, RowId, Spare, SystemParam, Unit};
 
 use crate::{Device, memo::Memo};
@@ -121,13 +121,37 @@ pub struct SystemSpec {
     pub loose: Vec<&'static str>,
     pub spare: Spare,
     pub tallies: Vec<TallyUse>,
+    pub tracing: Tracing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SpecKey {
+    system: TypeId,
+    standings: u64,
+}
+
+impl SpecKey {
+    pub fn of<S: System>(standings: &Standings) -> Self {
+        Self::traced::<S>(standings.digest())
+    }
+
+    fn traced<S: System>(standings: u64) -> Self {
+        Self {
+            system: TypeId::of::<S>(),
+            standings,
+        }
+    }
 }
 
 impl SystemSpec {
     pub fn shared<S: System>(system: &S) -> Arc<Self> {
-        static SPECS: Memo<TypeId, SystemSpec> = Memo::new();
+        Self::under(system, &Standings::Withheld)
+    }
+
+    pub fn under<S: System>(system: &S, standings: &Standings) -> Arc<Self> {
+        static SPECS: Memo<SpecKey, SystemSpec> = Memo::new();
         const { assert!(size_of::<S>() == 0, "a system carries no state") };
-        SPECS.get(TypeId::of::<S>(), || system.spec())
+        SPECS.get(SpecKey::of::<S>(standings), || system.spec_under(standings))
     }
 
     pub fn sources(&self) -> impl Iterator<Item = ConfigId> {
@@ -205,15 +229,19 @@ impl SystemSpec {
 
 #[derive(Clone, Debug)]
 pub struct Cast {
-    pub kind: TypeId,
+    pub key: SpecKey,
     pub spec: Arc<SystemSpec>,
 }
 
 impl Cast {
     pub fn of<S: System>(system: &S) -> Self {
+        Self::under(system, &Standings::Withheld)
+    }
+
+    pub fn under<S: System>(system: &S, standings: &Standings) -> Self {
         Self {
-            kind: TypeId::of::<S>(),
-            spec: SystemSpec::shared(system),
+            key: SpecKey::of::<S>(standings),
+            spec: SystemSpec::under(system, standings),
         }
     }
 }
@@ -221,8 +249,12 @@ impl Cast {
 pub trait System: Clone + Debug + Eq + Hash + Send + Sync + 'static {
     const FORM: Form;
 
-    fn spec(&self) -> SystemSpec;
+    fn spec_under(&self, standings: &Standings) -> SystemSpec;
     fn expand(&self, unit: &Unit<'_>);
+
+    fn spec(&self) -> SystemSpec {
+        self.spec_under(&Standings::Withheld)
+    }
 }
 
 pub trait Launched: System {

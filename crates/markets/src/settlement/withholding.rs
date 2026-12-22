@@ -97,7 +97,7 @@ mod tests {
     use anyhow::Result;
     use bad_econ_core::{system, table, world::TableStore};
     use bad_econ_world::{
-        host::{Books, Control},
+        host::Control,
         world::{Opening, World},
     };
 
@@ -117,8 +117,8 @@ mod tests {
     }
 
     #[system(over = Paycheck)]
-    fn withhold(mut paycheck: PaycheckRow, books: Books, mut control: Control) {
-        let accrual = PayrollAccrual::new(paycheck.gross(), 1, &books.config, &mut control.words);
+    fn withhold(mut paycheck: PaycheckRow, config: EconomyConfig, mut control: Control) {
+        let accrual = PayrollAccrual::new(paycheck.gross(), 1, &config, &mut control.words);
         paycheck.set_net(accrual.net);
     }
 
@@ -164,6 +164,7 @@ mod tests {
             });
         let opening = Opening {
             scenario,
+            capacity: state.actors.len(),
             state,
             config,
             balances: Vec::new(),

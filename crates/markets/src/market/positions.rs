@@ -1,14 +1,13 @@
 use crate::*;
-use bad_econ_domain::{RetailAccount, position::PositionState};
+use bad_econ_domain::position::PositionState;
+use bad_econ_world::{
+    stock::each_good,
+    tables::{FirmRow, FirmView},
+};
 
 pub const TRIAL_DAYS: u32 = 14;
 pub const REVIEW_DAYS: u32 = 7;
 pub const DEAD_STOCK_DAYS: u32 = 60;
-
-#[cube]
-fn position_field(config: &EconomyConfig, good: u32) -> LedgerField {
-    LedgerField::retail(config, good, comptime!(RetailAccount::Position))
-}
 
 #[cube]
 pub fn reviewing(firm: u32, good: u32, day: u32) -> bool {
@@ -30,8 +29,8 @@ pub struct Position {
 
 #[cube]
 impl Position {
-    pub fn load(ledger: &Ledger<'_>, firm: u32, good: u32) -> Position {
-        let word = ledger.number_at(position_field(ledger.config, good), firm);
+    pub fn of(retail: &FirmView, good: u32) -> Position {
+        let word = retail.retail_position(each_good(good)).extract(LOW_WORD);
         Position {
             state: Code::<PositionState>::load(word & comptime!((1u32 << PositionState::BITS) - 1)),
             sold: (word & comptime!(PositionState::SOLD_FLAG)) != 0,
@@ -39,15 +38,11 @@ impl Position {
         }
     }
 
-    pub fn store(&self, ledger: &mut Ledger<'_>, firm: u32, good: u32) {
-        let config = ledger.config;
-        ledger.set_number_at(
-            position_field(config, good),
-            firm,
-            self.state.bits()
-                | select(self.sold, comptime!(PositionState::SOLD_FLAG), 0u32)
-                | (self.since << comptime!(PositionState::SINCE_SHIFT)),
-        );
+    pub fn store(&self, retail: &mut FirmRow, good: u32) {
+        let word = self.state.bits()
+            | select(self.sold, comptime!(PositionState::SOLD_FLAG), 0u32)
+            | (self.since << comptime!(PositionState::SINCE_SHIFT));
+        retail.set_retail_position(each_good(good), ticks(word, 0));
     }
 
     pub fn stocks(&self) -> bool {

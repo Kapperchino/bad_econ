@@ -147,8 +147,6 @@ pub fn build(
                 length_unit: config.length_unit,
                 units_per_level: config.units_per_level,
                 fuel: config.fuel,
-                first_block: scenario.layout().ring_end() as u32,
-                blocks: geography.blocks(scenario.actors()) as u32,
                 block_rows: scenario.actors() as u32,
             },
         }

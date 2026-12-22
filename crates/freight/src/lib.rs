@@ -5,8 +5,6 @@ pub mod transport {
     pub mod railway;
 }
 
-pub use bad_econ_world::{
-    columns, configuration, firms, flags, parameters, shape, subsystem, world,
-};
+pub use bad_econ_world::{columns, configuration, flags, parameters, subsystem, world};
 pub use prelude::*;
 pub use transport::railway::Railways;

@@ -4,7 +4,6 @@ use super::{
     feedback::Refusals,
     stall::{Booth, Seller, Stall},
 };
-use crate::settlement::InputGoods;
 use crate::*;
 use bad_econ_core::{
     list::{List, Listed, Listing},
@@ -12,14 +11,18 @@ use bad_econ_core::{
     play::Play,
     system,
     system::{Config, Group, RowId},
-    table::Ref,
+    table::{ColumnMarker, Reading, Ref, Unique},
     tally::{Post, Sums, Tally},
 };
-use bad_econ_domain::{RetailAccount, enterprise::FoodAccess};
+use bad_econ_domain::enterprise::FoodAccess;
 use bad_econ_world::{
-    host::{Books, Control},
-    tables::{Contacts, Dealer, Dealers},
+    business::{merchant, record_input_cost},
+    columns::TradeCells,
+    host::Control,
+    stock::each_good,
+    tables::{Actor, ActorRow, Actors, Contacts, Dealer, Dealers, FirmRow, Firms, actor as ledger},
 };
+use eligibility::Trader;
 
 pub struct Trades;
 pub struct Deals;
@@ -88,12 +91,7 @@ struct Sale {
 
 #[cube]
 impl Sale {
-    fn of(
-        ledger: &Ledger<'_>,
-        stall: &Stall,
-        parameters: &EconomyParameters,
-        deal: &Trade,
-    ) -> Sale {
+    fn of(actors: &Actors, stall: &Stall, parameters: &EconomyParameters, deal: &Trade) -> Sale {
         let units = deal.amount.extract(LOW_WORD);
         match comptime!(Handover::of(stall.side, parameters.market)) {
             Handover::AtTheCounter => Sale { units, used: units },
@@ -102,7 +100,11 @@ impl Sale {
                 let units = deal.units_between(deal.claim, deal.offer);
                 Sale {
                     units,
-                    used: select(pricing::merchant(ledger, deal.claim), 0u32, units),
+                    used: select(
+                        merchant(&actors.at(Ref::<Actor>::new(deal.claim))),
+                        0u32,
+                        units,
+                    ),
                 }
             }
         }
@@ -111,7 +113,7 @@ impl Sale {
 
 #[cube]
 fn strike(
-    ledger: &Ledger<'_>,
+    actors: &Actors,
     stall: &Stall,
     parameters: &EconomyParameters,
     buyer: u32,
@@ -124,7 +126,7 @@ fn strike(
         offer: stall.first_seller + trade.offer,
         amount: trade.amount,
     };
-    let sale = Sale::of(ledger, stall, parameters, &deal);
+    let sale = Sale::of(actors, stall, parameters, &deal);
     sold.post(trade.offer, sale.units, sale.used);
     deals.list(deal);
 }
@@ -132,7 +134,7 @@ fn strike(
 #[system(over = Listed<Trades>)]
 pub fn strike_deals(
     id: RowId,
-    books: Books,
+    actors: Actors,
     stall: Stall,
     terms: Config<EconomyParameters>,
     trades: Listed<Trades>,
@@ -140,10 +142,9 @@ pub fn strike_deals(
     mut sold: Post<Sold>,
 ) {
     let trade = trades.at(id.row);
-    let ledger = Ledger::new(&books.words, &books.config);
     let buyer = stall.first_buyer + trade.claim;
     strike(
-        &ledger,
+        &actors,
         &stall,
         &terms.value,
         buyer,
@@ -156,7 +157,7 @@ pub fn strike_deals(
 #[system(over = Listed<Trades>)]
 pub fn strike_dealers_deals(
     id: RowId,
-    books: Books,
+    actors: Actors,
     dealers: Dealers,
     stall: Stall,
     terms: Config<EconomyParameters>,
@@ -165,10 +166,9 @@ pub fn strike_dealers_deals(
     mut sold: Post<Sold>,
 ) {
     let trade = trades.at(id.row);
-    let ledger = Ledger::new(&books.words, &books.config);
     let buyer = dealers.at(Ref::<Dealer>::new(trade.claim)).firm().row();
     strike(
-        &ledger,
+        &actors,
         &stall,
         &terms.value,
         buyer,
@@ -181,7 +181,9 @@ pub fn strike_dealers_deals(
 #[system(over = Listed<Deals>)]
 fn receive_purchases(
     id: RowId,
-    mut books: Books,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     mut control: Control,
     terms: Config<EconomyParameters>,
     deals: Listed<Deals>,
@@ -189,18 +191,19 @@ fn receive_purchases(
     let deals = deals.trades();
     let mut row = id.row;
     if deals.leads(row) {
-        let buyer = deals.trade(row).claim;
+        let first = deals.trade(row).claim;
+        let mut buyer = actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(first)));
         let good = terms.value.traded_good();
-        let mut economy = EconomyView::of(&books);
         let mut units = zero();
         let mut paid = zero();
         let mut last = Purchase {
             seller: 0u32,
             price: 0u32,
         };
-        while deals.holds(row, buyer) {
+        while deals.holds(row, first) {
             let deal = deals.trade(row);
-            let price = pricing::posted_price(&economy, deal.offer, good);
+            let price =
+                pricing::posted_price(&profiles, &Trader::at(&actors, &firms, deal.offer), good);
             last.seller = deal.offer;
             last.price = price;
             units = plus(units, deal.amount).record(&mut control.words);
@@ -208,23 +211,15 @@ fn receive_purchases(
             row += 1;
         }
         if !equal(units, zero()) {
-            let cash = economy.ledger.value(Field::Cash, buyer);
+            let cash = buyer.cash();
             if lt(cash, paid) {
                 KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS))
                     .record(&mut control.words);
             }
-            economy.ledger.set(Field::Cash, buyer, positive(cash, paid));
-            economy.ledger.increase_good(
-                &mut control.words,
-                GoodAccount::Inventory,
-                good,
-                buyer,
-                units,
-            );
-            economy
-                .ledger
-                .increase(&mut control.words, Field::Purchased, buyer, units);
-            last.remember(&mut economy, buyer, comptime!(terms.value.market));
+            buyer.set_cash(positive(cash, paid));
+            buyer.add_inventory(each_good(good), units);
+            buyer.add_purchased(units);
+            last.remember(&profiles, &mut buyer, comptime!(terms.value.market));
         }
     }
 }
@@ -237,23 +232,24 @@ struct Purchase {
 
 #[cube]
 impl Purchase {
-    fn remember(&self, economy: &mut EconomyView<'_>, buyer: u32, #[comptime] market: MarketFlag) {
+    fn remember(
+        &self,
+        profiles: &Profiles<Reading>,
+        buyer: &mut ActorRow,
+        #[comptime] market: MarketFlag,
+    ) {
         if comptime!(market == MarketFlag::Household) {
-            let ledger = &mut economy.ledger;
-            ledger.set_number(Field::FoodPrice, buyer, self.price);
-            ledger.set_number(Field::BreadShop, buyer, self.seller + 1);
-            ledger.set_code(buyer, Code::<FoodAccess>::of(FoodAccess::Satisfied));
+            buyer.set_food_price(ticks(self.price, 0));
+            buyer.set_bread_shop(ticks(self.seller + 1, 0));
+            buyer.set_code::<FoodAccess>(Code::<FoodAccess>::of(FoodAccess::Satisfied));
         }
         if comptime!(market == MarketFlag::Input(InputMarket::Construction))
-            && economy
-                .profiles
-                .at(Ref::new(buyer))
+            && profiles
+                .at(Ref::beside(buyer.id()))
                 .kind()
                 .produces(Good::Housing)
         {
-            economy
-                .ledger
-                .set_number(Field::FirstInputCost, buyer, self.price);
+            buyer.set_first_input_cost(ticks(self.price, 0));
         }
     }
 }
@@ -261,68 +257,90 @@ impl Purchase {
 #[system(over = Seller)]
 fn record_sales(
     id: RowId,
-    mut books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     mut control: Control,
     stall: Stall,
     terms: Config<EconomyParameters>,
     sold: Sums<Sold>,
     mut refusals: Refusals,
 ) {
-    let seller = stall.first_seller + id.row;
+    let seat = Unique::<Actor>::assume(Ref::<Actor>::new(stall.first_seller + id.row));
+    let mut seller = actors.claim(seat);
+    let mut retail = firms.claim_of(seat);
     let units = sold.first(id.row);
-    let mut economy = EconomyView::of(&books);
     if units > 0 {
         sell(
-            &mut economy,
-            &mut control.words,
+            &profiles,
+            &mut seller,
+            &retail,
             &terms.value,
-            seller,
             units,
             sold.second(id.row),
+            &mut control.words,
         );
     }
     distribution::record(
-        &mut economy,
+        &config,
+        &profiles,
         &refusals,
-        &mut control.words,
+        &mut seller,
+        &mut retail,
         terms.value.traded_good(),
-        seller,
+        &mut control.words,
     );
 }
 
 #[cube]
 fn sell(
-    economy: &mut EconomyView<'_>,
-    control: &mut [u32],
+    profiles: &Profiles<Reading>,
+    seller: &mut ActorRow,
+    retail: &FirmRow,
     parameters: &EconomyParameters,
-    seller: u32,
     sold: u32,
     used: u32,
+    control: &mut [u32],
 ) {
-    let config = economy.ledger.config;
-    let terms =
-        eligibility::TradeFields::new(economy.profiles, config, seller, parameters.traded_good());
+    let good = parameters.traded_good();
+    let cells = TradeCells::of(profiles, &seller.view(), &retail.view(), good);
     let quantity = ticks(sold, 0);
-    let proceeds = times32(sold, economy.ledger.number_at(terms.price, seller));
-    economy
-        .ledger
-        .increase(control, Field::Cash, seller, proceeds);
-    let stock = economy.ledger.value_at(terms.stock, seller);
-    economy
-        .ledger
-        .set_at(terms.stock, seller, minus(stock, quantity));
-    economy
-        .ledger
-        .increase_at(control, terms.sales, seller, quantity);
-    if used > 0 && !economy.profiles.at(Ref::new(seller)).kind().is_household() {
-        let finally = LedgerField::retail(
-            config,
-            parameters.traded_good(),
-            comptime!(RetailAccount::SoldFinal),
-        );
-        economy
-            .ledger
-            .increase_at(control, finally, seller, ticks(used, 0));
+    let proceeds = times32(sold, cells.price.get::<Ticks>().extract(LOW_WORD));
+    seller.add_cash(proceeds);
+    let mut stock = cells.stock;
+    let held = stock.get::<Ticks>();
+    stock.set::<Ticks>(minus(held, quantity));
+    let mut sales = cells.sales;
+    let total = plus(sales.get::<Ticks>(), quantity).record(control);
+    sales.set::<Ticks>(total);
+    if used > 0 && !profiles.at(Ref::beside(seller.id())).kind().is_household() {
+        seller.add_retail_sold_final(each_good(good), ticks(used, 0));
+    }
+}
+
+#[derive(CubeType)]
+struct Lot {
+    units: u32,
+    trip: u32,
+    price: u32,
+}
+
+#[cube]
+impl Lot {
+    fn of(
+        profiles: &Profiles<Reading>,
+        buyer: &ActorRow,
+        seller: &Trader,
+        good: u32,
+        units: u32,
+    ) -> Lot {
+        let buyer_at = profiles.at(Ref::beside(buyer.id())).location();
+        Lot {
+            units,
+            trip: buyer_at.distance(&profiles.at(Ref::beside(seller.actor.id())).location()),
+            price: pricing::posted_price(profiles, seller, good),
+        }
     }
 }
 
@@ -347,36 +365,36 @@ impl Receipt {
 
     fn book(
         &mut self,
-        economy: &mut EconomyView<'_>,
-        control: &mut [u32],
+        config: &EconomyConfig,
+        buyer: &mut ActorRow,
         parameters: &EconomyParameters,
-        buyer: u32,
-        seller: u32,
-        units: u32,
+        lot: &Lot,
+        control: &mut [u32],
     ) {
+        let units = lot.units;
         if units > 0 {
-            let config = economy.ledger.config;
+            let good = parameters.traded_good();
             let quantity = ticks(units, 0);
-            let buyer_at = economy.profiles.at(Ref::new(buyer)).location();
-            let trip = buyer_at.distance(&economy.profiles.at(Ref::new(seller)).location());
-            let days = ceildiv(trip, config.shipment_speed);
-            let price = pricing::posted_price(&*economy, seller, parameters.traded_good());
-            let field = cartage::booking_field(
-                config,
-                parameters.traded_good(),
-                parameters.day,
-                max(days, 1),
-                days,
-            );
-            economy.ledger.increase_at(control, field, buyer, quantity);
+            let days = ceildiv(lot.trip, config.shipment_speed);
+            let price = lot.price;
+            let carried = max(days, 1);
+            let shelf = (good - 1) * config.ring;
+            let mut booked = buyer
+                .pick(ledger::awaiting_cartage::ID, shelf + carried)
+                .or(
+                    days == 0,
+                    &buyer.pick(
+                        ledger::shipments::ID,
+                        shelf + (parameters.day + carried) % config.ring,
+                    ),
+                );
+            let total = plus(booked.get::<Ticks>(), quantity).record(control);
+            booked.set::<Ticks>(total);
             self.units = plus(self.units, quantity).record(control);
             self.paid = plus(self.paid, times32(units, price)).record(control);
             self.escrow = plus(
                 self.escrow,
-                times32(
-                    units,
-                    cartage::deposit(config, parameters.traded_good(), days),
-                ),
+                times32(units, cartage::deposit(config, good, days)),
             )
             .record(control);
             self.road = plus(self.road, select(days > 0, quantity, zero())).record(control);
@@ -385,49 +403,36 @@ impl Receipt {
 
     fn settle(
         &self,
-        economy: &mut EconomyView<'_>,
+        profiles: &Profiles<Reading>,
+        buyer: &mut ActorRow,
+        retail: &mut FirmRow,
+        good: u32,
         control: &mut [u32],
-        parameters: &EconomyParameters,
-        buyer: u32,
     ) {
-        let good = parameters.traded_good();
         let cost = plus(self.paid, self.escrow).record(control);
-        let cash = economy.ledger.value(Field::Cash, buyer);
+        let cash = buyer.cash();
         if lt(cash, cost) {
             KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
         }
-        economy.ledger.set(Field::Cash, buyer, positive(cash, cost));
-        economy
-            .ledger
-            .increase(control, Field::DeliveryEscrow, buyer, self.escrow);
-        economy
-            .ledger
-            .increase(control, Field::RoadFreight, buyer, self.road);
-        economy
-            .ledger
-            .increase_good(control, GoodAccount::Transit, good, buyer, self.units);
-        economy
-            .ledger
-            .increase(control, Field::Transit, buyer, self.units);
-        economy
-            .ledger
-            .increase(control, Field::Purchased, buyer, self.units);
+        buyer.set_cash(positive(cash, cost));
+        buyer.add_delivery_escrow(self.escrow);
+        buyer.add_road_freight(self.road);
+        buyer.add_goods_transit(each_good(good), self.units);
+        buyer.add_transit(self.units);
+        buyer.add_purchased(self.units);
         let delivered = CheckedTicks::ceiling_ratio(cost, 1, max(self.units.extract(LOW_WORD), 1))
             .record(control);
-        InputGoods::record_cost(
-            &mut economy.ledger,
-            economy.profiles,
-            buyer,
-            good,
-            delivered,
-        );
+        record_input_cost(buyer, retail, profiles, good, delivered);
     }
 }
 
 #[system(over = Listed<Deals>)]
 fn receive_trades(
     id: RowId,
-    mut books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     mut control: Control,
     mut rings: RingGoods,
     terms: Config<EconomyParameters>,
@@ -436,24 +441,32 @@ fn receive_trades(
     let deals = deals.trades();
     let mut row = id.row;
     if deals.leads(row) {
-        let buyer = deals.trade(row).claim;
-        let mut economy = EconomyView::of(&books);
+        let first = deals.trade(row).claim;
+        let claim = Unique::<Actor>::assume(Ref::<Actor>::new(first));
+        let mut buyer = actors.claim(claim);
         let mut receipt = Receipt::empty();
-        while deals.holds(row, buyer) {
+        while deals.holds(row, first) {
             let deal = deals.trade(row);
-            receipt.book(
-                &mut economy,
-                &mut control.words,
-                &terms.value,
-                buyer,
-                deal.offer,
-                deal.units_between(buyer, deal.offer),
+            let lot = Lot::of(
+                &profiles,
+                &buyer,
+                &Trader::at(&actors, &firms, deal.offer),
+                terms.value.traded_good(),
+                deal.units_between(first, deal.offer),
             );
+            receipt.book(&config, &mut buyer, &terms.value, &lot, &mut control.words);
             row += 1;
         }
         if !equal(receipt.units, zero()) {
-            receipt.settle(&mut economy, &mut control.words, &terms.value, buyer);
-            rings.mark(buyer, 1u32 << (terms.value.traded_good() - 1));
+            let good = terms.value.traded_good();
+            receipt.settle(
+                &profiles,
+                &mut buyer,
+                &mut firms.claim_of(claim),
+                good,
+                &mut control.words,
+            );
+            rings.mark(first, 1u32 << (good - 1));
         }
     }
 }
@@ -461,29 +474,34 @@ fn receive_trades(
 #[system(over = Listed<Deals>, lanes = Search)]
 fn remember_suppliers(
     id: RowId,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     tables: MarketTables,
     contacts: Contacts,
     terms: Config<EconomyParameters>,
     deals: Listed<Deals>,
     group: Group,
 ) {
-    let config = &books.config;
     let deals = deals.trades();
     let good = terms.value.traded_good();
     let mut row = id.row;
     if deals.leads(row) {
         let buyer = deals.trade(row).claim;
-        if !books.profiles.at(Ref::new(buyer)).kind().is_household() {
-            let economy = EconomyView::of(&books);
+        if !profiles.at(Ref::new(buyer)).kind().is_household() {
             let mut book =
-                exchange::AddressBook::open(config, &contacts, buyer, terms.value.day, &group);
+                exchange::AddressBook::open(&config, &contacts, buyer, terms.value.day, &group);
             while deals.holds(row, buyer) {
                 let deal = deals.trade(row);
                 if deal.offer != buyer {
-                    let price = pricing::posted_price(&economy, deal.offer, good);
+                    let price = pricing::posted_price(
+                        &profiles,
+                        &Trader::at(&actors, &firms, deal.offer),
+                        good,
+                    );
                     book.record(
-                        config,
+                        &config,
                         &tables,
                         &contacts,
                         &exchange::Trade {

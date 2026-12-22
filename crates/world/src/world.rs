@@ -3,6 +3,7 @@ use super::{
     commerce::portfolios,
     configuration::{Configuration, Configured, EconomyTerms},
     host::fault_kinds,
+    ledger::{LedgerMap, ledger_plots},
     profiles::ProfileSource,
     tables::{
         Actor, Contact, Firm, LandCell, Nation, Portfolio, RingMark, Rings, TradeCell, extents,
@@ -15,10 +16,7 @@ use super::{
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
-    storage::{
-        flags::CONTROL_WORDS,
-        layout::{TICK_WORDS, decode},
-    },
+    storage::{flags::CONTROL_WORDS, layout::decode},
 };
 use bad_econ_core::{
     system::Moment,
@@ -38,6 +36,7 @@ pub struct Opening {
     pub scenario: Scenario,
     pub state: State,
     pub config: Configured,
+    pub capacity: usize,
     pub balances: Vec<Plot>,
 }
 
@@ -108,32 +107,25 @@ impl World {
             scenario,
             mut state,
             config: Configured { config, rolls },
+            capacity,
             balances,
         } = opening;
-        let shape = config.shape();
-        let rows = state.actors.len();
-        let extents = extents(shape.ring, shape.fields);
-        let cells = shape.store(&std::mem::take(&mut state.values), rows)?;
-        let books = [
-            Plot::of::<Actor>(&extents, rows).holding(shape.stride),
-            Plot::of::<Firm>(&extents, rows - shape.first_firm).holding(shape.firm_rows()),
-        ];
-        let ledger = Store::over(
-            device.tensor(bytemuck::cast_slice(&cells)),
-            Actor::NAME,
-            books.into_iter().chain(balances),
-        );
+        let plots = ledger_plots(&scenario, state.actors.len(), capacity);
+        let ledger = Store::laid(device, Actor::NAME, plots.into_iter().chain(balances));
         let mut core = CoreWorld::hosted(Hosting {
             device: device.clone(),
             moment: Moment {
                 day: kernel_day(state.day)?,
                 ..Moment::default()
             },
-            extents,
+            extents: extents(scenario.layout()),
             fault_kinds: fault_kinds(),
             faults: device.tensor(&[0; CONTROL_WORDS]),
         });
         core.keep(ledger);
+        let opening =
+            LedgerMap::of(&core, Version::Live)?.store(&std::mem::take(&mut state.values))?;
+        core.overwrite::<Actor>(&opening);
         core.follow::<Rings>();
         let rail = config.transport.rail.as_ref();
         config
@@ -164,7 +156,7 @@ impl World {
                 ])
                 .chain(rail.into_iter().flat_map(Network::geography).cloned()),
         );
-        core.adopt(config.ring_marks(device));
+        core.adopt(config.ring_marks(device, capacity));
         let config = Arc::new(config);
         let metadata = Arc::new(state);
         let mut world = Self {
@@ -213,7 +205,7 @@ impl World {
         let firms = portfolios::Rows::of(self.config.trading_firms());
         let growths = [
             self.grown::<Terminal>(self.config.actors as usize),
-            self.grown::<RingMark>(self.config.state_stride as usize),
+            self.grown::<RingMark>(self.core.table(Actor::NAME).stride),
             self.grown::<Portfolio>(firms.accounts),
             self.grown::<Contact>(firms.contacts),
         ];
@@ -251,8 +243,8 @@ impl World {
 
     #[cfg(any(test, feature = "testing"))]
     pub fn track_rings(&mut self) {
-        let marks =
-            TableStore::cleared::<RingMark>(&self.core.device, self.config.state_stride as usize);
+        let capacity = self.core.table(Actor::NAME).stride;
+        let marks = TableStore::cleared::<RingMark>(&self.core.device, capacity);
         self.core.adopt([marks]);
     }
 
@@ -263,10 +255,10 @@ impl World {
     }
 
     pub fn ledger_growth(&self, actors: usize, stride: usize) -> [Growth; 2] {
-        let first_firm = self.config.shape().first_firm;
+        let origin = self.core.table(Firm::NAME).origin;
         [
             Growth::to::<Actor>(actors).holding(stride),
-            Growth::to::<Firm>(actors - first_firm).holding(stride - first_firm),
+            Growth::to::<Firm>(actors - origin).holding(stride - origin),
         ]
     }
 
@@ -311,45 +303,31 @@ impl World {
         column: impl Into<ColumnIndex>,
         rows: Range<usize>,
     ) -> Result<Vec<u64>> {
-        let column = column.into();
-        let shape = self.config.shape();
-        let held = shape.held(column, rows.clone());
-        let stored = shape
-            .cell(column, held.start)
-            .filter(|_| !held.is_empty())
-            .map(|cell| {
-                let state = &self.core.table(Actor::NAME).buffer;
-                self.core
-                    .device
-                    .read_range(state, cell * TICK_WORDS, held.len() * TICK_WORDS)
-                    .map(|words| decode(&words))
-            })
-            .transpose()?
-            .unwrap_or_default();
+        let held = LedgerMap::of(&self.core, Version::Live)?
+            .column(column.into())
+            .held(&rows);
+        let buffer = &self.core.table(Actor::NAME).buffer;
+        let words = self
+            .core
+            .device
+            .read_range(buffer, held.start, held.len())?;
+        let stored = decode(&words);
         Ok(std::iter::repeat_n(0, rows.len() - stored.len())
             .chain(stored)
             .collect())
     }
 
     pub fn ledger(&self, version: Version) -> Result<Vec<u64>> {
-        let cells = decode(&self.core.read_store::<Actor>(version)?);
-        let rows = self.metadata.actors.len();
-        Ok(self.config.shape().load(&cells, rows))
-    }
-
-    #[cfg(any(test, feature = "testing"))]
-    pub fn state_words(&self, values: &[u64]) -> Vec<u32> {
-        let cells = self
-            .config
-            .shape()
-            .store(values, self.metadata.actors.len())
-            .expect("a storable state");
-        bytemuck::cast_slice(&cells).to_vec()
+        let words = self.core.read_store::<Actor>(version)?;
+        Ok(LedgerMap::of(&self.core, version)?.load(&words))
     }
 
     #[cfg(any(test, feature = "testing"))]
     pub fn write_state(&self, values: &[u64]) {
-        self.core.overwrite::<Actor>(&self.state_words(values));
+        let words =
+            LedgerMap::of(&self.core, Version::Live).and_then(|ledger| ledger.store(values));
+        self.core
+            .overwrite::<Actor>(&words.expect("a storable state"));
     }
 
     pub fn revise(&mut self, change: impl FnOnce(&mut State)) {
@@ -392,6 +370,9 @@ impl World {
         .keep(&mut self.metadata);
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 impl ColumnReader for &World {
     fn column(&mut self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {

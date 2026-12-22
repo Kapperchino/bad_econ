@@ -5,5 +5,5 @@ pub use bad_econ_agents::prelude::*;
 pub use bad_econ_routing as routing;
 pub use bad_econ_routing::cartage;
 
-pub use crate::market::demand::{PurchaseRequest, trial_packet};
+pub use crate::market::demand::PurchaseRequest;
 pub use crate::settlement::withholding::PayrollAccrual;

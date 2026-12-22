@@ -1,7 +1,6 @@
 use crate::storage::{
     flags::{FaultFlags, KernelFaults},
     layout::*,
-    tiles::Words,
 };
 use cubecl::prelude::*;
 
@@ -301,14 +300,6 @@ pub fn bounded_product_ratio(a: Ticks, b: Ticks, denominator: Ticks) -> Ticks {
 #[cube]
 pub fn ceildiv(a: u32, b: u32) -> u32 {
     a / b + u32::cast_from(!a.is_multiple_of(b))
-}
-#[cube]
-pub fn read_ticks(values: &Words, coordinate: u32) -> Ticks {
-    values.amount(coordinate * comptime!(TICK_WORDS as u32))
-}
-#[cube]
-pub fn store(values: &mut Words, coordinate: u32, value: Ticks) {
-    values.set_amount(coordinate * comptime!(TICK_WORDS as u32), value);
 }
 
 #[cfg(test)]

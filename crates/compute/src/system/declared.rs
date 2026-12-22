@@ -15,7 +15,14 @@ pub enum Access {
 pub enum Standpoint {
     Own,
     Claimed,
+    Live,
     Viewed,
+}
+
+impl Standpoint {
+    pub(super) fn holds(self) -> bool {
+        matches!(self, Self::Own | Self::Claimed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

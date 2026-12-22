@@ -1,8 +1,19 @@
-use crate::columns::{INPUT_SLOTS, input_cost_field, input_good_field, input_ticks_field};
+use crate::columns::INPUT_SLOTS;
 use crate::*;
+use bad_econ_core::table::At;
 use bad_econ_domain::{codes::word_codes, legislation::VOLUNTARY_SAFETY};
-pub use bad_econ_world::firms::expands;
-use bad_econ_world::tables::Regions;
+use bad_econ_world::{
+    business::{
+        batch_crew, batch_labor, batch_payroll, batches_staffed, capital_commitment, cost, crew_at,
+        daily_handling_capacity, expands, fitted, handling_demand, installed_units, machine_tools,
+        merchant, obligation, shift_minutes, staffing_at, storage_capacity, storage_used,
+        tools_cost, unit_building, unit_crew,
+    },
+    stock::{each_good, stock_with_transit, use_input},
+    tables::{
+        ActorRow, ActorView, BasicRecipe, FirmView, InputCosts, InputTicks, Inputs, Recipe, Regions,
+    },
+};
 
 word_codes! {
     #[derive(Clone, Copy)]
@@ -14,71 +25,62 @@ word_codes! {
 }
 
 #[derive(CubeType)]
-struct Expansion {
-    units: u32,
-    work: u32,
+pub struct Expansion {
+    pub units: u32,
+    pub work: u32,
 }
 
 #[cube]
 impl Expansion {
-    fn plan(
+    pub fn plan(
         tables: &MarketTables,
-        economy: &EconomyView<'_>,
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        firm: &ActorView,
+        retail: &FirmView,
         control: &mut [u32],
-        firm: u32,
     ) -> Self {
-        let ledger = &economy.ledger;
-        let crew = crate::firms::unit_crew(ledger, firm);
-        let installed = crate::firms::installed_units(economy, firm);
+        let crew = unit_crew(firm);
+        let installed = installed_units(profiles, firm);
         let planned = installed
-            + ceildiv(ledger.number(Field::PendingCapacity, firm), crew)
-            + ledger.number(Field::RequestedPlots, firm)
-            + ledger.number(Field::ReservedPlots, firm);
-        let batch = ledger.number(Field::OutputTicks, firm);
-        let merchant = crate::firms::merchant(ledger, firm);
+            + ceildiv(firm.pending_capacity().extract(LOW_WORD), crew)
+            + firm.requested_plots().extract(LOW_WORD)
+            + firm.reserved_plots().extract(LOW_WORD);
+        let batch = firm.output_ticks().extract(LOW_WORD);
+        let merchant = merchant(firm);
         let handling = divide(
-            crate::firms::daily_handling_capacity(economy, firm),
+            daily_handling_capacity(config, profiles, firm),
             max(installed, 1),
         )
         .extract(LOW_WORD);
         let production = select(
-            super::milling::historical(economy, firm),
-            super::milling::unit_output(economy, firm),
-            crate::firms::crew_at(ledger, firm, batch) * batch
-                / crate::firms::batch_crew(ledger, firm),
+            super::milling::historical(config, profiles, firm),
+            super::milling::unit_output(firm),
+            crew_at(firm, batch) * batch / batch_crew(firm),
         );
         let output = select(merchant, handling, production);
         let demand = select(
             merchant,
-            crate::firms::handling_demand(economy, control, firm),
-            ledger.value(Field::Demand, firm),
+            handling_demand(profiles, firm, retail, control),
+            firm.demand(),
         );
         let throughput = divide_up(demand, max(output, 1), control);
         let room = positive(
-            crate::firms::storage_capacity(economy, firm),
-            crate::firms::storage_used(economy, control, firm),
+            storage_capacity(profiles, firm),
+            storage_used(config, firm, control),
         );
-        let cramped = merchant && lt(room, ledger.value(Field::StorageWanted, firm));
+        let cramped = merchant && lt(room, firm.storage_wanted());
         let stored = ticks(select(cramped, installed + 1, 0u32), 0);
         let needed = maximum(throughput, stored);
         let missing = positive(needed, ticks(planned, 0));
-        let method = ledger.number(Field::PlantMethod, firm);
-        let work = crate::firms::unit_building(ledger, firm, method);
-        let machines = crate::firms::machine_tools(economy, firm, 1, method);
+        let method = firm.plant_method().extract(LOW_WORD);
+        let work = unit_building(firm, method);
+        let machines = machine_tools(config, profiles, firm, 1, method);
         let price = max(
-            native(
-                plus(
-                    crate::firms::cost(ledger.config, work),
-                    crate::firms::tools_cost(tables, machines),
-                )
-                .record(control),
-            ),
+            native(plus(cost(config, work), tools_cost(tables, machines)).record(control)),
             1,
         );
-        let spare = native(positive(
-            ledger.value(Field::Cash, firm),
-            ledger.value(Field::OperatingReserve, firm),
-        ));
+        let spare = native(positive(firm.cash(), firm.operating_reserve()));
         let units = u32::cast_from(min(native(missing), spare / price));
         Expansion {
             units,
@@ -89,41 +91,30 @@ impl Expansion {
 
 #[cube]
 pub fn expand(
-    tables: &MarketTables,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
     regions: &Regions,
-    economy: &mut EconomyView<'_>,
-    control: &mut [u32],
     owner: u32,
+    firm: &mut ActorRow,
+    growth: &Expansion,
 ) {
-    let config = economy.ledger.config;
-    let owned = economy.ledger.number(Field::InvestmentFirm, owner);
-    if owned > 0 {
-        let firm = owned - 1;
-        let kind = economy.profiles.at(Ref::new(firm)).kind();
-        let site = property::PropertySite::new(firm);
-        let growth = Expansion::plan(tables, &*economy, control, firm);
-        if growth.units > 0
-            && economy
-                .ledger
-                .code::<EnterpriseState>(firm)
-                .is(EnterpriseState::Operating)
-            && expands(&*economy, firm)
-            && !kind.produces(Good::Housing)
-            && !kind.produces(Good::Railway)
-            && site.authorized(&economy.ledger, regions, owner)
-        {
-            site.extend_construction(economy, growth.units, growth.work);
-            let granted = match comptime!(config.property) {
-                PropertyModel::Implicit => {
-                    growth.units * crate::firms::unit_crew(&economy.ledger, firm)
-                }
-                PropertyModel::Regional => 0u32,
-            };
-            let pending = economy.ledger.number(Field::PendingCapacity, firm);
-            economy
-                .ledger
-                .set_number(Field::PendingCapacity, firm, pending + granted);
-        }
+    let kind = profiles.at(Ref::beside(firm.id())).kind();
+    if growth.units > 0
+        && firm
+            .code::<EnterpriseState>()
+            .is(EnterpriseState::Operating)
+        && expands(config, profiles, &firm.view())
+        && !kind.produces(Good::Housing)
+        && !kind.produces(Good::Railway)
+        && property::authorized(config, regions, &firm.view(), owner)
+    {
+        property::extend_construction(config, profiles, firm, growth.units, growth.work);
+        let granted = match comptime!(config.property) {
+            PropertyModel::Implicit => growth.units * unit_crew(&firm.view()),
+            PropertyModel::Regional => 0u32,
+        };
+        let pending = firm.pending_capacity().extract(LOW_WORD);
+        firm.set_pending_capacity(ticks(pending + granted, 0));
     }
 }
 
@@ -135,401 +126,354 @@ enum ProductionRecipe {
 
 impl ProductionRecipe {
     const FIELDS: u32 = 7;
-
-    const fn labor(self) -> Field {
-        match self {
-            Self::Basic => Field::BasicLaborMinutes,
-            Self::Active => Field::LaborMinutes,
-        }
-    }
-
-    const fn inputs(self) -> Field {
-        match self {
-            Self::Basic => Field::BasicFirstInputTicks,
-            Self::Active => Field::FirstInputTicks,
-        }
-    }
-
-    const fn output(self) -> Field {
-        match self {
-            Self::Basic => Field::BasicOutputTicks,
-            Self::Active => Field::OutputTicks,
-        }
-    }
-
-    const fn first_input(self) -> Field {
-        match self {
-            Self::Basic => Field::BasicFirstInput,
-            Self::Active => Field::FirstInput,
-        }
-    }
-
-    const fn crew(self) -> Field {
-        match self {
-            Self::Basic => Field::BasicBatchCrew,
-            Self::Active => Field::BatchCrew,
-        }
-    }
-}
-
-#[derive(CubeType)]
-pub struct FirmPolicy {
-    firm: u32,
+    const LABOR: u32 = 0;
+    const INPUT_TICKS: u32 = 1;
+    const OUTPUT: u32 = 3;
+    const FIRST_INPUT: u32 = 4;
+    const CREW: u32 = 6;
 }
 
 #[cube]
-impl FirmPolicy {
-    pub fn new(firm: u32) -> Self {
-        FirmPolicy { firm }
+fn recipe_cell(firm: &ActorView, #[comptime] recipe: ProductionRecipe, offset: u32) -> Ticks {
+    match comptime!(recipe) {
+        ProductionRecipe::Basic => firm.basic_recipe(At::<BasicRecipe>::new(offset)),
+        ProductionRecipe::Active => firm.recipe(At::<Recipe>::new(offset)),
     }
+}
 
-    fn replacement_cost(&self, control: &mut [u32], ledger: &Ledger<'_>, output: u32) -> Ticks {
-        let firm = self.firm;
-        let mut cost = zero();
-        #[unroll]
-        for input in 0..INPUT_SLOTS {
-            if ledger.number_at(input_good_field(ledger.config, input), firm) > 0 {
-                cost = plus(
-                    cost,
-                    times32(
-                        ledger.number_at(input_ticks_field(ledger.config, input), firm),
-                        ledger.number_at(input_cost_field(ledger.config, input), firm),
-                    ),
-                )
-                .record(control);
-            }
+#[cube]
+fn replacement_cost(firm: &ActorView, output: u32, control: &mut [u32]) -> Ticks {
+    let mut cost = zero();
+    #[unroll]
+    for input in 0..INPUT_SLOTS {
+        if firm.inputs(At::<Inputs>::new(input)).extract(LOW_WORD) > 0 {
+            cost = plus(
+                cost,
+                times32(
+                    firm.input_ticks(At::<InputTicks>::new(input))
+                        .extract(LOW_WORD),
+                    firm.input_costs(At::<InputCosts>::new(input))
+                        .extract(LOW_WORD),
+                ),
+            )
+            .record(control);
         }
-        if crate::firms::merchant(ledger, firm) {
-            cost = times32(output, ledger.number(Field::ReplacementCost, firm));
-        }
-        cost
     }
+    if merchant(firm) {
+        cost = times32(output, firm.replacement_cost().extract(LOW_WORD));
+    }
+    cost
+}
 
-    pub fn maintain(&self, control: &mut [u32], ledger: &mut Ledger<'_>, packets: u32) {
-        let firm = self.firm;
-        let status = ledger.code::<EnterpriseState>(firm);
-        let condition = ledger.number(Field::EquipmentCondition, firm);
-        let worn = max(condition, min(packets, POLICY_SCALE)) - min(packets, POLICY_SCALE);
-        let tools = ledger.value(Field::Tools, firm);
-        let maintenance =
-            worn < 700 && !equal(tools, zero()) && status.is(EnterpriseState::Operating);
-        if maintenance {
-            ledger.use_input(control, good_word(Good::Tools), firm, tools, ticks(1, 0));
-        }
-        ledger.set_number(
-            Field::EquipmentCondition,
-            firm,
-            select(maintenance, POLICY_SCALE, worn),
-        );
-        let safety = ledger.number(Field::SafetyProvision, firm);
-        let spare = ledger.value(Field::Tools, firm);
-        let funded = !lt(ledger.value(Field::Cash, firm), ticks(5000, 0));
-        let mandate = ledger.config.statutes.setting(Statute::LaborProtection);
-        let duty = Code::<SafetyDuty>::select(
-            safety < mandate,
-            Code::<SafetyDuty>::of(SafetyDuty::Mandated),
-            Code::<SafetyDuty>::select(
-                safety == 0 && funded,
-                Code::<SafetyDuty>::of(SafetyDuty::Voluntary),
-                Code::<SafetyDuty>::of(SafetyDuty::Met),
+#[cube]
+pub fn maintain_equipment(config: &EconomyConfig, firm: &mut ActorRow, packets: u32) {
+    let status = firm.code::<EnterpriseState>();
+    let condition = firm.equipment_condition().extract(LOW_WORD);
+    let worn = max(condition, min(packets, POLICY_SCALE)) - min(packets, POLICY_SCALE);
+    let tools_at = each_good(good_word(Good::Tools));
+    let tools = firm.inventory(tools_at);
+    let maintenance = worn < 700 && !equal(tools, zero()) && status.is(EnterpriseState::Operating);
+    if maintenance {
+        use_input(firm, good_word(Good::Tools), tools, ticks(1, 0));
+    }
+    firm.set_equipment_condition(ticks(select(maintenance, POLICY_SCALE, worn), 0));
+    let safety = firm.safety_provision().extract(LOW_WORD);
+    let spare = firm.inventory(tools_at);
+    let funded = !lt(firm.cash(), ticks(5000, 0));
+    let mandate = config.statutes.setting(Statute::LaborProtection);
+    let duty = Code::<SafetyDuty>::select(
+        safety < mandate,
+        Code::<SafetyDuty>::of(SafetyDuty::Mandated),
+        Code::<SafetyDuty>::select(
+            safety == 0 && funded,
+            Code::<SafetyDuty>::of(SafetyDuty::Voluntary),
+            Code::<SafetyDuty>::of(SafetyDuty::Met),
+        ),
+    );
+    if duty.is_not(SafetyDuty::Met) && !equal(spare, zero()) {
+        use_input(firm, good_word(Good::Tools), spare, ticks(1, 0));
+        firm.set_safety_provision(ticks(
+            select(
+                duty.is(SafetyDuty::Mandated),
+                max(mandate, VOLUNTARY_SAFETY),
+                VOLUNTARY_SAFETY,
             ),
+            0,
+        ));
+    }
+}
+
+#[cube]
+pub fn advance_lifecycle(
+    tables: &MarketTables,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &mut ActorRow,
+    day: u32,
+    control: &mut [u32],
+) {
+    let status = firm.code::<EnterpriseState>();
+    let cash = firm.cash();
+    let payroll = times32(
+        firm.wage().extract(LOW_WORD),
+        shift_minutes(config, &firm.view()),
+    );
+    let good = profiles.at(Ref::beside(firm.id())).kind().bits();
+    let crop = farming::is_farm(&firm.view(), good);
+    let payroll = select(
+        crop && !farming::CropCalendar::new(config).on(day).fieldwork(good),
+        zero(),
+        payroll,
+    );
+    let carrying = crop
+        && (!equal(firm.crop_work(), zero()) || !equal(firm.inventory(each_good(good)), zero()));
+    let arrears = firm.rent_arrears();
+    let current = equal(arrears, zero());
+    let rent = firm.premises_rent();
+    let funded = current && !lt(cash, plus(payroll, rent).value);
+    let financed = current
+        && !lt(
+            cash,
+            plus(
+                capital_commitment(tables, config, profiles, &firm.view(), control),
+                rent,
+            )
+            .value,
         );
-        if duty.is_not(SafetyDuty::Met) && !equal(spare, zero()) {
-            ledger.use_input(control, good_word(Good::Tools), firm, spare, ticks(1, 0));
-            ledger.set_number(
-                Field::SafetyProvision,
-                firm,
-                select(
-                    duty.is(SafetyDuty::Mandated),
-                    max(mandate, VOLUNTARY_SAFETY),
-                    VOLUNTARY_SAFETY,
+    let sales = !equal(firm.sales(), zero());
+    let established = sales || funded || carrying;
+    let viable = select(status.is(EnterpriseState::Forming), financed, established);
+    let inactive = firm.idle_days().extract(LOW_WORD);
+    let days = select(viable && current, 0, min(inactive + 1, 365));
+    let funded_state = Code::select(
+        funded,
+        Code::of(EnterpriseState::Operating),
+        Code::of(EnterpriseState::Dormant),
+    );
+    let active_state = Code::select(status.is(EnterpriseState::Forming), status, funded_state);
+    let next = Code::select(
+        days >= 30,
+        Code::of(EnterpriseState::Liquidating),
+        active_state,
+    );
+    let next = Code::select(status.at_least(EnterpriseState::Liquidating), status, next);
+    firm.set_idle_days(ticks(days, 0));
+    firm.set_code(next);
+}
+
+#[cube]
+fn method_output(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    #[comptime] recipe: ProductionRecipe,
+    control: &mut [u32],
+) -> Ticks {
+    let crew = max(
+        recipe_cell(firm, recipe, ProductionRecipe::CREW).extract(LOW_WORD),
+        1,
+    );
+    let labor = recipe_cell(firm, recipe, ProductionRecipe::LABOR).extract(LOW_WORD) * crew;
+    let output = max(
+        recipe_cell(firm, recipe, ProductionRecipe::OUTPUT).extract(LOW_WORD),
+        1,
+    );
+    let desired = proposed_starts(
+        KernelStarts {
+            coverage: u32::cast_from(config.coverage),
+            demand: firm.demand(),
+            finished: firm.inventory(each_good(profiles.at(Ref::beside(firm.id())).kind().bits())),
+            pipeline: firm.pipeline(),
+        },
+        control,
+    );
+    let mut packets = minimum(
+        divide_up(desired, output, control),
+        ticks(staffing_at(profiles, firm, output) / crew, 0),
+    );
+    #[unroll]
+    for input in 0..INPUT_SLOTS {
+        let good =
+            recipe_cell(firm, recipe, ProductionRecipe::FIRST_INPUT + input).extract(LOW_WORD);
+        if good > 0 {
+            packets = minimum(
+                packets,
+                divide(
+                    firm.inventory(each_good(good)),
+                    max(
+                        recipe_cell(firm, recipe, ProductionRecipe::INPUT_TICKS + input)
+                            .extract(LOW_WORD),
+                        1,
+                    ),
                 ),
             );
         }
     }
+    packets = minimum(
+        packets,
+        divide(firm.cash(), max(labor * firm.wage().extract(LOW_WORD), 1)),
+    );
+    minimum(times(packets, output).record(control), desired)
+}
 
-    pub fn advance_lifecycle(
-        &self,
-        tables: &MarketTables,
-        control: &mut [u32],
-        economy: &mut EconomyView<'_>,
-        day: u32,
-    ) {
-        let firm = self.firm;
-        let config = economy.ledger.config;
-        let status = economy.ledger.code::<EnterpriseState>(firm);
-        let cash = economy.ledger.value(Field::Cash, firm);
-        let payroll = times32(
-            economy.ledger.number(Field::Wage, firm),
-            crate::firms::shift_minutes(&economy.ledger, firm),
-        );
-        let good = economy.profiles.at(Ref::new(firm)).kind().bits();
-        let crop = farming::FarmSite::new(firm, good).is_farm(&economy.ledger);
-        let payroll = select(
-            crop && !farming::CropCalendar::new(config).on(day).fieldwork(good),
-            zero(),
-            payroll,
-        );
-        let carrying = crop
-            && (!equal(economy.ledger.value(Field::CropWork, firm), zero())
-                || !equal(
-                    economy
-                        .ledger
-                        .good_value(GoodAccount::Inventory, good, firm),
-                    zero(),
-                ));
-        let arrears = economy.ledger.value(Field::RentArrears, firm);
-        let current = equal(arrears, zero());
-        let rent = economy.ledger.value(Field::PremisesRent, firm);
-        let funded = current && !lt(cash, plus(payroll, rent).value);
-        let financed = current
-            && !lt(
-                cash,
-                plus(
-                    crate::firms::capital_commitment(tables, &*economy, control, firm),
-                    rent,
-                )
-                .value,
-            );
-        let sales = !equal(economy.ledger.value(Field::Sales, firm), zero());
-        let established = sales || funded || carrying;
-        let viable = select(status.is(EnterpriseState::Forming), financed, established);
-        let inactive = economy.ledger.number(Field::IdleDays, firm);
-        let days = select(viable && current, 0, min(inactive + 1, 365));
-        let funded_state = Code::select(
-            funded,
-            Code::of(EnterpriseState::Operating),
-            Code::of(EnterpriseState::Dormant),
-        );
-        let active_state = Code::select(status.is(EnterpriseState::Forming), status, funded_state);
-        let next = Code::select(
-            days >= 30,
-            Code::of(EnterpriseState::Liquidating),
-            active_state,
-        );
-        let next = Code::select(status.at_least(EnterpriseState::Liquidating), status, next);
-        economy.ledger.set_number(Field::IdleDays, firm, days);
-        economy.ledger.set_code(firm, next);
+#[cube]
+pub fn select_method(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &mut ActorRow,
+    control: &mut [u32],
+) {
+    let method = firm.active_method().extract(LOW_WORD);
+    firm.set_plant_method(ticks(method, 0));
+    let mut available = true;
+    #[unroll]
+    for input in 0..INPUT_SLOTS {
+        let good = firm.inputs(At::<Inputs>::new(input)).extract(LOW_WORD);
+        if good > 0 {
+            available = available
+                && !lt(
+                    firm.inventory(each_good(good)),
+                    firm.input_ticks(At::<InputTicks>::new(input)),
+                );
+        }
     }
-
-    fn method_output(
-        &self,
-        control: &mut [u32],
-        economy: &EconomyView<'_>,
-        #[comptime] recipe: ProductionRecipe,
-    ) -> Ticks {
-        let firm = self.firm;
-        let config = economy.ledger.config;
-        let crew = max(economy.ledger.number(comptime!(recipe.crew()), firm), 1);
-        let labor = economy.ledger.number(comptime!(recipe.labor()), firm) * crew;
-        let output = max(economy.ledger.number(comptime!(recipe.output()), firm), 1);
-        let desired = proposed_starts(
-            KernelStarts {
-                coverage: u32::cast_from(config.coverage),
-                demand: economy.ledger.value(Field::Demand, firm),
-                finished: economy.ledger.good_value(
-                    GoodAccount::Inventory,
-                    economy.profiles.at(Ref::new(firm)).kind().bits(),
-                    firm,
-                ),
-                pipeline: economy.ledger.value(Field::Pipeline, firm),
-            },
+    let equipped = fitted(config, profiles, &firm.view(), method);
+    let mut constrained = false;
+    if method > 0 {
+        let upgraded = method_output(
+            config,
+            profiles,
+            &firm.view(),
+            comptime!(ProductionRecipe::Active),
             control,
         );
-        let mut packets = minimum(
-            divide_up(desired, output, control),
-            ticks(crate::firms::staffing_at(economy, firm, output) / crew, 0),
+        let basic = method_output(
+            config,
+            profiles,
+            &firm.view(),
+            comptime!(ProductionRecipe::Basic),
+            control,
         );
-        #[unroll]
-        for input in 0..INPUT_SLOTS {
-            let good = economy.ledger.number_at(
-                LedgerField::member(config, recipe.first_input(), input),
-                firm,
-            );
-            if good > 0 {
-                packets = minimum(
-                    packets,
-                    divide(
-                        economy
-                            .ledger
-                            .good_value(GoodAccount::Inventory, good, firm),
-                        max(
-                            economy.ledger.number_at(
-                                LedgerField::member(config, recipe.inputs(), input),
-                                firm,
-                            ),
-                            1,
-                        ),
-                    ),
-                );
-            }
-        }
-        packets = minimum(
-            packets,
-            divide(
-                economy.ledger.value(Field::Cash, firm),
-                max(labor * economy.ledger.number(Field::Wage, firm), 1),
-            ),
-        );
-        minimum(times(packets, output).record(control), desired)
+        constrained = lt(upgraded, basic);
     }
-
-    pub fn select_method(&self, control: &mut [u32], economy: &mut EconomyView<'_>) {
-        let firm = self.firm;
-        let config = economy.ledger.config;
-        let method = economy.ledger.number(Field::ActiveMethod, firm);
-        economy.ledger.set_number(Field::PlantMethod, firm, method);
-        let mut available = true;
-        #[unroll]
-        for input in 0..INPUT_SLOTS {
-            let good = economy
-                .ledger
-                .number_at(input_good_field(config, input), firm);
-            if good > 0 {
-                available = available
-                    && !lt(
-                        economy
-                            .ledger
-                            .good_value(GoodAccount::Inventory, good, firm),
-                        economy
-                            .ledger
-                            .value_at(input_ticks_field(config, input), firm),
-                    );
-            }
+    if method > 0 && (!available || !equipped || constrained) {
+        for field in 0..ProductionRecipe::FIELDS {
+            let basic = firm.basic_recipe(At::<BasicRecipe>::new(field));
+            firm.set_recipe(At::<Recipe>::new(field), basic);
         }
-        let equipped = crate::firms::fitted(&*economy, firm, method);
-        let mut constrained = false;
-        if method > 0 {
-            let upgraded =
-                self.method_output(control, &*economy, comptime!(ProductionRecipe::Active));
-            let basic = self.method_output(control, &*economy, comptime!(ProductionRecipe::Basic));
-            constrained = lt(upgraded, basic);
-        }
-        if method > 0 && (!available || !equipped || constrained) {
-            for field in 0..ProductionRecipe::FIELDS {
-                let basic = economy.ledger.value_at(
-                    LedgerField::member(config, ProductionRecipe::Basic.labor(), field),
-                    firm,
-                );
-                economy.ledger.set_at(
-                    LedgerField::member(config, ProductionRecipe::Active.labor(), field),
-                    firm,
-                    basic,
-                );
-            }
-            economy.ledger.set_number(Field::ActiveMethod, firm, 0);
-        }
+        firm.set_active_method(zero());
     }
+}
 
-    pub fn reserve_operating_costs(
-        &self,
-        tables: &MarketTables,
-        control: &mut [u32],
-        economy: &mut EconomyView<'_>,
-    ) {
-        let firm = self.firm;
-        let config = economy.ledger.config;
-        let output_good = economy.profiles.at(Ref::new(firm)).kind().bits();
-        let distributor = crate::firms::merchant(&economy.ledger, firm);
-        if comptime!(config.home_production == HomeProduction::Available)
-            || distributor
-            || config.firm_rent > 0
-        {
-            let labor = economy.ledger.number(Field::Wage, firm)
-                * crate::firms::batch_labor(&economy.ledger, firm);
-            let output = max(economy.ledger.number(Field::OutputTicks, firm), 1);
-            let input_cost = self.replacement_cost(control, &economy.ledger, output);
-            let demand = economy.ledger.value(Field::Demand, firm);
-            let forecast_packets = maximum(divide_up(demand, output, control), ticks(1, 0));
-            let capacity = ticks(crate::firms::batches_staffed(&*economy, firm), 0);
-            let packets = minimum(forecast_packets, capacity);
-            let coverage = select(
-                distributor,
-                economy.ledger.number(Field::StockCoverage, firm),
-                config.coverage,
-            ) + config.ring;
-            let replacement = times(input_cost, coverage).record(control);
-            let payroll_days = select(
-                farming::FarmSite::new(firm, output_good).is_farm(&economy.ledger),
-                max(
-                    coverage,
-                    farming::CropCalendar::new(config).paid_days(output_good),
-                ),
+#[cube]
+pub fn reserve_operating_costs(
+    tables: &MarketTables,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &mut ActorRow,
+    control: &mut [u32],
+) {
+    let output_good = profiles.at(Ref::beside(firm.id())).kind().bits();
+    let distributor = merchant(&firm.view());
+    if comptime!(config.home_production == HomeProduction::Available)
+        || distributor
+        || config.firm_rent > 0
+    {
+        let labor = firm.wage().extract(LOW_WORD) * batch_labor(&firm.view());
+        let output = max(firm.output_ticks().extract(LOW_WORD), 1);
+        let input_cost = replacement_cost(&firm.view(), output, control);
+        let demand = firm.demand();
+        let forecast_packets = maximum(divide_up(demand, output, control), ticks(1, 0));
+        let capacity = ticks(batches_staffed(config, profiles, &firm.view()), 0);
+        let packets = minimum(forecast_packets, capacity);
+        let coverage = select(
+            distributor,
+            firm.stock_coverage().extract(LOW_WORD),
+            config.coverage,
+        ) + config.ring;
+        let replacement = times(input_cost, coverage).record(control);
+        let payroll_days = select(
+            farming::is_farm(&firm.view(), output_good),
+            max(
                 coverage,
-            );
-            let reserve = times(
-                plus(times32(labor, payroll_days), replacement).record(control),
-                packets.extract(LOW_WORD),
-            )
-            .record(control);
-            let construction = crate::firms::capital_commitment(tables, &*economy, control, firm);
-            let reserve = plus(
-                plus(reserve, construction).record(control),
-                rent::obligation(&economy.ledger, control, firm),
-            )
-            .record(control);
-            economy.ledger.set(Field::OperatingReserve, firm, reserve);
-        }
-    }
-
-    pub fn purchasing_power(
-        &self,
-        tables: &MarketTables,
-        control: &mut [u32],
-        economy: &EconomyView<'_>,
-    ) -> Ticks {
-        positive(
-            self.construction_budget(control, economy),
-            crate::firms::capital_commitment(tables, economy, control, self.firm),
+                farming::CropCalendar::new(config).paid_days(output_good),
+            ),
+            coverage,
+        );
+        let reserve = times(
+            plus(times32(labor, payroll_days), replacement).record(control),
+            packets.extract(LOW_WORD),
         )
+        .record(control);
+        let construction = capital_commitment(tables, config, profiles, &firm.view(), control);
+        let reserve = plus(
+            plus(reserve, construction).record(control),
+            obligation(&firm.view(), control),
+        )
+        .record(control);
+        firm.set_operating_reserve(reserve);
     }
+}
 
-    pub fn construction_budget(&self, control: &mut [u32], economy: &EconomyView<'_>) -> Ticks {
-        let firm = self.firm;
-        let config = economy.ledger.config;
-        let kind = economy.profiles.at(Ref::new(firm)).kind();
-        let cash = economy.ledger.value(Field::Cash, firm);
-        let distributor = crate::firms::merchant(&economy.ledger, firm);
-        let mut available = cash;
-        if !kind.is_household()
-            && (comptime!(config.home_production == HomeProduction::Available) || distributor)
-        {
-            let labor = crate::firms::batch_payroll(&economy.ledger, firm);
-            let output = max(economy.ledger.number(Field::OutputTicks, firm), 1);
-            let replacement = self.replacement_cost(control, &economy.ledger, output);
-            let packet_cost = plus(labor, replacement).record(control);
-            let affordable = if packet_cost.extract(HIGH_WORD) > 0 {
-                ticks(u32::cast_from(native(cash) / native(packet_cost)), 0)
-            } else {
-                divide(cash, max(packet_cost.extract(LOW_WORD), 1))
-            };
-            let demand = economy.ledger.value(Field::Demand, firm);
-            let forecast = maximum(divide_up(demand, output, control), ticks(1, 0));
-            let funded = maximum(affordable, ticks(1, 0));
-            let capacity = ticks(crate::firms::batches_staffed(economy, firm), 0);
-            let packets = minimum(minimum(forecast, funded), capacity);
-            let mut payroll = times(labor, packets.extract(LOW_WORD)).record(control);
-            if distributor {
-                let days = config.ring;
-                let stock = economy
-                    .ledger
-                    .stock_with_transit(kind.bits(), firm)
-                    .record(control);
-                let handling = CheckedTicks::ceiling_ratio(stock, 1, output).record(control);
-                let planned = minimum(forecast, capacity);
-                let shifts = maximum(handling, times(planned, days).record(control));
-                payroll = plus(
-                    times(shifts, labor.extract(LOW_WORD)).record(control),
-                    times(economy.ledger.value(Field::PremisesRent, firm), days - 1)
-                        .record(control),
-                )
-                .record(control);
-            }
-            available = positive(cash, payroll);
+#[cube]
+pub fn purchasing_power(
+    tables: &MarketTables,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    control: &mut [u32],
+) -> Ticks {
+    positive(
+        construction_budget(config, profiles, firm, control),
+        capital_commitment(tables, config, profiles, firm, control),
+    )
+}
+
+#[cube]
+pub fn construction_budget(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    control: &mut [u32],
+) -> Ticks {
+    let kind = profiles.at(Ref::beside(firm.id())).kind();
+    let cash = firm.cash();
+    let distributor = merchant(firm);
+    let mut available = cash;
+    if !kind.is_household()
+        && (comptime!(config.home_production == HomeProduction::Available) || distributor)
+    {
+        let labor = batch_payroll(firm);
+        let output = max(firm.output_ticks().extract(LOW_WORD), 1);
+        let replacement = replacement_cost(firm, output, control);
+        let packet_cost = plus(labor, replacement).record(control);
+        let affordable = if packet_cost.extract(HIGH_WORD) > 0 {
+            ticks(u32::cast_from(native(cash) / native(packet_cost)), 0)
+        } else {
+            divide(cash, max(packet_cost.extract(LOW_WORD), 1))
+        };
+        let demand = firm.demand();
+        let forecast = maximum(divide_up(demand, output, control), ticks(1, 0));
+        let funded = maximum(affordable, ticks(1, 0));
+        let capacity = ticks(batches_staffed(config, profiles, firm), 0);
+        let packets = minimum(minimum(forecast, funded), capacity);
+        let mut payroll = times(labor, packets.extract(LOW_WORD)).record(control);
+        if distributor {
+            let days = config.ring;
+            let stock = stock_with_transit(firm, kind.bits()).record(control);
+            let handling = CheckedTicks::ceiling_ratio(stock, 1, output).record(control);
+            let planned = minimum(forecast, capacity);
+            let shifts = maximum(handling, times(planned, days).record(control));
+            payroll = plus(
+                times(shifts, labor.extract(LOW_WORD)).record(control),
+                times(firm.premises_rent(), days - 1).record(control),
+            )
+            .record(control);
         }
-        if !kind.is_household() {
-            available = positive(available, rent::obligation(&economy.ledger, control, firm));
-        }
-        available
+        available = positive(cash, payroll);
     }
+    if !kind.is_household() {
+        available = positive(available, obligation(firm, control));
+    }
+    available
 }

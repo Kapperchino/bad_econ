@@ -19,6 +19,17 @@ pub const SNAPSHOT_LINE_WORDS: u32 = 4;
 const SNAPSHOT_PARTS: usize = 4;
 pub const SNAPSHOT_BLOCK_WORDS: usize =
     SNAPSHOT_PARTS * SNAPSHOT_LANES as usize * SNAPSHOT_LINE_WORDS as usize;
+const SNAPSHOT_GAP_WORDS: usize = 1 << 19;
+
+fn bridged(mut spans: Vec<Range<usize>>, next: Range<usize>) -> Vec<Range<usize>> {
+    match spans.last_mut() {
+        Some(last) if next.start <= last.end + SNAPSHOT_GAP_WORDS => {
+            last.end = last.end.max(next.end)
+        }
+        _ => spans.push(next),
+    }
+    spans
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blocks {
@@ -38,6 +49,12 @@ impl Blocks {
         rounded.sort_unstable_by_key(|span| span.start);
         Self {
             spans: rounded.into_iter().fold(Vec::new(), joined),
+        }
+    }
+
+    pub fn bridged(self) -> Self {
+        Self {
+            spans: self.spans.into_iter().fold(Vec::new(), bridged),
         }
     }
 
@@ -573,6 +590,16 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn nearby_blocks_are_bridged_and_distant_ones_kept_apart() {
+        let gap = SNAPSHOT_GAP_WORDS;
+        let words = 4 * gap;
+        let spans = [0..10, gap..gap + 1, 3 * gap..3 * gap + 1];
+        let blocks = Blocks::covering(spans, words).bridged();
+        let block = SNAPSHOT_BLOCK_WORDS;
+        assert_eq!(blocks.spans, [0..gap + block, 3 * gap..3 * gap + block]);
     }
 
     #[test]

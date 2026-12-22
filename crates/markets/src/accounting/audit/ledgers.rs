@@ -1,4 +1,6 @@
 use super::*;
+use bad_econ_core::table::{At, Reading};
+use bad_econ_world::tables::{ActorRow, ActorView, EachGood};
 
 #[derive(CubeType)]
 pub(super) struct TransitTotal {
@@ -36,56 +38,61 @@ impl TransitTotal {
 }
 
 #[system(over = Actor)]
-pub(super) fn audit_ledgers(actor: RowId, books: Books, mut control: Control) {
-    let economy = EconomyView::of(&books);
-    if comptime!(books.config.payroll == PayrollTax::Withheld) {
-        check_payroll(&economy, actor.row, &mut control.words);
+pub(super) fn audit_ledgers(
+    actor: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    mut control: Control,
+) {
+    let actor = actor.view();
+    if comptime!(config.payroll == PayrollTax::Withheld) {
+        check_payroll(&config, &profiles, &actor, &mut control.words);
     }
-    check_commitments(&economy.ledger, actor.row, &mut control.words);
-    check_transit(&economy.ledger, actor.row, &mut control.words);
+    check_commitments(&actor, &mut control.words);
+    check_transit(&actor, &mut control.words);
 }
 
 #[cube]
-fn check_payroll(economy: &EconomyView<'_>, actor: u32, control: &mut [u32]) {
-    let ledger = &economy.ledger;
-    let config = ledger.config;
+fn check_payroll(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    actor: &ActorView,
+    control: &mut [u32],
+) {
     let accrued = PayrollAccrual::new(
-        ledger.value(Field::GrossIncome, actor),
-        employment::payroll_members(economy.profiles, config, actor),
+        actor.gross_income(),
+        employment::payroll_members(profiles, config, actor.id()),
         config,
         control,
     );
-    if !equal(ledger.value(Field::PayrollReserve, actor), accrued.reserve)
-        || !equal(ledger.value(Field::TaxTreasury, actor), accrued.tax)
-        || !equal(ledger.value(Field::ChargeTreasury, actor), accrued.charge)
+    if !equal(actor.payroll_reserve(), accrued.reserve)
+        || !equal(actor.tax_treasury(), accrued.tax)
+        || !equal(actor.charge_treasury(), accrued.charge)
     {
         KernelFaults::new(comptime!(FaultFlags::PAYROLL_MISMATCH)).record(control);
     }
 }
 
 #[cube]
-fn check_commitments(ledger: &Ledger<'_>, actor: u32, control: &mut [u32]) {
-    if !equal(ledger.value(Field::Escrow, actor), zero())
-        || !equal(ledger.value(Field::Pipeline, actor), zero())
-        || !equal(ledger.value(Field::Due, actor), zero())
+fn check_commitments(actor: &ActorView, control: &mut [u32]) {
+    if !equal(actor.escrow(), zero())
+        || !equal(actor.pipeline(), zero())
+        || !equal(actor.due(), zero())
     {
         KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
     }
 }
 
 #[cube]
-fn check_transit(ledger: &Ledger<'_>, actor: u32, control: &mut [u32]) {
+fn check_transit(actor: &ActorView, control: &mut [u32]) {
     let mut transit = TransitTotal::new();
     for good in 0u32..Good::COUNT as u32 {
-        transit.add(goods_in_transit(ledger, good, actor));
+        transit.add(goods_in_transit(actor, good));
     }
-    transit.check(ledger.value(Field::Transit, actor), control);
+    transit.check(actor.transit(), control);
 }
 
 #[cube]
-pub(super) fn goods_in_transit(ledger: &Ledger<'_>, good: u32, actor: u32) -> Ticks {
-    ledger.value_at(
-        LedgerField::indexed_good(ledger.config, GoodAccount::Transit, good),
-        actor,
-    )
+pub(super) fn goods_in_transit(actor: &ActorView, good: u32) -> Ticks {
+    actor.goods_transit(At::<EachGood>::new(good))
 }

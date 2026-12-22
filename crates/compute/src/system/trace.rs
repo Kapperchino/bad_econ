@@ -1,34 +1,147 @@
 use super::{
-    Access, AccessScope, Arguments, ColumnId, FaultId, Glimpse, Grasp, LaneMode, Place, Reach,
-    StandIn, Standpoint, StreamBindings, System, SystemParam, SystemSpec, Touch, Unit, View,
-    argument::scratch_settings, declared::watching, program::thread_members,
+    Access, AccessScope, Arguments, ColumnId, ConfigId, FaultId, Glimpse, Grasp, LaneMode, Place,
+    Reach, SpecKey, StandIn, Standpoint, StreamBindings, System, SystemParam, SystemSpec, Touch,
+    Unit, View,
+    argument::{digest, scratch_settings},
+    declared::watching,
+    program::thread_members,
 };
 use crate::memo::Memo;
 use cubecl::prelude::*;
-use std::any::TypeId;
+use std::{
+    collections::BTreeMap,
+    hash::{Hash, Hasher},
+};
 
 const TRACE_WIDTH: u32 = 64;
 
 #[derive(Clone, Debug)]
 pub enum StandIns {
     Known(Vec<StandIn>),
+    Awaited {
+        known: Vec<StandIn>,
+        supplied: Vec<ConfigId>,
+    },
     Unknown,
 }
 
+fn merged(mut known: Vec<StandIn>, more: Vec<StandIn>) -> Vec<StandIn> {
+    more.into_iter().for_each(|stand_in| {
+        if known.iter().all(|held| held.key() != stand_in.key()) {
+            known.push(stand_in);
+        }
+    });
+    known
+}
+
+fn united(mut supplied: Vec<ConfigId>, more: Vec<ConfigId>) -> Vec<ConfigId> {
+    supplied.extend(more);
+    supplied.sort_unstable();
+    supplied.dedup();
+    supplied
+}
+
+enum Resolution {
+    Traceable(Vec<StandIn>),
+    Untraceable(Tracing),
+}
+
 impl StandIns {
+    pub fn supplied(config: ConfigId) -> Self {
+        Self::Awaited {
+            known: Vec::new(),
+            supplied: vec![config],
+        }
+    }
+
+    pub fn awaited(known: Vec<StandIn>) -> Self {
+        Self::Awaited {
+            known,
+            supplied: Vec::new(),
+        }
+    }
+
     pub fn joined(self, other: Self) -> Self {
         match (self, other) {
-            (Self::Known(mut known), Self::Known(more)) => {
-                more.into_iter().for_each(|stand_in| {
-                    if known.iter().all(|held| held.key() != stand_in.key()) {
-                        known.push(stand_in);
-                    }
-                });
-                Self::Known(known)
-            }
+            (Self::Known(known), Self::Known(more)) => Self::Known(merged(known, more)),
+            (Self::Known(more), Self::Awaited { known, supplied })
+            | (Self::Awaited { known, supplied }, Self::Known(more)) => Self::Awaited {
+                known: merged(known, more),
+                supplied,
+            },
+            (
+                Self::Awaited { known, supplied },
+                Self::Awaited {
+                    known: more,
+                    supplied: also,
+                },
+            ) => Self::Awaited {
+                known: merged(known, more),
+                supplied: united(supplied, also),
+            },
             _ => Self::Unknown,
         }
     }
+
+    fn resolved(self, standings: &Standings) -> Resolution {
+        match (self, standings) {
+            (Self::Known(known), _) => Resolution::Traceable(known),
+            (Self::Unknown, _) => Resolution::Untraceable(Tracing::Untraced),
+            (Self::Awaited { supplied, .. }, Standings::Withheld) => {
+                Resolution::Untraceable(Tracing::Awaiting(supplied))
+            }
+            (Self::Awaited { known, supplied }, Standings::Given(given)) => {
+                let found = supplied
+                    .iter()
+                    .map(|config| given.stand_ins.get(config).cloned())
+                    .collect::<Option<Vec<_>>>();
+                match found {
+                    Some(found) => Resolution::Traceable([known, found].concat()),
+                    None => Resolution::Untraceable(Tracing::Awaiting(supplied)),
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Standings {
+    #[default]
+    Withheld,
+    Given(Given),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Given {
+    stand_ins: BTreeMap<ConfigId, StandIn>,
+    digest: u64,
+}
+
+impl Hash for Given {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.digest.hash(state);
+    }
+}
+
+impl Standings {
+    pub fn given(stand_ins: BTreeMap<ConfigId, StandIn>) -> Self {
+        Self::Given(Given {
+            digest: digest(&stand_ins),
+            stand_ins,
+        })
+    }
+
+    pub fn digest(&self) -> u64 {
+        digest(self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tracing {
+    Listed,
+    Traced,
+    Untraced,
+    Awaiting(Vec<ConfigId>),
 }
 
 pub struct Exposure {
@@ -99,7 +212,7 @@ impl Trace {
         glimpses.fold(Vec::<Touch>::new(), |mut touches, glimpse| {
             let reach = match glimpse.standpoint {
                 Standpoint::Own => Reach::Own,
-                Standpoint::Claimed | Standpoint::Viewed => Reach::Any,
+                Standpoint::Claimed | Standpoint::Live | Standpoint::Viewed => Reach::Any,
             };
             match touches
                 .iter_mut()
@@ -121,9 +234,10 @@ impl Trace {
     }
 
     fn consulted(&self) -> Vec<Touch> {
-        self.touches(self.seen(Access::Read).filter(|glimpse| {
-            glimpse.standpoint == Standpoint::Viewed || !self.writes(glimpse.column)
-        }))
+        self.touches(
+            self.seen(Access::Read)
+                .filter(|glimpse| !glimpse.standpoint.holds() || !self.writes(glimpse.column)),
+        )
     }
 
     fn contested(&self) -> Vec<ColumnId> {
@@ -141,6 +255,7 @@ impl Trace {
             writes: [self.touches(self.seen(Access::Write)), declared.writes].concat(),
             past: self.contested(),
             faults: self.faults.clone(),
+            tracing: Tracing::Traced,
             ..declared
         }
     }
@@ -150,31 +265,36 @@ pub fn traced<S: System>(
     system: &S,
     declared: SystemSpec,
     exposures: impl IntoIterator<Item = Exposure>,
+    standings: &Standings,
 ) -> SystemSpec {
-    static TRACES: Memo<TypeId, Trace> = Memo::new();
+    static TRACES: Memo<SpecKey, Trace> = Memo::new();
     let exposures = exposures.into_iter().collect::<Vec<_>>();
-    let untraced = SystemSpec {
-        scope: exposures.iter().fold(declared.scope, |scope, exposure| {
-            scope.max(exposure.untraced)
-        }),
+    let declared = SystemSpec {
         opened: exposures
             .iter()
             .flat_map(|exposure| exposure.opened.iter().copied())
             .collect(),
+        ..declared
+    };
+    let untraced = |tracing: Tracing| SystemSpec {
+        scope: exposures.iter().fold(declared.scope, |scope, exposure| {
+            scope.max(exposure.untraced)
+        }),
         loose: exposures
             .iter()
             .flat_map(|exposure| exposure.loose.iter().copied())
             .collect(),
+        tracing,
         ..declared.clone()
     };
     let known = exposures
-        .into_iter()
-        .map(|exposure| exposure.stand_ins)
+        .iter()
+        .map(|exposure| exposure.stand_ins.clone())
         .fold(StandIns::Known(Vec::new()), StandIns::joined);
-    match known {
-        StandIns::Unknown => untraced,
-        StandIns::Known(stand_ins) => {
-            let trace = TRACES.get(TypeId::of::<S>(), || {
+    match known.resolved(standings) {
+        Resolution::Untraceable(tracing) => untraced(tracing),
+        Resolution::Traceable(stand_ins) => {
+            let trace = TRACES.get(SpecKey::traced::<S>(digest(&stand_ins)), || {
                 Trace::of(system, &declared, &stand_ins)
             });
             trace.completed(declared)

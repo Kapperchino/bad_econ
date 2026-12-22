@@ -4,7 +4,8 @@ use bad_econ_domain::Scenario;
 use bad_econ_domain::enterprise::EnterpriseState;
 use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
 use bad_econ_freight::Railways;
-use bad_econ_world::firms::{ShiftBudget, Workday};
+use bad_econ_world::business::{ShiftBudget, Workday};
+use bad_econ_world::tables::{ActorRow, ActorView, Actors};
 use bad_econ_world::transport::{
     BookingPlan, Delivery, NetworkActivity, Networks, OperatorDemand, Route, Timetables,
     TradeBooking, TransportMode, TransportRuntime, TransportStage, travel_days,
@@ -33,27 +34,29 @@ impl<A: TransportMode, B: TransportMode> TransportMode for Both<A, B> {
     }
 
     fn demand(
-        economy: &EconomyView<'_>,
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        actors: &Actors,
         networks: &Networks,
-        actor: u32,
+        firm: &ActorView,
         good: u32,
     ) -> OperatorDemand {
-        let first = A::demand(economy, networks, actor, good);
-        let second = B::demand(economy, networks, actor, good);
+        let first = A::demand(config, profiles, actors, networks, firm, good);
+        let second = B::demand(config, profiles, actors, networks, firm, good);
         first.and(&second)
     }
 
-    fn crews(economy: &EconomyView<'_>, networks: &Networks, firm: u32) -> u32 {
-        A::crews(economy, networks, firm) + B::crews(economy, networks, firm)
+    fn crews(networks: &Networks, firm: &ActorView) -> u32 {
+        A::crews(networks, firm) + B::crews(networks, firm)
     }
 
-    fn workload(economy: &EconomyView<'_>, firm: u32) -> u32 {
-        A::workload(economy, firm) + B::workload(economy, firm)
+    fn workload(firm: &ActorView) -> u32 {
+        A::workload(firm) + B::workload(firm)
     }
 
-    fn revenue(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks {
-        let first = A::revenue(ledger, control, firm);
-        let second = B::revenue(ledger, control, firm);
+    fn revenue(firm: &ActorView, control: &mut [u32]) -> Ticks {
+        let first = A::revenue(firm, control);
+        let second = B::revenue(firm, control);
         plus(first, second).record(control)
     }
 }
@@ -125,43 +128,46 @@ pub fn route(config: &EconomyConfig, timetables: &Timetables, delivery: &Deliver
 
 #[cube]
 pub fn operator_demand(
-    economy: &EconomyView<'_>,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    actors: &Actors,
     networks: &Networks,
-    actor: u32,
+    firm: &ActorView,
     good: u32,
 ) -> OperatorDemand {
-    Modes::demand(economy, networks, actor, good)
+    Modes::demand(config, profiles, actors, networks, firm, good)
 }
 
 #[cube]
-pub fn operator_revenue(ledger: &Ledger<'_>, control: &mut [u32], firm: u32) -> Ticks {
-    Modes::revenue(ledger, control, firm)
+pub fn operator_revenue(firm: &ActorView, control: &mut [u32]) -> Ticks {
+    Modes::revenue(firm, control)
 }
 
 #[cube]
-pub fn operator_workload(economy: &EconomyView<'_>, firm: u32) -> u32 {
-    Modes::workload(economy, firm)
+pub fn operator_workload(firm: &ActorView) -> u32 {
+    Modes::workload(firm)
 }
 
 #[cube]
 pub fn offer_crew_jobs(
-    economy: &mut EconomyView<'_>,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
     networks: &Networks,
+    firm: &mut ActorRow,
     control: &mut [u32],
-    firm: u32,
 ) {
+    let view = firm.view();
     let crews = min(
-        Modes::crews(&*economy, networks, firm),
+        Modes::crews(networks, &view),
         comptime!(MAXIMUM_CREW_CAPACITY),
     );
-    let limit = economy.profiles.at(Ref::new(firm)).capacity();
-    let day = Workday::of(&economy.ledger, firm);
+    let limit = profiles.at(Ref::beside(firm.id())).capacity();
+    let day = Workday::of(config, &view);
     let requested = day.workers_for(ticks(crews, 0));
-    let budget = ShiftBudget::new(&economy.ledger, control, firm);
+    let budget = ShiftBudget::of(config, &view, control);
     let funded = divide(budget.cash, max(budget.pay, 1));
-    let operating = economy
-        .ledger
-        .code::<EnterpriseState>(firm)
+    let operating = view
+        .code::<EnterpriseState>()
         .is(EnterpriseState::Operating);
     let staffed = minimum(requested, ticks(day.roster(limit), 0));
     let jobs = minimum(funded, select(operating, staffed, zero()));
@@ -170,11 +176,10 @@ pub fn offer_crew_jobs(
         ticks(comptime!(MAXIMUM_CREW_CAPACITY), 0),
     )
     .extract(LOW_WORD);
-    economy.ledger.set_number(
-        Field::PendingCapacity,
-        firm,
+    firm.set_pending_capacity(ticks(
         select(operating, max(affordable, limit) - limit, 0),
-    );
-    economy.ledger.set(Field::Plan, firm, jobs);
-    economy.ledger.set(Field::Slots, firm, jobs);
+        0,
+    ));
+    firm.set_plan(jobs);
+    firm.set_slots(jobs);
 }

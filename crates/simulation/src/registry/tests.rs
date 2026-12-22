@@ -29,7 +29,7 @@ use bad_econ_enterprise::{
     management::{OwnedFirm, Owner},
     ownership::{Share, ShareMirror},
 };
-use bad_econ_world::tables::{Actor as ActorTable, Profile, Residence, Tenant, residence};
+use bad_econ_world::tables::{Actor as ActorTable, Profile, Residence, Tenant, actor, residence};
 use burn_wgpu::CubeTensor;
 
 pub(crate) fn births(simulation: &Simulation) -> CubeTensor {
@@ -861,18 +861,18 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
         .context("supported transitions")?;
         let previous_state = gpu.world.table(ActorTable::NAME).buffer.clone();
         let previous_audited = gpu.world.read_store::<ActorTable>(Version::Audited)?;
-        let previous_stride = gpu.world.config().state_stride;
+        let previous_stride = gpu.world.table(ActorTable::NAME).stride;
         gpu.entries()
             .commit_entries(growth, &pending)
             .context("GPU growth")?;
-        if gpu.actors().len() <= previous_stride as usize {
+        if gpu.actors().len() <= previous_stride {
             assert!(tensor::same_buffer(
                 &previous_state,
                 &gpu.world.table(ActorTable::NAME).buffer
             ));
         }
         assert!(gpu.world.read_store::<ActorTable>(Version::Audited)? == previous_audited);
-        assert!(gpu.world.config().state_stride as usize > gpu.actors().len());
+        assert!(gpu.world.table(ActorTable::NAME).stride > gpu.actors().len());
         let mut expected = reference.download()?;
         let people = reference
             .populace()
@@ -903,9 +903,9 @@ fn gpu_firm_growth_matches_full_rebuild_with_births_and_migration() -> Result<()
     let before = gpu.download()?;
     let mut restored = Simulation::from_checkpoint(gpu.checkpoint()?, device(64)?)?;
     assert_eq!(restored.download()?, before);
-    let ledger = gpu.world.table(ActorTable::NAME).buffer.clone();
-    let mut corrupted = gpu.world.device.read(&ledger)?;
-    let cash = Field::Cash as usize * gpu.world.config().state_stride as usize * TICK_WORDS;
+    let ledger = gpu.world.table(ActorTable::NAME);
+    let mut corrupted = gpu.world.device.read(&ledger.buffer)?;
+    let cash = ledger.strip(actor::cash::ID, 0).start;
     corrupted[cash..cash + TICK_WORDS].fill(u32::MAX);
     gpu.world.overwrite::<ActorTable>(&corrupted);
     assert!(gpu.advance().is_err());

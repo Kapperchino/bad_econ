@@ -7,7 +7,7 @@ use bad_econ_core::{
     table::{At, Ref},
     world::{Footprint, World as CoreWorld},
 };
-use bad_econ_world::tables::{EachGood, Rings, actor};
+use bad_econ_world::tables::{ActorRow, ActorView, Actors, EachGood, RingSlot, Rings, actor};
 
 pub enum RingValidation<'a> {
     All,
@@ -67,7 +67,6 @@ fn check_suspects(world: &CoreWorld, suspects: &TableStore) {
 
 #[derive(CubeType)]
 struct Ring {
-    actor: u32,
     good: u32,
 }
 
@@ -75,110 +74,115 @@ struct Ring {
 impl Ring {
     fn add_booked(
         &self,
-        ledger: &Ledger<'_>,
+        config: &EconomyConfig,
+        actor: &ActorView,
         total: &mut TransitTotal,
         marks: &mut Footprint<Rings>,
     ) {
-        let config = ledger.config;
+        let good = At::<EachGood>::new(self.good);
+        let row = actor.id().row();
         for slot in 0u32..config.ring {
-            let shipped = LedgerField::shipment(config, self.good, slot);
-            let awaiting = LedgerField::awaiting(config, self.good, slot);
-            let amount = ledger.value_at(shipped, self.actor);
-            let waiting = ledger.value_at(awaiting, self.actor);
+            let at = At::<RingSlot>::new(slot);
+            let amount = actor.shipments(good, at);
+            let waiting = actor.awaiting_cartage(good, at);
             let key = self.good * config.ring + slot;
-            marks.mark::<actor::shipments>(self.actor, key, !equal(amount, zero()));
-            marks.mark::<actor::awaiting_cartage>(self.actor, key, !equal(waiting, zero()));
+            marks.mark::<actor::shipments>(row, key, !equal(amount, zero()));
+            marks.mark::<actor::awaiting_cartage>(row, key, !equal(waiting, zero()));
             total.add(amount);
             total.add(waiting);
         }
     }
 
-    fn audit(&self, books: &Books, control: &mut [u32], marks: &mut Footprint<Rings>) {
-        let ledger = EconomyView::of(books).ledger;
+    fn audit(
+        &self,
+        config: &EconomyConfig,
+        actor: &ActorView,
+        control: &mut [u32],
+        marks: &mut Footprint<Rings>,
+    ) {
         let mut total = TransitTotal::new();
-        self.add_booked(&ledger, &mut total, marks);
-        total.check(goods_in_transit(&ledger, self.good, self.actor), control);
+        self.add_booked(config, actor, &mut total, marks);
+        total.check(goods_in_transit(actor, self.good), control);
     }
 
     fn audit_occupied(
         &self,
-        books: &Books,
+        config: &EconomyConfig,
+        actor: &ActorView,
         control: &mut [u32],
         marks: &mut Footprint<Rings>,
         rings: &RingGoods,
     ) {
-        let ledger = EconomyView::of(books).ledger;
         let mut total = TransitTotal::new();
-        if rings.holds(self.actor, self.good) {
-            self.add_booked(&ledger, &mut total, marks);
+        if rings.holds(actor.id().row(), self.good) {
+            self.add_booked(config, actor, &mut total, marks);
         }
-        total.check(goods_in_transit(&ledger, self.good, self.actor), control);
+        total.check(goods_in_transit(actor, self.good), control);
     }
 }
 
 #[cube]
-fn track(books: &Books, rings: &RingGoods, actor: u32) {
-    let ledger = EconomyView::of(books).ledger;
+fn track(rings: &RingGoods, actor: &ActorView) {
     let mut goods = 0u32;
     for good in 0u32..Good::COUNT as u32 {
-        let held = goods_in_transit(&ledger, good, actor);
+        let held = goods_in_transit(actor, good);
         goods |= u32::cast_from(!equal(held, zero())) << good;
     }
-    rings.mark(actor, goods);
+    rings.mark(actor.id().row(), goods);
 }
 
 #[system(over = Actor)]
-fn track_rings(actor: RowId, books: Books, mut rings: RingGoods) {
-    track(&books, &rings, actor.row);
+fn track_rings(actor: ActorRow, mut rings: RingGoods) {
+    track(&rings, &actor.view());
 }
 
 #[system(over = Actor, per = EachGood)]
 fn audit_rings(
-    actor: RowId,
+    actor: ActorRow,
     good: At<EachGood>,
-    books: Books,
+    config: EconomyConfig,
     mut control: Control,
     mut marks: Footprint<Rings>,
 ) {
-    Ring {
-        actor: actor.row,
-        good: good.index(),
-    }
-    .audit(&books, &mut control.words, &mut marks);
+    Ring { good: good.index() }.audit(&config, &actor.view(), &mut control.words, &mut marks);
 }
 
 #[system(over = Actor, per = EachGood)]
 fn audit_occupied_rings(
-    actor: RowId,
+    actor: ActorRow,
     good: At<EachGood>,
-    books: Books,
+    config: EconomyConfig,
     mut control: Control,
     rings: RingGoods,
     mut marks: Footprint<Rings>,
 ) {
-    Ring {
-        actor: actor.row,
-        good: good.index(),
-    }
-    .audit_occupied(&books, &mut control.words, &mut marks, &rings);
+    Ring { good: good.index() }.audit_occupied(
+        &config,
+        &actor.view(),
+        &mut control.words,
+        &mut marks,
+        &rings,
+    );
 }
 
 #[system(over = Suspect)]
-fn track_suspects(suspect: SuspectRow, books: Books, mut rings: RingGoods) {
-    track(&books, &rings, suspect.actor().row());
+fn track_suspects(suspect: SuspectRow, actors: Actors, mut rings: RingGoods) {
+    track(&rings, &actors.at(suspect.actor()));
 }
 
 #[system(over = Suspect, per = EachGood)]
 fn audit_suspects(
     suspect: SuspectRow,
     good: At<EachGood>,
-    books: Books,
+    config: EconomyConfig,
+    actors: Actors,
     mut control: Control,
     mut marks: Footprint<Rings>,
 ) {
-    Ring {
-        actor: suspect.actor().row(),
-        good: good.index(),
-    }
-    .audit(&books, &mut control.words, &mut marks);
+    Ring { good: good.index() }.audit(
+        &config,
+        &actors.at(suspect.actor()),
+        &mut control.words,
+        &mut marks,
+    );
 }

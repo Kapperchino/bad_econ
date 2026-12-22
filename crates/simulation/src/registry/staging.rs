@@ -12,8 +12,7 @@ use bad_econ_core::{
     table::{ColumnId, ColumnMarker},
     world::TableStore,
 };
-use bad_econ_domain::Field;
-use bad_econ_world::tables::{actor, field_column, field_columns};
+use bad_econ_world::tables::{actor, base_cells};
 
 const STAGED_TICK_BYTES: u64 = 16;
 const DELIVERIES: [ColumnId; 2] = [actor::shipments::ID, actor::awaiting_cartage::ID];
@@ -29,14 +28,15 @@ pub(super) fn living_rows(
         true => RowMask::holding(
             &source.world.device,
             source.actors(),
-            field_column(Field::LivingMembers),
+            actor::living_members::ID,
         ),
         false => Ok(RowMask::default()),
     }
 }
 
-pub(super) fn accounts(actors: &TableStore, rows: Vec<u32>) -> Excerpt {
-    Excerpt::new(actors, rows, |column| field_columns().contains(&column))
+pub(crate) fn accounts(actors: &TableStore, rows: Vec<u32>) -> Excerpt {
+    let listed = |column| base_cells().iter().any(|cell| cell.column == column);
+    Excerpt::new(actors, rows, listed)
 }
 
 pub(super) struct StagedRows {

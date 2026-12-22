@@ -3,14 +3,14 @@ use crate::*;
 use bad_econ_compute::Device;
 use bad_econ_core::{
     system,
-    system::{Config, RowId},
+    system::Config,
     table,
     table::{Ref, Unique},
     world::{TableStore, World as CoreWorld},
 };
 use bad_econ_world::{
-    host::{Books, Control},
-    tables::{Actor, LaterActor},
+    host::Control,
+    tables::{Actor, ActorRow, Firms, LaterActor},
     world::World,
 };
 
@@ -54,25 +54,30 @@ pub fn record_orders(world: &World, parameters: &EconomyParameters) {
 }
 
 #[system(over = Actor)]
-fn apply_feedback(id: RowId, mut books: Books, refusals: Refusals) {
-    let refused = refusals.at(Ref::<Refusal>::new(id.row)).units();
-    Ledger::new(&books.words, &books.config).set(Field::Unfilled, id.row, refused);
+fn apply_feedback(mut actor: ActorRow, refusals: Refusals) {
+    let refused = refusals.at(Ref::<Refusal>::beside(actor.id())).units();
+    actor.set_unfilled(refused);
 }
 
 #[system(over = LaterActor)]
 fn record_retail_orders(
-    id: RowId,
-    mut books: Books,
+    mut seller: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    firms: Firms,
     mut control: Control,
     terms: Config<EconomyParameters>,
     refusals: Refusals,
 ) {
+    let mut retail = firms.beside(&seller);
     distribution::record(
-        &mut EconomyView::of(&books),
+        &config,
+        &profiles,
         &refusals,
-        &mut control.words,
+        &mut seller,
+        &mut retail,
         terms.value.traded_good(),
-        books.later(id.row),
+        &mut control.words,
     );
 }
 

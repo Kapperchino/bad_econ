@@ -1,15 +1,19 @@
 use crate::*;
 use bad_econ_domain::{ProductionMethod, food::FlourMill};
+use bad_econ_world::{
+    business::{batch_crew, fitted, installed_units, merchant, staffing, unit_crew},
+    stock::each_good,
+    tables::{ActorRow, ActorView},
+};
 
 #[cube]
-pub fn historical(economy: &EconomyView<'_>, firm: u32) -> bool {
-    comptime!(economy.ledger.config.mills == MillModel::Historical)
-        && economy
-            .profiles
-            .at(Ref::new(firm))
+pub fn historical(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
+    comptime!(config.mills == MillModel::Historical)
+        && profiles
+            .at(Ref::beside(firm.id()))
             .kind()
             .produces(Good::Flour)
-        && !crate::firms::merchant(&economy.ledger, firm)
+        && !merchant(firm)
 }
 
 #[cube]
@@ -26,26 +30,24 @@ fn wind_or_water_shifts(crew: u32) -> u32 {
 }
 
 #[cube]
-fn installed_shifts(economy: &EconomyView<'_>, firm: u32) -> u32 {
-    wind_or_water_shifts(crate::firms::unit_crew(&economy.ledger, firm))
+fn installed_shifts(firm: &ActorView) -> u32 {
+    wind_or_water_shifts(unit_crew(firm))
 }
 
 #[cube]
-fn weekly_shifts(economy: &EconomyView<'_>, firm: u32) -> u32 {
+fn weekly_shifts(firm: &ActorView) -> u32 {
     select(
-        economy
-            .ledger
-            .code::<ProductionMethod>(firm)
+        firm.code::<ProductionMethod>()
             .is(ProductionMethod::SteamMilling),
         comptime!(FlourMill::SteamMill.weekly_shifts()),
-        installed_shifts(economy, firm),
+        installed_shifts(firm),
     )
 }
 
 #[cube]
-pub fn unit_output(economy: &EconomyView<'_>, firm: u32) -> u32 {
+pub fn unit_output(firm: &ActorView) -> u32 {
     ceildiv(
-        weekly_shifts(economy, firm) * economy.ledger.number(Field::OutputTicks, firm),
+        weekly_shifts(firm) * firm.output_ticks().extract(LOW_WORD),
         7,
     )
 }
@@ -56,32 +58,35 @@ fn scheduled_shifts(weekday: u32, days: u32, weekly: u32) -> u32 {
 }
 
 #[cube]
-fn weekday(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
-    (day % 7 + economy.profiles.at(Ref::new(firm)).x() % 7) % 7
+fn weekday(profiles: &Profiles<Reading>, firm: &ActorView, day: u32) -> u32 {
+    (day % 7 + profiles.at(Ref::beside(firm.id())).x() % 7) % 7
 }
 
 #[cube]
-pub fn steam_eligible(economy: &EconomyView<'_>, firm: u32) -> bool {
-    crate::firms::unit_crew(&economy.ledger, firm) >= comptime!(FlourMill::TowerWindmill.crew())
-        && economy.ledger.number(Field::MillSteamAccess, firm) > 0
+pub fn steam_eligible(firm: &ActorView) -> bool {
+    unit_crew(firm) >= comptime!(FlourMill::TowerWindmill.crew())
+        && firm.mill_steam_access().extract(LOW_WORD) > 0
 }
 
 #[cube]
-pub fn select_method(economy: &mut EconomyView<'_>, firm: u32, day: u32) {
+pub fn select_method(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &mut ActorRow,
+    day: u32,
+) {
     let mut steam = false;
     let steam_method = code_word::<ProductionMethod>(ProductionMethod::SteamMilling);
-    let eligible = steam_eligible(&*economy, firm);
-    economy
-        .ledger
-        .set_number(Field::PlantMethod, firm, select(eligible, steam_method, 0));
+    let eligible = steam_eligible(&firm.view());
+    firm.set_plant_method(ticks(select(eligible, steam_method, 0), 0));
     if eligible {
-        let equipped = crate::firms::fitted(&*economy, firm, steam_method);
-        let ledger = &economy.ledger;
-        let start = weekday(&*economy, firm, day);
-        let grain = ledger.value(Field::Grain, firm);
-        let fuel = ledger.value(Field::Coal, firm);
-        let mills = crate::firms::installed_units(&*economy, firm);
-        let wind_or_water = mills * scheduled_shifts(start, 1, installed_shifts(&*economy, firm));
+        let mill = firm.view();
+        let equipped = fitted(config, profiles, &mill, steam_method);
+        let start = weekday(profiles, &mill, day);
+        let grain = mill.inventory(each_good(good_word(Good::Grain)));
+        let fuel = mill.inventory(each_good(good_word(Good::Coal)));
+        let mills = installed_units(profiles, &mill);
+        let wind_or_water = mills * scheduled_shifts(start, 1, installed_shifts(&mill));
         let steam_shifts =
             mills * scheduled_shifts(start, 1, comptime!(FlourMill::SteamMill.weekly_shifts()));
         let basic_batches = minimum(
@@ -103,73 +108,82 @@ pub fn select_method(economy: &mut EconomyView<'_>, firm: u32, day: u32) {
             && steam_batches.extract(LOW_WORD) * comptime!(FlourMill::STEAM_BATCH_KG)
                 >= basic_batches.extract(LOW_WORD) * comptime!(FlourMill::BASIC_BATCH_KG);
     }
-    let ledger = &mut economy.ledger;
     let output = select(
         steam,
         comptime!(FlourMill::STEAM_BATCH_KG),
         comptime!(FlourMill::BASIC_BATCH_KG),
     );
-    ledger.set_number(
-        Field::ActiveMethod,
-        firm,
+    firm.set_active_method(ticks(
         select(
             steam,
             code_word::<ProductionMethod>(ProductionMethod::SteamMilling),
             0,
         ),
-    );
-    let minutes = ledger.number(Field::BasicLaborMinutes, firm);
-    ledger.set_number(Field::LaborMinutes, firm, minutes);
-    ledger.set_number(Field::OutputTicks, firm, output);
-    ledger.set_number(Field::FirstInputTicks, firm, output * 5 / 4);
-    ledger.set_number(Field::SecondInputTicks, firm, output * 5 / 4);
-    ledger.set_number(
-        Field::SecondInput,
-        firm,
-        select(steam, good_word(Good::Coal), 0),
-    );
+        0,
+    ));
+    let minutes = firm.basic_labor_minutes().extract(LOW_WORD);
+    firm.set_labor_minutes(ticks(minutes, 0));
+    firm.set_output_ticks(ticks(output, 0));
+    firm.set_first_input_ticks(ticks(output * 5 / 4, 0));
+    firm.set_second_input_ticks(ticks(output * 5 / 4, 0));
+    firm.set_second_input(ticks(select(steam, good_word(Good::Coal), 0), 0));
 }
 
 #[cube]
-fn scheduled_batches(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
-    let scheduled = crate::firms::installed_units(economy, firm)
-        * scheduled_shifts(weekday(economy, firm, day), 1, weekly_shifts(economy, firm));
+fn scheduled_batches(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    day: u32,
+) -> u32 {
+    let scheduled = installed_units(profiles, firm)
+        * scheduled_shifts(weekday(profiles, firm, day), 1, weekly_shifts(firm));
     select(
-        historical(economy, firm),
-        scheduled / crate::firms::batch_crew(&economy.ledger, firm),
+        historical(config, profiles, firm),
+        scheduled / batch_crew(firm),
         u32::MAX,
     )
 }
 
 #[cube]
-pub fn positions(economy: &EconomyView<'_>, firm: u32) -> u32 {
+pub fn positions(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &ActorView) -> u32 {
     select(
-        historical(economy, firm),
-        economy.profiles.at(Ref::new(firm)).geographic_capacity(),
-        crate::firms::staffing(economy, firm),
+        historical(config, profiles, firm),
+        profiles.at(Ref::beside(firm.id())).geographic_capacity(),
+        staffing(profiles, firm),
     )
 }
 
 #[cube]
-pub fn daily_batches(economy: &EconomyView<'_>, firm: u32, day: u32) -> u32 {
-    let positions = positions(economy, firm);
+pub fn daily_batches(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    day: u32,
+) -> u32 {
+    let positions = positions(config, profiles, firm);
     min(
-        scheduled_batches(economy, firm, day),
-        positions / crate::firms::batch_crew(&economy.ledger, firm),
+        scheduled_batches(config, profiles, firm, day),
+        positions / batch_crew(firm),
     )
 }
 
 #[cube]
-pub fn input_limit(economy: &EconomyView<'_>, firm: u32, good: u32, day: u32, days: u32) -> Ticks {
-    let steam = economy
-        .ledger
-        .code::<ProductionMethod>(firm)
+pub fn input_limit(
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    good: u32,
+    day: u32,
+    days: u32,
+) -> Ticks {
+    let steam = firm
+        .code::<ProductionMethod>()
         .is(ProductionMethod::SteamMilling)
-        || (good == good_word(Good::Coal) && steam_eligible(economy, firm));
+        || (good == good_word(Good::Coal) && steam_eligible(firm));
     let weekly = select(
         steam,
         comptime!(FlourMill::SteamMill.weekly_shifts()),
-        installed_shifts(economy, firm),
+        installed_shifts(firm),
     );
     let input = select(
         steam,
@@ -177,8 +191,8 @@ pub fn input_limit(economy: &EconomyView<'_>, firm: u32, good: u32, day: u32, da
         comptime!(FlourMill::TraditionalWindmill.grain_per_batch()),
     );
     times32(
-        crate::firms::installed_units(economy, firm)
-            * scheduled_shifts(weekday(economy, firm, day), days, weekly),
+        installed_units(profiles, firm)
+            * scheduled_shifts(weekday(profiles, firm, day), days, weekly),
         input,
     )
 }

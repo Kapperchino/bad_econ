@@ -5,6 +5,7 @@ pub mod runtime;
 pub mod systems;
 pub mod tables;
 use anyhow::{Context, Result};
+use bad_econ_agents::public::earner::NO_WORKER;
 use bad_econ_compute::{
     Device,
     storage::{layout::WORD_BYTES, segments::Segment},
@@ -30,7 +31,6 @@ use systems::*;
 use tables::*;
 
 const LIVING: u32 = 0;
-const NO_WORKER: u32 = u32::MAX;
 const PERSON_DRAWS: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

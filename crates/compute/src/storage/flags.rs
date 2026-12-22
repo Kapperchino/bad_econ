@@ -33,6 +33,7 @@ bitflags::bitflags! {
         const PAYROLL_MISMATCH = 1 << 5;
         const RESEARCH_MISMATCH = 1 << 6;
         const PROPERTY_CAPACITY = 1 << 7;
+        const DOUBLE_CLAIM = 1 << 8;
     }
 }
 impl FaultFlags {

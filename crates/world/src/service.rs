@@ -1,6 +1,6 @@
+use crate::business::PriceQuote;
 use crate::configuration::SERVICE_QUOTES_START;
-use crate::firms::PriceQuote;
-use crate::tables::{MarketTerm, MarketTerms, Provider, ProviderMirror};
+use crate::tables::{ActorRow, MarketTerm, MarketTerms, Provider, ProviderMirror};
 use crate::*;
 use bad_econ_compute::Device;
 use bad_econ_core::{
@@ -95,11 +95,16 @@ impl ServiceBook {
     pub fn reprice(
         &self,
         tables: &MarketTables,
-        ledger: &mut Ledger<'_>,
+        config: &EconomyConfig,
+        provider: &mut ActorRow,
         control: &mut [u32],
-        provider: u32,
     ) {
-        let index = self.price_index(ledger.config.price_response);
-        PriceQuote::load(&*ledger, provider).adjust(ledger, control, tables.multiplier(index));
+        let index = self.price_index(config.price_response);
+        PriceQuote::of(&provider.view()).adjust(
+            config,
+            provider,
+            tables.multiplier(index),
+            control,
+        );
     }
 }

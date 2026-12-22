@@ -2,7 +2,7 @@ use bad_econ_core::{
     parameters, system,
     system::System,
     table,
-    table::{Ref, TableName},
+    table::{ColumnMarker, Ref, TableName},
     tally::{Fill, Sheet},
     world::{TableStore, Version, World as CoreWorld},
 };
@@ -22,8 +22,8 @@ use bad_econ_freight::transport::railway::{
     *,
 };
 use bad_econ_world::{
-    host::{Books, Control},
-    tables::{Actor, Profile, ProfileMirror},
+    host::Control,
+    tables::{Actor, Profile, ProfileMirror, actor},
     transport::rail::{
         Carrier, CarrierMirror, Crossing, RailRegion, RailRoute, RailRouteRow, Segment, SegmentRow,
         Stop, Terminal,
@@ -129,11 +129,17 @@ pub(crate) mod tests {
     }
 
     #[cube]
-    fn grain_path(books: &Books, rail: &Rail, seller: u32, carrier: u32) -> FreightRoute {
+    fn grain_path(
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        rail: &Rail,
+        seller: u32,
+        carrier: u32,
+    ) -> FreightRoute {
         let timetable = &rail.timetable;
         let request = FreightRequest::new(
-            &books.profiles,
-            &books.config,
+            profiles,
+            config,
             timetable,
             0,
             seller,
@@ -146,7 +152,7 @@ pub(crate) mod tests {
             let serves = call.station().row() == origin && call.carrier().row() == carrier;
             called = select(serves, stop, called);
         }
-        rail.candidate(&books.config, &request, called)
+        rail.candidate(config, &request, called)
     }
 
     #[derive(CubeType)]
@@ -177,17 +183,18 @@ pub(crate) mod tests {
     #[system(over = Parcel)]
     fn fit_parcel(
         mut parcel: ParcelRow,
-        books: Books,
+        config: EconomyConfig,
+        profiles: Profiles<Reading>,
         rail: Rail,
         mut control: Control,
         limits: Limits,
         terms: FitTerms,
     ) {
         let map = &rail.map;
-        let seller = books.config.actors - 9;
-        let path = grain_path(&books, &rail, seller, 0);
+        let seller = config.actors - 9;
+        let path = grain_path(&config, &profiles, &rail, seller, 0);
         let request = CapacityRequest::new(
-            &books.config,
+            &config,
             map,
             &limits,
             &path,
@@ -218,9 +225,14 @@ pub(crate) mod tests {
     }
 
     #[system(over = Haul)]
-    fn walk_haul(mut haul: HaulRow, books: Books, rail: Rail) {
+    fn walk_haul(
+        mut haul: HaulRow,
+        config: EconomyConfig,
+        profiles: Profiles<Reading>,
+        rail: Rail,
+    ) {
         let map = &rail.map;
-        let path = grain_path(&books, &rail, books.config.actors - 9, haul.company());
+        let path = grain_path(&config, &profiles, &rail, config.actors - 9, haul.company());
         let mut walk = RouteWalk::new(&path);
         let mut record = walk.next_region(map);
         let mut regions = 0u32;
@@ -642,15 +654,12 @@ pub(crate) mod tests {
             assert_eq!(simulation.world.read::<RailRoute>()?, original);
         }
         let operator = simulation.world.read::<Carrier>()?.firm(0) as usize;
-        let operating = (Field::RailOperating as usize
-            * simulation.world.config().state_stride as usize
-            + operator)
-            * 2;
-        let ledger = simulation.world.table(Actor::NAME).buffer.clone();
+        let actors = simulation.world.table(Actor::NAME);
+        let operating = actors.strip(actor::rail_operating::ID, 0).start + operator * TICK_WORDS;
+        let ledger = actors.buffer.clone();
         let state = device.read(&ledger)?;
         let mut suspended = state.clone();
-        suspended[operating] = 0;
-        suspended[operating + 1] = 0;
+        suspended[operating..operating + TICK_WORDS].fill(0);
         device.write(&ledger, &suspended);
         bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
         let stopped = simulation.world.read::<RailRoute>()?;

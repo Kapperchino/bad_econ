@@ -1,7 +1,43 @@
+use crate::market::eligibility::Trader;
 use crate::*;
-use bad_econ_core::{system::Group, table::Ref};
+use bad_econ_core::{
+    system::Group,
+    table::{Reading, Ref},
+};
 use bad_econ_domain::enterprise::{CommercialNetworks, EnterpriseState};
-use bad_econ_world::tables::{Broker, Brokers};
+use bad_econ_world::{
+    business::distributor,
+    stock::each_good,
+    tables::{ActorView, Actors, Broker, Brokers, Firms},
+};
+
+#[derive(CubeType)]
+pub struct Contest<'a> {
+    pub config: &'a EconomyConfig,
+    pub profiles: &'a Profiles<Reading>,
+    actors: &'a Actors,
+    firms: &'a Firms,
+    brokers: &'a Brokers,
+}
+
+#[cube]
+impl<'a> Contest<'a> {
+    pub fn new(
+        config: &'a EconomyConfig,
+        profiles: &'a Profiles<Reading>,
+        actors: &'a Actors,
+        firms: &'a Firms,
+        brokers: &'a Brokers,
+    ) -> Self {
+        Contest::<'a> {
+            config,
+            profiles,
+            actors,
+            firms,
+            brokers,
+        }
+    }
+}
 
 #[derive(CubeType)]
 pub struct Rivals {
@@ -11,14 +47,9 @@ pub struct Rivals {
 
 #[cube]
 impl Rivals {
-    pub fn around(
-        economy: &EconomyView<'_>,
-        brokers: &Brokers,
-        site: u32,
-        good: u32,
-        group: &Group,
-    ) -> Rivals {
-        let config = economy.ledger.config;
+    pub fn around(contest: &Contest<'_>, site: &ActorView, good: u32, group: &Group) -> Rivals {
+        let config = contest.config;
+        let brokers = contest.brokers;
         let mut rivals = Rivals {
             count: 0u32,
             delivered: u32::MAX,
@@ -28,14 +59,14 @@ impl Rivals {
                 let mut slot = group.lane();
                 while slot < brokers.count() {
                     let firm = brokers.at(Ref::<Broker>::new(slot)).firm().row();
-                    rivals.consider(economy, site, firm, good);
+                    rivals.consider(contest, site, firm, good);
                     slot += group.width();
                 }
             }
             _ => {
                 let mut firm = config.first_firm + group.lane();
                 while firm < config.actors {
-                    rivals.consider(economy, site, firm, good);
+                    rivals.consider(contest, site, firm, good);
                     firm += group.width();
                 }
             }
@@ -46,24 +77,24 @@ impl Rivals {
         }
     }
 
-    fn consider(&mut self, economy: &EconomyView<'_>, site: u32, firm: u32, good: u32) {
-        let ledger = &economy.ledger;
-        if economy.profiles.at(Ref::new(firm)).kind().bits() == good
-            && firm != site
-            && pricing::distributor(ledger, firm)
-            && ledger
-                .code::<EnterpriseState>(firm)
+    fn consider(&mut self, contest: &Contest<'_>, site: &ActorView, row: u32, good: u32) {
+        let config = contest.config;
+        let profiles = contest.profiles;
+        let rival = Trader::at(contest.actors, contest.firms, row);
+        if profiles.at(Ref::new(row)).kind().bits() == good
+            && row != site.id().row()
+            && distributor(&rival.actor)
+            && rival
+                .actor
+                .code::<EnterpriseState>()
                 .is(EnterpriseState::Operating)
         {
-            let ask = pricing::posted_price(economy, firm, good);
-            let site_at = economy.profiles.at(Ref::new(site)).location();
-            let distance = site_at.distance(&economy.profiles.at(Ref::new(firm)).location());
-            let stocked = !equal(
-                ledger.good_value(GoodAccount::Inventory, good, firm),
-                zero(),
-            );
-            if ask > 0 && stocked && distance <= ledger.config.search_radius {
-                let landed = ask + cartage::trip_rate(ledger.config, good, distance);
+            let ask = pricing::posted_price(profiles, &rival, good);
+            let site_at = profiles.at(Ref::beside(site.id())).location();
+            let distance = site_at.distance(&profiles.at(Ref::new(row)).location());
+            let stocked = !equal(rival.actor.inventory(each_good(good)), zero());
+            if ask > 0 && stocked && distance <= config.search_radius {
+                let landed = ask + cartage::trip_rate(config, good, distance);
                 self.delivered = min(landed, self.delivered);
                 self.count += 1;
             }

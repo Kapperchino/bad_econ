@@ -1,11 +1,17 @@
+use crate::households;
+use crate::market::eligibility::{Marketplace, Trader};
 use crate::*;
 use bad_econ_core::{
     list::{List, Listed, Listing},
     record, system,
-    system::{Clock, RowId},
+    system::Clock,
+    table::{Reading, Ref},
 };
 use bad_econ_domain::{Economy, MOVING_FARE, codes::word_codes, enterprise::FoodAccess};
-use bad_econ_world::{host::Books, tables::LaterActor};
+use bad_econ_world::{
+    business::{household_seller, merchant, shift_minutes},
+    tables::{Actor, ActorRow, ActorView, Actors, Firms, LaterActor},
+};
 
 word_codes! {
     #[derive(Clone, Copy)]
@@ -34,17 +40,69 @@ fn sample_offset(sample: u32, length: u32, samples: u32) -> u32 {
     sample * (length / samples) + sample * (length % samples) / samples
 }
 
+#[derive(CubeType)]
+pub struct Traders<'a> {
+    pub tables: &'a MarketTables,
+    pub config: &'a EconomyConfig,
+    pub profiles: &'a Profiles<Reading>,
+    pub actors: &'a Actors,
+    pub retail: &'a Firms,
+    pub listed: &'a FirmsByCell,
+}
+
+#[cube]
+impl<'a> Traders<'a> {
+    pub fn new(
+        tables: &'a MarketTables,
+        config: &'a EconomyConfig,
+        profiles: &'a Profiles<Reading>,
+        actors: &'a Actors,
+        retail: &'a Firms,
+        listed: &'a FirmsByCell,
+    ) -> Self {
+        Traders::<'a> {
+            tables,
+            config,
+            profiles,
+            actors,
+            retail,
+            listed,
+        }
+    }
+
+    pub fn at(&self, row: u32) -> ActorView {
+        self.actors.at(Ref::<Actor>::new(row))
+    }
+
+    pub fn live(&self, row: u32) -> ActorView {
+        self.actors.live(Ref::<Actor>::new(row))
+    }
+
+    pub fn location(&self, row: u32) -> Location {
+        self.profiles.at(Ref::new(row)).location()
+    }
+
+    fn quoting(&self, actor: ActorView) -> Trader {
+        Trader {
+            retail: self.retail.of(actor.id()),
+            actor,
+        }
+    }
+
+    fn market(&self) -> Marketplace<'a> {
+        Marketplace::new(self.tables, self.config, self.profiles)
+    }
+}
+
 #[cube]
 impl LocalNeeds {
-    fn around(
-        tables: &MarketTables,
-        economy: &EconomyView<'_>,
-        firms: &FirmsByCell,
-        destination: u32,
-        day: u32,
-    ) -> LocalNeeds {
-        let config = economy.ledger.config;
-        let length = firms.total();
+    fn around(traders: &Traders<'_>, site: &ActorView, day: u32) -> LocalNeeds {
+        let config = traders.config;
+        let profiles = traders.profiles;
+        let destination = site.id().row();
+        let destination_at = profiles.at(Ref::beside(site.id())).location();
+        let market = traders.market();
+        let length = traders.listed.total();
         let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
         let mut needs = LocalNeeds {
             bread: comptime!(PRICE_LIMIT) + 1,
@@ -53,26 +111,26 @@ impl LocalNeeds {
         };
         for sample in 0..samples {
             let offset = sample_offset(sample, length, samples);
-            let seller = firms.listed((offset + day + destination) % length).row();
-            let output = economy.profiles.at(Ref::new(seller)).kind().bits();
-            let dealer = pricing::merchant(&economy.ledger, seller);
+            let row = traders
+                .listed
+                .listed((offset + day + destination) % length)
+                .row();
+            let seller = traders.quoting(traders.at(row));
+            let output = profiles.at(Ref::new(row)).kind().bits();
+            let dealer = merchant(&seller.actor);
             #[unroll]
             for good in [Good::Bread as u32, Good::Coal as u32, Good::Wood as u32] {
-                let relevant = pricing::household_seller(&economy.ledger, seller)
-                    && (output == good || dealer);
+                let relevant =
+                    household_seller(config, &seller.actor) && (output == good || dealer);
                 if relevant {
-                    let destination_at = economy.profiles.at(Ref::new(destination)).location();
-                    let trip =
-                        destination_at.distance(&economy.profiles.at(Ref::new(seller)).location());
-                    let available = economy
-                        .ledger
-                        .code::<EnterpriseState>(seller)
+                    let trip = destination_at.distance(&traders.location(row));
+                    let available = seller
+                        .actor
+                        .code::<EnterpriseState>()
                         .before(EnterpriseState::Liquidating)
                         && trip <= config.search_radius
-                        && eligibility::offers(tables, economy, seller, good);
-                    let terms =
-                        eligibility::TradeFields::new(economy.profiles, config, seller, good);
-                    let price = economy.ledger.number_at(terms.price, seller);
+                        && eligibility::offers(&market, &seller, good);
+                    let price = pricing::posted_price(profiles, &seller, good);
                     needs.bread = select(
                         available && price > 0 && good == good_word(Good::Bread),
                         min(needs.bread, price),
@@ -97,25 +155,21 @@ impl LocalNeeds {
 
 #[system(over = LaterActor)]
 pub fn price_needs(
-    id: RowId,
-    books: Books,
+    site: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    retail: Firms,
     tables: MarketTables,
     firms: FirmsByCell,
     clock: Clock,
     mut needs: Listing<SiteNeeds>,
 ) {
-    let economy = EconomyView::of(&books);
-    let site = books.later(id.row);
-    if comptime!(books.config.home_production == HomeProduction::Available)
-        && !economy.profiles.at(Ref::new(site)).kind().is_household()
+    if comptime!(config.home_production == HomeProduction::Available)
+        && !profiles.at(Ref::beside(site.id())).kind().is_household()
     {
-        needs.list(LocalNeeds::around(
-            &tables,
-            &economy,
-            &firms,
-            site,
-            clock.day(),
-        ));
+        let traders = Traders::new(&tables, &config, &profiles, &actors, &retail, &firms);
+        needs.list(LocalNeeds::around(&traders, &site.view(), clock.day()));
     }
 }
 
@@ -172,63 +226,48 @@ impl Mover {
 
 #[cube]
 fn work_target(
-    economy: &mut EconomyView<'_>,
-    firms: &FirmsByCell,
+    traders: &Traders<'_>,
     needs: &Listed<SiteNeeds>,
-    household: u32,
+    household: &ActorView,
     day: u32,
 ) -> u32 {
-    let config = economy.ledger.config;
-    let length = firms.total();
+    let config = traders.config;
+    let profiles = traders.profiles;
+    let actors = traders.actors;
+    let row = household.id().row();
+    let consumers = households::consumers(config, household);
+    let length = traders.listed.total();
     let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
-    let employer = economy.ledger.number(Field::Employer, household);
-    let rural = economy.ledger.number(Field::LandPlots, household) > 0;
-    let expected = divide(
-        economy.ledger.value(Field::IncomeForecast, household),
-        POLICY_SCALE,
-    );
-    let rent = times32(
-        rent::household_quote(&economy.ledger, household),
-        consumption::consumers(&economy.ledger, household),
-    );
+    let employer = household.employer().extract(LOW_WORD);
+    let plots = household.land_plots().extract(LOW_WORD);
+    let rural = plots > 0;
+    let expected = divide(household.income_forecast(), POLICY_SCALE);
+    let rent = times32(rent::current_quote(config, actors, household), consumers);
     let bread_budget = select(
         rural,
-        economy.ledger.number(Field::FoodPrice, household),
+        household.food_price().extract(LOW_WORD),
         config.minimum_price,
     );
-    let minimum_daily = plus(
-        times32(
-            economy.ledger.number(Field::NutritionNeed, household),
-            bread_budget,
-        ),
-        rent,
-    )
-    .value;
-    let posted = economy.ledger.number(Field::MedicalOfficers, household) > 0;
-    let household_at = economy.profiles.at(Ref::new(household)).location();
-    let workplace_at = economy
-        .profiles
-        .at(Ref::new(assigned_row(employer)))
-        .location();
+    let nutrition = household.nutrition_need().extract(LOW_WORD);
+    let minimum_daily = plus(times32(nutrition, bread_budget), rent).value;
+    let posted = household.medical_officers().extract(LOW_WORD) > 0;
+    let household_at = profiles.at(Ref::beside(household.id())).location();
+    let workplace_at = traders.location(assigned_row(employer));
     let commutes = employer > 0 && household_at.distance(&workplace_at) <= config.commute_speed;
     let nearby = posted || commutes;
-    let scheduled = (day + household).is_multiple_of(REVIEW_DAYS);
-    let plots = economy.ledger.number(Field::LandPlots, household);
+    let scheduled = (day + row).is_multiple_of(REVIEW_DAYS);
     let cultivation = CheckedTicks::ceiling_ratio(
         times32(plots, config.home.annual_yield_per_plot),
         config.home.cultivation_minutes,
         max(farming::CropCalendar::new(config).on(day).growing_days, 1),
     )
     .value;
-    let remaining = positive(
-        economy.ledger.value(Field::HouseholdBudget, household),
-        economy.ledger.value(Field::Hours, household),
-    );
+    let remaining = positive(household.household_budget(), household.hours());
     let displaced = lt(remaining, cultivation);
     let needed = select(rural, scheduled && displaced, !nearby);
     let sustainable = !rural || (employer > 0 && lt(minimum_daily, expected));
     let fee = select(nearby, 0u32, MOVING_FARE);
-    let funded = !lt(economy.ledger.value(Field::Cash, household), ticks(fee, 0));
+    let funded = !lt(household.cash(), ticks(fee, 0));
     let review = Code::<WorkReview>::select(
         needed && sustainable && funded,
         Code::<WorkReview>::select(
@@ -244,45 +283,39 @@ fn work_target(
         _ => samples,
     };
     let mover = Mover {
-        nutrition: economy.ledger.number(Field::NutritionNeed, household),
-        heat: economy.ledger.number(Field::HeatingNeed, household),
-        consumers: consumption::consumers(&economy.ledger, household),
+        nutrition,
+        heat: household.heating_need().extract(LOW_WORD),
+        consumers,
         bread_budget,
-        cash: economy.ledger.value(Field::Cash, household),
+        cash: household.cash(),
     };
     let mut target = 0u32;
     let mut earnings = zero();
     let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
     for sample in 0..reviews {
         let offset = sample_offset(sample, length, samples);
-        let firm = select(
+        let site = select(
             employer > 0,
             assigned_row(employer),
-            firms.listed((offset + day + household) % length).row(),
+            traders.listed.listed((offset + day + row) % length).row(),
         );
-        let good = economy.profiles.at(Ref::new(firm)).kind().bits();
+        let firm = traders.at(site);
+        let good = profiles.at(Ref::new(site)).kind().bits();
+        let slots = firm.slots().extract(LOW_WORD);
         let shifts = match comptime!(config.household_members) {
             HouseholdMembers::Multiple => select(
                 employer > 0,
-                economy.ledger.number(Field::Employed, household),
-                min(
-                    employment::team(&economy.ledger, household),
-                    economy.ledger.number(Field::Slots, firm),
-                ),
+                household.employed().extract(LOW_WORD),
+                min(households::team(config, household), slots),
             ),
             HouseholdMembers::Single => u32::new(1),
         };
         let paid = times32(
-            economy.ledger.number(Field::Wage, firm),
-            firms::shift_minutes(&economy.ledger, firm) * shifts,
+            firm.wage().extract(LOW_WORD),
+            shift_minutes(config, &firm) * shifts,
         );
-        let household_at = economy.profiles.at(Ref::new(household)).location();
-        let trip = household_at.distance(&economy.profiles.at(Ref::new(firm)).location());
-        let hiring = select(
-            employer > 0,
-            employer == firm + 1,
-            economy.ledger.number(Field::Slots, firm) > 0,
-        );
+        let trip = household_at.distance(&traders.location(site));
+        let hiring = select(employer > 0, employer == site + 1, slots > 0);
         let urban = good > 0
             && good != good_word(Good::Grain)
             && good != good_word(Good::Flax)
@@ -293,21 +326,20 @@ fn work_target(
         let available = hiring
             && urban
             && (trip > config.commute_speed || review.is(WorkReview::Employer))
-            && economy
-                .ledger
-                .code::<EnterpriseState>(firm)
+            && firm
+                .code::<EnterpriseState>()
                 .is(EnterpriseState::Operating)
-            && !lt(economy.ledger.value(Field::Cash, firm), paid);
+            && !lt(firm.cash(), paid);
         let relocation = mover.relocation(
             config,
-            &needs.at(firm - config.first_firm),
-            rent::household_quote(&economy.ledger, firm),
+            &needs.at(site - config.first_firm),
+            rent::current_quote(config, actors, &firm),
             trip,
         );
         let income = select(rural, minimum(paid, expected), paid);
         let preferable = lt(earnings, paid) || (equal(earnings, paid) && trip < nearest);
         if available && mover.affords(&relocation, income) && preferable {
-            target = firm + 1;
+            target = site + 1;
             earnings = paid;
             nearest = trip;
         }
@@ -317,56 +349,49 @@ fn work_target(
 
 #[cube]
 pub fn plan_move(
-    tables: &MarketTables,
-    economy: &mut EconomyView<'_>,
-    firms: &FirmsByCell,
+    traders: &Traders<'_>,
     needs: &Listed<SiteNeeds>,
-    household: u32,
+    household: &mut ActorRow,
     day: u32,
 ) {
-    let config = economy.ledger.config;
-    let needs_food = economy.ledger.number(Field::Shortage, household) > 0
-        && economy
-            .ledger
-            .code::<FoodAccess>(household)
-            .is(FoodAccess::MissingSupply);
-    let idle = economy.ledger.number(Field::Employed, household) == 0;
-    let landless = economy.ledger.number(Field::LandPlots, household) == 0;
-    let settled = economy.ledger.number(Field::MoveDue, household) == 0;
-    let alive = economy.ledger.number(Field::LivingMembers, household) > 0;
+    let config = traders.config;
+    let profiles = traders.profiles;
+    let row = household.id().row();
+    let needs_food = household.shortage().extract(LOW_WORD) > 0
+        && household.code::<FoodAccess>().is(FoodAccess::MissingSupply);
+    let idle = household.employed().extract(LOW_WORD) == 0;
+    let landless = household.land_plots().extract(LOW_WORD) == 0;
+    let settled = household.move_due().extract(LOW_WORD) == 0;
+    let alive = household.living_members().extract(LOW_WORD) > 0;
     let mut target = 0u32;
     if comptime!(config.economy == Economy::Industrial) && settled && alive {
-        target = work_target(economy, firms, needs, household, day);
+        target = work_target(traders, needs, &household.view(), day);
     }
     let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
+    let market = traders.market();
     if target == 0 && needs_food && idle && landless && settled && alive {
+        let household_at = profiles.at(Ref::beside(household.id())).location();
         for sample in 0..16u32 {
-            let candidate = (household + day * 17 + sample * 31) % config.actors;
-            let receiving = !economy
-                .profiles
-                .at(Ref::new(candidate))
-                .kind()
-                .is_household()
-                || economy.ledger.number(Field::LivingMembers, candidate) > 0;
+            let candidate = (row + day * 17 + sample * 31) % config.actors;
+            let seller = traders.quoting(traders.live(candidate));
+            let receiving = !profiles.at(Ref::new(candidate)).kind().is_household()
+                || seller.actor.living_members().extract(LOW_WORD) > 0;
             let accessible = receiving
-                && pricing::household_seller(&economy.ledger, candidate)
-                && eligibility::offers(tables, &*economy, candidate, good_word(Good::Bread));
-            let household_at = economy.profiles.at(Ref::new(household)).location();
-            let trip = household_at.distance(&economy.profiles.at(Ref::new(candidate)).location());
+                && household_seller(config, &seller.actor)
+                && eligibility::offers(&market, &seller, good_word(Good::Bread));
+            let trip = household_at.distance(&traders.location(candidate));
             let days = max(ceildiv(trip, config.shipment_speed), 1) + config.coverage;
             let food = times32(
-                economy.ledger.number(Field::FoodNeed, household),
-                economy.ledger.number(Field::Price, candidate),
+                household.food_need().extract(LOW_WORD),
+                seller.actor.price().extract(LOW_WORD),
             );
             let moving_budget = plus(ticks(MOVING_FARE, 0), times(food, days).value).value;
-            let affordable = !lt(economy.ledger.value(Field::Cash, household), moving_budget);
-            if accessible && affordable && candidate != household && trip < nearest {
+            let affordable = !lt(household.cash(), moving_budget);
+            if accessible && affordable && candidate != row && trip < nearest {
                 target = candidate + 1;
                 nearest = trip;
             }
         }
     }
-    economy
-        .ledger
-        .set_number(Field::MoveTarget, household, target);
+    household.set_move_target(ticks(target, 0));
 }

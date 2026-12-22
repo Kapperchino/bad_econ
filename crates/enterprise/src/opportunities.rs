@@ -2,15 +2,17 @@ use super::ENTRY_CAPITAL;
 use crate::companies::{Companies, CompanyHoldings};
 use crate::placement::{MerchantMarket, MerchantMarkets};
 use anyhow::{Context, anyhow};
-use bad_econ_agents::production::farming::{CropCalendar, harvested_crop};
-use bad_econ_compute::storage::words::*;
+use bad_econ_agents::production::{
+    farming::{CropCalendar, harvested_crop},
+    outlets,
+};
+use bad_econ_compute::storage::{layout::LOW_WORD, words::*};
 use bad_econ_core::{
     list::{List, Listed, Listing},
     record, system,
-    system::{Clock, RowId},
-    table::Ref,
+    system::Clock,
+    table::{At, Reading, Ref},
 };
-use bad_econ_domain::GoodAccount;
 use bad_econ_domain::{
     Field, Good, MillModel, Scenario, State, StoreNetwork, Technique, UnitSizing,
     arithmetic::PRICE_LIMIT,
@@ -19,15 +21,17 @@ use bad_econ_domain::{
     industry::{Plant, Recipe},
     inputs::InputTicks,
 };
+use bad_econ_markets::households::mobility::Traders;
+use bad_econ_world::business::{batch_crew, cost, distributor, tools_cost, unit_crew};
 use bad_econ_world::configuration::{EconomyConfig, HomeProduction, MarketTables};
-use bad_econ_world::field::LedgerField;
-use bad_econ_world::host::Books;
 use bad_econ_world::kinds::{Kind, KindExpand, good_word};
 use bad_econ_world::policy::REVIEW_DAYS;
 use bad_econ_world::registry::request::{KernelRequest, RequestKind, RequestWord};
 use bad_econ_world::spatial::FirmsByCell;
-use bad_econ_world::state::*;
-use bad_econ_world::tables::LaterActor;
+use bad_econ_world::stock::each_good;
+use bad_econ_world::tables::{
+    Actor, ActorRow, ActorView, Actors, BasicInputTicks, BasicInputs, LaterActor, Profiles,
+};
 use cubecl::prelude::*;
 
 const NO_QUOTE: u32 = u32::MAX;
@@ -237,37 +241,39 @@ fn firm_at(firms: &FirmsByCell, offset: u32) -> u32 {
 
 #[cube]
 pub(super) fn purchase(
-    economy: &EconomyView<'_>,
-    firms: &FirmsByCell,
+    traders: &Traders<'_>,
     companies: &Companies<'_>,
-    buyer: u32,
+    buyer: &ActorView,
     day: u32,
     available: Ticks,
 ) -> u32 {
-    let profile = economy.profiles.at(Ref::new(buyer));
+    let profiles = traders.profiles;
+    let actors = traders.actors;
+    let firms = traders.listed;
+    let profile = profiles.at(Ref::beside(buyer.id()));
     let owner = profile.owner().row();
-    let holdings = CompanyHoldings::of(companies, economy, buyer);
+    let holdings = CompanyHoldings::of(companies, profiles, actors, buyer.id());
     let draw = profile.expansion_draw();
     let product = profile.kind().bits();
-    let model = economy.ledger.number(Field::EnterpriseModel, buyer);
+    let model = buyer.enterprise_model().extract(LOW_WORD);
     let mut related = 0u32;
     let mut fallback = 0u32;
-    let start = buyer + draw + (day / REVIEW_DAYS) * 17;
+    let start = buyer.id().row() + draw + (day / REVIEW_DAYS) * 17;
     for sample in 0..min(32u32, firms.total()) {
-        let site = firm_at(firms, start + sample);
-        let status = economy.ledger.code::<EnterpriseState>(site);
-        let cash = economy.ledger.value(Field::Cash, site);
-        let seen = economy.profiles.at(Ref::new(site));
+        let row = firm_at(firms, start + sample);
+        let site = traders.at(row);
+        let status = site.code::<EnterpriseState>();
+        let seen = profiles.at(Ref::new(row));
         if related == 0
-            && site < RequestWord::PAYLOAD_MASK
+            && row < RequestWord::PAYLOAD_MASK
             && seen.owner().row() != owner
             && (status.is(EnterpriseState::Operating) || status.is(EnterpriseState::Dormant))
-            && !lt(available, maximum(ticks(1, 0), divide(cash, 2)))
-            && holdings.permits(&CompanyHoldings::of(companies, economy, site))
+            && !lt(available, maximum(ticks(1, 0), divide(site.cash(), 2)))
+            && holdings.permits(&CompanyHoldings::of(companies, profiles, actors, site.id()))
         {
-            let request = KernelRequest::targeting(RequestKind::Purchase, site).bits();
-            let similar = seen.kind().bits() == product
-                && economy.ledger.number(Field::EnterpriseModel, site) == model;
+            let request = KernelRequest::targeting(RequestKind::Purchase, row).bits();
+            let similar =
+                seen.kind().bits() == product && site.enterprise_model().extract(LOW_WORD) == model;
             related = select(similar, request, related);
             fallback = select(fallback == 0, request, fallback);
         }
@@ -277,47 +283,43 @@ pub(super) fn purchase(
 
 #[cube]
 fn input_price(
-    economy: &EconomyView<'_>,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    actors: &Actors,
     firms: &FirmsByCell,
-    site: u32,
+    site: &ActorView,
     day: u32,
     #[comptime] slot: u32,
 ) -> u32 {
-    let config = economy.ledger.config;
-    let good = economy.ledger.number_at(
-        LedgerField::member(config, Field::BasicFirstInput, slot),
-        site,
-    );
-    let quantity = economy.ledger.number_at(
-        LedgerField::member(config, Field::BasicFirstInputTicks, slot),
-        site,
-    );
+    let good = site
+        .basic_inputs(At::<BasicInputs>::new(slot))
+        .extract(LOW_WORD);
+    let quantity = site
+        .basic_input_ticks(At::<BasicInputTicks>::new(slot))
+        .extract(LOW_WORD);
     let mut price = u32::new(comptime!(i64::from(NO_QUOTE)));
     if good == 0 {
         price = 0;
     }
     if good > 0 {
-        let site_at = economy.profiles.at(Ref::new(site)).location();
+        let site_at = profiles.at(Ref::beside(site.id())).location();
         for sample in 0..min(32u32, firms.total()) {
-            let supplier = firm_at(firms, site + day * 17 + sample);
-            let kind = economy.profiles.at(Ref::new(supplier)).kind().bits();
-            let stock = economy
-                .ledger
-                .good_value(GoodAccount::Inventory, good, supplier);
+            let supplier = firm_at(firms, site.id().row() + day * 17 + sample);
+            let seller = actors.at(Ref::<Actor>::new(supplier));
+            let kind = profiles.at(Ref::new(supplier)).kind().bits();
+            let stock = seller.inventory(each_good(good));
             if kind == good
-                && economy
-                    .ledger
-                    .code::<EnterpriseModel>(supplier)
+                && seller
+                    .code::<EnterpriseModel>()
                     .is(EnterpriseModel::Producer)
-                && economy
-                    .ledger
-                    .code::<EnterpriseState>(supplier)
+                && seller
+                    .code::<EnterpriseState>()
                     .is(EnterpriseState::Operating)
                 && !lt(stock, ticks(quantity, 0))
-                && site_at.distance(&economy.profiles.at(Ref::new(supplier)).location())
+                && site_at.distance(&profiles.at(Ref::new(supplier)).location())
                     <= config.search_radius
             {
-                price = min(price, economy.ledger.number(Field::Price, supplier));
+                price = min(price, seller.price().extract(LOW_WORD));
             }
         }
     }
@@ -338,18 +340,35 @@ impl List for InputQuotes {
 
 #[system(over = LaterActor)]
 pub(super) fn quote_inputs(
-    id: RowId,
-    books: Books,
+    site: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     firms: FirmsByCell,
     clock: Clock,
     mut quotes: Listing<InputQuotes>,
 ) {
-    let economy = EconomyView::of(&books);
-    let site = books.later(id.row);
-    if !economy.profiles.at(Ref::new(site)).kind().is_household() {
+    if !profiles.at(Ref::beside(site.id())).kind().is_household() {
+        let view = site.view();
         quotes.list(InputQuote {
-            first: input_price(&economy, &firms, site, clock.day(), 0u32),
-            second: input_price(&economy, &firms, site, clock.day(), 1u32),
+            first: input_price(
+                &config,
+                &profiles,
+                &actors,
+                &firms,
+                &view,
+                clock.day(),
+                0u32,
+            ),
+            second: input_price(
+                &config,
+                &profiles,
+                &actors,
+                &firms,
+                &view,
+                clock.day(),
+                1u32,
+            ),
         });
     }
 }
@@ -366,60 +385,58 @@ fn founding_cost(tables: &MarketTables, config: &EconomyConfig, crew: u32) -> Ti
         0,
     );
     plus(
-        bad_econ_world::firms::cost(config, staffed * comptime!(Plant::HANDICRAFT.building_work)),
-        bad_econ_world::firms::tools_cost(tables, tools),
+        cost(config, staffed * comptime!(Plant::HANDICRAFT.building_work)),
+        tools_cost(tables, tools),
     )
     .value
 }
 
 #[cube]
 pub(crate) fn discover(
-    tables: &MarketTables,
-    economy: &mut EconomyView<'_>,
-    firms: &FirmsByCell,
+    traders: &Traders<'_>,
     quotes: &Listed<InputQuotes>,
-    owner: u32,
+    owner: &mut ActorRow,
     day: u32,
 ) -> u32 {
-    let config = economy.ledger.config;
-    let cash = economy.ledger.value(Field::Cash, owner);
-    let members = crate::founder_shares(&*economy, owner);
-    let investment = divide(divide(cash, members), 2);
+    let tables = traders.tables;
+    let config = traders.config;
+    let profiles = traders.profiles;
+    let firms = traders.listed;
+    let members = crate::founder_shares(config, profiles, &owner.view());
+    let investment = divide(divide(owner.cash(), members), 2);
     let wage = config.starting_wage;
     let mut selected = 0;
     let mut best = zero();
     let mut first_cost = 0;
     let mut second_cost = 0;
-    let owner_at = economy.profiles.at(Ref::new(owner)).location();
+    let owner_at = profiles.at(Ref::beside(owner.id())).location();
     for sample in 0..min(32u32, firms.total()) {
-        let source = firm_at(firms, owner + day * 17 + sample);
-        let kind = economy.profiles.at(Ref::new(source)).kind().bits();
-        let active = economy
-            .ledger
-            .code::<EnterpriseState>(source)
+        let row = firm_at(firms, owner.id().row() + day * 17 + sample);
+        let source = traders.at(row);
+        let profile = profiles.at(Ref::new(row));
+        let kind = profile.kind().bits();
+        let active = source
+            .code::<EnterpriseState>()
             .is(EnterpriseState::Operating);
-        let producer = economy
-            .ledger
-            .code::<EnterpriseModel>(source)
+        let producer = source
+            .code::<EnterpriseModel>()
             .is(EnterpriseModel::Producer);
         if kind > 0
             && active
             && (producer
                 || (comptime!(config.store_network == StoreNetwork::Separate)
-                    && bad_econ_world::firms::distributor(&economy.ledger, source)))
-            && owner_at.distance(&economy.profiles.at(Ref::new(source)).location())
-                <= config.search_radius
+                    && distributor(&source)))
+            && owner_at.distance(&profile.location()) <= config.search_radius
         {
-            let price = economy.ledger.number(Field::Price, source);
-            if producer && economy.profiles.at(Ref::new(source)).geographic_capacity() > 0 {
-                let first_inputs = economy.ledger.number(Field::BasicFirstInputTicks, source);
-                let second_inputs = economy.ledger.number(Field::BasicSecondInputTicks, source);
-                let InputQuote { first, second } = quotes.at(source - config.first_firm);
+            let price = source.price().extract(LOW_WORD);
+            if producer && profile.geographic_capacity() > 0 {
+                let first_inputs = source.basic_first_input_ticks().extract(LOW_WORD);
+                let second_inputs = source.basic_second_input_ticks().extract(LOW_WORD);
+                let InputQuote { first, second } = quotes.at(row - config.first_firm);
                 if first < NO_QUOTE && second < NO_QUOTE {
-                    let batch_crew = max(economy.ledger.number(Field::BasicBatchCrew, source), 1);
-                    let labor =
-                        economy.ledger.number(Field::BasicLaborMinutes, source) * batch_crew;
-                    let output = economy.ledger.number(Field::BasicOutputTicks, source);
+                    let labor = source.basic_labor_minutes().extract(LOW_WORD)
+                        * max(source.basic_batch_crew().extract(LOW_WORD), 1);
+                    let output = source.basic_output_ticks().extract(LOW_WORD);
                     let work_days = select(
                         config.home.seasonal() && harvested_crop(kind),
                         CropCalendar::new(config).paid_days(kind),
@@ -437,18 +454,17 @@ pub(crate) fn discover(
                     )
                     .value;
                     let supply = times32(
-                        economy.profiles.at(Ref::new(source)).capacity()
-                            / bad_econ_world::firms::batch_crew(&economy.ledger, source),
-                        economy.ledger.number(Field::OutputTicks, source),
+                        profile.capacity() / batch_crew(&source),
+                        source.output_ticks().extract(LOW_WORD),
                     );
-                    let unserved = positive(economy.ledger.value(Field::Demand, source), supply);
+                    let unserved = positive(source.demand(), supply);
                     let revenue = times(minimum(unserved, ticks(output, 0)), price).value;
                     let margin = minus(revenue, minimum(revenue, cost));
                     let crew = select(
                         kind == good_word(Good::Flour)
                             && comptime!(config.mills == MillModel::Historical),
                         comptime!(FlourMill::TraditionalWindmill.crew()),
-                        bad_econ_world::firms::unit_crew(&economy.ledger, source),
+                        unit_crew(&source),
                     );
                     let needed = plus(
                         times(cost, config.coverage + config.ring).value,
@@ -456,8 +472,7 @@ pub(crate) fn discover(
                     )
                     .value;
                     if lt(best, margin) && !lt(investment, needed) {
-                        selected =
-                            KernelRequest::targeting(RequestKind::ProducerEntry, source).bits();
+                        selected = KernelRequest::targeting(RequestKind::ProducerEntry, row).bits();
                         best = margin;
                         first_cost = first;
                         second_cost = second;
@@ -466,31 +481,20 @@ pub(crate) fn discover(
             }
             let staple_store = !producer && kind == good_word(Good::Grain);
             let merchandise = select(staple_store, good_word(Good::Bread), kind);
-            let bread_quote = LedgerField::retail(
-                config,
-                good_word(Good::Bread),
-                comptime!(bad_econ_domain::RetailAccount::Quote),
-            );
-            let price = select(
-                staple_store,
-                economy.ledger.number_at(bread_quote, source),
-                price,
-            );
-            let stock = economy
-                .ledger
-                .good_value(GoodAccount::Inventory, merchandise, source);
+            let bread_quote = traders
+                .retail
+                .of(source.id())
+                .retail_quote(each_good(good_word(Good::Bread)))
+                .extract(LOW_WORD);
+            let price = select(staple_store, bread_quote, price);
+            let stock = source.inventory(each_good(merchandise));
             let traded = kind == good_word(Good::Grain)
                 || kind == good_word(Good::Bread)
                 || kind == good_word(Good::Wood)
                 || kind == good_word(Good::Coal)
                 || (comptime!(config.economy == bad_econ_domain::Economy::Industrial)
                     && config.market.at(Ref::new(kind - 1)).value() > 1);
-            let small = producer
-                && !bad_econ_agents::production::outlets::sells_direct(
-                    &economy.ledger,
-                    economy.profiles,
-                    source,
-                );
+            let small = producer && !outlets::sells_direct(profiles, &source);
             let outlet_needed = !producer || small;
             if traded && outlet_needed && !lt(stock, ticks(24, 0)) {
                 let consumer = (comptime!(Good::CONSUMER_MASK) >> kind) & 1 == 1;
@@ -528,7 +532,7 @@ pub(crate) fn discover(
                         producer,
                         KernelRequest::bare(RequestKind::DistributorEntry).bits(),
                         KernelRequest::bare(RequestKind::StoreEntry).bits(),
-                    ) + source
+                    ) + row
                         + 1;
                     best = margin;
                     first_cost = price;
@@ -538,12 +542,8 @@ pub(crate) fn discover(
         }
     }
     if selected > 0 {
-        economy
-            .ledger
-            .set(Field::ReplacementCost, owner, ticks(first_cost, 0));
-        economy
-            .ledger
-            .set(Field::SecondInputCost, owner, ticks(second_cost, 0));
+        owner.set_replacement_cost(ticks(first_cost, 0));
+        owner.set_second_input_cost(ticks(second_cost, 0));
     }
     selected
 }

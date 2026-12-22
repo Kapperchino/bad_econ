@@ -14,7 +14,7 @@ use bad_econ_core::{
     system,
     table::{ColumnMarker, TableName},
 };
-use bad_econ_world::host::{Books, Control};
+use bad_econ_world::host::Control;
 
 #[record]
 pub struct Claim {
@@ -68,20 +68,23 @@ impl<'a> Queue<'a> {
 pub(super) fn file_claims(
     booking: BookingRow,
     bookings: Bookings,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     rail: Rail,
     mut control: Control,
     limits: Limits,
     mut claims: ListMany<Claims>,
 ) {
     if booking.state().is(BookingState::Ready) {
-        let config = &books.config;
         let map = &rail.map;
         let shipment = Shipment::of(
-            &books,
+            &config,
+            &profiles,
             &rail,
-            &mut control.words,
+            &actors.at(booking.buyer()),
             &bookings.at(booking.id()),
+            &mut control.words,
         );
         let queue = Queue::of(&limits, &booking);
         queue.join(
@@ -92,7 +95,7 @@ pub(super) fn file_claims(
         let mut walk = RouteWalk::new(&shipment.path);
         let mut region = walk.next_region(map);
         while region < map.regions.count() {
-            queue.join(&mut claims, track(config, region), shipment.load);
+            queue.join(&mut claims, track(&config, region), shipment.load);
             region = walk.next_region(map);
         }
     }

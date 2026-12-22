@@ -15,7 +15,7 @@ use bad_econ_domain::{
     research::{AdoptionPolicy, Consent, HAZARD_LIMIT, RESEARCH_SCALE},
 };
 use bad_econ_world::{
-    firms::Workday,
+    business::Workday,
     tables::{ActorRow, ActorView, Actors, EachGood},
 };
 use cubecl::prelude::*;

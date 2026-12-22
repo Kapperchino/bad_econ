@@ -319,8 +319,7 @@ impl Linked {
         Footing::of(&self.cast.spec)
     }
 
-    pub fn new<S: System>(device: &Device, system: S, work: Work) -> Self {
-        let cast = Cast::of(&system);
+    pub fn new<S: System>(device: &Device, system: S, cast: Cast, work: Work) -> Self {
         let lanes = cast.spec.lanes;
         let (lane_mode, work) = match (lanes, lanes.mode(device), work) {
             (Lanes::Search, LaneMode::Plane, Work::Items) => (LaneMode::Plane, Work::Teams),
@@ -410,8 +409,9 @@ impl<'a> ProgramBuilder<'a> {
         work: Work,
         count: impl Fn(usize) -> E,
     ) -> Self {
+        let cast = Cast::of(&system);
         self.links.push(Link {
-            linked: Linked::new(self.device, system, work),
+            linked: Linked::new(self.device, system, cast, work),
             counts: (0..self.parts).map(|part| count(part).into()).collect(),
         });
         self

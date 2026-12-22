@@ -1,46 +1,55 @@
 use super::feedback::{Refusal, Refusals};
-pub use bad_econ_world::firms::{daily_handling_capacity, handling_demand};
-
+use super::rivals::{Contest, Rivals};
 use crate::*;
-use bad_econ_core::{system::Group, table::Ref};
+use bad_econ_core::{
+    system::Group,
+    table::{ColumnMarker, Reading, Ref},
+};
 use bad_econ_domain::{
-    Economy, RetailAccount, RetailHistory,
-    enterprise::{EnterpriseState, MerchantSite},
+    Economy,
+    enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
     position::PositionState,
 };
-use bad_econ_world::tables::{Brokers, Portfolios};
+use bad_econ_world::{
+    business::{self, HandlingBatch, PriceQuote, ShiftBudget},
+    columns::{TradeCells, cost_cell},
+    stock::{each_good, stock_with_transit},
+    tables::{ActorRow, ActorView, FirmRow, FirmView, Portfolios, actor, firm},
+};
+use eligibility::{Marketplace, Trader};
 
 #[cube]
 pub(crate) fn profitable_resale(
-    economy: &EconomyView<'_>,
+    market: &Marketplace<'_>,
     timetables: &routing::Timetables,
-    buyer: u32,
-    seller: u32,
+    buyer: &Trader,
+    seller: &Trader,
     good: u32,
     quote: u32,
     trip: u32,
 ) -> bool {
-    let ledger = &economy.ledger;
-    let request = routing::Delivery::new(buyer, seller, trip, good);
-    let cost = routing::Shipment::new(economy, timetables, &request).buyer_price(quote);
-    buyer != seller
+    let request = routing::Delivery::new(buyer.row(), seller.row(), trip, good);
+    let cost = routing::Shipment::new(market.config, timetables, &request).buyer_price(quote);
+    buyer.row() != seller.row()
         && quote > 0
-        && ledger
-            .code::<EnterpriseState>(buyer)
+        && buyer
+            .actor
+            .code::<EnterpriseState>()
             .before(EnterpriseState::Liquidating)
-        && ledger
-            .code::<EnterpriseState>(seller)
+        && seller
+            .actor
+            .code::<EnterpriseState>()
             .is(EnterpriseState::Operating)
-        && cost < resale_ceiling(economy, buyer, good)
+        && cost < resale_ceiling(market.profiles, buyer, good)
 }
 
 #[cube]
-pub(crate) fn resale_ceiling(economy: &EconomyView<'_>, buyer: u32, good: u32) -> u32 {
-    let ledger = &economy.ledger;
-    let ask = pricing::posted_price(economy, buyer, good);
+pub(crate) fn resale_ceiling(profiles: &Profiles<Reading>, buyer: &Trader, good: u32) -> u32 {
+    let actor = &buyer.actor;
+    let ask = pricing::posted_price(profiles, buyer, good);
     let handling = ceildiv(
-        ledger.number(Field::Wage, buyer) * ledger.number(Field::BasicLaborMinutes, buyer),
-        max(ledger.number(Field::BasicOutputTicks, buyer), 1),
+        actor.wage().extract(LOW_WORD) * actor.basic_labor_minutes().extract(LOW_WORD),
+        max(actor.basic_output_ticks().extract(LOW_WORD), 1),
     );
     ask - min(ask, handling)
 }
@@ -54,14 +63,14 @@ pub(super) struct FlourClearance {
 #[cube]
 impl FlourClearance {
     pub(super) fn new(
-        tables: &MarketTables,
-        ledger: &Ledger<'_>,
-        firm: u32,
+        market: &Marketplace<'_>,
+        trader: &Trader,
         output: u32,
         good: u32,
         ask: u32,
     ) -> Self {
-        let config = ledger.config;
+        let config = market.config;
+        let firm = &trader.actor;
         let mut clearance = FlourClearance {
             forecast_reserve: zero(),
             marked_down: false,
@@ -74,27 +83,26 @@ impl FlourClearance {
             && output != good
             && config.price_response > 0
             && ask > 0
-            && pricing::merchant(ledger, firm)
-            && ledger
-                .code::<EnterpriseState>(firm)
+            && business::merchant(firm)
+            && firm
+                .code::<EnterpriseState>()
                 .is(EnterpriseState::Operating)
         {
-            let demand = ledger.value_at(
-                LedgerField::retail(config, good, comptime!(RetailAccount::Demand)),
-                firm,
-            );
-            let coverage = pricing::secondary_coverage(ledger, firm) + config.ring;
+            let demand = trader.retail.retail_demand(each_good(good));
+            let coverage = pricing::secondary_coverage(config, firm) + config.ring;
             let target = times(demand, coverage);
-            let stock = ledger.good_value(GoodAccount::Inventory, good, firm);
+            let stock = firm.inventory(each_good(good));
             let reserve = select(
                 target.faults.is_empty(),
                 minimum(target.value, stock),
                 stock,
             );
-            let units = max(ledger.number(Field::OutputTicks, firm), 1);
-            let cost = ledger.number_at(pricing::cost_field(config, output, good), firm);
-            let booked = select(cost == 0, tables.opening_price(good - 1), cost);
-            let basis = plus(pricing::batch_pay(ledger, firm), times32(booked, units));
+            let units = max(firm.output_ticks().extract(LOW_WORD), 1);
+            let cost = cost_cell(firm, &trader.retail, output, good)
+                .get::<Ticks>()
+                .extract(LOW_WORD);
+            let booked = select(cost == 0, market.tables.opening_price(good - 1), cost);
+            let basis = plus(business::batch_payroll(firm), times32(booked, units));
             clearance.forecast_reserve = reserve;
             clearance.marked_down = basis.faults.is_empty() && lt(times32(ask, units), basis.value);
         }
@@ -103,19 +111,19 @@ impl FlourClearance {
 }
 
 #[cube]
-pub(crate) fn flour_reserve(
-    tables: &MarketTables,
-    economy: &EconomyView<'_>,
-    firm: u32,
-    good: u32,
-) -> Ticks {
-    let ledger = &economy.ledger;
+pub(crate) fn flour_reserve(market: &Marketplace<'_>, trader: &Trader, good: u32) -> Ticks {
     let mut reserve = zero();
     if good == good_word(Good::Flour) {
-        let output = economy.profiles.at(Ref::new(firm)).kind().bits();
-        let field = LedgerField::retail(ledger.config, good, comptime!(RetailAccount::Quote));
-        let ask = ledger.number_at(field, firm);
-        let clearance = FlourClearance::new(tables, ledger, firm, output, good, ask);
+        let output = market
+            .profiles
+            .at(Ref::beside(trader.actor.id()))
+            .kind()
+            .bits();
+        let ask = trader
+            .retail
+            .retail_quote(each_good(good))
+            .extract(LOW_WORD);
+        let clearance = FlourClearance::new(market, trader, output, good, ask);
         reserve = select(clearance.marked_down, clearance.forecast_reserve, zero());
     }
     reserve
@@ -128,37 +136,39 @@ fn reviewing(firm: u32, day: u32) -> bool {
 
 #[cube]
 pub fn survey_rivals(
-    economy: &mut EconomyView<'_>,
-    brokers: &Brokers,
-    firm: u32,
+    contest: &Contest<'_>,
+    firm: ActorView,
+    retail: &mut FirmRow,
     good: u32,
     day: u32,
     group: &Group,
 ) {
-    let config = economy.ledger.config;
-    let output = economy.profiles.at(Ref::new(firm)).kind().bits();
-    let rival_field = LedgerField::retail(config, good, comptime!(RetailAccount::Rival));
-    let demand_field = LedgerField::retail(config, good, comptime!(RetailAccount::Demand));
-    let watched = good == output
-        || !equal(economy.ledger.value_at(demand_field, firm), zero())
-        || !equal(
-            economy
-                .ledger
-                .good_value(GoodAccount::Inventory, good, firm),
-            zero(),
-        );
-    let refresh = pricing::merchant(&economy.ledger, firm) && watched && reviewing(firm, day);
-    if refresh {
-        let rivals = market::rivals::Rivals::around(&*economy, brokers, firm, good, group);
-        let contested = rivals.count > 0 && rivals.delivered < u32::MAX;
+    let trader = Trader::new(firm, retail.view());
+    if watches_rivals(contest.profiles, &trader, good, day) {
+        let rivals = Rivals::around(contest, &trader.actor, good, group);
         if group.leader() {
-            economy.ledger.set_number_at(
-                rival_field,
-                firm,
-                select(contested, rivals.delivered, 0u32),
-            );
+            post_rivals(retail, &rivals, good);
         }
     }
+}
+
+#[cube]
+fn watches_rivals(profiles: &Profiles<Reading>, trader: &Trader, good: u32, day: u32) -> bool {
+    let firm = &trader.actor;
+    let output = profiles.at(Ref::beside(firm.id())).kind().bits();
+    let watched = good == output
+        || !equal(trader.retail.retail_demand(each_good(good)), zero())
+        || !equal(firm.inventory(each_good(good)), zero());
+    business::merchant(firm) && watched && reviewing(trader.row(), day)
+}
+
+#[cube]
+fn post_rivals(retail: &mut FirmRow, rivals: &Rivals, good: u32) {
+    let contested = rivals.count > 0 && rivals.delivered < u32::MAX;
+    retail.set_retail_rival(
+        each_good(good),
+        ticks(select(contested, rivals.delivered, 0u32), 0),
+    );
 }
 
 #[derive(CubeType)]
@@ -173,23 +183,14 @@ struct RetailVolumes {
 
 #[cube]
 impl RetailVolumes {
-    fn load(ledger: &Ledger<'_>, firm: u32, good: u32, target: Ticks, season: u32) -> Self {
-        let config = ledger.config;
+    fn of(firm: &ActorView, retail: &FirmView, good: u32, target: Ticks, season: u32) -> Self {
+        let at = each_good(good);
         RetailVolumes {
-            orders: ledger.value_at(
-                LedgerField::retail(config, good, comptime!(RetailAccount::Orders)),
-                firm,
-            ),
-            sold: ledger.value_at(
-                LedgerField::retail(config, good, comptime!(RetailAccount::Sold)),
-                firm,
-            ),
-            stock: ledger.good_value(GoodAccount::Inventory, good, firm),
+            orders: retail.retail_orders(at),
+            sold: retail.retail_sold(at),
+            stock: firm.inventory(at),
             target,
-            demand: ledger.value_at(
-                LedgerField::retail(config, good, comptime!(RetailAccount::Demand)),
-                firm,
-            ),
+            demand: retail.retail_demand(at),
             season,
         }
     }
@@ -232,35 +233,29 @@ impl RetailVolumes {
 
 #[derive(CubeType)]
 struct RetailTerms {
-    firm: u32,
     output: u32,
     handling: Ticks,
 }
 
 #[cube]
 impl RetailTerms {
-    fn new(economy: &EconomyView<'_>, control: &mut [u32], firm: u32) -> Self {
-        let ledger = &economy.ledger;
-        let payroll = pricing::batch_pay(ledger, firm);
+    fn new(profiles: &Profiles<Reading>, firm: &ActorView, control: &mut [u32]) -> Self {
         RetailTerms {
-            firm,
-            output: economy.profiles.at(Ref::new(firm)).kind().bits(),
+            output: profiles.at(Ref::beside(firm.id())).kind().bits(),
             handling: CheckedTicks::ceiling_ratio(
-                payroll,
+                business::batch_payroll(firm),
                 1,
-                max(ledger.number(Field::OutputTicks, firm), 1),
+                max(firm.output_ticks().extract(LOW_WORD), 1),
             )
             .record(control),
         }
     }
 
-    fn going(&self, tables: &MarketTables, ledger: &Ledger<'_>, good: u32) -> u32 {
-        let config = ledger.config;
-        let rival = ledger.number_at(
-            LedgerField::retail(config, good, comptime!(RetailAccount::Rival)),
-            self.firm,
-        );
-        let booked = ledger.number_at(pricing::cost_field(config, self.output, good), self.firm);
+    fn going(&self, tables: &MarketTables, firm: &ActorView, retail: &FirmView, good: u32) -> u32 {
+        let rival = retail.retail_rival(each_good(good)).extract(LOW_WORD);
+        let booked = cost_cell(firm, retail, self.output, good)
+            .get::<Ticks>()
+            .extract(LOW_WORD);
         let supply = select(booked > 0, booked, tables.opening_price(good - 1));
         let handling = minimum(self.handling, ticks(comptime!(PRICE_LIMIT), 0)).extract(LOW_WORD);
         max(rival, min(supply + handling, comptime!(PRICE_LIMIT)))
@@ -269,18 +264,19 @@ impl RetailTerms {
     fn reprice(
         &self,
         tables: &MarketTables,
-        ledger: &mut Ledger<'_>,
+        config: &EconomyConfig,
+        firm: &ActorView,
+        retail: &mut FirmRow,
         good: u32,
         volumes: &RetailVolumes,
     ) {
-        let config = ledger.config;
-        let field = LedgerField::retail(config, good, comptime!(RetailAccount::Quote));
-        let price = ledger.number_at(field, self.firm);
+        let at = each_good(good);
+        let price = retail.retail_quote(at).extract(LOW_WORD);
         let multiplier = volumes.multiplier(
             tables,
             config.price_response,
             price,
-            self.going(tables, &*ledger, good),
+            self.going(tables, firm, &retail.view(), good),
         );
         let scaled = u64::cast_from(price) * u64::cast_from(multiplier);
         let scale = u64::cast_from(PRICE_SCALE);
@@ -293,157 +289,155 @@ impl RetailTerms {
             max(next, u64::cast_from(config.minimum_price)),
             u64::cast_from(comptime!(PRICE_LIMIT)),
         );
-        ledger.set_number_at(
-            field,
-            self.firm,
-            select(price > 0, u32::cast_from(bounded), 0u32),
+        retail.set_retail_quote(
+            at,
+            ticks(select(price > 0, u32::cast_from(bounded), 0u32), 0),
         );
     }
 
     fn reprice_primary(
         &self,
         tables: &MarketTables,
-        ledger: &mut Ledger<'_>,
-        control: &mut [u32],
+        config: &EconomyConfig,
+        firm: &mut ActorRow,
+        retail: &FirmView,
         volumes: &RetailVolumes,
+        control: &mut [u32],
     ) {
-        let price = ledger.number(Field::Price, self.firm);
-        let going = self.going(tables, &*ledger, self.output);
-        let multiplier = volumes.multiplier(tables, ledger.config.price_response, price, going);
-        let quote = pricing::PriceQuote::load(&*ledger, self.firm);
-        quote.adjust(ledger, control, multiplier);
+        let price = firm.price().extract(LOW_WORD);
+        let going = self.going(tables, &firm.view(), retail, self.output);
+        let multiplier = volumes.multiplier(tables, config.price_response, price, going);
+        let quote = PriceQuote::of(&firm.view());
+        quote.adjust(config, firm, multiplier, control);
     }
 }
 
 #[cube]
-pub fn open(tables: &MarketTables, economy: &mut EconomyView<'_>, control: &mut [u32], firm: u32) {
-    let terms = RetailTerms::new(&*economy, control, firm);
-    let output = terms.output;
-    let ledger = &mut economy.ledger;
-    let config = ledger.config;
-    ledger.set_number_at(
-        LedgerField::history(config, RetailHistory::PriorUnfilled),
-        firm,
-        0,
-    );
-    ledger.set_number(Field::BusinessRevenue, firm, 0);
-    ledger.set_number(Field::PrimaryRetailUnfilled, firm, 0);
+pub fn open_trading(
+    tables: &MarketTables,
+    profiles: &Profiles<Reading>,
+    firm: &mut ActorRow,
+    retail: &mut FirmRow,
+    control: &mut [u32],
+) {
+    let terms = RetailTerms::new(profiles, &firm.view(), control);
+    retail.set_prior_unfilled(zero());
+    firm.set_business_revenue(zero());
+    firm.set_primary_retail_unfilled(zero());
     for good in 1..Good::COUNT as u32 + 1 {
-        let orders = LedgerField::retail(config, good, comptime!(RetailAccount::Orders));
-        ledger.set_number_at(orders, firm, 0);
-        let field = LedgerField::either(
-            good == output,
-            LedgerField::of(config, Field::Price),
-            LedgerField::retail(config, good, comptime!(RetailAccount::Quote)),
-        );
-        let posted = ledger.number_at(field, firm);
-        let going = terms.going(tables, &*ledger, good);
-        ledger.set_number_at(field, firm, select(posted == 0, going, posted));
+        retail.set_retail_orders(each_good(good), zero());
+        let mut quote = retail
+            .pick(firm::retail_quote::ID, good - 1)
+            .or(good == terms.output, &firm.pick(actor::price::ID, 0u32));
+        let posted = quote.get::<Ticks>().extract(LOW_WORD);
+        let going = terms.going(tables, &firm.view(), &retail.view(), good);
+        quote.set::<Ticks>(ticks(select(posted == 0, going, posted), 0));
     }
 }
 
 #[cube]
 pub fn record(
-    economy: &mut EconomyView<'_>,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
     refusals: &Refusals,
-    control: &mut [u32],
+    seller: &mut ActorRow,
+    retail: &mut FirmRow,
     good: u32,
-    firm: u32,
+    control: &mut [u32],
 ) {
-    let config = economy.ledger.config;
-    if firm < config.actors && !economy.profiles.at(Ref::new(firm)).kind().is_household() {
-        let units = record_sales(economy, control, good, firm);
-        if pricing::merchant(&economy.ledger, firm) {
-            record_orders(economy, refusals, control, good, firm, units);
+    let firm = seller.id().row();
+    if firm < config.actors && !profiles.at(Ref::beside(seller.id())).kind().is_household() {
+        let units = record_sales(profiles, seller, retail, good);
+        if business::merchant(&seller.view()) {
+            record_orders(profiles, refusals, seller, retail, good, units, control);
         }
     }
 }
 
 #[cube]
-fn record_sales(economy: &mut EconomyView<'_>, control: &mut [u32], good: u32, firm: u32) -> Ticks {
-    let config = economy.ledger.config;
-    let seller = pricing::merchant(&economy.ledger, firm)
-        || economy.profiles.at(Ref::new(firm)).kind().bits() == good;
-    let ledger = &mut economy.ledger;
-    let sales = ledger.value(Field::Sales, firm);
-    let prior_sales = LedgerField::history(config, RetailHistory::PriorSales);
-    let units = minus(sales, ledger.value_at(prior_sales, firm));
-    ledger.set_at(prior_sales, firm, sales);
-    if seller {
-        ledger.increase_at(
-            control,
-            LedgerField::retail(config, good, comptime!(RetailAccount::Sold)),
-            firm,
-            units,
-        );
+fn record_sales(
+    profiles: &Profiles<Reading>,
+    seller: &mut ActorRow,
+    retail: &mut FirmRow,
+    good: u32,
+) -> Ticks {
+    let selling = business::merchant(&seller.view())
+        || profiles.at(Ref::beside(seller.id())).kind().bits() == good;
+    let sales = seller.sales();
+    let units = minus(sales, retail.prior_sales());
+    retail.set_prior_sales(sales);
+    if selling {
+        retail.add_retail_sold(each_good(good), units);
     }
     units
 }
 
 #[cube]
 fn record_orders(
-    economy: &mut EconomyView<'_>,
+    profiles: &Profiles<Reading>,
     refusals: &Refusals,
-    control: &mut [u32],
+    seller: &mut ActorRow,
+    retail: &mut FirmRow,
     good: u32,
-    firm: u32,
     units: Ticks,
+    control: &mut [u32],
 ) {
-    let config = economy.ledger.config;
-    let output = economy.profiles.at(Ref::new(firm)).kind().bits();
-    let terms = eligibility::TradeFields::new(economy.profiles, config, firm, good);
-    let ledger = &mut economy.ledger;
-    let unfilled = refusals.at(Ref::<Refusal>::new(firm)).units();
-    let prior_unfilled = LedgerField::history(config, RetailHistory::PriorUnfilled);
-    let rejected = minus(unfilled, ledger.value_at(prior_unfilled, firm));
+    let output = profiles.at(Ref::beside(seller.id())).kind().bits();
+    let unfilled = refusals.live(Ref::<Refusal>::beside(seller.id())).units();
+    let rejected = minus(unfilled, retail.prior_unfilled());
     if good == output {
-        ledger.increase(control, Field::PrimaryRetailUnfilled, firm, rejected);
+        seller.add_primary_retail_unfilled(rejected);
     }
-    ledger.set_at(prior_unfilled, firm, unfilled);
-    let orders = LedgerField::retail(config, good, comptime!(RetailAccount::Orders));
+    retail.set_prior_unfilled(unfilled);
     let ordered = plus(units, rejected).record(control);
-    ledger.increase_at(control, orders, firm, ordered);
-    let price = ledger.number_at(terms.price, firm);
+    retail.add_retail_orders(each_good(good), ordered);
+    let price = TradeCells::of(profiles, &seller.view(), &retail.view(), good)
+        .price
+        .get::<Ticks>()
+        .extract(LOW_WORD);
     let revenue = times(units, price).record(control);
-    ledger.increase(control, Field::BusinessRevenue, firm, revenue);
+    seller.add_business_revenue(revenue);
 }
 
 #[cube]
 pub fn plan_shifts(
     portfolios: &Portfolios,
-    economy: &mut EconomyView<'_>,
-    control: &mut [u32],
-    firm: u32,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &mut ActorRow,
+    retail: &FirmView,
     day: u32,
+    control: &mut [u32],
 ) -> Ticks {
-    let batch = firms::HandlingBatch::of(&economy.ledger, firm);
-    let workers = max(economy.profiles.at(Ref::new(firm)).capacity(), 1);
-    let mut demand = handling_demand(&*economy, control, firm);
-    if comptime!(
-        economy.ledger.config.commercial_networks
-            == bad_econ_domain::enterprise::CommercialNetworks::Enabled
-    ) && pricing::distributor(&economy.ledger, firm)
+    let batch = HandlingBatch::of(config, &firm.view());
+    let mut demand = business::handling_demand(profiles, &firm.view(), retail, control);
+    if comptime!(config.commercial_networks == CommercialNetworks::Enabled)
+        && business::distributor(&firm.view())
     {
-        let service =
-            market::exchange::desks::staffing(portfolios, &economy.ledger, control, firm, day);
+        let service = market::exchange::desks::staffing(
+            config,
+            portfolios,
+            &firm.view(),
+            retail,
+            day,
+            control,
+        );
         demand = plus(demand, service).record(control);
     }
-    let units = minimum(demand, daily_handling_capacity(&*economy, firm));
+    let units = minimum(
+        demand,
+        business::daily_handling_capacity(config, profiles, &firm.view()),
+    );
     let needed = CheckedTicks::ceiling_ratio(units, 1, batch.units).record(control);
-    economy
-        .ledger
-        .set_number(Field::LaborMinutes, firm, batch.minutes);
-    employment::post_wage(&mut economy.ledger, control, firm);
-    let budget = employment::ShiftBudget::new(&economy.ledger, control, firm);
+    firm.set_labor_minutes(ticks(batch.minutes, 0));
+    employment::post_wage(config, firm, control);
+    let workers = max(profiles.at(Ref::beside(firm.id())).capacity(), 1);
+    let budget = ShiftBudget::of(config, &firm.view(), control);
     let funded = divide(budget.cash, budget.pay);
     let batches = minimum(needed, funded).extract(LOW_WORD);
     let per_worker = clamp(ceildiv(batches, workers), 1, batch.longest);
-    economy
-        .ledger
-        .set_number(Field::LaborMinutes, firm, batch.minutes * per_worker);
-    economy
-        .ledger
-        .set_number(Field::OutputTicks, firm, batch.units * per_worker);
+    firm.set_labor_minutes(ticks(batch.minutes * per_worker, 0));
+    firm.set_output_ticks(ticks(batch.units * per_worker, 0));
     minimum(
         ticks(ceildiv(batches, per_worker), 0),
         divide(funded, per_worker),
@@ -451,114 +445,94 @@ pub fn plan_shifts(
 }
 
 #[cube]
-pub fn close(
+pub fn close_trading(
     tables: &MarketTables,
-    economy: &mut EconomyView<'_>,
-    control: &mut [u32],
-    firm: u32,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &mut ActorRow,
+    retail: &mut FirmRow,
     day: u32,
+    control: &mut [u32],
 ) {
-    let config = economy.ledger.config;
-    let terms = RetailTerms::new(&*economy, control, firm);
-    let coverage = pricing::MerchantCoverage::new(&economy.ledger, firm, day);
-    let capacity = daily_handling_capacity(&*economy, firm);
+    let terms = RetailTerms::new(profiles, &firm.view(), control);
+    let coverage = pricing::MerchantCoverage::new(config, &firm.view(), day);
+    let capacity = business::daily_handling_capacity(config, profiles, &firm.view());
     let mut wanted = zero();
     for good in 1..Good::COUNT as u32 + 1 {
-        let field = LedgerField::retail(config, good, comptime!(RetailAccount::Demand));
-        let requested = economy.ledger.value_at(
-            LedgerField::retail(config, good, comptime!(RetailAccount::Orders)),
-            firm,
-        );
-        let sold = economy.ledger.value_at(
-            LedgerField::retail(config, good, comptime!(RetailAccount::Sold)),
-            firm,
-        );
-        let stock = economy
-            .ledger
-            .good_value(GoodAccount::Inventory, good, firm);
+        let at = each_good(good);
+        let requested = retail.retail_orders(at);
+        let sold = retail.retail_sold(at);
+        let stock = firm.inventory(at);
         let observed = minimum(
             pricing::sensed_demand(control, requested, sold, stock),
             capacity,
         );
-        let prior = economy.ledger.value_at(field, firm);
+        let prior = retail.retail_demand(at);
         let forecast = blend(prior, observed, max(config.forecast_weight, 1), control);
         let demand = maximum(observed, forecast);
-        economy.ledger.set_at(field, firm, demand);
+        retail.set_retail_demand(at, demand);
         if good != terms.output {
-            let ledger = &economy.ledger;
             let evidence = market::positions::PositionEvidence {
                 demand,
-                stock: ledger.stock_with_transit(good, firm).record(control),
+                stock: stock_with_transit(&firm.view(), good).record(control),
                 sold,
-                price: ledger.number_at(
-                    LedgerField::retail(config, good, comptime!(RetailAccount::Quote)),
-                    firm,
-                ),
-                cost: ledger.number_at(
-                    LedgerField::retail(config, good, comptime!(RetailAccount::Cost)),
-                    firm,
-                ),
+                price: retail.retail_quote(at).extract(LOW_WORD),
+                cost: retail.retail_cost(at).extract(LOW_WORD),
                 handling: minimum(terms.handling, ticks(comptime!(PRICE_LIMIT), 0))
                     .extract(LOW_WORD),
-                review: market::positions::reviewing(firm, good, day),
+                review: market::positions::reviewing(firm.id().row(), good, day),
                 dormant: market::positions::dormant(config, good),
                 day,
             };
-            let position = evidence.advance(market::positions::Position::load(ledger, firm, good));
-            position.store(&mut economy.ledger, firm, good);
+            let position = evidence.advance(market::positions::Position::of(&retail.view(), good));
+            position.store(retail, good);
             let target = times(demand, coverage.secondary_days(good)).record(control);
             let restock = select(position.stocks(), positive(target, evidence.stock), zero());
-            let space = times(
-                restock,
-                bad_econ_world::firms::storage_decilitres(config, good),
-            )
-            .record(control);
+            let space = times(restock, business::storage_decilitres(config, good)).record(control);
             wanted = plus(wanted, space).record(control);
             match position.state.bits() {
                 PositionState::HOLDING_WORD => {}
                 PositionState::LIQUIDATING_WORD => {
-                    let volumes = RetailVolumes::load(&economy.ledger, firm, good, zero(), 0u32);
-                    terms.reprice(tables, &mut economy.ledger, good, &volumes);
+                    let volumes =
+                        RetailVolumes::of(&firm.view(), &retail.view(), good, zero(), 0u32);
+                    terms.reprice(tables, config, &firm.view(), retail, good, &volumes);
                 }
                 _ => {
-                    let volumes = RetailVolumes::load(
-                        &economy.ledger,
-                        firm,
+                    let volumes = RetailVolumes::of(
+                        &firm.view(),
+                        &retail.view(),
                         good,
                         target,
                         coverage.season(good),
                     );
-                    terms.reprice(tables, &mut economy.ledger, good, &volumes);
+                    terms.reprice(tables, config, &firm.view(), retail, good, &volumes);
                 }
             }
         }
     }
-    let demand = economy.ledger.value_at(
-        LedgerField::retail(config, terms.output, comptime!(RetailAccount::Demand)),
-        firm,
+    let demand = retail.retail_demand(each_good(terms.output));
+    let target = pricing::inventory_target(
+        config,
+        profiles,
+        &firm.view(),
+        terms.output,
+        demand,
+        day,
+        control,
     );
-    let target = pricing::FirmPricing::new(firm, terms.output)
-        .inventory_target(control, &*economy, demand, day);
-    let volumes = RetailVolumes::load(
-        &economy.ledger,
-        firm,
+    let volumes = RetailVolumes::of(
+        &firm.view(),
+        &retail.view(),
         terms.output,
         target,
         coverage.season(terms.output),
     );
-    terms.reprice_primary(tables, &mut economy.ledger, control, &volumes);
-    let held = economy
-        .ledger
-        .stock_with_transit(terms.output, firm)
-        .record(control);
+    terms.reprice_primary(tables, config, firm, &retail.view(), &volumes, control);
+    let held = stock_with_transit(&firm.view(), terms.output).record(control);
     let primary = times(
         positive(target, held),
-        bad_econ_world::firms::storage_decilitres(config, terms.output),
+        business::storage_decilitres(config, terms.output),
     )
     .record(control);
-    economy.ledger.set(
-        Field::StorageWanted,
-        firm,
-        plus(wanted, primary).record(control),
-    );
+    firm.set_storage_wanted(plus(wanted, primary).record(control));
 }

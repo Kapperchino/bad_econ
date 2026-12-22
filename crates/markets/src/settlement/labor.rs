@@ -1,18 +1,19 @@
 use super::evidence::{
     Decisions, Rotation, Turnout, Turnouts, Verdict, Verdicts, count_orders, decisions,
 };
-use crate::{employment::LaborOffer, market::hiring, *};
+use crate::{employment::Seeker, market::hiring, *};
 use anyhow::Result;
 use bad_econ_core::{
     list::{List, Listed, Listing, Packed},
     record, system,
     system::RowId,
-    table::Ref,
+    table::{Ref, Unique},
 };
 use bad_econ_world::{
-    host::{Books, Control},
+    business::shift_minutes,
+    host::Control,
     subsystem::Trace,
-    tables::{Actor, LaterActor},
+    tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
     world::World,
 };
 
@@ -29,6 +30,13 @@ pub struct Application {
     wage: u32,
     shifts: u32,
     trip: u32,
+}
+
+#[cube]
+impl Application {
+    fn applicant(&self) -> Unique<Actor> {
+        Unique::<Actor>::assume(self.worker)
+    }
 }
 
 pub struct Applications;
@@ -65,25 +73,27 @@ pub fn hire(
 
 #[system(over = Actor)]
 fn return_to_work(
-    id: RowId,
-    books: Books,
+    worker: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     mut control: Control,
     mut applications: Listing<Applications>,
 ) {
-    let worker = id.row;
-    let economy = EconomyView::of(&books);
-    let employer = employment::standing_employer(&economy, worker);
+    let seeker = Seeker::new(&config, &profiles, &actors);
+    let view = worker.view();
+    let employer = seeker.standing_employer(&view);
     if employer > 0 {
-        let offer = LaborOffer::new(&economy, &mut control.words, worker, employer - 1);
+        let firm = actors.at(Ref::<Actor>::new(employer - 1));
+        let offer = seeker.offer(&view, &firm, &mut control.words);
         if offer.eligible {
-            applications.list(offer.application(&books.config, worker, employer - 1));
+            applications.list(offer.application(&config, &view, &firm));
         }
     }
 }
 
 #[derive(CubeType)]
 struct Vacancies {
-    firm: u32,
     minutes: u32,
     cash: Ticks,
     escrow: Ticks,
@@ -93,23 +103,17 @@ struct Vacancies {
 
 #[cube]
 impl Vacancies {
-    fn open(ledger: &Ledger<'_>, firm: u32) -> Vacancies {
+    fn open(config: &EconomyConfig, firm: &ActorView) -> Vacancies {
         Vacancies {
-            firm,
-            minutes: firms::shift_minutes(ledger, firm),
-            cash: ledger.value(Field::Cash, firm),
-            escrow: ledger.value(Field::Escrow, firm),
-            slots: ledger.value(Field::Slots, firm),
-            batch_work: ledger.value(Field::BatchWork, firm),
+            minutes: shift_minutes(config, firm),
+            cash: firm.cash(),
+            escrow: firm.escrow(),
+            slots: firm.slots(),
+            batch_work: firm.batch_work(),
         }
     }
 
-    fn consider(
-        &mut self,
-        ledger: &mut Ledger<'_>,
-        control: &mut [u32],
-        application: &Application,
-    ) {
+    fn consider(&mut self, actors: &Actors, application: &Application, control: &mut [u32]) {
         let shifts = affordable(
             self.cash,
             times32(application.wage, self.minutes),
@@ -121,16 +125,17 @@ impl Vacancies {
             self.escrow = plus(self.escrow, wage).record(control);
             self.slots = minus(self.slots, ticks(shifts, 0));
             self.batch_work = plus(self.batch_work, times32(self.minutes, shifts)).record(control);
-            ledger.set(Field::Employed, application.worker.row(), ticks(shifts, 0));
+            actors
+                .claim(application.applicant())
+                .set_employed(ticks(shifts, 0));
         }
     }
 
-    fn close(&self, ledger: &mut Ledger<'_>) {
-        let firm = self.firm;
-        ledger.set(Field::Cash, firm, self.cash);
-        ledger.set(Field::Escrow, firm, self.escrow);
-        ledger.set(Field::Slots, firm, self.slots);
-        ledger.set(Field::BatchWork, firm, self.batch_work);
+    fn close(&self, firm: &mut ActorRow) {
+        firm.set_cash(self.cash);
+        firm.set_escrow(self.escrow);
+        firm.set_slots(self.slots);
+        firm.set_batch_work(self.batch_work);
     }
 }
 
@@ -151,23 +156,23 @@ fn affordable(balance: Ticks, price: Ticks, limit: u32) -> u32 {
 #[system(over = LaterActor)]
 fn hire_in_turn(
     id: RowId,
-    mut books: Books,
+    mut firm: ActorRow,
+    config: EconomyConfig,
+    actors: Actors,
     mut control: Control,
     rotation: Rotation,
     applications: Packed<Applications>,
     mut turnouts: Listing<Turnouts>,
 ) {
-    let firm = books.later(id.row);
     let applicants =
         applications.queue::<application::employer, application::worker>(id.row, rotation.start);
     if applicants.length() > 0 {
-        let mut ledger = Ledger::new(&books.words, &books.config);
-        let mut vacancies = Vacancies::open(&ledger, firm);
+        let mut vacancies = Vacancies::open(&config, &firm.view());
         for turn in 0..applicants.length() {
             let application = applications.at(applicants.place(turn));
-            vacancies.consider(&mut ledger, &mut control.words, &application);
+            vacancies.consider(&actors, &application, &mut control.words);
         }
-        vacancies.close(&mut ledger);
+        vacancies.close(&mut firm);
         turnouts.list(Turnout {
             orders: applicants.length(),
         });
@@ -177,29 +182,23 @@ fn hire_in_turn(
 #[system(over = Listed<Applications>)]
 fn start_work(
     id: RowId,
-    mut books: Books,
-    mut control: Control,
+    config: EconomyConfig,
+    actors: Actors,
     applications: Listed<Applications>,
 ) {
     if applications.holds(id.row) {
         let application = applications.at(id.row);
-        let worker = application.worker.row();
-        let firm = books.later(application.employer.row());
-        let mut ledger = Ledger::new(&books.words, &books.config);
-        let shifts = ledger.number(Field::Employed, worker);
+        let mut worker = actors.claim(application.applicant());
+        let shifts = worker.employed().extract(LOW_WORD);
         if shifts > 0 {
-            let control = &mut control.words;
-            let work = firms::shift_minutes(&ledger, firm) * shifts;
-            let commute = ceildiv(application.trip, ledger.config.commute_speed) * COMMUTE_LEGS;
-            let time = ledger.value(Field::Time, worker);
-            ledger.set(
-                Field::Time,
-                worker,
-                minus(time, ticks(work + commute * shifts, 0)),
-            );
-            ledger.increase(control, Field::Employer, worker, ticks(firm + 1, 0));
-            ledger.increase(control, Field::Due, worker, times32(application.wage, work));
-            ledger.increase(control, Field::Hours, worker, ticks(work, 0));
+            let firm = config.first_firm + application.employer.row();
+            let work = shift_minutes(&config, &actors.at(Ref::<Actor>::new(firm))) * shifts;
+            let commute = ceildiv(application.trip, config.commute_speed) * COMMUTE_LEGS;
+            let time = worker.time();
+            worker.set_time(minus(time, ticks(work + commute * shifts, 0)));
+            worker.add_employer(ticks(firm + 1, 0));
+            worker.add_due(times32(application.wage, work));
+            worker.add_hours(ticks(work, 0));
         }
     }
 }
@@ -207,13 +206,13 @@ fn start_work(
 #[system(over = Listed<Applications>)]
 fn confirm_hires(
     id: RowId,
-    books: Books,
+    actors: Actors,
     applications: Listed<Applications>,
     mut verdicts: Listing<Verdicts>,
 ) {
     if applications.holds(id.row) {
         let worker = applications.at(id.row).worker;
-        let shifts = Ledger::new(&books.words, &books.config).number(Field::Employed, worker.row());
+        let shifts = actors.at(worker).employed().extract(LOW_WORD);
         verdicts.list(Verdict {
             worker,
             accepted: u32::cast_from(shifts > 0),

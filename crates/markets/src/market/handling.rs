@@ -1,7 +1,10 @@
-use super::exchange;
+use super::{
+    eligibility::{Marketplace, Trader},
+    exchange,
+};
 use crate::*;
 use bad_econ_core::operator::Opening;
-use bad_econ_domain::RetailAccount;
+use bad_econ_world::{business::merchant, stock::each_good};
 
 #[derive(CubeType, Clone, Copy)]
 struct Load {
@@ -11,16 +14,13 @@ struct Load {
 
 #[cube]
 impl Load {
-    fn of(economy: &EconomyView<'_>, seller: u32, good: u32) -> Load {
-        let ledger = &economy.ledger;
-        let stock = native(ledger.good_value(GoodAccount::Inventory, good, seller));
+    fn of(profiles: &Profiles<Reading>, seller: &Trader, good: u32) -> Load {
+        let firm = &seller.actor;
+        let stock = native(firm.inventory(each_good(good)));
         let daily = select(
-            economy.profiles.at(Ref::new(seller)).kind().bits() == good,
-            ledger.value(Field::Demand, seller),
-            ledger.value_at(
-                LedgerField::retail(ledger.config, good, comptime!(RetailAccount::Demand)),
-                seller,
-            ),
+            profiles.at(Ref::beside(firm.id())).kind().bits() == good,
+            firm.demand(),
+            seller.retail.retail_demand(each_good(good)),
         );
         Load {
             expected: min(max(native(daily), 1u64), stock),
@@ -28,7 +28,7 @@ impl Load {
         }
     }
 
-    fn together(economy: &EconomyView<'_>, seller: u32, goods: u32) -> Load {
+    fn together(profiles: &Profiles<Reading>, seller: &Trader, goods: u32) -> Load {
         let mut load = Load {
             expected: 0u64,
             stock: 0u64,
@@ -36,7 +36,7 @@ impl Load {
         for index in 0..comptime!(Good::COUNT as u32) {
             let good = index + 1;
             if (goods >> good) & 1 == 1 {
-                let one = Load::of(economy, seller, good);
+                let one = Load::of(profiles, seller, good);
                 load.expected += one.expected;
                 load.stock += one.stock;
             }
@@ -68,8 +68,8 @@ impl Start {
 
 #[cube]
 pub fn opening(
-    economy: &EconomyView<'_>,
-    seller: u32,
+    market: &Marketplace<'_>,
+    seller: &Trader,
     good: u32,
     goods: u32,
     available: Ticks,
@@ -79,14 +79,21 @@ pub fn opening(
     let mut capacity = u64::MAX.runtime();
     let mut expected = native(available);
     let mut offered = native(available);
-    if pricing::merchant(&economy.ledger, seller) {
-        let own = Load::of(economy, seller, good);
-        capacity = native(exchange::capacity(&economy.ledger, seller));
+    if merchant(&seller.actor) {
+        let own = Load::of(market.profiles, seller, good);
+        capacity = native(exchange::capacity(
+            market.config,
+            &seller.actor,
+            &seller.retail,
+        ));
         expected = match comptime!(counter) {
             Counter::Shop => min(expected, own.expected),
             Counter::Warehouse => 0u64.runtime(),
         };
-        offered = min(offered, shared(economy, seller, goods, &own, capacity));
+        offered = min(
+            offered,
+            shared(market.profiles, seller, goods, &own, capacity),
+        );
     }
     Opening {
         capacity: wide(capacity),
@@ -100,8 +107,8 @@ pub fn opening(
 }
 
 #[cube]
-fn shared(economy: &EconomyView<'_>, seller: u32, goods: u32, own: &Load, room: u64) -> u64 {
-    let all = Load::together(economy, seller, goods);
+fn shared(profiles: &Profiles<Reading>, seller: &Trader, goods: u32, own: &Load, room: u64) -> u64 {
+    let all = Load::together(profiles, seller, goods);
     if all.stock <= room {
         own.stock
     } else if all.expected >= room {

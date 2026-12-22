@@ -5,10 +5,10 @@ use super::{
 use crate::{
     system::{ConfigId, Extent, Reach, SystemInstance},
     tally::Totals,
-    world::World,
+    world::{Offer, World},
 };
 use anyhow::{Result, anyhow};
-use bad_econ_compute::system::{AccessScope, Overlap, Settling, TallyUse};
+use bad_econ_compute::system::{AccessScope, Overlap, Settling, Standings, TallyUse};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -23,9 +23,31 @@ pub(crate) enum Pace {
     Strides,
 }
 
+#[derive(Clone, Copy)]
+struct Origin {
+    stage: usize,
+    pass: usize,
+}
+
+struct Placed {
+    origin: Origin,
+    instance: SystemInstance,
+}
+
 struct CompiledPass {
     systems: Vec<SystemInstance>,
+    origins: Vec<Origin>,
     configs: Vec<ConfigId>,
+}
+
+impl CompiledPass {
+    fn of(placed: Vec<Placed>, configs: Vec<ConfigId>) -> Self {
+        Self {
+            origins: placed.iter().map(|placed| placed.origin).collect(),
+            systems: placed.into_iter().map(|placed| placed.instance).collect(),
+            configs,
+        }
+    }
 }
 
 enum CompiledStep {
@@ -46,6 +68,13 @@ pub struct CompiledSchedule<C = World> {
     steps: Vec<PlannedStep<C>>,
     edges: Vec<Edge>,
     configs: BTreeMap<ConfigId, ConfigSource<C>>,
+}
+
+fn offered<C>(configs: &BTreeMap<ConfigId, ConfigSource<C>>, config: ConfigId) -> Offer {
+    match configs.contains_key(&config) {
+        true => Offer::Unknown,
+        false => Offer::Elsewhere,
+    }
 }
 
 fn crosses(writer: &StageAccess, other: &StageAccess) -> bool {
@@ -176,22 +205,63 @@ fn check_initialized<C>(order: &[usize], graph: &Graph<'_, C>, world: &World) ->
         })
 }
 
+fn instance<C>(
+    stages: &[StageDeclaration<C>],
+    configs: &BTreeMap<ConfigId, ConfigSource<C>>,
+    origin: Origin,
+    world: &World,
+) -> SystemInstance {
+    let pass = &stages[origin.stage].node.passes()[origin.pass];
+    (pass.instantiate)(world, &|config| offered(configs, config))
+}
+
 impl<C> Schedule<C> {
-    fn instantiated(&self, stage: usize, world: &World) -> Result<Vec<SystemInstance>> {
+    fn instances(&self, world: &World) -> Vec<Vec<SystemInstance>> {
+        (0..self.stages.len())
+            .map(|stage| {
+                (0..self.stages[stage].node.passes().len())
+                    .map(|pass| {
+                        instance(&self.stages, &self.configs, Origin { stage, pass }, world)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn access(&self, instances: &[Vec<SystemInstance>]) -> Vec<StageAccess> {
+        self.stages
+            .iter()
+            .zip(instances)
+            .map(|(stage, instances)| match &stage.node {
+                Node::Passes(_) => {
+                    StageAccess::of(instances.iter().map(|instance| instance.spec.as_ref()))
+                }
+                Node::Pipeline { .. } | Node::Host { .. } => stage.node.access(),
+            })
+            .collect()
+    }
+
+    fn instantiated(&self, stage: usize, instances: &[SystemInstance]) -> Result<Vec<Placed>> {
         let StageDeclaration { name, node, .. } = &self.stages[stage];
         node.passes()
             .iter()
-            .scan(BTreeSet::new(), |posted, pass| {
+            .zip(instances)
+            .enumerate()
+            .scan(BTreeSet::new(), |posted, (at, (pass, instance))| {
                 let tallies = pass.spec.tallies.iter().copied();
                 let missing = tallies
                     .clone()
                     .filter_map(TallyUse::read)
                     .find(|id| !posted.contains(id.name));
                 posted.extend(tallies.filter_map(TallyUse::posted).map(|id| id.name));
-                Some((pass, missing))
+                let placed = Placed {
+                    origin: Origin { stage, pass: at },
+                    instance: instance.clone(),
+                };
+                Some((pass, missing, placed))
             })
             .map(
-                |(pass, missing)| match (missing, pass.spec.extent, &pass.tiling) {
+                |(pass, missing, placed)| match (missing, pass.spec.extent, &pass.tiling) {
                     (Some(tally), ..) => Err(anyhow!(
                         "{} reads the tally {}, which no earlier pass of {name} posts",
                         pass.spec.name,
@@ -202,7 +272,7 @@ impl<C> Schedule<C> {
                          tiled()",
                         pass.spec.name
                     )),
-                    _ => Ok((pass.instantiate)(world)),
+                    _ => Ok(placed),
                 },
             )
             .collect()
@@ -267,24 +337,30 @@ impl<C> Schedule<C> {
             .map(|configs| configs.into_iter().collect())
     }
 
-    fn step(&self, stages: &[usize], world: &World) -> Result<CompiledStep> {
+    fn step(
+        &self,
+        stages: &[usize],
+        instances: &[Vec<SystemInstance>],
+        world: &World,
+    ) -> Result<CompiledStep> {
         let passes = stages
             .iter()
-            .map(|&stage| self.instantiated(stage, world))
+            .map(|&stage| self.instantiated(stage, &instances[stage]))
             .collect::<Result<Vec<_>>>()?;
         let launches = match <[_; 1]>::try_from(passes) {
-            Ok([series]) => series.into_iter().map(|system| vec![system]).collect(),
-            Err(fused) => vec![fused.concat()],
+            Ok([series]) => series.into_iter().map(|placed| vec![placed]).collect(),
+            Err(fused) => vec![fused.into_iter().flatten().collect::<Vec<_>>()],
         };
         match launches.is_empty() {
             true => Ok(CompiledStep::Stage(stages[0])),
             false => launches
                 .into_iter()
-                .map(|systems| {
-                    Ok(CompiledPass {
-                        configs: self.supplied(&systems, world)?,
-                        systems,
-                    })
+                .map(|placed| {
+                    let systems = placed
+                        .iter()
+                        .map(|placed| placed.instance.clone())
+                        .collect::<Vec<_>>();
+                    Ok(CompiledPass::of(placed, self.supplied(&systems, world)?))
                 })
                 .collect::<Result<_>>()
                 .map(CompiledStep::Passes),
@@ -292,7 +368,13 @@ impl<C> Schedule<C> {
     }
 
     pub fn compile(self, world: &World) -> Result<CompiledSchedule<C>> {
-        let graph = Graph::new(&self.stages, &self.phases, self.conflicts)?;
+        let instances = self.instances(world);
+        let graph = Graph::new(
+            &self.stages,
+            self.access(&instances),
+            &self.phases,
+            self.conflicts,
+        )?;
         let order = graph.order()?;
         check_initialized(&order, &graph, world)?;
         let steps: Vec<PlannedStep<C>> = fuse(&order, &self.stages, &graph)
@@ -300,7 +382,7 @@ impl<C> Schedule<C> {
             .map(|stages| {
                 let first = &self.stages[stages[0]];
                 Ok(PlannedStep {
-                    step: self.step(&stages, world)?,
+                    step: self.step(&stages, &instances, world)?,
                     cadence: first.cadence,
                     phase: first.phase,
                     gate: first.gate,
@@ -376,6 +458,22 @@ impl<C: Driver> CompiledSchedule<C> {
         }
     }
 
+    fn current(&self, pass: &CompiledPass, world: &World) -> Result<()> {
+        pass.systems
+            .iter()
+            .zip(&pass.origins)
+            .filter(|(compiled, _)| matches!(compiled.standings, Standings::Given(_)))
+            .find(|(compiled, origin)| {
+                instance(&self.stages, &self.configs, **origin, world).key != compiled.key
+            })
+            .map_or(Ok(()), |(compiled, _)| {
+                Err(anyhow!(
+                    "{} was traced under other comptime inputs; compile the schedule again",
+                    compiled.spec.name
+                ))
+            })
+    }
+
     fn run_step(&self, planned: &PlannedStep<C>, context: &mut C) -> Result<()> {
         match &planned.step {
             CompiledStep::Passes(passes) => {
@@ -385,6 +483,7 @@ impl<C: Driver> CompiledSchedule<C> {
                     .iter()
                     .zip(declared)
                     .try_for_each(|(pass, declared)| {
+                        self.current(pass, context.world())?;
                         let configs = pass
                             .configs
                             .iter()

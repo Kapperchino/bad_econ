@@ -29,7 +29,13 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
     let values = fields.iter().map(|field| &field.ty);
     let settings = fields.iter().map(|field| &field.attrs);
     let traced = match fields.iter().any(|field| fixed(field)) {
-        true => quote! {},
+        true => quote! {
+            fn stand_ins() -> ::bad_econ_compute::system::StandIns {
+                ::bad_econ_compute::system::StandIns::supplied(
+                    ::bad_econ_compute::system::ConfigId::of::<Self>(),
+                )
+            }
+        },
         false => quote! {
             fn stand_ins() -> ::bad_econ_compute::system::StandIns {
                 ::bad_econ_core::parameters::stand_ins::<Self>(#standing {

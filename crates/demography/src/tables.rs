@@ -1,5 +1,7 @@
 use super::kernels::{OccupationalExposure, probability_draw};
-use super::{DemographyParameters, LIVING, NO_WORKER, PERSON_DRAWS, PopulationModel};
+use super::{DemographyParameters, LIVING, PERSON_DRAWS, PopulationModel};
+use bad_econ_agents::public::earner::NO_WORKER;
+use bad_econ_compute::storage::layout::LOW_WORD;
 use bad_econ_compute::storage::words::*;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
@@ -8,12 +10,8 @@ use bad_econ_core::{
     parameters, table,
     table::{Ref, Unique},
 };
-use bad_econ_domain::{Field, Good};
-use bad_econ_world::{
-    state::Ledger,
-    tables::Profiles,
-    tables::{Actor, Residence, Residences},
-};
+use bad_econ_domain::Good;
+use bad_econ_world::tables::{Actor, ActorView, Profiles, Residence, Residences};
 use cubecl::prelude::*;
 
 #[table]
@@ -161,21 +159,20 @@ impl PolicyTables {
 
     pub fn workplace_risk(
         &self,
-        ledger: &Ledger<'_>,
         profiles: &Profiles<Reading>,
-        firm: u32,
+        firm: &ActorView,
         minutes: u32,
         fatigue: u32,
     ) -> Ticks {
         OccupationalExposure {
             minutes,
-            condition: ledger.number(Field::EquipmentCondition, firm),
-            safety: ledger.number(Field::SafetyProvision, firm),
+            condition: firm.equipment_condition().extract(LOW_WORD),
+            safety: firm.safety_provision().extract(LOW_WORD),
             fatigue,
-            method: ledger.number(Field::ActiveMethod, firm),
+            method: firm.active_method().extract(LOW_WORD),
         }
         .risk(
-            self.occupational(profiles.at(Ref::new(firm)).kind().bits() - 1),
+            self.occupational(profiles.at(Ref::beside(firm.id())).kind().bits() - 1),
             self.parameters.reference_minutes,
         )
     }

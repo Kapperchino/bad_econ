@@ -1,14 +1,15 @@
 use crate::*;
 use bad_econ_core::table::Reading;
 use bad_econ_domain::enterprise::EnterpriseModel;
+use bad_econ_world::tables::ActorView;
 
 #[cube]
-pub fn sells_direct(ledger: &Ledger<'_>, profiles: &Profiles<Reading>, firm: u32) -> bool {
-    let profile = profiles.at(Ref::new(firm));
+pub fn sells_direct(profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
+    let profile = profiles.at(Ref::beside(firm.id()));
     let good = profile.kind().bits();
     select(
         good == good_word(Good::Grain),
-        super::farming::FarmSite::new(firm, good).sells_direct(ledger),
+        super::farming::sells_direct(firm, good),
         profile.capacity() >= comptime!(EnterpriseModel::DIRECT_SALE_CAPACITY),
     )
 }

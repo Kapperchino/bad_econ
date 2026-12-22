@@ -7,7 +7,7 @@ use bad_econ_domain::{
     enterprise::{CommercialNetworks, EnterpriseModel},
 };
 use bad_econ_economy::{
-    accounting::audit::Suspect, registry::HouseholdFormation, shape::state_capacity,
+    accounting::audit::Suspect, ledger::state_capacity, registry::HouseholdFormation,
 };
 use bad_econ_enterprise::{MarketQuery, MerchantMarkets};
 use std::collections::BTreeSet;

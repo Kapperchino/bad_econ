@@ -1,4 +1,5 @@
 mod archive;
+mod audit;
 mod builder;
 mod checkpoint;
 mod day;
@@ -23,7 +24,7 @@ pub use checkpoint::{Checkpoint, TableRecord};
 pub use day::{DayReport, QuantityTotal};
 pub use footprint::{Footprint, FootprintInput, Region};
 pub use growth::Growth;
-pub use launch::StreamSet;
+pub use launch::{Offer, StreamSet};
 pub use lifecycle::{Despawn, DespawnHost};
 pub use profile::{Profile, ProfiledStep};
 pub use reading::{Readings, Version};

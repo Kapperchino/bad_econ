@@ -1,15 +1,18 @@
 use super::tables::*;
-use super::{LIVING, NO_WORKER, PopulationModel};
+use super::{LIVING, PopulationModel};
 use bad_econ_agents::{
     households::{
-        NORMAL_WORK_MINUTES, daily_capacity,
+        NORMAL_WORK_MINUTES, consumers, daily_capacity,
         food::{BreadDemand, HomeKitchen},
         freezing_need,
         home_production::wages_earned,
         working_capacity,
     },
     property::rent,
-    public::medicine::{officers_in_post, practice_day},
+    public::{
+        earner::NO_WORKER,
+        medicine::{officers_in_post, practice_day},
+    },
 };
 use bad_econ_compute::storage::{
     codes::{Code, code_word},
@@ -20,22 +23,22 @@ use bad_econ_compute::storage::{
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
     lookup::Lookup,
-    table::{Link, Ref, Unique},
+    table::{At, Link, Ref, Unique},
 };
 use bad_econ_domain::{
-    Economy, Field, Good, HousingState,
+    Economy, Good, HousingState,
     codes::word_codes,
     demography::{DAYS_PER_YEAR, DeathCause, PROBABILITY_SCALE},
     legislation::{CARE_MINUTES_PER_HEAD, HEALTH_MORTALITY_EFFECT},
 };
 use bad_econ_world::kinds::good_word;
-use bad_econ_world::state::*;
 use bad_econ_world::{
-    configuration::HouseholdMembers,
-    field::LedgerField,
-    host::Books,
+    configuration::{EconomyConfig, HouseholdMembers},
     policy::POLICY_SCALE,
-    tables::{Actor, Profiles, Residence, ResidenceRow, Residences},
+    stock::stock_with_transit,
+    tables::{
+        Actor, ActorRow, ActorView, Actors, Ages, Profiles, Residence, ResidenceRow, Residences,
+    },
 };
 use cubecl::prelude::*;
 
@@ -89,9 +92,9 @@ pub(super) fn deficit_per_mille(need: u32, received: u32) -> u32 {
 }
 
 #[cube]
-pub(super) fn consumed_food(ledger: &Ledger<'_>, household: u32, control: &mut [u32]) -> u32 {
-    let need = ledger.value(Field::FoodNeed, household);
-    let shortage = ledger.value(Field::Shortage, household);
+pub(super) fn consumed_food(household: &ActorView, control: &mut [u32]) -> u32 {
+    let need = household.food_need();
+    let shortage = household.shortage();
     KernelFaults::when(
         lt(need, shortage),
         KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
@@ -131,57 +134,45 @@ pub(super) enum FamilySupport {
 
 #[cube]
 pub(super) fn family_support(
-    ledger: &Ledger<'_>,
-    household: u32,
+    config: &EconomyConfig,
+    actors: &Actors,
+    household: &ActorView,
     food: u32,
 ) -> Code<FamilySupport> {
-    let config = ledger.config;
     let mut support = code_word::<FamilySupport>(FamilySupport::Secure);
     if comptime!(config.economy == Economy::Industrial) {
-        let plots = ledger.number(Field::LandPlots, household);
-        let bread = ledger
-            .stock_with_transit(good_word(Good::Bread), household)
-            .value;
+        let plots = household.land_plots().extract(LOW_WORD);
+        let bread = stock_with_transit(household, good_word(Good::Bread)).value;
         let flour = minimum(
             times32(food, 90),
-            ledger
-                .stock_with_transit(good_word(Good::Flour), household)
-                .value,
+            stock_with_transit(household, good_word(Good::Flour)).value,
         );
         let baked = select(
-            HomeKitchen::available(ledger, household),
-            HomeKitchen::new(ledger, household).bread_from_flour(flour),
+            HomeKitchen::available(config, household),
+            HomeKitchen::of(config, household).bread_from_flour(flour),
             zero(),
         );
         let reserves = divide_fixed(plus(minimum(bread, times32(food, 90)), baked).value, 90u32);
         let purchased = positive(ticks(food, 0), reserves);
-        let food_cost = times(
-            purchased,
-            max(ledger.number(Field::FoodPrice, household), 1),
-        )
-        .value;
+        let food_cost = times(purchased, max(household.food_price().extract(LOW_WORD), 1)).value;
         let cost = plus(
             food_cost,
             times32(
-                select(plots > 0, 0, rent::household_quote(ledger, household)),
-                select(
-                    comptime!(config.household_members == HouseholdMembers::Multiple),
-                    ledger.number(Field::LivingMembers, household),
-                    1,
-                ),
+                select(plots > 0, 0, rent::current_quote(config, actors, household)),
+                consumers(config, household),
             ),
         )
         .value;
-        let income = divide_fixed(ledger.value(Field::IncomeForecast, household), POLICY_SCALE);
-        let savings = divide_fixed(ledger.value(Field::Cash, household), 90u32);
+        let income = divide_fixed(household.income_forecast(), POLICY_SCALE);
+        let savings = divide_fixed(household.cash(), 90u32);
         let available = plus(income, savings).value;
         support = select(
             lt(available, cost),
             code_word::<FamilySupport>(FamilySupport::Unfunded),
             support,
         );
-        let arrears = ledger.value(Field::RentArrears, household);
-        let housing = ledger.code::<HousingState>(household);
+        let arrears = household.rent_arrears();
+        let housing = household.code::<HousingState>();
         let unsettled = !equal(arrears, zero()) || housing.is(HousingState::Homeless);
         support = select(
             unsettled,
@@ -237,17 +228,13 @@ impl OccupationalExposure {
 }
 
 #[cube]
-pub(super) fn medical_care(ledger: &Ledger<'_>, household: u32) -> u32 {
+pub(super) fn medical_care(household: &ActorView) -> u32 {
     let full = times32(
         CARE_MINUTES_PER_HEAD,
-        max(ledger.number(Field::LivingMembers, household), 1),
+        max(household.living_members().extract(LOW_WORD), 1),
     );
     let cover = minimum(
-        bounded_product_ratio(
-            ledger.value(Field::MedicalCare, household),
-            ticks(POLICY_SCALE, 0),
-            full,
-        ),
+        bounded_product_ratio(household.medical_care(), ticks(POLICY_SCALE, 0), full),
         ticks(POLICY_SCALE, 0),
     )
     .extract(LOW_WORD);
@@ -350,7 +337,9 @@ enum LaborRecords {
 
 #[derive(CubeType)]
 pub(super) struct HouseholdDay<'a> {
-    ledger: Ledger<'a>,
+    config: &'a EconomyConfig,
+    actors: &'a Actors,
+    row: ActorRow,
     residents: Residents,
     residence: ResidenceRow,
     policy: &'a PolicyTables,
@@ -362,15 +351,18 @@ pub(super) struct HouseholdDay<'a> {
 #[cube]
 impl<'a> HouseholdDay<'a> {
     pub fn new(
-        books: &'a Books,
+        config: &'a EconomyConfig,
+        actors: &'a Actors,
+        row: ActorRow,
         residents: Residents,
         residences: Residences,
         policy: &'a PolicyTables,
         day: u32,
-        household: u32,
     ) -> Self {
+        let household = row.id().row();
         HouseholdDay::<'a> {
-            ledger: Ledger::new(&books.words, &books.config),
+            config,
+            actors,
             residents,
             residence: residences.claim(Unique::<Residence>::assume(Ref::<Residence>::new(
                 household,
@@ -379,23 +371,8 @@ impl<'a> HouseholdDay<'a> {
             day,
             household,
             members: MemberSpan::of(&residences, household),
+            row,
         }
-    }
-
-    fn number(&self, #[comptime] field: Field) -> u32 {
-        self.ledger.number(field, self.household)
-    }
-
-    fn value(&self, #[comptime] field: Field) -> Ticks {
-        self.ledger.value(field, self.household)
-    }
-
-    fn set_number(&mut self, #[comptime] field: Field, value: u32) {
-        self.ledger.set_number(field, self.household, value);
-    }
-
-    fn set(&mut self, #[comptime] field: Field, value: Ticks) {
-        self.ledger.set(field, self.household, value);
     }
 
     fn profile(
@@ -403,7 +380,7 @@ impl<'a> HouseholdDay<'a> {
         #[comptime] labor: LaborRecords,
         #[comptime] model: PopulationModel,
     ) -> HouseholdProfile {
-        let config = self.ledger.config;
+        let config = self.config;
         let mut profile = HouseholdProfile {
             living: 0,
             pensioners: 0,
@@ -416,21 +393,17 @@ impl<'a> HouseholdDay<'a> {
             household_work: 0,
         };
         if comptime!(model == PopulationModel::Cohorts) {
-            profile.living = self.number(Field::LivingMembers);
+            profile.living = self.row.living_members().extract(LOW_WORD);
             for band in 0..AGE_BANDS {
-                profile.demand += u64::cast_from(self.ledger.number_at(
-                    LedgerField::member(config, Field::Infants, band),
-                    self.household,
-                )) * u64::cast_from(self.policy.food(band));
+                profile.demand +=
+                    u64::cast_from(self.row.ages(At::<Ages>::new(band)).extract(LOW_WORD))
+                        * u64::cast_from(self.policy.food(band));
             }
             profile.demand *= u64::cast_from(config.household_need);
-            profile.workers = super::cohorts::CohortWorkforce::of(
-                &self.ledger,
-                self.household,
-                &self.policy.parameters,
-            )
-            .total();
-            profile.shortest_day = daily_capacity(config, self.number(Field::Fatigue));
+            profile.workers =
+                super::cohorts::CohortWorkforce::of(&self.row.view(), &self.policy.parameters)
+                    .total();
+            profile.shortest_day = daily_capacity(config, self.row.fatigue().extract(LOW_WORD));
             profile.household_time = profile.workers * profile.shortest_day;
             profile.household_work = profile.workers * working_capacity(profile.shortest_day);
             profile.worker = select(profile.workers > 0, self.household, NO_WORKER);
@@ -439,11 +412,12 @@ impl<'a> HouseholdDay<'a> {
         for offset in 0..self.members.count {
             let index = self.members.start
                 + (offset + self.day % max(self.members.count, 1)) % max(self.members.count, 1);
-            let mut person = member(&self.residents, index);
             if comptime!(labor == LaborRecords::Cleared) {
-                person.set_employer(Link::<Actor>::none());
-                person.set_work(0);
+                let mut worker = member(&self.residents, index);
+                worker.set_employer(Link::<Actor>::none());
+                worker.set_work(0);
             }
+            let person = self.residents.live(Ref::<Resident>::new(index));
             if person.cause() == LIVING {
                 let age = person.age();
                 profile.living += 1;
@@ -468,19 +442,17 @@ impl<'a> HouseholdDay<'a> {
     }
 
     pub fn observe(&mut self, #[comptime] model: PopulationModel) {
-        let config = self.ledger.config;
+        let config = self.config;
         self.residence.set_birth(0);
-        self.set_number(Field::SplitPerson, 0);
+        self.row.set_split_person(ticks(0, 0));
         let profile = self.profile(LaborRecords::Cleared, model);
-        self.set_number(Field::LivingMembers, profile.living);
-        self.set_number(
-            Field::HeatingNeed,
-            profile.living * config.heating_per_person,
-        );
-        self.set_number(Field::HeatingServed, 0);
-        self.set_number(Field::Worker, profile.worker);
+        self.row.set_living_members(ticks(profile.living, 0));
+        self.row
+            .set_heating_need(ticks(profile.living * config.heating_per_person, 0));
+        self.row.set_heating_served(ticks(0, 0));
+        self.row.set_worker(ticks(profile.worker, 0));
         if comptime!(model == PopulationModel::Individuals) {
-            self.set_number(Field::Seniors, profile.pensioners);
+            self.row.set_seniors(ticks(profile.pensioners, 0));
         }
         let mut workers = u32::cast_from(profile.available > 0);
         let mut capacity = profile.available;
@@ -488,83 +460,85 @@ impl<'a> HouseholdDay<'a> {
             workers = profile.workers;
             capacity = profile.shortest_day;
         }
-        let officers = officers_in_post(&self.ledger, self.household, workers);
+        let officers = officers_in_post(config, &self.row.view(), workers);
         let practice = practice_day(config, capacity);
         let duty = officers * practice;
         let work = working_capacity(capacity);
         let available = capacity * (workers - officers);
-        self.set_number(Field::MedicalOfficers, officers);
+        self.row.set_medical_officers(ticks(officers, 0));
         if comptime!(config.household_members == HouseholdMembers::Multiple) {
-            self.set_number(Field::EligibleWorkers, workers - officers);
+            self.row.set_eligible_workers(ticks(workers - officers, 0));
         }
-        let moving = self.number(Field::MoveDue) > 0;
-        self.set_number(Field::MedicalMinutes, select(moving, 0, duty));
-        self.set_number(
-            Field::HouseholdBudget,
-            select(moving, 0, profile.household_time),
-        );
-        self.set_number(Field::Time, select(moving, 0, available));
-        self.set_number(
-            Field::HomeTime,
+        let moving = self.row.move_due().extract(LOW_WORD) > 0;
+        self.row
+            .set_medical_minutes(ticks(select(moving, 0, duty), 0));
+        self.row
+            .set_household_budget(ticks(select(moving, 0, profile.household_time), 0));
+        self.row.set_time(ticks(select(moving, 0, available), 0));
+        self.row.set_home_time(ticks(
             select(
                 moving,
                 0,
                 profile.household_work - work * workers + officers * (work - practice),
             ),
-        );
+            0,
+        ));
         self.plan_nutrition(profile.living, profile.demand.div_ceil(WIDE_SCALE) as u32);
-        let gross = self.value(Field::GrossIncome);
-        self.set(Field::OpeningGrossIncome, gross);
+        let gross = self.row.gross_income();
+        self.row.set_opening_gross_income(gross);
     }
 
     pub fn plan_diet(&mut self, #[comptime] model: PopulationModel) {
-        let config = self.ledger.config;
+        let config = self.config;
         let profile = self.profile(LaborRecords::Kept, model);
         self.plan_food(profile.living, profile.living * config.household_need);
     }
 
     pub fn require_food(&mut self, #[comptime] model: PopulationModel) {
-        let config = self.ledger.config;
+        let config = self.config;
         let profile = self.profile(LaborRecords::Kept, model);
-        let work = self.number(Field::Hours)
-            + self.number(Field::MedicalMinutes)
-            + self.number(Field::CartageMinutes)
-            + self.number(Field::HomeMinutes);
+        let work = self.row.hours().extract(LOW_WORD)
+            + self.row.medical_minutes().extract(LOW_WORD)
+            + self.row.cartage_minutes().extract(LOW_WORD)
+            + self.row.home_minutes().extract(LOW_WORD);
         let additional = u64::cast_from(work)
             * u64::cast_from(self.policy.parameters.work_food)
             * u64::cast_from(config.household_need)
             / WORK_DAY;
-        let total = profile.demand + additional + u64::cast_from(self.number(Field::FoodFraction));
+        let total = profile.demand
+            + additional
+            + u64::cast_from(self.row.food_fraction().extract(LOW_WORD));
         self.plan_nutrition(profile.living, (total / WIDE_SCALE) as u32);
-        self.set_number(Field::FoodFraction, (total % WIDE_SCALE) as u32);
+        self.row
+            .set_food_fraction(ticks((total % WIDE_SCALE) as u32, 0));
     }
 
     fn plan_nutrition(&mut self, members: u32, minimum: u32) {
-        let config = self.ledger.config;
+        let config = self.config;
         self.plan_food(members, minimum);
-        self.set_number(
-            Field::NutritionNeed,
+        self.row.set_nutrition_need(ticks(
             config
                 .food
                 .rationed(members * config.household_need, minimum),
-        );
+            0,
+        ));
     }
 
     fn plan_food(&mut self, members: u32, minimum: u32) {
-        let ledger = &mut self.ledger;
+        let household = self.row.view();
         let target = BreadDemand {
-            gross_income: wages_earned(&*ledger, self.household),
+            gross_income: wages_earned(&household),
             daily_savings: divide(
-                ledger.value(Field::Cash, self.household),
-                HomeKitchen::budget_days(&*ledger, self.household, self.day),
+                household.cash(),
+                HomeKitchen::budget_days(self.config, &household, self.day),
             ),
-            expected_income: ledger.value(Field::IncomeForecast, self.household),
+            expected_income: household.income_forecast(),
             minimum,
             members,
-            price: ledger.number(Field::FoodPrice, self.household),
+            price: household.food_price().extract(LOW_WORD),
         }
-        .target(ledger.config);
-        ledger.set_number(Field::FoodNeed, self.household, target);
+        .target(self.config);
+        self.row.set_food_need(ticks(target, 0));
     }
 
     pub fn age_people(
@@ -573,15 +547,15 @@ impl<'a> HouseholdDay<'a> {
         profiles: &Profiles<Reading>,
         samples: &Lookup<Fates>,
     ) {
-        let config = self.ledger.config;
+        let config = self.config;
         let mut living = self
             .profile(LaborRecords::Kept, PopulationModel::Individuals)
             .living;
-        let consumed = consumed_food(&self.ledger, self.household, control);
-        let need = self.number(Field::NutritionNeed);
+        let consumed = consumed_food(&self.row.view(), control);
+        let need = self.row.nutrition_need().extract(LOW_WORD);
         let deficit = deficit_per_mille(need, consumed);
-        let freezing_need = freezing_need(config, self.number(Field::LivingMembers));
-        let served = self.number(Field::HeatingServed);
+        let freezing_need = freezing_need(config, self.row.living_members().extract(LOW_WORD));
+        let served = self.row.heating_served().extract(LOW_WORD);
         let cold_deficit = deficit_per_mille(freezing_need, served);
         let mut supported_births = zero();
         if self.policy.parameters.births > 0 {
@@ -590,7 +564,7 @@ impl<'a> HouseholdDay<'a> {
                 (self.policy.food(comptime!(AgeBand::Infant as u32)) * config.household_need)
                     .div_ceil(POLICY_SCALE),
             );
-            let support = family_support(&self.ledger, self.household, need + infant_food);
+            let support = family_support(config, self.actors, &self.row.view(), need + infant_food);
             let support = Code::select(
                 comptime!(config.economy == Economy::Industrial) && max(deficit, cold_deficit) > 0,
                 Code::of(FamilySupport::Deprived),
@@ -602,19 +576,19 @@ impl<'a> HouseholdDay<'a> {
                 zero(),
             );
         }
-        let selected = self.number(Field::Worker);
-        let employer = self.number(Field::Employer);
-        let minutes = self.number(Field::Hours);
-        let practice = self.number(Field::MedicalMinutes);
-        let research = self.number(Field::ResearchMinutes);
-        let mut officers = self.number(Field::MedicalOfficers);
-        let home = self.number(Field::HomeMinutes);
+        let selected = self.row.worker().extract(LOW_WORD);
+        let employer = self.row.employer().extract(LOW_WORD);
+        let minutes = self.row.hours().extract(LOW_WORD);
+        let practice = self.row.medical_minutes().extract(LOW_WORD);
+        let research = self.row.research_minutes().extract(LOW_WORD);
+        let mut officers = self.row.medical_officers().extract(LOW_WORD);
+        let home = self.row.home_minutes().extract(LOW_WORD);
         let mut home_remaining = home;
-        let mut cartage_remaining = self.number(Field::CartageMinutes);
-        let mut paid_workers = self.number(Field::Employed);
+        let mut cartage_remaining = self.row.cartage_minutes().extract(LOW_WORD);
+        let mut paid_workers = self.row.employed().extract(LOW_WORD);
         let shift = minutes / max(paid_workers, 1);
         let mut delegate = zero();
-        let mut marked = self.number(Field::MarkedWorkers);
+        let mut marked = self.row.marked_workers().extract(LOW_WORD);
         for offset in 0..self.members.count {
             let first = select(selected == NO_WORKER, self.members.start, selected + 1);
             let index = self.members.start
@@ -652,16 +626,15 @@ impl<'a> HouseholdDay<'a> {
                 person.set_work(duties + home_work + cartage);
                 let background = ratio_fixed(
                     rate(self.policy.background(group)),
-                    medical_care(&self.ledger, self.household),
+                    medical_care(&self.row.view()),
                     POLICY_SCALE,
                 )
                 .value;
                 let mut occupational = zero();
                 if employer > 0 && work > 0 {
                     occupational = self.policy.workplace_risk(
-                        &self.ledger,
                         profiles,
-                        employer - 1,
+                        &self.actors.at(Ref::<Actor>::new(employer - 1)),
                         work,
                         person.fatigue(),
                     );
@@ -724,8 +697,7 @@ impl<'a> HouseholdDay<'a> {
                         .is_multiple_of(DAYS_PER_YEAR)
                     && living > 1
                 {
-                    self.ledger
-                        .set(Field::SplitPerson, self.household, person.identity());
+                    self.row.set_split_person(person.identity());
                 }
                 person.set_death_day(select(cause > 0, self.day + 1, 0));
                 person.set_age(age + 1);
@@ -753,10 +725,10 @@ impl<'a> HouseholdDay<'a> {
             }
         }
         if comptime!(config.household_members == HouseholdMembers::Multiple) {
-            self.set(Field::CohortDelegate, delegate);
+            self.row.set_cohort_delegate(delegate);
         }
-        self.set_number(Field::MedicalOfficers, officers);
-        self.set_number(Field::LivingMembers, living);
+        self.row.set_medical_officers(ticks(officers, 0));
+        self.row.set_living_members(ticks(living, 0));
     }
 }
 

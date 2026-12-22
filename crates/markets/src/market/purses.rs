@@ -7,7 +7,7 @@ use super::{
     },
     stall::{Booth, Stall},
 };
-use crate::settlement::{INPUT_SLOTS, input_cost_field, input_good_field};
+use crate::market::eligibility::{Marketplace, Trader};
 use crate::{configuration::Configuration, *};
 use bad_econ_compute::Device;
 use bad_econ_core::table::Reading;
@@ -22,8 +22,10 @@ use bad_econ_core::{
     world::TableStore,
 };
 use bad_econ_world::{
-    host::{Books, Control},
-    tables::BidTrays,
+    business::merchant,
+    columns::INPUT_SLOTS,
+    host::Control,
+    tables::{Actors, BidTrays, Firms, InputCosts, Inputs},
 };
 use burn_wgpu::CubeTensor;
 use std::sync::Arc;
@@ -173,7 +175,7 @@ impl Purses {
             |booth: &Booth<'_>| price_source(booth.world.config(), booth.parameters.market);
         let (posted, indexed) = booths
             .iter()
-            .partition::<Vec<_>, _>(|booth| source(booth) == QuoteSource::FromLedger);
+            .partition::<Vec<_>, _>(|booth| source(booth) == QuoteSource::Posted);
         let quoting = |booth| {
             let source = source(booth);
             booth.day().tune(Quoting { source })
@@ -183,7 +185,7 @@ impl Purses {
         indexed.into_iter().for_each(|booth| {
             let day = quoting(booth);
             let quoted = match source(booth) {
-                QuoteSource::FromLedger => &day,
+                QuoteSource::Posted => &day,
                 QuoteSource::Indexed => day.run(index_shop_prices),
                 QuoteSource::Masked => day.run(index_shop_prices).run(mask_shop_prices),
             };
@@ -231,7 +233,7 @@ fn price_source(config: &Configuration, market: MarketFlag) -> QuoteSource {
         (MarketFlag::Consumer(ConsumerMarket::Fuel | ConsumerMarket::Luxury), _, 2..) => {
             QuoteSource::Indexed
         }
-        _ => QuoteSource::FromLedger,
+        _ => QuoteSource::Posted,
     }
 }
 
@@ -247,15 +249,18 @@ pub fn shop_quotes(device: &Device, config: &Configuration) -> TableStore {
 #[system(over = ShopQuote)]
 pub fn index_shop_prices(
     mut quote: ShopQuoteRow,
-    firms: FirmsByCell,
-    books: Books,
+    places: FirmsByCell,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     tables: MarketTables,
     terms: Config<EconomyParameters>,
 ) {
+    let seller = places.listed(quote.id().row()).row();
     quotes::index_offer_price(
-        &tables,
-        &EconomyView::of(&books),
-        &firms,
+        &Marketplace::new(&tables, &config, &profiles),
+        &Trader::at(&actors, &firms, seller),
         &terms.value,
         &mut quote,
     );
@@ -274,10 +279,13 @@ fn joins(profiles: &Profiles<Reading>, buyer: u32, #[comptime] side: Buyers) -> 
 #[system(over = Budget)]
 fn estimate_costs(
     mut budget: BudgetRow,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     mut control: Control,
     tables: MarketTables,
-    firms: FirmsByCell,
+    places: FirmsByCell,
     quotes: ShopQuotes,
     trays: BidTrays,
     networks: routing::Networks,
@@ -291,31 +299,25 @@ fn estimate_costs(
     let mut needed = zero();
     let mut cost = zero();
     let mut power = zero();
-    if joins(&books.profiles, buyer, comptime!(stall.side)) {
-        let mut economy = EconomyView::of(&books);
-        let shops = Shops::new(&firms, &quotes, &trays);
+    if joins(&profiles, buyer, comptime!(stall.side)) {
+        let market = Marketplace::new(&tables, &config, &profiles);
+        let shopper = Trader::at(&actors, &firms, buyer);
+        let shops = Shops::new(&places, &quotes, &trays, &actors, &firms);
         let order = PurchaseRequest::with_quotes(
-            &Sources::new(&tables, &shops, &networks),
-            &mut economy,
-            &mut control.words,
+            &Sources::new(&market, &shops, &networks),
             &terms.value,
-            buyer,
+            &shopper,
             comptime!(ConsumerQuotes {
                 source: quoting.source,
                 purse: PurseRule::Shared,
             }),
+            &mut control.words,
         );
         wanted = order.wanted;
         needed = minimum(order.needed, order.wanted);
         if order.search {
-            let expected = expected_cost(
-                &tables,
-                &economy,
-                &mut control.words,
-                &terms.value,
-                buyer,
-                &order,
-            );
+            let expected =
+                expected_cost(&market, &shopper, &terms.value, &order, &mut control.words);
             cost = wide(max(expected, 1u64));
             power = order.purchasing_power;
         }
@@ -328,47 +330,45 @@ fn estimate_costs(
 
 #[cube]
 fn expected_cost(
-    tables: &MarketTables,
-    economy: &EconomyView<'_>,
-    control: &mut [u32],
+    market: &Marketplace<'_>,
+    buyer: &Trader,
     parameters: &EconomyParameters,
-    buyer: u32,
     order: &PurchaseRequest,
+    control: &mut [u32],
 ) -> u64 {
     let quoted = native(times(order.wanted, order.price).record(control));
-    let booked = booked_cost(tables, economy, control, parameters, buyer, order.wanted);
+    let booked = booked_cost(market, buyer, parameters, order.wanted, control);
     select(order.price > 0, quoted, booked)
 }
 
 #[cube]
 fn booked_cost(
-    tables: &MarketTables,
-    economy: &EconomyView<'_>,
-    control: &mut [u32],
+    market: &Marketplace<'_>,
+    buyer: &Trader,
     parameters: &EconomyParameters,
-    buyer: u32,
     wanted: Ticks,
+    control: &mut [u32],
 ) -> u64 {
     let good = parameters.traded_good();
     if comptime!(parameters.market != MarketFlag::Input(InputMarket::Construction))
-        && pricing::merchant(&economy.ledger, buyer)
+        && merchant(&buyer.actor)
     {
         earmarks::restocking_cost(
-            tables,
-            economy,
-            control,
+            market,
             buyer,
             good,
             wanted,
             earmarks::restocking_visits(parameters),
+            control,
         )
     } else {
-        let ledger = &economy.ledger;
-        let mut cost = tables.opening_price(good - 1);
+        let actor = &buyer.actor;
+        let mut cost = market.tables.opening_price(good - 1);
         for slot in 0..INPUT_SLOTS {
-            let booked = ledger.number_at(input_cost_field(ledger.config, slot), buyer);
-            if booked > 0 && ledger.number_at(input_good_field(ledger.config, slot), buyer) == good
-            {
+            let booked = actor
+                .input_costs(At::<InputCosts>::new(slot))
+                .extract(LOW_WORD);
+            if booked > 0 && actor.inputs(At::<Inputs>::new(slot)).extract(LOW_WORD) == good {
                 cost = booked;
             }
         }

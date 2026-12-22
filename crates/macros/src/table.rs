@@ -1,10 +1,11 @@
-use crate::columns::{ColumnField, type_name};
+use crate::columns::{ColumnField, RunField, type_name};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    Fields, Ident, ItemStruct, LitInt, Result, Token, Type, Visibility,
+    Fields, Ident, ItemStruct, LitInt, Path, Result, Token, Type, Visibility,
     parse::{Parse, ParseStream},
     parse_quote, parse2,
+    punctuated::Punctuated,
 };
 
 fn setting(input: ParseStream, expected: &str) -> Result<u32> {
@@ -17,17 +18,46 @@ fn setting(input: ParseStream, expected: &str) -> Result<u32> {
     }
 }
 
-struct Growth {
-    percent: u32,
+enum Setting {
+    SparePercent(u32),
+    Within(Path),
 }
 
-impl Parse for Growth {
+impl Parse for Setting {
     fn parse(input: ParseStream) -> Result<Self> {
-        let percent = match input.is_empty() {
-            true => 0,
-            false => setting(input, "spare_percent")?,
-        };
-        Ok(Self { percent })
+        let name: Ident = input.fork().parse()?;
+        match name.to_string().as_str() {
+            "within" => {
+                input.parse::<Ident>()?;
+                input.parse::<Token![=]>()?;
+                Ok(Self::Within(input.parse()?))
+            }
+            _ => setting(input, "spare_percent").map(Self::SparePercent),
+        }
+    }
+}
+
+#[derive(Default)]
+struct TableArguments {
+    percent: u32,
+    within: Option<Path>,
+}
+
+impl Parse for TableArguments {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let settings = Punctuated::<Setting, Token![,]>::parse_terminated(input)?;
+        Ok(settings
+            .into_iter()
+            .fold(Self::default(), |arguments, setting| match setting {
+                Setting::SparePercent(percent) => Self {
+                    percent,
+                    ..arguments
+                },
+                Setting::Within(base) => Self {
+                    within: Some(base),
+                    ..arguments
+                },
+            }))
     }
 }
 
@@ -82,17 +112,88 @@ pub fn snake(name: &Ident) -> Ident {
     format_ident!("{words}")
 }
 
+fn by_id(table: &Type) -> TokenStream {
+    quote! {
+        pub fn column<C: ::bad_econ_core::table::Column>(
+            &self,
+            #[comptime] id: ::bad_econ_core::table::ColumnId,
+            key: u32,
+        ) -> C {
+            self.cells
+                .get::<C>(comptime!(::bad_econ_core::table::column_of::<#table>(id)), key)
+        }
+
+        pub fn pick(
+            &self,
+            #[comptime] id: ::bad_econ_core::table::ColumnId,
+            key: u32,
+        ) -> ::bad_econ_core::table::Pick {
+            self.cells.pick(comptime!(::bad_econ_core::table::column_of::<#table>(id)), key)
+        }
+
+        pub fn by_index<C: ::bad_econ_core::table::Column>(&self, index: u32) -> C {
+            self.cells.by_index::<#table, C>(index)
+        }
+    }
+}
+
+fn set_by_id(table: &Type) -> TokenStream {
+    quote! {
+        pub fn set_column<C: ::bad_econ_core::table::Column>(
+            &mut self,
+            #[comptime] id: ::bad_econ_core::table::ColumnId,
+            key: u32,
+            value: C,
+        ) {
+            self.cells.set::<C>(
+                comptime!(::bad_econ_core::table::column_of::<#table>(id)),
+                key,
+                value,
+            );
+        }
+    }
+}
+
+struct Declared<'a> {
+    columns: &'a [ColumnField],
+    runs: &'a [RunField],
+}
+
+impl Declared<'_> {
+    fn getters(&self, module: &Ident, table: &Type) -> TokenStream {
+        let columns = self.columns.iter().map(|column| column.getter(module));
+        let runs = self.runs.iter().map(|run| run.getter(module));
+        let by_id = by_id(table);
+        quote! {
+            #(#columns)*
+            #(#runs)*
+            #by_id
+        }
+    }
+
+    fn setters(&self, module: &Ident, table: &Type) -> TokenStream {
+        let columns = self.columns.iter().map(|column| column.setters(module));
+        let runs = self.runs.iter().map(|run| run.setters(module));
+        let by_id = set_by_id(table);
+        quote! {
+            #(#columns)*
+            #(#runs)*
+            #by_id
+        }
+    }
+}
+
 fn row_view(
     visibility: &Visibility,
     name: &Ident,
     table: &Type,
     identity: TokenStream,
-    columns: &[ColumnField],
+    declared: &Declared<'_>,
 ) -> TokenStream {
     let module = snake(name);
     let row = format_ident!("{name}Row");
-    let getters = columns.iter().map(|column| column.getter(&module));
-    let setters = columns.iter().map(|column| column.setters(&module));
+    let getters = declared.getters(&module, table);
+    let setters = declared.setters(&module, table);
     quote! {
         #[derive(::cubecl::prelude::CubeType)]
         #visibility struct #row<A: 'static = ::bad_econ_core::table::Traced> {
@@ -115,10 +216,14 @@ fn row_view(
                     }
                 }
 
+                pub fn cells(&self) -> ::bad_econ_core::table::Cells {
+                    self.cells.clone()
+                }
+
                 #identity
 
-                #(#getters)*
-                #(#setters)*
+                #getters
+                #setters
             }
         };
 
@@ -140,20 +245,121 @@ fn row_view(
     }
 }
 
+fn row_type(path: &Path) -> Path {
+    let mut row = path.clone();
+    row.segments
+        .last_mut()
+        .iter_mut()
+        .for_each(|segment| segment.ident = format_ident!("{}Row", segment.ident));
+    row
+}
+
+fn placement(name: &Ident, within: Option<&Path>) -> TokenStream {
+    let row = format_ident!("{name}Row");
+    let view = format_ident!("{name}View");
+    match within {
+        None => quote! {
+            pub fn x(&self, id: ::bad_econ_core::table::Ref<#name>) -> u32 {
+                self.lattice.x(id.row())
+            }
+
+            pub fn y(&self, id: ::bad_econ_core::table::Ref<#name>) -> u32 {
+                self.lattice.y(id.row())
+            }
+
+            pub fn cell(&self, x: u32, y: u32) -> ::bad_econ_core::table::Ref<#name> {
+                ::bad_econ_core::table::Ref::<#name>::new(self.lattice.cell(x, y))
+            }
+
+            pub fn beside(
+                &self,
+                id: ::bad_econ_core::table::Ref<#name>,
+                right: i32,
+                down: i32,
+            ) -> ::bad_econ_core::table::Ref<#name> {
+                ::bad_econ_core::table::Ref::<#name>::new(
+                    self.lattice.beside(id.row(), right, down),
+                )
+            }
+
+            pub fn adjacent(
+                &self,
+                id: ::bad_econ_core::table::Ref<#name>,
+            ) -> ::bad_econ_core::table::Surrounding<#name> {
+                self.lattice.surrounding::<#name>(
+                    id.row(),
+                    comptime!(::bad_econ_core::table::Reaching::Edges),
+                )
+            }
+
+            pub fn around(
+                &self,
+                id: ::bad_econ_core::table::Ref<#name>,
+            ) -> ::bad_econ_core::table::Surrounding<#name> {
+                self.lattice.surrounding::<#name>(
+                    id.row(),
+                    comptime!(::bad_econ_core::table::Reaching::EdgesAndCorners),
+                )
+            }
+        },
+        Some(base) => {
+            let base_row = row_type(base);
+            quote! {
+                pub fn of(&self, base: ::bad_econ_core::table::Ref<#base>) -> #view<A> {
+                    #view::<A>::of(self.cells.overlaid(
+                        base.row(),
+                        comptime!(::bad_econ_core::table::Holding::Viewed),
+                    ))
+                }
+
+                pub fn live_of(&self, base: ::bad_econ_core::table::Ref<#base>) -> #view<A> {
+                    #view::<A>::of(self.cells.overlaid(
+                        base.row(),
+                        comptime!(::bad_econ_core::table::Holding::Live),
+                    ))
+                }
+
+                pub fn beside<B: 'static>(&self, base: &#base_row<B>) -> #row<A> {
+                    #row::<A>::of(self.cells.beside(&base.cells()))
+                }
+
+                pub fn claim_of(&self, base: ::bad_econ_core::table::Unique<#base>) -> #row<A> {
+                    #row::<A>::of(self.cells.overlaid(
+                        base.row(),
+                        comptime!(::bad_econ_core::table::Holding::Claimed),
+                    ))
+                }
+
+                pub fn base(
+                    &self,
+                    id: ::bad_econ_core::table::Ref<#name>,
+                ) -> ::bad_econ_core::table::Ref<#base> {
+                    ::bad_econ_core::table::Ref::<#base>::new(id.row() + self.cells.origin())
+                }
+            }
+        }
+    }
+}
+
 fn views(
     visibility: &Visibility,
     name: &Ident,
     table: &Type,
-    columns: &[ColumnField],
+    declared: &Declared<'_>,
+    within: Option<&Path>,
 ) -> TokenStream {
     let module = snake(name);
     let row = format_ident!("{name}Row");
     let rows = format_ident!("{name}s");
     let view = format_ident!("{name}View");
     let mirror = format_ident!("{name}Mirror");
-    let getters = columns.iter().map(|column| column.getter(&module));
-    let finders = columns.iter().map(|column| column.finder(&module, name));
-    let mirrored = columns.iter().map(|column| column.mirror(&module));
+    let getters = declared.getters(&module, table);
+    let finders = declared
+        .columns
+        .iter()
+        .map(|column| column.finder(&module, name));
+    let mirrored = declared.columns.iter().map(|column| column.mirror(&module));
+    let placement = placement(name, within);
     let identity = quote! {
         pub fn id(&self) -> ::bad_econ_core::table::Ref<#name> {
             ::bad_econ_core::table::Ref::<#name>::new(self.cells.row())
@@ -165,8 +371,12 @@ fn views(
         pub fn own(&self) -> ::bad_econ_core::table::Unique<#name> {
             self.cells.own::<#name>()
         }
+
+        pub fn view(&self) -> #view<A> {
+            #view::<A>::of(self.cells.clone())
+        }
     };
-    let row_view = row_view(visibility, name, table, owned, columns);
+    let row_view = row_view(visibility, name, table, owned, declared);
     quote! {
         #row_view
 
@@ -193,11 +403,12 @@ fn views(
 
                 #identity
 
-                #(#getters)*
+                #getters
             }
         };
 
-        #[derive(::cubecl::prelude::CubeType)]
+        #[derive(::cubecl::prelude::CubeType, Clone)]
+        #[expand(derive(Clone))]
         #visibility struct #rows<A: 'static = ::bad_econ_core::table::Traced> {
             cells: ::bad_econ_core::table::Cells,
             count: u32,
@@ -213,7 +424,7 @@ fn views(
             #[::cubecl::prelude::cube]
             #[allow(dead_code)]
             impl<A: 'static> #rows<A> {
-                pub fn of(
+                pub fn held(
                     cells: ::bad_econ_core::table::Cells,
                     count: u32,
                     lattice: ::bad_econ_core::table::Lattice,
@@ -234,48 +445,11 @@ fn views(
                     #view::<A>::of(self.cells.at_row(id.row()))
                 }
 
-                pub fn x(&self, id: ::bad_econ_core::table::Ref<#name>) -> u32 {
-                    self.lattice.x(id.row())
+                pub fn live(&self, id: ::bad_econ_core::table::Ref<#name>) -> #view<A> {
+                    #view::<A>::of(self.cells.live(id.row()))
                 }
 
-                pub fn y(&self, id: ::bad_econ_core::table::Ref<#name>) -> u32 {
-                    self.lattice.y(id.row())
-                }
-
-                pub fn cell(&self, x: u32, y: u32) -> ::bad_econ_core::table::Ref<#name> {
-                    ::bad_econ_core::table::Ref::<#name>::new(self.lattice.cell(x, y))
-                }
-
-                pub fn beside(
-                    &self,
-                    id: ::bad_econ_core::table::Ref<#name>,
-                    right: i32,
-                    down: i32,
-                ) -> ::bad_econ_core::table::Ref<#name> {
-                    ::bad_econ_core::table::Ref::<#name>::new(
-                        self.lattice.beside(id.row(), right, down),
-                    )
-                }
-
-                pub fn adjacent(
-                    &self,
-                    id: ::bad_econ_core::table::Ref<#name>,
-                ) -> ::bad_econ_core::table::Surrounding<#name> {
-                    self.lattice.surrounding::<#name>(
-                        id.row(),
-                        comptime!(::bad_econ_core::table::Reaching::Edges),
-                    )
-                }
-
-                pub fn around(
-                    &self,
-                    id: ::bad_econ_core::table::Ref<#name>,
-                ) -> ::bad_econ_core::table::Surrounding<#name> {
-                    self.lattice.surrounding::<#name>(
-                        id.row(),
-                        comptime!(::bad_econ_core::table::Reaching::EdgesAndCorners),
-                    )
-                }
+                #placement
 
                 pub fn claim(&self, id: ::bad_econ_core::table::Unique<#name>) -> #row<A> {
                     #row::<A>::of(self.cells.claimed(id.row()))
@@ -295,7 +469,7 @@ fn views(
             }
 
             fn fetch(unit: &::bad_econ_core::system::Unit<'_>) -> Self::ExpandType {
-                #rows::<A>::__expand_of(
+                #rows::<A>::__expand_held(
                     unit.scope,
                     ::bad_econ_core::table::CellsExpand::every::<#name>(unit),
                     ::bad_econ_core::table::TableInputExpand::count::<#name>(unit),
@@ -345,23 +519,42 @@ fn markers(
     }
 }
 
-fn expand_table(item: &ItemStruct, growth: Growth, relation: TokenStream) -> Result<TokenStream> {
+fn expand_table(
+    item: &ItemStruct,
+    arguments: TableArguments,
+    relation: TokenStream,
+) -> Result<TokenStream> {
     let columns = columns(item)?;
+    let runs = RunField::all(&columns)?;
     let visibility = &item.vis;
     let name = &item.ident;
     let label = name.to_string();
     let module = snake(name);
-    let percent = growth.percent;
+    let percent = arguments.percent;
     let table: Type = parse_quote!(#name);
     let mirror = format_ident!("{name}Mirror");
     let markers = markers(visibility, &module, &table, &label, &columns);
     let schemas = columns.iter().map(|column| column.schema(&module));
-    let views = views(visibility, name, &table, &columns);
+    let keys = runs.iter().map(|run| run.declaration(visibility, &module));
+    let laid = runs.iter().map(RunField::schema);
+    let declared = Declared {
+        columns: &columns,
+        runs: &runs,
+    };
+    let views = views(
+        visibility,
+        name,
+        &table,
+        &declared,
+        arguments.within.as_ref(),
+    );
     Ok(quote! {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #visibility struct #name;
 
         #markers
+
+        #(#keys)*
 
         impl ::bad_econ_core::table::TableName for #name {
             const NAME: &'static str = #label;
@@ -376,6 +569,7 @@ fn expand_table(item: &ItemStruct, growth: Growth, relation: TokenStream) -> Res
                     spare_percent: #percent,
                     relation: #relation,
                     columns: vec![#(#schemas),*],
+                    runs: vec![#(#laid),*],
                 }
             }
         }
@@ -415,7 +609,7 @@ pub fn expand_relation(arguments: TokenStream, item: TokenStream) -> Result<Toke
     let slots = slots.map_or_else(|| quote!(None), |slots| quote!(Some(#slots)));
     expand_table(
         &item,
-        Growth { percent: 0 },
+        TableArguments::default(),
         quote! {
             Some(::bad_econ_core::table::RelationSchema {
                 source: <#source as ::bad_econ_core::table::TableName>::NAME,
@@ -430,13 +624,27 @@ pub fn expand_extension(arguments: TokenStream, item: TokenStream) -> Result<Tok
     let table: Type = parse2(arguments)?;
     let item: ItemStruct = parse2(item)?;
     let columns = columns(&item)?;
+    columns
+        .iter()
+        .flat_map(|column| &column.runs)
+        .next()
+        .map_or(Ok(()), |run| {
+            Err(syn::Error::new(
+                run.name.span(),
+                "runs are declared on tables, not on extensions",
+            ))
+        })?;
     let visibility = &item.vis;
     let name = &item.ident;
     let module = snake(name);
     let label = type_name(&table);
     let markers = markers(visibility, &module, &table, &label, &columns);
     let schemas = columns.iter().map(|column| column.schema(&module));
-    let row_view = row_view(visibility, name, &table, quote!(), &columns);
+    let declared = Declared {
+        columns: &columns,
+        runs: &[],
+    };
+    let row_view = row_view(visibility, name, &table, quote!(), &declared);
     Ok(quote! {
         #visibility struct #name;
 

@@ -33,6 +33,10 @@ impl ColumnSpan {
         self.keys() * self.words
     }
 
+    pub fn ordinal(&self, key: u32) -> u32 {
+        self.start / self.words + key
+    }
+
     pub fn starts(self, stride: usize) -> impl Iterator<Item = usize> {
         (0..self.keys() as usize).map(move |key| self.word(stride, 0, [0, key]))
     }
@@ -103,6 +107,10 @@ impl TableLayout {
         self.digest
     }
 
+    pub fn assumes(&self) -> bool {
+        self.unlisted == Unlisted::Assumed
+    }
+
     pub fn lists(&self, column: ColumnId) -> bool {
         self.spans.iter().any(|span| span.column == column)
     }
@@ -131,6 +139,18 @@ impl TableLayout {
                 panic!("{}::{} is not declared here", column.table, column.name)
             }
         }
+    }
+
+    pub fn fit(&self, column: ColumnId, words: usize) {
+        let fits = match self.unlisted {
+            Unlisted::Assumed => true,
+            Unlisted::Refused => self.span(column).words as usize == words,
+        };
+        assert!(
+            fits,
+            "{}::{} does not hold values of {words} words",
+            column.table, column.name
+        );
     }
 
     pub fn retain(&self, keep: impl Fn(ColumnId) -> bool) -> Self {

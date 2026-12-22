@@ -1,11 +1,12 @@
 use super::{
-    desks::{BrokerLabor, commission_rate},
+    desks::{BrokerLabor, commission_rate, desk_of},
     relationships::{AddressBook, Connection, knows_supplier},
     *,
 };
 use crate::{
     configuration::Configuration,
     market::{
+        eligibility::{Marketplace, Trader},
         posting::Deals,
         purses::{Budgets, Errand, Errands, spendable},
         stall::{Booth, Stall},
@@ -23,15 +24,17 @@ use bad_econ_core::{
     stream::StreamStore,
     system,
     system::{Config, Group, Res, RowId},
-    table::{Ref, Unique},
+    table::{At, Reading, Ref, Unique},
     tally::{Columns, Fill, PostEach, Sheet, Sums, Tally},
 };
 use bad_econ_world::{
+    business::{distributor, merchant},
+    columns::{INPUT_SLOTS, cost_cell},
     commerce::portfolios::portfolio_of,
-    host::{Books, Control},
+    host::Control,
     tables::{
-        Broker, BrokerRow, Brokers, Contacts, Nation, Portfolio, Portfolios, contact, ground,
-        profile,
+        Actor, ActorRow, Actors, Broker, BrokerRow, Brokerage, Brokers, Contacts, FirmView, Firms,
+        InputCosts, Inputs, Nation, Portfolio, Portfolios, contact, ground, profile,
     },
     towns::HomeTowns,
     world::World,
@@ -203,7 +206,8 @@ impl<'a> IntroductionStand<'a> {
 ))]
 fn find_strangers(
     id: RowId,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
     contacts: Contacts,
     towns: HomeTowns,
     terms: Config<EconomyParameters>,
@@ -213,8 +217,8 @@ fn find_strangers(
     let deal = deals.at(id.row);
     let buyer = deal.claim;
     let seller = deal.offer;
-    let buyer_profile = books.profiles.at(Ref::new(buyer));
-    let seller_profile = books.profiles.at(Ref::new(seller));
+    let buyer_profile = profiles.at(Ref::new(buyer));
+    let seller_profile = profiles.at(Ref::new(seller));
     let buyer_at = buyer_profile.location();
     let home = towns.of(buyer_at);
     let away = towns.of(seller_profile.location());
@@ -222,7 +226,7 @@ fn find_strangers(
         !buyer_profile.kind().is_household() && !seller_profile.kind().is_household();
     if between_firms
         && home != away
-        && !knows_supplier::<find_strangers>(&books.config, &contacts, buyer, seller, &terms.value)
+        && !knows_supplier::<find_strangers>(&config, &contacts, buyer, seller, &terms.value)
     {
         strangers.list(Want {
             owner: id.row,
@@ -243,7 +247,7 @@ fn find_strangers(
 #[system(over = Listed<Strangers>)]
 fn fund_introductions(
     id: RowId,
-    books: Books,
+    actors: Actors,
     budgets: Budgets,
     stall: Stall,
     deals: Listed<Deals>,
@@ -256,7 +260,7 @@ fn fund_introductions(
         let deals = deals.trades();
         let buyer = deals.trade(id.row).claim;
         let orders = deals.first(buyer + 1) - deals.first(buyer);
-        let cash = Ledger::new(&books.words, &books.config).value(Field::Cash, buyer);
+        let cash = actors.at(Ref::<Actor>::new(buyer)).cash();
         let cash = spendable(&stall, &budgets, buyer, cash);
         want.budget = divide(cash, orders * comptime!(CASH_SHARE));
         asked.fill(0u32, ticks(want.amount.extract(LOW_WORD), 0));
@@ -281,18 +285,12 @@ fn requested_share(errands: &Errands, errand: u32, units: u32) -> u32 {
 }
 
 #[cube]
-fn desk_fee(
-    economy: &EconomyView<'_>,
-    tables: &MarketTables,
-    portfolios: &Portfolios,
-    broker: u32,
-    good: u32,
-) -> u32 {
-    let posted = pricing::posted_price(economy, broker, good);
-    let price = select(posted > 0, posted, tables.opening_price(good - 1));
+fn desk_fee(market: &Marketplace<'_>, portfolios: &Portfolios, broker: &Trader, good: u32) -> u32 {
+    let posted = pricing::posted_price(market.profiles, broker, good);
+    let price = select(posted > 0, posted, market.tables.opening_price(good - 1));
     let rate = commission_rate(
         portfolios
-            .at(portfolio_of(economy.ledger.config, broker))
+            .at(portfolio_of(market.config, broker.row()))
             .commission_rate(),
     );
     max(price * rate / comptime!(POLICY_SCALE), 1)
@@ -301,7 +299,10 @@ fn desk_fee(
 #[system(over = Broker)]
 fn list_desks(
     desk: BrokerRow,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     tables: MarketTables,
     portfolios: Portfolios,
     errands: Errands,
@@ -310,28 +311,27 @@ fn list_desks(
     mut desks: Listing<Desks>,
 ) {
     let broker = desk.firm().row();
-    let economy = EconomyView::of(&books);
-    let labor = BrokerLabor::of(&portfolios, &economy.ledger, broker);
+    let firm = Trader::at(&actors, &firms, broker);
+    let labor = BrokerLabor::of(&config, &portfolios, &firm);
     let units = requested_share(
         &errands,
         stall.errand,
-        labor.units(&books.config, &portfolios, broker, terms.value.day),
+        labor.units(&config, &portfolios, broker, terms.value.day),
     );
-    if pricing::distributor(&economy.ledger, broker)
-        && economy
-            .ledger
-            .code::<EnterpriseState>(broker)
+    if distributor(&firm.actor)
+        && firm
+            .actor
+            .code::<EnterpriseState>()
             .is(EnterpriseState::Operating)
         && units > 0
     {
         let fee = desk_fee(
-            &economy,
-            &tables,
+            &Marketplace::new(&tables, &config, &profiles),
             &portfolios,
-            broker,
+            &firm,
             terms.value.traded_good(),
         );
-        let place = books.profiles.at(Ref::new(broker)).location();
+        let place = profiles.at(Ref::new(broker)).location();
         desks.list(Supply {
             owner: desk.id().row(),
             kind: 0u32,
@@ -388,7 +388,10 @@ impl Served {
 #[system(over = Listed<Services>, lanes = Search)]
 fn pay_brokers(
     id: RowId,
-    mut books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     mut control: Control,
     tables: MarketTables,
     brokers: Brokers,
@@ -402,7 +405,6 @@ fn pay_brokers(
     mut turnover: PostEach<Turnover, Services>,
     group: Group,
 ) {
-    let config = &books.config;
     let rows = services.capacity();
     let served = Served {
         services: services.trades(),
@@ -412,8 +414,7 @@ fn pay_brokers(
     if served.leads(id.row) {
         let good = terms.value.traded_good();
         let buyer = served.deal(id.row).claim;
-        let mut economy = EconomyView::of(&books);
-        let mut book = AddressBook::open(config, &contacts, buyer, terms.value.day, &group);
+        let mut book = AddressBook::open(&config, &contacts, buyer, terms.value.day, &group);
         let mut row = id.row;
         let mut owed = zero();
         let mut units = zero();
@@ -421,7 +422,11 @@ fn pay_brokers(
         let mut value = zero();
         while served.holds(row, rows, buyer) {
             let service = served.services.trade(row);
-            let ask = pricing::posted_price(&economy, served.deal(row).offer, good);
+            let ask = pricing::posted_price(
+                &profiles,
+                &Trader::at(&actors, &firms, served.deal(row).offer),
+                good,
+            );
             volume = plus(volume, service.amount).value;
             value = plus(value, times(service.amount, ask).value).value;
             let mut parting = !served.holds(row + 1, rows, buyer);
@@ -432,7 +437,7 @@ fn pay_brokers(
             if parting {
                 let broker = brokers.at(Ref::<Broker>::new(service.offer)).firm().row();
                 repeat = book.record(
-                    config,
+                    &config,
                     &tables,
                     &contacts,
                     &Trade {
@@ -459,18 +464,21 @@ fn pay_brokers(
             row += 1;
         }
         if speaks && !equal(owed, zero()) {
-            let cash = economy.ledger.value(Field::Cash, buyer);
+            let seat = Unique::<Actor>::assume(Ref::<Actor>::new(buyer));
+            let mut payer = actors.claim(seat);
+            let cash = payer.cash();
             if lt(cash, owed) {
                 KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS))
                     .record(&mut control.words);
             }
-            economy.ledger.set(Field::Cash, buyer, positive(cash, owed));
+            payer.set_cash(positive(cash, owed));
             charge_inputs(
-                &mut economy,
-                &mut control.words,
-                buyer,
+                &profiles,
+                &mut payer,
+                &firms.claim_of(seat).view(),
                 good,
                 u32::cast_from(native(owed) / max(native(units), 1u64)),
+                &mut control.words,
             );
         }
     }
@@ -478,44 +486,33 @@ fn pay_brokers(
 
 #[cube]
 fn charge_inputs(
-    economy: &mut EconomyView<'_>,
-    control: &mut [u32],
-    buyer: u32,
+    profiles: &Profiles<Reading>,
+    buyer: &mut ActorRow,
+    retail: &FirmView,
     good: u32,
     fee: u32,
+    control: &mut [u32],
 ) {
-    let config = economy.ledger.config;
     for slot in 0..INPUT_SLOTS {
-        if economy
-            .ledger
-            .number_at(input_good_field(config, slot), buyer)
-            == good
-        {
-            economy.ledger.increase_at(
-                control,
-                input_cost_field(config, slot),
-                buyer,
-                ticks(fee, 0),
-            );
+        if buyer.inputs(At::<Inputs>::new(slot)).extract(LOW_WORD) == good {
+            buyer.add_input_costs(At::<InputCosts>::new(slot), ticks(fee, 0));
         }
     }
-    if pricing::merchant(&economy.ledger, buyer) {
-        let field = pricing::cost_field(
-            config,
-            economy.profiles.at(Ref::new(buyer)).kind().bits(),
-            good,
-        );
-        economy
-            .ledger
-            .increase_at(control, field, buyer, ticks(fee, 0));
+    if merchant(&buyer.view()) {
+        let output = profiles.at(Ref::beside(buyer.id())).kind().bits();
+        let mut cost = cost_cell(&buyer.view(), retail, output, good);
+        let charged = plus(cost.get::<Ticks>(), ticks(fee, 0)).record(control);
+        cost.set::<Ticks>(charged);
     }
 }
 
 #[system(over = Broker)]
 fn post_desks(
     desk: BrokerRow,
-    mut books: Books,
-    mut control: Control,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
     tables: MarketTables,
     portfolios: Portfolios,
     terms: Config<EconomyParameters>,
@@ -524,18 +521,17 @@ fn post_desks(
     turnover: Sums<Turnover>,
     waiting: Columns<Waiting>,
 ) {
-    let config = &books.config;
     let slot = desk.id().row();
-    let broker = desk.firm().row();
-    let economy = EconomyView::of(&books);
+    let firm = desk_of(&desk);
+    let mut broker = actors.claim(firm);
+    let mut retail = firms.claim_of(firm);
+    let trader = Trader::new(broker.view(), retail.view());
     let fee = desk_fee(
-        &economy,
-        &tables,
+        &Marketplace::new(&tables, &config, &profiles),
         &portfolios,
-        broker,
+        &trader,
         terms.value.traded_good(),
     );
-    let mut ledger = economy.ledger;
     let units = fees.first(slot);
     let earned = ticks(fees.second(slot), 0);
     let settled = orders.first(slot);
@@ -546,26 +542,24 @@ fn post_desks(
     let requested_units = units + ceildiv(unserved_units, config.brokers);
     let requested_orders = settled + ceildiv(unserved_orders, config.brokers);
     if units > 0 {
-        let labor = BrokerLabor::of(&portfolios, &ledger, broker);
+        let labor = BrokerLabor::of(&config, &portfolios, &trader);
         let admin = labor.administration(settled) as u32;
-        let open = ledger.value(Field::RetailOpen, broker);
-        ledger.set(Field::RetailOpen, broker, positive(open, ticks(admin, 0)));
-        ledger.increase_at(
-            &mut control.words,
-            LedgerField::commercial(config, comptime!(CommercialAccount::BrokerageUnits)),
-            broker,
+        broker.set_retail_open(positive(broker.retail_open(), ticks(admin, 0)));
+        broker.add_cash(earned);
+        broker.add_business_revenue(earned);
+        retail.add_brokerage(
+            At::<Brokerage>::new(comptime!(CommercialAccount::BrokerageUnits as u32)),
             ticks(units, 0),
         );
-        ledger.increase(&mut control.words, Field::Cash, broker, earned);
-        ledger.increase(&mut control.words, Field::BusinessRevenue, broker, earned);
-        ledger.increase_at(
-            &mut control.words,
-            LedgerField::commercial(config, comptime!(CommercialAccount::Commission)),
-            broker,
+        retail.add_brokerage(
+            At::<Brokerage>::new(comptime!(CommercialAccount::Commission as u32)),
             earned,
         );
     }
-    let mut portfolio = portfolios.claim(Unique::<Portfolio>::assume(portfolio_of(config, broker)));
+    let mut portfolio = portfolios.claim(Unique::<Portfolio>::assume(portfolio_of(
+        &config,
+        firm.row(),
+    )));
     portfolio.add_settled_orders(settled);
     portfolio.add_repeat_orders(repeat);
     let traded = plus(

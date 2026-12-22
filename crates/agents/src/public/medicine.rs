@@ -1,12 +1,11 @@
 use super::{
     census::{Census, Parish, Return, survey_parish},
-    earner::Earner,
+    earner::willing_applicants,
 };
 use crate::*;
 use bad_econ_core::{
     schedule::{Gating, Schedule, Series},
     system,
-    system::RowId,
     tally::{Columns, Enter, Roll, Shares},
 };
 use bad_econ_domain::{
@@ -14,10 +13,10 @@ use bad_econ_domain::{
     shifts::Trade,
 };
 use bad_econ_world::{
-    host::{Books, Control},
+    host::Control,
     legislation::workday_limit,
     subsystem::{Hosted, Placed, Slot},
-    tables::Actor,
+    tables::{Actor, ActorRow, ActorView, Actors},
 };
 
 #[cube]
@@ -29,23 +28,23 @@ pub fn practice_day(config: &EconomyConfig, capacity: u32) -> u32 {
 }
 
 #[cube]
-pub fn care_needed(ledger: &Ledger<'_>, control: &mut [u32], household: u32) -> Ticks {
+pub fn care_needed(config: &EconomyConfig, household: &ActorView, control: &mut [u32]) -> Ticks {
     ratio(
         times32(
             CARE_MINUTES_PER_HEAD,
-            ledger.number(Field::LivingMembers, household),
+            household.living_members().extract(LOW_WORD),
         ),
-        ledger.config.statutes.setting(Statute::Healthcare),
+        config.statutes.setting(Statute::Healthcare),
         SETTING_SCALE,
     )
     .record(control)
 }
 
 #[cube]
-pub fn officers_in_post(ledger: &Ledger<'_>, household: u32, workers: u32) -> u32 {
+pub fn officers_in_post(config: &EconomyConfig, household: &ActorView, workers: u32) -> u32 {
     select(
-        ledger.config.statutes.setting(Statute::Healthcare) > 0,
-        min(ledger.number(Field::MedicalOfficers, household), workers),
+        config.statutes.setting(Statute::Healthcare) > 0,
+        min(household.medical_officers().extract(LOW_WORD), workers),
         0,
     )
 }
@@ -88,45 +87,39 @@ impl Roll for Staff {}
 
 #[system(over = Actor)]
 fn call_applicants(
-    id: RowId,
-    books: Books,
+    row: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     returns: Columns<Parish>,
     mut applicants: Enter<Applicants>,
     mut staff: Enter<Staff>,
 ) {
-    let config = &books.config;
-    let household = id.row;
-    if books.profiles.at(Ref::new(household)).kind().is_household() {
-        let ledger = Ledger::new(&books.words, config);
-        let wage = Census::of(returns).going_wage(config);
-        let willing = Earner { household }.applicants(&ledger, wage);
+    if profiles.at(Ref::beside(row.id())).kind().is_household() {
+        let wage = Census::of(returns).going_wage(&config);
+        let willing = willing_applicants(&config, &actors, &row.view(), wage);
         applicants.enter(ticks(willing, 0));
-        staff.enter(ledger.value(Field::MedicalOfficers, household));
+        staff.enter(row.medical_officers());
     }
 }
 
 #[system(over = Actor)]
 fn appoint_officers(
-    id: RowId,
-    mut books: Books,
+    mut row: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
     mut control: Control,
     returns: Columns<Parish>,
     applicants: Shares<Applicants>,
     staff: Shares<Staff>,
 ) {
-    let config = &books.config;
-    let household = id.row;
-    if books.profiles.at(Ref::new(household)).kind().is_household() {
-        let mut ledger = Ledger::new(&books.words, config);
-        let posts = Establishment::review(&Census::of(returns), config, &mut control.words);
+    let household = row.id().row();
+    if profiles.at(Ref::beside(row.id())).kind().is_household() {
+        let posts = Establishment::review(&Census::of(returns), &config, &mut control.words);
         let hired = applicants.share(household, minimum(posts.vacancies, applicants.total()));
         let dismissed = staff.share(household, minimum(posts.dismissals, staff.total()));
-        let officers = plus(ledger.value(Field::MedicalOfficers, household), hired).value;
-        ledger.set(
-            Field::MedicalOfficers,
-            household,
-            minus(officers, dismissed),
-        );
+        let officers = plus(row.medical_officers(), hired).value;
+        row.set_medical_officers(minus(officers, dismissed));
     }
 }
 

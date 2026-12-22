@@ -8,8 +8,8 @@ use bad_econ_core::table::Reading;
 use bad_econ_core::{
     schedule::Schedule,
     system,
-    system::{Group, RowId},
-    table::Ref,
+    system::Group,
+    table::{Ref, Unique},
 };
 use bad_econ_domain::{
     Economy, Scenario,
@@ -20,9 +20,14 @@ use bad_econ_domain::{
     property::{ProjectStatus, PropertyUse},
 };
 use bad_econ_world::{
-    host::{Books, Control},
+    business::{machine_shortfall, merchant},
+    host::Control,
+    stock::{consume_final, each_good, use_input},
     subsystem::{Hosted, Placed, Slot},
-    tables::{Actor, GrainFarm, GrainFarms, Nation, Profile, Region, RegionView, Regions},
+    tables::{
+        Actor, ActorRow, ActorView, Actors, GrainFarm, GrainFarms, Nation, Profile, Region,
+        RegionRow, RegionView, Regions,
+    },
 };
 
 word_codes! {
@@ -35,73 +40,94 @@ word_codes! {
 }
 
 #[system(over = Actor)]
-fn register_property(id: RowId, mut books: Books, regions: Regions) {
-    let mut economy = EconomyView::of(&books);
-    PropertySite::new(id.row).initialize(&mut economy, &regions);
+fn register_property(mut row: ActorRow, profiles: Profiles<Reading>, regions: Regions) {
+    initialize(&profiles, &regions, &mut row);
 }
 
 #[system(over = Region)]
-fn allocate_land(id: RowId, regions: Regions, mut books: Books, mut control: Control) {
-    let mut economy = EconomyView::of(&books);
-    let area = regions.at(Ref::<Region>::new(id.row));
-    allocate(&mut economy, &mut control.words, &area);
+fn allocate_land(
+    area: RegionRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    mut control: Control,
+) {
+    allocate(
+        &config,
+        &profiles,
+        &actors,
+        &area.view(),
+        &mut control.words,
+    );
 }
 
 #[system(over = Actor)]
-pub fn build_property(id: RowId, mut books: Books, mut control: Control) {
-    let mut economy = EconomyView::of(&books);
-    PropertySite::new(id.row).construct(&mut economy, &mut control.words);
+pub fn build_property(
+    mut row: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    mut control: Control,
+) {
+    construct(&config, &profiles, &mut row, &mut control.words);
 }
 
 #[system(over = Nation, lanes = Workgroup)]
 fn consolidate_farms(
-    mut books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     mut control: Control,
     farms: GrainFarms,
     land: ActorsByLand,
     group: Group,
 ) {
-    let mut economy = EconomyView::of(&books);
-    let config = &books.config;
-    let mut own = next_expanding(&economy, &farms, group.lane(), group.width());
+    let mut own = next_expanding(&config, &actors, &farms, group.lane(), group.width());
     let mut at = group.minimum(own);
     while at < farms.count() {
-        let farm = farms.at(Ref::<GrainFarm>::new(at)).actor().row();
-        let output = economy.ledger.number(Field::OutputTicks, farm);
-        let required = economy.ledger.number(Field::PendingCapacity, farm);
+        let farm = farms.at(Ref::<GrainFarm>::new(at)).actor();
+        let site = actors.at(farm);
+        let output = site.output_ticks().extract(LOW_WORD);
+        let required = site.pending_capacity().extract(LOW_WORD);
         let replacement = divide_up(
             times32(required, output * 365),
             config.home.annual_yield_per_plot,
             &mut control.words,
         );
         consolidate_farm(
-            &mut economy,
+            &config,
+            &profiles,
+            &actors,
             &land,
-            &mut control.words,
-            farm,
+            farm.row(),
             replacement.extract(LOW_WORD),
             &group,
         );
         if own == at {
-            own = next_expanding(&economy, &farms, at + group.width(), group.width());
+            own = next_expanding(&config, &actors, &farms, at + group.width(), group.width());
         }
         at = group.minimum(own);
     }
 }
 
 #[cube]
-fn expands(economy: &EconomyView<'_>, farm: u32) -> bool {
-    consolidation_status(economy, farm).is(ConsolidationState::Ready)
-        && economy.ledger.number(Field::PendingCapacity, farm) > 0
+fn expands(config: &EconomyConfig, farm: &ActorView) -> bool {
+    consolidation_status(config, farm).is(ConsolidationState::Ready)
+        && farm.pending_capacity().extract(LOW_WORD) > 0
 }
 
 #[cube]
-fn next_expanding(economy: &EconomyView<'_>, farms: &GrainFarms, from: u32, stride: u32) -> u32 {
+fn next_expanding(
+    config: &EconomyConfig,
+    actors: &Actors,
+    farms: &GrainFarms,
+    from: u32,
+    stride: u32,
+) -> u32 {
     let mut at = from;
     let mut searching = true;
     while searching && at < farms.count() {
-        let farm = farms.at(Ref::<GrainFarm>::new(at)).actor().row();
-        searching = !expands(economy, farm);
+        let farm = actors.at(farms.at(Ref::<GrainFarm>::new(at)).actor());
+        searching = !expands(config, &farm);
         at += select(searching, stride, 0u32);
     }
     min(at, farms.count())
@@ -131,19 +157,14 @@ pub fn schedule_consolidation<C: Hosted>(schedule: &mut Schedule<C>, scenario: &
 }
 
 #[cube]
-fn consolidation_status(economy: &EconomyView<'_>, farm: u32) -> Code<ConsolidationState> {
-    let config = economy.ledger.config;
-    let output = economy.ledger.number(Field::OutputTicks, farm);
-    let labor = economy.ledger.number(Field::LaborMinutes, farm);
-    let operating = economy
-        .ledger
-        .code::<EnterpriseState>(farm)
+fn consolidation_status(config: &EconomyConfig, farm: &ActorView) -> Code<ConsolidationState> {
+    let output = farm.output_ticks().extract(LOW_WORD);
+    let labor = farm.labor_minutes().extract(LOW_WORD);
+    let operating = farm
+        .code::<EnterpriseState>()
         .is(EnterpriseState::Operating);
-    let producer = economy
-        .ledger
-        .code::<EnterpriseModel>(farm)
-        .is(EnterpriseModel::Producer);
-    let completed = !PropertySite::new(farm).has_construction_project(&economy.ledger);
+    let producer = farm.code::<EnterpriseModel>().is(EnterpriseModel::Producer);
+    let completed = !project_open(farm);
     let labor_efficient =
         if comptime!(config.food.commercial_wheat == WheatHusbandry::NorfolkFourCourse)
             && config.home.seasonal()
@@ -168,14 +189,18 @@ fn consolidation_status(economy: &EconomyView<'_>, farm: u32) -> Code<Consolidat
 }
 
 #[cube]
-fn local_plots(economy: &EconomyView<'_>, household: u32) -> u64 {
-    let plots = economy.ledger.number(Field::LandPlots, household);
+fn landholder(actors: &Actors, holder: u32) -> ActorRow {
+    actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(holder)))
+}
+
+#[cube]
+fn local_plots(profiles: &Profiles<Reading>, actors: &Actors, household: u32) -> u64 {
+    let plots = actors
+        .live(Ref::<Actor>::new(household))
+        .land_plots()
+        .extract(LOW_WORD);
     u64::cast_from(select(
-        economy
-            .profiles
-            .at(Ref::new(household))
-            .kind()
-            .is_household(),
+        profiles.at(Ref::new(household)).kind().is_household(),
         plots,
         0,
     ))
@@ -223,23 +248,24 @@ fn earlier(land: &ActorsByLand, cell: u32, actor: u32) -> u32 {
 
 #[cube]
 fn nearby_plots(
-    economy: &EconomyView<'_>,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    actors: &Actors,
     land: &ActorsByLand,
     farm: u32,
     radius: u32,
     group: &Group,
 ) -> u64 {
-    let config = economy.ledger.config;
-    let neighborhood = LandNeighborhood::new(economy.profiles, config, farm, radius);
-    let farm_at = economy.profiles.at(Ref::new(farm)).location();
+    let neighborhood = LandNeighborhood::new(profiles, config, farm, radius);
+    let farm_at = profiles.at(Ref::new(farm)).location();
     let mut plots = u64::new(0);
     for index in 0..neighborhood.width * neighborhood.height {
         let cell = neighborhood.cell(index);
         for member in group.split(land.first(cell), land.past(cell)) {
             let household = land.listed(member).row();
-            let grant = local_plots(economy, household);
+            let grant = local_plots(profiles, actors, household);
             plots += select(
-                farm_at.distance(&economy.profiles.at(Ref::new(household)).location()) <= radius,
+                farm_at.distance(&profiles.at(Ref::new(household)).location()) <= radius,
                 grant,
                 u64::new(0),
             );
@@ -250,33 +276,33 @@ fn nearby_plots(
 
 #[cube]
 fn consolidate_farm(
-    economy: &mut EconomyView<'_>,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    actors: &Actors,
     land: &ActorsByLand,
-    control: &mut [u32],
     farm: u32,
     required: u32,
     group: &Group,
 ) {
-    let config = economy.ledger.config;
     if required > 0 {
         let mut low = 0;
         let mut high = min(1u32, config.search_radius);
-        let mut available = nearby_plots(&*economy, land, farm, high, group);
+        let mut available = nearby_plots(config, profiles, actors, land, farm, high, group);
         while high < config.search_radius && available < u64::cast_from(required) {
             low = high + 1;
             high = min(high * 2, config.search_radius);
-            available = nearby_plots(&*economy, land, farm, high, group);
+            available = nearby_plots(config, profiles, actors, land, farm, high, group);
         }
         while low < high {
             let radius = low + (high - low) / 2;
-            let plots = nearby_plots(&*economy, land, farm, radius, group);
+            let plots = nearby_plots(config, profiles, actors, land, farm, radius, group);
             let short = plots < u64::cast_from(required);
             low = select(short, radius + 1, low);
             high = select(short, high, radius);
         }
         let radius = low;
-        let neighborhood = LandNeighborhood::new(economy.profiles, config, farm, radius);
-        let farm_at = economy.profiles.at(Ref::new(farm)).location();
+        let neighborhood = LandNeighborhood::new(profiles, config, farm, radius);
+        let farm_at = profiles.at(Ref::new(farm)).location();
         let block = ceildiv(config.actors, group.width());
         let start = group.lane() * block;
         let end = min(start + block, config.actors);
@@ -288,8 +314,8 @@ fn consolidate_farm(
             let last = earlier(land, cell, end);
             for member in first..last {
                 let household = land.listed(member).row();
-                let plots = local_plots(&*economy, household);
-                let trip = farm_at.distance(&economy.profiles.at(Ref::new(household)).location());
+                let plots = local_plots(profiles, actors, household);
+                let trip = farm_at.distance(&profiles.at(Ref::new(household)).location());
                 closer += select(trip < radius, plots, u64::new(0));
                 boundary += select(trip == radius, plots, u64::new(0));
             }
@@ -310,9 +336,9 @@ fn consolidate_farm(
                     for member in first..last {
                         let household = land.listed(member).row();
                         plots += select(
-                            farm_at.distance(&economy.profiles.at(Ref::new(household)).location())
+                            farm_at.distance(&profiles.at(Ref::new(household)).location())
                                 == radius,
-                            local_plots(&*economy, household),
+                            local_plots(profiles, actors, household),
                             u64::new(0),
                         );
                     }
@@ -329,20 +355,16 @@ fn consolidate_farm(
             let cell = neighborhood.cell(index);
             for member in group.split(land.first(cell), land.past(cell)) {
                 let household = land.listed(member).row();
-                let plots = local_plots(&*economy, household);
-                let trip = farm_at.distance(&economy.profiles.at(Ref::new(household)).location());
+                let plots = local_plots(profiles, actors, household);
+                let trip = farm_at.distance(&profiles.at(Ref::new(household)).location());
                 let selected =
                     plots > u64::new(0) && (trip < radius || trip == radius && household <= cutoff);
                 if selected {
-                    economy.ledger.increase(
-                        control,
-                        Field::DisplacedPlots,
-                        household,
-                        ticks(u32::cast_from(plots), 0),
-                    );
-                    economy.ledger.set_number(Field::LandPlots, household, 0);
-                    economy.ledger.set_number(Field::CropWork, household, 0);
-                    PropertySite::new(household).discard_grain(&mut economy.ledger, control);
+                    let mut holder = landholder(actors, household);
+                    holder.add_displaced_plots(ticks(u32::cast_from(plots), 0));
+                    holder.set_land_plots(zero());
+                    holder.set_crop_work(zero());
+                    discard_grain(&mut holder);
                     acquired += plots;
                 }
             }
@@ -350,12 +372,8 @@ fn consolidate_farm(
         let total = group.sum64(acquired);
         group.settle();
         if group.leader() {
-            economy.ledger.increase(
-                control,
-                Field::OccupiedPlots,
-                farm,
-                ticks(u32::cast_from(total), u32::cast_from(total >> 32)),
-            );
+            landholder(actors, farm)
+                .add_occupied_plots(ticks(u32::cast_from(total), u32::cast_from(total >> 32)));
         }
         group.settle();
     }
@@ -370,405 +388,359 @@ fn contains(region: &RegionView, profiles: &Profiles<Reading>, actor: u32) -> bo
 }
 
 #[cube]
-fn allocate(economy: &mut EconomyView<'_>, control: &mut [u32], area: &RegionView) {
-    let config = economy.ledger.config;
+fn allocate(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    actors: &Actors,
+    area: &RegionView,
+    control: &mut [u32],
+) {
     let region = area.id().row();
     let capacity = ticks(area.plots(), 0);
     let mut occupied = zero();
-    for actor in 0..config.actors {
-        if economy.ledger.number(Field::PropertyRegion, actor) == region + 1 {
-            occupied =
-                plus(occupied, economy.ledger.value(Field::OccupiedPlots, actor)).record(control);
-            occupied =
-                plus(occupied, economy.ledger.value(Field::ReservedPlots, actor)).record(control);
+    for holder in 0..config.actors {
+        let site = actors.live(Ref::<Actor>::new(holder));
+        if site.property_region().extract(LOW_WORD) == region + 1 {
+            occupied = plus(occupied, site.occupied_plots()).record(control);
+            occupied = plus(occupied, site.reserved_plots()).record(control);
         }
     }
     if lt(capacity, occupied) {
         KernelFaults::new(comptime!(FaultFlags::PROPERTY_CAPACITY)).record(control);
     }
     let mut free = positive(capacity, occupied);
-    for actor in 0..config.actors {
-        if economy.ledger.number(Field::PropertyRegion, actor) == region + 1 {
-            free = PropertySite::new(actor).reserve(&mut economy.ledger, free);
+    for holder in 0..config.actors {
+        let site = actors.at(Ref::<Actor>::new(holder));
+        if site.property_region().extract(LOW_WORD) == region + 1 {
+            free = reserve(&mut landholder(actors, holder), free);
         }
     }
-    for actor in 0..config.actors {
-        if economy.profiles.at(Ref::new(actor)).kind().is_household()
-            && contains(area, economy.profiles, actor)
-        {
-            free = PropertySite::new(actor).allocate(&mut economy.ledger, control, free);
+    for holder in 0..config.actors {
+        if profiles.at(Ref::new(holder)).kind().is_household() && contains(area, profiles, holder) {
+            free = allocate_plots(&mut landholder(actors, holder), free);
         }
     }
-}
-
-#[derive(CubeType)]
-pub struct PropertySite {
-    actor: u32,
 }
 
 #[cube]
-impl PropertySite {
-    pub fn new(actor: u32) -> Self {
-        PropertySite { actor }
-    }
+fn discard_grain(site: &mut ActorRow) {
+    let grain = site.inventory(each_good(good_word(Good::Grain)));
+    use_input(site, good_word(Good::Grain), grain, grain);
+}
 
-    fn discard_grain(&self, ledger: &mut Ledger<'_>, control: &mut [u32]) {
-        let grain = ledger.value(Field::Grain, self.actor);
-        ledger.use_input(control, good_word(Good::Grain), self.actor, grain, grain);
-    }
-
-    pub fn scale_output(
-        &self,
-        ledger: &mut Ledger<'_>,
-        control: &mut [u32],
-        output: Ticks,
-    ) -> Ticks {
-        let actor = self.actor;
-        let plots = ledger.number(Field::OccupiedPlots, actor);
-        if plots > 1 {
-            let mut bonus = 0u32;
-            #[unroll]
-            for level in 1..comptime!(ProductionScale::MAX_DOUBLINGS + 1) {
-                bonus += select(
-                    plots >= 1u32 << level,
-                    comptime!(ProductionScale::BONUS_PER_DOUBLING),
-                    0u32,
-                );
-            }
-            let whole = divide(output, POLICY_SCALE);
-            let fraction = minus(output, times(whole, POLICY_SCALE).record(control));
-            let carried = ledger.number(Field::ScaleRemainder, actor);
-            let fractional = fraction.extract(LOW_WORD) * bonus + carried;
-            let extra = plus(
-                times(whole, bonus).record(control),
-                ticks(fractional / POLICY_SCALE, 0),
-            )
-            .record(control);
-            let scaled = plus(output, extra).record(control);
-            ledger.set_number(Field::ScaleRemainder, actor, fractional % POLICY_SCALE);
-            scaled
-        } else {
-            output
-        }
-    }
-
-    fn initialize(&self, economy: &mut EconomyView<'_>, regions: &Regions) {
-        let actor = self.actor;
-        let current = economy.ledger.number(Field::PropertyRegion, actor);
-        let mut selected = current;
-        for region in 0..regions.count() {
-            let area = regions.at(Ref::<Region>::new(region));
-            selected = select(
-                current == 0 && contains(&area, economy.profiles, actor),
-                region + 1,
-                selected,
+#[cube]
+pub fn scale_output(site: &mut ActorRow, output: Ticks, control: &mut [u32]) -> Ticks {
+    let plots = site.occupied_plots().extract(LOW_WORD);
+    if plots > 1 {
+        let mut bonus = 0u32;
+        #[unroll]
+        for level in 1..comptime!(ProductionScale::MAX_DOUBLINGS + 1) {
+            bonus += select(
+                plots >= 1u32 << level,
+                comptime!(ProductionScale::BONUS_PER_DOUBLING),
+                0u32,
             );
         }
-        economy
-            .ledger
-            .set_number(Field::PropertyRegion, actor, selected);
-        let usage = self.usage(&*economy);
-        economy.ledger.set_code(actor, usage);
-        let kind = economy.profiles.at(Ref::new(actor)).kind();
-        let status = economy.ledger.code::<EnterpriseState>(actor);
-        let abandoned = select(
-            kind.is_household(),
-            economy.ledger.number(Field::EstateSettled, actor) > 0,
-            status.at_least(EnterpriseState::Liquidating),
-        );
-        if abandoned && self.has_construction_project(&economy.ledger) {
-            economy.ledger.set_number(Field::RequestedPlots, actor, 0);
-            economy.ledger.set_number(Field::ReservedPlots, actor, 0);
-            economy
-                .ledger
-                .set_number(Field::ConstructionRemaining, actor, 0);
-            economy.ledger.set_number(Field::RequestedWork, actor, 0);
-            economy
-                .ledger
-                .set_number(Field::ConstructionDaysRemaining, actor, 0);
-            economy
-                .ledger
-                .set_code(actor, Code::<ProjectStatus>::of(ProjectStatus::Cancelled));
-        }
-    }
-
-    fn usage(&self, economy: &EconomyView<'_>) -> Code<PropertyUse> {
-        let actor = self.actor;
-        let kind = economy.profiles.at(Ref::new(actor)).kind();
-        let natural = comptime!(
-            Good::ALL
-                .into_iter()
-                .filter(|good| good.kind() == bad_econ_domain::GoodKind::Natural)
-                .fold(0u32, |mask, good| mask | (1 << good as u32))
-        );
-        let usage = Code::<PropertyUse>::select(
-            natural & (1u32 << kind.bits()) != 0,
-            Code::<PropertyUse>::of(PropertyUse::Farm),
-            Code::<PropertyUse>::of(PropertyUse::Factory),
-        );
-        let distributor = crate::firms::merchant(&economy.ledger, actor);
-        let usage = Code::<PropertyUse>::select(
-            distributor,
-            Code::<PropertyUse>::of(PropertyUse::Store),
-            usage,
-        );
-        Code::<PropertyUse>::select(
-            kind.is_household() || kind.produces(Good::Housing),
-            Code::<PropertyUse>::of(PropertyUse::Housing),
-            usage,
+        let whole = divide(output, POLICY_SCALE);
+        let fraction = minus(output, times(whole, POLICY_SCALE).record(control));
+        let carried = site.scale_remainder().extract(LOW_WORD);
+        let fractional = fraction.extract(LOW_WORD) * bonus + carried;
+        let extra = plus(
+            times(whole, bonus).record(control),
+            ticks(fractional / POLICY_SCALE, 0),
         )
+        .record(control);
+        let scaled = plus(output, extra).record(control);
+        site.set_scale_remainder(ticks(fractional % POLICY_SCALE, 0));
+        scaled
+    } else {
+        output
     }
+}
 
-    pub fn has_construction_project(&self, ledger: &Ledger<'_>) -> bool {
-        let status = ledger.code::<ProjectStatus>(self.actor);
-        status.is(ProjectStatus::Requested) || status.is(ProjectStatus::Building)
-    }
-
-    pub(crate) fn extend_construction(&self, economy: &mut EconomyView<'_>, plots: u32, work: u32) {
-        let actor = self.actor;
-        let days = self.construction_days(&*economy);
-        let active = self.has_construction_project(&economy.ledger);
-        let ledger = &mut economy.ledger;
-        let left = select(
-            active,
-            ledger.number(Field::ConstructionDaysRemaining, actor),
-            days,
+#[cube]
+fn initialize(profiles: &Profiles<Reading>, regions: &Regions, site: &mut ActorRow) {
+    let held = site.id().row();
+    let current = site.property_region().extract(LOW_WORD);
+    let mut selected = current;
+    for region in 0..regions.count() {
+        let area = regions.at(Ref::<Region>::new(region));
+        selected = select(
+            current == 0 && contains(&area, profiles, held),
+            region + 1,
+            selected,
         );
-        ledger.set_number(Field::ConstructionDaysRemaining, actor, left);
-        match comptime!(ledger.config.property) {
-            PropertyModel::Regional => {
-                let requested = ledger.number(Field::RequestedPlots, actor);
-                let pending = ledger.number(Field::RequestedWork, actor);
-                ledger.set_number(Field::RequestedPlots, actor, requested + plots);
-                ledger.set_number(Field::RequestedWork, actor, pending + work);
-                let status = Code::<ProjectStatus>::select(
-                    active,
-                    ledger.code::<ProjectStatus>(actor),
-                    Code::<ProjectStatus>::of(ProjectStatus::Requested),
-                );
-                ledger.set_code(actor, status);
-            }
-            PropertyModel::Implicit => {
-                let remaining = select(
-                    active,
-                    ledger.number(Field::ConstructionRemaining, actor),
-                    0,
-                );
-                ledger.set_number(Field::ConstructionRemaining, actor, remaining + work);
-                ledger.set_code(actor, Code::<ProjectStatus>::of(ProjectStatus::Building));
-            }
-        }
     }
-
-    fn construction_days(&self, economy: &EconomyView<'_>) -> u32 {
-        let usage = self.usage(economy);
-        let days = select(
-            usage.is(PropertyUse::Factory),
-            comptime!(PropertyUse::Factory.construction_days()),
-            comptime!(PropertyUse::Store.construction_days()),
-        );
-        let days = select(
-            usage.is(PropertyUse::Farm),
-            comptime!(PropertyUse::Farm.construction_days()),
-            days,
-        );
-        select(
-            usage.is(PropertyUse::Housing),
-            comptime!(PropertyUse::Housing.construction_days()),
-            days,
-        )
+    site.set_property_region(ticks(selected, 0));
+    let purpose = usage(profiles, &site.view());
+    site.set_code(purpose);
+    let kind = profiles.at(Ref::beside(site.id())).kind();
+    let status = site.code::<EnterpriseState>();
+    let abandoned = select(
+        kind.is_household(),
+        site.estate_settled().extract(LOW_WORD) > 0,
+        status.at_least(EnterpriseState::Liquidating),
+    );
+    if abandoned && project_open(&site.view()) {
+        site.set_requested_plots(zero());
+        site.set_reserved_plots(zero());
+        site.set_construction_remaining(zero());
+        site.set_requested_work(zero());
+        site.set_construction_days_remaining(zero());
+        site.set_code(Code::<ProjectStatus>::of(ProjectStatus::Cancelled));
     }
+}
 
-    pub fn authorized(&self, ledger: &Ledger<'_>, regions: &Regions, owner: u32) -> bool {
-        let config = ledger.config;
-        let mut allowed = true;
-        if comptime!(config.property == PropertyModel::Regional) {
-            let region = ledger.number(Field::PropertyRegion, self.actor);
-            allowed = false;
-            if region > 0 {
-                let landowner = regions.at(Ref::<Region>::new(region - 1)).landowner();
-                allowed = landowner.row() == owner;
-            }
-        }
-        allowed
-    }
+#[cube]
+fn usage(profiles: &Profiles<Reading>, site: &ActorView) -> Code<PropertyUse> {
+    let kind = profiles.at(Ref::beside(site.id())).kind();
+    let natural = comptime!(
+        Good::ALL
+            .into_iter()
+            .filter(|good| good.kind() == bad_econ_domain::GoodKind::Natural)
+            .fold(0u32, |mask, good| mask | (1 << good as u32))
+    );
+    let usage = Code::<PropertyUse>::select(
+        natural & (1u32 << kind.bits()) != 0,
+        Code::<PropertyUse>::of(PropertyUse::Farm),
+        Code::<PropertyUse>::of(PropertyUse::Factory),
+    );
+    let usage = Code::<PropertyUse>::select(
+        merchant(site),
+        Code::<PropertyUse>::of(PropertyUse::Store),
+        usage,
+    );
+    Code::<PropertyUse>::select(
+        kind.is_household() || kind.produces(Good::Housing),
+        Code::<PropertyUse>::of(PropertyUse::Housing),
+        usage,
+    )
+}
 
-    fn reserve(&self, ledger: &mut Ledger<'_>, available: Ticks) -> Ticks {
-        let actor = self.actor;
-        let mut free = available;
-        let requested = ledger.value(Field::RequestedPlots, actor);
-        if !equal(requested, zero()) && !lt(free, requested) {
-            free = minus(free, requested);
-            let reserved = ledger.number(Field::ReservedPlots, actor);
-            let remaining = ledger.number(Field::ConstructionRemaining, actor);
-            let work = ledger.number(Field::RequestedWork, actor);
-            ledger.set_number(
-                Field::ReservedPlots,
-                actor,
-                reserved + requested.extract(LOW_WORD),
-            );
-            ledger.set_number(Field::ConstructionRemaining, actor, remaining + work);
-            ledger.set_number(Field::RequestedPlots, actor, 0);
-            ledger.set_number(Field::RequestedWork, actor, 0);
-            ledger.set_code(actor, Code::<ProjectStatus>::of(ProjectStatus::Building));
-        }
-        free
-    }
+#[cube]
+fn project_open(site: &ActorView) -> bool {
+    let status = site.code::<ProjectStatus>();
+    status.is(ProjectStatus::Requested) || status.is(ProjectStatus::Building)
+}
 
-    fn allocate(&self, ledger: &mut Ledger<'_>, control: &mut [u32], free: Ticks) -> Ticks {
-        let actor = self.actor;
-        let plots = ledger.value(Field::LandPlots, actor);
-        let settled = ledger.number(Field::EstateSettled, actor);
-        let retained = select(!lt(free, plots) && settled == 0, plots, zero());
-        let lost = select(settled == 0, minus(plots, retained), zero());
-        ledger.set(Field::LandPlots, actor, retained);
-        ledger.increase(control, Field::DisplacedPlots, actor, lost);
-        let work = ledger.value(Field::CropWork, actor);
-        ledger.set(
-            Field::CropWork,
-            actor,
-            select(equal(retained, zero()), zero(), work),
-        );
-        if !equal(lost, zero()) {
-            self.discard_grain(ledger, control);
-        }
-        minus(free, retained)
-    }
-
-    pub fn construction_due(&self, ledger: &Ledger<'_>) -> Ticks {
-        let actor = self.actor;
-        select(
-            self.building(ledger),
-            ledger.value(Field::ConstructionRemaining, actor),
-            zero(),
-        )
-    }
-
-    fn building(&self, ledger: &Ledger<'_>) -> bool {
-        let actor = self.actor;
-        ledger
-            .code::<ProjectStatus>(actor)
-            .is(ProjectStatus::Building)
-            && ledger
-                .code::<EnterpriseState>(actor)
-                .before(EnterpriseState::Liquidating)
-    }
-
-    pub fn construct(&self, economy: &mut EconomyView<'_>, control: &mut [u32]) {
-        let actor = self.actor;
-        if economy
-            .profiles
-            .at(Ref::new(actor))
-            .kind()
-            .produces(Good::Housing)
-        {
-            landlords::maintain(&mut economy.ledger, control, actor);
-        }
-        premises::maintain(economy, control, actor);
-        self.install_machines(economy, control);
-        let stock = economy.ledger.value(Field::Construction, actor);
-        let work = if self.building(&economy.ledger) {
-            self.advance_construction(economy, control, stock)
-        } else {
-            zero()
-        };
-        let unused = minus(stock, work);
-        if !equal(unused, zero()) {
-            economy.ledger.consume_final(
-                control,
-                good_word(Good::Construction),
-                actor,
-                unused,
-                unused,
-            );
-        }
-    }
-
-    fn install_machines(&self, economy: &mut EconomyView<'_>, control: &mut [u32]) {
-        let actor = self.actor;
-        let shortfall = crate::firms::machine_shortfall(&*economy, actor);
-        let stock = economy.ledger.value(Field::Tools, actor);
-        let installed = minimum(stock, ticks(shortfall, 0));
-        if !equal(installed, zero()) {
-            economy
-                .ledger
-                .use_input(control, good_word(Good::Tools), actor, stock, installed);
-            let fitted = economy.ledger.number(Field::InstalledTools, actor);
-            economy.ledger.set_number(
-                Field::InstalledTools,
-                actor,
-                fitted + installed.extract(LOW_WORD),
-            );
-        }
-    }
-
-    fn advance_construction(
-        &self,
-        economy: &mut EconomyView<'_>,
-        control: &mut [u32],
-        stock: Ticks,
-    ) -> Ticks {
-        let actor = self.actor;
-        let equipped = crate::firms::machine_shortfall(&*economy, actor) == 0;
-        let ledger = &mut economy.ledger;
-        let remaining = ledger.value(Field::ConstructionRemaining, actor);
-        let work = minimum(stock, remaining);
-        if !equal(work, zero()) {
-            ledger.use_input(control, good_word(Good::Construction), actor, stock, work);
-            ledger.set(Field::ConstructionRemaining, actor, minus(remaining, work));
-            ledger.increase(control, Field::InstalledCapital, actor, work);
-        }
-        let days = max(ledger.number(Field::ConstructionDaysRemaining, actor), 1) - 1;
-        ledger.set_number(Field::ConstructionDaysRemaining, actor, days);
-        if days == 0 && equal(work, remaining) && equipped {
-            self.finish_construction(economy, control);
-        }
-        work
-    }
-
-    fn finish_construction(&self, economy: &mut EconomyView<'_>, control: &mut [u32]) {
-        let actor = self.actor;
-        let days = self.construction_days(&*economy);
-        let profile = economy.profiles.at(Ref::new(actor));
-        let ledger = &mut economy.ledger;
-        let plots = ledger.value(Field::OccupiedPlots, actor);
-        let built = ledger.value(Field::ReservedPlots, actor);
-        let firm = !profile.kind().is_household();
-        let workers = ledger.number(Field::WorkersPerPlot, actor);
-        let developed = plus(plots, built).record(control);
-        let target = times(developed, workers).record(control);
-        let capacity = profile.capacity();
-        let regional = comptime!(ledger.config.property == PropertyModel::Regional);
-        let expansion = select(
-            firm && regional,
-            positive(target, ticks(capacity, 0)),
-            zero(),
-        );
-        ledger.increase(control, Field::PendingCapacity, actor, expansion);
-        ledger.set(Field::OccupiedPlots, actor, developed);
-        ledger.set_number(Field::ReservedPlots, actor, 0);
-        let pending = ledger.number(Field::RequestedPlots, actor) > 0;
-        ledger.set_number(
-            Field::ConstructionDaysRemaining,
-            actor,
-            select(pending, days, 0),
-        );
-        ledger.set_code(
-            actor,
-            Code::<ProjectStatus>::select(
-                pending,
+#[cube]
+pub(crate) fn extend_construction(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    site: &mut ActorRow,
+    plots: u32,
+    work: u32,
+) {
+    let days = construction_days(profiles, &site.view());
+    let active = project_open(&site.view());
+    let left = select(
+        active,
+        site.construction_days_remaining().extract(LOW_WORD),
+        days,
+    );
+    site.set_construction_days_remaining(ticks(left, 0));
+    match comptime!(config.property) {
+        PropertyModel::Regional => {
+            let requested = site.requested_plots().extract(LOW_WORD);
+            let pending = site.requested_work().extract(LOW_WORD);
+            site.set_requested_plots(ticks(requested + plots, 0));
+            site.set_requested_work(ticks(pending + work, 0));
+            let status = Code::<ProjectStatus>::select(
+                active,
+                site.code::<ProjectStatus>(),
                 Code::<ProjectStatus>::of(ProjectStatus::Requested),
-                Code::<ProjectStatus>::of(ProjectStatus::Completed),
-            ),
-        );
-        let enterprise = ledger.code::<EnterpriseState>(actor);
-        ledger.set_code(
-            actor,
-            Code::<EnterpriseState>::select(
-                firm && enterprise.is(EnterpriseState::Forming),
-                Code::<EnterpriseState>::of(EnterpriseState::Operating),
-                enterprise,
-            ),
-        );
+            );
+            site.set_code(status);
+        }
+        PropertyModel::Implicit => {
+            let remaining = select(active, site.construction_remaining().extract(LOW_WORD), 0);
+            site.set_construction_remaining(ticks(remaining + work, 0));
+            site.set_code(Code::<ProjectStatus>::of(ProjectStatus::Building));
+        }
     }
+}
+
+#[cube]
+fn construction_days(profiles: &Profiles<Reading>, site: &ActorView) -> u32 {
+    let purpose = usage(profiles, site);
+    let days = select(
+        purpose.is(PropertyUse::Factory),
+        comptime!(PropertyUse::Factory.construction_days()),
+        comptime!(PropertyUse::Store.construction_days()),
+    );
+    let days = select(
+        purpose.is(PropertyUse::Farm),
+        comptime!(PropertyUse::Farm.construction_days()),
+        days,
+    );
+    select(
+        purpose.is(PropertyUse::Housing),
+        comptime!(PropertyUse::Housing.construction_days()),
+        days,
+    )
+}
+
+#[cube]
+pub fn authorized(config: &EconomyConfig, regions: &Regions, site: &ActorView, owner: u32) -> bool {
+    let mut allowed = true;
+    if comptime!(config.property == PropertyModel::Regional) {
+        let region = site.property_region().extract(LOW_WORD);
+        allowed = false;
+        if region > 0 {
+            let landowner = regions.at(Ref::<Region>::new(region - 1)).landowner();
+            allowed = landowner.row() == owner;
+        }
+    }
+    allowed
+}
+
+#[cube]
+fn reserve(site: &mut ActorRow, available: Ticks) -> Ticks {
+    let mut free = available;
+    let requested = site.requested_plots();
+    if !equal(requested, zero()) && !lt(free, requested) {
+        free = minus(free, requested);
+        let reserved = site.reserved_plots().extract(LOW_WORD);
+        let remaining = site.construction_remaining().extract(LOW_WORD);
+        let work = site.requested_work().extract(LOW_WORD);
+        site.set_reserved_plots(ticks(reserved + requested.extract(LOW_WORD), 0));
+        site.set_construction_remaining(ticks(remaining + work, 0));
+        site.set_requested_plots(zero());
+        site.set_requested_work(zero());
+        site.set_code(Code::<ProjectStatus>::of(ProjectStatus::Building));
+    }
+    free
+}
+
+#[cube]
+fn allocate_plots(site: &mut ActorRow, free: Ticks) -> Ticks {
+    let plots = site.land_plots();
+    let settled = site.estate_settled().extract(LOW_WORD);
+    let retained = select(!lt(free, plots) && settled == 0, plots, zero());
+    let lost = select(settled == 0, minus(plots, retained), zero());
+    site.set_land_plots(retained);
+    site.add_displaced_plots(lost);
+    let work = site.crop_work();
+    site.set_crop_work(select(equal(retained, zero()), zero(), work));
+    if !equal(lost, zero()) {
+        discard_grain(site);
+    }
+    minus(free, retained)
+}
+
+#[cube]
+pub fn construction_due(site: &ActorView) -> Ticks {
+    select(building(site), site.construction_remaining(), zero())
+}
+
+#[cube]
+fn building(site: &ActorView) -> bool {
+    site.code::<ProjectStatus>().is(ProjectStatus::Building)
+        && site
+            .code::<EnterpriseState>()
+            .before(EnterpriseState::Liquidating)
+}
+
+#[cube]
+pub fn construct(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    site: &mut ActorRow,
+    control: &mut [u32],
+) {
+    if profiles
+        .at(Ref::beside(site.id()))
+        .kind()
+        .produces(Good::Housing)
+    {
+        landlords::maintain(config, site);
+    }
+    premises::maintain(profiles, site);
+    install_machines(config, profiles, site);
+    let stock = site.inventory(each_good(good_word(Good::Construction)));
+    let work = if building(&site.view()) {
+        advance_construction(config, profiles, site, stock, control)
+    } else {
+        zero()
+    };
+    let unused = minus(stock, work);
+    if !equal(unused, zero()) {
+        consume_final(site, good_word(Good::Construction), unused, unused);
+    }
+}
+
+#[cube]
+fn install_machines(config: &EconomyConfig, profiles: &Profiles<Reading>, site: &mut ActorRow) {
+    let shortfall = machine_shortfall(config, profiles, &site.view());
+    let stock = site.inventory(each_good(good_word(Good::Tools)));
+    let installed = minimum(stock, ticks(shortfall, 0));
+    if !equal(installed, zero()) {
+        use_input(site, good_word(Good::Tools), stock, installed);
+        let fitted = site.installed_tools().extract(LOW_WORD);
+        site.set_installed_tools(ticks(fitted + installed.extract(LOW_WORD), 0));
+    }
+}
+
+#[cube]
+fn advance_construction(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    site: &mut ActorRow,
+    stock: Ticks,
+    control: &mut [u32],
+) -> Ticks {
+    let equipped = machine_shortfall(config, profiles, &site.view()) == 0;
+    let remaining = site.construction_remaining();
+    let work = minimum(stock, remaining);
+    if !equal(work, zero()) {
+        use_input(site, good_word(Good::Construction), stock, work);
+        site.set_construction_remaining(minus(remaining, work));
+        site.add_installed_capital(work);
+    }
+    let days = max(site.construction_days_remaining().extract(LOW_WORD), 1) - 1;
+    site.set_construction_days_remaining(ticks(days, 0));
+    if days == 0 && equal(work, remaining) && equipped {
+        finish_construction(config, profiles, site, control);
+    }
+    work
+}
+
+#[cube]
+fn finish_construction(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    site: &mut ActorRow,
+    control: &mut [u32],
+) {
+    let days = construction_days(profiles, &site.view());
+    let profile = profiles.at(Ref::beside(site.id()));
+    let plots = site.occupied_plots();
+    let built = site.reserved_plots();
+    let firm = !profile.kind().is_household();
+    let workers = site.workers_per_plot().extract(LOW_WORD);
+    let developed = plus(plots, built).record(control);
+    let target = times(developed, workers).record(control);
+    let capacity = profile.capacity();
+    let regional = comptime!(config.property == PropertyModel::Regional);
+    let expansion = select(
+        firm && regional,
+        positive(target, ticks(capacity, 0)),
+        zero(),
+    );
+    site.add_pending_capacity(expansion);
+    site.set_occupied_plots(developed);
+    site.set_reserved_plots(zero());
+    let pending = site.requested_plots().extract(LOW_WORD) > 0;
+    site.set_construction_days_remaining(ticks(select(pending, days, 0), 0));
+    site.set_code(Code::<ProjectStatus>::select(
+        pending,
+        Code::<ProjectStatus>::of(ProjectStatus::Requested),
+        Code::<ProjectStatus>::of(ProjectStatus::Completed),
+    ));
+    let enterprise = site.code::<EnterpriseState>();
+    site.set_code(Code::<EnterpriseState>::select(
+        firm && enterprise.is(EnterpriseState::Forming),
+        Code::<EnterpriseState>::of(EnterpriseState::Operating),
+        enterprise,
+    ));
 }

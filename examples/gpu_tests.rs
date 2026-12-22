@@ -75,7 +75,7 @@ impl Outcome {
     fn parse(line: &str, elapsed: Duration) -> Option<Self> {
         let (name, status) = line.strip_prefix("test ")?.rsplit_once(" ... ")?;
         Some(Self {
-            name: name.to_owned(),
+            name: name.trim_end_matches(" - should panic").to_owned(),
             status: Status::parse(status)?,
             seconds: elapsed.as_secs_f64(),
         })

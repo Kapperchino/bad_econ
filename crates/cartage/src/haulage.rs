@@ -1,6 +1,6 @@
 use crate::road::{
     affordable, charge, deposit, eaten, fed_minutes, freight_load, haul_capacity, haul_minutes,
-    kilogram_rate, load_day_value, waiting_field, worth,
+    kilogram_rate, load_day_value, worth,
 };
 use anyhow::Result;
 use bad_econ_compute::gpu::random::mix;
@@ -12,16 +12,19 @@ use bad_econ_core::{
     parameters,
     stream::StreamStore,
     system,
-    system::{Clock, RowId},
-    table::Ref,
+    system::Clock,
+    table::{At, Reading, Ref},
     tally::{Columns, Fill, PostEach, Sheet, Sums, Tally},
 };
 use bad_econ_domain::arithmetic::PRICE_LIMIT;
 use bad_econ_world::{
-    host::{Books, Control},
+    host::Control,
     policy::COMMUTE_LEGS,
     service::{Service, going_price},
-    tables::{Actor, Carter, CarterRow, Carters},
+    stock::{each_good, use_input},
+    tables::{
+        Actor, ActorRow, ActorView, Actors, Carter, CarterRow, Carters, FirmView, Firms, RingSlot,
+    },
     towns::HomeTowns,
     world::World,
     *,
@@ -122,8 +125,10 @@ fn turn(actor: u32, seed: u32, day: u32) -> u32 {
 
 #[system(over = Actor)]
 fn list_loads(
-    client: RowId,
-    books: Books,
+    client: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    firms: Firms,
     mut control: Control,
     tables: MarketTables,
     rings: RingGoods,
@@ -133,16 +138,23 @@ fn list_loads(
     mut loads: Listing<Loads>,
     mut needed: Fill<Needed>,
 ) {
-    let client = client.row;
-    let economy = EconomyView::of(&books);
-    let consignment = Consignment::waiting(&tables, &rings, &economy, &mut control.words, client);
+    let row = client.id().row();
+    let consignment = Consignment::waiting(
+        &tables,
+        &rings,
+        &config,
+        &profiles,
+        &client.view(),
+        &firms.beside(&client).view(),
+        &mut control.words,
+    );
     if consignment.minutes > 0 {
-        let place = books.profiles.at(Ref::new(client)).location();
+        let place = profiles.at(Ref::beside(client.id())).location();
         loads.list(Want {
-            owner: client,
+            owner: row,
             home: towns.of(place),
             node: 0u32,
-            rank: consignment.rank(turn(client, terms.seed, clock.day())),
+            rank: consignment.rank(turn(row, terms.seed, clock.day())),
             access: 1u32,
             limit: consignment.bid,
             rate: 0u32,
@@ -151,7 +163,7 @@ fn list_loads(
             amount: ticks(consignment.minutes, 0),
             budget: ticks(0u32, comptime!(HIGHEST_FEE)),
         });
-        if consignment.bid >= going_price(&books.config, comptime!(Service::Haulage)) {
+        if consignment.bid >= going_price(&config, comptime!(Service::Haulage)) {
             needed.fill(0u32, ticks(consignment.minutes, 0));
         }
     }
@@ -168,32 +180,28 @@ impl Consignment {
     fn waiting(
         tables: &MarketTables,
         rings: &RingGoods,
-        economy: &EconomyView<'_>,
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        client: &ActorView,
+        retail: &FirmView,
         control: &mut [u32],
-        client: u32,
     ) -> Consignment {
-        let config = economy.ledger.config;
-        let funds = plus(
-            economy.ledger.value(Field::DeliveryEscrow, client),
-            economy.ledger.value(Field::Cash, client),
-        )
-        .record(control);
-        let waiting = economy.ledger.value(Field::RoadFreight, client);
+        let funds = plus(client.delivery_escrow(), client.cash()).record(control);
+        let waiting = client.road_freight();
         let mut effort = zero();
         let mut value = zero();
         if !equal(waiting, zero()) {
-            let candidates = rings.of(client);
+            let candidates = rings.of(client.id().row());
             for days in 1..config.ring {
                 let mut goods = candidates;
                 while goods != 0 {
                     let good = goods.trailing_zeros() + 1;
-                    let units = economy
-                        .ledger
-                        .value_at(waiting_field(config, good, days), client);
+                    let units = client.awaiting_cartage(each_good(good), At::<RingSlot>::new(days));
                     let unit_days = times(units, days).record(control);
                     effort = plus(effort, freight_load(config, good, unit_days, control))
                         .record(control);
-                    let worth = times(units, worth(tables, economy, client, good)).record(control);
+                    let worth =
+                        times(units, worth(tables, profiles, client, retail, good)).record(control);
                     value = plus(value, worth).record(control);
                     goods &= goods - 1;
                 }
@@ -214,41 +222,38 @@ impl Consignment {
 }
 
 #[cube]
-fn crew_minutes(ledger: &Ledger<'_>, firm: u32) -> u32 {
-    ledger.number(Field::CrewMinutes, firm)
-}
-
-#[cube]
-fn spare_minutes(ledger: &Ledger<'_>, household: u32) -> u32 {
+fn spare_minutes(household: &ActorView) -> u32 {
     select(
-        ledger.number(Field::Worker, household) == NO_ACTOR,
+        household.worker().extract(LOW_WORD) == NO_ACTOR,
         0u32,
-        ledger.number(Field::Time, household),
+        household.time().extract(LOW_WORD),
     )
 }
 
 #[cube]
-fn free_minutes(ledger: &Ledger<'_>, driver: u32, crewed: bool) -> u32 {
+fn free_minutes(driver: &ActorView, crewed: bool) -> u32 {
     select(
         crewed,
-        crew_minutes(ledger, driver),
-        spare_minutes(ledger, driver),
+        driver.crew_minutes().extract(LOW_WORD),
+        spare_minutes(driver),
     )
 }
 
 #[cube]
-fn carter_price(ledger: &Ledger<'_>, driver: u32, crewed: bool) -> u32 {
+fn carter_price(config: &EconomyConfig, driver: &ActorView, crewed: bool) -> u32 {
     select(
         crewed,
-        ledger.number(Field::Price, driver),
-        going_price(ledger.config, comptime!(Service::Haulage)),
+        driver.price().extract(LOW_WORD),
+        going_price(config, comptime!(Service::Haulage)),
     )
 }
 
 #[system(over = Carter)]
 fn list_carts(
     carter: CarterRow,
-    books: Books,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     towns: HomeTowns,
     terms: HaulTerms,
     clock: Clock,
@@ -256,22 +261,18 @@ fn list_carts(
     mut neighbours: Listing<Neighbours>,
 ) {
     let row = carter.id().row();
-    let driver = carter.actor().row();
-    let ledger = Ledger::new(&books.words, &books.config);
+    let driver = actors.at(carter.actor().target());
     let crewed = row < terms.firms;
-    let minutes = min(
-        free_minutes(&ledger, driver, crewed),
-        fed_minutes(&ledger, driver),
-    );
+    let minutes = min(free_minutes(&driver, crewed), fed_minutes(&config, &driver));
     if minutes > 0 {
-        let place = books.profiles.at(Ref::new(driver)).location();
+        let place = profiles.at(Ref::beside(driver.id())).location();
         let cart = Supply {
             owner: row,
             kind: 0u32,
             home: towns.of(place),
             node: 0u32,
-            rank: turn(driver, terms.seed, clock.day()),
-            price: carter_price(&ledger, driver, crewed),
+            rank: turn(driver.id().row(), terms.seed, clock.day()),
+            price: carter_price(&config, &driver, crewed),
             x: place.x,
             y: place.y,
             amount: ticks(minutes, 0),
@@ -286,8 +287,10 @@ fn list_carts(
 
 #[system(over = Actor)]
 fn load_carts(
-    client: RowId,
-    mut books: Books,
+    mut client: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
     mut control: Control,
     rings: RingGoods,
     carters: Carters,
@@ -297,24 +300,24 @@ fn load_carts(
     mut fares: PostEach<Fares, Trades>,
     mut crewed: Fill<Crewed>,
 ) {
-    let client = client.row;
+    let row = client.id().row();
     let trades = trades.trades();
     let haul = Haul {
-        client,
-        goods: rings.of(client),
+        goods: rings.of(row),
         firms: terms.firms,
         day: clock.day(),
-        first: trades.first(client),
-        last: trades.first(client + 1),
+        first: trades.first(row),
+        last: trades.first(row + 1),
     };
     if haul.first < haul.last {
-        let mut economy = EconomyView::of(&books);
+        let drivers = Drivers::new(&actors, &carters, &profiles);
         let minutes = haul.carry(
-            &mut economy,
-            &mut control.words,
-            &carters,
+            &config,
+            &mut client,
+            &drivers,
             &trades,
             &mut fares,
+            &mut control.words,
         );
         crewed.fill(0u32, ticks(minutes, 0));
     }
@@ -322,12 +325,39 @@ fn load_carts(
 
 #[derive(CubeType)]
 struct Haul {
-    client: u32,
     goods: u32,
     firms: u32,
     day: u32,
     first: u32,
     last: u32,
+}
+
+#[derive(CubeType)]
+struct Drivers<'a> {
+    actors: &'a Actors,
+    carters: &'a Carters,
+    profiles: &'a Profiles<Reading>,
+}
+
+#[cube]
+impl<'a> Drivers<'a> {
+    fn new(actors: &'a Actors, carters: &'a Carters, profiles: &'a Profiles<Reading>) -> Self {
+        Drivers::<'a> {
+            actors,
+            carters,
+            profiles,
+        }
+    }
+
+    fn of(&self, offer: u32) -> ActorView {
+        self.actors
+            .at(self.carters.at(Ref::<Carter>::new(offer)).actor().target())
+    }
+
+    fn trip(&self, driver: &ActorView, client: &ActorView) -> u32 {
+        let driver_at = self.profiles.at(Ref::beside(driver.id())).location();
+        driver_at.distance(&self.profiles.at(Ref::beside(client.id())).location())
+    }
 }
 
 #[derive(CubeType)]
@@ -339,12 +369,12 @@ struct FreightPurse {
 
 #[cube]
 impl FreightPurse {
-    fn load(ledger: &Ledger<'_>, control: &mut [u32], client: u32) -> FreightPurse {
-        let escrow = ledger.value(Field::DeliveryEscrow, client);
+    fn load(client: &ActorView, control: &mut [u32]) -> FreightPurse {
+        let escrow = client.delivery_escrow();
         FreightPurse {
-            cash: ledger.value(Field::Cash, client),
+            cash: client.cash(),
             escrow,
-            obligation: plus(escrow, ledger.value(Field::CartagePayable, client)).record(control),
+            obligation: plus(escrow, client.cartage_payable()).record(control),
         }
     }
 
@@ -362,14 +392,10 @@ impl FreightPurse {
         self.cash = plus(self.cash, released).record(control);
     }
 
-    fn store(&self, ledger: &mut Ledger<'_>, client: u32) {
-        ledger.set(Field::Cash, client, self.cash);
-        ledger.set(Field::DeliveryEscrow, client, self.escrow);
-        ledger.set(
-            Field::CartagePayable,
-            client,
-            minus(self.obligation, self.escrow),
-        );
+    fn store(&self, client: &mut ActorRow) {
+        client.set_cash(self.cash);
+        client.set_delivery_escrow(self.escrow);
+        client.set_cartage_payable(minus(self.obligation, self.escrow));
     }
 }
 
@@ -377,22 +403,21 @@ impl FreightPurse {
 impl Haul {
     fn carry(
         &self,
-        economy: &mut EconomyView<'_>,
-        control: &mut [u32],
-        carters: &Carters,
+        config: &EconomyConfig,
+        client: &mut ActorRow,
+        drivers: &Drivers<'_>,
         trades: &TradeRows,
         fares: &mut PostEach<Fares, Trades>,
+        control: &mut [u32],
     ) -> u32 {
-        let config = economy.ledger.config;
-        let client = self.client;
-        let mut purse = FreightPurse::load(&economy.ledger, control, client);
-        let mut waiting = economy.ledger.value(Field::RoadFreight, client);
+        let mut purse = FreightPurse::load(&client.view(), control);
+        let mut waiting = client.road_freight();
         let mut crewed_minutes = 0u32;
         for row in self.first..self.last {
             let trade = trades.trade(row);
             let crewed = trade.offer < self.firms;
-            let driver = carters.at(Ref::<Carter>::new(trade.offer)).actor().row();
-            let price = carter_price(&economy.ledger, driver, crewed);
+            let driver = drivers.of(trade.offer);
+            let price = carter_price(config, &driver, crewed);
             let offered = trade.amount.extract(LOW_WORD);
             let mut minutes = offered;
             let mut income = zero();
@@ -400,8 +425,9 @@ impl Haul {
                 let mut goods = self.goods;
                 while goods != 0 && minutes > 0 {
                     let good = goods.trailing_zeros() + 1;
-                    let field = waiting_field(config, good, days);
-                    let order = economy.ledger.value_at(field, client);
+                    let good_at = each_good(good);
+                    let waited = At::<RingSlot>::new(days);
+                    let order = client.awaiting_cartage(good_at, waited);
                     if !equal(order, zero()) {
                         let load = minimum(
                             order,
@@ -418,13 +444,9 @@ impl Haul {
                             ),
                         );
                         let fee = charge(config, good, load, days, price, control);
-                        let slot = LedgerField::shipment(
-                            config,
-                            good - 1,
-                            (self.day + days) % config.ring,
-                        );
-                        economy.ledger.increase_at(control, slot, client, load);
-                        economy.ledger.set_at(field, client, minus(order, load));
+                        let slot = At::<RingSlot>::new((self.day + days) % config.ring);
+                        client.add_shipments(good_at, slot, load);
+                        client.set_awaiting_cartage(good_at, waited, minus(order, load));
                         waiting = minus(waiting, load);
                         let carried =
                             freight_load(config, good, times(load, days).record(control), control);
@@ -438,8 +460,7 @@ impl Haul {
                 }
             }
             let worked = offered - minutes;
-            let driver_at = economy.profiles.at(Ref::new(driver)).location();
-            let trip = driver_at.distance(&economy.profiles.at(Ref::new(client)).location());
+            let trip = drivers.trip(&driver, &client.view());
             let travel = ceildiv(trip, config.commute_speed) * comptime!(COMMUTE_LEGS);
             fares.post(
                 row,
@@ -449,8 +470,8 @@ impl Haul {
             );
             crewed_minutes += select(crewed, worked, 0u32);
         }
-        purse.store(&mut economy.ledger, client);
-        economy.ledger.set(Field::RoadFreight, client, waiting);
+        purse.store(client);
+        client.set_road_freight(waiting);
         crewed_minutes
     }
 }
@@ -458,51 +479,40 @@ impl Haul {
 #[system(over = Carter)]
 fn pay_carters(
     carter: CarterRow,
-    mut books: Books,
-    mut control: Control,
+    config: EconomyConfig,
+    actors: Actors,
     terms: HaulTerms,
     fares: Sums<Fares>,
     crewed_minutes: Columns<Crewed>,
     needed: Columns<Needed>,
 ) {
     let row = carter.id().row();
-    let driver = carter.actor().row();
+    let mut driver = actors.claim(carter.actor());
     let crewed = row < terms.firms;
-    let mut ledger = Ledger::new(&books.words, &books.config);
-    let free = free_minutes(&ledger, driver, crewed);
-    let offered = min(free, fed_minutes(&ledger, driver));
+    let free = free_minutes(&driver.view(), crewed);
+    let offered = min(free, fed_minutes(&config, &driver.view()));
     let worked = min(fares.first(row), free);
     let income = ticks(fares.second(row), 0);
     if worked > 0 {
         let fodder = good_word(Good::Fodder);
-        let stock = ledger.good_value(GoodAccount::Inventory, fodder, driver);
-        let fed = eaten(&ledger, driver, worked);
-        ledger.use_input(&mut control.words, fodder, driver, stock, fed);
+        let stock = driver.inventory(each_good(fodder));
+        let fed = eaten(&config, &driver.view(), worked);
+        use_input(&mut driver, fodder, stock, fed);
     }
     if crewed {
         let carried = crewed_minutes.total(0u32).extract(LOW_WORD);
         let stranded = needed.total(0u32).extract(LOW_WORD) - carried;
-        ledger.set_number(Field::CrewMinutes, driver, free - worked);
-        ledger.increase(
-            &mut control.words,
-            Field::Unfilled,
-            driver,
-            select(
-                worked >= offered,
-                CheckedTicks::ceiling_ratio(ticks(stranded, 0), worked, max(carried, 1)).value,
-                zero(),
-            ),
-        );
+        driver.set_crew_minutes(ticks(free - worked, 0));
+        driver.add_unfilled(select(
+            worked >= offered,
+            CheckedTicks::ceiling_ratio(ticks(stranded, 0), worked, max(carried, 1)).value,
+            zero(),
+        ));
     } else {
-        let time = ledger.number(Field::Time, driver);
-        ledger.set_number(Field::Time, driver, time - worked);
+        let time = driver.time().extract(LOW_WORD);
+        driver.set_time(ticks(time - worked, 0));
     }
-    ledger.increase(
-        &mut control.words,
-        Field::CartageMinutes,
-        driver,
-        ticks(worked, 0),
-    );
-    ledger.increase(&mut control.words, Field::Cash, driver, income);
-    ledger.set(Field::CartageIncome, driver, income);
+    driver.add_cartage_minutes(ticks(worked, 0));
+    driver.add_cash(income);
+    driver.set_cartage_income(income);
 }
