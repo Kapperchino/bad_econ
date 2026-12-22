@@ -35,7 +35,10 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
 
         const _: () = {
             use ::bad_econ_core::{
-                state::{State, StateExpand, States, put_word, state_code, state_index, take_word},
+                state::{
+                    State, StateExpand, States, put_word, state_code, state_index, state_vacant,
+                    take_word,
+                },
                 stream::{Words, WordsExpand},
                 table::{Column, ColumnLoad, Domain, Measure},
             };
@@ -116,6 +119,10 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
                     unexpanded!()
                 }
 
+                fn vacant(_: &Self) -> bool {
+                    unexpanded!()
+                }
+
                 fn __expand_load(
                     scope: &Scope,
                     words: &WordsExpand,
@@ -136,6 +143,10 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
                 ) {
                     let word = state_index::expand(scope, value.discriminant);
                     put_word::expand(scope, words, at, word);
+                }
+
+                fn __expand_vacant(scope: &Scope, value: &#expanded) -> NativeExpand<bool> {
+                    state_vacant::expand(scope, value.discriminant)
                 }
             }
 

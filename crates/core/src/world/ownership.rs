@@ -19,7 +19,6 @@ use bad_econ_compute::{
     Device,
     capabilities::{PlaneOps, Platform},
     gpu::{profiling::Metering, tensor::same_buffer},
-    parallel::columns::WordPatch,
     storage::{
         layout::decode,
         tiles::Words,
@@ -240,7 +239,7 @@ fn letters(device: &Device, savers: &[u32]) -> TableStore {
     })
 }
 
-fn bank(device: &Device) -> World {
+fn bank(device: &Device) -> Result<World> {
     let mut world = World::holding(device, []);
     let extents = Extents::default();
     world.keep(Store::laid(
@@ -257,14 +256,14 @@ fn bank(device: &Device) -> World {
         savers.set_purse(row, opening.savers[row].purse);
         savers.set_office(row, opening.savers[row].office);
     });
-    world.save();
-    world
+    world.save()?;
+    Ok(world)
 }
 
 #[test]
 fn tables_in_one_buffer_run_save_and_rewind_together_on_gpu() -> Result<()> {
     let device = device(64)?;
-    let mut world = bank(&device);
+    let mut world = bank(&device)?;
     let mut books = Books::opening();
     assert!(same_buffer(
         &world.table(Saver::NAME).buffer,
@@ -277,7 +276,7 @@ fn tables_in_one_buffer_run_save_and_rewind_together_on_gpu() -> Result<()> {
     world.play().run(visit_office).run(count_deposits);
     books.visit(terms);
     books.count_deposits();
-    world.save();
+    world.save()?;
     assert!(Books::read(&world, Version::Audited)? == books);
     world
         .play()
@@ -286,7 +285,7 @@ fn tables_in_one_buffer_run_save_and_rewind_together_on_gpu() -> Result<()> {
         .run(break_bank);
     assert!(world.check().is_err());
     assert!(Books::read(&world, Version::Audited)? == books);
-    world.rewind();
+    world.rewind()?;
     world.check()?;
     assert!(Books::read(&world, Version::Live)? == books);
     Ok(())
@@ -295,25 +294,25 @@ fn tables_in_one_buffer_run_save_and_rewind_together_on_gpu() -> Result<()> {
 #[test]
 fn clears_overwrites_and_supplies_rewind_with_the_world_on_gpu() -> Result<()> {
     let device = device(64)?;
-    let mut world = bank(&device);
+    let mut world = bank(&device)?;
     let mut books = Books::opening();
     let terms = Terms { gift: 9, every: 3 };
     world.tune(terms);
     world.play().run(visit_office).run(count_deposits);
     books.visit(terms);
     books.count_deposits();
-    world.save();
+    world.save()?;
     let stored = device.read(&world.table(Saver::NAME).buffer)?;
     world.clear::<Office>();
-    world.save();
+    world.save()?;
     let cleared = Books::read(&world, Version::Audited)?;
     assert!(cleared.offices == vec![OfficeCells::default(); OFFICES]);
     assert!(cleared.savers == books.savers);
     world.overwrite::<Saver>(&stored);
-    world.save();
+    world.save()?;
     assert!(Books::read(&world, Version::Audited)? == books);
     world.tune(Terms { gift: 1, every: 1 });
-    world.rewind();
+    world.rewind()?;
     world.play().run(visit_office);
     books.visit(terms);
     assert!(Books::read(&world, Version::Live)? == books);
@@ -329,39 +328,37 @@ fn launches(device: &Device, label: &str) -> u64 {
 #[test]
 fn a_save_looks_only_at_what_was_written_since_the_last_on_gpu() -> Result<()> {
     let device = device(64)?;
-    let mut world = bank(&device);
+    let mut world = bank(&device)?;
     world.grow([Growth::to::<Saver>(40_000)]);
-    world.save();
+    world.save()?;
     world.tune(Terms { gift: 1, every: 1 });
-    let mut saving = |rules: fn(&World)| {
-        rules(&world);
+    let mut saving = |rules: fn(&mut World) -> Result<()>| {
+        rules(&mut world)?;
         device.meter.start(Metering::Launches);
-        world.save();
+        world.save()?;
         let groups = launches(&device, "save_changed_blocks") + launches(&device, "copy_words");
         device.meter.start(Metering::Off);
-        groups
+        Ok::<_, anyhow::Error>(groups)
     };
-    assert_eq!(saving(|_| ()), 0);
+    assert_eq!(saving(|_| Ok(()))?, 0);
     let visited = saving(|world| {
         world.play().run(visit_office);
-    });
+        Ok(())
+    })?;
     let filled = saving(|world| {
         world.play().run(fill_tray);
-    });
+        Ok(())
+    })?;
     assert!(
         0 < visited && 2 * visited < filled,
         "{visited} and {filled}"
     );
-    assert_eq!(saving(|_| ()), 0);
+    assert_eq!(saving(|_| Ok(()))?, 0);
     let amended = saving(|world| {
-        let savers = world.table(Saver::NAME);
-        let purse = savers.layout.span(saver::purse::ID);
-        let at = savers.base + purse.word(savers.stride, 5, [0, 0]);
-        world.amend::<Saver>(&[WordPatch {
-            at: at as u32,
-            value: 3,
-        }]);
-    });
+        let purse = world.excerpt(Saver::NAME, vec![5], |column| column == saver::purse::ID);
+        let patches = purse.written(&[3]).collect::<Vec<_>>();
+        world.amend(&patches)
+    })?;
     assert!(0 < amended && amended < visited, "{amended} and {visited}");
     Ok(())
 }
@@ -369,7 +366,7 @@ fn a_save_looks_only_at_what_was_written_since_the_last_on_gpu() -> Result<()> {
 #[test]
 fn kept_tables_join_change_and_leave_while_a_world_runs_on_gpu() -> Result<()> {
     let device = device(64)?;
-    let mut world = bank(&device);
+    let mut world = bank(&device)?;
     let clerks = |rows: u32| {
         TableStore::filled::<Clerk, ClerkMirror, _>(&device, 0..rows, |clerks, row, office| {
             clerks.set_office(row, office + 10);
@@ -384,14 +381,14 @@ fn kept_tables_join_change_and_leave_while_a_world_runs_on_gpu() -> Result<()> {
     };
     world.keep(clerks(3));
     assert!(offices(&world, Version::Audited).is_err());
-    world.rewind();
+    world.rewind()?;
     assert!(!world.tables.contains_key(Clerk::NAME));
     world.keep(clerks(3));
-    world.save();
+    world.save()?;
     world.keep(clerks(400));
     assert_eq!(offices(&world, Version::Live)?.len(), 400);
     assert_eq!(offices(&world, Version::Audited)?, [10, 11, 12]);
-    world.rewind();
+    world.rewind()?;
     assert_eq!(offices(&world, Version::Live)?, [10, 11, 12]);
     world.adopt([TableStore::numbered::<Crowd>(&device, 4)]);
     assert!(world.read_columns(Version::Audited, &[]).is_ok());
@@ -402,7 +399,7 @@ fn kept_tables_join_change_and_leave_while_a_world_runs_on_gpu() -> Result<()> {
         [Plot::of::<Saver>(&Extents::default(), 5)],
     ));
     assert!(!world.tables.contains_key(Office::NAME));
-    world.rewind();
+    world.rewind()?;
     assert!(Books::read(&world, Version::Live)? == Books::opening());
     Ok(())
 }
@@ -416,7 +413,7 @@ impl TableName for Crowd {
 #[test]
 fn stores_grow_in_their_spare_room_or_move_to_a_wider_buffer_on_gpu() -> Result<()> {
     let device = device(64)?;
-    let mut world = bank(&device);
+    let mut world = bank(&device)?;
     let mut books = Books::opening();
     world.play().run(count_deposits);
     books.count_deposits();
@@ -447,12 +444,12 @@ fn stores_grow_in_their_spare_room_or_move_to_a_wider_buffer_on_gpu() -> Result<
     world.play().run(count_deposits);
     books.count_deposits();
     assert!(Books::read(&world, Version::Live)? == books);
-    world.save();
+    world.save()?;
     assert!(Books::read(&world, Version::Audited)? == books);
     let kept = world.table(Saver::NAME).buffer.clone();
     world.grow([Growth::to::<Saver>(4000)]);
     world.play().run(break_bank);
-    world.rewind();
+    world.rewind()?;
     assert!(same_buffer(&kept, &world.table(Saver::NAME).buffer));
     assert!(Books::read(&world, Version::Live)? == books);
     Ok(())
@@ -461,7 +458,7 @@ fn stores_grow_in_their_spare_room_or_move_to_a_wider_buffer_on_gpu() -> Result<
 #[test]
 fn chosen_columns_are_read_without_the_others_on_gpu() -> Result<()> {
     let device = device(64)?.metered();
-    let mut world = bank(&device);
+    let mut world = bank(&device)?;
     world.tune(Terms { gift: 2, every: 2 });
     world.play().run(visit_office);
     let before = device.readbacks.bytes();
@@ -483,7 +480,7 @@ fn chosen_columns_are_read_without_the_others_on_gpu() -> Result<()> {
 #[test]
 fn rules_look_at_the_audited_day_beside_the_live_one_on_gpu() -> Result<()> {
     let device = device(64)?;
-    let mut world = bank(&device);
+    let mut world = bank(&device)?;
     world.tune(Terms { gift: 6, every: 1 });
     world.play().run(visit_office);
     let mut books = Books::opening();
@@ -506,7 +503,7 @@ fn rules_look_at_the_audited_day_beside_the_live_one_on_gpu() -> Result<()> {
 #[test]
 fn a_save_believes_the_footprint_it_was_given_on_gpu() -> Result<()> {
     let device = device(64)?;
-    let mut world = bank(&device);
+    let mut world = bank(&device)?;
     let mut books = Books::opening();
     world.follow::<Trays>();
     world.play().run(trace_trays);
@@ -516,13 +513,13 @@ fn a_save_believes_the_footprint_it_was_given_on_gpu() -> Result<()> {
         books.fill_trays(terms);
         world.retrace::<Trays>();
         world.play().run(trace_trays);
-        world.save();
+        world.save()?;
         assert!(Books::read(&world, Version::Audited)? == books);
     }
     let terms = Terms { gift: 8, every: 1 };
     world.play().tune(terms).run(fill_tray);
     world.retrace::<Trays>();
-    world.save();
+    world.save()?;
     let audited = Books::read(&world, Version::Audited)?;
     books.fill_trays(terms);
     match device.capabilities.plane_ops {
@@ -530,7 +527,7 @@ fn a_save_believes_the_footprint_it_was_given_on_gpu() -> Result<()> {
         PlaneOps::Unsupported => assert!(audited == books),
     }
     world.play().tune(terms).run(fill_tray);
-    world.save();
+    world.save()?;
     assert!(Books::read(&world, Version::Audited)? == books);
     Ok(())
 }
@@ -595,7 +592,7 @@ fn noticed(device: &Device, world: &mut World, posted: u32) {
 #[test]
 fn what_a_world_supplies_reaches_every_launch_and_yields_to_a_play_on_gpu() -> Result<()> {
     let device = device(64)?;
-    let mut world = bank(&device);
+    let mut world = bank(&device)?;
     noticed(&device, &mut world, 5);
     world
         .supply::<Rate>(|| RateLaunch { percent: 10 })
@@ -648,7 +645,7 @@ fn what_a_world_supplies_reaches_every_launch_and_yields_to_a_play_on_gpu() -> R
 #[test]
 fn a_store_is_read_whole_as_it_lies_on_gpu() -> Result<()> {
     let device = device(64)?;
-    let mut world = bank(&device);
+    let mut world = bank(&device)?;
     let whole = |world: &World, version| -> Result<Vec<u32>> {
         let mut read =
             world.read_columns(version, &columns([Saver::schema(), Office::schema()]))?;
@@ -719,14 +716,16 @@ impl Village {
                 schedule.run_phase("evening", self)
             })
             .and_then(|()| self.world.check());
-        match &outcome {
+        match outcome {
             Ok(()) => {
                 self.world.moment.day += 1;
-                self.world.save();
+                self.world.save()
             }
-            Err(_) => self.world.rewind(),
+            Err(error) => {
+                self.world.rewind()?;
+                Err(error)
+            }
         }
-        outcome
     }
 }
 
@@ -734,7 +733,7 @@ impl Village {
 fn a_program_drives_its_own_day_with_growth_and_a_fault_on_gpu() -> Result<()> {
     let device = device(64)?;
     let mut village = Village {
-        world: bank(&device),
+        world: bank(&device)?,
         arrivals: Vec::new(),
     };
     village.world.tune(Terms { gift: 0, every: 5 });
@@ -802,16 +801,16 @@ struct Trial {
 }
 
 impl Trial {
-    fn new(device: &Device) -> Self {
-        let mut world = bank(device);
+    fn new(device: &Device) -> Result<Self> {
+        let mut world = bank(device)?;
         world.follow::<Trays>();
-        world.save();
-        Self {
+        world.save()?;
+        Ok(Self {
             world,
             live: Books::opening(),
             audited: Books::opening(),
             next: [SAVERS as u64 + 1; 2],
-        }
+        })
     }
 
     fn work(&mut self, dice: &mut Dice) {
@@ -858,7 +857,7 @@ impl Trial {
         self.live.offices.resize(offices, OfficeCells::default());
     }
 
-    fn append(&mut self, dice: &mut Dice) {
+    fn append(&mut self, dice: &mut Dice) -> Result<()> {
         let purses = (0..1 + dice.below(60))
             .map(|_| dice.below(1 << 30) as u64)
             .collect::<Vec<_>>();
@@ -870,14 +869,15 @@ impl Trial {
             |column| column == saver::purse::ID,
         );
         let patches = added.written(&purses).collect::<Vec<_>>();
-        self.world.amend::<Saver>(&patches);
+        self.world.amend(&patches)?;
         self.settle(purses.into_iter().map(|purse| SaverCells {
             purse,
             ..SaverCells::default()
         }));
+        Ok(())
     }
 
-    fn amend(&mut self, dice: &mut Dice) {
+    fn amend(&mut self, dice: &mut Dice) -> Result<()> {
         let rows = (0..self.live.savers.len())
             .filter(|_| dice.below(9) == 0)
             .collect::<Vec<_>>();
@@ -894,7 +894,7 @@ impl Trial {
             |column| column == saver::purse::ID,
         );
         let patches = purses.written(&values).collect::<Vec<_>>();
-        self.world.amend::<Saver>(&patches);
+        self.world.amend(&patches)
     }
 
     fn write_letters(&mut self, dice: &mut Dice) {
@@ -905,35 +905,46 @@ impl Trial {
             .keep(letters(&self.world.device, &self.live.letters));
     }
 
-    fn save(&mut self, dice: &mut Dice) {
+    fn save(&mut self, dice: &mut Dice) -> Result<()> {
         if dice.below(2) == 0 {
             self.world.retrace::<Trays>();
             self.world.play().run(trace_trays);
         }
-        self.world.save();
+        self.world.save()?;
         self.audited = self.live.clone();
         self.next[1] = self.next[0];
+        Ok(())
     }
 
-    fn fail(&mut self, dice: &mut Dice) {
+    fn fail(&mut self, dice: &mut Dice) -> Result<()> {
         self.work(dice);
         self.world.play().run(break_bank);
         assert!(self.world.check().is_err());
-        self.world.rewind();
+        self.world.rewind()?;
         self.live = self.audited.clone();
         self.next[0] = self.next[1];
+        Ok(())
     }
 
     fn step(&mut self, dice: &mut Dice) -> Result<()> {
         match dice.below(12) {
-            0..4 => self.work(dice),
-            4..6 => self.grow(dice),
+            0..4 => {
+                self.work(dice);
+                Ok(())
+            }
+            4..6 => {
+                self.grow(dice);
+                Ok(())
+            }
             6 => self.append(dice),
             7 => self.amend(dice),
-            8 => self.write_letters(dice),
+            8 => {
+                self.write_letters(dice);
+                Ok(())
+            }
             9..11 => self.save(dice),
             _ => self.fail(dice),
-        }
+        }?;
         self.world.check()
     }
 }
@@ -961,7 +972,7 @@ fn random_growth_writes_saves_and_rewinds_match_a_host_model_on_gpu() -> Result<
         let mut dice = Dice {
             state: 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(seed),
         };
-        let mut trial = Trial::new(&device);
+        let mut trial = Trial::new(&device)?;
         (0..80).try_for_each(|step| {
             trial.step(&mut dice)?;
             let live = Books::read(&trial.world, Version::Live)?;

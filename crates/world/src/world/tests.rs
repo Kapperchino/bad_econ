@@ -1,9 +1,5 @@
 use super::*;
-use crate::{
-    ledger::{FIRM_ALIGNMENT, state_capacity},
-    tables::LaterActor,
-    transport::NoTransport,
-};
+use crate::{ledger::FIRM_ALIGNMENT, tables::LaterActor, transport::NoTransport};
 use bad_econ_compute::testing::device;
 use bad_econ_domain::Experiment;
 
@@ -48,7 +44,7 @@ fn ledger_overlays_keep_their_origins_through_growth_and_rewind_on_gpu() -> Resu
     assert_eq!(world.table(Firm::NAME).rows, rows - expected.firms);
     world.save()?;
     let grown = rows + 300;
-    let growth = world.ledger_growth(grown, state_capacity(grown));
+    let growth = world.ledger_growth(grown, grown + FIRM_ALIGNMENT);
     world.grow(growth);
     assert_eq!(Origins::of(&world), expected);
     assert_eq!(world.table(Firm::NAME).rows, grown - expected.firms);

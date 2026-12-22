@@ -38,7 +38,7 @@ const RETAIL: [(RetailAccount, ColumnId); 9] = [
 ];
 
 fn actor_layout(layout: StateLayout) -> TableLayout {
-    Actor::schema().layout(&extents(layout))
+    Actor::schema().logical(&extents(layout))
 }
 
 fn firm_layout(layout: StateLayout) -> TableLayout {
@@ -306,7 +306,6 @@ fn check(scenario: &Scenario) {
         let cell = LedgerCell::of(field);
         assert_eq!(cell.column.name, name);
         assert_eq!(cell.key as usize, good.unwrap_or(0));
-        assert_eq!(cell.ordinal() as usize, index);
         assert_eq!(cells[index], cell);
     });
     Good::ALL.into_iter().for_each(|good| {
@@ -573,7 +572,7 @@ fn rules_and_checkpoints_agree_on_every_ledger_cell_on_gpu() -> Result<()> {
     let layout = scenario.layout();
     let state = scenario.initial()?;
     let config = Configured::new(&device, &scenario, &state, &NoTransport);
-    let world = World::new(
+    let mut world = World::new(
         &device,
         Opening {
             scenario,

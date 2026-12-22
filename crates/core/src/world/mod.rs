@@ -8,6 +8,7 @@ mod growth;
 mod identity;
 mod launch;
 mod lifecycle;
+mod partition;
 mod past;
 mod profile;
 mod reading;
@@ -26,6 +27,8 @@ pub use footprint::{Footprint, FootprintInput, Region};
 pub use growth::Growth;
 pub use launch::{Offer, StreamSet};
 pub use lifecycle::{Despawn, DespawnHost};
+pub(crate) use partition::Partition;
+pub use partition::{Rewound, Shortfall};
 pub use profile::{Profile, ProfiledStep};
 pub use reading::{Readings, Version};
 pub use shared::{Plot, Store};
@@ -38,6 +41,10 @@ mod bundles;
 #[cfg(test)]
 mod ownership;
 #[cfg(test)]
+mod partitions;
+#[cfg(test)]
 mod simulations;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod widths;

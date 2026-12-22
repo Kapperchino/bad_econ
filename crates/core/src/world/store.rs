@@ -1,5 +1,5 @@
 use super::{
-    DayReport, Growth, Readings, Region, Store, Tables, Version,
+    DayReport, Growth, Readings, Region, Rewound, Shortfall, Store, Tables, Version,
     archive::{Archive, Boundary},
     growth::Capacities,
     launch::LaunchPlans,
@@ -8,7 +8,7 @@ use super::{
     written::Written,
 };
 use crate::{
-    fault::FaultKinds,
+    fault::{FaultKinds, column_mark},
     filter::ActiveSet,
     index::{Index, IndexId, IndexStore},
     near::NearStore,
@@ -21,15 +21,15 @@ use crate::{
     state::CensusStore,
     system::{ConfigId, Moment},
     table::{
-        ColumnId, ColumnSpan, Extents, LatticeShape, Measure, Mirror, Storage, Table, TableInput,
-        TableInputLaunch, TableLayout, TableName, TableSchema,
+        ColumnId, ColumnSpan, Extents, LatticeShape, Measure, Mirror, PartSchema, Storage, Table,
+        TableInput, TableInputLaunch, TableLayout, TableName, TableSchema, Width,
     },
 };
 use anyhow::{Result, anyhow};
 use bad_econ_compute::{
     Device,
     gpu::{device::WordRange, tensor},
-    parallel::columns::{Places, WordPatch, patch_words},
+    parallel::columns::Places,
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Echoing, Survey, SurveyKind},
 };
@@ -76,10 +76,13 @@ impl TableShape {
     }
 
     pub fn of<T: Table>(extents: &Extents) -> Self {
-        let schema = Arc::new(T::schema());
+        Self::over(T::schema(), extents)
+    }
+
+    pub fn over(schema: TableSchema, extents: &Extents) -> Self {
         Self {
             layout: schema.layout(extents),
-            schema,
+            schema: Arc::new(schema),
         }
     }
 }
@@ -161,10 +164,13 @@ impl TableStore {
         rows: usize,
         write: impl FnOnce(&mut M),
     ) -> Self {
-        let store = Self::unwritten(device, Arc::new(T::schema()), &Extents::default(), rows);
-        let mut mirror = M::from(store.mirror());
+        let TableShape { schema, layout } = TableShape::of::<T>(&Extents::default());
+        let mut mirror = M::from(Mirror::empty(layout.clone(), schema.capacity(rows), rows));
         write(&mut mirror);
-        store.write(device, &mirror.into());
+        let mirror = mirror.into();
+        let layout = schema.holding_whole(&layout, &mirror.outgrown(&layout));
+        let store = Self::allocated(device, schema, layout, rows);
+        store.write(device, &mirror);
         store
     }
 
@@ -184,14 +190,20 @@ impl TableStore {
 
     pub(super) fn write(&self, device: &Device, mirror: &Mirror) {
         let region = self.region();
+        let words = mirror.packed(&self.layout);
         assert!(
-            mirror.words.len() == region.len(),
+            words.len() == region.len(),
             "{} has no room for the rows written to it",
+            self.schema.name
+        );
+        assert!(
+            mirror.outgrown(&self.layout).is_empty(),
+            "{} has no room for the values written to it",
             self.schema.name
         );
         if !region.is_empty() {
             let cells = tensor::word_slice(&self.buffer, region.start, region.len());
-            device.write(&cells, &mirror.words);
+            device.write(&cells, &words);
         }
     }
 
@@ -221,7 +233,7 @@ impl TableStore {
         BoundArgument::new::<Words>(self.storage.owner, self.buffer.buffer_arg())
     }
 
-    pub(super) fn argument(&self, layout: TableLayout) -> BoundArgument {
+    pub(super) fn argument(&self, layout: TableLayout, parts: Arc<[PartSchema]>) -> BoundArgument {
         BoundArgument::new::<TableInput>(
             self.schema.name,
             TableInputLaunch {
@@ -232,6 +244,7 @@ impl TableStore {
                 width: self.lattice.map_or(self.rows, LatticeShape::width).max(1) as u32,
                 origin: self.origin as u32,
                 layout,
+                parts,
             },
         )
     }
@@ -287,6 +300,14 @@ impl TableStore {
 
     pub(super) fn columns(&self) -> impl Iterator<Item = ColumnId> {
         self.layout.spans().iter().map(|span| span.column)
+    }
+
+    fn widened(&self) -> impl Iterator<Item = ColumnId> {
+        let columns = self.schema.columns.iter();
+        columns
+            .filter(|column| column.width == Width::Narrow && self.layout.lists(column.id))
+            .filter(|column| self.layout.span(column.id).width == Width::Whole)
+            .map(|column| column.id)
     }
 
     pub(super) fn fresh(&self) -> Self {
@@ -360,10 +381,12 @@ impl TableStore {
 
     pub fn download(&self, device: &Device) -> Result<Mirror> {
         let region = self.region();
-        Ok(Mirror {
-            words: device.read_range(&self.buffer, region.start, region.len())?,
-            ..self.mirror()
-        })
+        Ok(Mirror::unpacked(
+            &self.layout,
+            self.stride,
+            self.rows,
+            device.read_range(&self.buffer, region.start, region.len())?,
+        ))
     }
 }
 
@@ -384,6 +407,7 @@ pub struct World {
     pub(super) lifecycle: Vec<LifecycleStage>,
     pub(super) archive: Archive,
     pub(super) identities: BTreeMap<&'static str, u64>,
+    pub(super) called: BTreeMap<&'static str, usize>,
 }
 
 pub(super) enum SurveyStore {
@@ -648,6 +672,7 @@ impl World {
             lifecycle: Vec::new(),
             archive: Archive::default(),
             identities: BTreeMap::new(),
+            called: BTreeMap::new(),
         }
     }
 
@@ -746,12 +771,17 @@ impl World {
     }
 
     pub fn retrace<R: Region>(&self) {
-        self.archive
-            .retrace(&self.device, self.region::<R>(), R::COLUMNS);
+        let partition = self.tables.partition(R::COLUMNS[0]);
+        self.archive.retrace(
+            &self.device,
+            self.region::<R>(),
+            R::COLUMNS,
+            partition.map(|partition| partition.part.seats),
+        );
     }
 
     fn region<R: Region>(&self) -> &TableStore {
-        self.table(R::COLUMNS[0].table)
+        self.home(R::COLUMNS[0])
     }
 
     pub fn schedule(&self) -> Option<&CompiledSchedule> {
@@ -759,9 +789,18 @@ impl World {
     }
 
     pub fn download<T: Table, M: From<Mirror>>(&self) -> Result<M> {
-        self.table(<T as TableName>::NAME)
-            .download(&self.device)
-            .map(M::from)
+        self.mirrored(<T as TableName>::NAME).map(M::from)
+    }
+
+    pub(super) fn mirrored(&self, name: &str) -> Result<Mirror> {
+        let table = self.table(name);
+        match table.schema.parts.is_empty() {
+            true => table.download(&self.device),
+            false => {
+                let columns = self.tables.columns(name).into_iter().collect::<Vec<_>>();
+                Ok(self.read_columns(Version::Live, &columns)?.mirror(name))
+            }
+        }
     }
 
     pub fn read<T: Table>(&self) -> Result<T::Mirror> {
@@ -769,11 +808,21 @@ impl World {
     }
 
     pub fn read_at<T: Table>(&self, version: Version) -> Result<T::Mirror> {
-        let columns = self
-            .located(version, T::NAME)?
-            .columns()
-            .collect::<Vec<_>>();
+        self.located(version, T::NAME)?;
+        let columns = self.tables_at(version).columns(T::NAME);
+        let columns = columns.into_iter().collect::<Vec<_>>();
         Ok(self.read_columns(version, &columns)?.table::<T>())
+    }
+
+    fn tables_at(&self, version: Version) -> &Tables {
+        match version {
+            Version::Live => &self.tables,
+            Version::Audited => self.archive.tables().unwrap_or(&self.tables),
+        }
+    }
+
+    pub fn logical<T: TableName>(&self) -> TableLayout {
+        self.tables.logical(self.table(T::NAME))
     }
 
     pub fn located(&self, version: Version, name: &str) -> Result<&TableStore> {
@@ -800,18 +849,39 @@ impl World {
     }
 
     pub fn read_columns(&self, version: Version, columns: &[ColumnId]) -> Result<Readings> {
-        let tables = columns.iter().map(|column| column.table);
-        let requests = tables
+        let names = columns.iter().map(|column| column.table);
+        let tables = names
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .map(|name| {
-                let table = self.located(version, name)?;
-                Ok(Request::new(table, columns, |run| {
-                    self.pieces(version, table, run)
-                }))
-            })
+            .map(|name| self.located(version, name))
             .collect::<Result<Vec<_>>>()?;
-        Readings::read(&self.device, &requests)
+        let held = self.tables_at(version);
+        let partitions = tables
+            .iter()
+            .flat_map(|table| held.partitions(table.schema.name))
+            .filter(|partition| {
+                let mut columns = columns.iter();
+                columns.any(|&column| partition.cells.layout.lists(column))
+            })
+            .collect::<Vec<_>>();
+        let seats = partitions.iter().map(|partition| partition.part.seat());
+        let seats = seats.collect::<Vec<_>>();
+        let parts = partitions.iter();
+        let requests = tables
+            .iter()
+            .map(|&table| (table, columns))
+            .chain(parts.clone().map(|partition| (&partition.cells, columns)))
+            .chain(parts.map(|partition| (&partition.seats, seats.as_slice())))
+            .map(|(table, columns)| {
+                Request::new(table, columns, |run| self.pieces(version, table, run))
+            })
+            .collect::<Vec<_>>();
+        let readings = Readings::read(&self.device, &requests)?;
+        Ok(partitions.iter().fold(readings, |readings, partition| {
+            readings.joined(partition, |name| {
+                held.get(name).map(|table| held.logical(table))
+            })
+        }))
     }
 
     pub fn read_store<T: TableName>(&self, version: Version) -> Result<Vec<u32>> {
@@ -847,7 +917,12 @@ impl World {
     }
 
     pub fn empty<T: Table, M: From<Mirror>>(&self) -> M {
-        M::from(self.table(<T as TableName>::NAME).mirror())
+        let table = self.table(<T as TableName>::NAME);
+        M::from(Mirror::empty(
+            self.tables.logical(table),
+            table.stride,
+            table.rows,
+        ))
     }
 
     pub fn upload<T: Table>(&mut self, mirror: &Mirror) {
@@ -857,8 +932,11 @@ impl World {
     pub(super) fn upload_named(&mut self, name: &'static str, mirror: &Mirror) {
         let mirror = &self.identified(name, mirror);
         self.resize(&[Growth::named(name, mirror.rows).holding(mirror.stride)]);
-        self.table(name).write(&self.device, mirror);
-        self.written.note(&self.table(name).columns().collect());
+        self.hold_whole(&mirror.outgrown(&self.table(name).layout));
+        let table = self.table(name);
+        table.write(&self.device, mirror);
+        self.written.note(&table.columns().collect());
+        self.furnish_named(name, &|column, key| mirror.strip(column, key));
         self.forget_derived();
     }
 
@@ -868,6 +946,7 @@ impl World {
 
     pub fn adopt(&mut self, tables: impl IntoIterator<Item = TableStore>) {
         tables.into_iter().for_each(|table| self.admit(table));
+        self.divide();
     }
 
     fn admit(&mut self, table: TableStore) {
@@ -875,6 +954,7 @@ impl World {
         if self.unopened.iter().any(|column| column.table == name) {
             Arc::make_mut(&mut self.unopened).retain(|column| column.table != name);
         }
+        self.extents = self.extents.holding_whole(table.widened());
         self.tables.insert(table);
     }
 
@@ -921,6 +1001,7 @@ impl World {
             .filter(|name| !held.contains(name))
             .collect::<Vec<_>>();
         gone.into_iter().for_each(|name| self.tables.remove(name));
+        self.unseat(&held);
         self.archive.keep(store.owner());
         self.replace(store);
         if !held.is_subset(&known) {
@@ -932,8 +1013,10 @@ impl World {
         }
     }
 
-    pub fn save(&mut self) {
+    pub fn save(&mut self) -> Result<()> {
         if self.kept().next().is_some() {
+            self.called.clear();
+            self.tidy()?;
             self.stamp_unidentified();
             let boundary = Boundary {
                 tables: self.tables.clone(),
@@ -944,9 +1027,57 @@ impl World {
             };
             self.archive.save(&self.device, boundary, &self.written);
         }
+        Ok(())
     }
 
-    pub fn rewind(&mut self) {
+    pub fn hold_whole(&mut self, columns: &BTreeSet<ColumnId>) {
+        let columns = self
+            .tables
+            .values()
+            .fold(columns.clone(), |columns, table| {
+                table.schema.together(&columns)
+            });
+        let narrow = self.tables.values().flat_map(|table| table.layout.narrow());
+        let widened = narrow
+            .map(|span| span.column)
+            .filter(|column| columns.contains(column))
+            .collect::<BTreeSet<_>>();
+        let lagging = self
+            .tables
+            .values()
+            .filter(|table| widened.iter().any(|&column| table.layout.lists(column)))
+            .map(|table| table.storage.owner)
+            .collect::<BTreeSet<_>>();
+        lagging.into_iter().for_each(|owner| {
+            let store = self.store(owner);
+            self.replace(store.holding_whole(&self.device, &widened));
+        });
+        self.extents = self.extents.holding_whole(widened);
+    }
+
+    fn outgrown(&self) -> Result<BTreeSet<ColumnId>> {
+        let word = self.fault_kinds.outgrown_word() as usize;
+        let mark = self.device.read_range(&self.faults, word, 1)?[0];
+        let narrow = self.tables.values().flat_map(|table| table.layout.narrow());
+        Ok(narrow
+            .map(|span| span.column)
+            .filter(|&column| column_mark(column) == mark)
+            .collect())
+    }
+
+    pub fn shortfall(&self) -> Result<Shortfall> {
+        Ok(Shortfall {
+            called: self.overrun()?,
+            outgrown: self.outgrown()?,
+        })
+    }
+
+    pub fn rewind(&mut self) -> Result<Rewound> {
+        let shortfall = self.shortfall()?;
+        self.rewind_past(shortfall)
+    }
+
+    pub fn rewind_past(&mut self, shortfall: Shortfall) -> Result<Rewound> {
         if let Some(boundary) = self.archive.rewind(&self.device, &self.written) {
             self.tables = boundary.tables;
             self.policies = boundary.policies;
@@ -956,6 +1087,33 @@ impl World {
         }
         self.clear_faults();
         self.forget_derived();
+        let Shortfall { called, outgrown } = self.restorable(shortfall);
+        let rewound = match (called.is_empty(), outgrown.is_empty()) {
+            (true, true) => Rewound::Alike,
+            _ => Rewound::Roomier,
+        };
+        self.hold_whole(&self.extents.whole().union(&outgrown).copied().collect());
+        self.widen(called)?;
+        Ok(rewound)
+    }
+
+    fn restorable(&self, shortfall: Shortfall) -> Shortfall {
+        let restorable = |name: &str| {
+            let table = self.tables.get(name);
+            table.is_some_and(|table| self.archive.holds(table))
+        };
+        Shortfall {
+            called: shortfall
+                .called
+                .into_iter()
+                .filter(|(part, _)| restorable(part))
+                .collect(),
+            outgrown: shortfall
+                .outgrown
+                .into_iter()
+                .filter(|column| restorable(column.table))
+                .collect(),
+        }
     }
 
     fn resize(&mut self, growths: &[Growth]) {
@@ -974,7 +1132,7 @@ impl World {
     }
 
     pub fn grow(&mut self, growths: impl IntoIterator<Item = Growth>) {
-        let growths = growths.into_iter().collect::<Vec<_>>();
+        let growths = self.with_parts(&growths.into_iter().collect::<Vec<_>>());
         let held = growths
             .iter()
             .map(|growth| self.table(growth.table).clone())
@@ -999,36 +1157,14 @@ impl World {
     }
 
     pub fn growth_bytes(&self, growths: &[Growth]) -> u64 {
-        let capacities = Capacities::of(growths, |name| self.table(name));
+        let growths = self.with_parts(growths);
+        let capacities = Capacities::of(&growths, |name| self.table(name));
         let moving = capacities.moving(&self.tables).into_iter();
         let words = moving.map(|owner| {
             let words = capacities.words(&self.store(owner));
             words + self.archive.additional_words(owner, words)
         });
         (words.sum::<usize>() * size_of::<u32>()) as u64
-    }
-
-    pub fn amend<T: TableName>(&self, patches: &[WordPatch]) {
-        let table = self.table(T::NAME);
-        patch_words(&self.device, &table.buffer, patches);
-        let words = patches
-            .iter()
-            .map(|patch| patch.at as usize)
-            .collect::<BTreeSet<_>>();
-        self.wrote(&self.columns_at(table.storage.owner, &words));
-    }
-
-    fn columns_at(&self, owner: &str, words: &BTreeSet<usize>) -> BTreeSet<ColumnId> {
-        let tables = self.tables.values();
-        tables
-            .filter(|table| table.storage.owner == owner)
-            .flat_map(|table| {
-                let spans = table.layout.spans().iter();
-                spans
-                    .filter(|span| words.range(table.cells(span)).next().is_some())
-                    .map(|span| span.column)
-            })
-            .collect()
     }
 
     pub fn overwrite<T: TableName>(&self, words: &[u32]) {
@@ -1039,7 +1175,15 @@ impl World {
     pub fn clear<T: TableName>(&self) {
         let table = self.table(T::NAME);
         self.clear_rows(table, table.layout.spans().into(), 0..table.stride);
-        self.wrote_all(T::NAME);
+        self.vacate(T::NAME);
+        self.wrote(&self.settled(T::NAME));
+    }
+
+    fn settled(&self, name: &str) -> BTreeSet<ColumnId> {
+        let columns = self.tables.columns(name).into_iter();
+        columns
+            .flat_map(|column| self.settled_with(column))
+            .collect()
     }
 
     fn wrote_store<T: TableName>(&self) {
@@ -1058,7 +1202,7 @@ impl World {
         self.tables
             .values()
             .filter(|table| owners.contains(table.storage.owner))
-            .flat_map(TableStore::columns)
+            .flat_map(|table| self.settled(table.schema.name))
             .collect()
     }
 

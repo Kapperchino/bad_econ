@@ -221,7 +221,7 @@ impl World {
     }
 
     pub(super) fn column_totals(&self, column: ColumnId) -> ColumnTotals {
-        let table = self.table(column.table);
+        let table = self.home(column);
         ColumnTotals::over(self, table, table.layout.span(column))
     }
 }

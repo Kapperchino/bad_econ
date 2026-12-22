@@ -7,14 +7,13 @@ use super::{
 use crate::{
     stream::{Counts, FieldSpan, Granted, Record, StreamStore},
     system,
-    table::{ColumnId, ColumnSpan},
+    table::{ColumnId, ColumnSpan, amount_at},
     world::TableStore,
 };
 use bad_econ_compute::{
     Device,
     parallel::group::key_bits,
     storage::{
-        layout::TICK_WORDS,
         tiles::Words,
         words::{lt, minimum, positive, zero},
     },
@@ -69,8 +68,9 @@ impl GrantInput {
         let before = self.segments.before(row);
         let cell = self.base
             + comptime!(self.column.start) * self.stride
-            + self.segments.target(row) * comptime!(TICK_WORDS as u32);
-        let available = positive(self.table.amount(cell), before);
+            + self.segments.target(row) * comptime!(self.column.words);
+        let held = amount_at(&self.table, cell, comptime!(self.column));
+        let available = positive(held, before);
         let granted = match comptime!(self.mode) {
             FillMode::Partial => minimum(quantity, available),
             FillMode::Whole => select(lt(available, quantity), zero(), quantity),

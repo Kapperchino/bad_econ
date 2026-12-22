@@ -19,6 +19,7 @@ pub struct Columns<'a> {
 pub struct ColumnRun {
     pub source: u32,
     pub target: u32,
+    pub held: u32,
     pub width: u32,
     pub columns: u32,
 }
@@ -101,17 +102,22 @@ impl ColumnCopyInput {
 
     fn copy(&mut self, row: RowPair, #[comptime] run: ColumnRun) {
         let width = comptime!(run.width);
+        let held = comptime!(run.held);
         for column in 0..comptime!(run.columns) {
             let from = self.source_base
-                + (comptime!(run.source) + column * width) * self.source_stride
-                + row.source * width;
+                + (comptime!(run.source) + column * held) * self.source_stride
+                + row.source * held;
             let to = self.target_base
                 + (comptime!(run.target) + column * width) * self.target_stride
                 + row.target * width;
             #[unroll]
-            for word in 0..width {
+            for word in 0..held {
                 let value = select(row.held, self.source.get(from + word), 0u32);
                 self.target.set(to + word, value);
+            }
+            #[unroll]
+            for word in held..width {
+                self.target.set(to + word, 0u32);
             }
         }
     }
@@ -203,22 +209,31 @@ mod tests {
     use super::*;
     use anyhow::Result;
 
-    const RUNS: [ColumnRun; 2] = [
+    const RUNS: [ColumnRun; 3] = [
         ColumnRun {
             source: 0,
             target: 1,
+            held: 1,
             width: 1,
             columns: 2,
         },
         ColumnRun {
             source: 3,
             target: 3,
+            held: 2,
             width: 2,
             columns: 3,
         },
+        ColumnRun {
+            source: 9,
+            target: 9,
+            held: 1,
+            width: 2,
+            columns: 2,
+        },
     ];
-    const SOURCE_WORDS: usize = 9;
-    const TARGET_WORDS: usize = 10;
+    const SOURCE_WORDS: usize = 11;
+    const TARGET_WORDS: usize = 14;
 
     #[derive(Clone, Copy)]
     struct Shape {
@@ -226,22 +241,27 @@ mod tests {
         stride: usize,
     }
 
-    fn cells(source: Shape, target: Shape, [from, to]: [usize; 2]) -> Vec<[usize; 2]> {
+    struct Moved {
+        read: Option<usize>,
+        written: usize,
+    }
+
+    fn cells(source: Shape, target: Shape, [from, to]: [usize; 2]) -> Vec<Moved> {
         RUNS.iter()
             .flat_map(|run| {
-                let width = run.width as usize;
+                let [held, width] = [run.held, run.width].map(|words| words as usize);
                 (0..run.columns as usize * width).map(move |word| {
                     let [column, word] = [word / width, word % width];
-                    let place = |shape: Shape, start: u32, row: usize| {
+                    let place = |shape: Shape, start: u32, width: usize, row: usize| {
                         shape.base
                             + (start as usize + column * width) * shape.stride
                             + row * width
                             + word
                     };
-                    [
-                        place(source, run.source, from),
-                        place(target, run.target, to),
-                    ]
+                    Moved {
+                        read: (word < held).then(|| place(source, run.source, held, from)),
+                        written: place(target, run.target, width, to),
+                    }
                 })
             })
             .collect()
@@ -297,14 +317,12 @@ mod tests {
                     Places::To(_) => [row, places[row] as usize],
                 };
                 let padded = matches!(placing, Places::Padded { held } if row >= held);
-                cells(source, target, pair)
-                    .into_iter()
-                    .for_each(|[read, written]| {
-                        expected[written] = match padded {
-                            true => 0,
-                            false => held[read],
-                        };
-                    });
+                cells(source, target, pair).into_iter().for_each(|moved| {
+                    expected[moved.written] = match (padded, moved.read) {
+                        (false, Some(read)) => held[read],
+                        _ => 0,
+                    };
+                });
                 expected
             });
             assert_eq!(device.read(&to)?, expected);

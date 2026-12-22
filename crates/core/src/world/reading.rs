@@ -1,4 +1,4 @@
-use super::TableStore;
+use super::{Partition, TableStore};
 use crate::table::{ColumnId, Mirror, Table, TableLayout};
 use anyhow::Result;
 use bad_econ_compute::{
@@ -35,17 +35,16 @@ impl<'a> Request<'a> {
     }
 
     fn mirror(&self, pieces: impl Iterator<Item = Vec<u32>>) -> Mirror {
-        Mirror {
-            words: pieces
-                .reduce(|mut words, piece| {
-                    words.extend(piece);
-                    words
-                })
-                .unwrap_or_default(),
-            layout: self.layout.clone(),
-            stride: self.table.stride,
-            rows: self.table.rows,
-        }
+        let words = pieces.reduce(|mut words, piece| {
+            words.extend(piece);
+            words
+        });
+        Mirror::unpacked(
+            &self.layout,
+            self.table.stride,
+            self.table.rows,
+            words.unwrap_or_default(),
+        )
     }
 }
 
@@ -69,10 +68,28 @@ impl Readings {
         })
     }
 
-    pub fn table<T: Table>(&mut self) -> T::Mirror {
+    pub(super) fn joined(
+        mut self,
+        partition: &Partition,
+        logical: impl Fn(&str) -> Option<TableLayout>,
+    ) -> Self {
+        let cells = self.mirror(partition.part.name);
+        let seats = self.mirror(partition.part.seats);
+        let table = partition.table();
+        let own = self.mirror(table);
+        let logical = logical(table).expect("a divided table");
         self.mirrors
-            .remove(T::NAME)
-            .unwrap_or_else(|| panic!("no column of {} was read", T::NAME))
-            .into()
+            .insert(table, partition.joined(&own, &cells, &seats, &logical));
+        self
+    }
+
+    pub(super) fn mirror(&mut self, name: &str) -> Mirror {
+        self.mirrors
+            .remove(name)
+            .unwrap_or_else(|| panic!("no column of {name} was read"))
+    }
+
+    pub fn table<T: Table>(&mut self) -> T::Mirror {
+        self.mirror(T::NAME).into()
     }
 }

@@ -46,6 +46,8 @@ pub struct ColumnField {
     pub identity: Identity,
     pub sight: Option<Expr>,
     pub runs: Vec<RunMark>,
+    pub part: Option<Ident>,
+    pub width: Width,
 }
 
 pub struct RunMark {
@@ -71,6 +73,13 @@ pub enum Identity {
 pub enum Opening {
     Supplied,
     Derived,
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum Width {
+    Narrow,
+    #[default]
+    Whole,
 }
 
 fn generic<'a>(ty: &'a Type, name: &str) -> Option<Vec<&'a Type>> {
@@ -208,8 +217,19 @@ impl ColumnField {
             .filter(|attribute| attribute.path().is_ident("run"))
             .map(|attribute| attribute.parse_args::<RunMark>())
             .collect::<Result<Vec<_>>>()?;
+        let part = attribute::<Ident>(&field.attrs, "part")?;
+        let wide = field
+            .attrs
+            .iter()
+            .any(|attribute| attribute.path().is_ident("wide"));
+        let width = match (wide, &arithmetic, identity) {
+            (false, Arithmetic::Checked | Arithmetic::Wide, Identity::None) => Width::Narrow,
+            _ => Width::Whole,
+        };
         Ok(Self {
             runs,
+            part,
+            width,
             sight,
             identity,
             name,
@@ -228,6 +248,7 @@ impl ColumnField {
         let leading = &first.value;
         matches!(self.keys, Keys::Single)
             && self.identity == Identity::None
+            && self.part == first.part
             && quote!(#value).to_string() == quote!(#leading).to_string()
     }
 
@@ -303,7 +324,7 @@ impl ColumnField {
         }
     }
 
-    pub fn schema(&self, module: &Ident) -> TokenStream {
+    pub fn schema(&self, module: &Ident, part: Option<&str>, amounts: Width) -> TokenStream {
         let name = &self.name;
         let value = &self.value;
         let policies = &self.policies;
@@ -324,6 +345,11 @@ impl ColumnField {
                 }
             },
         );
+        let part = part.map_or_else(|| quote!(), |part| quote!(.part(#part)));
+        let width = match (amounts, self.width) {
+            (Width::Narrow, Width::Narrow) => quote!(.narrow()),
+            _ => quote!(),
+        };
         let link = match (link_target(&self.value), &self.removal) {
             (None, _) => quote!(None),
             (Some(target), removal) => {
@@ -353,6 +379,8 @@ impl ColumnField {
             #opening
             #identity
             #sight
+            #part
+            #width
         }
     }
 
@@ -559,7 +587,7 @@ impl RunField {
                 syn::Error::new(
                     mark.name.span(),
                     format!(
-                        "a run of {} needs that many single columns of one type side by side",
+                        "a run of {} needs that many single columns of one type side by side in one part",
                         mark.count
                     ),
                 )

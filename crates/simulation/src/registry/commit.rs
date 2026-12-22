@@ -41,13 +41,16 @@ pub(super) fn newborn_count(records: &[PendingRecord]) -> usize {
 }
 
 pub(super) fn apply_requests(
-    world: &World,
+    world: &mut World,
     settlement: Option<&SettlementBatch>,
     petitions: StreamStore,
-) {
+) -> Result<()> {
     match settlement {
         Some(batch) => batch.apply(world, petitions),
-        None => registry::apply(world, petitions),
+        None => {
+            registry::apply(world, petitions);
+            Ok(())
+        }
     }
 }
 

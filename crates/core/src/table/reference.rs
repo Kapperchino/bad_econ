@@ -177,6 +177,10 @@ impl<T: 'static> ColumnLoad for Ref<T> {
     fn store(words: &mut Words, at: u32, value: Ref<T>) {
         words.set(at, value.row);
     }
+
+    fn vacant(value: &Ref<T>) -> bool {
+        value.row == 0
+    }
 }
 
 #[cube]
@@ -187,6 +191,10 @@ impl<T: 'static> ColumnLoad for Link<T> {
 
     fn store(words: &mut Words, at: u32, value: Link<T>) {
         words.set(at, value.stored);
+    }
+
+    fn vacant(value: &Link<T>) -> bool {
+        value.stored == 0
     }
 }
 
@@ -199,6 +207,10 @@ impl<T: 'static> ColumnLoad for Unique<T> {
     fn store(words: &mut Words, at: u32, value: Unique<T>) {
         words.set(at, value.row() + 1);
     }
+
+    fn vacant(value: &Unique<T>) -> bool {
+        value.row() + 1 == 0
+    }
 }
 
 #[cube]
@@ -210,6 +222,10 @@ impl ColumnLoad for Cell {
     fn store(words: &mut Words, at: u32, value: Cell) {
         words.set(at, value.packed);
     }
+
+    fn vacant(value: &Cell) -> bool {
+        value.packed == 0
+    }
 }
 
 #[cube]
@@ -220,6 +236,10 @@ impl<E: WordCode> ColumnLoad for Code<E> {
 
     fn store(words: &mut Words, at: u32, value: Code<E>) {
         words.set(at, value.bits());
+    }
+
+    fn vacant(value: &Code<E>) -> bool {
+        value.bits() == 0
     }
 }
 

@@ -14,7 +14,7 @@ use crate::{
         ClockInput, ClockInputLaunch, ConfigId, Echoing, Extent, FilterTouch, LaneMode, Lanes,
         Reach, StreamBindings, System, SystemInstance, SystemSpec, Touch,
     },
-    table::{ColumnId, TableLayout},
+    table::{ColumnId, PartSchema, TableLayout},
 };
 use bad_econ_compute::{
     Device,
@@ -31,8 +31,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+struct PlannedTable {
+    name: &'static str,
+    layout: TableLayout,
+    parts: Arc<[PartSchema]>,
+}
+
 pub(super) struct LaunchPlan {
-    tables: Vec<(&'static str, TableLayout)>,
+    tables: Vec<PlannedTable>,
     indexes: Vec<IndexId>,
     past: Vec<Past>,
     written: Arc<BTreeSet<ColumnId>>,
@@ -259,7 +265,7 @@ impl World {
                 specs
                     .iter()
                     .flat_map(|spec| &spec.writes)
-                    .map(|touch| touch.column),
+                    .flat_map(|touch| self.settled_with(touch.column)),
             )
             .collect()
     }
@@ -274,8 +280,7 @@ impl World {
                 specs
                     .iter()
                     .flat_map(|spec| &spec.opened)
-                    .flat_map(|table| self.table(table).layout.spans())
-                    .map(|span| span.column),
+                    .flat_map(|table| self.tables.columns(table)),
             )
             .collect::<BTreeSet<_>>();
         let tables = specs
@@ -285,6 +290,7 @@ impl World {
                 Extent::Records { .. } | Extent::Listed { .. } | Extent::Dispatched => None,
             })
             .chain(columns.iter().map(|column| column.table))
+            .chain(columns.iter().map(|&column| self.home(column).schema.name))
             .chain(specs.iter().flat_map(|spec| spec.tables.iter().copied()))
             .collect::<BTreeSet<_>>();
         let indexes = specs
@@ -295,32 +301,40 @@ impl World {
             .iter()
             .flat_map(|spec| spec.past.iter().copied())
             .collect::<BTreeSet<_>>();
-        let layouts = |tables: BTreeSet<&'static str>, columns: &BTreeSet<ColumnId>| {
-            tables
-                .into_iter()
-                .map(|name| {
-                    let layout = self
-                        .table(name)
-                        .layout
-                        .retain(|column| columns.contains(&column));
-                    (name, layout)
-                })
-                .collect()
+        let kept = contested
+            .iter()
+            .map(|&column| self.home(column).schema.name)
+            .collect::<BTreeSet<_>>();
+        let layout = |name: &str, columns: &BTreeSet<ColumnId>| {
+            let table = self.table(name);
+            table.layout.retain(|column| columns.contains(&column))
         };
         LaunchPlan {
-            tables: layouts(tables, &columns),
+            tables: tables
+                .iter()
+                .map(|&name| PlannedTable {
+                    name,
+                    layout: layout(name, &columns),
+                    parts: self
+                        .tables
+                        .partitions(name)
+                        .map(|partition| partition.part)
+                        .filter(|part| tables.contains(part.name))
+                        .collect(),
+                })
+                .collect(),
             indexes: indexes.into_iter().collect(),
-            past: layouts(
-                contested.iter().map(|column| column.table).collect(),
-                &contested,
-            )
-            .into_iter()
-            .map(|(table, columns)| Past {
-                table,
-                columns,
-                echoing: echoing(casts, table),
-            })
-            .collect(),
+            past: kept
+                .into_iter()
+                .map(|table| Past {
+                    table,
+                    columns: layout(table, &contested),
+                    echoing: match self.tables.seating().contains(table) {
+                        true => Echoing::Silent,
+                        false => echoing(casts, table),
+                    },
+                })
+                .collect(),
             written: self.plans.written(self.written(&specs)),
         }
     }
@@ -511,7 +525,7 @@ impl World {
             .admitted(std::slice::from_ref(cast))
             .tables
             .iter()
-            .all(|(name, _)| self.table(name).coincides(other.table(name)));
+            .all(|table| self.table(table.name).coincides(other.table(table.name)));
         let sources = cast.spec.sources().all(|config| {
             match (self.supplies.get(&config), other.supplies.get(&config)) {
                 (Some(own), Some(theirs)) => Arc::ptr_eq(own, theirs),
@@ -536,10 +550,18 @@ impl World {
             .flat_map(|cast| claimed(&cast.spec))
             .filter(|_| recorded)
             .collect::<BTreeSet<_>>();
+        let parted = plan
+            .tables
+            .iter()
+            .filter(|table| claimed.contains(table.name));
+        let parted = parted
+            .flat_map(|table| table.parts.iter().map(|part| part.name))
+            .collect::<BTreeSet<_>>();
         plan.tables
             .iter()
-            .filter(|(name, _)| claimed.contains(name))
-            .map(|(name, _)| self.table(name))
+            .map(|table| table.name)
+            .filter(|name| claimed.contains(name) || parted.contains(name))
+            .map(|name| self.table(name))
             .filter(|table| table.layout.row_words() > 0)
             .map(|table| (table.storage.owner, &table.buffer))
             .collect::<BTreeMap<_, _>>()
@@ -557,10 +579,19 @@ impl World {
             BoundArgument::new::<ClockInput>("", ClockInputLaunch::at(self.moment, &self.extents)),
         ]
         .into_iter()
-        .chain(plan.tables.iter().flat_map(|(name, layout)| {
-            let table = self.table(name);
+        .chain(plan.tables.iter().flat_map(|planned| {
+            let table = self.table(planned.name);
             let words = (table.layout.row_words() > 0).then(|| table.words_argument());
-            words.into_iter().chain([table.argument(layout.clone())])
+            let seats = self
+                .tables
+                .partitions(planned.name)
+                .filter(|partition| planned.parts.contains(&partition.part))
+                .map(|partition| partition.argument());
+            words
+                .into_iter()
+                .chain([table.argument(planned.layout.clone(), planned.parts.clone())])
+                .chain(seats)
+                .collect::<Vec<_>>()
         }))
         .chain(
             plan.past

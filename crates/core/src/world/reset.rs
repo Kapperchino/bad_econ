@@ -77,8 +77,7 @@ impl World {
                 .resets
                 .iter()
                 .filter(|reset| {
-                    reset.column.table == table.schema.name
-                        && self.moment.day.is_multiple_of(reset.days)
+                    table.layout.lists(reset.column) && self.moment.day.is_multiple_of(reset.days)
                 })
                 .map(|reset| table.layout.span(reset.column))
                 .collect::<Arc<[_]>>();

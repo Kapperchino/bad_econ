@@ -3,7 +3,10 @@ use crate::{
     fault::{ArithmeticOverflow, DanglingReference, Fault, FaultId, Faults, FaultsLaunch},
     system,
     system::{StandIn, StandIns, SystemParam, Unit, name_seed},
-    table::{Column, ColumnLoad, ColumnMarker, ColumnSpan, Link, LinksTo, Ref, TableName},
+    table::{
+        Column, ColumnLoad, ColumnMarker, ColumnSpan, Link, LinksTo, Ref, TableName, amount_at,
+        set_amount_at,
+    },
     world::{Scratch, World},
 };
 use bad_econ_compute::{
@@ -280,7 +283,7 @@ impl SettleInput {
     }
 
     fn add(&mut self, row: u32, at: u32, #[comptime] kind: GiftKind) {
-        let slot = row * comptime!(kind.limbs(self.span.words));
+        let slot = row * comptime!(kind.limbs(self.span.value_words()));
         match comptime!(kind) {
             GiftKind::Flag => {
                 if self.gifts.get(slot) != 0 {
@@ -302,9 +305,10 @@ impl SettleInput {
                 self.table.set(at, u32::reinterpret(kept));
             }
             GiftKind::Wide => {
-                let sum = plus(self.table.amount(at), self.gifts.amount(slot));
+                let span = comptime!(self.span);
+                let sum = plus(amount_at(&self.table, at, span), self.gifts.amount(slot));
                 self.overflows(!sum.faults.is_empty());
-                self.table.set_amount(at, sum.value);
+                set_amount_at(&mut self.table, &mut self.faults, at, span, sum.value);
             }
             GiftKind::Decimal =>
             {
@@ -433,7 +437,7 @@ impl OpenGift {
         let table = world.table(gift.column.table);
         let span = table.layout.span(gift.column);
         let (limbs, empty) = match gift.settling {
-            Settling::Sum(kind) => (kind.limbs(span.words) as usize, 0),
+            Settling::Sum(kind) => (kind.limbs(span.value_words()) as usize, 0),
             Settling::Winner { .. } => (1, u32::MAX),
         };
         let rows = table.rows;

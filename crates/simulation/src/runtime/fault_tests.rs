@@ -11,6 +11,7 @@ use bad_econ_core::{
     system,
     system::RowId,
     table::{Mirror, TableName},
+    world::Rewound,
 };
 use bad_econ_demography::tables::Resident;
 use bad_econ_domain::{
@@ -313,6 +314,113 @@ fn a_fault_in_any_phase_leaves_cohorts_on_the_move_untouched_on_gpu() -> Result<
     )?;
     assert!(troubled_days(&scenario, 3, 1)?.moves > 0);
     Ok(())
+}
+
+#[system(over = Actor)]
+fn open_accounts(mut row: ActorRow) {
+    row.add_slots(ticks(1, 0));
+}
+
+#[system(over = Actor)]
+fn close_accounts(mut row: ActorRow) {
+    let slots = row.slots();
+    row.set_slots(minus(slots, ticks(1, 0)));
+}
+
+#[system(over = Actor)]
+fn swell_wages(mut row: ActorRow) {
+    row.add_wage(ticks(0, 1));
+}
+
+#[system(over = Actor)]
+fn settle_wages(mut row: ActorRow) {
+    let wage = row.wage();
+    row.set_wage(minus(wage, ticks(0, 1)));
+}
+
+fn strained_days(strain: fn(&Simulation), room: fn(&Simulation) -> usize) -> Result<()> {
+    let scenario = Scenario::for_people(
+        6_000,
+        CohortSizes::default(),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut steady = Simulation::new(scenario.clone(), device(64)?)?;
+    steady.advance()?;
+    let state = steady.download()?;
+    Phase::ALL.into_iter().try_for_each(|phase| {
+        let mut strained = Simulation::new(scenario.clone(), device(64)?)?;
+        let mut schedule = day::stages(&strained.world.scenario);
+        schedule
+            .stage(
+                "strain_day",
+                HostStage::open(move |simulation: &mut Simulation| {
+                    strain(simulation);
+                    Ok(())
+                }),
+            )
+            .within(phase, Slot::Open);
+        strained.schedule = schedule.compile(&strained.world).map(Arc::new)?;
+        let opening = room(&strained);
+        strained.advance()?;
+        assert!(room(&strained) > opening, "{phase:?}");
+        assert!(strained.status == RuntimeState::Running, "{phase:?}");
+        assert!(strained.download()? == state, "{phase:?}");
+        assert_eq!(strained.snapshot, steady.snapshot, "{phase:?}");
+        Ok(())
+    })
+}
+
+fn crowd_part(simulation: &Simulation) {
+    let play = simulation.world.play();
+    play.run(open_accounts).run(close_accounts);
+}
+
+fn swell_column(simulation: &Simulation) {
+    let play = simulation.world.play();
+    play.run(swell_wages).run(settle_wages);
+}
+
+#[test]
+fn a_day_that_outgrows_a_part_is_replayed_with_more_room_on_gpu() -> Result<()> {
+    strained_days(crowd_part, |simulation| {
+        simulation.world.table("Actor::Business").rows
+    })
+}
+
+#[test]
+fn a_day_that_outgrows_a_column_is_replayed_with_wider_values_on_gpu() -> Result<()> {
+    strained_days(swell_column, |simulation| {
+        simulation.world.table(Actor::NAME).layout.row_words()
+    })
+}
+
+#[test]
+fn a_rebuilt_registry_that_runs_out_of_room_is_replayed_on_gpu() -> Result<()> {
+    let mut steady = Simulation::new(people(None)?, device(64)?)?;
+    steady.advance()?;
+    let state = steady.download()?;
+    let checkpoint = steady.checkpoint()?;
+    steady.advance()?;
+    let strains: [fn(&Simulation); 2] = [crowd_part, swell_column];
+    strains.into_iter().try_for_each(|strain| {
+        let mut strained = Simulation::from_checkpoint(checkpoint.clone(), device(64)?)?;
+        let rebuilt = Simulation::from_state(
+            strained.world.scenario.clone(),
+            state.clone(),
+            strained.world.device.clone(),
+        )?;
+        let before = std::mem::replace(&mut strained, rebuilt);
+        strained.previous = Some(Box::new(before));
+        strain(&strained);
+        assert_eq!(strained.rewind()?, Rewound::Roomier);
+        assert!(strained.download()? == state);
+        strained.advance()?;
+        assert!(strained.download()? == steady.download()?);
+        assert_eq!(strained.snapshot, steady.snapshot);
+        Ok(())
+    })
 }
 
 #[test]

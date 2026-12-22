@@ -21,7 +21,9 @@ use bad_econ_compute::{
 use bad_econ_core::{
     system::Moment,
     table::TableName,
-    world::{Growth, Hosting, Plot, Store, TableStore, Version, World as CoreWorld},
+    world::{
+        Growth, Hosting, Plot, Rewound, Shortfall, Store, TableStore, Version, World as CoreWorld,
+    },
 };
 use bad_econ_domain::{
     ColumnIndex, Legislation, Scenario, ShopDiscovery, State,
@@ -123,9 +125,9 @@ impl World {
             faults: device.tensor(&[0; CONTROL_WORDS]),
         });
         core.keep(ledger);
-        let opening =
-            LedgerMap::of(&core, Version::Live)?.store(&std::mem::take(&mut state.values))?;
-        core.overwrite::<Actor>(&opening);
+        let values = std::mem::take(&mut state.values);
+        LedgerMap::record(&mut core, &values)?;
+        drop(values);
         core.follow::<Rings>();
         let rail = config.transport.rail.as_ref();
         config
@@ -269,7 +271,7 @@ impl World {
     }
 
     pub fn save(&mut self) -> Result<()> {
-        self.core.save();
+        self.core.save()?;
         self.audited = Audited {
             metadata: self.metadata.clone(),
             config: self.config.clone(),
@@ -277,8 +279,13 @@ impl World {
         self.core.device.sync()
     }
 
-    pub fn rewind(&mut self) -> Result<()> {
-        self.core.rewind();
+    pub fn rewind(&mut self) -> Result<Rewound> {
+        let shortfall = self.core.shortfall()?;
+        self.rewind_past(shortfall)
+    }
+
+    pub fn rewind_past(&mut self, shortfall: Shortfall) -> Result<Rewound> {
+        let rewound = self.core.rewind_past(shortfall)?;
         self.clock.rewind();
         let settings = Settings::of(&self.metadata);
         self.metadata = self.audited.metadata.clone();
@@ -295,7 +302,8 @@ impl World {
                 config.shop_discovery = discovery;
             }),
         }
-        self.core.device.sync()
+        self.core.device.sync()?;
+        Ok(rewound)
     }
 
     pub fn read_column(
@@ -303,31 +311,22 @@ impl World {
         column: impl Into<ColumnIndex>,
         rows: Range<usize>,
     ) -> Result<Vec<u64>> {
-        let held = LedgerMap::of(&self.core, Version::Live)?
-            .column(column.into())
-            .held(&rows);
-        let buffer = &self.core.table(Actor::NAME).buffer;
-        let words = self
-            .core
-            .device
-            .read_range(buffer, held.start, held.len())?;
-        let stored = decode(&words);
+        let cell = LedgerMap::of(&self.core, Version::Live)?.cell(column.into());
+        let origin = self.core.table(cell.column.table).origin;
+        let [start, end] = [rows.start, rows.end].map(|row| row.saturating_sub(origin));
+        let stored = decode(&self.core.read_cells(cell.column, cell.key, start..end)?);
         Ok(std::iter::repeat_n(0, rows.len() - stored.len())
             .chain(stored)
             .collect())
     }
 
     pub fn ledger(&self, version: Version) -> Result<Vec<u64>> {
-        let words = self.core.read_store::<Actor>(version)?;
-        Ok(LedgerMap::of(&self.core, version)?.load(&words))
+        LedgerMap::of(&self.core, version)?.load(&self.core, version)
     }
 
     #[cfg(any(test, feature = "testing"))]
-    pub fn write_state(&self, values: &[u64]) {
-        let words =
-            LedgerMap::of(&self.core, Version::Live).and_then(|ledger| ledger.store(values));
-        self.core
-            .overwrite::<Actor>(&words.expect("a storable state"));
+    pub fn write_state(&mut self, values: &[u64]) {
+        LedgerMap::record(&mut self.core, values).expect("a storable state");
     }
 
     pub fn revise(&mut self, change: impl FnOnce(&mut State)) {

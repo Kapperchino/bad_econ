@@ -1,8 +1,8 @@
-use crate::columns::{ColumnField, RunField, type_name};
+use crate::columns::{ColumnField, RunField, Width, type_name};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    Fields, Ident, ItemStruct, LitInt, Path, Result, Token, Type, Visibility,
+    Fields, Ident, ItemStruct, LitInt, Path, Result, Token, Type, Visibility, parenthesized,
     parse::{Parse, ParseStream},
     parse_quote, parse2,
     punctuated::Punctuated,
@@ -18,19 +18,79 @@ fn setting(input: ParseStream, expected: &str) -> Result<u32> {
     }
 }
 
+struct PartSetting {
+    name: Ident,
+    standing: Option<Path>,
+}
+
+impl PartSetting {
+    fn label(&self, table: &str) -> String {
+        format!("{table}::{}", self.name)
+    }
+
+    fn schema(&self, table: &str) -> TokenStream {
+        let name = self.label(table);
+        let seats = format!("{name} seats");
+        let taken = format!("{name} taken");
+        let standing = self.standing.as_ref().map_or_else(
+            || quote!(None),
+            |standing| quote!(Some(<#standing as ::bad_econ_core::table::TableName>::NAME)),
+        );
+        quote! {
+            ::bad_econ_core::table::PartSchema {
+                name: #name,
+                seats: #seats,
+                taken: #taken,
+                standing: #standing,
+            }
+        }
+    }
+}
+
+impl Parse for PartSetting {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let name = input.parse()?;
+        let standing = match input.is_empty() {
+            true => None,
+            false => {
+                input.parse::<Token![,]>()?;
+                let label: Ident = input.parse()?;
+                input.parse::<Token![=]>()?;
+                match label == "standing" {
+                    true => Ok(Some(input.parse()?)),
+                    false => Err(syn::Error::new(label.span(), "expected standing")),
+                }?
+            }
+        };
+        Ok(Self { name, standing })
+    }
+}
+
 enum Setting {
+    Narrow,
     SparePercent(u32),
     Within(Path),
+    Part(PartSetting),
 }
 
 impl Parse for Setting {
     fn parse(input: ParseStream) -> Result<Self> {
         let name: Ident = input.fork().parse()?;
         match name.to_string().as_str() {
+            "narrow" => {
+                input.parse::<Ident>()?;
+                Ok(Self::Narrow)
+            }
             "within" => {
                 input.parse::<Ident>()?;
                 input.parse::<Token![=]>()?;
                 Ok(Self::Within(input.parse()?))
+            }
+            "part" => {
+                input.parse::<Ident>()?;
+                let content;
+                parenthesized!(content in input);
+                Ok(Self::Part(content.parse()?))
             }
             _ => setting(input, "spare_percent").map(Self::SparePercent),
         }
@@ -39,8 +99,35 @@ impl Parse for Setting {
 
 #[derive(Default)]
 struct TableArguments {
+    amounts: Width,
     percent: u32,
     within: Option<Path>,
+    parts: Vec<PartSetting>,
+}
+
+impl TableArguments {
+    fn holding(self, part: PartSetting) -> Self {
+        Self {
+            parts: self.parts.into_iter().chain([part]).collect(),
+            ..self
+        }
+    }
+
+    fn part(&self, column: &ColumnField, table: &str) -> Result<Option<String>> {
+        column
+            .part
+            .as_ref()
+            .map(|name| {
+                self.parts
+                    .iter()
+                    .find(|part| part.name == *name)
+                    .map(|part| part.label(table))
+                    .ok_or_else(|| {
+                        syn::Error::new(name.span(), format!("declare it with part({name})"))
+                    })
+            })
+            .transpose()
+    }
 }
 
 impl Parse for TableArguments {
@@ -49,6 +136,10 @@ impl Parse for TableArguments {
         Ok(settings
             .into_iter()
             .fold(Self::default(), |arguments, setting| match setting {
+                Setting::Narrow => Self {
+                    amounts: Width::Narrow,
+                    ..arguments
+                },
                 Setting::SparePercent(percent) => Self {
                     percent,
                     ..arguments
@@ -57,6 +148,7 @@ impl Parse for TableArguments {
                     within: Some(base),
                     ..arguments
                 },
+                Setting::Part(part) => arguments.holding(part),
             }))
     }
 }
@@ -131,8 +223,8 @@ fn by_id(table: &Type) -> TokenStream {
             self.cells.pick(comptime!(::bad_econ_core::table::column_of::<#table>(id)), key)
         }
 
-        pub fn by_index<C: ::bad_econ_core::table::Column>(&self, index: u32) -> C {
-            self.cells.by_index::<#table, C>(index)
+        pub fn by_index(&self, index: u32) -> ::bad_econ_core::Ticks {
+            self.cells.by_index::<#table>(index)
         }
     }
 }
@@ -534,7 +626,14 @@ fn expand_table(
     let table: Type = parse_quote!(#name);
     let mirror = format_ident!("{name}Mirror");
     let markers = markers(visibility, &module, &table, &label, &columns);
-    let schemas = columns.iter().map(|column| column.schema(&module));
+    let schemas = columns
+        .iter()
+        .map(|column| {
+            let part = arguments.part(column, &label)?;
+            Ok(column.schema(&module, part.as_deref(), arguments.amounts))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let parts = arguments.parts.iter().map(|part| part.schema(&label));
     let keys = runs.iter().map(|run| run.declaration(visibility, &module));
     let laid = runs.iter().map(RunField::schema);
     let declared = Declared {
@@ -570,6 +669,7 @@ fn expand_table(
                     relation: #relation,
                     columns: vec![#(#schemas),*],
                     runs: vec![#(#laid),*],
+                    parts: vec![#(#parts),*],
                 }
             }
         }
@@ -639,7 +739,14 @@ pub fn expand_extension(arguments: TokenStream, item: TokenStream) -> Result<Tok
     let module = snake(name);
     let label = type_name(&table);
     let markers = markers(visibility, &module, &table, &label, &columns);
-    let schemas = columns.iter().map(|column| column.schema(&module));
+    let arguments = TableArguments::default();
+    let schemas = columns
+        .iter()
+        .map(|column| {
+            arguments.part(column, &label)?;
+            Ok(column.schema(&module, None, arguments.amounts))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let declared = Declared {
         columns: &columns,
         runs: &[],

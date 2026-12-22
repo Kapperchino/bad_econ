@@ -24,10 +24,9 @@ pub struct RowCopy<'a> {
 }
 
 fn follows(previous: &ColumnRun, next: &ColumnRun) -> bool {
-    let words = previous.width * previous.columns;
-    previous.width == next.width
-        && previous.source + words == next.source
-        && previous.target + words == next.target
+    (previous.held, previous.width) == (next.held, next.width)
+        && previous.source + previous.held * previous.columns == next.source
+        && previous.target + previous.width * previous.columns == next.target
 }
 
 fn joined(mut runs: Vec<ColumnRun>, next: ColumnRun) -> Vec<ColumnRun> {
@@ -53,11 +52,21 @@ impl RowCopy<'_> {
             .spans()
             .iter()
             .filter(|span| self.source.layout.lists(span.column))
-            .map(|span| ColumnRun {
-                source: self.source.layout.span(span.column).start,
-                target: span.start,
-                width: span.words,
-                columns: span.keys(),
+            .map(|span| {
+                let held = self.source.layout.span(span.column);
+                assert!(
+                    held.words <= span.words,
+                    "{}::{} would lose the high words of its values",
+                    span.column.table,
+                    span.column.name
+                );
+                ColumnRun {
+                    source: held.start,
+                    target: span.start,
+                    held: held.words,
+                    width: span.words,
+                    columns: span.keys(),
+                }
             })
             .fold(Vec::new(), joined)
             .into()

@@ -25,6 +25,7 @@ mod key;
 mod lattice;
 mod layout;
 mod mirror;
+mod part;
 mod reference;
 mod schema;
 #[cfg(test)]
@@ -42,12 +43,13 @@ pub use cells::{
 pub use column::{Amount, Column, ColumnLoad, Measure};
 pub use key::{At, AtExpand, Extents, Key};
 pub use lattice::{Lattice, LatticeExpand, LatticeShape, Reaching, Surrounding};
-pub use layout::{ColumnSpan, TableLayout, Unlisted, cell_word};
+pub use layout::{ColumnSpan, TableLayout, Unlisted, Width, amount_at, cell_word, set_amount_at};
 pub use mirror::Mirror;
+pub use part::{SeatingInput, SeatingInputExpand, SeatingInputLaunch, SeatsExhausted};
 pub use reference::{Cell, Link, LinksTo, Ref, RefExpand, Unique};
 pub use schema::{
-    ColumnSchema, Extension, Identity, LinkSchema, Opening, RelationSchema, Removal, Run, Table,
-    TableName, TableSchema, column_of,
+    ColumnSchema, Extension, Identity, LinkSchema, Opening, PartSchema, RelationSchema, Removal,
+    Run, Table, TableName, TableSchema, column_of,
 };
 pub use vector::{Spot, SpotExpand, Vec2, Vec2Expand, Vec3, Vec3Expand};
 

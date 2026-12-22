@@ -6,18 +6,19 @@ use super::{
     staging::StagedRows,
 };
 use anyhow::{Context, Result};
-use bad_econ_compute::{
-    parallel::{columns::WordPatch, sparse::resident_zeros},
-    storage::layout::NO_ACTOR,
+use bad_econ_compute::{parallel::sparse::resident_zeros, storage::layout::NO_ACTOR};
+use bad_econ_core::{
+    operator::{RowMask, TickPatch},
+    stream::StreamStore,
+    world::TableStore,
 };
-use bad_econ_core::{operator::RowMask, stream::StreamStore, world::TableStore};
 use bad_econ_domain::{
     Actor, ActorRows, BASE_FIELDS, Identity, Row, Scenario, State, company::Company,
     enterprise::Ownership,
 };
 use bad_econ_economy::accounting::audit::Suspect;
 use bad_econ_enterprise::HouseholdIndex;
-use bad_econ_world::{tables::Actor as ActorTable, world::World};
+use bad_econ_world::world::World;
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -29,7 +30,7 @@ pub(crate) struct SettlementBatch {
     pub companies: Option<Vec<Company>>,
     pub owners: Vec<OwnerChange>,
     pub settled: TableStore,
-    changes: Vec<WordPatch>,
+    changes: Vec<TickPatch>,
     moves: moves::IndependentMoves,
 }
 
@@ -344,9 +345,10 @@ impl SettlementBatch {
             })
     }
 
-    pub fn apply(&self, world: &World, petitions: StreamStore) {
-        world.amend::<ActorTable>(&self.changes);
+    pub fn apply(&self, world: &mut World, petitions: StreamStore) -> Result<()> {
+        world.amend(&self.changes)?;
         self.moves.apply(world, petitions);
+        Ok(())
     }
 }
 

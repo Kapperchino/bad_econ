@@ -10,6 +10,7 @@ pub type FaultWords = [u32; FAULT_KINDS];
 const _: () = assert!(FaultFlags::all().bits() == (1u32 << FAULT_KINDS) - 1);
 pub const PROGRESS_WORD: usize = offset_of!(ControlLayout, progress) / size_of::<u32>();
 pub const FAULT_WORD: usize = offset_of!(ControlLayout, faults) / size_of::<u32>();
+pub const OUTGROWN_WORD: usize = offset_of!(ControlLayout, outgrown) / size_of::<u32>();
 pub const COMPLETED_WORD: usize = offset_of!(ControlLayout, completed) / size_of::<u32>();
 pub const PHASE_DATA_WORD: usize = offset_of!(ControlLayout, phase_data) / size_of::<u32>();
 
@@ -18,6 +19,7 @@ pub const PHASE_DATA_WORD: usize = offset_of!(ControlLayout, phase_data) / size_
 pub struct ControlLayout {
     pub progress: u32,
     pub faults: FaultWords,
+    pub outgrown: u32,
     pub completed: u32,
     pub phase_data: u32,
 }
@@ -34,6 +36,8 @@ bitflags::bitflags! {
         const RESEARCH_MISMATCH = 1 << 6;
         const PROPERTY_CAPACITY = 1 << 7;
         const DOUBLE_CLAIM = 1 << 8;
+        const SEATS_EXHAUSTED = 1 << 9;
+        const COLUMN_OUTGROWN = 1 << 10;
     }
 }
 impl FaultFlags {

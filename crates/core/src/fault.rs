@@ -2,7 +2,8 @@ pub use bad_econ_compute::system::{Fault, FaultId};
 
 use crate::{
     gift::{AtomicWords, GiftOutOfRange},
-    table::Unlisted,
+    system::name_seed,
+    table::{ColumnId, SeatsExhausted, Unlisted},
 };
 use bad_econ_compute::{
     storage::tiles::Words,
@@ -15,11 +16,17 @@ pub struct ArithmeticOverflow;
 pub struct ArithmeticUnderflow;
 pub struct DanglingReference;
 pub struct DoubleClaim;
+pub struct ColumnOutgrown;
 
 impl Fault for ArithmeticOverflow {}
 impl Fault for ArithmeticUnderflow {}
 impl Fault for DanglingReference {}
 impl Fault for DoubleClaim {}
+impl Fault for ColumnOutgrown {}
+
+pub fn column_mark(column: ColumnId) -> u32 {
+    (name_seed(column.table).rotate_left(u32::BITS / 2) ^ name_seed(column.name)) | 1
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Alias {
@@ -50,6 +57,8 @@ impl FaultKinds {
             FaultId::of::<DanglingReference>(),
             FaultId::of::<DoubleClaim>(),
             FaultId::of::<GiftOutOfRange>(),
+            FaultId::of::<SeatsExhausted>(),
+            FaultId::of::<ColumnOutgrown>(),
         ]
         .into_iter()
         .chain(declared)
@@ -86,7 +95,11 @@ impl FaultKinds {
     }
 
     pub fn words(&self) -> usize {
-        self.kinds.len()
+        self.kinds.len() + 1
+    }
+
+    pub fn outgrown_word(&self) -> u32 {
+        self.base + self.kinds.len() as u32
     }
 
     pub fn span(&self) -> Range<usize> {
@@ -152,6 +165,14 @@ impl Faults {
                 comptime!(self.kinds.word(fault)),
                 comptime!(1u32 << self.kinds.kind(fault)),
             );
+        }
+    }
+
+    pub fn outgrow(&mut self, mark: u32, outgrown: bool) {
+        let named = comptime!(self.kinds.outgrown_word());
+        self.raise(comptime!(FaultId::of::<ColumnOutgrown>()), outgrown);
+        if outgrown && self.words.get(named) == 0 {
+            self.words.set(named, mark);
         }
     }
 }

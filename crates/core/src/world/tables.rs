@@ -1,6 +1,7 @@
-use super::TableStore;
+use super::{TableStore, partition::Partition};
+use crate::table::{ColumnId, TableLayout};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
 };
@@ -33,6 +34,53 @@ impl Tables {
 
     pub fn values(&self) -> impl Iterator<Item = &TableStore> {
         self.held.values().map(Arc::as_ref)
+    }
+
+    pub(super) fn home(&self, column: ColumnId) -> Option<&TableStore> {
+        let table = self.get(column.table)?;
+        let part = table.schema.column(column).and_then(|column| column.part);
+        self.get(part.unwrap_or(column.table))
+    }
+
+    pub(super) fn partitions(&self, name: &str) -> impl Iterator<Item = Partition> {
+        self.get(name).into_iter().flat_map(|table| {
+            let parts = table.schema.parts.iter();
+            parts.filter_map(|&part| Partition::of(self, table, part))
+        })
+    }
+
+    pub(super) fn partition(&self, column: ColumnId) -> Option<Partition> {
+        self.partitions(column.table)
+            .find(|partition| partition.cells.layout.lists(column))
+    }
+
+    pub(super) fn columns(&self, name: &str) -> BTreeSet<ColumnId> {
+        let own = self.get(name).into_iter().flat_map(TableStore::columns);
+        own.chain(
+            self.partitions(name)
+                .flat_map(|partition| partition.cells.columns().collect::<Vec<_>>()),
+        )
+        .collect()
+    }
+
+    pub(super) fn logical(&self, table: &TableStore) -> TableLayout {
+        let spans = table.schema.columns.iter().filter_map(|column| {
+            let home = self.get(column.part.unwrap_or(table.schema.name))?;
+            home.layout
+                .lists(column.id)
+                .then(|| home.layout.span(column.id))
+        });
+        match table.schema.parts.is_empty() {
+            true => table.layout.whole(),
+            false => TableLayout::new(spans).whole().packed(),
+        }
+    }
+
+    pub(super) fn seating(&self) -> BTreeSet<&'static str> {
+        self.values()
+            .flat_map(|table| &table.schema.parts)
+            .flat_map(|part| [part.name, part.seats, part.taken])
+            .collect()
     }
 
     pub(super) fn digest(&self) -> u64 {

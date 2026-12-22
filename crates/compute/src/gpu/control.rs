@@ -1,7 +1,7 @@
 use super::device::Device;
 use crate::storage::flags::{
     COMPLETED_WORD, CONTROL_WORDS, ControlLayout, FAULT_KINDS, FAULT_WORD, FaultFlags,
-    PHASE_DATA_WORD, PROGRESS_WORD,
+    OUTGROWN_WORD, PHASE_DATA_WORD, PROGRESS_WORD,
 };
 use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
@@ -50,6 +50,7 @@ impl ControlWords {
         Ok(ControlLayout {
             progress: self.word(PROGRESS_WORD)?,
             faults: self.words::<FAULT_KINDS>(FAULT_WORD)?,
+            outgrown: self.word(OUTGROWN_WORD)?,
             completed: self.word(COMPLETED_WORD)?,
             phase_data: self.word(PHASE_DATA_WORD)?,
         })

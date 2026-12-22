@@ -166,7 +166,7 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     let scenario = Scenario::industrial(3000, 42, Experiment::Baseline)?;
     let device = device(64)?;
     let mut state = scenario.initial()?;
-    let simulation = Simulation::new(scenario, device.clone())?;
+    let mut simulation = Simulation::new(scenario, device.clone())?;
     let firms = state.actors.firm_indices().collect::<Vec<_>>();
     assert!(state.actors.len() >= 3 * firms.len());
     let quotes = purses::shop_quotes(&device, simulation.world.config());

@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use crate::{Simulation, Trace};
+    use crate::{Simulation, Trace, economy_tests::phases::tests::hold_large_values};
     use anyhow::Result;
     use bad_econ_compute::{gpu::control::ControlWords, testing::device};
     use bad_econ_domain::{Experiment, Field, Scenario, State, ledger::Decision};
@@ -118,6 +118,7 @@ mod tests {
             config.tax_base_rate = TAX as u32;
             config.employee_charge = CHARGE as u32;
         });
+        hold_large_values(&mut simulation.world);
         Ok(simulation)
     }
 

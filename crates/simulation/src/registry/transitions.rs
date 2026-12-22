@@ -297,7 +297,7 @@ impl<'a> TransitionCommit<'a> {
             .device
             .admit("registry capacity while preparing GPU transitions", 0)?;
         world.clear_progress();
-        apply_requests(world, settlement.as_ref(), petitions);
+        apply_requests(&mut simulation.world, settlement.as_ref(), petitions)?;
         let population = grown
             .as_ref()
             .map(|grown| observe_grown_population(simulation, grown))

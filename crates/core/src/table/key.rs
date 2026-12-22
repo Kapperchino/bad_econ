@@ -1,7 +1,7 @@
-use super::{KeyCount, Unlisted};
+use super::{ColumnId, ColumnSchema, KeyCount, Unlisted, Width};
 use bad_econ_compute::system::{StandIns, SystemParam, Unit};
 use cubecl::prelude::*;
-use std::{marker::PhantomData, sync::Arc};
+use std::{collections::BTreeSet, marker::PhantomData, sync::Arc};
 
 pub trait Key: 'static {
     const COUNT: KeyCount;
@@ -16,6 +16,7 @@ struct NamedExtent {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Extents {
     named: Arc<[NamedExtent]>,
+    whole: Arc<BTreeSet<ColumnId>>,
     unlisted: Unlisted,
 }
 
@@ -36,7 +37,25 @@ impl Extents {
                 .filter(|extent| extent.name != name)
                 .chain([NamedExtent { name, count }])
                 .collect(),
-            ..*self
+            ..self.clone()
+        }
+    }
+
+    pub fn holding_whole(&self, columns: impl IntoIterator<Item = ColumnId>) -> Self {
+        Self {
+            whole: Arc::new(self.whole.iter().copied().chain(columns).collect()),
+            ..self.clone()
+        }
+    }
+
+    pub fn whole(&self) -> &BTreeSet<ColumnId> {
+        &self.whole
+    }
+
+    pub(super) fn width(&self, column: &ColumnSchema) -> Width {
+        match self.whole.contains(&column.id) {
+            true => Width::Whole,
+            false => column.width,
         }
     }
 

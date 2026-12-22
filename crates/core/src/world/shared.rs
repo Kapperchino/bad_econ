@@ -1,7 +1,10 @@
-use super::{TableShape, TableStore};
+use super::{
+    TableShape, TableStore,
+    partition::{Seating, room_for},
+};
 use crate::{
     operator::RowCopy,
-    table::{Extents, LatticeShape, Storage, Table},
+    table::{ColumnId, Extents, LatticeShape, Storage, Table},
 };
 use bad_econ_compute::{
     Device,
@@ -9,6 +12,7 @@ use bad_econ_compute::{
     parallel::columns::Places,
 };
 use burn_wgpu::CubeTensor;
+use std::collections::BTreeSet;
 
 pub struct Plot {
     pub shape: TableShape,
@@ -50,6 +54,22 @@ impl Plot {
     pub fn words(&self) -> usize {
         self.shape.layout.row_words() * self.capacity
     }
+
+    pub fn part_words(&self, extents: &Extents, first: usize) -> usize {
+        let schema = &self.shape.schema;
+        let parts = schema.parts.iter();
+        parts
+            .map(|part| {
+                Seating {
+                    rows: self.rows,
+                    capacity: self.capacity,
+                    first: part.standing.map_or(self.rows, |_| first.min(self.rows)),
+                    room: room_for(0),
+                }
+                .words(schema.part(part).layout(extents).row_words())
+            })
+            .sum()
+    }
 }
 
 impl From<&TableStore> for Plot {
@@ -83,9 +103,18 @@ impl Store {
         owner: &'static str,
         plots: impl IntoIterator<Item = Plot>,
     ) -> Self {
+        let laid = Self::unwritten(device, owner, plots);
+        laid.buffer().iter().for_each(|buffer| device.clear(buffer));
+        laid
+    }
+
+    fn unwritten(
+        device: &Device,
+        owner: &'static str,
+        plots: impl IntoIterator<Item = Plot>,
+    ) -> Self {
         let plots = plots.into_iter().collect::<Vec<_>>();
         let buffer = allocated(device, plots.iter().map(Plot::words).sum());
-        device.clear(&buffer);
         Self::over(buffer, owner, plots)
     }
 
@@ -120,19 +149,7 @@ impl Store {
     ) -> Self {
         let tables = tables.into_iter().collect::<Vec<_>>();
         let gathered = Self::laid(device, owner, tables.iter().map(Plot::from));
-        tables
-            .iter()
-            .zip(&gathered.tables)
-            .filter(|(source, _)| !source.region().is_empty())
-            .for_each(|(source, target)| {
-                RowCopy {
-                    source,
-                    target,
-                    rows: source.stride,
-                    places: Places::After(0),
-                }
-                .run(device);
-            });
+        Self { owner, tables }.copied_to(device, &gathered);
         gathered
     }
 
@@ -193,9 +210,36 @@ impl Store {
             capacity: capacity(table),
             ..Plot::from(table)
         });
-        let plots = plots.collect::<Vec<_>>();
-        let buffer = allocated(device, plots.iter().map(Plot::words).sum());
-        Self::over(buffer, self.owner, plots)
+        Self::unwritten(device, self.owner, plots)
+    }
+
+    pub(super) fn holding_whole(&self, device: &Device, columns: &BTreeSet<ColumnId>) -> Self {
+        let plots = self.tables.iter().map(|table| Plot {
+            shape: TableShape {
+                schema: table.schema.clone(),
+                layout: table.schema.holding_whole(&table.layout, columns),
+            },
+            ..Plot::from(table)
+        });
+        let whole = Self::unwritten(device, self.owner, plots);
+        self.copied_to(device, &whole);
+        whole
+    }
+
+    fn copied_to(&self, device: &Device, target: &Self) {
+        self.tables
+            .iter()
+            .zip(&target.tables)
+            .filter(|(source, _)| !source.region().is_empty())
+            .for_each(|(source, target)| {
+                RowCopy {
+                    source,
+                    target,
+                    rows: source.stride,
+                    places: Places::After(0),
+                }
+                .run(device);
+            });
     }
 
     pub(super) fn widened(&self, device: &Device, capacity: impl Fn(&TableStore) -> usize) -> Self {

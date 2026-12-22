@@ -1,4 +1,4 @@
-use super::{Growth, World};
+use super::{Growth, TableStore, World};
 use crate::{system::Moment, table::Mirror};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -29,9 +29,15 @@ fn hexadecimal(bytes: &[u8]) -> String {
 }
 
 impl World {
+    fn recorded(&self) -> impl Iterator<Item = &TableStore> {
+        let seating = self.tables.seating();
+        self.kept()
+            .filter(move |table| !seating.contains(table.schema.name))
+    }
+
     fn schema_hash(&self) -> String {
         let mut columns = self
-            .kept()
+            .recorded()
             .flat_map(|table| &table.schema.columns)
             .map(|column| {
                 let [outer, inner] = column.extents.map(|key| self.extents.count(key));
@@ -56,10 +62,10 @@ impl World {
                 .map(|(name, next)| (name.to_string(), *next))
                 .collect(),
             tables: self
-                .kept()
+                .recorded()
                 .map(|table| {
-                    let mirror = table.download(&self.device)?;
-                    let columns = table
+                    let mirror = self.mirrored(table.schema.name)?;
+                    let columns = mirror
                         .layout
                         .spans()
                         .iter()
@@ -108,7 +114,7 @@ impl World {
                 anyhow!("the checkpoint was written by a world with other tables or columns")
             })?;
         let names = self
-            .kept()
+            .recorded()
             .map(|table| table.schema.name)
             .collect::<Vec<_>>();
         names.iter().try_for_each(|&name| {
@@ -117,7 +123,7 @@ impl World {
                 .get(name)
                 .with_context(|| format!("the checkpoint has no table {name}"))?;
             let table = self.table(name);
-            let layout = table.layout.clone();
+            let layout = self.tables.logical(table);
             let capacity = Growth::named(name, record.rows).capacity(table);
             let mut mirror = Mirror::empty(layout.clone(), capacity, record.rows);
             layout.spans().iter().try_for_each(|span| {

@@ -2,7 +2,7 @@ use super::Domain;
 use bad_econ_compute::storage::{
     layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
     tiles::Words,
-    words::{Ticks, narrowed},
+    words::{Ticks, equal, narrowed, native, ticks, zero},
 };
 use cubecl::prelude::*;
 
@@ -33,9 +33,31 @@ impl Amount for Ticks {}
 impl Amount for u64 {}
 
 #[cube]
+#[allow(clippy::useless_conversion)]
 pub trait ColumnLoad: CubeType + Sized + 'static {
     fn load(words: &Words, at: u32) -> Self;
     fn store(words: &mut Words, at: u32, value: Self);
+    fn vacant(value: &Self) -> bool;
+
+    fn load_narrow(words: &Words, at: u32) -> Self {
+        Self::load(words, at)
+    }
+
+    fn load_held(words: &Words, at: u32, _held: u32) -> Self {
+        Self::load(words, at)
+    }
+
+    fn store_narrow(words: &mut Words, at: u32, value: Self) {
+        Self::store(words, at, value);
+    }
+
+    fn store_held(words: &mut Words, at: u32, value: Self, _held: u32) {
+        Self::store(words, at, value);
+    }
+
+    fn outgrown(_value: &Self) -> bool {
+        false
+    }
 }
 
 #[cube]
@@ -46,6 +68,36 @@ impl ColumnLoad for Ticks {
 
     fn store(words: &mut Words, at: u32, value: Ticks) {
         words.set_amount(at, value);
+    }
+
+    fn vacant(value: &Ticks) -> bool {
+        equal(*value, zero())
+    }
+
+    fn load_narrow(words: &Words, at: u32) -> Ticks {
+        ticks(words.get(at), 0u32)
+    }
+
+    fn load_held(words: &Words, at: u32, held: u32) -> Ticks {
+        ticks(
+            words.get(at + LOW_WORD as u32),
+            select(held > 1, words.get(at + HIGH_WORD as u32), 0u32),
+        )
+    }
+
+    fn store_narrow(words: &mut Words, at: u32, value: Ticks) {
+        words.set(at, value.extract(LOW_WORD));
+    }
+
+    fn store_held(words: &mut Words, at: u32, value: Ticks, held: u32) {
+        words.set(at + LOW_WORD as u32, value.extract(LOW_WORD));
+        if held > 1 {
+            words.set(at + HIGH_WORD as u32, value.extract(HIGH_WORD));
+        }
+    }
+
+    fn outgrown(value: &Ticks) -> bool {
+        value.extract(HIGH_WORD) != 0
     }
 }
 
@@ -71,6 +123,30 @@ impl ColumnLoad for u64 {
     fn store(words: &mut Words, at: u32, value: u64) {
         words.set_amount(at, narrowed(value));
     }
+
+    fn vacant(value: &u64) -> bool {
+        *value == 0
+    }
+
+    fn load_narrow(words: &Words, at: u32) -> u64 {
+        u64::cast_from(words.get(at))
+    }
+
+    fn load_held(words: &Words, at: u32, held: u32) -> u64 {
+        native(<Ticks as ColumnLoad>::load_held(words, at, held))
+    }
+
+    fn store_narrow(words: &mut Words, at: u32, value: u64) {
+        words.set(at, u32::cast_from(value));
+    }
+
+    fn store_held(words: &mut Words, at: u32, value: u64, held: u32) {
+        <Ticks as ColumnLoad>::store_held(words, at, narrowed(value), held);
+    }
+
+    fn outgrown(value: &u64) -> bool {
+        *value > comptime!(u32::MAX as u64)
+    }
 }
 
 impl Column for u64 {
@@ -95,6 +171,10 @@ impl ColumnLoad for u32 {
     fn store(words: &mut Words, at: u32, value: u32) {
         words.set(at, value);
     }
+
+    fn vacant(value: &u32) -> bool {
+        *value == 0
+    }
 }
 
 impl Column for u32 {
@@ -118,6 +198,10 @@ impl ColumnLoad for i32 {
 
     fn store(words: &mut Words, at: u32, value: i32) {
         words.set(at, u32::reinterpret(value));
+    }
+
+    fn vacant(value: &i32) -> bool {
+        *value == 0
     }
 }
 
@@ -144,6 +228,10 @@ impl ColumnLoad for f32 {
     fn store(words: &mut Words, at: u32, value: f32) {
         words.set(at, u32::reinterpret(value));
     }
+
+    fn vacant(value: &f32) -> bool {
+        u32::reinterpret(*value) == 0
+    }
 }
 
 impl Column for f32 {
@@ -168,6 +256,10 @@ impl ColumnLoad for bool {
 
     fn store(words: &mut Words, at: u32, value: bool) {
         words.set(at, u32::cast_from(value));
+    }
+
+    fn vacant(value: &bool) -> bool {
+        !*value
     }
 }
 

@@ -1,11 +1,14 @@
-use bad_econ_compute::storage::flags::{FAULT_KINDS, FAULT_WORD, FaultFlags, KernelFaults};
+use bad_econ_compute::storage::flags::{
+    FAULT_KINDS, FAULT_WORD, FaultFlags, KernelFaults, OUTGROWN_WORD,
+};
 pub use bad_econ_core::fault::FaultWords as Control;
 use bad_econ_core::{
     fault::{
-        ArithmeticOverflow, ArithmeticUnderflow, DanglingReference, DoubleClaim, Fault, FaultId,
-        FaultKinds, Faults,
+        ArithmeticOverflow, ArithmeticUnderflow, ColumnOutgrown, DanglingReference, DoubleClaim,
+        Fault, FaultId, FaultKinds, Faults,
     },
     gift::GiftOutOfRange,
+    table::SeatsExhausted,
 };
 use cubecl::prelude::*;
 
@@ -22,8 +25,12 @@ macro_rules! faults {
                 FaultId::of::<ArithmeticOverflow>(),
                 $(FaultId::of::<$fault>(),)+
                 FaultId::of::<DoubleClaim>(),
+                FaultId::of::<SeatsExhausted>(),
+                FaultId::of::<ColumnOutgrown>(),
             ]
         }
+
+        const _: () = assert!(OUTGROWN_WORD == FAULT_WORD + FAULT_KINDS);
 
         pub(crate) fn fault_kinds() -> FaultKinds {
             FaultKinds::mapped(FAULT_WORD, flagged())
@@ -83,6 +90,8 @@ mod tests {
             FaultFlags::RESEARCH_MISMATCH,
             FaultFlags::PROPERTY_CAPACITY,
             FaultFlags::DOUBLE_CLAIM,
+            FaultFlags::SEATS_EXHAUSTED,
+            FaultFlags::COLUMN_OUTGROWN,
         ];
         flags.into_iter().zip(flagged()).for_each(|(flag, fault)| {
             let words = [vec![0; FAULT_WORD], flag.words().to_vec()].concat();

@@ -311,7 +311,7 @@ pub(super) fn metric_table(device: &Device) -> TableStore {
 
 fn conserved_columns<Q: Quantity>() -> Arc<[ColumnSpan]> {
     let schema = Actor::schema();
-    let layout = schema.layout(&Extents::assumed());
+    let layout = schema.logical(&Extents::assumed());
     PolicyPlan::of([&schema]).conserved[Q::NAME]
         .held
         .iter()
@@ -499,7 +499,7 @@ impl Measure {
     ) -> u64 {
         let actor = &measured.actor;
         let actor_kind = measured.kind;
-        let mut amount = native(actor.by_index::<Ticks>(self.ordinal));
+        let mut amount = native(actor.by_index(self.ordinal));
         match self.source.bits() {
             Source::CASH => amount = held_total(actor, control),
             Source::INVENTORY => {

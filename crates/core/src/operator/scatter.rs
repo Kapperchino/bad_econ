@@ -7,13 +7,12 @@ use crate::{
     fault::{ArithmeticOverflow, ArithmeticUnderflow, FaultId, FaultKinds, Faults, FaultsLaunch},
     stream::{Counts, FieldSpan, StreamStore},
     system,
-    table::{ColumnId, ColumnSpan},
+    table::{ColumnId, ColumnSpan, amount_at, set_amount_at},
     world::TableStore,
 };
 use bad_econ_compute::{
     Device,
     storage::{
-        layout::TICK_WORDS,
         tiles::Words,
         words::{lt, minus, plus},
     },
@@ -66,8 +65,8 @@ fn scatter_amounts(input: Config<ScatterInput>, members: Members) {
         let total = input.segments.through(row);
         let cell = input.base
             + comptime!(input.column.start) * input.stride
-            + input.segments.target(row) * comptime!(TICK_WORDS as u32);
-        let held = input.table.amount(cell);
+            + input.segments.target(row) * comptime!(input.column.words);
+        let held = amount_at(&input.table, cell, comptime!(input.column));
         let posted = match comptime!(input.entry) {
             Entry::Credit => {
                 let sum = plus(held, total);
@@ -85,7 +84,13 @@ fn scatter_amounts(input: Config<ScatterInput>, members: Members) {
                 minus(held, total)
             }
         };
-        input.table.set_amount(cell, posted);
+        set_amount_at(
+            &mut input.table,
+            &mut input.faults,
+            cell,
+            comptime!(input.column),
+            posted,
+        );
     }
 }
 
@@ -112,6 +117,8 @@ impl Scatter {
             counts: posted.counts,
             table: posted.table,
             stream: posted.stream,
+            faults: posted.faults,
+            kinds: posted.kinds,
             target: self.target,
             value: self.value,
             column: posted.table.layout.span(self.column),

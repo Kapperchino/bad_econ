@@ -7,7 +7,7 @@ use bad_econ_simulation::{MemoryEstimate, Simulation};
 #[test]
 fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
     let scenario = Scenario::baseline(1_000_000, 42, Experiment::Transport)?;
-    assert!(MemoryEstimate::of(&scenario).bytes() > 4 * 1024 * 1024 * 1024);
+    assert!(MemoryEstimate::of(&scenario).bytes() > 1024 * 1024 * 1024);
     let mut device = support::device(64)?;
     #[cfg(target_os = "macos")]
     assert_eq!(

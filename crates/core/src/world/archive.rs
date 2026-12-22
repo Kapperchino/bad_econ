@@ -134,6 +134,10 @@ impl Archive {
             .with_context(|| format!("no audited copy of {name} is kept"))
     }
 
+    pub fn holds(&self, table: &TableStore) -> bool {
+        self.saved(table.storage.owner).is_some()
+    }
+
     pub fn holds_a_day(&self) -> bool {
         self.boundary.is_some()
     }
@@ -146,7 +150,13 @@ impl Archive {
         self.trails.get(owner).into_iter().for_each(Trail::lose);
     }
 
-    pub fn retrace(&self, device: &Device, table: &TableStore, columns: &[ColumnId]) {
+    pub fn retrace(
+        &self,
+        device: &Device,
+        table: &TableStore,
+        columns: &[ColumnId],
+        seats: Option<&'static str>,
+    ) {
         let owner = table.storage.owner;
         let marks = self
             .saved(owner)
@@ -159,7 +169,7 @@ impl Archive {
         match marks {
             Some(marks) => {
                 device.clear(marks);
-                trail.follow(table, columns, marks.clone());
+                trail.follow(table, columns, marks.clone(), seats);
             }
             None => trail.lose(),
         }
@@ -212,6 +222,10 @@ impl Archive {
             .filter_map(Kept::saved)
             .for_each(|store| store.restore(device, columns));
         Some(boundary)
+    }
+
+    pub fn tables(&self) -> Option<&Tables> {
+        self.boundary.as_ref().map(|boundary| &boundary.tables)
     }
 
     pub fn table(&self, name: &str) -> Result<&TableStore> {

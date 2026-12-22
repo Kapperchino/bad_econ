@@ -127,10 +127,10 @@ mod tests {
         assert_eq!(
             super::MemoryEstimate::of(simulation.scenario()).state_cells(),
             [Actor::NAME, Firm::NAME]
-                .map(|name| simulation.world.table(name).words())
+                .map(|name| simulation.world.table_words(name))
                 .iter()
                 .sum::<usize>()
-                / 2
+                .div_ceil(2)
         );
         Ok(())
     }

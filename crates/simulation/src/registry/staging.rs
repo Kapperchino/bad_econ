@@ -2,17 +2,16 @@ use super::{PendingRecord, RegistrySource, request::RequestKind};
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
-    parallel::{
-        columns::WordPatch,
-        sparse::{AwaitedTicks, SparseTicks},
-    },
+    parallel::sparse::{AwaitedTicks, SparseTicks},
 };
 use bad_econ_core::{
-    operator::{Excerpt, RowMask},
-    table::{ColumnId, ColumnMarker},
-    world::TableStore,
+    operator::{Excerpt, RowMask, TickPatch},
+    table::{ColumnId, ColumnMarker, TableName},
 };
-use bad_econ_world::tables::{actor, base_cells};
+use bad_econ_world::{
+    tables::{Actor, actor, base_cells},
+    world::World,
+};
 
 const STAGED_TICK_BYTES: u64 = 16;
 const DELIVERIES: [ColumnId; 2] = [actor::shipments::ID, actor::awaiting_cartage::ID];
@@ -34,9 +33,9 @@ pub(super) fn living_rows(
     }
 }
 
-pub(crate) fn accounts(actors: &TableStore, rows: Vec<u32>) -> Excerpt {
+pub(crate) fn accounts(world: &World, rows: Vec<u32>) -> Excerpt {
     let listed = |column| base_cells().iter().any(|cell| cell.column == column);
-    Excerpt::new(actors, rows, listed)
+    world.excerpt(Actor::NAME, rows, listed)
 }
 
 pub(super) struct StagedRows {
@@ -50,14 +49,15 @@ impl StagedRows {
         delivering: &[usize],
         purpose: &str,
     ) -> Result<Self> {
-        let actors = source.actors();
         let words = |rows: &[usize]| rows.iter().map(|&row| row as u32).collect::<Vec<_>>();
         let staged = Self {
             excerpts: [
-                accounts(actors, words(rows)),
-                Excerpt::new(actors, words(delivering), |column| {
-                    DELIVERIES.contains(&column)
-                }),
+                accounts(source.world, words(rows)),
+                source
+                    .world
+                    .excerpt(Actor::NAME, words(delivering), |column| {
+                        DELIVERIES.contains(&column)
+                    }),
             ],
         };
         source
@@ -75,7 +75,7 @@ impl StagedRows {
         Excerpt::request(device, &self.excerpts)
     }
 
-    pub(super) fn changes(&self, held: &SparseTicks, after: &[u64]) -> Vec<WordPatch> {
+    pub(super) fn changes(&self, held: &SparseTicks, after: &[u64]) -> Vec<TickPatch> {
         Excerpt::changes(&self.excerpts, held, after)
     }
 }

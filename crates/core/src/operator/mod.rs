@@ -26,7 +26,8 @@ mod trades;
 pub use allocate::{Allocation, FillMode, Precedence};
 pub use arrange::{RowCopy, append_rows, resize_rows, sort_rows};
 pub use clearing::{Clearing, Leftovers, Side, Sorted, Terms};
-pub use excerpt::Excerpt;
+pub(crate) use excerpt::ColumnPatches;
+pub use excerpt::{Excerpt, TickPatch};
 pub use harvest::harvest;
 pub use interface::{Matching, Operator, OperatorRun};
 pub use join::{join, line_up, pack};
@@ -83,7 +84,7 @@ mod tests {
         cash: Ticks,
     }
 
-    #[table]
+    #[table(narrow)]
     pub struct Seller {
         stock: Ticks,
         sold: Ticks,

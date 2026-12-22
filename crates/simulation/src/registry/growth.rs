@@ -60,9 +60,10 @@ impl<'a> EntryCommit<'a> {
         let batch = EntryBatch::new(source, &entries, &mut plan, next_identity)?;
         let count = batch.metadata.actors.len();
         make_room(&mut simulation.world, &batch.metadata.actors)?;
+        let patches = batch.patches(&simulation.world);
+        simulation.world.amend(&patches)?;
         let world = &simulation.world;
         let device = &world.device;
-        world.amend::<Actor>(&batch.patches(world.table(Actor::NAME)));
         let grown = RegistrySource {
             metadata: &batch.metadata,
             world,
@@ -164,7 +165,7 @@ impl<'a> EntryCommit<'a> {
         });
         world.adopt(holdings.into_iter().chain([extended, returns]));
         world.clear_progress();
-        apply_requests(world, settlement.as_ref(), petitions);
+        apply_requests(world, settlement.as_ref(), petitions)?;
         world.adopt([described]);
         simulation.demography = populace.clone().settle(world);
         populace.remap_workers_from(world, &held);

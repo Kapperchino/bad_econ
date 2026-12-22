@@ -2,8 +2,8 @@ use super::arrange::RowCopy;
 use crate::{
     Ticks,
     stream::starts,
-    table::{Column, ColumnId, Storage},
-    world::{TableShape, TableStore},
+    table::{Column, ColumnId, Storage, TableLayout},
+    world::{Partition, TableShape, TableStore},
 };
 use anyhow::Result;
 use bad_econ_compute::{
@@ -13,45 +13,147 @@ use bad_econ_compute::{
         sparse::{AwaitedTicks, SparseTicks},
     },
 };
+use burn_wgpu::CubeTensor;
 
 const EXCERPT: &str = "excerpt";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickPatch {
+    pub column: ColumnId,
+    pub key: u32,
+    pub row: u32,
+    pub value: u64,
+}
+
+impl TickPatch {
+    pub(crate) fn halves(&self) -> [u32; 2] {
+        [self.value as u32, (self.value >> u32::BITS) as u32]
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ColumnPatches<'a> {
+    pub column: ColumnId,
+    pub patches: &'a [TickPatch],
+}
+
+impl<'a> ColumnPatches<'a> {
+    pub fn grouped(patches: &'a [TickPatch]) -> impl Iterator<Item = Self> {
+        patches
+            .chunk_by(|before, after| before.column == after.column)
+            .map(|patches| Self {
+                column: patches[0].column,
+                patches,
+            })
+    }
+
+    pub fn outgrow(&self, table: &TableStore) -> bool {
+        let span = table.layout.span(self.column);
+        let mut patches = self.patches.iter();
+        patches.any(|patch| span.outgrown(&patch.halves()))
+    }
+
+    pub fn words(self, table: &TableStore) -> impl Iterator<Item = WordPatch> + use<'a> {
+        let ColumnId { table: owner, name } = self.column;
+        assert!(
+            !self.outgrow(table),
+            "{owner}::{name} has no room for the values written to it"
+        );
+        let span = table.layout.span(self.column);
+        let (base, stride) = (table.base, table.stride);
+        self.patches.iter().flat_map(move |patch| {
+            let at = base + span.word(stride, patch.row as usize, [0, patch.key as usize]);
+            patch
+                .halves()
+                .into_iter()
+                .take(span.words as usize)
+                .zip(at as u32..)
+                .map(|(value, at)| WordPatch { at, value })
+        })
+    }
+}
+
+enum Source {
+    Table(TableStore),
+    Part(Partition),
+}
+
+impl Source {
+    fn cells(&self) -> &TableStore {
+        match self {
+            Self::Table(table) => table,
+            Self::Part(partition) => &partition.cells,
+        }
+    }
+
+    fn places(&self, device: &Device, rows: &[u32]) -> CubeTensor {
+        match self {
+            Self::Table(_) => device.tensor(rows),
+            Self::Part(partition) => partition.found(device, rows),
+        }
+    }
+
+    fn lists(&self, column: ColumnId) -> bool {
+        self.cells().layout.lists(column)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Strip {
+    column: ColumnId,
+    key: u32,
+}
+
 pub struct Excerpt {
-    table: TableStore,
+    sources: Vec<Source>,
     rows: Vec<u32>,
     shape: TableShape,
-    starts: Vec<usize>,
+    strips: Vec<Strip>,
 }
 
 impl Excerpt {
     pub fn new(table: &TableStore, rows: Vec<u32>, listed: impl Fn(ColumnId) -> bool) -> Self {
-        let columns = table.layout.retain(listed);
-        let words = <Ticks as Column>::WORDS;
+        Self::joined(table, [], rows, table.layout.retain(listed))
+    }
+
+    pub(crate) fn joined(
+        table: &TableStore,
+        parts: impl IntoIterator<Item = Partition>,
+        rows: Vec<u32>,
+        columns: TableLayout,
+    ) -> Self {
+        let sources = [Source::Table(table.clone())]
+            .into_iter()
+            .chain(parts.into_iter().map(Source::Part))
+            .filter(|source| columns.spans().iter().any(|span| source.lists(span.column)))
+            .collect::<Vec<_>>();
+        let strips = columns
+            .strips()
+            .map(|(span, key)| {
+                let ColumnId { table, name } = span.column;
+                assert!(
+                    span.value_words() as usize == <Ticks as Column>::WORDS,
+                    "{table}::{name} holds no amount"
+                );
+                Strip {
+                    column: span.column,
+                    key,
+                }
+            })
+            .collect();
         Self {
-            starts: columns
-                .spans()
-                .iter()
-                .flat_map(|span| {
-                    assert!(
-                        span.words as usize == words,
-                        "{}::{} holds no amount",
-                        span.column.table,
-                        span.column.name
-                    );
-                    span.starts(table.stride).map(|start| table.base + start)
-                })
-                .collect(),
+            strips,
             shape: TableShape {
                 schema: table.schema.clone(),
-                layout: columns.packed(),
+                layout: columns.whole().packed(),
             },
-            table: table.clone(),
             rows,
+            sources,
         }
     }
 
     pub fn ticks(&self) -> usize {
-        self.rows.len() * self.starts.len()
+        self.rows.len() * self.strips.len()
     }
 
     fn words(&self) -> usize {
@@ -59,13 +161,15 @@ impl Excerpt {
     }
 
     fn gather(&self, device: &Device, target: TableStore) {
-        RowCopy {
-            source: &self.table,
-            target: &target,
-            rows: self.rows.len(),
-            places: Places::From(&device.tensor(&self.rows)),
-        }
-        .run(device);
+        self.sources.iter().for_each(|source| {
+            RowCopy {
+                source: source.cells(),
+                target: &target,
+                rows: self.rows.len(),
+                places: Places::From(&source.places(device, &self.rows)),
+            }
+            .run(device);
+        });
     }
 
     pub fn read(device: &Device, excerpts: &[Self]) -> Result<SparseTicks> {
@@ -96,35 +200,28 @@ impl Excerpt {
         }
     }
 
-    fn patch(&self, at: usize, value: u64) -> [WordPatch; 2] {
-        let width = <Ticks as Column>::WORDS;
-        let row = self.rows[at % self.rows.len()] as usize;
-        let start = self.starts[at / self.rows.len()];
-        let word = start + row * width;
-        [
-            WordPatch {
-                at: word as u32,
-                value: value as u32,
-            },
-            WordPatch {
-                at: word as u32 + 1,
-                value: (value >> u32::BITS) as u32,
-            },
-        ]
+    fn patch(&self, at: usize, value: u64) -> TickPatch {
+        let Strip { column, key } = self.strips[at / self.rows.len()];
+        TickPatch {
+            column,
+            key,
+            row: self.rows[at % self.rows.len()],
+            value,
+        }
     }
 
-    pub fn written<'a>(&'a self, values: &'a [u64]) -> impl Iterator<Item = WordPatch> + 'a {
+    pub fn written<'a>(&'a self, values: &'a [u64]) -> impl Iterator<Item = TickPatch> + 'a {
         values
             .iter()
             .enumerate()
-            .flat_map(|(at, &value)| self.patch(at, value))
+            .map(|(at, &value)| self.patch(at, value))
     }
 
-    pub fn changes(excerpts: &[Self], held: &SparseTicks, after: &[u64]) -> Vec<WordPatch> {
+    pub fn changes(excerpts: &[Self], held: &SparseTicks, after: &[u64]) -> Vec<TickPatch> {
         let starts = starts(excerpts.iter().map(Self::ticks));
         held.changed(after)
             .into_iter()
-            .flat_map(|at| {
+            .map(|at| {
                 let excerpt = starts[1..].partition_point(|&end| end <= at);
                 excerpts[excerpt].patch(at - starts[excerpt], after[at])
             })
@@ -209,8 +306,11 @@ mod tests {
         after[rows.len() * 89 + 1] = 12;
         after[paid_ticks..].fill(8);
         let patches = Excerpt::changes(&all, &held, &after);
-        assert_eq!(patches.len(), 2 * (2 + balance));
-        patch_words(&device, &table.buffer, &patches);
+        assert_eq!(patches.len(), 2 + balance);
+        let words = ColumnPatches::grouped(&patches)
+            .flat_map(|patches| patches.words(&table))
+            .collect::<Vec<_>>();
+        patch_words(&device, &table.buffer, &words);
         let accounts = AccountMirror::from(table.download(&device)?);
         (0..ACCOUNTS).for_each(|row| {
             let listed = rows.contains(&(row as u32));

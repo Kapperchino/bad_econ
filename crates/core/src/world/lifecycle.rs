@@ -371,6 +371,7 @@ impl World {
                     .schema
                     .columns
                     .iter()
+                    .filter(|column| table.layout.lists(column.id))
                     .filter_map(move |column| column.link.map(|link| (table, column.id, link)))
             })
             .filter(|(.., link)| link.target == removed);
@@ -415,10 +416,27 @@ impl World {
                 self.replace(thinned);
                 let survivors = self.table(name).with_rows(fates.survivors);
                 self.adopt([survivors]);
+                self.thin_seats(name, &fates)?;
                 self.forget_derived();
             }
         }
         Ok(())
+    }
+
+    fn thin_seats(&mut self, name: &'static str, fates: &Fates) -> Result<()> {
+        let parts = self.table(name).schema.parts.clone();
+        parts.into_iter().for_each(|part| {
+            assert!(
+                part.standing.is_none(),
+                "{name} rows cannot be removed while others stand in {}",
+                part.name
+            );
+            let thinned = self.thinned(part.seats, fates);
+            self.replace(thinned);
+            let seats = self.table(part.seats).with_rows(fates.survivors);
+            self.tables.insert(seats);
+        });
+        self.compact(name)
     }
 
     fn remove(&mut self, mut marks: Marks) -> Result<()> {

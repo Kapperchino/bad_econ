@@ -15,8 +15,7 @@ use bad_econ_compute::{Device, MemoryBudget};
 use bad_econ_core::{
     operator::Excerpt,
     schedule::Driver,
-    table::TableName,
-    world::{Version, World as CoreWorld},
+    world::{Rewound, Version, World as CoreWorld},
 };
 use bad_econ_demography::{DemographyRuntime, Populace};
 use bad_econ_domain::{
@@ -38,7 +37,6 @@ use bad_econ_economy::{
 };
 use bad_econ_finance::{Contracts, FinancialActor, FinancialActorKind};
 use bad_econ_research::{Laboratories, ResearchRuntime};
-use bad_econ_world::tables::Actor;
 use registry::{commit::EnterpriseCommit, growth::EntryCommit, transitions::TransitionCommit};
 use reporting::observation::Observer;
 use runtime::day::{self, DaySchedule, DayTurn};
@@ -311,7 +309,7 @@ impl Simulation {
     pub fn inspect(&mut self, request: InspectionRequest) -> Result<Inspection> {
         let world = &self.world;
         let row = request.row(&world.metadata.actors)?;
-        let account = registry::accounts(world.table(Actor::NAME), vec![row.word()]);
+        let account = registry::accounts(world, vec![row.word()]);
         let values = Excerpt::read(&world.device, &[account])?.values();
         Inspection::from_fields(
             &world.scenario,
@@ -375,15 +373,16 @@ impl Simulation {
         Ok(())
     }
 
-    pub(crate) fn rewind(&mut self) -> Result<()> {
+    pub(crate) fn rewind(&mut self) -> Result<Rewound> {
+        let shortfall = self.world.shortfall();
         match self.previous.take() {
             Some(before) => *self = *before,
             None => (),
         }
         self.demography = self.audited_demography.clone();
-        self.world.rewind()?;
+        let rewound = self.world.rewind_past(shortfall?)?;
         self.migrations = registry::MigrationRegistry::read(&self.world)?;
-        Ok(())
+        Ok(rewound)
     }
 
     pub(crate) fn observer(&self) -> Observer<'_> {

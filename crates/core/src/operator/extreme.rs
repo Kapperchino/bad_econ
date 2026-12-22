@@ -1,8 +1,9 @@
 use crate::{
     Ticks,
+    fault::{FaultKinds, Faults, FaultsLaunch},
     stream::{Counts, FieldSpan, StreamStore},
     system,
-    table::ColumnSpan,
+    table::{ColumnSpan, amount_at, set_amount_at},
     world::TableStore,
 };
 use bad_econ_compute::{
@@ -14,6 +15,7 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
+use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -34,6 +36,7 @@ struct ExtremeInput {
     source: Words,
     counts: Words,
     table: Words,
+    faults: Faults,
     high: Box<[Atomic<u32>]>,
     low: Box<[Atomic<u32>]>,
     capacity: u32,
@@ -86,15 +89,21 @@ impl ExtremeInput {
     fn post(&mut self, row: u32) {
         let cell = self.base
             + comptime!(self.column.start) * self.stride
-            + row * comptime!(TICK_WORDS as u32);
-        let held = self.ranked(self.table.amount(cell));
+            + row * comptime!(self.column.words);
+        let held = self.ranked(amount_at(&self.table, cell, comptime!(self.column)));
         let best = ticks(
             self.low[row as usize].load(),
             self.high[row as usize].load(),
         );
         if lt(held, best) {
             let posted = self.ranked(best);
-            self.table.set_amount(cell, posted);
+            set_amount_at(
+                &mut self.table,
+                &mut self.faults,
+                cell,
+                comptime!(self.column),
+                posted,
+            );
         }
     }
 }
@@ -120,6 +129,8 @@ pub(super) struct Reaching<'a> {
     pub counts: &'a Counts,
     pub table: &'a TableStore,
     pub stream: &'a StreamStore,
+    pub faults: &'a CubeTensor,
+    pub kinds: &'a FaultKinds,
     pub target: FieldSpan,
     pub value: FieldSpan,
     pub column: ColumnSpan,
@@ -144,6 +155,7 @@ impl Reaching<'_> {
                     source: self.stream.records().buffer_arg(),
                     counts: self.counts.words.buffer_arg(),
                     table: self.table.buffer.buffer_arg(),
+                    faults: FaultsLaunch::bound(self.faults.buffer_arg(), self.kinds.clone()),
                     high: high.buffer_arg(),
                     low: low.buffer_arg(),
                     capacity: self.stream.capacity as u32,

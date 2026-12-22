@@ -13,7 +13,7 @@ pub(crate) mod tests {
         enterprise::{EnterpriseModel, EnterpriseState},
     };
 
-    pub(super) fn upload(simulation: &Simulation, state: &State) {
+    pub(super) fn upload(simulation: &mut Simulation, state: &State) {
         simulation.world.write_state(&state.values);
     }
 
@@ -48,7 +48,7 @@ pub(crate) mod tests {
         let device = bad_econ_compute::testing::device(64)?;
         let cleared = || -> Result<State> {
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-            upload(&simulation, &initial);
+            upload(&mut simulation, &initial);
             ProvisionMarket {
                 market: Market::Household,
                 provisioning: Provisioning::Minimum,
@@ -191,8 +191,8 @@ mod seller_feedback_canary {
                 state.set_code(seller, EnterpriseState::Operating);
                 state.set(Field::RetailOpen, seller, 24);
             }
-            let simulation = Simulation::new(scenario, device.clone())?;
-            super::tests::upload(&simulation, &state);
+            let mut simulation = Simulation::new(scenario, device.clone())?;
+            super::tests::upload(&mut simulation, &state);
             Ok(simulation)
         }
     }
@@ -295,7 +295,7 @@ mod seller_feedback_canary {
             initial.set(Field::Flour, seller, stock);
             initial.set(flour(RetailAccount::Quote), seller, quote);
         }
-        super::tests::upload(&simulation, &initial);
+        super::tests::upload(&mut simulation, &initial);
         ProvisionMarket {
             market: Market::Input(Good::Flour),
             provisioning: Provisioning::Standard,
@@ -340,7 +340,7 @@ mod dormant_rail {
                     for firm in firms {
                         state.set(Field::RailOperating, firm, 0);
                     }
-                    super::tests::upload(&simulation, &state);
+                    super::tests::upload(&mut simulation, &state);
                 }
                 simulation.phase(phase, Trace::Discard)?;
                 assert_eq!(

@@ -2,18 +2,16 @@ use crate::tables::{Actor, Firm, LedgerCell, extents, logical_cells};
 use anyhow::{Result, anyhow};
 use bad_econ_compute::storage::layout::{TICK_WORDS, decode};
 use bad_econ_core::{
-    table::TableName,
+    table::{ColumnId, ColumnSpan, Table, TableName},
     world::{Plot, TableStore, Version, World},
 };
 use bad_econ_domain::{ColumnIndex, Scenario};
-use std::ops::Range;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 pub const FIRM_ALIGNMENT: usize = 256;
-
-pub fn state_capacity(count: usize) -> usize {
-    let growth = (count / 64).next_power_of_two().clamp(64, 16_384);
-    (count + growth).next_multiple_of(growth)
-}
 
 pub fn ledger_plots(scenario: &Scenario, actors: usize, capacity: usize) -> [Plot; 2] {
     let extents = extents(scenario.layout());
@@ -27,89 +25,136 @@ pub fn ledger_plots(scenario: &Scenario, actors: usize, capacity: usize) -> [Plo
 }
 
 pub fn ledger_ticks(scenario: &Scenario, actors: usize) -> usize {
-    let plots = ledger_plots(scenario, actors, actors);
-    plots.iter().map(Plot::words).sum::<usize>() / TICK_WORDS
+    let [ledger, firms] = ledger_plots(scenario, actors, actors);
+    let parts = ledger.part_words(&extents(scenario.layout()), firms.origin);
+    (ledger.words() + firms.words() + parts).div_ceil(TICK_WORDS)
 }
 
-pub struct StoredColumn {
-    origin: usize,
-    words: Range<usize>,
+pub fn ledger_row_words(scenario: &Scenario) -> usize {
+    let extents = extents(scenario.layout());
+    let schemas = [Actor::schema(), Firm::schema()];
+    let words = schemas.map(|schema| schema.layout(&extents).row_words());
+    words.iter().sum()
 }
 
-impl StoredColumn {
-    pub fn held(&self, rows: &Range<usize>) -> Range<usize> {
-        let word = |row: usize| self.words.start + row.saturating_sub(self.origin) * TICK_WORDS;
-        word(rows.start)..word(rows.end)
+pub struct LedgerImage<'a> {
+    words: Vec<u32>,
+    parted: BTreeMap<(ColumnId, u32), &'a [u32]>,
+}
+
+impl LedgerImage<'_> {
+    fn write(&self, world: &mut World) {
+        world.overwrite::<Actor>(&self.words);
+        world.furnish::<Actor>(|column, key| self.parted[&(column, key)]);
     }
+}
+
+struct StoredColumn {
+    origin: usize,
+    span: ColumnSpan,
+    words: Range<usize>,
 }
 
 pub struct LedgerMap<'a> {
     actors: &'a TableStore,
     firms: &'a TableStore,
+    cells: Vec<LedgerCell>,
 }
 
 impl<'a> LedgerMap<'a> {
     pub fn of(world: &'a World, version: Version) -> Result<Self> {
+        let actors = world.located(version, Actor::NAME)?;
+        let firms = world.located(version, Firm::NAME)?;
         Ok(Self {
-            actors: world.located(version, Actor::NAME)?,
-            firms: world.located(version, Firm::NAME)?,
+            actors,
+            firms,
+            cells: logical_cells(&world.logical::<Actor>(), &firms.layout),
         })
     }
 
-    fn cells(&self) -> Vec<LedgerCell> {
-        logical_cells(&self.actors.layout, &self.firms.layout)
+    pub fn cell(&self, column: ColumnIndex) -> LedgerCell {
+        self.cells[column.get()]
     }
 
-    fn stored(&self, cell: LedgerCell) -> StoredColumn {
-        let table = match cell.column.table {
-            Firm::NAME => self.firms,
-            _ => self.actors,
-        };
-        StoredColumn {
-            origin: table.origin,
-            words: table.strip(cell.column, cell.key),
-        }
+    fn stored(&self, cell: LedgerCell) -> Option<StoredColumn> {
+        [self.actors, self.firms]
+            .into_iter()
+            .find(|table| table.layout.lists(cell.column))
+            .map(|table| StoredColumn {
+                origin: table.origin,
+                span: table.layout.span(cell.column),
+                words: table.strip(cell.column, cell.key),
+            })
     }
 
-    pub fn column(&self, column: ColumnIndex) -> StoredColumn {
-        self.stored(self.cells()[column.get()])
+    pub fn record(world: &mut World, values: &[u64]) -> Result<()> {
+        let outgrown = LedgerMap::of(world, Version::Live)?.outgrown(values);
+        world.hold_whole(&outgrown);
+        let image = LedgerMap::of(world, Version::Live)?.store(values)?;
+        image.write(world);
+        Ok(())
     }
 
-    pub fn store(&self, values: &[u64]) -> Result<Vec<u32>> {
+    fn outgrown(&self, values: &[u64]) -> BTreeSet<ColumnId> {
+        let columns = values.chunks_exact(self.actors.rows);
+        self.cells
+            .iter()
+            .zip(columns)
+            .filter(|(_, values)| values.iter().fold(0, |all, value| all | value) >> u32::BITS != 0)
+            .map(|(cell, _)| cell.column)
+            .collect()
+    }
+
+    fn store<'v>(&self, values: &'v [u64]) -> Result<LedgerImage<'v>> {
         let rows = self.actors.rows;
-        let end = self.firms.region().end;
-        let cells = self.cells();
-        let (columns, balances) = values.split_at(cells.len() * rows);
+        let (columns, balances) = values.split_at(self.cells.len() * rows);
+        let cells = || self.cells.iter().zip(columns.chunks_exact(rows));
         let stored = || {
-            cells
-                .iter()
-                .map(|&cell| self.stored(cell))
-                .zip(columns.chunks_exact(rows))
+            cells().filter_map(|(&cell, values)| self.stored(cell).map(|column| (column, values)))
         };
         stored()
             .position(|(column, values)| values[..column.origin].iter().any(|&value| value != 0))
             .map_or(Ok(()), |field| {
                 Err(anyhow!("a household holds firm-only column {field}"))
             })?;
-        let mut words = vec![0; end];
+        let mut words = vec![0; self.firms.region().end];
         stored().for_each(|(column, values)| {
-            words[column.words].copy_from_slice(bytemuck::cast_slice(&values[column.origin..]));
+            let values = bytemuck::cast_slice(&values[column.origin..]);
+            words[column.words].copy_from_slice(&column.span.packed(values));
         });
         words.extend_from_slice(bytemuck::cast_slice(balances));
-        Ok(words)
+        Ok(LedgerImage {
+            words,
+            parted: cells()
+                .filter(|(cell, _)| self.stored(**cell).is_none())
+                .map(|(cell, values)| ((cell.column, cell.key), bytemuck::cast_slice(values)))
+                .collect(),
+        })
     }
 
-    pub fn load(&self, words: &[u32]) -> Vec<u64> {
-        let mut values = Vec::with_capacity(words.len() / TICK_WORDS);
-        self.cells().into_iter().for_each(|cell| {
-            let StoredColumn {
-                origin,
-                words: held,
-            } = self.stored(cell);
-            values.resize(values.len() + origin, 0);
-            values.extend(decode(&words[held]));
-        });
-        values.extend(decode(&words[self.firms.region().end..]));
-        values
+    pub fn load(&self, world: &World, version: Version) -> Result<Vec<u64>> {
+        let words = world.read_store::<Actor>(version)?;
+        let parted = self
+            .cells
+            .iter()
+            .filter(|&&cell| self.stored(cell).is_none())
+            .map(|cell| cell.column)
+            .collect::<BTreeSet<_>>();
+        let parted = parted.into_iter().collect::<Vec<_>>();
+        let parted = world.read_columns(version, &parted)?.table::<Actor>();
+        let balances = decode(&words[self.firms.region().end..]);
+        Ok(self
+            .cells
+            .iter()
+            .flat_map(|&cell| match self.stored(cell) {
+                Some(StoredColumn {
+                    origin,
+                    span,
+                    words: held,
+                }) => [vec![0; origin], span.amounts(&words[held])].concat(),
+                None => decode(parted.cells.strip(cell.column, cell.key)),
+            })
+            .chain(balances)
+            .collect())
     }
 }

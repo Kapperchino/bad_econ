@@ -570,6 +570,7 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
         assert!(gpu.download()? == reference.download()?);
         assert_eq!(gpu.actors().at(3000).owner, Row(2));
         assert_eq!(gpu.actors().at(3001).owner, Row(32));
+        gpu.save()?;
         gpu.advance()?;
         reference.advance()?;
         assert!(

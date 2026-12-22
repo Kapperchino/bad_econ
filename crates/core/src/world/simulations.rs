@@ -673,7 +673,7 @@ pub struct Giver {
     wish: Ref<Taker>,
 }
 
-#[table]
+#[table(narrow)]
 pub struct Taker {
     count: u32,
     wide: u64,

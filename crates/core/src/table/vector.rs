@@ -178,6 +178,12 @@ macro_rules! vector {
             fn store(words: &mut Words, at: u32, value: $vector) {
                 $(words.set(at + $at, u32::reinterpret(value.$axis));)+
             }
+
+            fn vacant(value: &$vector) -> bool {
+                let mut bits = 0u32;
+                $(bits |= u32::reinterpret(value.$axis);)+
+                bits == 0
+            }
         }
 
         #[cube]

@@ -1,32 +1,30 @@
 use super::request::{Request, RequestWord};
 use super::staging::{StagedRows, accounts};
 use super::*;
-use bad_econ_compute::{parallel::columns::WordPatch, storage::layout::TICK_WORDS};
+use bad_econ_core::operator::TickPatch;
 use bad_econ_domain::{
     BASE_FIELDS, NextIdentity, Row,
     enterprise::{CommercialNetworks, EnterpriseModel},
 };
 use bad_econ_economy::{
-    accounting::audit::Suspect, ledger::state_capacity, registry::HouseholdFormation,
+    accounting::audit::Suspect,
+    ledger::{FIRM_ALIGNMENT, ledger_row_words},
+    registry::HouseholdFormation,
 };
 use bad_econ_enterprise::{MarketQuery, MerchantMarkets};
 use std::collections::BTreeSet;
 
+const LEAST_ROOM: usize = 64;
+const FIRMS_PER_NEW_ROW: usize = 4;
+const ROWS_PER_NEW_ROW: usize = 256;
+
 pub(crate) fn registry_stride(scenario: &Scenario, actors: &ActorRows, spare_bytes: u64) -> usize {
     let count = actors.len();
-    let row_words = scenario.fields() * TICK_WORDS;
+    let row_words = ledger_row_words(scenario);
     let spare_rows = spare_bytes / (row_words * size_of::<u32>() * 2) as u64;
-    let households = count - actors.firms();
-    let expected_entries = households
-        * scenario
-            .config()
-            .entrepreneurship
-            .interested_per_mille
-            .get() as usize
-        / 1000;
-    let preferred =
-        state_capacity(count).max((count + expected_entries.min(count / 8)).next_multiple_of(256));
-    preferred
+    let room = LEAST_ROOM + actors.firms() / FIRMS_PER_NEW_ROW + count / ROWS_PER_NEW_ROW;
+    (count + room)
+        .next_multiple_of(FIRM_ALIGNMENT)
         .min(count.saturating_add(spare_rows as usize))
         .min(u32::MAX as usize / row_words)
         .max(count)
@@ -261,8 +259,8 @@ impl EntryBatch {
         })
     }
 
-    pub(super) fn patches(&self, actors: &TableStore) -> Vec<WordPatch> {
-        accounts(actors, self.rows.clone())
+    pub(super) fn patches(&self, world: &World) -> Vec<TickPatch> {
+        accounts(world, self.rows.clone())
             .written(&self.values)
             .collect()
     }

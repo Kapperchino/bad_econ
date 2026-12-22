@@ -1,4 +1,4 @@
-use super::{World, totals::ColumnTotals};
+use super::{Rewound, World, totals::ColumnTotals};
 use crate::{
     policy::QuantityColumns,
     schedule::{CompiledSchedule, Pace},
@@ -171,7 +171,7 @@ impl World {
     }
 
     pub fn open(&mut self) -> Result<()> {
-        self.save();
+        self.save()?;
         self.report = DayReport {
             day: self.moment.day,
             totals: self.totals()?,
@@ -199,13 +199,13 @@ impl World {
             Ok(report) => {
                 self.report = report;
                 self.moment.day += 1;
-                self.save();
+                self.save()?;
                 Ok(&self.report)
             }
-            Err(error) => {
-                self.rewind();
-                Err(error)
-            }
+            Err(error) => match self.rewind()? {
+                Rewound::Roomier => self.advance(),
+                Rewound::Alike => Err(error),
+            },
         }
     }
 
@@ -248,11 +248,10 @@ impl World {
         match outcome {
             Ok(report) => {
                 self.report = report;
-                self.save();
-                Ok(())
+                self.save()
             }
             Err(_) => {
-                self.rewind();
+                self.rewind()?;
                 self.each_day(days)
             }
         }

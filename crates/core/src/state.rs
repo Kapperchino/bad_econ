@@ -45,6 +45,11 @@ pub fn state_index(code: i32) -> u32 {
     u32::cast_from(code)
 }
 
+#[cube]
+pub fn state_vacant(code: i32) -> bool {
+    code == 0
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Source {
     Column(ColumnSpan),

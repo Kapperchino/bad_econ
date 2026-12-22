@@ -95,7 +95,7 @@ fn probe_people(mut probe: ProbeRow, people: Persons, shops: Shops) {
     let target = Ref::<Person>::new(probe.target());
     let person = people.at(target);
     probe.set_tally(person.tally(At::<Tally>::new(probe.index() % 3)));
-    probe.set_cell(person.by_index::<Ticks>(probe.index()));
+    probe.set_cell(person.by_index(probe.index()));
     probe.set_price(shops.of(target).price());
     probe.add_marks(At::<Marks>::new(probe.index() % 2), 3u32);
 }

@@ -4,9 +4,13 @@ use crate::runtime::{
 };
 use crate::{Simulation, Trace};
 use anyhow::{Result, anyhow};
+use bad_econ_core::world::Rewound;
 use bad_econ_domain::*;
 use bad_econ_economy::subsystem::phase_name;
-use std::time::Instant;
+use std::{
+    fmt::{self, Display, Formatter},
+    time::Instant,
+};
 
 const MILLISECONDS_PER_SECOND: f64 = 1000.0;
 
@@ -14,6 +18,15 @@ const MILLISECONDS_PER_SECOND: f64 = 1000.0;
 pub(crate) enum PhaseChecks {
     Immediate,
     Batched,
+}
+
+#[derive(Debug)]
+struct Outgrown;
+
+impl Display for Outgrown {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the day outgrew the room its tables had")
+    }
 }
 
 pub(crate) struct Lifecycle<'a> {
@@ -28,7 +41,14 @@ impl<'a> Lifecycle<'a> {
     pub(crate) fn phase(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {
         self.simulation.status.operational()?;
         self.simulation.world.clock.expect(phase)?;
-        self.catch_up(phase, trace)
+        self.replayed(&|lifecycle| lifecycle.catch_up(phase, trace))
+    }
+
+    fn replayed<T>(&mut self, attempt: &impl Fn(&mut Self) -> Result<T>) -> Result<T> {
+        match attempt(self) {
+            Err(error) if error.is::<Outgrown>() => self.replayed(attempt),
+            outcome => outcome,
+        }
     }
 
     fn catch_up(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {
@@ -84,10 +104,17 @@ impl<'a> Lifecycle<'a> {
                 if let Some(snapshot) = previous {
                     self.simulation.snapshot = snapshot;
                 }
-                self.record_fault(&error);
                 Err(match rewound {
-                    Ok(()) => error,
+                    Ok(Rewound::Roomier) => {
+                        self.simulation.status = RuntimeState::Running;
+                        error.context(Outgrown)
+                    }
+                    Ok(Rewound::Alike) => {
+                        self.record_fault(&error);
+                        error
+                    }
                     Err(restore) => {
+                        self.record_fault(&error);
                         error.context(format!("restoring the audited state failed: {restore:#}"))
                     }
                 })
@@ -115,7 +142,7 @@ impl<'a> Lifecycle<'a> {
                 "finish the current diagnostic day before advancing"
             )),
         }?;
-        self.run_day()
+        self.replayed(&Self::run_day)
     }
 
     fn record_fault(&mut self, error: &anyhow::Error) {

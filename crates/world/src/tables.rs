@@ -226,16 +226,25 @@ pub struct Contact {
     weight: Ticks,
 }
 
-#[table]
+#[table(
+    narrow,
+    part(Deliveries, standing = Firm),
+    part(Business, standing = Firm),
+    part(Farming)
+)]
 pub struct Actor {
     #[policy(Conserved<Cash>)]
+    #[wide]
     cash: Ticks,
     inventory: Indexed<EachGood, Ticks>,
     #[policy(Conserved<Cash>)]
+    #[part(Business)]
     escrow: Ticks,
+    #[part(Business)]
     slots: Ticks,
     wage: Ticks,
     price: Ticks,
+    #[part(Business)]
     demand: Ticks,
     pipeline: Ticks,
     time: Ticks,
@@ -245,16 +254,22 @@ pub struct Actor {
     due: Ticks,
     #[policy(Reset<Daily>)]
     employed: Ticks,
+    #[part(Business)]
     transit: Ticks,
     #[policy(Reset<Daily>)]
     sales: Ticks,
     #[policy(Reset<Daily>)]
+    #[part(Business)]
+    #[wide]
     unfilled: Ticks,
+    #[part(Business)]
     produced: Ticks,
+    #[part(Farming)]
     used: Ticks,
     consumed: Ticks,
     #[policy(Reset<Daily>)]
     shortage: Ticks,
+    #[part(Business)]
     plan: Ticks,
     #[policy(Reset<Daily>)]
     purchased: Ticks,
@@ -270,40 +285,63 @@ pub struct Actor {
     #[policy(Reset<Daily>)]
     research_minutes: Ticks,
     #[run(Recipe, 7)]
+    #[part(Business)]
     labor_minutes: Ticks,
     #[run(InputTicks, 2)]
+    #[part(Business)]
     first_input_ticks: Ticks,
+    #[part(Business)]
     second_input_ticks: Ticks,
+    #[part(Business)]
     output_ticks: Ticks,
     #[run(Inputs, 2)]
+    #[part(Business)]
     first_input: Ticks,
+    #[part(Business)]
     second_input: Ticks,
+    #[part(Business)]
     batch_crew: Ticks,
+    #[part(Business)]
     active_method: Ticks,
+    #[part(Business)]
     batch_work: Ticks,
     food_need: Ticks,
     food_fraction: Ticks,
     living_members: Ticks,
     worker: Ticks,
     equipment_condition: Ticks,
+    #[part(Business)]
     safety_provision: Ticks,
     #[policy(Reset<Daily>)]
+    #[part(Farming)]
     home_minutes: Ticks,
+    #[part(Farming)]
     land_plots: Ticks,
+    #[part(Farming)]
     crop_work: Ticks,
+    #[part(Farming)]
     harvest_year: Ticks,
     enterprise_status: Ticks,
     investment_good: Ticks,
     investment_firm: Ticks,
+    #[part(Business)]
     construction_remaining: Ticks,
+    #[part(Business)]
     idle_days: Ticks,
+    #[part(Business)]
     installed_capital: Ticks,
+    #[part(Business)]
     plant_method: Ticks,
+    #[part(Business)]
     installed_tools: Ticks,
+    #[part(Business)]
     enterprise_model: Ticks,
+    #[part(Business)]
     stock_coverage: Ticks,
+    #[part(Business)]
     retail_margin: Ticks,
     replacement_cost: Ticks,
+    #[part(Business)]
     retail_open: Ticks,
     split_person: Ticks,
     move_target: Ticks,
@@ -313,65 +351,105 @@ pub struct Actor {
     parent_household: Ticks,
     estate_settled: Ticks,
     #[run(BasicRecipe, 7)]
+    #[part(Business)]
     basic_labor_minutes: Ticks,
     #[run(BasicInputTicks, 2)]
+    #[part(Business)]
     basic_first_input_ticks: Ticks,
+    #[part(Business)]
     basic_second_input_ticks: Ticks,
+    #[part(Business)]
     basic_output_ticks: Ticks,
     #[run(BasicInputs, 2)]
+    #[part(Business)]
     basic_first_input: Ticks,
+    #[part(Business)]
     basic_second_input: Ticks,
+    #[part(Business)]
     basic_batch_crew: Ticks,
     food_access: Ticks,
     home_time: Ticks,
     #[run(InputCosts, 2)]
     first_input_cost: Ticks,
     second_input_cost: Ticks,
+    #[part(Business)]
+    #[wide]
     operating_reserve: Ticks,
     household_budget: Ticks,
     equity_invested: Ticks,
     previous_x: Ticks,
     previous_y: Ticks,
+    #[part(Business)]
     pending_capacity: Ticks,
     job: Ticks,
     rent_treasury: Ticks,
     rent_arrears: Ticks,
+    #[part(Business)]
     property_region: Ticks,
+    #[part(Business)]
     property_use: Ticks,
+    #[part(Business)]
     occupied_plots: Ticks,
+    #[part(Business)]
     requested_plots: Ticks,
+    #[part(Business)]
     requested_work: Ticks,
+    #[part(Business)]
     reserved_plots: Ticks,
+    #[part(Farming)]
     displaced_plots: Ticks,
+    #[part(Business)]
     project_status: Ticks,
     housing_status: Ticks,
+    #[part(Business)]
     rent_overdue_days: Ticks,
+    #[part(Business)]
     workers_per_plot: Ticks,
+    #[part(Business)]
     unscaled_produced: Ticks,
+    #[part(Business)]
     scale_remainder: Ticks,
     #[policy(Conserved<Cash>)]
     rent_pending: Ticks,
     landlord: Ticks,
+    #[part(Business)]
     rental_income: Ticks,
     housing_available: Ticks,
+    #[part(Business)]
     maintenance_days: Ticks,
+    #[part(Business)]
+    #[wide]
     business_opening_cash: Ticks,
+    #[part(Business)]
+    #[wide]
     business_closing_cash: Ticks,
+    #[part(Business)]
     business_opening_rent: Ticks,
+    #[part(Business)]
     business_revenue: Ticks,
+    #[part(Business)]
     rail_built: Ticks,
+    #[part(Business)]
     rail_operating: Ticks,
+    #[part(Business)]
     freight_escrow: Ticks,
+    #[part(Business)]
     rail_revenue: Ticks,
+    #[part(Business)]
     rail_capacity: Ticks,
     heating_need: Ticks,
     heating_served: Ticks,
     nutrition_need: Ticks,
+    #[part(Farming)]
     miller: Ticks,
+    #[part(Farming)]
     baking_remainder: Ticks,
+    #[part(Business)]
     farm_hectares: Ticks,
+    #[part(Business)]
     harvested_this_year: Ticks,
     opening_gross_income: Ticks,
+    #[wide]
     price_quote: Ticks,
     income_forecast: Ticks,
     food_price: Ticks,
@@ -401,38 +479,60 @@ pub struct Actor {
     female_older_adults: Ticks,
     female_seniors: Ticks,
     recovering_mothers: Ticks,
+    #[part(Farming)]
     grain_reserve: Ticks,
     grain_quote: Ticks,
     #[policy(Reset<Daily>)]
     grain_sales: Ticks,
+    #[part(Farming)]
     expected_grain_sales: Ticks,
+    #[part(Business)]
     road_freight: Ticks,
     cartage_minutes: Ticks,
     #[policy(Reset<Daily>)]
     cartage_income: Ticks,
+    #[part(Business)]
     cartage_payable: Ticks,
+    #[part(Business)]
     crew_minutes: Ticks,
+    #[part(Business)]
     maintenance_work: Ticks,
+    #[part(Business)]
     construction_days_remaining: Ticks,
     grain_review_earnings: Ticks,
     grain_review_minutes: Ticks,
+    #[part(Farming)]
     grain_review_sales: Ticks,
+    #[part(Business)]
     primary_retail_unfilled: Ticks,
+    #[part(Business)]
     uncapped_wage: Ticks,
+    #[part(Business)]
     finished_today: Ticks,
     #[policy(Conserved<Cash>)]
+    #[part(Business)]
     delivery_escrow: Ticks,
     #[policy(Reset<Daily>)]
+    #[part(Business)]
     outbound_freight: Ticks,
+    #[part(Business)]
     mill_steam_access: Ticks,
     bread_shop: Ticks,
+    #[part(Business)]
     storage_space: Ticks,
+    #[part(Business)]
     storage_wanted: Ticks,
+    #[part(Business)]
     premises_rent: Ticks,
     #[policy(Conserved<Cash>)]
+    #[part(Business)]
+    #[wide]
     foreign_credit: Ticks,
+    #[part(Business)]
     foreign_orders: Ticks,
+    #[part(Business)]
     foreign_price: Ticks,
+    #[part(Business)]
     poor_rate: Ticks,
     poor_relief: Ticks,
     #[policy(Conserved<Cash>)]
@@ -449,31 +549,48 @@ pub struct Actor {
     #[policy(Reset<Daily>)]
     public_claims: Ticks,
     #[policy(Reset<Daily>)]
+    #[part(Business)]
     batches_finished: Ticks,
+    #[part(Business)]
     opening_minutes: Ticks,
     union_standing: Ticks,
     grievance: Ticks,
     #[policy(Reset<Daily>)]
     marked_workers: Ticks,
+    #[part(Business)]
     dispute: Ticks,
+    #[part(Business)]
     dispute_days: Ticks,
+    #[part(Business)]
     agreed_wage: Ticks,
+    #[part(Business)]
     employer_tactic: Ticks,
+    #[part(Business)]
     workforce: Ticks,
+    #[part(Business)]
     union_members: Ticks,
     #[policy(Conserved<Cash>)]
+    #[part(Business)]
     strike_fund: Ticks,
+    #[part(Business)]
     intimidation: Ticks,
+    #[part(Business)]
     notoriety: Ticks,
+    #[part(Farming)]
     goods_used: Indexed<EachGood, Ticks>,
     #[underflow(TransitUnderflow)]
+    #[part(Business)]
     goods_transit: Indexed<EachGood, Ticks>,
     goods_consumed: Indexed<EachGood, Ticks>,
+    #[part(Farming)]
     household_output: Indexed<EachGood, Ticks>,
+    #[part(Deliveries)]
     shipments: Indexed<(EachGood, RingSlot), Ticks>,
+    #[part(Deliveries)]
     awaiting_cartage: Indexed<(EachGood, RingSlot), Ticks>,
     rail_ledger: Indexed<(RailLedger, RailBlock), Ticks>,
     #[policy(Reset<Daily>)]
+    #[part(Business)]
     retail_sold_final: Indexed<EachGood, Ticks>,
 }
 
@@ -545,8 +662,7 @@ impl LedgerCell {
     }
 
     pub fn ordinal(self) -> u32 {
-        let actors = Actor::schema().layout(&Extents::assumed());
-        actors.span(self.column).ordinal(self.key)
+        Actor::schema().index(self.column, self.key)
     }
 }
 
@@ -576,8 +692,8 @@ pub fn base_cells() -> &'static [LedgerCell] {
     CELLS.get_or_init(|| {
         let extents = Extents::assumed();
         let mut cells = logical_cells(
-            &Actor::schema().layout(&extents),
-            &Firm::schema().layout(&extents),
+            &Actor::schema().logical(&extents),
+            &Firm::schema().logical(&extents),
         );
         cells.truncate(BASE_FIELDS);
         cells

@@ -1,4 +1,5 @@
-use super::{Column, ColumnMarker, TableLayout};
+use super::{Column, ColumnId, ColumnMarker, TableLayout};
+use std::{borrow::Cow, collections::BTreeSet, ops::Range};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mirror {
@@ -10,6 +11,7 @@ pub struct Mirror {
 
 impl Mirror {
     pub fn empty(layout: TableLayout, stride: usize, rows: usize) -> Self {
+        let layout = layout.whole();
         let words = vec![0; layout.row_words() * stride];
         Self {
             layout,
@@ -17,6 +19,74 @@ impl Mirror {
             rows,
             words,
         }
+    }
+
+    pub(crate) fn unpacked(
+        layout: &TableLayout,
+        stride: usize,
+        rows: usize,
+        words: Vec<u32>,
+    ) -> Self {
+        match layout.narrow().next() {
+            None => Self {
+                layout: layout.clone(),
+                stride,
+                rows,
+                words,
+            },
+            Some(_) => layout.strips().fold(
+                Self::empty(layout.clone(), stride, rows),
+                |mut mirror, (span, key)| {
+                    let start = span.word(stride, 0, [0, key as usize]);
+                    let stored = &words[start..start + rows * span.words as usize];
+                    mirror
+                        .strip_mut(span.column, key)
+                        .copy_from_slice(&span.unpacked(stored));
+                    mirror
+                },
+            ),
+        }
+    }
+
+    pub(crate) fn packed(&self, layout: &TableLayout) -> Cow<'_, [u32]> {
+        match self.layout == *layout {
+            true => self.words.as_slice().into(),
+            false => layout
+                .strips()
+                .fold(
+                    vec![0; layout.row_words() * self.stride],
+                    |mut words, (span, key)| {
+                        let start = span.word(self.stride, 0, [0, key as usize]);
+                        let stored = start..start + self.rows * span.words as usize;
+                        words[stored].copy_from_slice(&span.packed(self.strip(span.column, key)));
+                        words
+                    },
+                )
+                .into(),
+        }
+    }
+
+    pub(crate) fn outgrown(&self, layout: &TableLayout) -> BTreeSet<ColumnId> {
+        layout
+            .strips()
+            .filter(|(span, key)| span.outgrown(self.strip(span.column, *key)))
+            .map(|(span, _)| span.column)
+            .collect()
+    }
+
+    fn cells(&self, column: ColumnId, key: u32) -> Range<usize> {
+        let span = self.layout.span(column);
+        let start = span.word(self.stride, 0, [0, key as usize]);
+        start..start + self.rows * span.words as usize
+    }
+
+    pub fn strip(&self, column: ColumnId, key: u32) -> &[u32] {
+        &self.words[self.cells(column, key)]
+    }
+
+    pub fn strip_mut(&mut self, column: ColumnId, key: u32) -> &mut [u32] {
+        let cells = self.cells(column, key);
+        &mut self.words[cells]
     }
 
     pub fn get<C: ColumnMarker>(&self, row: usize, keys: [usize; 2]) -> <C::Value as Column>::Host {

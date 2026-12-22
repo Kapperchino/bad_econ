@@ -98,14 +98,14 @@ fn resources<C>(stages: &[usize], graph: &Graph<'_, C>) -> usize {
         .sum()
 }
 
-fn tables<C>(stages: &[usize], graph: &Graph<'_, C>) -> usize {
+fn tables<C>(stages: &[usize], graph: &Graph<'_, C>, world: &World) -> usize {
     stages
         .iter()
         .flat_map(|&stage| {
             let access = graph.access(stage);
             let touched = access.reads.iter().chain(&access.writes);
             touched
-                .map(|touch| touch.column.table)
+                .flat_map(|touch| world.bound_for(touch.column))
                 .chain(access.tables.iter().copied())
         })
         .collect::<BTreeSet<_>>()
@@ -131,6 +131,7 @@ fn joins<C>(
     stage: usize,
     declarations: &[StageDeclaration<C>],
     graph: &Graph<'_, C>,
+    world: &World,
 ) -> bool {
     let first = &declarations[group[0]];
     let next = &declarations[stage];
@@ -150,7 +151,8 @@ fn joins<C>(
             && access.overlaps_unlisted(other) == Overlap::Compatible
     });
     let bindings = group.iter().copied().chain([stage]).collect::<Vec<_>>();
-    let bound = tables(&bindings, graph) + indexes(&bindings, graph) + resources(&bindings, graph);
+    let bound =
+        tables(&bindings, graph, world) + indexes(&bindings, graph) + resources(&bindings, graph);
     same_extent && same_gate && independent && bound <= STAGE_BINDINGS
 }
 
@@ -158,6 +160,7 @@ fn fuse<C>(
     order: &[usize],
     declarations: &[StageDeclaration<C>],
     graph: &Graph<'_, C>,
+    world: &World,
 ) -> Vec<Vec<usize>> {
     order
         .iter()
@@ -170,7 +173,7 @@ fn fuse<C>(
             let earliest = groups.len().saturating_sub(movable + 1);
             let target = (earliest..groups.len())
                 .rev()
-                .find(|&at| joins(&groups[at], stage, declarations, graph));
+                .find(|&at| joins(&groups[at], stage, declarations, graph, world));
             match target {
                 Some(at) => groups[at].push(stage),
                 None => groups.push(vec![stage]),
@@ -377,7 +380,7 @@ impl<C> Schedule<C> {
         )?;
         let order = graph.order()?;
         check_initialized(&order, &graph, world)?;
-        let steps: Vec<PlannedStep<C>> = fuse(&order, &self.stages, &graph)
+        let steps: Vec<PlannedStep<C>> = fuse(&order, &self.stages, &graph, world)
             .into_iter()
             .map(|stages| {
                 let first = &self.stages[stages[0]];

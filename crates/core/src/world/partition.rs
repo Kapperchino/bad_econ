@@ -1,0 +1,875 @@
+use super::{Growth, Plot, Store, TableShape, TableStore, Tables, World};
+use crate::{
+    fault::{Faults, FaultsLaunch},
+    operator::{ColumnPatches, Excerpt, RowCopy, TickPatch},
+    system,
+    table::{
+        ColumnId, ColumnSpan, Extents, Mirror, PartSchema, SeatingInput, SeatingInputLaunch,
+        TableLayout, TableName, TableSchema, cell_word,
+    },
+};
+use anyhow::Result;
+use bad_econ_compute::{
+    Device,
+    parallel::{
+        ScanHierarchy,
+        columns::{Places, WordPatch, patch_words},
+        scan,
+    },
+    storage::tiles::Words,
+    system::{AsBufferArg, BoundArgument, Config, Members, Tiling, dispatch},
+};
+use burn_wgpu::CubeTensor;
+use cubecl::prelude::*;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    sync::Arc,
+};
+
+const ROOM_STEP: usize = 64;
+const SPARE_PART: usize = 4;
+const LEAST_FREE_PART: usize = 16;
+const SPRAWL: usize = 2;
+const PATCH_WORDS: usize = 5;
+
+pub(super) fn room_for(seated: usize) -> usize {
+    (1 + seated + seated / SPARE_PART).next_multiple_of(ROOM_STEP)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Seating {
+    pub rows: usize,
+    pub capacity: usize,
+    pub first: usize,
+    pub room: usize,
+}
+
+impl Seating {
+    fn standing(&self) -> usize {
+        self.rows - self.first
+    }
+
+    fn seats(&self) -> usize {
+        self.room + self.capacity - self.first
+    }
+
+    pub fn words(&self, row_words: usize) -> usize {
+        self.seats() * row_words + self.capacity + 1
+    }
+
+    fn laid(&self, device: &Device, cells: TableShape, part: PartSchema) -> [Store; 2] {
+        let counter = |column| TableShape::over(TableSchema::counter(column), &Extents::default());
+        let cells = Plot::new(cells, self.room + self.standing()).holding(self.seats());
+        let seats = Plot::new(counter(part.seat()), self.rows).holding(self.capacity);
+        let count = Plot::new(counter(part.count()), 1).holding(1);
+        [
+            Store::laid(device, part.name, [cells]),
+            Store::laid(device, part.seats, [seats, count]),
+        ]
+    }
+
+    pub fn seated(&self, seats: &[u32]) -> Vec<Seated> {
+        let called = seats.iter().take(self.first).enumerate();
+        called
+            .filter(|(_, seat)| **seat > 0)
+            .map(|(row, &seat)| Seated {
+                row,
+                seat: seat as usize,
+            })
+            .collect()
+    }
+
+    pub fn spread(&self, seated: &[Seated], width: usize, held: &[u32], target: &mut [u32]) {
+        seated.iter().for_each(|&Seated { row, seat }| {
+            target[row * width..(row + 1) * width]
+                .copy_from_slice(&held[seat * width..(seat + 1) * width]);
+        });
+        target[self.first * width..self.rows * width]
+            .copy_from_slice(&held[self.room * width..(self.room + self.standing()) * width]);
+    }
+
+    fn gather(&self, seated: &[Seated], width: usize, rows: &[u32], target: &mut [u32]) {
+        seated.iter().for_each(|&Seated { row, seat }| {
+            target[seat * width..(seat + 1) * width]
+                .copy_from_slice(&rows[row * width..(row + 1) * width]);
+        });
+        target[self.room * width..(self.room + self.standing()) * width]
+            .copy_from_slice(&rows[self.first * width..self.rows * width]);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Seated {
+    row: usize,
+    seat: usize,
+}
+
+#[derive(Clone)]
+pub(crate) struct Partition {
+    pub part: PartSchema,
+    pub cells: TableStore,
+    pub seats: TableStore,
+    count: TableStore,
+    pub seating: Seating,
+}
+
+fn first_standing(tables: &Tables, part: PartSchema, rows: usize) -> usize {
+    part.standing
+        .and_then(|standing| tables.get(standing))
+        .map_or(rows, |standing| standing.origin.min(rows))
+}
+
+impl Partition {
+    pub(super) fn of(tables: &Tables, table: &TableStore, part: PartSchema) -> Option<Self> {
+        let cells = tables.get(part.name)?.clone();
+        let first = first_standing(tables, part, table.rows);
+        Some(Self {
+            part,
+            seats: tables.get(part.seats)?.clone(),
+            count: tables.get(part.taken)?.clone(),
+            seating: Seating {
+                rows: table.rows,
+                capacity: table.stride,
+                first,
+                room: cells.rows.saturating_sub(table.rows - first),
+            },
+            cells,
+        })
+    }
+
+    pub(super) fn table(&self) -> &'static str {
+        self.cells.layout.spans()[0].column.table
+    }
+
+    pub fn launch(&self) -> SeatingInputLaunch {
+        SeatingInputLaunch {
+            seats: self.seats.buffer.buffer_arg(),
+            count: self.count.base as u32,
+            room: self.seating.room as u32,
+            first: self.seating.first as u32,
+            rows: self.seating.rows as u32,
+        }
+    }
+
+    pub fn argument(&self) -> BoundArgument {
+        assert!(
+            self.seats.rows == self.seating.rows,
+            "{} seats {} rows of the {} its table holds",
+            self.part.name,
+            self.seats.rows,
+            self.seating.rows
+        );
+        BoundArgument::new::<SeatingInput>(self.part.seats, self.launch())
+    }
+
+    pub(super) fn words(&self) -> usize {
+        let tables = [&self.cells, &self.seats, &self.count];
+        tables.iter().map(|table| table.words()).sum()
+    }
+
+    fn shape(&self) -> TableShape {
+        TableShape {
+            schema: self.cells.schema.clone(),
+            layout: self.cells.layout.clone(),
+        }
+    }
+
+    fn called(&self, device: &Device) -> Result<usize> {
+        Ok(device.read_range(&self.count.buffer, self.count.base, 1)?[0] as usize)
+    }
+
+    fn short(&self, device: &Device, arriving: usize) -> Result<Option<usize>> {
+        let called = self.called(device)?;
+        Ok((self.seating.room < called + arriving).then_some(arriving))
+    }
+
+    fn unfit(&self, device: &Device) -> Result<Option<usize>> {
+        let Seating { room, first, .. } = self.seating;
+        let called = self.called(device)?;
+        let spare = room / LEAST_FREE_PART;
+        Ok(match (first, room) {
+            (0, _) => None,
+            (_, room) if room < called + spare => Some(spare),
+            (_, room) if room > SPRAWL * room_for(called) => Some(0),
+            _ => None,
+        })
+    }
+
+    fn clear(&self, world: &World) {
+        [&self.cells, &self.seats].into_iter().for_each(|table| {
+            world.clear_rows(table, table.layout.spans().into(), 0..table.stride);
+        });
+    }
+
+    pub(super) fn joined(
+        &self,
+        own: &Mirror,
+        cells: &Mirror,
+        seats: &Mirror,
+        logical: &TableLayout,
+    ) -> Mirror {
+        let listed = |column| own.layout.lists(column) || cells.layout.lists(column);
+        let layout = logical.retain(listed).packed();
+        let seated = self.seating.seated(&seats.words);
+        layout
+            .strips()
+            .fold(Mirror::empty(layout.clone(), own.stride, own.rows), {
+                |mut joined, (span, key)| {
+                    let target = joined.strip_mut(span.column, key);
+                    match own.layout.lists(span.column) {
+                        true => target.copy_from_slice(own.strip(span.column, key)),
+                        false => self.seating.spread(
+                            &seated,
+                            span.words as usize,
+                            cells.strip(span.column, key),
+                            target,
+                        ),
+                    }
+                    joined
+                }
+            })
+    }
+
+    pub fn found(&self, device: &Device, rows: &[u32]) -> CubeTensor {
+        let found = device.empty(rows.len());
+        dispatch(
+            device,
+            find_seats,
+            Tiling::items(rows.len()),
+            FindInputLaunch {
+                rows: device.tensor(rows).buffer_arg(),
+                found: found.buffer_arg(),
+                seating: self.launch(),
+                count: rows.len() as u32,
+            },
+        );
+        found
+    }
+
+    fn grown(&self, growth: &Growth, table: &TableStore, first: usize) -> [Growth; 2] {
+        let rows = self.seating.room + growth.rows - first;
+        let capacity = growth.capacity(table);
+        let cells = (self.seating.room + capacity - first).max(self.cells.stride);
+        [
+            Growth::named(self.part.name, rows).holding(cells),
+            Growth::named(self.part.seats, growth.rows).holding(capacity),
+        ]
+    }
+
+    fn held(&self, device: &Device) -> Result<Held> {
+        let first = self.seating.first;
+        let words = ScanHierarchy::new(0, first, device.workgroup(), 1).end;
+        let places = device.empty(words.max(1));
+        dispatch(
+            device,
+            mark_held,
+            Tiling::items(first),
+            HeldInputLaunch {
+                cells: self.cells.buffer.buffer_arg(),
+                seats: self.seats.buffer.buffer_arg(),
+                places: places.buffer_arg(),
+                base: self.cells.base as u32,
+                stride: self.cells.stride as u32,
+                rows: first as u32,
+                spans: self.cells.layout.spans().into(),
+            },
+        );
+        scan(device, &places, 0, first);
+        Ok(Held {
+            rows: match first {
+                0 => 0,
+                _ => device.read_range(&places, first - 1, 1)?[0] as usize,
+            },
+            places,
+        })
+    }
+
+    fn reseated(&self, device: &Device, arriving: usize, called: usize) -> Result<[Store; 2]> {
+        let held = self.held(device)?;
+        let missed = self.called(device)?.saturating_sub(self.seating.room);
+        let next = Seating {
+            room: room_for((held.rows + arriving).max(called)),
+            ..self.seating
+        };
+        let stores = next.laid(device, self.shape(), self.part);
+        let [cells, seats] = [&stores[0].tables()[0], &stores[1].tables()[0]];
+        let sources = device.empty(cells.rows);
+        device.clear(&sources);
+        dispatch(
+            device,
+            reseat_rows,
+            Tiling::items(next.first.max(next.standing())),
+            ReseatInputLaunch {
+                seats: self.seats.buffer.buffer_arg(),
+                places: held.places.buffer_arg(),
+                next: seats.buffer.buffer_arg(),
+                sources: sources.buffer_arg(),
+                rows: next.first as u32,
+                standing: next.standing() as u32,
+                room: self.seating.room as u32,
+                next_room: next.room as u32,
+            },
+        );
+        RowCopy {
+            source: &self.cells,
+            target: cells,
+            rows: cells.rows,
+            places: Places::From(&sources),
+        }
+        .run(device);
+        let called = match missed {
+            0 => held.rows + 1,
+            _ => next.room + missed,
+        };
+        count_from(device, &stores[1].tables()[1], called);
+        Ok(stores)
+    }
+
+    fn furnished<'b>(
+        &self,
+        device: &Device,
+        strip: &dyn Fn(ColumnId, u32) -> &'b [u32],
+    ) -> [Store; 2] {
+        let whole = self.cells.layout.whole();
+        let strips = || whole.strips();
+        let first = self.seating.first;
+        let holds = strips().fold(vec![false; first], |mut holds, (span, key)| {
+            strip(span.column, key)
+                .chunks_exact(span.words as usize)
+                .zip(&mut holds)
+                .for_each(|(words, holds)| *holds |= words.iter().any(|&word| word != 0));
+            holds
+        });
+        let seated = holds
+            .iter()
+            .enumerate()
+            .filter(|(_, holds)| **holds)
+            .zip(1..)
+            .map(|((row, _), seat)| Seated { row, seat })
+            .collect::<Vec<_>>();
+        let next = Seating {
+            room: room_for(seated.len()),
+            ..self.seating
+        };
+        let stores = next.laid(device, self.shape(), self.part);
+        let [cells, seats] = [&stores[0].tables()[0], &stores[1].tables()[0]];
+        let mut mirror = cells.mirror();
+        strips().for_each(|(span, key)| {
+            next.gather(
+                &seated,
+                span.words as usize,
+                strip(span.column, key),
+                mirror.strip_mut(span.column, key),
+            );
+        });
+        cells.write(device, &mirror);
+        let mut map = seats.mirror();
+        seated.iter().for_each(|&Seated { row, seat }| {
+            map.words[row] = seat as u32;
+        });
+        seats.write(device, &map);
+        count_from(device, &stores[1].tables()[1], seated.len() + 1);
+        stores
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rewound {
+    Alike,
+    Roomier,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Shortfall {
+    pub(super) called: BTreeMap<&'static str, usize>,
+    pub(super) outgrown: BTreeSet<ColumnId>,
+}
+
+struct Held {
+    places: CubeTensor,
+    rows: usize,
+}
+
+fn count_from(device: &Device, count: &TableStore, next: usize) {
+    patch_words(
+        device,
+        &count.buffer,
+        &[WordPatch {
+            at: count.base as u32,
+            value: next as u32,
+        }],
+    );
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct FindInput {
+    rows: Words,
+    found: Words,
+    seating: SeatingInput,
+    count: u32,
+}
+
+#[system(threads)]
+fn find_seats(input: Config<FindInput>, members: Members) {
+    let mut input = input.value;
+    if members.item < input.count {
+        let seat = input.seating.seat(input.rows.get(members.item));
+        input.found.set(members.item, seat);
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct SeatInput {
+    rows: Words,
+    seating: SeatingInput,
+    faults: Faults,
+    count: u32,
+}
+
+#[system(threads)]
+fn seat_rows(input: Config<SeatInput>, members: Members) {
+    let mut input = input.value;
+    if members.item < input.count {
+        input
+            .seating
+            .occupy(input.rows.get(members.item), false, &mut input.faults);
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct SeatPatchInput {
+    patches: Words,
+    cells: Words,
+    seating: SeatingInput,
+    base: u32,
+    stride: u32,
+    count: u32,
+}
+
+#[system(threads)]
+fn patch_seats(input: Config<SeatPatchInput>, members: Members) {
+    let mut input = input.value;
+    if members.item < input.count {
+        let patch = input
+            .patches
+            .window(comptime!(PATCH_WORDS as u32) * members.item);
+        let seat = input.seating.seat(patch.get(0u32));
+        let words = patch.get(2u32);
+        let at = input.base + patch.get(1u32) * input.stride + seat * words;
+        if seat > 0 {
+            input.cells.set(at, patch.get(3u32));
+            if words > 1 {
+                input.cells.set(at + 1, patch.get(4u32));
+            }
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct HeldInput {
+    cells: Words,
+    seats: Words,
+    places: Words,
+    base: u32,
+    stride: u32,
+    rows: u32,
+    #[cube(comptime)]
+    spans: Arc<[ColumnSpan]>,
+}
+
+#[system(threads)]
+fn mark_held(input: Config<HeldInput>, members: Members) {
+    let mut input = input.value;
+    if members.item < input.rows {
+        let seat = input.seats.get(members.item);
+        let mut held = 0u32;
+        if seat > 0 {
+            #[unroll]
+            for at in 0..comptime!(input.spans.len()) {
+                let span = comptime!(input.spans[at]);
+                for key in 0..comptime!(span.keys()) {
+                    let cell = cell_word(span, input.base, input.stride, seat, key);
+                    #[unroll]
+                    for word in 0..comptime!(span.words) {
+                        held |= input.cells.get(cell + word);
+                    }
+                }
+            }
+        }
+        input.places.set(members.item, u32::cast_from(held != 0));
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct ReseatInput {
+    seats: Words,
+    places: Words,
+    next: Words,
+    sources: Words,
+    rows: u32,
+    standing: u32,
+    room: u32,
+    next_room: u32,
+}
+
+#[system(threads)]
+fn reseat_rows(input: Config<ReseatInput>, members: Members) {
+    let mut input = input.value;
+    let item = members.item;
+    if item < input.rows {
+        let place = input.places.get(item);
+        let mut before = 0u32;
+        if item > 0 {
+            before = input.places.get(item - 1);
+        }
+        if place > before {
+            input.next.set(item, place);
+            input.sources.set(place, input.seats.get(item));
+        }
+    }
+    if item < input.standing {
+        input.sources.set(input.next_room + item, input.room + item);
+    }
+}
+
+impl World {
+    pub(super) fn home(&self, column: ColumnId) -> &TableStore {
+        self.tables
+            .home(column)
+            .unwrap_or_else(|| panic!("no module declares the table {}", column.table))
+    }
+
+    pub(crate) fn bound_for(&self, column: ColumnId) -> impl Iterator<Item = &'static str> {
+        let part = self.tables.partition(column).map(|held| held.part);
+        std::iter::once(column.table)
+            .chain(part.into_iter().flat_map(|part| [part.name, part.seats]))
+    }
+
+    pub(super) fn settled_with(&self, column: ColumnId) -> impl Iterator<Item = ColumnId> {
+        let part = self.tables.partition(column).map(|held| held.part);
+        std::iter::once(column).chain(
+            part.into_iter()
+                .flat_map(|part| [part.seat(), part.count()]),
+        )
+    }
+
+    pub fn table_words(&self, name: &str) -> usize {
+        let parts = self.tables.partitions(name);
+        self.table(name).words() + parts.map(|part| part.words()).sum::<usize>()
+    }
+
+    fn divided(&self) -> Vec<&'static str> {
+        self.tables
+            .values()
+            .filter(|table| !table.schema.parts.is_empty())
+            .map(|table| table.schema.name)
+            .collect()
+    }
+
+    fn opened(&self, table: &TableStore, part: PartSchema) -> [Store; 2] {
+        let shape = TableShape::over(table.schema.part(&part), &self.extents);
+        let seating = Seating {
+            rows: table.rows,
+            capacity: table.stride,
+            first: first_standing(&self.tables, part, table.rows),
+            room: room_for(0),
+        };
+        let stores = seating.laid(&self.device, shape, part);
+        count_from(&self.device, &stores[1].tables()[1], 1);
+        stores
+    }
+
+    pub(super) fn divide(&mut self) {
+        let opened = self.divided().into_iter().flat_map(|name| {
+            let table = self.table(name);
+            let parts = table.schema.parts.iter();
+            parts
+                .filter(|part| !self.tables.contains_key(part.name))
+                .flat_map(|&part| self.opened(table, part))
+                .collect::<Vec<_>>()
+        });
+        opened
+            .collect::<Vec<_>>()
+            .into_iter()
+            .for_each(|store| self.install(store));
+        let kept = self
+            .kept()
+            .flat_map(|table| &table.schema.parts)
+            .flat_map(|part| [part.name, part.seats])
+            .collect::<Vec<_>>();
+        kept.into_iter().for_each(|owner| self.archive.keep(owner));
+    }
+
+    fn install(&mut self, store: Store) {
+        self.archive.lose_trail(store.owner());
+        let columns = store.tables().iter().flat_map(TableStore::columns);
+        self.wrote(&columns.collect());
+        let tables = store.into_tables().into_iter();
+        tables.for_each(|table| self.tables.insert(table));
+    }
+
+    pub(super) fn with_parts(&self, growths: &[Growth]) -> Vec<Growth> {
+        growths
+            .iter()
+            .flat_map(|growth| {
+                let table = self.table(growth.table);
+                let partitions = self.tables.partitions(growth.table);
+                let parts = partitions.flat_map(|partition| {
+                    let first = first_standing(&self.tables, partition.part, growth.rows);
+                    partition.grown(growth, table, first)
+                });
+                std::iter::once(*growth).chain(parts).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn reseat(
+        &mut self,
+        name: &str,
+        arriving: impl Fn(&Partition) -> Result<Option<usize>>,
+    ) -> Result<()> {
+        let stores = self
+            .tables
+            .partitions(name)
+            .map(|partition| {
+                let called = self.called.get(partition.part.name).copied();
+                arriving(&partition)?
+                    .map(|arriving| {
+                        partition.reseated(&self.device, arriving, called.unwrap_or_default())
+                    })
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let stores = stores.into_iter().flatten().flatten();
+        stores.for_each(|store| self.install(store));
+        Ok(())
+    }
+
+    pub(super) fn tidy(&mut self) -> Result<()> {
+        let device = self.device.clone();
+        self.divided()
+            .into_iter()
+            .try_for_each(|name| self.reseat(name, |partition| partition.unfit(&device)))
+    }
+
+    pub(super) fn overrun(&self) -> Result<BTreeMap<&'static str, usize>> {
+        let partitions = self.divided().into_iter();
+        let called = partitions
+            .flat_map(|name| self.tables.partitions(name))
+            .map(|partition| {
+                let called = partition.called(&self.device)?;
+                let over = called > partition.seating.room;
+                Ok(over.then_some((partition.part.name, called)))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(called.into_iter().flatten().collect())
+    }
+
+    pub(super) fn widen(&mut self, overrun: BTreeMap<&'static str, usize>) -> Result<()> {
+        overrun.into_iter().for_each(|(part, called)| {
+            let held = self.called.entry(part).or_default();
+            *held = called.max(*held);
+        });
+        let called = self.called.clone();
+        self.divided().into_iter().try_for_each(|name| {
+            self.reseat(name, |partition| {
+                Ok(called.get(partition.part.name).map(|_| 0))
+            })
+        })
+    }
+
+    pub(super) fn unseat(&mut self, names: &BTreeSet<&'static str>) {
+        let parts = names
+            .iter()
+            .filter_map(|name| self.tables.get(name))
+            .flat_map(|table| &table.schema.parts)
+            .flat_map(|part| [part.name, part.seats, part.taken])
+            .collect::<Vec<_>>();
+        parts.into_iter().for_each(|name| self.tables.remove(name));
+    }
+
+    pub(super) fn compact(&mut self, name: &str) -> Result<()> {
+        self.reseat(name, |_| Ok(Some(0)))
+    }
+
+    pub(super) fn vacate(&self, name: &str) {
+        self.tables
+            .partitions(name)
+            .for_each(|partition| partition.clear(self));
+    }
+
+    pub fn furnish<'a, T: TableName>(&mut self, strip: impl Fn(ColumnId, u32) -> &'a [u32]) {
+        self.furnish_named(T::NAME, &strip);
+    }
+
+    pub(super) fn furnish_named<'a>(
+        &mut self,
+        name: &str,
+        strip: &dyn Fn(ColumnId, u32) -> &'a [u32],
+    ) {
+        let outgrown = self.tables.partitions(name).flat_map(|partition| {
+            let strips = partition.cells.layout.strips();
+            strips
+                .filter(|(span, key)| span.outgrown(strip(span.column, *key)))
+                .map(|(span, _)| span.column)
+                .collect::<Vec<_>>()
+        });
+        self.hold_whole(&outgrown.collect());
+        let partitions = self.tables.partitions(name);
+        let stores = partitions
+            .flat_map(|partition| partition.furnished(&self.device, strip))
+            .collect::<Vec<_>>();
+        stores.into_iter().for_each(|store| self.install(store));
+    }
+
+    pub fn amend(&mut self, patches: &[TickPatch]) -> Result<()> {
+        let outgrown = ColumnPatches::grouped(patches)
+            .filter(|patches| patches.outgrow(self.home(patches.column)))
+            .map(|patches| patches.column)
+            .collect();
+        self.hold_whole(&outgrown);
+        let tables = ColumnPatches::grouped(patches).fold(
+            BTreeMap::<&'static str, Vec<ColumnPatches>>::new(),
+            |mut tables, patches| {
+                let home = self.home(patches.column).schema.name;
+                tables.entry(home).or_default().push(patches);
+                tables
+            },
+        );
+        tables
+            .into_iter()
+            .try_for_each(|(name, patches)| match self.divided_into(name) {
+                Some(table) => self.amend_part(table, name, &patches),
+                None => {
+                    self.amend_table(name, &patches);
+                    Ok(())
+                }
+            })
+    }
+
+    fn divided_into(&self, part: &str) -> Option<&'static str> {
+        self.divided().into_iter().find(|name| {
+            let parts = &self.table(name).schema.parts;
+            parts.iter().any(|held| held.name == part)
+        })
+    }
+
+    fn amend_table(&self, name: &str, columns: &[ColumnPatches]) {
+        let table = self.table(name);
+        let words = columns
+            .iter()
+            .flat_map(|patches| patches.words(table))
+            .collect::<Vec<_>>();
+        patch_words(&self.device, &table.buffer, &words);
+        self.wrote(&columns.iter().map(|patches| patches.column).collect());
+    }
+
+    fn amend_part(&mut self, table: &str, part: &str, columns: &[ColumnPatches]) -> Result<()> {
+        let device = self.device.clone();
+        let arriving = |partition: &Partition| {
+            columns
+                .iter()
+                .flat_map(|column| column.patches)
+                .filter(|patch| patch.value != 0)
+                .filter(|patch| (patch.row as usize) < partition.seating.first)
+                .map(|patch| patch.row)
+                .collect::<BTreeSet<_>>()
+        };
+        self.reseat(table, |partition| {
+            match (partition.part.name == part, arriving(partition).len()) {
+                (false, _) | (true, 0) => Ok(None),
+                (true, rows) => partition.short(&device, rows),
+            }
+        })?;
+        self.tables
+            .partitions(table)
+            .filter(|partition| partition.part.name == part)
+            .for_each(|partition| {
+                let arriving = arriving(&partition).into_iter().collect::<Vec<_>>();
+                self.patch_partition(&partition, &arriving, columns);
+                let written = [partition.part.seat(), partition.part.count()];
+                self.wrote(&partition.cells.columns().chain(written).collect());
+            });
+        Ok(())
+    }
+
+    fn patch_partition(&self, partition: &Partition, arriving: &[u32], columns: &[ColumnPatches]) {
+        let device = &self.device;
+        if !arriving.is_empty() {
+            dispatch(
+                device,
+                seat_rows,
+                Tiling::items(arriving.len()),
+                SeatInputLaunch {
+                    rows: device.tensor(arriving).buffer_arg(),
+                    seating: partition.launch(),
+                    faults: FaultsLaunch::bound(self.faults.buffer_arg(), self.fault_kinds.clone()),
+                    count: arriving.len() as u32,
+                },
+            );
+        }
+        let words = columns
+            .iter()
+            .flat_map(|column| {
+                let span = partition.cells.layout.span(column.column);
+                column.patches.iter().flat_map(move |patch| {
+                    let [low, high] = patch.halves();
+                    let start = span.start + patch.key * span.words;
+                    [patch.row, start, span.words, low, high]
+                })
+            })
+            .collect::<Vec<_>>();
+        let count = words.len() / PATCH_WORDS;
+        dispatch(
+            device,
+            patch_seats,
+            Tiling::items(count),
+            SeatPatchInputLaunch {
+                patches: device.tensor(&words).buffer_arg(),
+                cells: partition.cells.buffer.buffer_arg(),
+                seating: partition.launch(),
+                base: partition.cells.base as u32,
+                stride: partition.cells.stride as u32,
+                count: count as u32,
+            },
+        );
+    }
+
+    pub fn read_cells(&self, column: ColumnId, key: u32, rows: Range<usize>) -> Result<Vec<u32>> {
+        let home = self.home(column);
+        let span = home.layout.span(column);
+        let width = span.words as usize;
+        let strip = home.strip(column, key);
+        let stored = match self.tables.partition(column) {
+            None => self.device.read_range(
+                &home.buffer,
+                strip.start + rows.start * width,
+                rows.len() * width,
+            ),
+            Some(Partition { seats, seating, .. }) => {
+                let held = self
+                    .device
+                    .read_range(&home.buffer, strip.start, strip.len())?;
+                let seats = self
+                    .device
+                    .read_range(&seats.buffer, seats.base, seating.first)?;
+                let mut target = vec![0; seating.rows * width];
+                seating.spread(&seating.seated(&seats), width, &held, &mut target);
+                Ok(target[rows.start * width..rows.end * width].to_vec())
+            }
+        }?;
+        Ok(span.unpacked(&stored).into_owned())
+    }
+
+    pub fn excerpt(
+        &self,
+        name: &str,
+        rows: Vec<u32>,
+        listed: impl Fn(ColumnId) -> bool,
+    ) -> Excerpt {
+        let table = self.table(name);
+        let columns = table.schema.logical(&self.extents).retain(listed);
+        Excerpt::joined(table, self.tables.partitions(name), rows, columns)
+    }
+}

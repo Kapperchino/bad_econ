@@ -1,7 +1,7 @@
 use super::TableStore;
 use crate::{
     system::{ConfigId, StandIn, StandIns, SystemParam, Unit},
-    table::{ColumnId, ColumnMarker, TableLayout, cell_word},
+    table::{ColumnId, ColumnMarker, SeatingInput, TableLayout, cell_word},
 };
 use bad_econ_compute::{
     gpu::snapshot::SNAPSHOT_BLOCK_WORDS,
@@ -37,6 +37,8 @@ pub struct FootprintInput {
     layout: TableLayout,
     #[cube(comptime)]
     following: Following,
+    #[cube(comptime)]
+    pub seats: Option<&'static str>,
 }
 
 struct Marks {
@@ -45,6 +47,7 @@ struct Marks {
     stride: usize,
     layout: TableLayout,
     region: Range<usize>,
+    seats: Option<&'static str>,
 }
 
 #[derive(Clone, Default)]
@@ -75,7 +78,13 @@ impl Trail {
         *self.marks() = None;
     }
 
-    pub fn follow(&self, table: &TableStore, columns: &[ColumnId], blocks: CubeTensor) {
+    pub fn follow(
+        &self,
+        table: &TableStore,
+        columns: &[ColumnId],
+        blocks: CubeTensor,
+        seats: Option<&'static str>,
+    ) {
         let layout = table.layout.retain(|column| columns.contains(&column));
         *self.marks() = Some(Marks {
             blocks,
@@ -83,6 +92,7 @@ impl Trail {
             stride: table.stride,
             region: region(table, columns),
             layout,
+            seats,
         });
     }
 
@@ -101,6 +111,7 @@ impl Trail {
                     stride: marks.stride as u32,
                     layout: marks.layout.clone(),
                     following: Following::Blocks,
+                    seats: marks.seats,
                 },
                 None => FootprintInputLaunch {
                     blocks: blank.buffer_arg(),
@@ -108,6 +119,7 @@ impl Trail {
                     stride: 0,
                     layout: TableLayout::assumed(),
                     following: Following::Nothing,
+                    seats: None,
                 },
             },
         )
@@ -117,6 +129,7 @@ impl Trail {
 #[derive(CubeType)]
 pub struct Footprint<R: 'static> {
     input: FootprintInput,
+    seating: ComptimeOption<SeatingInput>,
     #[cube(comptime)]
     region: PhantomData<R>,
 }
@@ -124,9 +137,10 @@ pub struct Footprint<R: 'static> {
 #[cube]
 impl<R: Region> Footprint<R> {
     #[allow(dead_code)]
-    fn over(input: &FootprintInput) -> Footprint<R> {
+    fn over(input: &FootprintInput, seating: &ComptimeOption<SeatingInput>) -> Footprint<R> {
         Footprint::<R> {
             input: input.clone(),
+            seating: seating.clone(),
             region: comptime!(PhantomData),
         }
     }
@@ -134,7 +148,13 @@ impl<R: Region> Footprint<R> {
     pub fn mark<C: ColumnMarker>(&mut self, row: u32, key: u32, holds: bool) {
         if comptime!(self.input.following == Following::Blocks) && holds {
             let span = comptime!(self.input.layout.span(C::ID));
-            let first = cell_word(span, self.input.base, self.input.stride, row, key);
+            let mut lies = row;
+            #[comptime]
+            match &self.seating {
+                ComptimeOption::Some(seating) => lies = seating.seat(row),
+                ComptimeOption::None => (),
+            }
+            let first = cell_word(span, self.input.base, self.input.stride, lies, key);
             let last = first + comptime!(span.words) - 1;
             let width = comptime!(SNAPSHOT_BLOCK_WORDS as u32);
             self.input.blocks.set(first / width, 1u32);
@@ -166,12 +186,19 @@ impl<R: Region> SystemParam for Footprint<R> {
                 stride: Default::default(),
                 layout: TableLayout::assumed(),
                 following: Following::Nothing,
+                seats: None,
             },
         )])
     }
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         let input = unit.arguments.read::<FootprintInput>(type_name::<R>());
-        Footprint::<R>::__expand_over(unit.scope, &input)
+        let seating = match input.seats {
+            Some(seats) => {
+                ComptimeOptionExpand::Some(unit.arguments.read::<SeatingInput>(seats).clone())
+            }
+            None => ComptimeOptionExpand::None,
+        };
+        Footprint::<R>::__expand_over(unit.scope, &input, &seating)
     }
 }

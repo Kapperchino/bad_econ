@@ -1,4 +1,5 @@
 use bad_econ_core::{
+    operator::Excerpt,
     parameters, system,
     system::System,
     table,
@@ -34,6 +35,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
     use anyhow::Result;
+    use bad_econ_core::world::Rewound;
     use bad_econ_domain::{Identity, Row, Scenario};
 
     fn recast(simulation: &Simulation, rows: usize, kind: u32) -> Result<()> {
@@ -384,7 +386,7 @@ pub(crate) mod tests {
         fn new(route: FitRoute, workgroup: u32) -> Result<Self> {
             let scenario = route.scenario()?;
             let device = bad_econ_compute::testing::device(workgroup)?;
-            let simulation = Simulation::new(scenario.clone(), device.clone())?;
+            let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
             let mut state = scenario.initial()?;
             for company in &scenario.config().railway.companies {
                 let firm = state
@@ -654,18 +656,22 @@ pub(crate) mod tests {
             assert_eq!(simulation.world.read::<RailRoute>()?, original);
         }
         let operator = simulation.world.read::<Carrier>()?.firm(0) as usize;
-        let actors = simulation.world.table(Actor::NAME);
-        let operating = actors.strip(actor::rail_operating::ID, 0).start + operator * TICK_WORDS;
-        let ledger = actors.buffer.clone();
-        let state = device.read(&ledger)?;
-        let mut suspended = state.clone();
-        suspended[operating..operating + TICK_WORDS].fill(0);
-        device.write(&ledger, &suspended);
+        let operating = simulation
+            .world
+            .excerpt(Actor::NAME, vec![operator as u32], |column| {
+                column == actor::rail_operating::ID
+            });
+        let track = Excerpt::read(device, std::slice::from_ref(&operating))?.values();
+        let world = &mut fixture.simulation.world;
+        world.amend(&operating.written(&[0]).collect::<Vec<_>>())?;
+        let simulation = &fixture.simulation;
         bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
         let stopped = simulation.world.read::<RailRoute>()?;
         assert_eq!(stopped.edge(target), None);
         assert_eq!(stopped.visits(target), 0);
-        device.write(&ledger, &state);
+        let world = &mut fixture.simulation.world;
+        world.amend(&operating.written(&track).collect::<Vec<_>>())?;
+        let simulation = &fixture.simulation;
         bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
         bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
         assert_eq!(simulation.world.read::<RailRoute>()?, original);
@@ -842,7 +848,7 @@ pub(crate) mod tests {
                 bad_econ_domain::railway::Carting::of(config.shifts).fare(FREIGHT_WAGE, good, 9);
             let scenario = Scenario::new(config)?;
             let device = bad_econ_compute::testing::device(workgroup)?;
-            let simulation = Simulation::new(scenario.clone(), device.clone())?;
+            let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
             let mut state = scenario.initial()?;
             state.set(Field::Cash, seller, load.budget(charge));
             if let FreightLoad::Cascading = load {
@@ -916,6 +922,27 @@ pub(crate) mod tests {
             })
         }
 
+        fn shipped(
+            source: Seller,
+            load: FreightLoad,
+            buyers: usize,
+            workgroup: u32,
+        ) -> Result<Self> {
+            let mut fixture = Self::new(source, load, buyers, workgroup)?;
+            fixture.simulation.save()?;
+            fixture.ship()?;
+            match fixture.simulation.world.check() {
+                Ok(()) => Ok(fixture),
+                Err(_) => {
+                    assert_eq!(fixture.simulation.rewind()?, Rewound::Roomier);
+                    fixture.bookings = Self::new(source, load, buyers, workgroup)?.bookings;
+                    fixture.ship()?;
+                    fixture.simulation.world.check()?;
+                    Ok(fixture)
+                }
+            }
+        }
+
         fn ship(&self) -> Result<()> {
             let world = &self.simulation.world;
             ship(world, &world.beside([self.bookings.clone()]))
@@ -935,9 +962,7 @@ pub(crate) mod tests {
         buyers: usize,
         workgroup: u32,
     ) -> Result<Vec<u64>> {
-        let fixture = FreightFixture::new(source, load, buyers, workgroup)?;
-        fixture.ship()?;
-        fixture.simulation.world.check()?;
+        let fixture = FreightFixture::shipped(source, load, buyers, workgroup)?;
         let state = &fixture.state;
         let actual = fixture.settled()?;
         let FreightFixture {
@@ -1009,7 +1034,6 @@ pub(crate) mod tests {
         let mut fixture =
             FreightFixture::new(Seller::Firm(Good::Bread), FreightLoad::Available, 8, 64)?;
         let road_fare = fixture.road;
-        let world = &fixture.simulation.world;
         recast(
             &fixture.simulation,
             fixture.shipments,
@@ -1019,7 +1043,7 @@ pub(crate) mod tests {
             fixture.state.set(Field::CartagePayable, buyer, 0);
             fixture.state.set(Field::DeliveryEscrow, buyer, road_fare);
         }
-        world.write_state(&fixture.state.values);
+        fixture.simulation.world.write_state(&fixture.state.values);
         fixture.ship()?;
         fixture.simulation.world.check()?;
         let settled = fixture.settled()?;
