@@ -132,7 +132,7 @@ impl<S: System> SystemBody for Scheduled<S> {
         let place = self.place(scope, arguments, members);
         match self.form {
             Form::Threads => self.expand_at(scope, arguments, place),
-            Form::Rows => if_expand(scope, place.present, |scope| {
+            Form::Rows => if_expand(scope, place.present, false, |scope| {
                 self.expand_at(scope, arguments, place)
             }),
         }

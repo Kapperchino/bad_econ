@@ -3,21 +3,6 @@
 version = 4
 
 [[package]]
-name = "addr2line"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b5d307320b3181d6d7954e663bd7c774a838b8220fe0593c86d9fb09f498b4b"
-dependencies = [
- "gimli",
-]
-
-[[package]]
-name = "adler2"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
-
-[[package]]
 name = "aead"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -247,21 +232,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "518a133c2163e8f021f708d7278af27dd6c1bcee96ea672a2d825b13a6931818"
 dependencies = [
  "awint_macro_internals",
-]
-
-[[package]]
-name = "backtrace"
-version = "0.3.76"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb531853791a215d7c62a30daf0dde835f381ab5de4589cfe7c649d2cbe92bd6"
-dependencies = [
- "addr2line",
- "cfg-if",
- "libc",
- "miniz_oxide",
- "object",
- "rustc-demangle",
- "windows-link",
 ]
 
 [[package]]
@@ -654,34 +624,45 @@ dependencies = [
 
 [[package]]
 name = "cubecl-common"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82339dd1224bc5c5efb4c3a5b26884a978c932e0201c12555759405ec0409075"
+checksum = "cbb527743307916b4021070d3daede1df7e8ed8b7107bd71602f287c4aa118a2"
 dependencies = [
+ "async-channel",
  "bytemuck",
+ "cfg-if",
  "cfg_aliases",
- "cubecl-environment",
  "derive-new",
  "derive_more",
+ "embassy-futures",
+ "embassy-time",
  "float8",
+ "foldhash 0.2.0",
+ "futures-lite",
  "half",
  "hashbrown 0.17.1",
  "libc",
  "log",
  "num-traits",
+ "oneshot",
+ "parking_lot",
  "portable-atomic",
  "portable-atomic-util",
+ "rand 0.10.2",
  "serde",
+ "serde_bytes",
  "spin",
  "tynm",
+ "wasm-bindgen-futures",
+ "web-time",
  "xxhash-rust",
 ]
 
 [[package]]
 name = "cubecl-core"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f516c9263e3c8a762447790d6c660443a75fc46e11925ce9e9dfc57c40726246"
+checksum = "9c584f0a0325e0bc82340810759236b33e3a1203e3c91418c2c690df80278549"
 dependencies = [
  "bitflags",
  "bytemuck",
@@ -712,12 +693,11 @@ dependencies = [
 
 [[package]]
 name = "cubecl-cpp"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 dependencies = [
  "bytemuck",
  "cubecl-common",
  "cubecl-core",
- "cubecl-environment",
  "cubecl-opt",
  "cubecl-runtime",
  "derive-new",
@@ -733,53 +713,39 @@ dependencies = [
 
 [[package]]
 name = "cubecl-environment"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d15f45a30ed0b1a60b19207304357207024d5e5984c4ac899c0db4a3cdd1561a"
+checksum = "558ec341b6097f328f5b960e8b11d805e51dd97980c644ce9f9b8dbccde730fe"
 dependencies = [
- "async-channel",
- "backtrace",
  "branches",
  "buildid",
- "bytemuck",
  "cfg-if",
  "cfg_aliases",
  "ciborium",
- "embassy-futures",
- "embassy-time",
+ "cubecl-common",
  "etcetera",
- "foldhash 0.2.0",
- "futures-lite",
  "hashbrown 0.17.1",
  "js-sys",
  "log",
- "oneshot",
- "parking_lot",
- "portable-atomic",
- "portable-atomic-util",
- "rand 0.10.2",
+ "rusqlite",
  "serde",
- "serde_bytes",
  "serde_json",
- "spin",
  "toml",
  "turso",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "web-time",
  "xxhash-rust",
 ]
 
 [[package]]
 name = "cubecl-ir"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc37993154700bc7d66e886eaa9c4d55d594aea5b20153b895ad8fa991a38166"
+checksum = "12a37e7b9bd14698579cfef5b55a2a23192c4f9ffd4a6f93b248cebe4c6fb244"
 dependencies = [
  "bumpalo",
  "cubecl-common",
- "cubecl-environment",
  "cubecl-macros-internal",
  "derive-new",
  "derive_more",
@@ -804,12 +770,11 @@ dependencies = [
 
 [[package]]
 name = "cubecl-macros"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88abf5b0f8bca274c59262faadc92319586d8781e5e80a23a99d4a25b2907ad3"
+checksum = "1768bff76bb5526eda6296cf512cb9e0c25427fa58fdba773f35c4cbf21af332"
 dependencies = [
  "darling",
- "derive-new",
  "derive_more",
  "ident_case",
  "inflections",
@@ -822,9 +787,9 @@ dependencies = [
 
 [[package]]
 name = "cubecl-macros-internal"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "253d5c61d435f5b763623bf153d02bb029e4789bb527ffa739a7cb75b6436cfd"
+checksum = "852553ffe681596de5f21e05859c9904535b0c1e4520a746dd3d56794c5f7876"
 dependencies = [
  "darling",
  "inflections",
@@ -835,9 +800,9 @@ dependencies = [
 
 [[package]]
 name = "cubecl-monitoring"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "639e87dde656a5f19eb894b4ed88ec4d788d06d5b6a369d146be567b8cbdb71b"
+checksum = "75a3588bc4ec0f9992c6e58a5195b8dbcc45cb0332e17a1cc88b834b9da1cc68"
 dependencies = [
  "cfg_aliases",
  "cubecl-ir",
@@ -845,19 +810,18 @@ dependencies = [
 
 [[package]]
 name = "cubecl-opt"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9288d04f519e1aaf36646fa7927bb0aadfe54929176d6df802b938b722f5daa8"
+checksum = "3daeea18e032d3c1c7893b32c38cc62f355f9528c8b4a5f565beaf656e2a4158"
 dependencies = [
  "cubecl-common",
- "cubecl-environment",
  "cubecl-ir",
  "derive-new",
  "derive_more",
  "downcast-rs",
  "foldhash 0.2.0",
  "hashbrown 0.17.1",
- "hi_sparse_bitset 0.9.0",
+ "hi_sparse_bitset",
  "itertools 0.15.0",
  "log",
  "pliron",
@@ -867,9 +831,9 @@ dependencies = [
 
 [[package]]
 name = "cubecl-runtime"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69db3ed271d87d986402c09f228ee83d36619096942ea3e0af6145368a05d76f"
+checksum = "dfe48b2909d5e16a52f8722cf796f43fa61b3cbe629d2c051e27755e99a85ccd"
 dependencies = [
  "bytemuck",
  "cfg-if",
@@ -893,15 +857,14 @@ dependencies = [
  "serde_json",
  "smallvec",
  "thiserror",
- "toml",
  "wasm-bindgen-futures",
 ]
 
 [[package]]
 name = "cubecl-zspace"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33bee4a8d43ed2b4fe9ce28c41d229001577a92668f21e1e4835712003e6a37d"
+checksum = "57ac8fe162f170081a4ab17e91302b30e5beda7d40174cff7aabd993046b3ba8"
 dependencies = [
  "serde",
  "smallvec",
@@ -1161,6 +1124,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
 
 [[package]]
+name = "fallible-streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
 name = "fastbloom"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1351,12 +1320,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gimli"
-version = "0.32.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
-
-[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1389,6 +1352,15 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
+dependencies = [
+ "foldhash 0.2.0",
+]
+
+[[package]]
+name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
@@ -1398,6 +1370,15 @@ dependencies = [
  "foldhash 0.2.0",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "hashlink"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
+dependencies = [
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
@@ -1417,15 +1398,6 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
-
-[[package]]
-name = "hi_sparse_bitset"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "244cabe6369d69e97280fccda8e43c82387aa4af83a2c491791ec421cfe94e45"
-dependencies = [
- "wide",
-]
 
 [[package]]
 name = "hi_sparse_bitset"
@@ -1792,6 +1764,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libsqlite3-sys"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
 name = "linkme"
 version = "0.3.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1926,15 +1909,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
-name = "miniz_oxide"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
-dependencies = [
- "adler2",
-]
-
-[[package]]
 name = "mutants"
 version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2029,15 +2003,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "object"
-version = "0.37.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2124,6 +2089,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
+name = "pkg-config"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
 name = "pliron"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2134,7 +2105,7 @@ dependencies = [
  "downcast-rs",
  "dyn-clone",
  "hashbrown 0.17.1",
- "hi_sparse_bitset 0.10.0",
+ "hi_sparse_bitset",
  "indexmap",
  "inventory",
  "linkme",
@@ -2464,10 +2435,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustc-demangle"
-version = "0.1.28"
+name = "rsqlite-vfs"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
+checksum = "c51c9ae4df8a7fba42103df5c621fa3c37eccf3a3c650879e90fc48b11cc192c"
+dependencies = [
+ "hashbrown 0.16.1",
+ "thiserror",
+]
+
+[[package]]
+name = "rusqlite"
+version = "0.41.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da9bba6f3506135e120a6586df05be18b48d18896600646a4bec8f993d91a594"
+dependencies = [
+ "bitflags",
+ "fallible-iterator",
+ "fallible-streaming-iterator",
+ "hashlink",
+ "libsqlite3-sys",
+ "smallvec",
+ "sqlite-wasm-rs",
+]
 
 [[package]]
 name = "rustc-hash"
@@ -2626,9 +2616,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -2755,6 +2745,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqlite-wasm-rs"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc3efc0da82635d7e1ced0053bbbfa8c7ab9645d0bf36ceb4f7127bb85315d75"
+dependencies = [
+ "cc",
+ "js-sys",
+ "rsqlite-vfs",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2846,7 +2848,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -3396,6 +3398,12 @@ dependencies = [
  "quote",
  "unsynn",
 ]
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version_check"

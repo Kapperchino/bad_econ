@@ -11,6 +11,6 @@ workspace = true
 serde = { workspace = true, features = ["rc"] }
 
 [dev-dependencies]
-cubecl-ir = { version = "=0.12.0-pre.3", default-features = false, features = ["serde"] }
-cubecl-opt = { version = "=0.12.0-pre.3", default-features = false }
+cubecl-ir = { version = "=0.12.0-pre.4", default-features = false, features = ["serde"] }
+cubecl-opt = { version = "=0.12.0-pre.4", default-features = false }
 pliron = { version = "0.20", default-features = false }

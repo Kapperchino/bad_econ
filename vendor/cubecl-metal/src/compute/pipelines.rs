@@ -7,7 +7,7 @@ use crate::memory::MetalResource;
 use bad_econ_schedule::{ConstantBuffers, Touch};
 use cubecl_core::prelude::*;
 use cubecl_opt::analyses::constant_writes::touch;
-use cubecl_server::compiler::{ArtifactId, CompilationError, CompilationTarget};
+use cubecl_server::compiler::{ArtifactId, CompilationError, CompilationTarget, TargetInfo};
 use cubecl_server::config::{CubeClRuntimeConfig, RuntimeConfig};
 use cubecl_server::kernel::BufferIOAttr;
 use objc2::rc::Retained;
@@ -58,7 +58,7 @@ impl MetalCompiledKernel {
 /// Hands out Metal pipelines for one device, from the shelf when it holds the
 /// kernel and from [`MetalArtifactCompiler`] when it does not.
 #[derive(Debug)]
-pub(crate) struct MetalPipelines {
+pub struct MetalPipelines {
     compiler: MetalArtifactCompiler,
     shelf: Option<Shelf>,
 }
@@ -77,12 +77,12 @@ impl CompilationTarget for MetalPipelines {
     type Compiler = MetalArtifactCompiler;
     type Loaded = MetalCompiledKernel;
 
-    fn compiler(&self) -> &MetalArtifactCompiler {
-        &self.compiler
-    }
-
-    fn persists(&self) -> bool {
-        self.shelf.is_some()
+    fn info(&self) -> TargetInfo<'_, MetalArtifactCompiler> {
+        TargetInfo {
+            compiler: &self.compiler,
+            persists: self.shelf.is_some(),
+            compilation_scope: None,
+        }
     }
 
     fn stored(&mut self, id: &ArtifactId<()>) -> Option<MetalArtifact> {

@@ -9,11 +9,14 @@ pub mod alias_analysis;
 pub mod constant_writes;
 pub mod dataflow_solver;
 pub mod dominance;
+mod lazy_bitset;
 pub mod liveness;
 pub mod memory_ssa;
 pub mod pointer_source;
 pub mod slices;
 pub mod symbol_table;
+
+pub use lazy_bitset::LazyBitSet;
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 #[allow(clippy::large_enum_variant)]

@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.95"
 name = "cubecl-metal"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 authors = ["dcvz <david@dcvz.io>"]
 build = false
 autolib = false
@@ -51,44 +51,52 @@ path = "src/lib.rs"
 name = "graph"
 path = "tests/graph.rs"
 
+[[test]]
+name = "host_memory"
+path = "tests/host_memory.rs"
+
+[[test]]
+name = "lazy_compile"
+path = "tests/lazy_compile.rs"
+
 [dependencies.bytemuck]
 version = "1.16.1"
 
 [dependencies.cubecl-common]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 default-features = false
 
 [dependencies.bad_econ_schedule]
 path = "../../crates/schedule"
 
 [dependencies.cubecl-core]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 default-features = false
 
 [dependencies.cubecl-cpp]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 features = ["metal"]
 default-features = true
 
 [dependencies.cubecl-environment]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 default-features = false
 
 [dependencies.cubecl-ir]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 default-features = false
 
 [dependencies.cubecl-monitoring]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 features = ["io-accelerator"]
 default-features = false
 
 [dependencies.cubecl-opt]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 default-features = false
 
 [dependencies.cubecl-server]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 features = ["storage-bytes"]
 default-features = false
 
@@ -121,12 +129,12 @@ features = [
 default-features = false
 
 [dev-dependencies.cubecl-core]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 features = ["export_tests"]
 default-features = true
 
 [dev-dependencies.cubecl-std]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 features = ["export_tests"]
 default-features = true
 
@@ -140,6 +148,9 @@ default-features = false
 
 [target.'cfg(target_vendor = "apple")'.dependencies.block2]
 version = "0.6"
+
+[target.'cfg(target_vendor = "apple")'.dependencies.libc]
+version = "^0.2.186"
 
 [target.'cfg(target_vendor = "apple")'.dependencies.objc2]
 version = "0.6"

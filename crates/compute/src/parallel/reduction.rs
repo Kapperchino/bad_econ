@@ -26,12 +26,9 @@ use cubecl::{
     prelude::*,
     std::tensor::TensorHandle,
 };
-use cubek::reduce::{
-    ReduceOperation,
-    kernels::{Reduce, ReduceElements, ReduceKernel, ReduceKernelHeuristic, ReduceOpStrategy},
-};
+use cubek::reduce::{Reduce, ReduceElements, ReduceKernel, ReduceOperation, ReduceStrategy};
 
-fn reduction_strategy(device: &Device, elements: ReduceElements) -> ReduceOpStrategy {
+fn reduction_strategy(device: &Device, elements: ReduceElements) -> ReduceStrategy {
     let supported_types = [elements.input, elements.accumulator, elements.out]
         .iter()
         .all(|dtype| {
@@ -41,8 +38,8 @@ fn reduction_strategy(device: &Device, elements: ReduceElements) -> ReduceOpStra
             )
         });
     match supported_types && device.capabilities.plane_ops == PlaneOps::Supported {
-        true => ReduceOpStrategy::Heuristic(ReduceKernelHeuristic::Tile),
-        false => ReduceOpStrategy::Specific(ReduceKernel::Unit),
+        true => ReduceStrategy::Heuristic,
+        false => ReduceStrategy::Specific(ReduceKernel::Unit),
     }
 }
 

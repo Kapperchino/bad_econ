@@ -5,12 +5,12 @@ pub(crate) mod driver;
 pub(crate) mod pipelines;
 pub mod server;
 pub(crate) mod shelf;
-pub mod stream;
+pub(crate) mod stream;
 
 pub use context::MetalContext;
 pub use pipelines::MetalCompiledKernel;
 pub use server::MetalServer;
-pub use stream::{MetalEvent, MetalStream, MetalStreamBackend};
+pub use stream::{MetalEvent, MetalStream};
 
 /// One unit of work against the device — the shared
 /// [`Command`](cubecl_server::command::Command), driven by [`driver::Metal`].

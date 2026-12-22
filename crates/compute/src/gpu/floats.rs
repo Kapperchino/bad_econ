@@ -69,7 +69,7 @@ pub fn matmul(
             Ok(())
         }
         _ => cubek::matmul::launch::launch_ref(
-            &Strategy::Auto,
+            &Strategy::Heuristic,
             &device.client,
             InputBinding::new(left.clone().binding(), f32::elem_type_native()),
             InputBinding::new(right.clone().binding(), f32::elem_type_native()),

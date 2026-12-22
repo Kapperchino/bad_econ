@@ -167,6 +167,7 @@ fn literal(ctx: &Context, definition: Ptr<Operation>) -> Option<u32> {
     let literal = attr_cast::<dyn ConstantAttr>(&*attribute)?;
     (ty.is_index(ctx) || ty.is_unsigned_int(ctx) || ty.is_signed_int(ctx))
         .then(|| literal.as_const_val(ctx))
+        .flatten()
         .and_then(|value| match value {
             ConstantValue::UInt(value) => u32::try_from(value).ok(),
             ConstantValue::Int(value) => u32::try_from(value).ok(),

@@ -8,13 +8,13 @@ use alloc::sync::Arc;
 use bad_econ_schedule::Touch;
 use core::sync::atomic::AtomicUsize;
 use cubecl_common::{bytes::Bytes, pool::LeaseHandle, profile::TimingMethod};
-use cubecl_core::server::{BufferBinding, DeviceCaptures, ServerError};
+use cubecl_core::server::{BufferBinding, DeviceCaptures};
 use cubecl_core::{CubeCount, MemoryConfiguration, server::MetadataBindingInfo, zspace::SmallVec};
 use cubecl_ir::MemoryDeviceProperties;
 use cubecl_server::{
     logging::ServerLogger,
     memory_management::{ErrorGraph, SharedMemoryBindings},
-    stream::{StreamFactory, scheduler::SchedulerStreamBackend},
+    stream::TaskEnqueuer,
 };
 
 /// Defines tasks that can be scheduled on a WGPU stream.
@@ -77,14 +77,14 @@ pub struct BindingsResource {
 
 /// Represents a WGPU backend for scheduling tasks on streams.
 #[derive(Debug)]
-pub struct ScheduledWgpuBackend {
-    /// Factory for creating WGPU streams.
-    factory: WgpuStreamFactory,
+pub struct WgpuTaskEnqueuer {
+    /// Creates the backend's streams.
+    creator: WgpuStreamCreator,
 }
 
-/// Factory for creating WGPU streams with specific configurations.
+/// Creates WGPU streams with the device's configuration. Never fails.
 #[derive(Debug)]
-pub struct WgpuStreamFactory {
+struct WgpuStreamCreator {
     device: wgpu::Device,
     queue: wgpu::Queue,
     memory_properties: MemoryDeviceProperties,
@@ -99,21 +99,20 @@ pub struct WgpuStreamFactory {
     use_vulkan_compiler: bool,
     /// The device's captures, which every stream this creates takes its capture state from.
     captures: DeviceCaptures,
-    /// Whether the device is poisoned, shared by every stream the factory creates.
+    /// Whether the device is poisoned, shared by every stream it creates.
     poison: PoisonWatch,
-    /// The queue's writes waiting on a submit, shared by every stream the factory creates where
+    /// The queue's writes waiting on a submit, shared by every stream it creates where
     /// buffers are mapped. Elsewhere each stream counts its own.
     pending_write_count: Option<Arc<AtomicUsize>>,
 }
 
-impl StreamFactory for WgpuStreamFactory {
-    type Stream = WgpuStream;
-
-    fn create(&mut self) -> Result<Self::Stream, ServerError> {
+impl WgpuStreamCreator {
+    /// A new stream.
+    fn create(&mut self) -> WgpuStream {
         self.count += 1;
 
         let gpu_config = self.memory_config.clone();
-        Ok(WgpuStream::new(
+        WgpuStream::new(
             self.device.clone(),
             self.queue.clone(),
             self.memory_properties.clone(),
@@ -127,12 +126,12 @@ impl StreamFactory for WgpuStreamFactory {
             &self.captures,
             self.poison.clone(),
             self.pending_write_count.clone().unwrap_or_default(),
-        ))
+        )
     }
 }
 
-impl ScheduledWgpuBackend {
-    /// Creates a new `ScheduledWgpuBackend` with the given WGPU device, queue, and configurations.
+impl WgpuTaskEnqueuer {
+    /// Creates a new `WgpuTaskEnqueuer` with the given WGPU device, queue, and configurations.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: wgpu::Device,
@@ -161,7 +160,7 @@ impl ScheduledWgpuBackend {
             .then(Arc::default);
 
         Self {
-            factory: WgpuStreamFactory {
+            creator: WgpuStreamCreator {
                 device,
                 queue,
                 memory_properties,
@@ -205,8 +204,7 @@ impl BindingsResource {
                 match params_transfer {
                     ParamsTransfer::Immediate => (vec![], self.resources, Some(addresses)),
                     ParamsTransfer::Uniform => {
-                        let address_buffer =
-                            stream.create_uniform(bytemuck::cast_slice(&addresses));
+                        let address_buffer = stream.info_uniform(addresses.to_vec());
                         (vec![address_buffer], self.resources, None)
                     }
                 }
@@ -221,21 +219,20 @@ impl BindingsResource {
     }
 }
 
-impl SchedulerStreamBackend for ScheduledWgpuBackend {
+impl TaskEnqueuer for WgpuTaskEnqueuer {
     type Task = ScheduleTask;
     type Stream = WgpuStream;
-    type Factory = WgpuStreamFactory;
 
     fn enqueue(task: Self::Task, stream: &mut Self::Stream, failures: &mut ErrorGraph) {
         stream.enqueue_task(task, failures);
     }
 
-    fn flush(stream: &mut Self::Stream, _failures: &mut ErrorGraph) {
+    fn flush(stream: &mut Self::Stream) {
         stream.submit();
     }
 
-    fn factory(&mut self) -> &mut Self::Factory {
-        &mut self.factory
+    fn create_stream(&mut self) -> Self::Stream {
+        self.creator.create()
     }
 
     fn requires_isolation(stream: &Self::Stream) -> bool {

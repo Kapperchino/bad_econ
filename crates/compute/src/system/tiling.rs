@@ -36,7 +36,7 @@ pub struct Members {
 #[cube]
 impl Members {
     pub fn of(space: &Partitioning, unit: &Region) -> Members {
-        let launched = comptime!(space.levels()[0].dimensions().to_vec());
+        let launched = comptime!(space.levels()[0].dimensions().collect::<Vec<_>>());
         let work = comptime!(launched[0]);
         let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
         let item = unit.origin(work) as u32;
@@ -73,7 +73,7 @@ impl SystemParam for Members {
 
 #[cube]
 pub(super) fn active_walk(space: &Partitioning, active: u32) -> Walk {
-    let work = comptime!(space.levels()[0].dimensions()[0]);
+    let work = comptime!(space.levels()[0].dimensions().next().unwrap());
     let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
     let walk = space.walk();
     let total = walk.total() as u32;

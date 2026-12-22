@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.95"
 name = "cubecl-common"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 authors = [
     "Dilshod Tadjibaev (@antimora)",
     "Nathaniel Simard (@nathanielsimard)",
@@ -41,12 +41,28 @@ repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-common
 resolver = "2"
 
 [features]
+backtrace = [
+    "std",
+    "dep:backtrace",
+]
 default = ["std"]
 fp8 = ["float8"]
 hash = ["xxhash-rust"]
 serde = []
-shared-bytes = ["cubecl-environment/shared-bytes"]
-std = ["cubecl-environment/std"]
+shared-bytes = ["dep:bytes"]
+std = [
+    "rand/std",
+    "rand/thread_rng",
+    "dep:futures-lite",
+    "dep:parking_lot",
+    "oneshot/std",
+    "async-channel/std",
+]
+std-time = []
+tokio = [
+    "std",
+    "dep:tokio",
+]
 
 [lib]
 name = "cubecl_common"
@@ -57,13 +73,27 @@ name = "device_handle"
 path = "benches/device_handle.rs"
 harness = false
 
+[dependencies.async-channel]
+version = "2.3"
+default-features = false
+
+[dependencies.backtrace]
+version = "0.3"
+features = ["std"]
+optional = true
+default-features = false
+
 [dependencies.bytemuck]
 version = "1.16.1"
 features = ["derive"]
 
-[dependencies.cubecl-environment]
-version = "0.12.0-pre.3"
+[dependencies.bytes]
+version = "1.10"
+optional = true
 default-features = false
+
+[dependencies.cfg-if]
+version = "1.0.0"
 
 [dependencies.derive-new]
 version = "0.7.0"
@@ -92,8 +122,21 @@ features = [
 ]
 default-features = false
 
+[dependencies.embassy-futures]
+version = "0.1.1"
+
 [dependencies.float8]
 version = "0.7"
+optional = true
+default-features = false
+
+[dependencies.foldhash]
+version = "0.2"
+default-features = false
+
+[dependencies.futures-lite]
+version = "2.3.0"
+features = ["std"]
 optional = true
 default-features = false
 
@@ -118,10 +161,28 @@ version = "0.2.19"
 features = ["libm"]
 default-features = false
 
+[dependencies.parking_lot]
+version = "0.12.5"
+optional = true
+default-features = false
+
+[dependencies.rand]
+version = "0.10.0"
+features = ["std_rng"]
+default-features = false
+
 [dependencies.serde]
 version = "1.0.204"
 features = [
     "derive",
+    "alloc",
+]
+default-features = false
+
+[dependencies.serde_bytes]
+version = "0.11.17"
+features = [
+    "alloc",
     "alloc",
 ]
 default-features = false
@@ -142,6 +203,9 @@ default-features = false
 version = "0.8"
 features = ["html_reports"]
 
+[dev-dependencies.rmp-serde]
+version = "1.3.1"
+
 [dev-dependencies.serde_json]
 version = "1.0.119"
 features = ["std"]
@@ -158,12 +222,43 @@ default-features = false
 [build-dependencies.cfg_aliases]
 version = "0.2.2"
 
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies.web-time]
+version = "1.1.0"
+
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies.libc]
 version = "^0.2.186"
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies.tokio]
+version = "^1.53.1"
+features = ["rt"]
+optional = true
+default-features = false
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies.tokio]
+version = "^1.53.1"
+features = [
+    "macros",
+    "rt-multi-thread",
+]
+default-features = false
+
+[target.'cfg(not(target_has_atomic = "ptr"))'.dependencies.async-channel]
+version = "2.3"
+features = ["portable-atomic"]
+default-features = false
+
+[target.'cfg(not(target_has_atomic = "ptr"))'.dependencies.bytes]
+version = "1.10"
+features = ["extra-platforms"]
+optional = true
+default-features = false
+
 [target.'cfg(not(target_has_atomic = "ptr"))'.dependencies.portable-atomic]
 version = "1.14"
-features = ["serde"]
+features = [
+    "serde",
+    "fallback",
+]
 default-features = false
 
 [target.'cfg(not(target_has_atomic = "ptr"))'.dependencies.portable-atomic-util]
@@ -181,6 +276,13 @@ features = [
     "portable_atomic",
 ]
 
+[target.'cfg(target_family = "wasm")'.dependencies.wasm-bindgen-futures]
+version = "0.4.45"
+
+[target.'cfg(target_has_atomic = "ptr")'.dependencies.oneshot]
+version = "0.2.1"
+default-features = false
+
 [target.'cfg(target_has_atomic = "ptr")'.dependencies.spin]
 version = "0.12.2"
 features = [
@@ -190,6 +292,10 @@ features = [
     "mutex",
     "spin_mutex",
 ]
+
+[target.'cfg(target_os = "none")'.dependencies.embassy-time]
+version = "0.5"
+default-features = false
 
 [lints.clippy]
 doc_markdown = "warn"

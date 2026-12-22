@@ -477,7 +477,7 @@ where
                     let places = RangeExpand::new(lot.start, lot.end);
                     for_expand(scope, places, false, |scope, at| {
                         let candidate = self.__expand_candidate_method(scope, tile, at);
-                        if_expand(scope, candidate.present, |scope| {
+                        if_expand(scope, candidate.present, false, |scope| {
                             body(scope, candidate.neighbour);
                         });
                     });

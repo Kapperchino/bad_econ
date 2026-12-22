@@ -34,13 +34,13 @@ anyhow = "1"
 ash = { version = "=0.38.0", default-features = false }
 bevy = { version = "=0.20.1", default-features = false, features = ["std", "async_executor", "multi_threaded", "bevy_asset", "bevy_audio", "wav", "bevy_log", "bevy_winit", "bevy_render", "bevy_core_pipeline", "bevy_sprite", "bevy_sprite_render", "bevy_text", "bevy_ui", "bevy_ui_render", "bevy_ui_widgets", "ui_picking", "png", "default_font", "debug", "x11", "wayland"] }
 bitflags = "2.13.2"
-burn = { version = "=0.23.0-pre.3", default-features = false, features = ["std", "wgpu", "extension"] }
-burn-wgpu = { version = "=0.23.0-pre.3", default-features = false, features = ["std"] }
+burn = { version = "=0.23.0-pre.4", default-features = false, features = ["std", "wgpu", "extension"] }
+burn-wgpu = { version = "=0.23.0-pre.4", default-features = false, features = ["std"] }
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5.17"
-cubecl = { version = "=0.12.0-pre.3", default-features = false, features = ["std", "wgpu", "tile"] }
-cubek = { version = "=0.4.0-pre.3", default-features = false, features = ["std", "stdlib", "reduce", "matmul", "random"] }
+cubecl = { version = "=0.12.0-pre.4", default-features = false, features = ["std", "wgpu", "tile"] }
+cubek = { version = "=0.4.0-pre.4", default-features = false, features = ["std", "stdlib", "reduce", "matmul", "random"] }
 dark-light = "3"
 enumflags2 = { version = "0.7.12", features = ["std"] }
 mimalloc = "0.1.52"

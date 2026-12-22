@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.95"
 name = "cubecl-opt"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 authors = ["Genna Wingert"]
 build = false
 autolib = false
@@ -84,15 +84,11 @@ path = "tests/visibility.rs"
 path = "../../crates/schedule"
 
 [dependencies.cubecl-common]
-version = "0.12.0-pre.3"
-default-features = false
-
-[dependencies.cubecl-environment]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 default-features = false
 
 [dependencies.cubecl-ir]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 default-features = false
 
 [dependencies.derive-new]
@@ -125,7 +121,7 @@ default-features = false
 version = "0.17"
 
 [dependencies.hi_sparse_bitset]
-version = "0.9"
+version = "0.10"
 
 [dependencies.itertools]
 version = "0.15"

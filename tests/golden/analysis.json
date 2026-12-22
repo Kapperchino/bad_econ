@@ -10,7 +10,7 @@
       "rate": {
         "Available": {
           "high": {
-            "magnitude": 250001,
+            "magnitude": 250000,
             "sign": "NonNegative"
           },
           "low": {
@@ -103,11 +103,11 @@
     "Available": [
       {
         "high": 2000000,
-        "low": 2000000
+        "low": 1999999
       },
       {
         "high": 3000000,
-        "low": 3000000
+        "low": 2999999
       },
       {
         "high": 1000000,

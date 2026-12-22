@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.95"
 name = "cubecl-cpp"
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 authors = ["nathanielsimard <nathaniel.simard.42@gmail.com>"]
 build = false
 autolib = false
@@ -36,14 +36,14 @@ repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-cpp"
 resolver = "2"
 
 [features]
-cuda = []
+cuda = ["cubecl-core/nvidia"]
 default = [
     "cubecl-runtime/default",
     "cubecl-common/default",
     "cubecl-core/default",
     "metal",
 ]
-hip = []
+hip = ["cubecl-core/amd"]
 metal = []
 pliron-dump = ["std"]
 std = [
@@ -62,24 +62,19 @@ path = "src/lib.rs"
 version = "1.16.1"
 
 [dependencies.cubecl-common]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 default-features = false
 
 [dependencies.cubecl-core]
-version = "0.12.0-pre.3"
-features = ["amd"]
-default-features = false
-
-[dependencies.cubecl-environment]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 default-features = false
 
 [dependencies.cubecl-opt]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 default-features = false
 
 [dependencies.cubecl-runtime]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 features = ["channel-mutex"]
 default-features = false
 
@@ -137,7 +132,7 @@ version = "2"
 default-features = false
 
 [dev-dependencies.cubecl-core]
-version = "0.12.0-pre.3"
+version = "0.12.0-pre.4"
 features = ["export_tests"]
 default-features = true
 
