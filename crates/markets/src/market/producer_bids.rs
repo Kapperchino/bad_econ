@@ -384,7 +384,7 @@ impl Ask {
         let cells = TradeCells::of(market.profiles, &seller.actor, &seller.retail, good);
         Ask {
             seller: seller.row(),
-            price: cells.price.get::<Ticks>().extract(LOW_WORD),
+            price: cells.price(),
             stock: positive(
                 cells.stock.get::<Ticks>(),
                 eligibility::reserve(market, seller, good),

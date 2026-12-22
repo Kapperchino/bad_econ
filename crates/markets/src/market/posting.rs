@@ -304,16 +304,10 @@ fn sell(
     control: &mut [u32],
 ) {
     let good = parameters.traded_good();
-    let cells = TradeCells::of(profiles, &seller.view(), &retail.view(), good);
-    let quantity = ticks(sold, 0);
-    let proceeds = times32(sold, cells.price.get::<Ticks>().extract(LOW_WORD));
+    let mut cells = TradeCells::of(profiles, &seller.view(), &retail.view(), good);
+    let proceeds = times32(sold, cells.price());
     seller.add_cash(proceeds);
-    let mut stock = cells.stock;
-    let held = stock.get::<Ticks>();
-    stock.set::<Ticks>(minus(held, quantity));
-    let mut sales = cells.sales;
-    let total = plus(sales.get::<Ticks>(), quantity).record(control);
-    sales.set::<Ticks>(total);
+    cells.sell(ticks(sold, 0), control);
     if used > 0 && !profiles.at(Ref::beside(seller.id())).kind().is_household() {
         seller.add_retail_sold_final(each_good(good), ticks(used, 0));
     }

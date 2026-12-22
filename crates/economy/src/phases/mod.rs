@@ -250,22 +250,15 @@ fn finish_day(
         && actor.living_members().extract(LOW_WORD) > 0
     {
         expand_owned_firm(market, neighbors, &actor.view(), control);
-        run_home_farm(config, actor, retail, day, control);
+        run_home_farm(config, actor, day, control);
     }
 }
 
 #[cube]
-fn run_home_farm(
-    config: &EconomyConfig,
-    household: &mut ActorRow,
-    retail: &mut FirmRow,
-    day: u32,
-    control: &mut [u32],
-) {
+fn run_home_farm(config: &EconomyConfig, household: &mut ActorRow, day: u32, control: &mut [u32]) {
     let has_kitchen = food::HomeKitchen::available(config, &household.view());
     let farm = home_production::HomeFarm::on(config, day);
     farm.open_grain_quote(config, household);
-    home_production::quote_fodder(&household.view(), retail);
     if has_kitchen {
         farm.produce(config, household, control);
         farm.reserve_grain(config, household, control);

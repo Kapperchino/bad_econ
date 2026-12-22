@@ -91,14 +91,10 @@ pub(crate) fn supplier(market: &Marketplace<'_>, trader: &Trader, good: u32) -> 
     let actor = &trader.actor;
     let k = market.profiles.at(Ref::beside(actor.id())).kind();
     let farming = comptime!(config.home_production == HomeProduction::Available)
-        && actor.living_members().extract(LOW_WORD) > 0;
-    let fodder_quote = trader
-        .retail
-        .retail_quote(each_good(good))
-        .extract(LOW_WORD);
-    let household_good = good == good_word(Good::Bread)
-        || (farming && good == good_word(Good::Grain) && actor.grain_quote().extract(LOW_WORD) > 0)
-        || (farming && good == good_word(Good::Fodder) && fodder_quote > 0);
+        && actor.living_members().extract(LOW_WORD) > 0
+        && actor.grain_quote().extract(LOW_WORD) > 0;
+    let crop = good == good_word(Good::Grain) || good == good_word(Good::Fodder);
+    let household_good = good == good_word(Good::Bread) || (farming && crop);
     let dealer = merchant(actor);
     if good == good_word(Good::Construction) {
         k.bits() == good && !dealer
@@ -123,7 +119,7 @@ impl Stock {
         let cells = TradeCells::of(market.profiles, &trader.actor, &trader.retail, good);
         let available = positive(cells.stock.get::<Ticks>(), reserve(market, trader, good));
         Stock {
-            quote: cells.price.get::<Ticks>().extract(LOW_WORD),
+            quote: cells.price(),
             available,
             offered: supplier(market, trader, good) && !equal(available, zero()),
         }

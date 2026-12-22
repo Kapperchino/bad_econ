@@ -7,7 +7,7 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     business::{ShiftBudget, Workday, merchant},
-    columns::by_product,
+    columns::{by_product, fodder_price},
     stock::{each_good, produce_at_home, use_input},
     tables::{ActorRow, ActorView, FirmRow},
 };
@@ -417,14 +417,6 @@ fn harvested_this_year(farm: &ActorView, year: u32) -> Ticks {
 pub struct FarmOutput {
     pub unscaled: Ticks,
     pub finished: Ticks,
-}
-
-#[cube]
-pub fn fodder_price(wheat: u32) -> u32 {
-    max(
-        wheat * comptime!(WheatHusbandry::FODDER_PRICE_THIRDS) / 3,
-        1u32,
-    )
 }
 
 #[cube]

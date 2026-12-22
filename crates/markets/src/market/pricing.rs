@@ -445,10 +445,7 @@ pub fn offered_price(market: &Marketplace<'_>, seller: &Trader, good: u32) -> u3
 
 #[cube]
 pub(crate) fn posted_price(profiles: &Profiles<Reading>, seller: &Trader, good: u32) -> u32 {
-    TradeCells::of(profiles, &seller.actor, &seller.retail, good)
-        .price
-        .get::<Ticks>()
-        .extract(LOW_WORD)
+    TradeCells::of(profiles, &seller.actor, &seller.retail, good).price()
 }
 
 pub const REPLACEMENT_QUOTES: usize = 3;

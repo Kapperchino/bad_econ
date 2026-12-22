@@ -63,10 +63,7 @@ pub fn worth(
 ) -> u32 {
     let opening = tables.opening_price(good - 1);
     let value = match consignee(profiles, client).bits() {
-        Consignee::MERCHANT_WORD => TradeCells::of(profiles, client, retail, good)
-            .price
-            .get::<Ticks>()
-            .extract(LOW_WORD),
+        Consignee::MERCHANT_WORD => TradeCells::of(profiles, client, retail, good).price(),
         Consignee::PRODUCER_WORD => select(
             input_ticks_of(client, good) > 0,
             output_per_input(client, good),

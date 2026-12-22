@@ -818,6 +818,56 @@ fn a_cashless_farmer_sells_wheat_to_buy_flour_and_bake_on_gpu() -> Result<()> {
 }
 
 #[test]
+fn farm_households_in_every_row_sell_fodder_on_gpu() -> Result<()> {
+    let mut config = grain_dealer_scenario(0, 100_000)?.config().clone();
+    config.economy = Economy::Industrial;
+    config.households = 312;
+    let population = config.population.as_mut().unwrap();
+    let neighbor = population.households[2].clone();
+    population
+        .households
+        .extend((1001..=1300).map(|identity| HouseholdSeed {
+            identity: Identity(identity),
+            ..neighbor.clone()
+        }));
+    for farmer in [0, 311] {
+        population.households[farmer].position.x = 500;
+        population.households[farmer].inventories[Good::Fodder] = 50;
+    }
+    let scenario = Scenario::new(config)?;
+    let farmers = [0, 311];
+    let Row(dealer) = scenario.row_of(Identity(14)).unwrap();
+    let dealing = |account| {
+        scenario.layout().column(LayoutColumn::Retail {
+            account,
+            good: Good::Fodder,
+        })
+    };
+    let mut state = scenario.initial()?;
+    for farmer in farmers {
+        state.set(Field::LandPlots, farmer, 1);
+    }
+    state.set(Field::Job, 1, dealer as u64 + 1);
+    state.set(Field::JobDaysRemaining, 1, 7);
+    state.set(dealing(RetailAccount::Demand), dealer, 24);
+    state.set(dealing(RetailAccount::Quote), dealer, 10_000);
+    let mut simulation = resume_state(&scenario, &state)?;
+    simulation.advance()?;
+    let traded = simulation.download()?;
+    let sold = farmers.map(|farmer| 50 - traded.get(Field::Fodder, farmer));
+    assert!(sold.iter().all(|&units| units > 0));
+    assert_eq!(
+        state.get(Field::Cash, dealer) - traded.get(Field::Cash, dealer),
+        sold.iter().sum::<u64>() * traded.get(Field::GrainQuote, 0) * 2 / 3
+    );
+    assert_eq!(
+        farmers.map(|farmer| traded.get(Field::Sales, farmer)),
+        [0; 2]
+    );
+    Ok(())
+}
+
+#[test]
 fn grain_distributor_orders_only_what_its_staff_can_handle_on_gpu() -> Result<()> {
     let mut config = grain_dealer_scenario(100_000, 100_000)?.config().clone();
     for household in config

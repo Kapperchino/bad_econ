@@ -7,7 +7,7 @@ use bad_econ_domain::{
 use bad_econ_world::{
     business::PriceQuote,
     stock::{each_good, produce_at_home, stock_with_transit, use_input},
-    tables::{ActorRow, ActorView, FirmRow},
+    tables::{ActorRow, ActorView},
 };
 
 const SEED_RETURN: u32 = WheatHusbandry::GROSS_PARTS;
@@ -100,15 +100,6 @@ fn daily_meals(household: &ActorView) -> u32 {
         household.food_need().extract(LOW_WORD),
         household.nutrition_need().extract(LOW_WORD),
     )
-}
-
-#[cube]
-pub fn quote_fodder(household: &ActorView, retail: &mut FirmRow) {
-    let quote = household.grain_quote().extract(LOW_WORD);
-    retail.set_retail_quote(
-        each_good(good_word(Good::Fodder)),
-        ticks(farming::fodder_price(quote), 0),
-    );
 }
 
 #[derive(CubeType)]

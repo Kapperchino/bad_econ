@@ -391,10 +391,7 @@ fn record_orders(
     retail.set_prior_unfilled(unfilled);
     let ordered = plus(units, rejected).record(control);
     retail.add_retail_orders(each_good(good), ordered);
-    let price = TradeCells::of(profiles, &seller.view(), &retail.view(), good)
-        .price
-        .get::<Ticks>()
-        .extract(LOW_WORD);
+    let price = TradeCells::of(profiles, &seller.view(), &retail.view(), good).price();
     let revenue = times(units, price).record(control);
     seller.add_business_revenue(revenue);
 }
