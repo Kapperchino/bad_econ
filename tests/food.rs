@@ -260,6 +260,8 @@ fn farms_plant_to_fund_meals_and_reserve_only_seed_on_gpu() -> Result<()> {
         household.inventories[Good::Tools] = 1;
     }
     population.households[1].cash = 0;
+    population.households[2].cash = 0;
+    config.demography.people[2].age_days = DAYS_PER_YEAR;
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
     initial.day = 168;
@@ -273,20 +275,8 @@ fn farms_plant_to_fund_meals_and_reserve_only_seed_on_gpu() -> Result<()> {
     assert_eq!(state.get(Field::GrainReserve, 0), 91);
     assert_eq!(state.get(Field::Consumed, 1), state.get(Field::FoodNeed, 1));
     assert!(state.get(Field::CropWork, 1) > 0);
-    Ok(())
-}
-
-#[test]
-fn households_with_bread_meet_the_calibrated_minimum_even_at_zero_income_on_gpu() -> Result<()> {
-    let mut config = diet_config()?;
-    config.food = Some(FoodPolicy::industrial());
-    config.demography.people[0].age_days = DAYS_PER_YEAR;
-    config.population.as_mut().unwrap().households[0].cash = 0;
-    let mut simulation = Simulation::new(Scenario::new(config)?, support::device(64)?)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
-    assert_eq!(state.get(Field::NutritionNeed, 0), 1);
-    assert_eq!(state.get(Field::Consumed, 0), 1);
+    assert_eq!(state.get(Field::NutritionNeed, 2), 1);
+    assert_eq!(state.get(Field::Consumed, 2), 1);
     Ok(())
 }
 

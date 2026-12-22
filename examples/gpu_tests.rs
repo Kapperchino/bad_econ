@@ -27,6 +27,8 @@ struct Arguments {
         default_values = ["--workspace", "--all-features", "--lib", "--tests"]
     )]
     cargo: Vec<String>,
+    #[arg(long, num_args = 1..)]
+    only: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -209,6 +211,39 @@ fn executables(cargo: &[String]) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
+fn isolated(executables: Vec<PathBuf>, directory: &Path) -> Result<Vec<PathBuf>> {
+    match directory.exists() {
+        true => fs::remove_dir_all(directory)?,
+        false => (),
+    }
+    fs::create_dir_all(directory)?;
+    let directory = directory.canonicalize()?;
+    executables
+        .into_iter()
+        .map(|executable| {
+            let copy = directory.join(executable.file_name().context("a test has no file name")?);
+            fs::copy(&executable, &copy)?;
+            Ok(copy)
+        })
+        .collect()
+}
+
+fn selected(cases: Vec<Case>, only: &[String]) -> Result<Vec<Case>> {
+    match only {
+        [] => Ok(cases),
+        only => only
+            .iter()
+            .map(|name| {
+                cases
+                    .iter()
+                    .find(|case| case.name == *name)
+                    .cloned()
+                    .with_context(|| format!("no test is named {name}"))
+            })
+            .collect(),
+    }
+}
+
 fn listed(executable: &Path) -> Result<Vec<Case>> {
     let listing = Command::new(executable).arg("--list").output()?;
     Ok(String::from_utf8(listing.stdout)?
@@ -299,11 +334,18 @@ fn main() -> Result<ExitCode> {
     let arguments = Arguments::parse();
     let started = Instant::now();
     fs::create_dir_all(&arguments.output)?;
-    let cases = executables(&arguments.cargo)?
-        .iter()
-        .map(|executable| listed(executable))
-        .collect::<Result<Vec<_>>>()?
-        .concat();
+    let executables = isolated(
+        executables(&arguments.cargo)?,
+        &arguments.output.join("executables"),
+    )?;
+    let cases = selected(
+        executables
+            .iter()
+            .map(|executable| listed(executable))
+            .collect::<Result<Vec<_>>>()?
+            .concat(),
+        &arguments.only,
+    )?;
     let timings = Timings::load(&arguments.times)?;
     let shards = balanced(cases.clone(), arguments.shards, &timings);
     let output = arguments.output.as_path();

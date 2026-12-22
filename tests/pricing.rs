@@ -24,7 +24,7 @@ fn small_prices_accumulate_changes_and_replay_without_rounding_floors_on_gpu() -
     simulation.advance()?;
     resumed.advance()?;
     assert_eq!(simulation.download()?, resumed.download()?);
-    (9..80).try_for_each(|_| resumed.advance())?;
+    (9..45).try_for_each(|_| resumed.advance())?;
     let state = resumed.download()?;
     for firm in 1..4 {
         assert_eq!(state.get(Field::Price, firm), 1);

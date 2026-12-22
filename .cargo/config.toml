@@ -6,20 +6,17 @@ gpu-10m = [
     "--determinism", "verified",
 ]
 gpu-fast = [
-    "test", "--locked", "--test", "integration", "--jobs", "2",
-    "--", "--test-threads=1", "--exact",
+    "run", "--quiet", "--example", "gpu_tests", "--", "--shards", "1", "--only",
     "railway::connected_railways_charge_freight_and_foreign_track_fees_on_gpu",
     "demography::exhausted_person_growth_budget_restores_the_complete_audited_day",
     "execution::arithmetic_fault_rolls_back_and_reset_recovers",
     "execution::checkpoint_rejects_tampering_and_keeps_last_audited_boundary",
     "industry::steel_requires_both_inputs_and_conserves_each_good_on_gpu",
     "population::actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths",
+    "--cargo", "--test", "integration",
 ]
 gpu-tests = ["run", "--quiet", "--example", "gpu_tests", "--"]
-gpu-full = [
-    "test", "--locked", "--workspace", "--all-features", "--lib", "--tests", "--jobs", "2",
-    "--", "--test-threads=1",
-]
+gpu-full = ["run", "--quiet", "--example", "gpu_tests", "--", "--shards", "1"]
 
 [env]
 RUST_TEST_THREADS = "1"

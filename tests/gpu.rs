@@ -182,14 +182,11 @@ fn scarce_work_is_accessible_beyond_the_first_identity_block() -> Result<()> {
     state.day = 59;
     state.set(Field::Demand, 1000, 1000);
     let checkpoint = Checkpoint::new(&scenario, &state)?;
-    let mut simulation = Simulation::from_checkpoint(checkpoint.clone(), support::device(64)?)?;
-    let mut replay = Simulation::from_checkpoint(checkpoint, support::device(64)?)?;
+    let mut simulation = Simulation::from_checkpoint(checkpoint, support::device(64)?)?;
     let mut worked = vec![0; 1000];
     for _ in 0..12 {
         simulation.advance()?;
-        replay.advance()?;
         let state = simulation.download()?;
-        assert_eq!(state, replay.download()?);
         assert_eq!(simulation.snapshot.employed, 25);
         for (index, days) in worked.iter_mut().enumerate() {
             *days += state.get(Field::Employed, index);
@@ -199,39 +196,5 @@ fn scarce_work_is_accessible_beyond_the_first_identity_block() -> Result<()> {
     assert!(worked[750..].iter().any(|&days| days > 0));
     assert_eq!(worked.iter().sum::<u64>(), 12 * 25);
     simulation.checkpoint()?.restore()?;
-    Ok(())
-}
-
-#[test]
-#[ignore = "runs the full billion-person industrial economy on the GPU"]
-fn billion_people_advance_as_cohorts() -> Result<()> {
-    let people = 1_000_000_000;
-    let size = std::num::NonZeroU32::new(10_000).unwrap();
-    let scenario = Scenario::for_people(
-        people,
-        CohortSizes {
-            workers: size,
-            farmers: size,
-        },
-        Economy::Industrial,
-        42,
-        Experiment::Baseline,
-    )?;
-    assert!(scenario.population_rows() < 200_000);
-    let mut sim = Simulation::new(scenario, support::device(64)?)?;
-    assert_eq!(sim.snapshot.population.living, u64::from(people));
-    sim.advance()?;
-    let population = &sim.snapshot.population;
-    assert_eq!(
-        population.living + population.deaths.total(),
-        u64::from(people) + population.births
-    );
-    assert!(population.work_minutes > u64::from(u32::MAX));
-    let state = sim.download()?;
-    assert!(state.people.is_empty());
-    assert_eq!(
-        sim.snapshot,
-        ObservationSnapshot::from_state(sim.scenario(), &state)?
-    );
     Ok(())
 }

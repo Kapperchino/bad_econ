@@ -1,11 +1,9 @@
 use super::fixtures::{ScenarioFixture, resume_state};
 use anyhow::{Context, Result};
-use bad_econ_compute::testing as support;
 use bad_econ_domain::ActorKind;
 use bad_econ_domain::PerMille;
 use bad_econ_domain::landlords::{RentalChanges, RentalPlan, RentalRegistry};
 use bad_econ_domain::*;
-use bad_econ_simulation::Simulation;
 
 fn unit_upkeep(homes: u32) -> Technique {
     Technique {
@@ -306,15 +304,12 @@ fn paid_maintenance_work_can_span_days_without_storing_construction_on_gpu() -> 
 }
 
 #[test]
-fn rental_growth_preserves_assignments_and_sorted_tenants_after_gpu_days() -> Result<()> {
-    let device = support::device(64)?;
+fn rental_growth_preserves_assignments_and_sorted_tenants() -> Result<()> {
     for scenario in [
         Scenario::industrial(128, 42, Experiment::Baseline)?,
         Scenario::baseline(31, 42, Experiment::Concentrated)?,
     ] {
-        let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-        simulation.advance()?;
-        let mut state = simulation.download()?;
+        let mut state = scenario.initial()?;
         let mut cached = RentalRegistry::new(&scenario, &state);
         for step in 0..4u32 {
             let previous = state.actors.clone();
@@ -394,12 +389,9 @@ fn rental_growth_preserves_assignments_and_sorted_tenants_after_gpu_days() -> Re
 }
 
 #[test]
-fn sparse_and_dense_rental_moves_match_rebuilt_assignments_after_gpu_days() -> Result<()> {
+fn sparse_and_dense_rental_moves_match_rebuilt_assignments() -> Result<()> {
     let scenario = Scenario::industrial(1024, 42, Experiment::Baseline)?;
-    let device = support::device(64)?;
-    let mut simulation = Simulation::new(scenario.clone(), device)?;
-    simulation.advance()?;
-    let mut initial = simulation.download()?;
+    let mut initial = scenario.initial()?;
     let housing = initial
         .actors
         .firm_indices()

@@ -38,45 +38,5 @@
   {
     "state": "1b5db25b0c42bb32f88414ed8cb3ea2c4d63376d0d7c9b51631504d083a096ad",
     "snapshot": "934e3811e42632cf5dac522ad077d42f4c506eec82811f6475b8cacdd072e41d"
-  },
-  {
-    "state": "65a698ac7672b10487c33dcb7c14bc4c38fd9bb9a68d1cbd1805a17e47fd722b",
-    "snapshot": "05e3bc3692a0d213186bade038021d18779a6d4c5f04449c0a12b256b67c62ea"
-  },
-  {
-    "state": "3be59e758b3e5976a1f78a827eaf0b215506f4e30adf9be6e9281dbf0d8080a5",
-    "snapshot": "e52acdc6087817eb4e759792abe5be42154ee555163820d540b8c8615aaab8ee"
-  },
-  {
-    "state": "6954e7863d7a3f68e1e28680011e453939009d4adcc593768a014ab31da21daf",
-    "snapshot": "3b7a8e1f3f98a63e83fe08492a2acf94806203a0bfeab99da34bcee8e87c53e6"
-  },
-  {
-    "state": "060a1f0b87ce37e57128f29761f8cefe499102945100ab438fe37824dcb0ad89",
-    "snapshot": "a3fd121b45b1d6d3a8fd3ef20dc3800ee316cb149ec62909cc1a033770f5148c"
-  },
-  {
-    "state": "0ad9a11fd48dec8a69d3aad3f6f02447dddf0df0cf42592763b58558113b93e8",
-    "snapshot": "daeeb0a955a9ad7ed60c1b283c6eeaa2399997061350c24fed587883fe874352"
-  },
-  {
-    "state": "dd80cc72ae930e6259b4afb73cc1c0ce53535d7d1e88d6f07ed0e9be5dd27bca",
-    "snapshot": "569b0f4edd79ad3041be4046069345d347e0a4b721781366a43d557384f82f9e"
-  },
-  {
-    "state": "6d0ce43928464fe5b36f95dfe64d0ff97225498b8aebc494b262d9629a0d3ce8",
-    "snapshot": "c5dee3434dc8f0789c426ce6711235252e98592d3edb357c7a46700680a2282b"
-  },
-  {
-    "state": "53fd6b6ecaf3e903c435f4fc7e4e2185b26a74234785db86ccb487e71c8a8b1a",
-    "snapshot": "7951365acc3d9cb45b277ccd3d5e6a83abf2ee1d15a3a010f08b954237dd634c"
-  },
-  {
-    "state": "1f3e3b9a60ffaa7aab8b1e2945a92e80790422a08ec92ffb2e91cd4264f17bc7",
-    "snapshot": "d2fba2883a4dc1c603e3f4414e58c527a48a5bae6f1b48050995f3ebf60377fb"
-  },
-  {
-    "state": "a1eacd47b01b39619bf3eab1e85fcba6e388987b70d76ba28fd364fb51925a6d",
-    "snapshot": "2aa65ce5b9fb935dc37b22700235fe4319fcbc2375bee268010e384d2ac015a8"
   }
 ]

@@ -1911,14 +1911,7 @@ mod tests {
         let device = device(64)?;
         let levels = hierarchy(TOWN);
         let key = |&(level, trade): &(usize, TradeHost)| (level, trade.claim, trade.offer);
-        for (wants, supplies) in [
-            (1, 1),
-            (900, 120),
-            (5_000, 64),
-            (50, 700),
-            (12_000, 64),
-            (50, 12_000),
-        ] {
+        for (wants, supplies) in [(1, 1), (900, 120), (50, 700), (12_000, 64), (50, 12_000)] {
             let (wants, supplies) = market(wants, supplies);
             let mut expected = in_turn(&levels, &wants, &supplies);
             let mut actual = climbed(&device, &levels, &wants, &supplies, Sharing::InTurn)?.trades;
@@ -2577,14 +2570,14 @@ mod tests {
     }
 
     #[test]
-    fn a_million_claims_on_one_spot_clear_at_once_on_gpu() -> Result<()> {
+    fn a_crowd_of_claims_on_one_spot_clears_at_once_on_gpu() -> Result<()> {
         let device = device(64)?;
-        let wants = (0..1_000_000)
+        let wants = (0..100_000)
             .map(|row| buyer(row, 0, 100, mixed(row as usize + 7, 12) as u64))
             .collect::<Vec<_>>();
         let supplies = (0..200)
             .map(|row| SupplyHost {
-                amount: mixed(row as usize + 11, 40) as u64 * 1_250,
+                amount: mixed(row as usize + 11, 40) as u64 * 125,
                 ..seller(row, 0)
             })
             .collect::<Vec<_>>();

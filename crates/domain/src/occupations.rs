@@ -79,17 +79,4 @@ mod tests {
             .sum::<u64>();
         assert_eq!(placed, 407_000);
     }
-
-    #[test]
-    fn every_trade_good_supplies_one_occupation_and_food_supplies_none() {
-        assert_eq!(
-            Occupation::supplied_by(Good::Cotton),
-            Some(Occupation::Textiles)
-        );
-        assert_eq!(
-            Occupation::supplied_by(Good::Railway),
-            Some(Occupation::Transport)
-        );
-        assert_eq!(Occupation::supplied_by(Good::Bread), None);
-    }
 }

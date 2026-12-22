@@ -378,9 +378,9 @@ fn union_protection_keeps_members_in_their_jobs_on_gpu() -> Result<()> {
 
 #[test]
 fn union_protection_defends_wages_only_where_a_union_exists_on_gpu() -> Result<()> {
-    let wage = |members: usize| -> Result<u64> {
+    let wage = |protection: u32, members: usize| -> Result<u64> {
         let works = Works::new(bitter(0, 0))?
-            .under(Legislation::default().enact(Statute::UnionProtection, 1000)?)?
+            .under(Legislation::default().enact(Statute::UnionProtection, protection)?)?
             .organized(0..members);
         let mut simulation = works.run()?;
         simulation.advance()?;
@@ -388,8 +388,9 @@ fn union_protection_defends_wages_only_where_a_union_exists_on_gpu() -> Result<(
         assert_eq!(state.code::<Dispute>(WORKS)?, Dispute::Peace);
         Ok(state.get(Field::Wage, WORKS))
     };
-    assert!(wage(0)? < WAGE);
-    assert!(wage(HANDS)? > WAGE);
+    assert!(wage(1000, 0)? < WAGE);
+    assert!(wage(0, HANDS)? < WAGE);
+    assert!(wage(1000, HANDS)? > WAGE);
     Ok(())
 }
 
@@ -561,13 +562,6 @@ fn labor_wars_balance_the_books_and_replay_from_a_checkpoint_on_gpu() -> Result<
         .enact(Statute::UnionProtection, 300)?
         .enact(Statute::WorkdayLimit, 480)?
         .enact(Statute::ChildLabor, 10)?;
-    labor_war(Legislation::poor_law())?;
-    let state = labor_war(reform)?;
-    assert!(total(&state, Field::MedicalOfficers) > 0);
-    Ok(())
-}
-
-fn labor_war(law: Legislation) -> Result<State> {
     let mut config = Scenario::for_people(
         4_000,
         CohortSizes::default(),
@@ -585,7 +579,7 @@ fn labor_war(law: Legislation) -> Result<State> {
         ruthless_owners: PerMille::literal(700),
         ..LaborRelations::default()
     });
-    config.legislation = law;
+    config.legislation = reform;
     let scenario = Scenario::new(config)?;
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     let opening = simulation.snapshot.cash;
@@ -601,6 +595,7 @@ fn labor_war(law: Legislation) -> Result<State> {
     );
     assert_eq!(simulation.snapshot.cash, opening);
     assert!(strikes > 0);
+    assert!(total(&state, Field::MedicalOfficers) > 0);
     assert!(simulation.snapshot.population.deaths[demography::DeathCause::Violence] > 0);
     let mut resumed = Simulation::from_checkpoint(simulation.checkpoint()?, support::device(64)?)?;
     for _ in 0..3 {
@@ -608,7 +603,7 @@ fn labor_war(law: Legislation) -> Result<State> {
         resumed.advance()?;
     }
     assert_eq!(simulation.download()?, resumed.download()?);
-    Ok(state)
+    Ok(())
 }
 
 #[test]

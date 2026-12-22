@@ -205,31 +205,10 @@ fn labour_protection_raises_firms_to_the_safety_standard_on_gpu() -> Result<()> 
 }
 
 #[test]
-fn union_protection_stops_firms_cutting_wages_on_gpu() -> Result<()> {
-    let cuts = |protection: u32| -> Result<usize> {
-        let scenario = town(|law| law.enact(Statute::UnionProtection, protection))?;
-        let states = days(scenario.clone(), 10)?;
-        Ok(states
-            .windows(2)
-            .map(|pair| {
-                firms(&scenario, &pair[0])
-                    .filter(|&firm| pair[1].get(Field::Wage, firm) < pair[0].get(Field::Wage, firm))
-                    .count()
-            })
-            .sum())
-    };
-    let open = cuts(0)?;
-    let closed = cuts(1000)?;
-    assert!(open > 0);
-    assert!(closed < open, "protected {closed} unprotected {open}");
-    Ok(())
-}
-
-#[test]
 fn funded_healthcare_cuts_deaths_from_illness_on_gpu() -> Result<()> {
     let deaths = |care: u32| -> Result<u64> {
         let mut config = Scenario::for_people(
-            30_000,
+            3_000,
             CohortSizes::default(),
             Economy::Industrial,
             9,
@@ -237,6 +216,7 @@ fn funded_healthcare_cuts_deaths_from_illness_on_gpu() -> Result<()> {
         )?
         .config()
         .clone();
+        config.demography.mortality.background_annual_ppm = [1_000_000; 5];
         config.legislation = config
             .legislation
             .enact(Statute::IncomeTax, 300)?

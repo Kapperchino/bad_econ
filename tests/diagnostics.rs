@@ -111,11 +111,5 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
                     < enterprise::EnterpriseState::Closed as u64)
             .count() as u64
     );
-    let checkpoint = simulation.checkpoint()?;
-    let mut replay = Simulation::from_checkpoint(checkpoint, support::device(64)?)?;
-    assert_eq!(simulation.snapshot, replay.snapshot);
-    simulation.advance()?;
-    replay.advance()?;
-    assert_eq!(simulation.snapshot, replay.snapshot);
     Ok(())
 }

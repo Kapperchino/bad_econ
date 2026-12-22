@@ -586,6 +586,8 @@ cargo gpu-tests
 - `gpu-full` runs every test in the workspace, including the viewer tests.
 - `gpu-tests` runs the same tests split across four parallel shards and reports any test that failed or did not run.
 
+All three copy the test programs into their own folder first. On macOS, Metal lists the folder of the running program when it starts, and `target/debug/deps` can hold hundreds of thousands of files. Running a test with plain `cargo test` works too, but every start is slower.
+
 Golden tests compare each day's state hash with the files in [`tests/golden/`](tests/golden/). After an intended change to the model, rewrite them with `BAD_ECON_BLESS=1`.
 
 To measure speed:

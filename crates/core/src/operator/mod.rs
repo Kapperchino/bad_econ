@@ -49,10 +49,6 @@ mod testing {
     use crate::stream::{Record, StreamStore};
     use bad_econ_compute::Device;
 
-    pub fn mixed(value: usize, span: usize) -> usize {
-        (value.wrapping_mul(2_654_435_761) ^ (value >> 5)) % span
-    }
-
     pub fn raw_stream<R: Record>(
         device: &Device,
         hosts: &[R::Host],

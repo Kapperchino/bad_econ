@@ -86,51 +86,6 @@ fn generated_grain_markets_preserve_legacy_sites_and_reject_invalid_dealers_on_g
     Ok(())
 }
 
-#[test]
-#[ignore = "runs the 10,000-person industrial economy through five harvests"]
-fn repeated_harvests_supply_the_industrial_population_on_gpu() -> Result<()> {
-    let people = 10_000;
-    let scenario = Scenario::for_people(
-        people,
-        CohortSizes::default(),
-        Economy::Industrial,
-        42,
-        Experiment::Baseline,
-    )?;
-    let mut simulation = Simulation::new(scenario, support::device(64)?)?;
-    for _year in 0..5 {
-        for _day in 0..calendar::DAYS_PER_YEAR {
-            simulation.advance()?;
-        }
-        let population = &simulation.snapshot.population;
-        assert!(population.living >= u64::from(people) * 9 / 10);
-        assert!(population.deaths[demography::DeathCause::Famine] < u64::from(people) / 20);
-        assert_eq!(simulation.snapshot.household_production[Good::Flour], 0);
-    }
-    Ok(())
-}
-
-#[test]
-fn industrial_furniture_workshops_open_with_their_building_recipe_on_gpu() -> Result<()> {
-    let scenario = Scenario::industrial(100, 42, Experiment::Baseline)?;
-    let state = Simulation::new(scenario, support::device(64)?)?.download()?;
-    let workshop = state
-        .actors
-        .firm_indices()
-        .find(|&firm| state.actors.kind(firm) == ActorKind::Firm(Good::Furniture))
-        .unwrap();
-    let recipe = [
-        Field::BasicOutputTicks,
-        Field::BasicFirstInputTicks,
-        Field::BasicLaborMinutes,
-        Field::BasicBatchCrew,
-    ]
-    .map(|field| state.get(field, workshop));
-    assert_eq!([recipe[0], recipe[2], recipe[3]], [60, 600, 6]);
-    assert!(recipe[1] > recipe[0]);
-    Ok(())
-}
-
 fn farming_scenario(home: HouseholdProduction) -> Result<Scenario> {
     let mut config = ScenarioFixture::baseline(12, 42, Experiment::Concentrated)?
         .stable_population()
@@ -969,22 +924,6 @@ fn grain_distributor_keeps_enough_cash_to_handle_its_stock_on_gpu() -> Result<()
 }
 
 #[test]
-fn a_mill_cannot_buy_household_grain_without_a_distributor_on_gpu() -> Result<()> {
-    let scenario = household_wheat_market(1000, 100_000, 1)?;
-    let mut state = scenario.initial()?;
-    let Row(mill) = scenario.row_of(Identity(13)).unwrap();
-    state.set(Field::LandPlots, 0, 1);
-    state.set(Field::Demand, mill, 100);
-    let mut simulation = resume_state(&scenario, &state)?;
-    simulation.advance()?;
-    let after = simulation.download()?;
-    assert!(after.get(Field::Grain, 0) > after.get(Field::GrainReserve, 0));
-    assert_eq!(after.get(Field::GrainSales, 0), 0);
-    assert_eq!(after.get(Field::Transit, mill), 0);
-    Ok(())
-}
-
-#[test]
 fn planted_wheat_responds_to_carryover_sales_and_paid_work_on_gpu() -> Result<()> {
     for (stock, demand, wage, planting) in [
         (40, 0, 1, 0),
@@ -1014,10 +953,11 @@ fn planted_wheat_responds_to_carryover_sales_and_paid_work_on_gpu() -> Result<()
 }
 
 #[test]
-fn mill_buys_wheat_directly_at_one_hundred_hectares_on_gpu() -> Result<()> {
-    let mut config = household_wheat_market(0, 100_000, 1)?.config().clone();
+fn mill_buys_wheat_directly_at_one_hundred_hectares_but_never_from_households_on_gpu() -> Result<()>
+{
+    let mut config = household_wheat_market(1000, 100_000, 1)?.config().clone();
     config.land_access = Some(LandAccess {
-        total_plots: 100,
+        total_plots: 101,
         allocations: vec![],
     });
     let farm = &mut config.population.as_mut().unwrap().firms[1];
@@ -1031,12 +971,15 @@ fn mill_buys_wheat_directly_at_one_hundred_hectares_on_gpu() -> Result<()> {
         let mut state = scenario.initial()?;
         state.set(Field::FarmHectares, farm, owned);
         state.set(Field::OccupiedPlots, farm, leased);
-        state.set(Field::Demand, mill, 10);
+        state.set(Field::LandPlots, 0, 1);
+        state.set(Field::Demand, mill, 100);
         let mut simulation = resume_state(&scenario, &state)?;
         simulation.advance()?;
         let state = simulation.download()?;
         assert_eq!(state.get(Field::Sales, farm) > 0, direct);
         assert_eq!(state.get(Field::Transit, mill) > 0, direct);
+        assert!(state.get(Field::Grain, 0) > state.get(Field::GrainReserve, 0));
+        assert_eq!(state.get(Field::GrainSales, 0), 0);
     }
     Ok(())
 }

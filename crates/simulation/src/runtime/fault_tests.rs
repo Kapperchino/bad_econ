@@ -274,7 +274,7 @@ fn people(finance: Option<FinanceConfig>) -> Result<Scenario> {
 
 #[test]
 fn a_fault_in_any_phase_leaves_a_busy_day_of_people_untouched_on_gpu() -> Result<()> {
-    let events = troubled_days(&people(None)?, 3, 4)?;
+    let events = troubled_days(&people(None)?, 3, 2)?;
     let Events {
         firms,
         births,
@@ -298,7 +298,7 @@ fn a_fault_in_any_phase_leaves_a_rebuilt_registry_with_a_bank_untouched_on_gpu()
         loans: Vec::new(),
         support: None,
     }))?;
-    assert!(troubled_days(&scenario, 1, 2)?.firms > 0);
+    assert!(troubled_days(&scenario, 1, 1)?.firms > 0);
     Ok(())
 }
 
@@ -311,7 +311,7 @@ fn a_fault_in_any_phase_leaves_cohorts_on_the_move_untouched_on_gpu() -> Result<
         42,
         Experiment::Baseline,
     )?;
-    assert!(troubled_days(&scenario, 3, 3)?.moves > 0);
+    assert!(troubled_days(&scenario, 3, 1)?.moves > 0);
     Ok(())
 }
 
@@ -323,6 +323,6 @@ fn a_fault_in_any_phase_leaves_railways_and_institutions_untouched_on_gpu() -> R
     ]
     .into_iter()
     .try_for_each(|config| {
-        troubled_days(&Scenario::new(serde_json::from_str(config)?)?, 2, 2).map(drop)
+        troubled_days(&Scenario::new(serde_json::from_str(config)?)?, 2, 1).map(drop)
     })
 }

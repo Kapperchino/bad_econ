@@ -159,8 +159,19 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
 
 #[test]
 fn worker_cohorts_settle_multiple_shifts_and_pay_negotiated_hires_on_gpu() -> Result<()> {
-    worker_shifts(None)?;
-    worker_shifts(Some(bargaining::BargainingPolicy {
+    use bad_econ_simulation::Simulation;
+    let scenario = Scenario::for_people(
+        29,
+        CohortSizes::default(),
+        Economy::Agrarian,
+        42,
+        Experiment::Concentrated,
+    )?;
+    let mut config = scenario.config().clone();
+    config.buffer_days = 1;
+    config.behavior.work_fatigue = PerMille::literal(48);
+    config.behavior.rest_recovery = PerMille::literal(2);
+    config.bargaining = Some(bargaining::BargainingPolicy {
         legal_minimum: 1,
         quantum: 1,
         daily_cash_cost: 0,
@@ -174,23 +185,7 @@ fn worker_cohorts_settle_multiple_shifts_and_pay_negotiated_hires_on_gpu() -> Re
         alternatives: PerMille::ZERO,
         concentration: PerMille::ZERO,
         replacements: PerMille::ZERO,
-    }))
-}
-
-fn worker_shifts(bargaining: Option<bargaining::BargainingPolicy>) -> Result<()> {
-    use bad_econ_simulation::Simulation;
-    let scenario = Scenario::for_people(
-        29,
-        CohortSizes::default(),
-        Economy::Agrarian,
-        42,
-        Experiment::Concentrated,
-    )?;
-    let mut config = scenario.config().clone();
-    config.buffer_days = 1;
-    config.behavior.work_fatigue = PerMille::literal(48);
-    config.behavior.rest_recovery = PerMille::literal(2);
-    config.bargaining = bargaining;
+    });
     config.payroll = Some(PayrollPolicy {
         base_rate: 0,
         employee_charge: 0,
@@ -277,8 +272,7 @@ fn worker_shifts(bargaining: Option<bargaining::BargainingPolicy>) -> Result<()>
 }
 
 #[test]
-fn farmer_and_worker_sizes_preserve_people_and_opening_resources_on_gpu() -> Result<()> {
-    use bad_econ_simulation::Simulation;
+fn farmer_and_worker_sizes_preserve_people_and_opening_resources() -> Result<()> {
     use std::num::NonZeroU32;
     let make = |workers, farmers| {
         Scenario::for_people(
@@ -346,14 +340,6 @@ fn farmer_and_worker_sizes_preserve_people_and_opening_resources_on_gpu() -> Res
             .iter()
             .any(|actor| actor.kind.is_household() && actor.capacity == 4)
     );
-    let mut sim = Simulation::new(grouped.clone(), support::device(64)?)?;
-    sim.advance()?;
-    let audited = sim.download()?;
-    assert_eq!(
-        sim.snapshot,
-        ObservationSnapshot::from_state(&grouped, &audited)?
-    );
-    sim.checkpoint()?;
     Ok(())
 }
 

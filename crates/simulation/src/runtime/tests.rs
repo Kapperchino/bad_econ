@@ -5,13 +5,18 @@ use bad_econ_compute::testing::device;
 use bad_econ_domain::*;
 
 #[test]
-fn property_allocation_fault_restores_the_audited_gpu_state() -> Result<()> {
+fn property_allocation_fault_restores_the_audited_state_and_keeps_the_bill_pending_on_gpu()
+-> Result<()> {
     let config = serde_json::from_str(include_str!("../../../../scenarios/property.json"))?;
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
     initial.set(Field::DisplacedPlots, 1, u64::MAX);
     let mut simulation = Simulation::from_state(scenario, initial, device(64)?)?;
+    let law = simulation.legislation();
+    let bill = law.enact(Statute::WorkdayLimit, 360)?;
+    simulation.command(crate::runtime::SimulationCommand::Enact(bill))?;
     let before = simulation.download()?;
+    assert_eq!((before.legislation, before.bill), (law, Some(bill)));
     let checkpoint = simulation.checkpoint()?;
     let phase_error = simulation
         .phase(Phase::Opening, Trace::Discard)
@@ -31,23 +36,6 @@ fn property_allocation_fault_restores_the_audited_gpu_state() -> Result<()> {
     assert_eq!(phase_error.to_string(), day_error.to_string());
     assert_eq!(simulation.checkpoint()?, checkpoint);
     assert!(matches!(simulation.status, RuntimeState::Fault { .. }));
-    assert_eq!(simulation.download()?, before);
-    Ok(())
-}
-
-#[test]
-fn a_faulted_day_keeps_the_old_law_in_force_and_the_bill_pending_on_gpu() -> Result<()> {
-    let config = serde_json::from_str(include_str!("../../../../scenarios/property.json"))?;
-    let scenario = Scenario::new(config)?;
-    let mut initial = scenario.initial()?;
-    initial.set(Field::DisplacedPlots, 1, u64::MAX);
-    let mut simulation = Simulation::from_state(scenario, initial, device(64)?)?;
-    let law = simulation.legislation();
-    let bill = law.enact(Statute::WorkdayLimit, 360)?;
-    simulation.command(crate::runtime::SimulationCommand::Enact(bill))?;
-    let before = simulation.download()?;
-    assert_eq!((before.legislation, before.bill), (law, Some(bill)));
-    assert!(simulation.advance().is_err());
     assert_eq!(simulation.download()?, before);
     assert_eq!(simulation.legislation(), bill);
     Ok(())

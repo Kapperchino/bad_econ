@@ -1,5 +1,5 @@
 use super::fixtures::{Households, ScenarioFixture, resume_state};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bad_econ_compute::testing as support;
 use bad_econ_domain::PerMille;
 use bad_econ_domain::{
@@ -111,41 +111,36 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
         20,
     );
     let mut simulation = resume_state(&scenario, &initial)?;
+    let producing = |state: &State| {
+        state
+            .actors
+            .iter()
+            .enumerate()
+            .skip(scenario.actors())
+            .filter(|(_, actor)| actor.kind.is_firm() && actor.owner == Row(0))
+            .any(|(firm, _)| {
+                state.get(Field::ConstructionRemaining, firm) == 0
+                    && state.get(Field::Produced, firm) > 0
+            })
+    };
     let mut saved = 0;
-    for _ in 0..150 {
-        simulation.advance()?;
-        let state = simulation.download()?;
-        saved = saved.max(state.get(Field::Cash, 0));
-    }
+    let state = (0..150)
+        .map(|_| -> Result<Option<State>> {
+            simulation.advance()?;
+            let state = simulation.download()?;
+            saved = saved.max(state.get(Field::Cash, 0));
+            Ok(producing(&state).then_some(state))
+        })
+        .find_map(Result::transpose)
+        .context("the household's firm never produced")??;
     assert!(saved >= 10_000);
-    let state = simulation.download()?;
     assert!(simulation.snapshot.firm_entries > 0);
-    let firm = state
-        .actors
-        .iter()
-        .enumerate()
-        .skip(scenario.actors())
-        .find(|(_, actor)| actor.kind.is_firm() && actor.owner == Row(0))
-        .map(|(index, _)| index)
-        .expect("household funded a firm");
-    assert_eq!(state.get(Field::ConstructionRemaining, firm), 0);
-    assert!(state.get(Field::Produced, firm) > 0);
     assert_eq!(simulation.snapshot.cash, initial.initial_cash);
     assert_eq!(
         simulation.snapshot,
         ObservationSnapshot::from_state(&scenario, &state)?
     );
-    let checkpoint = simulation.checkpoint()?;
-    checkpoint.restore()?;
-    let mut resumed = Simulation::new(scenario, support::device(64)?)?;
-    resumed.command(bad_econ_simulation::runtime::SimulationCommand::Restore(
-        Box::new(checkpoint),
-    ))?;
-    for _ in 0..3 {
-        simulation.advance()?;
-        resumed.advance()?;
-        assert_eq!(simulation.download()?, resumed.download()?);
-    }
+    simulation.checkpoint()?.restore()?;
     Ok(())
 }
 

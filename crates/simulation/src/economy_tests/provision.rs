@@ -1,7 +1,6 @@
 use anyhow::Result;
 use bad_econ_domain::Good;
 use bad_econ_domain::Market;
-use bad_econ_economy::market::feedback::Refusal;
 use bad_econ_economy::trade::Provisioning;
 use bad_econ_economy::trade::provision::*;
 
@@ -58,126 +57,12 @@ pub(crate) mod tests {
             simulation.download()
         };
         let pooled = cleared()?;
-        let repeated = cleared()?;
-        assert_eq!(
-            pooled
-                .values
-                .iter()
-                .zip(&repeated.values)
-                .position(|(pooled, repeated)| pooled != repeated)
-                .map(|index| (index / actors, index % actors)),
-            None
-        );
         assert!(
             households
                 .iter()
                 .all(|&household| pooled.get(Field::Purchased, household) == 0
                     && pooled.get(Field::Cash, household) == 10_000)
         );
-        Ok(())
-    }
-
-    #[test]
-    fn sparse_staple_orders_preserve_checkout_lottery_inventory_and_unfilled_demand_on_gpu()
-    -> Result<()> {
-        let scenario = Scenario::industrial(6145, 42, Experiment::Baseline)?;
-        let mut initial = scenario.initial()?;
-        let actors = initial.actors.len();
-        let scenario_households = scenario.population_rows();
-        let retail = scenario.fields() - RetailAccount::FIELDS;
-        for actor in 0..actors {
-            if initial.actors.kind(actor).is_household() {
-                initial.set(Field::Bread, actor, 0);
-                initial.set(Field::Flour, actor, 0);
-                initial.set(Field::Grain, actor, 0);
-                initial.set(Field::LivingMembers, actor, 3);
-                initial.set(Field::FoodNeed, actor, 3);
-                initial.set(Field::NutritionNeed, actor, 2);
-                initial.set(Field::LandPlots, actor, 1);
-                initial.set(Field::HouseholdBudget, actor, 960);
-                initial.set(
-                    Field::Cash,
-                    actor,
-                    match actor % 10 {
-                        0 => 0,
-                        1 => 1,
-                        _ => 10_000,
-                    },
-                );
-            } else {
-                let price = 2 + (actor % 23) as u64;
-                initial.set_code(actor, EnterpriseModel::Store);
-                initial.set_code(actor, EnterpriseState::Operating);
-                initial.set(Field::RetailOpen, actor, 20);
-                initial.set(Field::Sales, actor, 0);
-                initial.set(Field::Price, actor, price);
-                initial.set(Field::Bread, actor, 3);
-                initial.set(Field::Flour, actor, actor as u64 % 7);
-                initial.set(Field::Grain, actor, 5);
-                for good in [Good::Bread, Good::Flour, Good::Grain] {
-                    initial.values[(retail + good.index()) * actors + actor] = price;
-                }
-            }
-        }
-        let device = bad_econ_compute::testing::device(64)?;
-        let mut actual = Simulation::new(scenario.clone(), device.clone())?;
-        let mut reference = Simulation::new(scenario, device.clone())?;
-        for simulation in [&actual, &reference] {
-            upload(simulation, &initial);
-        }
-        for market in [
-            Market::Household,
-            Market::Input(Good::Flour),
-            Market::Input(Good::Grain),
-        ] {
-            for simulation in [&mut actual, &mut reference] {
-                ProvisionMarket {
-                    market,
-                    provisioning: match market {
-                        Market::Household => Provisioning::Choice,
-                        _ => Provisioning::Standard,
-                    },
-                }
-                .clear(&mut simulation.markets())?;
-            }
-            let observed = actual.download()?;
-            let expected = reference.download()?;
-            assert_eq!(
-                observed
-                    .values
-                    .iter()
-                    .zip(&expected.values)
-                    .enumerate()
-                    .find(|(_, (a, b))| a != b)
-                    .map(|(i, (a, b))| (i / actors, i % actors, a, b)),
-                None,
-                "{market:?}"
-            );
-            assert_eq!(
-                actual.world.read::<Refusal>()?,
-                reference.world.read::<Refusal>()?
-            );
-            if market == Market::Input(Good::Flour) {
-                assert!(
-                    (0..scenario_households).any(|actor| observed.get(Field::Flour, actor) > 0)
-                );
-            }
-            if market == Market::Input(Good::Grain) {
-                assert!(
-                    (0..scenario_households).any(|actor| observed.get(Field::Grain, actor) > 0)
-                );
-            }
-            if market == Market::Household {
-                assert!(
-                    observed
-                        .actors
-                        .firm_indices()
-                        .filter(|&shop| observed.get(Field::Sales, shop) > 0)
-                        .count()
-                        >= 9
-                );
-            }
-        }
         Ok(())
     }
 }

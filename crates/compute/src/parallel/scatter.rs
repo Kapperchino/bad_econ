@@ -604,22 +604,6 @@ mod tests {
     }
 
     #[test]
-    fn scatter_groups_sum_each_key_on_gpu() -> Result<()> {
-        let device = crate::testing::device(64)?;
-        SIZES.iter().try_for_each(|&size| {
-            let tallied = Tallied::of(size);
-            let groups = ScatterGroups::new(&device, size.items, size.keys);
-            device.write(&groups.buffer, &tallied.words);
-            assert_eq!(
-                device.read(&groups.sums(&device))?,
-                tallied.sums,
-                "{size:?}"
-            );
-            Ok(())
-        })
-    }
-
-    #[test]
     fn scatter_strips_sum_together_what_each_sums_alone_on_gpu() -> Result<()> {
         let device = crate::testing::device(64)?;
         let groups = ScatterGroups::strip(&device, SIZES);

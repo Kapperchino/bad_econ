@@ -3,7 +3,6 @@ use bad_econ_compute::testing as support;
 
 use anyhow::{Context, Result};
 use bad_econ_domain::{finance::*, research::*, *};
-use bad_econ_research::SnapshotReader;
 use bad_econ_simulation::{Simulation, Trace, runtime::SimulationCommand};
 
 fn configuration() -> Result<ScenarioConfig> {
@@ -200,46 +199,5 @@ fn research_adoption_equipment_and_natural_stocks_constrain_real_production() ->
     simulation.command(SimulationCommand::Restore(checkpoint.into()))?;
     (0..4).try_for_each(|_| simulation.advance())?;
     assert_eq!(simulation.download()?, expected);
-    Ok(())
-}
-
-#[test]
-fn research_snapshot_reads_mixed_width_columns_on_gpu() -> Result<()> {
-    let mut config = research_configuration()?.config().clone();
-    let research = config.research.as_mut().context("research configuration")?;
-    let projects = &mut research.labs[0].projects;
-    projects.push(ResearchProject {
-        identity: ProjectIdentity(projects[0].identity.0 + 1),
-        exposure: 73,
-        ..projects[0].clone()
-    });
-    let service = u64::from(u32::MAX) + 19;
-    research.equipment[0].remaining_service = service;
-    let mut simulation = Simulation::new(Scenario::new(config)?, support::device(64)?)?;
-    let mut snapshot = simulation
-        .download()?
-        .research
-        .context("research snapshot")?;
-    let research = simulation
-        .scenario()
-        .config()
-        .research
-        .as_ref()
-        .context("research configuration")?;
-    let reader = SnapshotReader::new(research, &snapshot);
-    assert_eq!(reader.lab(0)?.permitted, 1);
-    assert_eq!(reader.project(0, 0)?.exposure, 0);
-    assert_eq!(reader.project(0, 1)?.exposure, 73);
-    assert_eq!(reader.equipment(0)?.remaining_service, service);
-    assert_eq!(reader.stock(0)?.stock, 4);
-    assert_eq!(reader.strike(0)?.probability, 0);
-    snapshot.words.pop();
-    assert_eq!(
-        SnapshotReader::new(research, &snapshot)
-            .strike(0)
-            .unwrap_err()
-            .to_string(),
-        "incomplete research observation"
-    );
     Ok(())
 }

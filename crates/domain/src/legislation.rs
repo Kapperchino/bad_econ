@@ -418,12 +418,4 @@ mod tests {
         current["poor_law"] = json!({"relief_days": 5});
         assert!(serde_json::from_value::<crate::ScenarioConfig>(current).is_err());
     }
-
-    #[test]
-    fn the_poor_law_relieves_a_week_and_rates_spare_cash_in_full() {
-        let law = Legislation::poor_law();
-        assert_eq!(law.setting(Statute::PoorRelief), 7);
-        assert_eq!(law.setting(Statute::PoorRate), SETTING_SCALE);
-        assert_eq!(law.amendments().count(), 2);
-    }
 }

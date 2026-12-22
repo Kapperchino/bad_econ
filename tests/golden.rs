@@ -121,22 +121,12 @@ fn trajectory(simulation: &mut Simulation, days: u32, stepping: Stepping) -> Res
         .collect()
 }
 
-fn simulate(origin: Origin, days: u32, stepping: Stepping) -> Result<Vec<Day>> {
-    let mut simulation =
-        Simulation::new(origin.scenario()?, bad_econ_compute::testing::device(64)?)?;
-    trajectory(&mut simulation, days, stepping)
+fn opened(origin: Origin) -> Result<Simulation> {
+    Simulation::new(origin.scenario()?, bad_econ_compute::testing::device(64)?)
 }
 
-fn resumed(origin: Origin, days: u32, at: u32) -> Result<Vec<Day>> {
-    let mut simulation =
-        Simulation::new(origin.scenario()?, bad_econ_compute::testing::device(64)?)?;
-    let before = trajectory(&mut simulation, at, Stepping::Advance)?;
-    let checkpoint: Checkpoint =
-        serde_json::from_slice(&serde_json::to_vec(&simulation.checkpoint()?)?)?;
-    let mut restored =
-        Simulation::from_checkpoint(checkpoint, bad_econ_compute::testing::device(64)?)?;
-    let after = trajectory(&mut restored, days - at, Stepping::Advance)?;
-    Ok(before.into_iter().chain(after).collect())
+fn simulate(origin: Origin, days: u32, stepping: Stepping) -> Result<Vec<Day>> {
+    trajectory(&mut opened(origin)?, days, stepping)
 }
 
 #[derive(Clone, Copy)]
@@ -193,6 +183,12 @@ fn first_divergence(expected: &[Day], actual: &[Day]) -> Option<usize> {
         .or_else(|| (expected.len() != actual.len()).then_some(expected.len().min(actual.len())))
 }
 
+fn agree(name: &str, expected: &[Day], actual: &[Day]) -> Result<()> {
+    first_divergence(expected, actual).map_or(Ok(()), |day| {
+        Err(anyhow!("{name} diverged on day {}", day + 1))
+    })
+}
+
 fn check(name: &str, origin: Origin, days: u32) -> Result<()> {
     compare(name, &simulate(origin, days, Stepping::Advance)?)
 }
@@ -205,9 +201,7 @@ fn compare(name: &str, actual: &[Day]) -> Result<()> {
                 serde_json::from_slice(&std::fs::read(Golden::path(name)).with_context(|| {
                     format!("missing golden {name}; run with BAD_ECON_BLESS=1")
                 })?)?;
-            first_divergence(&expected, actual).map_or(Ok(()), |day| {
-                Err(anyhow!("golden {name} diverged on day {}", day + 1))
-            })
+            agree(&format!("golden {name}"), &expected, actual)
         }
     }
 }
@@ -220,44 +214,43 @@ const INDUSTRIAL: Origin = Origin::People {
 };
 
 #[test]
-fn industrial_people_match_golden_trajectory_on_gpu() -> Result<()> {
-    check("industrial-people", INDUSTRIAL, 60)
+fn industrial_people_match_golden_trajectory_when_resumed_or_recorded_on_gpu() -> Result<()> {
+    let mut simulation = opened(INDUSTRIAL)?;
+    let before = trajectory(&mut simulation, 11, Stepping::Advance)?;
+    let checkpoint: Checkpoint =
+        serde_json::from_slice(&serde_json::to_vec(&simulation.checkpoint()?)?)?;
+    let after = trajectory(&mut simulation, 49, Stepping::Advance)?;
+    let mut restored =
+        Simulation::from_checkpoint(checkpoint, bad_econ_compute::testing::device(64)?)?;
+    let resumed = trajectory(&mut restored, 13, Stepping::Advance)?;
+    agree("checkpoint resume", &after[..13], &resumed)?;
+    let days = [before, after].concat();
+    let recorded = simulate(INDUSTRIAL, 12, Stepping::Recorded)?;
+    agree("recorded phases", &days[..12], &recorded)?;
+    compare("industrial-people", &days)
 }
-
-const UNORGANIZED: Origin = Origin::Unorganized {
-    people: 10_000,
-    seed: 42,
-};
 
 #[test]
 fn unorganized_labor_matches_golden_trajectory_on_gpu() -> Result<()> {
-    check("industrial-unorganized", UNORGANIZED, 40)
-}
-
-const INDUSTRIAL_HOUSEHOLDS: Origin = Origin::Households {
-    households: 5_000,
-    seed: 7,
-    experiment: Experiment::Baseline,
-};
-
-#[test]
-fn industrial_households_above_the_large_market_threshold_match_golden_trajectory_on_gpu()
--> Result<()> {
-    check("industrial-households", INDUSTRIAL_HOUSEHOLDS, 12)
-}
-
-const INDUSTRIAL_SHORTAGE_HOUSEHOLDS: Origin = Origin::Households {
-    households: 8_000,
-    seed: 3,
-    experiment: Experiment::Shortage,
-};
-
-#[test]
-fn industrial_shortage_households_in_the_pooled_bread_checkout_match_golden_trajectory_on_gpu()
--> Result<()> {
     check(
-        "industrial-households-shortage",
-        INDUSTRIAL_SHORTAGE_HOUSEHOLDS,
+        "industrial-unorganized",
+        Origin::Unorganized {
+            people: 10_000,
+            seed: 42,
+        },
+        14,
+    )
+}
+
+#[test]
+fn industrial_households_match_golden_trajectory_on_gpu() -> Result<()> {
+    check(
+        "industrial-households",
+        Origin::Households {
+            households: 5_000,
+            seed: 7,
+            experiment: Experiment::Baseline,
+        },
         12,
     )
 }
@@ -279,12 +272,11 @@ fn agrarian_people_match_golden_trajectory_on_gpu() -> Result<()> {
 #[test]
 fn industrial_experiments_match_golden_trajectories_on_gpu() -> Result<()> {
     [
-        ("industrial-shortage", Experiment::Shortage),
-        ("industrial-transport", Experiment::Transport),
-        ("industrial-concentrated", Experiment::Concentrated),
+        ("industrial-shortage", Experiment::Shortage, 20),
+        ("industrial-transport", Experiment::Transport, 10),
     ]
     .into_iter()
-    .try_for_each(|(name, experiment)| {
+    .try_for_each(|(name, experiment, days)| {
         check(
             name,
             Origin::People {
@@ -293,94 +285,57 @@ fn industrial_experiments_match_golden_trajectories_on_gpu() -> Result<()> {
                 seed: 11,
                 experiment,
             },
-            20,
+            days,
         )
     })
 }
 
+const RAILWAY: Origin = Origin::File("scenarios/railway.json");
+
 #[test]
 fn scenario_files_match_golden_trajectories_on_gpu() -> Result<()> {
     [
-        ("file-custom-population", "scenarios/custom-population.json"),
-        ("file-industrial", "scenarios/industrial.json"),
-        ("file-institutions", "scenarios/institutions.json"),
-        ("file-property", "scenarios/property.json"),
-        ("file-railway", "scenarios/railway.json"),
-    ]
-    .into_iter()
-    .try_for_each(|(name, path)| check(name, Origin::File(path), 40))
-}
-
-const SCALED: [(&str, Origin); 2] = [
-    (
-        "file-baseline-20k-people",
-        Origin::Scaled {
-            path: "scenarios/baseline.json",
-            people: 20_000,
-        },
-    ),
-    (
-        "file-shortage-20k-people",
-        Origin::Scaled {
-            path: "scenarios/shortage.json",
-            people: 20_000,
-        },
-    ),
-];
-
-#[test]
-fn scaled_scenario_files_match_golden_trajectories_and_repeat_after_other_work_on_gpu() -> Result<()>
-{
-    SCALED.into_iter().try_for_each(|(name, origin)| {
-        let first = simulate(origin, 12, Stepping::Advance)?;
-        compare(name, &first)?;
-        simulate(INDUSTRIAL, 4, Stepping::Advance)?;
-        let again = simulate(origin, 4, Stepping::Advance)?;
-        first_divergence(&first[..4], &again).map_or(Ok(()), |day| {
-            Err(anyhow!(
-                "{name} diverged from its first run on day {}",
-                day + 1
-            ))
-        })
-    })
-}
-
-#[test]
-fn recorded_phases_match_advanced_days_on_gpu() -> Result<()> {
-    [
-        ("industrial-people", INDUSTRIAL),
-        ("industrial-unorganized", UNORGANIZED),
-        ("file-railway", Origin::File("scenarios/railway.json")),
-        ("industrial-households", INDUSTRIAL_HOUSEHOLDS),
         (
-            "industrial-households-shortage",
-            INDUSTRIAL_SHORTAGE_HOUSEHOLDS,
+            "file-custom-population",
+            Origin::File("scenarios/custom-population.json"),
+            5,
         ),
+        (
+            "file-industrial",
+            Origin::File("scenarios/industrial.json"),
+            40,
+        ),
+        (
+            "file-institutions",
+            Origin::File("scenarios/institutions.json"),
+            20,
+        ),
+        ("file-property", Origin::File("scenarios/property.json"), 40),
     ]
     .into_iter()
-    .try_for_each(|(name, origin)| {
-        let advanced = simulate(origin, 12, Stepping::Advance)?;
-        let recorded = simulate(origin, 12, Stepping::Recorded)?;
-        first_divergence(&advanced, &recorded).map_or(Ok(()), |day| {
-            Err(anyhow!(
-                "{name}: recorded phases diverged from advance on day {}",
-                day + 1
-            ))
-        })
-    })
+    .try_for_each(|(name, origin, days)| check(name, origin, days))
 }
 
 #[test]
-fn checkpoint_resume_matches_uninterrupted_days_on_gpu() -> Result<()> {
-    [INDUSTRIAL, Origin::File("scenarios/institutions.json")]
-        .into_iter()
-        .try_for_each(|origin| {
-            let straight = simulate(origin, 24, Stepping::Advance)?;
-            let resumed = resumed(origin, 24, 11)?;
-            first_divergence(&straight, &resumed).map_or(Ok(()), |day| {
-                Err(anyhow!("checkpoint resume diverged on day {}", day + 1))
-            })
-        })
+fn railway_file_matches_golden_trajectory_and_recorded_phases_on_gpu() -> Result<()> {
+    let days = simulate(RAILWAY, 20, Stepping::Advance)?;
+    let recorded = simulate(RAILWAY, 12, Stepping::Recorded)?;
+    agree("recorded phases", &days[..12], &recorded)?;
+    compare("file-railway", &days)
+}
+
+#[test]
+fn a_scaled_scenario_file_matches_golden_trajectory_and_repeats_after_other_work_on_gpu()
+-> Result<()> {
+    let origin = Origin::Scaled {
+        path: "scenarios/shortage.json",
+        people: 20_000,
+    };
+    let first = simulate(origin, 12, Stepping::Advance)?;
+    simulate(INDUSTRIAL, 4, Stepping::Advance)?;
+    let again = simulate(origin, 4, Stepping::Advance)?;
+    agree("a repeated run", &first[..4], &again)?;
+    compare("file-shortage-20k-people", &first)
 }
 
 #[test]

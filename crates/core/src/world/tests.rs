@@ -1827,33 +1827,6 @@ fn an_adopted_table_may_change_its_number_of_keys_between_plays_on_gpu() -> Resu
     })
 }
 
-pub struct Stool;
-
-impl TableName for Stool {
-    const NAME: &'static str = "Stool";
-}
-
-#[system(over = Stool)]
-fn rent_stool(id: RowId, mut guests: Post<Guests>) {
-    guests.post(id.row % comptime!(FIRMS as u32), id.row, 1u32);
-}
-
-#[test]
-fn a_system_runs_over_rows_that_hold_nothing_on_gpu() -> Result<()> {
-    const STOOLS: usize = 500;
-    let mut world = scheduled(|_| {})?;
-    world.open()?;
-    world.adopt([TableStore::numbered::<Stool>(&world.device, STOOLS)]);
-    Play::new(&world).run(rent_stool).run(settle_up);
-    let firms = world.download::<Firm, FirmMirror>()?;
-    (0..FIRMS).for_each(|firm| {
-        let rented = || (0..STOOLS).filter(move |stool| stool % FIRMS == firm);
-        assert_eq!(firms.price(firm) as usize, rented().sum::<usize>());
-        assert_eq!(firms.output(firm) as usize, rented().count());
-    });
-    Ok(())
-}
-
 #[test]
 fn a_list_nobody_fills_is_named() {
     let failed = std::panic::catch_unwind(|| {
