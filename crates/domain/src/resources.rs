@@ -47,6 +47,21 @@ impl ResourceRegion {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SiteArea {
+    pub lower: Position,
+    pub upper: Position,
+}
+
+impl SiteArea {
+    pub fn nearest(self, position: Position) -> Position {
+        Position {
+            x: position.x.clamp(self.lower.x, self.upper.x - 1),
+            y: position.y.clamp(self.lower.y, self.upper.y - 1),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProductionSite {
     UnrestrictedManufacturing,
     ResourceAvailable,
@@ -139,6 +154,27 @@ impl ResourceGeography {
                 ProductionSite::ResourceAvailable
             }
             GoodKind::Natural => ProductionSite::ResourceMissing,
+        }
+    }
+
+    pub fn areas(&self, good: Good, map_size: u32) -> Vec<SiteArea> {
+        match good.kind() {
+            GoodKind::Manufactured => vec![SiteArea {
+                lower: Position { x: 0, y: 0 },
+                upper: Position {
+                    x: map_size,
+                    y: map_size,
+                },
+            }],
+            GoodKind::Natural => self
+                .regions
+                .iter()
+                .filter(|region| region.good == good)
+                .map(|region| SiteArea {
+                    lower: region.lower,
+                    upper: region.upper,
+                })
+                .collect(),
         }
     }
 

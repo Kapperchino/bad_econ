@@ -1,9 +1,12 @@
 use super::{
+    FoundingTerms,
+    consulting::consult_brokers,
     management::assign_owner_firms,
     ownership::{declare_dividends, distribute_dividends, levy_corporate_tax},
 };
-use bad_econ_core::schedule::{Gating, Schedule};
-use bad_econ_domain::{Phase, Statute};
+use bad_econ_core::schedule::{Gating, Schedule, Series};
+use bad_econ_domain::{Phase, Statute, enterprise::CommercialNetworks};
+use bad_econ_markets::market::exchange::visits::receive_visitors;
 use bad_econ_world::{
     configuration::HomeProduction,
     subsystem::{Hosted, Placed, Slot},
@@ -28,8 +31,22 @@ fn producing_at_home<C: Hosted>(context: &C) -> Gating {
     }
 }
 
+fn brokering<C: Hosted>(context: &C) -> Gating {
+    match context.economy().config().commercial_networks {
+        CommercialNetworks::Enabled => Gating::Run,
+        _ => Gating::Skip,
+    }
+}
+
 pub fn schedule<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
+        .tune(|context: &mut C| Ok(FoundingTerms::of(context.economy())))
+        .stage(
+            "consult_brokers",
+            Series::of(consult_brokers).then(receive_visitors),
+        )
+        .within(Phase::ProvisionPurchase, Slot::Close)
+        .when(brokering)
         .stage("assign_management", assign_owner_firms)
         .within(Phase::Observation, Slot::Prepare)
         .when(producing_at_home)

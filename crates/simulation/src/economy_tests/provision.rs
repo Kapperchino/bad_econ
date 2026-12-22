@@ -72,11 +72,13 @@ mod seller_feedback_canary {
     use super::*;
     use crate::Simulation;
     use bad_econ_compute::{Device, capabilities::Backend};
+    use bad_econ_core::table::TableName;
     use bad_econ_domain::{
         Experiment, Field, FirmSeed, HouseholdSeed, Identity, LayoutColumn, PerGood, PerMille,
         Population, Position, RetailAccount, Scenario, ScenarioConfig, State, Technique,
-        enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
+        enterprise::{CommercialNetworks, EnterpriseModel, EnterpriseState, MerchantSite},
     };
+    use bad_econ_world::tables::LocalMarket;
 
     const HOUSEHOLDS: usize = 4096;
     const FIRST_STORE: usize = HOUSEHOLDS;
@@ -186,11 +188,11 @@ mod seller_feedback_canary {
                 state.set(Field::NutritionNeed, buyer, ration);
                 state.set(Field::LandPlots, buyer, 0);
             }
-            prepare(&mut state);
             for seller in FIRST_STORE..=THIRD_STORE {
                 state.set_code(seller, EnterpriseState::Operating);
                 state.set(Field::RetailOpen, seller, 24);
             }
+            prepare(&mut state);
             let mut simulation = Simulation::new(scenario, device.clone())?;
             super::tests::upload(&mut simulation, &state);
             Ok(simulation)
@@ -270,6 +272,154 @@ mod seller_feedback_canary {
         }
         Ok(())
     }
+    #[test]
+    fn a_shortage_reaches_every_bare_shop_without_counting_an_order_twice_on_gpu() -> Result<()> {
+        const FAMILIES: usize = 300;
+        let device = metal()?;
+        let mut simulation = BreadStores {
+            shelves: [10, 11, 12].map(|price| Shelf { price, stock: 0 }),
+            funded: FAMILIES,
+            rationed: FAMILIES,
+            ration: 1,
+        }
+        .open(&device, |_| (), |_| ())?;
+        ProvisionMarket {
+            market: Market::Household,
+            provisioning: Provisioning::Choice,
+        }
+        .clear(&mut simulation.markets())?;
+        simulation.world.check()?;
+        let records = simulation.download()?;
+        let order_field = simulation
+            .world
+            .scenario
+            .layout()
+            .column(LayoutColumn::Retail {
+                account: RetailAccount::Orders,
+                good: Good::Bread,
+            });
+        let orders =
+            [FIRST_STORE, SECOND_STORE, THIRD_STORE].map(|seller| records.get(order_field, seller));
+        let wanted = 2 * FAMILIES as u64;
+        assert_eq!(orders.iter().sum::<u64>(), wanted, "{orders:?}");
+        assert!(orders.iter().all(|&asked| asked * 4 > wanted), "{orders:?}");
+        Ok(())
+    }
+
+    #[derive(Clone, Copy)]
+    struct Business {
+        model: EnterpriseModel,
+        status: EnterpriseState,
+    }
+
+    impl Business {
+        fn store(status: EnterpriseState) -> Self {
+            Self {
+                model: EnterpriseModel::Store,
+                status,
+            }
+        }
+
+        fn bakery(status: EnterpriseState) -> Self {
+            Self {
+                model: EnterpriseModel::Producer,
+                status,
+            }
+        }
+    }
+
+    struct Shortage {
+        asked: [u64; 3],
+        unserved: u64,
+    }
+
+    impl Shortage {
+        const FAMILIES: usize = 300;
+        const ORDERS: u64 = 2 * Self::FAMILIES as u64;
+
+        fn at(businesses: [Business; 3]) -> Result<Self> {
+            let mut simulation = BreadStores {
+                shelves: [10, 11, 12].map(|price| Shelf { price, stock: 0 }),
+                funded: Self::FAMILIES,
+                rationed: Self::FAMILIES,
+                ration: 1,
+            }
+            .open(
+                &metal()?,
+                |config| config.prices[2] = 20,
+                |state| {
+                    (FIRST_STORE..)
+                        .zip(businesses)
+                        .for_each(|(store, business)| {
+                            state.set_code(store, business.model);
+                            state.set_code(store, business.status);
+                        })
+                },
+            )?;
+            ProvisionMarket {
+                market: Market::Household,
+                provisioning: Provisioning::Choice,
+            }
+            .clear(&mut simulation.markets())?;
+            simulation.run_stage("survey_sellers")?;
+            simulation.world.check()?;
+            let records = simulation.download()?;
+            let orders = simulation
+                .world
+                .scenario
+                .layout()
+                .column(LayoutColumn::Retail {
+                    account: RetailAccount::Orders,
+                    good: Good::Bread,
+                });
+            let markets = simulation.world.read::<LocalMarket>()?;
+            Ok(Self {
+                asked: [FIRST_STORE, SECOND_STORE, THIRD_STORE]
+                    .map(|store| records.get(orders, store)),
+                unserved: (0..simulation.world.table(LocalMarket::NAME).rows)
+                    .skip(Good::Bread.index())
+                    .step_by(Good::COUNT)
+                    .filter(|&bread| markets.rivals(bread) == 0)
+                    .map(|bread| markets.unserved(bread))
+                    .sum(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_shop_takes_orders_only_once_it_opens_on_gpu() -> Result<()> {
+        let Shortage { asked, .. } = Shortage::at([
+            Business::store(EnterpriseState::Operating),
+            Business::store(EnterpriseState::Forming),
+            Business::store(EnterpriseState::Operating),
+        ])?;
+        assert_eq!(asked[1], 0, "{asked:?}");
+        assert_eq!(asked.iter().sum::<u64>(), Shortage::ORDERS, "{asked:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_town_records_orders_until_someone_there_makes_the_good_on_gpu() -> Result<()> {
+        let open = Business::store(EnterpriseState::Operating);
+        let closed = Business::store(EnterpriseState::Closed);
+        for (businesses, unserved) in [
+            ([closed; 3], Shortage::ORDERS),
+            ([open; 3], Shortage::ORDERS),
+            (
+                [open, Business::bakery(EnterpriseState::Closed), open],
+                Shortage::ORDERS,
+            ),
+            ([open, Business::bakery(EnterpriseState::Forming), open], 0),
+            (
+                [open, Business::bakery(EnterpriseState::Operating), open],
+                0,
+            ),
+        ] {
+            assert_eq!(Shortage::at(businesses)?.unserved, unserved);
+        }
+        Ok(())
+    }
+
     #[test]
     fn observed_home_flour_orders_survive_retries() -> Result<()> {
         let device = metal()?;

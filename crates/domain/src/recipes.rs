@@ -57,6 +57,22 @@ impl BuildingRecipe {
         }
     }
 
+    pub fn materials(good: Good, output: u32, price: impl Fn(Good) -> u32) -> InputTicks {
+        let value = u64::from(output) * u64::from(price(good));
+        let shares = match Self::of(good).map(|recipe| recipe.inputs) {
+            Some(BatchInputs::Shares(shares)) => shares,
+            _ => [0; 2],
+        };
+        let [first, second] = good.inputs();
+        let units = |input: Option<Good>, share: u32| {
+            input.map_or(0, |input| {
+                let price = SHARE_SCALE * u64::from(price(input).max(1));
+                ((u64::from(share) * value + price / 2) / price) as u32
+            })
+        };
+        InputTicks::slots(units(first, shares[0]), units(second, shares[1]))
+    }
+
     const fn amounts(output: u32, inputs: [u32; 2]) -> Self {
         Self {
             crew: BatchCrew::Building,
@@ -172,6 +188,35 @@ mod tests {
                             "{good:?} spends {spent} per mille on {input:?}, not {share}"
                         );
                     });
+            });
+    }
+
+    #[test]
+    fn a_new_builder_earns_more_than_its_materials_and_wages_cost() {
+        [Economy::Agrarian, Economy::Industrial]
+            .into_iter()
+            .for_each(|economy| {
+                let scenario = Scenario::for_people(
+                    20_000,
+                    CohortSizes::default(),
+                    economy,
+                    42,
+                    Experiment::Baseline,
+                )
+                .unwrap();
+                let technique = scenario.entry_technique(Good::Construction).unwrap();
+                let materials = Good::Construction
+                    .inputs()
+                    .into_iter()
+                    .zip(technique.input_ticks.into_array())
+                    .filter_map(|(input, units)| {
+                        input.map(|input| scenario.initial_price(input) * units)
+                    })
+                    .sum::<u32>();
+                let wages = technique.labor_minutes * technique.crew * scenario.config().wage;
+                let revenue = technique.output_ticks * scenario.initial_price(Good::Construction);
+                assert!(technique.input_ticks.first() > 0);
+                assert!(revenue > materials + wages);
             });
     }
 }

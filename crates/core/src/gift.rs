@@ -286,8 +286,10 @@ impl SettleInput {
         let slot = row * comptime!(kind.limbs(self.span.value_words()));
         match comptime!(kind) {
             GiftKind::Flag => {
-                if self.gifts.get(slot) != 0 {
-                    self.table.set(at, 1u32);
+                let given = self.gifts.get(slot);
+                if given != 0 {
+                    let held = self.table.get(at);
+                    self.table.set(at, held | given);
                 }
             }
             GiftKind::Word => {

@@ -1,6 +1,6 @@
 use crate::business::PriceQuote;
 use crate::configuration::SERVICE_QUOTES_START;
-use crate::tables::{ActorRow, MarketTerm, MarketTerms, Provider, ProviderMirror};
+use crate::tables::{ActorRow, ActorView, MarketTerm, MarketTerms, Provider, ProviderMirror};
 use crate::*;
 use bad_econ_compute::Device;
 use bad_econ_core::{
@@ -48,6 +48,24 @@ fn quote_index(#[comptime] service: Service) -> u32 {
 #[cube]
 pub fn going_price(config: &EconomyConfig, #[comptime] service: Service) -> u32 {
     config.market.at(Ref::new(quote_index(service))).value()
+}
+
+#[cube]
+pub fn nominal_fare(config: &EconomyConfig) -> u32 {
+    config.cart_minutes * 3 / 2 * config.starting_wage
+}
+
+#[cube]
+pub fn unfunded_freight(config: &EconomyConfig, client: &ActorView) -> Ticks {
+    let escrow = client.delivery_escrow();
+    let nominal = plus(escrow, client.cartage_payable()).value;
+    let going = CheckedTicks::ceiling_ratio(
+        nominal,
+        going_price(config, comptime!(Service::Haulage)),
+        max(nominal_fare(config), 1),
+    )
+    .value;
+    positive(going, escrow)
 }
 
 #[cube]

@@ -476,7 +476,7 @@ pub fn close_trading(
         let sold = retail.retail_sold(at);
         let stock = firm.inventory(at);
         let observed = minimum(
-            pricing::sensed_demand(control, requested, sold, stock),
+            pricing::sensed_demand(config, requested, sold, stock, control),
             capacity,
         );
         let prior = retail.retail_demand(at);

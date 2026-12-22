@@ -64,7 +64,7 @@ fn arithmetic_fault_rolls_back_and_reset_recovers() -> Result<()> {
     let mut state = scenario.initial()?;
     state.set(Field::CropWork, 1, 1);
     state.day = 270;
-    let grain = state.get(Field::Grain, 1);
+    let grain = state.get(Field::Grain, 0) + state.get(Field::Grain, 1);
     state.set(Field::Grain, 0, grain);
     state.set(Field::Grain, 1, 0);
     state.set(Field::Produced, 1, u64::MAX);

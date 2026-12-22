@@ -7,6 +7,7 @@ use bad_econ_simulation::{Simulation, runtime::SimulationCommand};
 
 fn steelworks(coal: u64) -> Result<ScenarioConfig> {
     let mut config = ScenarioFixture::baseline(6, 42, Experiment::Concentrated)?
+        .without_home_production()
         .inert_behavior()
         .retained_profits()
         .fixed_forecasts()

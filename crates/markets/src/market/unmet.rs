@@ -1,7 +1,7 @@
 use super::{
     assignment::{Assignment, BuyerTerms, Buyers, Shelves, Wants},
     distribution,
-    eligibility::Stock,
+    eligibility::{Stock, opened},
     feedback::{Refusals, StapleRequests, turn_away},
     posting::Deals,
     purses::Budget,
@@ -26,9 +26,10 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{codes::word_codes, enterprise::FoodAccess};
 use bad_econ_world::{
-    columns::sells_by_product,
     host::Control,
-    tables::{Actor, Actors, Firms},
+    sidelines::{sells_handmade, sells_on_the_side},
+    tables::{Actor, Actors, Firms, LocalMarket, LocalMarkets, Settlement},
+    towns::HomeTowns,
 };
 
 const COMPARED_SHOPS: u32 = 8;
@@ -77,6 +78,7 @@ struct ShortageHost {
 
 struct Missed;
 struct TurnedAway;
+struct Unserved;
 
 impl Tally for Missed {
     type By = Seller;
@@ -84,6 +86,10 @@ impl Tally for Missed {
 
 impl Tally for TurnedAway {
     type By = Seller;
+}
+
+impl Tally for Unserved {
+    type By = Settlement;
 }
 
 fn compared_shops(side: Buyers, market: MarketFlag) -> u32 {
@@ -114,7 +120,8 @@ impl<'a> Shortfall<'a> {
         reporting
             .run(arrange_displays)
             .pack::<Displays>()
-            .run(name_unmet);
+            .run(name_unmet)
+            .run(note_town);
         let hungry = reports()
             .filter(|(shortfall, _)| shortfall.booth.parameters.market == MarketFlag::Household);
         Play::together(hungry.map(|(_, day)| day)).run(note_food_access);
@@ -224,20 +231,22 @@ fn arrange_displays(
     mut displays: Listing<Displays>,
 ) {
     if shelves.holds(id.row) {
-        let shelf = shelves.at(id.row);
         let seller = stall.first_seller + id.row;
-        let stock = Stock::new(
-            &Marketplace::new(&tables, &config, &profiles),
-            &Trader::at(&actors, &firms, seller),
-            terms.value.traded_good(),
-        );
-        displays.list(Display {
-            seller,
-            kind: shelf.kind,
-            opened: u32::cast_from(!equal(shelf.amount, zero())),
-            quote: stock.quote,
-            available: select(stock.offered, stock.available, zero()),
-        });
+        let market = Marketplace::new(&tables, &config, &profiles);
+        let trader = Trader::at(&actors, &firms, seller);
+        let good = terms.value.traded_good();
+        let stock = Stock::new(&market, &trader, good);
+        let handmade = sells_handmade(&profiles, &trader.actor, good);
+        if opened(&market, &trader) && (stock.offered || !handmade) {
+            let shelf = shelves.at(id.row);
+            displays.list(Display {
+                seller,
+                kind: shelf.kind,
+                opened: u32::cast_from(!equal(shelf.amount, zero())),
+                quote: stock.quote,
+                available: select(stock.offered, stock.available, zero()),
+            });
+        }
     }
 }
 
@@ -290,9 +299,8 @@ word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shelf {
     Stocked = 0,
-    SoldOut = 1,
-    Empty = 2,
-    Unseen = 3,
+    Bare = 1,
+    Unseen = 2,
 }
 }
 
@@ -309,17 +317,21 @@ impl NamedSeller {
     }
 
     fn compare(&mut self, seller: u32, shelf: Code<Shelf>, cost: u32) {
-        if shelf.bits() < self.shelf || (shelf.bits() == self.shelf && cost < self.cost) {
+        let cheaper = shelf.is(Shelf::Stocked) && cost < self.cost;
+        if shelf.bits() < self.shelf || (shelf.bits() == self.shelf && cheaper) {
             self.seller = seller;
             self.shelf = shelf.bits();
             self.cost = cost;
         }
     }
 
+    fn stocked(&self) -> bool {
+        Code::<Shelf>::load(self.shelf).is(Shelf::Stocked)
+    }
+
     fn access(&self) -> Code<FoodAccess> {
-        let stocked = Code::<Shelf>::load(self.shelf).is(Shelf::Stocked);
         let named = Code::select(
-            stocked,
+            self.stocked(),
             Code::<FoodAccess>::of(FoodAccess::MatchingFailure),
             Code::<FoodAccess>::of(FoodAccess::MissingSupply),
         );
@@ -360,12 +372,11 @@ fn look(
             && cost <= buying.limit
             && !lt(visitor.purse, ticks(cost, 0))
         {
-            let sold_out = Code::select(
-                display.opened != 0,
-                Code::<Shelf>::of(Shelf::SoldOut),
-                Code::<Shelf>::of(Shelf::Empty),
+            let shelf = Code::select(
+                offered,
+                Code::<Shelf>::of(Shelf::Stocked),
+                Code::<Shelf>::of(Shelf::Bare),
             );
-            let shelf = Code::select(offered, Code::<Shelf>::of(Shelf::Stocked), sold_out);
             named.compared += display.opened;
             named.compare(display.seller, shelf, cost);
         }
@@ -419,7 +430,10 @@ fn name_unmet(
     left: Res<Left>,
     displays: Packed<Displays>,
     deals: Listed<Deals>,
+    tables: MarketTables,
+    towns: HomeTowns,
     mut missed: Post<Missed>,
+    mut unserved: Post<Unserved>,
     mut trips: Listing<Trips>,
 ) {
     let wanted = left.get().amount(id.row);
@@ -465,7 +479,28 @@ fn name_unmet(
         if named.seller != NO_ACTOR && !equal(affordable, zero()) && !counted {
             missed.post(named.seller - stall.first_seller, whole(affordable), 1u32);
         }
+        if !named.stocked() {
+            let price = tables.opening_price(terms.value.traded_good() - 1);
+            let missing = minimum(wanted, divide(purse, max(price, 1)));
+            if !equal(missing, zero()) {
+                unserved.post(towns.of(visitor.at), whole(missing), 1u32);
+            }
+        }
     }
+}
+
+#[system(over = Settlement)]
+fn note_town(
+    id: RowId,
+    terms: Config<EconomyParameters>,
+    unserved: Sums<Unserved>,
+    homes: HomeTowns,
+    markets: LocalMarkets,
+) {
+    let market = homes.market(id.row, terms.value.traded_good());
+    let mut market = markets.claim(Unique::<LocalMarket>::assume(market));
+    market.add_seekers(unserved.second(id.row));
+    market.add_unserved(ticks(unserved.first(id.row), 0));
 }
 
 #[system(over = Listed<Trips>)]
@@ -504,19 +539,18 @@ fn report_unmet(
     let seat = Unique::<Actor>::assume(Ref::<Actor>::new(seller));
     let mut claimed = actors.claim(seat);
     let mut retail = firms.claim_of(seat);
-    let kind = profiles.at(Ref::beside(claimed.id())).kind();
     for row in 0..shortages.count() {
         let shortage = shortages.at(Ref::<Shortage>::new(row));
         if seller >= shortage.first_seller() {
             let shelf = seller - shortage.first_seller();
             let refused = shortage.turned_away();
-            let by_product = sells_by_product(kind, &claimed.view(), shortage.good());
+            let sideline = sells_on_the_side(&profiles, &claimed.view(), shortage.good());
             turn_away(
                 &refusals,
                 seller,
-                select(by_product, 0u32, missed.first(shortage.missed() + shelf)),
+                select(sideline, 0u32, missed.first(shortage.missed() + shelf)),
             );
-            if refused != comptime!(UNOBSERVED) && !by_product {
+            if refused != comptime!(UNOBSERVED) && !sideline {
                 turn_away(&refusals, seller, turned_away.first(refused + shelf));
             }
             distribution::record(

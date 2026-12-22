@@ -13,7 +13,7 @@ use bad_econ_core::{stream::StreamStore, table::TableName, world::TableStore};
 use bad_econ_domain::{ObservationSnapshot, State, landlords::RentalRegistry};
 use bad_econ_economy::{
     configuration::{Configuration, Configured, PropertyModel},
-    towns::TownIndex,
+    towns::Resurvey,
     transport::TransportNetworks,
 };
 use bad_econ_enterprise::{companies, management, ownership};
@@ -114,7 +114,7 @@ impl RentalSites {
 struct RegistryIndexes {
     reorganization: Reorganization,
     rentals: Option<RentalRegistry>,
-    towns: Option<TownIndex>,
+    towns: Option<Resurvey>,
 }
 
 impl RegistryIndexes {
@@ -138,9 +138,7 @@ impl RegistryIndexes {
             Ok(Self {
                 towns: match plan.transition {
                     RegistryTransition::Migration => {
-                        config
-                            .towns
-                            .resurveyed(&world.device, world.clock.day, actors)
+                        config.towns.resurveyed(world, world.clock.day, actors)?
                     }
                     _ => None,
                 },
@@ -153,18 +151,19 @@ impl RegistryIndexes {
     fn commit(self, world: &mut World, trade: TradeSites) {
         let device = world.device.clone();
         let mut config = world.config().clone();
-        self.towns.iter().for_each(|towns| {
-            let occupied = towns.map.occupied.clone();
+        self.towns.iter().for_each(|survey| {
+            let occupied = survey.towns.map.occupied.clone();
             world.revise(|metadata| metadata.ground = occupied);
+            world.keep(survey.bulletins.clone());
         });
         let rentals = self.rentals.map(|rentals| {
             config.let_by(rentals);
             config.rental_tables(&device)
         });
-        let grounds = self.towns.map(|towns| {
-            let grounds = towns.grounds.clone();
-            config.towns = towns;
-            grounds
+        let surveyed = self.towns.map(|survey| {
+            let tables = survey.towns.tables();
+            config.towns = survey.towns;
+            tables
         });
         let transport = self.reorganization.transport;
         let rerouted = transport.is_some();
@@ -176,7 +175,7 @@ impl RegistryIndexes {
         let rolls = rentals
             .into_iter()
             .flatten()
-            .chain(grounds)
+            .chain(surveyed.into_iter().flatten())
             .chain(brokers)
             .collect::<Vec<_>>();
         match (rerouted, rolls.is_empty()) {

@@ -126,7 +126,10 @@ fn network() -> Result<ScenarioConfig> {
                     Good::Bread => 10_000,
                     _ => 1,
                 },
-                price: 10,
+                price: match good {
+                    Good::Railway => Carting::of(config.shifts).nominal_fare(config.wage),
+                    _ => 10,
+                },
             }
         })
         .collect(),
@@ -146,6 +149,12 @@ fn restocking_network(shops: u32) -> Result<ScenarioConfig> {
         Position { x: 900, y: 0 },
         60,
     )?;
+    config
+        .population
+        .iter_mut()
+        .flat_map(|population| &mut population.firms)
+        .filter(|firm| firm.position.x == 900)
+        .for_each(|shop| shop.price = 40);
     Ok(config)
 }
 
@@ -279,11 +288,13 @@ fn disconnected_or_unbuilt_tracks_use_animals_on_gpu() -> Result<()> {
         assert!(quantity > 0);
         assert_eq!(delivered(&state, &scenario, 9), quantity);
         assert_eq!(delivered(&state, &scenario, 1), 0);
-        let deposit = quantity
-            * Carting::of(scenario.config().shifts).fare(scenario.config().wage, Good::Bread, 9);
+        let kilogram_days = (quantity * 9 * u64::from(Vehicle::Cart.freight_grams(Good::Bread)))
+            .div_ceil(u64::from(GRAMS_PER_KILOGRAM));
+        let asked = Carting::of(scenario.config().shifts).nominal_fare(scenario.config().wage);
+        let charge = (kilogram_days * u64::from(asked)).div_ceil(u64::from(CART_LOAD_KILOGRAMS));
         let paid = 60 - quantity * 10 - state.get(Field::Cash, shop);
         assert_eq!(state.get(Field::Cash, 4), 10_000 + quantity * 10);
-        assert!((1..=deposit).contains(&paid));
+        assert!((1..=charge).contains(&paid));
         let carted = |field| {
             (0..state.actors.len())
                 .map(|carter| state.get(field, carter))
@@ -480,6 +491,68 @@ fn freight_waits_for_workers_then_dispatches_after_checkpoint_restore_on_gpu() -
     assert_eq!(settled.get(Field::RoadFreight, shop), 0);
     assert_eq!(settled.get(Field::DeliveryEscrow, shop), 0);
     assert_eq!(settled, resumed.download()?);
+    Ok(())
+}
+
+struct WaitingOrder {
+    waiting: u64,
+    cash: u64,
+    reserved: u64,
+    owed: u64,
+}
+
+fn order_with_idle_carters_asking(asked: u32, purse: u64) -> Result<WaitingOrder> {
+    let mut config = restocking_network(1)?;
+    config.railway.segments.clear();
+    let population = config.population.as_mut().unwrap();
+    population
+        .households
+        .iter_mut()
+        .for_each(|household| household.inventories[Good::Fodder] = 0);
+    for firm in &mut population.firms {
+        match (firm.identity, firm.good) {
+            (Identity(20), _) => firm.cash = purse,
+            (_, Good::Railway) => {
+                firm.price = asked;
+                firm.cash = 0;
+                firm.inventories[Good::Fodder] = 0;
+            }
+            _ => (),
+        }
+    }
+    let scenario = Scenario::new(config)?;
+    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    simulation.advance()?;
+    let state = simulation.download()?;
+    simulation.checkpoint()?.restore()?;
+    let Row(shop) = scenario.row_of(Identity(20)).unwrap();
+    let read = |field| state.get(field, shop);
+    Ok(WaitingOrder {
+        waiting: read(Field::RoadFreight),
+        cash: read(Field::Cash),
+        reserved: read(Field::DeliveryEscrow),
+        owed: read(Field::CartagePayable),
+    })
+}
+
+#[test]
+fn a_shop_budgets_and_reserves_what_carters_ask_on_gpu() -> Result<()> {
+    const BREAD: u64 = 10;
+    const PURSE: u64 = 35;
+    let config = network()?;
+    let nominal = Carting::of(config.shifts).nominal_fare(config.wage);
+    let cheap = nominal / 4;
+    let fare = |asked| Carting::carriage(asked, Good::Bread, 9);
+
+    let unaffordable = order_with_idle_carters_asking(nominal, PURSE)?;
+    assert_eq!(unaffordable.waiting, 0);
+    assert_eq!(unaffordable.cash, PURSE);
+
+    let order = order_with_idle_carters_asking(cheap, PURSE)?;
+    assert_eq!(order.waiting, 1);
+    assert_eq!(order.reserved, fare(cheap));
+    assert_eq!(order.cash + BREAD + order.reserved, PURSE);
+    assert_eq!(order.reserved + order.owed, fare(nominal));
     Ok(())
 }
 

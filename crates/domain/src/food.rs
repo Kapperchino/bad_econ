@@ -279,7 +279,18 @@ pub(super) fn technique(config: &ScenarioConfig, good: Good) -> Technique {
 
 pub(super) fn entry_technique(config: &ScenarioConfig, good: Good) -> Result<Technique> {
     building_technique(config, good).map_or_else(
-        || Ok(config.shifts.producer(good, Technique::new(240, 20, 20)?)),
+        || {
+            let packets = config.shifts.producer(good, Technique::new(240, 20, 20)?);
+            Ok(match good {
+                Good::Construction => Technique {
+                    input_ticks: BuildingRecipe::materials(good, packets.output_ticks, |input| {
+                        super::prices::production_price(config, input)
+                    }),
+                    ..packets
+                },
+                _ => packets,
+            })
+        },
         Ok,
     )
 }

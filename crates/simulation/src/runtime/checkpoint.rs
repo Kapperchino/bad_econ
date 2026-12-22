@@ -2,7 +2,7 @@ use crate::Simulation;
 use anyhow::Result;
 use bad_econ_core::world::Version;
 use bad_econ_domain::State;
-use bad_econ_world::commerce::portfolios;
+use bad_econ_world::{commerce::portfolios, towns};
 
 pub(crate) fn state(simulation: &Simulation, version: Version) -> Result<State> {
     let Simulation {
@@ -21,6 +21,7 @@ pub(crate) fn state(simulation: &Simulation, version: Version) -> Result<State> 
         bill: world.metadata.bill.filter(|bill| *bill != legislation),
         values: world.ledger(version)?,
         commercial_history: portfolios::history(world, version)?,
+        news: towns::news(world, version)?,
         people: demography.people(world, version)?,
         research: research
             .as_ref()

@@ -8,6 +8,7 @@ pub mod feedback;
 pub mod handling;
 pub mod hiring;
 pub mod manifest;
+pub mod news;
 pub mod positions;
 pub mod posting;
 pub mod pricing;

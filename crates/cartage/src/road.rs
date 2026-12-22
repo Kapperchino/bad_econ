@@ -6,7 +6,7 @@ use bad_econ_domain::railway::{CART_FEED_PER_SHIFT, CART_LOAD_KILOGRAMS, MAXIMUM
 use bad_econ_world::business::{input_ticks_of, merchant};
 use bad_econ_world::columns::TradeCells;
 use bad_econ_world::configuration::{CART_FREIGHT_TABLE_START, WAGON_FREIGHT_TABLE_START};
-use bad_econ_world::service::{Service, ServiceBook, going_price};
+use bad_econ_world::service::{Service, ServiceBook, going_price, nominal_fare};
 use bad_econ_world::stock::each_good;
 use bad_econ_world::tables::{ActorView, FirmView};
 use bad_econ_world::transport::{OperatorDemand, Route};
@@ -128,10 +128,7 @@ pub fn rail_load(config: &EconomyConfig, good: u32, quantity: Ticks, control: &m
 
 #[cube]
 pub fn load_rate(config: &EconomyConfig, days: u32) -> u32 {
-    days * max(
-        going_price(config, comptime!(Service::Haulage)),
-        billable_minutes(config) * config.starting_wage,
-    )
+    days * going_price(config, comptime!(Service::Haulage))
 }
 
 #[cube]
@@ -178,10 +175,15 @@ pub fn rail_cost(config: &EconomyConfig, good: u32, fee: u32) -> Ticks {
 #[cube]
 pub fn deposit(config: &EconomyConfig, good: u32, days: u32) -> u32 {
     per_unit(
-        days * billable_minutes(config) * config.starting_wage,
+        days * nominal_fare(config),
         cart_grams(config, good),
         comptime!(CART_GRAMS),
     )
+}
+
+#[cube]
+pub fn prepaid(config: &EconomyConfig, good: u32, days: u32) -> u32 {
+    min(deposit(config, good, days), rate(config, good, days))
 }
 
 #[cube]
@@ -209,11 +211,6 @@ pub fn affordable(
     let kilograms =
         ratio(funds, comptime!(CART_LOAD_KILOGRAMS), max(days * price, 1)).record(control);
     ratio(kilograms, comptime!(GRAMS), cart_grams(config, good)).record(control)
-}
-
-#[cube]
-pub fn billable_minutes(config: &EconomyConfig) -> u32 {
-    config.cart_minutes * 3 / 2
 }
 
 #[cube]
@@ -325,6 +322,11 @@ pub fn trip_rate(config: &EconomyConfig, good: u32, distance: u32) -> u32 {
 #[cube]
 pub fn trip_deposit(config: &EconomyConfig, good: u32, distance: u32) -> u32 {
     deposit(config, good, ceildiv(distance, config.shipment_speed))
+}
+
+#[cube]
+pub fn trip_prepaid(config: &EconomyConfig, good: u32, distance: u32) -> u32 {
+    prepaid(config, good, ceildiv(distance, config.shipment_speed))
 }
 
 #[cube]

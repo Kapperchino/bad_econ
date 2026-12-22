@@ -28,8 +28,9 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     business::{distributor, merchant},
-    columns::{TradeCells, by_product},
+    columns::TradeCells,
     host::Control,
+    sidelines::sells_on_the_side,
     tables::{ActorView, Actors, BidTray, BidTrayRow, BidTrays, Dealer, DealerRow, Firms},
     towns::HomeTowns,
     transport::NetworkActivity,
@@ -430,7 +431,7 @@ fn surplus_offer(
             market.config.commercial_networks,
             CommercialNetworks::Enabled
         )))
-        && (output == good || by_product(output) == good)
+        && (output == good || sells_on_the_side(market.profiles, actor, good))
         && !merchant(actor);
     SurplusOffer {
         household,

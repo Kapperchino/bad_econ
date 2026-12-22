@@ -8,6 +8,7 @@ use bad_econ_enterprise::*;
 pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
+    use crate::economy_tests::news::revise;
     use crate::registry::request::{HouseholdSplit, Request, RequestKind, RequestWord};
     use anyhow::{Context, Result};
     use bad_econ_compute::Device;
@@ -18,17 +19,14 @@ pub(crate) mod tests {
         Scenario, ScenarioConfig, State, Technique,
     };
     use bad_econ_domain::{Identity, Row};
+    use bad_econ_world::tables::LocalMarket;
 
     #[derive(Clone, Copy, Debug)]
-    enum EntryInputs {
-        Stocked,
-        Missing,
-    }
-
-    #[derive(Clone, Copy, Debug)]
-    enum IncumbentDemand {
-        Served,
-        Unserved,
+    enum Outlook {
+        Open,
+        CustomersServed,
+        NoInputs,
+        NoTools,
     }
 
     fn migration_scenario() -> anyhow::Result<Scenario> {
@@ -51,6 +49,28 @@ pub(crate) mod tests {
         config.household_liquidity = HouseholdLiquidity::Uniform;
         config.household_cash = 10_000_000;
         Scenario::new(config)
+    }
+
+    fn post_prices(simulation: &Simulation, good: Good, price: u32) -> Result<()> {
+        let towns = simulation.world.config().towns.map.populations.len();
+        revise::<LocalMarket>(simulation, |markets| {
+            (0..towns).for_each(|town| {
+                let market = town * Good::COUNT + good.index();
+                markets.set_sellers(market, 1);
+                markets.set_asking(market, price.into());
+            });
+        })
+    }
+
+    fn post_shortage(simulation: &Simulation, good: Good) -> Result<()> {
+        let residents = simulation.world.config().towns.map.populations.clone();
+        revise::<LocalMarket>(simulation, |markets| {
+            residents.iter().enumerate().for_each(|(town, &seekers)| {
+                let market = town * Good::COUNT + good.index();
+                markets.set_seekers(market, seekers);
+                markets.set_unserved(market, 1_000 * u64::from(seekers));
+            });
+        })
     }
 
     fn propose(simulation: &mut Simulation, device: &Device, day: u32) -> Result<Vec<RequestWord>> {
@@ -356,7 +376,7 @@ pub(crate) mod tests {
                     (Field::LivingMembers, adults(row)),
                     (Field::YoungAdults, adults(row)),
                     (Field::OlderAdults, 0),
-                    (Field::Cash, adults(row) * 1_000_000),
+                    (Field::Cash, adults(row) * 10_000_000),
                     (Field::InvestmentFirm, 0),
                     (Field::InvestmentGood, 0),
                     (Field::RentArrears, 0),
@@ -383,6 +403,11 @@ pub(crate) mod tests {
                 initial.set(Field::Sales, firm, 0);
                 initial.set(Field::Demand, firm, 0);
             }
+            for good in [Good::Flour, Good::Construction, Good::Tools] {
+                post_prices(&simulation, good, 1)?;
+            }
+            post_shortage(&simulation, Good::Bread)?;
+            simulation.run_stage("carry_news")?;
             let mut founding_days = vec![0u64; pooled.len()];
             for day in 1..=30 {
                 simulation.world.write_state(&initial.values);
@@ -393,7 +418,7 @@ pub(crate) mod tests {
                     .for_each(|(days, &row)| {
                         *days += u64::from(
                             requests[row] == RequestWord::household(HouseholdSplit::SeparateOwner)
-                                || requests[row].is_sourced_entry(),
+                                || requests[row].enters_enterprise(),
                         );
                     });
             }
@@ -409,13 +434,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn producer_entry_budgets_construction_at_the_cheapest_operating_builder_or_opening_price_on_gpu()
+    fn founders_budget_construction_at_the_price_heard_in_town_or_the_opening_price_on_gpu()
     -> anyhow::Result<()> {
         #[derive(Clone, Copy, Debug)]
         enum Builders {
             Cheap,
             Dear,
-            Idle,
+            Unheard,
         }
 
         #[derive(Clone, Copy, Debug)]
@@ -429,7 +454,7 @@ pub(crate) mod tests {
         for (builders, entry) in [
             (Builders::Cheap, Entry::Admitted),
             (Builders::Dear, Entry::Refused),
-            (Builders::Idle, Entry::Admitted),
+            (Builders::Unheard, Entry::Admitted),
         ] {
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
             let mut initial = scenario.initial()?;
@@ -441,6 +466,7 @@ pub(crate) mod tests {
                 );
                 initial.set(Field::InvestmentFirm, owner, 0);
                 initial.set(Field::InvestmentGood, owner, 1);
+                initial.set(Field::Tools, owner, 3);
             }
             for firm in initial.actors.firm_indices().collect::<Vec<_>>() {
                 let good = initial
@@ -448,29 +474,26 @@ pub(crate) mod tests {
                     .kind(firm)
                     .good()
                     .ok_or_else(|| anyhow::anyhow!("expected a firm"))?;
-                let supply = u64::from(initial.actors.at(firm).capacity)
-                    / initial.get(Field::BatchCrew, firm).max(1)
-                    * initial.get(Field::OutputTicks, firm);
-                let (status, price, stock, demand) = match (good, builders) {
-                    (Good::Bread, _) => (
+                let (status, price, unfilled) = match good {
+                    Good::Bread => (
                         EnterpriseState::Operating,
                         u64::from(bad_econ_domain::arithmetic::PRICE_LIMIT),
-                        0,
-                        supply + 1_000_000,
+                        1_000_000,
                     ),
-                    (Good::Flour, _) => (EnterpriseState::Operating, 1, 1_000_000, 0),
-                    (Good::Construction, Builders::Cheap) => (EnterpriseState::Operating, 1, 0, 0),
-                    (Good::Construction, Builders::Dear) => {
-                        (EnterpriseState::Operating, 1_000_000, 0, 0)
-                    }
-                    _ => (EnterpriseState::Dormant, 1, 0, 0),
+                    _ => (EnterpriseState::Dormant, 1, 0),
                 };
                 initial.set(Field::EnterpriseStatus, firm, status as u64);
                 initial.set(Field::Price, firm, price);
-                initial.set(Field::inventory(good), firm, stock);
-                initial.set(Field::Demand, firm, demand);
+                initial.set(Field::inventory(good), firm, 0);
+                initial.set(Field::Unfilled, firm, unfilled);
             }
             simulation.world.write_state(&initial.values);
+            post_prices(&simulation, Good::Flour, 1)?;
+            match builders {
+                Builders::Cheap => post_prices(&simulation, Good::Construction, 1)?,
+                Builders::Dear => post_prices(&simulation, Good::Construction, 1_000_000)?,
+                Builders::Unheard => (),
+            }
             propose(&mut simulation, &device, 1)?;
             let values = simulation.world.ledger(Version::Live)?;
             let stride = simulation.world.metadata.actors.len();
@@ -490,18 +513,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn cached_entry_quotes_admit_producers_only_for_stocked_inputs_and_unserved_demand_on_gpu()
+    fn founders_copy_a_trade_only_with_unserved_customers_inputs_and_tools_on_gpu()
     -> anyhow::Result<()> {
         let device = bad_econ_compute::testing::device(64)?;
         let scenario = entry_scenario()?;
-        for (day, inputs, demand) in [1, 20, 30, 120].into_iter().flat_map(|day| {
-            [EntryInputs::Stocked, EntryInputs::Missing]
-                .into_iter()
-                .flat_map(move |inputs| {
-                    [IncumbentDemand::Unserved, IncumbentDemand::Served]
-                        .into_iter()
-                        .map(move |demand| (day, inputs, demand))
-                })
+        for (day, outlook) in [1, 20, 30, 120].into_iter().flat_map(|day| {
+            [
+                Outlook::Open,
+                Outlook::CustomersServed,
+                Outlook::NoInputs,
+                Outlook::NoTools,
+            ]
+            .map(|outlook| (day, outlook))
         }) {
             let mut actual = Simulation::new(scenario.clone(), device.clone())?;
             let mut initial = scenario.initial()?;
@@ -513,7 +536,14 @@ pub(crate) mod tests {
                 );
                 initial.set(Field::InvestmentFirm, owner, 0);
                 initial.set(Field::InvestmentGood, owner, 1);
-                initial.set(Field::Tools, owner, 2);
+                initial.set(
+                    Field::Tools,
+                    owner,
+                    match outlook {
+                        Outlook::NoTools => 0,
+                        _ => 3,
+                    },
+                );
                 initial.set(Field::Wood, owner, 10);
             }
             for firm in initial.actors.firm_indices().collect::<Vec<_>>() {
@@ -540,34 +570,28 @@ pub(crate) mod tests {
                             u64::from(bad_econ_domain::arithmetic::PRICE_LIMIT),
                         );
                         initial.set(Field::Bread, firm, 0);
-                        let supply = u64::from(initial.actors.at(firm).capacity)
-                            / initial.get(Field::BatchCrew, firm).max(1)
-                            * initial.get(Field::OutputTicks, firm);
                         initial.set(
-                            Field::Demand,
+                            Field::Unfilled,
                             firm,
-                            match demand {
-                                IncumbentDemand::Served => supply,
-                                IncumbentDemand::Unserved => supply + 1_000_000,
+                            match outlook {
+                                Outlook::CustomersServed => 0,
+                                _ => 1_000_000,
                             },
                         );
                     }
-                    Good::Flour => {
-                        initial.set(Field::Price, firm, 1);
-                        initial.set(Field::Demand, firm, 0);
-                        initial.set(
-                            Field::Flour,
-                            firm,
-                            match inputs {
-                                EntryInputs::Stocked => 1_000_000,
-                                EntryInputs::Missing => 0,
-                            },
-                        );
-                    }
+                    Good::Flour => initial.set(Field::Flour, firm, 0),
                     _ => (),
                 }
             }
             actual.world.write_state(&initial.values);
+            post_prices(
+                &actual,
+                Good::Flour,
+                match outlook {
+                    Outlook::NoInputs => 0,
+                    _ => 1,
+                },
+            )?;
             propose(&mut actual, &device, day)?;
             let values = actual.world.ledger(Version::Live)?;
             let stride = actual.world.metadata.actors.len();
@@ -579,24 +603,70 @@ pub(crate) mod tests {
                     .is(crate::registry::request::RequestKind::ProducerEntry)
                 })
                 .collect::<Vec<_>>();
-            match (inputs, demand) {
-                (EntryInputs::Stocked, IncumbentDemand::Unserved) => {
+            match outlook {
+                Outlook::Open => {
                     assert!(!producers.is_empty(), "day {day}: no producer discoveries");
                     for owner in producers {
                         assert_eq!(values[Field::ReplacementCost as usize * stride + owner], 1);
                         assert_eq!(values[Field::SecondInputCost as usize * stride + owner], 0);
                     }
                 }
-                (EntryInputs::Stocked, IncumbentDemand::Served) => assert!(
-                    producers.is_empty(),
-                    "day {day}: a fully served incumbent attracted producer entry"
-                ),
-                (EntryInputs::Missing, _) => assert!(
-                    producers.is_empty(),
-                    "day {day}: unavailable input was accepted"
-                ),
+                _ => assert!(producers.is_empty(), "day {day}: entered with {outlook:?}"),
             }
         }
+        Ok(())
+    }
+
+    fn fuel_firms(simulation: &mut Simulation) -> Result<Vec<Record>> {
+        let state = simulation.download()?;
+        Ok(state
+            .actors
+            .firm_indices()
+            .filter(|&firm| {
+                matches!(
+                    state.actors.kind(firm).good(),
+                    Some(Good::Coal | Good::Wood)
+                )
+            })
+            .map(|firm| Record {
+                status: state.get(Field::EnterpriseStatus, firm),
+                tools: state.get(Field::InstalledTools, firm),
+                position: state.actors.at(firm).position,
+                good: state.actors.kind(firm).good(),
+            })
+            .collect())
+    }
+
+    struct Record {
+        status: u64,
+        tools: u64,
+        position: Position,
+        good: Option<Good>,
+    }
+
+    #[test]
+    fn families_start_the_fuel_trade_a_farming_town_lacks_and_wait_for_a_builder_on_gpu()
+    -> Result<()> {
+        let mut config = Scenario::baseline(1000, 42, Experiment::Baseline)?
+            .config()
+            .clone();
+        config.entrepreneurship.interested_per_mille = bad_econ_domain::PerMille::literal(100);
+        config.household_liquidity = HouseholdLiquidity::Uniform;
+        config.household_cash = 100_000;
+        let scenario = Scenario::new(config)?;
+        let mut simulation = Simulation::new(scenario.clone(), device(64)?)?;
+        assert!(fuel_firms(&mut simulation)?.is_empty());
+        for _ in 0..90 {
+            simulation.advance()?;
+        }
+        let founded = fuel_firms(&mut simulation)?;
+        assert!(founded.iter().any(|firm| firm.tools > 0));
+        assert!(founded.iter().all(|firm| {
+            firm.status == EnterpriseState::Forming as u64
+                && firm
+                    .good
+                    .is_some_and(|good| scenario.has_resource(good, firm.position))
+        }));
         Ok(())
     }
 

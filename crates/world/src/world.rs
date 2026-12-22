@@ -140,6 +140,9 @@ impl World {
             ))
             .chain(rail.into_iter().flat_map(Network::service).cloned())
             .chain(rail.map(|_| Network::terminals(device, config.actors as usize)))
+            .chain([config
+                .towns
+                .bulletins(device, &std::mem::take(&mut state.news))])
             .for_each(|table| core.keep(table));
         let profiles = ProfileSource {
             scenario: &scenario,
@@ -151,11 +154,11 @@ impl World {
                 .chain(Configuration::constants(device))
                 .chain([
                     profiles.table(device),
-                    config.towns.grounds.clone(),
                     TableStore::numbered::<Nation>(device, 1),
                     TableStore::numbered::<TradeCell>(device, config.trading.cells() as usize),
                     TableStore::numbered::<LandCell>(device, config.land.cells() as usize),
                 ])
+                .chain(config.towns.tables())
                 .chain(rail.into_iter().flat_map(Network::geography).cloned()),
         );
         core.adopt(config.ring_marks(device, capacity));

@@ -114,7 +114,7 @@ fn reserved_fare(
 ) -> Ticks {
     let buyer_at = profiles.at(Ref::beside(buyer.id())).location();
     let trip = buyer_at.distance(&profiles.at(Ref::new(seller)).location());
-    let fare = cartage::trip_deposit(config, good, trip);
+    let fare = cartage::trip_prepaid(config, good, trip);
     minimum(
         buyer.delivery_escrow(),
         times(quantity, fare).record(control),

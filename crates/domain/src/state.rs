@@ -511,6 +511,8 @@ pub struct State {
     pub shop_discovery: super::ShopDiscovery,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ground: Vec<OccupiedGround>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub news: Vec<u32>,
     #[serde(default, skip_serializing_if = "super::Legislation::is_customary")]
     pub legislation: super::Legislation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -702,12 +704,15 @@ impl State {
                 hash.update(place.rows.to_le_bytes());
             });
         }
-        if !self.commercial_history.is_empty() {
-            hash.update((self.commercial_history.len() as u64).to_le_bytes());
-            self.commercial_history
-                .iter()
-                .for_each(|word| hash.update(word.to_le_bytes()));
-        }
+        [&self.commercial_history, &self.news]
+            .into_iter()
+            .filter(|words| !words.is_empty())
+            .for_each(|words| {
+                hash.update((words.len() as u64).to_le_bytes());
+                words
+                    .iter()
+                    .for_each(|word| hash.update(word.to_le_bytes()));
+            });
         match &self.research {
             None => hash.update([0]),
             Some(research) => {

@@ -2,6 +2,7 @@ use super::{
     assignment::Buyers,
     distribution, exchange,
     feedback::Refusals,
+    news::{Sourcings, note_supplier},
     stall::{Booth, Seller, Stall},
 };
 use crate::*;
@@ -181,10 +182,12 @@ pub fn strike_dealers_deals(
 #[system(over = Listed<Deals>)]
 fn receive_purchases(
     id: RowId,
+    config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
     firms: Firms,
     mut control: Control,
+    sourcings: Sourcings,
     terms: Config<EconomyParameters>,
     deals: Listed<Deals>,
 ) {
@@ -220,6 +223,7 @@ fn receive_purchases(
             buyer.add_inventory(each_good(good), units);
             buyer.add_purchased(units);
             last.remember(&profiles, &mut buyer, comptime!(terms.value.market));
+            note_supplier(&config, &sourcings, first, last.seller, good);
         }
     }
 }
@@ -343,6 +347,7 @@ struct Receipt {
     units: Ticks,
     paid: Ticks,
     escrow: Ticks,
+    owed: Ticks,
     road: Ticks,
 }
 
@@ -353,6 +358,7 @@ impl Receipt {
             units: zero(),
             paid: zero(),
             escrow: zero(),
+            owed: zero(),
             road: zero(),
         }
     }
@@ -386,11 +392,10 @@ impl Receipt {
             booked.set::<Ticks>(total);
             self.units = plus(self.units, quantity).record(control);
             self.paid = plus(self.paid, times32(units, price)).record(control);
-            self.escrow = plus(
-                self.escrow,
-                times32(units, cartage::deposit(config, good, days)),
-            )
-            .record(control);
+            let prepaid = cartage::prepaid(config, good, days);
+            let unfunded = cartage::deposit(config, good, days) - prepaid;
+            self.escrow = plus(self.escrow, times32(units, prepaid)).record(control);
+            self.owed = plus(self.owed, times32(units, unfunded)).record(control);
             self.road = plus(self.road, select(days > 0, quantity, zero())).record(control);
         }
     }
@@ -410,6 +415,7 @@ impl Receipt {
         }
         buyer.set_cash(positive(cash, cost));
         buyer.add_delivery_escrow(self.escrow);
+        buyer.add_cartage_payable(self.owed);
         buyer.add_road_freight(self.road);
         buyer.add_goods_transit(each_good(good), self.units);
         buyer.add_transit(self.units);
@@ -429,6 +435,7 @@ fn receive_trades(
     firms: Firms,
     mut control: Control,
     mut rings: RingGoods,
+    sourcings: Sourcings,
     terms: Config<EconomyParameters>,
     deals: Listed<Deals>,
 ) {
@@ -439,6 +446,8 @@ fn receive_trades(
         let claim = Unique::<Actor>::assume(Ref::<Actor>::new(first));
         let mut buyer = actors.claim(claim);
         let mut receipt = Receipt::empty();
+        let mut supplier = first;
+        let mut farthest = 0u32;
         while deals.holds(row, first) {
             let deal = deals.trade(row);
             let lot = Lot::of(
@@ -449,6 +458,8 @@ fn receive_trades(
                 deal.units_between(first, deal.offer),
             );
             receipt.book(&config, &mut buyer, &terms.value, &lot, &mut control.words);
+            supplier = select(lot.trip > farthest, deal.offer, supplier);
+            farthest = max(farthest, lot.trip);
             row += 1;
         }
         if !equal(receipt.units, zero()) {
@@ -461,6 +472,7 @@ fn receive_trades(
                 &mut control.words,
             );
             rings.mark(first, 1u32 << (good - 1));
+            note_supplier(&config, &sourcings, first, supplier, good);
         }
     }
 }

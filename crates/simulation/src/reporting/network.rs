@@ -51,7 +51,7 @@ pub fn geometry(simulation: &Simulation) -> Result<Geometry> {
         map_size: config.map_size,
         search_radius: config.search_radius,
         shipment_speed: config.shipment_speed,
-        fare: going.first().copied().unwrap_or(nominal).max(nominal),
+        fare: going.first().copied().unwrap_or(nominal),
         first_firm: config.first_firm as usize,
     })
 }

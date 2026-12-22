@@ -21,6 +21,7 @@ pub(crate) use phantom_copy;
 
 mod cells;
 mod column;
+mod flags;
 mod key;
 mod lattice;
 mod layout;
@@ -41,6 +42,7 @@ pub use cells::{
     Storage, TableInput, TableInputExpand, TableInputLaunch,
 };
 pub use column::{Amount, Column, ColumnLoad, Measure};
+pub use flags::{Flags, FlagsExpand};
 pub use key::{At, AtExpand, Extents, Key};
 pub use lattice::{Lattice, LatticeExpand, LatticeShape, Reaching, Surrounding};
 pub use layout::{ColumnSpan, TableLayout, Unlisted, Width, amount_at, cell_word, set_amount_at};

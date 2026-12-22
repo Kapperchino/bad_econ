@@ -1,8 +1,9 @@
 use super::{Neighbors, close_accounts, close_day, finish_day, plan_day, run_batches};
 use crate::{
-    market::{eligibility::Marketplace, rivals::Contest},
+    market::{eligibility::Marketplace, news::Board, rivals::Contest},
     *,
 };
+use bad_econ_agents::production::handicrafts::Crafts;
 use bad_econ_core::{
     system,
     system::{Clock, Group},
@@ -48,13 +49,15 @@ pub fn finish_work(
     firms: Firms,
     tables: MarketTables,
     regions: Regions,
+    board: Board,
+    crafts: Crafts,
     mut control: Control,
     clock: Clock,
 ) {
     let mut retail = firms.beside(&actor);
     finish_day(
         &Marketplace::new(&tables, &config, &profiles),
-        &Neighbors::new(&actors, &firms, &regions),
+        &Neighbors::new(&actors, &firms, &regions, &board, &crafts),
         &mut actor,
         &mut retail,
         clock.day(),

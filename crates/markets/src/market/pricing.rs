@@ -54,7 +54,7 @@ pub struct ProductOrders {
 
 #[cube]
 impl ProductOrders {
-    pub fn of(trader: &Trader, good: u32, control: &mut [u32]) -> Self {
+    pub fn of(config: &EconomyConfig, trader: &Trader, good: u32, control: &mut [u32]) -> Self {
         let firm = &trader.actor;
         let mut unfilled = firm.unfilled();
         let mut requested = plus(firm.sales(), unfilled).record(control);
@@ -62,7 +62,7 @@ impl ProductOrders {
             let ordered = trader.retail.retail_orders(each_good(good));
             unfilled = firm.primary_retail_unfilled();
             let stock = firm.inventory(each_good(good));
-            requested = sensed_demand(control, ordered, positive(ordered, unfilled), stock);
+            requested = sensed_demand(config, ordered, positive(ordered, unfilled), stock, control);
         }
         ProductOrders {
             good,
@@ -73,13 +73,20 @@ impl ProductOrders {
 }
 
 #[cube]
-pub fn sensed_demand(control: &mut [u32], ordered: Ticks, sold: Ticks, stock: Ticks) -> Ticks {
-    let doubled = plus(sold, sold).record(control);
-    let stocked = !lt(stock, positive(ordered, sold));
+pub fn sensed_demand(
+    config: &EconomyConfig,
+    ordered: Ticks,
+    sold: Ticks,
+    stock: Ticks,
+    control: &mut [u32],
+) -> Ticks {
+    let missed = positive(ordered, sold);
+    let missed_daily =
+        CheckedTicks::ceiling_ratio(missed, 1, config.coverage + config.ring).record(control);
     select(
-        stocked,
+        lt(stock, missed),
+        plus(sold, missed_daily).record(control),
         ordered,
-        minimum(ordered, plus(doubled, ticks(1, 0)).record(control)),
     )
 }
 

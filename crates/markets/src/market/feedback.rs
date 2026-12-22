@@ -1,4 +1,4 @@
-use super::distribution;
+use super::{distribution, news::Sourcing};
 use crate::*;
 use bad_econ_compute::Device;
 use bad_econ_core::{
@@ -10,7 +10,7 @@ use bad_econ_core::{
 };
 use bad_econ_world::{
     host::Control,
-    tables::{Actor, ActorRow, Firms, LaterActor},
+    tables::{Actor, ActorRow, Consultation, Dealing, Firms, LaterActor, LocalMarket},
     world::World,
 };
 
@@ -81,10 +81,17 @@ fn record_retail_orders(
     );
 }
 
-pub fn table(device: &Device, actors: usize) -> TableStore {
-    TableStore::cleared::<Refusal>(device, actors)
+pub fn tables(device: &Device, actors: usize) -> [TableStore; 2] {
+    [
+        TableStore::cleared::<Refusal>(device, actors),
+        TableStore::cleared::<Consultation>(device, actors),
+    ]
 }
 
 pub fn clear(world: &CoreWorld) {
     world.clear::<Refusal>();
+    world.clear::<Consultation>();
+    world.clear::<LocalMarket>();
+    world.clear::<Sourcing>();
+    world.clear::<Dealing>();
 }

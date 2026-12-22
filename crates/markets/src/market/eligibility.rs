@@ -4,6 +4,7 @@ pub use bad_econ_world::columns::by_product;
 use bad_econ_world::{
     business::{distributor, merchant, shop},
     columns::{TradeCells, stock_cell},
+    sidelines::{kept_back, sells_handmade},
     stock::each_good,
     tables::{Actor, ActorView, Actors, FirmView, Firms},
 };
@@ -76,6 +77,9 @@ pub(crate) fn reserve(market: &Marketplace<'_>, trader: &Trader, good: u32) -> T
     if good == good_word(Good::Grain) {
         held = actor.grain_reserve();
     }
+    if sells_handmade(market.profiles, actor, good) {
+        held = kept_back(good);
+    }
     if merchant(actor) {
         let available = crate::market::exchange::capacity(config, actor, &trader.retail);
         let stock = actor.inventory(each_good(good));
@@ -102,6 +106,7 @@ pub(crate) fn supplier(market: &Marketplace<'_>, trader: &Trader, good: u32) -> 
         dealer
             || k.bits() == good
             || by_product(k.bits()) == good
+            || sells_handmade(market.profiles, actor, good)
             || (k.is_household() && household_good)
     }
 }
@@ -204,6 +209,34 @@ impl Listing {
 }
 
 #[cube]
+fn trading(actor: &ActorView) -> bool {
+    actor
+        .code::<EnterpriseState>()
+        .before(EnterpriseState::Liquidating)
+}
+
+#[cube]
+pub(super) fn makes(market: &Marketplace<'_>, trader: &Trader, good: u32) -> bool {
+    let kind = market.profiles.at(Ref::beside(trader.actor.id())).kind();
+    trading(&trader.actor)
+        && !merchant(&trader.actor)
+        && (kind.bits() == good || by_product(kind.bits()) == good)
+}
+
+#[cube]
+pub(super) fn opened(market: &Marketplace<'_>, trader: &Trader) -> bool {
+    let actor = &trader.actor;
+    market
+        .profiles
+        .at(Ref::beside(actor.id()))
+        .kind()
+        .is_household()
+        || actor
+            .code::<EnterpriseState>()
+            .is_not(EnterpriseState::Forming)
+}
+
+#[cube]
 pub(super) fn discoverable(
     market: &Marketplace<'_>,
     parameters: &EconomyParameters,
@@ -215,9 +248,7 @@ pub(super) fn discoverable(
     let good = parameters.traded_good();
     let distributor = merchant(actor);
     let k = market.profiles.at(Ref::beside(actor.id())).kind();
-    let trading = actor
-        .code::<EnterpriseState>()
-        .before(EnterpriseState::Liquidating);
+    let trading = trading(actor);
     let producer = !k.is_household() && k.bits() == good && trading;
     match comptime!(Listing::of(parameters.market, config.store_network)) {
         Listing::Shops => shop(actor) && trading,

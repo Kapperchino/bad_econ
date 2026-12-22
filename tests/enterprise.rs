@@ -32,7 +32,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
             .map(|identity| HouseholdSeed {
                 identity: Identity(identity),
                 position: Position { x: 500, y: 500 },
-                cash: 5000,
+                cash: if identity == 1 { 100_000 } else { 5000 },
                 inventories: if identity == 1 {
                     Good::food([0, 1000, 4])
                 } else {
@@ -58,6 +58,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
                     inventories[Good::Wood] = 100;
                     inventories[Good::Tools] = 100;
                 }
+                Good::Flour => inventories[good] = 20_000,
                 _ => inventories[good] = 2000,
             }
             FirmSeed {
@@ -91,17 +92,6 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
         })
         .collect(),
     });
-    let shop = &mut config.population.as_mut().unwrap().firms[4];
-    shop.cash = 100_000;
-    shop.inventories[Good::Bread] = 0;
-    config.distributors = vec![enterprise::Distributor {
-        firm: shop.identity,
-        good: Good::Bread,
-        handling_minutes: 60,
-        units_per_shift: 100,
-        reserve_days: 3,
-        margin_per_mille: PerMille::literal(250),
-    }];
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
     initial.day = 120;
@@ -178,8 +168,95 @@ fn restored_runs_reproduce_firms_waiting_on_construction_on_gpu() -> Result<()> 
 }
 
 #[test]
+fn only_a_builder_puts_up_its_own_premises_on_gpu() -> Result<()> {
+    use bad_econ_domain::enterprise::EnterpriseState;
+    const WORK: u64 = 200;
+    let fixture = || {
+        ScenarioFixture::baseline(3, 7, Experiment::Concentrated)
+            .map(ScenarioFixture::stable_population)
+    };
+    for mut config in [
+        fixture()?.config(),
+        fixture()?.without_home_production().config(),
+    ] {
+        let position = Position { x: 500, y: 500 };
+        config.firms = 3;
+        config.population = Some(Population {
+            households: (1..=3)
+                .map(|identity| HouseholdSeed {
+                    identity: Identity(identity),
+                    position,
+                    cash: 10_000,
+                    inventories: Good::food([0, 0, 500]),
+                    fatigue: 0,
+                })
+                .collect(),
+            firms: [Good::Construction, Good::Bread, Good::Flour]
+                .into_iter()
+                .zip(1..)
+                .map(|(good, owner)| FirmSeed {
+                    identity: Identity(1000 + owner),
+                    position,
+                    owner: Identity(owner),
+                    good,
+                    cash: 1_000_000,
+                    inventories: PerGood::default(),
+                    capacity: 1,
+                    technique: Technique {
+                        labor_minutes: 60,
+                        input_ticks: InputTicks::each(1),
+                        output_ticks: 1,
+                        crew: Technique::SINGLE,
+                    },
+                    wage: 1,
+                    price: 100,
+                })
+                .collect(),
+        });
+        let scenario = Scenario::new(config)?;
+        let mut initial = scenario.initial()?;
+        let [builder, baker, miller] = [3, 4, 5];
+        for site in [builder, baker, miller] {
+            for (field, value) in [
+                (Field::EnterpriseStatus, EnterpriseState::Forming as u64),
+                (
+                    Field::ProjectStatus,
+                    property::ProjectStatus::Building as u64,
+                ),
+                (Field::ConstructionRemaining, WORK),
+                (Field::ConstructionDaysRemaining, 1),
+                (Field::InstalledCapital, 0),
+            ] {
+                initial.set(field, site, value);
+            }
+        }
+        let mut simulation = resume_state(&scenario, &initial)?;
+        for _ in 0..30 {
+            simulation.advance()?;
+        }
+        let state = simulation.download()?;
+        assert_eq!(state.get(Field::ConstructionRemaining, builder), 0);
+        assert_eq!(state.get(Field::InstalledCapital, builder), WORK);
+        assert_eq!(
+            state.get(Field::EnterpriseStatus, builder),
+            EnterpriseState::Operating as u64
+        );
+        for waiting in [baker, miller] {
+            assert_eq!(state.get(Field::ConstructionRemaining, waiting), WORK);
+            assert_eq!(
+                state.get(Field::EnterpriseStatus, waiting),
+                EnterpriseState::Forming as u64
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn explicit_partnership_shares_pay_exact_distributions_on_gpu() -> Result<()> {
-    let mut config = ScenarioFixture::baseline(3, 7, Experiment::Concentrated)?.config();
+    let mut config = ScenarioFixture::baseline(3, 7, Experiment::Concentrated)?
+        .without_home_production()
+        .config();
     config.distribution_rate = PerMille::WHOLE;
     config.reserve = config.firm_cash - 1000;
     config.ownership = vec![Ownership::new(Ownership {

@@ -29,12 +29,14 @@ use bad_econ_economy::{
     accounting::audit,
     configuration,
     ledger::ledger_ticks,
-    market::feedback,
+    market::{feedback, news},
+    production::handicrafts,
     runtime::EconomyRuntime,
     subsystem::{Hosted, Hosts, Turn},
     transport::NetworkActivity,
     world::Opening,
 };
+use bad_econ_enterprise::vacancies;
 use bad_econ_finance::{Contracts, FinancialActor, FinancialActorKind};
 use bad_econ_research::{Laboratories, ResearchRuntime};
 use registry::{commit::EnterpriseCommit, growth::EntryCommit, transitions::TransitionCommit};
@@ -198,7 +200,11 @@ impl Simulation {
         )?;
         world.adopt(holdings);
         world.adopt(audit::tables(&device));
-        world.adopt([feedback::table(&device, count)]);
+        let ventures = vacancies::table(&device, &world.scenario)?;
+        let firms = count - world.config().first_firm as usize;
+        world.adopt(feedback::tables(&device, count));
+        let crafts = handicrafts::table(&device, &world.scenario);
+        world.adopt([news::sourcings(&device, firms), ventures, crafts]);
         world.adopt(contracts.into_iter().flat_map(Contracts::tables));
         let demography = populace.settle(&mut world);
         let research = laboratories

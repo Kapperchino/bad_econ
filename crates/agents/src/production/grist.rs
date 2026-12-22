@@ -8,6 +8,7 @@ use bad_econ_core::{
 use bad_econ_world::{
     business::batch_payroll,
     host::Control,
+    service::unfunded_freight,
     stock::{each_good, stock_with_transit},
     subsystem::{Hosted, Placed, Slot},
     tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
@@ -87,7 +88,7 @@ impl GristOrder {
             GRAIN_PER_FLOUR,
         );
         let toll = toll(&miller);
-        let cash = positive(household.cash(), household.cartage_payable());
+        let cash = positive(household.cash(), unfunded_freight(config, household));
         let ceiling = ticks(min(u32::MAX / toll, u32::MAX / GRAIN_PER_FLOUR), 0);
         let flour = minimum(
             minimum(positive(baked, held), grist),

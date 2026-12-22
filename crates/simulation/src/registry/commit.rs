@@ -222,12 +222,11 @@ impl<'a> EnterpriseCommit<'a> {
         }
         bad_econ_enterprise::enter(&mut state, &self.simulation.world.scenario, &requests)?;
         bad_econ_enterprise::transitions(&mut state, &self.simulation.world.scenario, &requests)?;
-        state.ground = self
-            .simulation
+        self.simulation
             .world
             .config()
             .towns
-            .ground_after_moves(self.simulation.world.clock.day, &state.actors);
+            .after_moves(self.simulation.world.clock.day, &mut state);
         let held = &*self.simulation;
         let device = held.world.device.clone();
         let mut rebuilt = Simulation::from_state(held.world.scenario.clone(), state, device)?;

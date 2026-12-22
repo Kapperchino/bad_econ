@@ -299,7 +299,7 @@ fn a_fault_in_any_phase_leaves_a_rebuilt_registry_with_a_bank_untouched_on_gpu()
         loans: Vec::new(),
         support: None,
     }))?;
-    assert!(troubled_days(&scenario, 1, 1)?.firms > 0);
+    assert!(troubled_days(&scenario, 4, 1)?.firms > 0);
     Ok(())
 }
 

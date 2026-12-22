@@ -6,8 +6,8 @@ mod version;
 
 use crate::{
     Actor, ActorKind, ActorRows, CohortSizes, Economy, Good, Identity, InitialTotals, Market,
-    NextIdentity, PerGood, Position, ProductionMethod, ProductionSite, Row, State, StateLayout,
-    Technique,
+    NextIdentity, PerGood, Position, ProductionMethod, ProductionSite, Row, SiteArea, State,
+    StateLayout, Technique,
     arithmetic::{add, hex},
     calendar, cohorts, enterprise, finance, food, industry, landlords, railway, research,
 };
@@ -177,6 +177,7 @@ impl Scenario {
             ownership: Vec::new(),
             companies: Vec::new(),
             commercial_history: Vec::new(),
+            news: Vec::new(),
             shop_discovery: self.basis.config.behavior.shop_discovery,
             ground: Vec::new(),
             legislation: self.basis.config.legislation,
@@ -274,6 +275,9 @@ impl Scenario {
     }
     pub fn has_resource(&self, good: Good, position: Position) -> bool {
         self.basis.resources.has_resource(good, position)
+    }
+    pub fn site_areas(&self, good: Good) -> Vec<SiteArea> {
+        self.basis.resources.areas(good, self.basis.config.map_size)
     }
     pub fn production_site(&self, good: Good, position: Position) -> ProductionSite {
         self.basis.resources.production_site(good, position)
@@ -424,6 +428,12 @@ impl Scenario {
     }
     pub fn entry_technique(&self, good: Good) -> Result<Technique> {
         food::entry_technique(&self.basis.config, good)
+    }
+
+    pub fn building_minutes(&self) -> Result<u32> {
+        self.entry_technique(Good::Construction).map(|building| {
+            (building.labor_minutes * building.crew).div_ceil(building.output_ticks)
+        })
     }
 
     pub fn production_recipe(

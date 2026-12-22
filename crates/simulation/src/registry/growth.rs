@@ -10,7 +10,10 @@ use crate::{Simulation, World};
 use anyhow::Result;
 use bad_econ_core::{operator::append_rows, table::TableName};
 use bad_econ_domain::ActorRows;
-use bad_econ_economy::{configuration::Configured, market::feedback};
+use bad_econ_economy::{
+    configuration::Configured,
+    market::{feedback, news},
+};
 use bad_econ_world::tables::{Actor, Profile};
 use std::sync::Arc;
 
@@ -139,11 +142,12 @@ impl<'a> EntryCommit<'a> {
                 },
             )
             .run(device);
-        let towns = config
+        let resurvey = config
             .towns
-            .resurveyed(device, world.clock.day, &metadata.actors);
-        let grounds = towns.as_ref().map(|towns| towns.grounds.clone());
-        config.towns = towns.unwrap_or(config.towns);
+            .resurveyed(world, world.clock.day, &metadata.actors)?;
+        let bulletins = resurvey.as_ref().map(|survey| survey.bulletins.clone());
+        let surveyed = resurvey.as_ref().map(|survey| survey.towns.tables());
+        config.towns = resurvey.map_or(config.towns, |survey| survey.towns);
         metadata.ground.clone_from(&config.towns.map.occupied);
         let held = simulation.populace();
         let populace = match newborns {
@@ -158,12 +162,22 @@ impl<'a> EntryCommit<'a> {
             .transpose()?;
 
         let world = &mut simulation.world;
-        let returns = feedback::table(&world.device, count);
+        let returns = feedback::tables(&world.device, count);
+        let sourcings = news::sourcings(&world.device, count - world.config().first_firm as usize);
         world.reconfigure(Configured {
             config,
-            rolls: rolls.into_iter().chain(grounds).collect(),
+            rolls: rolls
+                .into_iter()
+                .chain(surveyed.into_iter().flatten())
+                .collect(),
         });
-        world.adopt(holdings.into_iter().chain([extended, returns]));
+        world.adopt(
+            holdings
+                .into_iter()
+                .chain(returns)
+                .chain([extended, sourcings]),
+        );
+        bulletins.into_iter().for_each(|table| world.keep(table));
         world.clear_progress();
         apply_requests(world, settlement.as_ref(), petitions)?;
         world.adopt([described]);

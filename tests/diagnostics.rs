@@ -62,6 +62,13 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
                 index,
             )
         };
+        let handmade = |good| {
+            let account = RetailAccount::Sold;
+            let units = scenario
+                .layout()
+                .column(LayoutColumn::Retail { account, good });
+            trading.get(units, index) * quote(good)
+        };
         let revenue = match actor.kind {
             ActorKind::Firm(Good::Housing) => rent_received,
             ActorKind::Firm(Good::Railway) => {
@@ -81,6 +88,8 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
             ActorKind::Firm(Good::Grain) => {
                 sold(Good::Grain) * trading.get(Field::Price, index)
                     + sold(Good::Fodder) * quote(Good::Fodder)
+                    + handmade(Good::Wood)
+                    + handmade(Good::Tools)
             }
             _ => trading.get(Field::Sales, index) * trading.get(Field::Price, index),
         };

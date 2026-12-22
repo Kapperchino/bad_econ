@@ -9,7 +9,7 @@ use bad_econ_domain::enterprise::{EnterpriseModel, EnterpriseState};
 use bad_econ_world::{
     configuration::post_tools_quote,
     host::Control,
-    service::{Provision, Service, ServiceBook, post_going_price},
+    service::{Provision, Service, ServiceBook, nominal_fare, post_going_price},
     subsystem::{Hosted, Placed, Slot},
     tables::{
         Actor, ActorView, Actors, GoodPrice, GoodPrices, MarketTerms, Nation, Provider,
@@ -150,7 +150,6 @@ fn quote_services(
             Good::Construction.index() as u32
         )))
         .price();
-    let minutes = config.starting_wage * config.cart_minutes * 3 / 2;
     post_going_price(
         &terms,
         comptime!(Service::Construction),
@@ -159,7 +158,7 @@ fn quote_services(
     post_going_price(
         &terms,
         comptime!(Service::Haulage),
-        haulage.going_price(minutes, control),
+        haulage.going_price(nominal_fare(&config), control),
     );
     post_tools_quote(&prices, tools.lowest);
 }

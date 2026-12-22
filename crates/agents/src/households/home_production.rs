@@ -389,9 +389,8 @@ impl HomeFarm {
     }
 
     pub fn produce(&self, config: &EconomyConfig, household: &mut ActorRow, control: &mut [u32]) {
-        let selected_time = household.time().extract(LOW_WORD);
-        let available = selected_time + household.home_time().extract(LOW_WORD);
-        let mut time = available;
+        let spare = SpareTime::of(&household.view());
+        let mut time = spare.minutes();
         let plots = household.land_plots().extract(LOW_WORD);
         let land_with_tools = plots > 0
             && !equal(
@@ -410,10 +409,34 @@ impl HomeFarm {
         }
         time = self.bake_bread(config, household, time, control);
         time = self.gather_firewood(config, household, plots, time, control);
-        let construction = household.home_minutes().extract(LOW_WORD);
-        household.set_home_minutes(ticks(construction + available - time, 0));
-        household.set_time(ticks(min(time, selected_time), 0));
-        household.set_home_time(ticks(max(time, selected_time) - selected_time, 0));
+        spare.keep(household, time);
+    }
+}
+
+#[derive(CubeType)]
+pub struct SpareTime {
+    paid_hours: u32,
+    home_hours: u32,
+}
+
+#[cube]
+impl SpareTime {
+    pub fn of(household: &ActorView) -> SpareTime {
+        SpareTime {
+            paid_hours: household.time().extract(LOW_WORD),
+            home_hours: household.home_time().extract(LOW_WORD),
+        }
+    }
+
+    pub fn minutes(&self) -> u32 {
+        self.paid_hours + self.home_hours
+    }
+
+    pub fn keep(&self, household: &mut ActorRow, left: u32) {
+        let worked = household.home_minutes().extract(LOW_WORD);
+        household.set_home_minutes(ticks(worked + self.minutes() - left, 0));
+        household.set_time(ticks(min(left, self.paid_hours), 0));
+        household.set_home_time(ticks(max(left, self.paid_hours) - self.paid_hours, 0));
     }
 }
 

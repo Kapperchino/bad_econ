@@ -6,16 +6,20 @@ use bad_econ_core::{
     system::Clock,
     table::{Reading, Ref},
 };
-use bad_econ_markets::households::mobility::{self, SiteNeeds, Traders};
+use bad_econ_markets::{
+    households::mobility::{self, SiteNeeds, Traders},
+    market::news::{Hearsay, News},
+};
 use bad_econ_world::{
     business::batch_crew,
-    spatial::FirmsByCell,
+    spatial::{FirmsByCell, FirmsByPatch},
     tables::{Actor, ActorRow, ActorView, Actors, Firms, Profiles, Regions, Residence, Residences},
     world::World,
 };
 pub mod acquisitions;
 mod assets;
 pub mod companies;
+mod consulting;
 pub mod formation;
 pub mod management;
 mod opportunities;
@@ -26,13 +30,15 @@ pub mod settlement;
 mod shares;
 pub mod succession;
 pub mod transitions;
+pub mod vacancies;
 
 use companies::{Companies, Sites, SitesByCompany, SitesByFirm};
 pub use formation::{enter, enter_markets, form_households};
-use opportunities::{InputQuotes, quote_inputs};
+use opportunities::Founder;
 pub use placement::{MarketQuery, MerchantMarkets};
 pub use succession::HouseholdIndex;
 pub use transitions::{transitions, transitions_in_rows};
+use vacancies::Ventures;
 
 use bad_econ_agents::property;
 use bad_econ_compute::gpu::random::mix;
@@ -147,8 +153,113 @@ pub(crate) fn founder_shares(
 }
 
 #[parameters]
-struct FoundingTerms {
+pub(crate) struct FoundingTerms {
     entrepreneurship: u32,
+}
+
+impl FoundingTerms {
+    pub(crate) fn of(world: &World) -> Self {
+        Self {
+            entrepreneurship: world.config().entrepreneurship,
+        }
+    }
+}
+
+#[cube]
+fn awaits_investment(config: &EconomyConfig, household: &ActorView) -> bool {
+    let investment = KernelRequest::load(household.investment_good().extract(0usize));
+    comptime!(config.household_members == HouseholdMembers::Multiple)
+        && investment.is(RequestKind::Invest)
+        && investment.target() < config.actors
+}
+
+#[cube]
+fn capital(config: &EconomyConfig, profiles: &Profiles<Reading>, household: &ActorView) -> Ticks {
+    divide(
+        household.cash(),
+        founder_shares(config, profiles, household),
+    )
+}
+
+#[cube]
+pub(crate) fn reviewing(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    household: &ActorView,
+    day: u32,
+    entrepreneurship: u32,
+) -> bool {
+    let interest = FoundingInterest::new(config, profiles, household, day, entrepreneurship);
+    let planning = !equal(household.investment_good(), zero());
+    let pooled = comptime!(config.household_members == HouseholdMembers::Multiple);
+    comptime!(config.home_production == HomeProduction::Available)
+        && profiles
+            .at(Ref::beside(household.id()))
+            .kind()
+            .is_household()
+        && !awaits_investment(config, household)
+        && (interest.interested() || (pooled && planning))
+        && !equal(household.living_members(), zero())
+        && equal(household.investment_firm(), zero())
+        && equal(household.rent_arrears(), zero())
+        && !lt(
+            capital(config, profiles, household),
+            ticks(ENTRY_CAPITAL, 0),
+        )
+        && (planning || interest.reviews(household.id().row(), day))
+}
+
+#[system(over = Actor)]
+fn seek_openings(
+    mut founder: ActorRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    retail: Firms,
+    tables: MarketTables,
+    firms: FirmsByCell,
+    nearby: FirmsByPatch,
+    regions: Regions,
+    news: News,
+    ventures: Ventures,
+    terms: FoundingTerms,
+    clock: Clock,
+) {
+    let household = founder.view();
+    let day = clock.day();
+    let mut plan = KernelRequest::none();
+    if reviewing(&config, &profiles, &household, day, terms.entrepreneurship) {
+        let traders = Traders::new(&tables, &config, &profiles, &actors, &retail, &firms);
+        let row = household.id().row();
+        let hearsay = Hearsay::of(&news, &actors, &household, traders.location(row), day);
+        let prospects = Founder::new(&traders, hearsay, &household);
+        let founding = opportunities::discover(&prospects, &ventures, &nearby, &mut founder);
+        plan = KernelRequest::load(select(
+            may_build(&traders, &regions, &KernelRequest::load(founding), row),
+            founding,
+            KernelRequest::bare(RequestKind::Purchase).bits(),
+        ));
+    }
+    if !awaits_investment(&config, &household) {
+        founder.set_investment_good(ticks(plan.bits(), 0));
+    }
+}
+
+#[cube]
+fn may_build(
+    traders: &Traders<'_>,
+    regions: &Regions,
+    founding: &KernelRequest,
+    founder: u32,
+) -> bool {
+    let source = select(
+        founding.is(RequestKind::ProducerEntry),
+        founding.target(),
+        founder,
+    );
+    let located = source < traders.config.actors;
+    let site = traders.at(select(located, source, founder));
+    !founding.is_none() && located && property::authorized(traders.config, regions, &site, founder)
 }
 
 #[system(over = Actor)]
@@ -164,9 +275,6 @@ fn propose_enterprises(
     sites: Sites,
     by_firm: SitesByFirm,
     by_company: SitesByCompany,
-    regions: Regions,
-    terms: FoundingTerms,
-    inputs: Listed<InputQuotes>,
     needs: Listed<SiteNeeds>,
     clock: Clock,
     mut petitions: Listing<Petitions>,
@@ -174,12 +282,9 @@ fn propose_enterprises(
     let request = petition(
         &Traders::new(&tables, &config, &profiles, &actors, &retail, &firms),
         &Companies::new(&sites, &by_firm, &by_company),
-        &regions,
-        &inputs,
         &needs,
         &mut petitioner,
         clock.day(),
-        terms.entrepreneurship,
     );
     let birth = residences
         .at(Ref::<Residence>::new(petitioner.id().row()))
@@ -203,69 +308,37 @@ fn changes_ownership(request: &KernelRequest) -> bool {
 }
 
 #[cube]
+fn seeks_business(plan: &KernelRequest) -> bool {
+    plan.is(RequestKind::Purchase) && plan.payload() == 0
+}
+
+#[cube]
 fn petition(
     traders: &Traders<'_>,
     companies: &Companies<'_>,
-    regions: &Regions,
-    inputs: &Listed<InputQuotes>,
     needs: &Listed<SiteNeeds>,
     petitioner: &mut ActorRow,
     day: u32,
-    entrepreneurship: u32,
 ) -> u32 {
     let config = traders.config;
     let profiles = traders.profiles;
     let actor = petitioner.id().row();
-    let mut action = KernelRequest::none();
     let kind = profiles.at(Ref::beside(petitioner.id())).kind();
     let household = kind.is_household();
     if comptime!(config.home_production == HomeProduction::Available) && household {
         mobility::plan_move(traders, needs, petitioner, day);
     }
-    let target = petitioner.investment_good();
     let cash = petitioner.cash();
-    let arrears = petitioner.rent_arrears();
-    let invested = petitioner.investment_firm();
-    let living = petitioner.living_members();
     let people = founder_shares(config, profiles, &petitioner.view());
-    let interest =
-        FoundingInterest::new(config, profiles, &petitioner.view(), day, entrepreneurship);
-    let capital = divide(cash, people);
-    let investment = KernelRequest::load(target.extract(0usize));
-    let pending_investment = comptime!(config.household_members == HouseholdMembers::Multiple)
-        && investment.is(RequestKind::Invest)
-        && investment.target() < config.actors;
-    let eligible = !pending_investment
-        && comptime!(config.home_production == HomeProduction::Available)
-        && household
-        && (interest.interested()
-            || (comptime!(config.household_members == HouseholdMembers::Multiple)
-                && !equal(target, zero())))
-        && !equal(living, zero())
-        && equal(invested, zero())
-        && equal(arrears, zero())
-        && !lt(capital, ticks(ENTRY_CAPITAL, 0));
-    let mut proposal = 0;
-    let review = !equal(target, zero()) || interest.reviews(actor, day);
-    if eligible && review {
-        let founding = opportunities::discover(traders, inputs, petitioner, day);
-        let discovered = KernelRequest::load(founding);
-        let source = select(
-            discovered.is(RequestKind::ProducerEntry),
-            discovered.target(),
-            actor,
-        );
-        let located = source < config.actors;
-        let site = traders.at(select(located, source, actor));
-        let authorized = located && property::authorized(config, regions, &site, actor);
-        let founded = select(authorized, founding, 0u32);
-        proposal = select(
-            founded > 0,
-            founded,
-            opportunities::purchase(traders, companies, &petitioner.view(), day, divide(cash, 2)),
-        );
-        action = KernelRequest::load(proposal);
+    let capital = capital(config, profiles, &petitioner.view());
+    let plan = KernelRequest::load(petitioner.investment_good().extract(0usize));
+    let pending_investment = awaits_investment(config, &petitioner.view());
+    let mut proposal = select(pending_investment, 0, plan.bits());
+    if seeks_business(&plan) {
+        proposal =
+            opportunities::purchase(traders, companies, &petitioner.view(), day, divide(cash, 2));
     }
+    let mut action = KernelRequest::load(proposal);
     petitioner.set_investment_good(ticks(proposal, 0));
     let split = petitioner.split_person();
     if !equal(split, zero()) && !lt(cash, ticks(5000, 0)) {
@@ -329,7 +402,7 @@ fn petition(
         for sample in 0..samples {
             let candidate = select(
                 pending_investment,
-                investment.target(),
+                plan.target(),
                 actor + day * 17 + sample * 31,
             ) % config.actors;
             let candidate_kind = profiles.at(Ref::new(candidate)).kind();
@@ -396,11 +469,9 @@ pub fn propose(world: &World) -> StreamStore {
     bad_econ_markets::market::services::refresh(world);
     world
         .play()
-        .tune(FoundingTerms {
-            entrepreneurship: world.config().entrepreneurship,
-        })
-        .run(quote_inputs)
+        .tune(FoundingTerms::of(world))
         .run(mobility::price_needs)
+        .run(seek_openings)
         .run(propose_enterprises)
         .list::<Petitions>()
 }

@@ -1,5 +1,5 @@
 use super::{
-    market::{feedback, quoting, services},
+    market::{feedback, news, quoting, services},
     subsystem::{Hosted, Hosts, Placed, Slot, Turn, recorded_stage},
     transport::{NetworkActivity, TransportRuntime, TransportStage},
 };
@@ -39,6 +39,7 @@ impl EconomyRuntime {
         schedule
             .stage("provision_markets", recorded_stage(clear_provision_markets))
             .within(Phase::ProvisionPurchase, Slot::Main);
+        news::schedule_news(schedule);
         schedule
             .stage("close_production", actors::close_production)
             .within(Phase::PhysicalClose, Slot::Main);

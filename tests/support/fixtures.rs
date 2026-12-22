@@ -85,6 +85,11 @@ impl ScenarioFixture {
         self
     }
 
+    pub(crate) fn without_home_production(mut self) -> Self {
+        self.config.household_production = enterprise::HouseholdProduction::Unavailable;
+        self
+    }
+
     pub(crate) fn fixed_prices(mut self) -> Self {
         self.config.behavior.price_response = PerMille::ZERO;
         self

@@ -361,6 +361,7 @@ pub(super) fn with_actors(metadata: &State, actors: ActorRows) -> State {
         people: metadata.people.clone(),
         research: metadata.research.clone(),
         ground: metadata.ground.clone(),
+        news: metadata.news.clone(),
         ..staged_state(metadata, actors, metadata.values.clone())
     }
 }
@@ -381,6 +382,7 @@ fn staged_state(metadata: &State, actors: ActorRows, values: Vec<u64>) -> State 
         research: None,
         shop_discovery: metadata.shop_discovery,
         ground: Vec::new(),
+        news: Vec::new(),
         legislation: metadata.legislation,
         bill: metadata.bill,
     }

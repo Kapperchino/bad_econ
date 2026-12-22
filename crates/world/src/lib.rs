@@ -20,6 +20,7 @@ pub mod profiles;
 pub mod regions;
 pub mod registry;
 pub mod service;
+pub mod sidelines;
 pub mod spatial;
 pub mod stock;
 pub mod subsystem;

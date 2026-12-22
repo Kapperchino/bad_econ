@@ -14,7 +14,7 @@ use bad_econ_world::{
     world::World,
 };
 
-const DESK_MINUTES: u64 = 15;
+pub(super) const DESK_MINUTES: u64 = 15;
 const PRESSURE_SCALE: u32 = 1000;
 
 #[cube]

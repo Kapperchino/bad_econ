@@ -4,13 +4,16 @@ pub mod opening;
 use crate::market::{
     demand::trial_packet,
     eligibility::{Marketplace, Trader},
+    news::Board,
 };
 use crate::*;
+use bad_econ_agents::production::handicrafts::{self, Crafts};
 use bad_econ_core::table::{At, Reading, Unique};
-use bad_econ_domain::{Economy, codes::word_codes};
-use bad_econ_world::columns::{INPUT_SLOTS, by_product};
+use bad_econ_domain::{Economy, codes::word_codes, handicrafts::Handicraft};
 use bad_econ_world::{
     business::{self, ShiftBudget, Workday},
+    columns::INPUT_SLOTS,
+    sidelines::sells_on_the_side,
     stock::{consume_final, each_good, return_input, use_input},
     tables::{
         Actor, ActorRow, ActorView, Actors, FirmRow, FirmView, Firms, InputTicks, Inputs,
@@ -191,15 +194,25 @@ struct Neighbors<'a> {
     actors: &'a Actors,
     firms: &'a Firms,
     regions: &'a Regions,
+    board: &'a Board,
+    crafts: &'a Crafts,
 }
 
 #[cube]
 impl<'a> Neighbors<'a> {
-    fn new(actors: &'a Actors, firms: &'a Firms, regions: &'a Regions) -> Self {
+    fn new(
+        actors: &'a Actors,
+        firms: &'a Firms,
+        regions: &'a Regions,
+        board: &'a Board,
+        crafts: &'a Crafts,
+    ) -> Self {
         Neighbors::<'a> {
             actors,
             firms,
             regions,
+            board,
+            crafts,
         }
     }
 }
@@ -230,6 +243,7 @@ fn finish_day(
     if kind.produces(Good::Grain) {
         farming::offer_wheat(config, actor, kind.bits(), day, control);
         farming::quote_fodder(&actor.view(), retail, kind.bits());
+        handicrafts::open_quotes(market.tables, profiles, &actor.view(), retail);
     }
     if business::merchant(&actor.view()) {
         market::distribution::open_trading(market.tables, profiles, actor, retail, control);
@@ -246,12 +260,15 @@ fn finish_day(
         actor.add_produced(available);
         actor.add_unscaled_produced(completed);
     }
-    if kind.is_household()
-        && comptime!(config.home_production == HomeProduction::Available)
-        && actor.living_members().extract(LOW_WORD) > 0
-    {
+    let settled = kind.is_household() && actor.living_members().extract(LOW_WORD) > 0;
+    if settled && comptime!(config.home_production == HomeProduction::Available) {
         expand_owned_firm(market, neighbors, &actor.view(), control);
         run_home_farm(config, actor, day, control);
+        equip_owned_firm(market, neighbors, actor, day);
+        practise_crafts(market, neighbors, actor, day);
+    }
+    if settled {
+        raise_own_workshop(market, neighbors, actor);
     }
 }
 
@@ -299,6 +316,48 @@ fn expand_owned_firm(
 }
 
 #[cube]
+fn equip_owned_firm(
+    market: &Marketplace<'_>,
+    neighbors: &Neighbors<'_>,
+    owner: &mut ActorRow,
+    day: u32,
+) {
+    let owned = owner.investment_firm().extract(LOW_WORD);
+    let home = market.profiles.at(Ref::beside(owner.id())).location();
+    if owned > 0 && !neighbors.board.names_seller(home, Good::Tools, day) {
+        let mut firm = neighbors.actors.claim(solely_owned(owned - 1));
+        property::bring_tools(market.config, market.profiles, &mut firm, owner);
+    }
+}
+
+#[cube]
+fn practise_crafts(
+    market: &Marketplace<'_>,
+    neighbors: &Neighbors<'_>,
+    farmer: &mut ActorRow,
+    day: u32,
+) {
+    let owned = farmer.investment_firm().extract(LOW_WORD);
+    let turn = day + farmer.id().row();
+    if owned > 0 && turn.is_multiple_of(comptime!(Handicraft::DAYS_APART)) {
+        let mut farm = neighbors.actors.claim(solely_owned(owned - 1));
+        handicrafts::practise(neighbors.crafts, market.profiles, &mut farm, farmer);
+    }
+}
+
+#[cube]
+fn raise_own_workshop(market: &Marketplace<'_>, neighbors: &Neighbors<'_>, owner: &mut ActorRow) {
+    let owned = owner.investment_firm().extract(LOW_WORD);
+    if owned > 0 {
+        let mut firm = neighbors.actors.claim(solely_owned(owned - 1));
+        let trade = market.profiles.at(Ref::beside(firm.id())).kind();
+        if trade.produces(Good::Construction) {
+            property::build_by_hand(market.config, &mut firm, owner);
+        }
+    }
+}
+
+#[cube]
 fn solely_owned(firm: u32) -> Unique<Actor> {
     Unique::<Actor>::assume(Ref::<Actor>::new(firm))
 }
@@ -314,7 +373,10 @@ fn close_accounts(
     let config = market.config;
     let kind = market.profiles.at(Ref::beside(actor.id())).kind();
     if !kind.is_household() {
-        book_revenue(actor, &retail.view(), kind, control);
+        book_revenue(market.profiles, actor, &retail.view(), kind, control);
+    }
+    if kind.produces(Good::Grain) {
+        handicrafts::reprice(config, market.profiles, &actor.view(), retail, day);
     }
     if kind.is_household() && comptime!(config.home_production == HomeProduction::Available) {
         home_production::adjust_bread_quote(config, actor, control);
@@ -330,6 +392,7 @@ fn close_accounts(
 
 #[cube]
 fn book_revenue(
+    profiles: &Profiles<Reading>,
     firm: &mut ActorRow,
     retail: &FirmView,
     kind: Code<ActorKind>,
@@ -350,7 +413,11 @@ fn book_revenue(
         RevenueSource::RENTALS_WORD => minus(firm.rental_income(), firm.business_opening_rent()),
         _ => {
             let product = times(firm.sales(), firm.price().extract(LOW_WORD)).record(control);
-            plus(product, by_product_revenue(retail, kind, control)).record(control)
+            plus(
+                product,
+                sideline_revenue(profiles, &firm.view(), retail, control),
+            )
+            .record(control)
         }
     };
     let cash = firm.cash();
@@ -360,13 +427,20 @@ fn book_revenue(
 }
 
 #[cube]
-fn by_product_revenue(retail: &FirmView, kind: Code<ActorKind>, control: &mut [u32]) -> Ticks {
-    let good = by_product(kind.bits());
+fn sideline_revenue(
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    retail: &FirmView,
+    control: &mut [u32],
+) -> Ticks {
     let mut revenue = zero();
-    if good > 0 {
-        let at = each_good(good);
-        let price = retail.retail_quote(at).extract(LOW_WORD);
-        revenue = times(retail.retail_sold(at), price).record(control);
+    for good in [Good::Fodder as u32, Good::Wood as u32, Good::Tools as u32] {
+        if sells_on_the_side(profiles, firm, good) {
+            let at = each_good(good);
+            let price = retail.retail_quote(at).extract(LOW_WORD);
+            let sales = times(retail.retail_sold(at), price).record(control);
+            revenue = plus(revenue, sales).record(control);
+        }
     }
     revenue
 }
@@ -424,7 +498,7 @@ fn close_trading_firm(
         enterprises::advance_lifecycle(tables, config, profiles, firm, day, control);
     }
     let trader = Trader::new(firm.view(), retail.view());
-    let orders = pricing::ProductOrders::of(&trader, good, control);
+    let orders = pricing::ProductOrders::of(config, &trader, good, control);
     let demand = blend(
         firm.demand(),
         orders.requested,

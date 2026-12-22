@@ -7,6 +7,7 @@ use bad_econ_domain::{
 pub mod brokerage;
 pub mod desks;
 pub mod relationships;
+pub mod visits;
 
 pub(crate) use desks::capacity;
 pub use desks::open_desks;

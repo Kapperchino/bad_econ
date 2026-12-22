@@ -347,7 +347,7 @@ impl ScenarioConfig {
             bargaining: None,
             labor: None,
             demography: demography::DemographicPolicy::default(),
-            household_production: enterprise::HouseholdProduction::Unavailable,
+            household_production: enterprise::HouseholdProduction::industrial(),
             distributors: Vec::new(),
             stores: Vec::new(),
             commercial_networks: enterprise::CommercialNetworks::Disabled,

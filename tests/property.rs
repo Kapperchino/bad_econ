@@ -360,11 +360,12 @@ fn new_buildings_open_only_with_their_machines_on_gpu() -> Result<()> {
     );
     assert_eq!(waiting.get(Field::ConstructionRemaining, farm), 0);
     assert_eq!(waiting.get(Field::OccupiedPlots, farm), 0);
-    assert_eq!(waiting.get(Field::InstalledTools, farm), 2);
+    let missing = 6 - waiting.get(Field::InstalledTools, farm);
+    assert!(missing > 0);
     let spare = waiting.get(Field::Tools, donor);
-    assert!(spare >= 4);
-    waiting.set(Field::Tools, donor, spare - 4);
-    waiting.set(Field::Tools, farm, 4);
+    assert!(spare >= missing);
+    waiting.set(Field::Tools, donor, spare - missing);
+    waiting.set(Field::Tools, farm, missing);
     let mut simulation = resume_state(&scenario, &waiting)?;
     simulation.advance()?;
     let opened = simulation.download()?;

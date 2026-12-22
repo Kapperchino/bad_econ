@@ -2,6 +2,7 @@ use crate::*;
 use bad_econ_domain::{FIRM_RENT_GRACE_DAYS, HousingState, food::FoodIncome};
 use bad_econ_world::{
     business::premises_rent,
+    service::unfunded_freight,
     tables::{Actor, ActorRow, ActorView, Actors},
 };
 
@@ -111,7 +112,7 @@ pub fn settle_rent(
             let cash = tenant.cash();
             let mut available = cash;
             if comptime!(tenants == Tenants::Households) {
-                let uncommitted = positive(cash, tenant.cartage_payable());
+                let uncommitted = positive(cash, unfunded_freight(config, &tenant.view()));
                 let mut funded = uncommitted;
                 if comptime!(config.food.income == FoodIncome::PurchasingPower)
                     && quote > config.household_rent

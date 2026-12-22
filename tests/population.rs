@@ -168,6 +168,7 @@ fn worker_cohorts_settle_multiple_shifts_and_pay_negotiated_hires_on_gpu() -> Re
         Experiment::Concentrated,
     )?;
     let mut config = scenario.config().clone();
+    config.household_production = enterprise::HouseholdProduction::Unavailable;
     config.buffer_days = 1;
     config.behavior.work_fatigue = PerMille::literal(48);
     config.behavior.rest_recovery = PerMille::literal(2);

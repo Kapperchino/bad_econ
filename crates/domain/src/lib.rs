@@ -65,6 +65,7 @@ pub mod commerce;
 pub mod enterprise;
 pub mod finance;
 pub mod food;
+pub mod handicrafts;
 mod households;
 pub mod industry;
 pub mod inputs;
@@ -96,4 +97,4 @@ pub use payroll::{MAX_TAX_BRACKETS, PAYROLL_SCALE, PayrollPolicy, TaxBracket};
 pub use population::{
     BehaviorPolicy, FirmSeed, HouseholdSeed, InitialTotals, Population, ShopDiscovery, Technique,
 };
-pub use resources::{ProductionSite, ResourceMap, ResourceRegion};
+pub use resources::{ProductionSite, ResourceMap, ResourceRegion, SiteArea};

@@ -4,8 +4,11 @@ use bad_econ_domain::{Position, ScenarioConfig};
 use cubecl::prelude::*;
 
 pub const QUERY_GRID: u32 = 128;
+const PATCH: u32 = 16;
+const GROUND_SIDE: u32 = 1024;
 
 pub type FirmsByCell = Partition<profile::trade_cell>;
+pub type FirmsByPatch = Partition<profile::patch>;
 pub type ActorsByLand = Partition<profile::land_cell>;
 
 #[derive(CubeType, Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +29,14 @@ impl SpatialGrid {
         let tile = config.map_size.div_ceil(QUERY_GRID);
         Self {
             side: config.map_size.div_ceil(tile),
+            tile,
+        }
+    }
+
+    pub fn patches(map_size: u32) -> Self {
+        let tile = map_size.div_ceil(GROUND_SIDE).max(PATCH);
+        Self {
+            side: map_size.div_ceil(tile),
             tile,
         }
     }

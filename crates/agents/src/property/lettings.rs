@@ -13,6 +13,7 @@ use bad_econ_core::{
 use bad_econ_domain::{codes::word_codes, landlords::COMMUTE_LIMIT_MINUTES};
 use bad_econ_world::{
     host::Control,
+    service::unfunded_freight,
     stock::{each_good, use_input},
     tables::{Actor, ActorRow, ActorView, Actors, Landlord, LandlordRow, Landlords, LaterActor},
     towns::HomeTowns,
@@ -140,9 +141,9 @@ fn within_reach(config: &EconomyConfig, profiles: &Profiles<Reading>, from: u32,
 }
 
 #[cube]
-fn rent_budget(household: &ActorView) -> Ticks {
+fn rent_budget(config: &EconomyConfig, household: &ActorView) -> Ticks {
     positive(
-        positive(household.cash(), household.cartage_payable()),
+        positive(household.cash(), unfunded_freight(config, household)),
         household.rent_arrears(),
     )
 }
@@ -252,7 +253,7 @@ fn list_seekers(
             x: place.x,
             y: place.y,
             amount: ticks(tenancy.need, 0),
-            budget: rent_budget(&household),
+            budget: rent_budget(&config, &household),
         });
     }
 }

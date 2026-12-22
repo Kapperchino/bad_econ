@@ -1,8 +1,11 @@
 use crate::{
     location::Location,
     spatial::SpatialGrid,
-    tables::{Ground, GroundMirror, Grounds},
+    tables::{
+        Bulletin, Dealing, Ground, GroundMirror, Grounds, LocalMarket, Settlement, SettlementMirror,
+    },
 };
+use anyhow::Result;
 use bad_econ_compute::{
     Device,
     storage::segments::{Member, Segmented},
@@ -11,18 +14,16 @@ use bad_econ_core::{
     bundle,
     operator::{Level, Places},
     parameters,
-    table::Ref,
-    world::TableStore,
+    table::{Flags, Mirror, Ref},
+    world::{TableStore, Version, World as CoreWorld},
 };
-use bad_econ_domain::{ActorRows, OccupiedGround, Position, State};
+use bad_econ_domain::{ActorRows, Good, OccupiedGround, Position, State};
 use cubecl::prelude::*;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 const HAMLET_ROWS: u32 = 32;
-const PATCH: u32 = 16;
-const GROUND_SIDE: u32 = 1024;
 const WALK: u32 = 3;
 const UNMAPPED: u32 = u32::MAX;
 const DISTRICT_REACHES: [u32; 2] = [4 * WALK, 16 * WALK];
@@ -268,17 +269,10 @@ pub struct TownMap {
     pub occupied: Vec<OccupiedGround>,
     pub markets: Vec<Vec<u32>>,
     pub populations: Vec<u32>,
+    seats: Vec<u32>,
 }
 
 impl TownMap {
-    fn grid(map_size: u32) -> SpatialGrid {
-        let tile = map_size.div_ceil(GROUND_SIDE).max(PATCH);
-        SpatialGrid {
-            side: map_size.div_ceil(tile),
-            tile,
-        }
-    }
-
     fn occupied(grid: SpatialGrid, actors: &ActorRows) -> Vec<OccupiedGround> {
         actors
             .iter()
@@ -301,11 +295,14 @@ impl TownMap {
     }
 
     pub fn new(map_size: u32, actors: &ActorRows) -> Self {
-        Self::over(map_size, Self::occupied(Self::grid(map_size), actors))
+        Self::over(
+            map_size,
+            Self::occupied(SpatialGrid::patches(map_size), actors),
+        )
     }
 
     fn over(map_size: u32, occupied: Vec<OccupiedGround>) -> Self {
-        let grid = Self::grid(map_size);
+        let grid = SpatialGrid::patches(map_size);
         let places = occupied
             .iter()
             .map(|ground| Place {
@@ -343,11 +340,30 @@ impl TownMap {
             occupied,
             markets,
             populations: towns.places.iter().map(|town| town.rows).collect(),
+            seats: towns
+                .places
+                .iter()
+                .map(|town| town.y * grid.side + town.x)
+                .collect(),
         }
     }
 
     pub fn town(&self, position: Position) -> usize {
-        self.town_of[self.grid.cell(position) as usize] as usize
+        self.town_at(self.grid.cell(position))
+    }
+
+    pub fn town_at(&self, patch: u32) -> usize {
+        self.town_of[patch as usize] as usize
+    }
+
+    fn readdressed(&self, previous: &Self, news: &[u32]) -> Vec<u32> {
+        let words = news.len() / previous.seats.len().max(1);
+        self.seats
+            .iter()
+            .map(|&seat| previous.town_at(seat) * words)
+            .flat_map(|first| &news[first..first + words])
+            .copied()
+            .collect()
     }
 }
 
@@ -377,7 +393,10 @@ fn claimed(grid: SpatialGrid, towns: Vec<u32>, occupied: Vec<u32>) -> Vec<u32> {
 #[derive(Clone)]
 pub struct TownIndex {
     pub map: Arc<TownMap>,
-    pub grounds: TableStore,
+    grounds: TableStore,
+    settlements: TableStore,
+    local_markets: TableStore,
+    dealings: TableStore,
     pub markets: Vec<Level>,
 }
 
@@ -385,6 +404,11 @@ pub struct TownIndex {
 pub struct TownGrid {
     pub side: u32,
     pub tile: u32,
+    pub pages: u32,
+}
+
+const fn pages(towns: u32) -> u32 {
+    towns.div_ceil(Flags::COUNT)
 }
 
 #[bundle]
@@ -408,12 +432,122 @@ impl HomeTowns {
     pub fn of(&self, location: Location) -> u32 {
         self.around(location.x, location.y)
     }
+
+    pub fn at(&self, patch: u32) -> u32 {
+        self.grounds.at(Ref::<Ground>::new(patch)).town()
+    }
+
+    pub fn pages(&self) -> u32 {
+        self.grid.pages
+    }
+
+    pub fn page(&self, home: u32, page: u32) -> Ref<Dealing> {
+        Ref::<Dealing>::new(home * self.grid.pages + page)
+    }
+
+    pub fn market(&self, town: u32, good: u32) -> Ref<LocalMarket> {
+        Ref::<LocalMarket>::new(town * comptime!(Good::COUNT as u32) + good - 1)
+    }
+
+    pub fn patch(&self, location: Location) -> u32 {
+        location.y / self.grid.tile * self.grid.side + location.x / self.grid.tile
+    }
+
+    pub fn stop(&self, patch: u32, stop: u32) -> Stop {
+        let side = self.grid.side;
+        let x = patch % side + stop % comptime!(Stop::SPAN);
+        let y = patch / side + stop / comptime!(Stop::SPAN);
+        let on_map = on_side(x, side) && on_side(y, side);
+        Stop {
+            on_map,
+            patch: select(
+                on_map,
+                (y - comptime!(WALK)) * side + x - comptime!(WALK),
+                patch,
+            ),
+        }
+    }
+}
+
+#[cube]
+fn on_side(at: u32, side: u32) -> bool {
+    at >= comptime!(WALK) && at < side + comptime!(WALK)
+}
+
+#[derive(CubeType)]
+pub struct Stop {
+    pub on_map: bool,
+    pub patch: u32,
+}
+
+impl Stop {
+    const SPAN: u32 = 2 * WALK + 1;
+    pub const ALL: u32 = Self::SPAN * Self::SPAN;
+}
+
+pub struct Resurvey {
+    pub towns: TownIndex,
+    pub bulletins: TableStore,
+}
+
+fn bulletin_cells(mirror: &Mirror, row: usize) -> impl Iterator<Item = usize> + use<> {
+    let stride = mirror.stride;
+    mirror
+        .layout
+        .spans()
+        .to_vec()
+        .into_iter()
+        .flat_map(move |span| {
+            let words = span.words as usize;
+            (0..(span.outer * span.inner) as usize).flat_map(move |key| {
+                let first = (span.start as usize + key * words) * stride + row * words;
+                first..first + words
+            })
+        })
+}
+
+pub fn news(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
+    let mirror = Mirror::from(core.read_at::<Bulletin>(version)?);
+    Ok(match mirror.words.iter().any(|&word| word > 0) {
+        true => (0..mirror.rows)
+            .flat_map(|row| bulletin_cells(&mirror, row))
+            .map(|cell| mirror.words[cell])
+            .collect(),
+        false => Vec::new(),
+    })
 }
 
 impl TownIndex {
     pub fn terms(&self) -> TownGrid {
         let SpatialGrid { side, tile } = self.map.grid;
-        TownGrid { side, tile }
+        TownGrid {
+            side,
+            tile,
+            pages: pages(self.map.seats.len() as u32),
+        }
+    }
+
+    pub fn tables(&self) -> [TableStore; 4] {
+        [
+            &self.grounds,
+            &self.settlements,
+            &self.local_markets,
+            &self.dealings,
+        ]
+        .map(TableStore::clone)
+    }
+
+    pub fn bulletins(&self, device: &Device, news: &[u32]) -> TableStore {
+        TableStore::written::<Bulletin, Mirror>(device, self.map.seats.len(), |mirror| {
+            let words = mirror.layout.row_words();
+            news.chunks_exact(words)
+                .enumerate()
+                .for_each(|(row, saved)| {
+                    bulletin_cells(mirror, row)
+                        .zip(saved)
+                        .for_each(|(cell, &word)| mirror.words[cell] = word);
+                });
+        })
     }
 
     pub fn nationwide(&self) -> Vec<Level> {
@@ -432,7 +566,7 @@ impl TownIndex {
     }
 
     pub fn words(map_size: u32) -> usize {
-        TownMap::grid(map_size).cells() as usize
+        SpatialGrid::patches(map_size).cells() as usize
     }
 
     pub fn new(device: &Device, map: TownMap) -> Self {
@@ -441,6 +575,22 @@ impl TownIndex {
                 device,
                 &map.town_of,
                 |grounds, row, &town| grounds.set_town(row, town),
+            ),
+            settlements: TableStore::filled::<Settlement, SettlementMirror, _>(
+                device,
+                map.seats.iter().zip(&map.populations),
+                |settlements, row, (&seat, &residents)| {
+                    settlements.set_seat(row, seat);
+                    settlements.set_residents(row, residents);
+                },
+            ),
+            local_markets: TableStore::cleared::<LocalMarket>(
+                device,
+                map.seats.len() * Good::COUNT,
+            ),
+            dealings: TableStore::cleared::<Dealing>(
+                device,
+                map.seats.len() * pages(map.seats.len() as u32) as usize,
             ),
             markets: std::iter::once(Level {
                 places: Places::Spots { side: map.map_size },
@@ -469,22 +619,36 @@ impl TownIndex {
         self.map.grid
     }
 
-    pub fn resurveyed(&self, device: &Device, day: u64, rows: &ActorRows) -> Option<Self> {
+    pub fn resurveyed(
+        &self,
+        core: &CoreWorld,
+        day: u64,
+        rows: &ActorRows,
+    ) -> Result<Option<Resurvey>> {
         match Survey::on(day) {
-            Survey::Remapped => Some(Self::new(device, TownMap::new(self.map.map_size, rows))),
-            Survey::Kept => None,
+            Survey::Remapped => {
+                let device = &core.device;
+                let towns = Self::new(device, TownMap::new(self.map.map_size, rows));
+                let news = towns
+                    .map
+                    .readdressed(&self.map, &news(core, Version::Live)?);
+                Ok(Some(Resurvey {
+                    bulletins: towns.bulletins(device, &news),
+                    towns,
+                }))
+            }
+            Survey::Kept => Ok(None),
         }
     }
 
-    pub fn after_moves(&self, device: &Device, day: u64, rows: &ActorRows) -> Self {
-        self.resurveyed(device, day, rows)
-            .unwrap_or_else(|| self.clone())
-    }
-
-    pub fn ground_after_moves(&self, day: u64, rows: &ActorRows) -> Vec<OccupiedGround> {
+    pub fn after_moves(&self, day: u64, state: &mut State) {
         match Survey::on(day) {
-            Survey::Remapped => TownMap::new(self.map.map_size, rows).occupied,
-            Survey::Kept => self.map.occupied.clone(),
+            Survey::Remapped => {
+                let map = TownMap::new(self.map.map_size, &state.actors);
+                state.news = map.readdressed(&self.map, &state.news);
+                state.ground = map.occupied;
+            }
+            Survey::Kept => state.ground.clone_from(&self.map.occupied),
         }
     }
 }
@@ -537,6 +701,24 @@ mod tests {
             x: at,
             y: 9_999 - at
         }) < map.populations.len()));
+        Ok(())
+    }
+
+    #[test]
+    fn news_follows_its_town_when_the_map_is_redrawn() -> Result<()> {
+        let village = (1_000, 1_000, 1, 250);
+        let city = (6_000, 6_000, 300, 9_000);
+        let founded = (9_000, 500, 1, 400);
+        let before = TownMap::new(10_000, &populated(&[village, city])?);
+        let after = TownMap::new(10_000, &populated(&[founded, city, village])?);
+        let town = |map: &TownMap, (x, y, _, _)| map.town(Position { x, y });
+        let mut news = vec![0; 2 * before.seats.len()];
+        news[2 * town(&before, village)..][..2].copy_from_slice(&[7, 8]);
+        news[2 * town(&before, city)..][..2].copy_from_slice(&[5, 6]);
+        let moved = after.readdressed(&before, &news);
+        assert_eq!(moved.len(), 2 * after.seats.len());
+        assert_eq!(moved[2 * town(&after, village)..][..2], [7, 8]);
+        assert_eq!(moved[2 * town(&after, city)..][..2], [5, 6]);
         Ok(())
     }
 

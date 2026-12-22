@@ -5,8 +5,8 @@ use bad_econ_core::{
     policy::{Conserved, Daily, Quantity, Reset},
     table,
     table::{
-        ColumnId, ColumnMarker, Extents, Key, KeyCount, Reads, Ref, Table, TableLayout, TableName,
-        Unique,
+        ColumnId, ColumnMarker, Extents, Flags, Key, KeyCount, Reads, Ref, Table, TableLayout,
+        TableName, Unique,
     },
 };
 use bad_econ_domain::{
@@ -95,7 +95,9 @@ pub struct Profile {
     geographic_capacity: u32,
     entrepreneurial_interest: u32,
     expansion_draw: u32,
+    woodland: bool,
     trade_cell: Option<Ref<TradeCell>>,
+    patch: Option<Ref<Ground>>,
     land_cell: Ref<LandCell>,
 }
 
@@ -156,6 +158,12 @@ pub struct Broker {
 }
 
 #[table]
+pub struct Consultation {
+    briefed: bool,
+    visitors: u32,
+}
+
+#[table]
 pub struct Region {
     lower_x: u32,
     lower_y: u32,
@@ -194,6 +202,36 @@ pub struct MarketTerm {
 #[table]
 pub struct Ground {
     town: u32,
+}
+
+#[table]
+pub struct Settlement {
+    seat: Ref<Ground>,
+    residents: u32,
+}
+
+#[table]
+pub struct LocalMarket {
+    unserved: Ticks,
+    seekers: u32,
+    rivals: u32,
+    sellers: u32,
+    asking: Ticks,
+}
+
+#[table]
+pub struct Bulletin {
+    shortage: Indexed<EachGood, Ticks>,
+    shortage_at: Indexed<EachGood, u32>,
+    shortage_seen: Indexed<EachGood, u32>,
+    price: Indexed<EachGood, u32>,
+    seller_at: Indexed<EachGood, u32>,
+    seller_seen: Indexed<EachGood, u32>,
+}
+
+#[table]
+pub struct Dealing {
+    partners: Flags,
 }
 
 #[table]

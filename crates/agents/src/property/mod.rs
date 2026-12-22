@@ -3,6 +3,7 @@ pub mod lettings;
 pub mod premises;
 pub mod rent;
 
+use crate::households::home_production::SpareTime;
 use crate::*;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
@@ -639,6 +640,38 @@ fn building(site: &ActorView) -> bool {
         && site
             .code::<EnterpriseState>()
             .before(EnterpriseState::Liquidating)
+}
+
+#[cube]
+pub fn bring_tools(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    site: &mut ActorRow,
+    owner: &mut ActorRow,
+) {
+    let tools = each_good(good_word(Good::Tools));
+    let owned = owner.inventory(tools);
+    let missing = ticks(machine_shortfall(config, profiles, &site.view()), 0);
+    let wanted = positive(missing, site.inventory(tools));
+    let brought = minimum(wanted, owned);
+    owner.set_inventory(tools, minus(owned, brought));
+    site.add_inventory(tools, brought);
+}
+
+#[cube]
+pub fn build_by_hand(config: &EconomyConfig, site: &mut ActorRow, owner: &mut ActorRow) {
+    let spare = SpareTime::of(&owner.view());
+    let work = minimum(
+        construction_due(&site.view()),
+        ticks(spare.minutes() / config.building_minutes, 0),
+    );
+    let remaining = site.construction_remaining();
+    site.set_construction_remaining(minus(remaining, work));
+    site.add_installed_capital(work);
+    spare.keep(
+        owner,
+        spare.minutes() - work.extract(LOW_WORD) * config.building_minutes,
+    );
 }
 
 #[cube]

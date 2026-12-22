@@ -13,13 +13,13 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     business,
+    service::unfunded_freight,
+    sidelines::{TOOLS_KEPT, WOOD_KEPT},
     stock::{each_good, stock_with_transit},
     tables::{ActorView, BidTray},
 };
 
 const EXPANSION_CASH_FLOOR: u32 = 10_000;
-const EXPANSION_WOOD_UNITS: u32 = 5;
-const HOME_FIRM_TOOL_UNITS: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct ConsumerQuotes {
@@ -225,7 +225,8 @@ impl PurchaseRequest {
                 };
             }
             if !kind.is_household() {
-                order.purchasing_power = positive(order.purchasing_power, actor.cartage_payable());
+                order.purchasing_power =
+                    positive(order.purchasing_power, unfunded_freight(config, actor));
             }
             if comptime!(quotes.purse == PurseRule::Earmarked)
                 && business::merchant(actor)
@@ -306,7 +307,7 @@ impl PurchaseRequest {
             && actor.plan().extract(LOW_WORD) > 0
             && !lt(actor.cash(), ticks(EXPANSION_CASH_FLOOR, 0))
         {
-            let wood = ticks(EXPANSION_WOOD_UNITS, 0);
+            let wood = ticks(WOOD_KEPT, 0);
             wanted = select(search, maximum(wanted, wood), wood);
             search = true;
         }
@@ -315,7 +316,7 @@ impl PurchaseRequest {
             && good == good_word(Good::Tools)
             && comptime!(config.home_production == HomeProduction::Available)
         {
-            let tools = ticks(HOME_FIRM_TOOL_UNITS, 0);
+            let tools = ticks(TOOLS_KEPT, 0);
             let kept = select(search, maximum(wanted, tools), tools);
             let machines = ticks(business::machine_shortfall(config, profiles, actor), 0);
             wanted = plus(kept, machines).record(control);

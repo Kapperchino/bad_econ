@@ -13,6 +13,7 @@ use bad_econ_simulation::{Simulation, Trace};
 
 fn economy() -> Result<Scenario> {
     let mut config = ScenarioFixture::baseline(3, 17, Experiment::Baseline)?
+        .without_home_production()
         .stable_population()
         .retained_profits()
         .fixed_forecasts()
