@@ -29,6 +29,7 @@ pub enum Places<'a> {
     Padded { held: usize },
     After(usize),
     From(&'a CubeTensor),
+    Held(&'a CubeTensor),
     To(&'a CubeTensor),
 }
 
@@ -37,6 +38,7 @@ enum Placing {
     Padded,
     After,
     From,
+    Held,
     To,
 }
 
@@ -92,6 +94,14 @@ impl ColumnCopyInput {
                 target: item,
                 held: true,
             },
+            Placing::Held => {
+                let place = self.places.get(item);
+                RowPair {
+                    source: place - min(place, 1u32),
+                    target: item,
+                    held: place > 0,
+                }
+            }
             Placing::To => RowPair {
                 source: item,
                 target: self.places.get(item),
@@ -142,6 +152,7 @@ impl ColumnCopy<'_> {
             Places::Padded { held } => (Placing::Padded, held, unplaced()),
             Places::After(first) => (Placing::After, first, unplaced()),
             Places::From(rows) => (Placing::From, 0, rows.clone()),
+            Places::Held(rows) => (Placing::Held, 0, rows.clone()),
             Places::To(rows) => (Placing::To, 0, rows.clone()),
         };
         dispatch(
@@ -288,6 +299,7 @@ mod tests {
             (Places::Padded { held: 90 }, 140),
             (Places::After(60), 70),
             (Places::From(&listed), places.len()),
+            (Places::Held(&listed), places.len()),
             (Places::To(&listed), places.len()),
         ];
         cases.into_iter().try_for_each(|(placing, rows)| {
@@ -314,9 +326,14 @@ mod tests {
                     Places::Padded { .. } => [row, row],
                     Places::After(first) => [row, first + row],
                     Places::From(_) => [places[row] as usize, row],
+                    Places::Held(_) => [places[row].saturating_sub(1) as usize, row],
                     Places::To(_) => [row, places[row] as usize],
                 };
-                let padded = matches!(placing, Places::Padded { held } if row >= held);
+                let padded = match placing {
+                    Places::Padded { held } => row >= held,
+                    Places::Held(_) => places[row] == 0,
+                    _ => false,
+                };
                 cells(source, target, pair).into_iter().for_each(|moved| {
                     expected[moved.written] = match (padded, moved.read) {
                         (false, Some(read)) => held[read],

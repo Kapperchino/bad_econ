@@ -14,7 +14,7 @@ use bad_econ_compute::Device;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
     list::{List, Listed},
-    operator::{Holder, Holders, Pool, Precision, Purse, Room, Unspent},
+    operator::{Holder, NumberedList, Numbering, Pairs, Pool, Precision, Purse, Room, Unspent},
     parameters,
     play::Play,
     stream::StreamStore,
@@ -136,13 +136,6 @@ struct Quoting {
 }
 
 #[parameters]
-struct Numbering {
-    #[cube(comptime)]
-    precision: Precision,
-    first_cell: u32,
-}
-
-#[parameters]
 struct Splitting {
     #[cube(comptime)]
     budgeting: Budgeting,
@@ -159,9 +152,7 @@ pub trait Lent {
 }
 
 pub struct Shopping {
-    precision: Precision,
-    shoppers: TableStore,
-    budgets: TableStore,
+    pairs: Pairs<shopper::cell>,
     errands: TableStore,
     quotes: TableStore,
     tiers: Vec<u32>,
@@ -171,8 +162,8 @@ pub struct Shopping {
 impl Lent for Shopping {
     fn tables(&self) -> Vec<TableStore> {
         vec![
-            self.shoppers.clone(),
-            self.budgets.clone(),
+            self.pairs.links().clone(),
+            self.pairs.cells().clone(),
             self.errands.clone(),
             self.quotes.clone(),
         ]
@@ -187,20 +178,9 @@ impl Shopping {
         tiers: Vec<u32>,
         unspent: Unspent,
     ) -> Self {
-        let precision = Precision::of(device, buyers.count);
-        let cells = match precision {
-            Precision::Flagged => buyers.count * tiers.len(),
-            Precision::Exact => 0,
-        };
+        let extents = Extents::default().with(ERRANDS, tiers.len() as u32);
         Self {
-            precision,
-            budgets: budgets(device, cells),
-            shoppers: TableStore::unwritten(
-                device,
-                Arc::new(Shopper::schema()),
-                &Extents::default().with(ERRANDS, tiers.len() as u32),
-                buyers.count,
-            ),
+            pairs: Pairs::new(device, &extents, buyers.count),
             errands: TableStore::filled::<Errand, ErrandMirror, _>(
                 device,
                 tiers.iter().copied(),
@@ -213,44 +193,30 @@ impl Shopping {
     }
 
     pub fn find_customers(&self, booths: &[Booth<'_>]) {
-        let rows = booths.iter().map(|_| self.shoppers.rows);
         let quests = booths
             .iter()
-            .zip(first_cells(rows))
-            .map(|(booth, first_cell)| Quest {
+            .zip(self.pairs.by_row())
+            .map(|(booth, numbering)| Quest {
                 source: price_source(booth.world.config(), booth.parameters.market),
-                day: booth.day().tune(Numbering {
-                    precision: self.precision,
-                    first_cell,
-                }),
+                day: booth.day().tune(numbering),
             })
             .collect::<Vec<_>>();
         Quest::run_all(quests, find_customers);
     }
 
     pub fn customers(device: &Device, shoppings: &[&Self]) -> Result<Vec<Vec<StreamStore>>> {
-        let holders = shoppings
-            .iter()
-            .map(|shopping| Holders {
-                table: &shopping.shoppers,
-                column: shopper::cell::ID,
-            })
-            .collect::<Vec<_>>();
-        Holders::list(device, &holders)
+        let pairs = shoppings.iter().map(|shopping| &shopping.pairs);
+        Pairs::list(device, &pairs.collect::<Vec<_>>())
     }
 
     pub fn with_customers(self, device: &Device, customers: Vec<StreamStore>) -> Purses {
-        let cells = || customers.iter().map(|customers| customers.capacity);
-        let shopping = match self.precision {
-            Precision::Flagged => self,
-            Precision::Exact => Self {
-                budgets: budgets(device, cells().sum()),
-                ..self
-            },
+        let shopping = Self {
+            pairs: self.pairs.fitted(device, &customers),
+            ..self
         };
-        let budgets = &shopping.budgets;
+        let budgets = shopping.pairs.cells();
         Purses {
-            cells: shopping.shoppers.column(shopper::cell::ID),
+            cells: shopping.pairs.links().column(shopper::cell::ID),
             shares: budgets.column(budget::share::ID),
             floors: budgets.column(budget::floor::ID),
             reserves: budgets.column(budget::reserve::ID),
@@ -279,7 +245,7 @@ impl Lent for Purses {
 
 impl Purses {
     pub fn fill(&self, booths: &[Booth<'_>], budgeting: Budgeting) {
-        match self.shopping.precision {
+        match self.shopping.pairs.precision() {
             Precision::Flagged => {}
             Precision::Exact => self.estimate(booths),
         }
@@ -289,23 +255,23 @@ impl Purses {
     }
 
     fn estimate(&self, booths: &[Booth<'_>]) {
-        let cells = self.customers.iter().map(|customers| customers.capacity);
-        let quests = booths
-            .iter()
-            .zip(&self.customers)
-            .zip(first_cells(cells))
-            .filter(|((_, customers), _)| customers.capacity > 0)
-            .map(|((booth, customers), first_cell)| {
-                let day = booth.day().tune(Numbering {
-                    precision: self.shopping.precision,
-                    first_cell,
-                });
-                day.hand_over::<Customers>(customers.clone());
-                Quest {
-                    source: price_source(booth.world.config(), booth.parameters.market),
-                    day,
-                }
-            })
+        let numbered = self.shopping.pairs.by_list(&self.customers);
+        let quests = numbered
+            .map(
+                |NumberedList {
+                     key,
+                     list,
+                     numbering,
+                 }| {
+                    let booth = &booths[key];
+                    let day = booth.day().tune(numbering);
+                    day.hand_over::<Customers>(list.clone());
+                    Quest {
+                        source: price_source(booth.world.config(), booth.parameters.market),
+                        day,
+                    }
+                },
+            )
             .collect::<Vec<_>>();
         Quest::run_all(quests, estimate_costs);
     }
@@ -315,16 +281,16 @@ impl Purses {
     }
 
     pub fn buyers(&self) -> usize {
-        self.shopping.shoppers.rows
+        self.shopping.pairs.links().rows
     }
 
     pub fn pool<'a>(&'a self, room: &'a Room) -> Pool<'a> {
         Pool {
             purse: Purse {
                 cells: &self.cells,
-                stride: self.shopping.shoppers.stride,
-                buyers: self.shopping.shoppers.rows,
-                count: self.shopping.budgets.rows,
+                stride: self.shopping.pairs.links().stride,
+                buyers: self.shopping.pairs.links().rows,
+                count: self.shopping.pairs.cells().rows,
             },
             shares: &self.shares,
             floors: &self.floors,
@@ -335,23 +301,6 @@ impl Purses {
             unspent: self.shopping.unspent,
         }
     }
-}
-
-fn budgets(device: &Device, cells: usize) -> TableStore {
-    TableStore::unwritten(
-        device,
-        Arc::new(Budget::schema()),
-        &Extents::default(),
-        cells.max(1),
-    )
-}
-
-fn first_cells(cells: impl Iterator<Item = usize>) -> impl Iterator<Item = u32> {
-    cells.scan(0, |next, cells| {
-        let first = *next;
-        *next += cells as u32;
-        Some(first)
-    })
 }
 
 struct Quest<'a> {
@@ -516,7 +465,7 @@ fn find_customers(
             comptime!(quoting.source),
         );
         if order.search {
-            let place = Ref::<Budget>::new(numbering.first_cell + row);
+            let place = Ref::<Budget>::new(numbering.first + row);
             cell = Link::<Budget>::some(place);
             match comptime!(numbering.precision) {
                 Precision::Flagged => estimate(
@@ -569,7 +518,7 @@ fn estimate_costs(
             &mut control.words,
             comptime!(quoting.source),
         );
-        let cell = Ref::<Budget>::new(numbering.first_cell + id.row);
+        let cell = Ref::<Budget>::new(numbering.first + id.row);
         estimate(
             &market,
             &shopper,

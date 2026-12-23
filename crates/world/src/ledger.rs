@@ -35,7 +35,12 @@ pub fn ledger_row_words(scenario: &Scenario) -> usize {
 }
 
 pub fn ledger_row_limit(scenario: &Scenario) -> usize {
-    u32::MAX as usize / ledger_row_words(scenario)
+    let [_, firms] = ledger_plots(scenario, scenario.actors(), scenario.actors());
+    let unheld = firms.origin
+        * Firm::schema()
+            .layout(&extents(scenario.layout()))
+            .row_words();
+    (u32::MAX as usize + unheld) / ledger_row_words(scenario)
 }
 
 struct LedgerPlaces {
@@ -133,5 +138,31 @@ impl<'a> LedgerMap<'a> {
         let balances = world.read_store_after::<Actor>(version, map.firms.region().end)?;
         values.append(&decode(&balances));
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bad_econ_domain::{CohortSizes, Economy, Experiment};
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn the_row_limit_fills_the_words_one_store_can_address() -> Result<()> {
+        let one = NonZeroU32::MIN;
+        let sizes = CohortSizes {
+            workers: one,
+            farmers: one,
+        };
+        let scenario =
+            Scenario::for_people(2_000, sizes, Economy::Industrial, 42, Experiment::Baseline)?;
+        let words = |rows: usize| {
+            let plots = ledger_plots(&scenario, scenario.actors(), rows);
+            plots.iter().map(Plot::words).sum::<usize>()
+        };
+        let limit = ledger_row_limit(&scenario);
+        assert!(words(limit) <= u32::MAX as usize);
+        assert!(words(limit + 1) > u32::MAX as usize);
+        Ok(())
     }
 }

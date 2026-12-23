@@ -11,7 +11,7 @@ use crate::{
 use anyhow::{Error, Result};
 use bad_econ_compute::{gpu::device::PendingWord, parallel::group::key_bits};
 use burn_wgpu::CubeTensor;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 
 const ROUNDS_IN_FLIGHT: usize = 2;
 
@@ -236,24 +236,25 @@ impl CompiledPipeline {
                     allocation,
                     device,
                     counts,
-                    world.table(allocation.capacity.table),
+                    &world.column_store(allocation.capacity),
                     store(*input),
                     store(*output),
                 );
                 Ok(())
             }
             PipelineStep::Scatter { input, scatter } => {
+                let table = world.column_store(scatter.column);
                 scatter.run(
                     device,
                     &Posted {
                         counts,
-                        table: world.table(scatter.column.table),
+                        table: &table,
                         stream: store(*input),
                         faults: &world.faults,
                         kinds: &world.fault_kinds,
                     },
                 );
-                world.wrote(&BTreeSet::from([scatter.column]));
+                world.return_column(scatter.column, &table);
                 Ok(())
             }
             PipelineStep::Operate {

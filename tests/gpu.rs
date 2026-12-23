@@ -112,6 +112,33 @@ fn markets_that_count_their_customers_first_end_every_day_alike_on_gpu() -> Resu
 }
 
 #[test]
+fn storing_rare_columns_apart_ends_every_day_alike_on_gpu() -> Result<()> {
+    let one = NonZeroU32::MIN;
+    let sizes = CohortSizes {
+        workers: one,
+        farmers: one,
+    };
+    let scenario =
+        Scenario::for_people(2_000, sizes, Economy::Industrial, 42, Experiment::Baseline)?;
+    let mut plain = support::device(64)?;
+    plain.lodged_rows = usize::MAX;
+    let mut lodging = plain.clone();
+    lodging.lodged_rows = 0;
+    let [mut plain, mut lodging] = [
+        Simulation::new(scenario.clone(), plain)?,
+        Simulation::new(scenario, lodging)?,
+    ];
+    for _ in 0..4 {
+        for _ in 0..8 {
+            plain.advance()?;
+            lodging.advance()?;
+        }
+        assert!(plain.download()? == lodging.download()?);
+    }
+    Ok(())
+}
+
+#[test]
 fn growing_gpu_readbacks_preserve_ranges_and_bound_cached_staging() -> Result<()> {
     let device = support::device(64)?;
     let before = device

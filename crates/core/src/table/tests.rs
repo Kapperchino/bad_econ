@@ -10,7 +10,11 @@ use crate::{
     world::{Plot, Store, TableStore, Version, World},
 };
 use anyhow::Result;
-use bad_econ_compute::{Device, storage::words::ticks, testing::device};
+use bad_econ_compute::{
+    Device,
+    storage::words::{plus, ticks},
+    testing::device,
+};
 use cubecl::prelude::*;
 use std::collections::BTreeSet;
 
@@ -150,11 +154,14 @@ fn name_a_cell(mut person: PersonRow) {
 
 #[system(over = Probe)]
 fn pick_across_stores(probe: ProbeRow, people: Persons) {
-    let person = people.claim(Unique::<Person>::assume(Ref::<Person>::new(0u32)));
+    let row = probe.id().row();
+    let person = people.claim(Unique::<Person>::assume(Ref::<Person>::new(row)));
     let mut picked = probe
         .pick(probe::price::ID, 0u32)
-        .or(probe.index() > 0, &person.pick(person::cash::ID, 0u32));
-    picked.set::<Ticks>(ticks(1u32, 0u32));
+        .or(row % 3 == 1, &person.pick(person::cash::ID, 0u32))
+        .or(row % 3 == 2, &probe.pick(probe::cell::ID, 0u32));
+    let seen = picked.get::<Ticks>();
+    picked.set::<Ticks>(plus(seen, ticks(row + 1, 0u32)).value);
 }
 
 #[system(over = Person)]
@@ -629,16 +636,28 @@ fn a_cell_that_is_picked_but_never_read_still_has_its_place_on_gpu() -> Result<(
 }
 
 #[test]
-fn cells_of_two_stores_are_never_picked_between_on_gpu() -> Result<()> {
+fn a_pick_reaches_cells_of_two_stores_on_gpu() -> Result<()> {
     let device = device(64)?;
     let world = world(&device);
+    let cells = || {
+        let probes = world.read::<Probe>()?;
+        let people = world.read::<Person>()?;
+        let row = |row| [probes.price(row), people.cash(row), probes.cell(row)];
+        anyhow::Ok((0..PROBES.len()).map(row).collect::<Vec<[u64; 3]>>())
+    };
+    let before = cells()?;
     Play::new(&world).run(pick_across_stores);
-    let refused = world.check().map_err(|error| format!("{error:?}"));
-    assert!(
-        refused
-            .as_ref()
-            .is_err_and(|error| error.contains("cannot be picked between")),
-        "{refused:?}"
-    );
+    world.check()?;
+    before
+        .iter()
+        .zip(cells()?)
+        .enumerate()
+        .for_each(|(row, (before, after))| {
+            let expected = std::array::from_fn(|cell| match cell == row % 3 {
+                true => before[cell] + row as u64 + 1,
+                false => before[cell],
+            });
+            assert_eq!(after, expected, "row {row}");
+        });
     Ok(())
 }

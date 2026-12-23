@@ -4,8 +4,8 @@ use crate::{
     system,
     system::{StandIn, StandIns, SystemParam, Unit, name_seed},
     table::{
-        Column, ColumnLoad, ColumnMarker, ColumnSpan, Link, LinksTo, Ref, TableName, amount_at,
-        cell_word, set_amount_at,
+        Column, ColumnLoad, ColumnMarker, ColumnSpan, Link, LinksTo, Ref, SeatingInput, TableName,
+        amount_at, cell_word, set_amount_at,
     },
     world::{Scratch, World},
 };
@@ -260,6 +260,7 @@ struct SettleInput {
     rows: u32,
     first: u32,
     second: u32,
+    seating: ComptimeOption<SeatingInput>,
     #[cube(comptime)]
     span: ColumnSpan,
     #[cube(comptime)]
@@ -315,8 +316,37 @@ impl SettleInput {
         }
     }
 
+    fn given(&self, row: u32) -> bool {
+        match comptime!(self.settling) {
+            Settling::Sum(kind) => {
+                let limbs = comptime!(kind.limbs(self.span.value_words()));
+                let mut given = 0u32;
+                #[unroll]
+                for limb in 0..limbs {
+                    given |= self.gifts.get(row * limbs + limb);
+                }
+                given != 0
+            }
+            Settling::Winner { .. } => self.gifts.get(row) != u32::MAX,
+        }
+    }
+
     fn settle(&mut self, row: u32) {
-        let at = cell_word(self.span, self.base, self.stride, row, 0u32);
+        #[comptime]
+        match self.seating.clone() {
+            ComptimeOption::Some(seating) => {
+                let given = self.given(row);
+                let seat = seating.occupy(row, !given, &mut self.faults);
+                if seat > 0 {
+                    self.settle_at(row, seat);
+                }
+            }
+            ComptimeOption::None => self.settle_at(row, row),
+        }
+    }
+
+    fn settle_at(&mut self, row: u32, lies: u32) {
+        let at = cell_word(self.span, self.base, self.stride, lies, 0u32);
         match comptime!(self.settling) {
             Settling::Sum(kind) => self.add(row, at, kind),
             Settling::Winner { .. } => {
@@ -427,7 +457,7 @@ impl OpenGift {
 
     fn new(world: &World, gift: Gift) -> Self {
         let table = world.table(gift.column.table);
-        let span = table.layout.span(gift.column);
+        let span = world.home(gift.column).layout.span(gift.column);
         let (limbs, empty) = match gift.settling {
             Settling::Sum(kind) => (kind.limbs(span.value_words()) as usize, 0),
             Settling::Winner { .. } => (1, u32::MAX),
@@ -465,7 +495,8 @@ impl OpenGift {
     }
 
     pub fn settle(self, world: &World) {
-        let table = world.table(self.gift.column.table);
+        let table = world.home(self.gift.column);
+        let partition = world.tables.partition(self.gift.column);
         dispatch(
             &world.device,
             settle_gifts,
@@ -479,6 +510,9 @@ impl OpenGift {
                 rows: self.rows as u32,
                 first: self.first,
                 second: self.second,
+                seating: partition.map_or(ComptimeOptionArgs::None, |partition| {
+                    ComptimeOptionArgs::Some(partition.launch())
+                }),
                 span: table.layout.span(self.gift.column),
                 settling: self.gift.settling,
             },

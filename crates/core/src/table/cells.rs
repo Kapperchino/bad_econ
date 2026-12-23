@@ -1,6 +1,7 @@
 use super::{
     Column, ColumnId, ColumnLoad, ColumnSpan, KeyCount, Lattice, LatticeExpand, Link, PartSchema,
-    Ref, Run, SeatingInput, Table, TableLayout, TableName, TableSchema, Unique, Width, cell_word,
+    Ref, Run, SeatingInput, SeatingInputExpand, Table, TableLayout, TableName, TableSchema, Unique,
+    Width, cell_word,
     layout::strip_place,
     part::{HOME_STRIPS, Home},
     span_word,
@@ -630,9 +631,9 @@ impl Cells {
         let cells = self.viewed(column);
         let ground = &cells.ground;
         let span = comptime!(ground.layout.span(column));
-        Pick {
+        let mut spots = Sequence::<Spot>::new();
+        spots.push(Spot {
             words: ground.words.clone(),
-            faults: cells.faults.clone(),
             claims: ground.claims.clone(),
             seating: self.seating(column),
             at: cells.reached(cells.at(column, key), ground.words.len()),
@@ -640,6 +641,11 @@ impl Cells {
             row: self.row,
             held: comptime!(span.words).runtime(),
             mark: comptime!(column_mark(column)).runtime(),
+        });
+        Pick {
+            faults: cells.faults.clone(),
+            spots,
+            spot: 0u32,
             chosen: comptime!(vec![Chosen {
                 holding: cells.holding,
                 storage: ground.storage,
@@ -652,6 +658,14 @@ impl Cells {
 
     pub fn by_index<T: Table>(&self, index: u32) -> Ticks {
         comptime!(self.holding.sees_every(&T::schema()));
+        let index = moved_index(
+            comptime!(StripMove::all(
+                &T::schema(),
+                &self.ground.layout,
+                &self.parted
+            )),
+            index,
+        );
         let home = index / HOME_STRIPS;
         let strip = index % HOME_STRIPS;
         let mut value = zero();
@@ -717,19 +731,6 @@ impl Picked {
 }
 
 impl Chosen {
-    fn together(chosen: Vec<Self>) -> Vec<Self> {
-        let stores = chosen
-            .iter()
-            .filter(|chosen| !chosen.layout.assumes())
-            .map(|chosen| chosen.storage.owner)
-            .collect::<Vec<_>>();
-        assert!(
-            stores.windows(2).all(|pair| pair[0] == pair[1]),
-            "cells of the stores {stores:?} cannot be picked between, as they lie apart"
-        );
-        chosen
-    }
-
     fn reads(&self) {
         let ColumnId { table, name } = self.column;
         self.holding.sees(Access::Read, self.column);
@@ -746,13 +747,32 @@ impl Chosen {
     fn claimed(&self) -> bool {
         self.holding == Holding::Claimed
     }
+
+    fn owners(chosen: &[Self]) -> Vec<&'static str> {
+        chosen.iter().fold(Vec::new(), |mut owners, chosen| {
+            if !owners.contains(&chosen.storage.owner) {
+                owners.push(chosen.storage.owner);
+            }
+            owners
+        })
+    }
+
+    fn lying_at(chosen: &[Self], spot: usize) -> Vec<Self> {
+        let owner = Self::owners(chosen)[spot];
+        let beside = chosen.iter().filter(|chosen| chosen.storage.owner == owner);
+        beside.cloned().collect()
+    }
+
+    fn spot_in(own: &[Self], other: &[Self], spot: usize) -> Option<usize> {
+        let owner = Self::owners(own)[spot];
+        Self::owners(other).iter().position(|other| *other == owner)
+    }
 }
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
-pub struct Pick {
+struct Spot {
     words: Words,
-    faults: Faults,
     claims: ComptimeOption<Claims>,
     seating: ComptimeOption<SeatingInput>,
     at: u32,
@@ -760,16 +780,13 @@ pub struct Pick {
     row: u32,
     held: u32,
     mark: u32,
-    #[cube(comptime)]
-    chosen: Vec<Chosen>,
 }
 
 #[cube]
-impl Pick {
-    pub fn or(&self, chosen: bool, other: &Pick) -> Pick {
-        Pick {
+impl Spot {
+    fn or(&self, chosen: bool, other: &Spot) -> Spot {
+        Spot {
             words: self.words.clone(),
-            faults: self.faults.clone(),
             claims: self.claims.clone(),
             seating: self.seating.clone(),
             at: select(chosen, other.at, self.at),
@@ -777,52 +794,172 @@ impl Pick {
             row: select(chosen, other.row, self.row),
             held: select(chosen, other.held, self.held),
             mark: select(chosen, other.mark, self.mark),
-            chosen: comptime!(Chosen::together(
-                [self.chosen.clone(), other.chosen.clone()].concat()
-            )),
         }
     }
 
-    pub fn get<C: Column>(&self) -> C {
-        comptime!(self.chosen.iter().for_each(Chosen::reads));
-        match comptime!(Picked::of(&self.chosen, C::WORDS)) {
+    fn get<C: Column>(&self, #[comptime] picked: Picked) -> C {
+        match comptime!(picked) {
             Picked::Alike(width) => loaded::<C>(&self.words, self.at, width),
             Picked::Mixed => C::load_held(&self.words, self.at, self.held),
         }
     }
 
-    pub fn set<C: Column>(&mut self, value: C) {
-        comptime!(self.chosen.iter().for_each(Chosen::writes));
+    fn set<C: Column>(
+        &self,
+        faults: &mut Faults,
+        value: C,
+        #[comptime] picked: Picked,
+        #[comptime] claimed: bool,
+    ) {
+        let mut words = self.words.clone();
         let mut at = self.at;
         #[comptime]
         match &self.seating {
             ComptimeOption::Some(seating) => {
-                let seat = seating.occupy(self.row, C::vacant(&value), &mut self.faults);
-                at = select(seat > 0, self.strip + seat * self.held, self.words.len());
+                let seat = seating.occupy(self.row, C::vacant(&value), faults);
+                at = select(seat > 0, self.strip + seat * self.held, words.len());
             }
             ComptimeOption::None => (),
         }
-        if comptime!(self.chosen.iter().any(Chosen::claimed)) {
-            claim(&self.claims, at, &mut self.faults);
+        if comptime!(claimed) {
+            claim(&self.claims, at, faults);
         }
-        match comptime!(Picked::of(&self.chosen, C::WORDS)) {
+        match comptime!(picked) {
             Picked::Alike(width) => {
-                stored::<C>(
-                    &mut self.words,
-                    &mut self.faults,
-                    at,
-                    value,
-                    self.mark,
-                    width,
-                );
+                stored::<C>(&mut words, faults, at, value, self.mark, width);
             }
             Picked::Mixed => {
-                self.faults
-                    .outgrow(self.mark, self.held == 1 && C::outgrown(&value));
-                C::store_held(&mut self.words, at, value, self.held);
+                faults.outgrow(self.mark, self.held == 1 && C::outgrown(&value));
+                C::store_held(&mut words, at, value, self.held);
             }
         }
     }
+}
+
+#[derive(CubeType, Clone)]
+#[expand(derive(Clone))]
+pub struct Pick {
+    faults: Faults,
+    spots: Sequence<Spot>,
+    spot: u32,
+    #[cube(comptime)]
+    chosen: Vec<Chosen>,
+}
+
+#[cube]
+impl Pick {
+    pub fn or(&self, chosen: bool, other: &Pick) -> Pick {
+        let mut spots = Sequence::<Spot>::new();
+        #[unroll]
+        for at in 0..comptime!(Chosen::owners(&self.chosen).len()) {
+            let own = self.spots.index(at);
+            match comptime!(Chosen::spot_in(&self.chosen, &other.chosen, at)) {
+                Some(there) => spots.push(own.or(chosen, other.spots.index(there))),
+                None => spots.push(own.clone()),
+            }
+        }
+        let joined = comptime!([self.chosen.clone(), other.chosen.clone()].concat());
+        let mut spot = self.spot;
+        #[unroll]
+        for at in 0..comptime!(Chosen::owners(&other.chosen).len()) {
+            if comptime!(Chosen::spot_in(&other.chosen, &self.chosen, at).is_none()) {
+                spots.push(other.spots.index(at).clone());
+            }
+            let here = comptime!(
+                Chosen::spot_in(&other.chosen, &joined, at).expect("a joined spot") as u32
+            );
+            spot = select(chosen && other.spot == at as u32, here, spot);
+        }
+        Pick {
+            faults: self.faults.clone(),
+            spots,
+            spot,
+            chosen: joined,
+        }
+    }
+
+    pub fn get<C: Column + CubePrimitive>(&self) -> C {
+        comptime!(self.chosen.iter().for_each(Chosen::reads));
+        let mut value = self.spots.index(0usize).get::<C>(comptime!(Picked::of(
+            &Chosen::lying_at(&self.chosen, 0),
+            C::WORDS
+        )));
+        #[unroll]
+        for at in 1..comptime!(Chosen::owners(&self.chosen).len()) {
+            if self.spot == at as u32 {
+                value = self.spots.index(at).get::<C>(comptime!(Picked::of(
+                    &Chosen::lying_at(&self.chosen, at),
+                    C::WORDS
+                )));
+            }
+        }
+        value
+    }
+
+    pub fn set<C: Column + CubePrimitive>(&mut self, value: C) {
+        comptime!(self.chosen.iter().for_each(Chosen::writes));
+        let claimed = comptime!(self.chosen.iter().any(Chosen::claimed));
+        #[unroll]
+        for at in 0..comptime!(Chosen::owners(&self.chosen).len()) {
+            let picked = comptime!(Picked::of(&Chosen::lying_at(&self.chosen, at), C::WORDS));
+            if comptime!(Chosen::owners(&self.chosen).len() == 1) || self.spot == at as u32 {
+                self.spots
+                    .index(at)
+                    .set::<C>(&mut self.faults, value, picked, claimed);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct StripMove {
+    first: u32,
+    count: u32,
+    to: u32,
+}
+
+impl StripMove {
+    fn all(schema: &TableSchema, table: &TableLayout, parts: &[TableLayout]) -> Vec<Self> {
+        let declared = schema.columns.iter().filter(|_| !table.assumes());
+        declared
+            .map(|column| {
+                let home = Home::of(parts, column.id);
+                let layout = home.layout(table, parts);
+                Self {
+                    first: schema.index(column.id, 0),
+                    count: layout.span(column.id).keys(),
+                    to: home.index(layout.ordinal(column.id, 0)),
+                }
+            })
+            .filter(|strips| strips.first != strips.to)
+            .fold(Vec::<Self>::new(), |mut moves, next| {
+                match moves.last_mut() {
+                    Some(last)
+                        if last.first + last.count == next.first
+                            && last.to + last.count == next.to =>
+                    {
+                        last.count += next.count;
+                    }
+                    _ => moves.push(next),
+                }
+                moves
+            })
+    }
+}
+
+#[cube]
+fn moved_index(#[comptime] moves: Vec<StripMove>, index: u32) -> u32 {
+    let mut moved = index;
+    #[unroll]
+    for at in 0..comptime!(moves.len()) {
+        let strips = comptime!(*moves.get(at).expect("a listed move"));
+        moved = select(
+            index >= comptime!(strips.first) && index < comptime!(strips.first + strips.count),
+            index - comptime!(strips.first) + comptime!(strips.to),
+            moved,
+        );
+    }
+    moved
 }
 
 #[derive(CubeType)]
@@ -858,7 +995,7 @@ impl CellsExpand {
             |mut parts, part| {
                 let part = PartCellsExpand {
                     ground: ground(part.name),
-                    seating: unit.arguments.read::<SeatingInput>(part.seats).clone(),
+                    seating: SeatingInputExpand::of(unit, *part),
                 };
                 parts.__expand_push_method(unit.scope, part);
                 parts

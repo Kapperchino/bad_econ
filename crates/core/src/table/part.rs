@@ -1,7 +1,8 @@
-use super::{ColumnId, TableLayout};
+use super::{ColumnId, PartSchema, TableLayout};
 use crate::{
     fault::{Fault, FaultId, Faults},
     gift::AtomicWords,
+    system::Unit,
 };
 use cubecl::prelude::*;
 
@@ -15,6 +16,13 @@ pub(super) const HOME_STRIPS: u32 = 1 << 24;
 #[expand(derive(Clone))]
 pub struct SeatingInput {
     pub seats: AtomicWords,
+    pub terms: SeatingTerms,
+}
+
+#[derive(CubeType, CubeLaunch, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
+pub struct SeatingTerms {
+    pub base: u32,
     pub count: u32,
     pub room: u32,
     pub first: u32,
@@ -24,27 +32,39 @@ pub struct SeatingInput {
 #[cube]
 impl SeatingInput {
     pub fn seat(&self, row: u32) -> u32 {
-        let mut seat = select(row < self.rows, self.room + row - self.first, 0u32);
-        if row < self.first {
-            seat = self.seats[row as usize].load();
+        let terms = self.terms;
+        let mut seat = select(row < terms.rows, terms.room + row - terms.first, 0u32);
+        if row < terms.first {
+            seat = self.seats[(terms.base + row) as usize].load();
         }
         seat
     }
 
     pub fn occupy(&self, row: u32, vacant: bool, faults: &mut Faults) -> u32 {
+        let terms = self.terms;
         let mut seat = self.seat(row);
-        if seat == 0u32 && row < self.first && !vacant {
-            let free = self.seats[self.count as usize].fetch_add(1u32);
-            if free < self.room {
-                let held = self.seats[row as usize].compare_exchange_weak(0u32, free);
+        if seat == 0u32 && row < terms.first && !vacant {
+            let free = self.seats[terms.count as usize].fetch_add(1u32);
+            if free < terms.room {
+                let held =
+                    self.seats[(terms.base + row) as usize].compare_exchange_weak(0u32, free);
                 seat = select(held == 0u32, free, held);
             }
             faults.raise(
                 comptime!(FaultId::of::<SeatsExhausted>()),
-                free >= self.room,
+                free >= terms.room,
             );
         }
         seat
+    }
+}
+
+impl SeatingInputExpand {
+    pub(crate) fn of(unit: &Unit<'_>, part: PartSchema) -> Self {
+        Self {
+            seats: unit.arguments.read::<AtomicWords>(part.store).clone(),
+            terms: *unit.arguments.read::<SeatingTerms>(part.seats),
+        }
     }
 }
 

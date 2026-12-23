@@ -1,7 +1,10 @@
 use super::TableStore;
 use crate::{
     system::{ConfigId, StandIn, StandIns, SystemParam, Unit},
-    table::{ColumnId, ColumnMarker, SeatingInput, TableLayout, cell_word},
+    table::{
+        ColumnId, ColumnMarker, PartSchema, SeatingInput, SeatingInputExpand, TableLayout,
+        cell_word,
+    },
 };
 use bad_econ_compute::{
     gpu::snapshot::SNAPSHOT_BLOCK_WORDS,
@@ -38,7 +41,7 @@ pub struct FootprintInput {
     #[cube(comptime)]
     following: Following,
     #[cube(comptime)]
-    pub seats: Option<&'static str>,
+    pub seats: Option<PartSchema>,
 }
 
 struct Marks {
@@ -47,7 +50,7 @@ struct Marks {
     stride: usize,
     layout: TableLayout,
     region: Range<usize>,
-    seats: Option<&'static str>,
+    seats: Option<PartSchema>,
 }
 
 #[derive(Clone, Default)]
@@ -83,7 +86,7 @@ impl Trail {
         table: &TableStore,
         columns: &[ColumnId],
         blocks: CubeTensor,
-        seats: Option<&'static str>,
+        seats: Option<PartSchema>,
     ) {
         let layout = table.layout.retain(|column| columns.contains(&column));
         *self.marks() = Some(Marks {
@@ -185,9 +188,7 @@ impl<R: Region> SystemParam for Footprint<R> {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         let input = unit.arguments.read::<FootprintInput>(type_name::<R>());
         let seating = match input.seats {
-            Some(seats) => {
-                ComptimeOptionExpand::Some(unit.arguments.read::<SeatingInput>(seats).clone())
-            }
+            Some(part) => ComptimeOptionExpand::Some(SeatingInputExpand::of(unit, part)),
             None => ComptimeOptionExpand::None,
         };
         FootprintExpand {

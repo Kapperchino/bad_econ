@@ -13,6 +13,7 @@ mod join;
 mod ladder;
 mod mask;
 mod order;
+mod pairs;
 mod pool;
 mod prefix;
 mod revise;
@@ -39,6 +40,7 @@ pub use ladder::{
 };
 pub use mask::RowMask;
 pub use order::{Compaction, OrderKey, Ordering, compact, sort, sort_whole};
+pub use pairs::{NumberedList, Numbering, NumberingLaunch, Pairs};
 pub use pool::{Pool, Purse, Unspent};
 pub use prefix::{prefix_words, tick_prefix, tick_prefix_at};
 pub use revise::{RowChanges, RowRevision};

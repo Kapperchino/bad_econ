@@ -12,6 +12,7 @@ use bad_econ_compute::system::{AccessScope, Overlap, Settling, Standings, TallyU
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
+    ops::Range,
 };
 
 const STAGE_BINDINGS: usize = 24;
@@ -47,6 +48,13 @@ impl CompiledPass {
             systems: placed.into_iter().map(|placed| placed.instance).collect(),
             configs,
         }
+    }
+
+    fn needed(&self, systems: &[SystemInstance]) -> impl Iterator<Item = ConfigId> {
+        let sources = systems.iter().flat_map(|system| system.spec.sources());
+        let sources = sources.collect::<BTreeSet<_>>();
+        let configs = self.configs.iter().copied();
+        configs.filter(move |config| sources.contains(config))
     }
 }
 
@@ -88,21 +96,20 @@ fn crosses(writer: &StageAccess, other: &StageAccess) -> bool {
     })
 }
 
-fn resources<C>(stages: &[usize], graph: &Graph<'_, C>) -> usize {
+fn resources(stages: &[&StageAccess]) -> usize {
     stages
         .iter()
-        .flat_map(|&stage| &graph.access(stage).resources)
+        .flat_map(|access| &access.resources)
         .map(|touch| (touch.id, touch.bindings))
         .collect::<BTreeMap<_, _>>()
         .into_values()
         .sum()
 }
 
-fn tables<C>(stages: &[usize], graph: &Graph<'_, C>, world: &World) -> usize {
+fn tables(stages: &[&StageAccess], world: &World) -> usize {
     stages
         .iter()
-        .flat_map(|&stage| {
-            let access = graph.access(stage);
+        .flat_map(|access| {
             let touched = access.reads.iter().chain(&access.writes);
             touched
                 .flat_map(|touch| world.bound_for(touch.column))
@@ -112,12 +119,36 @@ fn tables<C>(stages: &[usize], graph: &Graph<'_, C>, world: &World) -> usize {
         .len()
 }
 
-fn indexes<C>(stages: &[usize], graph: &Graph<'_, C>) -> usize {
+fn indexes(stages: &[&StageAccess]) -> usize {
     let indexes = stages
         .iter()
-        .flat_map(|&stage| &graph.access(stage).indexes)
+        .flat_map(|access| &access.indexes)
         .collect::<BTreeSet<_>>();
     INDEX_BINDINGS * indexes.len()
+}
+
+fn bound_together(stages: &[&StageAccess], world: &World) -> bool {
+    tables(stages, world) + indexes(stages) + resources(stages) <= STAGE_BINDINGS
+}
+
+fn packed(systems: usize, fits: impl Fn(Range<usize>) -> bool) -> Vec<Range<usize>> {
+    (0..systems).fold(Vec::<Range<usize>>::new(), |mut loads, at| {
+        match loads.last_mut().filter(|load| fits(load.start..at + 1)) {
+            Some(load) => load.end = at + 1,
+            None => loads.push(at..at + 1),
+        }
+        loads
+    })
+}
+
+fn loads(systems: &[SystemInstance], world: &World) -> Vec<Range<usize>> {
+    let accesses = systems
+        .iter()
+        .map(|system| StageAccess::of([system.spec.as_ref()]))
+        .collect::<Vec<_>>();
+    packed(systems.len(), |load| {
+        bound_together(&accesses[load].iter().collect::<Vec<_>>(), world)
+    })
 }
 
 fn depends(edges: &[Edge], from: &[usize], to: usize) -> bool {
@@ -150,10 +181,11 @@ fn joins<C>(
             && access.contends(other) == Overlap::Compatible
             && access.overlaps_unlisted(other) == Overlap::Compatible
     });
-    let bindings = group.iter().copied().chain([stage]).collect::<Vec<_>>();
-    let bound =
-        tables(&bindings, graph, world) + indexes(&bindings, graph) + resources(&bindings, graph);
-    same_extent && same_gate && independent && bound <= STAGE_BINDINGS
+    let members = group.iter().chain([&stage]);
+    let members = members
+        .map(|&member| graph.access(member))
+        .collect::<Vec<_>>();
+    same_extent && same_gate && independent && bound_together(&members, world)
 }
 
 fn fuse<C>(
@@ -484,18 +516,22 @@ impl<C: Driver> CompiledSchedule<C> {
                     .zip(declared)
                     .try_for_each(|(pass, declared)| {
                         self.current(pass, context.world())?;
-                        let configs = pass
-                            .configs
-                            .iter()
-                            .map(|config| self.configs[config](context))
-                            .collect::<Result<_>>()?;
-                        context.world().launch_stage(StageLaunch {
-                            systems: &pass.systems,
-                            configs,
-                            tiling: declared.tiling(context),
-                            totals: &totals,
-                        });
-                        Ok(())
+                        let world = context.world();
+                        let loads = world.loads(&pass.systems, || loads(&pass.systems, world));
+                        loads.iter().try_for_each(|load| {
+                            let systems = &pass.systems[load.clone()];
+                            let configs = pass
+                                .needed(systems)
+                                .map(|config| self.configs[&config](context))
+                                .collect::<Result<_>>()?;
+                            context.world().launch_stage(StageLaunch {
+                                systems,
+                                configs,
+                                tiling: declared.tiling(context),
+                                totals: &totals,
+                            });
+                            Ok(())
+                        })
                     })
             }
             CompiledStep::Stage(stage) => match &self.stages[*stage].node {
@@ -533,5 +569,18 @@ impl<C: Driver> CompiledSchedule<C> {
                 text
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn systems_that_outgrow_one_launch_run_in_the_same_order_over_several() {
+        let bindings = [9, 9, 9, 30, 2, 2, 20, 1];
+        let fits = |load: Range<usize>| bindings[load].iter().sum::<usize>() <= STAGE_BINDINGS;
+        assert_eq!(packed(bindings.len(), fits), [0..2, 2..3, 3..4, 4..7, 7..8]);
+        assert!(packed(0, |_| false).is_empty());
     }
 }

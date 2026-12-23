@@ -25,6 +25,7 @@ impl PartSetting {
         let name = self.label(table);
         let seats = format!("{name} seats");
         let taken = format!("{name} taken");
+        let store = format!("{table} seats");
         let standing = self.standing.as_ref().map_or_else(
             || quote!(None),
             |standing| quote!(Some(<#standing as ::bad_econ_core::table::TableName>::NAME)),
@@ -32,6 +33,7 @@ impl PartSetting {
         quote! {
             ::bad_econ_core::table::PartSchema {
                 name: #name,
+                store: #store,
                 seats: #seats,
                 taken: #taken,
                 standing: #standing,

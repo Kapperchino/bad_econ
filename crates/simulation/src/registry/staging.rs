@@ -26,7 +26,7 @@ pub(super) fn living_rows(
     {
         true => RowMask::holding(
             &source.world.device,
-            source.actors(),
+            &source.world.column_store(actor::living_members::ID),
             actor::living_members::ID,
         ),
         false => Ok(RowMask::default()),

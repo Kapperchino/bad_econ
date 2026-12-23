@@ -8,6 +8,7 @@ mod growth;
 mod identity;
 mod launch;
 mod lifecycle;
+mod lodging;
 mod partition;
 mod past;
 mod profile;

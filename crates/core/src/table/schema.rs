@@ -66,6 +66,7 @@ pub struct RelationSchema {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PartSchema {
     pub name: &'static str,
+    pub store: &'static str,
     pub seats: &'static str,
     pub taken: &'static str,
     pub standing: Option<&'static str>,

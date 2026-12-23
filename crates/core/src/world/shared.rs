@@ -88,6 +88,10 @@ impl From<&TableStore> for Plot {
 }
 
 fn allocated(device: &Device, words: usize) -> CubeTensor {
+    assert!(
+        u32::try_from(words).is_ok(),
+        "{words} words lie past what one store can address"
+    );
     device.state_buffer(words.max(1).next_multiple_of(SNAPSHOT_LINE_WORDS as usize))
 }
 

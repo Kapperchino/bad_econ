@@ -28,6 +28,7 @@ use bad_econ_compute::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
     sync::{Arc, Mutex},
 };
 
@@ -64,6 +65,7 @@ struct Standing {
 #[derive(Default)]
 pub(super) struct LaunchPlans {
     plans: Memo<PlanKey, LaunchPlan>,
+    loads: Memo<PlanKey, Vec<Range<usize>>>,
     written: Memo<BTreeSet<ColumnId>, BTreeSet<ColumnId>>,
     standings: Mutex<BTreeMap<ConfigId, Standing>>,
     claims: ClaimMarks,
@@ -492,11 +494,24 @@ impl World {
         }
     }
 
-    fn admitted(&self, casts: &[Cast]) -> Arc<LaunchPlan> {
-        let key = PlanKey {
-            kinds: casts.iter().map(|cast| cast.key).collect(),
+    fn plan_key(&self, kinds: impl Iterator<Item = SpecKey>) -> PlanKey {
+        PlanKey {
+            kinds: kinds.collect(),
             tables: self.tables.digest(),
-        };
+        }
+    }
+
+    pub(crate) fn loads(
+        &self,
+        systems: &[SystemInstance],
+        loads: impl FnOnce() -> Vec<Range<usize>>,
+    ) -> Arc<Vec<Range<usize>>> {
+        let key = self.plan_key(systems.iter().map(|system| system.cast().key));
+        self.plans.loads.get(key, loads)
+    }
+
+    fn admitted(&self, casts: &[Cast]) -> Arc<LaunchPlan> {
+        let key = self.plan_key(casts.iter().map(|cast| cast.key));
         self.plans.plans.get(key, || self.plan(casts))
     }
 
@@ -566,7 +581,7 @@ impl World {
                 .tables
                 .partitions(planned.name)
                 .filter(|partition| planned.parts.contains(&partition.part))
-                .map(|partition| partition.argument());
+                .flat_map(|partition| partition.arguments());
             words
                 .into_iter()
                 .chain([table.argument(planned.layout.clone(), planned.parts.clone())])

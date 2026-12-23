@@ -49,7 +49,7 @@ impl Tables {
         })
     }
 
-    pub(super) fn partition(&self, column: ColumnId) -> Option<Partition> {
+    pub(crate) fn partition(&self, column: ColumnId) -> Option<Partition> {
         self.partitions(column.table)
             .find(|partition| partition.cells.layout.lists(column))
     }

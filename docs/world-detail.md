@@ -107,7 +107,7 @@ The GPU was shared with other work, so the times are rough. With 100k people the
 
 A market used to hold a budget for every person and every kind of errand, 620 bytes per person with 11 errands. The buffers that share leftover money between rounds had the same shape. In the runs measured, about 14% of those pairs were in use in a typical market round with 11 errands, and never more than 21%. A single errand can take in up to 98% of people, so a fixed share per errand would not work.
 
-- `find_customers` (`crates/markets/src/market/purses.rs`) first marks who shops for what. The marked pairs are counted, and each gets a numbered cell. Budgets and sharing buffers (`Purse` in `crates/core/src/operator/pool.rs`) hold only those cells.
+- `find_customers` (`crates/markets/src/market/purses.rs`) first marks who shops for what. The marked pairs are counted, and each gets a numbered cell. The counting and numbering are part of the engine (`Pairs` in `crates/core/src/operator/pairs.rs`), so any table that links rows to cells by key can use them. Budgets and sharing buffers (`Purse` in `crates/core/src/operator/pool.rs`) hold only those cells.
 - Each person keeps one word per errand with the number of its cell, so finding a cell takes one read.
 - Tables of up to 131,072 rows (`Device::flagged_rows`) still keep room for every pair and are filled in one pass. Counting first needs more launches, which made small worlds 3% to 5% slower.
 - `markets_that_count_their_customers_first_end_every_day_alike_on_gpu` runs the same world both ways and compares the final states.
@@ -118,22 +118,48 @@ A market used to hold a budget for every person and every kind of errand, 620 by
 | Peak of the whole process | 18.4 GB | 14.5 to 15.1 GB |
 | Median seconds per day | 0.81 | 0.79 |
 
+## Done: rare columns stored apart, chosen by the engine
+
+Many columns of the account table are zero for almost everyone. The engine now finds them itself and stores them only for the rows that need them. No table has to declare anything (`crates/core/src/world/lodging.rs`).
+
+- For eight saved days the engine counts on the GPU how many rows use each column. Then it moves the columns that are always or nearly always zero into two smaller stores, one for idle and one for scarce columns. It decides again after 16, 32, 64 days and so on.
+- Each row keeps one word per store with its place there, and gets a place the first time it writes a value other than zero.
+- If a store runs out of places, the day is undone, the store grows and the day runs again. A column that many rows start to use returns to its table and stays there.
+- Tables of up to 131,072 rows (`Device::lodged_rows`) are left alone, because the extra reads made small worlds about 5% slower.
+- `storing_rare_columns_apart_ends_every_day_alike_on_gpu` runs the same world both ways and compares the states. Runs with 100k to 8M people end in the same state as before the change.
+
+| Measured | Before | After |
+|---|---|---|
+| Words per person in the account table, 1M people | 149 | 98 |
+| 8M people, most GPU memory in use | 22.0 GB | 19.9 GB after the move |
+| 7M people, peak of the whole process | 26.1 GB | 23.8 GB |
+| 8M people, peak of the whole process | 27.0 GB | 26.8 GB |
+| 8M people, median seconds per day | 1.87 | 1.84 |
+
+The day of a move is slow, 5 to 26 seconds, because shaders are compiled for the new layout. At 1M people it took 20 seconds the first time and 5 seconds once macOS had the shaders cached.
+
+The hand-written `Business` and `Farming` parts of the account table stay. Without them the engine ends up within about 2 GB of the same memory and the results are the same, but the first week needs the full table: at 8M people the process peaked at 35.5 GB instead of 26.8 GB. They also help worlds too small for the automatic choice, 329 MB instead of 491 MB at 100k people.
+
 ## What limits the population now
 
 One person per account, 20,000 firms, on a 64 GB M5 Pro where the engine may use 27.8 GB:
 
-| People | Start-up | Median seconds per day | GPU memory | Peak of the whole process |
-|---|---|---|---|---|
-| 4M | 12 s | 0.79 | 10.6 to 11.5 GB | 14.5 to 15.1 GB |
-| 5M | 14 s | 1.22 | 13.7 to 15.1 GB | 19.0 GB |
-| 6M | 17 s | 1.55 | 16.0 to 18.2 GB | 22.4 GB |
-| 7M | 20 s | 1.63 | 18.7 to 20.5 GB | 26.1 GB |
-| 8M | 23 s | 1.87 | 20.7 to 22.0 GB | 27.0 GB |
+| People | Start-up | Median seconds per day | Most GPU memory, first week | Most GPU memory, after the move | Peak of the whole process |
+|---|---|---|---|---|---|
+| 4M | 12 s | 0.91 | 11.3 GB | 10.4 GB | 13.4 GB |
+| 5M | 15 s | 1.24 | 14.3 GB | 13.8 GB | 18.1 GB |
+| 6M | 17 s | 1.37 | 16.6 GB | 16.4 GB | 20.5 GB |
+| 7M | 20 s | 1.63 | 19.5 GB | 17.3 GB | 23.8 GB |
+| 8M | 23 s | 1.84 | 22.0 GB | 19.9 GB | 26.8 GB |
+| 9M | 25 s | 2.07 | 24.3 GB | 21.1 GB | 28.5 GB |
+| 10M | 27 s | 2.22 | 26.8 GB | 24.2 GB | 30.8 GB |
+| 11M | 31 s | 2.66 | 19.4 GB | 25.9 GB | 34.1 GB |
 
-These are runs of 8 to 14 days after one warm-up day, on a GPU shared with other work. After 15 days, 8M people end in the same state with 64 and with 256 threads per group.
+These are runs of 8 to 14 days after one warm-up day, on a GPU shared with other work. The move is the day the engine stores rare columns apart, described above. After 15 days, 8M people end in the same state with 64 and with 256 threads per group.
 
-- The account table can hold about 8.2M rows with 32-bit addresses, so 8M is the practical limit until that changes.
-- At 8M the two largest buffers traced are the accounts and the copy kept to undo a failed day, 4.9 GB each.
+- Memory is the limit. The ledger, which has the longest rows, reaches the end of its 32-bit addresses at about 28M rows. An earlier check refused more than about 8.2M rows by mistake.
+- 11M is the largest size tried. Its memory in use swings between days, and there is little room left above it.
+- At 8M, before the move, the two largest buffers traced are the accounts and the copy kept to undo a failed day, 4.9 GB each.
 - A generated scenario has at most 20,000 firms.
 
 ## Tried: skip rounds with nothing to do
@@ -170,7 +196,3 @@ Giving a region fewer, larger firms instead does not work. With 100k people, emp
 | One opening price per good | `crates/world/src/tables.rs:174` | One per region |
 
 An AI nation can change its laws through the same call the player uses, `World::enact`.
-
-## Known limits
-
-- Columns that a rule chooses between with `pick` must stay in the same table, so six rarely used columns are still in the main row.

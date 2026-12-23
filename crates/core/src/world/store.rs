@@ -4,6 +4,8 @@ use super::{
     growth::Capacities,
     launch::LaunchPlans,
     lifecycle::LifecycleStage,
+    lodging::Lodgekeeper,
+    partition::SeatUse,
     reading::{Request, assembled},
     strips::{Strip, Window},
     written::Written,
@@ -184,6 +186,15 @@ impl TableStore {
             0,
             rows,
         )
+    }
+
+    pub(super) fn gathering(device: &Device, held: &Self, column: ColumnId, rows: usize) -> Self {
+        let shape = TableShape {
+            schema: held.schema.clone(),
+            layout: held.layout.retain(|listed| listed == column).packed(),
+        };
+        let words = shape.layout.row_words() * rows;
+        Self::within(&shape, device.empty(words.max(1)), held.storage, 0, rows)
     }
 
     pub fn vacant<T: Table>(device: &Device) -> Self {
@@ -418,6 +429,8 @@ pub struct World {
     pub(super) archive: Archive,
     pub(super) identities: BTreeMap<&'static str, u64>,
     pub(super) called: BTreeMap<&'static str, usize>,
+    pub(super) lodgekeeper: Lodgekeeper,
+    pub(super) seat_use: BTreeMap<&'static str, SeatUse>,
 }
 
 pub(super) enum SurveyStore {
@@ -678,6 +691,8 @@ impl World {
             archive: Archive::default(),
             identities: BTreeMap::new(),
             called: BTreeMap::new(),
+            lodgekeeper: Lodgekeeper::default(),
+            seat_use: BTreeMap::new(),
         }
     }
 
@@ -737,10 +752,10 @@ impl World {
     }
 
     pub(super) fn survey(&self, survey: Survey) -> Arc<SurveyStore> {
-        let table = self.table(survey.column.table);
-        table
-            .derived
-            .survey(survey, || SurveyStore::take(&self.device, table, survey))
+        self.table(survey.column.table).derived.survey(survey, || {
+            let table = self.column_store(survey.column);
+            SurveyStore::take(&self.device, &table, survey)
+        })
     }
 
     pub fn supply<P: LaunchArg>(
@@ -781,7 +796,7 @@ impl World {
             &self.device,
             self.region::<R>(),
             R::COLUMNS,
-            partition.map(|partition| partition.part.seats),
+            partition.map(|partition| partition.part),
         );
     }
 
@@ -1076,18 +1091,23 @@ impl World {
     pub fn save(&mut self) -> Result<()> {
         if self.kept().next().is_some() {
             self.called.clear();
+            self.lodge_rare_columns()?;
             self.tidy()?;
             self.stamp_unidentified();
-            let boundary = Boundary {
-                tables: self.tables.clone(),
-                policies: self.policies.clone(),
-                identities: self.identities.clone(),
-                moment: self.moment,
-                supplies: self.supplies.clone(),
-            };
-            self.archive.save(&self.device, boundary, &self.written);
+            self.keep_boundary();
         }
         Ok(())
+    }
+
+    fn keep_boundary(&mut self) {
+        let boundary = Boundary {
+            tables: self.tables.clone(),
+            policies: self.policies.clone(),
+            identities: self.identities.clone(),
+            moment: self.moment,
+            supplies: self.supplies.clone(),
+        };
+        self.archive.save(&self.device, boundary, &self.written);
     }
 
     pub fn hold_whole(&mut self, columns: &BTreeSet<ColumnId>) {
@@ -1126,9 +1146,11 @@ impl World {
     }
 
     pub fn shortfall(&self) -> Result<Shortfall> {
+        let called = self.overrun()?;
         Ok(Shortfall {
-            called: self.overrun()?,
+            crowded: self.crowded(&called)?,
             outgrown: self.outgrown()?,
+            called,
         })
     }
 
@@ -1147,13 +1169,31 @@ impl World {
         }
         self.clear_faults();
         self.forget_derived();
-        let Shortfall { called, outgrown } = self.restorable(shortfall);
+        let Shortfall {
+            called,
+            outgrown,
+            crowded,
+        } = self.restorable(shortfall);
         let rewound = match (called.is_empty(), outgrown.is_empty()) {
             (true, true) => Rewound::Alike,
             _ => Rewound::Roomier,
         };
+        let emptied = crowded
+            .iter()
+            .filter_map(|&column| self.tables.partition(column))
+            .map(|partition| partition.part.name)
+            .collect::<BTreeSet<_>>();
+        let called = called
+            .into_iter()
+            .filter(|(part, _)| !emptied.contains(part))
+            .collect();
+        self.unlodge(crowded)?;
         self.hold_whole(&self.extents.whole().union(&outgrown).copied().collect());
         self.widen(called)?;
+        match self.archive.holds_a_day() {
+            true => (),
+            false => self.keep_boundary(),
+        }
         Ok(rewound)
     }
 
@@ -1170,6 +1210,11 @@ impl World {
                 .collect(),
             outgrown: shortfall
                 .outgrown
+                .into_iter()
+                .filter(|column| restorable(column.table))
+                .collect(),
+            crowded: shortfall
+                .crowded
                 .into_iter()
                 .filter(|column| restorable(column.table))
                 .collect(),

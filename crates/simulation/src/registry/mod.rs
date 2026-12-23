@@ -13,7 +13,6 @@ use bad_econ_compute::Device;
 use bad_econ_core::{
     operator::{RowChanges, RowRevision},
     stream::StreamStore,
-    table::TableName,
     world::TableStore,
 };
 use bad_econ_domain::{
@@ -23,10 +22,7 @@ use bad_econ_domain::{
 pub(crate) use bad_econ_economy::registry::{records, request};
 use bad_econ_economy::world::World;
 use bad_econ_enterprise::{HouseholdIndex, companies, management, ownership};
-use bad_econ_world::{
-    profiles::ProfileSource,
-    tables::{Actor, ProfileMirror},
-};
+use bad_econ_world::{profiles::ProfileSource, tables::ProfileMirror};
 use growth::joined;
 use records::{PendingRecord, Petitions};
 use request::{Request, RequestKind};
@@ -46,10 +42,6 @@ impl<'a> RegistrySource<'a> {
             world,
             metadata: &world.metadata,
         }
-    }
-
-    fn actors(&self) -> &'a TableStore {
-        self.world.table(Actor::NAME)
     }
 
     fn profiles<'b>(&self, actors: &'b ActorRows) -> ProfileSource<'b>

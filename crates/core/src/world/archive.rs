@@ -4,7 +4,11 @@ use super::{
     store::Supplies,
     written::{Written, WrittenColumns},
 };
-use crate::{policy::PolicyPlan, system::Moment, table::ColumnId};
+use crate::{
+    policy::PolicyPlan,
+    system::Moment,
+    table::{ColumnId, PartSchema},
+};
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
@@ -99,6 +103,11 @@ impl Archive {
         self.kept.entry(owner).or_default();
     }
 
+    pub fn vacate(&mut self, owner: &'static str) {
+        self.kept.insert(owner, None);
+        self.boundary = None;
+    }
+
     pub fn keeps(&self, table: &TableStore) -> bool {
         self.kept.contains_key(table.storage.owner)
     }
@@ -134,7 +143,7 @@ impl Archive {
         device: &Device,
         table: &TableStore,
         columns: &[ColumnId],
-        seats: Option<&'static str>,
+        seats: Option<PartSchema>,
     ) {
         let owner = table.storage.owner;
         let marks = self

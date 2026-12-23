@@ -30,6 +30,7 @@ const STATE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READBACK_WORDS: usize = 4 * 1024 * 1024;
 const DIRECT_READBACK_WORDS: usize = 1024;
 const FLAGGED_ROWS: usize = 1 << 17;
+const LODGED_ROWS: usize = 1 << 17;
 
 type PendingBytes = std::result::Result<Vec<burn::tensor::Bytes>, cubecl::server::ServerError>;
 
@@ -95,6 +96,7 @@ pub struct Device {
     pub meter: LaunchMeter,
     pub sightings: Sightings,
     pub flagged_rows: usize,
+    pub lodged_rows: usize,
     pub(crate) launchers: Launchers,
     pub(super) shelf: Shelf,
     blank: Arc<OnceLock<CubeTensor>>,
@@ -313,6 +315,7 @@ impl Device {
             meter: LaunchMeter::default(),
             sightings: Sightings::default(),
             flagged_rows: FLAGGED_ROWS,
+            lodged_rows: LODGED_ROWS,
             launchers: Launchers::default(),
             shelf: Shelf::default(),
             blank: Arc::default(),
@@ -517,13 +520,13 @@ impl Device {
         if usage.reserved_bytes.saturating_add(additional_bytes) <= self.memory_budget.bytes() {
             Ok(usage)
         } else {
-            self.sync()?;
             self.release_memory()?;
             Ok(self.memory_usage())
         }
     }
 
     pub fn release_memory(&self) -> Result<()> {
+        self.sync()?;
         self.shelf.clear();
         self.client.memory_cleanup()?;
         Ok(())
