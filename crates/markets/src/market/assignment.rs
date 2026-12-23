@@ -1,7 +1,7 @@
 use super::{
     eligibility::{Stock, discoverable},
     handling,
-    purses::{Budget, BudgetView, Budgets, Customers, Errand, Purses, opening_budget},
+    purses::{Budgets, Customers, Purses, Shoppers, cell_of},
     stall::{Booth, Pitch, Seller, Stall, whole},
 };
 use crate::market::eligibility::{Marketplace, Trader};
@@ -12,14 +12,13 @@ use bad_econ_core::table::Reading;
 use bad_econ_core::{
     list::{List, Listed, Listing},
     operator::{
-        Bazaar, Claimed, Cleared, Fare, Holders, LOT_BITS, Ladder, Level, Places, PriceOrder, Room,
+        Bazaar, Claimed, Cleared, Fare, LOT_BITS, Ladder, Level, Places, PriceOrder, Room,
         RoomView, Sharing, Stand, Supply, TradeBook, Want, Welcome,
     },
     play::Play,
     stream::StreamStore,
     system,
     system::{Config, ResMut, RowId},
-    table::At,
 };
 use bad_econ_domain::{Economy, Market, codes::word_codes, enterprise::EnterpriseModel};
 use bad_econ_world::{
@@ -415,14 +414,13 @@ impl Assignment {
         let device = &world.device;
         let config = world.config();
         let days = joints.iter().map(Joint::days).collect::<Vec<_>>();
-        let purses = joints.iter().map(|joint| joint.purses.customers());
-        let customers = Holders::list(device, &purses.collect::<Vec<_>>())?;
-        days.iter()
-            .flatten()
-            .zip(customers.into_iter().flatten())
-            .for_each(|(day, customers)| {
-                day.hand_over::<Customers>(customers);
-            });
+        joints.iter().zip(&days).for_each(|(joint, days)| {
+            days.iter()
+                .zip(joint.purses.customers())
+                .for_each(|(day, customers)| {
+                    day.hand_over::<Customers>(customers.clone());
+                });
+        });
         Play::together(days.iter().flatten())
             .run(list_buyers)
             .run(list_shops);
@@ -515,6 +513,7 @@ fn home(
 fn list_buyers(
     id: RowId,
     customers: Listed<Customers>,
+    shoppers: Shoppers,
     budgets: Budgets,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
@@ -527,10 +526,10 @@ fn list_buyers(
     terms: Config<EconomyParameters>,
     mut wants: Listing<Wants>,
 ) {
-    if customers.holds(id.row) {
+    if customers.holds(id.row) && funded(&stall, &shoppers, &budgets, &customers, id.row) {
         let row = customers.at(id.row).row;
-        let budget = budgets.at(Ref::<Budget>::new(row));
         let buyer = stall.first_buyer + row;
+        let budget = budgets.at(cell_of(&stall, &shoppers, buyer).target());
         let shopper = Trader::at(&actors, &firms, buyer);
         let buying = BuyerTerms::new(
             &config,
@@ -553,15 +552,23 @@ fn list_buyers(
             rate: buying.rate,
             x: place.x,
             y: place.y,
-            amount: ordered(&stall, &budget),
-            budget: opening_budget(&stall, &budget),
+            amount: ticks(whole(budget.wanted()), 0),
+            budget: budget.opening(),
         });
     }
 }
 
 #[cube]
-pub(super) fn ordered(stall: &Stall, budget: &BudgetView) -> Ticks {
-    ticks(whole(budget.wanted(At::<Errand>::new(stall.errand))), 0)
+fn funded(
+    stall: &Stall,
+    shoppers: &Shoppers,
+    budgets: &Budgets,
+    customers: &Listed<Customers>,
+    at: u32,
+) -> bool {
+    let buyer = stall.first_buyer + customers.at(at).row;
+    let cell = cell_of(stall, shoppers, buyer);
+    !equal(budgets.at(cell.target()).power(), zero())
 }
 
 #[derive(CubeType)]

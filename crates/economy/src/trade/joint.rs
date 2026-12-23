@@ -8,7 +8,7 @@ use crate::{
         manifest::{Shipped, consign_deals, manifest},
         posting::{Deals, SupplierMemory, Trades, strike_deals},
         producer_bids::{self, BidMarket},
-        purses::{Budgeting, BuyerRows, PurseRule, Purses},
+        purses::{Budgeting, BuyerRows, Lent, PurseRule, Purses, Shopping},
         stall::{Booth, Stall},
         unmet::Shortfall,
     },
@@ -41,11 +41,11 @@ pub(super) struct Party {
     markets: Vec<Market>,
 }
 
-struct Stalls {
+struct Stalls<P> {
     stalls: Vec<Stall>,
     opening: Vec<EconomyParameters>,
     closing: Vec<EconomyParameters>,
-    purses: Purses,
+    purses: P,
     room: Room,
 }
 
@@ -54,7 +54,7 @@ struct Sale {
     strangers: Option<StreamStore>,
 }
 
-impl Stalls {
+impl<P: Lent> Stalls<P> {
     fn booths<'w>(
         &self,
         markets: &'w Markets<'_>,
@@ -67,6 +67,28 @@ impl Stalls {
                 Booth::open(markets.world, &self.purses, stall, parameters)
             })
             .collect()
+    }
+}
+
+impl Stalls<Shopping> {
+    fn fund(
+        self,
+        markets: &Markets<'_>,
+        customers: Vec<StreamStore>,
+        budgeting: Budgeting,
+    ) -> Stalls<Purses> {
+        let device = &markets.world.device;
+        let stalls = Stalls {
+            stalls: self.stalls,
+            opening: self.opening,
+            closing: self.closing,
+            purses: self.purses.with_customers(device, customers),
+            room: self.room,
+        };
+        stalls
+            .purses
+            .fill(&stalls.booths(markets, &stalls.opening), budgeting);
+        stalls
     }
 }
 
@@ -148,10 +170,18 @@ impl Party {
     }
 
     pub(super) fn clear_all(parties: &[Self], markets: &mut Markets<'_>) -> Result<()> {
-        let stalls = parties
+        let opened = parties
             .iter()
             .map(|party| party.open(markets))
             .collect::<Result<Vec<_>>>()?;
+        let shoppings = opened.iter().map(|stalls| &stalls.purses);
+        let customers = Shopping::customers(&markets.world.device, &shoppings.collect::<Vec<_>>())?;
+        let stalls = parties
+            .iter()
+            .zip(opened)
+            .zip(customers)
+            .map(|((party, stalls), customers)| stalls.fund(markets, customers, party.budgeting()))
+            .collect::<Vec<_>>();
         let assignments = assign(markets, &stalls)?;
         let assigned = || parties.iter().zip(&stalls).zip(&assignments);
         let sales = assigned()
@@ -165,7 +195,14 @@ impl Party {
             })
     }
 
-    fn open(&self, markets: &Markets<'_>) -> Result<Stalls> {
+    fn budgeting(&self) -> Budgeting {
+        match self.side {
+            Buyers::Shoppers => Budgeting::ByCost,
+            Buyers::Firms => Budgeting::NeedsFirst,
+        }
+    }
+
+    fn open(&self, markets: &Markets<'_>) -> Result<Stalls<Shopping>> {
         let config = markets.world.config();
         let device = &markets.world.device;
         let tiers = self.tiers();
@@ -192,17 +229,13 @@ impl Party {
         let stalls = Stalls {
             stalls,
             closing: self.parameters(markets, MatchingRound::LAST)?,
-            purses: Purses::new(device, config, buyers, tiers, unspent),
+            purses: Shopping::new(device, config, buyers, tiers, unspent),
             opening,
             room,
         };
-        stalls.purses.fill(
-            &stalls.booths(markets, &stalls.opening),
-            match self.side {
-                Buyers::Shoppers => Budgeting::ByCost,
-                Buyers::Firms => Budgeting::NeedsFirst,
-            },
-        );
+        stalls
+            .purses
+            .find_customers(&stalls.booths(markets, &stalls.opening));
         Ok(stalls)
     }
 
@@ -276,7 +309,7 @@ impl Party {
     fn report_unmet(
         &self,
         markets: &Markets<'_>,
-        stalls: &Stalls,
+        stalls: &Stalls<Purses>,
         assignments: &[Assignment],
         sales: &[Sale],
     ) {
@@ -299,7 +332,7 @@ impl Party {
     fn settle(
         &self,
         markets: &mut Markets<'_>,
-        stalls: &Stalls,
+        stalls: &Stalls<Purses>,
         assignments: &[Assignment],
     ) -> Result<Vec<Sale>> {
         let (sales, manifest) = self.post(markets, stalls, assignments)?;
@@ -331,7 +364,7 @@ impl Party {
     fn post(
         &self,
         markets: &Markets<'_>,
-        stalls: &Stalls,
+        stalls: &Stalls<Purses>,
         assignments: &[Assignment],
     ) -> Result<(Vec<Sale>, Option<StreamStore>)> {
         let booths = stalls.booths(markets, &stalls.closing);
@@ -390,7 +423,7 @@ impl Party {
         Ok((sales, manifest))
     }
 
-    fn restock_dealers(&self, markets: &mut Markets<'_>, stalls: &Stalls) -> Result<()> {
+    fn restock_dealers(&self, markets: &mut Markets<'_>, stalls: &Stalls<Purses>) -> Result<()> {
         let bids = self.bids(markets.world.config(), stalls);
         let manifests = collect(markets, &stalls.purses, &bids)?;
         bids.iter()
@@ -401,7 +434,7 @@ impl Party {
             })
     }
 
-    fn bids(&self, config: &Configuration, stalls: &Stalls) -> Vec<Bid> {
+    fn bids(&self, config: &Configuration, stalls: &Stalls<Purses>) -> Vec<Bid> {
         self.markets
             .iter()
             .zip(stalls.stalls.iter().zip(&stalls.closing))
@@ -426,7 +459,7 @@ struct Bid {
     parameters: EconomyParameters,
 }
 
-fn assign(markets: &Markets<'_>, stalls: &[Stalls]) -> Result<Vec<Vec<Assignment>>> {
+fn assign(markets: &Markets<'_>, stalls: &[Stalls<Purses>]) -> Result<Vec<Vec<Assignment>>> {
     let joints = stalls
         .iter()
         .map(|stalls| Joint {

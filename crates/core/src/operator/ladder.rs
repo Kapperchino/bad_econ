@@ -946,7 +946,6 @@ enum Outlook {
 struct Opened<'a> {
     ladder: &'a Ladder<'a>,
     pool: Option<&'a Pool<'a>>,
-    stands: usize,
     lists: Vec<Range<usize>>,
     tours: Vec<Tour>,
     rows: Vec<Row<'a>>,
@@ -1160,7 +1159,6 @@ impl<'a> Bazaar<'a> {
         Opened {
             ladder: self.ladder,
             pool: self.pool,
-            stands: self.stands.len(),
             lists: places,
             tours,
             rows,
@@ -1292,7 +1290,6 @@ impl Opened<'_> {
             .collect::<Vec<_>>();
         pool.share_again(
             device,
-            self.stands,
             opened,
             &self.goods.wanted.words,
             self.goods.tallies.census(),
@@ -1775,6 +1772,7 @@ fn arranged(device: &Device, listed: Listed, levels: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::super::harvest;
+    use super::super::pool::Purse;
     use super::super::room::Room;
     use super::super::terms::{Trade, TradeHost, Welcome};
     use super::super::testing::raw_stream;
@@ -2863,11 +2861,16 @@ mod tests {
         let stands = wants.each_ref().map(|wants| stand(wants, &supplies));
         let room = Room::stocked(&device, &[capacity], &[vec![[6, 40]], vec![[6, 40]]]);
         let pool = Pool {
+            purse: Purse {
+                cells: &device.tensor(&[1, 2]),
+                stride: 1,
+                buyers: 1,
+                count: 2,
+            },
             shares: &device.tensor(&[500_000, 500_000]),
             floors: &device.tensor(&[0; 4]),
             reserves: &device.tensor(&[0; 4]),
             gates: &device.tensor(&[u32::MAX; 2]),
-            buyers: 1,
             room: &room,
             tiers: &[0, 0],
             unspent: Unspent::Kept,
@@ -2924,11 +2927,16 @@ mod tests {
         let stands = [stand(&wants, &closed), stand(&content, &open)];
         let room = Room::stocked(&device, &[5], &[vec![[0, 0]], vec![[5, 5]]]);
         let pool = Pool {
-            shares: &device.tensor(&[1_000_000, 0, 0, 1_000_000]),
-            floors: &device.tensor(&[0; 8]),
-            reserves: &device.tensor(&[0; 8]),
-            gates: &device.tensor(&[u32::MAX; 4]),
-            buyers: 2,
+            purse: Purse {
+                cells: &device.tensor(&[1, 0, u32::MAX, 0, 2, u32::MAX]),
+                stride: 3,
+                buyers: 2,
+                count: 2,
+            },
+            shares: &device.tensor(&[1_000_000; 2]),
+            floors: &device.tensor(&[0; 4]),
+            reserves: &device.tensor(&[0; 4]),
+            gates: &device.tensor(&[u32::MAX; 2]),
             room: &room,
             tiers: &[0, 0],
             unspent: Unspent::Kept,
@@ -2959,11 +2967,16 @@ mod tests {
         let stands = [stand(&bread, &loaves), stand(&fuel, &logs)];
         let room = Room::stocked(&device, &[40], &[vec![[4, 4]], vec![[6, 6]]]);
         let pool = Pool {
+            purse: Purse {
+                cells: &device.tensor(&[2, 1]),
+                stride: 1,
+                buyers: 1,
+                count: 2,
+            },
             shares: &device.tensor(&[1_000_000, 1_000_000]),
             floors: &device.tensor(&[0; 4]),
             reserves: &device.tensor(&[300, 0, 300, 0]),
-            gates: &device.tensor(&[gate, u32::MAX]),
-            buyers: 1,
+            gates: &device.tensor(&[u32::MAX, gate]),
             room: &room,
             tiers: &[0, 1],
             unspent,

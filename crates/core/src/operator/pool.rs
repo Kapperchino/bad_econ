@@ -28,10 +28,17 @@ pub enum Unspent {
     PassedOn,
 }
 
+pub struct Purse<'a> {
+    pub cells: &'a CubeTensor,
+    pub stride: usize,
+    pub buyers: usize,
+    pub count: usize,
+}
+
 pub struct Pool<'a> {
+    pub purse: Purse<'a>,
     pub shares: &'a CubeTensor,
     pub floors: &'a CubeTensor,
-    pub buyers: usize,
     pub room: &'a Room,
     pub reserves: &'a CubeTensor,
     pub gates: &'a CubeTensor,
@@ -57,14 +64,31 @@ pub(super) enum Service {
 }
 
 #[derive(CubeType, CubeLaunch)]
+struct CellInput {
+    words: Words,
+    stride: u32,
+}
+
+#[cube]
+impl CellInput {
+    fn held(&self, stand: u32, buyer: u32) -> u32 {
+        self.words.get(stand * self.stride + buyer)
+    }
+
+    fn at(&self, stand: u32, buyer: u32) -> u32 {
+        max(self.held(stand, buyer), 1) - 1
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
 struct ChangeInput {
+    cells: CellInput,
     wants: Words,
     change: Words,
     seeking: Words,
     left: Words,
     wanted: Words,
     stocked: Words,
-    buyers: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -90,10 +114,9 @@ impl ChangeInput {
     }
 
     fn cell(&self, part: &Contribution, row: u32) -> u32 {
-        part.stand * self.buyers
-            + self
-                .wants
-                .get(part.wants + comptime!(FieldSpan::of::<want::owner>().start) * part.rows + row)
+        let owner = comptime!(FieldSpan::of::<want::owner>().start) * part.rows + row;
+        self.cells
+            .at(part.stand, self.wants.get(part.wants + owner))
     }
 }
 
@@ -149,6 +172,7 @@ fn refill(input: Config<ChangeInput>, part: Part<Contribution>, members: Members
 
 #[derive(CubeType, CubeLaunch)]
 struct SplitInput {
+    cells: CellInput,
     change: Words,
     seeking: Words,
     left: Words,
@@ -203,22 +227,27 @@ impl SplitInput {
             short: false,
         };
         for stand in first..past {
-            let at = stand * self.buyers + buyer;
-            let change = self.change(at);
-            let share = self.share(at);
-            holdings.cash += change;
-            holdings.shares += share;
-            holdings.reserve += select(
-                share > 0u64,
-                native(self.reserves.amount(at * comptime!(TICK_WORDS as u32))),
-                0u64,
-            );
-            holdings.short = holdings.short || self.left.get(at) > self.gates.get(at);
-            if change + share > 0u64 {
-                holdings.keeper = min(holdings.keeper, stand);
+            if self.cells.held(stand, buyer) != 0 {
+                self.count(&mut holdings, stand, self.cells.at(stand, buyer));
             }
         }
         holdings
+    }
+
+    fn count(&self, holdings: &mut Holdings, stand: u32, at: u32) {
+        let change = self.change(at);
+        let share = self.share(at);
+        holdings.cash += change;
+        holdings.shares += share;
+        holdings.reserve += select(
+            share > 0u64,
+            native(self.reserves.amount(at * comptime!(TICK_WORDS as u32))),
+            0u64,
+        );
+        holdings.short = holdings.short || self.left.get(at) > self.gates.get(at);
+        if change + share > 0u64 {
+            holdings.keeper = min(holdings.keeper, stand);
+        }
     }
 
     fn split(&mut self, buyer: u32, first: u32, past: u32, purse: u64, cash: u64) -> u64 {
@@ -226,11 +255,13 @@ impl SplitInput {
         let shift = select(purse > comptime!(PRECISE), 20u64, 0u64);
         let mut given = 0u64;
         for stand in first..past {
-            let at = stand * self.buyers + buyer;
-            let part = ((purse >> shift) * self.share(at) / max(shares, 1u64)) << shift;
-            let granted = min(part, self.allowed(at, cash));
-            self.set_change(at, granted);
-            given += granted;
+            if self.cells.held(stand, buyer) != 0 {
+                let at = self.cells.at(stand, buyer);
+                let part = ((purse >> shift) * self.share(at) / max(shares, 1u64)) << shift;
+                let granted = min(part, self.allowed(at, cash));
+                self.set_change(at, granted);
+                given += granted;
+            }
         }
         purse - given
     }
@@ -259,9 +290,18 @@ fn split_again(input: Config<SplitInput>, members: Members) {
                 }
                 first = past;
             }
-            let kept = all.keeper * input.buyers + buyer;
+            let kept = input.cells.at(all.keeper, buyer);
             let change = input.change(kept) + carried;
             input.set_change(kept, change);
+        }
+    }
+}
+
+impl Purse<'_> {
+    fn cells(&self) -> CellInputLaunch {
+        CellInputLaunch {
+            words: self.cells.buffer_arg(),
+            stride: self.stride as u32,
         }
     }
 }
@@ -278,13 +318,12 @@ impl Pool<'_> {
     pub(super) fn share_again(
         &self,
         device: &Device,
-        stands: usize,
         opened: usize,
         wants: &CubeTensor,
         census: Census<'_>,
         contributions: &[ContributionHost],
     ) {
-        let cells = stands * self.buyers;
+        let cells = self.purse.count;
         let [change, seeking, left] = [cells * TICK_WORDS, cells, cells].map(|words| {
             let cleared = device.empty(words);
             device.clear(&cleared);
@@ -294,13 +333,13 @@ impl Pool<'_> {
         let supplies = [
             parts.binding(),
             Binding::of::<ChangeInput>(|| ChangeInputLaunch {
+                cells: self.purse.cells(),
                 wants: wants.buffer_arg(),
                 change: change.buffer_arg(),
                 seeking: seeking.buffer_arg(),
                 left: left.buffer_arg(),
                 wanted: census.wanted.buffer_arg(),
                 stocked: census.stocked.buffer_arg(),
-                buyers: self.buyers as u32,
             }),
         ];
         let rows = |part: usize| contributions[part].rows as usize;
@@ -308,8 +347,9 @@ impl Pool<'_> {
             .items(return_change, rows)
             .build()
             .run(device, &supplies);
-        dispatch(device, split_again, Tiling::items(self.buyers), {
+        dispatch(device, split_again, Tiling::items(self.purse.buyers), {
             SplitInputLaunch {
+                cells: self.purse.cells(),
                 change: change.buffer_arg(),
                 seeking: seeking.buffer_arg(),
                 left: left.buffer_arg(),
@@ -318,7 +358,7 @@ impl Pool<'_> {
                 reserves: self.reserves.buffer_arg(),
                 gates: self.gates.buffer_arg(),
                 tiers: device.tensor(self.tiers).buffer_arg(),
-                buyers: self.buyers as u32,
+                buyers: self.purse.buyers as u32,
                 stands: opened as u32,
             }
         });

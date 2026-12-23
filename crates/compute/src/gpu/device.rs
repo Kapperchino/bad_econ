@@ -29,6 +29,7 @@ const DEDICATED_UPLOAD_BYTES: usize = 1024 * 1024;
 const STATE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READBACK_WORDS: usize = 4 * 1024 * 1024;
 const DIRECT_READBACK_WORDS: usize = 1024;
+const FLAGGED_ROWS: usize = 1 << 17;
 
 type PendingBytes = std::result::Result<Vec<burn::tensor::Bytes>, cubecl::server::ServerError>;
 
@@ -93,6 +94,7 @@ pub struct Device {
     pub readbacks: ReadbackMeter,
     pub meter: LaunchMeter,
     pub sightings: Sightings,
+    pub flagged_rows: usize,
     pub(crate) launchers: Launchers,
     pub(super) shelf: Shelf,
     blank: Arc<OnceLock<CubeTensor>>,
@@ -310,6 +312,7 @@ impl Device {
             readbacks: ReadbackMeter::default(),
             meter: LaunchMeter::default(),
             sightings: Sightings::default(),
+            flagged_rows: FLAGGED_ROWS,
             launchers: Launchers::default(),
             shelf: Shelf::default(),
             blank: Arc::default(),

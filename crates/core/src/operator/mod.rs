@@ -30,7 +30,7 @@ pub use clearing::{Clearing, Leftovers, Side, Sorted, Terms};
 pub(crate) use excerpt::ColumnPatches;
 pub use excerpt::{Excerpt, TickPatch};
 pub use harvest::harvest;
-pub use holders::{Holder, Holders};
+pub use holders::{Holder, Holders, Precision};
 pub use interface::{Matching, Operator, OperatorRun};
 pub use join::{join, line_up, pack};
 pub use ladder::{
@@ -39,7 +39,7 @@ pub use ladder::{
 };
 pub use mask::RowMask;
 pub use order::{Compaction, OrderKey, Ordering, compact, sort, sort_whole};
-pub use pool::{Pool, Unspent};
+pub use pool::{Pool, Purse, Unspent};
 pub use prefix::{prefix_words, tick_prefix, tick_prefix_at};
 pub use revise::{RowChanges, RowRevision};
 pub use room::{Opening, OpeningExpand, Room, RoomView, RoomViewExpand, RoomViewLaunch};

@@ -1,10 +1,10 @@
 use super::{
-    assignment::{Assignment, BuyerTerms, Buyers, Shelves, ordered},
+    assignment::{Assignment, BuyerTerms, Buyers, Shelves},
     distribution,
     eligibility::{Stock, opened},
     feedback::{Refusals, StapleRequests, turn_away},
     posting::Deals,
-    purses::{Budget, Budgets, opening_budget},
+    purses::{Budgets, Shoppers, cell_of},
     stall::{Booth, Seller, Stall, whole},
 };
 use crate::market::eligibility::{Marketplace, Trader};
@@ -247,6 +247,7 @@ fn count_turned_away(
     tables: MarketTables,
     stall: Stall,
     terms: Config<EconomyParameters>,
+    shoppers: Shoppers,
     budgets: Budgets,
     deals: Listed<Deals>,
     mut turned_away: Post<TurnedAway>,
@@ -264,10 +265,9 @@ fn count_turned_away(
         for earlier in deals.first(deal.claim)..row {
             bought = plus(bought, deals.trade(earlier).amount).value;
         }
-        let budget = budgets.at(Ref::<Budget>::new(deal.claim - stall.first_buyer));
-        let wanted = ordered(&stall, &budget);
-        let purse = opening_budget(&stall, &budget);
-        let funded = minimum(wanted, divide(purse, max(shelf.quote, 1)));
+        let budget = budgets.at(cell_of(&stall, &shoppers, deal.claim).target());
+        let wanted = ticks(whole(budget.wanted()), 0);
+        let funded = minimum(wanted, divide(budget.opening(), max(shelf.quote, 1)));
         let missed = positive(funded, bought);
         if !equal(missed, zero()) {
             turned_away.post(deal.offer - stall.first_seller, whole(missed), 1u32);

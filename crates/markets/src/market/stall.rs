@@ -1,7 +1,7 @@
 use super::{
     assignment::{Buyers, Homes},
     handling::Start,
-    purses::{PurseRule, Purses},
+    purses::{Lent, PurseRule},
 };
 use crate::{configuration::Configuration, *};
 use bad_econ_compute::Device;
@@ -61,7 +61,7 @@ pub struct Booth<'a> {
 impl<'a> Booth<'a> {
     pub fn open(
         world: &'a World,
-        purses: &Purses,
+        purses: &impl Lent,
         stall: Stall,
         parameters: EconomyParameters,
     ) -> Self {

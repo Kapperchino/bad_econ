@@ -8,7 +8,7 @@ use crate::{
     market::{
         eligibility::{Marketplace, Trader},
         posting::Deals,
-        purses::{Budgets, Errand, Errands, spendable},
+        purses::{Budgets, Errand, Errands, Shoppers, spendable},
         stall::{Booth, Stall},
     },
 };
@@ -245,6 +245,7 @@ fn find_strangers(
 fn fund_introductions(
     id: RowId,
     actors: Actors,
+    shoppers: Shoppers,
     budgets: Budgets,
     stall: Stall,
     deals: Listed<Deals>,
@@ -258,7 +259,7 @@ fn fund_introductions(
         let buyer = deals.trade(id.row).claim;
         let orders = deals.first(buyer + 1) - deals.first(buyer);
         let cash = actors.at(Ref::<Actor>::new(buyer)).cash();
-        let cash = spendable(&stall, &budgets, buyer, cash);
+        let cash = spendable(&stall, &shoppers, &budgets, buyer, cash);
         want.budget = divide(cash, orders * comptime!(CASH_SHARE));
         asked.fill(0u32, ticks(want.amount.extract(LOW_WORD), 0));
         introductions.list(want);

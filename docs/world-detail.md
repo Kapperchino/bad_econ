@@ -103,23 +103,38 @@ Shopping used to walk every person for every kind of errand, although about 10% 
 
 The GPU was shared with other work, so the times are rough. With 100k people there was no consistent difference. Every run compared ends in the same state as before, including 365 days with 100k people.
 
+## Done: budgets only for real purchases
+
+A market used to hold a budget for every person and every kind of errand, 620 bytes per person with 11 errands. The buffers that share leftover money between rounds had the same shape. In the runs measured, about 14% of those pairs were in use in a typical market round with 11 errands, and never more than 21%. A single errand can take in up to 98% of people, so a fixed share per errand would not work.
+
+- `find_customers` (`crates/markets/src/market/purses.rs`) first marks who shops for what. The marked pairs are counted, and each gets a numbered cell. Budgets and sharing buffers (`Purse` in `crates/core/src/operator/pool.rs`) hold only those cells.
+- Each person keeps one word per errand with the number of its cell, so finding a cell takes one read.
+- Tables of up to 131,072 rows (`Device::flagged_rows`) still keep room for every pair and are filled in one pass. Counting first needs more launches, which made small worlds 3% to 5% slower.
+- `markets_that_count_their_customers_first_end_every_day_alike_on_gpu` runs the same world both ways and compares the final states.
+
+| Measured, 4M people | Before | After |
+|---|---|---|
+| GPU memory in use | 14.4 to 15.4 GB | 10.6 to 11.5 GB |
+| Peak of the whole process | 18.4 GB | 14.5 to 15.1 GB |
+| Median seconds per day | 0.81 | 0.79 |
+
 ## What limits the population now
 
 One person per account, 20,000 firms, on a 64 GB M5 Pro where the engine may use 27.8 GB:
 
 | People | Start-up | Median seconds per day | GPU memory | Peak of the whole process |
 |---|---|---|---|---|
-| 3M | 10 s | 0.70 | 11.0 to 11.6 GB | 14.1 GB |
-| 4M | 14 s | 0.96 | 14.4 to 15.4 GB | 18.4 GB |
-| 5M | 19 s | 1.23 | 17.3 to 19.4 GB | 23.4 GB |
-| 6M | 19 s | 1.82 | 20.8 to 22.9 GB | 27.4 GB |
+| 4M | 12 s | 0.79 | 10.6 to 11.5 GB | 14.5 to 15.1 GB |
+| 5M | 14 s | 1.22 | 13.7 to 15.1 GB | 19.0 GB |
+| 6M | 17 s | 1.55 | 16.0 to 18.2 GB | 22.4 GB |
+| 7M | 20 s | 1.63 | 18.7 to 20.5 GB | 26.1 GB |
+| 8M | 23 s | 1.87 | 20.7 to 22.0 GB | 27.0 GB |
 
-These are runs of 10 days (3M and 4M) and 14 days (5M and 6M) after one warm-up day, on a GPU shared with other work.
+These are runs of 8 to 14 days after one warm-up day, on a GPU shared with other work. After 15 days, 8M people end in the same state with 64 and with 256 threads per group.
 
-- 6M is close to the memory budget, so it is about the practical limit on this machine.
-- The account table can hold about 8.2M rows with 32-bit addresses. 6M used to be refused at start-up by an older check that did not know the accounts are stored packed.
+- The account table can hold about 8.2M rows with 32-bit addresses, so 8M is the practical limit until that changes.
+- At 8M the two largest buffers traced are the accounts and the copy kept to undo a failed day, 4.9 GB each.
 - A generated scenario has at most 20,000 firms.
-- The generator cannot write an 8M scenario yet: one value comes out negative.
 
 ## Tried: skip rounds with nothing to do
 

@@ -4,6 +4,7 @@ use bad_econ_compute::MemoryBudget;
 use bad_econ_compute::testing as support;
 use bad_econ_domain::*;
 use bad_econ_simulation::{MemoryEstimate, Simulation};
+use std::num::NonZeroU32;
 
 #[test]
 fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
@@ -81,6 +82,32 @@ fn gpu_memory_budget_reclaims_released_buffers_and_survives_restore() -> Result<
     constrained.set_memory_budget(MemoryBudget::Reported { available_bytes: 2 });
     assert!(constrained.advance().is_err());
     assert!(matches!(constrained.status, RuntimeState::Fault { .. }));
+    Ok(())
+}
+
+#[test]
+fn markets_that_count_their_customers_first_end_every_day_alike_on_gpu() -> Result<()> {
+    let one = NonZeroU32::MIN;
+    let sizes = CohortSizes {
+        workers: one,
+        farmers: one,
+    };
+    let scenario =
+        Scenario::for_people(2_000, sizes, Economy::Industrial, 42, Experiment::Baseline)?;
+    let roomy = support::device(64)?;
+    let mut counting = roomy.clone();
+    counting.flagged_rows = 0;
+    let [mut roomy, mut counting] = [
+        Simulation::new(scenario.clone(), roomy)?,
+        Simulation::new(scenario, counting)?,
+    ];
+    for _ in 0..3 {
+        for _ in 0..8 {
+            roomy.advance()?;
+            counting.advance()?;
+        }
+        assert!(roomy.download()? == counting.download()?);
+    }
     Ok(())
 }
 

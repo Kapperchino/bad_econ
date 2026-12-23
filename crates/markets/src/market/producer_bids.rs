@@ -4,7 +4,7 @@ use super::{
     distribution,
     manifest::{Shipped, consign_deals, manifest},
     posting::{Deals, SupplierMemory, Trades, strike_dealers_deals},
-    purses::{Budgets, BuyerRows, PurseRule, Purses, spendable},
+    purses::{Budgets, BuyerRows, PurseRule, Shoppers, Shopping, spendable},
     search::quotes::{QuoteSource, ShopQuotes, Shops},
     stall::{Booth, Seller, Stall, whole},
 };
@@ -83,13 +83,14 @@ pub fn collect(
 ) -> Result<Option<StreamStore>> {
     world.play().run(empty_trays);
     let buyers = BuyerRows::firms(world.config());
-    let purses = Purses::new(
+    let purses = Shopping::new(
         &world.device,
         world.config(),
         BuyerRows { count: 0, ..buyers },
         vec![0],
         Unspent::Kept,
-    );
+    )
+    .with_customers(&world.device, Vec::new());
     let stall = Stall {
         side: Buyers::Firms,
         purse: PurseRule::Earmarked,
@@ -245,6 +246,7 @@ fn list_orders(
     trays: BidTrays,
     networks: routing::Networks,
     towns: HomeTowns,
+    shoppers: Shoppers,
     budgets: Budgets,
     stall: Stall,
     terms: Config<EconomyParameters>,
@@ -266,7 +268,7 @@ fn list_orders(
             &mut control.words,
         );
         if order.search {
-            let power = spendable(&stall, &budgets, buyer, order.purchasing_power);
+            let power = spendable(&stall, &shoppers, &budgets, buyer, order.purchasing_power);
             let good = terms.value.traded_good();
             let price = pricing::posted_price(&profiles, &purchaser, good);
             let limit = select(

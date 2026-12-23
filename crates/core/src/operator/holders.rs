@@ -17,7 +17,6 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 const SEAT_WORDS: u32 = 2;
-const FLAGGED_ROWS: usize = 1 << 17;
 
 #[record]
 pub struct Holder {
@@ -157,16 +156,16 @@ fn seat_holders(input: Config<SeatInput>, members: Members) {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Precision {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Precision {
     Flagged,
     Exact,
 }
 
 impl Precision {
-    fn of(rows: usize) -> Self {
+    pub fn of(device: &Device, rows: usize) -> Self {
         match rows {
-            1..=FLAGGED_ROWS => Self::Flagged,
+            1.. if rows <= device.flagged_rows => Self::Flagged,
             _ => Self::Exact,
         }
     }
@@ -199,17 +198,9 @@ struct Marked {
 
 impl Holders<'_> {
     pub fn list(device: &Device, holders: &[Self]) -> Result<Vec<Vec<StreamStore>>> {
-        Self::list_as(device, holders, Precision::of)
-    }
-
-    fn list_as(
-        device: &Device,
-        holders: &[Self],
-        precision: fn(usize) -> Precision,
-    ) -> Result<Vec<Vec<StreamStore>>> {
         let rolls = holders
             .iter()
-            .map(|holders| match precision(holders.table.rows) {
+            .map(|holders| match Precision::of(device, holders.table.rows) {
                 Precision::Flagged => Roll::Flagged(holders.flag(device)),
                 Precision::Exact => Roll::Exact(holders.mark(device)),
             })
@@ -377,6 +368,12 @@ mod tests {
         stock: Indexed<Good, Ticks>,
     }
 
+    fn counting(device: &Device) -> Device {
+        let mut counting = device.clone();
+        counting.flagged_rows = 0;
+        counting
+    }
+
     fn stock(row: usize, good: u32) -> u64 {
         match (good, row % 7) {
             (0, _) | (3, 0..=5) => 0,
@@ -407,8 +404,8 @@ mod tests {
             table,
             column: pantry::stock::ID,
         });
-        let exact = Holders::list_as(&device, &holders, |_| Precision::Exact)?;
-        let flagged = Holders::list_as(&device, &holders, |_| Precision::Flagged)?;
+        let exact = Holders::list(&counting(&device), &holders)?;
+        let flagged = Holders::list(&device, &holders)?;
         let lists = exact.iter().zip(&flagged);
         pantries
             .iter()
@@ -438,16 +435,14 @@ mod tests {
             TableStore::filled::<Cellar, CellarMirror, _>(&device, 0..3, |cellars, row, _| {
                 cellars.set_shelf(row, 1);
             });
-        [|_| Precision::Exact, |_| Precision::Flagged]
-            .into_iter()
-            .try_for_each(|precision: fn(usize) -> Precision| {
-                let holders = Holders {
-                    table: &table,
-                    column: cellar::stock::ID,
-                };
-                assert!(Holders::list_as(&device, &[holders], precision)?[0].is_empty());
-                Ok(())
-            })
+        [counting(&device), device].iter().try_for_each(|device| {
+            let holders = Holders {
+                table: &table,
+                column: cellar::stock::ID,
+            };
+            assert!(Holders::list(device, &[holders])?[0].is_empty());
+            Ok(())
+        })
     }
 
     #[test]
