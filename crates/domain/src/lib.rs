@@ -32,6 +32,7 @@ mod phase;
 mod policy;
 mod scenario;
 mod state;
+mod values;
 
 pub use actors::{Actor, ActorKind, ActorRows, AssignedRow, Identity, Position, Row};
 pub use audit::StateAudit;
@@ -82,6 +83,7 @@ mod prices;
 pub mod property;
 mod rent;
 pub use rent::{FIRM_RENT_GRACE_DAYS, HousingState, RentPolicy};
+pub use values::StateValues;
 pub mod railway;
 pub mod recipes;
 pub mod research;

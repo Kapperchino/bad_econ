@@ -15,6 +15,7 @@ mod reading;
 mod reset;
 mod shared;
 mod store;
+mod strips;
 mod tables;
 mod totals;
 mod tracker;
@@ -33,6 +34,7 @@ pub use profile::{Profile, ProfiledStep};
 pub use reading::{Readings, Version};
 pub use shared::{Plot, Store};
 pub use store::{Derived, Hosting, Scratch, TableShape, TableStore, World};
+pub use strips::Strip;
 pub use tables::Tables;
 pub use totals::ColumnSums;
 

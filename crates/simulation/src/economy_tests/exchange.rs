@@ -337,8 +337,14 @@ pub(crate) mod tests {
             state.commercial_history[row + bad_econ_domain::commerce::TURNOVER] = 96000;
             state.set(Field::RetailOpen, broker, 100);
             state.set(Field::Wage, broker, wage);
-            state.values[(base + CommercialAccount::BrokerageUnits as usize) * count + broker] = 20;
-            state.values[(base + CommercialAccount::Commission as usize) * count + broker] = 2400;
+            state.values.set(
+                (base + CommercialAccount::BrokerageUnits as usize) * count + broker,
+                20,
+            );
+            state.values.set(
+                (base + CommercialAccount::Commission as usize) * count + broker,
+                2400,
+            );
         }
         let device = bad_econ_compute::testing::device(64)?;
         let mut simulation =

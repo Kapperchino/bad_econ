@@ -544,13 +544,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
     let before = state.actors.len();
     let after = before + additions.len();
     if after > before {
-        let mut values = vec![0; after * scenario.fields()];
-        for field in 0..scenario.fields() {
-            values[field * after..field * after + before]
-                .copy_from_slice(&state.values[field * before..(field + 1) * before]);
-        }
-        values.extend_from_slice(&state.values[before * scenario.fields()..]);
-        state.values = values;
+        state.values = state.values.with_rows(scenario.fields(), before, after);
         state.actors.extend(additions);
     }
     for index in before..after {

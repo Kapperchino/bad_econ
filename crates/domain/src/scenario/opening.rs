@@ -164,7 +164,7 @@ impl<'a> Opening<'a> {
 
     fn open_finance(&self, mut state: State) -> Result<State> {
         if let Some(finance) = &self.config.finance {
-            state.values.extend(finance.initial_values());
+            state.values.append(&finance.initial_values());
             accumulate(&mut state.initial_cash, finance.initial_cash()?)?;
         }
         Ok(state)

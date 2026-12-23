@@ -17,7 +17,8 @@ use bad_econ_core::{
     world::TableStore,
 };
 use bad_econ_domain::{
-    ActorRows, Field, Identity, Position, Scenario, State, company::Company, enterprise::Ownership,
+    ActorRows, Field, Identity, Position, Scenario, State, StateValues, company::Company,
+    enterprise::Ownership,
 };
 pub(crate) use bad_econ_economy::registry::{records, request};
 use bad_econ_economy::world::World;
@@ -366,7 +367,7 @@ pub(super) fn with_actors(metadata: &State, actors: ActorRows) -> State {
     }
 }
 
-fn staged_state(metadata: &State, actors: ActorRows, values: Vec<u64>) -> State {
+fn staged_state(metadata: &State, actors: ActorRows, values: StateValues) -> State {
     State {
         day: metadata.day,
         actors,

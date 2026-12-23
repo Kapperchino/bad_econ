@@ -36,7 +36,7 @@ pub(crate) mod tests {
     use crate::Simulation;
     use anyhow::Result;
     use bad_econ_core::world::Rewound;
-    use bad_econ_domain::{Identity, Row, Scenario};
+    use bad_econ_domain::{Identity, Row, Scenario, StateValues};
 
     fn recast(simulation: &Simulation, rows: usize, kind: u32) -> Result<()> {
         let device = &simulation.world.device;
@@ -869,7 +869,7 @@ pub(crate) mod tests {
                     let coordinate = scenario
                         .rail_geography()
                         .coordinate(&scenario, &state, field, region);
-                    state.values[coordinate] = amount;
+                    state.values.set(coordinate, amount);
                 }
             }
             let accepted = (0..shipments)
@@ -886,7 +886,7 @@ pub(crate) mod tests {
             for buyer in 0..shipments {
                 let delivery = state.cartage_coordinate(good, 9, scenario.layout(), buyer);
                 let amount = u64::from(load.accepts(buyer));
-                state.values[delivery.0 as usize] = amount;
+                state.values.set(delivery.0 as usize, amount);
                 state.set(Field::RoadFreight, buyer, amount);
                 state.set(Field::CartagePayable, buyer, amount * road);
             }
@@ -961,7 +961,7 @@ pub(crate) mod tests {
         load: FreightLoad,
         buyers: usize,
         workgroup: u32,
-    ) -> Result<Vec<u64>> {
+    ) -> Result<StateValues> {
         let fixture = FreightFixture::shipped(source, load, buyers, workgroup)?;
         let state = &fixture.state;
         let actual = fixture.settled()?;
@@ -1001,9 +1001,9 @@ pub(crate) mod tests {
         let wanted = fixture.accepted.len() as u64 * wagon;
         for region in 0..scenario.rail_geography().regions.len() {
             let read = |field| {
-                actual.values[scenario
+                actual.values.at(scenario
                     .rail_geography()
-                    .coordinate(scenario, &actual, field, region)]
+                    .coordinate(scenario, &actual, field, region))
             };
             assert_eq!(
                 read(RailCapacityField::Available),
@@ -1019,12 +1019,12 @@ pub(crate) mod tests {
                 buyer,
             );
             let delivered = delivered_buyers.contains(&buyer);
-            assert_eq!(actual.values[delivery.0 as usize], u64::from(delivered));
+            assert_eq!(actual.values.at(delivery.0 as usize), u64::from(delivered));
             let animal = actual.cartage_coordinate(good, 9, scenario.layout(), buyer);
             let waiting = u64::from(load.accepts(buyer) && !delivered);
             assert_eq!(actual.get(Field::RoadFreight, buyer), waiting);
             assert_eq!(actual.get(Field::CartagePayable, buyer), waiting * road);
-            assert_eq!(actual.values[animal.0 as usize], waiting);
+            assert_eq!(actual.values.at(animal.0 as usize), waiting);
         }
         Ok(actual.values)
     }

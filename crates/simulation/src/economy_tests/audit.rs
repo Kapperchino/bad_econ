@@ -39,8 +39,10 @@ pub(crate) mod tests {
                     0 => field,
                     _ => field + Good::COUNT * scenario.ring(),
                 };
-                state.values[transit_field * count + actor] = amount;
-                state.values[(TRANSIT_FIELDS + good) * count + actor] = amount;
+                state.values.set(transit_field * count + actor, amount);
+                state
+                    .values
+                    .set((TRANSIT_FIELDS + good) * count + actor, amount);
                 state.set(Field::Transit, actor, amount);
             }
             let everyone = Suspect::listed(&device, &(0..count as u32).collect::<Vec<_>>());
@@ -87,21 +89,23 @@ pub(crate) mod tests {
             let expected = match case {
                 TransitCase::Unchanged => FaultFlags::empty(),
                 TransitCase::Mismatch => {
-                    state.values[ring * count + count - 1] = 7;
+                    state.values.set(ring * count + count - 1, 7);
                     FaultFlags::TRANSIT_MISMATCH
                 }
                 TransitCase::RingOverflow => {
-                    state.values[ring * count + count - 1] = u64::MAX;
-                    state.values[(ring + 1) * count + count - 1] = 1;
-                    state.values[(TRANSIT_FIELDS + Good::COUNT - 1) * count + count - 1] = 7;
+                    state.values.set(ring * count + count - 1, u64::MAX);
+                    state.values.set((ring + 1) * count + count - 1, 1);
+                    state
+                        .values
+                        .set((TRANSIT_FIELDS + Good::COUNT - 1) * count + count - 1, 7);
                     state.set(Field::Transit, count - 1, 7);
                     FaultFlags::ARITHMETIC_OVERFLOW | FaultFlags::TRANSIT_MISMATCH
                 }
                 TransitCase::TotalOverflow => {
-                    state.values[BASE_FIELDS * count] = u64::MAX;
-                    state.values[(BASE_FIELDS + scenario.ring()) * count] = 1;
-                    state.values[TRANSIT_FIELDS * count] = u64::MAX;
-                    state.values[(TRANSIT_FIELDS + 1) * count] = 1;
+                    state.values.set(BASE_FIELDS * count, u64::MAX);
+                    state.values.set((BASE_FIELDS + scenario.ring()) * count, 1);
+                    state.values.set(TRANSIT_FIELDS * count, u64::MAX);
+                    state.values.set((TRANSIT_FIELDS + 1) * count, 1);
                     state.set(Field::Transit, 0, 0);
                     FaultFlags::ARITHMETIC_OVERFLOW
                 }

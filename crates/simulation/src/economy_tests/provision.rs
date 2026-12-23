@@ -43,7 +43,9 @@ pub(crate) mod tests {
             initial.set(Field::RetailOpen, shop, 20);
             initial.set(Field::Price, shop, 20);
             initial.set(Field::Bread, shop, 0);
-            initial.values[(retail + Good::Bread.index()) * actors + shop] = 20;
+            initial
+                .values
+                .set((retail + Good::Bread.index()) * actors + shop, 20);
         }
         let device = bad_econ_compute::testing::device(64)?;
         let cleared = || -> Result<State> {

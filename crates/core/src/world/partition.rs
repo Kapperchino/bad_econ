@@ -5,7 +5,7 @@ use crate::{
     system,
     table::{
         ColumnId, ColumnSpan, Extents, Mirror, PartSchema, SeatingInput, SeatingInputLaunch,
-        TableLayout, TableName, TableSchema, cell_word,
+        TableLayout, TableSchema, cell_word,
     },
 };
 use anyhow::Result;
@@ -22,6 +22,7 @@ use bad_econ_compute::{
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     sync::Arc,
@@ -329,7 +330,7 @@ impl Partition {
     fn furnished<'b>(
         &self,
         device: &Device,
-        strip: &dyn Fn(ColumnId, u32) -> &'b [u32],
+        strip: &dyn Fn(ColumnId, u32) -> Cow<'b, [u32]>,
     ) -> [Store; 2] {
         let whole = self.cells.layout.whole();
         let strips = || whole.strips();
@@ -354,16 +355,12 @@ impl Partition {
         };
         let stores = next.laid(device, self.shape(), self.part);
         let [cells, seats] = [&stores[0].tables()[0], &stores[1].tables()[0]];
-        let mut mirror = cells.mirror();
-        strips().for_each(|(span, key)| {
-            next.gather(
-                &seated,
-                span.words as usize,
-                strip(span.column, key),
-                mirror.strip_mut(span.column, key),
-            );
+        cells.pour(device, |span, key| {
+            let width = span.value_words() as usize;
+            let mut held = vec![0; cells.rows * width];
+            next.gather(&seated, width, &strip(span.column, key), &mut held);
+            held.into()
         });
-        cells.write(device, &mirror);
         let mut map = seats.mirror();
         seated.iter().for_each(|&Seated { row, seat }| {
             map.words[row] = seat as u32;
@@ -699,19 +696,15 @@ impl World {
             .for_each(|partition| partition.clear(self));
     }
 
-    pub fn furnish<'a, T: TableName>(&mut self, strip: impl Fn(ColumnId, u32) -> &'a [u32]) {
-        self.furnish_named(T::NAME, &strip);
-    }
-
-    pub(super) fn furnish_named<'a>(
+    pub(super) fn furnish<'a>(
         &mut self,
         name: &str,
-        strip: &dyn Fn(ColumnId, u32) -> &'a [u32],
+        strip: &dyn Fn(ColumnId, u32) -> Cow<'a, [u32]>,
     ) {
         let outgrown = self.tables.partitions(name).flat_map(|partition| {
             let strips = partition.cells.layout.strips();
             strips
-                .filter(|(span, key)| span.outgrown(strip(span.column, *key)))
+                .filter(|(span, key)| span.outgrown(&strip(span.column, *key)))
                 .map(|(span, _)| span.column)
                 .collect::<Vec<_>>()
         });

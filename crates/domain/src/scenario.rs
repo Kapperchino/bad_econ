@@ -7,7 +7,7 @@ mod version;
 use crate::{
     Actor, ActorKind, ActorRows, CohortSizes, Economy, Good, Identity, InitialTotals, Market,
     NextIdentity, PerGood, Position, ProductionMethod, ProductionSite, Row, SiteArea, State,
-    StateLayout, Technique,
+    StateLayout, StateValues, Technique,
     arithmetic::{add, hex},
     calendar, cohorts, enterprise, finance, food, industry, landlords, railway, research,
 };
@@ -168,7 +168,7 @@ impl Scenario {
             day: 0,
             next_identity,
             actors: self.initial_actors.as_ref().clone(),
-            values: vec![0; self.fields() * self.actors()],
+            values: StateValues::zeroed(self.fields() * self.actors()),
             initial_cash: 0,
             initial_goods: PerGood::default(),
             research: None,

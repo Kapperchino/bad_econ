@@ -1,7 +1,7 @@
 use anyhow::Result;
 use bad_econ_compute::{Device, system::System, testing as support};
 use bad_econ_core::world::Version;
-use bad_econ_domain::{Experiment, Field, Identity, Scenario, finance::*};
+use bad_econ_domain::{Experiment, Field, Identity, Scenario, StateValues, finance::*};
 use bad_econ_finance::*;
 use bad_econ_world::{
     configuration::Configured,
@@ -21,7 +21,7 @@ impl Economy {
             .enumerate()
             .for_each(|(row, &cash)| state.set(Field::Cash, row, cash));
         let layout = finance.layout(state.values.len())?;
-        state.values.extend(finance.initial_values());
+        state.values.append(&finance.initial_values());
         let config = Configured::new(device, &scenario, &state, &bad_econ_routing::Transports);
         let contracts = Contracts::new(device, finance, &actors(cash.len()))?;
         let opening = Opening {
@@ -42,7 +42,7 @@ impl Economy {
         self.world.check()
     }
 
-    fn values(&self) -> Result<Vec<u64>> {
+    fn values(&self) -> Result<StateValues> {
         self.world.ledger(Version::Live)
     }
 
@@ -107,8 +107,8 @@ fn funded_loan_creation_accrual_repayment_and_balance_sheet_run_on_device() -> R
     economy.run(0, issue_loans)?;
     let issued = economy.values()?;
     assert_eq!(economy.cash(0)?, 60);
-    assert_eq!(issued[layout.banks as usize], 60);
-    assert_eq!(issued[layout.loans as usize], 40);
+    assert_eq!(issued.at(layout.banks as usize), 60);
+    assert_eq!(issued.at(layout.loans as usize), 40);
     assert_eq!(
         FinanceStateView::new(&config, layout, &issued, 0)?.cash + economy.cash(0)?,
         120
@@ -122,10 +122,10 @@ fn funded_loan_creation_accrual_repayment_and_balance_sheet_run_on_device() -> R
     economy.run(2, collect_loans)?;
     let settled = economy.values()?;
     assert_eq!(economy.cash(0)?, 12);
-    assert_eq!(settled[layout.banks as usize], 108);
-    assert_eq!(settled[layout.bank(BankField::Equity, 0)], 108);
+    assert_eq!(settled.at(layout.banks as usize), 108);
+    assert_eq!(settled.at(layout.bank(BankField::Equity, 0)), 108);
     assert_eq!(
-        settled[layout.loan(LoanField::Status, 0)],
+        settled.at(layout.loan(LoanField::Status, 0)),
         LoanStatus::Repaid as u64
     );
     assert_eq!(observe(&economy.world)?.principal, 0);
@@ -182,7 +182,7 @@ fn support_rounding_preserves_treasury_and_individual_bounds_at_u64_width() -> R
         paid = due;
     }
     assert_eq!(paid, u128::from(capacity));
-    let treasury = economy.values()?[economy.layout.treasury as usize];
+    let treasury = economy.values()?.at(economy.layout.treasury as usize);
     assert_eq!(treasury, 0);
     Ok(())
 }

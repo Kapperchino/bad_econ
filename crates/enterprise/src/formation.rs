@@ -22,13 +22,7 @@ fn resize_values(state: &mut State, scenario: &Scenario, actors: usize) {
             (1.., None) => state.values.len() / before,
             _ => scenario.fields(),
         };
-        let mut values = vec![0; actors * fields];
-        for field in 0..fields {
-            values[field * actors..field * actors + before]
-                .copy_from_slice(&state.values[field * before..(field + 1) * before]);
-        }
-        values.extend_from_slice(&state.values[before * fields..]);
-        state.values = values;
+        state.values = state.values.with_rows(fields, before, actors);
         if !state.commercial_history.is_empty() {
             state.commercial_history.extend(std::iter::repeat_n(
                 0,

@@ -519,7 +519,11 @@ impl RailGeography {
     pub fn audit(&self, scenario: &Scenario, state: &State) -> Result<()> {
         let mut stocks = vec![0u64; scenario.config().railway.companies.len()];
         for (region, record) in self.regions.iter().enumerate() {
-            let value = |field| state.values[self.coordinate(scenario, state, field, region)];
+            let value = |field| {
+                state
+                    .values
+                    .at(self.coordinate(scenario, state, field, region))
+            };
             let level = value(RailCapacityField::Level);
             let stock = value(RailCapacityField::Available);
             (level <= 1000

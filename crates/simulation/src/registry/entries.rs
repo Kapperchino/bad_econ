@@ -3,12 +3,12 @@ use super::staging::{StagedRows, accounts};
 use super::*;
 use bad_econ_core::operator::TickPatch;
 use bad_econ_domain::{
-    BASE_FIELDS, NextIdentity, Row,
+    BASE_FIELDS, NextIdentity, Row, StateValues,
     enterprise::{CommercialNetworks, EnterpriseModel},
 };
 use bad_econ_economy::{
     accounting::audit::Suspect,
-    ledger::{FIRM_ALIGNMENT, ledger_row_words},
+    ledger::{FIRM_ALIGNMENT, ledger_row_limit, ledger_row_words},
     registry::HouseholdFormation,
 };
 use bad_econ_enterprise::{MarketQuery, MerchantMarkets};
@@ -26,7 +26,7 @@ pub(crate) fn registry_stride(scenario: &Scenario, actors: &ActorRows, spare_byt
     (count + room)
         .next_multiple_of(FIRM_ALIGNMENT)
         .min(count.saturating_add(spare_rows as usize))
-        .min(u32::MAX as usize / row_words)
+        .min(ledger_row_limit(scenario))
         .max(count)
 }
 
@@ -147,7 +147,7 @@ impl EntryBatch {
                     .iter()
                     .map(|&index| metadata.actors.at(index))
                     .collect(),
-                gathered,
+                gathered.into(),
             )
         };
         let compact_requests = entries.entries.iter().fold(
@@ -209,7 +209,7 @@ impl EntryBatch {
                 .cloned()
                 .collect(),
             companies: metadata.companies.clone(),
-            ..staged_state(metadata, actors, Vec::new())
+            ..staged_state(metadata, actors, StateValues::default())
         };
         let owners = entries.entries.iter().map(owner_row);
         let patches = owners
@@ -237,7 +237,7 @@ impl EntryBatch {
             .flat_map(|field| {
                 patches
                     .iter()
-                    .map(move |&actor| compact_values[field * compact_count + actor])
+                    .map(move |&actor| compact_values.at(field * compact_count + actor))
             })
             .collect::<Vec<_>>();
         Ok(Self {

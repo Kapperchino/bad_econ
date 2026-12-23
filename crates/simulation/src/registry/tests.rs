@@ -164,8 +164,8 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
         .0 as usize;
     let transit = (TRANSIT_FIELDS + Good::Bread as usize - 1) * accounts;
     initial.set(Field::Bread, 0, initial.get(Field::Bread, 0) - 1);
-    initial.values[shipment] = 1;
-    initial.values[transit] = 1;
+    initial.values.set(shipment, 1);
+    initial.values.set(transit, 1);
     initial.set(Field::Transit, 0, 1);
     for firm in initial
         .actors
@@ -215,9 +215,9 @@ fn gpu_unclaimed_estates_resume_local_succession_and_dividends_after_restore() -
         EstateStatus::Transferred as u64
     );
     assert_eq!(settled.get(Field::Transit, 0), 0);
-    assert_eq!(settled.values[shipment], 0);
-    assert_eq!(settled.values[shipment + 2], 1);
-    assert_eq!(settled.values[transit + 2], 1);
+    assert_eq!(settled.values.at(shipment), 0);
+    assert_eq!(settled.values.at(shipment + 2), 1);
+    assert_eq!(settled.values.at(transit + 2), 1);
     let mut dividends = 0;
     for firm in initial
         .actors
@@ -415,7 +415,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
     observed(&mut gpu)?;
     let waiting = gpu.download()?;
     assert_eq!(
-        waiting.values[layout.loan(LoanField::Status, 0)],
+        waiting.values.at(layout.loan(LoanField::Status, 0)),
         LoanStatus::Active as u64
     );
     assert_eq!(
@@ -430,7 +430,7 @@ fn gpu_estate_settles_to_a_neighbor_after_creditor_repayment() -> Result<()> {
     observed(&mut gpu)?;
     let settled = gpu.download()?;
     assert_eq!(
-        settled.values[layout.loan(LoanField::Status, 0)],
+        settled.values.at(layout.loan(LoanField::Status, 0)),
         LoanStatus::Repaid as u64
     );
     assert_eq!(
@@ -507,8 +507,16 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
         .shipment_coordinate(Good::Bread, slot, scenario.layout(), 0)
         .0 as usize;
     initial.set(Field::Bread, 0, initial.get(Field::Bread, 0) - 1);
-    initial.values[delivery] += 1;
-    initial.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * initial.actors.len()] += 1;
+    initial
+        .values
+        .set(delivery, initial.values.at(delivery) + 1);
+    initial.values.set(
+        (TRANSIT_FIELDS + Good::Bread as usize - 1) * initial.actors.len(),
+        initial
+            .values
+            .at((TRANSIT_FIELDS + Good::Bread as usize - 1) * initial.actors.len())
+            + 1,
+    );
     initial.set(Field::Transit, 0, initial.get(Field::Transit, 0) + 1);
     let mut requests = vec![RequestWord::NONE; initial.actors.len()];
     for actor in [0, 1, 31, 40, 41] {
@@ -935,9 +943,11 @@ fn sparse_settlements_match_rebuilds_with_shared_assets_migration_and_investment
                 firm,
             )
             .0 as usize;
-        initial.values[shipment] = 7;
+        initial.values.set(shipment, 7);
         initial.set(Field::Grain, firm, initial.get(Field::Grain, firm) - 7);
-        initial.values[TRANSIT_FIELDS * initial.actors.len() + firm] = 7;
+        initial
+            .values
+            .set(TRANSIT_FIELDS * initial.actors.len() + firm, 7);
         initial.set(Field::Transit, firm, 7);
         let mut gpu = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
         initial = gpu.download()?;

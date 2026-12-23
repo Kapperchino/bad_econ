@@ -179,7 +179,7 @@ pub(crate) mod tests {
                         let field = scenario.fields() - bad_econ_domain::RetailAccount::FIELDS
                             + good as usize
                             - 1;
-                        initial.values[field * scenario.actors() + firm] = 1;
+                        initial.values.set(field * scenario.actors() + firm, 1);
                     }
                     initial.set(
                         Field::Bread,
@@ -204,7 +204,7 @@ pub(crate) mod tests {
                 propose(&mut actual, &device, day)?;
                 let values = actual.world.ledger(Version::Live)?;
                 let start = Field::MoveTarget as usize * actual.world.metadata.actors.len();
-                let targets = &values[start..start + scenario.config().households as usize];
+                let targets = values.read(start..start + scenario.config().households as usize);
                 assert!(targets[100..].iter().all(|&target| target == 0));
                 let farm_moves = (64..100)
                     .filter(|&owner| targets[owner] > 0)
@@ -293,7 +293,7 @@ pub(crate) mod tests {
             for good in [Good::Coal, Good::Wood] {
                 let field =
                     scenario.fields() - bad_econ_domain::RetailAccount::FIELDS + good as usize - 1;
-                initial.values[field * scenario.actors() + firm] = 1;
+                initial.values.set(field * scenario.actors() + firm, 1);
             }
             for field in [Field::Bread, Field::Coal, Field::Wood] {
                 initial.set(field, firm, 1_000_000);
@@ -318,7 +318,7 @@ pub(crate) mod tests {
             propose(&mut simulation, &device, 1)?;
             let values = simulation.world.ledger(Version::Live)?;
             let start = Field::MoveTarget as usize * simulation.world.metadata.actors.len();
-            Ok(values[start..start + landlord].to_vec())
+            Ok(values.read(start..start + landlord))
         };
         let ordinary = targets(TopEmployerRent::Ordinary)?;
         let drawn = (0..landlord)
@@ -499,7 +499,7 @@ pub(crate) mod tests {
             let stride = simulation.world.metadata.actors.len();
             let producers = (0..scenario.config().households as usize)
                 .filter(|&owner| {
-                    values[Field::InvestmentGood as usize * stride + owner]
+                    values.at(Field::InvestmentGood as usize * stride + owner)
                         >> RequestWord::KIND_SHIFT
                         == u64::from(RequestKind::ProducerEntry.code())
                 })
@@ -598,7 +598,7 @@ pub(crate) mod tests {
             let producers = (0..scenario.config().households as usize)
                 .filter(|&owner| {
                     crate::registry::request::RequestWord::from_bits(
-                        values[Field::InvestmentGood as usize * stride + owner] as u32,
+                        values.at(Field::InvestmentGood as usize * stride + owner) as u32,
                     )
                     .is(crate::registry::request::RequestKind::ProducerEntry)
                 })
@@ -607,8 +607,14 @@ pub(crate) mod tests {
                 Outlook::Open => {
                     assert!(!producers.is_empty(), "day {day}: no producer discoveries");
                     for owner in producers {
-                        assert_eq!(values[Field::ReplacementCost as usize * stride + owner], 1);
-                        assert_eq!(values[Field::SecondInputCost as usize * stride + owner], 0);
+                        assert_eq!(
+                            values.at(Field::ReplacementCost as usize * stride + owner),
+                            1
+                        );
+                        assert_eq!(
+                            values.at(Field::SecondInputCost as usize * stride + owner),
+                            0
+                        );
                     }
                 }
                 _ => assert!(producers.is_empty(), "day {day}: entered with {outlook:?}"),

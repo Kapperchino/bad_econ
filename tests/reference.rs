@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow};
-use bad_econ_domain::{CohortSizes, Economy, Experiment, Phase, Scenario, State};
+use bad_econ_domain::{CohortSizes, Economy, Experiment, Phase, Scenario, State, StateValues};
 use bad_econ_simulation::{Simulation, Trace};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -25,16 +25,17 @@ fn digest(bytes: &[u8]) -> String {
 
 fn columns(state: &State) -> Vec<String> {
     let actors = state.actors.len().max(1);
-    state
-        .values
-        .chunks(actors)
-        .map(|column| digest(bytemuck::cast_slice(column)))
+    let values = &state.values;
+    (0..values.len())
+        .step_by(actors)
+        .map(|start| values.read(start..values.len().min(start + actors)))
+        .map(|column| digest(bytemuck::cast_slice(&column)))
         .collect()
 }
 
 fn records(state: &State) -> Result<String> {
     let outside = State {
-        values: Vec::new(),
+        values: StateValues::default(),
         ..state.clone()
     };
     Ok(digest(&serde_json::to_vec(&outside)?))

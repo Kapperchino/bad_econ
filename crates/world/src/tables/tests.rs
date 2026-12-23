@@ -13,7 +13,7 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{
     CohortSizes, CommercialAccount, Economy, Experiment, Field, GoodAccount, LayoutColumn,
-    RetailHistory, Scenario, ScenarioConfig, StateColumn, TRANSIT_FIELDS,
+    RetailHistory, Scenario, ScenarioConfig, StateColumn, StateValues, TRANSIT_FIELDS,
     enterprise::CommercialNetworks,
 };
 
@@ -595,7 +595,7 @@ fn rules_and_checkpoints_agree_on_every_ledger_cell_on_gpu() -> Result<()> {
                 false => cell as u64 + 1,
             },
         )
-        .collect::<Vec<_>>();
+        .collect::<StateValues>();
     world.write_state(&values);
     assert!(world.ledger(Version::Live)? == values);
     let cases = [5, origin - 1, origin, origin + 1, first_firm, rows - 1]
@@ -634,7 +634,7 @@ fn rules_and_checkpoints_agree_on_every_ledger_cell_on_gpu() -> Result<()> {
         logical.into_iter().enumerate().for_each(|(at, column)| {
             assert_eq!(
                 u64::from(samples.sights(row, at)),
-                values[column * rows + case.actor],
+                values.at(column * rows + case.actor),
                 "{case:?} logical column {column}"
             );
         });

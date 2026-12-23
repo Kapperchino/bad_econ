@@ -3,6 +3,7 @@ use super::{
     clear::{ClearScope, fill_words},
     memory::MemoryBudget,
     profiling::LaunchMeter,
+    shelf::{SHELVED_BYTES, Shelf, Sweep},
     sightings::Sightings,
 };
 use crate::{
@@ -22,7 +23,6 @@ use std::{
 pub const MAX_WORKGROUP_SIZE: u32 = 256;
 const WORKGROUP_SIZES: [u32; 4] = [32, 64, 128, MAX_WORKGROUP_SIZE];
 const DEDICATED_UPLOAD_BYTES: usize = 1024 * 1024;
-const DEDICATED_SCRATCH_BYTES: usize = 32 * 1024 * 1024;
 const STATE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READBACK_WORDS: usize = 4 * 1024 * 1024;
 const DIRECT_READBACK_WORDS: usize = 1024;
@@ -96,6 +96,7 @@ pub struct Device {
     pub meter: LaunchMeter,
     pub sightings: Sightings,
     pub(crate) launchers: Launchers,
+    pub(super) shelf: Shelf,
     blank: Arc<OnceLock<CubeTensor>>,
 }
 #[derive(Clone, Copy)]
@@ -136,6 +137,8 @@ impl Device {
     }
 
     pub fn metered(mut self) -> Self {
+        self.shelf.clear();
+        self.shelf = Shelf::default();
         self.readbacks = ReadbackMeter::default();
         self
     }
@@ -285,6 +288,7 @@ impl Device {
             meter: LaunchMeter::default(),
             sightings: Sightings::default(),
             launchers: Launchers::default(),
+            shelf: Shelf::default(),
             blank: Arc::default(),
         }
     }
@@ -332,9 +336,7 @@ impl Device {
 
     pub fn empty(&self, words: usize) -> CubeTensor {
         let handle = match words * WORD_BYTES {
-            bytes if bytes >= DEDICATED_SCRATCH_BYTES => self
-                .client
-                .memory_dedicated_allocation(bytes, |bytes| self.client.empty(bytes)),
+            bytes if bytes >= SHELVED_BYTES => self.shelf.take(&self.client, bytes),
             bytes => self.client.empty(bytes),
         };
         self.contiguous([words], handle, DType::U32)
@@ -496,13 +498,20 @@ impl Device {
     }
 
     pub fn write(&self, tensor: &CubeTensor, words: &[u32]) {
+        self.write_range(tensor, 0, words.to_vec());
+    }
+
+    pub fn write_range(&self, tensor: &CubeTensor, start: usize, words: Vec<u32>) {
+        let end = start + words.len();
         assert!(
-            words.len() <= word_count(tensor)
-                && size_of_val(words) as u64 <= tensor.handle.size_in_used(),
+            end <= word_count(tensor) && (end * WORD_BYTES) as u64 <= tensor.handle.size_in_used(),
             "write exceeds GPU tensor bounds"
         );
-        let bytes = burn::tensor::Bytes::from_elems(words.to_vec());
-        self.client.write(&tensor.handle, bytes);
+        let handle = tensor.handle.clone();
+        self.client.write(
+            &handle.offset_start((start * WORD_BYTES) as u64),
+            burn::tensor::Bytes::from_elems(words),
+        );
     }
     pub fn flush(&self) -> Result<()> {
         self.client.flush().map_err(Into::into)
@@ -522,10 +531,25 @@ impl Device {
             Ok(usage)
         } else {
             self.sync()?;
-            self.client.memory_cleanup()?;
+            self.release_memory()?;
             Ok(self.memory_usage())
         }
     }
+
+    pub fn release_memory(&self) -> Result<()> {
+        self.shelf.clear();
+        self.client.memory_cleanup()?;
+        Ok(())
+    }
+
+    pub fn return_idle_memory(&self) -> Result<()> {
+        match self.shelf.sweep() {
+            Sweep::Nothing => (),
+            Sweep::Removed => self.client.memory_cleanup()?,
+        }
+        Ok(())
+    }
+
     pub fn admit(
         &self,
         purpose: impl std::fmt::Display,

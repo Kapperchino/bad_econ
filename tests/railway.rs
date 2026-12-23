@@ -166,14 +166,14 @@ fn wagon_kilograms(quantity: u64) -> u64 {
 }
 
 fn delivered(state: &State, scenario: &Scenario, day: usize) -> u64 {
-    state.values[state
+    state.values.at(state
         .shipment_coordinate(
             Good::Bread,
             day % scenario.ring(),
             scenario.layout(),
             scenario.row_of(Identity(20)).unwrap().0,
         )
-        .0 as usize]
+        .0 as usize)
 }
 
 #[test]
@@ -309,7 +309,9 @@ fn disconnected_or_unbuilt_tracks_use_animals_on_gpu() -> Result<()> {
             assert_eq!(state.get(Field::RailBuilt, 6), 0);
             for good in [Good::Coal, Good::Steel, Good::Locomotives] {
                 assert_eq!(
-                    state.values[(USED_FIELDS + good as usize - 1) * state.actors.len() + 6],
+                    state
+                        .values
+                        .at((USED_FIELDS + good as usize - 1) * state.actors.len() + 6),
                     0
                 );
             }
@@ -377,9 +379,9 @@ fn concurrent_shared_freight_preserves_capacity_payments_and_checkpoints_on_gpu(
         let Row(first_shop) = scenario.row_of(Identity(20)).unwrap();
         let rail_units = (first_shop..first_shop + shops as usize)
             .map(|buyer| {
-                state.values[state
+                state.values.at(state
                     .shipment_coordinate(Good::Bread, 1, scenario.layout(), buyer)
-                    .0 as usize]
+                    .0 as usize)
             })
             .sum::<u64>();
         let per_shop = wagon_kilograms(1);
@@ -706,9 +708,9 @@ fn a_household_ships_its_grain_surplus_to_a_distributor_by_rail_on_gpu() -> Resu
     );
     assert_eq!(delivered.get(Field::RoadFreight, dealer), 0);
     assert_eq!(
-        delivered.values[delivered
+        delivered.values.at(delivered
             .shipment_coordinate(Good::Grain, 1, scenario.layout(), dealer)
-            .0 as usize],
+            .0 as usize),
         1
     );
     assert_eq!(

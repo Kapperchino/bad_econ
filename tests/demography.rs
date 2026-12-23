@@ -72,8 +72,14 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
     let delivery = state
         .shipment_coordinate(Good::Bread, slot, scenario.layout(), 0)
         .0 as usize;
-    state.values[delivery] += 1;
-    state.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * state.actors.len()] += 1;
+    state.values.set(delivery, state.values.at(delivery) + 1);
+    state.values.set(
+        (TRANSIT_FIELDS + Good::Bread as usize - 1) * state.actors.len(),
+        state
+            .values
+            .at((TRANSIT_FIELDS + Good::Bread as usize - 1) * state.actors.len())
+            + 1,
+    );
     state.set(Field::Transit, 0, state.get(Field::Transit, 0) + 1);
     let prior_cash = state.initial_cash;
     state.set(Field::EnterpriseStatus, 3, EnterpriseState::Forming as u64);
@@ -98,12 +104,12 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
     let inherited_delivery = inherited
         .shipment_coordinate(Good::Bread, slot, scenario.layout(), child)
         .0 as usize;
-    assert!(inherited.values[inherited_delivery] > 0);
-    assert_eq!(inherited.values[delivery], 0);
+    assert!(inherited.values.at(inherited_delivery) > 0);
+    assert_eq!(inherited.values.at(delivery), 0);
     simulation.checkpoint()?.restore()?;
     simulation.advance()?;
     let delivered = simulation.download()?;
-    assert_eq!(delivered.values[inherited_delivery], 0);
+    assert_eq!(delivered.values.at(inherited_delivery), 0);
     assert_eq!(delivered.get(Field::InvestmentFirm, child), 4);
     assert_eq!(delivered.get(Field::ConstructionRemaining, 3), 20);
     assert_eq!(simulation.snapshot.produced[Good::Construction], 0);
@@ -140,7 +146,7 @@ fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<
     simulation.set_memory_budget(prior_budget);
     assert_eq!(simulation.download()?, initial);
     let checkpoint = simulation.checkpoint()?;
-    assert_eq!(checkpoint.restore()?.state, initial);
+    assert_eq!(checkpoint.clone().restore()?.state, initial);
     simulation.command(SimulationCommand::Restore(checkpoint.into()))?;
     simulation.advance()?;
     let state = simulation.download()?;

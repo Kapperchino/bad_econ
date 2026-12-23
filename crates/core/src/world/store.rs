@@ -5,6 +5,7 @@ use super::{
     launch::LaunchPlans,
     lifecycle::LifecycleStage,
     reading::Request,
+    strips::{Strip, Window},
     written::Written,
 };
 use crate::{
@@ -36,6 +37,7 @@ use bad_econ_compute::{
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::LaunchArg;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ops::Range,
     sync::{
@@ -387,6 +389,21 @@ impl TableStore {
             self.rows,
             device.read_range(&self.buffer, region.start, region.len())?,
         ))
+    }
+
+    pub(super) fn pour<'a>(
+        &self,
+        device: &Device,
+        strip: impl Fn(&ColumnSpan, u32) -> Cow<'a, [u32]>,
+    ) {
+        Window::over(self).into_iter().for_each(|window| {
+            let mut words = vec![0; window.words.len()];
+            window.strips.into_iter().for_each(|place| {
+                let values = strip(&place.span, place.key);
+                words[place.words].copy_from_slice(&place.span.packed(&values));
+            });
+            device.write_range(&self.buffer, window.words.start, words);
+        });
     }
 }
 
@@ -839,11 +856,14 @@ impl World {
         words: Range<usize>,
     ) -> Vec<WordRange<'a>> {
         match version {
-            Version::Live => vec![WordRange {
-                tensor: &table.buffer,
-                start: words.start,
-                words: words.len(),
-            }],
+            Version::Live => (!words.is_empty())
+                .then_some(WordRange {
+                    tensor: &table.buffer,
+                    start: words.start,
+                    words: words.len(),
+                })
+                .into_iter()
+                .collect(),
             Version::Audited => self.archive.pieces(table, words).collect(),
         }
     }
@@ -885,14 +905,31 @@ impl World {
     }
 
     pub fn read_store<T: TableName>(&self, version: Version) -> Result<Vec<u32>> {
+        self.read_store_after::<T>(version, 0)
+    }
+
+    pub fn read_store_after<T: TableName>(
+        &self,
+        version: Version,
+        start: usize,
+    ) -> Result<Vec<u32>> {
         let table = self.located(version, T::NAME)?;
         let words = match version {
             Version::Live => self.store(table.storage.owner).words(),
             Version::Audited => self.archive.store(T::NAME)?.words(),
         };
+        self.read_words(version, table, start..words)
+    }
+
+    fn read_words(
+        &self,
+        version: Version,
+        table: &TableStore,
+        words: Range<usize>,
+    ) -> Result<Vec<u32>> {
         let pieces = self
             .device
-            .read_pieces(&self.pieces(version, table, 0..words))?;
+            .read_pieces(&self.pieces(version, table, words))?;
         Ok(pieces
             .into_iter()
             .reduce(|mut words, piece| {
@@ -900,6 +937,48 @@ impl World {
                 words
             })
             .unwrap_or_default())
+    }
+
+    pub fn each_strip<T: TableName>(
+        &self,
+        version: Version,
+        mut visit: impl FnMut(Strip<'_>),
+    ) -> Result<()> {
+        self.each_held(version, self.located(version, T::NAME)?, &mut visit)?;
+        let mut partitions = self.tables_at(version).partitions(T::NAME);
+        partitions.try_for_each(|partition| {
+            let (cells, seating) = (&partition.cells, partition.seating);
+            let seats = partition.seats.base..partition.seats.base + seating.first;
+            let seated = seating.seated(&self.read_words(version, &partition.seats, seats)?);
+            self.each_held(version, cells, |strip| {
+                let width = strip.span.words as usize;
+                let mut words = vec![0; seating.rows * width];
+                seating.spread(&seated, width, strip.words, &mut words);
+                visit(Strip {
+                    words: &words,
+                    ..strip
+                });
+            })
+        })
+    }
+
+    fn each_held(
+        &self,
+        version: Version,
+        table: &TableStore,
+        mut visit: impl FnMut(Strip<'_>),
+    ) -> Result<()> {
+        Window::over(table).into_iter().try_for_each(|window| {
+            let words = self.read_words(version, table, window.words)?;
+            window.strips.into_iter().for_each(|place| {
+                visit(Strip {
+                    span: place.span,
+                    key: place.key,
+                    words: &words[place.words],
+                });
+            });
+            Ok(())
+        })
     }
 
     pub fn recall<T: TableName>(&self) -> Result<Store> {
@@ -936,7 +1015,7 @@ impl World {
         let table = self.table(name);
         table.write(&self.device, mirror);
         self.written.note(&table.columns().collect());
-        self.furnish_named(name, &|column, key| mirror.strip(column, key));
+        self.furnish(name, &|column, key| mirror.strip(column, key).into());
         self.forget_derived();
     }
 
@@ -1168,8 +1247,27 @@ impl World {
     }
 
     pub fn overwrite<T: TableName>(&self, words: &[u32]) {
-        self.device.write(&self.table(T::NAME).buffer, words);
+        self.overwrite_after::<T>(0, words);
+    }
+
+    pub fn overwrite_after<T: TableName>(&self, start: usize, words: &[u32]) {
+        let buffer = &self.table(T::NAME).buffer;
+        self.device.write_range(buffer, start, words.to_vec());
         self.wrote_store::<T>();
+    }
+
+    pub fn pour<'a, T: TableName>(&mut self, strip: impl Fn(ColumnId, u32) -> Cow<'a, [u32]>) {
+        let strips = self.table(T::NAME).layout.strips();
+        let outgrown = strips
+            .filter(|(span, _)| span.width == Width::Narrow)
+            .filter(|(span, key)| span.outgrown(&strip(span.column, *key)))
+            .map(|(span, _)| span.column)
+            .collect();
+        self.hold_whole(&outgrown);
+        self.table(T::NAME)
+            .pour(&self.device, |span, key| strip(span.column, key));
+        self.wrote_store::<T>();
+        self.furnish(T::NAME, &strip);
     }
 
     pub fn clear<T: TableName>(&self) {

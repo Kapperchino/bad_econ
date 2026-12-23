@@ -456,7 +456,11 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
     }
     let state = sim.download()?;
     let count = state.actors.len();
-    let fuel_used = |firm| state.values[(USED_FIELDS + Good::Coal as usize - 1) * count + firm];
+    let fuel_used = |firm| {
+        state
+            .values
+            .at((USED_FIELDS + Good::Coal as usize - 1) * count + firm)
+    };
     assert!(
         state.get(Field::Coal, 86) > 0,
         "the unfueled mill must buy coal for steam"
@@ -466,7 +470,7 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
         let firm = 80 + i;
         assert_eq!(state.get(Field::Produced, firm), kg, "mill {i}");
         assert_eq!(
-            state.values[USED_FIELDS * state.actors.len() + firm],
+            state.values.at(USED_FIELDS * state.actors.len() + firm),
             kg * 5 / 4
         );
         let expected = match i {

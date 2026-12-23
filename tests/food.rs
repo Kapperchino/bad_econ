@@ -158,24 +158,24 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         let bread_output = (PRODUCTION_FIELDS + Good::Bread as usize - 1) * count;
         assert_eq!(milled.get(Field::Produced, mill), 4);
         assert_eq!(milled.get(Field::Grain, mill), 0);
-        assert_eq!(milled.values[bread_output], 0);
+        assert_eq!(milled.values.at(bread_output), 0);
         simulation.advance()?;
         let restocked = simulation.download()?;
         let flour_transit = (TRANSIT_FIELDS + Good::Flour as usize - 1) * count;
-        assert_eq!(restocked.values[flour_transit + store], 4);
+        assert_eq!(restocked.values.at(flour_transit + store), 4);
         assert_eq!(restocked.get(Field::Sales, mill), 4);
         simulation.advance()?;
         let traded = simulation.download()?;
-        assert_eq!(traded.values[flour_transit], 0);
+        assert_eq!(traded.values.at(flour_transit), 0);
         assert_eq!(traded.get(Field::Purchased, 0), 4);
         assert_eq!(traded.get(Field::Sales, store), 4);
         simulation.advance()?;
         let baked = simulation.download()?;
-        assert_eq!(baked.values[bread_output], 10);
+        assert_eq!(baked.values.at(bread_output), 10);
         assert_eq!(baked.get(Field::BakingRemainder, 0), 6);
         assert_eq!(baked.get(Field::Miller, 0), 0);
         for household in 0..3 {
-            assert_eq!(baked.values[flour_output + household], 0);
+            assert_eq!(baked.values.at(flour_output + household), 0);
             assert_eq!(baked.get(Field::Grain, household), 100);
         }
         simulation.checkpoint()?.restore()?;
@@ -220,13 +220,17 @@ fn landless_households_buy_finished_bread_and_cannot_process_stored_ingredients_
             assert_eq!(ordered.get(Field::LandPlots, household), 0);
             for good in [Good::Grain, Good::Flour] {
                 assert_eq!(
-                    ordered.values[(TRANSIT_FIELDS + good as usize - 1) * count + household],
+                    ordered
+                        .values
+                        .at((TRANSIT_FIELDS + good as usize - 1) * count + household),
                     0
                 );
             }
         }
         assert_eq!(
-            ordered.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * count + 2],
+            ordered
+                .values
+                .at((TRANSIT_FIELDS + Good::Bread as usize - 1) * count + 2),
             0
         );
         assert!(ordered.get(Field::Purchased, 2) > 0);
@@ -238,7 +242,9 @@ fn landless_households_buy_finished_bread_and_cannot_process_stored_ingredients_
         assert_eq!(state.get(Field::GrainReserve, 1), 0);
         for good in [Good::Flour, Good::Bread] {
             assert_eq!(
-                state.values[(PRODUCTION_FIELDS + good as usize - 1) * count + 1],
+                state
+                    .values
+                    .at((PRODUCTION_FIELDS + good as usize - 1) * count + 1),
                 0
             );
         }

@@ -232,8 +232,9 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
         assert_eq!(maintained.get(Field::Sales, landlord), 8);
         assert!(maintained.get(Field::RentalIncome, landlord) >= 1200);
         assert_eq!(
-            maintained.values
-                [(USED_FIELDS + good as usize - 1) * maintained.actors.len() + landlord],
+            maintained
+                .values
+                .at((USED_FIELDS + good as usize - 1) * maintained.actors.len() + landlord),
             1
         );
         assert_eq!(simulation.snapshot.inventories[good], 0);

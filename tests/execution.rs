@@ -34,7 +34,7 @@ fn checkpoint_rejects_tampering_and_keeps_last_audited_boundary() -> Result<()> 
     invalid.actors.set(0, actor);
     assert!(Checkpoint::new(&scenario, &invalid).is_err());
     invalid = scenario.initial()?;
-    invalid.values.clear();
+    invalid.values = StateValues::default();
     assert!(Checkpoint::new(&scenario, &invalid).is_err());
     for phase in Phase::ALL.into_iter().skip(2) {
         simulation.phase(phase, Trace::Record)?;
@@ -69,7 +69,9 @@ fn arithmetic_fault_rolls_back_and_reset_recovers() -> Result<()> {
     state.set(Field::Grain, 1, 0);
     state.set(Field::Produced, 1, u64::MAX);
     state.set(Field::Used, 2, u64::MAX);
-    state.values[USED_FIELDS * state.actors.len() + 2] = u64::MAX;
+    state
+        .values
+        .set(USED_FIELDS * state.actors.len() + 2, u64::MAX);
     let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
     state.ground = simulation.download()?.ground;
     let checkpoint = Checkpoint::new(&scenario, &state)?;

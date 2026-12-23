@@ -123,7 +123,10 @@ impl Roster {
             first: self.past_groups,
             group: members.group,
         };
-        let part = partition_point::<PastGroups>(&probe, 0u32, self.parts);
+        let part = min(
+            partition_point::<PastGroups>(&probe, 0u32, self.parts),
+            self.parts - 1,
+        );
         let mut earlier = 0u32;
         if part > 0 {
             earlier = self.tables.index(0usize).get(self.past_groups + part - 1);
@@ -224,7 +227,11 @@ fn walk_spread(input: &StageInput, roster: &Roster, members: &Members, #[comptim
                 );
             }
         }
-        Work::Crews => input.run_step(members, comptime!(0usize)),
+        Work::Crews => {
+            if members.group < count {
+                input.run_step(members, comptime!(0usize));
+            }
+        }
     }
 }
 
@@ -838,6 +845,22 @@ mod tests {
         }
     }
 
+    #[derive(CubeType, CubeLaunch)]
+    struct VisitInput {
+        visits: Words,
+        groups: Words,
+        strays: u32,
+    }
+
+    #[system(threads)]
+    fn note_visits(input: Config<VisitInput>, members: Members) {
+        let mut input = input.value;
+        let invited = members.group < input.groups.get(members.part);
+        input
+            .visits
+            .set(select(invited, members.part, input.strays), 1);
+    }
+
     fn opening(at: u32) -> u32 {
         at.wrapping_mul(2_654_435_761) >> 22
     }
@@ -902,6 +925,32 @@ mod tests {
                     );
                 });
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn spare_groups_of_a_large_launch_stay_idle_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let groups = [65_536usize, 1];
+        let items = Program::over(&device, groups.len())
+            .items(note_visits, |part| groups[part] * 64)
+            .build();
+        let crews = Program::over(&device, groups.len())
+            .crews(note_visits, |part| groups[part])
+            .build();
+        for program in [items, crews] {
+            let visits = device.tensor(&[0; 3]);
+            let invited = device.tensor(&[65_536, 1, 0]);
+            program.run(
+                &device,
+                &[Binding::of::<VisitInput>(|| VisitInputLaunch {
+                    visits: visits.buffer_arg(),
+                    groups: invited.buffer_arg(),
+                    strays: 2,
+                })],
+            );
+            assert_eq!(device.read(&visits)?, [1, 1, 0]);
         }
         Ok(())
     }

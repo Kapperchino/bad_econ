@@ -538,7 +538,9 @@ impl RunArgs {
 
     fn save_checkpoint(&self, simulation: &mut Simulation) -> Result<()> {
         if let Some(path) = &self.checkpoint {
-            std::fs::write(path, serde_json::to_vec(&simulation.checkpoint()?)?)?;
+            let mut file = BufWriter::new(File::create(path)?);
+            serde_json::to_writer(&mut file, &simulation.checkpoint()?)?;
+            file.flush()?;
         }
         Ok(())
     }

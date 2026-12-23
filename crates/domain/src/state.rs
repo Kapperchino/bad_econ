@@ -1,8 +1,8 @@
 use super::codes::StateCode;
 use super::company::Company;
 use super::{
-    ActorRows, AssignedRow, Good, Identity, PerGood, company, demography, enterprise, industry,
-    research,
+    ActorRows, AssignedRow, Good, Identity, PerGood, StateValues, company, demography, enterprise,
+    industry, research,
 };
 use crate::{
     arithmetic::{accumulate, add, hex, mul},
@@ -495,7 +495,7 @@ pub struct State {
     pub day: u64,
     pub next_identity: NextIdentity,
     pub actors: ActorRows,
-    pub values: Vec<u64>,
+    pub values: StateValues,
     pub initial_cash: u64,
     pub initial_goods: PerGood<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -646,12 +646,12 @@ impl State {
     }
     #[inline]
     pub fn get(&self, column: impl Into<ColumnIndex>, actor: usize) -> u64 {
-        self.values[self.position(column, actor)]
+        self.values.at(self.position(column, actor))
     }
     #[inline]
     pub fn set(&mut self, column: impl Into<ColumnIndex>, actor: usize, value: u64) {
         let position = self.position(column, actor);
-        self.values[position] = value;
+        self.values.set(position, value);
     }
     pub fn code<E: StateCode>(&self, actor: usize) -> anyhow::Result<E> {
         E::decode_wide(self.get(E::FIELD, actor))
@@ -691,8 +691,8 @@ impl State {
         hash.update(serde_json::to_vec(&self.people).expect("serializable person registry"));
         hash.update((self.values.len() as u64).to_le_bytes());
         self.values
-            .iter()
-            .for_each(|value| hash.update(value.to_le_bytes()));
+            .runs()
+            .for_each(|run| hash.update(bytemuck::cast_slice(&run)));
         std::iter::once(self.legislation)
             .chain(self.bill)
             .flat_map(|law| law.settings())

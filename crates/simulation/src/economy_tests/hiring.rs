@@ -166,7 +166,7 @@ mod tests {
                     let difference = actual
                         .values
                         .iter()
-                        .zip(&expected.values)
+                        .zip(expected.values.iter())
                         .enumerate()
                         .find(|(_, (actual, expected))| actual != expected)
                         .map(|(cell, values)| (cell / actors, cell % actors, values));

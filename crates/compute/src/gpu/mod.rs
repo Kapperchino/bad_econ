@@ -8,6 +8,7 @@ pub mod floats;
 pub mod memory;
 pub mod profiling;
 pub mod random;
+mod shelf;
 pub mod sightings;
 pub mod snapshot;
 pub mod tensor;

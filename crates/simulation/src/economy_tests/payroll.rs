@@ -172,7 +172,7 @@ mod tests {
                     let difference = actual
                         .values
                         .iter()
-                        .zip(&expected.values)
+                        .zip(expected.values.iter())
                         .position(|(actual, expected)| actual != expected)
                         .map(|cell| (cell / actors, cell % actors));
                     assert_eq!(difference, None, "case {index} from {start}");

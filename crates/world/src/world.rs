@@ -26,7 +26,7 @@ use bad_econ_core::{
     },
 };
 use bad_econ_domain::{
-    ColumnIndex, Legislation, Scenario, ShopDiscovery, State,
+    ColumnIndex, Legislation, Scenario, ShopDiscovery, State, StateValues,
     network::{ColumnReader, PortfolioReader},
 };
 use std::{
@@ -323,12 +323,12 @@ impl World {
             .collect())
     }
 
-    pub fn ledger(&self, version: Version) -> Result<Vec<u64>> {
-        LedgerMap::of(&self.core, version)?.load(&self.core, version)
+    pub fn ledger(&self, version: Version) -> Result<StateValues> {
+        LedgerMap::load(&self.core, version)
     }
 
     #[cfg(any(test, feature = "testing"))]
-    pub fn write_state(&mut self, values: &[u64]) {
+    pub fn write_state(&mut self, values: &StateValues) {
         LedgerMap::record(&mut self.core, values).expect("a storable state");
     }
 

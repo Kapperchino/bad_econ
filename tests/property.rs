@@ -171,7 +171,9 @@ fn contractors_build_housing_farms_and_factories_and_displace_only_local_farmers
         assert_eq!(first.get(Field::CropWork, farmer), 0);
         assert_eq!(first.get(Field::Grain, farmer), 0);
         assert_eq!(
-            first.values[(USED_FIELDS + Good::Grain as usize - 1) * first.actors.len() + farmer],
+            first
+                .values
+                .at((USED_FIELDS + Good::Grain as usize - 1) * first.actors.len() + farmer),
             initial.get(Field::Grain, farmer)
         );
     }

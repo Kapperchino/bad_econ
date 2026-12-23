@@ -42,7 +42,7 @@ impl Claims {
                     .enumerate()
                     .filter(|(_, loan)| loan.borrower == identity)
                     .all(|(index, _)| {
-                        state.values[layout.loan(LoanField::Status, index)]
+                        state.values.at(layout.loan(LoanField::Status, index))
                             == LoanStatus::Repaid as u64
                     })
             }

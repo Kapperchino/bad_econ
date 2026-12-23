@@ -9,7 +9,7 @@ pub mod reporting;
 pub mod runtime;
 
 use crate::runtime::{PhaseTiming, RuntimeState, SimulationCommand};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bad_econ_compute::gpu::profiling::DeviceTimer;
 use bad_econ_compute::{Device, MemoryBudget};
 use bad_econ_core::{
@@ -28,7 +28,7 @@ pub(crate) use bad_econ_economy::world::World;
 use bad_econ_economy::{
     accounting::audit,
     configuration,
-    ledger::ledger_ticks,
+    ledger::{ledger_row_limit, ledger_ticks},
     market::{feedback, news},
     production::handicrafts,
     runtime::EconomyRuntime,
@@ -142,13 +142,16 @@ impl Simulation {
             device.client.set_stream(burn::tensor::StreamId::current());
         }
         let required = MemoryEstimate::of(&scenario).bytes().max(
-            initial.values.len() as u64 * size_of::<u64>() as u64
+            initial.values.bytes() as u64
                 + ledger_ticks(&scenario, initial.actors.len()) as u64
                     * (STATE_COPIES * TICK_BYTES)
                 + initial.people.len() as u64 * 144
                 + initial.actors.len() as u64 * 160,
         );
         device.memory_budget.admit_estimate("scenario", required)?;
+        (initial.actors.len() <= ledger_row_limit(&scenario))
+            .then_some(())
+            .context("population exceeds GPU address space")?;
         device.reclaim_memory(required)?;
         StateAudit::new(&scenario, &initial)?;
         let populace = DemographyRuntime::enrolled(&device, &scenario, &mut initial)?;
@@ -228,7 +231,7 @@ impl Simulation {
         };
         simulation.snapshot = simulation.observe()?;
         simulation.save()?;
-        simulation.world.device.client.memory_cleanup()?;
+        simulation.world.device.release_memory()?;
         simulation.world.device.admit("simulation memory", 0)?;
         Ok(simulation)
     }
@@ -295,7 +298,7 @@ impl Simulation {
 
     pub fn checkpoint(&mut self) -> Result<Checkpoint> {
         let state = runtime::checkpoint::state(self, Version::Audited)?;
-        Checkpoint::new(&self.world.scenario, &state)
+        Checkpoint::of(&self.world.scenario, state)
     }
 
     pub fn observe(&mut self) -> Result<ObservationSnapshot> {

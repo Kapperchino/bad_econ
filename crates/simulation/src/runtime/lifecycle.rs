@@ -73,6 +73,7 @@ impl<'a> Lifecycle<'a> {
         self.simulation.world.clock.expect(phase)?;
         let previous = (phase == Phase::Audit).then(|| self.simulation.snapshot.clone());
         if let Phase::Opening = phase {
+            self.simulation.world.device.return_idle_memory()?;
             self.simulation.world.open_session();
         }
         self.simulation.status = RuntimeState::Advancing(phase);

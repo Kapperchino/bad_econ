@@ -3,6 +3,7 @@ use crate::arithmetic::{PROFILE, hex, table_hash};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::io::{self, BufWriter, Write};
 
 const CHECKPOINT_VERSION: u32 = 56;
 
@@ -24,6 +25,20 @@ impl TryFrom<u32> for CheckpointVersion {
 impl From<CheckpointVersion> for u32 {
     fn from(_: CheckpointVersion) -> Self {
         CHECKPOINT_VERSION
+    }
+}
+
+#[derive(Debug)]
+struct HashedText(Sha256);
+
+impl Write for HashedText {
+    fn write(&mut self, text: &[u8]) -> io::Result<usize> {
+        self.0.update(text);
+        Ok(text.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -52,21 +67,28 @@ enumerated! {
 
 impl Checkpoint {
     pub fn new(scenario: &Scenario, state: &State) -> Result<Self> {
-        ObservationSnapshot::from_state(scenario, state)?;
-        let checksum = Self::checksum(scenario.config(), state)?;
+        Self::of(scenario, state.clone())
+    }
+
+    pub fn of(scenario: &Scenario, state: State) -> Result<Self> {
+        ObservationSnapshot::from_state(scenario, &state)?;
+        let checksum = Self::checksum(scenario.config(), &state)?;
         Ok(Self {
             version: CheckpointVersion,
             profile: PROFILE.into(),
             table_hash: table_hash(),
             scenario: scenario.config().clone(),
-            state: state.clone(),
+            state,
             checksum,
         })
     }
     fn checksum(config: &ScenarioConfig, state: &State) -> Result<String> {
-        Ok(hex(&Sha256::digest(serde_json::to_vec(&(config, state))?)))
+        let mut text = BufWriter::new(HashedText(Sha256::new()));
+        serde_json::to_writer(&mut text, &(config, state))?;
+        let HashedText(hash) = text.into_inner()?;
+        Ok(hex(&hash.finalize()))
     }
-    pub fn restore(&self) -> Result<Restored> {
+    pub fn restore(self) -> Result<Restored> {
         let scenario = Scenario::new(self.scenario.clone())?;
         let checksum = Self::checksum(&self.scenario, &self.state)?;
         match RestoreInvariant::ALL
@@ -77,7 +99,7 @@ impl Checkpoint {
                 ObservationSnapshot::from_state(&scenario, &self.state)?;
                 Ok(Restored {
                     scenario,
-                    state: self.state.clone(),
+                    state: self.state,
                 })
             }
             Some(invariant) => Err(anyhow!("checkpoint fails its {invariant:?} check")),

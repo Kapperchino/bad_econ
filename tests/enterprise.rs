@@ -411,8 +411,11 @@ fn liquidation_distributes_assets_and_deliveries_by_shares_without_reusing_ident
     let delivery = state
         .shipment_coordinate(Good::Bread, slot, scenario.layout(), 3)
         .0 as usize;
-    state.values[delivery] = 7;
-    state.values[(TRANSIT_FIELDS + Good::Bread as usize - 1) * state.actors.len() + 3] = 7;
+    state.values.set(delivery, 7);
+    state.values.set(
+        (TRANSIT_FIELDS + Good::Bread as usize - 1) * state.actors.len() + 3,
+        7,
+    );
     state.set(Field::Transit, 3, 7);
     state.set(Field::EnterpriseStatus, 3, EnterpriseState::Dormant as u64);
     state.set(Field::IdleDays, 3, 89);

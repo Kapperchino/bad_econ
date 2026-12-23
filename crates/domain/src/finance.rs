@@ -1,4 +1,4 @@
-use super::Identity;
+use super::{Identity, StateValues};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, ops::Range};
@@ -275,7 +275,7 @@ impl FinanceStateView {
     pub fn new(
         config: &FinanceConfig,
         layout: FinanceLayout,
-        values: &[u64],
+        values: &StateValues,
         day: u64,
     ) -> Result<Self> {
         (values.len() >= layout.end as usize)
@@ -283,7 +283,7 @@ impl FinanceStateView {
             .context("incomplete financial state")?;
         let mut view = Self::default();
         for (bank_index, bank) in config.banks.iter().enumerate() {
-            let balance = |field| values[layout.bank(field, bank_index)];
+            let balance = |field| values.at(layout.bank(field, bank_index));
             let reserve = balance(BankField::Reserve);
             let equity = balance(BankField::Equity);
             let risk_assets = balance(BankField::RiskAssets);
@@ -291,7 +291,7 @@ impl FinanceStateView {
             let mut risk_total = 0u128;
             for loan_index in config.loans_of(bank.identity) {
                 let loan = &config.loans[loan_index];
-                let value = |field| values[layout.loan(field, loan_index)];
+                let value = |field| values.at(layout.loan(field, loan_index));
                 let principal = value(LoanField::Principal);
                 let interest = value(LoanField::Interest);
                 let remainder = value(LoanField::InterestRemainder);
@@ -359,7 +359,7 @@ impl FinanceStateView {
         if config.support.is_some() {
             view.cash = view
                 .cash
-                .checked_add(values[layout.treasury as usize])
+                .checked_add(values.at(layout.treasury as usize))
                 .context("support treasury total overflow")?;
         }
         Ok(view)

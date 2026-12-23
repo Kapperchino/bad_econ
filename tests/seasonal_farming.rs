@@ -549,9 +549,13 @@ fn warehouse_applies_the_crop_calendar_to_each_good_it_orders_on_gpu() -> Result
     let position =
         scenario.fields() - RetailAccount::FIELDS + RetailAccount::Position as usize * Good::COUNT;
     for good in [Good::Dye, Good::Flax, Good::Wood] {
-        state.values[(demand + good as usize - 1) * scenario.actors() + dealer] = 1;
-        state.values[(position + good as usize - 1) * scenario.actors() + dealer] =
-            position::PositionState::Trading.opening_word();
+        state
+            .values
+            .set((demand + good as usize - 1) * scenario.actors() + dealer, 1);
+        state.values.set(
+            (position + good as usize - 1) * scenario.actors() + dealer,
+            position::PositionState::Trading.opening_word(),
+        );
     }
     let mut simulation = resume_state(&scenario, &state)?;
     simulation.advance()?;
@@ -563,7 +567,7 @@ fn warehouse_applies_the_crop_calendar_to_each_good_it_orders_on_gpu() -> Result
         (Good::Wood, 0),
     ] {
         let inbound = (TRANSIT_FIELDS + good as usize - 1) * scenario.actors() + dealer;
-        assert_eq!(state.values[inbound], bought, "{good}");
+        assert_eq!(state.values.at(inbound), bought, "{good}");
     }
     Ok(())
 }
@@ -618,7 +622,9 @@ fn farmer_offers_surplus_to_the_nearest_funded_distributor_on_gpu() -> Result<()
         for dealer in [original.firm, nearer] {
             let Row(row) = scenario.row_of(dealer).unwrap();
             assert_eq!(
-                settled.values[TRANSIT_FIELDS * settled.actors.len() + row],
+                settled
+                    .values
+                    .at(TRANSIT_FIELDS * settled.actors.len() + row),
                 u64::from(buyer == Some(dealer))
             );
         }
@@ -742,7 +748,7 @@ fn a_mill_rebuilds_its_grain_buffer_and_reserves_for_installed_capacity_on_gpu()
     simulation.advance()?;
     let settled = simulation.download()?;
     let grain_transit = TRANSIT_FIELDS * settled.actors.len() + mill;
-    assert_eq!(settled.values[grain_transit], 2 * daily_grain);
+    assert_eq!(settled.values.at(grain_transit), 2 * daily_grain);
     assert!(settled.get(Field::Demand, mill) > capacity * settled.get(Field::OutputTicks, mill));
     let labor = settled.get(Field::LaborMinutes, mill) * settled.get(Field::Wage, mill);
     let inputs =
@@ -799,8 +805,8 @@ fn a_cashless_farmer_sells_wheat_to_buy_flour_and_bake_on_gpu() -> Result<()> {
     simulation.advance()?;
     let sale = simulation.download()?;
     let grain_sold = sale.get(Field::GrainSales, 0);
-    let flour_bought = sale.get(Field::Flour, 0) + sale.values[(USED_FIELDS + flour) * count];
-    assert_eq!(sale.values[(TRANSIT_FIELDS + flour) * count], 0);
+    let flour_bought = sale.get(Field::Flour, 0) + sale.values.at((USED_FIELDS + flour) * count);
+    assert_eq!(sale.values.at((TRANSIT_FIELDS + flour) * count), 0);
     assert!(grain_sold > 0 && flour_bought > 0);
     assert_eq!(sale.get(Field::GrossIncome, 0), 0);
     assert_eq!(sale.get(Field::Sales, store), flour_bought);
@@ -811,8 +817,8 @@ fn a_cashless_farmer_sells_wheat_to_buy_flour_and_bake_on_gpu() -> Result<()> {
     assert!(sale.get(Field::Grain, 0) >= sale.get(Field::GrainReserve, 0));
     simulation.advance()?;
     let baked = simulation.download()?;
-    assert!(baked.values[(PRODUCTION_FIELDS + bread) * count] > 0);
-    assert_eq!(baked.values[(PRODUCTION_FIELDS + flour) * count], 0);
+    assert!(baked.values.at((PRODUCTION_FIELDS + bread) * count) > 0);
+    assert_eq!(baked.values.at((PRODUCTION_FIELDS + flour) * count), 0);
     assert!(baked.get(Field::Consumed, 0) > 0);
     Ok(())
 }

@@ -13,7 +13,7 @@ use bad_econ_core::{
     world::TableStore,
 };
 use bad_econ_domain::{
-    Actor, ActorRows, BASE_FIELDS, Identity, Row, Scenario, State, company::Company,
+    Actor, ActorRows, BASE_FIELDS, Identity, Row, Scenario, State, StateValues, company::Company,
     enterprise::Ownership,
 };
 use bad_econ_economy::accounting::audit::Suspect;
@@ -85,15 +85,13 @@ impl DeliveryColumns {
         }
     }
 
-    fn staged(&self, mut values: Vec<u64>) -> Vec<u64> {
+    fn staged(&self, values: &StateValues) -> Vec<u64> {
         match &self.delivering {
-            Delivering::Everyone => values,
+            Delivering::Everyone => values.iter().collect(),
             Delivering::Slots(slots) => {
-                let delivered = self.cells(slots).map(|cell| values[cell]);
-                let delivered = delivered.collect::<Vec<_>>();
-                values.truncate(self.start());
-                values.extend(delivered);
-                values
+                let mut staged = values.read(0..self.start());
+                staged.extend(self.cells(slots).map(|cell| values.at(cell)));
+                staged
             }
         }
     }
@@ -243,7 +241,7 @@ impl SettlementBatch {
             day: clock.day,
             ownership: issued.ownership,
             companies: metadata.companies.clone(),
-            ..staged_state(metadata, actors, deliveries.spread(values))
+            ..staged_state(metadata, actors, deliveries.spread(values).into())
         };
         let previous_owners = compact
             .actors
@@ -275,7 +273,7 @@ impl SettlementBatch {
                 })
             })
             .collect();
-        let values = deliveries.staged(compact.values);
+        let values = deliveries.staged(&compact.values);
         Ok(Self {
             companies,
             issues,
