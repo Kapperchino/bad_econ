@@ -1,4 +1,10 @@
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::{
+    borrow::Cow,
+    collections::BTreeSet,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 use core::{num::NonZeroU64, ptr::NonNull};
 
 use ash::vk::{
@@ -17,7 +23,13 @@ use cubecl_ir::{AdapterLuid, DeviceProperties, Type, features::*};
 use cubecl_server::compiler::CompilationError;
 use cubecl_server::kernel::CompiledKernel;
 use cubecl_spirv::{SpirvCompiler, SpirvKernel};
+use division::{LongDivision, emulate_long_division};
 use features::ExtendedFeatures;
+use rspirv::{
+    binary::Assemble,
+    dr::{Builder, Module, Operand, load_words},
+    spirv::{Capability, ExecutionMode},
+};
 use tracel_ash::{
     khr::cooperative_matrix,
     nv::cooperative_matrix2,
@@ -38,6 +50,7 @@ use wgpu::{
 use super::vulkan_memory::{map_buffer_usage, storage_memory_type};
 use crate::{HostPtr, WgpuCompiler, WgpuMemory};
 
+mod division;
 mod features;
 pub(crate) mod host_memory;
 
@@ -207,45 +220,72 @@ fn request_device(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Indexing {
+    Narrow,
+    Wide,
+}
+
+impl Indexing {
+    fn of(limits: &Limits) -> Self {
+        match limits.max_storage_buffer_binding_size > u64::from(u32::MAX) {
+            true => Self::Wide,
+            false => Self::Narrow,
+        }
+    }
+
+    fn apply(self, module: Module) -> Module {
+        match self {
+            Self::Narrow => module,
+            Self::Wide => index_widely(module),
+        }
+    }
+}
+
+fn index_widely(module: Module) -> Module {
+    let entries = module
+        .entry_points
+        .iter()
+        .filter_map(|entry| match entry.operands.get(1) {
+            Some(Operand::IdRef(id)) => Some(*id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mut builder = Builder::new_from_module(module);
+    builder.capability(Capability::Shader64BitIndexingEXT);
+    builder.extension("SPV_EXT_shader_64bit_indexing");
+    for entry in entries {
+        builder.execution_mode(entry, ExecutionMode::Shader64BitIndexingEXT, []);
+    }
+    builder.module()
+}
+
 pub(crate) fn shader_words<'a>(
     repr: &'a SpirvKernel,
     device: &wgpu::Device,
-) -> Result<std::borrow::Cow<'a, [u32]>, CompilationError> {
-    use rspirv::{
-        binary::Assemble,
-        dr::{Builder, Operand, load_words},
-        spirv::{Capability, ExecutionMode},
+) -> Result<Cow<'a, [u32]>, CompilationError> {
+    let refused = |reason: String| CompilationError::Generic {
+        reason,
+        backtrace: BackTrace::capture(),
     };
-    use std::borrow::Cow;
-
-    match device.limits().max_storage_buffer_binding_size > u64::from(u32::MAX) {
-        false => Ok(Cow::Borrowed(&repr.assembled_module)),
-        true => {
-            let module = repr.module.as_deref().cloned().map_or_else(
-                || {
-                    load_words(&repr.assembled_module).map_err(|error| CompilationError::Generic {
-                        reason: format!("could not decode SPIR-V for 64-bit indexing: {error}"),
-                        backtrace: BackTrace::capture(),
-                    })
-                },
-                Ok,
-            )?;
-            let entries = module
-                .entry_points
-                .iter()
-                .filter_map(|entry| match entry.operands.get(1) {
-                    Some(Operand::IdRef(id)) => Some(*id),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            let mut builder = Builder::new_from_module(module);
-            builder.capability(Capability::Shader64BitIndexingEXT);
-            builder.extension("SPV_EXT_shader_64bit_indexing");
-            for entry in entries {
-                builder.execution_mode(entry, ExecutionMode::Shader64BitIndexingEXT, []);
-            }
-            Ok(Cow::Owned(builder.module().assemble()))
+    let decoded = || {
+        repr.module.as_deref().cloned().map_or_else(
+            || {
+                load_words(&repr.assembled_module)
+                    .map_err(|error| refused(format!("could not decode SPIR-V: {error}")))
+            },
+            Ok,
+        )
+    };
+    let indexing = Indexing::of(&device.limits());
+    match (indexing, LongDivision::of(&device.adapter_info())) {
+        (Indexing::Narrow, LongDivision::Native) => Ok(Cow::Borrowed(&repr.assembled_module)),
+        (Indexing::Wide, LongDivision::Native) => {
+            Ok(Cow::Owned(indexing.apply(decoded()?).assemble()))
         }
+        (_, LongDivision::Emulated) => emulate_long_division(decoded()?)
+            .map(|module| Cow::Owned(indexing.apply(module).assemble()))
+            .map_err(|error| refused(error.to_string())),
     }
 }
 

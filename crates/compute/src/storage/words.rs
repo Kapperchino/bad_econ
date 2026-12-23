@@ -395,6 +395,65 @@ mod tests {
         }
     }
 
+    #[derive(CubeType, CubeLaunch)]
+    struct DivisionInput {
+        cases: Words,
+        output: Words,
+        count: u32,
+    }
+
+    #[system(threads)]
+    fn native_division_probe(probe: Config<DivisionInput>, members: Members) {
+        let mut probe = probe.value;
+        if members.item < probe.count {
+            let first = members.item * comptime!(2 * TICK_WORDS as u32);
+            let second = first + comptime!(TICK_WORDS as u32);
+            let value = native(probe.cases.amount(first));
+            let divisor = native(probe.cases.amount(second));
+            probe.output.set_amount(first, narrowed(value / divisor));
+            probe.output.set_amount(second, narrowed(value % divisor));
+        }
+    }
+
+    #[test]
+    fn native_division_matches_the_host_at_every_width_on_gpu() -> Result<()> {
+        let device = crate::testing::device(TEST_WORKGROUP)?;
+        let operands = (0..u64::from(u64::BITS))
+            .flat_map(|bits| {
+                let edge = 1u64 << bits;
+                [edge, edge - 1, edge | edge >> 1, drawn(17, bits) >> bits]
+            })
+            .chain([u64::MAX, u64::MAX - 1])
+            .collect::<Vec<_>>();
+        let cases = operands
+            .iter()
+            .flat_map(|&value| {
+                operands
+                    .iter()
+                    .filter(|&&divisor| divisor > 0)
+                    .map(move |&divisor| [value, divisor])
+            })
+            .collect::<Vec<_>>();
+        let output = device.empty(cases.len() * 2 * TICK_WORDS);
+        dispatch(
+            &device,
+            native_division_probe,
+            Tiling::items(cases.len()),
+            DivisionInputLaunch {
+                cases: device.tensor(bytemuck::cast_slice(&cases)).buffer_arg(),
+                output: output.buffer_arg(),
+                count: cases.len() as u32,
+            },
+        );
+        let divided = device.read(&output)?;
+        let expected = cases
+            .iter()
+            .map(|[value, divisor]| [value / divisor, value % divisor])
+            .collect::<Vec<_>>();
+        assert_eq!(bytemuck::cast_slice::<u32, [u64; 2]>(&divided), expected);
+        Ok(())
+    }
+
     fn drawn(seed: u64, index: u64) -> u64 {
         let mixed = (seed << 32 | index).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let folded = (mixed ^ mixed >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);

@@ -528,6 +528,7 @@ mod tests {
     use super::*;
     use crate::{
         Device,
+        capabilities::Backend,
         gpu::{profiling::Metering, tensor::word_slice},
         parallel::crew::{Chunk, Tally, one_crew},
         storage::tiles::Words,
@@ -869,7 +870,11 @@ mod tests {
         };
         device.meter.start(Metering::Launches);
         batch.launch(&device, &links);
-        assert_eq!(metered(&device), 3);
+        let launches = match device.capabilities.backend {
+            Backend::Metal => 3,
+            Backend::Wgpu => 1,
+        };
+        assert_eq!(metered(&device), launches);
         assert_eq!(
             device.read(&crowd.buffers[24])?,
             [24 * 7 + 276 + 7 + 29; CROWD_ROWS]

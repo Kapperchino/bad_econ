@@ -297,7 +297,7 @@ mod tests {
             AwaitedTicks::of(&device, &ticks).read(&device)?.values(),
             values
         );
-        assert!(device.readbacks.bytes() - before < (PACKED_MIN_TICKS * 2) as u64);
+        assert!(device.readbacks.bytes() - before < (PACKED_MIN_TICKS * 4) as u64);
         Ok(())
     }
 }

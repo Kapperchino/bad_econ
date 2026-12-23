@@ -73,7 +73,7 @@ pub(crate) mod tests {
 mod seller_feedback_canary {
     use super::{tests::provision, *};
     use crate::Simulation;
-    use bad_econ_compute::{Device, capabilities::Backend};
+    use bad_econ_compute::Device;
     use bad_econ_core::table::TableName;
     use bad_econ_domain::{
         Experiment, Field, FirmSeed, HouseholdSeed, Identity, LayoutColumn, PerGood, PerMille,
@@ -223,15 +223,9 @@ mod seller_feedback_canary {
         STORES.map(|store| records.get(orders, store))
     }
 
-    fn metal() -> Result<Device> {
-        let device = Device::headless(64)?;
-        assert_eq!(device.capabilities.backend, Backend::Metal);
-        Ok(device)
-    }
-
     #[test]
     fn observed_partial_bread_orders() -> Result<()> {
-        let device = metal()?;
+        let device = Device::headless(64)?;
         eprintln!("backend={}", device.name);
         for case in [Case::AlternateStore, Case::NamedEmpty, Case::TwoShortfalls] {
             let mut full = fixture(&device, case)?;
@@ -278,7 +272,7 @@ mod seller_feedback_canary {
     #[test]
     fn a_shortage_reaches_every_bare_shop_without_counting_an_order_twice_on_gpu() -> Result<()> {
         const FAMILIES: usize = 300;
-        let device = metal()?;
+        let device = Device::headless(64)?;
         let mut simulation = BreadStores {
             shelves: [10, 11, 12].map(|price| Shelf { price, stock: 0 }),
             funded: FAMILIES,
@@ -333,7 +327,7 @@ mod seller_feedback_canary {
                 ration: 1,
             }
             .open(
-                &metal()?,
+                &Device::headless(64)?,
                 |config| config.prices[2] = 20,
                 |state| {
                     (FIRST_STORE..)
@@ -397,7 +391,7 @@ mod seller_feedback_canary {
 
     #[test]
     fn observed_home_flour_orders_survive_retries() -> Result<()> {
-        let device = metal()?;
+        let device = Device::headless(64)?;
 
         let mut simulation = fixture(&device, Case::AlternateStore)?;
         let mut initial = simulation.download()?;

@@ -8,6 +8,12 @@ bindings larger than 4 GiB. The request is applied when creating the shader
 module, including when loading a cached kernel.
 [Vulkan extension specification](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_shader_64bit_indexing.html)
 
+On NVIDIA's proprietary Vulkan driver it also replaces unsigned 64-bit divisions
+and remainders with calls to exact functions built from 32-bit divisions
+(`src/backend/vulkan/division.rs`). Driver 621.47 compiles a 64-bit `OpUDiv` or
+`OpUMod` inside a loop so that other values in the loop come out wrong. Signed
+and vector 64-bit divisions are refused on that driver.
+
 ## Configuration
 
 You can set `CUBECL_WGPU_MAX_TASKS` to a positive integer that determines how many computing tasks are submitted in batches to the graphics API.

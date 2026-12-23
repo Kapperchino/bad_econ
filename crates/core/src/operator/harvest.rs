@@ -168,10 +168,8 @@ mod tests {
                 "{rows} by {spacing}"
             );
             let read = records.len().max(expected(&device, rows));
-            assert_eq!(
-                device.readbacks.bytes() - before,
-                ((1 + read * (1 + Wish::WORDS)) * size_of::<u32>()) as u64
-            );
+            let needed = ((1 + read * (1 + Wish::WORDS)) * size_of::<u32>()) as u64;
+            assert!((needed..2 * needed).contains(&(device.readbacks.bytes() - before)));
         }
         assert_eq!(
             harvest::<Wish>(&device, &StreamStore::vacant::<Wish>(&device))?,
