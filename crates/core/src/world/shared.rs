@@ -6,11 +6,7 @@ use crate::{
     operator::RowCopy,
     table::{ColumnId, Extents, LatticeShape, Storage, Table},
 };
-use bad_econ_compute::{
-    Device,
-    gpu::{snapshot::SNAPSHOT_LINE_WORDS, tensor::same_buffer},
-    parallel::columns::Places,
-};
+use bad_econ_compute::{Device, gpu::tensor::same_buffer, parallel::columns::Places};
 use burn_wgpu::CubeTensor;
 use std::collections::BTreeSet;
 
@@ -92,7 +88,7 @@ fn allocated(device: &Device, words: usize) -> CubeTensor {
         u32::try_from(words).is_ok(),
         "{words} words lie past what one store can address"
     );
-    device.state_buffer(words.max(1).next_multiple_of(SNAPSHOT_LINE_WORDS as usize))
+    device.state_buffer(words.max(1))
 }
 
 #[derive(Clone)]
@@ -188,17 +184,12 @@ impl Store {
         self.tables.last().map_or(0, |table| table.region().end)
     }
 
-    pub(super) fn buffer(&self) -> Option<&CubeTensor> {
-        self.tables.first().map(|table| &table.buffer)
+    pub(super) fn live(&self) -> &CubeTensor {
+        self.buffer().expect("a store holds a table")
     }
 
-    pub(super) fn lies_like(&self, other: &Self) -> bool {
-        self.tables.len() == other.tables.len()
-            && self
-                .tables
-                .iter()
-                .zip(&other.tables)
-                .all(|(own, other)| own.lies_like(other))
+    pub(super) fn buffer(&self) -> Option<&CubeTensor> {
+        self.tables.first().map(|table| &table.buffer)
     }
 
     pub(super) fn moved(&self, buffer: &CubeTensor) -> Self {

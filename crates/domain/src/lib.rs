@@ -37,7 +37,7 @@ mod values;
 pub use actors::{Actor, ActorKind, ActorRows, AssignedRow, Identity, Position, Row};
 pub use audit::StateAudit;
 pub use checkpoint::{Checkpoint, Restored};
-pub use goods::{Good, GoodKind, PerGood};
+pub use goods::{Good, GoodKind, HomeUse, PerGood};
 pub use inspection::{Inspection, InspectionRequest};
 pub use legislation::{Amendment, Chapter, Legislation, Statute};
 pub use observation::{MarketObservation, ObservationSnapshot, QuoteDistribution};

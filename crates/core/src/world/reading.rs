@@ -3,7 +3,7 @@ use crate::table::{ColumnId, Mirror, Table, TableLayout};
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
-    gpu::device::{WordRange, joined},
+    gpu::device::{Piece, joined},
 };
 use std::{collections::BTreeMap, ops::Range};
 
@@ -24,11 +24,11 @@ pub(super) fn assembled(pieces: impl IntoIterator<Item = Vec<u32>>) -> Vec<u32> 
 pub(super) struct Request<'a> {
     table: &'a TableStore,
     layout: TableLayout,
-    pieces: Vec<WordRange<'a>>,
+    pieces: Vec<Piece>,
 }
 
 impl<'a> Request<'a> {
-    pub fn new<P: IntoIterator<Item = WordRange<'a>>>(
+    pub fn new<P: IntoIterator<Item = Piece>>(
         table: &'a TableStore,
         columns: &[ColumnId],
         pieces: impl Fn(Range<usize>) -> P,
@@ -59,8 +59,7 @@ pub struct Readings {
 impl Readings {
     pub(super) fn read(device: &Device, requests: &[Request<'_>]) -> Result<Self> {
         let pieces = requests.iter().flat_map(|request| &request.pieces);
-        let pieces = pieces.copied().collect::<Vec<_>>();
-        let mut words = device.read_pieces(&pieces)?.into_iter();
+        let mut words = device.read_pieces(pieces)?.into_iter();
         Ok(Self {
             mirrors: requests
                 .iter()

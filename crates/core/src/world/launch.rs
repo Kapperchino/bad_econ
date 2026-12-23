@@ -278,7 +278,7 @@ impl World {
                 Extent::Records { .. } | Extent::Listed { .. } | Extent::Dispatched => None,
             })
             .chain(columns.iter().map(|column| column.table))
-            .chain(columns.iter().map(|&column| self.home(column).schema.name))
+            .chain(columns.iter().flat_map(|&column| self.named_homes(column)))
             .chain(specs.iter().flat_map(|spec| spec.tables.iter().copied()))
             .collect::<BTreeSet<_>>();
         let indexes = specs
@@ -291,7 +291,7 @@ impl World {
             .collect::<BTreeSet<_>>();
         let kept = contested
             .iter()
-            .map(|&column| self.home(column).schema.name)
+            .flat_map(|&column| self.named_homes(column))
             .collect::<BTreeSet<_>>();
         let layout = |name: &str, columns: &BTreeSet<ColumnId>| {
             let table = self.table(name);
@@ -643,7 +643,7 @@ impl ProgramHost for World {
             .collect();
         self.tracked(casts, || launch(standing));
         gifts.into_iter().for_each(|gift| gift.settle(self));
-        self.launched(&plan.written);
+        self.wrote(&plan.written);
     }
 }
 

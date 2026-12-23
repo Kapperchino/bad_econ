@@ -5,12 +5,12 @@ use bad_econ_core::{
     policy::{Conserved, Daily, Quantity, Reset},
     table,
     table::{
-        ColumnId, ColumnMarker, Extents, Flags, Key, KeyCount, Reads, Ref, Table, TableLayout,
-        TableName, Unique,
+        ColumnId, ColumnMarker, Extents, Flags, Key, KeyCount, KeySet, Reads, Ref, Subset, Table,
+        TableLayout, TableName, Unique,
     },
 };
 use bad_econ_domain::{
-    BASE_FIELDS, ColumnIndex, Good, RetailAccount, StateLayout, codes::StateCode,
+    BASE_FIELDS, ColumnIndex, Good, HomeUse, RetailAccount, StateLayout, codes::StateCode,
     railway::RailCapacityField,
 };
 use cubecl::prelude::*;
@@ -43,6 +43,29 @@ impl Key for Stretch {
 
 impl Key for EachGood {
     const COUNT: KeyCount = KeyCount::Fixed(Good::COUNT as u32);
+}
+
+const fn goods_with(uses: &[HomeUse]) -> KeySet {
+    let mut mask = 0;
+    let mut at = 0;
+    while at < Good::COUNT * uses.len() {
+        let good = Good::ALL[at / uses.len()];
+        mask |= ((good.home_use() as u32 == uses[at % uses.len()] as u32) as u32) << good.index();
+        at += 1;
+    }
+    KeySet::Only(mask)
+}
+
+pub struct NeverStockedAtHome;
+
+impl Subset<EachGood> for NeverStockedAtHome {
+    const KEYS: KeySet = goods_with(&[HomeUse::Foreign]);
+}
+
+pub struct NeverConsumedAtHome;
+
+impl Subset<EachGood> for NeverConsumedAtHome {
+    const KEYS: KeySet = goods_with(&[HomeUse::Foreign, HomeUse::Stocked]);
 }
 
 impl Key for RingSlot {
@@ -183,12 +206,6 @@ pub struct GoodPrice {
     price: u32,
 }
 
-pub struct Rings;
-
-impl bad_econ_core::world::Region for Rings {
-    const COLUMNS: &'static [ColumnId] = &[actor::shipments::ID, actor::awaiting_cartage::ID];
-}
-
 #[table]
 pub struct PricePoint {
     value: u32,
@@ -268,12 +285,14 @@ pub struct Contact {
     narrow,
     part(Deliveries, standing = Firm),
     part(Business, standing = Firm),
-    part(Farming)
+    part(Farming),
+    part(Occasional)
 )]
 pub struct Actor {
     #[policy(Conserved<Cash>)]
     #[wide]
     cash: Ticks,
+    #[part(Business, keys = NeverStockedAtHome)]
     inventory: Indexed<EachGood, Ticks>,
     #[policy(Conserved<Cash>)]
     #[part(Business)]
@@ -284,6 +303,7 @@ pub struct Actor {
     price: Ticks,
     #[part(Business)]
     demand: Ticks,
+    #[part(Business)]
     pipeline: Ticks,
     time: Ticks,
     fatigue: Ticks,
@@ -315,12 +335,16 @@ pub struct Actor {
     hours: Ticks,
     gross_income: Ticks,
     #[policy(Conserved<Cash>)]
+    #[part(Occasional)]
     payroll_reserve: Ticks,
     #[policy(Conserved<Cash>)]
+    #[part(Occasional)]
     tax_treasury: Ticks,
     #[policy(Conserved<Cash>)]
+    #[part(Occasional)]
     charge_treasury: Ticks,
     #[policy(Reset<Daily>)]
+    #[part(Occasional)]
     research_minutes: Ticks,
     #[run(Recipe, 7)]
     #[part(Business)]
@@ -360,7 +384,9 @@ pub struct Actor {
     #[part(Farming)]
     harvest_year: Ticks,
     enterprise_status: Ticks,
+    #[part(Occasional)]
     investment_good: Ticks,
+    #[part(Occasional)]
     investment_firm: Ticks,
     #[part(Business)]
     construction_remaining: Ticks,
@@ -378,14 +404,18 @@ pub struct Actor {
     stock_coverage: Ticks,
     #[part(Business)]
     retail_margin: Ticks,
+    #[part(Business)]
     replacement_cost: Ticks,
     #[part(Business)]
     retail_open: Ticks,
+    #[part(Occasional)]
     split_person: Ticks,
+    #[part(Occasional)]
     move_target: Ticks,
     move_due: Ticks,
     move_x: Ticks,
     move_y: Ticks,
+    #[part(Occasional)]
     parent_household: Ticks,
     estate_settled: Ticks,
     #[run(BasicRecipe, 7)]
@@ -408,12 +438,15 @@ pub struct Actor {
     food_access: Ticks,
     home_time: Ticks,
     #[run(InputCosts, 2)]
+    #[part(Business)]
     first_input_cost: Ticks,
+    #[part(Business)]
     second_input_cost: Ticks,
     #[part(Business)]
     #[wide]
     operating_reserve: Ticks,
     household_budget: Ticks,
+    #[part(Occasional)]
     equity_invested: Ticks,
     previous_x: Ticks,
     previous_y: Ticks,
@@ -516,18 +549,22 @@ pub struct Actor {
     female_young_adults: Ticks,
     female_older_adults: Ticks,
     female_seniors: Ticks,
+    #[part(Occasional)]
     recovering_mothers: Ticks,
     #[part(Farming)]
     grain_reserve: Ticks,
     grain_quote: Ticks,
     #[policy(Reset<Daily>)]
+    #[part(Farming)]
     grain_sales: Ticks,
     #[part(Farming)]
     expected_grain_sales: Ticks,
     #[part(Business)]
     road_freight: Ticks,
+    #[part(Occasional)]
     cartage_minutes: Ticks,
     #[policy(Reset<Daily>)]
+    #[part(Occasional)]
     cartage_income: Ticks,
     #[part(Business)]
     cartage_payable: Ticks,
@@ -578,11 +615,15 @@ pub struct Actor {
     public_revenue: Ticks,
     #[policy(Reset<Daily>)]
     medical_care: Ticks,
+    #[part(Occasional)]
     medical_officers: Ticks,
     #[policy(Reset<Daily>)]
+    #[part(Occasional)]
     medical_minutes: Ticks,
     #[policy(Reset<Daily>)]
+    #[part(Occasional)]
     public_pay: Ticks,
+    #[part(Occasional)]
     public_wages: Ticks,
     #[policy(Reset<Daily>)]
     public_claims: Ticks,
@@ -594,6 +635,7 @@ pub struct Actor {
     union_standing: Ticks,
     grievance: Ticks,
     #[policy(Reset<Daily>)]
+    #[part(Occasional)]
     marked_workers: Ticks,
     #[part(Business)]
     dispute: Ticks,
@@ -619,6 +661,7 @@ pub struct Actor {
     #[underflow(TransitUnderflow)]
     #[part(Business)]
     goods_transit: Indexed<EachGood, Ticks>,
+    #[part(Business, keys = NeverConsumedAtHome)]
     goods_consumed: Indexed<EachGood, Ticks>,
     #[part(Farming)]
     household_output: Indexed<EachGood, Ticks>,
@@ -626,6 +669,7 @@ pub struct Actor {
     shipments: Indexed<(EachGood, RingSlot), Ticks>,
     #[part(Deliveries)]
     awaiting_cartage: Indexed<(EachGood, RingSlot), Ticks>,
+    #[part(Occasional)]
     rail_ledger: Indexed<(RailLedger, RailBlock), Ticks>,
     #[policy(Reset<Daily>)]
     #[part(Business)]

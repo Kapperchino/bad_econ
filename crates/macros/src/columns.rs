@@ -1,5 +1,5 @@
 use crate::{
-    syntax::{attribute, every_attribute, marked},
+    syntax::{attribute, every_attribute, marked, setting},
     table::snake,
 };
 use proc_macro2::TokenStream;
@@ -49,8 +49,27 @@ pub struct ColumnField {
     pub identity: Identity,
     pub sight: Option<Expr>,
     pub runs: Vec<RunMark>,
-    pub part: Option<Ident>,
+    pub part: Option<PartMark>,
     pub width: Width,
+}
+
+pub struct PartMark {
+    pub name: Ident,
+    keys: Option<Type>,
+}
+
+impl Parse for PartMark {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let name = input.parse()?;
+        let keys = match input.is_empty() {
+            true => None,
+            false => {
+                input.parse::<Token![,]>()?;
+                Some(setting(input, "keys")?)
+            }
+        };
+        Ok(Self { name, keys })
+    }
 }
 
 pub struct RunMark {
@@ -191,7 +210,14 @@ impl ColumnField {
         }?;
         let sight = attribute::<Expr>(&field.attrs, "sight")?;
         let runs = every_attribute(&field.attrs, "run")?;
-        let part = attribute::<Ident>(&field.attrs, "part")?;
+        let part = attribute::<PartMark>(&field.attrs, "part")?;
+        match (part.as_ref().and_then(|part| part.keys.as_ref()), &keys) {
+            (None, _) | (Some(_), Keys::One(_)) => Ok(()),
+            (Some(subset), _) => Err(syn::Error::new(
+                subset.span(),
+                "only a column with one key can keep some of its keys in a part",
+            )),
+        }?;
         let width = match (marked(&field.attrs, "wide"), &arithmetic, identity) {
             (false, Arithmetic::Checked | Arithmetic::Wide, Identity::None) => Width::Narrow,
             _ => Width::Whole,
@@ -218,7 +244,8 @@ impl ColumnField {
         let leading = &first.value;
         matches!(self.keys, Keys::Single)
             && self.identity == Identity::None
-            && self.part == first.part
+            && self.part.as_ref().map(|part| &part.name)
+                == first.part.as_ref().map(|part| &part.name)
             && quote!(#value).to_string() == quote!(#leading).to_string()
     }
 
@@ -315,7 +342,14 @@ impl ColumnField {
                 }
             },
         );
-        let part = part.map_or_else(|| quote!(), |part| quote!(.part(#part)));
+        let subset = self.part.as_ref().and_then(|part| part.keys.as_ref());
+        let part = match (part, subset, &self.keys) {
+            (None, ..) => quote!(),
+            (Some(part), Some(subset), Keys::One(key)) => {
+                quote!(.shared::<#key, #subset>(#part))
+            }
+            (Some(part), ..) => quote!(.part(#part)),
+        };
         let width = match (amounts, self.width) {
             (Width::Narrow, Width::Narrow) => quote!(.narrow()),
             _ => quote!(),

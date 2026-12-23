@@ -1,4 +1,4 @@
-use super::ColumnId;
+use super::{ColumnId, KeySet};
 use crate::fault::{Faults, column_mark};
 use bad_econ_compute::storage::{
     layout::{HIGH_WORD, LOW_WORD, TICK_WORDS, decode},
@@ -27,6 +27,7 @@ pub struct ColumnSpan {
     pub width: Width,
     pub outer: u32,
     pub inner: u32,
+    pub kept: KeySet,
 }
 
 impl ColumnSpan {
@@ -38,6 +39,7 @@ impl ColumnSpan {
             width: Width::Whole,
             outer: 2,
             inner: 1,
+            kept: KeySet::Every,
         }
     }
 
@@ -100,8 +102,16 @@ impl ColumnSpan {
         }
     }
 
+    fn held_keys(self) -> impl Iterator<Item = u32> {
+        (0..self.outer * self.inner).filter(move |&key| self.kept.holds(key))
+    }
+
+    pub(crate) fn slot(&self, key: u32) -> u32 {
+        self.kept.slot(key)
+    }
+
     pub fn keys(&self) -> u32 {
-        self.outer * self.inner
+        self.kept.slot(self.outer * self.inner)
     }
 
     pub fn row_words(&self) -> u32 {
@@ -109,7 +119,8 @@ impl ColumnSpan {
     }
 
     pub fn starts(self, stride: usize) -> impl Iterator<Item = usize> {
-        (0..self.keys() as usize).map(move |key| self.word(stride, 0, [0, key]))
+        self.held_keys()
+            .map(move |key| self.word(stride, 0, [0, key as usize]))
     }
 
     pub(crate) fn strip(&self, stride: usize, rows: usize, key: u32) -> Range<usize> {
@@ -118,8 +129,8 @@ impl ColumnSpan {
     }
 
     pub fn word(&self, stride: usize, row: usize, [outer, inner]: [usize; 2]) -> usize {
-        let key = outer * self.inner as usize + inner;
-        (self.start as usize + key * self.words as usize) * stride + row * self.words as usize
+        let key = self.kept.slot((outer * self.inner as usize + inner) as u32);
+        (self.start as usize + (key * self.words) as usize) * stride + row * self.words as usize
     }
 }
 
@@ -273,7 +284,8 @@ impl TableLayout {
 
     pub fn ordinal(&self, column: ColumnId, key: u32) -> u32 {
         let before = self.spans.iter().take_while(|span| span.column != column);
-        before.map(ColumnSpan::keys).sum::<u32>() + key
+        let slot = self.kept(column).map_or(key, |kept| kept.slot(key));
+        before.map(ColumnSpan::keys).sum::<u32>() + slot
     }
 
     pub fn digest(&self) -> u64 {
@@ -284,8 +296,19 @@ impl TableLayout {
         self.unlisted == Unlisted::Assumed
     }
 
+    pub fn kept(&self, column: ColumnId) -> Option<KeySet> {
+        let mut spans = self.spans.iter();
+        spans
+            .find(|span| span.column == column)
+            .map(|span| span.kept)
+    }
+
     pub fn lists(&self, column: ColumnId) -> bool {
-        self.spans.iter().any(|span| span.column == column)
+        self.kept(column).is_some()
+    }
+
+    pub fn holds(&self, column: ColumnId, key: u32) -> bool {
+        self.kept(column).is_some_and(|kept| kept.holds(key))
     }
 
     pub fn spans(&self) -> &[ColumnSpan] {
@@ -294,7 +317,7 @@ impl TableLayout {
 
     pub fn strips(&self) -> impl Iterator<Item = (&ColumnSpan, u32)> {
         let spans = self.spans.iter();
-        spans.flat_map(|span| (0..span.keys()).map(move |key| (span, key)))
+        spans.flat_map(|span| span.held_keys().map(move |key| (span, key)))
     }
 
     pub fn row_words(&self) -> usize {

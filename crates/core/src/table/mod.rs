@@ -43,7 +43,7 @@ pub use cells::{
 };
 pub use column::{Amount, Column, ColumnLoad, Measure};
 pub use flags::{Flags, FlagsExpand};
-pub use key::{At, AtExpand, Extents, Key};
+pub use key::{At, AtExpand, Extents, Key, KeySet, Subset};
 pub use lattice::{Lattice, LatticeExpand, LatticeShape, Reaching, Surrounding};
 pub(crate) use layout::span_word;
 pub use layout::{ColumnSpan, TableLayout, Unlisted, Width, amount_at, cell_word, set_amount_at};
@@ -55,7 +55,7 @@ pub use part::{
 pub use reference::{Cell, Link, LinksTo, Ref, RefExpand, Unique};
 pub use schema::{
     ColumnSchema, Extension, Identity, LinkSchema, Opening, PartSchema, RelationSchema, Removal,
-    Run, Table, TableName, TableSchema, column_of,
+    Run, Share, Table, TableName, TableSchema, column_of,
 };
 pub use vector::{Spot, SpotExpand, Vec2, Vec2Expand, Vec3, Vec3Expand};
 

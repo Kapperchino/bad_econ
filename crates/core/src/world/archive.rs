@@ -1,23 +1,13 @@
-use super::{
-    Store, TableStore, Tables,
-    footprint::Trail,
-    store::Supplies,
-    written::{Written, WrittenColumns},
-};
-use crate::{
-    policy::PolicyPlan,
-    system::Moment,
-    table::{ColumnId, PartSchema},
-};
+use super::{Store, TableStore, Tables, store::Supplies};
+use crate::{policy::PolicyPlan, system::Moment};
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
     gpu::{
-        device::WordRange,
-        snapshot::{AuditedBuffer, Blocks, SnapshotCopy},
+        device::{Piece, WordRange},
+        packed::{Measured, PackedBuffer},
     },
 };
-use burn_wgpu::CubeTensor;
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 #[derive(Clone)]
@@ -31,81 +21,64 @@ pub(super) struct Boundary {
 
 struct AuditedStore {
     store: Store,
-    audited: AuditedBuffer,
-    copy: SnapshotCopy,
+    packed: PackedBuffer,
 }
 
-fn changed(store: &Store, columns: &WrittenColumns, words: usize) -> Blocks {
-    let spans = store
-        .tables()
-        .iter()
-        .flat_map(|table| table.cells_of(|column| columns.contains(&column)));
-    Blocks::covering(spans, words).bridged()
+struct MeasuredStore {
+    store: Store,
+    measured: Measured,
 }
 
 impl AuditedStore {
-    fn words(&self) -> usize {
-        self.store
-            .buffer()
-            .map_or(0, |live| live.meta.num_elements())
+    fn restore(&self, device: &Device) {
+        self.packed
+            .unpack(device, 0..self.packed.words(), self.store.live());
     }
 
-    fn sized(held: Option<Self>, device: &Device, store: Store, words: usize) -> Self {
-        match held {
-            Some(held) if held.words() == words => Self { store, ..held },
-            held => Self {
-                store,
-                audited: held
-                    .map(|held| held.audited)
-                    .unwrap_or_default()
-                    .extended(device, words),
-                copy: SnapshotCopy::new(device, words),
-            },
+    fn additional_words(&self, words: usize) -> usize {
+        let wider = words.saturating_sub(self.packed.words());
+        (self.packed.held_words() * wider).div_ceil(self.packed.words())
+    }
+
+    fn piece(&self, device: &Device, words: Range<usize>) -> Option<Piece> {
+        (!words.is_empty()).then(|| {
+            let piece = device.empty(words.len());
+            self.packed.unpack(device, words, &piece);
+            Piece::whole(piece)
+        })
+    }
+}
+
+impl MeasuredStore {
+    fn of(device: &Device, held: Option<AuditedStore>, store: Store) -> Self {
+        let held = held.map(|held| held.packed);
+        Self {
+            measured: Measured::of(device, store.live(), held),
+            store,
         }
     }
 
-    fn saved(
-        held: Option<Self>,
-        device: &Device,
-        live: &CubeTensor,
-        store: Store,
-        columns: &WrittenColumns,
-        marked: Range<usize>,
-    ) -> Self {
-        let words = live.meta.num_elements();
-        let blocks = match &held {
-            Some(held) if held.store.lies_like(&store) => changed(&store, columns, words),
-            _ => Blocks::covering(store.tables().iter().map(TableStore::region), words),
-        };
-        let next = Self::sized(held, device, store, words);
-        next.copy
-            .save_blocks(device, live, &next.audited, &blocks, marked);
-        next
+    fn total(&self) -> WordRange<'_> {
+        self.measured.total()
     }
 
-    fn restore(&self, device: &Device, columns: &WrittenColumns) {
-        self.store.buffer().iter().for_each(|live| {
-            let blocks = changed(&self.store, columns, live.meta.num_elements());
-            self.audited.restore_blocks(device, live, &blocks);
-        });
+    fn saved(self, device: &Device, total: usize) -> AuditedStore {
+        AuditedStore {
+            packed: self.measured.pack(device, self.store.live(), total),
+            store: self.store,
+        }
     }
 }
 
 #[derive(Default)]
 pub(super) struct Archive {
     kept: BTreeMap<&'static str, Option<AuditedStore>>,
-    trails: BTreeMap<&'static str, Trail>,
     boundary: Option<Boundary>,
 }
 
 impl Archive {
     pub fn keep(&mut self, owner: &'static str) {
         self.kept.entry(owner).or_default();
-    }
-
-    pub fn vacate(&mut self, owner: &'static str) {
-        self.kept.insert(owner, None);
-        self.boundary = None;
     }
 
     pub fn keeps(&self, table: &TableStore) -> bool {
@@ -130,82 +103,53 @@ impl Archive {
         self.boundary.is_some()
     }
 
-    pub fn follow(&mut self, owner: &'static str) -> Trail {
-        self.trails.entry(owner).or_default().clone()
-    }
-
-    pub fn lose_trail(&self, owner: &str) {
-        self.trails.get(owner).into_iter().for_each(Trail::lose);
-    }
-
-    pub fn retrace(
-        &self,
-        device: &Device,
-        table: &TableStore,
-        columns: &[ColumnId],
-        seats: Option<PartSchema>,
-    ) {
-        let owner = table.storage.owner;
-        let marks = self
-            .saved(owner)
-            .filter(|held| held.store.tables().iter().any(|kept| kept.lies_like(table)))
-            .and_then(|held| held.copy.marks());
-        let trail = self
-            .trails
-            .get(owner)
-            .unwrap_or_else(|| panic!("nothing follows the footprint of {owner}"));
-        match marks {
-            Some(marks) => {
-                device.clear(marks);
-                trail.follow(table, columns, marks.clone(), seats);
-            }
-            None => trail.lose(),
-        }
-    }
-
     pub fn store(&self, name: &str) -> Result<&Store> {
         Ok(&self.held(name)?.store)
     }
 
     pub fn recall(&self, device: &Device, name: &str) -> Result<Store> {
         let held = self.held(name)?;
-        let buffer = device.state_buffer(held.words());
-        held.audited.restore(device, &buffer);
+        let words = held.packed.words();
+        let buffer = device.state_buffer(words);
+        held.packed.unpack(device, 0..words, &buffer);
         Ok(held.store.moved(&buffer))
     }
 
     pub fn additional_words(&self, owner: &str, words: usize) -> usize {
         self.saved(owner)
-            .map_or(words, |held| held.audited.additional_words(words))
+            .map_or(words, |held| held.additional_words(words))
     }
 
-    pub fn save(&mut self, device: &Device, boundary: Boundary, written: &Written) {
-        let columns = &written.take();
+    pub fn save(&mut self, device: &Device, boundary: Boundary) -> Result<()> {
         let mut held = std::mem::take(&mut self.kept);
-        self.kept = boundary
+        let measured = boundary
             .tables
             .stores()
             .into_iter()
             .filter_map(|(owner, tables)| Some((owner, held.remove(owner)?, tables)))
             .map(|(owner, held, tables)| {
                 let store = Store::of(owner, tables.into_iter().cloned().collect());
-                let live = store.buffer().expect("a store holds a table").clone();
-                let marked = self.trails.get(owner).map_or(0..0, Trail::region);
-                let saved = AuditedStore::saved(held, device, &live, store, columns, marked);
-                (owner, Some(saved))
+                MeasuredStore::of(device, held, store)
+            })
+            .collect::<Vec<_>>();
+        let totals = device.read_batch(measured.iter().map(MeasuredStore::total))?;
+        self.kept = measured
+            .into_iter()
+            .zip(totals)
+            .map(|(measured, total)| {
+                let saved = measured.saved(device, total[0] as usize);
+                (saved.store.owner(), Some(saved))
             })
             .collect();
-        self.trails.values().for_each(Trail::lose);
         self.boundary = Some(boundary);
+        Ok(())
     }
 
-    pub fn rewind(&mut self, device: &Device, written: &Written) -> Option<Boundary> {
+    pub fn rewind(&mut self, device: &Device) -> Option<Boundary> {
         let boundary = self.boundary.clone()?;
-        let columns = &written.take();
-        self.trails.values().for_each(Trail::lose);
         self.kept.retain(|_, saved| saved.is_some());
         let saved = self.kept.values().flatten();
-        saved.for_each(|store| store.restore(device, columns));
+        saved.for_each(|store| store.restore(device));
         Some(boundary)
     }
 
@@ -220,12 +164,8 @@ impl Archive {
             .with_context(|| format!("no audited copy of {name} is kept"))
     }
 
-    pub fn pieces(
-        &self,
-        table: &TableStore,
-        words: Range<usize>,
-    ) -> impl Iterator<Item = WordRange<'_>> {
+    pub fn piece(&self, device: &Device, table: &TableStore, words: Range<usize>) -> Option<Piece> {
         let held = self.saved(table.storage.owner).expect("an audited store");
-        held.audited.pieces(words)
+        held.piece(device, words)
     }
 }

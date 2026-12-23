@@ -35,12 +35,6 @@ impl Key for Turn {
     const COUNT: KeyCount = KeyCount::Fixed(TURNS as u32);
 }
 
-pub struct Slot;
-
-impl Key for Slot {
-    const COUNT: KeyCount = KeyCount::Fixed((PLACES * TURNS) as u32);
-}
-
 #[table(part(Loads, standing = Depot))]
 pub struct Walker {
     paid: Ticks,
@@ -63,12 +57,6 @@ pub struct Route {
     gift: u32,
     every: u32,
     rows: u32,
-}
-
-struct Loads;
-
-impl Region for Loads {
-    const COLUMNS: &'static [ColumnId] = &[walker::load::ID];
 }
 
 #[system(over = Walker, per = Turn)]
@@ -147,12 +135,6 @@ fn look_about(mut walker: WalkerRow, walkers: Walkers, route: Route) {
         }
     }
     walker.set_astray(astray);
-}
-
-#[system(over = Walker, per = Slot)]
-fn trace_loads(walker: WalkerRow, key: At<Slot>, mut loads: Footprint<Loads>) {
-    let held = walker.pick(walker::load::ID, key.index()).get::<Ticks>();
-    loads.mark::<walker::load>(walker.id().row(), key.index(), !equal(held, zero()));
 }
 
 #[system(over = Walker)]
@@ -470,11 +452,7 @@ impl Trial {
         self.world.amend(&patches.concat())
     }
 
-    fn save(&mut self, dice: &mut Dice) -> Result<()> {
-        if dice.below(2) == 0 {
-            self.world.retrace::<Loads>();
-            self.world.play().run(trace_loads);
-        }
+    fn save(&mut self) -> Result<()> {
         self.world.save()?;
         self.audited = carried(&self.world, Version::Live)?;
         Ok(())
@@ -501,7 +479,7 @@ impl Trial {
             }
             6..8 => self.amend(dice),
             8..10 => match self.world.check() {
-                Ok(()) => self.save(dice),
+                Ok(()) => self.save(),
                 Err(_) => Ok(()),
             },
             10 => {
@@ -529,8 +507,7 @@ fn a_part_matches_columns_stored_whole_through_a_random_life_on_gpu() -> Result<
     let crowded = (21..25u64)
         .map(|seed| {
             let mut dice = Dice::seeded(seed);
-            let mut world = town(&device)?;
-            world.follow::<Loads>();
+            let world = town(&device)?;
             let mut trial = Trial {
                 audited: carried(&world, Version::Audited)?,
                 world,

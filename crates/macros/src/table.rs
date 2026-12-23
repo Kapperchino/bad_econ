@@ -1,5 +1,5 @@
 use crate::{
-    columns::{ColumnField, RunField, Width, type_name},
+    columns::{ColumnField, PartMark, RunField, Width, type_name},
     syntax::{assigned, named_fields, setting},
 };
 use proc_macro2::TokenStream;
@@ -98,7 +98,7 @@ impl TableArguments {
         column
             .part
             .as_ref()
-            .map(|name| {
+            .map(|PartMark { name, .. }| {
                 self.parts
                     .iter()
                     .find(|part| part.name == *name)

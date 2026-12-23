@@ -118,48 +118,49 @@ A market used to hold a budget for every person and every kind of errand, 620 by
 | Peak of the whole process | 18.4 GB | 14.5 to 15.1 GB |
 | Median seconds per day | 0.81 | 0.79 |
 
-## Done: rare columns stored apart, chosen by the engine
+## Done: the types say where each column lives
 
-Many columns of the account table are zero for almost everyone. The engine now finds them itself and stores them only for the rows that need them. No table has to declare anything (`crates/core/src/world/lodging.rs`).
+Many columns of the account table are zero for almost everyone. The types now state which ones, and the engine stores those only for the rows that need them. The layout is right from the first day.
 
-- For eight saved days the engine counts on the GPU how many rows use each column. Then it moves the columns that are always or nearly always zero into two smaller stores, one for idle and one for scarce columns. It decides again after 16, 32, 64 days and so on.
-- Each row keeps one word per store with its place there, and gets a place the first time it writes a value other than zero.
-- If a store runs out of places, the day is undone, the store grows and the day runs again. A column that many rows start to use returns to its table and stays there.
-- Tables of up to 131,072 rows (`Device::lodged_rows`) are left alone, because the extra reads made small worlds about 5% slower.
-- `storing_rare_columns_apart_ends_every_day_alike_on_gpu` runs the same world both ways and compares the states. Runs with 100k to 8M people end in the same state as before the change.
+- `#[part(Business)]` on a field of `Actor` puts the whole column in that part (`crates/world/src/tables.rs`). There are four parts: `Deliveries`, `Business`, `Farming` and, new, `Occasional`. The last one holds things few people do at a time, such as investing, research, cartage and medical duty.
+- `#[part(Business, keys = NeverStockedAtHome)]` puts only some keys of a column in a part. Inventories and consumption keep the goods a household uses in the main row. The other goods, 9 of 23 for inventories and 13 of 23 for consumption, take space only for firms. `Good::home_use` in `crates/domain/src/goods.rs` decides which goods those are.
+- Rules do not change. `inventory(good)` reads and writes the right place by itself.
+- A wrong choice cannot change a result. If a part runs out of places, the day is undone, the part grows and the day runs again.
 
-| Measured | Before | After |
+This replaces a version that learned the layout by counting for eight days and then moved columns. It paused for 5 to 26 seconds on the day of a move, and what is rare in the first week is not always rare later: about 1% of people had a planned move after six days, and 55% to 98% later in some worlds.
+
+| Measured | Learned layout | Layout from the types |
 |---|---|---|
-| Words per person in the account table, 1M people | 149 | 98 |
-| 8M people, most GPU memory in use | 22.0 GB | 19.9 GB after the move |
-| 7M people, peak of the whole process | 26.1 GB | 23.8 GB |
-| 8M people, peak of the whole process | 27.0 GB | 26.8 GB |
-| 8M people, median seconds per day | 1.87 | 1.84 |
+| Slowest day in the first two weeks, 4M people | 12.8 s | 1.2 s |
+| Slowest day in the first two weeks, 8M people | 25.8 s | 3.2 s |
+| 8M people, most GPU memory in use | 17.5 GB | 16.6 GB |
+| 8M people, GPU memory in use on day 15 | 15.3 GB | 16.0 GB |
 
-The day of a move is slow, 5 to 26 seconds, because shaders are compiled for the new layout. At 1M people it took 20 seconds the first time and 5 seconds once macOS had the shaders cached.
+Two costs remain. The learned layout ended a little smaller, because it also dropped columns that only that world left unused. Worlds of 100k people are about 3% slower, because of the extra lookups.
 
-The hand-written `Business` and `Farming` parts of the account table stay. Without them the engine ends up within about 2 GB of the same memory and the results are the same, but the first week needs the full table: at 8M people the process peaked at 35.5 GB instead of 26.8 GB. They also help worlds too small for the automatic choice, 329 MB instead of 491 MB at 100k people.
+## Done: a smaller copy for undoing a day
+
+The engine used to keep a full second copy of the accounts so that a failed day can be undone. The copy is now packed without loss (`crates/compute/src/gpu/packed.rs`). Each block of 128 words stores which values are not zero, and stores those in the fewest bits that fit. At 8M people, most GPU memory in use fell from 22.0 GB to 17.5 GB with this change alone, and days take the same time.
 
 ## What limits the population now
 
 One person per account, 20,000 firms, on a 64 GB M5 Pro where the engine may use 27.8 GB:
 
-| People | Start-up | Median seconds per day | Most GPU memory, first week | Most GPU memory, after the move | Peak of the whole process |
-|---|---|---|---|---|---|
-| 4M | 12 s | 0.91 | 11.3 GB | 10.4 GB | 13.4 GB |
-| 5M | 15 s | 1.24 | 14.3 GB | 13.8 GB | 18.1 GB |
-| 6M | 17 s | 1.37 | 16.6 GB | 16.4 GB | 20.5 GB |
-| 7M | 20 s | 1.63 | 19.5 GB | 17.3 GB | 23.8 GB |
-| 8M | 23 s | 1.84 | 22.0 GB | 19.9 GB | 26.8 GB |
-| 9M | 25 s | 2.07 | 24.3 GB | 21.1 GB | 28.5 GB |
-| 10M | 27 s | 2.22 | 26.8 GB | 24.2 GB | 30.8 GB |
-| 11M | 31 s | 2.66 | 19.4 GB | 25.9 GB | 34.1 GB |
+| People | Median seconds per day | Most GPU memory in use | Peak of the whole process | Peak before these two changes |
+|---|---|---|---|---|
+| 4M | 0.82 | 8.4 GB | 12.0 GB | 13.4 GB |
+| 5M | 1.12 | 11.5 GB | 14.7 GB | 18.1 GB |
+| 6M | 1.55 | 13.7 GB | 16.8 GB | 20.5 GB |
+| 7M | 1.60 | 14.8 GB | 19.4 GB | 23.8 GB |
+| 8M | 1.76 | 16.6 GB | 22.9 GB | 26.8 GB |
+| 9M | 2.22 | 17.6 GB | 24.3 GB | 28.5 GB |
+| 10M | 2.13 | 19.4 GB | 26.2 GB | 30.8 GB |
+| 11M | 2.29 | 21.4 GB | 29.4 GB | 34.1 GB |
 
-These are runs of 8 to 14 days after one warm-up day, on a GPU shared with other work. The move is the day the engine stores rare columns apart, described above. After 15 days, 8M people end in the same state with 64 and with 256 threads per group.
+These are runs of 10 to 14 days after one warm-up day, on a GPU shared with other work. The runs that were compared, with 100k, 1M, 4M, 8M and 11M people, end in the same state as before.
 
-- Memory is the limit. The ledger, which has the longest rows, reaches the end of its 32-bit addresses at about 28M rows. An earlier check refused more than about 8.2M rows by mistake.
-- 11M is the largest size tried. Its memory in use swings between days, and there is little room left above it.
-- At 8M, before the move, the two largest buffers traced are the accounts and the copy kept to undo a failed day, 4.9 GB each.
+- Memory is the limit. The ledger, which has the longest rows, reaches the end of its 32-bit addresses at tens of millions of rows.
+- 11M is the largest size tried.
 - A generated scenario has at most 20,000 firms.
 
 ## Tried: skip rounds with nothing to do

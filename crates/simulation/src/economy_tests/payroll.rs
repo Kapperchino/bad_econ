@@ -155,6 +155,7 @@ mod tests {
         ];
         for payroll in [PayrollTax::Untaxed, PayrollTax::Withheld] {
             let mut simulation = simulation(payroll)?;
+            simulation.world.make_room()?;
             let opening = simulation.download()?;
             for (index, case) in cases.iter().enumerate() {
                 for start in [0, 4, WORKERS] {

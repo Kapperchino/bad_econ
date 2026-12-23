@@ -5,12 +5,14 @@ use crate::{
     parameters,
     prelude::Give,
     system, table,
-    table::{At, ColumnId, ColumnMarker, Key, KeyCount, Ref, Table, TableName, Width},
+    table::{
+        At, ColumnId, ColumnMarker, Key, KeyCount, KeySet, Ref, Subset, Table, TableName, Width,
+    },
 };
 use anyhow::{Result, anyhow};
 use bad_econ_compute::{
     Device,
-    storage::words::{minimum, ticks, zero},
+    storage::words::{minimum, plus, ticks, zero},
     testing::device,
 };
 use cubecl::prelude::*;
@@ -27,6 +29,12 @@ impl Key for Jar {
     const COUNT: KeyCount = KeyCount::Fixed(JARS as u32);
 }
 
+pub struct MiddleJar;
+
+impl Subset<Jar> for MiddleJar {
+    const KEYS: KeySet = KeySet::Only(0b010);
+}
+
 #[table(narrow, part(Attic))]
 pub struct Saver {
     cash: Ticks,
@@ -36,6 +44,7 @@ pub struct Saver {
     vault: Ticks,
     #[wide]
     plain_vault: Ticks,
+    #[part(Attic, keys = MiddleJar)]
     jars: Indexed<Jar, u64>,
     #[wide]
     plain_jars: Indexed<Jar, u64>,
@@ -138,6 +147,11 @@ fn shuffle(mut saver: SaverRow, terms: Fortune) {
             .or(turned, &saver.pick(saver::plain_hoard::ID, jar));
         corner.set::<Ticks>(amount);
         opened.set::<Ticks>(amount);
+        let mut shelf = saver.pick(saver::jars::ID, jar);
+        let mut plain_shelf = saver.pick(saver::plain_jars::ID, jar);
+        let shelved = minimum(plus(shelf.get::<Ticks>(), amount).value, amount);
+        shelf.set::<Ticks>(shelved);
+        plain_shelf.set::<Ticks>(shelved);
         saver.set_vault(amount);
         saver.set_plain_vault(amount);
     }
@@ -287,7 +301,7 @@ fn household(device: &Device) -> Result<World> {
     );
     let mut world = World::holding(device, [checks]);
     world.keep(TableStore::cleared::<Saver>(device, SAVERS));
-    (0..7).try_for_each(|_| world.save())?;
+    world.save()?;
     Ok(world)
 }
 
@@ -301,7 +315,9 @@ fn terms(world: &World, amount: u32, times: u32, every: u32) -> Fortune {
 }
 
 fn width(world: &World, column: ColumnId) -> Width {
-    world.home(column).layout.span(column).width
+    let mut homes = world.tables.homes(column);
+    let home = homes.next().expect("a column the world holds");
+    home.layout.span(column).width
 }
 
 fn earned(world: &mut World, amount: u32, before: &[Held]) -> Result<Vec<String>> {
@@ -322,8 +338,8 @@ fn a_column_lies_in_one_word_until_a_value_outgrows_it_on_gpu() -> Result<()> {
     let mut world = household(&device(64)?)?;
     let own = world.table(Saver::NAME).layout.row_words();
     let wide = 2 * (3 + 2 * JARS + COINS + 1);
-    assert_eq!(own, 1 + JARS + COINS + 1 + wide);
-    assert_eq!(world.table(PART).layout.row_words(), JARS);
+    assert_eq!(own, 1 + (JARS - 1) + COINS + 1 + wide);
+    assert_eq!(world.table(PART).layout.row_words(), JARS + 1);
     let opening = held(&world, Version::Live)?;
     assert_eq!(earned(&mut world, 40, &opening)?, ["SeatsExhausted"]);
     let before = held(&world, Version::Live)?;
@@ -418,7 +434,6 @@ struct Trial {
     fortunes: Fortunes,
     audited: Vec<Held>,
     replayed: usize,
-    moved: usize,
 }
 
 impl Trial {
@@ -508,13 +523,11 @@ fn lived(device: &Device, fortunes: Fortunes, seed: u64) -> Result<Trial> {
         world,
         fortunes,
         replayed: 0,
-        moved: 0,
     };
     (0..60).try_for_each(|step| {
         trial
             .step(&mut dice)
             .map_err(|error| error.context(format!("seed {seed} step {step}")))?;
-        trial.moved += moved(&trial.world);
         held(&trial.world, Version::Live)?;
         assert_eq!(
             held(&trial.world, Version::Audited)?,
@@ -534,96 +547,6 @@ fn packed_columns_match_wide_ones_through_a_random_life_on_gpu() -> Result<()> {
         .sum::<Result<usize>>()?;
     assert!(replayed > 0);
     Ok(())
-}
-
-fn moved(world: &World) -> usize {
-    let schema = &world.table(Saver::NAME).schema;
-    let declared = Saver::schema();
-    let columns = schema.columns.iter().zip(&declared.columns);
-    columns
-        .filter(|(held, declared)| held.part != declared.part)
-        .count()
-}
-
-#[test]
-fn rare_columns_lie_apart_through_a_random_life_on_gpu() -> Result<()> {
-    let mut device = device(64)?;
-    device.lodged_rows = 0;
-    let trials = (51..61)
-        .map(|seed| lived(&device, Fortunes::Vast, seed))
-        .collect::<Result<Vec<_>>>()?;
-    assert!(trials.iter().any(|trial| trial.replayed > 0));
-    assert!(trials.iter().any(|trial| trial.moved > 0));
-    trials.iter().try_for_each(|trial| {
-        let mut restored = household(&device)?;
-        restored.restore(&trial.world.checkpoint()?)?;
-        assert_eq!(restored.digest()?, trial.world.digest()?);
-        assert_eq!(
-            held(&restored, Version::Live)?,
-            held(&trial.world, Version::Live)?
-        );
-        Ok(())
-    })
-}
-
-#[test]
-fn a_rare_column_returns_to_its_table_once_most_rows_use_it_on_gpu() -> Result<()> {
-    let mut device = device(64)?;
-    device.lodged_rows = 0;
-    let mut world = household(&device)?;
-    world.play().tune(terms(&world, 9, 1, 100)).run(earn);
-    world.save()?;
-    assert_eq!(moved(&world), TWINS.len() - 2);
-    looked_up(&world)?;
-    let before = held(&world, Version::Live)?;
-    let own = world.table(Saver::NAME).layout.row_words();
-    let raised = earned(&mut world, 40, &before)?;
-    assert!(!raised.is_empty());
-    assert!(raised.iter().all(|fault| fault == "SeatsExhausted"));
-    assert!(world.table(Saver::NAME).layout.row_words() > own);
-    assert!(moved(&world) > 0);
-    looked_up(&world)?;
-    held(&world, Version::Live)?;
-    Ok(())
-}
-
-fn part_of(world: &World, column: ColumnId) -> Option<&'static str> {
-    world
-        .table(Saver::NAME)
-        .schema
-        .column(column)
-        .and_then(|column| column.part)
-}
-
-#[test]
-fn a_column_that_fills_up_a_little_moves_between_parts_on_gpu() -> Result<()> {
-    let mut device = device(64)?;
-    device.lodged_rows = 0;
-    let mut world = household(&device)?;
-    world.fill::<Saver>(|savers, row| {
-        savers.set_cash(row, row as u64 + 1);
-        savers.set_plain_cash(row, row as u64 + 1);
-    });
-    world.save()?;
-    assert_eq!(part_of(&world, saver::cash::ID), None);
-    assert_eq!(part_of(&world, saver::jars::ID), Some("Saver idle"));
-    world.fill::<Saver>(|savers, row| {
-        let held = (row as u64 + 5) * u64::from(row % 100 == 3);
-        savers.set_cash(row, 0);
-        savers.set_plain_cash(row, 0);
-        (0..JARS).for_each(|jar| {
-            savers.set_jars(row, jar, held + held * jar as u64);
-            savers.set_plain_jars(row, jar, held + held * jar as u64);
-        });
-    });
-    let filled = held(&world, Version::Live)?;
-    assert!(filled[103].jars[2] > 0);
-    (0..8).try_for_each(|_| world.save())?;
-    assert_eq!(part_of(&world, saver::cash::ID), Some("Saver idle"));
-    assert_eq!(part_of(&world, saver::jars::ID), Some("Saver scarce"));
-    assert_eq!(held(&world, Version::Live)?, filled);
-    assert_eq!(held(&world, Version::Audited)?, filled);
-    looked_up(&world)
 }
 
 #[test]

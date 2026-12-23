@@ -1,4 +1,4 @@
-use super::{Growth, Plot, Store, TableShape, TableStore, Tables, World, lodging::Lodging};
+use super::{Growth, Plot, Store, TableShape, TableStore, Tables, World};
 use crate::{
     fault::{Faults, FaultsLaunch},
     gift::AtomicWords,
@@ -61,7 +61,7 @@ impl Seating {
         self.seats() * row_words + self.capacity + 1
     }
 
-    pub(super) fn laid(&self, device: &Device, cells: TableShape, part: PartSchema) -> [Store; 2] {
+    fn laid(&self, device: &Device, cells: TableShape, part: PartSchema) -> [Store; 2] {
         let counter = |column| TableShape::over(TableSchema::counter(column), &Extents::default());
         let cells = Plot::new(cells, self.room + self.standing()).holding(self.seats());
         let seats = Plot::new(counter(part.seat()), self.rows).holding(self.capacity);
@@ -200,8 +200,7 @@ impl Partition {
     fn unfit(&self, SeatUse { called, daily }: SeatUse) -> Option<usize> {
         let Seating { room, first, .. } = self.seating;
         let spare = daily.max(room / LEAST_FREE_PART);
-        let least = Lodging::least_seated(self.table(), &self.part, first);
-        let wanted = (called.max(least) + daily).min(first);
+        let wanted = (called + daily).min(first);
         match (first, room) {
             (0, _) => None,
             (_, room) if room < (called + spare).min(room_for(first)) => Some(spare),
@@ -231,14 +230,17 @@ impl Partition {
             .fold(Mirror::empty(layout.clone(), own.stride, own.rows), {
                 |mut joined, (span, key)| {
                     let target = joined.strip_mut(span.column, key);
-                    match own.layout.lists(span.column) {
-                        true => target.copy_from_slice(own.strip(span.column, key)),
-                        false => self.seating.spread(
+                    let [ours, seated_apart] =
+                        [&own.layout, &cells.layout].map(|layout| layout.holds(span.column, key));
+                    match (ours, seated_apart) {
+                        (true, _) => target.copy_from_slice(own.strip(span.column, key)),
+                        (false, true) => self.seating.spread(
                             &seated,
                             span.words as usize,
                             cells.strip(span.column, key),
                             target,
                         ),
+                        (false, false) => {}
                     }
                     joined
                 }
@@ -365,7 +367,7 @@ impl Partition {
             .map(|((row, _), seat)| Seated { row, seat })
             .collect::<Vec<_>>();
         let next = Seating {
-            room: room_for(seated.len()),
+            room: room_for(seated.len()).max(self.seating.room),
             ..self.seating
         };
         let stores = next.laid(device, self.shape(), self.part);
@@ -412,7 +414,6 @@ pub enum Rewound {
 pub struct Shortfall {
     pub(super) called: BTreeMap<&'static str, usize>,
     pub(super) outgrown: BTreeSet<ColumnId>,
-    pub(super) crowded: BTreeSet<ColumnId>,
 }
 
 struct Held {
@@ -420,7 +421,7 @@ struct Held {
     rows: usize,
 }
 
-pub(super) fn count_from(device: &Device, count: &TableStore, next: usize) {
+fn count_from(device: &Device, count: &TableStore, next: usize) {
     patch_words(
         device,
         &count.buffer,
@@ -568,9 +569,24 @@ fn reseat_rows(input: Config<ReseatInput>, members: Members) {
 
 impl World {
     pub(crate) fn home(&self, column: ColumnId) -> &TableStore {
+        let ColumnId { table, name } = column;
+        let homes = self.tables.homes(column).collect::<Vec<_>>();
+        match homes.as_slice() {
+            [home] => home,
+            [] => panic!("no module declares {table}::{name}"),
+            _ => panic!("the keys of {table}::{name} lie in two places"),
+        }
+    }
+
+    fn home_of(&self, column: ColumnId, key: u32) -> &TableStore {
         self.tables
-            .home(column)
-            .unwrap_or_else(|| panic!("no module declares the table {}", column.table))
+            .homes(column)
+            .find(|home| home.layout.holds(column, key))
+            .unwrap_or_else(|| panic!("{}::{} has no key {key}", column.table, column.name))
+    }
+
+    pub(super) fn named_homes(&self, column: ColumnId) -> impl Iterator<Item = &'static str> {
+        self.tables.homes(column).map(|home| home.schema.name)
     }
 
     pub(crate) fn bound_for(&self, column: ColumnId) -> impl Iterator<Item = &'static str> {
@@ -632,7 +648,7 @@ impl World {
         kept.into_iter().for_each(|owner| self.archive.keep(owner));
     }
 
-    pub(super) fn seat_parts(&mut self, parts: &[PartSchema], stores: Vec<[Store; 2]>) {
+    fn seat_parts(&mut self, parts: &[PartSchema], stores: Vec<[Store; 2]>) {
         let [cells, seats]: [Vec<Store>; 2] = stores
             .into_iter()
             .map(|[cells, seats]| (cells, seats))
@@ -768,6 +784,13 @@ impl World {
         parts.into_iter().for_each(|name| self.tables.remove(name));
     }
 
+    #[cfg(any(test, feature = "testing"))]
+    pub fn make_room(&mut self) -> Result<()> {
+        self.divided()
+            .into_iter()
+            .try_for_each(|name| self.reseat(name, |partition| Ok(Some(partition.seating.first))))
+    }
+
     pub(super) fn compact(&mut self, name: &str) -> Result<()> {
         self.reseat(name, |_| Ok(Some(0)))
     }
@@ -799,17 +822,35 @@ impl World {
         self.seat_parts(&parts, stores);
     }
 
+    fn housed<'a>(
+        &self,
+        patches: &'a [TickPatch],
+    ) -> impl Iterator<Item = (&TableStore, ColumnPatches<'a>)> {
+        ColumnPatches::grouped(patches).flat_map(move |patches| {
+            let ColumnPatches { column, .. } = patches;
+            let kept = self
+                .tables
+                .homes(column)
+                .next()
+                .and_then(|home| home.layout.kept(column))
+                .unwrap_or_default();
+            patches
+                .lying_together(kept)
+                .map(move |patches| (self.home_of(column, patches.patches[0].key), patches))
+        })
+    }
+
     pub fn amend(&mut self, patches: &[TickPatch]) -> Result<()> {
-        let outgrown = ColumnPatches::grouped(patches)
-            .filter(|patches| patches.outgrow(self.home(patches.column)))
-            .map(|patches| patches.column)
+        let outgrown = self
+            .housed(patches)
+            .filter(|(home, patches)| patches.outgrow(home))
+            .map(|(_, patches)| patches.column)
             .collect();
         self.hold_whole(&outgrown);
-        let tables = ColumnPatches::grouped(patches).fold(
+        let tables = self.housed(patches).fold(
             BTreeMap::<&'static str, Vec<ColumnPatches>>::new(),
-            |mut tables, patches| {
-                let home = self.home(patches.column).schema.name;
-                tables.entry(home).or_default().push(patches);
+            |mut tables, (home, patches)| {
+                tables.entry(home.schema.name).or_default().push(patches);
                 tables
             },
         );
@@ -891,7 +932,7 @@ impl World {
                 let span = partition.cells.layout.span(column.column);
                 column.patches.iter().flat_map(move |patch| {
                     let [low, high] = patch.halves();
-                    let start = span.start + patch.key * span.words;
+                    let start = span.start + span.slot(patch.key) * span.words;
                     [patch.row, start, span.words, low, high]
                 })
             })
@@ -913,11 +954,13 @@ impl World {
     }
 
     pub fn read_cells(&self, column: ColumnId, key: u32, rows: Range<usize>) -> Result<Vec<u32>> {
-        let home = self.home(column);
+        let home = self.home_of(column, key);
         let span = home.layout.span(column);
         let width = span.words as usize;
         let strip = home.strip(column, key);
-        let stored = match self.tables.partition(column) {
+        let partition = self.tables.partition(column);
+        let partition = partition.filter(|held| held.cells.layout.holds(column, key));
+        let stored = match partition {
             None => self.device.read_range(
                 &home.buffer,
                 strip.start + rows.start * width,

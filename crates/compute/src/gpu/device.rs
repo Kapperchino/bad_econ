@@ -30,7 +30,6 @@ const STATE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READBACK_WORDS: usize = 4 * 1024 * 1024;
 const DIRECT_READBACK_WORDS: usize = 1024;
 const FLAGGED_ROWS: usize = 1 << 17;
-const LODGED_ROWS: usize = 1 << 17;
 
 type PendingBytes = std::result::Result<Vec<burn::tensor::Bytes>, cubecl::server::ServerError>;
 
@@ -96,7 +95,6 @@ pub struct Device {
     pub meter: LaunchMeter,
     pub sightings: Sightings,
     pub flagged_rows: usize,
-    pub lodged_rows: usize,
     pub(crate) launchers: Launchers,
     pub(super) shelf: Shelf,
     blank: Arc<OnceLock<CubeTensor>>,
@@ -106,6 +104,39 @@ pub struct WordRange<'a> {
     pub tensor: &'a CubeTensor,
     pub start: usize,
     pub words: usize,
+}
+
+#[derive(Clone)]
+pub struct Piece {
+    tensor: CubeTensor,
+    start: usize,
+    words: usize,
+}
+
+impl Piece {
+    pub fn whole(tensor: CubeTensor) -> Self {
+        Self {
+            words: word_count(&tensor),
+            start: 0,
+            tensor,
+        }
+    }
+
+    pub fn of(tensor: &CubeTensor, words: Range<usize>) -> Self {
+        Self {
+            tensor: tensor.clone(),
+            start: words.start,
+            words: words.len(),
+        }
+    }
+
+    pub fn range(&self) -> WordRange<'_> {
+        WordRange {
+            tensor: &self.tensor,
+            start: self.start,
+            words: self.words,
+        }
+    }
 }
 
 impl<'a> WordRange<'a> {
@@ -315,7 +346,6 @@ impl Device {
             meter: LaunchMeter::default(),
             sightings: Sightings::default(),
             flagged_rows: FLAGGED_ROWS,
-            lodged_rows: LODGED_ROWS,
             launchers: Launchers::default(),
             shelf: Shelf::default(),
             blank: Arc::default(),
@@ -333,9 +363,6 @@ impl Device {
             [] => self.tensor(bytemuck::cast_slice(&[T::zeroed()])),
             records => self.tensor(bytemuck::cast_slice(records)),
         }
-    }
-    pub(crate) fn dedicated_tensor(&self, words: &[u32]) -> CubeTensor {
-        self.upload(words, TensorAllocation::Dedicated)
     }
     fn upload(&self, words: &[u32], allocation: TensorAllocation) -> CubeTensor {
         let bytes: &[u8] = bytemuck::cast_slice(words);
@@ -420,12 +447,16 @@ impl Device {
             .map(|bytes| little_endian(bytes).collect())
             .collect())
     }
-    pub fn read_pieces(&self, pieces: &[WordRange<'_>]) -> Result<Vec<Vec<u32>>> {
+    pub fn read_pieces<'a>(
+        &self,
+        pieces: impl IntoIterator<Item = &'a Piece>,
+    ) -> Result<Vec<Vec<u32>>> {
+        let pieces = pieces.into_iter().collect::<Vec<_>>();
         match pieces.iter().map(|piece| piece.words).sum::<usize>() {
-            0..=MAX_READBACK_WORDS => self.read_batch(pieces.iter().copied()),
+            0..=MAX_READBACK_WORDS => self.read_batch(pieces.iter().map(|piece| piece.range())),
             _ => pieces
                 .iter()
-                .map(|piece| self.read_range(piece.tensor, piece.start, piece.words))
+                .map(|piece| self.read_range(&piece.tensor, piece.start, piece.words))
                 .collect(),
         }
     }
@@ -633,9 +664,7 @@ mod tests {
         assert_eq!(target.handle.size_in_used(), (words * WORD_BYTES) as u64);
         assert_eq!(reserved(), before);
         let values = vec![0; words];
-        let source = device.tensor(&values);
-        let snapshot = crate::gpu::snapshot::SnapshotCopy::new(&device, words);
-        snapshot.save_range(&device, &source, &target, 0..0, 0);
+        device.clear(&target);
         assert_eq!(device.read(&target)?, values);
         Ok(())
     }

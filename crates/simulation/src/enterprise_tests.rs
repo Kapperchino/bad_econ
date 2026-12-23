@@ -143,9 +143,16 @@ pub(crate) mod tests {
         })
     }
 
+    fn roomy(scenario: Scenario, device: Device) -> Result<Simulation> {
+        let mut simulation = Simulation::new(scenario, device)?;
+        simulation.world.make_room()?;
+        Ok(simulation)
+    }
+
     fn propose(simulation: &mut Simulation, device: &Device, day: u32) -> Result<Vec<RequestWord>> {
         simulation.world.begin(day.into())?;
         let petitions = super::propose(&simulation.world);
+        simulation.world.check()?;
         Ok(PendingRecord::read(device, &petitions)?.into_iter().fold(
             vec![RequestWord::NONE; simulation.actors().len()],
             |mut requests, record| {
@@ -187,7 +194,7 @@ pub(crate) mod tests {
                 Supplies::MissingFood,
                 Supplies::MissingHeat,
             ] {
-                let mut actual = Simulation::new(scenario.clone(), device.clone())?;
+                let mut actual = roomy(scenario.clone(), device.clone())?;
                 let mut initial = migration_state(&scenario)?;
                 let firms = initial.actors.firm_indices().collect::<Vec<_>>();
                 let urban = firms
@@ -304,7 +311,7 @@ pub(crate) mod tests {
                     TopEmployerRent::Unaffordable => landlord as u64 + 1,
                 },
             );
-            let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
+            let mut simulation = roomy(scenario.clone(), device.clone())?;
             simulation
                 .world
                 .configure(|config| config.household_rent = 1);
@@ -354,7 +361,7 @@ pub(crate) mod tests {
                 Interest::Absent => bad_econ_domain::PerMille::ZERO,
             };
             let scenario = Scenario::new(config)?;
-            let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
+            let mut simulation = roomy(scenario.clone(), device.clone())?;
             let mut initial = scenario.initial()?;
             let pooled = (0..scenario.population_rows())
                 .filter(|&row| {
@@ -476,7 +483,7 @@ pub(crate) mod tests {
             (Builders::Dear, Entry::Refused),
             (Builders::Unheard, Entry::Admitted),
         ] {
-            let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
+            let mut simulation = roomy(scenario.clone(), device.clone())?;
             let mut initial = founding_state(&scenario)?;
             for (firm, good) in firm_goods(&initial)? {
                 let (status, price, unfilled) = match good {
@@ -531,7 +538,7 @@ pub(crate) mod tests {
             ]
             .map(|outlook| (day, outlook))
         }) {
-            let mut actual = Simulation::new(scenario.clone(), device.clone())?;
+            let mut actual = roomy(scenario.clone(), device.clone())?;
             let mut initial = founding_state(&scenario)?;
             for owner in 0..scenario.config().households as usize {
                 initial.set(

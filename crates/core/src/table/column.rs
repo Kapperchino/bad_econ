@@ -58,10 +58,40 @@ pub trait ColumnLoad: CubeType + Sized + 'static {
     fn outgrown(_value: &Self) -> bool {
         false
     }
+
+    fn of_amount(_amount: Ticks) -> Self {
+        holding_no_amount::<Self>()
+    }
+
+    fn amount(_value: &Self) -> Ticks {
+        holding_no_amount::<Ticks>()
+    }
+}
+
+const NO_AMOUNT: &str = "only a column of amounts keeps its keys in two places";
+
+fn holding_no_amount<C: CubeType>() -> C {
+    panic!("{NO_AMOUNT}")
+}
+
+mod holding_no_amount {
+    use super::{CubeType, NO_AMOUNT, Scope};
+
+    pub fn expand<C: CubeType>(_scope: &Scope) -> C::ExpandType {
+        panic!("{NO_AMOUNT}")
+    }
 }
 
 #[cube]
 impl ColumnLoad for Ticks {
+    fn of_amount(amount: Ticks) -> Ticks {
+        amount
+    }
+
+    fn amount(value: &Ticks) -> Ticks {
+        *value
+    }
+
     fn load(words: &Words, at: u32) -> Ticks {
         words.amount(at)
     }
@@ -116,6 +146,14 @@ impl Column for Ticks {
 
 #[cube]
 impl ColumnLoad for u64 {
+    fn of_amount(amount: Ticks) -> u64 {
+        native(amount)
+    }
+
+    fn amount(value: &u64) -> Ticks {
+        narrowed(*value)
+    }
+
     fn load(words: &Words, at: u32) -> u64 {
         words.wide(at)
     }

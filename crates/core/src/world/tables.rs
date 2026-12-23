@@ -1,5 +1,5 @@
 use super::{TableStore, partition::Partition};
-use crate::table::{ColumnId, TableLayout};
+use crate::table::{ColumnId, ColumnSpan, KeySet, TableLayout};
 use std::{
     collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
@@ -36,10 +36,13 @@ impl Tables {
         self.held.values().map(Arc::as_ref)
     }
 
-    pub(super) fn home(&self, column: ColumnId) -> Option<&TableStore> {
-        let table = self.get(column.table)?;
-        let part = table.schema.column(column).and_then(|column| column.part);
-        self.get(part.unwrap_or(column.table))
+    pub(super) fn homes(&self, column: ColumnId) -> impl Iterator<Item = &TableStore> {
+        let table = self.get(column.table);
+        let part = table
+            .and_then(|table| table.schema.column(column)?.share)
+            .and_then(|share| self.get(share.part));
+        let homes = table.into_iter().chain(part);
+        homes.filter(move |home| home.layout.lists(column))
     }
 
     pub(super) fn partitions(&self, name: &str) -> impl Iterator<Item = Partition> {
@@ -65,10 +68,11 @@ impl Tables {
 
     pub(super) fn logical(&self, table: &TableStore) -> TableLayout {
         let spans = table.schema.columns.iter().filter_map(|column| {
-            let home = self.get(column.part.unwrap_or(table.schema.name))?;
-            home.layout
-                .lists(column.id)
-                .then(|| home.layout.span(column.id))
+            let home = self.homes(column.id).next()?;
+            Some(ColumnSpan {
+                kept: KeySet::Every,
+                ..home.layout.span(column.id)
+            })
         });
         match table.schema.parts.is_empty() {
             true => table.layout.whole(),

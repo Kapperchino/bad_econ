@@ -1,6 +1,6 @@
 use super::{
-    Column, ColumnId, ColumnSpan, Extents, KeyCount, Measure, Mirror, TableLayout, Width,
-    part::Home,
+    Column, ColumnId, ColumnSpan, Extents, Key, KeyCount, KeySet, Measure, Mirror, Subset,
+    TableLayout, Width, part::Homes,
 };
 use crate::{
     near::Sight,
@@ -88,6 +88,12 @@ impl PartSchema {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Share {
+    pub part: &'static str,
+    pub keys: KeySet,
+}
+
 #[derive(Clone, Debug)]
 pub struct ColumnSchema {
     pub id: ColumnId,
@@ -100,7 +106,8 @@ pub struct ColumnSchema {
     pub identity: Identity,
     pub measure: Measure,
     pub sight: Option<Sight>,
-    pub part: Option<&'static str>,
+    pub keys: KeySet,
+    pub share: Option<Share>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,7 +135,8 @@ impl ColumnSchema {
             identity: Identity::None,
             measure: C::MEASURE,
             sight: None,
-            part: None,
+            keys: KeySet::Every,
+            share: None,
         }
     }
 
@@ -140,8 +148,46 @@ impl ColumnSchema {
             self.id.table,
             self.id.name
         );
-        self.part = Some(part);
+        self.share = Some(Share {
+            part,
+            keys: KeySet::Every,
+        });
         self
+    }
+
+    pub fn shared<K: Key, S: Subset<K>>(self, part: &'static str) -> Self {
+        let fits = matches!(K::COUNT, KeyCount::Fixed(..=u32::BITS));
+        assert!(
+            fits && self.measure == Measure::Amount && self.words as usize == TICK_WORDS,
+            "{}::{} holds no amounts whose keys could lie in two places",
+            self.id.table,
+            self.id.name
+        );
+        Self {
+            share: Some(Share {
+                part,
+                keys: S::KEYS,
+            }),
+            ..self.part(part)
+        }
+    }
+
+    pub fn own_keys(&self) -> Option<KeySet> {
+        match self.share {
+            None => Some(self.keys),
+            Some(share) => share.keys.rest(),
+        }
+    }
+
+    fn in_part(&self, part: &PartSchema) -> Option<Self> {
+        self.share
+            .filter(|share| share.part == part.name)
+            .map(|share| Self {
+                share: None,
+                keys: share.keys,
+                policies: Vec::new(),
+                ..self.clone()
+            })
     }
 
     pub fn narrow(mut self) -> Self {
@@ -247,14 +293,7 @@ impl TableSchema {
     pub fn part(&self, part: &PartSchema) -> Self {
         let columns = self.columns.iter();
         Self {
-            columns: columns
-                .filter(|column| column.part == Some(part.name))
-                .map(|column| ColumnSchema {
-                    part: None,
-                    policies: Vec::new(),
-                    ..column.clone()
-                })
-                .collect(),
+            columns: columns.filter_map(|column| column.in_part(part)).collect(),
             runs: self.runs_in(Some(part.name)).copied().collect(),
             ..Self::empty(part.name)
         }
@@ -263,7 +302,7 @@ impl TableSchema {
     fn runs_in(&self, part: Option<&'static str>) -> impl Iterator<Item = &Run> {
         self.runs.iter().filter(move |run| {
             self.column(run.first())
-                .is_some_and(|column| column.part == part)
+                .is_some_and(|column| column.share.map(|share| share.part) == part)
         })
     }
 
@@ -274,7 +313,7 @@ impl TableSchema {
             .iter()
             .map(|part| self.part(part).layout(&extents))
             .collect::<Vec<_>>();
-        let home = Home::of(&parts, column);
+        let home = Homes::of(&parts, column).of_key(key);
         let layout = self.layout(&extents);
         home.index(home.layout(&layout, &parts).ordinal(column, key))
     }
@@ -306,10 +345,6 @@ impl TableSchema {
         widths
     }
 
-    pub fn stored(&self) -> impl Iterator<Item = &ColumnSchema> {
-        self.columns.iter().filter(|column| column.part.is_none())
-    }
-
     pub fn touches(&self) -> Vec<Touch> {
         self.columns
             .iter()
@@ -324,8 +359,11 @@ impl TableSchema {
         self.columns.iter().find(|column| column.id == id)
     }
 
-    fn laid<'a>(columns: impl Iterator<Item = &'a ColumnSchema>, extents: &Extents) -> TableLayout {
-        TableLayout::new(columns.scan(0, |start, column| {
+    fn laid<'a>(
+        columns: impl Iterator<Item = (&'a ColumnSchema, KeySet)>,
+        extents: &Extents,
+    ) -> TableLayout {
+        TableLayout::new(columns.scan(0, |start, (column, kept)| {
             let [outer, inner] = column.extents.map(|count| extents.count(count));
             let span = ColumnSpan {
                 column: column.id,
@@ -334,6 +372,7 @@ impl TableSchema {
                 width: Width::Whole,
                 outer,
                 inner,
+                kept,
             }
             .held(extents.width(column));
             *start += span.row_words();
@@ -342,13 +381,16 @@ impl TableSchema {
     }
 
     pub fn layout(&self, extents: &Extents) -> TableLayout {
-        let layout = Self::laid(self.stored(), extents);
+        let stored = self.columns.iter();
+        let stored = stored.filter_map(|column| Some((column, column.own_keys()?)));
+        let layout = Self::laid(stored, extents);
         self.runs_in(None).for_each(|run| run.check(&layout));
         layout
     }
 
     pub fn logical(&self, extents: &Extents) -> TableLayout {
-        Self::laid(self.columns.iter(), extents)
+        let columns = self.columns.iter();
+        Self::laid(columns.map(|column| (column, KeySet::Every)), extents)
     }
 
     pub fn capacity(&self, rows: usize) -> usize {

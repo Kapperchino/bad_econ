@@ -16,7 +16,6 @@ pub(crate) mod tests {
     use bad_econ_core::world::Version;
     use bad_econ_domain::{Experiment, Scenario};
     use bad_econ_economy::accounting::audit;
-    use bad_econ_world::tables::Rings;
 
     fn summary(simulation: &Simulation) -> Result<Vec<u32>> {
         let world = &simulation.world;
@@ -49,7 +48,6 @@ pub(crate) mod tests {
             let everyone = Suspect::listed(&device, &(0..count as u32).collect::<Vec<_>>());
             for rings in [RingValidation::All, RingValidation::Selected(&everyone)] {
                 simulation.world.write_state(&state.values);
-                simulation.world.retrace::<Rings>();
                 launch(&simulation, rings);
                 simulation.world.check()?;
                 simulation.world.save()?;

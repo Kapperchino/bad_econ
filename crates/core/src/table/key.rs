@@ -7,6 +7,76 @@ pub trait Key: 'static {
     const COUNT: KeyCount;
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum KeySet {
+    #[default]
+    Every,
+    Only(u32),
+    Except(u32),
+}
+
+fn listed(mask: u32, key: u32) -> bool {
+    mask.checked_shr(key).is_some_and(|rest| rest & 1 == 1)
+}
+
+fn listed_below(mask: u32, key: u32) -> u32 {
+    let below = 1u32.checked_shl(key).map_or(u32::MAX, |next| next - 1);
+    (mask & below).count_ones()
+}
+
+impl KeySet {
+    pub fn holds(self, key: u32) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Only(mask) => listed(mask, key),
+            Self::Except(mask) => !listed(mask, key),
+        }
+    }
+
+    pub(super) fn slot(self, key: u32) -> u32 {
+        match self {
+            Self::Every => key,
+            Self::Only(mask) => listed_below(mask, key),
+            Self::Except(mask) => key - listed_below(mask, key),
+        }
+    }
+
+    pub(super) fn rest(self) -> Option<Self> {
+        match self {
+            Self::Every => None,
+            Self::Only(mask) => Some(Self::Except(mask)),
+            Self::Except(mask) => Some(Self::Only(mask)),
+        }
+    }
+}
+
+pub trait Subset<K: Key>: 'static {
+    const KEYS: KeySet;
+}
+
+#[cube]
+fn below(#[comptime] mask: u32, key: u32) -> u32 {
+    (comptime!(mask).runtime() & ((1u32 << key) - 1u32)).count_ones()
+}
+
+#[cube]
+pub(super) fn holds_key(#[comptime] keys: KeySet, key: u32) -> bool {
+    match comptime!(keys) {
+        KeySet::Every => true.runtime(),
+        KeySet::Only(mask) => (comptime!(mask).runtime() >> key) & 1u32 == 1u32,
+        KeySet::Except(mask) => (comptime!(mask).runtime() >> key) & 1u32 == 0u32,
+    }
+}
+
+#[cube]
+pub(super) fn key_slot(#[comptime] keys: KeySet, key: u32) -> u32 {
+    match comptime!(keys) {
+        KeySet::Every => key,
+        KeySet::Only(mask) => below(mask, key),
+        KeySet::Except(mask) => key - below(mask, key),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct NamedExtent {
     name: &'static str,

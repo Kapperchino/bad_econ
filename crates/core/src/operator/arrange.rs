@@ -49,10 +49,9 @@ impl RowCopy<'_> {
     fn runs(&self) -> Arc<[ColumnRun]> {
         self.target
             .layout
-            .spans()
-            .iter()
-            .filter(|span| self.source.layout.lists(span.column))
-            .map(|span| {
+            .strips()
+            .filter(|(span, key)| self.source.layout.holds(span.column, *key))
+            .map(|(span, key)| {
                 let held = self.source.layout.span(span.column);
                 assert!(
                     held.words <= span.words,
@@ -61,11 +60,11 @@ impl RowCopy<'_> {
                     span.column.name
                 );
                 ColumnRun {
-                    source: held.start,
-                    target: span.start,
+                    source: held.start + held.slot(key) * held.words,
+                    target: span.start + span.slot(key) * span.words,
                     held: held.words,
                     width: span.words,
-                    columns: span.keys(),
+                    columns: 1,
                 }
             })
             .fold(Vec::new(), joined)

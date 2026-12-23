@@ -1,14 +1,12 @@
 use super::{
-    DayReport, Growth, Readings, Region, Rewound, Shortfall, Store, Tables, Version,
+    DayReport, Growth, Readings, Rewound, Shortfall, Store, Tables, Version,
     archive::{Archive, Boundary},
     growth::Capacities,
     launch::LaunchPlans,
     lifecycle::LifecycleStage,
-    lodging::Lodgekeeper,
     partition::SeatUse,
     reading::{Request, assembled},
     strips::{Strip, Window},
-    written::Written,
 };
 use crate::{
     fault::{FaultKinds, column_mark},
@@ -31,7 +29,7 @@ use crate::{
 use anyhow::{Result, anyhow};
 use bad_econ_compute::{
     Device,
-    gpu::{device::WordRange, tensor},
+    gpu::{device::Piece, tensor},
     parallel::columns::Places,
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Echoing, Survey, SurveyKind},
@@ -188,15 +186,6 @@ impl TableStore {
         )
     }
 
-    pub(super) fn gathering(device: &Device, held: &Self, column: ColumnId, rows: usize) -> Self {
-        let shape = TableShape {
-            schema: held.schema.clone(),
-            layout: held.layout.retain(|listed| listed == column).packed(),
-        };
-        let words = shape.layout.row_words() * rows;
-        Self::within(&shape, device.empty(words.max(1)), held.storage, 0, rows)
-    }
-
     pub fn vacant<T: Table>(device: &Device) -> Self {
         Self::cleared::<T>(device, 0)
     }
@@ -260,23 +249,6 @@ impl TableStore {
         let placed = (self.base, self.stride, self.rows, self.origin)
             == (other.base, other.stride, other.rows, other.origin);
         columnless || placed && tensor::same_buffer(&self.buffer, &other.buffer)
-    }
-
-    pub(super) fn lies_like(&self, other: &Self) -> bool {
-        (
-            self.schema.name,
-            self.storage,
-            self.base,
-            self.stride,
-            self.origin,
-        ) == (
-            other.schema.name,
-            other.storage,
-            other.base,
-            other.stride,
-            other.origin,
-        ) && self.layout.digest() == other.layout.digest()
-            && tensor::same_buffer(&self.buffer, &other.buffer)
     }
 
     pub fn region(&self) -> Range<usize> {
@@ -423,13 +395,11 @@ pub struct World {
     pub(super) unopened: Arc<BTreeSet<ColumnId>>,
     pub(super) plans: Arc<LaunchPlans>,
     pub(super) supplies: Supplies,
-    pub(super) written: Written,
     pub(super) schedule: Option<CompiledSchedule>,
     pub(super) lifecycle: Vec<LifecycleStage>,
     pub(super) archive: Archive,
     pub(super) identities: BTreeMap<&'static str, u64>,
     pub(super) called: BTreeMap<&'static str, usize>,
-    pub(super) lodgekeeper: Lodgekeeper,
     pub(super) seat_use: BTreeMap<&'static str, SeatUse>,
 }
 
@@ -685,13 +655,11 @@ impl World {
             unopened: Arc::default(),
             plans: Arc::default(),
             supplies: Arc::default(),
-            written: Written::default(),
             schedule: None,
             lifecycle: Vec::new(),
             archive: Archive::default(),
             identities: BTreeMap::new(),
             called: BTreeMap::new(),
-            lodgekeeper: Lodgekeeper::default(),
             seat_use: BTreeMap::new(),
         }
     }
@@ -717,7 +685,6 @@ impl World {
             unopened: self.unopened.clone(),
             plans: self.plans.clone(),
             supplies: self.supplies.clone(),
-            written: self.written.clone(),
             ..Self::hosted(Hosting {
                 device: self.device.clone(),
                 moment: self.moment,
@@ -753,8 +720,7 @@ impl World {
 
     pub(super) fn survey(&self, survey: Survey) -> Arc<SurveyStore> {
         self.table(survey.column.table).derived.survey(survey, || {
-            let table = self.column_store(survey.column);
-            SurveyStore::take(&self.device, &table, survey)
+            SurveyStore::take(&self.device, self.home(survey.column), survey)
         })
     }
 
@@ -778,30 +744,6 @@ impl World {
 
     pub fn tune<P: Parameters>(&mut self, parameters: P) {
         self.supply::<P>(move || parameters.launch());
-    }
-
-    pub fn follow<R: Region>(&mut self) {
-        let owner = self.region::<R>().storage.owner;
-        let trail = self.archive.follow(owner);
-        let blank = self.device.blank();
-        self.source(
-            ConfigId::of::<R>(),
-            Arc::new(move || trail.argument::<R>(&blank)),
-        );
-    }
-
-    pub fn retrace<R: Region>(&self) {
-        let partition = self.tables.partition(R::COLUMNS[0]);
-        self.archive.retrace(
-            &self.device,
-            self.region::<R>(),
-            R::COLUMNS,
-            partition.map(|partition| partition.part),
-        );
-    }
-
-    fn region<R: Region>(&self) -> &TableStore {
-        self.home(R::COLUMNS[0])
     }
 
     pub fn schedule(&self) -> Option<&CompiledSchedule> {
@@ -852,22 +794,10 @@ impl World {
         }
     }
 
-    fn pieces<'a>(
-        &'a self,
-        version: Version,
-        table: &'a TableStore,
-        words: Range<usize>,
-    ) -> Vec<WordRange<'a>> {
+    fn piece(&self, version: Version, table: &TableStore, words: Range<usize>) -> Option<Piece> {
         match version {
-            Version::Live => (!words.is_empty())
-                .then_some(WordRange {
-                    tensor: &table.buffer,
-                    start: words.start,
-                    words: words.len(),
-                })
-                .into_iter()
-                .collect(),
-            Version::Audited => self.archive.pieces(table, words).collect(),
+            Version::Live => (!words.is_empty()).then(|| Piece::of(&table.buffer, words)),
+            Version::Audited => self.archive.piece(&self.device, table, words),
         }
     }
 
@@ -896,7 +826,7 @@ impl World {
             .chain(parts.clone().map(|partition| (&partition.cells, columns)))
             .chain(parts.map(|partition| (&partition.seats, seats.as_slice())))
             .map(|(table, columns)| {
-                Request::new(table, columns, |run| self.pieces(version, table, run))
+                Request::new(table, columns, |run| self.piece(version, table, run))
             })
             .collect::<Vec<_>>();
         let readings = Readings::read(&self.device, &requests)?;
@@ -930,8 +860,8 @@ impl World {
         table: &TableStore,
         words: Range<usize>,
     ) -> Result<Vec<u32>> {
-        let pieces = self.pieces(version, table, words);
-        Ok(assembled(self.device.read_pieces(&pieces)?))
+        let piece = self.piece(version, table, words);
+        Ok(assembled(self.device.read_pieces(&piece)?))
     }
 
     pub fn each_strip<T: TableName>(
@@ -1005,7 +935,6 @@ impl World {
         self.hold_whole(&mirror.outgrown(&self.table(name).layout));
         let table = self.table(name);
         table.write(&self.device, mirror);
-        self.written.note(&table.columns().collect());
         self.furnish(name, &|column, key| mirror.strip(column, key).into());
         self.forget_derived();
     }
@@ -1046,7 +975,6 @@ impl World {
     }
 
     pub(super) fn rewritten(&self, store: Store) -> Vec<TableStore> {
-        self.archive.lose_trail(store.owner());
         let columns = store.tables().iter().flat_map(TableStore::columns);
         self.wrote(&columns.collect());
         store.into_tables()
@@ -1091,15 +1019,14 @@ impl World {
     pub fn save(&mut self) -> Result<()> {
         if self.kept().next().is_some() {
             self.called.clear();
-            self.lodge_rare_columns()?;
             self.tidy()?;
             self.stamp_unidentified();
-            self.keep_boundary();
+            self.keep_boundary()?;
         }
         Ok(())
     }
 
-    fn keep_boundary(&mut self) {
+    fn keep_boundary(&mut self) -> Result<()> {
         let boundary = Boundary {
             tables: self.tables.clone(),
             policies: self.policies.clone(),
@@ -1107,7 +1034,7 @@ impl World {
             moment: self.moment,
             supplies: self.supplies.clone(),
         };
-        self.archive.save(&self.device, boundary, &self.written);
+        self.archive.save(&self.device, boundary)
     }
 
     pub fn hold_whole(&mut self, columns: &BTreeSet<ColumnId>) {
@@ -1146,11 +1073,9 @@ impl World {
     }
 
     pub fn shortfall(&self) -> Result<Shortfall> {
-        let called = self.overrun()?;
         Ok(Shortfall {
-            crowded: self.crowded(&called)?,
             outgrown: self.outgrown()?,
-            called,
+            called: self.overrun()?,
         })
     }
 
@@ -1160,7 +1085,7 @@ impl World {
     }
 
     pub fn rewind_past(&mut self, shortfall: Shortfall) -> Result<Rewound> {
-        if let Some(boundary) = self.archive.rewind(&self.device, &self.written) {
+        if let Some(boundary) = self.archive.rewind(&self.device) {
             self.tables = boundary.tables;
             self.policies = boundary.policies;
             self.identities = boundary.identities;
@@ -1169,30 +1094,16 @@ impl World {
         }
         self.clear_faults();
         self.forget_derived();
-        let Shortfall {
-            called,
-            outgrown,
-            crowded,
-        } = self.restorable(shortfall);
+        let Shortfall { called, outgrown } = self.restorable(shortfall);
         let rewound = match (called.is_empty(), outgrown.is_empty()) {
             (true, true) => Rewound::Alike,
             _ => Rewound::Roomier,
         };
-        let emptied = crowded
-            .iter()
-            .filter_map(|&column| self.tables.partition(column))
-            .map(|partition| partition.part.name)
-            .collect::<BTreeSet<_>>();
-        let called = called
-            .into_iter()
-            .filter(|(part, _)| !emptied.contains(part))
-            .collect();
-        self.unlodge(crowded)?;
         self.hold_whole(&self.extents.whole().union(&outgrown).copied().collect());
         self.widen(called)?;
         match self.archive.holds_a_day() {
             true => (),
-            false => self.keep_boundary(),
+            false => self.keep_boundary()?,
         }
         Ok(rewound)
     }
@@ -1210,11 +1121,6 @@ impl World {
                 .collect(),
             outgrown: shortfall
                 .outgrown
-                .into_iter()
-                .filter(|column| restorable(column.table))
-                .collect(),
-            crowded: shortfall
-                .crowded
                 .into_iter()
                 .filter(|column| restorable(column.table))
                 .collect(),
@@ -1331,16 +1237,6 @@ impl World {
     }
 
     pub fn wrote(&self, columns: &BTreeSet<ColumnId>) {
-        self.written.note(columns);
-        self.outdate(columns);
-    }
-
-    pub(super) fn launched(&self, columns: &Arc<BTreeSet<ColumnId>>) {
-        self.written.launched(columns);
-        self.outdate(columns);
-    }
-
-    fn outdate(&self, columns: &BTreeSet<ColumnId>) {
         self.tables
             .values()
             .for_each(|table| table.derived.wrote(columns));

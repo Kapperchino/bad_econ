@@ -8,6 +8,13 @@ pub enum GoodKind {
     Manufactured,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HomeUse {
+    Consumed,
+    Stocked,
+    Foreign,
+}
+
 word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Good {
@@ -130,6 +137,30 @@ impl Good {
             Self::LuxuryClothes => 40,
             Self::Furniture | Self::Glass | Self::LuxuryFurniture => 60,
             _ => 0,
+        }
+    }
+    pub const fn home_use(self) -> HomeUse {
+        match self {
+            Self::Bread
+            | Self::Coal
+            | Self::Linen
+            | Self::Cloth
+            | Self::Clothes
+            | Self::Wood
+            | Self::Furniture
+            | Self::Glass
+            | Self::LuxuryClothes
+            | Self::LuxuryFurniture => HomeUse::Consumed,
+            Self::Grain | Self::Flour | Self::Tools | Self::Fodder => HomeUse::Stocked,
+            Self::Iron
+            | Self::Steel
+            | Self::Flax
+            | Self::Cotton
+            | Self::Dye
+            | Self::Construction
+            | Self::Housing
+            | Self::Locomotives
+            | Self::Railway => HomeUse::Foreign,
         }
     }
     pub fn luxury_basic(self) -> Option<Self> {

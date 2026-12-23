@@ -5,9 +5,7 @@ use super::{
     host::fault_kinds,
     ledger::{LedgerMap, ledger_plots},
     profiles::ProfileSource,
-    tables::{
-        Actor, Contact, Firm, LandCell, Nation, Portfolio, RingMark, Rings, TradeCell, extents,
-    },
+    tables::{Actor, Contact, Firm, LandCell, Nation, Portfolio, RingMark, TradeCell, extents},
     transport::{
         NetworkActivity,
         rail::{Network, Terminal},
@@ -127,7 +125,6 @@ impl World {
         let values = std::mem::take(&mut state.values);
         LedgerMap::record(&mut core, &values)?;
         drop(values);
-        core.follow::<Rings>();
         let rail = config.railway.as_ref();
         config
             .quotes(device, &scenario)

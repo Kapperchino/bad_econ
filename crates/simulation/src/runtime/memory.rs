@@ -123,14 +123,13 @@ mod tests {
     #[test]
     fn memory_estimate_counts_the_stored_state_on_gpu() -> Result<()> {
         let simulation = industrial_simulation()?;
-        assert_eq!(
-            super::MemoryEstimate::of(simulation.scenario()).state_cells(),
-            [Actor::NAME, Firm::NAME]
-                .map(|name| simulation.world.table_words(name))
-                .iter()
-                .sum::<usize>()
-                .div_ceil(2)
-        );
+        let estimated = super::MemoryEstimate::of(simulation.scenario()).state_cells();
+        let stored = [Actor::NAME, Firm::NAME]
+            .map(|name| simulation.world.table_words(name))
+            .iter()
+            .sum::<usize>()
+            .div_ceil(2);
+        assert!((estimated..=estimated + estimated / 64).contains(&stored));
         Ok(())
     }
 

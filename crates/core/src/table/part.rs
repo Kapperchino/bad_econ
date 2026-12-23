@@ -1,4 +1,4 @@
-use super::{ColumnId, PartSchema, TableLayout};
+use super::{ColumnId, KeySet, PartSchema, TableLayout};
 use crate::{
     fault::{Fault, FaultId, Faults},
     gift::AtomicWords,
@@ -74,14 +74,46 @@ pub(super) enum Home {
     Part(usize),
 }
 
-impl Home {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Homes {
+    Alone(Home),
+    Shared { part: usize, keys: KeySet },
+}
+
+impl Homes {
     pub fn of(parts: &[TableLayout], column: ColumnId) -> Self {
-        parts
-            .iter()
-            .position(|part| part.lists(column))
-            .map_or(Self::Table, Self::Part)
+        let mut kept = parts.iter().map(|part| part.kept(column)).enumerate();
+        kept.find_map(|(at, kept)| {
+            kept.map(|keys| match keys {
+                KeySet::Every => Self::Alone(Home::Part(at)),
+                keys => Self::Shared { part: at, keys },
+            })
+        })
+        .unwrap_or(Self::Alone(Home::Table))
     }
 
+    pub fn of_key(self, key: u32) -> Home {
+        match self {
+            Self::Alone(home) => home,
+            Self::Shared { part, keys } => match keys.holds(key) {
+                true => Home::Part(part),
+                false => Home::Table,
+            },
+        }
+    }
+
+    pub fn alone(self, column: ColumnId) -> Home {
+        match self {
+            Self::Alone(home) => home,
+            Self::Shared { .. } => panic!(
+                "the keys of {}::{} lie in two places",
+                column.table, column.name
+            ),
+        }
+    }
+}
+
+impl Home {
     pub fn number(self) -> u32 {
         match self {
             Self::Table => 0,

@@ -2,7 +2,7 @@ use super::arrange::RowCopy;
 use crate::{
     Ticks,
     stream::starts,
-    table::{Column, ColumnId, Storage, TableLayout},
+    table::{Column, ColumnId, KeySet, Storage, TableLayout},
     world::{Partition, TableShape, TableStore},
 };
 use anyhow::Result;
@@ -45,6 +45,12 @@ impl<'a> ColumnPatches<'a> {
                 column: patches[0].column,
                 patches,
             })
+    }
+
+    pub fn lying_together(self, kept: KeySet) -> impl Iterator<Item = Self> {
+        self.patches
+            .chunk_by(move |before, after| kept.holds(before.key) == kept.holds(after.key))
+            .map(move |patches| Self { patches, ..self })
     }
 
     pub fn outgrow(&self, table: &TableStore) -> bool {

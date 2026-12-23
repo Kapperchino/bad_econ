@@ -2,8 +2,9 @@ use super::{
     Column, ColumnId, ColumnLoad, ColumnSpan, KeyCount, Lattice, LatticeExpand, Link, PartSchema,
     Ref, Run, SeatingInput, SeatingInputExpand, Table, TableLayout, TableName, TableSchema, Unique,
     Width, cell_word,
+    key::{holds_key, key_slot},
     layout::strip_place,
-    part::{HOME_STRIPS, Home},
+    part::{HOME_STRIPS, Home, Homes},
     span_word,
 };
 use crate::fault::{ArithmeticOverflow, Claims, FaultId, Faults, column_mark};
@@ -411,8 +412,8 @@ impl Cells {
         }
     }
 
-    fn viewed(&self, #[comptime] column: ColumnId) -> Cells {
-        match comptime!(Home::of(&self.parted, column)) {
+    fn viewed(&self, #[comptime] home: Home) -> Cells {
+        match comptime!(home) {
             Home::Table => self.clone(),
             Home::Part(at) => {
                 let part = self.parts.index(at);
@@ -421,8 +422,8 @@ impl Cells {
         }
     }
 
-    fn occupied<C: Column>(&mut self, #[comptime] column: ColumnId, value: &C) -> Cells {
-        match comptime!(Home::of(&self.parted, column)) {
+    fn occupied<C: Column>(&mut self, #[comptime] home: Home, value: &C) -> Cells {
+        match comptime!(home) {
             Home::Table => self.clone(),
             Home::Part(at) => {
                 let part = self.parts.index(at);
@@ -434,8 +435,8 @@ impl Cells {
         }
     }
 
-    fn seating(&self, #[comptime] column: ColumnId) -> ComptimeOption<SeatingInput> {
-        match comptime!(Home::of(&self.parted, column)) {
+    fn seating(&self, #[comptime] home: Home) -> ComptimeOption<SeatingInput> {
+        match comptime!(home) {
             Home::Table => ComptimeOption::new_None(),
             Home::Part(at) => ComptimeOption::Some(self.parts.index(at).seating.clone()),
         }
@@ -490,7 +491,8 @@ impl Cells {
     pub fn pair_key(&self, #[comptime] column: ColumnId, outer: u32, inner: u32) -> u32 {
         outer
             * comptime!(
-                Home::of(&self.parted, column)
+                Homes::of(&self.parted, column)
+                    .of_key(0)
                     .layout(&self.ground.layout, &self.parted)
                     .span(column)
                     .inner
@@ -500,12 +502,14 @@ impl Cells {
 
     fn at(&self, #[comptime] column: ColumnId, key: u32) -> u32 {
         let span = comptime!(self.ground.layout.span(column));
-        cell_word(span, self.ground.base, self.ground.stride, self.row, key)
+        let slot = key_slot(comptime!(span.kept), key);
+        cell_word(span, self.ground.base, self.ground.stride, self.row, slot)
     }
 
     fn past_at(&self, #[comptime] column: ColumnId, key: u32) -> u32 {
         let span = comptime!(self.ground.past.layout.span(column));
-        span_word(span, self.ground.past.stride, self.row, key)
+        let slot = key_slot(comptime!(span.kept), key);
+        span_word(span, self.ground.past.stride, self.row, slot)
     }
 
     fn reached(&self, at: u32, end: u32) -> u32 {
@@ -518,7 +522,20 @@ impl Cells {
 
     pub fn get<C: Column>(&self, #[comptime] column: ColumnId, key: u32) -> C {
         comptime!(self.holding.sees(Access::Read, column));
-        let cells = self.viewed(column);
+        match comptime!(Homes::of(&self.parted, column)) {
+            Homes::Alone(home) => self.read::<C>(home, column, key),
+            Homes::Shared { part, keys } => {
+                let mut amount = self.read::<Ticks>(comptime!(Home::Table), column, key);
+                if holds_key(keys, key) {
+                    amount = self.read::<Ticks>(comptime!(Home::Part(part)), column, key);
+                }
+                C::of_amount(amount)
+            }
+        }
+    }
+
+    fn read<C: Column>(&self, #[comptime] home: Home, #[comptime] column: ColumnId, key: u32) -> C {
+        let cells = self.viewed(home);
         let version = comptime!(cells.holding.version(&cells.ground.past.layout, column));
         cells.load::<C>(column, key, version)
     }
@@ -545,7 +562,27 @@ impl Cells {
     }
 
     pub fn set<C: Column>(&mut self, #[comptime] column: ColumnId, key: u32, value: C) {
-        let mut cells = self.occupied::<C>(column, &value);
+        match comptime!(Homes::of(&self.parted, column)) {
+            Homes::Alone(home) => self.write::<C>(home, column, key, value),
+            Homes::Shared { part, keys } => {
+                let amount = C::amount(&value);
+                if holds_key(keys, key) {
+                    self.write::<Ticks>(comptime!(Home::Part(part)), column, key, amount);
+                } else {
+                    self.write::<Ticks>(comptime!(Home::Table), column, key, amount);
+                }
+            }
+        }
+    }
+
+    fn write<C: Column>(
+        &mut self,
+        #[comptime] home: Home,
+        #[comptime] column: ColumnId,
+        key: u32,
+        value: C,
+    ) {
+        let mut cells = self.occupied::<C>(home, &value);
         comptime!(cells.holding.writes(&cells.ground.layout, column));
         cells.store::<C>(column, key, value);
     }
@@ -605,14 +642,15 @@ impl Cells {
                 .for_each(|&column| self.holding.sees(Access::Read, column))
         );
         let first = comptime!(run.first());
-        let cells = self.viewed(first);
+        let cells = self.viewed(comptime!(Homes::of(&self.parted, first).alone(first)));
         let version = comptime!(cells.holding.run_version(&cells.ground.past.layout, run));
         cells.load::<C>(first, index, version)
     }
 
     pub fn run_set<C: Column>(&mut self, #[comptime] run: Run, index: u32, value: C) {
         let first = comptime!(run.first());
-        let mut cells = self.occupied::<C>(first, &value);
+        let home = comptime!(Homes::of(&self.parted, first).alone(first));
+        let mut cells = self.occupied::<C>(home, &value);
         comptime!(
             run.columns
                 .iter()
@@ -628,16 +666,28 @@ impl Cells {
     }
 
     pub fn pick(&self, #[comptime] column: ColumnId, key: u32) -> Pick {
-        let cells = self.viewed(column);
+        match comptime!(Homes::of(&self.parted, column)) {
+            Homes::Alone(home) => self.picked(home, column, key),
+            Homes::Shared { part, keys } => {
+                let own = self.picked(comptime!(Home::Table), column, key);
+                let apart = self.picked(comptime!(Home::Part(part)), column, key);
+                own.or(holds_key(keys, key), &apart)
+            }
+        }
+    }
+
+    fn picked(&self, #[comptime] home: Home, #[comptime] column: ColumnId, key: u32) -> Pick {
+        let cells = self.viewed(home);
         let ground = &cells.ground;
         let span = comptime!(ground.layout.span(column));
+        let slot = key_slot(comptime!(span.kept), key);
         let mut spots = Sequence::<Spot>::new();
         spots.push(Spot {
             words: ground.words.clone(),
             claims: ground.claims.clone(),
-            seating: self.seating(column),
+            seating: self.seating(home),
             at: cells.reached(cells.at(column, key), ground.words.len()),
-            strip: cell_word(span, ground.base, ground.stride, 0u32, key),
+            strip: cell_word(span, ground.base, ground.stride, 0u32, slot),
             row: self.row,
             held: comptime!(span.words).runtime(),
             mark: comptime!(column_mark(column)).runtime(),
@@ -922,14 +972,26 @@ impl StripMove {
     fn all(schema: &TableSchema, table: &TableLayout, parts: &[TableLayout]) -> Vec<Self> {
         let declared = schema.columns.iter().filter(|_| !table.assumes());
         declared
-            .map(|column| {
-                let home = Home::of(parts, column.id);
-                let layout = home.layout(table, parts);
-                Self {
-                    first: schema.index(column.id, 0),
-                    count: layout.span(column.id).keys(),
-                    to: home.index(layout.ordinal(column.id, 0)),
+            .flat_map(|column| match Homes::of(parts, column.id) {
+                Homes::Alone(home) => {
+                    let layout = home.layout(table, parts);
+                    vec![Self {
+                        first: schema.index(column.id, 0),
+                        count: layout.span(column.id).keys(),
+                        to: home.index(layout.ordinal(column.id, 0)),
+                    }]
                 }
+                homes => (0..table.span(column.id).outer)
+                    .map(|key| {
+                        let home = homes.of_key(key);
+                        let layout = home.layout(table, parts);
+                        Self {
+                            first: schema.index(column.id, key),
+                            count: 1,
+                            to: home.index(layout.ordinal(column.id, key)),
+                        }
+                    })
+                    .collect(),
             })
             .filter(|strips| strips.first != strips.to)
             .fold(Vec::<Self>::new(), |mut moves, next| {
