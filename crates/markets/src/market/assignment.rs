@@ -1,7 +1,7 @@
 use super::{
     eligibility::{Stock, discoverable},
     handling,
-    purses::{Budget, BudgetRow, Errand, Purses, opening_budget},
+    purses::{Budget, BudgetView, Budgets, Customers, Errand, Purses, opening_budget},
     stall::{Booth, Pitch, Seller, Stall, whole},
 };
 use crate::market::eligibility::{Marketplace, Trader};
@@ -10,9 +10,9 @@ use anyhow::Result;
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
-    list::{List, Listing},
+    list::{List, Listed, Listing},
     operator::{
-        Bazaar, Claimed, Cleared, Fare, LOT_BITS, Ladder, Level, Places, PriceOrder, Room,
+        Bazaar, Claimed, Cleared, Fare, Holders, LOT_BITS, Ladder, Level, Places, PriceOrder, Room,
         RoomView, Sharing, Stand, Supply, TradeBook, Want, Welcome,
     },
     play::Play,
@@ -376,14 +376,16 @@ impl Joint<'_> {
 }
 
 struct Listings {
+    buyers: usize,
     wants: StreamStore,
     stock: StreamStore,
     shelves: StreamStore,
 }
 
 impl Listings {
-    fn of(day: &Play<'_>) -> Self {
+    fn of(joint: &Joint<'_>, day: &Play<'_>) -> Self {
         Self {
+            buyers: joint.purses.buyers(),
             wants: day.list::<Wants>(),
             stock: day.list::<Counters>(),
             shelves: day.list::<Shelves>(),
@@ -398,15 +400,14 @@ impl Listings {
     }
 
     fn claimed<'a>(&self, cleared: &'a Cleared) -> Claimed<'a> {
-        cleared.claimed(self.wants.capacity)
+        cleared.claimed(self.buyers)
     }
 }
 
 pub struct Assignment {
-    pub wants: StreamStore,
     pub shelves: StreamStore,
     pub trades: StreamStore,
-    pub cleared: Cleared,
+    pub unmet: StreamStore,
 }
 
 impl Assignment {
@@ -414,12 +415,24 @@ impl Assignment {
         let device = &world.device;
         let config = world.config();
         let days = joints.iter().map(Joint::days).collect::<Vec<_>>();
+        let purses = joints.iter().map(|joint| joint.purses.customers());
+        let customers = Holders::list(device, &purses.collect::<Vec<_>>())?;
+        days.iter()
+            .flatten()
+            .zip(customers.into_iter().flatten())
+            .for_each(|(day, customers)| {
+                day.hand_over::<Customers>(customers);
+            });
         Play::together(days.iter().flatten())
             .run(list_buyers)
             .run(list_shops);
-        let listings = days
+        let listings = joints
             .iter()
-            .map(|days| days.iter().map(Listings::of).collect::<Vec<_>>())
+            .zip(&days)
+            .map(|(joint, days)| {
+                let listings = days.iter().map(|day| Listings::of(joint, day));
+                listings.collect::<Vec<_>>()
+            })
             .collect::<Vec<_>>();
         let rules = joints.iter().filter_map(Joint::rules).collect::<Vec<_>>();
         let ladders = rules
@@ -462,10 +475,9 @@ impl Assignment {
                     .zip(cleared)
                     .zip(trades.by_ref())
                     .map(|((listings, cleared), trades)| Self {
-                        wants: listings.wants,
                         shelves: listings.shelves,
                         trades,
-                        cleared,
+                        unmet: cleared.unmet(device),
                     })
                     .collect()
             })
@@ -499,9 +511,11 @@ fn home(
     }
 }
 
-#[system(over = Budget)]
+#[system(over = Listed<Customers>)]
 fn list_buyers(
-    budget: BudgetRow,
+    id: RowId,
+    customers: Listed<Customers>,
+    budgets: Budgets,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -513,9 +527,9 @@ fn list_buyers(
     terms: Config<EconomyParameters>,
     mut wants: Listing<Wants>,
 ) {
-    let errand = At::<Errand>::new(stall.errand);
-    if !equal(budget.power(errand), zero()) {
-        let row = budget.id().row();
+    if customers.holds(id.row) {
+        let row = customers.at(id.row).row;
+        let budget = budgets.at(Ref::<Budget>::new(row));
         let buyer = stall.first_buyer + row;
         let shopper = Trader::at(&actors, &firms, buyer);
         let buying = BuyerTerms::new(
@@ -539,10 +553,15 @@ fn list_buyers(
             rate: buying.rate,
             x: place.x,
             y: place.y,
-            amount: ticks(whole(budget.wanted(errand)), 0),
+            amount: ordered(&stall, &budget),
             budget: opening_budget(&stall, &budget),
         });
     }
+}
+
+#[cube]
+pub(super) fn ordered(stall: &Stall, budget: &BudgetView) -> Ticks {
+    ticks(whole(budget.wanted(At::<Errand>::new(stall.errand))), 0)
 }
 
 #[derive(CubeType)]

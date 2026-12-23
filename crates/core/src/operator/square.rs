@@ -90,6 +90,33 @@ pub(super) struct Standing {
     pub rung: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Allowance {
+    pub each: usize,
+    pub spare: usize,
+}
+
+impl Allowance {
+    pub const LIKELY: Self = Self {
+        each: 4,
+        spare: 1 << 12,
+    };
+    pub const EVERY: Self = Self {
+        each: usize::MAX,
+        spare: 0,
+    };
+
+    fn trades(self, traders: usize) -> usize {
+        self.each.saturating_mul(traders).saturating_add(self.spare)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Booking {
+    pub rungs: usize,
+    pub allowance: Allowance,
+}
+
 pub(super) struct Sellers {
     pub first: usize,
     pub listed: Listed,
@@ -146,8 +173,10 @@ impl Trader<'_> {
         rungs * self.sellers.len()
     }
 
-    fn room(&self, rungs: usize) -> usize {
-        self.climbs(rungs) * (self.buyers.room + self.stalls())
+    fn room(&self, booking: Booking) -> usize {
+        let traders = self.buyers.room + self.stalls();
+        let most = self.climbs(booking.rungs) * traders;
+        booking.allowance.trades(traders).min(most)
     }
 
     fn route(&self, class: usize) -> Route {
@@ -275,9 +304,10 @@ impl<'a> Square<'a> {
         device: &'a Device,
         goods: Goods,
         traders: &[Trader<'_>],
-        rungs: usize,
+        booking: Booking,
         terms: Terms,
     ) -> Self {
+        let rungs = booking.rungs;
         let classes = traders
             .iter()
             .map(|trader| trader.sellers.len())
@@ -293,7 +323,7 @@ impl<'a> Square<'a> {
         let books = starts(
             traders
                 .iter()
-                .map(|trader| StreamStore::raw_words(Trade::WORDS, trader.room(rungs))),
+                .map(|trader| StreamStore::raw_words(Trade::WORDS, trader.room(booking))),
         );
         let tallies = starts(
             traders
@@ -305,7 +335,7 @@ impl<'a> Square<'a> {
             .iter()
             .zip(&books)
             .map(|(trader, &first)| {
-                let room = trader.room(rungs);
+                let room = trader.room(booking);
                 let words = StreamStore::raw_words(Trade::WORDS, room);
                 StreamStore::over(
                     word_slice(&book, first, words),
@@ -342,7 +372,7 @@ impl<'a> Square<'a> {
                             (Plot::Line, trader.buyers.room + 1),
                             (Plot::State, states[stand]),
                             (Plot::Book, books[stand] + stores[stand].records_start()),
-                            (Plot::Room, trader.room(rungs)),
+                            (Plot::Room, trader.room(booking)),
                             (
                                 Plot::Passes,
                                 match selling {
@@ -492,6 +522,13 @@ impl<'a> Square<'a> {
                     .collect()
             })
             .collect()
+    }
+
+    pub fn holds(&self, marks: &[Vec<usize>]) -> bool {
+        self.books
+            .iter()
+            .zip(marks)
+            .all(|(book, marks)| marks.iter().all(|&trades| trades <= book.capacity))
     }
 
     pub fn books(self) -> Vec<StreamStore> {

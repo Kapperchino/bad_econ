@@ -40,3 +40,53 @@ pub fn dispatch<S: Launched>(device: &Device, system: S, tiling: Tiling, input: 
     )
     .launch(device, tiling);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        storage::tiles::Words,
+        system,
+        system::{AsBufferArg, Config, Members},
+        testing::device,
+    };
+    use anyhow::Result;
+
+    #[derive(CubeType, CubeLaunch)]
+    struct VisitInput {
+        visits: Words,
+        groups: u32,
+        parts: u32,
+    }
+
+    #[system(threads)]
+    fn note_visits(input: Config<VisitInput>, members: Members) {
+        let mut input = input.value;
+        let invited = members.group < input.groups && members.part < input.parts;
+        input.visits.set(select(invited, 0u32, 1u32), 1u32);
+    }
+
+    #[test]
+    fn a_launch_rounded_up_to_a_grid_runs_only_its_own_groups_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        for (groups, parts) in [(1u32, 1u32), (65_537, 1), (200_001, 1), (32_769, 3)] {
+            let visits = device.tensor(&[0; 2]);
+            dispatch(
+                &device,
+                note_visits,
+                Tiling::over(groups as usize * 64, 64).parts(parts),
+                VisitInputLaunch {
+                    visits: visits.buffer_arg(),
+                    groups,
+                    parts,
+                },
+            );
+            assert_eq!(
+                device.read(&visits)?,
+                [1, 0],
+                "{groups} groups of {parts} parts"
+            );
+        }
+        Ok(())
+    }
+}

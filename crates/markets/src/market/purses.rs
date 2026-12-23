@@ -12,7 +12,8 @@ use crate::{configuration::Configuration, *};
 use bad_econ_compute::Device;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
-    operator::{Pool, Room, Unspent},
+    list::List,
+    operator::{Holder, Holders, Pool, Room, Unspent},
     parameters,
     play::Play,
     system,
@@ -83,7 +84,7 @@ pub(super) fn spendable(stall: &Stall, budgets: &Budgets, buyer: u32, power: Tic
 }
 
 #[cube]
-pub(super) fn opening_budget(stall: &Stall, budget: &BudgetRow) -> Ticks {
+pub(super) fn opening_budget(stall: &Stall, budget: &BudgetView) -> Ticks {
     let errand = At::<Errand>::new(stall.errand);
     select(
         budget.first_need() == stall.tier,
@@ -125,6 +126,12 @@ struct Quoting {
 struct Splitting {
     #[cube(comptime)]
     budgeting: Budgeting,
+}
+
+pub struct Customers;
+
+impl List for Customers {
+    type Row = Holder;
 }
 
 pub struct Purses {
@@ -194,6 +201,17 @@ impl Purses {
         booths.iter().take(1).for_each(|booth| {
             booth.day().tune(Splitting { budgeting }).run(share_purses);
         });
+    }
+
+    pub fn customers(&self) -> Holders<'_> {
+        Holders {
+            table: &self.budgets,
+            column: budget::power::ID,
+        }
+    }
+
+    pub fn buyers(&self) -> usize {
+        self.budgets.rows
     }
 
     pub fn tables(&self) -> [TableStore; 3] {

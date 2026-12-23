@@ -1619,10 +1619,12 @@ impl ClimbInput {
             self.first_booked + comptime!(FieldSpan::of::<trade::offer>().start) * self.room;
         let amount =
             self.first_booked + comptime!(FieldSpan::of::<trade::amount>().start) * self.room;
-        self.book.set(claim + row, trade.claim);
-        self.book.set(offer + row, trade.offer);
-        self.book
-            .set_amount(amount + row * comptime!(TICK_WORDS as u32), trade.amount);
+        if row < self.room {
+            self.book.set(claim + row, trade.claim);
+            self.book.set(offer + row, trade.offer);
+            self.book
+                .set_amount(amount + row * comptime!(TICK_WORDS as u32), trade.amount);
+        }
     }
 
     pub(super) fn close_book(&mut self, booked: u32, trades: u32) {

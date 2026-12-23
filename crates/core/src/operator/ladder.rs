@@ -4,7 +4,7 @@ use super::forecast::{Emptiness, Forecast, Listed, Listing};
 use super::order::{Arranging, Keying, OrderKey, Ordering, Reordering};
 use super::pool::{Census, ContributionHost, Pool, Service, Unspent};
 use super::room::Room;
-use super::square::{Goods, Route, Sellers, Square, Standing, Terms, Trader};
+use super::square::{Allowance, Booking, Goods, Route, Sellers, Square, Standing, Terms, Trader};
 use super::terms::{Fare, PriceOrder, Sharing};
 use super::trades::{Booked, Claimed, TradeBook};
 use crate::{
@@ -22,9 +22,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{equal, zero},
     },
-    system::{
-        AsBufferArg, Binding, Config, FrameArg, Members, Program, Resource, Tiling, dispatch,
-    },
+    system::{AsBufferArg, Binding, Config, Members, Program, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -302,20 +300,107 @@ fn list_leaving(
         );
 }
 
+#[record]
+pub struct Unmet {
+    pub owner: u32,
+    pub amount: Ticks,
+    pub budget: Ticks,
+}
+
+#[record]
+pub struct Remaining {
+    wants: u32,
+    stride: u32,
+    rows: u32,
+    flags: u32,
+    unmet: u32,
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct UnmetInput {
+    wants: Words,
+    unmet: Words,
+}
+
+#[system(threads)]
+fn list_unmet(input: Config<UnmetInput>, part: Part<Remaining>, members: Members) {
+    let mut input = input.value;
+    let part = part.value;
+    let row = members.item;
+    let want = Want::load(&input.wants.window(part.wants), part.stride, row);
+    let unmet = Unmet {
+        owner: want.owner,
+        amount: want.amount,
+        budget: want.budget,
+    };
+    let mut records = input.unmet.window(part.unmet);
+    Unmet::store(&mut records, part.rows, row, unmet);
+    input.unmet.set(part.flags + row, 1u32);
+}
+
+#[derive(Clone, Copy)]
+struct Outstanding {
+    first: usize,
+    stride: usize,
+    rows: usize,
+}
+
 struct Leftovers {
-    records: CubeTensor,
-    leaving: Vec<LeavingHost>,
-    targets: Strip,
-    listed: OnceCell<()>,
+    wants: CubeTensor,
+    outstanding: Vec<Outstanding>,
+    unmet: OnceCell<Vec<StreamStore>>,
 }
 
 impl Leftovers {
-    fn list(&self, device: &Device, target: usize) -> CubeTensor {
-        self.listed.get_or_init(|| {
-            device.clear(&self.targets.words);
-            list_leaving(device, &self.records, &self.targets.words, &self.leaving);
-        });
-        self.targets.part(target)
+    fn unmet(&self, device: &Device, place: usize) -> StreamStore {
+        self.unmet.get_or_init(|| self.list(device))[place].clone()
+    }
+
+    fn list(&self, device: &Device) -> Vec<StreamStore> {
+        let strip = Strip::new(
+            device,
+            self.outstanding
+                .iter()
+                .map(|left| stored::<Unmet>(left.rows)),
+        );
+        let lists = self
+            .outstanding
+            .iter()
+            .enumerate()
+            .map(|(place, left)| match left.rows {
+                0 => StreamStore::vacant::<Unmet>(device),
+                rows => StreamStore::over(strip.part(place), "unmet", Unmet::WORDS, rows, 0),
+            })
+            .collect::<Vec<_>>();
+        let remaining = self
+            .outstanding
+            .iter()
+            .zip(&lists)
+            .enumerate()
+            .filter(|(_, (left, _))| left.rows > 0)
+            .map(|(place, (left, list))| RemainingHost {
+                wants: left.first as u32,
+                stride: left.stride as u32,
+                rows: left.rows as u32,
+                flags: strip.start(place) as u32,
+                unmet: (strip.start(place) + list.records_start()) as u32,
+            })
+            .collect::<Vec<_>>();
+        let parts = Parts::<Remaining>::new(device, &remaining);
+        Program::over(device, remaining.len())
+            .items(list_unmet, |part| remaining[part].rows as usize)
+            .build()
+            .run(
+                device,
+                &[
+                    parts.binding(),
+                    Binding::of::<UnmetInput>(|| UnmetInputLaunch {
+                        wants: self.wants.buffer_arg(),
+                        unmet: strip.words.buffer_arg(),
+                    }),
+                ],
+            );
+        lists
     }
 }
 
@@ -490,6 +575,7 @@ pub struct Rung {
 pub struct Cleared {
     pub trades: Option<Booked>,
     pub rungs: Vec<Rung>,
+    wants: Queue,
     supplies: Vec<Queue>,
     place: usize,
     leftovers: Rc<Leftovers>,
@@ -497,11 +583,15 @@ pub struct Cleared {
 
 impl Cleared {
     pub fn wants_left(&self, device: &Device) -> CubeTensor {
-        self.leftovers.list(device, 2 * self.place)
+        self.wants.left(device, FieldSpan::of::<want::amount>())
     }
 
     pub fn budgets_left(&self, device: &Device) -> CubeTensor {
-        self.leftovers.list(device, 2 * self.place + 1)
+        self.wants.left(device, FieldSpan::of::<want::budget>())
+    }
+
+    pub fn unmet(&self, device: &Device) -> StreamStore {
+        self.leftovers.unmet(device, self.place)
     }
 
     pub fn keep_unmet(&self, device: &Device, wants: &StreamStore) {
@@ -516,14 +606,6 @@ impl Cleared {
                 rows: wants.capacity as u32,
             },
         );
-    }
-
-    pub fn left(&self, device: &Device) -> impl Fn() -> LeftLaunch + 'static {
-        let [amounts, budgets] = [self.wants_left(device), self.budgets_left(device)];
-        move || LeftLaunch {
-            amounts: amounts.buffer_arg(),
-            budgets: budgets.buffer_arg(),
-        }
     }
 
     pub fn supplies_left(&self, device: &Device, class: usize) -> CubeTensor {
@@ -560,27 +642,6 @@ fn keep_remainders(input: Config<RemainderInput>, members: Members) {
         want.amount = left;
         Want::store(&mut input.records, input.rows, row, want);
         input.flags.set(row, u32::cast_from(!equal(left, zero())));
-    }
-}
-
-#[derive(CubeType, CubeLaunch, FrameArg)]
-pub struct Left {
-    amounts: Words,
-    budgets: Words,
-}
-
-impl Resource for Left {
-    const NAME: &'static str = "left";
-}
-
-#[cube]
-impl Left {
-    pub fn amount(&self, owner: u32) -> Ticks {
-        self.amounts.amount(owner * comptime!(TICK_WORDS as u32))
-    }
-
-    pub fn budget(&self, owner: u32) -> Ticks {
-        self.budgets.amount(owner * comptime!(TICK_WORDS as u32))
     }
 }
 
@@ -653,9 +714,10 @@ impl<'a> Trial<'a> {
         bazaars: &[Bazaar<'a>],
         listed: &[Ordering],
         counts: &[usize],
+        allowance: Allowance,
     ) -> Result<Self> {
         let lists = counts.iter().copied().map(Listed::exactly).collect();
-        Self::run(device, bazaars, listed, lists)
+        Self::run(device, bazaars, listed, lists, allowance)
     }
 
     fn run(
@@ -663,13 +725,14 @@ impl<'a> Trial<'a> {
         bazaars: &[Bazaar<'a>],
         listed: &[Ordering],
         lists: Vec<Listed>,
+        allowance: Allowance,
     ) -> Result<Self> {
         let opened = bazaars
             .iter()
             .scan(0, |next, bazaar| {
                 let first = *next;
                 *next += bazaar.lists();
-                Some(bazaar.open(device, first, listed, &lists))
+                Some(bazaar.open(device, first, listed, &lists, allowance))
             })
             .collect::<Vec<_>>();
         Opened::visit_all(device, &opened, Opened::trial);
@@ -695,7 +758,7 @@ impl<'a> Trial<'a> {
         }
     }
 
-    fn finish(self, device: &Device) -> Result<Vec<Vec<Cleared>>> {
+    fn finish(self, device: &Device) -> Result<Finished<'a>> {
         let outlooks = self
             .opened
             .iter()
@@ -710,13 +773,38 @@ impl<'a> Trial<'a> {
             }
             false => self.marks,
         };
-        Ok(self
-            .opened
+        Ok(Finished {
+            opened: self.opened,
+            counts: self.counts,
+            marks,
+            outlooks,
+        })
+    }
+}
+
+struct Finished<'a> {
+    opened: Vec<Opened<'a>>,
+    counts: Vec<usize>,
+    marks: Vec<Marks>,
+    outlooks: Vec<Outlook>,
+}
+
+impl Finished<'_> {
+    fn fit(&self) -> Fit {
+        let mut opened = self.opened.iter().zip(&self.marks);
+        match opened.all(|(opened, marks)| opened.holds(marks)) {
+            true => Fit::Held,
+            false => Fit::Crowded,
+        }
+    }
+
+    fn close(self) -> Vec<Vec<Cleared>> {
+        self.opened
             .into_iter()
-            .zip(marks)
-            .zip(outlooks)
-            .map(|((opened, marks), outlook)| opened.close(device, &self.counts, &marks, outlook))
-            .collect())
+            .zip(self.marks)
+            .zip(self.outlooks)
+            .map(|((opened, marks), outlook)| opened.close(&self.counts, &marks, outlook))
+            .collect()
     }
 }
 
@@ -770,26 +858,19 @@ impl Fair {
         })
     }
 
-    fn leaving(&self, base: usize, targets: &Strip, place: usize) -> Vec<LeavingHost> {
-        let fields = [
-            FieldSpan::of::<want::amount>(),
-            FieldSpan::of::<want::budget>(),
-        ];
-        self.wants
-            .rows
-            .iter()
-            .flat_map(|rows| {
-                fields.iter().enumerate().map(|(at, &field)| {
-                    LeavingHost::of(
-                        base + rows.first,
-                        &self.wants,
-                        rows.store.capacity,
-                        field,
-                        targets.start(2 * place + at),
-                    )
-                })
-            })
-            .collect()
+    fn outstanding(&self, base: usize) -> Outstanding {
+        self.wants.rows.as_ref().map_or(
+            Outstanding {
+                first: base,
+                stride: 0,
+                rows: 0,
+            },
+            |rows| Outstanding {
+                first: base + rows.first,
+                stride: rows.store.capacity,
+                rows: self.wants.count,
+            },
+        )
     }
 
     fn counted(self, counts: &[usize]) -> Self {
@@ -842,6 +923,7 @@ impl Fair {
                 .filter(|_| count > 0)
                 .map(|rows| Booked { rows, count }),
             rungs,
+            wants: self.wants,
             supplies: self.supplies,
             place,
             leftovers,
@@ -907,31 +989,52 @@ struct Row<'a> {
 impl<'a> Bazaar<'a> {
     #[track_caller]
     pub fn clear_all(device: &Device, bazaars: &[Self]) -> Result<Vec<Vec<Cleared>>> {
+        Self::clear_within(device, bazaars, Allowance::LIKELY)
+    }
+
+    #[track_caller]
+    fn clear_within(
+        device: &Device,
+        bazaars: &[Self],
+        allowance: Allowance,
+    ) -> Result<Vec<Vec<Cleared>>> {
         let stands = || bazaars.iter().flat_map(|bazaar| bazaar.stands);
         let listings = stands().flat_map(Stand::listings).collect::<Vec<_>>();
         let site = Site::here(listings.len());
         let listed = Ordering::emitted(device, stands().flat_map(Stand::streams));
+        let rooms = SavedRoom::all(device, bazaars);
+        let restore = || rooms.iter().for_each(|saved| saved.restore(device));
         let trial = match Forecast::of(&device.sightings.recent(site), &listings) {
             Forecast::Unknown => Trial::counted(
                 device,
                 bazaars,
                 &listed,
                 &Ordering::counts(device, &listed)?,
+                allowance,
             )?,
             Forecast::Expected(lists) => {
-                let rooms = SavedRoom::all(device, bazaars);
-                let trial = Trial::run(device, bazaars, &listed, lists)?;
+                let trial = Trial::run(device, bazaars, &listed, lists, allowance)?;
                 match trial.fit() {
                     Fit::Held => trial,
                     Fit::Crowded => {
-                        rooms.iter().for_each(|saved| saved.restore(device));
-                        Trial::counted(device, bazaars, &listed, &trial.counts)?
+                        restore();
+                        Trial::counted(device, bazaars, &listed, &trial.counts, allowance)?
                     }
                 }
             }
         };
         device.sightings.note(site, trial.counts.clone());
-        trial.finish(device)
+        let finished = trial.finish(device)?;
+        let finished = match finished.fit() {
+            Fit::Held => finished,
+            Fit::Crowded => {
+                let Finished { counts, .. } = finished;
+                restore();
+                Trial::counted(device, bazaars, &listed, &counts, Allowance::EVERY)?
+                    .finish(device)?
+            }
+        };
+        Ok(finished.close())
     }
 
     fn lists(&self) -> usize {
@@ -947,6 +1050,7 @@ impl<'a> Bazaar<'a> {
         first: usize,
         listed: &[Ordering],
         lists: &[Listed],
+        allowance: Allowance,
     ) -> Opened<'d>
     where
         'a: 'd,
@@ -1039,7 +1143,17 @@ impl<'a> Bazaar<'a> {
                         wants: goods.wanted.start(first.0),
                         supplies: goods.stocked.start(first.1),
                     },
-                    ..self.row(device, stands, &lists, shelves, routes.len(), tours.len())
+                    ..self.row(
+                        device,
+                        stands,
+                        &lists,
+                        shelves,
+                        routes.len(),
+                        Booking {
+                            rungs: tours.len(),
+                            allowance,
+                        },
+                    )
                 })
             })
             .collect();
@@ -1061,7 +1175,7 @@ impl<'a> Bazaar<'a> {
         lists: &[Listed],
         shelves: Shelving,
         classes: usize,
-        tours: usize,
+        booking: Booking,
     ) -> Row<'d> {
         let ladder = self.ladder;
         let stands = places
@@ -1075,7 +1189,7 @@ impl<'a> Bazaar<'a> {
                 device,
                 goods,
                 &traders,
-                tours,
+                booking,
                 Terms {
                     wants: ladder.wants,
                     supplies: ladder.supplies,
@@ -1249,6 +1363,15 @@ impl Opened<'_> {
         })
     }
 
+    fn holds(&self, marks: &[Vec<Vec<usize>>]) -> bool {
+        let mut squares = self
+            .rows
+            .iter()
+            .zip(marks)
+            .filter_map(|(row, marks)| row.square.as_ref().map(|square| (square, marks)));
+        squares.all(|(square, marks)| square.holds(marks))
+    }
+
     fn outlook(&self, marks: &[Vec<Vec<usize>>]) -> Outlook {
         let tried = self.tried();
         let lasting = tried < self.tours.len()
@@ -1263,34 +1386,22 @@ impl Opened<'_> {
         }
     }
 
-    fn leftovers(&self, device: &Device) -> Leftovers {
-        let mut owners = self
+    fn leftovers(&self) -> Leftovers {
+        let mut outstanding = self
             .rows
             .iter()
-            .flat_map(|row| row.places.iter().zip(&row.fairs))
-            .map(|(&place, fair)| (place, fair.wants.owners))
+            .flat_map(|row| {
+                row.places
+                    .iter()
+                    .zip(&row.fairs)
+                    .map(|(&place, fair)| (place, fair.outstanding(row.base.wants)))
+            })
             .collect::<Vec<_>>();
-        owners.sort_unstable();
-        let targets = Strip::new(
-            device,
-            owners
-                .iter()
-                .flat_map(|&(_, owners)| [owners * TICK_WORDS; 2]),
-        );
+        outstanding.sort_unstable_by_key(|&(place, _)| place);
         Leftovers {
-            records: self.goods.wanted.words.clone(),
-            leaving: self
-                .rows
-                .iter()
-                .flat_map(|row| {
-                    row.places
-                        .iter()
-                        .zip(&row.fairs)
-                        .flat_map(|(&place, fair)| fair.leaving(row.base.wants, &targets, place))
-                })
-                .collect(),
-            targets,
-            listed: OnceCell::new(),
+            wants: self.goods.wanted.words.clone(),
+            outstanding: outstanding.into_iter().map(|(_, left)| left).collect(),
+            unmet: OnceCell::new(),
         }
     }
 
@@ -1306,19 +1417,13 @@ impl Opened<'_> {
         }
     }
 
-    fn close(
-        self,
-        device: &Device,
-        counts: &[usize],
-        marks: &[Vec<Vec<usize>>],
-        outlook: Outlook,
-    ) -> Vec<Cleared> {
+    fn close(self, counts: &[usize], marks: &[Vec<Vec<usize>>], outlook: Outlook) -> Vec<Cleared> {
         let toured = match outlook {
             Outlook::Trading => self.tours.len(),
             Outlook::Settled => self.tried(),
         };
         let opened = self.counted(counts);
-        let leftovers = Rc::new(opened.leftovers(device));
+        let leftovers = Rc::new(opened.leftovers());
         let tours = &opened.tours;
         let mut cleared = opened
             .rows
@@ -1675,11 +1780,10 @@ mod tests {
     use super::super::testing::raw_stream;
     use super::*;
     use crate::{
-        list::{List, Listing as Listings},
+        list::{List, Listed, Listing as Listings},
         play::Play,
-        system::{Res, RowId},
-        table::TableName,
-        world::{TableStore, World},
+        system::RowId,
+        world::World,
     };
     use bad_econ_compute::{gpu::profiling::Metering, testing::device};
     use std::collections::BTreeMap;
@@ -2101,32 +2205,22 @@ mod tests {
         Ok(())
     }
 
-    struct Buyer;
-
-    impl TableName for Buyer {
-        const NAME: &'static str = "Buyer";
-    }
-
-    #[record]
-    pub struct Remainder {
-        amount: Ticks,
-        budget: Ticks,
-    }
-
     struct Remainders;
+    struct Noted;
 
     impl List for Remainders {
-        type Row = Remainder;
+        type Row = Unmet;
     }
 
-    #[system(over = Buyer)]
-    fn note_left(id: RowId, left: Res<Left>, mut remainders: Listings<Remainders>) {
-        let amount = left.get().amount(id.row);
-        if !equal(amount, zero()) {
-            remainders.list(Remainder {
-                amount,
-                budget: left.get().budget(id.row),
-            });
+    impl List for Noted {
+        type Row = Unmet;
+    }
+
+    #[system(over = Listed<Remainders>)]
+    fn note_left(id: RowId, left: Listed<Remainders>, mut noted: Listings<Noted>) {
+        let unmet = left.at(id.row);
+        if !equal(unmet.amount, zero()) {
+            noted.list(unmet);
         }
     }
 
@@ -2145,19 +2239,31 @@ mod tests {
             .each_ref()
             .map(|(wants, supplies)| stand(wants, supplies));
         let cleared = browsing(&encore()).clear_together(&device, &stands, None)?;
-        let world = World::holding(&device, [TableStore::numbered::<Buyer>(&device, BUYERS)]);
-        let plays = cleared
-            .iter()
-            .map(|cleared| Play::new(&world).supply::<Left>(cleared.left(&device)))
-            .collect::<Vec<_>>();
+        let cleared = <[Cleared; 2]>::try_from(cleared)
+            .ok()
+            .context("two markets")?;
+        let world = World::holding(&device, []);
+        let plays = cleared.each_ref().map(|cleared| {
+            let play = Play::new(&world);
+            play.hand_over::<Remainders>(cleared.unmet(&device));
+            play
+        });
         device.meter.start(Metering::Launches);
         Play::together(&plays).run(note_left);
         assert_eq!(device.meter.costs()["note_left"].launches, 1);
         cleared.iter().zip(&plays).try_for_each(|(cleared, play)| {
-            let noted = harvest::<Remainder>(&device, &play.list::<Remainders>())?
+            let mut noted = harvest::<Unmet>(&device, &play.list::<Noted>())?
                 .into_iter()
-                .map(|placed| (placed.row, placed.record.amount, placed.record.budget))
+                .map(|placed| {
+                    let UnmetHost {
+                        owner,
+                        amount,
+                        budget,
+                    } = placed.record;
+                    (owner, amount, budget)
+                })
                 .collect::<Vec<_>>();
+            noted.sort_unstable();
             let wanted = amounts(&device, &cleared.wants_left(&device))?;
             let budgets = amounts(&device, &cleared.budgets_left(&device))?;
             let expected = wanted
@@ -2737,7 +2843,9 @@ mod tests {
         })
     }
 
-    fn pooled_purchases(capacity: u64) -> Result<(Vec<u64>, u64)> {
+    const TIGHT: Allowance = Allowance { each: 0, spare: 1 };
+
+    fn pooled_purchases(capacity: u64, allowance: Allowance) -> Result<(Vec<u64>, u64)> {
         let device = device(64)?;
         let wants = [4, 50].map(|amount| {
             let want = WantHost {
@@ -2764,7 +2872,12 @@ mod tests {
             tiers: &[0, 0],
             unspent: Unspent::Kept,
         };
-        let cleared = browsing(&levels).clear_together(&device, &stands, Some(&pool))?;
+        let bazaar = Bazaar {
+            ladder: &browsing(&levels),
+            stands: &stands,
+            pool: Some(&pool),
+        };
+        let cleared = Bazaar::clear_within(&device, &[bazaar], allowance)?.remove(0);
         let bought = cleared
             .iter()
             .map(|cleared| {
@@ -2781,13 +2894,13 @@ mod tests {
 
     #[test]
     fn unspent_cash_and_room_reach_the_goods_still_wanted_on_gpu() -> Result<()> {
-        assert_eq!(pooled_purchases(40)?, (vec![4, 16], 0));
+        assert_eq!(pooled_purchases(40, Allowance::LIKELY)?, (vec![4, 16], 0));
         Ok(())
     }
 
     #[test]
     fn a_pooled_seller_never_handles_more_than_its_day_allows_on_gpu() -> Result<()> {
-        let (bought, unspent) = pooled_purchases(12)?;
+        let (bought, unspent) = pooled_purchases(12, Allowance::LIKELY)?;
         let units = bought.iter().sum::<u64>();
         assert!((10..=12).contains(&units));
         assert_eq!(unspent, 200 - 10 * units);
@@ -2898,6 +3011,41 @@ mod tests {
         assert!(!expected.0.is_empty());
         assert!(clear(&surprised, ROWS)? == expected);
         assert!(clear(&surprised, 10)? == clear(&device(64)?, 10)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_market_with_more_trades_than_its_book_holds_clears_again_in_full_on_gpu() -> Result<()> {
+        for capacity in [12, 40] {
+            assert_eq!(
+                pooled_purchases(capacity, TIGHT)?,
+                pooled_purchases(capacity, Allowance::EVERY)?
+            );
+        }
+        let device = device(64)?;
+        let (wants, supplies) = market(20_000, 300);
+        let wants = stream::<Want>(&device, &wants, 0);
+        let supplies = stream::<Supply>(&device, &supplies, 1);
+        let levels = encore();
+        let clear = |allowance: Allowance| -> Result<(Vec<TradeHost>, usize)> {
+            let bazaar = Bazaar {
+                ladder: &browsing(&levels),
+                stands: &[stand(&wants, &supplies)],
+                pool: None,
+            };
+            let cleared = Bazaar::clear_within(&device, &[bazaar], allowance)?
+                .remove(0)
+                .remove(0);
+            let room = cleared.trades.as_ref().map_or(0, |book| book.rows.capacity);
+            Ok((booked(&device, &cleared)?, room))
+        };
+        let twice = Allowance { each: 2, spare: 0 };
+        let [every, held, tight] = [Allowance::EVERY, twice, TIGHT].map(clear);
+        let (every, held, tight) = (every?, held?, tight?);
+        assert!(!every.0.is_empty());
+        assert!(held.0 == every.0 && tight.0 == every.0);
+        assert!(held.1 < every.1);
+        assert_eq!(tight.1, every.1);
         Ok(())
     }
 

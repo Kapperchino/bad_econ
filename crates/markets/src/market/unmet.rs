@@ -1,10 +1,10 @@
 use super::{
-    assignment::{Assignment, BuyerTerms, Buyers, Shelves, Wants},
+    assignment::{Assignment, BuyerTerms, Buyers, Shelves, ordered},
     distribution,
     eligibility::{Stock, opened},
     feedback::{Refusals, StapleRequests, turn_away},
     posting::Deals,
-    purses::Budget,
+    purses::{Budget, Budgets, opening_budget},
     stall::{Booth, Seller, Stall, whole},
 };
 use crate::market::eligibility::{Marketplace, Trader};
@@ -12,13 +12,13 @@ use crate::*;
 use bad_econ_compute::{Device, gpu::random::mix};
 use bad_econ_core::{
     list::{List, Listed, Listing, Packed},
-    operator::{Left, TradeRows},
+    operator::{TradeRows, Unmet},
     parameters,
     play::Play,
     record,
     stream::StreamStore,
     system,
-    system::{Config, Res, RowId},
+    system::{Config, RowId},
     table,
     table::{Ref, Unique},
     tally::{Pooled, Post, Sums, Tally},
@@ -47,11 +47,13 @@ pub struct Display {
 
 #[record]
 pub struct Trip {
+    buyer: u32,
     access: u32,
 }
 
 struct Displays;
 struct Trips;
+struct Lacking;
 
 impl List for Displays {
     type Row = Display;
@@ -59,6 +61,10 @@ impl List for Displays {
 
 impl List for Trips {
     type Row = Trip;
+}
+
+impl List for Lacking {
+    type Row = Unmet;
 }
 
 #[table]
@@ -190,12 +196,8 @@ impl<'a> Shortfall<'a> {
     }
 
     fn day(&self) -> Play<'_> {
-        let device = &self.booth.world.device;
-        let day = self
-            .booth
-            .day()
-            .supply::<Left>(self.assignment.cleared.left(device));
-        day.hand_over::<Wants>(self.assignment.wants.clone())
+        let day = self.booth.day();
+        day.hand_over::<Lacking>(self.assignment.unmet.clone())
             .hand_over::<Shelves>(self.assignment.shelves.clone())
             .hand_over::<Deals>(self.deals.clone());
         day
@@ -245,7 +247,7 @@ fn count_turned_away(
     tables: MarketTables,
     stall: Stall,
     terms: Config<EconomyParameters>,
-    wants: Listed<Wants>,
+    budgets: Budgets,
     deals: Listed<Deals>,
     mut turned_away: Post<TurnedAway>,
 ) {
@@ -262,8 +264,10 @@ fn count_turned_away(
         for earlier in deals.first(deal.claim)..row {
             bought = plus(bought, deals.trade(earlier).amount).value;
         }
-        let want = wants.at(deal.claim - stall.first_buyer);
-        let funded = minimum(want.amount, divide(want.budget, max(shelf.quote, 1)));
+        let budget = budgets.at(Ref::<Budget>::new(deal.claim - stall.first_buyer));
+        let wanted = ordered(&stall, &budget);
+        let purse = opening_budget(&stall, &budget);
+        let funded = minimum(wanted, divide(purse, max(shelf.quote, 1)));
         let missed = positive(funded, bought);
         if !equal(missed, zero()) {
             turned_away.post(deal.offer - stall.first_seller, whole(missed), 1u32);
@@ -402,7 +406,7 @@ fn visited(deals: &TradeRows, buyer: u32, seller: u32) -> bool {
     visited
 }
 
-#[system(over = Budget)]
+#[system(over = Listed<Lacking>)]
 fn name_unmet(
     id: RowId,
     config: EconomyConfig,
@@ -412,7 +416,7 @@ fn name_unmet(
     mut control: Control,
     stall: Stall,
     terms: Config<EconomyParameters>,
-    left: Res<Left>,
+    lacking: Listed<Lacking>,
     displays: Packed<Displays>,
     deals: Listed<Deals>,
     tables: MarketTables,
@@ -421,10 +425,11 @@ fn name_unmet(
     mut unserved: Post<Unserved>,
     mut trips: Listing<Trips>,
 ) {
-    let wanted = left.get().amount(id.row);
-    let purse = left.get().budget(id.row);
+    let lacking = lacking.at(id.row);
+    let wanted = lacking.amount;
+    let purse = lacking.budget;
     if !equal(wanted, zero()) && !equal(purse, zero()) {
-        let buyer = stall.first_buyer + id.row;
+        let buyer = stall.first_buyer + lacking.owner;
         let trader = Trader::at(&actors, &firms, buyer);
         let buying = BuyerTerms::new(
             &config,
@@ -450,6 +455,7 @@ fn name_unmet(
         );
         if comptime!(terms.value.market == MarketFlag::Household) {
             trips.list(Trip {
+                buyer,
                 access: named.access().bits(),
             });
         }
@@ -489,16 +495,12 @@ fn note_town(
 }
 
 #[system(over = Listed<Trips>)]
-fn note_food_access(id: RowId, actors: Actors, stall: Stall, trips: Listed<Trips>) {
+fn note_food_access(id: RowId, actors: Actors, trips: Listed<Trips>) {
     if trips.holds(id.row) {
-        let mut buyer = actors.claim(traveller(&stall, id.row));
-        buyer.set_food_access(ticks(trips.at(id.row).access, 0));
+        let trip = trips.at(id.row);
+        let mut buyer = actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(trip.buyer)));
+        buyer.set_food_access(ticks(trip.access, 0));
     }
-}
-
-#[cube]
-fn traveller(stall: &Stall, trip: u32) -> Unique<Actor> {
-    Unique::<Actor>::assume(Ref::<Actor>::new(stall.first_buyer + trip))
 }
 
 #[parameters]

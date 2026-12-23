@@ -478,6 +478,7 @@ mod tests {
                 (70_000, 0),
                 (70_000, 17),
                 (300_000, 20),
+                (65_537 * 32, 20),
             ] {
                 let groups = KeyGroups::new(&device, items);
                 device.clear(&groups.keys);

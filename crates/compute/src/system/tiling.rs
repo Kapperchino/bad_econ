@@ -160,6 +160,49 @@ pub(super) enum Stay {
     Repeating,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Attendance {
+    Exact,
+    Rounded,
+}
+
+impl Attendance {
+    fn of(launched: &CubeCount, invited: usize) -> Self {
+        let seats = match launched {
+            CubeCount::Static(x, y, z) => *x as usize * *y as usize * *z as usize,
+            CubeCount::Dynamic(_) => invited,
+        };
+        match seats > invited {
+            true => Self::Rounded,
+            false => Self::Exact,
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub(super) struct Invited {
+    groups: u32,
+    parts: u32,
+}
+
+#[cube]
+impl Invited {
+    pub(super) fn has(&self, space: &Partitioning, group: &Region) -> bool {
+        let launched = comptime!(space.levels()[0].dimensions().collect::<Vec<_>>());
+        let width = comptime!(space.levels()[0].tile(ITEMS).unwrap_or(1) as u32);
+        let mut part = 0u32;
+        if comptime!(launched.contains(&PARTS)) {
+            part = group.origin(PARTS) as u32;
+        }
+        group.origin(ITEMS) as u32 / width < self.groups && part < self.parts
+    }
+}
+
+pub(super) struct Turnout {
+    pub invited: InvitedLaunch,
+    pub attendance: Attendance,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Launch {
     Full,
@@ -315,6 +358,21 @@ impl Tiling {
 
     pub(super) fn groups(&self) -> usize {
         self.shape.extent.div_ceil(self.shape.width as usize)
+    }
+
+    pub(super) fn turnout(&self, launched: &CubeCount) -> Turnout {
+        let parts = match self.shape.parts {
+            PartAxis::Absent => 1,
+            PartAxis::Launched(parts) => parts,
+        };
+        let groups = self.groups();
+        Turnout {
+            invited: InvitedLaunch {
+                groups: groups as u32,
+                parts,
+            },
+            attendance: Attendance::of(launched, groups * parts as usize),
+        }
     }
 
     fn order(&self) -> PlaneOrder {

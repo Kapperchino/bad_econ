@@ -17,13 +17,13 @@ use bad_econ_compute::gpu::random::mix;
 use bad_econ_core::{
     list::{List, Listed, Listing},
     operator::{
-        self, Fare, Ladder, Left, Level, Places, PriceOrder, Sharing, Stand, Supply, TradeBook,
-        TradeRows, Want,
+        self, Fare, Ladder, Level, Places, PriceOrder, Sharing, Stand, Supply, TradeBook,
+        TradeRows, Unmet, Want,
     },
     play::Play,
     stream::StreamStore,
     system,
-    system::{Config, Group, Res, RowId},
+    system::{Config, Group, RowId},
     table::{At, Reading, Ref, Unique},
     tally::{Columns, Fill, PostEach, Sheet, Sums, Tally},
 };
@@ -54,6 +54,7 @@ struct Strangers;
 struct Introductions;
 struct Desks;
 struct Services;
+struct Declined;
 
 impl List for Strangers {
     type Row = Want;
@@ -69,6 +70,10 @@ impl List for Desks {
 
 impl List for Services {
     type Row = operator::Trade;
+}
+
+impl List for Declined {
+    type Row = Unmet;
 }
 
 struct Asked;
@@ -177,7 +182,7 @@ impl<'a> IntroductionStand<'a> {
             .map(|((wants, _), cleared)| cleared.claimed(wants.capacity))
             .collect::<Vec<_>>();
         days.iter().zip(&cleared).for_each(|(day, cleared)| {
-            day.lend::<Left>(cleared.left(device));
+            day.hand_over::<Declined>(cleared.unmet(device));
         });
         asking
             .hand_over::<Services>(TradeBook::lists(device, &claimed))
@@ -339,9 +344,9 @@ fn list_desks(
     }
 }
 
-#[system(over = Listed<Introductions>)]
-fn count_unserved(id: RowId, left: Res<Left>, mut waiting: Fill<Waiting>) {
-    let units = left.get().amount(id.row).extract(LOW_WORD);
+#[system(over = Listed<Declined>)]
+fn count_unserved(id: RowId, declined: Listed<Declined>, mut waiting: Fill<Waiting>) {
+    let units = declined.at(id.row).amount.extract(LOW_WORD);
     if units > 0 {
         waiting.fill(UNITS, ticks(units, 0));
         waiting.fill(ORDERS, ticks(1u32, 0));

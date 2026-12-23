@@ -74,22 +74,52 @@ Loading still reads the whole save file into memory first (2.2 GB at 1M people).
 
 Spare groups now stay in the last part, beyond its rows, and do nothing. `spare_groups_of_a_large_launch_stay_idle_on_gpu` covers this. The fault needs more than about 4.2M rows in one combined launch and an unlucky count, and the smaller reference runs end in the same state with and without the fix.
 
+The same spare groups also broke sorting. 5M people stopped on the sixth day with unpaid purchases, which runs of five days did not show. In a sort, a spare group found no rows and wrote its zero count over the first count of the next digit, so orders ended up in the wrong place.
+
+Launches now skip their spare groups themselves (`Attendance` in `crates/compute/src/system/tiling.rs`), so no kernel has to guard against them. Launches without spare groups are unchanged. `a_launch_rounded_up_to_a_grid_runs_only_its_own_groups_on_gpu` and the 65,537-group case of `key_groups_sort_stably_and_skip_absent_items_on_gpu` cover this. After 15 days, 5M and 6M people end in the same state with 64 and with 256 threads per group, although those launches are laid out differently.
+
+## Done: trade books sized to likely trades
+
+A market used to reserve one slot per trader and round, enough for every trade that could happen. With 1M people that was 46 to 63 million slots a day for 0.2 to 1.4 million trades.
+
+A book now has room for four trades per trader plus 4,096 (`Allowance` in `crates/core/src/operator/square.rs`). The most seen in any market was 2.9 per trader. Trades are counted even when they do not fit, so a market that needs more room is detected, put back and cleared again with a full book. The result is the same either way. `a_market_with_more_trades_than_its_book_holds_clears_again_in_full_on_gpu` covers this.
+
+## Done: lists of the rows that take part
+
+Shopping used to walk every person for every kind of errand, although about 10% of those pairs have something to buy, and it reserved result space for all of them.
+
+- `Holders` (`crates/core/src/operator/holders.rs`) lists the rows that hold a value for each key of a column. Buyers are listed this way, so orders take space only for real buyers.
+- The market now returns one record per order of what was left unmet, instead of a value for every person.
+- Tables of up to 131,072 rows keep one flagged slot per row. Exact lists need a read-back, which made small worlds slower.
+
+| Measured with trade books and lists | Before | After |
+|---|---|---|
+| 1M people, GPU memory in use | 5.5 GB | 3.7 GB |
+| 3M people, peak of the whole process | 19.3 GB | 14.1 GB |
+| 4M people, peak of the whole process | 24.8 GB | 18.4 GB |
+| 1M people, median seconds per day | 0.29 | 0.27 |
+| 3M people, median seconds per day | 0.83 | 0.70 |
+| 4M people, median seconds per day | 1.06 | 0.96 |
+
+The GPU was shared with other work, so the times are rough. With 100k people there was no consistent difference. Every run compared ends in the same state as before, including 365 days with 100k people.
+
 ## What limits the population now
 
 One person per account, 20,000 firms, on a 64 GB M5 Pro where the engine may use 27.8 GB:
 
 | People | Start-up | Median seconds per day | GPU memory | Peak of the whole process |
 |---|---|---|---|---|
-| 3M | 9 s | 0.62 | 15.8 to 17.2 GB | 18.4 GB |
-| 4M | 12 s | 0.76 | 20.3 to 22.2 GB | 23.8 GB |
-| 5M | 15 s | 1.15 | 25.4 to 27.5 GB | 29.4 GB |
-| 6M | refused | | | |
+| 3M | 10 s | 0.70 | 11.0 to 11.6 GB | 14.1 GB |
+| 4M | 14 s | 0.96 | 14.4 to 15.4 GB | 18.4 GB |
+| 5M | 19 s | 1.23 | 17.3 to 19.4 GB | 23.4 GB |
+| 6M | 19 s | 1.82 | 20.8 to 22.9 GB | 27.4 GB |
 
-These are runs of three to five days after one warm-up day.
+These are runs of 10 days (3M and 4M) and 14 days (5M and 6M) after one warm-up day, on a GPU shared with other work.
 
-- 5M is close to the memory budget, so it is the practical limit on this machine.
-- 6M is refused at start-up because a full account table would need more than 32-bit addresses.
+- 6M is close to the memory budget, so it is about the practical limit on this machine.
+- The account table can hold about 8.2M rows with 32-bit addresses. 6M used to be refused at start-up by an older check that did not know the accounts are stored packed.
 - A generated scenario has at most 20,000 firms.
+- The generator cannot write an 8M scenario yet: one value comes out negative.
 
 ## Tried: skip rounds with nothing to do
 

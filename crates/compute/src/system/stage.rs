@@ -5,7 +5,7 @@ use super::{
         Fusing, Pace, Roster, RosterExpand, RosterLaunch, part_members, thread_members,
         walk_instances, walk_program,
     },
-    tiling::{Partitioning, Route, Stay, active_walk},
+    tiling::{Attendance, Invited, Partitioning, Route, Stay, active_walk},
 };
 use crate::Device;
 use cubecl::{
@@ -146,18 +146,22 @@ impl Stage {
         let launcher = tiling.launcher(device, &route);
         let label = label(&self.systems);
         let stay = tiling.stay();
+        let count = launcher.cube_count();
+        let turnout = tiling.turnout(&count);
         let launch = || match route {
             Route::Levels | Route::Counted(_) => walk_tiles::launch(
                 &device.client,
-                launcher.cube_count(),
+                count,
                 launcher.cube_dim(),
                 self,
                 launcher.partitioning_arg(),
+                turnout.invited,
+                turnout.attendance,
                 stay,
             ),
             Route::Bounded { counts, offset } => walk_counted_tiles::launch(
                 &device.client,
-                launcher.cube_count(),
+                count,
                 launcher.cube_dim(),
                 self,
                 launcher.partitioning_arg(),
@@ -439,9 +443,22 @@ fn walk_group(input: &StageInput, space: &Partitioning, group: &Region, #[compti
 }
 
 #[cube(launch)]
-fn walk_tiles(input: StageInput, space: Partitioning, #[comptime] stay: Stay) {
+fn walk_tiles(
+    input: StageInput,
+    space: Partitioning,
+    invited: Invited,
+    #[comptime] attendance: Attendance,
+    #[comptime] stay: Stay,
+) {
     for group in &space {
-        walk_group(&input, &space, &group, stay);
+        match comptime!(attendance) {
+            Attendance::Exact => walk_group(&input, &space, &group, stay),
+            Attendance::Rounded => {
+                if invited.has(&space, &group) {
+                    walk_group(&input, &space, &group, stay);
+                }
+            }
+        }
     }
 }
 

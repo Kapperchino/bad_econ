@@ -1,5 +1,5 @@
 use super::{
-    Field, Identity, Row, Scenario, State, StateLayout,
+    Field, Identity, Row, Scenario, State,
     demography::DAYS_PER_YEAR,
     employment::InitialSettlement,
     enterprise::HouseholdProduction,
@@ -290,21 +290,6 @@ impl CohortLayout {
             .iter()
             .flat_map(|land| land.allocations.iter().map(|grant| grant.household))
             .collect();
-        let fields = StateLayout::ring_end_for(config.ring());
-        let farmers = match (config.household_production, &grants) {
-            (_, Some(grants)) => grants.len() as u32,
-            (HouseholdProduction::Unavailable, _) => 0,
-            _ if config.population.is_some() => 0,
-            _ => settlement.farmers(count),
-        };
-        let minimum_rows = u64::from(farmers.div_ceil(sizes.farmers.get()))
-            + u64::from((count - farmers.min(count)).div_ceil(sizes.workers.get()))
-            + u64::from(config.firms);
-        (minimum_rows * fields as u64 <= u64::from(u32::MAX))
-            .then_some(())
-            .context(
-                "population exceeds GPU address space at these cohort sizes; increase worker and farmer cohort sizes",
-            )?;
         let plan = CohortPlan {
             basis,
             sizes,
