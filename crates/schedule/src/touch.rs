@@ -121,15 +121,4 @@ impl Touch {
         };
         Self { span, usage }
     }
-
-    pub fn conflicts(&self, later: &Self) -> bool {
-        self.span.overlaps(later.span)
-            && match (&self.usage, &later.usage) {
-                (Usage::Read, Usage::Read) => false,
-                (Usage::Settle(first), Usage::Settle(second)) => {
-                    self.span != later.span || !first.agrees(second)
-                }
-                _ => true,
-            }
-    }
 }

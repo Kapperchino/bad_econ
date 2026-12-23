@@ -1,8 +1,7 @@
 use crate::{Good, Identity};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 
-pub const SCALE: u64 = 1_000;
 pub const PRICE_LIMIT: u32 = (1 << 24) - 1;
 pub const PROFILE: &str = "DeterministicV1";
 pub const PRICE_TABLE: [u32; 65] = [
@@ -23,19 +22,6 @@ pub(crate) fn accumulate(total: &mut u64, amount: u64) -> Result<()> {
 }
 pub fn mul(a: u64, b: u64) -> Result<u64> {
     a.checked_mul(b).context("resource product overflow")
-}
-pub fn floor_ratio(a: u64, b: u64, divisor: u64) -> Result<u64> {
-    match divisor {
-        0 => Err(anyhow!("zero divisor")),
-        d => u64::try_from(u128::from(a) * u128::from(b) / u128::from(d)).context("ratio overflow"),
-    }
-}
-pub fn forecast(old: u64, sales: u64, unfilled: u64, weight: u64) -> Result<u64> {
-    let signal = add(sales, unfilled)?;
-    let numerator = u128::from(old)
-        * u128::from(SCALE.checked_sub(weight).context("invalid weight")?)
-        + u128::from(signal) * u128::from(weight);
-    u64::try_from(numerator / u128::from(SCALE)).context("forecast overflow")
 }
 pub fn table_hash() -> String {
     hex(&Sha256::digest(

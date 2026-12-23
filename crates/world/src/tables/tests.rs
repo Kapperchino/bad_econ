@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
     configuration::Configured,
-    transport::NoTransport,
     world::{Opening, World},
 };
 use anyhow::Result;
@@ -571,7 +570,7 @@ fn rules_and_checkpoints_agree_on_every_ledger_cell_on_gpu() -> Result<()> {
     let scenario = Scenario::new(config)?;
     let layout = scenario.layout();
     let state = scenario.initial()?;
-    let config = Configured::new(&device, &scenario, &state, &NoTransport);
+    let config = Configured::new(&device, &scenario, &state);
     let mut world = World::new(
         &device,
         Opening {

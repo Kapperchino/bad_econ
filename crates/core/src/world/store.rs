@@ -4,7 +4,7 @@ use super::{
     growth::Capacities,
     launch::LaunchPlans,
     lifecycle::LifecycleStage,
-    reading::Request,
+    reading::{Request, assembled},
     strips::{Strip, Window},
     written::Written,
 };
@@ -217,17 +217,10 @@ impl TableStore {
     ) -> Self {
         let stride = schema.capacity(rows);
         let buffer = device.empty((layout.row_words() * stride).max(1));
+        let storage = Storage { owner: schema.name };
         Self {
-            storage: Storage { owner: schema.name },
-            schema,
-            layout,
-            buffer,
-            base: 0,
             stride,
-            rows,
-            origin: 0,
-            lattice: None,
-            derived: Derived::default(),
+            ..Self::within(&TableShape { schema, layout }, buffer, storage, 0, rows)
         }
     }
 
@@ -281,8 +274,8 @@ impl TableStore {
 
     pub fn strip(&self, column: ColumnId, key: u32) -> Range<usize> {
         let span = self.layout.span(column);
-        let start = self.base + span.word(self.stride, 0, [0, key as usize]);
-        start..start + self.rows * span.words as usize
+        let cells = span.strip(self.stride, self.rows, key);
+        self.base + cells.start..self.base + cells.end
     }
 
     pub(super) fn cells(&self, span: &ColumnSpan) -> Range<usize> {
@@ -523,23 +516,29 @@ impl Derived {
         self.used.store(false, Ordering::Release);
     }
 
+    fn known<K: Ord, V>(
+        &self,
+        kept: impl Fn(&mut DerivedStores) -> &mut BTreeMap<K, Arc<V>>,
+        key: K,
+        fits: impl Fn(&V) -> bool,
+        build: impl FnOnce() -> V,
+    ) -> Arc<V> {
+        let known = kept(&mut self.stores()).get(&key).cloned();
+        known.filter(|known| fits(known)).unwrap_or_else(|| {
+            let built = Arc::new(build());
+            kept(&mut self.keeping()).insert(key, built.clone());
+            built
+        })
+    }
+
     pub(super) fn index(
         &self,
         id: IndexId,
         domain: usize,
         build: impl FnOnce() -> IndexStore,
     ) -> Arc<IndexStore> {
-        let known = self
-            .stores()
-            .indexes
-            .get(&id)
-            .filter(|index| index.domain == domain)
-            .cloned();
-        known.unwrap_or_else(|| {
-            let built = Arc::new(build());
-            self.keeping().indexes.insert(id, built.clone());
-            built
-        })
+        let fits = |index: &IndexStore| index.domain == domain;
+        self.known(|stores| &mut stores.indexes, id, fits, build)
     }
 
     pub(crate) fn rekey(
@@ -555,12 +554,7 @@ impl Derived {
     }
 
     fn survey(&self, survey: Survey, take: impl FnOnce() -> SurveyStore) -> Arc<SurveyStore> {
-        let known = self.stores().surveys.get(&survey).cloned();
-        known.unwrap_or_else(|| {
-            let taken = Arc::new(take());
-            self.keeping().surveys.insert(survey, taken.clone());
-            taken
-        })
+        self.known(|stores| &mut stores.surveys, survey, |_| true, take)
     }
 
     pub(super) fn active(
@@ -568,12 +562,7 @@ impl Derived {
         name: &'static str,
         build: impl FnOnce() -> ActiveSet,
     ) -> Arc<ActiveSet> {
-        let known = self.stores().active.get(name).cloned();
-        known.unwrap_or_else(|| {
-            let built = Arc::new(build());
-            self.keeping().active.insert(name, built.clone());
-            built
-        })
+        self.known(|stores| &mut stores.active, name, |_| true, build)
     }
 
     pub(crate) fn scratch(&self, device: &Device, held: Scratch, words: usize) -> CubeTensor {
@@ -610,17 +599,16 @@ impl Derived {
                 Echoing::Silent => Echo::Spoiled,
             },
         });
-        let source = match held.echo {
-            Echo::Fresh => PastSource::Echo,
-            Echo::Untried | Echo::Spoiled => PastSource::Table,
-        };
-        let opened = match held.echo {
-            Echo::Fresh => PastBuffers {
-                front: held.back,
-                back: held.front,
-                echo: Echo::Untried,
-            },
-            Echo::Untried | Echo::Spoiled => held,
+        let (source, opened) = match held.echo {
+            Echo::Fresh => (
+                PastSource::Echo,
+                PastBuffers {
+                    front: held.back,
+                    back: held.front,
+                    echo: Echo::Untried,
+                },
+            ),
+            Echo::Untried | Echo::Spoiled => (PastSource::Table, held),
         };
         let open = OpenPast {
             past: opened.front.clone(),
@@ -927,16 +915,8 @@ impl World {
         table: &TableStore,
         words: Range<usize>,
     ) -> Result<Vec<u32>> {
-        let pieces = self
-            .device
-            .read_pieces(&self.pieces(version, table, words))?;
-        Ok(pieces
-            .into_iter()
-            .reduce(|mut words, piece| {
-                words.extend(piece);
-                words
-            })
-            .unwrap_or_default())
+        let pieces = self.pieces(version, table, words);
+        Ok(assembled(self.device.read_pieces(&pieces)?))
     }
 
     pub fn each_strip<T: TableName>(
@@ -986,7 +966,7 @@ impl World {
     }
 
     pub fn rows<T: Table>(&self) -> usize {
-        self.table(<T as TableName>::NAME).rows
+        self.table(T::NAME).rows
     }
 
     pub fn fill<T: Table>(&mut self, fill: impl Fn(&mut T::Mirror, usize)) {
@@ -996,12 +976,8 @@ impl World {
     }
 
     pub fn empty<T: Table, M: From<Mirror>>(&self) -> M {
-        let table = self.table(<T as TableName>::NAME);
-        M::from(Mirror::empty(
-            self.tables.logical(table),
-            table.stride,
-            table.rows,
-        ))
+        let table = self.table(T::NAME);
+        Mirror::empty(self.tables.logical(table), table.stride, table.rows).into()
     }
 
     pub fn upload<T: Table>(&mut self, mirror: &Mirror) {
@@ -1054,11 +1030,16 @@ impl World {
         )
     }
 
-    pub(super) fn replace(&mut self, store: Store) {
+    pub(super) fn rewritten(&self, store: Store) -> Vec<TableStore> {
         self.archive.lose_trail(store.owner());
         let columns = store.tables().iter().flat_map(TableStore::columns);
         self.wrote(&columns.collect());
-        self.adopt(store.into_tables());
+        store.into_tables()
+    }
+
+    pub(super) fn replace(&mut self, store: Store) {
+        let tables = self.rewritten(store);
+        self.adopt(tables);
     }
 
     pub fn keep(&mut self, store: impl Into<Store>) {

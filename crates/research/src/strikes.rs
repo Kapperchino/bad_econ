@@ -16,34 +16,6 @@ pub(super) const STRIKE_SCORE_SPAN: u32 =
     STRIKE_SCORE_OFFSET as u32 + STRIKE_PRESSURE_WEIGHT * RESEARCH_SCALE - STRIKE_BIAS;
 const _: () = assert!(STRIKE_SCORE_OFFSET == 4500 && STRIKE_SCORE_SPAN == 9000);
 
-#[derive(CubeType, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StrikeScore {
-    word: u32,
-}
-
-impl StrikeScore {
-    pub fn stored(word: u32) -> Self {
-        Self { word }
-    }
-
-    pub fn signed(self) -> i32 {
-        self.word as i32 - STRIKE_SCORE_OFFSET
-    }
-}
-
-#[cube]
-impl StrikeScore {
-    pub fn encode(score: i32) -> StrikeScore {
-        StrikeScore {
-            word: u32::cast_from(score + STRIKE_SCORE_OFFSET),
-        }
-    }
-
-    pub fn word(&self) -> u32 {
-        self.word
-    }
-}
-
 #[system(over = Strike)]
 pub fn call_strikes(
     mut row: StrikeRow,
@@ -63,7 +35,7 @@ pub fn call_strikes(
         Code::<StrikeParticipation>::of(StrikeParticipation::Striking),
         Code::<StrikeParticipation>::of(StrikeParticipation::Working),
     );
-    row.set_score(StrikeScore::encode(score).word());
+    row.set_score(u32::cast_from(score + STRIKE_SCORE_OFFSET));
     row.set_probability(probability);
     row.set_participation(participation);
     if participation.is(StrikeParticipation::Striking) {

@@ -25,15 +25,6 @@ fn id<L: List>() -> TallyId {
     }
 }
 
-fn many<L: List>() -> TallyId {
-    TallyId {
-        name: type_name::<L>(),
-        gathering: Gathering::Many {
-            words: L::Row::WORDS,
-        },
-    }
-}
-
 #[derive(CubeType)]
 struct Slots<R: 'static> {
     words: Words,
@@ -181,7 +172,12 @@ impl<L: List> ListMany<L> {
 
 impl<L: List> SystemParam for ListMany<L> {
     fn tallies() -> Vec<TallyUse> {
-        vec![TallyUse::Posts(many::<L>())]
+        vec![TallyUse::Posts(TallyId {
+            name: type_name::<L>(),
+            gathering: Gathering::Many {
+                words: L::Row::WORDS,
+            },
+        })]
     }
 
     fn stand_ins() -> StandIns {

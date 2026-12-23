@@ -17,7 +17,7 @@ use bad_econ_domain::{
     enterprise::Ownership,
 };
 use bad_econ_economy::accounting::audit::Suspect;
-use bad_econ_enterprise::HouseholdIndex;
+use bad_econ_enterprise::{HouseholdIndex, acquisitions::CompanyFounders};
 use bad_econ_world::world::World;
 use std::{
     cell::OnceCell,
@@ -458,11 +458,8 @@ impl SettlementSelection {
     }
 
     fn with_companies(mut self, metadata: &State) -> Self {
-        let founders = metadata.company_founders();
-        let company_of = |index| {
-            let id = metadata.actors.at(index).identity;
-            founders.get(&id).copied().unwrap_or(id)
-        };
+        let founders = CompanyFounders::of(metadata);
+        let company_of = |index| founders.company(metadata.actors.at(index).identity);
         let companies = self
             .firms
             .iter()

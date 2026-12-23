@@ -67,13 +67,12 @@ impl Handover {
 
 impl Booth<'_> {
     pub fn settle(&self, day: &Play<'_>, memory: SupplierMemory) {
-        let networks = self.world.config().commercial_networks;
-        let market = self.parameters.market;
-        let memory = match exchange::applies_to(networks, market) {
-            true => memory,
-            false => SupplierMemory::Unused,
+        let memory = match self.world.config().commercial_networks.is_disabled() {
+            true => SupplierMemory::Unused,
+            false => memory,
         };
-        let received = match (Handover::of(self.stall.side, market), memory) {
+        let handover = Handover::of(self.stall.side, self.parameters.market);
+        let received = match (handover, memory) {
             (Handover::AtTheCounter | Handover::OnSite, _) => day.run(receive_purchases),
             (Handover::Shipped, SupplierMemory::Unused) => day.run(receive_trades),
             (Handover::Shipped, SupplierMemory::Kept) => {

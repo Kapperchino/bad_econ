@@ -1,4 +1,5 @@
 use super::{
+    assignment::Buyers,
     eligibility::{Marketplace, Trader},
     exchange,
 };
@@ -46,12 +47,6 @@ impl Load {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Counter {
-    Shop,
-    Warehouse,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Start {
     Now,
     Later,
@@ -73,7 +68,7 @@ pub fn opening(
     good: u32,
     goods: u32,
     available: Ticks,
-    #[comptime] counter: Counter,
+    #[comptime] side: Buyers,
     #[comptime] start: Start,
 ) -> Opening {
     let mut capacity = u64::MAX.runtime();
@@ -86,9 +81,9 @@ pub fn opening(
             &seller.actor,
             &seller.retail,
         ));
-        expected = match comptime!(counter) {
-            Counter::Shop => min(expected, own.expected),
-            Counter::Warehouse => 0u64.runtime(),
+        expected = match comptime!(side) {
+            Buyers::Shoppers => min(expected, own.expected),
+            Buyers::Firms => 0u64.runtime(),
         };
         offered = min(
             offered,
@@ -96,11 +91,11 @@ pub fn opening(
         );
     }
     Opening {
-        capacity: wide(capacity),
+        capacity: narrowed(capacity),
         stock: available,
-        expected: wide(expected),
+        expected: narrowed(expected),
         offered: match comptime!(start) {
-            Start::Now => wide(offered),
+            Start::Now => narrowed(offered),
             Start::Later => zero(),
         },
     }
@@ -118,9 +113,4 @@ fn shared(profiles: &Profiles<Reading>, seller: &Trader, goods: u32, own: &Load,
             + (room - all.expected) * (own.stock - own.expected)
                 / max(all.stock - all.expected, 1u64)
     }
-}
-
-#[cube]
-fn wide(amount: u64) -> Ticks {
-    ticks(u32::cast_from(amount), u32::cast_from(amount >> 32u64))
 }

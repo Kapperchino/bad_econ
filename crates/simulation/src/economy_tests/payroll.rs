@@ -1,8 +1,10 @@
-#[cfg(test)]
 mod tests {
     use crate::{Simulation, Trace, economy_tests::phases::tests::hold_large_values};
     use anyhow::Result;
-    use bad_econ_compute::{gpu::control::ControlWords, testing::device};
+    use bad_econ_compute::{
+        storage::flags::{COMPLETED_WORD, PROGRESS_WORD},
+        testing::device,
+    };
     use bad_econ_domain::{Experiment, Field, Scenario, State, ledger::Decision};
     use bad_econ_economy::{configuration::PayrollTax, settlement::payroll};
 
@@ -177,9 +179,9 @@ mod tests {
                         .map(|cell| (cell / actors, cell % actors));
                     assert_eq!(difference, None, "case {index} from {start}");
                     let world = &simulation.world;
-                    let control = ControlWords::record(&world.device, &world.faults)?.layout()?;
-                    assert_eq!(control.completed as usize, accepted.len());
-                    assert_eq!(control.progress as usize, case.longest_line());
+                    let control = world.device.read(&world.faults)?;
+                    assert_eq!(control[COMPLETED_WORD] as usize, accepted.len());
+                    assert_eq!(control[PROGRESS_WORD] as usize, case.longest_line());
                 }
             }
         }

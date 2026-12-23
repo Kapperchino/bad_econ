@@ -4,15 +4,8 @@ mod equipment;
 mod labs;
 mod layout;
 mod nonlinear;
-mod snapshot;
 mod strikes;
 mod tables;
-
-pub use snapshot::{
-    EquipmentObservation, LabObservation, ProjectObservation, SnapshotReader, StockObservation,
-    StrikeObservation,
-};
-pub use tables::{AttemptOutcome, StrikeParticipation};
 
 use anyhow::{Context, Result, anyhow};
 use audit::*;
@@ -23,7 +16,7 @@ use bad_econ_compute::{
 use bad_econ_core::{
     lookup::Lookup,
     schedule::Schedule,
-    table::{ColumnMarker, Extents, Storage, TableName},
+    table::{ColumnMarker, Extents, Storage, Table, TableName},
     world::{Store, TableShape, TableStore, Version, World as CoreWorld},
 };
 use bad_econ_domain::{ActorRows, Good, MillModel, Phase, Scenario, State, research::*};
@@ -125,11 +118,7 @@ fn definitions(device: &Device, definitions: &Definitions) -> [TableStore; 7] {
                 rules.set_restoration(row, machine.restoration);
             },
         ),
-        TableStore::filled::<MachineReport, MachineReportMirror, _>(
-            device,
-            &definitions.machines,
-            |_, _, _| (),
-        ),
+        TableStore::cleared::<MachineReport>(device, definitions.machines.len()),
         TableStore::filled::<StockRule, StockRuleMirror, _>(
             device,
             &definitions.stocks,
@@ -158,45 +147,27 @@ fn definitions(device: &Device, definitions: &Definitions) -> [TableStore; 7] {
     ]
 }
 
+fn held<T: Table>(state: &CubeTensor, first: u32, rows: u32) -> TableStore {
+    TableStore::within(
+        &TableShape::of::<T>(&Extents::default()),
+        state.clone(),
+        Storage { owner: STATE },
+        first as usize,
+        rows as usize,
+    )
+}
+
 fn ledger(state: &CubeTensor, layout: &ResearchTables) -> Store {
-    let extents = Extents::default();
-    let held = |shape: TableShape, first: u32, rows: u32| {
-        TableStore::within(
-            &shape,
-            state.clone(),
-            Storage { owner: STATE },
-            first as usize,
-            rows as usize,
-        )
-    };
-    let tables = vec![
-        held(
-            TableShape::of::<Lab>(&extents),
-            layout.lab_state,
-            layout.lab_count,
-        ),
-        held(
-            TableShape::of::<Project>(&extents),
-            layout.project_state,
-            layout.project_count,
-        ),
-        held(
-            TableShape::of::<Machine>(&extents),
-            layout.machine_state,
-            layout.machine_count,
-        ),
-        held(
-            TableShape::of::<Stock>(&extents),
-            layout.stock_state,
-            layout.stock_count,
-        ),
-        held(
-            TableShape::of::<Strike>(&extents),
-            layout.strike_state,
-            layout.strike_count,
-        ),
-    ];
-    Store::of(STATE, tables)
+    Store::of(
+        STATE,
+        vec![
+            held::<Lab>(state, layout.lab_state, layout.lab_count),
+            held::<Project>(state, layout.project_state, layout.project_count),
+            held::<Machine>(state, layout.machine_state, layout.machine_count),
+            held::<Stock>(state, layout.stock_state, layout.stock_count),
+            held::<Strike>(state, layout.strike_state, layout.strike_count),
+        ],
+    )
 }
 
 pub struct Laboratories {
@@ -439,7 +410,7 @@ mod tests {
             let laboratories = Laboratories::new(device, config, scenario, &initial)?;
             let researched = initial.research.clone();
             let opening = Opening {
-                config: Configured::new(device, scenario, &initial, &bad_econ_routing::Transports),
+                config: Configured::new(device, scenario, &initial),
                 scenario: scenario.clone(),
                 capacity: initial.actors.len(),
                 state: initial,
@@ -577,9 +548,7 @@ mod tests {
             ..initial
         };
         let restored = Fixture::new(&device, &scenario, &config, resumed)?;
-        assert_eq!(restored.snapshots()?, [saved.clone(), saved.clone()]);
-        let reader = SnapshotReader::new(&config, &saved);
-        assert_eq!(reader.lab(2)?.consumed[5], u64::from(consumed(2, 5)));
+        assert_eq!(restored.snapshots()?, [saved.clone(), saved]);
         Ok(())
     }
 }

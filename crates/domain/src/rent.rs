@@ -37,15 +37,12 @@ impl Default for RentPolicy {
     }
 }
 
-impl TryFrom<RentDocument> for RentPolicy {
-    type Error = anyhow::Error;
-
-    fn try_from(document: RentDocument) -> Result<Self> {
-        let policy = document.policy();
-        [policy.household_daily, policy.firm_daily]
+impl RentPolicy {
+    fn checked(self) -> Result<Self> {
+        [self.household_daily, self.firm_daily]
             .into_iter()
             .all(|amount| amount <= 1_000_000)
-            .then_some(policy)
+            .then_some(self)
             .context("daily rent exceeds one million cash ticks")
     }
 }

@@ -1,7 +1,6 @@
 use super::feedback::Cue;
 use super::{
     ComparisonRun, Control, Display, DisplayState, Publication, RunTarget, SharedDisplay, Speed,
-    WorkerState,
 };
 use anyhow::Result;
 use bad_econ_domain::{Identity, InspectionRequest, Scenario, enterprise::EnterpriseState};
@@ -10,7 +9,7 @@ use bad_econ_simulation::{
     Simulation,
     runtime::{RuntimeState, SimulationCommand},
 };
-use crossbeam_channel::{Receiver, RecvTimeoutError};
+use crossbeam_channel::{Receiver, RecvError, RecvTimeoutError};
 use std::time::Instant;
 
 #[cfg(test)]
@@ -44,7 +43,6 @@ pub(super) fn run(
 ) -> Result<()> {
     let publisher = Publisher { data, wake };
     let mut speed = Speed::Normal;
-    let mut workflow = WorkerState::Active;
     let mut next_day = Instant::now();
     let mut target = RunTarget::Open;
     publish(
@@ -53,15 +51,10 @@ pub(super) fn run(
         Publication::Restart,
         Some(Cue::Ready),
     )?;
-    while matches!(workflow, WorkerState::Active) {
-        let control = match simulation.status {
-            RuntimeState::Running => {
-                receiver.recv_timeout(next_day.saturating_duration_since(Instant::now()))
-            }
-            _ => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
+    while let Ok(control) = next_control(&receiver, &simulation.status, next_day) {
         let result = match control {
-            Ok(Control::Simulation(command)) => {
+            None => Ok(()),
+            Some(Control::Simulation(command)) => {
                 let (publication, cue) = match &*command {
                     SimulationCommand::Pause => (Publication::Snapshot, Cue::Paused),
                     SimulationCommand::Resume => (Publication::Snapshot, Cue::Running),
@@ -78,22 +71,17 @@ pub(super) fn run(
                     publish(&mut simulation, &publisher, publication, Some(cue))
                 })
             }
-            Ok(Control::Inspect(request)) => inspect(&mut simulation, &publisher, request),
-            Ok(Control::Speed(value)) => {
+            Some(Control::Inspect(request)) => inspect(&mut simulation, &publisher, request),
+            Some(Control::Speed(value)) => {
                 speed = value;
                 publisher.update(|display| display.speed = speed);
                 next_day = Instant::now();
                 Ok(())
             }
-            Ok(Control::Compare) => compare(&mut simulation, &publisher).map(|next| {
+            Some(Control::Compare) => compare(&mut simulation, &publisher).map(|next| {
                 target = next;
                 next_day = Instant::now();
             }),
-            Err(RecvTimeoutError::Disconnected) => {
-                workflow = WorkerState::Stopped;
-                Ok(())
-            }
-            Err(RecvTimeoutError::Timeout) => Ok(()),
         };
         if let Err(error) = result {
             publisher.error(&simulation, error);
@@ -106,9 +94,7 @@ pub(super) fn run(
                 Some(cue),
             )?;
         }
-        if let (WorkerState::Active, RuntimeState::Running, true) =
-            (&workflow, &simulation.status, Instant::now() >= next_day)
-        {
+        if simulation.status == RuntimeState::Running && Instant::now() >= next_day {
             next_day = Instant::now() + speed.period();
             let result = simulation.advance().and_then(|()| {
                 let cue = finish_comparison(&mut simulation, &mut target)?;
@@ -120,6 +106,21 @@ pub(super) fn run(
         }
     }
     Ok(())
+}
+
+fn next_control(
+    receiver: &Receiver<Control>,
+    status: &RuntimeState,
+    next_day: Instant,
+) -> Result<Option<Control>, RecvError> {
+    match status {
+        RuntimeState::Running => match receiver.recv_deadline(next_day) {
+            Ok(control) => Ok(Some(control)),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(RecvError),
+        },
+        _ => receiver.recv().map(Some),
+    }
 }
 
 fn finish_comparison(simulation: &mut Simulation, target: &mut RunTarget) -> Result<Option<Cue>> {

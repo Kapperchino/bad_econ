@@ -204,41 +204,34 @@ impl Default for MortalityProfile {
     }
 }
 
-impl TryFrom<MortalityDocument> for MortalityProfile {
-    type Error = anyhow::Error;
-
-    fn try_from(document: MortalityDocument) -> Result<Self> {
-        let profile = document.policy();
+impl MortalityProfile {
+    fn checked(self) -> Result<Self> {
         let admitted = [
-            profile.version == 1,
-            !profile.name.is_empty(),
-            !profile.sources.is_empty(),
-            profile
-                .background_annual_ppm
+            self.version == 1,
+            !self.name.is_empty(),
+            !self.sources.is_empty(),
+            self.background_annual_ppm
                 .iter()
                 .all(|&rate| rate <= 1_000_000),
-            profile
-                .occupational_annual_ppm
+            self.occupational_annual_ppm
                 .iter()
                 .all(|&rate| rate <= 1_000_000),
-            profile.medical_annual_ppm <= 1_000_000,
-            (1..=525_600).contains(&profile.reference_work_minutes_per_year),
-            profile.famine_daily_ppm_at_thirty_days <= 100_000,
-            profile
-                .famine_vulnerability_per_mille
+            self.medical_annual_ppm <= 1_000_000,
+            (1..=525_600).contains(&self.reference_work_minutes_per_year),
+            self.famine_daily_ppm_at_thirty_days <= 100_000,
+            self.famine_vulnerability_per_mille
                 .iter()
                 .all(|&rate| rate <= 4000),
-            profile.exposure_recovery_per_day <= 30_000,
-            profile.cold_daily_ppm_at_seven_days <= 100_000,
-            profile
-                .cold_vulnerability_per_mille
+            self.exposure_recovery_per_day <= 30_000,
+            self.cold_daily_ppm_at_seven_days <= 100_000,
+            self.cold_vulnerability_per_mille
                 .iter()
                 .all(|&rate| rate <= 4000),
         ];
         admitted
             .into_iter()
             .all(std::convert::identity)
-            .then_some(profile)
+            .then_some(self)
             .context("invalid mortality profile version, units, or rates")
     }
 }
@@ -274,30 +267,24 @@ impl Default for DemographicPolicy {
     }
 }
 
-impl TryFrom<DemographicDocument> for DemographicPolicy {
-    type Error = anyhow::Error;
-
-    fn try_from(document: DemographicDocument) -> Result<Self> {
-        let policy = document.policy();
+impl DemographicPolicy {
+    fn checked(self) -> Result<Self> {
         let valid = [
-            (1..=8).contains(&policy.initial_household_members),
-            (40..=90).contains(&policy.retirement_age_years),
-            policy.annual_births_per_million_fertile_women <= 1_000_000,
-            (270..=3650).contains(&policy.birth_spacing_days),
-            policy
-                .food_requirement_per_mille
+            (1..=8).contains(&self.initial_household_members),
+            (40..=90).contains(&self.retirement_age_years),
+            self.annual_births_per_million_fertile_women <= 1_000_000,
+            (270..=3650).contains(&self.birth_spacing_days),
+            self.food_requirement_per_mille
                 .iter()
                 .all(|&need| (1..=2000).contains(&need)),
         ];
         valid
             .into_iter()
             .all(std::convert::identity)
-            .then_some(policy)
+            .then_some(self)
             .context("invalid demographic ages, fertility, or food requirements")
     }
-}
 
-impl DemographicPolicy {
     pub fn starting_ages(&self, people: u32, draw: u32) -> [u32; 5] {
         let phase = u64::from(draw.wrapping_mul(AGE_DRAW_STRIDE) % 1000);
         let people = u64::from(people);
@@ -392,7 +379,7 @@ impl DemographicPolicy {
         };
         self.seeded(state, seeds)
     }
-    pub fn seeded(&self, state: &State, seeds: Vec<PersonSeed>) -> Result<Vec<Person>> {
+    fn seeded(&self, state: &State, seeds: Vec<PersonSeed>) -> Result<Vec<Person>> {
         let households = state
             .actors
             .iter()

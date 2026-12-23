@@ -6,8 +6,8 @@ use bad_econ_world::{
     business::{
         batch_crew, batch_labor, batch_payroll, batches_staffed, capital_commitment, cost, crew_at,
         daily_handling_capacity, expands, fitted, handling_demand, installed_units, machine_tools,
-        merchant, obligation, shift_minutes, staffing_at, storage_capacity, storage_used,
-        tools_cost, unit_building, unit_crew,
+        merchant, obligation, operating, plant_units, shift_minutes, staffing_at, storage_capacity,
+        storage_used, tools_cost, unit_building, unit_crew,
     },
     stock::{each_good, stock_with_transit, use_input},
     tables::{
@@ -40,12 +40,8 @@ impl Expansion {
         retail: &FirmView,
         control: &mut [u32],
     ) -> Self {
-        let crew = unit_crew(firm);
         let installed = installed_units(profiles, firm);
-        let planned = installed
-            + ceildiv(firm.pending_capacity().extract(LOW_WORD), crew)
-            + firm.requested_plots().extract(LOW_WORD)
-            + firm.reserved_plots().extract(LOW_WORD);
+        let planned = plant_units(profiles, firm) + firm.requested_plots().extract(LOW_WORD);
         let batch = firm.output_ticks().extract(LOW_WORD);
         let merchant = merchant(firm);
         let handling = divide(
@@ -100,9 +96,7 @@ pub fn expand(
 ) {
     let kind = profiles.at(Ref::beside(firm.id())).kind();
     if growth.units > 0
-        && firm
-            .code::<EnterpriseState>()
-            .is(EnterpriseState::Operating)
+        && operating(&firm.view())
         && expands(config, profiles, &firm.view())
         && !kind.produces(Good::Housing)
         && !kind.produces(Good::Railway)

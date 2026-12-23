@@ -1,13 +1,13 @@
-use super::Device;
+use crate::transport::rail::{
+    Crossing, CrossingMirror, Junction, JunctionMirror, RailRegion, RailRegionMirror, Segment,
+    SegmentMirror, Station, StationMirror, Stop, StopMirror, TrackMaterial, TrackMaterialMirror,
+};
+use bad_econ_compute::Device;
 use bad_econ_core::world::{Store, TableStore};
 use bad_econ_domain::{
     Good, Position,
     codes::WordCode,
     railway::{RailGeography, RailwayConfig},
-};
-use bad_econ_world::transport::rail::{
-    Crossing, CrossingMirror, Junction, JunctionMirror, RailRegion, RailRegionMirror, Segment,
-    SegmentMirror, Station, StationMirror, Stop, StopMirror, TrackMaterial, TrackMaterialMirror,
 };
 use std::collections::BTreeSet;
 

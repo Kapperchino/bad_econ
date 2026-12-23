@@ -75,29 +75,23 @@ struct HaulTerms {
     firms: u32,
 }
 
-pub fn haul(world: &World, seed: u32) -> Result<()> {
-    match world.rows::<Carter>() {
-        0 => Ok(()),
-        _ => dispatch_carters(world, seed),
+pub fn haul(world: &World) -> Result<()> {
+    if world.rows::<Carter>() > 0 {
+        let device = &world.device;
+        let day = world.play().tune(HaulTerms {
+            seed: world.scenario.config().seed as u32,
+            firms: world.config().carting_firms(),
+        });
+        day.run(list_loads).run(list_carts);
+        let loads = day.list::<Loads>();
+        let crews = assign(world, &loads, &day.list::<Crews>())?;
+        crews.keep_unmet(device, &loads);
+        let neighbours = assign(world, &loads, &day.list::<Neighbours>())?;
+        let booked = crews.trades.iter().chain(&neighbours.trades);
+        day.hand_over::<Trades>(TradeBook::listed(device, booked, loads.capacity))
+            .run(load_carts)
+            .run(pay_carters);
     }
-}
-
-fn dispatch_carters(world: &World, seed: u32) -> Result<()> {
-    let device = &world.device;
-    let config = world.config();
-    let day = world.play().tune(HaulTerms {
-        seed,
-        firms: config.carting_firms(),
-    });
-    day.run(list_loads).run(list_carts);
-    let loads = day.list::<Loads>();
-    let crews = assign(world, &loads, &day.list::<Crews>())?;
-    crews.keep_unmet(device, &loads);
-    let neighbours = assign(world, &loads, &day.list::<Neighbours>())?;
-    let booked = crews.trades.iter().chain(&neighbours.trades);
-    day.hand_over::<Trades>(TradeBook::listed(device, booked, loads.capacity))
-        .run(load_carts)
-        .run(pay_carters);
     Ok(())
 }
 

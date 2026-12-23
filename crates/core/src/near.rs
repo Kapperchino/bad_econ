@@ -1,7 +1,10 @@
 use crate::{
     system,
     system::{StandIn, StandIns, SystemParam, Unit},
-    table::{Column, ColumnId, ColumnLoad, ColumnMarker, ColumnSpan, Ref, Spot, SpotExpand, Vec3},
+    table::{
+        Column, ColumnId, ColumnLoad, ColumnMarker, ColumnSpan, Ref, Spot, SpotExpand, Vec3,
+        cell_word,
+    },
     world::TableStore,
 };
 use bad_econ_compute::{
@@ -104,12 +107,8 @@ struct SettleInput {
 #[cube]
 impl SettleInput {
     fn word(&self, row: u32, #[comptime] axis: u32) -> u32 {
-        self.table.get(
-            self.base
-                + comptime!(self.span.start) * self.stride
-                + row * comptime!(self.span.words)
-                + comptime!(axis),
-        )
+        self.table
+            .get(cell_word(self.span, self.base, self.stride, row, 0u32) + comptime!(axis))
     }
 
     fn place(&self, row: u32) -> Vec3 {

@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use bad_econ_words::codes::word_codes;
-pub use cubecl::prelude::*;
+use cubecl::prelude::*;
 
 #[cube]
 pub trait TreeStorage: CubeType {

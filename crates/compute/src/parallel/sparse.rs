@@ -247,7 +247,6 @@ impl SparseTicks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::layout::encode;
     use std::collections::BTreeSet;
 
     #[test]
@@ -261,7 +260,7 @@ mod tests {
                         _ => 0,
                     })
                     .collect::<Vec<_>>();
-                let ticks = device.tensor(bytemuck::cast_slice(&encode(&values)));
+                let ticks = device.tensor(bytemuck::cast_slice(&values));
                 let strips = SparseTicks {
                     count,
                     held: HeldTicks::Strips(pack(&device, &ticks).read(&device)?),
@@ -292,7 +291,7 @@ mod tests {
         values[40] = 11;
         values[41] = 1 << 40;
         values[PACKED_MIN_TICKS - 1] = 9;
-        let ticks = device.tensor(bytemuck::cast_slice(&encode(&values)));
+        let ticks = device.tensor(bytemuck::cast_slice(&values));
         let before = device.readbacks.bytes();
         assert_eq!(
             AwaitedTicks::of(&device, &ticks).read(&device)?.values(),

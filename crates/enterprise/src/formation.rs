@@ -7,7 +7,6 @@ use bad_econ_domain::{
     demography::PersonIdentity,
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
     industry::Plant,
-    network::StateColumns,
     property::{AssignedRegion, ProjectStatus, PropertyUse, REPAIR_CYCLE_DAYS},
     storage,
 };
@@ -61,7 +60,7 @@ fn append_actors(
 
 pub fn enter(state: &mut State, scenario: &Scenario, requests: &[RequestWord]) -> Result<usize> {
     let markets = MerchantMarkets::read(
-        &mut StateColumns::new(state),
+        state,
         &state.actors,
         scenario,
         &MarketQuery::of(state, requests),

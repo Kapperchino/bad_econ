@@ -1,6 +1,5 @@
 use super::tiles::Words;
-use anyhow::{Context, Result, anyhow};
-use bytemuck::{Pod, Zeroable};
+use anyhow::{Context, Result};
 use cubecl::prelude::*;
 use std::mem::offset_of;
 
@@ -12,16 +11,13 @@ pub const PROGRESS_WORD: usize = offset_of!(ControlLayout, progress) / size_of::
 pub const FAULT_WORD: usize = offset_of!(ControlLayout, faults) / size_of::<u32>();
 pub const OUTGROWN_WORD: usize = offset_of!(ControlLayout, outgrown) / size_of::<u32>();
 pub const COMPLETED_WORD: usize = offset_of!(ControlLayout, completed) / size_of::<u32>();
-pub const PHASE_DATA_WORD: usize = offset_of!(ControlLayout, phase_data) / size_of::<u32>();
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
-pub struct ControlLayout {
-    pub progress: u32,
-    pub faults: FaultWords,
-    pub outgrown: u32,
-    pub completed: u32,
-    pub phase_data: u32,
+struct ControlLayout {
+    progress: u32,
+    faults: FaultWords,
+    outgrown: u32,
+    completed: u32,
 }
 
 bitflags::bitflags! {
@@ -48,20 +44,11 @@ impl FaultFlags {
     pub fn words(self) -> FaultWords {
         std::array::from_fn(|kind| self.bits() & (1 << kind))
     }
-    pub fn gather(words: &[u32]) -> Result<Self> {
-        Self::new(words.iter().fold(0, |bits, word| bits | word))
-    }
     pub fn read(words: &[u32]) -> Result<Self> {
-        Self::gather(
-            words
-                .get(FAULT_WORD..FAULT_WORD + FAULT_KINDS)
-                .context("missing compute fault words")?,
-        )
-    }
-    pub fn into_result(self) -> Result<()> {
-        self.is_empty()
-            .then_some(())
-            .ok_or_else(|| anyhow!("compute fault: {self:?}"))
+        let faults = words
+            .get(FAULT_WORD..FAULT_WORD + FAULT_KINDS)
+            .context("missing compute fault words")?;
+        Self::new(faults.iter().fold(0, |bits, word| bits | word))
     }
 }
 
@@ -132,7 +119,7 @@ mod tests {
     use super::*;
     use crate::system::Members;
     use crate::{
-        gpu::{control::ControlWords, device::TEST_WORKGROUP},
+        gpu::device::TEST_WORKGROUP,
         system,
         system::{AsBufferArg, Config, Tiling, dispatch},
     };
@@ -182,7 +169,7 @@ mod tests {
         let input = || FlagInputLaunch {
             control: control.buffer_arg(),
         };
-        let raised = || ControlWords::record(&device, &control)?.fault_flags();
+        let raised = || FaultFlags::read(&device.read(&control)?);
         dispatch(&device, raise_overflow, tiling(), input());
         dispatch(&device, raise_underflow, tiling(), input());
         assert_eq!(
@@ -208,10 +195,10 @@ mod tests {
                 control: control.buffer_arg(),
             },
         );
-        let result = ControlWords::record(&device, &control)?.layout()?;
-        assert_eq!(FaultFlags::gather(&result.faults)?, FaultFlags::all());
-        assert_eq!(result.progress, 0);
-        assert_eq!(result.completed, 0);
+        let result = device.read(&control)?;
+        assert_eq!(FaultFlags::read(&result)?, FaultFlags::all());
+        assert_eq!(result[PROGRESS_WORD], 0);
+        assert_eq!(result[COMPLETED_WORD], 0);
         Ok(())
     }
 }

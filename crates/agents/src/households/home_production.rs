@@ -1,3 +1,4 @@
+use crate::public::earner::private_wages;
 use crate::*;
 use bad_econ_domain::{
     Economy,
@@ -30,11 +31,16 @@ pub fn seed_reserve(config: &EconomyConfig, household: &ActorView, control: &mut
 
 #[cube]
 pub fn wages_earned(household: &ActorView) -> Ticks {
-    plus(
-        positive(household.gross_income(), household.opening_gross_income()),
-        household.public_pay(),
-    )
-    .value
+    plus(private_wages(household), household.public_pay()).value
+}
+
+#[cube]
+fn works_land(household: &ActorView) -> bool {
+    household.land_plots().extract(LOW_WORD) > 0
+        && !equal(
+            household.inventory(each_good(good_word(Good::Tools))),
+            zero(),
+        )
 }
 
 #[derive(CubeType)]
@@ -360,7 +366,6 @@ impl HomeFarm {
         &self,
         config: &EconomyConfig,
         household: &mut ActorRow,
-        plots: u32,
         time: u32,
         control: &mut [u32],
     ) -> u32 {
@@ -376,11 +381,7 @@ impl HomeFarm {
         );
         let minutes = comptime!(HouseholdProduction::FIREWOOD_MINUTES);
         let gathered = select(
-            plots > 0
-                && !equal(
-                    household.inventory(each_good(good_word(Good::Tools))),
-                    zero(),
-                ),
+            works_land(&household.view()),
             minimum(needed, ticks(time / minutes, 0)),
             zero(),
         );
@@ -391,13 +392,8 @@ impl HomeFarm {
     pub fn produce(&self, config: &EconomyConfig, household: &mut ActorRow, control: &mut [u32]) {
         let spare = SpareTime::of(&household.view());
         let mut time = spare.minutes();
-        let plots = household.land_plots().extract(LOW_WORD);
-        let land_with_tools = plots > 0
-            && !equal(
-                household.inventory(each_good(good_word(Good::Tools))),
-                zero(),
-            );
-        if land_with_tools {
+        if works_land(&household.view()) {
+            let plots = household.land_plots().extract(LOW_WORD);
             if self.date.cultivating() {
                 time -= self.cultivate(config, household, plots, time, control);
             }
@@ -408,7 +404,7 @@ impl HomeFarm {
             }
         }
         time = self.bake_bread(config, household, time, control);
-        time = self.gather_firewood(config, household, plots, time, control);
+        time = self.gather_firewood(config, household, time, control);
         spare.keep(household, time);
     }
 }

@@ -69,13 +69,6 @@ pub struct Shortage {
     turned_away: u32,
 }
 
-struct ShortageHost {
-    good: u32,
-    first_seller: u32,
-    missed: u32,
-    turned_away: u32,
-}
-
 struct Missed;
 struct TurnedAway;
 struct Unserved;
@@ -169,29 +162,21 @@ impl<'a> Shortfall<'a> {
             .iter()
             .zip(&missed.firsts)
             .map(|(shortfall, &missed)| {
-                let Booth {
-                    stall, parameters, ..
-                } = shortfall.booth;
-                ShortageHost {
-                    good: parameters.good,
-                    first_seller: stall.first_seller,
-                    missed,
-                    turned_away: match shortfall.staples() {
-                        StapleRequests::Observed => turned_away.next(),
-                        StapleRequests::Unobserved => None,
-                    }
-                    .unwrap_or(UNOBSERVED),
-                }
+                let refused = match shortfall.staples() {
+                    StapleRequests::Observed => turned_away.next(),
+                    StapleRequests::Unobserved => None,
+                };
+                (shortfall.booth, missed, refused.unwrap_or(UNOBSERVED))
             })
             .collect::<Vec<_>>();
         TableStore::filled::<Shortage, ShortageMirror, _>(
             device,
             shortages,
-            |shortages, row, shortage| {
-                shortages.set_good(row, shortage.good);
-                shortages.set_first_seller(row, shortage.first_seller);
-                shortages.set_missed(row, shortage.missed);
-                shortages.set_turned_away(row, shortage.turned_away);
+            |shortages, row, (booth, missed, turned_away)| {
+                shortages.set_good(row, booth.parameters.good);
+                shortages.set_first_seller(row, booth.stall.first_seller);
+                shortages.set_missed(row, missed);
+                shortages.set_turned_away(row, turned_away);
             },
         )
     }

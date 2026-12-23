@@ -1,7 +1,7 @@
 use super::{
-    Dashboard, Revision, Watch, cabinet, reveal,
+    Dashboard, cabinet, changed,
     theme::Tone,
-    ui::{self, ActorSelection, UiAction},
+    ui::{self, ActorSelection, UiAction, WorkspaceSection},
 };
 use bad_econ_domain::company::AcquisitionScope;
 use bad_econ_domain::enumerated;
@@ -87,22 +87,21 @@ pub(super) struct CompaniesPlugin;
 
 impl Plugin for CompaniesPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, draw.run_if(changed).after(super::controls));
+        let view = |dashboard: &Dashboard| {
+            (
+                dashboard.page.company_page(),
+                dashboard.data.lock().revisions.observation,
+            )
+        };
+        app.add_systems(Update, draw.run_if(changed(view)).after(super::controls));
     }
 }
-
-#[derive(Component)]
-struct CompanyPanel;
 
 #[derive(Component)]
 struct CompanyRows;
 
 pub(super) fn panel(parent: &mut ChildSpawnerCommands) {
-    parent.spawn((
-        CompanyPanel,
-        Node { display: bevy::ui::Display::None, ..ui::report_panel() },
-        ScrollPosition::default(), bevy::ui::RelativeCursorPosition::default(),
-    )).with_children(|panel| {
+    parent.spawn(ui::workspace_panel(WorkspaceSection::Companies)).with_children(|panel| {
         cabinet::masthead(panel, |title| {
             title.spawn(ui::heading("Companies", 36.0, Tone::OnPrimary));
             title.spawn(ui::text("Capacity counts worker places across open sites. Daily cash profit is measured before owner payouts and acquisitions.", 13.0, Tone::OnPrimary));
@@ -122,32 +121,7 @@ pub(super) fn panel(parent: &mut ChildSpawnerCommands) {
     });
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct CompanyView {
-    page: CompanyPage,
-    revision: Revision,
-}
-
-fn changed(dashboard: Res<Dashboard>, mut previous: Local<Watch<Option<CompanyView>>>) -> bool {
-    previous.changed(dashboard.page.company_page().map(|page| CompanyView {
-        page,
-        revision: dashboard.data.lock().revisions.observation,
-    }))
-}
-
-fn draw(
-    dashboard: Res<Dashboard>,
-    mut panels: Query<&mut Node, With<CompanyPanel>>,
-    rows: Query<Entity, With<CompanyRows>>,
-    mut commands: Commands,
-) {
-    for node in &mut panels {
-        let visibility = match dashboard.page.company_page() {
-            Some(_) => bevy::ui::Display::Flex,
-            None => bevy::ui::Display::None,
-        };
-        reveal(node, visibility);
-    }
+fn draw(dashboard: Res<Dashboard>, rows: Query<Entity, With<CompanyRows>>, mut commands: Commands) {
     if let (Some(page), Ok(container)) = (dashboard.page.company_page(), rows.single()) {
         let display = dashboard.data.lock();
         let mut businesses = display.companies.iter().collect::<Vec<_>>();

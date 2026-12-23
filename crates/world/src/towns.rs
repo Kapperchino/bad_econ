@@ -419,18 +419,8 @@ pub struct HomeTowns {
 
 #[cube]
 impl HomeTowns {
-    pub fn around(&self, x: u32, y: u32) -> u32 {
-        let grid = SpatialGrid {
-            side: self.grid.side,
-            tile: self.grid.tile,
-        };
-        self.grounds
-            .at(Ref::<Ground>::new(grid.cell_at(x, y)))
-            .town()
-    }
-
     pub fn of(&self, location: Location) -> u32 {
-        self.around(location.x, location.y)
+        self.at(self.patch(location))
     }
 
     pub fn at(&self, patch: u32) -> u32 {
@@ -613,10 +603,6 @@ impl TownIndex {
             .collect(),
             map: Arc::new(map),
         }
-    }
-
-    pub fn grid(&self) -> SpatialGrid {
-        self.map.grid
     }
 
     pub fn resurveyed(

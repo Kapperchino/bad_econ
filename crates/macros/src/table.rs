@@ -1,4 +1,7 @@
-use crate::columns::{ColumnField, RunField, Width, type_name};
+use crate::{
+    columns::{ColumnField, RunField, Width, type_name},
+    syntax::{assigned, named_fields, setting},
+};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
@@ -7,16 +10,6 @@ use syn::{
     parse_quote, parse2,
     punctuated::Punctuated,
 };
-
-fn setting(input: ParseStream, expected: &str) -> Result<u32> {
-    let name: Ident = input.parse()?;
-    input.parse::<Token![=]>()?;
-    let value: LitInt = input.parse()?;
-    match name == expected {
-        true => value.base10_parse(),
-        false => Err(syn::Error::new(name.span(), format!("expected {expected}"))),
-    }
-}
 
 struct PartSetting {
     name: Ident,
@@ -54,12 +47,7 @@ impl Parse for PartSetting {
             true => None,
             false => {
                 input.parse::<Token![,]>()?;
-                let label: Ident = input.parse()?;
-                input.parse::<Token![=]>()?;
-                match label == "standing" {
-                    true => Ok(Some(input.parse()?)),
-                    false => Err(syn::Error::new(label.span(), "expected standing")),
-                }?
+                Some(setting(input, "standing")?)
             }
         };
         Ok(Self { name, standing })
@@ -75,24 +63,22 @@ enum Setting {
 
 impl Parse for Setting {
     fn parse(input: ParseStream) -> Result<Self> {
-        let name: Ident = input.fork().parse()?;
+        let name: Ident = input.parse()?;
         match name.to_string().as_str() {
-            "narrow" => {
-                input.parse::<Ident>()?;
-                Ok(Self::Narrow)
-            }
-            "within" => {
-                input.parse::<Ident>()?;
-                input.parse::<Token![=]>()?;
-                Ok(Self::Within(input.parse()?))
-            }
+            "narrow" => Ok(Self::Narrow),
+            "within" => assigned(input).map(Self::Within),
             "part" => {
-                input.parse::<Ident>()?;
                 let content;
                 parenthesized!(content in input);
-                Ok(Self::Part(content.parse()?))
+                content.parse().map(Self::Part)
             }
-            _ => setting(input, "spare_percent").map(Self::SparePercent),
+            "spare_percent" => assigned::<LitInt>(input)?
+                .base10_parse()
+                .map(Self::SparePercent),
+            _ => Err(syn::Error::new(
+                name.span(),
+                "expected narrow, within, part or spare_percent",
+            )),
         }
     }
 }
@@ -106,13 +92,6 @@ struct TableArguments {
 }
 
 impl TableArguments {
-    fn holding(self, part: PartSetting) -> Self {
-        Self {
-            parts: self.parts.into_iter().chain([part]).collect(),
-            ..self
-        }
-    }
-
     fn part(&self, column: &ColumnField, table: &str) -> Result<Option<String>> {
         column
             .part
@@ -135,20 +114,14 @@ impl Parse for TableArguments {
         let settings = Punctuated::<Setting, Token![,]>::parse_terminated(input)?;
         Ok(settings
             .into_iter()
-            .fold(Self::default(), |arguments, setting| match setting {
-                Setting::Narrow => Self {
-                    amounts: Width::Narrow,
-                    ..arguments
-                },
-                Setting::SparePercent(percent) => Self {
-                    percent,
-                    ..arguments
-                },
-                Setting::Within(base) => Self {
-                    within: Some(base),
-                    ..arguments
-                },
-                Setting::Part(part) => arguments.holding(part),
+            .fold(Self::default(), |mut arguments, setting| {
+                match setting {
+                    Setting::Narrow => arguments.amounts = Width::Narrow,
+                    Setting::SparePercent(percent) => arguments.percent = percent,
+                    Setting::Within(base) => arguments.within = Some(base),
+                    Setting::Part(part) => arguments.parts.push(part),
+                }
+                arguments
             }))
     }
 }
@@ -168,7 +141,7 @@ impl Parse for Relation {
             true => None,
             false => {
                 input.parse::<Token![,]>()?;
-                Some(setting(input, "max_per_source")?)
+                Some(setting::<LitInt>(input, "max_per_source")?.base10_parse()?)
             }
         };
         Ok(Self {
@@ -180,13 +153,10 @@ impl Parse for Relation {
 }
 
 fn columns(item: &ItemStruct) -> Result<Vec<ColumnField>> {
-    match &item.fields {
-        Fields::Named(fields) => fields.named.iter().map(ColumnField::parse).collect(),
-        fields => Err(syn::Error::new_spanned(
-            fields,
-            "a table needs named columns",
-        )),
-    }
+    named_fields(item, "a table needs named columns")?
+        .iter()
+        .map(ColumnField::parse)
+        .collect()
 }
 
 pub fn snake(name: &Ident) -> Ident {

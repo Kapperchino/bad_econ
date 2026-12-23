@@ -1,9 +1,8 @@
 use super::*;
-use crate::transport::TradeBooking;
 use bad_econ_core::{
     bundle,
-    stream::{Granted, Record},
-    table::{Extents, Ref, Table, TableName},
+    stream::StreamStore,
+    table::{Ref, TableName},
     world::{TableStore, World as CoreWorld},
 };
 use bad_econ_domain::codes::word_codes;
@@ -21,7 +20,7 @@ use booking::{
     Booking, BookingRow, BookingState, Bookings, Consigned, Lot, bill_bookings, choose_carriers,
     commit_bookings, deliver_bookings, open_bookings,
 };
-use claims::{Claim, Claims, Served, file_claims, serve, turn_away};
+use claims::{Claims, Served, file_claims, serve, turn_away};
 
 const PLACE_BITS: u32 = 31;
 
@@ -48,8 +47,11 @@ enum Track {
     Crowded,
 }
 
-pub fn consign(world: &World, trade: &TradeBooking<'_>) -> Result<()> {
-    let orders = trade.consignments.capacity;
+pub fn consign(world: &World, consignments: &StreamStore, rotation: u32) -> Result<()> {
+    let orders = match world.config().railway.as_ref().map(|rail| rail.activity) {
+        Some(NetworkActivity::Active) => consignments.capacity,
+        Some(NetworkActivity::Dormant) | None => 0,
+    };
     let actors = world.metadata.actors.len();
     (0..orders)
         .step_by(actors)
@@ -61,24 +63,12 @@ pub fn consign(world: &World, trade: &TradeBooking<'_>) -> Result<()> {
                 .tune(Lot {
                     first: lot.start as u32,
                     seller_bits: u32::BITS - (actors as u32).leading_zeros(),
-                    rotation: trade.rotation,
+                    rotation,
                 })
-                .hand_over::<Consigned>(trade.consignments.clone())
+                .hand_over::<Consigned>(consignments.clone())
                 .run(open_bookings);
             ship(world, &lots)
         })
-}
-
-pub(super) fn row_words<T: Table>() -> u64 {
-    T::schema().layout(&Extents::default()).row_words() as u64
-}
-
-pub fn memory_words(actors: u64, regions: u64) -> u64 {
-    2 * (actors + regions) * row_words::<Limit>()
-        + actors
-            * (2 * row_words::<Account>()
-                + row_words::<Booking>()
-                + 2 * Granted::<Claim>::WORDS as u64)
 }
 
 pub fn ship(world: &World, lots: &CoreWorld) -> Result<()> {

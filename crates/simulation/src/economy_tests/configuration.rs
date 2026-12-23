@@ -4,7 +4,6 @@ use bad_econ_domain::Scenario;
 use bad_econ_domain::enterprise::CommercialNetworks;
 use bad_econ_economy::configuration::*;
 
-#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use anyhow::{Context, Result};
@@ -14,7 +13,7 @@ pub(crate) mod tests {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn empty_ring_tracking_preserves_new_bookings_and_dense_audits_on_gpu() -> Result<()> {
-        use crate::Simulation;
+        use crate::{Simulation, reporting::observation::observe_rings};
         use bad_econ_core::{table::TableName, world::Version};
         use bad_econ_domain::{FirmSeed, HouseholdSeed, PerGood, Population, Technique};
         use bad_econ_economy::accounting::audit::RingValidation;
@@ -60,9 +59,7 @@ pub(crate) mod tests {
         assert_eq!(simulation.snapshot.transit, PerGood::default());
         simulation.world.track_rings();
         simulation.advance()?;
-        let tracked = simulation
-            .observer()
-            .observe_rings(RingValidation::Occupied)?;
+        let tracked = observe_rings(&simulation, RingValidation::Occupied)?;
         simulation.world.save()?;
         let world = &simulation.world;
         assert_eq!(
@@ -95,7 +92,7 @@ pub(crate) mod tests {
         let mut history = (1..=(firms * PORTFOLIO_WORDS) as u32).collect::<Vec<_>>();
         state.commercial_history.clone_from(&history);
         let opening = Opening {
-            config: Configured::new(&device, &scenario, &state, &bad_econ_routing::Transports),
+            config: Configured::new(&device, &scenario, &state),
             scenario,
             capacity: state.actors.len(),
             state,
@@ -139,8 +136,7 @@ pub(crate) mod tests {
         let scenario = Scenario::industrial(128, 42, Experiment::Baseline)?;
         let device = bad_econ_compute::testing::device(64)?;
         let mut state = scenario.initial()?;
-        let mut cached =
-            Configured::new(&device, &scenario, &state, &bad_econ_routing::Transports).config;
+        let mut cached = Configured::new(&device, &scenario, &state).config;
         for change in [
             RentalChange::Migration,
             RentalChange::Ownership,
@@ -213,8 +209,7 @@ pub(crate) mod tests {
                 }
                 false => cached = cached.updated(&device, &scenario, &previous, &state).config,
             }
-            let rebuilt =
-                Configured::new(&device, &scenario, &state, &bad_econ_routing::Transports).config;
+            let rebuilt = Configured::new(&device, &scenario, &state).config;
             assert_eq!(cached.rental_businesses, rebuilt.rental_businesses);
             cached
                 .rental_tables(&device)

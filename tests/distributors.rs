@@ -1,9 +1,7 @@
-use super::fixtures::{Households, ScenarioFixture, resume_state};
+use super::fixtures::*;
 use anyhow::Result;
 use bad_econ_compute::testing as support;
-use bad_econ_domain::PerMille;
-use bad_econ_domain::ScenarioVersion;
-use bad_econ_domain::network::{Depth, Observation, StateColumns};
+use bad_econ_domain::network::{Depth, Observation};
 use bad_econ_domain::{
     enterprise::{Distributor, HouseholdProduction},
     *,
@@ -11,7 +9,7 @@ use bad_econ_domain::{
 use bad_econ_simulation::reporting::network::{NetworkReport, geometry};
 use bad_econ_simulation::{Simulation, Trace};
 
-fn economy() -> Result<Scenario> {
+fn economy() -> Result<ScenarioConfig> {
     let mut config = ScenarioFixture::baseline(3, 17, Experiment::Baseline)?
         .without_home_production()
         .stable_population()
@@ -81,7 +79,7 @@ fn economy() -> Result<Scenario> {
         reserve_days: 3,
         margin_per_mille: PerMille::literal(250),
     }];
-    Scenario::new(config)
+    Ok(config)
 }
 
 fn delivered(config: &ScenarioConfig, good: Good, price: u64) -> u64 {
@@ -90,7 +88,8 @@ fn delivered(config: &ScenarioConfig, good: Good, price: u64) -> u64 {
 
 #[test]
 fn producers_and_distributors_reserve_for_at_most_installed_capacity_on_gpu() -> Result<()> {
-    let mut config = ScenarioFixture::of(&economy()?).fixed_wages().config();
+    let mut config = economy()?;
+    config.behavior.wage_increment = 0;
     config.household_production = HouseholdProduction::industrial();
     let scenario = Scenario::new(config)?;
     let Row(bakery) = scenario.row_of(Identity(4)).unwrap();
@@ -99,8 +98,7 @@ fn producers_and_distributors_reserve_for_at_most_installed_capacity_on_gpu() ->
     initial.set(Field::Demand, bakery, 240);
     initial.set(Field::Demand, dealer, 240);
     let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     let bakery_labor = state.get(Field::LaborMinutes, bakery) * state.get(Field::Wage, bakery);
     let bakery_flour =
         state.get(Field::FirstInputTicks, bakery) * state.get(Field::FirstInputCost, bakery);
@@ -124,7 +122,7 @@ fn producers_and_distributors_reserve_for_at_most_installed_capacity_on_gpu() ->
 
 #[test]
 fn distributor_staff_work_repeat_batches_before_expanding_on_gpu() -> Result<()> {
-    let mut config = economy()?.config().clone();
+    let mut config = economy()?;
     config.household_production = HouseholdProduction::industrial();
     config.expansion = enterprise::ExpansionPolicy {
         small_business_per_mille: PerMille::WHOLE,
@@ -137,18 +135,14 @@ fn distributor_staff_work_repeat_batches_before_expanding_on_gpu() -> Result<()>
     shop.inventories = Good::food([100, 100, 0]);
     let scenario = Scenario::new(config)?;
     let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
-    let demand_field =
-        scenario.fields() - RetailAccount::FIELDS + RetailAccount::Demand as usize * Good::COUNT;
-    let forecast = |good: Good| (demand_field + good as usize - 1) * scenario.actors() + dealer;
+    let forecast = |good| retail(&scenario, RetailAccount::Demand, good);
     for (grain, flour, minutes, units, expansion) in [(12, 13, 120, 48, 0), (97, 96, 480, 192, 1)] {
         let mut initial = scenario.initial()?;
         initial.set(Field::Demand, dealer, 0);
-        initial.values.set(forecast(Good::Grain), grain);
-        initial.values.set(forecast(Good::Flour), flour);
+        initial.set(forecast(Good::Grain), dealer, grain);
+        initial.set(forecast(Good::Flour), dealer, flour);
         let mut simulation = resume_state(&scenario, &initial)?;
-        for phase in &Phase::ALL[..5] {
-            simulation.phase(*phase, Trace::Discard)?;
-        }
+        run_until(&mut simulation, Phase::ProvisionPurchase, Trace::Discard)?;
         let open = simulation.download()?;
         assert_eq!(open.get(Field::LaborMinutes, dealer), minutes);
         assert_eq!(open.get(Field::OutputTicks, dealer), units);
@@ -162,9 +156,7 @@ fn distributor_staff_work_repeat_batches_before_expanding_on_gpu() -> Result<()>
             open.get(Field::GrossIncome, worker),
             minutes * open.get(Field::Wage, dealer)
         );
-        for phase in &Phase::ALL[5..] {
-            simulation.phase(*phase, Trace::Discard)?;
-        }
+        run_until(&mut simulation, Phase::Opening, Trace::Discard)?;
         simulation.checkpoint()?.restore()?;
     }
     Ok(())
@@ -172,7 +164,7 @@ fn distributor_staff_work_repeat_batches_before_expanding_on_gpu() -> Result<()>
 
 #[test]
 fn buying_tools_preserves_the_delivered_cost_of_resale_stock_on_gpu() -> Result<()> {
-    let mut config = economy()?.config().clone();
+    let mut config = economy()?;
     config.household_production = HouseholdProduction::industrial();
     let firms = &mut config.population.as_mut().unwrap().firms;
     firms[2].good = Good::Tools;
@@ -182,14 +174,9 @@ fn buying_tools_preserves_the_delivered_cost_of_resale_stock_on_gpu() -> Result<
     firms[2].inventories[Good::Tools] = 100;
     let scenario = Scenario::new(config)?;
     let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    simulation.advance()?;
-    let settled = simulation.download()?;
-    let incoming = |good: Good| {
-        settled
-            .values
-            .at((TRANSIT_FIELDS + good as usize - 1) * settled.actors.len() + dealer)
-    };
+    let mut simulation = simulate(&scenario)?;
+    let settled = next_day(&mut simulation)?;
+    let incoming = |good: Good| settled.get(StateColumn::Transit(good), dealer);
     assert!(incoming(Good::Bread) > 0);
     assert_eq!(incoming(Good::Tools), 2);
     assert_eq!(
@@ -202,15 +189,13 @@ fn buying_tools_preserves_the_delivered_cost_of_resale_stock_on_gpu() -> Result<
 
 #[test]
 fn grocery_restock_and_same_day_checkout_conserve_food_and_cash_on_gpu() -> Result<()> {
-    let scenario = economy()?;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    simulation.advance()?;
-    let first = simulation.download()?;
+    let scenario = Scenario::new(economy()?)?;
+    let mut simulation = simulate(&scenario)?;
+    let first = next_day(&mut simulation)?;
     assert_eq!(first.get(Field::Bread, 4), 0);
     assert!(first.get(Field::Transit, 4) > 0);
     assert_eq!(first.get(Field::Sales, 4), 0);
-    simulation.advance()?;
-    let second = simulation.download()?;
+    let second = next_day(&mut simulation)?;
     assert!(second.get(Field::Sales, 4) > 0);
     let customers = (0..3).filter(|&buyer| second.get(Field::Purchased, buyer) > 0);
     assert!(customers.clone().count() > 0);
@@ -235,13 +220,9 @@ fn grocery_restock_and_same_day_checkout_conserve_food_and_cash_on_gpu() -> Resu
     simulation.advance()?;
     assert!(simulation.snapshot.consumed > 0);
     let final_state = simulation.download()?;
-    assert_eq!(
-        simulation.snapshot,
-        ObservationSnapshot::from_state(&scenario, &final_state)?
-    );
-    let layout = scenario.layout();
+    assert_audited(&simulation, &final_state)?;
     let sold = |state: &State, account: RetailAccount, good: Good, firm: usize| {
-        state.get(layout.column(LayoutColumn::Retail { account, good }), firm)
+        state.get(retail(&scenario, account, good), firm)
     };
     let total = |state: &State, account: RetailAccount, firm: usize| {
         Good::ALL
@@ -268,7 +249,7 @@ fn grocery_restock_and_same_day_checkout_conserve_food_and_cash_on_gpu() -> Resu
 
 #[test]
 fn scarce_bread_is_shared_among_families_in_seeded_order_on_gpu() -> Result<()> {
-    let mut config = economy()?.config().clone();
+    let mut config = economy()?;
     config.households = 70;
     config.firms = 6;
     config.household_production = HouseholdProduction::industrial();
@@ -299,12 +280,7 @@ fn scarce_bread_is_shared_among_families_in_seeded_order_on_gpu() -> Result<()> 
         let scenario = Scenario::new(config)?;
         let initial = Checkpoint::new(&scenario, &scenario.initial()?)?;
         let mut simulation = Simulation::from_checkpoint(initial, support::device(workgroup)?)?;
-        for phase in Phase::ALL
-            .into_iter()
-            .take_while(|&p| p != Phase::ProvisionPurchase)
-        {
-            simulation.phase(phase, Trace::Discard)?;
-        }
+        run_until(&mut simulation, Phase::ProvisionPurchase, Trace::Discard)?;
         let before = simulation.download()?;
         simulation.phase(Phase::ProvisionPurchase, Trace::Discard)?;
         let after = simulation.download()?;
@@ -337,7 +313,7 @@ fn scarce_bread_is_shared_among_families_in_seeded_order_on_gpu() -> Result<()> 
 
 #[test]
 fn grocery_counts_unfilled_bread_once_after_households_finish_shopping_on_gpu() -> Result<()> {
-    let mut config = economy()?.config().clone();
+    let mut config = economy()?;
     config.food = Some(food::FoodPolicy::industrial());
     config.household_production = HouseholdProduction::industrial();
     let population = config.population.as_mut().unwrap();
@@ -348,13 +324,8 @@ fn grocery_counts_unfilled_bread_once_after_households_finish_shopping_on_gpu() 
     }
     let scenario = Scenario::new(config)?;
     let Row(shop) = scenario.row_of(Identity(5)).unwrap();
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    for phase in Phase::ALL
-        .into_iter()
-        .take_while(|&phase| phase != Phase::ProvisionPurchase)
-    {
-        simulation.phase(phase, Trace::Discard)?;
-    }
+    let mut simulation = simulate(&scenario)?;
+    run_until(&mut simulation, Phase::ProvisionPurchase, Trace::Discard)?;
     let before = simulation.download()?;
     let target = (0..2)
         .map(|buyer| before.get(Field::FoodNeed, buyer))
@@ -363,86 +334,70 @@ fn grocery_counts_unfilled_bread_once_after_households_finish_shopping_on_gpu() 
         * u64::from(scenario.config().coverage);
     simulation.phase(Phase::ProvisionPurchase, Trace::Discard)?;
     let after = simulation.download()?;
-    let orders = scenario.fields() - RetailAccount::FIELDS
-        + RetailAccount::Orders as usize * Good::COUNT
-        + Good::Bread as usize
-        - 1;
+    let orders = retail(&scenario, RetailAccount::Orders, Good::Bread);
     assert!(target > 0);
     assert_eq!(after.get(Field::Sales, shop), 0);
     assert_eq!(after.get(Field::PrimaryRetailUnfilled, shop), target);
-    assert_eq!(after.values.at(orders * after.actors.len() + shop), target);
+    assert_eq!(after.get(orders, shop), target);
     Ok(())
 }
 
 #[test]
 fn posted_wholesale_quotes_survive_reopening_and_empty_ones_open_at_the_going_price_on_gpu()
 -> Result<()> {
-    let mut config = ScenarioFixture::of(&economy()?).fixed_wages().config();
+    let mut config = economy()?;
+    config.behavior.wage_increment = 0;
     config.version = ScenarioVersion::try_from(8)?;
     config.wage = 1;
     config.behavior.price_response = PerMille::WHOLE;
-    config
-        .stores
-        .push(super::fixtures::merchant_site(Identity(4), Good::Bread));
+    config.stores.push(merchant_site(Identity(4), Good::Bread));
     let scenario = Scenario::new(config)?;
     let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
-    let secondary = |account: RetailAccount| {
-        (scenario.fields() - RetailAccount::FIELDS
-            + account as usize * Good::COUNT
-            + Good::Steel as usize
-            - 1)
-            * scenario.actors()
-            + dealer
-    };
+    let secondary = |account| retail(&scenario, account, Good::Steel);
     let going = 100 + 60u64.div_ceil(24);
     for (posted, opened) in [(90, 90), (0, going)] {
         let mut state = scenario.initial()?;
         state.set(Field::ReplacementCost, dealer, 100);
         state.set(Field::Price, dealer, 110);
-        state.values.set(secondary(RetailAccount::Cost), 100);
-        state.values.set(secondary(RetailAccount::Quote), posted);
+        state.set(secondary(RetailAccount::Cost), dealer, 100);
+        state.set(secondary(RetailAccount::Quote), dealer, posted);
         let mut simulation = resume_state(&scenario, &state)?;
-        for phase in Phase::ALL
-            .into_iter()
-            .take_while(|&phase| phase != Phase::ProvisionPurchase)
-        {
-            simulation.phase(phase, Trace::Discard)?;
-        }
+        run_until(&mut simulation, Phase::ProvisionPurchase, Trace::Discard)?;
         let state = simulation.download()?;
         assert_eq!(state.get(Field::Price, dealer), 110);
-        assert_eq!(state.values.at(secondary(RetailAccount::Quote)), opened);
+        assert_eq!(state.get(secondary(RetailAccount::Quote), dealer), opened);
     }
     Ok(())
 }
 
 #[test]
 fn a_dealer_carries_a_secondary_quote_forward_while_its_primary_good_sells_on_gpu() -> Result<()> {
-    let mut config = ScenarioFixture::of(&economy()?).fixed_wages().config();
+    let mut config = economy()?;
+    config.behavior.wage_increment = 0;
     config.behavior.price_response = PerMille::WHOLE;
     let dealer_seed = &mut config.population.as_mut().unwrap().firms[1];
     dealer_seed.inventories[Good::Steel] = 5;
     dealer_seed.inventories[Good::Bread] = 50;
     let scenario = Scenario::new(config)?;
     let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
-    let row = scenario.fields() - RetailAccount::FIELDS + Good::Steel as usize - 1;
+    let quote = retail(&scenario, RetailAccount::Quote, Good::Steel);
     let mut initial = scenario.initial()?;
-    let quote = row * initial.actors.len() + dealer;
-    initial.values.set(quote, 100);
+    initial.set(quote, dealer, 100);
     let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let first = simulation.download()?;
+    let first = next_day(&mut simulation)?;
     assert!(first.get(Field::Sales, dealer) > 0);
     assert_eq!(first.get(Field::Steel, dealer), 5);
-    assert_eq!(first.values.at(quote), 95);
-    simulation.advance()?;
-    assert_eq!(simulation.download()?.values.at(quote), 90);
+    assert_eq!(first.get(quote, dealer), 95);
+    let second = next_day(&mut simulation)?;
+    assert_eq!(second.get(quote, dealer), 90);
     Ok(())
 }
 
 #[test]
 fn secondary_shelf_prices_follow_sales_not_what_the_dealer_paid_on_gpu() -> Result<()> {
     for (steel, raised) in [(1000, false), (1, true)] {
-        let mut config = ScenarioFixture::of(&economy()?).fixed_wages().config();
+        let mut config = economy()?;
+        config.behavior.wage_increment = 0;
         config.economy = Economy::Industrial;
         config.household_production = HouseholdProduction::industrial();
         config.behavior.price_response = PerMille::literal(250);
@@ -455,32 +410,26 @@ fn secondary_shelf_prices_follow_sales_not_what_the_dealer_paid_on_gpu() -> Resu
         firms[1].inventories[Good::Bread] = 4;
         let scenario = Scenario::new(config)?;
         let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
-        let account = |good: Good, account: RetailAccount| {
-            (scenario.fields() - RetailAccount::FIELDS
-                + (account as usize) * Good::COUNT
-                + good as usize
-                - 1)
-                * scenario.actors()
-                + dealer
-        };
-        let quote = account(Good::Steel, RetailAccount::Quote);
+        let quote = retail(&scenario, RetailAccount::Quote, Good::Steel);
+        let orders = |good| retail(&scenario, RetailAccount::Orders, good);
         let mut initial = scenario.initial()?;
-        initial.values.set(quote, 4);
-        initial
-            .values
-            .set(account(Good::Steel, RetailAccount::Cost), 60);
+        initial.set(quote, dealer, 4);
+        initial.set(
+            retail(&scenario, RetailAccount::Cost, Good::Steel),
+            dealer,
+            60,
+        );
         initial.set(Field::PrimaryRetailUnfilled, dealer, 1234);
         let mut simulation = resume_state(&scenario, &initial)?;
-        simulation.advance()?;
-        let after = simulation.download()?;
-        assert!(after.values.at(account(Good::Steel, RetailAccount::Orders)) > 0);
+        let after = next_day(&mut simulation)?;
+        assert!(after.get(orders(Good::Steel), dealer) > 0);
         assert!(after.get(Field::Steel, dealer) < steel);
-        assert_eq!(after.values.at(quote) > 4, raised, "steel {steel}");
-        assert!(after.values.at(quote) < 60);
+        assert_eq!(after.get(quote, dealer) > 4, raised, "steel {steel}");
+        assert!(after.get(quote, dealer) < 60);
         let bread_sales = initial.get(Field::Bread, dealer) - after.get(Field::Bread, dealer);
         assert_eq!(
             after.get(Field::PrimaryRetailUnfilled, dealer),
-            after.values.at(account(Good::Bread, RetailAccount::Orders)) - bread_sales
+            after.get(orders(Good::Bread), dealer) - bread_sales
         );
     }
     Ok(())
@@ -489,7 +438,8 @@ fn secondary_shelf_prices_follow_sales_not_what_the_dealer_paid_on_gpu() -> Resu
 #[test]
 fn an_empty_shelf_grows_dearer_only_while_buyers_are_turned_away_on_gpu() -> Result<()> {
     for (buyer, raised) in [(Good::Locomotives, true), (Good::Bread, false)] {
-        let mut config = ScenarioFixture::of(&economy()?).fixed_wages().config();
+        let mut config = economy()?;
+        config.behavior.wage_increment = 0;
         config.economy = Economy::Industrial;
         config.household_production = HouseholdProduction::industrial();
         config.behavior.price_response = PerMille::literal(250);
@@ -500,20 +450,13 @@ fn an_empty_shelf_grows_dearer_only_while_buyers_are_turned_away_on_gpu() -> Res
         firms[0].inventories = PerGood::default();
         firms[1].inventories[Good::Bread] = 4;
         let scenario = Scenario::new(config)?;
-        let layout = scenario.layout();
-        let steel = |account: RetailAccount| {
-            layout.column(LayoutColumn::Retail {
-                account,
-                good: Good::Steel,
-            })
-        };
+        let steel = |account| retail(&scenario, account, Good::Steel);
         let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
         let mut initial = scenario.initial()?;
         initial.set(steel(RetailAccount::Quote), dealer, 100);
         initial.set(steel(RetailAccount::Cost), dealer, 60);
         let mut simulation = resume_state(&scenario, &initial)?;
-        simulation.advance()?;
-        let after = simulation.download()?;
+        let after = next_day(&mut simulation)?;
         assert_eq!(after.get(Field::Steel, dealer), 0);
         assert_eq!(after.get(steel(RetailAccount::Sold), dealer), 0);
         assert_eq!(after.get(steel(RetailAccount::Orders), dealer) > 0, raised);
@@ -526,9 +469,8 @@ fn an_empty_shelf_grows_dearer_only_while_buyers_are_turned_away_on_gpu() -> Res
 
 #[test]
 fn stores_source_at_the_capacity_threshold_and_households_shop_in_person_on_gpu() -> Result<()> {
-    let device = support::device(64)?;
     for capacity in [49, 50] {
-        let mut config = economy()?.config().clone();
+        let mut config = economy()?;
         config.version = ScenarioVersion::try_from(8)?;
         config.stores = std::mem::take(&mut config.distributors);
         let store = config.stores[0].clone();
@@ -562,22 +504,18 @@ fn stores_source_at_the_capacity_threshold_and_households_shop_in_person_on_gpu(
         let scenario = Scenario::new(config)?;
         let Row(shop) = scenario.row_of(Identity(5)).unwrap();
         let Row(warehouse) = scenario.row_of(Identity(6)).unwrap();
-        let mut sim = Simulation::new(scenario.clone(), device.clone())?;
-        sim.advance()?;
-        let after = sim.download()?;
-        let incoming = after
-            .values
-            .at((TRANSIT_FIELDS + Good::Bread as usize - 1) * after.actors.len() + shop);
+        let mut sim = simulate(&scenario)?;
+        let after = next_day(&mut sim)?;
+        let incoming = after.get(StateColumn::Transit(Good::Bread), shop);
         assert!(incoming > 0, "capacity {capacity}");
         let wholesale = capacity < 50;
-        let factory_freight = railway::Carting::of(scenario.config().shifts).fare(
-            scenario.config().wage,
-            Good::Bread,
-            1,
-        );
         assert_eq!(
             after.get(Field::ReplacementCost, shop),
-            factory_freight + if wholesale { 60 } else { 10 }
+            delivered(
+                scenario.config(),
+                Good::Bread,
+                if wholesale { 60 } else { 10 }
+            )
         );
         assert_eq!(after.get(Field::Sales, warehouse) > 0, wholesale);
         assert!(after.get(Field::Sales, shop) > 0);
@@ -594,10 +532,9 @@ fn stores_source_at_the_capacity_threshold_and_households_shop_in_person_on_gpu(
 
 #[test]
 fn wholesale_trade_relays_goods_and_narrows_regional_prices_on_gpu() -> Result<()> {
-    let mut config = ScenarioFixture::of(&economy()?)
-        .fixed_wages()
-        .without_entrepreneurs()
-        .config();
+    let mut config = economy()?;
+    config.behavior.wage_increment = 0;
+    config.entrepreneurship.interested_per_mille = PerMille::ZERO;
     config.household_production = HouseholdProduction::industrial();
     config.version = ScenarioVersion::try_from(8)?;
     config.economy = Economy::Industrial;
@@ -645,9 +582,8 @@ fn wholesale_trade_relays_goods_and_narrows_regional_prices_on_gpu() -> Result<(
         initial.set(Field::ReplacementCost, 3 + i, u64::from(price - 1));
     }
     let mut sim = resume_state(&scenario, &initial)?;
-    sim.advance()?;
-    let state = sim.download()?;
-    let incoming = |firm| state.values.at(TRANSIT_FIELDS * state.actors.len() + firm);
+    let state = next_day(&mut sim)?;
+    let incoming = |firm| state.get(StateColumn::Transit(Good::Grain), firm);
     assert!(incoming(4) > 0);
     assert_eq!(incoming(5), 0);
     assert!(state.get(Field::Price, 4) < u64::from(prices[1]));
@@ -665,7 +601,7 @@ fn wholesale_trade_relays_goods_and_narrows_regional_prices_on_gpu() -> Result<(
 
 #[test]
 fn secondary_wholesale_goods_trade_only_across_a_profitable_spread_on_gpu() -> Result<()> {
-    let mut config = economy()?.config().clone();
+    let mut config = economy()?;
     config.version = ScenarioVersion::try_from(8)?;
     config.economy = Economy::Industrial;
     let terms = config.distributors[0].clone();
@@ -680,49 +616,28 @@ fn secondary_wholesale_goods_trade_only_across_a_profitable_spread_on_gpu() -> R
     let scenario = Scenario::new(config)?;
     let Row(source) = scenario.row_of(Identity(4)).unwrap();
     let Row(buyer) = scenario.row_of(Identity(5)).unwrap();
-    let steel = Good::Steel as usize - 1;
-    let account = |account: RetailAccount, firm| {
-        (scenario.fields() - RetailAccount::FIELDS + account as usize * Good::COUNT + steel)
-            * scenario.actors()
-            + firm
-    };
+    let steel = |account| retail(&scenario, account, Good::Steel);
     let cost = delivered(scenario.config(), Good::Steel, 10);
     let profitable = cost + 60u64.div_ceil(24) + 1;
     for price in [profitable - 1, profitable] {
         let mut initial = scenario.initial()?;
-        initial
-            .values
-            .set(account(RetailAccount::Quote, source), 10);
-        initial
-            .values
-            .set(account(RetailAccount::Quote, buyer), price);
-        initial
-            .values
-            .set(account(RetailAccount::Demand, source), 24);
-        initial
-            .values
-            .set(account(RetailAccount::Demand, buyer), 24);
-        initial.values.set(
-            account(RetailAccount::Position, source),
-            position::PositionState::Trading.opening_word(),
-        );
-        initial.values.set(
-            account(RetailAccount::Position, buyer),
-            position::PositionState::Trading.opening_word(),
-        );
+        for (firm, quote) in [(source, 10), (buyer, price)] {
+            initial.set(steel(RetailAccount::Quote), firm, quote);
+            initial.set(steel(RetailAccount::Demand), firm, 24);
+            initial.set(
+                steel(RetailAccount::Position),
+                firm,
+                position::PositionState::Trading.opening_word(),
+            );
+        }
         let mut sim = resume_state(&scenario, &initial)?;
-        sim.advance()?;
-        let state = sim.download()?;
-        let incoming = |firm| {
-            state
-                .values
-                .at((TRANSIT_FIELDS + steel) * state.actors.len() + firm)
-        };
+        let state = next_day(&mut sim)?;
+        let incoming = |firm| state.get(StateColumn::Transit(Good::Steel), firm);
         assert_eq!(incoming(source), 0);
         assert_eq!(incoming(buyer) > 0, price == profitable);
         assert_eq!(200 - state.get(Field::Steel, source), incoming(buyer));
         if price == profitable {
-            assert_eq!(state.values.at(account(RetailAccount::Cost, buyer)), cost);
+            assert_eq!(state.get(steel(RetailAccount::Cost), buyer), cost);
         }
         sim.checkpoint()?.restore()?;
     }
@@ -732,16 +647,14 @@ fn secondary_wholesale_goods_trade_only_across_a_profitable_spread_on_gpu() -> R
 #[test]
 fn shops_sell_to_final_users_and_network_probes_match_the_downloaded_state_on_gpu() -> Result<()> {
     let scenario = Scenario::industrial(2_000, 7, Experiment::Baseline)?;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let mut simulation = simulate(&scenario)?;
     let mut report = NetworkReport::new(&simulation, 1)?;
-    let layout = scenario.layout();
     let mut consumer = 0;
     let samples = (0..12)
         .map(|_| {
-            simulation.advance()?;
-            let state = simulation.download()?;
+            let state = next_day(&mut simulation)?;
             let sold = |account: RetailAccount, good: Good, firm: usize| {
-                state.get(layout.column(LayoutColumn::Retail { account, good }), firm)
+                state.get(retail(&scenario, account, good), firm)
             };
             (scenario.population_rows()..state.actors.len())
                 .filter(|&firm| {
@@ -764,7 +677,7 @@ fn shops_sell_to_final_users_and_network_probes_match_the_downloaded_state_on_gp
     let observed = report.observation(&simulation)?;
     let state = simulation.download()?;
     let downloaded = Observation::read(
-        &mut StateColumns::new(&state),
+        &state,
         &state.actors,
         scenario.layout(),
         geometry(&simulation)?,
@@ -790,22 +703,17 @@ fn shops_sell_to_final_users_and_network_probes_match_the_downloaded_state_on_gp
 #[test]
 fn rival_survey_matches_the_cheapest_delivered_stocked_dealer_ask_per_good_on_gpu() -> Result<()> {
     let scenario = Scenario::industrial(2_000, 11, Experiment::Baseline)?;
-    let layout = scenario.layout();
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    let retail =
-        |account: RetailAccount, good: Good| layout.column(LayoutColumn::Retail { account, good });
+    let mut simulation = simulate(&scenario)?;
     let reviewed = (0..7)
         .map(|_| {
             let day = simulation.snapshot.day;
-            [Phase::Opening, Phase::Observation, Phase::Proposal]
-                .into_iter()
-                .try_for_each(|phase| simulation.phase(phase, Trace::Discard).map(|_| ()))?;
+            run_until(&mut simulation, Phase::Commitment, Trace::Discard)?;
             let geometry = geometry(&simulation)?;
             let state = simulation.download()?;
             let firms = scenario.population_rows()..state.actors.len();
             let ask = |firm: usize, good: Good| match state.actors.kind(firm).good() == Some(good) {
                 true => state.get(Field::Price, firm),
-                false => state.get(retail(RetailAccount::Quote, good), firm),
+                false => state.get(retail(&scenario, RetailAccount::Quote, good), firm),
             };
             let checks = firms
                 .clone()
@@ -832,23 +740,14 @@ fn rival_survey_matches_the_cheapest_delivered_stocked_dealer_ask_per_good_on_gp
                         .min()
                         .unwrap_or(0);
                     assert_eq!(
-                        state.get(retail(RetailAccount::Rival, good), site),
+                        state.get(retail(&scenario, RetailAccount::Rival, good), site),
                         expected,
                         "firm {site} good {good:?} day {day}"
                     );
                     usize::from(expected > 0)
                 })
                 .sum::<usize>();
-            [
-                Phase::Commitment,
-                Phase::WorkPayment,
-                Phase::ProvisionPurchase,
-                Phase::PhysicalClose,
-                Phase::AccountsDecisions,
-                Phase::Audit,
-            ]
-            .into_iter()
-            .try_for_each(|phase| simulation.phase(phase, Trace::Discard).map(|_| ()))?;
+            run_until(&mut simulation, Phase::Opening, Trace::Discard)?;
             Ok(checks)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -859,38 +758,15 @@ fn rival_survey_matches_the_cheapest_delivered_stocked_dealer_ask_per_good_on_gp
 #[test]
 fn merchants_buy_secondary_goods_only_while_trialling_or_trading_them_on_gpu() -> Result<()> {
     let scenario = Scenario::industrial(2_000, 11, Experiment::Baseline)?;
-    let layout = scenario.layout();
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    let position = |good: Good| {
-        layout.column(LayoutColumn::Retail {
-            account: RetailAccount::Position,
-            good,
-        })
-    };
-    let run = |simulation: &mut Simulation, phases: &[Phase]| {
-        phases
-            .iter()
-            .try_for_each(|&phase| simulation.phase(phase, Trace::Discard).map(|_| ()))
-    };
+    let mut simulation = simulate(&scenario)?;
+    let position = |good| retail(&scenario, RetailAccount::Position, good);
     let seen = (0..24)
         .map(|_| {
-            run(&mut simulation, &[Phase::Opening])?;
+            simulation.phase(Phase::Opening, Trace::Discard)?;
             let opened = simulation.download()?;
-            run(
-                &mut simulation,
-                &[
-                    Phase::Observation,
-                    Phase::Proposal,
-                    Phase::Commitment,
-                    Phase::WorkPayment,
-                    Phase::ProvisionPurchase,
-                ],
-            )?;
+            run_until(&mut simulation, Phase::PhysicalClose, Trace::Discard)?;
             let bought = simulation.download()?;
-            run(
-                &mut simulation,
-                &[Phase::PhysicalClose, Phase::AccountsDecisions, Phase::Audit],
-            )?;
+            run_until(&mut simulation, Phase::Opening, Trace::Discard)?;
             let merchants = (scenario.population_rows()..opened.actors.len())
                 .filter(|&firm| opened.get(Field::EnterpriseModel, firm) != 0);
             Ok(merchants
@@ -930,15 +806,11 @@ fn merchants_ration_cash_by_daily_sales_across_the_lines_still_to_buy_on_gpu() -
     let shares = [(0u64, 0u64), (24, 0), (72, 0), (24, 24), (24, 1_000)]
         .into_iter()
         .map(|(tools_demand, tools_stock)| {
-            let mut config = ScenarioFixture::of(&economy()?).config();
+            let mut config = economy()?;
             config.population.as_mut().unwrap().firms[1].inventories[Good::Tools] = tools_stock;
             let scenario = Scenario::new(config)?;
             let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
-            let column = |account: RetailAccount, good: Good| {
-                scenario
-                    .layout()
-                    .column(LayoutColumn::Retail { account, good })
-            };
+            let column = |account, good| retail(&scenario, account, good);
             let mut initial = scenario.initial()?;
             [(Good::Steel, 24), (Good::Tools, tools_demand)]
                 .into_iter()
@@ -949,9 +821,7 @@ fn merchants_ration_cash_by_daily_sales_across_the_lines_still_to_buy_on_gpu() -
                     initial.set(column(RetailAccount::Position, good), dealer, trading);
                 });
             let mut simulation = resume_state(&scenario, &initial)?;
-            [Phase::Opening, Phase::Observation, Phase::Proposal]
-                .into_iter()
-                .try_for_each(|phase| simulation.phase(phase, Trace::Discard).map(|_| ()))?;
+            run_until(&mut simulation, Phase::Commitment, Trace::Discard)?;
             let state = simulation.download()?;
             Ok(state.get(column(RetailAccount::Earmarked, Good::Steel), dealer))
         })
@@ -972,18 +842,14 @@ fn heating_fuel_lines_hold_stock_and_price_through_the_warm_season_on_gpu() -> R
     let track = |opening: position::PositionState,
                  day: u64|
      -> Result<Vec<[(position::PositionState, u64); 2]>> {
-        let mut config = ScenarioFixture::of(&economy()?).config();
+        let mut config = economy()?;
         config.behavior.price_response = PerMille::WHOLE;
         let firm = &mut config.population.as_mut().unwrap().firms[1];
         firm.inventories[Good::Coal] = 100;
         firm.inventories[Good::Steel] = 100;
         let scenario = Scenario::new(config)?;
         let Row(dealer) = scenario.row_of(Identity(5)).unwrap();
-        let column = |account: RetailAccount, good: Good| {
-            scenario
-                .layout()
-                .column(LayoutColumn::Retail { account, good })
-        };
+        let column = |account, good| retail(&scenario, account, good);
         let mut initial = scenario.initial()?;
         initial.day = day;
         [Good::Coal, Good::Steel].into_iter().for_each(|good| {
@@ -998,8 +864,7 @@ fn heating_fuel_lines_hold_stock_and_price_through_the_warm_season_on_gpu() -> R
         let mut simulation = resume_state(&scenario, &initial)?;
         (0..14)
             .map(|_| {
-                simulation.advance()?;
-                let state = simulation.download()?;
+                let state = next_day(&mut simulation)?;
                 Ok([Good::Coal, Good::Steel].map(|good| {
                     (
                         position::PositionState::of_word(

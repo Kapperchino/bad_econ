@@ -4,7 +4,6 @@ use bad_econ_domain::Market;
 use bad_econ_economy::trade::Provisioning;
 use bad_econ_economy::trade::provision::*;
 
-#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
@@ -13,8 +12,18 @@ pub(crate) mod tests {
         enterprise::{EnterpriseModel, EnterpriseState},
     };
 
-    pub(super) fn upload(simulation: &mut Simulation, state: &State) {
-        simulation.world.write_state(&state.values);
+    pub(super) fn provision(
+        simulation: &mut Simulation,
+        market: Market,
+        provisioning: Provisioning,
+    ) -> Result<State> {
+        ProvisionMarket {
+            market,
+            provisioning,
+        }
+        .clear(&mut simulation.markets())?;
+        simulation.world.check()?;
+        simulation.download()
     }
 
     #[test]
@@ -48,17 +57,9 @@ pub(crate) mod tests {
                 .set((retail + Good::Bread.index()) * actors + shop, 20);
         }
         let device = bad_econ_compute::testing::device(64)?;
-        let cleared = || -> Result<State> {
-            let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-            upload(&mut simulation, &initial);
-            ProvisionMarket {
-                market: Market::Household,
-                provisioning: Provisioning::Minimum,
-            }
-            .clear(&mut simulation.markets())?;
-            simulation.download()
-        };
-        let pooled = cleared()?;
+        let mut simulation = Simulation::new(scenario, device)?;
+        simulation.world.write_state(&initial.values);
+        let pooled = provision(&mut simulation, Market::Household, Provisioning::Minimum)?;
         assert!(
             households
                 .iter()
@@ -69,9 +70,8 @@ pub(crate) mod tests {
     }
 }
 
-#[cfg(test)]
 mod seller_feedback_canary {
-    use super::*;
+    use super::{tests::provision, *};
     use crate::Simulation;
     use bad_econ_compute::{Device, capabilities::Backend};
     use bad_econ_core::table::TableName;
@@ -84,8 +84,7 @@ mod seller_feedback_canary {
 
     const HOUSEHOLDS: usize = 4096;
     const FIRST_STORE: usize = HOUSEHOLDS;
-    const SECOND_STORE: usize = HOUSEHOLDS + 1;
-    const THIRD_STORE: usize = HOUSEHOLDS + 2;
+    const STORES: [usize; 3] = [FIRST_STORE, FIRST_STORE + 1, FIRST_STORE + 2];
 
     #[derive(Clone, Copy, Debug)]
     enum Case {
@@ -144,7 +143,8 @@ mod seller_feedback_canary {
             config.distributors.clear();
             configure(&mut config);
             let position = Position { x: 500, y: 500 };
-            config.stores = (FIRST_STORE..=THIRD_STORE)
+            config.stores = STORES
+                .into_iter()
                 .map(|row| MerchantSite {
                     firm: Identity(row as u64 + 1),
                     good: Good::Bread,
@@ -190,13 +190,13 @@ mod seller_feedback_canary {
                 state.set(Field::NutritionNeed, buyer, ration);
                 state.set(Field::LandPlots, buyer, 0);
             }
-            for seller in FIRST_STORE..=THIRD_STORE {
+            for seller in STORES {
                 state.set_code(seller, EnterpriseState::Operating);
                 state.set(Field::RetailOpen, seller, 24);
             }
             prepare(&mut state);
             let mut simulation = Simulation::new(scenario, device.clone())?;
-            super::tests::upload(&mut simulation, &state);
+            simulation.world.write_state(&state.values);
             Ok(simulation)
         }
     }
@@ -211,6 +211,18 @@ mod seller_feedback_canary {
         .open(device, |_| (), |_| ())
     }
 
+    fn bread_orders(simulation: &Simulation, records: &State) -> [u64; 3] {
+        let orders = simulation
+            .world
+            .scenario
+            .layout()
+            .column(LayoutColumn::Retail {
+                account: RetailAccount::Orders,
+                good: Good::Bread,
+            });
+        STORES.map(|store| records.get(orders, store))
+    }
+
     fn metal() -> Result<Device> {
         let device = Device::headless(64)?;
         assert_eq!(device.capabilities.backend, Backend::Metal);
@@ -223,23 +235,12 @@ mod seller_feedback_canary {
         eprintln!("backend={}", device.name);
         for case in [Case::AlternateStore, Case::NamedEmpty, Case::TwoShortfalls] {
             let mut full = fixture(&device, case)?;
-            ProvisionMarket {
-                market: Market::Household,
-                provisioning: Provisioning::Choice,
-            }
-            .clear(&mut full.markets())?;
-            full.world.check()?;
-            let records = full.download()?;
-            let order_field = full.world.scenario.layout().column(LayoutColumn::Retail {
-                account: RetailAccount::Orders,
-                good: Good::Bread,
-            });
-            let stores = [FIRST_STORE, SECOND_STORE, THIRD_STORE];
-            let orders = stores.map(|seller| records.get(order_field, seller));
-            let missing = stores.map(|seller| records.get(Field::PrimaryRetailUnfilled, seller));
-            let sales = stores.map(|seller| records.get(Field::Sales, seller));
-            let cash = stores.map(|seller| records.get(Field::Cash, seller));
-            let stock = stores.map(|seller| records.get(Field::Bread, seller));
+            let records = provision(&mut full, Market::Household, Provisioning::Choice)?;
+            let orders = bread_orders(&full, &records);
+            let missing = STORES.map(|seller| records.get(Field::PrimaryRetailUnfilled, seller));
+            let sales = STORES.map(|seller| records.get(Field::Sales, seller));
+            let cash = STORES.map(|seller| records.get(Field::Cash, seller));
+            let stock = STORES.map(|seller| records.get(Field::Bread, seller));
             let mut bread = [0, 1, 2].map(|buyer| records.get(Field::Bread, buyer));
             bread.sort();
             match case {
@@ -285,23 +286,8 @@ mod seller_feedback_canary {
             ration: 1,
         }
         .open(&device, |_| (), |_| ())?;
-        ProvisionMarket {
-            market: Market::Household,
-            provisioning: Provisioning::Choice,
-        }
-        .clear(&mut simulation.markets())?;
-        simulation.world.check()?;
-        let records = simulation.download()?;
-        let order_field = simulation
-            .world
-            .scenario
-            .layout()
-            .column(LayoutColumn::Retail {
-                account: RetailAccount::Orders,
-                good: Good::Bread,
-            });
-        let orders =
-            [FIRST_STORE, SECOND_STORE, THIRD_STORE].map(|seller| records.get(order_field, seller));
+        let records = provision(&mut simulation, Market::Household, Provisioning::Choice)?;
+        let orders = bread_orders(&simulation, &records);
         let wanted = 2 * FAMILIES as u64;
         assert_eq!(orders.iter().sum::<u64>(), wanted, "{orders:?}");
         assert!(orders.iter().all(|&asked| asked * 4 > wanted), "{orders:?}");
@@ -358,26 +344,13 @@ mod seller_feedback_canary {
                         })
                 },
             )?;
-            ProvisionMarket {
-                market: Market::Household,
-                provisioning: Provisioning::Choice,
-            }
-            .clear(&mut simulation.markets())?;
+            provision(&mut simulation, Market::Household, Provisioning::Choice)?;
             simulation.run_stage("survey_sellers")?;
             simulation.world.check()?;
             let records = simulation.download()?;
-            let orders = simulation
-                .world
-                .scenario
-                .layout()
-                .column(LayoutColumn::Retail {
-                    account: RetailAccount::Orders,
-                    good: Good::Bread,
-                });
             let markets = simulation.world.read::<LocalMarket>()?;
             Ok(Self {
-                asked: [FIRST_STORE, SECOND_STORE, THIRD_STORE]
-                    .map(|store| records.get(orders, store)),
+                asked: bread_orders(&simulation, &records),
                 unserved: (0..simulation.world.table(LocalMarket::NAME).rows)
                     .skip(Good::Bread.index())
                     .step_by(Good::COUNT)
@@ -442,24 +415,21 @@ mod seller_feedback_canary {
                 good: Good::Flour,
             })
         };
-        let stores = [FIRST_STORE, SECOND_STORE, THIRD_STORE];
-        for ((seller, stock), quote) in stores.into_iter().zip([5, 24, 24]).zip([10, 11, 1001]) {
+        for ((seller, stock), quote) in STORES.into_iter().zip([5, 24, 24]).zip([10, 11, 1001]) {
             initial.set(Field::Flour, seller, stock);
             initial.set(flour(RetailAccount::Quote), seller, quote);
         }
-        super::tests::upload(&mut simulation, &initial);
-        ProvisionMarket {
-            market: Market::Input(Good::Flour),
-            provisioning: Provisioning::Standard,
-        }
-        .clear(&mut simulation.markets())?;
-        simulation.world.check()?;
-        let state = simulation.download()?;
+        simulation.world.write_state(&initial.values);
+        let state = provision(
+            &mut simulation,
+            Market::Input(Good::Flour),
+            Provisioning::Standard,
+        )?;
         let mut purchases = [0, 1, 2].map(|buyer| state.get(Field::Flour, buyer));
         purchases.sort();
-        let orders = stores.map(|seller| state.get(flour(RetailAccount::Orders), seller));
-        let sales = stores.map(|seller| state.get(Field::Sales, seller));
-        let stock = stores.map(|seller| state.get(Field::Flour, seller));
+        let orders = STORES.map(|seller| state.get(flour(RetailAccount::Orders), seller));
+        let sales = STORES.map(|seller| state.get(Field::Sales, seller));
+        let stock = STORES.map(|seller| state.get(Field::Flour, seller));
         eprintln!(
             "market=Flour orders={orders:?} sales={sales:?} stock={stock:?} purchases={purchases:?}"
         );
@@ -472,12 +442,11 @@ mod seller_feedback_canary {
     }
 }
 
-#[cfg(test)]
 mod dormant_rail {
     use crate::{Simulation, Trace};
     use anyhow::Result;
     use bad_econ_domain::{Experiment, Field, Phase, Scenario};
-    use bad_econ_economy::transport::{NetworkActivity, RouteAvailability};
+    use bad_econ_economy::transport::NetworkActivity;
 
     #[test]
     fn dormant_rail_markets_restore_route_availability_on_gpu() -> Result<()> {
@@ -492,18 +461,17 @@ mod dormant_rail {
                     for firm in firms {
                         state.set(Field::RailOperating, firm, 0);
                     }
-                    super::tests::upload(&mut simulation, &state);
+                    simulation.world.write_state(&state.values);
                 }
                 simulation.phase(phase, Trace::Discard)?;
                 assert_eq!(
                     simulation
                         .world
                         .config()
-                        .transport
-                        .rail
+                        .railway
                         .as_ref()
-                        .map(|rail| rail.availability),
-                    Some(RouteAvailability::Available),
+                        .map(|rail| rail.activity),
+                    Some(NetworkActivity::Active),
                 );
             }
             assert_eq!(
@@ -515,9 +483,9 @@ mod dormant_rail {
     }
 }
 
-#[cfg(test)]
 mod shop_knowledge {
     use super::seller_feedback_canary::{BreadStores, Shelf};
+    use super::tests::provision;
     use super::*;
     use crate::Simulation;
     use bad_econ_compute::Device;
@@ -572,14 +540,10 @@ mod shop_knowledge {
 
     fn shop(device: &Device, information: Information) -> Result<State> {
         let mut simulation = fixture(device)?;
-        simulation.set_shop_discovery(information.discovery()?);
-        ProvisionMarket {
-            market: Market::Household,
-            provisioning: Provisioning::Choice,
-        }
-        .clear(&mut simulation.markets())?;
-        simulation.world.check()?;
-        simulation.download()
+        simulation
+            .world
+            .set_shop_discovery(information.discovery()?);
+        provision(&mut simulation, Market::Household, Provisioning::Choice)
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use super::{TableStore, store::PastSource};
 use crate::{
     system,
-    table::{ColumnId, ColumnSpan, PastInput, PastInputLaunch, TableLayout},
+    table::{ColumnId, ColumnSpan, PastInput, PastInputLaunch, TableLayout, cell_word, span_word},
 };
 use bad_econ_compute::{
     Device,
@@ -15,7 +15,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Kept {
     source: ColumnSpan,
-    target: u32,
+    target: ColumnSpan,
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -37,14 +37,11 @@ fn keep_columns(input: Config<KeepInput>, members: Members) {
         #[unroll]
         for at in 0..comptime!(input.columns.len()) {
             let kept = comptime!(input.columns[at]);
-            let words = comptime!(kept.source.words);
             for key in 0..comptime!(kept.source.keys()) {
-                let source = input.base
-                    + (comptime!(kept.source.start) + key * words) * input.stride
-                    + row * words;
-                let target = (comptime!(kept.target) + key * words) * input.rows + row * words;
+                let source = cell_word(kept.source, input.base, input.stride, row, key);
+                let target = span_word(kept.target, input.rows, row, key);
                 #[unroll]
-                for word in 0..words {
+                for word in 0..comptime!(kept.source.words) {
                     input
                         .past
                         .set(target + word, input.table.get(source + word));
@@ -109,9 +106,9 @@ impl Past {
         let columns = layout
             .spans()
             .iter()
-            .map(|span| Kept {
-                source: table.layout.span(span.column),
-                target: span.start,
+            .map(|&target| Kept {
+                source: table.layout.span(target.column),
+                target,
             })
             .collect();
         dispatch(

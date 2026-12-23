@@ -1,5 +1,3 @@
-use crate::system::AsBufferArg;
-use crate::system::Members;
 use crate::{
     Device,
     capabilities::{PlaneOps, Platform, SIMDGROUP_WIDTH},
@@ -9,7 +7,7 @@ use crate::{
     },
     storage::tiles::Words,
     system,
-    system::{Config, Tiling, dispatch},
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -20,16 +18,6 @@ const SNAPSHOT_PARTS: usize = 4;
 pub const SNAPSHOT_BLOCK_WORDS: usize =
     SNAPSHOT_PARTS * SNAPSHOT_LANES as usize * SNAPSHOT_LINE_WORDS as usize;
 const SNAPSHOT_GAP_WORDS: usize = 1 << 19;
-
-fn bridged(mut spans: Vec<Range<usize>>, next: Range<usize>) -> Vec<Range<usize>> {
-    match spans.last_mut() {
-        Some(last) if next.start <= last.end + SNAPSHOT_GAP_WORDS => {
-            last.end = last.end.max(next.end)
-        }
-        _ => spans.push(next),
-    }
-    spans
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blocks {
@@ -48,13 +36,13 @@ impl Blocks {
             .collect::<Vec<_>>();
         rounded.sort_unstable_by_key(|span| span.start);
         Self {
-            spans: rounded.into_iter().fold(Vec::new(), joined),
+            spans: joined(rounded, 0),
         }
     }
 
     pub fn bridged(self) -> Self {
         Self {
-            spans: self.spans.into_iter().fold(Vec::new(), bridged),
+            spans: joined(self.spans, SNAPSHOT_GAP_WORDS),
         }
     }
 
@@ -180,11 +168,6 @@ impl SnapshotCopy {
         }
     }
 
-    #[cfg(any(test, feature = "testing"))]
-    pub fn save(&self, device: &Device, source: &CubeTensor, target: &CubeTensor) {
-        self.save_range(device, source, target, 0, 0, 0);
-    }
-
     pub fn save_blocks(
         &self,
         device: &Device,
@@ -198,8 +181,7 @@ impl SnapshotCopy {
                 device,
                 &part.live,
                 &part.audited,
-                marked.start.saturating_sub(part.offset),
-                marked.end.saturating_sub(part.offset),
+                marked.start.saturating_sub(part.offset)..marked.end.saturating_sub(part.offset),
                 part.offset / SNAPSHOT_BLOCK_WORDS,
             );
         }
@@ -212,26 +194,17 @@ impl SnapshotCopy {
         }
     }
 
-    fn save_range(
+    pub(super) fn save_range(
         &self,
         device: &Device,
         source: &CubeTensor,
         target: &CubeTensor,
-        marked_start: usize,
-        marked_end: usize,
+        marked: Range<usize>,
         group_offset: usize,
     ) {
         let total = source.meta.num_elements();
-        let first = marked_start.next_multiple_of(SNAPSHOT_BLOCK_WORDS);
-        let past = marked_end.min(total) / SNAPSHOT_BLOCK_WORDS * SNAPSHOT_BLOCK_WORDS;
-        let hardware = &device.client.properties().hardware;
-        let workgroup = match (
-            hardware.max_units_per_cube >= 1024,
-            hardware.max_cube_dim.0 >= 1024,
-        ) {
-            (true, true) => 1024,
-            _ => 256,
-        };
+        let first = marked.start.next_multiple_of(SNAPSHOT_BLOCK_WORDS);
+        let past = marked.end.min(total) / SNAPSHOT_BLOCK_WORDS * SNAPSHOT_BLOCK_WORDS;
         match self {
             Self::Full => copy_contiguous(device, source, target),
             Self::Sparse(masks)
@@ -239,19 +212,17 @@ impl SnapshotCopy {
             {
                 let words = past - first;
                 let groups = words / SNAPSHOT_BLOCK_WORDS;
-                for (start, end) in [(0, first), (past, total)] {
-                    if start < end {
+                for edge in [0..first, past..total] {
+                    if !edge.is_empty() {
                         self.save_range(
                             device,
-                            &word_slice(source, start, end - start),
-                            &word_slice(target, start, end - start),
-                            0,
-                            0,
-                            group_offset + start / SNAPSHOT_BLOCK_WORDS,
+                            &word_slice(source, edge.start, edge.len()),
+                            &word_slice(target, edge.start, edge.len()),
+                            0..0,
+                            group_offset + edge.start / SNAPSHOT_BLOCK_WORDS,
                         );
                     }
                 }
-                let _blocks = masks.nonzero.meta.num_elements();
                 let units = groups.next_multiple_of(MARKED_WIDTH as usize);
                 dispatch(
                     device,
@@ -268,21 +239,32 @@ impl SnapshotCopy {
                 );
             }
             Self::Sparse(masks) => {
+                let hardware = &device.client.properties().hardware;
+                let workgroup = match hardware.max_units_per_cube.min(hardware.max_cube_dim.0) {
+                    1024.. => 1024,
+                    _ => 256,
+                };
                 let groups = total.div_ceil(SNAPSHOT_BLOCK_WORDS);
-                SparseSave {
-                    source,
-                    target,
-                    nonzero: &masks.nonzero,
-                    current: &masks.current,
-                    marked_start,
-                    marked_end,
-                    group_offset,
-                }
-                .launch(
+                let units = (groups * SNAPSHOT_LANES as usize).next_multiple_of(workgroup as usize);
+                dispatch(
                     device,
-                    workgroup,
-                    groups * SNAPSHOT_LANES as usize,
-                    groups,
+                    save_changed_blocks,
+                    Tiling::over(units, workgroup),
+                    SnapshotInputLaunch {
+                        source: source.buffer_arg(),
+                        target: target.buffer_arg(),
+                        nonzero: masks.nonzero.buffer_arg(),
+                        current: masks.current.buffer_arg(),
+                        words: total as u32,
+                        groups: groups as u32,
+                        marked_start: marked.start as u32,
+                        marked_end: marked.end as u32,
+                        group_offset: group_offset as u32,
+                        range: match marked.is_empty() {
+                            true => SnapshotRange::Unobserved,
+                            false => SnapshotRange::Marked,
+                        },
+                    },
                 );
             }
         }
@@ -290,44 +272,6 @@ impl SnapshotCopy {
 }
 
 const MARKED_WIDTH: u32 = 256;
-
-struct SparseSave<'a> {
-    source: &'a CubeTensor,
-    target: &'a CubeTensor,
-    nonzero: &'a CubeTensor,
-    current: &'a CubeTensor,
-    marked_start: usize,
-    marked_end: usize,
-    group_offset: usize,
-}
-
-impl SparseSave<'_> {
-    fn launch(&self, device: &Device, workgroup: u32, units: usize, groups: usize) {
-        let words = self.source.meta.num_elements();
-        let _blocks = self.nonzero.meta.num_elements();
-        dispatch(
-            device,
-            save_changed_blocks,
-            Tiling::over(units.next_multiple_of(workgroup as usize), workgroup),
-            SnapshotInputLaunch {
-                source: self.source.buffer_arg(),
-                target: self.target.buffer_arg(),
-                nonzero: self.nonzero.buffer_arg(),
-                current: self.current.buffer_arg(),
-                words: words as u32,
-                groups: groups as u32,
-                marked_start: self.marked_start as u32,
-                marked_end: self.marked_end as u32,
-                group_offset: self.group_offset as u32,
-
-                range: match self.marked_start < self.marked_end {
-                    true => SnapshotRange::Marked,
-                    false => SnapshotRange::Unobserved,
-                },
-            },
-        );
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum SnapshotRange {
@@ -547,7 +491,7 @@ mod tests {
                 .collect::<Vec<_>>();
             for values in [&initial, &populated, &changed, &initial, &populated] {
                 let source = device.tensor(values);
-                snapshot.save(device, &source, &audited);
+                snapshot.save_range(device, &source, &audited, 0..0, 0);
                 assert_eq!(device.read(&audited)?, *values);
                 let restored = device.tensor(&vec![17; count]);
                 copy_contiguous(device, &audited, &restored);
@@ -564,8 +508,7 @@ mod tests {
             let snapshot = SnapshotCopy::new(&device, count);
             let audited = device.tensor(&vec![u32::MAX; count]);
             let mask = snapshot.marks().expect("sparse snapshot mask");
-            let start = SNAPSHOT_BLOCK_WORDS / 2;
-            let end = count - SNAPSHOT_BLOCK_WORDS / 2;
+            let marked = SNAPSHOT_BLOCK_WORDS / 2..count - SNAPSHOT_BLOCK_WORDS / 2;
             for populated in [0usize, 1, 2, 0, 1] {
                 let values = (0..count)
                     .map(|index| {
@@ -582,10 +525,10 @@ mod tests {
                     .map(|block| u32::from(block.iter().any(|&value| value > 0)))
                     .collect::<Vec<_>>();
                 device.write(mask, &observed);
-                snapshot.save_range(&device, &source, &audited, start, end, 0);
+                snapshot.save_range(&device, &source, &audited, marked.clone(), 0);
                 assert_eq!(device.read(&audited)?, values);
                 device.fill(mask, 1);
-                snapshot.save_range(&device, &source, &audited, start, end, 0);
+                snapshot.save_range(&device, &source, &audited, marked.clone(), 0);
                 assert_eq!(device.read(&audited)?, values);
             }
         }
@@ -661,16 +604,23 @@ mod tests {
         let target = device.tensor(&vec![sentinel; group_words * 2]);
         let metadata = device.tensor(&[1, sentinel]);
         let current = device.tensor(&[1, 1]);
-        SparseSave {
-            source: &source,
-            target: &target,
-            nonzero: &metadata,
-            current: &current,
-            marked_start: 0,
-            marked_end: 0,
-            group_offset: 0,
-        }
-        .launch(&device, 32, 64, 1);
+        dispatch(
+            &device,
+            save_changed_blocks,
+            Tiling::over(64, 32),
+            SnapshotInputLaunch {
+                source: source.buffer_arg(),
+                target: target.buffer_arg(),
+                nonzero: metadata.buffer_arg(),
+                current: current.buffer_arg(),
+                words: 2 * group_words as u32,
+                groups: 1,
+                marked_start: 0,
+                marked_end: 0,
+                group_offset: 0,
+                range: SnapshotRange::Unobserved,
+            },
+        );
         assert_eq!(
             device.read_range(&target, 0, group_words)?,
             vec![17; group_words],

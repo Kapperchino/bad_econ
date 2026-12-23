@@ -1,10 +1,8 @@
-use super::fixtures::{ScenarioFixture, resume_state};
+use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_domain::Identity;
 use bad_econ_domain::{
-    Checkpoint, Experiment, Inspection, InspectionRequest, ObservationSnapshot, Scenario,
+    Checkpoint, Experiment, Identity, Inspection, InspectionRequest, ObservationSnapshot, Scenario,
     calendar::{CalendarDate, HarvestSeason, Month, Season, Weather},
-    enterprise::HouseholdProduction,
 };
 use bad_econ_simulation::runtime::SimulationCommand;
 
@@ -43,14 +41,7 @@ fn dates_weather_and_year_rollover_survive_gpu_checkpoints() -> Result<()> {
     assert_eq!(Weather::on_day(365).temperature_celsius, -5);
 
     let mut config = ScenarioFixture::baseline(30, 42, Experiment::Baseline)?.config();
-    config.household_production = HouseholdProduction::Available {
-        milling_minutes: 30,
-        baking_minutes: 30,
-        cultivation_minutes: 10,
-        harvest_start: 360,
-        harvest_days: 10,
-        annual_yield_per_plot: 730,
-    };
+    config.household_production = home_harvest(360, 10, 730);
     let scenario = Scenario::new(config)?;
     assert_eq!(scenario.weather(148).harvest, HarvestSeason::Dormant);
     assert_eq!(scenario.weather(149).harvest, HarvestSeason::Growing);
@@ -82,13 +73,11 @@ fn dates_weather_and_year_rollover_survive_gpu_checkpoints() -> Result<()> {
     );
     let checkpoint = simulation.checkpoint()?;
     let checkpoint: Checkpoint = serde_json::from_str(&serde_json::to_string(&checkpoint)?)?;
-    simulation.advance()?;
-    let expected = simulation.download()?;
+    let expected = next_day(&mut simulation)?;
     let expected_weather = simulation.snapshot.weather;
     simulation.command(SimulationCommand::Restore(Box::new(checkpoint)))?;
     assert_eq!(simulation.snapshot.weather, scenario.weather(365));
-    simulation.advance()?;
-    assert_eq!(simulation.download()?, expected);
+    assert_eq!(next_day(&mut simulation)?, expected);
     assert_eq!(simulation.snapshot.weather, expected_weather);
     Ok(())
 }

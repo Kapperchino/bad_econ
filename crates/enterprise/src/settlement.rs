@@ -1,6 +1,6 @@
 use super::{
     assets::{SiteBook, TransferableAssets, forfeit_land},
-    shares::{ProRata, SHARE_UNITS},
+    shares::{SHARE_UNITS, remaining_shares},
     succession::HouseholdIndex,
 };
 use anyhow::{Context, Result};
@@ -371,22 +371,20 @@ fn liquidate(
         .get(&state.actors.at(firm).identity)
         .context("liquidation requires ownership")?;
     let ownership = state.ownership[*issued].clone();
-    ProRata::new(&ownership.shares)
-        .remaining_floor()
-        .try_for_each(|share| {
-            let receiver = *sites
-                .rows
-                .get(&share.household)
-                .context("liquidation shareholder is missing")?;
-            TransferableAssets::liquidation(scenario.layout()).try_for_each(|column| {
-                let balance = state.get(column, firm);
-                let amount = share.portion(balance);
-                state.set(column, firm, balance - amount);
-                state.set(column, receiver, add(state.get(column, receiver), amount)?);
-                anyhow::Ok(())
-            })?;
-            settle_freight(state, scenario, firm, receiver)
-        })
+    remaining_shares(&ownership.shares).try_for_each(|share| {
+        let receiver = *sites
+            .rows
+            .get(&share.household)
+            .context("liquidation shareholder is missing")?;
+        TransferableAssets::liquidation(scenario.layout()).try_for_each(|column| {
+            let balance = state.get(column, firm);
+            let amount = share.portion(balance);
+            state.set(column, firm, balance - amount);
+            state.set(column, receiver, add(state.get(column, receiver), amount)?);
+            anyhow::Ok(())
+        })?;
+        settle_freight(state, scenario, firm, receiver)
+    })
 }
 
 const EQUITY_STAKE: u64 = 5000;

@@ -1,6 +1,6 @@
 use crate::{
     system,
-    table::{ColumnId, ColumnSpan},
+    table::{ColumnId, ColumnSpan, cell_word},
     world::TableStore,
 };
 use bad_econ_compute::{
@@ -102,7 +102,7 @@ fn key_rows(input: Config<RowKeyInput>, members: Members) {
     if row < input.rows {
         let key = input
             .table
-            .get(input.base + comptime!(input.column.start) * input.stride + row);
+            .get(cell_word(input.column, input.base, input.stride, row, 0u32));
         store_key(&mut input.keys, row, key);
     }
 }

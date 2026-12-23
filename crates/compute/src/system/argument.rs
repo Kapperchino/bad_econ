@@ -542,16 +542,7 @@ impl CompiledArgument {
         &self,
         register: impl FnOnce(&mut KernelLauncher) + Send + Sync + 'static,
     ) -> BoundArgument {
-        BoundArgument {
-            key: self.key.clone(),
-            register: {
-                let argument = self.argument.clone();
-                Box::new(move |launcher| {
-                    register(launcher);
-                    argument
-                })
-            },
-        }
+        self.registered(self.argument.clone(), register)
     }
 
     pub fn framed(
@@ -559,15 +550,21 @@ impl CompiledArgument {
         shape: FrameShape,
         register: impl FnOnce(&mut KernelLauncher) + Send + Sync + 'static,
     ) -> BoundArgument {
+        let argument = self.argument.clone();
+        self.registered(Arc::new(Framed { argument, shape }), register)
+    }
+
+    fn registered(
+        &self,
+        argument: Arc<dyn ErasedArgument>,
+        register: impl FnOnce(&mut KernelLauncher) + Send + Sync + 'static,
+    ) -> BoundArgument {
         BoundArgument {
             key: self.key.clone(),
-            register: {
-                let argument = self.argument.clone();
-                Box::new(move |launcher| {
-                    register(launcher);
-                    Arc::new(Framed { argument, shape })
-                })
-            },
+            register: Box::new(move |launcher| {
+                register(launcher);
+                argument
+            }),
         }
     }
 }

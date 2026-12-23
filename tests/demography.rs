@@ -1,8 +1,7 @@
-use super::fixtures::ScenarioFixture;
+use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::testing as support;
 use bad_econ_domain::*;
-use bad_econ_simulation::{Simulation, runtime::SimulationCommand};
+use bad_econ_simulation::runtime::SimulationCommand;
 
 #[test]
 fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() -> Result<()> {
@@ -44,9 +43,8 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
         },
     ];
     let scenario = Scenario::new(config)?;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    simulation.advance()?;
-    let mut state = simulation.download()?;
+    let mut simulation = simulate(&scenario)?;
+    let mut state = next_day(&mut simulation)?;
     assert_eq!(state.actors.len(), scenario.actors() + 1);
     let child = scenario.actors();
     assert_eq!(state.get(Field::ParentHousehold, child), 1);
@@ -69,17 +67,13 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
     assert!(bread > 0);
     state.set(Field::Bread, 0, bread - 1);
     let slot = ((state.day + 1) % scenario.ring() as u64) as usize;
-    let delivery = state
-        .shipment_coordinate(Good::Bread, slot, scenario.layout(), 0)
-        .0 as usize;
-    state.values.set(delivery, state.values.at(delivery) + 1);
-    state.values.set(
-        (TRANSIT_FIELDS + Good::Bread as usize - 1) * state.actors.len(),
-        state
-            .values
-            .at((TRANSIT_FIELDS + Good::Bread as usize - 1) * state.actors.len())
-            + 1,
-    );
+    let good = Good::Bread;
+    let delivery = scenario
+        .layout()
+        .column(LayoutColumn::Shipment { good, slot });
+    state.set(delivery, 0, state.get(delivery, 0) + 1);
+    let incoming = StateColumn::Transit(good);
+    state.set(incoming, 0, state.get(incoming, 0) + 1);
     state.set(Field::Transit, 0, state.get(Field::Transit, 0) + 1);
     let prior_cash = state.initial_cash;
     state.set(Field::EnterpriseStatus, 3, EnterpriseState::Forming as u64);
@@ -91,8 +85,7 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
     state.set(Field::ConstructionRemaining, 3, 20);
     let checkpoint = Checkpoint::new(&scenario, &state)?;
     simulation.command(SimulationCommand::Restore(Box::new(checkpoint)))?;
-    simulation.advance()?;
-    let inherited = simulation.download()?;
+    let inherited = next_day(&mut simulation)?;
     assert_eq!(
         simulation.snapshot.population.deaths[demography::DeathCause::Famine],
         1
@@ -101,15 +94,11 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
     assert_eq!(inherited.get(Field::EstateSettled, 0), 1);
     assert_eq!(inherited.actors.at(3).owner, Row(child));
     assert_eq!(simulation.snapshot.cash, prior_cash);
-    let inherited_delivery = inherited
-        .shipment_coordinate(Good::Bread, slot, scenario.layout(), child)
-        .0 as usize;
-    assert!(inherited.values.at(inherited_delivery) > 0);
-    assert_eq!(inherited.values.at(delivery), 0);
+    assert!(inherited.get(delivery, child) > 0);
+    assert_eq!(inherited.get(delivery, 0), 0);
     simulation.checkpoint()?.restore()?;
-    simulation.advance()?;
-    let delivered = simulation.download()?;
-    assert_eq!(delivered.values.at(inherited_delivery), 0);
+    let delivered = next_day(&mut simulation)?;
+    assert_eq!(delivered.get(delivery, child), 0);
     assert_eq!(delivered.get(Field::InvestmentFirm, child), 4);
     assert_eq!(delivered.get(Field::ConstructionRemaining, 3), 20);
     assert_eq!(simulation.snapshot.produced[Good::Construction], 0);
@@ -125,14 +114,9 @@ fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<
         .without_cold()
         .config();
     config.demography.annual_births_per_million_fertile_women = 1_000_000;
-    let mut simulation = Simulation::new(Scenario::new(config)?, support::device(64)?)?;
+    let mut simulation = simulate(&Scenario::new(config)?)?;
     let initial = simulation.download()?;
-    for phase in Phase::ALL
-        .into_iter()
-        .filter(|phase| *phase != Phase::Audit)
-    {
-        simulation.phase(phase, Trace::Record)?;
-    }
+    run_until(&mut simulation, Phase::Audit, Trace::Record)?;
     let prior_budget = simulation.device().memory_budget;
     simulation.set_memory_budget(MemoryBudget::Reported {
         available_bytes: simulation.memory_usage().in_use_bytes * 2,
@@ -148,8 +132,7 @@ fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<
     let checkpoint = simulation.checkpoint()?;
     assert_eq!(checkpoint.clone().restore()?.state, initial);
     simulation.command(SimulationCommand::Restore(checkpoint.into()))?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     let births = simulation.snapshot.population.births;
     assert!(births > 0);
     assert!(simulation.snapshot.population.dependents > 0);
@@ -166,30 +149,18 @@ fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<
             .all(|person| person.work_minutes == 0 && person.employer.is_none())
     );
     let checkpoint = simulation.checkpoint()?;
-    simulation.advance()?;
-    let expected = simulation.download()?;
+    let expected = next_day(&mut simulation)?;
     simulation.command(SimulationCommand::Restore(checkpoint.into()))?;
-    simulation.advance()?;
-    assert_eq!(simulation.download()?, expected);
+    assert_eq!(next_day(&mut simulation)?, expected);
     Ok(())
 }
 
 #[test]
 fn households_formed_later_work_shop_and_survive_on_gpu() -> Result<()> {
-    let scenario = Scenario::for_people(
-        10_000,
-        CohortSizes::default(),
-        Economy::Industrial,
-        42,
-        Experiment::Baseline,
-    )?;
+    let scenario = industrial_town(10_000, 42)?;
     let opening = scenario.population_rows();
-    let mut simulation = Simulation::new(scenario, support::device(64)?)?;
-    let mut state_after = |days: u32| {
-        (0..days).try_for_each(|_| simulation.advance())?;
-        simulation.download()
-    };
-    let formed = state_after(35)?;
+    let mut simulation = simulate(&scenario)?;
+    let formed = run_days(&mut simulation, 35)?;
     let households = (opening..formed.actors.len())
         .filter(|&row| formed.actors.at(row).kind.is_household())
         .collect::<Vec<_>>();
@@ -199,7 +170,7 @@ fn households_formed_later_work_shop_and_survive_on_gpu() -> Result<()> {
             .map(|&row| state.get(field, row))
             .sum::<u64>()
     };
-    let settled = state_after(45)?;
+    let settled = run_days(&mut simulation, 45)?;
     let people = total(&formed, Field::LivingMembers);
     assert!(people > 0);
     assert!(total(&settled, Field::LivingMembers) * 10 >= people * 9);

@@ -15,9 +15,7 @@ testing = [
 ]
 
 [dependencies]
-anyhow.workspace = true
 bad_econ_cartage.workspace = true
-bad_econ_compute.workspace = true
 bad_econ_domain.workspace = true
 bad_econ_freight.workspace = true
 bad_econ_world.workspace = true

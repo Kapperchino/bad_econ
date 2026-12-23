@@ -117,8 +117,15 @@ impl FreightRequest {
         route
     }
 
-    pub(super) fn animal(&self) -> FreightRoute {
-        FreightRoute::road(self.animal_days)
+    pub fn animal(&self) -> FreightRoute {
+        FreightRoute {
+            days: self.animal_days,
+            fee: 0,
+            origin: 0,
+            destination: 0,
+            stop: ROAD,
+            foreign_distance: u32::MAX,
+        }
     }
 
     pub fn candidate(
@@ -364,17 +371,6 @@ impl RouteWalk {
 
 #[cube]
 impl FreightRoute {
-    pub fn by_road(
-        profiles: &Profiles<Reading>,
-        config: &EconomyConfig,
-        buyer: u32,
-        seller: u32,
-    ) -> Self {
-        let buyer_at = profiles.at(Ref::new(buyer)).location();
-        let trip = buyer_at.distance(&profiles.at(Ref::new(seller)).location());
-        FreightRoute::road(travel_days(trip, config.shipment_speed))
-    }
-
     pub fn traverse(&self, map: &RailMap) -> RouteTraversal {
         let carrier = map.carrier(self.stop);
         let mut walk = RouteWalk::new(self);
@@ -415,16 +411,5 @@ impl FreightRoute {
             record = walk.next_region(map);
         }
         total
-    }
-
-    fn road(days: u32) -> Self {
-        FreightRoute {
-            days,
-            fee: 0,
-            origin: 0,
-            destination: 0,
-            stop: ROAD,
-            foreign_distance: u32::MAX,
-        }
     }
 }

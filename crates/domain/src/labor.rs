@@ -164,24 +164,21 @@ impl Default for LaborRelations {
     }
 }
 
-impl TryFrom<LaborRelationsDocument> for LaborRelations {
-    type Error = anyhow::Error;
-
-    fn try_from(document: LaborRelationsDocument) -> Result<Self> {
-        let policy = document.policy();
+impl LaborRelations {
+    fn checked(self) -> Result<Self> {
         let admitted = [
-            policy.recognition > PerMille::ZERO,
-            policy.demand > PerMille::ZERO,
-            (1..=365).contains(&policy.agreement_days),
-            policy.dues <= PerMille::literal(100),
-            policy.ruthless_owners <= policy.hostile_owners,
-            (1..=365).contains(&policy.blacklist_days),
-            policy.compensation_days <= 3650,
+            self.recognition > PerMille::ZERO,
+            self.demand > PerMille::ZERO,
+            (1..=365).contains(&self.agreement_days),
+            self.dues <= PerMille::literal(100),
+            self.ruthless_owners <= self.hostile_owners,
+            (1..=365).contains(&self.blacklist_days),
+            self.compensation_days <= 3650,
         ];
         admitted
             .into_iter()
             .all(std::convert::identity)
-            .then_some(policy)
+            .then_some(self)
             .context("labor relations need a recognition share, a wage demand, terms of 1 to 365 days, dues up to 100 per mille and no more ruthless owners than hostile ones")
     }
 }

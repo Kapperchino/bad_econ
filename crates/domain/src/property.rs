@@ -224,12 +224,18 @@ impl PropertyConfig {
     }
 
     pub fn initialize(&self, state: &mut State) -> Result<()> {
+        let regions = state
+            .actors
+            .iter()
+            .map(|actor| self.region(actor.position))
+            .collect::<Result<Vec<_>>>()?;
         let rental_regions = state
             .actors
             .iter()
-            .filter(|actor| actor.kind == ActorKind::Firm(Good::Housing))
-            .map(|actor| self.region(actor.position))
-            .collect::<Result<BTreeSet<_>>>()?;
+            .zip(&regions)
+            .filter(|(actor, _)| actor.kind == ActorKind::Firm(Good::Housing))
+            .map(|(_, &region)| region)
+            .collect::<BTreeSet<_>>();
         for region in &self.regions {
             state
                 .actors
@@ -238,9 +244,8 @@ impl PropertyConfig {
                 .then_some(())
                 .context("property region references a missing landowner household")?;
         }
-        for index in 0..state.actors.len() {
+        for (index, &region) in regions.iter().enumerate() {
             let actor = state.actors.at(index);
-            let region = self.region(actor.position)?;
             state.set(
                 Field::PropertyRegion,
                 index,
@@ -279,7 +284,7 @@ impl PropertyConfig {
                 .row_of(order.site)
                 .context("construction order references a missing site")?;
             let actor = state.actors.at(site);
-            let region = self.at(self.region(actor.position)?);
+            let region = self.at(regions[site]);
             let owner = match actor.kind {
                 ActorKind::Household => actor.identity,
                 ActorKind::Firm(_) => state.actors.at(actor.owner.0).identity,
@@ -333,36 +338,29 @@ impl PropertyConfig {
             actor.capacity = capacity as u32;
             state.actors.set(site, actor);
         }
-        for (region_index, region) in self.regions.iter().enumerate() {
-            let occupied = (0..state.actors.len())
-                .filter(|&actor| {
-                    AssignedRegion::from(state.get(Field::PropertyRegion, actor)).region()
-                        == Some(RegionIndex(region_index))
-                })
-                .map(|actor| state.get(Field::OccupiedPlots, actor))
-                .sum::<u64>();
-            let mut free = u64::from(region.plots)
-                .checked_sub(occupied)
+        let mut free = self
+            .regions
+            .iter()
+            .map(|region| u64::from(region.plots))
+            .collect::<Vec<_>>();
+        for (site, &RegionIndex(region)) in regions.iter().enumerate() {
+            free[region] = free[region]
+                .checked_sub(state.get(Field::OccupiedPlots, site))
                 .context("initial buildings exceed regional plots")?;
-            for actor in 0..state.actors.len() {
-                if state.actors.kind(actor).is_household()
-                    && region.contains(state.actors.at(actor).position)
-                {
-                    let plots = state.get(Field::LandPlots, actor);
-                    let retained = if plots <= free { plots } else { 0 };
-                    state.set(Field::LandPlots, actor, retained);
-                    state.set(Field::DisplacedPlots, actor, plots - retained);
-                    free -= retained;
-                    let work = match retained {
-                        0 => 0,
-                        _ => state.get(Field::CropWork, actor),
-                    };
-                    state.set(Field::CropWork, actor, work);
+        }
+        for (actor, &RegionIndex(region)) in regions.iter().enumerate() {
+            if state.actors.kind(actor).is_household() {
+                let plots = state.get(Field::LandPlots, actor);
+                let retained = if plots <= free[region] { plots } else { 0 };
+                state.set(Field::LandPlots, actor, retained);
+                state.set(Field::DisplacedPlots, actor, plots - retained);
+                free[region] -= retained;
+                if retained == 0 {
+                    state.set(Field::CropWork, actor, 0);
                 }
             }
         }
-        PropertySnapshot::new(self, state)?;
-        Ok(())
+        PropertySnapshot::new(self, state).map(drop)
     }
 }
 
@@ -401,7 +399,6 @@ impl PropertySnapshot {
             (state.get(Field::PropertyUse, index) == u64::from(usage))
                 .then_some(())
                 .context("property use does not match its site")?;
-            let number = AssignedRegion::from(state.get(Field::PropertyRegion, index));
             let plots = state.get(Field::OccupiedPlots, index);
             let reserved = state.get(Field::ReservedPlots, index);
             let requested = state.get(Field::RequestedPlots, index);
@@ -456,19 +453,17 @@ impl PropertySnapshot {
             scaled
                 .then_some(())
                 .context("invalid scale production accounting")?;
-            let region = number
+            let region = AssignedRegion::from(state.get(Field::PropertyRegion, index))
                 .region()
                 .and_then(|RegionIndex(number)| regions.get_mut(number))
                 .context("invalid property region")?;
-            match state
-                .code::<PropertyUse>(index)
-                .context("invalid property use")?
-            {
-                PropertyUse::Housing => accumulate(&mut region.housing, plots)?,
-                PropertyUse::Farm => accumulate(&mut region.farms, plots)?,
-                PropertyUse::Factory => accumulate(&mut region.factories, plots)?,
-                PropertyUse::Store => accumulate(&mut region.stores, plots)?,
-            }
+            let occupied = match usage {
+                PropertyUse::Housing => &mut region.housing,
+                PropertyUse::Farm => &mut region.farms,
+                PropertyUse::Factory => &mut region.factories,
+                PropertyUse::Store => &mut region.stores,
+            };
+            accumulate(occupied, plots)?;
             accumulate(&mut region.reserved, reserved)?;
             let RegionIndex(current) = config.region(actor.position)?;
             accumulate(

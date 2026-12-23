@@ -84,18 +84,13 @@ impl Default for ExpansionPolicy {
     }
 }
 
-impl TryFrom<ExpansionDocument> for ExpansionPolicy {
-    type Error = anyhow::Error;
-
-    fn try_from(document: ExpansionDocument) -> Result<Self> {
-        let policy = document.policy();
-        (policy.small_business_per_mille <= policy.industrial_per_mille)
-            .then_some(policy)
+impl ExpansionPolicy {
+    fn checked(self) -> Result<Self> {
+        (self.small_business_per_mille <= self.industrial_per_mille)
+            .then_some(self)
             .context("expansion probabilities require 0 <= small business <= industrial <= 1000")
     }
-}
 
-impl ExpansionPolicy {
     pub fn draw(seed: u64, owner: Identity) -> u32 {
         (DrawKey::opening(seed, owner, DrawPurpose::ExpansionDisposition).draw() % 1000) as u32
     }
@@ -286,24 +281,20 @@ impl LandAccess {
             .map(|grant| u64::from(grant.plots))
             .sum()
     }
-}
-impl TryFrom<LandDocument> for LandAccess {
-    type Error = anyhow::Error;
 
-    fn try_from(document: LandDocument) -> Result<Self> {
-        let land = document.policy();
-        let unique = land
+    fn checked(self) -> Result<Self> {
+        let unique = self
             .allocations
             .iter()
             .map(|grant| grant.household)
             .collect::<BTreeSet<_>>();
-        (land.allocated() <= u64::from(land.total_plots)
-            && unique.len() == land.allocations.len()
-            && land
+        (self.allocated() <= u64::from(self.total_plots)
+            && unique.len() == self.allocations.len()
+            && self
                 .allocations
                 .iter()
                 .all(|grant| grant.household.0 > 0 && grant.plots <= 1000))
-        .then_some(land)
+        .then_some(self)
         .context("land allocations exceed finite land or repeat a household")
     }
 }
@@ -317,13 +308,10 @@ policy_document! {
     }
 }
 
-impl TryFrom<ConditionsDocument> for WorkingConditions {
-    type Error = anyhow::Error;
-
-    fn try_from(document: ConditionsDocument) -> Result<Self> {
-        let conditions = document.policy();
-        (conditions.safety_provision <= 900)
-            .then_some(conditions)
+impl WorkingConditions {
+    fn checked(self) -> Result<Self> {
+        (self.safety_provision <= 900)
+            .then_some(self)
             .context("working conditions exceed per-mille bounds")
     }
 }
@@ -434,22 +422,17 @@ impl MerchantSite {
             _ => Self::RETAIL_MARGIN,
         }
     }
-}
 
-impl TryFrom<MerchantDocument> for MerchantSite {
-    type Error = anyhow::Error;
-
-    fn try_from(document: MerchantDocument) -> Result<Self> {
-        let merchant = document.policy();
-        let reserve_limit = if merchant.good.is_crop() {
+    fn checked(self) -> Result<Self> {
+        let reserve_limit = if self.good.is_crop() {
             super::calendar::DAYS_PER_YEAR
         } else {
             30
         };
-        ((1..=1440).contains(&merchant.handling_minutes)
-            && (1..=crate::shifts::MAXIMUM_SHIFT_UNITS).contains(&merchant.units_per_shift)
-            && (1..=reserve_limit).contains(&merchant.reserve_days))
-        .then_some(merchant)
+        ((1..=1440).contains(&self.handling_minutes)
+            && (1..=crate::shifts::MAXIMUM_SHIFT_UNITS).contains(&self.units_per_shift)
+            && (1..=reserve_limit).contains(&self.reserve_days))
+        .then_some(self)
         .context("merchant staffing, stock coverage, or margin is invalid")
     }
 }

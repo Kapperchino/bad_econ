@@ -129,38 +129,38 @@ impl ProbedArgument {
         self.contents.scalars.bits().chain(buffers)
     }
 
-    fn bound(&self) -> BoundArgument {
+    fn registering(
+        &self,
+        spans: &[Range<u64>],
+        scalars: Scalars,
+    ) -> impl FnOnce(&mut KernelLauncher) + Send + Sync + use<> {
         let buffers = self
             .contents
             .buffers
             .iter()
-            .map(|buffer| spanning(buffer, &buffer.range()))
-            .collect();
+            .zip(spans)
+            .map(|(buffer, span)| spanning(buffer, span))
+            .collect::<Vec<_>>();
+        move |launcher| {
+            buffers
+                .into_iter()
+                .for_each(|buffer| launcher.register_buffer(buffer, WORD_BYTES, 1));
+            scalars.register(launcher);
+        }
+    }
+
+    fn bound(&self) -> BoundArgument {
+        let buffers = self.contents.buffers.iter();
+        let spans = buffers.map(BufferBinding::range).collect::<Vec<_>>();
         let scalars = self.contents.scalars.clone();
-        self.compiled
-            .bound(move |launcher| register(launcher, buffers, scalars))
+        self.compiled.bound(self.registering(&spans, scalars))
     }
 
     fn framed(&self, framing: &Framing) -> BoundArgument {
-        let buffers = self
-            .contents
-            .buffers
-            .iter()
-            .zip(&framing.spans)
-            .map(|(buffer, span)| spanning(buffer, span))
-            .collect();
         let scalars = Scalars::zeros(framing.shape.scalars);
-        self.compiled.framed(framing.shape, move |launcher| {
-            register(launcher, buffers, scalars);
-        })
+        let register = self.registering(&framing.spans, scalars);
+        self.compiled.framed(framing.shape, register)
     }
-}
-
-fn register(launcher: &mut KernelLauncher, buffers: Vec<BufferArg>, scalars: Scalars) {
-    buffers
-        .into_iter()
-        .for_each(|buffer| launcher.register_buffer(buffer, WORD_BYTES, 1));
-    scalars.register(launcher);
 }
 
 fn spanning(buffer: &BufferBinding, span: &Range<u64>) -> BufferArg {
@@ -474,35 +474,26 @@ impl<'a, H: ProgramHost> Chain<'a, H> {
         }
     }
 
-    pub fn rows<S: System>(self, system: S) -> Self {
-        self.rows_under(system, &Standings::Withheld)
+    fn link<S: System>(mut self, system: S, cast: Cast, work: Work) -> Self {
+        self.links
+            .push(Linked::new(self.host.device(), system, cast, work));
+        self
     }
 
-    pub fn rows_under<S: System>(mut self, system: S, standings: &Standings) -> Self {
+    pub fn rows_under<S: System>(self, system: S, standings: &Standings) -> Self {
         let cast = Cast::under(&system, standings);
         let work = Work::over_rows(cast.spec.lanes);
-        self.links
-            .push(Linked::new(self.host.device(), system, cast, work));
-        self
-    }
-
-    fn link<S: System>(mut self, system: S, work: Work) -> Self {
-        let cast = Cast::of(&system);
-        self.links
-            .push(Linked::new(self.host.device(), system, cast, work));
-        self
+        self.link(system, cast, work)
     }
 
     pub fn items<S: System>(self, system: S) -> Self {
-        self.link(system, Work::Items)
-    }
-
-    pub fn teams<S: System>(self, system: S) -> Self {
-        self.link(system, Work::Teams)
+        let cast = Cast::of(&system);
+        self.link(system, cast, Work::Items)
     }
 
     pub fn crews<S: System>(self, system: S) -> Self {
-        self.link(system, Work::Crews)
+        let cast = Cast::of(&system);
+        self.link(system, cast, Work::Crews)
     }
 
     fn footing(&self) -> Footing {

@@ -1,43 +1,26 @@
-use super::fixtures::ScenarioFixture;
+use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::testing as support;
-use bad_econ_domain::ActorKind;
-use bad_econ_domain::PerMille;
 use bad_econ_domain::*;
-use bad_econ_simulation::{Simulation, Trace};
+use bad_econ_simulation::Trace;
 
 fn economy() -> Result<Scenario> {
     let mut config = ScenarioFixture::industrial(100, 42, Experiment::Concentrated)?
         .stable_population()
         .without_entrepreneurs()
         .config();
-    config.expansion = enterprise::ExpansionPolicy {
-        small_business_per_mille: PerMille::ZERO,
-        industrial_per_mille: PerMille::ZERO,
-    };
+    config.expansion = NO_EXPANSION;
     Scenario::new(config)
 }
 
 #[test]
 fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gpu() -> Result<()> {
     let scenario = economy()?;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    for phase in [Phase::Opening, Phase::Observation, Phase::Proposal] {
-        simulation.phase(phase, Trace::Discard)?;
-    }
+    let mut simulation = simulate(&scenario)?;
+    run_until(&mut simulation, Phase::Commitment, Trace::Discard)?;
     let opening = simulation.download()?;
-    for phase in [
-        Phase::Commitment,
-        Phase::WorkPayment,
-        Phase::ProvisionPurchase,
-        Phase::PhysicalClose,
-    ] {
-        simulation.phase(phase, Trace::Discard)?;
-    }
+    run_until(&mut simulation, Phase::AccountsDecisions, Trace::Discard)?;
     let trading = simulation.download()?;
-    for phase in [Phase::AccountsDecisions, Phase::Audit] {
-        simulation.phase(phase, Trace::Discard)?;
-    }
+    run_until(&mut simulation, Phase::Opening, Trace::Discard)?;
     let closing = simulation.download()?;
     let accounts = &simulation.snapshot.economy.accounts;
     assert!(accounts.values().any(|account| account.profit() < 0));
@@ -53,22 +36,9 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
         let sold = |good| {
             opening.get(Field::inventory(good), index) - trading.get(Field::inventory(good), index)
         };
-        let quote = |good| {
-            trading.get(
-                scenario.layout().column(LayoutColumn::Retail {
-                    account: RetailAccount::Quote,
-                    good,
-                }),
-                index,
-            )
-        };
-        let handmade = |good| {
-            let account = RetailAccount::Sold;
-            let units = scenario
-                .layout()
-                .column(LayoutColumn::Retail { account, good });
-            trading.get(units, index) * quote(good)
-        };
+        let quote = |good| trading.get(retail(&scenario, RetailAccount::Quote, good), index);
+        let handmade =
+            |good| trading.get(retail(&scenario, RetailAccount::Sold, good), index) * quote(good);
         let revenue = match actor.kind {
             ActorKind::Firm(Good::Housing) => rent_received,
             ActorKind::Firm(Good::Railway) => {
@@ -108,10 +78,7 @@ fn business_accounts_measure_trading_cash_before_price_changes_and_payouts_on_gp
         assert!(account.outlays() >= 0);
         assert_eq!(account.profit() + account.outlays(), i128::from(revenue));
     }
-    assert_eq!(
-        simulation.snapshot,
-        ObservationSnapshot::from_state(&scenario, &closing)?
-    );
+    assert_audited(&simulation, &closing)?;
     assert_eq!(
         simulation
             .snapshot

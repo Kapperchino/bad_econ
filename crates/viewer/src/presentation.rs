@@ -1,10 +1,10 @@
 use super::{
-    Chart, Dashboard, DashboardPage, Display, DisplayState, Revision, Watch, atlas,
+    Chart, Dashboard, DashboardPage, Display, DisplayState, Revision, Watch, atlas, changed,
     graph::{
         self, ChartLine, GraphCache, GraphPanel, GraphRenderer, HoverDot, LineHit, LineObservation,
         LineRun, PLOT_MARGIN,
     },
-    model::{ChartRange, Menu, Period, Reading, SeriesSelection, ValueFormat},
+    model::{ChartRange, Menu, Period, Reading, SeriesSelection, exact_value},
     place, reveal,
     theme::{Theme, Tone},
     ui::{
@@ -34,10 +34,12 @@ impl Plugin for PresentationPlugin {
             .add_systems(
                 Update,
                 (
-                    draw.run_if(needs_refresh),
+                    draw.run_if(changed(|dashboard| {
+                        (dashboard.data.lock().revisions.display, dashboard.chart)
+                    })),
                     (draw_plot, draw_hover_dots, draw_cursor).chain(),
-                    draw_legend.run_if(chart_changed),
-                    draw_markers.run_if(map_changed),
+                    draw_legend.run_if(changed(|dashboard| dashboard.chart)),
+                    draw_markers.run_if(changed(|dashboard| dashboard.data.lock().revisions.map)),
                 )
                     .after(super::controls)
                     .in_set(PresentationSystems),
@@ -119,22 +121,6 @@ impl PlotLayout {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct LabelVersion {
-    revision: Revision,
-    chart: Chart,
-}
-
-fn needs_refresh(
-    dashboard: Res<Dashboard>,
-    mut previous: Local<Watch<Option<LabelVersion>>>,
-) -> bool {
-    previous.changed(Some(LabelVersion {
-        revision: dashboard.data.lock().revisions.display,
-        chart: dashboard.chart,
-    }))
-}
-
 fn draw(
     dashboard: Res<Dashboard>,
     mut labels: Query<(&Label, &mut Text)>,
@@ -143,7 +129,7 @@ fn draw(
     let display = dashboard.data.lock();
     let s = &display.snapshot;
     let spec = dashboard.chart.spec();
-    let menu = spec.menu;
+    let menu = dashboard.menu();
     let metrics = metric_values(menu, s);
     let prior = display
         .history
@@ -201,12 +187,10 @@ fn draw(
                 _ => "Resume".into(),
             },
         };
-        if label.0 != value {
-            label.0 = value;
-        }
+        label.set_if_neq(Text(value));
     });
     tabs.iter_mut().for_each(|(tab, node)| {
-        let visibility = match tab.0.spec().menu == menu {
+        let visibility = match tab.0.menu() == menu {
             true => bevy::ui::Display::Flex,
             false => bevy::ui::Display::None,
         };
@@ -216,20 +200,12 @@ fn draw(
 
 fn active_chart(plot: Plot, dashboard: &Dashboard) -> Option<Chart> {
     match (dashboard.page, plot) {
-        (DashboardPage::Metrics, Plot::Preview(chart)) if chart.spec().menu == dashboard.menu() => {
+        (DashboardPage::Metrics, Plot::Preview(chart)) if chart.menu() == dashboard.menu() => {
             Some(chart)
         }
         (DashboardPage::Chart, Plot::Detail) => Some(dashboard.chart),
         _ => None,
     }
-}
-
-fn chart_changed(dashboard: Res<Dashboard>, mut previous: Local<Watch<Option<Chart>>>) -> bool {
-    previous.changed(Some(dashboard.chart))
-}
-
-fn map_changed(dashboard: Res<Dashboard>, mut previous: Local<Watch<Option<Revision>>>) -> bool {
-    previous.changed(Some(dashboard.data.lock().revisions.map))
 }
 
 fn draw_legend(
@@ -257,7 +233,7 @@ fn draw_legend(
 
 fn draw_plot(
     dashboard: Res<Dashboard>,
-    theme: Option<Res<Theme>>,
+    theme: Res<Theme>,
     plots: Query<(Entity, &Plot, &ComputedNode, &RelativeCursorPosition)>,
     mut renderer: GraphRenderer,
     mut cache: Local<GraphCache>,
@@ -285,7 +261,7 @@ fn draw_plot(
     layouts.sort_unstable_by_key(|plot| plot.entity);
     let display = dashboard.data.lock();
     let version = PlotVersion {
-        theme: theme.as_deref().copied().unwrap_or_default(),
+        theme: *theme,
         revision: display.revisions.observation,
         period: dashboard.period,
         selection: dashboard.series,
@@ -819,15 +795,6 @@ fn inspection_text(display: &Display) -> String {
                 .unwrap_or_else(|| "Select a population account or firm to inspect its accounts, property and production.".into())
 }
 
-fn exact_value(value: f64, format: ValueFormat) -> String {
-    match (format, value) {
-        (_, value) if !value.is_finite() => "unavailable".into(),
-        (ValueFormat::Money, _) => format!("{value:.0}"),
-        (_, value) if value.fract().abs() < 0.000_001 => format!("{value:.0}"),
-        _ => format!("{value:.3}"),
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ReadoutVersion {
     revision: Revision,
@@ -975,18 +942,14 @@ fn tooltip_content(tooltip: &mut ChildSpawnerCommands, observation: LineObservat
         LineRun::Reference => " · Reference",
     };
     tooltip.spawn(ui::text(
-        format!("Day {} · {}{run}", observation.day, spec.unit),
+        format!("Day {} · {}{run}", observation.day, spec.unit.label()),
         11.0,
         Tone::Muted,
     ));
     tooltip.spawn(ui::row(6.0)).with_children(|row| {
         ui::swatch(row, Tone::Series(chart, line.series));
         row.spawn(ui::text(name, 12.0, Tone::Text));
-        row.spawn(ui::text(
-            exact_value(observation.value, ValueFormat::Quantity),
-            12.0,
-            Tone::Text,
-        ));
+        row.spawn(ui::text(exact_value(observation.value), 12.0, Tone::Text));
     });
 }
 
@@ -1014,27 +977,22 @@ fn readout_text(display: &Display, version: ReadoutVersion) -> String {
                     .map(|reference| series.value(reference))
                     .filter(|prior| prior.is_finite() && value.is_finite())
                     .map_or_else(String::new, |prior| {
-                        let change = exact_value(value - prior, spec.format);
+                        let change = spec.unit.exact(value - prior);
                         let sign = if value > prior { "+" } else { "" };
-                        format!(
-                            " · reference {} · Δ {sign}{change}",
-                            exact_value(prior, spec.format)
-                        )
+                        format!(" · reference {} · Δ {sign}{change}", spec.unit.exact(prior))
                     });
                 let people = series.occupation().map_or_else(String::new, |occupation| {
                     format!(" ({} people)", snapshot.population.occupations[occupation])
                 });
-                format!(
-                    "{}  {}{people}{comparison}",
-                    series,
-                    exact_value(value, spec.format)
-                )
+                format!("{}  {}{people}{comparison}", series, spec.unit.exact(value))
             })
             .collect::<Vec<_>>()
             .join("\n");
         format!(
             "{} · Day {} · {}\n\n{rows}",
-            snapshot.weather.date, snapshot.day, spec.unit
+            snapshot.weather.date,
+            snapshot.day,
+            spec.unit.label()
         )
     }
 }

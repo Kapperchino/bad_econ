@@ -1,13 +1,13 @@
 use super::{
     clearing::{Side, Sorted},
-    extreme::{Extreme, Reaching},
+    extreme::Extreme,
     segments::{SegmentBuffers, Segments},
 };
 use crate::{
     fault::{ArithmeticOverflow, ArithmeticUnderflow, FaultId, FaultKinds, Faults, FaultsLaunch},
     stream::{Counts, FieldSpan, StreamStore},
     system,
-    table::{ColumnId, ColumnSpan, amount_at, set_amount_at},
+    table::{ColumnId, ColumnSpan, amount_at, cell_word, set_amount_at},
     world::TableStore,
 };
 use bad_econ_compute::{
@@ -63,9 +63,8 @@ fn scatter_amounts(input: Config<ScatterInput>, members: Members) {
     let row = members.item;
     if row < count && input.segments.tail(row) {
         let total = input.segments.through(row);
-        let cell = input.base
-            + comptime!(input.column.start) * input.stride
-            + input.segments.target(row) * comptime!(input.column.words);
+        let target = input.segments.target(row);
+        let cell = cell_word(input.column, input.base, input.stride, target, 0u32);
         let held = amount_at(&input.table, cell, comptime!(input.column));
         let posted = match comptime!(input.entry) {
             Entry::Credit => {
@@ -107,21 +106,8 @@ impl Scatter {
         match self.posting {
             Posting::Credit => self.settle(device, posted, Entry::Credit),
             Posting::Debit => self.settle(device, posted, Entry::Debit),
-            Posting::Lowest => self.reaching(posted).run(device, Extreme::Lowest),
-            Posting::Highest => self.reaching(posted).run(device, Extreme::Highest),
-        }
-    }
-
-    fn reaching<'a>(&self, posted: &Posted<'a>) -> Reaching<'a> {
-        Reaching {
-            counts: posted.counts,
-            table: posted.table,
-            stream: posted.stream,
-            faults: posted.faults,
-            kinds: posted.kinds,
-            target: self.target,
-            value: self.value,
-            column: posted.table.layout.span(self.column),
+            Posting::Lowest => Extreme::Lowest.post(device, self, posted),
+            Posting::Highest => Extreme::Highest.post(device, self, posted),
         }
     }
 

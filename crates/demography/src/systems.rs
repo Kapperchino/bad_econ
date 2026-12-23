@@ -5,7 +5,7 @@ use bad_econ_core::{
     list::{List, Listed, Listing},
     lookup::Lookup,
     record, system,
-    system::{Clock, Res},
+    system::Res,
     table::{Reading, Ref},
     tally::{Fill, Sheet},
 };
@@ -17,94 +17,29 @@ use bad_econ_world::{
 use cubecl::prelude::*;
 
 #[system(over = Actor)]
-pub(super) fn observe_households(
-    row: ActorRow,
-    config: EconomyConfig,
-    actors: Actors,
-    residents: Residents,
-    residences: Residences,
-    policy: PolicyTables,
-    clock: Clock,
-) {
-    HouseholdDay::new(
-        &config,
-        &actors,
-        row,
-        residents,
-        residences,
-        &policy,
-        clock.day(),
-    )
-    .observe(comptime!(policy.population.model));
+pub(super) fn observe_households(row: ActorRow, homes: Homes) {
+    HouseholdDay::new(&homes, row).observe();
 }
 
 #[system(over = Actor)]
-pub(super) fn plan_household_diets(
-    row: ActorRow,
-    config: EconomyConfig,
-    actors: Actors,
-    residents: Residents,
-    residences: Residences,
-    policy: PolicyTables,
-    clock: Clock,
-) {
-    HouseholdDay::new(
-        &config,
-        &actors,
-        row,
-        residents,
-        residences,
-        &policy,
-        clock.day(),
-    )
-    .plan_diet(comptime!(policy.population.model));
+pub(super) fn plan_household_diets(row: ActorRow, homes: Homes) {
+    HouseholdDay::new(&homes, row).plan_diet();
 }
 
 #[system(over = Actor)]
-pub(super) fn assess_food_requirements(
-    row: ActorRow,
-    config: EconomyConfig,
-    actors: Actors,
-    residents: Residents,
-    residences: Residences,
-    policy: PolicyTables,
-    clock: Clock,
-) {
-    HouseholdDay::new(
-        &config,
-        &actors,
-        row,
-        residents,
-        residences,
-        &policy,
-        clock.day(),
-    )
-    .require_food(comptime!(policy.population.model));
+pub(super) fn assess_food_requirements(row: ActorRow, homes: Homes) {
+    HouseholdDay::new(&homes, row).require_food();
 }
 
 #[system(over = Actor)]
 pub(super) fn age_residents(
     row: ActorRow,
-    config: EconomyConfig,
+    homes: Homes,
     profiles: Profiles<Reading>,
-    actors: Actors,
     mut control: Control,
-    residents: Residents,
-    residences: Residences,
-    policy: PolicyTables,
     samples: Res<Lookup<Fates>>,
-    clock: Clock,
 ) {
-    HouseholdDay::new(
-        &config,
-        &actors,
-        row,
-        residents,
-        residences,
-        &policy,
-        clock.day(),
-    )
-    .age_people(&mut control.words, &profiles, samples.get());
+    HouseholdDay::new(&homes, row).age_people(&mut control.words, &profiles, samples.get());
 }
 
 #[system(over = Actor)]

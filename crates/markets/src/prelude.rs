@@ -1,4 +1,3 @@
-pub use crate::accounting::observation;
 pub use crate::households::{consumption, employment};
 pub use crate::market::{eligibility, feedback, pricing, search};
 pub use bad_econ_agents::prelude::*;

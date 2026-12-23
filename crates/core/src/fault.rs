@@ -65,12 +65,7 @@ impl FaultKinds {
         .collect::<Vec<_>>();
         kinds.sort_unstable();
         kinds.dedup();
-        Self {
-            kinds: kinds.into(),
-            aliases: Arc::default(),
-            base: 0,
-            unlisted: Unlisted::Refused,
-        }
+        Self::mapped(0, kinds)
     }
 
     pub fn mapped(base: usize, kinds: impl IntoIterator<Item = FaultId>) -> Self {

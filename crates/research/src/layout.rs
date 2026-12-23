@@ -9,19 +9,6 @@ use bad_econ_domain::{
 };
 use bytemuck::{Pod, Zeroable};
 
-macro_rules! state_layout {
-    ($rows:ident, $record:ident { $($field:ident : $ty:ty => $constant:ident),+ $(,)? }) => {
-        row_layout!($rows, $record { $($field: $ty => $constant),+ });
-        impl $record {
-            pub fn read(words: &[u32], row: SnapshotRow) -> anyhow::Result<Self> {
-                Ok(Self {
-                    $($field: row.field(words, Self::$constant)?),+
-                })
-            }
-        }
-    };
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct ResearchTables {
@@ -172,7 +159,7 @@ row_layout!(StrikeLayoutRows, StrikeLayout {
     risk: u32 => RISK,
 });
 
-state_layout!(LabStateRows, LabState {
+row_layout!(LabStateRows, LabState {
     discovered: u32 => DISCOVERED,
     mastered: u32 => MASTERED,
     permitted: u32 => PERMITTED,
@@ -180,7 +167,7 @@ state_layout!(LabStateRows, LabState {
     consumed: [TickLayout; Good::COUNT] => CONSUMED,
 });
 
-state_layout!(ProjectStateRows, ProjectState {
+row_layout!(ProjectStateRows, ProjectState {
     attempts: TickLayout => ATTEMPTS,
     discoveries: TickLayout => DISCOVERIES,
     exposure: u32 => EXPOSURE,
@@ -188,7 +175,7 @@ state_layout!(ProjectStateRows, ProjectState {
     probability: u32 => PROBABILITY,
 });
 
-state_layout!(MachineStateRows, MachineState {
+row_layout!(MachineStateRows, MachineState {
     remaining: TickLayout => REMAINING,
     condition: u32 => CONDITION,
     produced_before: TickLayout => PRODUCED_BEFORE,
@@ -196,55 +183,17 @@ state_layout!(MachineStateRows, MachineState {
     maintenance_restoration: u32 => MAINTENANCE_RESTORATION,
 });
 
-state_layout!(StockStateRows, StockState {
+row_layout!(StockStateRows, StockState {
     stock: u32 => STOCK,
     produced_before: TickLayout => PRODUCED_BEFORE,
     extracted: TickLayout => EXTRACTED,
 });
 
-state_layout!(StrikeStateRows, StrikeState {
+row_layout!(StrikeStateRows, StrikeState {
     score: u32 => SCORE,
     probability: u32 => PROBABILITY,
     participation: u32 => PARTICIPATION,
 });
-
-#[derive(Clone, Copy, Debug)]
-pub struct SnapshotTable {
-    offset: usize,
-    count: usize,
-}
-
-impl SnapshotTable {
-    pub fn new(offset: usize, count: usize) -> Self {
-        Self { offset, count }
-    }
-
-    pub fn end<T>(self) -> usize {
-        self.offset + self.count * size_of::<T>() / size_of::<u32>()
-    }
-
-    pub fn row(self, index: usize) -> Option<SnapshotRow> {
-        (index < self.count).then_some(SnapshotRow { table: self, index })
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct SnapshotRow {
-    table: SnapshotTable,
-    index: usize,
-}
-
-impl SnapshotRow {
-    fn field<T: Pod>(self, words: &[u32], column: usize) -> anyhow::Result<T> {
-        use anyhow::Context;
-        let width = size_of::<T>() / size_of::<u32>();
-        let start = self.table.offset + column * self.table.count + self.index * width;
-        let value = words
-            .get(start..start + width)
-            .context("incomplete research observation")?;
-        Ok(bytemuck::pod_read_unaligned(bytemuck::cast_slice(value)))
-    }
-}
 
 row_layout!(MethodLayoutRows, MethodLayout {
     identity: u32 => IDENTITY,

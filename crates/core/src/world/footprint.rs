@@ -136,15 +136,6 @@ pub struct Footprint<R: 'static> {
 
 #[cube]
 impl<R: Region> Footprint<R> {
-    #[allow(dead_code)]
-    fn over(input: &FootprintInput, seating: &ComptimeOption<SeatingInput>) -> Footprint<R> {
-        Footprint::<R> {
-            input: input.clone(),
-            seating: seating.clone(),
-            region: comptime!(PhantomData),
-        }
-    }
-
     pub fn mark<C: ColumnMarker>(&mut self, row: u32, key: u32, holds: bool) {
         if comptime!(self.input.following == Following::Blocks) && holds {
             let span = comptime!(self.input.layout.span(C::ID));
@@ -199,6 +190,10 @@ impl<R: Region> SystemParam for Footprint<R> {
             }
             None => ComptimeOptionExpand::None,
         };
-        Footprint::<R>::__expand_over(unit.scope, &input, &seating)
+        FootprintExpand {
+            input: input.clone(),
+            seating,
+            region: PhantomData,
+        }
     }
 }

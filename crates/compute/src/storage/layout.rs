@@ -8,12 +8,8 @@ pub const TICK_BITS: u32 = u64::BITS;
 pub const WORD_TOP_BIT: u32 = WORD_BITS - 1;
 pub const LOW_WORD: usize = TickLayout::LOW;
 pub const HIGH_WORD: usize = TickLayout::HIGH;
-pub const MIN_BUFFER_WORDS: usize = 4;
 pub const NO_ACTOR: u32 = u32::MAX;
 
-pub fn encode(values: &[u64]) -> Vec<TickLayout> {
-    values.iter().copied().map(TickLayout::from).collect()
-}
 pub fn decode(words: &[u32]) -> Vec<u64> {
     bytemuck::cast_slice::<u32, TickLayout>(words)
         .iter()

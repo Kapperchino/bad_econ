@@ -1,7 +1,8 @@
 use crate::{
+    overall::{Level, ROWS_EACH, Source},
     system,
     system::{StandIn, StandIns, SystemParam, Unit},
-    table::{ColumnId, ColumnLoad, ColumnMarker, ColumnSpan},
+    table::{ColumnId, ColumnLoad, ColumnMarker},
     world::TableStore,
 };
 use bad_econ_compute::{
@@ -13,8 +14,6 @@ use bad_econ_compute::{
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::marker::PhantomData;
-
-const ROWS_EACH: u32 = 16;
 
 pub trait States: State {
     const COUNT: u32;
@@ -50,12 +49,6 @@ pub fn state_vacant(code: i32) -> bool {
     code == 0
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Source {
-    Column(ColumnSpan),
-    Counts,
-}
-
 #[derive(CubeType, CubeLaunch)]
 struct CountInput {
     source: Words,
@@ -88,7 +81,7 @@ fn count_states(input: Config<CountInput>, members: Members) {
                         .get(input.base + comptime!(span.start) * input.stride + item);
                     counts[min(state, states - 1) as usize] += 1;
                 }
-                Source::Counts =>
+                Source::Reduced =>
                 {
                     #[unroll]
                     for state in 0..states {
@@ -108,49 +101,32 @@ fn count_states(input: Config<CountInput>, members: Members) {
     }
 }
 
-struct Level {
-    words: CubeTensor,
-    count: usize,
-}
-
 pub struct CensusStore {
     counts: CubeTensor,
 }
 
 impl CensusStore {
     pub fn build(device: &Device, table: &TableStore, column: ColumnId, states: u32) -> Self {
-        let width = device.workgroup() as usize;
-        let each = width * ROWS_EACH as usize;
-        let counted = |source: &CubeTensor, count: usize, from: Source| {
-            let groups = count.div_ceil(each).max(1);
+        let width = device.workgroup();
+        let counts = Level::reduced(device, table, column, |level, groups| {
             let target = device.empty(groups * states as usize);
             dispatch(
                 device,
                 count_states,
-                Tiling::whole(groups * width, width as u32),
+                Tiling::whole(groups * width as usize, width),
                 CountInputLaunch {
-                    source: source.buffer_arg(),
+                    source: level.words.buffer_arg(),
                     target: target.buffer_arg(),
                     base: table.base as u32,
                     stride: table.stride as u32,
-                    count: count as u32,
+                    count: level.count as u32,
                     states,
-                    from,
+                    from: level.from,
                 },
             );
-            Level {
-                words: target,
-                count: groups,
-            }
-        };
-        let span = table.layout.span(column);
-        let first = counted(&table.buffer, table.rows, Source::Column(span));
-        let levels = std::iter::successors(Some(first), |level| {
-            (level.count > 1).then(|| counted(&level.words, level.count, Source::Counts))
+            target
         });
-        Self {
-            counts: levels.last().expect("a column has a first level").words,
-        }
+        Self { counts }
     }
 
     pub fn argument(&self, survey: Survey) -> BoundArgument {

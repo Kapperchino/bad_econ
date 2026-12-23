@@ -45,6 +45,7 @@ pub use column::{Amount, Column, ColumnLoad, Measure};
 pub use flags::{Flags, FlagsExpand};
 pub use key::{At, AtExpand, Extents, Key};
 pub use lattice::{Lattice, LatticeExpand, LatticeShape, Reaching, Surrounding};
+pub(crate) use layout::span_word;
 pub use layout::{ColumnSpan, TableLayout, Unlisted, Width, amount_at, cell_word, set_amount_at};
 pub use mirror::Mirror;
 pub use part::{SeatingInput, SeatingInputExpand, SeatingInputLaunch, SeatsExhausted};

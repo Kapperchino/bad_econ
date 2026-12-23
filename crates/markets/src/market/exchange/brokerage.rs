@@ -34,7 +34,7 @@ use bad_econ_world::{
     host::Control,
     tables::{
         Actor, ActorRow, Actors, Broker, BrokerRow, Brokerage, Brokers, Contacts, FirmView, Firms,
-        InputCosts, Inputs, Nation, Portfolio, Portfolios, contact, ground, profile,
+        InputCosts, Inputs, Nation, Portfolio, Portfolios,
     },
     towns::HomeTowns,
     world::World,
@@ -100,7 +100,10 @@ impl<'a> Booth<'a> {
     fn brokered(&self) -> bool {
         let config = self.world.config();
         config.commercial_networks == CommercialNetworks::Enabled
-            && brokered(self.parameters.market)
+            && matches!(
+                self.parameters.market,
+                MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
+            )
             && config.brokers() > 0
     }
 
@@ -193,17 +196,6 @@ impl<'a> IntroductionStand<'a> {
 }
 
 #[system(over = Listed<Deals>)]
-#[access(reads(
-    Contact::key,
-    Contact::last_trade,
-    Contact::peer,
-    Contact::volume,
-    Contact::weight,
-    Ground::town,
-    Profile::kind,
-    Profile::x,
-    Profile::y
-))]
 fn find_strangers(
     id: RowId,
     config: EconomyConfig,
@@ -226,7 +218,7 @@ fn find_strangers(
         !buyer_profile.kind().is_household() && !seller_profile.kind().is_household();
     if between_firms
         && home != away
-        && !knows_supplier::<find_strangers>(&config, &contacts, buyer, seller, &terms.value)
+        && !knows_supplier(&config, &contacts, buyer, seller, &terms.value)
     {
         strangers.list(Want {
             owner: id.row,
@@ -562,10 +554,7 @@ fn post_desks(
     )));
     portfolio.add_settled_orders(settled);
     portfolio.add_repeat_orders(repeat);
-    let traded = plus(
-        portfolio.turnover(),
-        ticks(turnover as u32, (turnover >> 32) as u32),
-    );
+    let traded = plus(portfolio.turnover(), narrowed(turnover));
     let units = plus(portfolio.requested_units(), ticks(requested_units, 0));
     let orders = plus(portfolio.requested_orders(), ticks(requested_orders, 0));
     let fees = plus(portfolio.expected_fees(), times32(requested_units, fee));

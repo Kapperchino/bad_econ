@@ -1,16 +1,11 @@
-pub mod clearing;
-pub mod context;
 mod joint;
 mod markets;
 pub mod provision;
 
-pub use crate::{flags, parameters::EconomyParameters, policy::MATCHING_ROUNDS, subsystem::Trace};
-pub use bad_econ_domain::{ActorRows, Good, Market, Phase, StoreNetwork, food::FoodIncome};
+use crate::policy::MATCHING_ROUNDS;
+use bad_econ_domain::{Market, Phase};
 
-pub(crate) use clearing::MarketClearing;
-pub(crate) use context::MarketContext;
-pub use markets::{Markets, MarketsRef};
-pub use provision::ProvisionMarket;
+pub use markets::Markets;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Provisioning {
@@ -19,16 +14,12 @@ pub enum Provisioning {
     Choice,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MatchingRound(usize);
+#[derive(Clone, Copy)]
+struct MatchingRound(usize);
 
 impl MatchingRound {
-    pub const FIRST: Self = Self(0);
-    pub(crate) const LAST: Self = Self(MATCHING_ROUNDS - 1);
-
-    pub const fn new(index: usize) -> Self {
-        Self(index)
-    }
+    const FIRST: Self = Self(0);
+    const LAST: Self = Self(MATCHING_ROUNDS - 1);
 
     const fn index(self) -> usize {
         self.0
@@ -44,15 +35,15 @@ impl MatchingRound {
 }
 
 #[derive(Clone, Copy)]
-pub struct MarketTurn {
-    pub market: Market,
-    pub phase: Phase,
-    pub round: MatchingRound,
-    pub provisioning: Provisioning,
+struct MarketTurn {
+    market: Market,
+    phase: Phase,
+    round: MatchingRound,
+    provisioning: Provisioning,
 }
 
 impl MarketTurn {
-    pub fn standard(market: Market, phase: Phase, round: MatchingRound) -> Self {
+    fn standard(market: Market, phase: Phase, round: MatchingRound) -> Self {
         Self {
             market,
             phase,

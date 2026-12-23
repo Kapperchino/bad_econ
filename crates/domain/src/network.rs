@@ -17,32 +17,17 @@ const HUB_LAG_DAYS: u32 = 30;
 const MARGIN_BINS: usize = 5;
 
 pub trait ColumnReader {
-    fn column(&mut self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>>;
+    fn column(&self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>>;
+    fn portfolios(&self) -> Result<Vec<u32>>;
 }
 
-pub trait PortfolioReader {
-    fn portfolios(&mut self) -> Result<Vec<u32>>;
-}
-
-pub struct StateColumns<'a> {
-    state: &'a State,
-}
-
-impl<'a> StateColumns<'a> {
-    pub fn new(state: &'a State) -> Self {
-        Self { state }
+impl ColumnReader for State {
+    fn column(&self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {
+        Ok(rows.map(|row| self.get(column, row)).collect())
     }
-}
 
-impl ColumnReader for StateColumns<'_> {
-    fn column(&mut self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {
-        Ok(rows.map(|row| self.state.get(column, row)).collect())
-    }
-}
-
-impl PortfolioReader for StateColumns<'_> {
-    fn portfolios(&mut self) -> Result<Vec<u32>> {
-        Ok(self.state.commercial_history.clone())
+    fn portfolios(&self) -> Result<Vec<u32>> {
+        Ok(self.commercial_history.clone())
     }
 }
 
@@ -186,7 +171,7 @@ struct ShelfColumns {
 
 impl Observation {
     pub fn read(
-        reader: &mut (impl ColumnReader + PortfolioReader),
+        reader: &impl ColumnReader,
         actors: &ActorRows,
         layout: StateLayout,
         geometry: Geometry,
@@ -245,17 +230,17 @@ impl Observation {
 
 impl FirmColumns {
     fn read(
-        reader: &mut impl ColumnReader,
+        reader: &impl ColumnReader,
         rows: Range<usize>,
         retail: impl Fn(RetailAccount, Good) -> ColumnIndex,
     ) -> Result<Self> {
-        let mut field = |field: Field| reader.column(field.into(), rows.clone());
+        let field = |field: Field| reader.column(field.into(), rows.clone());
         let model = field(Field::EnterpriseModel)?;
         let state = field(Field::EnterpriseStatus)?;
         let price = field(Field::Price)?;
         let replacement = field(Field::ReplacementCost)?;
         let shelves = PerGood::try_from_fn(|good| {
-            let mut account =
+            let account =
                 |account: RetailAccount| reader.column(retail(account, good), rows.clone());
             anyhow::Ok(ShelfColumns {
                 quote: account(RetailAccount::Quote)?,

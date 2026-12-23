@@ -9,14 +9,18 @@ pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
     use crate::economy_tests::news::revise;
-    use crate::registry::request::{HouseholdSplit, Request, RequestKind, RequestWord};
+    use crate::registry::{
+        commit::commit_enterprises,
+        request::{HouseholdSplit, Request, RequestKind, RequestWord},
+        tests::observed,
+    };
     use anyhow::{Context, Result};
     use bad_econ_compute::Device;
     use bad_econ_compute::testing::device;
     use bad_econ_core::world::Version;
     use bad_econ_domain::{
         Experiment, FirmSeed, HouseholdLiquidity, HouseholdSeed, PerGood, Population, Position,
-        Scenario, ScenarioConfig, State, Technique,
+        Scenario, ScenarioConfig, State, Technique, company::Company,
     };
     use bad_econ_domain::{Identity, Row};
     use bad_econ_world::tables::LocalMarket;
@@ -39,6 +43,72 @@ pub(crate) mod tests {
         config.household_liquidity = HouseholdLiquidity::Uniform;
         config.household_cash = 1_000_000;
         Scenario::new(config)
+    }
+
+    fn set_fields<const FIELDS: usize>(
+        state: &mut State,
+        row: usize,
+        values: [(Field, u64); FIELDS],
+    ) {
+        values
+            .into_iter()
+            .for_each(|(field, value)| state.set(field, row, value));
+    }
+
+    fn migration_state(scenario: &Scenario) -> Result<State> {
+        let mut state = scenario.initial()?;
+        for owner in 0..scenario.config().households as usize {
+            set_fields(
+                &mut state,
+                owner,
+                [
+                    (Field::Employer, 0),
+                    (Field::Employed, 0),
+                    (Field::LivingMembers, 1),
+                    (Field::LandPlots, 0),
+                    (Field::HouseholdBudget, 480),
+                    (Field::Hours, 20),
+                    (Field::IncomeForecast, 4_800_000),
+                    (Field::FoodPrice, 100),
+                    (Field::NutritionNeed, 1),
+                    (Field::HeatingNeed, 2),
+                    (Field::MoveDue, 0),
+                    (Field::MoveTarget, 0),
+                    (Field::Shortage, 0),
+                    (Field::EquityInvested, 1),
+                ],
+            );
+        }
+        for firm in state.actors.firm_indices().collect::<Vec<_>>() {
+            set_fields(
+                &mut state,
+                firm,
+                [
+                    (Field::EnterpriseStatus, EnterpriseState::Operating as u64),
+                    (Field::Cash, 1_000_000),
+                    (Field::Wage, 10),
+                    (Field::LaborMinutes, 480),
+                    (Field::Slots, 100),
+                    (Field::Price, 1),
+                    (Field::RetailOpen, 1_000_000),
+                    (Field::Bread, 1_000_000),
+                    (Field::Coal, 1_000_000),
+                    (Field::Wood, 1_000_000),
+                ],
+            );
+            for good in [Good::Coal, Good::Wood] {
+                let field =
+                    scenario.fields() - bad_econ_domain::RetailAccount::FIELDS + good as usize - 1;
+                state.values.set(field * scenario.actors() + firm, 1);
+            }
+        }
+        Ok(state)
+    }
+
+    fn move_targets(simulation: &Simulation, households: usize) -> Result<Vec<u64>> {
+        let values = simulation.world.ledger(Version::Live)?;
+        let start = Field::MoveTarget as usize * simulation.world.metadata.actors.len();
+        Ok(values.read(start..start + households))
     }
 
     fn entry_scenario() -> anyhow::Result<Scenario> {
@@ -118,7 +188,7 @@ pub(crate) mod tests {
                 Supplies::MissingHeat,
             ] {
                 let mut actual = Simulation::new(scenario.clone(), device.clone())?;
-                let mut initial = scenario.initial()?;
+                let mut initial = migration_state(&scenario)?;
                 let firms = initial.actors.firm_indices().collect::<Vec<_>>();
                 let urban = firms
                     .iter()
@@ -136,75 +206,37 @@ pub(crate) mod tests {
                         .expect("urban employer");
                     let rural = owner >= 64;
                     let employed = !(128..192).contains(&owner);
-                    initial.set(
-                        Field::Employer,
+                    set_fields(
+                        &mut initial,
                         owner,
-                        if employed { employer as u64 + 1 } else { 0 },
+                        [
+                            (
+                                Field::Employer,
+                                if employed { employer as u64 + 1 } else { 0 },
+                            ),
+                            (Field::Employed, u64::from(employed)),
+                            (Field::LandPlots, u64::from(rural)),
+                            (
+                                Field::Hours,
+                                if (64..100).contains(&owner) { 480 } else { 20 },
+                            ),
+                            (Field::FoodPrice, if owner >= 192 { 9_000 } else { 100 }),
+                        ],
                     );
-                    initial.set(Field::Employed, owner, u64::from(employed));
-                    initial.set(Field::LivingMembers, owner, 1);
-                    initial.set(Field::LandPlots, owner, u64::from(rural));
-                    initial.set(Field::HouseholdBudget, owner, 480);
-                    initial.set(
-                        Field::Hours,
-                        owner,
-                        if (64..100).contains(&owner) { 480 } else { 20 },
-                    );
-                    initial.set(Field::IncomeForecast, owner, 4_800_000);
-                    initial.set(
-                        Field::FoodPrice,
-                        owner,
-                        if owner >= 192 { 9_000 } else { 100 },
-                    );
-                    initial.set(Field::NutritionNeed, owner, 1);
-                    initial.set(Field::HeatingNeed, owner, 2);
-                    initial.set(Field::MoveDue, owner, 0);
-                    initial.set(Field::MoveTarget, owner, 0);
-                    initial.set(Field::Shortage, owner, 0);
-                    initial.set(Field::EquityInvested, owner, 1);
                 }
+                let missing: &[Field] = match supplies {
+                    Supplies::Available => &[],
+                    Supplies::MissingFood => &[Field::Bread],
+                    Supplies::MissingHeat => &[Field::Coal, Field::Wood],
+                };
                 for firm in firms {
-                    initial.set(
-                        Field::EnterpriseStatus,
-                        firm,
-                        EnterpriseState::Operating as u64,
-                    );
-                    initial.set(Field::Cash, firm, 1_000_000);
-                    initial.set(Field::Wage, firm, 10);
-                    initial.set(Field::LaborMinutes, firm, 480);
-                    initial.set(Field::Slots, firm, 100);
-                    initial.set(Field::Price, firm, 1);
-                    initial.set(Field::RetailOpen, firm, 1_000_000);
-                    for good in [Good::Coal, Good::Wood] {
-                        let field = scenario.fields() - bad_econ_domain::RetailAccount::FIELDS
-                            + good as usize
-                            - 1;
-                        initial.values.set(field * scenario.actors() + firm, 1);
-                    }
-                    initial.set(
-                        Field::Bread,
-                        firm,
-                        match supplies {
-                            Supplies::MissingFood => 0,
-                            _ => 1_000_000,
-                        },
-                    );
-                    for field in [Field::Coal, Field::Wood] {
-                        initial.set(
-                            field,
-                            firm,
-                            match supplies {
-                                Supplies::MissingHeat => 0,
-                                _ => 1_000_000,
-                            },
-                        );
+                    for &field in missing {
+                        initial.set(field, firm, 0);
                     }
                 }
                 actual.world.write_state(&initial.values);
                 propose(&mut actual, &device, day)?;
-                let values = actual.world.ledger(Version::Live)?;
-                let start = Field::MoveTarget as usize * actual.world.metadata.actors.len();
-                let targets = values.read(start..start + scenario.config().households as usize);
+                let targets = move_targets(&actual, scenario.config().households as usize)?;
                 assert!(targets[100..].iter().all(|&target| target == 0));
                 let farm_moves = (64..100)
                     .filter(|&owner| targets[owner] > 0)
@@ -239,11 +271,10 @@ pub(crate) mod tests {
         let scenario = migration_scenario()?;
         let households = scenario.config().households as usize;
         let landlord = households - 1;
-        let mut initial = scenario.initial()?;
-        let firms = initial.actors.firm_indices().collect::<Vec<_>>();
-        let urban = firms
-            .iter()
-            .copied()
+        let mut initial = migration_state(&scenario)?;
+        let urban = initial
+            .actors
+            .firm_indices()
             .filter(|&firm| {
                 !matches!(
                     initial.actors.kind(firm).good(),
@@ -261,44 +292,7 @@ pub(crate) mod tests {
         let top = *urban
             .first()
             .ok_or_else(|| anyhow::anyhow!("the industrial scenario has urban employers"))?;
-        for owner in 0..households {
-            initial.set(Field::Employer, owner, 0);
-            initial.set(Field::Employed, owner, 0);
-            initial.set(Field::LivingMembers, owner, 1);
-            initial.set(Field::LandPlots, owner, 0);
-            initial.set(Field::HouseholdBudget, owner, 480);
-            initial.set(Field::Hours, owner, 20);
-            initial.set(Field::IncomeForecast, owner, 4_800_000);
-            initial.set(Field::FoodPrice, owner, 100);
-            initial.set(Field::NutritionNeed, owner, 1);
-            initial.set(Field::HeatingNeed, owner, 2);
-            initial.set(Field::MoveDue, owner, 0);
-            initial.set(Field::MoveTarget, owner, 0);
-            initial.set(Field::Shortage, owner, 0);
-            initial.set(Field::EquityInvested, owner, 1);
-        }
         initial.set(Field::Price, landlord, 1_000_000);
-        for &firm in &firms {
-            initial.set(
-                Field::EnterpriseStatus,
-                firm,
-                EnterpriseState::Operating as u64,
-            );
-            initial.set(Field::Cash, firm, 1_000_000);
-            initial.set(Field::Wage, firm, 10);
-            initial.set(Field::LaborMinutes, firm, 480);
-            initial.set(Field::Slots, firm, 100);
-            initial.set(Field::Price, firm, 1);
-            initial.set(Field::RetailOpen, firm, 1_000_000);
-            for good in [Good::Coal, Good::Wood] {
-                let field =
-                    scenario.fields() - bad_econ_domain::RetailAccount::FIELDS + good as usize - 1;
-                initial.values.set(field * scenario.actors() + firm, 1);
-            }
-            for field in [Field::Bread, Field::Coal, Field::Wood] {
-                initial.set(field, firm, 1_000_000);
-            }
-        }
         initial.set(Field::Wage, top, 20);
         let targets = |rent: TopEmployerRent| -> anyhow::Result<Vec<u64>> {
             let mut state = initial.clone();
@@ -316,9 +310,7 @@ pub(crate) mod tests {
                 .configure(|config| config.household_rent = 1);
             simulation.world.write_state(&state.values);
             propose(&mut simulation, &device, 1)?;
-            let values = simulation.world.ledger(Version::Live)?;
-            let start = Field::MoveTarget as usize * simulation.world.metadata.actors.len();
-            Ok(values.read(start..start + landlord))
+            move_targets(&simulation, landlord)
         };
         let ordinary = targets(TopEmployerRent::Ordinary)?;
         let drawn = (0..landlord)
@@ -372,27 +364,24 @@ pub(crate) mod tests {
             assert!(pooled.len() >= 30, "only {} pooled rows", pooled.len());
             let adults = |row: usize| (row % 30 + 1) as u64;
             for &row in &pooled {
-                for (field, value) in [
-                    (Field::LivingMembers, adults(row)),
-                    (Field::YoungAdults, adults(row)),
-                    (Field::OlderAdults, 0),
-                    (Field::Cash, adults(row) * 10_000_000),
-                    (Field::InvestmentFirm, 0),
-                    (Field::InvestmentGood, 0),
-                    (Field::RentArrears, 0),
-                    (Field::SplitPerson, 0),
-                    (Field::CohortDelegate, 1),
-                    (Field::MoveDue, 1_000_000),
-                ] {
-                    initial.set(field, row, value);
-                }
+                set_fields(
+                    &mut initial,
+                    row,
+                    [
+                        (Field::LivingMembers, adults(row)),
+                        (Field::YoungAdults, adults(row)),
+                        (Field::OlderAdults, 0),
+                        (Field::Cash, adults(row) * 10_000_000),
+                        (Field::InvestmentFirm, 0),
+                        (Field::InvestmentGood, 0),
+                        (Field::RentArrears, 0),
+                        (Field::SplitPerson, 0),
+                        (Field::CohortDelegate, 1),
+                        (Field::MoveDue, 1_000_000),
+                    ],
+                );
             }
-            for firm in initial.actors.firm_indices().collect::<Vec<_>>() {
-                let good = initial
-                    .actors
-                    .kind(firm)
-                    .good()
-                    .ok_or_else(|| anyhow::anyhow!("expected a firm"))?;
+            for (firm, good) in firm_goods(&initial)? {
                 initial.set(
                     Field::EnterpriseStatus,
                     firm,
@@ -433,6 +422,37 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    fn founding_state(scenario: &Scenario) -> Result<State> {
+        let mut state = scenario.initial()?;
+        let members = u64::from(scenario.config().demography.initial_household_members);
+        for owner in 0..scenario.config().households as usize {
+            set_fields(
+                &mut state,
+                owner,
+                [
+                    (Field::LivingMembers, members),
+                    (Field::InvestmentFirm, 0),
+                    (Field::InvestmentGood, 1),
+                    (Field::Tools, 3),
+                ],
+            );
+        }
+        Ok(state)
+    }
+
+    fn firm_goods(state: &State) -> Result<Vec<(usize, Good)>> {
+        state
+            .actors
+            .firm_indices()
+            .map(|firm| {
+                Ok((
+                    firm,
+                    state.actors.kind(firm).good().context("expected a firm")?,
+                ))
+            })
+            .collect()
+    }
+
     #[test]
     fn founders_budget_construction_at_the_price_heard_in_town_or_the_opening_price_on_gpu()
     -> anyhow::Result<()> {
@@ -457,23 +477,8 @@ pub(crate) mod tests {
             (Builders::Unheard, Entry::Admitted),
         ] {
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-            let mut initial = scenario.initial()?;
-            for owner in 0..scenario.config().households as usize {
-                initial.set(
-                    Field::LivingMembers,
-                    owner,
-                    u64::from(scenario.config().demography.initial_household_members),
-                );
-                initial.set(Field::InvestmentFirm, owner, 0);
-                initial.set(Field::InvestmentGood, owner, 1);
-                initial.set(Field::Tools, owner, 3);
-            }
-            for firm in initial.actors.firm_indices().collect::<Vec<_>>() {
-                let good = initial
-                    .actors
-                    .kind(firm)
-                    .good()
-                    .ok_or_else(|| anyhow::anyhow!("expected a firm"))?;
+            let mut initial = founding_state(&scenario)?;
+            for (firm, good) in firm_goods(&initial)? {
                 let (status, price, unfilled) = match good {
                     Good::Bread => (
                         EnterpriseState::Operating,
@@ -527,15 +532,8 @@ pub(crate) mod tests {
             .map(|outlook| (day, outlook))
         }) {
             let mut actual = Simulation::new(scenario.clone(), device.clone())?;
-            let mut initial = scenario.initial()?;
+            let mut initial = founding_state(&scenario)?;
             for owner in 0..scenario.config().households as usize {
-                initial.set(
-                    Field::LivingMembers,
-                    owner,
-                    u64::from(scenario.config().demography.initial_household_members),
-                );
-                initial.set(Field::InvestmentFirm, owner, 0);
-                initial.set(Field::InvestmentGood, owner, 1);
                 initial.set(
                     Field::Tools,
                     owner,
@@ -546,12 +544,7 @@ pub(crate) mod tests {
                 );
                 initial.set(Field::Wood, owner, 10);
             }
-            for firm in initial.actors.firm_indices().collect::<Vec<_>>() {
-                let good = initial
-                    .actors
-                    .kind(firm)
-                    .good()
-                    .ok_or_else(|| anyhow::anyhow!("expected a firm"))?;
+            for (firm, good) in firm_goods(&initial)? {
                 initial.set(
                     Field::EnterpriseStatus,
                     firm,
@@ -676,11 +669,6 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    fn observed(simulation: &mut Simulation) -> Result<()> {
-        assert_eq!(simulation.observe()?, simulation.snapshot);
-        Ok(())
-    }
-
     fn acquisition_config(seed: u64) -> Result<ScenarioConfig> {
         let mut config = Scenario::baseline(4, seed, Experiment::Concentrated)?
             .config()
@@ -727,6 +715,13 @@ pub(crate) mod tests {
         Ok(config)
     }
 
+    fn paired_company() -> Company {
+        Company {
+            identity: Identity(6),
+            sites: vec![Identity(6), Identity(7)],
+        }
+    }
+
     fn monthly_review_state(scenario: &Scenario) -> Result<State> {
         let mut state = scenario.initial()?;
         state.day = 30;
@@ -738,10 +733,7 @@ pub(crate) mod tests {
 
     #[test]
     fn company_purchases_price_all_sites_and_respect_each_shareholder_on_gpu() -> Result<()> {
-        use bad_econ_domain::{
-            company::Company,
-            enterprise::{Ownership, OwnershipShare},
-        };
+        use bad_econ_domain::enterprise::{Ownership, OwnershipShare};
 
         let device = device(64)?;
         for (seed, opening, closing, reserve, sold) in [
@@ -753,10 +745,7 @@ pub(crate) mod tests {
         ] {
             let mut config = acquisition_config(seed)?;
             config.reserve = reserve;
-            config.companies = vec![Company {
-                identity: Identity(6),
-                sites: vec![Identity(6), Identity(7)],
-            }];
+            config.companies = vec![paired_company()];
             config.ownership = vec![Ownership {
                 firm: Identity(6),
                 shares: vec![
@@ -778,7 +767,7 @@ pub(crate) mod tests {
             state.set(Field::BusinessOpeningCash, 4, 60);
             state.set(Field::BusinessClosingCash, 4, 50);
             let mut sim = Simulation::from_state(scenario, state, device.clone())?;
-            sim.enterprises().commit_enterprises()?;
+            commit_enterprises(&mut sim)?;
             observed(&mut sim)?;
             let actual = sim.download()?;
             assert_eq!(
@@ -826,7 +815,7 @@ pub(crate) mod tests {
     #[test]
     fn company_purchases_prefer_familiar_lines_and_require_scale_to_diversify_on_gpu() -> Result<()>
     {
-        use bad_econ_domain::{company::Company, enterprise::Distributor};
+        use bad_econ_domain::enterprise::Distributor;
 
         #[derive(Clone, Copy, Debug)]
         enum Target {
@@ -890,10 +879,7 @@ pub(crate) mod tests {
                 }
                 Target::MixedCompany => {
                     population.firms[1].good = Good::Flour;
-                    config.companies.push(Company {
-                        identity: Identity(6),
-                        sites: vec![Identity(6), Identity(7)],
-                    });
+                    config.companies.push(paired_company());
                 }
                 Target::FamiliarAlternative => {
                     population.firms[1].good = Good::Flour;
@@ -902,7 +888,7 @@ pub(crate) mod tests {
             let scenario = Scenario::new(config)?;
             let initial = monthly_review_state(&scenario)?;
             let mut simulation = Simulation::from_state(scenario, initial, device.clone())?;
-            simulation.enterprises().commit_enterprises()?;
+            commit_enterprises(&mut simulation)?;
             observed(&mut simulation)?;
             let state = simulation.download()?;
             let bought = [6, 7]
@@ -923,8 +909,6 @@ pub(crate) mod tests {
 
     #[test]
     fn small_companies_bid_only_for_companies_in_their_lines_on_gpu() -> Result<()> {
-        use bad_econ_domain::company::Company;
-
         #[derive(Clone, Copy, Debug)]
         enum Case {
             Unfamiliar,
@@ -970,10 +954,7 @@ pub(crate) mod tests {
                     }];
                 }
                 Case::MixedTarget => {
-                    config.companies = vec![Company {
-                        identity: Identity(6),
-                        sites: vec![Identity(6), Identity(7)],
-                    }];
+                    config.companies = vec![paired_company()];
                 }
             }
             config.firms = population.firms.len() as u32;
@@ -996,7 +977,7 @@ pub(crate) mod tests {
 
     #[test]
     fn entrepreneurs_buy_whole_businesses_in_any_line_on_gpu() -> Result<()> {
-        use bad_econ_domain::{company::Company, enterprise::OwnershipShare};
+        use bad_econ_domain::enterprise::OwnershipShare;
 
         #[derive(Clone, Copy, Debug)]
         enum Funds {
@@ -1010,10 +991,7 @@ pub(crate) mod tests {
             config.entrepreneurship.interested_per_mille = bad_econ_domain::PerMille::WHOLE;
             config.household_production =
                 bad_econ_domain::enterprise::HouseholdProduction::industrial();
-            config.companies = vec![Company {
-                identity: Identity(6),
-                sites: vec![Identity(6), Identity(7)],
-            }];
+            config.companies = vec![paired_company()];
             let population = config
                 .population
                 .as_mut()
@@ -1047,7 +1025,7 @@ pub(crate) mod tests {
                 "{funds:?} request {:?}",
                 requests[3].decode()
             );
-            simulation.enterprises().commit_enterprises()?;
+            commit_enterprises(&mut simulation)?;
             observed(&mut simulation)?;
             let state = simulation.download()?;
             let bought = (4..7)

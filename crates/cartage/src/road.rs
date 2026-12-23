@@ -9,7 +9,7 @@ use bad_econ_world::configuration::{CART_FREIGHT_TABLE_START, WAGON_FREIGHT_TABL
 use bad_econ_world::service::{Service, ServiceBook, going_price, nominal_fare};
 use bad_econ_world::stock::each_good;
 use bad_econ_world::tables::{ActorView, FirmView};
-use bad_econ_world::transport::{OperatorDemand, Route};
+use bad_econ_world::transport::Route;
 use bad_econ_world::*;
 
 const GRAMS: u32 = GRAMS_PER_KILOGRAM;
@@ -257,20 +257,20 @@ pub fn feed_demand(
     profiles: &Profiles<Reading>,
     firm: &ActorView,
     good: u32,
-) -> OperatorDemand {
+) -> Ticks {
     let carter = good == good_word(Good::Fodder)
         && profiles
             .at(Ref::beside(firm.id()))
             .kind()
             .produces(Good::Railway);
-    OperatorDemand::running(times32(
+    times32(
         select(
             carter,
             carting_crews(firm) * comptime!(CART_FEED_PER_SHIFT),
             0u32,
         ),
         config.coverage,
-    ))
+    )
 }
 
 #[cube]

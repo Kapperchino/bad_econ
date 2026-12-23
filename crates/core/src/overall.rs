@@ -1,7 +1,7 @@
 use crate::{
     Ticks, system,
     system::{StandIn, StandIns, SystemParam, Unit},
-    table::{Column, ColumnId, ColumnMarker, ColumnSpan},
+    table::{Column, ColumnId, ColumnLoad, ColumnMarker, ColumnSpan},
     world::TableStore,
 };
 use bad_econ_compute::{
@@ -16,7 +16,7 @@ use bad_econ_compute::{
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
-const ROWS_EACH: u32 = 16;
+pub(crate) const ROWS_EACH: u32 = 16;
 const SUM: u32 = 0;
 const LEAST: u32 = 2;
 const MOST: u32 = 4;
@@ -29,48 +29,44 @@ pub enum Gauge {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Source {
+pub(crate) enum Source {
     Column(ColumnSpan),
-    Summaries,
+    Reduced,
 }
 
-#[cube]
-trait Gauged: Numeric {
-    fn cell(words: &Words, at: u32, #[comptime] width: u32) -> Self;
-    fn load(words: &Words, at: u32) -> Self;
-    fn save(words: &mut Words, at: u32, value: Self);
+pub(crate) struct Level {
+    pub words: CubeTensor,
+    pub count: usize,
+    pub from: Source,
 }
 
-#[cube]
-impl Gauged for u64 {
-    fn cell(words: &Words, at: u32, #[comptime] width: u32) -> u64 {
-        match comptime!(width) {
-            1 => u64::cast_from(words.get(at)),
-            _ => words.wide(at),
-        }
-    }
-
-    fn load(words: &Words, at: u32) -> u64 {
-        words.wide(at)
-    }
-
-    fn save(words: &mut Words, at: u32, value: u64) {
-        words.set_amount(at, narrowed(value));
-    }
-}
-
-#[cube]
-impl Gauged for f32 {
-    fn cell(words: &Words, at: u32, #[comptime] _width: u32) -> f32 {
-        f32::reinterpret(words.get(at))
-    }
-
-    fn load(words: &Words, at: u32) -> f32 {
-        f32::reinterpret(words.get(at))
-    }
-
-    fn save(words: &mut Words, at: u32, value: f32) {
-        words.set(at, u32::reinterpret(value));
+impl Level {
+    pub fn reduced(
+        device: &Device,
+        table: &TableStore,
+        column: ColumnId,
+        reduce: impl Fn(&Self, usize) -> CubeTensor,
+    ) -> CubeTensor {
+        let each = device.workgroup() as usize * ROWS_EACH as usize;
+        let above = |level: &Self| {
+            let groups = level.count.div_ceil(each).max(1);
+            Self {
+                words: reduce(level, groups),
+                count: groups,
+                from: Source::Reduced,
+            }
+        };
+        let rows = Self {
+            words: table.buffer.clone(),
+            count: table.rows,
+            from: Source::Column(table.layout.span(column)),
+        };
+        std::iter::successors(Some(above(&rows)), |level| {
+            (level.count > 1).then(|| above(level))
+        })
+        .last()
+        .expect("a column has a first level")
+        .words
     }
 }
 
@@ -89,28 +85,31 @@ struct SummaryInput {
 
 #[derive(CubeType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
-struct Summary<T: Gauged> {
+struct Summary<T: Numeric> {
     sum: T,
     least: T,
     most: T,
 }
 
 #[cube]
-impl<T: Gauged> Summary<T> {
+impl<T: Numeric + ColumnLoad> Summary<T> {
     fn of(input: &SummaryInput, item: u32) -> Summary<T> {
         match comptime!(input.from) {
             Source::Column(span) => {
                 let at = input.base
                     + comptime!(span.start) * input.stride
                     + item * comptime!(span.words);
-                let value = T::cell(&input.source, at, comptime!(span.words));
+                let value = match comptime!(span.words) {
+                    1 => T::load_narrow(&input.source, at),
+                    _ => T::load(&input.source, at),
+                };
                 Summary::<T> {
                     sum: value,
                     least: value,
                     most: value,
                 }
             }
-            Source::Summaries => {
+            Source::Reduced => {
                 let at = item * SUMMARY_WORDS;
                 Summary::<T> {
                     sum: T::load(&input.source, at + SUM),
@@ -123,7 +122,7 @@ impl<T: Gauged> Summary<T> {
 }
 
 #[cube]
-fn summarise<T: Gauged>(input: &SummaryInput, members: &Members) {
+fn summarise<T: Numeric + ColumnLoad>(input: &SummaryInput, members: &Members) {
     let mut target = input.target.clone();
     let mut sum = T::from_int(0);
     let mut least = T::max_value();
@@ -142,9 +141,9 @@ fn summarise<T: Gauged>(input: &SummaryInput, members: &Members) {
     let most = reduce::<T>(most, comptime!(Reduction::Maximum), members);
     if members.unit == 0 {
         let at = members.group * SUMMARY_WORDS;
-        T::save(&mut target, at + SUM, sum);
-        T::save(&mut target, at + LEAST, least);
-        T::save(&mut target, at + MOST, most);
+        T::store(&mut target, at + SUM, sum);
+        T::store(&mut target, at + LEAST, least);
+        T::store(&mut target, at + MOST, most);
     }
 }
 
@@ -157,11 +156,6 @@ fn summarise_rows(input: Config<SummaryInput>, members: Members) {
     }
 }
 
-struct Level {
-    words: CubeTensor,
-    count: usize,
-}
-
 pub struct OverallStore {
     summary: CubeTensor,
     rows: usize,
@@ -169,37 +163,27 @@ pub struct OverallStore {
 
 impl OverallStore {
     pub fn build(device: &Device, table: &TableStore, column: ColumnId, gauge: Gauge) -> Self {
-        let width = device.workgroup() as usize;
-        let each = width * ROWS_EACH as usize;
-        let reduced = |source: &CubeTensor, count: usize, from: Source| {
-            let groups = count.div_ceil(each).max(1);
+        let width = device.workgroup();
+        let summary = Level::reduced(device, table, column, |level, groups| {
             let target = device.empty(groups * SUMMARY_WORDS as usize);
             dispatch(
                 device,
                 summarise_rows,
-                Tiling::whole(groups * width, width as u32),
+                Tiling::whole(groups * width as usize, width),
                 SummaryInputLaunch {
-                    source: source.buffer_arg(),
+                    source: level.words.buffer_arg(),
                     target: target.buffer_arg(),
                     base: table.base as u32,
                     stride: table.stride as u32,
-                    count: count as u32,
+                    count: level.count as u32,
                     gauge,
-                    from,
+                    from: level.from,
                 },
             );
-            Level {
-                words: target,
-                count: groups,
-            }
-        };
-        let span = table.layout.span(column);
-        let first = reduced(&table.buffer, table.rows, Source::Column(span));
-        let levels = std::iter::successors(Some(first), |level| {
-            (level.count > 1).then(|| reduced(&level.words, level.count, Source::Summaries))
+            target
         });
         Self {
-            summary: levels.last().expect("a column has a first level").words,
+            summary,
             rows: table.rows,
         }
     }
@@ -223,23 +207,13 @@ pub struct OverallInput {
 }
 
 #[cube]
-fn whole_at(summary: &Words, #[comptime] part: u32) -> u64 {
-    summary.wide(comptime!(part))
+fn part_of<T: ColumnLoad>(summary: &Words, part: u32) -> T {
+    T::load(summary, part)
 }
 
 #[cube]
-fn decimal_at(summary: &Words, #[comptime] part: u32) -> f32 {
-    f32::reinterpret(summary.get(comptime!(part)))
-}
-
-#[cube]
-fn whole_mean(summary: &Words, rows: u32) -> f32 {
-    f32::cast_from(summary.wide(SUM)) / f32::cast_from(max(rows, 1))
-}
-
-#[cube]
-fn decimal_mean(summary: &Words, rows: u32) -> f32 {
-    f32::reinterpret(summary.get(SUM)) / f32::cast_from(max(rows, 1))
+fn mean_of<T: Numeric + ColumnLoad>(summary: &Words, rows: u32) -> f32 {
+    f32::cast_from(T::load(summary, SUM)) / f32::cast_from(max(rows, 1))
 }
 
 pub trait Measured: Column {
@@ -256,15 +230,15 @@ impl Measured for f32 {
     type Sum = f32;
 
     fn sum(scope: &Scope, summary: &WordsExpand) -> NativeExpand<f32> {
-        decimal_at::expand(scope, summary, SUM)
+        part_of::expand::<f32>(scope, summary, SUM.into())
     }
 
     fn part(scope: &Scope, summary: &WordsExpand, part: u32) -> NativeExpand<f32> {
-        decimal_at::expand(scope, summary, part)
+        part_of::expand::<f32>(scope, summary, part.into())
     }
 
     fn mean(scope: &Scope, summary: &WordsExpand, rows: NativeExpand<u32>) -> NativeExpand<f32> {
-        decimal_mean::expand(scope, summary, rows)
+        mean_of::expand::<f32>(scope, summary, rows)
     }
 }
 
@@ -276,11 +250,11 @@ macro_rules! measured_whole {
                 type Sum = u64;
 
                 fn sum(scope: &Scope, summary: &WordsExpand) -> NativeExpand<u64> {
-                    whole_at::expand(scope, summary, SUM)
+                    part_of::expand::<u64>(scope, summary, SUM.into())
                 }
 
                 fn part(scope: &Scope, summary: &WordsExpand, part: u32) -> Self::ExpandType {
-                    $read::expand(scope, whole_at::expand(scope, summary, part))
+                    $read::expand(scope, part_of::expand::<u64>(scope, summary, part.into()))
                 }
 
                 fn mean(
@@ -288,7 +262,7 @@ macro_rules! measured_whole {
                     summary: &WordsExpand,
                     rows: NativeExpand<u32>,
                 ) -> NativeExpand<f32> {
-                    whole_mean::expand(scope, summary, rows)
+                    mean_of::expand::<u64>(scope, summary, rows)
                 }
             }
         )+

@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
-    Chart, Dashboard, DashboardPage,
+    Dashboard, DashboardPage,
     presentation::PresentationPlugin,
+    theme::Theme,
     ui::{FirmMarker, MapMarkers},
 };
 use bad_econ_compute::testing as support;
@@ -53,6 +54,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     config.entrepreneurship.interested_per_mille = PerMille::ZERO;
     config.distribution_rate = PerMille::ZERO;
     config.household_production = enterprise::HouseholdProduction::industrial();
+    let technique = Technique::new(60, 1, 1)?;
     config.population = Some(Population {
         households: (1..=3)
             .map(|identity| HouseholdSeed {
@@ -72,12 +74,7 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
                 cash: 0,
                 inventories: PerGood::default(),
                 capacity: 1,
-                technique: Technique {
-                    labor_minutes: 60,
-                    input_ticks: bad_econ_domain::InputTicks::each(1),
-                    output_ticks: 1,
-                    crew: bad_econ_domain::Technique::SINGLE,
-                },
+                technique,
                 wage: 1,
                 price: 10,
             })
@@ -94,15 +91,10 @@ fn closed_firms_leave_the_map_navigation_and_inspector_on_gpu() -> Result<()> {
     let publisher = publisher(&scenario);
     let mut app = App::new();
     let (sender, _receiver) = crossbeam_channel::unbounded();
-    app.insert_resource(Dashboard::new(
-        sender,
-        publisher.data.clone(),
-        Identity(4),
-        Chart::Businesses,
-        Legislation::default(),
-    ));
+    app.insert_resource(Dashboard::new(sender, publisher.data.clone(), &scenario));
     app.add_plugins((MinimalPlugins, PresentationPlugin));
-    app.init_resource::<Assets<Image>>()
+    app.init_resource::<Theme>()
+        .init_resource::<Assets<Image>>()
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<ColorMaterial>>();
     app.world_mut().spawn(MapMarkers);
@@ -192,7 +184,10 @@ fn company_dashboard_ranks_pages_and_opens_site_accounts_on_gpu() -> Result<()> 
         model::Menu,
         ui::{ActorSelection, UiAction},
     };
-    use bevy::prelude::{ButtonInput, Commands, KeyCode, Node, Startup, Text, Update};
+    use bevy::{
+        input_focus::InputFocus,
+        prelude::{ButtonInput, Commands, KeyCode, Node, Startup, Text, Update},
+    };
 
     let mut config = Scenario::baseline(8, 2, Experiment::Concentrated)?
         .config()
@@ -214,17 +209,12 @@ fn company_dashboard_ranks_pages_and_opens_site_accounts_on_gpu() -> Result<()> 
     app.add_plugins((MinimalPlugins, CompaniesPlugin))
         .add_message::<UiAction>()
         .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<InputFocus>()
+        .insert_resource(Dashboard::new(sender, publisher.data.clone(), &scenario))
         .insert_resource(Launch {
             scenario,
             workgroup: 64,
         })
-        .insert_resource(Dashboard::new(
-            sender,
-            publisher.data.clone(),
-            Identity(1),
-            Chart::Employment,
-            Legislation::default(),
-        ))
         .add_systems(Update, controls);
     app.add_systems(Startup, |mut commands: Commands| {
         commands.spawn(Node::default()).with_children(panel);

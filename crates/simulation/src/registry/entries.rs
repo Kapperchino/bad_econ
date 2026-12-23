@@ -65,19 +65,7 @@ pub(crate) struct EntryGrowth {
 }
 
 impl EntryGrowth {
-    #[cfg(test)]
     pub fn new(
-        scenario: &Scenario,
-        metadata: &State,
-        migrations: &MigrationRegistry,
-        requests: &[PendingRecord],
-    ) -> Result<Option<Self>> {
-        Self::over(scenario, metadata, migrations, requests, |additions| {
-            metadata.actors.clone_for_growth(additions)
-        })
-    }
-
-    pub fn over(
         scenario: &Scenario,
         metadata: &State,
         migrations: &MigrationRegistry,
@@ -85,7 +73,7 @@ impl EntryGrowth {
         rows: impl FnOnce(usize) -> ActorRows,
     ) -> Result<Option<Self>> {
         match EntryRequests::new(scenario, metadata.actors.len(), requests) {
-            Some(requests) => Ok(RegistryPlan::over(
+            Some(requests) => Ok(RegistryPlan::new(
                 scenario,
                 metadata,
                 migrations,
@@ -163,7 +151,7 @@ impl EntryBatch {
             },
         );
         let markets = MerchantMarkets::read(
-            &mut &*world,
+            world,
             &metadata.actors,
             scenario,
             &MarketQuery::of(&compact, &compact_requests),

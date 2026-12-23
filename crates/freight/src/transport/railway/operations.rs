@@ -1,11 +1,14 @@
 use super::{rail_network::upgrade_wanted, *};
-use bad_econ_core::table::{At, Ref, Unique, narrowed};
-use bad_econ_domain::railway::FUEL_UNITS;
+use bad_econ_core::table::{At, narrowed};
+use bad_econ_domain::railway::{FUEL_UNITS, MAINTENANCE_TRACK_UNITS, SEGMENTS_PER_CREW};
 use bad_econ_world::{
-    business::{Workday, expands},
+    business::{Workday, expands, operating},
     stock::{each_good, use_input},
-    tables::{Actor, ActorRow, ActorView, EachGood},
-    transport::rail::{TrackMaterial, TrackMaterialView, Tracks},
+    tables::{ActorView, EachGood},
+    transport::{
+        Networks,
+        rail::{TrackMaterial, TrackMaterialView, Tracks},
+    },
 };
 
 #[derive(CubeType)]
@@ -60,7 +63,7 @@ impl MaterialPlan {
     const fn track_units(self) -> u32 {
         match self {
             Self::Construction => 1,
-            Self::Maintenance => bad_econ_domain::railway::MAINTENANCE_TRACK_UNITS,
+            Self::Maintenance => MAINTENANCE_TRACK_UNITS,
         }
     }
 }
@@ -203,16 +206,11 @@ impl TrackWork {
         cycle: u32,
     ) -> TrackWork {
         let built = firm.rail_built().extract(LOW_WORD);
-        let active = firm
-            .code::<EnterpriseState>()
-            .is(EnterpriseState::Operating);
+        let active = operating(&firm.view());
         let workers = firm.plan().extract(LOW_WORD) - firm.slots().extract(LOW_WORD);
         let day = Workday::of(config, &firm.view());
         let crew = day.days_of(ticks(workers, 0)).extract(LOW_WORD);
-        let upkeep_crew = ceildiv(
-            built,
-            comptime!(bad_econ_domain::railway::SEGMENTS_PER_CREW),
-        );
+        let upkeep_crew = ceildiv(built, comptime!(SEGMENTS_PER_CREW));
         let maintained = active
             && crew >= max(upkeep_crew, 1)
             && supplied(&firm.view(), tracks, tally.units, MaterialPlan::Maintenance);
@@ -313,33 +311,40 @@ impl TrackService {
 }
 
 #[cube]
-pub fn infrastructure(
-    config: &EconomyConfig,
-    profiles: &Profiles<Reading>,
-    firm: &mut ActorRow,
-    actors: &Actors,
-    tracks: &Tracks,
-    carrier: u32,
-    cycle: u32,
+fn operator(actors: &Actors, carrier: &CarrierRow) -> ActorRow {
+    actors.claim(Unique::<Actor>::assume(carrier.firm()))
+}
+
+#[system(over = Carrier)]
+pub(super) fn operate_railways(
+    carrier: CarrierRow,
+    tracks: Tracks,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    clock: Clock,
 ) {
+    let mut firm = operator(&actors, &carrier);
+    let carrier = carrier.id().row();
+    let cycle = clock.day() % comptime!(MaterialPlan::Maintenance.track_units());
     let built = firm.rail_built().extract(LOW_WORD);
-    let tally = TrackTally::survey(actors, tracks, carrier, built);
-    let work = TrackWork::carry_out(config, firm, tracks, &tally, cycle);
+    let tally = TrackTally::survey(&actors, &tracks, carrier, built);
+    let work = TrackWork::carry_out(&config, &mut firm, &tracks, &tally, cycle);
     let fuel = fuel_reach(
         &tracks.terms,
         firm.inventory(each_good(good_word(Good::Coal))),
     );
-    let budget = affordable_upgrades(&firm.view(), tracks);
+    let budget = affordable_upgrades(&firm.view(), &tracks);
     firm.set_rail_built(ticks(work.built, 0));
     firm.set_rail_operating(ticks(select(work.maintained, work.built, 0), 0));
     let expired = firm.inventory(railway());
-    record_use(firm, expired);
+    record_use(&mut firm, expired);
     let mut service = TrackService {
         built: work.built,
         maintained: work.maintained,
         expanding: work.maintained
             && work.upkept == tally.levels
-            && expands(config, profiles, &firm.view()),
+            && expands(&config, &profiles, &firm.view()),
         upkeep: work.upkept,
         budget,
         fuel,
@@ -347,8 +352,8 @@ pub fn infrastructure(
         capacity: 0u64,
         operating: 0u64,
     };
-    service.run(actors, tracks, carrier);
-    construct(firm, tracks, service.upgrades);
+    service.run(&actors, &tracks, carrier);
+    construct(&mut firm, &tracks, service.upgrades);
     let production = narrowed(service.operating);
     firm.set_rail_capacity(narrowed(service.capacity));
     firm.set_inventory(railway(), production);
@@ -421,13 +426,15 @@ pub fn demand(
     wanted
 }
 
-#[cube]
-pub fn dormant_demand(holder: &mut ActorRow, capacity: &RegionalCapacity, terms: &RailTerms) {
+#[system(over = RailRegion)]
+pub(super) fn record_dormant_demand(region: RowId, terms: RailTerms, actors: Actors) {
+    let capacity = RegionalCapacity::new(&terms, region.row);
+    let mut holder = held(&actors, &capacity);
     let units = times32(capacity.level(&holder.view()), terms.units_per_level);
     let available = capacity.value(&holder.view(), comptime!(RailCapacityField::Available));
     let demand = capacity.value(&holder.view(), comptime!(RailCapacityField::Demand));
     capacity.set(
-        holder,
+        &mut holder,
         comptime!(RailCapacityField::Demand),
         maximum(demand, minus(units, available)),
     );
@@ -440,19 +447,39 @@ pub fn record_use(actor: &mut ActorRow, units: Ticks) {
 }
 
 #[cube]
-pub fn close(firm: &mut ActorRow, actors: &Actors, tracks: &Tracks, carrier: u32) {
+pub fn crews(networks: &Networks, firm: &ActorView) -> u32 {
+    let built = firm.rail_built().extract(LOW_WORD);
+    let mut segments = 0;
+    #[comptime]
+    match networks {
+        ComptimeOption::Some(tracks) => {
+            for carrier in 0..tracks.carriers.count() {
+                if tracks.firm(carrier) == firm.id().row() {
+                    segments += tracks.laid.count(carrier);
+                }
+            }
+        }
+        ComptimeOption::None => (),
+    }
+    ceildiv(built, comptime!(SEGMENTS_PER_CREW)) + u32::cast_from(segments > built)
+}
+
+#[system(over = Carrier)]
+pub(super) fn close_railways(carrier: CarrierRow, tracks: Tracks, actors: Actors) {
+    let mut firm = operator(&actors, &carrier);
+    let carrier = carrier.id().row();
     if firm
         .code::<EnterpriseState>()
         .at_least(EnterpriseState::Liquidating)
     {
         let expired = firm.inventory(railway());
-        record_use(firm, expired);
+        record_use(&mut firm, expired);
         firm.set_inventory(railway(), ticks(0, 0));
         firm.set_rail_operating(ticks(0, 0));
         for at in 0..tracks.held.count(carrier) {
             let capacity = RegionalCapacity::new(&tracks.terms, tracks.held.nth(carrier, at).row());
             capacity.set(
-                &mut held(actors, &capacity),
+                &mut held(&actors, &capacity),
                 comptime!(RailCapacityField::Available),
                 zero(),
             );

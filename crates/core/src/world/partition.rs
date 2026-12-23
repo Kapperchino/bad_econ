@@ -599,10 +599,7 @@ impl World {
     }
 
     fn install(&mut self, store: Store) {
-        self.archive.lose_trail(store.owner());
-        let columns = store.tables().iter().flat_map(TableStore::columns);
-        self.wrote(&columns.collect());
-        let tables = store.into_tables().into_iter();
+        let tables = self.rewritten(store).into_iter();
         tables.for_each(|table| self.tables.insert(table));
     }
 

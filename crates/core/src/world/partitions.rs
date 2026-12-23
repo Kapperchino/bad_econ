@@ -1,4 +1,4 @@
-use super::*;
+use super::{ownership::Dice, *};
 use crate::{
     Ticks,
     fault::{ArithmeticOverflow, FaultId, Faults},
@@ -424,19 +424,6 @@ fn a_day_that_crowds_two_parts_in_turn_keeps_the_room_of_both_on_gpu() -> Result
     Ok(())
 }
 
-struct Dice {
-    state: u64,
-}
-
-impl Dice {
-    fn below(&mut self, sides: usize) -> usize {
-        self.state ^= self.state << 13;
-        self.state ^= self.state >> 7;
-        self.state ^= self.state << 17;
-        (self.state >> 20) as usize % sides
-    }
-}
-
 struct Trial {
     world: World,
     audited: Vec<Carried>,
@@ -541,9 +528,7 @@ fn a_part_matches_columns_stored_whole_through_a_random_life_on_gpu() -> Result<
     let device = device(64)?;
     let crowded = (21..25u64)
         .map(|seed| {
-            let mut dice = Dice {
-                state: 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(seed),
-            };
+            let mut dice = Dice::seeded(seed);
             let mut world = town(&device)?;
             world.follow::<Loads>();
             let mut trial = Trial {

@@ -1,13 +1,12 @@
+use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::testing as support;
-use bad_econ_domain::ActorKind;
 use bad_econ_domain::*;
-use bad_econ_simulation::{Simulation, Trace, runtime::*};
+use bad_econ_simulation::{Trace, runtime::*};
 
 #[test]
 fn checkpoint_rejects_tampering_and_keeps_last_audited_boundary() -> Result<()> {
     let scenario = Scenario::baseline(30, 8, Experiment::Shortage)?;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let mut simulation = simulate(&scenario)?;
     simulation.command(SimulationCommand::AdvanceDay)?;
     assert_eq!(simulation.status, RuntimeState::Paused);
     let checkpoint = simulation.checkpoint()?;
@@ -36,9 +35,7 @@ fn checkpoint_rejects_tampering_and_keeps_last_audited_boundary() -> Result<()> 
     invalid = scenario.initial()?;
     invalid.values = StateValues::default();
     assert!(Checkpoint::new(&scenario, &invalid).is_err());
-    for phase in Phase::ALL.into_iter().skip(2) {
-        simulation.phase(phase, Trace::Record)?;
-    }
+    run_until(&mut simulation, Phase::Opening, Trace::Record)?;
     assert_eq!(simulation.snapshot.day, 2);
     assert_eq!(
         simulation.checkpoint()?.restore()?.state,
@@ -69,10 +66,8 @@ fn arithmetic_fault_rolls_back_and_reset_recovers() -> Result<()> {
     state.set(Field::Grain, 1, 0);
     state.set(Field::Produced, 1, u64::MAX);
     state.set(Field::Used, 2, u64::MAX);
-    state
-        .values
-        .set(USED_FIELDS * state.actors.len() + 2, u64::MAX);
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    state.set(StateColumn::Used(Good::Grain), 2, u64::MAX);
+    let mut simulation = simulate(&scenario)?;
     state.ground = simulation.download()?.ground;
     let checkpoint = Checkpoint::new(&scenario, &state)?;
     simulation.command(SimulationCommand::Restore(checkpoint.clone().into()))?;

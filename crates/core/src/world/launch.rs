@@ -12,7 +12,7 @@ use crate::{
     stream::{Counts, StreamStore, Words},
     system::{
         ClockInput, ClockInputLaunch, ConfigId, Echoing, Extent, FilterTouch, LaneMode, Lanes,
-        Reach, StreamBindings, System, SystemInstance, SystemSpec, Touch,
+        Reach, StreamBinding, StreamBindings, System, SystemInstance, SystemSpec, Touch,
     },
     table::{ColumnId, PartSchema, TableLayout},
 };
@@ -87,14 +87,6 @@ impl LaunchPlans {
             );
             stand_in
         })
-    }
-
-    fn plan(&self, key: PlanKey, build: impl FnOnce() -> LaunchPlan) -> Arc<LaunchPlan> {
-        self.plans.get(key, build)
-    }
-
-    fn written(&self, columns: BTreeSet<ColumnId>) -> Arc<BTreeSet<ColumnId>> {
-        self.written.get(columns.clone(), || columns)
     }
 }
 
@@ -201,29 +193,23 @@ impl World {
         system: &S,
         offered: &dyn Fn(ConfigId) -> Offer,
     ) -> Standings {
+        let standing = |&config: &ConfigId| {
+            let stand_in = match offered(config) {
+                Offer::Given(stand_in) => Some(stand_in),
+                Offer::Unknown => None,
+                Offer::Elsewhere => {
+                    let supply = self.supplies.get(&config);
+                    supply.map(|supply| self.plans.standing(config, supply))
+                }
+            };
+            stand_in.map(|stand_in| (config, stand_in))
+        };
         match &SystemSpec::shared(system).tracing {
-            Tracing::Awaiting(configs) => self.given(configs, offered),
+            Tracing::Awaiting(configs) => {
+                Standings::given(configs.iter().filter_map(standing).collect())
+            }
             Tracing::Listed | Tracing::Traced | Tracing::Untraced => Standings::Withheld,
         }
-    }
-
-    fn given(&self, configs: &[ConfigId], offered: &dyn Fn(ConfigId) -> Offer) -> Standings {
-        Standings::given(
-            configs
-                .iter()
-                .filter_map(|&config| {
-                    let stand_in = match offered(config) {
-                        Offer::Given(stand_in) => Some(stand_in),
-                        Offer::Unknown => None,
-                        Offer::Elsewhere => self
-                            .supplies
-                            .get(&config)
-                            .map(|supply| self.plans.standing(config, supply)),
-                    };
-                    stand_in.map(|stand_in| (config, stand_in))
-                })
-                .collect(),
-        )
     }
 
     fn lent(&self, spec: &SystemSpec) -> SystemSpec {
@@ -309,6 +295,7 @@ impl World {
             let table = self.table(name);
             table.layout.retain(|column| columns.contains(&column))
         };
+        let written = self.written(&specs);
         LaunchPlan {
             tables: tables
                 .iter()
@@ -335,13 +322,13 @@ impl World {
                     },
                 })
                 .collect(),
-            written: self.plans.written(self.written(&specs)),
+            written: self.plans.written.get(written.clone(), || written),
         }
     }
 
     fn crew(&self, instance: &SystemInstance) -> Crew {
-        let mode = self.lane_mode(instance.spec.lanes);
-        let lanes = instance.spec.lanes.under(mode);
+        let lanes = instance.spec.lanes;
+        let lanes = lanes.under(self.lane_mode(lanes));
         let alone = match instance.spec.extent {
             Extent::Rows { table, .. } => self.table(table).rows * instance.keys as usize == 1,
             Extent::Records { .. } | Extent::Listed { .. } | Extent::Dispatched => false,
@@ -399,24 +386,17 @@ impl World {
         instances
             .iter()
             .flat_map(|instance| {
-                let input = instance
-                    .streams
-                    .input
-                    .iter()
-                    .map(|binding| streams.store(&binding.label).read_argument());
-                let emitted = instance
-                    .streams
-                    .emitted
-                    .iter()
-                    .map(|binding| streams.store(&binding.label).emit_argument());
-                let looked = instance
-                    .streams
-                    .looked
-                    .iter()
-                    .map(|binding| streams.store(&binding.label).read_argument());
+                let read = |binding: &StreamBinding| streams.store(&binding.label).read_argument();
+                let emit = |binding: &StreamBinding| streams.store(&binding.label).emit_argument();
+                let StreamBindings {
+                    input,
+                    emitted,
+                    looked,
+                } = &instance.streams;
+                let input = input.iter().map(read);
                 input
-                    .chain(emitted)
-                    .chain(looked)
+                    .chain(emitted.iter().map(emit))
+                    .chain(looked.iter().map(read))
                     .map(|argument| argument.argument)
             })
             .chain(counts)
@@ -448,7 +428,7 @@ impl World {
     }
 
     pub fn supplies(&self, config: ConfigId) -> bool {
-        self.supplies.get(&config).is_some()
+        self.supplies.contains_key(&config)
     }
 
     fn supplied(&self, casts: &[Cast]) -> Vec<BoundArgument> {
@@ -517,7 +497,7 @@ impl World {
             kinds: casts.iter().map(|cast| cast.key).collect(),
             tables: self.tables.digest(),
         };
-        self.plans.plan(key, || self.plan(casts))
+        self.plans.plans.get(key, || self.plan(casts))
     }
 
     pub(crate) fn shares_stage(&self, other: &Self, cast: &Cast) -> bool {

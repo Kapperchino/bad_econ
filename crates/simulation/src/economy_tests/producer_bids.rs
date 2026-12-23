@@ -1,4 +1,3 @@
-#[cfg(test)]
 mod tests {
     use crate::Simulation;
     use anyhow::Result;
@@ -7,7 +6,7 @@ mod tests {
         Population, Position, Row, Scenario, Technique,
         enterprise::{CommercialNetworks, MerchantSite},
     };
-    use bad_econ_economy::market::producer_bids::{self, SellerDirectory};
+    use bad_econ_economy::market::producer_bids;
 
     #[test]
     fn a_dealer_buys_from_the_producer_on_its_own_spot_on_gpu() -> Result<()> {
@@ -61,13 +60,12 @@ mod tests {
         let mut simulation = Simulation::new(scenario, device.clone())?;
         let opening = simulation.download()?;
         let parameters = simulation
-            .markets_ref()
-            .context()
+            .markets()
             .first_round_parameters(Phase::ProvisionPurchase, Market::Input(Good::Tools))?;
         producer_bids::collect(
             &simulation.world,
             &parameters,
-            SellerDirectory::Firms,
+            simulation.world.config().first_firm,
             bad_econ_economy::transport::NetworkActivity::Dormant,
         )?;
         simulation.world.check()?;

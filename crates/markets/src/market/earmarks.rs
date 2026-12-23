@@ -59,7 +59,7 @@ pub fn restocking_cost(
 ) -> u64 {
     let firm = &trader.actor;
     let retail = &trader.retail;
-    let output = market.profiles.at(Ref::beside(firm.id())).kind().bits();
+    let output = market.kind(firm).bits();
     let booked = cost_cell(firm, retail, output, good)
         .get::<Ticks>()
         .extract(LOW_WORD);

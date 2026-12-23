@@ -217,9 +217,9 @@ pub struct TableSchema {
 }
 
 impl TableSchema {
-    pub fn rows<T: TableName>() -> Self {
+    fn empty(name: &'static str) -> Self {
         Self {
-            name: T::NAME,
+            name,
             spare_percent: 0,
             relation: None,
             columns: Vec::new(),
@@ -228,27 +228,24 @@ impl TableSchema {
         }
     }
 
+    pub fn rows<T: TableName>() -> Self {
+        Self::empty(T::NAME)
+    }
+
     pub fn counter(column: ColumnId) -> Self {
         Self {
-            name: column.table,
-            spare_percent: 0,
-            relation: None,
             columns: vec![ColumnSchema::new::<u32>(
                 column,
                 [1u32.into(), 1u32.into()],
                 None,
             )],
-            runs: Vec::new(),
-            parts: Vec::new(),
+            ..Self::empty(column.table)
         }
     }
 
     pub fn part(&self, part: &PartSchema) -> Self {
         let columns = self.columns.iter();
         Self {
-            name: part.name,
-            spare_percent: 0,
-            relation: None,
             columns: columns
                 .filter(|column| column.part == Some(part.name))
                 .map(|column| ColumnSchema {
@@ -258,7 +255,7 @@ impl TableSchema {
                 })
                 .collect(),
             runs: self.runs_in(Some(part.name)).copied().collect(),
-            parts: Vec::new(),
+            ..Self::empty(part.name)
         }
     }
 

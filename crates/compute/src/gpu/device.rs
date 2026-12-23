@@ -17,7 +17,10 @@ use cubecl::{client::Client, server::Handle};
 use std::{
     ops::Range,
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 pub const MAX_WORKGROUP_SIZE: u32 = 256;
@@ -66,21 +69,16 @@ pub const TEST_WORKGROUP: u32 = 64;
 
 #[derive(Clone, Debug, Default)]
 pub struct ReadbackMeter {
-    bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    bytes: Arc<AtomicU64>,
 }
 
 impl ReadbackMeter {
-    fn record(&self, bytes: usize) {
-        self.carry(bytes as u64);
-    }
-
     pub fn bytes(&self) -> u64 {
-        self.bytes.load(std::sync::atomic::Ordering::Relaxed)
+        self.bytes.load(Ordering::Relaxed)
     }
 
     pub fn carry(&self, bytes: u64) {
-        self.bytes
-            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 }
 
@@ -114,22 +112,47 @@ impl<'a> WordRange<'a> {
             words,
         }
     }
+
+    fn handle(self) -> Result<Handle> {
+        let handle = self.tensor.handle.clone();
+        let bytes = handle.size_in_used();
+        let start = self.start;
+        let available = word_count(self.tensor).min(bytes as usize / WORD_BYTES);
+        let end = start
+            .checked_add(self.words)
+            .context("readback range overflow")?;
+        (end <= available)
+            .then(|| {
+                handle
+                    .offset_start((start * WORD_BYTES) as u64)
+                    .offset_end(bytes - (end * WORD_BYTES) as u64)
+            })
+            .with_context(|| format!("readback range {start}..{end} exceeds {available} words"))
+    }
 }
 
-pub fn joined(mut spans: Vec<Range<usize>>, next: Range<usize>) -> Vec<Range<usize>> {
-    match spans.last_mut() {
-        Some(last) if next.start <= last.end => last.end = last.end.max(next.end),
-        _ => spans.push(next),
-    }
+pub fn joined(spans: impl IntoIterator<Item = Range<usize>>, gap: usize) -> Vec<Range<usize>> {
     spans
+        .into_iter()
+        .fold(Vec::new(), |mut spans: Vec<Range<usize>>, next| {
+            match spans.last_mut() {
+                Some(last) if next.start <= last.end + gap => last.end = last.end.max(next.end),
+                _ => spans.push(next),
+            }
+            spans
+        })
+}
+
+fn little_endian(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    let (words, _) = bytes.as_chunks::<WORD_BYTES>();
+    words.iter().map(|&word| u32::from_le_bytes(word))
 }
 
 const SHARED_WORKGROUP: u32 = 64;
 
 impl Device {
     pub fn shared() -> Result<Self> {
-        static SHARED: std::sync::OnceLock<std::result::Result<Device, String>> =
-            std::sync::OnceLock::new();
+        static SHARED: OnceLock<std::result::Result<Device, String>> = OnceLock::new();
         SHARED
             .get_or_init(|| Self::headless(SHARED_WORKGROUP).map_err(|error| format!("{error:#}")))
             .clone()
@@ -378,44 +401,17 @@ impl Device {
     ) -> Result<Vec<Vec<u32>>> {
         let handles = ranges
             .into_iter()
-            .map(
-                |WordRange {
-                     tensor,
-                     start,
-                     words,
-                 }| {
-                    let handle = tensor.handle.clone();
-                    let bytes = handle.size_in_used();
-                    let available = word_count(tensor).min(bytes as usize / WORD_BYTES);
-                    let end = start
-                        .checked_add(words)
-                        .context("readback range overflow")?;
-                    (end <= available)
-                        .then(|| {
-                            handle
-                                .offset_start((start * WORD_BYTES) as u64)
-                                .offset_end(bytes - (end * WORD_BYTES) as u64)
-                        })
-                        .with_context(|| {
-                            format!("readback range {start}..{end} exceeds {available} words")
-                        })
-                },
-            )
+            .map(WordRange::handle)
             .collect::<Result<Vec<_>>>()?;
         let data = match handles.is_empty() {
             true => Vec::new(),
             false => self.client.read(handles)?,
         };
         self.readbacks
-            .record(data.iter().map(|bytes| bytes.len()).sum::<usize>());
+            .carry(data.iter().map(|bytes| bytes.len() as u64).sum());
         Ok(data
-            .into_iter()
-            .map(|bytes| {
-                bytes
-                    .chunks_exact(WORD_BYTES)
-                    .map(|word| u32::from_le_bytes(word.try_into().expect("four bytes")))
-                    .collect()
-            })
+            .iter()
+            .map(|bytes| little_endian(bytes).collect())
             .collect())
     }
     pub fn read_pieces(&self, pieces: &[WordRange<'_>]) -> Result<Vec<Vec<u32>>> {
@@ -429,15 +425,12 @@ impl Device {
     }
 
     pub fn read_range(&self, tensor: &CubeTensor, start: usize, length: usize) -> Result<Vec<u32>> {
-        let handle = &tensor.handle;
-        let size = handle.size_in_used();
-        let available = word_count(tensor).min(size as usize / WORD_BYTES);
-        let end = start
-            .checked_add(length)
-            .context("readback range overflow")?;
-        (end <= available)
-            .then_some(())
-            .with_context(|| format!("readback range {start}..{end} exceeds {available} words"))?;
+        let range = |start, words| WordRange {
+            tensor,
+            start,
+            words,
+        };
+        range(start, length).handle()?;
         let chunk = match (self.capabilities.backend, length) {
             (Backend::Metal, _) => length.clamp(1, MAX_READBACK_WORDS),
             (_, length) if length <= DIRECT_READBACK_WORDS => length.max(1),
@@ -449,18 +442,9 @@ impl Device {
                 Backend::Metal => (offset, chunk.min(length - offset)),
                 _ => (offset.min(length - chunk), chunk),
             };
-            let handle = handle
-                .clone()
-                .offset_start(((start + base) * WORD_BYTES) as u64)
-                .offset_end(size - ((start + base + span) * WORD_BYTES) as u64);
-            let bytes = self.client.read_one(handle)?;
-            self.readbacks.record(bytes.len());
-            words.extend(
-                bytes
-                    .chunks_exact(WORD_BYTES)
-                    .skip(offset - base)
-                    .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("one word"))),
-            );
+            let bytes = self.client.read_one(range(start + base, span).handle()?)?;
+            self.readbacks.carry(bytes.len() as u64);
+            words.extend(little_endian(&bytes).skip(offset - base));
         }
         Ok(words)
     }
@@ -491,7 +475,7 @@ impl Device {
             .clone()
             .offset_start((word * WORD_BYTES) as u64)
             .offset_end(size - ((word + 1) * WORD_BYTES) as u64);
-        self.readbacks.record(WORD_BYTES);
+        self.readbacks.carry(WORD_BYTES as u64);
         PendingWord {
             bytes: Box::pin(self.client.read_async(vec![handle])),
         }
@@ -588,12 +572,6 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        storage::tiles::Words,
-        system,
-        system::{Config, Members},
-    };
-    use cubecl::prelude::*;
 
     #[test]
     fn readback_checks_word_ranges_before_slicing_gpu_buffers() -> Result<()> {
@@ -651,25 +629,8 @@ mod tests {
         let values = vec![0; words];
         let source = device.tensor(&values);
         let snapshot = crate::gpu::snapshot::SnapshotCopy::new(&device, words);
-        snapshot.save(&device, &source, &target);
+        snapshot.save_range(&device, &source, &target, 0..0, 0);
         assert_eq!(device.read(&target)?, values);
         Ok(())
-    }
-
-    #[derive(CubeType, CubeLaunch)]
-    struct ProbeInput {
-        buffer: Words,
-        positions: Words,
-        count: u32,
-        seed: u32,
-    }
-
-    #[system(threads)]
-    fn buffer_probes(input: Config<ProbeInput>, members: Members) {
-        let mut input = input.value;
-        if members.item < input.count {
-            let position = input.positions.get(members.item);
-            input.buffer.set(position, position ^ input.seed);
-        }
     }
 }

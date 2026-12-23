@@ -1,4 +1,3 @@
-#[cfg(test)]
 mod tests {
     use crate::{Simulation, Trace};
     use anyhow::Result;
@@ -91,8 +90,7 @@ mod tests {
     fn hired(simulation: &mut Simulation, state: &State, start: usize) -> Result<Vec<Decision>> {
         simulation.world.write_state(&state.values);
         let parameters = simulation
-            .markets_ref()
-            .context()
+            .markets()
             .first_round_parameters(Phase::Commitment, Market::Labor)?;
         let decisions = labor::hire(
             &simulation.world,

@@ -1,7 +1,5 @@
-use super::fixtures::{ScenarioFixture, resume_state};
+use super::fixtures::*;
 use anyhow::{Context, Result};
-use bad_econ_domain::ActorKind;
-use bad_econ_domain::PerMille;
 use bad_econ_domain::landlords::{RentalChanges, RentalPlan, RentalRegistry};
 use bad_econ_domain::*;
 
@@ -105,8 +103,7 @@ fn homes_beyond_an_hour_stay_empty_while_near_landlords_build_for_turned_away_te
         initial.set(Field::OccupiedPlots, landlord, 1);
     }
     let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     let turned_away = state.get(Field::Demand, near) - state.get(Field::Sales, near);
     let plots = turned_away.div_ceil(state.get(Field::OutputTicks, near));
     assert!(plots > 0);
@@ -129,15 +126,12 @@ fn two_landlords(households: u64, commute_speed: u32) -> Result<ScenarioConfig> 
     config.households = households as u32;
     config.firms = 4;
     let population = config.population.as_mut().context("population")?;
-    population.households = (1..=households)
-        .map(|identity| HouseholdSeed {
-            identity: Identity(identity),
-            position: Position { x: 250, y: 250 },
-            cash: 3000,
-            inventories: Good::food([0, 0, 100]),
-            fatigue: 0,
-        })
-        .collect();
+    population.households = Households {
+        position: Position { x: 250, y: 250 },
+        cash: 3000,
+        inventories: Good::food([0, 0, 100]),
+    }
+    .seeds(1..=households);
     let mut far = population.firms[2].clone();
     far.identity = Identity(104);
     far.position = Position { x: 700, y: 700 };
@@ -155,8 +149,7 @@ fn households_rent_spare_homes_within_an_hour_of_work_on_gpu() -> Result<()> {
         initial.set(Field::OccupiedPlots, landlord, 1);
     }
     let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     let households = 0..scenario.population_rows();
     let tenants = |landlord: usize| {
         households
@@ -180,10 +173,7 @@ fn households_rent_spare_homes_within_an_hour_of_work_on_gpu() -> Result<()> {
 #[test]
 fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()> {
     let mut config = rentals()?;
-    config.expansion = enterprise::ExpansionPolicy {
-        small_business_per_mille: PerMille::ZERO,
-        industrial_per_mille: PerMille::ZERO,
-    };
+    config.expansion = NO_EXPANSION;
     config.distribution_rate = PerMille::WHOLE;
     config.demography.mortality.cold_daily_ppm_at_seven_days = 0;
     config.rent = Some(RentPolicy {
@@ -207,20 +197,14 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
         initial.set(Field::OccupiedPlots, landlord, 3);
         initial.set(Field::MaintenanceDays, landlord, starting_days);
         let mut simulation = resume_state(&scenario, &initial)?;
-        for _ in 0..2 {
-            simulation.advance()?;
-        }
-        let quoted = simulation.download()?;
+        let quoted = run_days(&mut simulation, 2)?;
         assert_eq!(quoted.get(Field::Sales, landlord), 8);
         assert_eq!(quoted.get(Field::OperatingReserve, landlord), 1200);
         assert_eq!(
             quoted.get(Field::RentalIncome, landlord),
             quoted.get(Field::Cash, landlord)
         );
-        for _ in 0..33 {
-            simulation.advance()?;
-        }
-        let maintained = simulation.download()?;
+        let maintained = run_days(&mut simulation, 33)?;
         assert!(
             maintained.get(Field::MaintenanceDays, landlord) > 0,
             "starting days {starting_days}, rent {}, landlord cash {}, contractor cash {}",
@@ -231,12 +215,7 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
         assert_eq!(maintained.get(Field::MaintenanceWork, landlord), 0);
         assert_eq!(maintained.get(Field::Sales, landlord), 8);
         assert!(maintained.get(Field::RentalIncome, landlord) >= 1200);
-        assert_eq!(
-            maintained
-                .values
-                .at((USED_FIELDS + good as usize - 1) * maintained.actors.len() + landlord),
-            1
-        );
+        assert_eq!(maintained.get(StateColumn::Used(good), landlord), 1);
         assert_eq!(simulation.snapshot.inventories[good], 0);
         assert_eq!(simulation.snapshot.transit[good], 0);
         assert_eq!(simulation.snapshot.cash, initial.initial_cash);
@@ -247,17 +226,13 @@ fn household_rent_funds_contractor_upkeep_from_empty_cash_on_gpu() -> Result<()>
 #[test]
 fn idle_builders_cut_their_price_by_the_unsold_share_on_gpu() -> Result<()> {
     let mut config = rentals()?;
-    config.expansion = enterprise::ExpansionPolicy {
-        small_business_per_mille: PerMille::ZERO,
-        industrial_per_mille: PerMille::ZERO,
-    };
+    config.expansion = NO_EXPANSION;
     config.behavior.price_response = PerMille::WHOLE;
     config.population.as_mut().unwrap().firms[0].price = 1200;
     let scenario = Scenario::new(config)?;
     let Row(contractor) = scenario.row_of(Identity(101)).unwrap();
-    let mut simulation = resume_state(&scenario, &scenario.initial()?)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let mut simulation = simulate(&scenario)?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(state.get(Field::Sales, contractor), 0);
     assert!(state.get(Field::FinishedToday, contractor) > 0);
     assert_eq!(state.get(Field::Price, contractor), 1141);
@@ -267,10 +242,7 @@ fn idle_builders_cut_their_price_by_the_unsold_share_on_gpu() -> Result<()> {
 #[test]
 fn paid_maintenance_work_can_span_days_without_storing_construction_on_gpu() -> Result<()> {
     let mut config = rentals()?;
-    config.expansion = enterprise::ExpansionPolicy {
-        small_business_per_mille: PerMille::ZERO,
-        industrial_per_mille: PerMille::ZERO,
-    };
+    config.expansion = NO_EXPANSION;
     let firms = &mut config.population.as_mut().unwrap().firms;
     firms[0].technique = Technique::new(60, 1, 1)?;
     firms[2].technique = unit_upkeep(2);
@@ -281,8 +253,7 @@ fn paid_maintenance_work_can_span_days_without_storing_construction_on_gpu() -> 
     initial.set(Field::MaintenanceDays, landlord, 0);
     let mut simulation = resume_state(&scenario, &initial)?;
     for completed in 1..=3 {
-        simulation.advance()?;
-        let state = simulation.download()?;
+        let state = next_day(&mut simulation)?;
         let good = Good::Construction;
         assert_eq!(simulation.snapshot.used[good], completed);
         assert_eq!(simulation.snapshot.inventories[good], 0);

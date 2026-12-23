@@ -158,6 +158,12 @@ impl<T: PartialEq> Watch<T> {
     }
 }
 
+fn changed<T: PartialEq + Send + Sync + 'static>(
+    read: impl Fn(&Dashboard) -> T,
+) -> impl FnMut(Res<Dashboard>, Local<Watch<Option<T>>>) -> bool {
+    move |dashboard, mut previous| previous.changed(Some(read(&dashboard)))
+}
+
 fn reveal(node: Mut<Node>, display: bevy::ui::Display) {
     node.map_unchanged(|node| &mut node.display)
         .set_if_neq(display);
@@ -202,10 +208,6 @@ impl Speed {
             Self::Fast => "maximum",
         }
     }
-}
-enum WorkerState {
-    Active,
-    Stopped,
 }
 #[derive(Clone, Copy)]
 enum Publication {
@@ -258,13 +260,7 @@ fn setup(mut commands: Commands, launch: Res<Launch>, event_loop: Res<EventLoopP
     commands.spawn((Camera2d, IsDefaultUiCamera));
     let data = SharedDisplay::new(&launch.scenario);
     let (sender, receiver) = unbounded();
-    commands.insert_resource(Dashboard::new(
-        sender,
-        data.clone(),
-        launch.scenario.identity(Row(0)).expect("first household"),
-        Chart::Employment,
-        launch.scenario.config().legislation,
-    ));
+    commands.insert_resource(Dashboard::new(sender, data.clone(), &launch.scenario));
     let scenario = launch.scenario.clone();
     let workgroup = launch.workgroup;
     let wake = (**event_loop).clone();
@@ -289,37 +285,29 @@ fn setup(mut commands: Commands, launch: Res<Launch>, event_loop: Res<EventLoopP
 
 fn controls(
     keys: Res<ButtonInput<KeyCode>>,
-    focus: Option<Res<InputFocus>>,
+    focus: Res<InputFocus>,
     theme_switch: Query<(), With<ui::ThemeSwitch>>,
     launch: Res<Launch>,
     mut dashboard: ResMut<Dashboard>,
     mut actions: MessageReader<UiAction>,
 ) {
-    let space = match focus
-        .and_then(|focus| focus.get())
-        .is_some_and(|entity| theme_switch.contains(entity))
-    {
-        true => SpaceKey::ThemeSwitch,
-        false => SpaceKey::Run,
-    };
+    let switch_focused = focus
+        .get()
+        .is_some_and(|entity| theme_switch.contains(entity));
     let sender = dashboard.sender.clone();
     actions
         .read()
         .copied()
-        .chain(shortcuts(&keys, space))
+        .chain(
+            shortcuts(&keys).filter(|action| !(switch_focused && *action == UiAction::ToggleRun)),
+        )
         .filter_map(|action| dashboard.apply(action, &launch.scenario))
         .for_each(|control| {
             let _ = sender.send(control);
         });
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SpaceKey {
-    Run,
-    ThemeSwitch,
-}
-
-fn shortcuts(keys: &ButtonInput<KeyCode>, space: SpaceKey) -> Vec<UiAction> {
+fn shortcuts(keys: &ButtonInput<KeyCode>) -> impl Iterator<Item = UiAction> {
     let tab = match keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
         true => ActorSelection::Previous,
         false => ActorSelection::Next,
@@ -339,33 +327,26 @@ fn shortcuts(keys: &ButtonInput<KeyCode>, space: SpaceKey) -> Vec<UiAction> {
         (KeyCode::Escape, UiAction::Metrics),
     ]
     .into_iter()
-    .filter(|&(key, _)| keys.just_pressed(key) && (key != KeyCode::Space || space == SpaceKey::Run))
+    .filter(|&(key, _)| keys.just_pressed(key))
     .map(|(_, action)| action)
-    .collect()
 }
 
 impl Dashboard {
-    fn new(
-        sender: Sender<Control>,
-        data: SharedDisplay,
-        selected: Identity,
-        chart: Chart,
-        bill: Legislation,
-    ) -> Self {
+    fn new(sender: Sender<Control>, data: SharedDisplay, scenario: &Scenario) -> Self {
         Self {
             sender,
             data,
-            selected,
-            chart,
+            selected: scenario.identity(Row(0)).expect("first household"),
+            chart: Chart::Employment,
             page: DashboardPage::default(),
             period: Period::default(),
             series: SeriesSelection::default(),
-            bill,
+            bill: scenario.config().legislation,
         }
     }
 
     fn menu(&self) -> Menu {
-        self.chart.spec().menu
+        self.chart.menu()
     }
 
     fn apply(&mut self, action: UiAction, scenario: &Scenario) -> Option<Control> {

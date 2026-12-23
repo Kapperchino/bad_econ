@@ -1,9 +1,7 @@
-use super::fixtures::{Households, ScenarioFixture, resume_state};
-use bad_econ_compute::testing as support;
-
+use super::fixtures::*;
 use anyhow::Result;
 use bad_econ_domain::{research::*, shifts::MAXIMUM_WORKDAY, *};
-use bad_econ_simulation::{Simulation, runtime::SimulationCommand};
+use bad_econ_simulation::runtime::SimulationCommand;
 
 fn steelworks(coal: u64) -> Result<ScenarioConfig> {
     let mut config = ScenarioFixture::baseline(6, 42, Experiment::Concentrated)?
@@ -51,50 +49,17 @@ fn steelworks(coal: u64) -> Result<ScenarioConfig> {
     Ok(config)
 }
 
-fn research_lab() -> ResearchLab {
-    ResearchLab {
-        owner: Identity(100),
-        researcher: Identity(1),
-        discovered: 0,
-        mastered: 0,
-        permitted: Technology::Steelmaking as u32,
-        adopted: 0,
-        consent: Consent::Granted,
-        production_requirements: 0,
-        adoption: AdoptionPolicy::MasterAndAdoptPermitted,
-        methods: vec![ProductionMethod::BessemerProcess],
-        projects: vec![ResearchProject {
-            identity: ProjectIdentity(900),
-            prerequisites: 0,
-            outcomes: Technology::Steelmaking as u32,
-            inputs: [0; Good::COUNT],
-            labor_minutes: 30,
-            minimum_effort: 1,
-            pioneer_effort: 1,
-            capacity: 1000,
-            relatedness: 1000,
-            shape: 1,
-            exposure: 0,
-            exposure_signal: 1000,
-        }],
-    }
-}
-
 #[test]
 fn steel_requires_both_inputs_and_conserves_each_good_on_gpu() -> Result<()> {
     for coal in [0, 2, 20] {
         let scenario = Scenario::new(steelworks(coal)?)?;
-        let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-        simulation.advance()?;
+        let mut simulation = simulate(&scenario)?;
+        let state = next_day(&mut simulation)?;
         let packets = (coal / 2).min(2);
         assert_eq!(simulation.snapshot.produced[Good::Steel], packets * 3);
         assert_eq!(simulation.snapshot.used[Good::Iron], packets * 2);
         assert_eq!(simulation.snapshot.used[Good::Coal], packets * 2);
-        let state = simulation.download()?;
-        assert_eq!(
-            simulation.snapshot,
-            ObservationSnapshot::from_state(&scenario, &state)?
-        );
+        assert_audited(&simulation, &state)?;
     }
     Ok(())
 }
@@ -107,17 +72,13 @@ fn a_steelworks_crew_produces_whole_batches_on_gpu() -> Result<()> {
         steelworks.capacity = capacity;
         steelworks.technique = Technique::batch(60, 2, InputTicks::slots(3, 5), 4)?;
         let scenario = Scenario::new(config)?;
-        let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-        simulation.advance()?;
+        let mut simulation = simulate(&scenario)?;
+        let state = next_day(&mut simulation)?;
         assert_eq!(simulation.snapshot.produced[Good::Steel], batches * 4);
         assert_eq!(simulation.snapshot.used[Good::Iron], batches * 3);
         assert_eq!(simulation.snapshot.used[Good::Coal], batches * 5);
-        let state = simulation.download()?;
         assert_eq!(state.get(Field::BatchWork, 6), 0);
-        assert_eq!(
-            simulation.snapshot,
-            ObservationSnapshot::from_state(&scenario, &state)?
-        );
+        assert_audited(&simulation, &state)?;
     }
     Ok(())
 }
@@ -139,10 +100,9 @@ fn short_days(good: Good, limit: u32, capacity: u32, technique: Technique) -> Re
 }
 
 fn expect_shifts(scenario: Scenario, good: Good, days: &[ShiftDay]) -> Result<()> {
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let mut simulation = simulate(&scenario)?;
     for (index, &expected) in days.iter().enumerate() {
-        simulation.advance()?;
-        let state = simulation.download()?;
+        let state = next_day(&mut simulation)?;
         let worked = ShiftDay {
             shift: state.shift_minutes(6),
             planned: state.get(Field::Plan, 6),
@@ -151,10 +111,7 @@ fn expect_shifts(scenario: Scenario, good: Good, days: &[ShiftDay]) -> Result<()
             banked: state.get(Field::BatchWork, 6),
         };
         assert_eq!(worked, expected, "day {}", index + 1);
-        assert_eq!(
-            simulation.snapshot,
-            ObservationSnapshot::from_state(&scenario, &state)?
-        );
+        assert_audited(&simulation, &state)?;
     }
     Ok(())
 }
@@ -174,22 +131,13 @@ fn ironworks_run_day_and_night_so_the_next_shift_finishes_the_batch_on_gpu() -> 
     expect_shifts(
         short_days(Good::Steel, 360, 2, technique)?,
         Good::Steel,
-        &[
-            ShiftDay {
-                shift: 360,
-                planned: 4,
-                vacant: 0,
-                produced: 4,
-                banked: 0,
-            },
-            ShiftDay {
-                shift: 360,
-                planned: 4,
-                vacant: 0,
-                produced: 8,
-                banked: 0,
-            },
-        ],
+        &[4, 8].map(|produced| ShiftDay {
+            shift: 360,
+            planned: 4,
+            vacant: 0,
+            produced,
+            banked: 0,
+        }),
     )
 }
 
@@ -265,23 +213,16 @@ fn machines_wear_by_the_batch_however_short_the_shifts_on_gpu() -> Result<()> {
     config.population.as_mut().unwrap().firms[0].technique = Technique::new(480, 2, 3)?;
     config.research = Some(ResearchConfig {
         equipment: vec![Equipment {
-            firm: Identity(100),
-            remaining_service: 10,
-            condition: 1000,
-            nameplate: 2,
-            downtime: 0,
             wear_per_packet: 10,
-            maintenance_good: Good::Tools,
             maintenance_ticks: 1,
-            restoration_per_tick: 0,
+            ..equipment(Identity(100))
         }],
         ..Default::default()
     });
     let scenario = Scenario::new(config)?;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let mut simulation = simulate(&scenario)?;
     for (batches, workers, banked) in [(1, 2, 240), (2, 1, 120), (3, 1, 0)] {
-        simulation.advance()?;
-        let state = simulation.download()?;
+        let state = next_day(&mut simulation)?;
         assert_eq!(state.get(Field::Plan, 6), workers);
         assert_eq!(state.get(Field::BatchWork, 6), banked);
         assert_eq!(simulation.snapshot.produced[Good::Steel], batches * 3);
@@ -301,45 +242,32 @@ fn method_changes_preserve_old_shipments_and_count_equipment_packets_on_gpu() ->
     firms[2].good = Good::Steel;
     firms[2].technique = Technique::new(60, 2, 3)?;
     firms[2].inventories[Good::Steel] = 20;
-    let mut lab = research_lab();
-    lab.methods = vec![ProductionMethod::MachineTools];
     config.research = Some(ResearchConfig {
-        labs: vec![lab],
-        equipment: vec![Equipment {
-            firm: Identity(100),
-            remaining_service: 10,
-            condition: 1000,
-            nameplate: 2,
-            downtime: 0,
-            wear_per_packet: 0,
-            maintenance_good: Good::Tools,
-            maintenance_ticks: 0,
-            restoration_per_tick: 0,
+        labs: vec![ResearchLab {
+            methods: vec![ProductionMethod::MachineTools],
+            ..research_lab(Identity(100), Technology::Steelmaking)
         }],
+        equipment: vec![equipment(Identity(100))],
         ..Default::default()
     });
     let scenario = Scenario::new(config)?;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let mut simulation = simulate(&scenario)?;
     simulation.advance()?;
     assert_eq!(simulation.snapshot.transit[Good::Iron], 20);
     let checkpoint = simulation.checkpoint()?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(state.get(Field::Iron, 6), 20);
     assert_eq!(state.get(Field::Steel, 6), 0);
     assert_eq!(simulation.snapshot.transit[Good::Steel], 20);
-    simulation.advance()?;
-    let expected = simulation.download()?;
+    let expected = next_day(&mut simulation)?;
     assert_eq!(expected.get(Field::Produced, 6), 6);
     assert_eq!(expected.get(Field::Iron, 6), 20);
     assert_eq!(simulation.snapshot.used[Good::Iron], 0);
     assert_eq!(simulation.snapshot.used[Good::Steel], 2);
     assert_eq!(simulation.snapshot.research.remaining_service, 9);
-    let mut restored = Simulation::new(scenario, support::device(64)?)?;
+    let mut restored = simulate(&scenario)?;
     restored.command(SimulationCommand::Restore(Box::new(checkpoint)))?;
-    restored.advance()?;
-    restored.advance()?;
-    assert_eq!(restored.download()?, expected);
+    assert_eq!(run_days(&mut restored, 2)?, expected);
     Ok(())
 }
 
@@ -361,6 +289,7 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
     config.packet_minutes = 20;
     config.firms = 8;
     let position = Position { x: 500, y: 500 };
+    let technique = Technique::new(20, 25, 20)?;
     let capacities = [1, 3, 4, 9, 4, 9, 4];
     let mut inventory = Good::food([200_000, 0, 0]);
     inventory[Good::Coal] = 100_000;
@@ -390,12 +319,7 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
                     _ => inventory,
                 },
                 capacity,
-                technique: Technique {
-                    labor_minutes: 20,
-                    input_ticks: bad_econ_domain::InputTicks::each(25),
-                    output_ticks: 20,
-                    crew: bad_econ_domain::Technique::SINGLE,
-                },
+                technique,
                 wage: 10,
                 price: 300,
             })
@@ -417,50 +341,31 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
             }))
             .collect(),
     });
-    let steam = Technology::SteamPower as u32;
     config.research = Some(ResearchConfig {
         labs: [1u64, 4, 5, 6]
             .into_iter()
-            .map(|i| ResearchLab {
-                owner: Identity(101 + i),
-                researcher: Identity(i + 1),
-                discovered: steam,
-                mastered: steam,
-                permitted: steam,
-                adopted: steam,
-                methods: vec![ProductionMethod::SteamMilling],
-                projects: Vec::new(),
-                adoption: AdoptionPolicy::Manual,
-                production_requirements: 0,
-                consent: Consent::Granted,
+            .map(|i| {
+                adopted_lab(
+                    Identity(101 + i),
+                    Identity(i + 1),
+                    ProductionMethod::SteamMilling,
+                )
             })
             .collect(),
         ..Default::default()
     });
     let scenario = Scenario::new(config)?;
-    let device = support::device(64)?;
-    let mut initial = Simulation::new(scenario.clone(), device.clone())?.download()?;
+    let mut initial = simulate(&scenario)?.download()?;
     for i in 80..87 {
         initial.set(Field::Demand, i, 100_000);
     }
     let mut sim = resume_state(&scenario, &initial)?;
-    sim.advance()?;
-    let opening_week = sim.download()?;
+    let opening_week = next_day(&mut sim)?;
     assert_eq!(opening_week.get(Field::ActiveMethod, 86), 0);
-    for _ in 1..3 {
-        sim.advance()?;
-    }
-    let mut sim = Simulation::from_checkpoint(sim.checkpoint()?, device)?;
-    for _ in 3..7 {
-        sim.advance()?;
-    }
-    let state = sim.download()?;
-    let count = state.actors.len();
-    let fuel_used = |firm| {
-        state
-            .values
-            .at((USED_FIELDS + Good::Coal as usize - 1) * count + firm)
-    };
+    (1..3).try_for_each(|_| sim.advance())?;
+    let mut sim = replica(&mut sim)?;
+    let state = run_days(&mut sim, 4)?;
+    let used = |good, firm| state.get(StateColumn::Used(good), firm);
     assert!(
         state.get(Field::Coal, 86) > 0,
         "the unfueled mill must buy coal for steam"
@@ -469,16 +374,16 @@ fn historical_mills_deliver_their_weekly_site_ratings_on_gpu() -> Result<()> {
     for (i, kg) in rated.into_iter().enumerate() {
         let firm = 80 + i;
         assert_eq!(state.get(Field::Produced, firm), kg, "mill {i}");
-        assert_eq!(
-            state.values.at(USED_FIELDS * state.actors.len() + firm),
-            kg * 5 / 4
-        );
+        assert_eq!(used(Good::Grain, firm), kg * 5 / 4);
         let expected = match i {
             4 | 5 => ProductionMethod::SteamMilling as u64,
             _ => 0,
         };
         assert_eq!(state.get(Field::ActiveMethod, firm), expected);
-        assert_eq!(fuel_used(firm), if expected > 0 { kg * 5 / 4 } else { 0 });
+        assert_eq!(
+            used(Good::Coal, firm),
+            if expected > 0 { kg * 5 / 4 } else { 0 }
+        );
     }
     Ok(())
 }

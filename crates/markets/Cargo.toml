@@ -23,7 +23,6 @@ bytemuck.workspace = true
 cubecl.workspace = true
 
 [dev-dependencies]
-cubek.workspace = true
 bad_econ_compute = { workspace = true, features = ["testing"] }
 bad_econ_core = { workspace = true, features = ["testing"] }
 bad_econ_domain = { workspace = true, features = ["testing"] }

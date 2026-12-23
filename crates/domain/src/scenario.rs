@@ -163,10 +163,12 @@ impl Scenario {
         Opening::new(self).state()
     }
 
-    pub(crate) fn empty_opening_state(&self, next_identity: NextIdentity) -> State {
-        State {
+    pub(crate) fn empty_opening_state(&self) -> Result<State> {
+        Ok(State {
             day: 0,
-            next_identity,
+            next_identity: self
+                .next_identity()
+                .context("actor identity capacity exhausted")?,
             actors: self.initial_actors.as_ref().clone(),
             values: StateValues::zeroed(self.fields() * self.actors()),
             initial_cash: 0,
@@ -182,7 +184,7 @@ impl Scenario {
             ground: Vec::new(),
             legislation: self.basis.config.legislation,
             bill: None,
-        }
+        })
     }
 
     fn agrarian_inputs(&self) -> BTreeSet<Good> {
@@ -310,13 +312,13 @@ impl Scenario {
         }
     }
     pub(crate) fn opening_actor(&self, row: usize) -> Option<Actor> {
-        (row < self.actors()).then(|| self.actor(row))
+        self.initial_actors.get(row)
     }
     pub fn population_rows(&self) -> usize {
         self.basis.population_rows(self.cohorts())
     }
     pub fn actors(&self) -> usize {
-        self.population_rows() + self.basis.config.firms as usize
+        self.initial_actors.len()
     }
     pub fn ring(&self) -> usize {
         self.layout.ring()
@@ -329,12 +331,6 @@ impl Scenario {
     }
     pub fn rail_geography(&self) -> &railway::RailGeography {
         &self.rail_geography
-    }
-    pub fn initial_actors(&self) -> &ActorRows {
-        &self.initial_actors
-    }
-    pub fn state_len(&self) -> usize {
-        self.state_len_for(self.actors())
     }
     pub(super) fn state_len_for(&self, actors: usize) -> usize {
         actors * self.fields()
@@ -366,7 +362,7 @@ impl Scenario {
     pub fn identity(&self, row: Row) -> Option<Identity> {
         self.initial_actors.identities().get(row.0).copied()
     }
-    pub fn next_identity(&self) -> Option<NextIdentity> {
+    fn next_identity(&self) -> Option<NextIdentity> {
         match &self.basis.config.population {
             Some(population) => population.next_identity(),
             None => NextIdentity::after(u64::from(
@@ -519,8 +515,6 @@ impl Scenario {
         }
     }
     pub(super) fn actor(&self, index: usize) -> Actor {
-        self.initial_actors
-            .get(index)
-            .unwrap_or_else(|| self.basis.generated_actor(self.cohorts(), Row(index)))
+        self.initial_actors.at(index)
     }
 }

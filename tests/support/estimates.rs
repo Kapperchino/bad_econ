@@ -8,6 +8,13 @@ pub fn available<T>(value: Diagnostic<T>) -> Result<T> {
     }
 }
 
+pub fn exact(ticks: u64) -> Estimate {
+    Estimate {
+        low: ticks,
+        high: ticks,
+    }
+}
+
 pub fn assert_close(actual: f64, expected: f64) {
     let tolerance = 1.0 + 8.0 * f64::from(f32::EPSILON) * expected.abs();
     assert!(

@@ -1,9 +1,7 @@
-use super::fixtures::WoodFirms;
-use bad_econ_compute::testing as support;
-
+use super::fixtures::*;
 use anyhow::{Context, Result};
 use bad_econ_domain::{finance::*, research::*, *};
-use bad_econ_simulation::{Simulation, Trace, runtime::SimulationCommand};
+use bad_econ_simulation::{Trace, runtime::SimulationCommand};
 
 fn configuration() -> Result<ScenarioConfig> {
     WoodFirms {
@@ -16,41 +14,15 @@ fn configuration() -> Result<ScenarioConfig> {
 
 fn finance() -> FinanceConfig {
     FinanceConfig {
-        banks: vec![BankSeed {
-            identity: BankIdentity(100),
-            reserves: 100,
-            minimum_capital: 100,
-            risk_weight: 1000,
-        }],
+        banks: vec![bank()],
         loans: vec![LoanContract {
-            identity: LoanIdentity(200),
-            bank: BankIdentity(100),
-            borrower: Identity(4),
             requested: 80,
             target_cash: 80,
-            first_day: 0,
-            term: 2,
             daily_rate: 0,
-            surplus: 100,
-            debt_service: 0,
-            service_fraction: 1000,
-            advance: 1000,
             collateral: 100,
-            secured: 0,
-            consent: Consent::Granted,
+            ..loan(Identity(4))
         }],
-        support: Some(SupportPolicy {
-            treasury: 6,
-            recipients: [2, 4, 6]
-                .into_iter()
-                .enumerate()
-                .map(|(index, target_cash)| SupportRecipient {
-                    household: Identity(index as u64 + 1),
-                    target_cash,
-                    consent: Consent::Granted,
-                })
-                .collect(),
-        }),
+        support: Some(household_support(6, [2, 4, 6])),
     }
 }
 
@@ -63,10 +35,9 @@ fn bank_credit_funds_real_production_and_support_uses_real_household_cash() -> R
         employee_charge: 50,
         brackets: vec![],
     });
-    let mut simulation = Simulation::new(Scenario::new(config)?, support::device(64)?)?;
+    let mut simulation = simulate(&Scenario::new(config)?)?;
     assert_eq!(simulation.snapshot.cash, 106);
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(state.get(Field::Produced, 3), 1);
     let worker = (0..3)
         .find(|&household| state.get(Field::Employed, household) > 0)
@@ -84,17 +55,12 @@ fn bank_credit_funds_real_production_and_support_uses_real_household_cash() -> R
     assert_eq!(simulation.snapshot.loan_principal, 80);
     assert_eq!(simulation.snapshot.active_loans, 1);
     assert_eq!(simulation.snapshot.cash, 106);
-    assert_eq!(
-        simulation.snapshot,
-        ObservationSnapshot::from_state(simulation.scenario(), &state)?
-    );
+    assert_audited(&simulation, &state)?;
     let checkpoint = simulation.checkpoint()?;
-    (0..3).try_for_each(|_| simulation.advance())?;
-    let expected = simulation.download()?;
+    let expected = run_days(&mut simulation, 3)?;
     assert_eq!(simulation.snapshot.overdue_loans, 1);
     simulation.command(SimulationCommand::Restore(checkpoint.into()))?;
-    (0..3).try_for_each(|_| simulation.advance())?;
-    assert_eq!(simulation.download()?, expected);
+    assert_eq!(run_days(&mut simulation, 3)?, expected);
     Ok(())
 }
 
@@ -104,49 +70,18 @@ fn research_configuration() -> Result<Scenario> {
     firm.good = Good::Flour;
     firm.inventories[Good::Grain] = 20;
     firm.cash = 1000;
-    firm.technique = Technique {
-        labor_minutes: 80,
-        input_ticks: bad_econ_domain::InputTicks::each(1),
-        output_ticks: 1,
-        crew: bad_econ_domain::Technique::SINGLE,
-    };
+    firm.technique = Technique::new(80, 1, 1)?;
+    let mut lab = research_lab(Identity(4), Technology::Mechanization);
+    lab.production_requirements = Technology::Mechanization as u32;
+    lab.projects[0].inputs = Good::food([1, 0, 0]).into_array();
+    lab.projects[0].labor_minutes = 16;
     config.research = Some(ResearchConfig {
-        labs: vec![ResearchLab {
-            methods: Vec::new(),
-            owner: Identity(4),
-            researcher: Identity(1),
-            discovered: 0,
-            mastered: 0,
-            permitted: 1,
-            adopted: 0,
-            adoption: AdoptionPolicy::MasterAndAdoptPermitted,
-            consent: Consent::Granted,
-            production_requirements: 1,
-            projects: vec![ResearchProject {
-                identity: ProjectIdentity(300),
-                prerequisites: 0,
-                outcomes: 1,
-                inputs: Good::food([1, 0, 0]).into_array(),
-                labor_minutes: 16,
-                minimum_effort: 1,
-                pioneer_effort: 1,
-                capacity: 1000,
-                relatedness: 1000,
-                shape: 1,
-                exposure: 0,
-                exposure_signal: 1000,
-            }],
-        }],
+        labs: vec![lab],
         equipment: vec![Equipment {
-            firm: Identity(4),
             remaining_service: 2,
-            condition: 1000,
             nameplate: 1,
-            downtime: 0,
-            wear_per_packet: 0,
             maintenance_good: Good::Grain,
-            maintenance_ticks: 0,
-            restoration_per_tick: 0,
+            ..equipment(Identity(4))
         }],
         natural_stocks: vec![NaturalStock {
             firm: Identity(4),
@@ -171,33 +106,23 @@ fn research_configuration() -> Result<Scenario> {
 
 #[test]
 fn research_adoption_equipment_and_natural_stocks_constrain_real_production() -> Result<()> {
-    let mut simulation = Simulation::new(research_configuration()?, support::device(64)?)?;
+    let mut simulation = simulate(&research_configuration()?)?;
     simulation.advance()?;
     assert_eq!(simulation.snapshot.produced[Good::Flour], 0);
     assert_eq!(simulation.snapshot.research.attempts, 1);
     assert_eq!(simulation.snapshot.research.discoveries, 1);
     assert_eq!(simulation.snapshot.research.consumed, Good::food([1, 0, 0]));
     let checkpoint = simulation.checkpoint()?;
-    for phase in Phase::ALL
-        .into_iter()
-        .take_while(|phase| *phase != Phase::AccountsDecisions)
-    {
-        simulation.phase(phase, Trace::Discard)?;
-    }
+    run_until(&mut simulation, Phase::AccountsDecisions, Trace::Discard)?;
     assert_eq!(simulation.checkpoint()?, checkpoint);
     simulation.command(SimulationCommand::Restore(checkpoint.clone().into()))?;
-    (0..4).try_for_each(|_| simulation.advance())?;
+    let expected = run_days(&mut simulation, 4)?;
     assert_eq!(simulation.snapshot.produced[Good::Flour], 2);
     assert!(simulation.snapshot.research.striking <= 1);
     assert_eq!(simulation.snapshot.research.remaining_service, 0);
     assert_eq!(simulation.snapshot.research.natural_stock, 2);
-    let expected = simulation.download()?;
-    assert_eq!(
-        simulation.snapshot,
-        ObservationSnapshot::from_state(simulation.scenario(), &expected)?
-    );
+    assert_audited(&simulation, &expected)?;
     simulation.command(SimulationCommand::Restore(checkpoint.into()))?;
-    (0..4).try_for_each(|_| simulation.advance())?;
-    assert_eq!(simulation.download()?, expected);
+    assert_eq!(run_days(&mut simulation, 4)?, expected);
     Ok(())
 }

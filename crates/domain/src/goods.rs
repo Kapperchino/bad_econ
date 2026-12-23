@@ -236,20 +236,8 @@ impl<T> PerGood<T> {
         PerGood(self.0.map(transform))
     }
 
-    pub fn zip<U>(self, other: PerGood<U>) -> PerGood<(T, U)> {
-        let mut other = other.0.into_iter();
-        PerGood(
-            self.0
-                .map(|value| (value, other.next().expect("equal lengths"))),
-        )
-    }
-
     pub fn into_array(self) -> [T; Good::COUNT] {
         self.0
-    }
-
-    pub fn as_array(&self) -> &[T; Good::COUNT] {
-        &self.0
     }
 }
 
@@ -295,14 +283,5 @@ impl<T> Index<Good> for PerGood<T> {
 impl<T> IndexMut<Good> for PerGood<T> {
     fn index_mut(&mut self, good: Good) -> &mut T {
         &mut self.0[good.index()]
-    }
-}
-
-impl<'a, T> IntoIterator for &'a PerGood<T> {
-    type Item = &'a T;
-    type IntoIter = std::slice::Iter<'a, T>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
     }
 }

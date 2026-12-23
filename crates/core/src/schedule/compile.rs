@@ -281,11 +281,11 @@ impl<C> Schedule<C> {
             .collect()
     }
 
-    fn admitted(&self, systems: &[SystemInstance]) -> Result<()> {
-        systems
+    fn admitted(&self, passes: &[Placed]) -> Result<()> {
+        passes
             .iter()
-            .find_map(|instance| {
-                let spec = &instance.spec;
+            .find_map(|placed| {
+                let spec = &placed.instance.spec;
                 let unread = spec.emits.first().map(|record| {
                     anyhow!(
                         "{} emits {record}, but nothing reads it; start a Pipeline from {}",
@@ -316,12 +316,12 @@ impl<C> Schedule<C> {
             .map_or(Ok(()), Err)
     }
 
-    fn supplied(&self, systems: &[SystemInstance], world: &World) -> Result<Vec<ConfigId>> {
-        self.admitted(systems)?;
-        systems
+    fn supplied(&self, passes: &[Placed], world: &World) -> Result<Vec<ConfigId>> {
+        self.admitted(passes)?;
+        passes
             .iter()
-            .flat_map(|instance| {
-                let spec = &instance.spec;
+            .flat_map(|placed| {
+                let spec = &placed.instance.spec;
                 spec.sources().map(move |config| (spec, config))
             })
             .filter_map(|(spec, config)| {
@@ -359,11 +359,8 @@ impl<C> Schedule<C> {
             false => launches
                 .into_iter()
                 .map(|placed| {
-                    let systems = placed
-                        .iter()
-                        .map(|placed| placed.instance.clone())
-                        .collect::<Vec<_>>();
-                    Ok(CompiledPass::of(placed, self.supplied(&systems, world)?))
+                    let configs = self.supplied(&placed, world)?;
+                    Ok(CompiledPass::of(placed, configs))
                 })
                 .collect::<Result<_>>()
                 .map(CompiledStep::Passes),
@@ -510,17 +507,10 @@ impl<C: Driver> CompiledSchedule<C> {
     }
 
     pub fn explain(&self) -> String {
-        self.steps
-            .iter()
-            .enumerate()
-            .fold(String::new(), |mut text, (at, step)| {
-                let names = step
-                    .stages
-                    .iter()
-                    .map(|&stage| self.stages[stage].name)
-                    .collect::<Vec<_>>()
-                    .join(" + ");
-                let _ = writeln!(text, "{:>3}. {names}", at + 1);
+        self.steps.iter().zip(self.groups()).enumerate().fold(
+            String::new(),
+            |mut text, (at, (step, names))| {
+                let _ = writeln!(text, "{:>3}. {}", at + 1, names.join(" + "));
                 step.stages.iter().for_each(|&stage| {
                     self.edges
                         .iter()
@@ -541,6 +531,7 @@ impl<C: Driver> CompiledSchedule<C> {
                         });
                 });
                 text
-            })
+            },
+        )
     }
 }

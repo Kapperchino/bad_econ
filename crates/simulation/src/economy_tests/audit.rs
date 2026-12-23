@@ -7,9 +7,10 @@ pub(crate) mod tests {
     use crate::{
         Simulation,
         registry::{
-            self,
             request::{RequestKind, RequestWord},
+            tests::Filed,
         },
+        reporting::observation::{launch, observe_rings},
     };
     use bad_econ_compute::testing::device;
     use bad_econ_core::world::Version;
@@ -49,7 +50,7 @@ pub(crate) mod tests {
             for rings in [RingValidation::All, RingValidation::Selected(&everyone)] {
                 simulation.world.write_state(&state.values);
                 simulation.world.retrace::<Rings>();
-                simulation.observer().launch(rings);
+                launch(&simulation, rings);
                 simulation.world.check()?;
                 simulation.world.save()?;
                 assert!(simulation.world.ledger(Version::Audited)? == state.values);
@@ -111,9 +112,7 @@ pub(crate) mod tests {
                 }
             };
             simulation.world.write_state(&state.values);
-            let sparse = simulation
-                .observer()
-                .observe_rings(RingValidation::Selected(&indices));
+            let sparse = observe_rings(&simulation, RingValidation::Selected(&indices));
             let selected = summary(&simulation)?;
             let control = simulation.world.device.read(&simulation.world.faults)?;
             let full = simulation.observe();
@@ -125,12 +124,13 @@ pub(crate) mod tests {
                 simulation.world.device.read(&simulation.world.faults)?
             );
             assert_eq!(FaultFlags::read(&control)?, expected);
-            let combined = simulation
-                .observer()
-                .observe_rings(RingValidation::Changed {
+            let combined = observe_rings(
+                &simulation,
+                RingValidation::Changed {
                     entries: &entries,
                     settlements: &indices,
-                });
+                },
+            );
             assert_eq!(combined.is_ok(), full.is_ok());
             assert_eq!(
                 control,
@@ -140,12 +140,7 @@ pub(crate) mod tests {
             if let (Ok(sparse), Ok(full), Ok(combined)) = (sparse, full, combined) {
                 assert_eq!(sparse, full);
                 assert_eq!(combined, full);
-                assert_eq!(
-                    simulation
-                        .observer()
-                        .observe_rings(RingValidation::Unchanged)?,
-                    full
-                );
+                assert_eq!(observe_rings(&simulation, RingValidation::Unchanged)?, full);
             }
         }
         Ok(())
@@ -158,20 +153,7 @@ pub(crate) mod tests {
         let mut requests = vec![RequestWord::NONE; scenario.actors()];
         let firm = scenario.config().households as usize;
         requests[firm] = RequestWord::new(RequestKind::Expand, 1);
-        let records = registry::records::from_dense(&requests, &vec![0; requests.len()])?;
-        let petitions = registry::records::PendingRecord::listed(
-            &simulation.world.device,
-            &records,
-            requests.len(),
-        );
-        let plan = registry::RegistryPlan::new(
-            &scenario,
-            &simulation.world.metadata,
-            &simulation.migrations,
-            &records,
-            0,
-        )?
-        .expect("capacity registry plan");
+        let pending = Filed::requests(&simulation, &requests)?;
         let mut control = simulation.world.device.read(&simulation.world.faults)?;
         control[bad_econ_compute::storage::flags::FAULT_WORD] =
             FaultFlags::ARITHMETIC_OVERFLOW.bits();
@@ -180,9 +162,8 @@ pub(crate) mod tests {
             .device
             .write(&simulation.world.faults, &control);
         let actors = simulation.world.metadata.actors.clone();
-        let error = simulation
-            .transitions()
-            .commit_registry(plan, &records, petitions)
+        let error = pending
+            .commit(&mut simulation)
             .expect_err("the existing GPU fault must propagate");
         assert!(error.to_string().contains("ArithmeticOverflow"));
         simulation.rewind()?;

@@ -1,10 +1,10 @@
+use super::scatter::{Posted, Scatter};
 use crate::{
     Ticks,
-    fault::{FaultKinds, Faults, FaultsLaunch},
-    stream::{Counts, FieldSpan, StreamStore},
+    fault::{Faults, FaultsLaunch},
+    stream::{Counts, FieldSpan},
     system,
-    table::{ColumnSpan, amount_at, set_amount_at},
-    world::TableStore,
+    table::{ColumnSpan, amount_at, cell_word, set_amount_at},
 };
 use bad_econ_compute::{
     Device,
@@ -15,7 +15,6 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -87,9 +86,7 @@ impl ExtremeInput {
     }
 
     fn post(&mut self, row: u32) {
-        let cell = self.base
-            + comptime!(self.column.start) * self.stride
-            + row * comptime!(self.column.words);
+        let cell = cell_word(self.column, self.base, self.stride, row, 0u32);
         let held = self.ranked(amount_at(&self.table, cell, comptime!(self.column)));
         let best = ticks(
             self.low[row as usize].load(),
@@ -125,48 +122,39 @@ fn find_extremes(input: Config<ExtremeInput>, members: Members) {
     }
 }
 
-pub(super) struct Reaching<'a> {
-    pub counts: &'a Counts,
-    pub table: &'a TableStore,
-    pub stream: &'a StreamStore,
-    pub faults: &'a CubeTensor,
-    pub kinds: &'a FaultKinds,
-    pub target: FieldSpan,
-    pub value: FieldSpan,
-    pub column: ColumnSpan,
-}
-
-impl Reaching<'_> {
-    pub fn run(&self, device: &Device, extreme: Extreme) {
-        let rows = self.table.rows.max(1);
+impl Extreme {
+    pub fn post(self, device: &Device, scatter: &Scatter, posted: &Posted<'_>) {
+        let table = posted.table;
+        let stream = posted.stream;
+        let rows = table.rows.max(1);
         let [high, low] = [(); 2].map(|()| device.empty(rows));
         [&high, &low]
             .into_iter()
             .for_each(|words| device.clear(words));
         [
-            (ExtremePass::HighWord, self.stream.capacity),
-            (ExtremePass::LowWord, self.stream.capacity),
+            (ExtremePass::HighWord, stream.capacity),
+            (ExtremePass::LowWord, stream.capacity),
             (ExtremePass::Post, rows),
         ]
         .into_iter()
         .for_each(|(pass, items)| {
             dispatch(device, find_extremes, Tiling::items(items), {
                 ExtremeInputLaunch {
-                    source: self.stream.records().buffer_arg(),
-                    counts: self.counts.words.buffer_arg(),
-                    table: self.table.buffer.buffer_arg(),
-                    faults: FaultsLaunch::bound(self.faults.buffer_arg(), self.kinds.clone()),
+                    source: stream.records().buffer_arg(),
+                    counts: posted.counts.words.buffer_arg(),
+                    table: table.buffer.buffer_arg(),
+                    faults: FaultsLaunch::bound(posted.faults.buffer_arg(), posted.kinds.clone()),
                     high: high.buffer_arg(),
                     low: low.buffer_arg(),
-                    capacity: self.stream.capacity as u32,
-                    count_word: Counts::count_word(self.stream.slot) as u32,
-                    base: self.table.base as u32,
-                    stride: self.table.stride as u32,
-                    rows: self.table.rows as u32,
-                    target: self.target,
-                    value: self.value,
-                    column: self.column,
-                    extreme,
+                    capacity: stream.capacity as u32,
+                    count_word: Counts::count_word(stream.slot) as u32,
+                    base: table.base as u32,
+                    stride: table.stride as u32,
+                    rows: table.rows as u32,
+                    target: scatter.target,
+                    value: scatter.value,
+                    column: table.layout.span(scatter.column),
+                    extreme: self,
                     pass,
                 }
             });

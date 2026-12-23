@@ -1,4 +1,4 @@
-use super::{ladder::supply, pool::Census};
+use super::{climb::wide, ladder::supply, pool::Census};
 use crate::{
     Ticks, record,
     stream::{FieldSpan, Part, Parts},
@@ -8,11 +8,7 @@ use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::{
     Device,
     gpu::tensor::{copy_contiguous, word_slice},
-    storage::{
-        layout::TICK_WORDS,
-        tiles::Words,
-        words::{native, ticks},
-    },
+    storage::{layout::TICK_WORDS, tiles::Words, words::native},
     system::{AsBufferArg, Binding, Config, Members, Program, Resource, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
@@ -37,7 +33,6 @@ pub struct RoomView {
     table: Words,
     sellers: u32,
     stands: u32,
-    stand: u32,
     skipped: u32,
 }
 
@@ -54,8 +49,12 @@ pub struct Opening {
 }
 
 #[cube]
-fn wide(value: u64) -> Ticks {
-    ticks(u32::cast_from(value), u32::cast_from(value >> 32u64))
+pub(super) fn tier_end(tiers: &Words, first: u32, stands: u32) -> u32 {
+    let mut end = first + 1;
+    while end < stands && tiers.get(end) == tiers.get(first) {
+        end += 1;
+    }
+    end
 }
 
 #[cube]
@@ -89,11 +88,11 @@ impl RoomView {
     pub fn open(&mut self, owner: u32, opening: &Opening) {
         if owner >= self.skipped {
             let seller = owner - self.skipped;
-            let room = self.cell(self.stand, seller, comptime!(Cell::Capacity));
-            let offer = self.cell(self.stand, seller, comptime!(Cell::Offered));
-            let held = self.cell(self.stand, seller, comptime!(Cell::Stock));
-            let left = self.cell(self.stand, seller, comptime!(Cell::Left));
-            let expected = self.cell(self.stand, seller, comptime!(Cell::Expected));
+            let room = self.cell(0u32, seller, comptime!(Cell::Capacity));
+            let offer = self.cell(0u32, seller, comptime!(Cell::Offered));
+            let held = self.cell(0u32, seller, comptime!(Cell::Stock));
+            let left = self.cell(0u32, seller, comptime!(Cell::Left));
+            let expected = self.cell(0u32, seller, comptime!(Cell::Expected));
             self.table.set_amount(room, opening.capacity);
             self.table.set_amount(offer, opening.offered);
             self.table.set_amount(held, opening.stock);
@@ -224,14 +223,6 @@ impl SplitInput {
             self.room.awaited(stand, seller),
         )
     }
-
-    fn past(&self, first: u32) -> u32 {
-        let mut past = first + 1;
-        while past < self.room.stands && self.tiers.get(past) == self.tiers.get(first) {
-            past += 1;
-        }
-        past
-    }
 }
 
 #[system(threads)]
@@ -249,7 +240,7 @@ fn share_room(mut input: Config<SplitInput>, members: Members) {
         let mut left = min(capacity - min(capacity, sold), unsold);
         let mut first = 0u32;
         while first < stands {
-            let past = input.value.past(first);
+            let past = tier_end(&input.value.tiers, first, stands);
             let closing = past < input.value.opened;
             let mut needed = 0u64;
             let mut idle = 0u64;
@@ -321,7 +312,6 @@ impl Room {
             table: word_slice(&self.table, stand * words, words).buffer_arg(),
             sellers: self.sellers as u32,
             stands: 1,
-            stand: 0,
             skipped: self.skipped[stand] as u32,
         }
     }
@@ -331,7 +321,6 @@ impl Room {
             table: self.table.buffer_arg(),
             sellers: self.sellers as u32,
             stands: self.skipped.len() as u32,
-            stand: 0,
             skipped: 0,
         }
     }

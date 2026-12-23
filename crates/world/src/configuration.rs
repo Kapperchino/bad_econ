@@ -3,7 +3,7 @@ use crate::commerce::{bids, directory::BrokerDirectory};
 use crate::fatigue::FatigueConfig;
 use crate::legislation::Statutes;
 use crate::service::Service;
-use crate::transport::{Transport, TransportNetworks};
+use crate::transport::rail::Network;
 use crate::{
     bargaining::BargainingConfig,
     labor::LaborOrganization,
@@ -40,7 +40,10 @@ use bad_econ_domain::{
     railway,
 };
 use cubecl::prelude::*;
-use std::{ops::Deref, sync::Arc};
+use std::{
+    ops::{Deref, DerefMut},
+    sync::Arc,
+};
 
 const RING_OCCUPANCY_MIN_ACTORS: u32 = 65_536;
 const TOOLS_QUOTE_ROW: u32 = Good::COUNT as u32;
@@ -48,16 +51,9 @@ pub const HARVEST_CALENDAR_START: usize = Good::COUNT;
 pub const STORAGE_TABLE_START: usize =
     HARVEST_CALENDAR_START + bad_econ_domain::calendar::DAYS_PER_YEAR as usize;
 pub const SERVICE_QUOTES_START: usize = STORAGE_TABLE_START + Good::COUNT;
-pub const SERVICE_QUOTES_END: usize = SERVICE_QUOTES_START + Service::ALL.len();
-pub const CART_FREIGHT_TABLE_START: usize = SERVICE_QUOTES_END;
+pub const CART_FREIGHT_TABLE_START: usize = SERVICE_QUOTES_START + Service::ALL.len();
 pub const WAGON_FREIGHT_TABLE_START: usize = CART_FREIGHT_TABLE_START + Good::COUNT;
 pub const FREIGHT_TABLE_END: usize = WAGON_FREIGHT_TABLE_START + Good::COUNT;
-
-macro_rules! launch_copy {
-    ($source:expr => $launch:ident { $($field:ident),* $(,)? }; $($custom:ident: $value:expr),* $(,)?) => {
-        $launch { $($field: $source.$field,)* $($custom: $value,)* }
-    };
-}
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum HouseholdMembers {
@@ -223,69 +219,90 @@ impl Deref for EconomyConfigExpand {
     }
 }
 
+#[parameters]
+pub struct CommonTerms {
+    heating_per_person: u32,
+    actors: u32,
+    ring: u32,
+    first_firm: u32,
+    retail_rotation: u32,
+    #[cube(comptime)]
+    store_network: StoreNetwork,
+    #[cube(comptime)]
+    mills: MillModel,
+    #[cube(comptime)]
+    units: UnitSizing,
+    search_radius: u32,
+    map_size: u32,
+    checkout_seed: u32,
+    commute_speed: u32,
+    shipment_speed: u32,
+    household_need: u32,
+    #[cube(comptime)]
+    economy: Economy,
+    #[cube(comptime)]
+    household_members: HouseholdMembers,
+    #[cube(comptime)]
+    commercial_networks: CommercialNetworks,
+    work_cap: u32,
+    reserved_minutes: u32,
+    forecast_weight: u32,
+    coverage: u32,
+    distribution_rate: u32,
+    minimum_price: u32,
+    delivery_penalty: u32,
+    reserve_low: u32,
+    reserve_high: u32,
+    wage_increment: u32,
+    starting_wage: u32,
+    cart_minutes: u32,
+    building_minutes: u32,
+    price_response: u32,
+    shop_discovery: u32,
+    #[cube(comptime)]
+    payroll: PayrollTax,
+    tax_base_rate: u32,
+    employee_charge: u32,
+    household_rent: u32,
+    firm_rent: u32,
+    #[cube(comptime)]
+    home_production: HomeProduction,
+    #[cube(comptime)]
+    labor: LaborOrganization,
+    #[cube(comptime)]
+    property: PropertyModel,
+    rental_businesses: u32,
+    small_business_expansion: u32,
+    industrial_expansion: u32,
+}
+
 #[derive(CubeType, CubeLaunch)]
 pub struct EconomyTerms {
-    pub heating_per_person: u32,
-    pub actors: u32,
-    pub ring: u32,
-    pub first_firm: u32,
+    common: CommonTerms,
     pub brokers: u32,
-    pub retail_rotation: u32,
-    #[cube(comptime)]
-    pub store_network: StoreNetwork,
-    #[cube(comptime)]
-    pub mills: MillModel,
-    #[cube(comptime)]
-    pub units: UnitSizing,
-    pub search_radius: u32,
-    pub map_size: u32,
-    pub checkout_seed: u32,
-    pub commute_speed: u32,
-    pub shipment_speed: u32,
-    pub household_need: u32,
     pub food: FoodConfig,
-    #[cube(comptime)]
-    pub economy: Economy,
-    #[cube(comptime)]
-    pub household_members: HouseholdMembers,
     pub home: HomeProductionTerms,
-    #[cube(comptime)]
-    pub commercial_networks: CommercialNetworks,
-    pub work_cap: u32,
-    pub reserved_minutes: u32,
-    pub forecast_weight: u32,
-    pub coverage: u32,
-    pub distribution_rate: u32,
-    pub minimum_price: u32,
-    pub delivery_penalty: u32,
-    pub reserve_low: u32,
-    pub reserve_high: u32,
     pub spatial_side: u32,
     pub fatigue: FatigueConfig,
-    pub wage_increment: u32,
-    pub starting_wage: u32,
-    pub cart_minutes: u32,
-    pub building_minutes: u32,
-    pub price_response: u32,
-    pub shop_discovery: u32,
-    #[cube(comptime)]
-    pub payroll: PayrollTax,
-    pub tax_base_rate: u32,
-    pub employee_charge: u32,
-    pub household_rent: u32,
-    pub firm_rent: u32,
     pub statutes: Statutes,
     pub bargaining: BargainingConfig,
-    #[cube(comptime)]
-    pub home_production: HomeProduction,
-    #[cube(comptime)]
-    pub labor: LaborOrganization,
     pub tax_brackets: Sequence<TaxBracket>,
-    #[cube(comptime)]
-    pub property: PropertyModel,
-    pub rental_businesses: u32,
-    pub small_business_expansion: u32,
-    pub industrial_expansion: u32,
+}
+
+impl Deref for EconomyTerms {
+    type Target = CommonTerms;
+
+    fn deref(&self) -> &CommonTerms {
+        &self.common
+    }
+}
+
+impl Deref for EconomyTermsExpand {
+    type Target = CommonTermsExpand;
+
+    fn deref(&self) -> &CommonTermsExpand {
+        &self.common
+    }
 }
 
 struct CartageAccounts {
@@ -357,8 +374,7 @@ impl IntoIterator for RentalTables {
 
 struct ConfigurationTables {
     rentals: RentalRegistry,
-    transport: TransportNetworks,
-    modes: &'static dyn Transport,
+    railway: Option<Network>,
     carting_firms: u32,
     broker_directory: BrokerDirectory,
     towns: TownIndex,
@@ -370,14 +386,7 @@ pub struct Configured {
 }
 
 impl Configured {
-    pub fn new(
-        device: &Device,
-        scenario: &Scenario,
-        state: &State,
-        modes: &'static dyn Transport,
-    ) -> Self {
-        let rentals = RentalRegistry::new(scenario, state);
-        let networks = modes.networks(device, scenario, state);
+    pub fn new(device: &Device, scenario: &Scenario, state: &State) -> Self {
         let directory = BrokerDirectory::new(
             state,
             scenario.config().map_size,
@@ -390,9 +399,8 @@ impl Configured {
             scenario,
             state,
             ConfigurationTables {
-                rentals,
-                transport: networks,
-                modes,
+                rentals: RentalRegistry::new(scenario, state),
+                railway: Network::new(device, scenario, state),
                 carting_firms: cartage.firms,
                 broker_directory: directory,
                 towns: TownIndex::new(device, TownMap::of(scenario.config().map_size, state)),
@@ -524,66 +532,38 @@ fn property_regions(device: &Device, scenario: &Scenario, actors: &ActorRows) ->
 
 #[derive(Clone)]
 pub struct Configuration {
-    pub heating_per_person: u32,
+    common: CommonTerms,
     rentals: Arc<RentalRegistry>,
-    pub actors: u32,
-    pub ring: u32,
-    pub first_firm: u32,
-    pub retail_rotation: u32,
-    pub store_network: StoreNetwork,
-    pub mills: MillModel,
-    pub units: UnitSizing,
-    pub search_radius: u32,
-    pub map_size: u32,
-    pub checkout_seed: u32,
     pub entrepreneurship: u32,
-    pub commute_speed: u32,
-    pub shipment_speed: u32,
-    pub transport: TransportNetworks,
-    modes: &'static dyn Transport,
-    pub household_need: u32,
+    pub railway: Option<Network>,
     pub food: FoodConfig,
-    pub economy: Economy,
-    pub household_members: HouseholdMembers,
     pub home: HomeProductionTerms,
-    pub commercial_networks: CommercialNetworks,
-    pub work_cap: u32,
-    pub reserved_minutes: u32,
-    pub forecast_weight: u32,
-    pub coverage: u32,
-    pub distribution_rate: u32,
-    pub minimum_price: u32,
-    pub delivery_penalty: u32,
-    pub reserve_low: u32,
-    pub reserve_high: u32,
     pub trading: SpatialGrid,
     pub land: SpatialGrid,
     pub shops: u32,
     pub fatigue: FatigueConfig,
-    pub wage_increment: u32,
-    pub starting_wage: u32,
-    pub cart_minutes: u32,
-    pub building_minutes: u32,
-    pub price_response: u32,
-    pub shop_discovery: u32,
-    pub payroll: PayrollTax,
-    pub tax_base_rate: u32,
-    pub employee_charge: u32,
-    pub household_rent: u32,
-    pub firm_rent: u32,
     pub legislation: Legislation,
     pub bargaining: BargainingConfig,
     pub broker_directory: BrokerDirectory,
-    pub home_production: HomeProduction,
-    pub labor: LaborOrganization,
     pub tax_brackets: Vec<TaxBracket>,
-    pub property: PropertyModel,
     pub towns: TownIndex,
     carting_firms: u32,
-    pub rental_businesses: u32,
-    pub small_business_expansion: u32,
-    pub industrial_expansion: u32,
 }
+
+impl Deref for Configuration {
+    type Target = CommonTerms;
+
+    fn deref(&self) -> &CommonTerms {
+        &self.common
+    }
+}
+
+impl DerefMut for Configuration {
+    fn deref_mut(&mut self) -> &mut CommonTerms {
+        &mut self.common
+    }
+}
+
 impl Configuration {
     pub fn trading_firms(&self) -> usize {
         match self.commercial_networks {
@@ -655,10 +635,6 @@ impl Configuration {
         )
     }
 
-    pub fn modes(&self) -> &'static dyn Transport {
-        self.modes
-    }
-
     pub fn updated_for_registry(
         &self,
         device: &Device,
@@ -699,16 +675,16 @@ impl Configuration {
             _ => Some(CartageAccounts::new(device, state)),
         };
         let brokers = (directory != self.broker_directory).then(|| directory.table(device));
-        let rentals = self.rentals.updated(scenario, previous, state, changes);
-        let networks = self.modes.updated(&self.transport, device, scenario, state);
         let Configured { config, rolls } = Self::from_tables(
             device,
             scenario,
             state,
             ConfigurationTables {
-                rentals,
-                transport: networks,
-                modes: self.modes,
+                rentals: self.rentals.updated(scenario, previous, state, changes),
+                railway: self
+                    .railway
+                    .as_ref()
+                    .map(|railway| railway.updated(device, scenario, state)),
                 carting_firms: cartage
                     .as_ref()
                     .map_or(self.carting_firms, |cartage| cartage.firms),
@@ -783,8 +759,7 @@ impl Configuration {
         state: &State,
         ConfigurationTables {
             rentals,
-            transport,
-            modes,
+            railway,
             carting_firms,
             broker_directory,
             towns,
@@ -819,13 +794,11 @@ impl Configuration {
                 .from_row(scenario.population_rows()),
             ])
             .collect();
-        let configuration = Self {
+        let common = CommonTerms {
             heating_per_person: Weather::on_day(state.day).heating_units_per_person,
             small_business_expansion: config.expansion.small_business_per_mille.get(),
             industrial_expansion: config.expansion.industrial_per_mille.get(),
-            carting_firms,
             rental_businesses: rentals.accounts.len() as u32,
-            rentals: Arc::new(rentals),
             actors: state.actors.len() as u32,
             ring: scenario.ring() as u32,
             first_firm: scenario.population_rows() as u32,
@@ -845,24 +818,18 @@ impl Configuration {
             search_radius: config.search_radius,
             map_size: config.map_size,
             checkout_seed: (config.seed ^ (config.seed >> 32)) as u32,
-            entrepreneurship: config.entrepreneurship.interested_per_mille.get(),
             commute_speed: config.commute_speed,
             shipment_speed: config.shipment_speed,
-            transport,
-            modes,
             household_need: config.household_need,
-            food: FoodConfig::new(config.food),
             economy: config.economy,
             household_members: match config.people {
                 None => HouseholdMembers::Single,
                 Some(_) => HouseholdMembers::Multiple,
             },
-            home,
             property: match config.property {
                 None => PropertyModel::Implicit,
                 Some(_) => PropertyModel::Regional,
             },
-            towns,
             home_production: match config.household_production {
                 HouseholdProduction::Unavailable => HomeProduction::Unavailable,
                 HouseholdProduction::Available { .. } => HomeProduction::Available,
@@ -872,7 +839,6 @@ impl Configuration {
                 Some(_) => LaborOrganization::Unions,
             },
             commercial_networks: config.commercial_networks,
-            broker_directory,
             work_cap: config.work_cap,
             reserved_minutes: config.reserved_minutes,
             forecast_weight: config.forecast_weight.get(),
@@ -882,17 +848,12 @@ impl Configuration {
             delivery_penalty: config.delivery_penalty,
             reserve_low: config.reserve as u32,
             reserve_high: (config.reserve >> WORD_BITS) as u32,
-            trading: SpatialGrid::market(config),
-            land: SpatialGrid::query(config),
-            shops: state.actors.firms() as u32,
-            fatigue: FatigueConfig::new(config),
             wage_increment: config.behavior.wage_increment,
             starting_wage: config.wage,
             cart_minutes: railway::Carting::of(config.shifts).minutes(),
             building_minutes: scenario.building_minutes().expect("building recipe"),
             price_response: config.behavior.price_response.get(),
             shop_discovery: state.shop_discovery.per_mille(),
-            bargaining: BargainingConfig::new(config.bargaining.as_ref()),
             payroll: match config.payroll {
                 None => PayrollTax::Untaxed,
                 Some(_) => PayrollTax::Withheld,
@@ -900,11 +861,27 @@ impl Configuration {
             tax_base_rate: config.payroll.as_ref().map_or(0, |policy| policy.base_rate),
             household_rent: config.rent.map_or(0, |policy| policy.household_daily),
             firm_rent: config.rent.map_or(0, |policy| policy.firm_daily),
-            legislation: state.legislation,
             employee_charge: config
                 .payroll
                 .as_ref()
                 .map_or(0, |policy| policy.employee_charge),
+        };
+        let configuration = Self {
+            common,
+            carting_firms,
+            rentals: Arc::new(rentals),
+            entrepreneurship: config.entrepreneurship.interested_per_mille.get(),
+            railway,
+            food: FoodConfig::new(config.food),
+            home,
+            towns,
+            broker_directory,
+            trading: SpatialGrid::market(config),
+            land: SpatialGrid::query(config),
+            shops: state.actors.firms() as u32,
+            fatigue: FatigueConfig::new(config),
+            bargaining: BargainingConfig::new(config.bargaining.as_ref()),
+            legislation: state.legislation,
             tax_brackets: config
                 .payroll
                 .as_ref()
@@ -927,51 +904,8 @@ impl Configuration {
         }
     }
     pub fn launch(&self) -> EconomyTermsLaunch {
-        launch_copy!(self => EconomyTermsLaunch {
-            heating_per_person,
-            small_business_expansion,
-            industrial_expansion,
-            rental_businesses,
-            property,
-            actors,
-            ring,
-            first_firm,
-            retail_rotation,
-            store_network,
-            mills,
-            units,
-            search_radius,
-            map_size,
-            checkout_seed,
-            commute_speed,
-            shipment_speed,
-            household_need,
-            economy,
-            household_members,
-            commercial_networks,
-            work_cap,
-            reserved_minutes,
-            forecast_weight,
-            coverage,
-            distribution_rate,
-            minimum_price,
-            delivery_penalty,
-            reserve_low,
-            reserve_high,
-            wage_increment,
-            starting_wage,
-            cart_minutes,
-            building_minutes,
-            price_response,
-            shop_discovery,
-            payroll,
-            tax_base_rate,
-            employee_charge,
-            household_rent,
-            firm_rent,
-            home_production,
-            labor,
-        };
+        EconomyTermsLaunch {
+            common: self.common.launch(),
             spatial_side: self.trading.side,
             brokers: self.brokers(),
             home: self.home.launch(),
@@ -984,6 +918,6 @@ impl Configuration {
                 .iter()
                 .map(|bracket| bracket.launch())
                 .collect(),
-        )
+        }
     }
 }

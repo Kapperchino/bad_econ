@@ -78,16 +78,6 @@ pub enum GoodAccount {
 }
 
 impl GoodAccount {
-    pub const fn first_column(self) -> usize {
-        match self {
-            Self::Inventory => Field::Grain as usize,
-            Self::Used => USED_FIELDS,
-            Self::Transit => TRANSIT_FIELDS,
-            Self::Consumption => CONSUMPTION_FIELDS,
-            Self::HouseholdOutput => PRODUCTION_FIELDS,
-        }
-    }
-
     pub const fn column(self, good: Good) -> StateColumn {
         match self {
             Self::Inventory => StateColumn::Inventory(good),
@@ -187,14 +177,14 @@ impl StateLayout {
 
 impl StateColumn {
     pub const fn index(self) -> usize {
-        let (account, good) = match self {
-            Self::Inventory(good) => (GoodAccount::Inventory, good),
-            Self::Used(good) => (GoodAccount::Used, good),
-            Self::Transit(good) => (GoodAccount::Transit, good),
-            Self::Consumption(good) => (GoodAccount::Consumption, good),
-            Self::HouseholdOutput(good) => (GoodAccount::HouseholdOutput, good),
+        let (first, good) = match self {
+            Self::Inventory(good) => (Field::Grain as usize, good),
+            Self::Used(good) => (USED_FIELDS, good),
+            Self::Transit(good) => (TRANSIT_FIELDS, good),
+            Self::Consumption(good) => (CONSUMPTION_FIELDS, good),
+            Self::HouseholdOutput(good) => (PRODUCTION_FIELDS, good),
         };
-        account.first_column() + good.index()
+        first + good.index()
     }
 }
 

@@ -294,11 +294,6 @@ fn down_tools(worker: &mut ActorRow) {
     worker.set_code(Code::<UnionStanding>::of(UnionStanding::Striking));
 }
 
-#[cube]
-fn wide(amount: u64) -> Ticks {
-    ticks(u32::cast_from(amount), u32::cast_from(amount >> 32u64))
-}
-
 #[system(over = Actor)]
 pub(crate) fn take_sides(
     mut worker: ActorRow,
@@ -315,7 +310,7 @@ pub(crate) fn take_sides(
         match hand.fate(&config, &rules).bits() {
             Fate::WALKOUT => {
                 moved = hand.strike_pay();
-                worker.set_cash(wide(cash + moved));
+                worker.set_cash(narrowed(cash + moved));
                 down_tools(&mut worker);
             }
             Fate::SURRENDER => {
@@ -329,7 +324,7 @@ pub(crate) fn take_sides(
             }
             _ => {
                 moved = select(hand.organized(), hand.dues(&config, &rules), 0u64);
-                worker.set_cash(wide(cash - moved));
+                worker.set_cash(narrowed(cash - moved));
             }
         }
         let remaining = Hand::at(&config, &actors, worker.view());

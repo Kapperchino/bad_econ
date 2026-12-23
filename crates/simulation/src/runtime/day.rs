@@ -1,5 +1,7 @@
 use super::lifecycle::PhaseChecks;
-use crate::Simulation;
+use crate::{
+    Simulation, registry::commit::commit_enterprises, reporting::observation::observe_with_control,
+};
 use anyhow::Result;
 use bad_econ_compute::system::Sharing;
 use bad_econ_core::{
@@ -95,9 +97,7 @@ pub(crate) fn admit_memory(world: &World, phase: Phase) -> Result<()> {
 }
 
 fn audit_day(simulation: &mut Simulation) -> Result<()> {
-    simulation.snapshot = simulation
-        .observer()
-        .observe_with_control(RingValidation::Occupied)?;
+    simulation.snapshot = observe_with_control(simulation, RingValidation::Occupied)?;
     let day = add(simulation.world.clock.day, 1)?;
     simulation.world.begin(day)?;
     simulation.snapshot.day = day;
@@ -105,7 +105,7 @@ fn audit_day(simulation: &mut Simulation) -> Result<()> {
         .world
         .scenario
         .weather(simulation.world.clock.day);
-    simulation.enterprises().commit_enterprises()
+    commit_enterprises(simulation)
 }
 
 fn schedule_anchors(schedule: &mut Schedule<Simulation>) {

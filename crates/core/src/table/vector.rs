@@ -11,7 +11,7 @@ pub trait Spot: ColumnLoad {
 }
 
 macro_rules! vector {
-    ($vector:ident, $expand:ident, $module:ident, $words:literal; $($axis:ident = $at:literal),+) => {
+    ($vector:ident, $expand:ident, $words:literal; $($axis:ident = $at:literal),+) => {
         #[derive(CubeType, Clone, Copy, Debug, Default, PartialEq)]
         #[expand(derive(Clone, Copy))]
         pub struct $vector {
@@ -61,25 +61,6 @@ macro_rules! vector {
             }
         }
 
-        mod $module {
-            use super::*;
-
-            #[cube]
-            pub fn add(left: $vector, right: $vector) -> $vector {
-                $vector { $($axis: left.$axis + right.$axis),+ }
-            }
-
-            #[cube]
-            pub fn sub(left: $vector, right: $vector) -> $vector {
-                $vector { $($axis: left.$axis - right.$axis),+ }
-            }
-
-            #[cube]
-            pub fn mul(left: $vector, scale: f32) -> $vector {
-                $vector { $($axis: left.$axis * scale),+ }
-            }
-        }
-
         impl Assign for $expand {
             fn __expand_assign_method(&mut self, scope: &Scope, value: Self) {
                 $(self.$axis.__expand_assign_method(scope, value.$axis);)+
@@ -88,24 +69,24 @@ macro_rules! vector {
 
         impl $expand {
             pub fn __expand_add_method(self, scope: &Scope, other: Self) -> Self {
-                $module::add::expand(scope, self, other)
+                Self { $($axis: self.$axis.__expand_add_method(scope, other.$axis)),+ }
             }
 
             pub fn __expand_sub_method(self, scope: &Scope, other: Self) -> Self {
-                $module::sub::expand(scope, self, other)
+                Self { $($axis: self.$axis.__expand_sub_method(scope, other.$axis)),+ }
             }
 
             pub fn __expand_mul_method(self, scope: &Scope, scale: NativeExpand<f32>) -> Self {
-                $module::mul::expand(scope, self, scale)
+                Self { $($axis: self.$axis.__expand_mul_method(scope, scale)),+ }
             }
 
             pub fn __expand_div_method(self, scope: &Scope, scale: NativeExpand<f32>) -> Self {
                 let one = 1.0f32.into_expand(scope);
-                $module::mul::expand(scope, self, one.__expand_div_method(scope, scale))
+                self.__expand_mul_method(scope, one.__expand_div_method(scope, scale))
             }
 
             pub fn __expand_neg_method(self, scope: &Scope) -> Self {
-                $module::mul::expand(scope, self, (-1.0f32).into_expand(scope))
+                self.__expand_mul_method(scope, (-1.0f32).into_expand(scope))
             }
 
             pub fn __expand_add_assign_method(&mut self, scope: &Scope, other: Self) {
@@ -206,7 +187,6 @@ macro_rules! vector {
         }
 
         impl Giveable for $vector {
-            const LIMBS: usize = $words * DECIMAL_LIMBS;
             const KIND: GiftKind = GiftKind::Decimal;
         }
 
@@ -226,8 +206,8 @@ macro_rules! vector {
     };
 }
 
-vector!(Vec2, Vec2Expand, vec2, 2; x = 0, y = 1);
-vector!(Vec3, Vec3Expand, vec3, 3; x = 0, y = 1, z = 2);
+vector!(Vec2, Vec2Expand, 2; x = 0, y = 1);
+vector!(Vec3, Vec3Expand, 3; x = 0, y = 1, z = 2);
 
 #[cube]
 impl Spot for Vec2 {

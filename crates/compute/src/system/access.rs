@@ -1,5 +1,6 @@
 use std::{
     any::{Any, type_name},
+    fmt,
     sync::Arc,
 };
 
@@ -7,6 +8,12 @@ use std::{
 pub struct ColumnId {
     pub table: &'static str,
     pub name: &'static str,
+}
+
+impl fmt::Display for ColumnId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}::{}", self.table, self.name)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -25,10 +32,7 @@ pub struct IndexId {
 
 impl IndexId {
     pub fn label(&self) -> String {
-        format!(
-            "{}::{} {:?}",
-            self.column.table, self.column.name, self.domain
-        )
+        format!("{} {:?}", self.column, self.domain)
     }
 }
 
@@ -47,10 +51,7 @@ pub struct Survey {
 
 impl Survey {
     pub fn label(&self) -> String {
-        format!(
-            "{}::{} {:?}",
-            self.column.table, self.column.name, self.kind
-        )
+        format!("{} {:?}", self.column, self.kind)
     }
 }
 
@@ -87,10 +88,7 @@ pub struct Gift {
 
 impl Gift {
     pub fn label(&self) -> String {
-        format!(
-            "{}::{} {:?}",
-            self.column.table, self.column.name, self.settling
-        )
+        format!("{} {:?}", self.column, self.settling)
     }
 
     pub fn touch(&self) -> Touch {

@@ -7,11 +7,16 @@ use bad_econ_core::table::Reading;
 use bad_econ_core::{
     bundle,
     lookup::{Lookup, Numbers},
-    parameters, table,
+    parameters,
+    system::Clock,
+    table,
     table::{Ref, Unique},
 };
 use bad_econ_domain::Good;
-use bad_econ_world::tables::{Actor, ActorView, Profiles, Residence, Residences};
+use bad_econ_world::{
+    configuration::EconomyConfig,
+    tables::{Actor, ActorView, Actors, Profiles, Residence, Residences},
+};
 use cubecl::prelude::*;
 
 #[table]
@@ -129,6 +134,16 @@ pub(super) struct PolicyTables {
     pub population: Population,
     ages: AgeRisks,
     trades: TradeRisks,
+}
+
+#[bundle]
+pub(super) struct Homes {
+    pub config: EconomyConfig,
+    pub actors: Actors,
+    pub residents: Residents,
+    pub residences: Residences,
+    pub policy: PolicyTables,
+    pub clock: Clock,
 }
 
 #[cube]

@@ -505,7 +505,7 @@ mod tests {
         Play::new(&closing)
             .hand_over_sums(&pooled)
             .run(pay_for_every_evening);
-        let cooks = CookMirror::from(worlds[0].table(Cook::NAME).download(device)?);
+        let cooks = worlds[0].read::<Cook>()?;
         Ok((0..COOKS)
             .map(|cook| (cooks.paid(cook), cooks.dishes(cook)))
             .unzip())
@@ -584,7 +584,7 @@ mod tests {
         plays[1].run(pay_cooks);
         together.run(order_again);
         assert_eq!(device.meter.costs()["order_again"].launches, 2);
-        let cooks = CookMirror::from(world.table(Cook::NAME).download(&device)?);
+        let cooks = world.read::<Cook>()?;
         let served = (0..COOKS).map(|cook| cooks.dishes(cook)).sum::<u32>();
         assert_eq!(
             served as usize,
@@ -630,7 +630,7 @@ mod tests {
     impl Takings {
         fn of(worlds: &[World], plays: &[Play<'_>]) -> Result<Self> {
             let device = &worlds[0].device;
-            let cooks = CookMirror::from(worlds[0].table(Cook::NAME).download(device)?);
+            let cooks = worlds[0].read::<Cook>()?;
             let packed = Play::together(plays)
                 .pack::<Dishes>()
                 .list::<Packed<Dishes>>();
@@ -844,7 +844,7 @@ mod tests {
     }
 
     fn fitted(world: &World) -> Result<Vec<(u32, u32)>> {
-        let gloves = GloveMirror::from(world.table(Glove::NAME).download(&world.device)?);
+        let gloves = world.read::<Glove>()?;
         Ok((0..GLOVES)
             .map(|row| (gloves.left(row), gloves.right(row)))
             .collect())

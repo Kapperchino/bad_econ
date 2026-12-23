@@ -1,6 +1,6 @@
 use super::{
     eligibility::{Stock, discoverable},
-    handling::{self, Counter},
+    handling,
     purses::{Budget, BudgetRow, Errand, Purses, opening_budget},
     stall::{Booth, Pitch, Seller, Stall, whole},
 };
@@ -68,13 +68,6 @@ impl Buyers {
             Market::Household | Market::Consumer(_) => &[Self::Shoppers],
             Market::Input(Good::Grain | Good::Flour) => &[Self::Shoppers, Self::Firms],
             _ => &[Self::Firms],
-        }
-    }
-
-    fn counter(self) -> Counter {
-        match self {
-            Self::Shoppers => Counter::Shop,
-            Self::Firms => Counter::Warehouse,
         }
     }
 
@@ -630,7 +623,7 @@ fn list_shops(
                 good,
                 stall.goods,
                 stock.available,
-                comptime!(stall.side.counter()),
+                comptime!(stall.side),
                 comptime!(pitch.start),
             );
             if stock.offered && !equal(minimum(opening.stock, opening.capacity), zero()) {

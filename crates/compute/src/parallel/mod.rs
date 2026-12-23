@@ -1,5 +1,3 @@
-use crate::system::AsBufferArg;
-use crate::system::Members;
 pub mod bits;
 pub mod columns;
 pub mod crew;
@@ -11,12 +9,13 @@ pub mod sort;
 pub mod sparse;
 mod systems;
 pub mod workgroup;
-use super::{
+use crate::{
     Device,
+    capabilities::{PlaneOps, PlaneSizes, PlaneWidth},
+    gpu::device::MAX_WORKGROUP_SIZE,
     storage::words::ceildiv,
-    system::{Tiling, dispatch},
+    system::{AsBufferArg, Members, Tiling, dispatch},
 };
-use crate::capabilities::{PlaneOps, PlaneSizes, PlaneWidth};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use systems::*;
@@ -25,7 +24,6 @@ pub use workgroup::{PrefixSum, Reduction, prefix_sum, reduce};
 pub struct ScanLevel {
     pub offset: usize,
     pub count: usize,
-    pub blocks: usize,
 }
 
 pub struct ScanHierarchy {
@@ -38,14 +36,9 @@ impl ScanHierarchy {
         assert!(span > 1, "a scan block must cover at least two values");
         let mut levels = Vec::new();
         while count > 1 {
-            let blocks = count.div_ceil(span as usize);
-            levels.push(ScanLevel {
-                offset,
-                count,
-                blocks,
-            });
+            levels.push(ScanLevel { offset, count });
             offset += count * channels;
-            count = blocks;
+            count = count.div_ceil(span as usize);
         }
         Self {
             levels,
@@ -58,33 +51,16 @@ impl ScanHierarchy {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ScanRoute {
-    Levels,
-    Flat,
-}
-
-impl ScanRoute {
-    fn new(count: usize, span: u32) -> Self {
-        match (count > span as usize, count <= FLAT_SCAN_LIMIT) {
-            (true, true) => Self::Flat,
-            _ => Self::Levels,
-        }
-    }
-}
-
 const FLAT_SCAN_LIMIT: usize = 1 << 16;
 
 pub fn scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
-    match ScanRoute::new(count, device.workgroup()) {
-        ScanRoute::Flat => flat_scan(device, buffer, offset, count),
-        ScanRoute::Levels => level_scan(device, buffer, offset, count),
+    match (device.workgroup() as usize + 1..=FLAT_SCAN_LIMIT).contains(&count) {
+        true => flat_scan(device, buffer, offset, count),
+        false => level_scan(device, buffer, offset, count),
     }
 }
 
 fn flat_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
-    use crate::gpu::device::MAX_WORKGROUP_SIZE;
-    use crate::system::AsBufferArg;
     dispatch(
         device,
         scan_flat,
@@ -102,7 +78,6 @@ fn flat_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) 
 fn level_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
     let mode = ScanMode::new(device);
     let hierarchy = ScanHierarchy::new(offset, count, device.workgroup(), 1);
-    let _words = buffer.meta.num_elements();
     for level in &hierarchy.levels {
         dispatch(
             device,
@@ -127,31 +102,6 @@ fn level_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize)
                 count: level.count as u32,
             },
         );
-    }
-}
-
-#[derive(CubeType, Clone, Copy)]
-struct LevelSlots {
-    offset: u32,
-    bound: u32,
-}
-
-#[cube]
-impl LevelSlots {
-    fn new(offset: u32, bound: u32) -> LevelSlots {
-        LevelSlots { offset, bound }
-    }
-
-    fn value(&self, id: u32) -> u32 {
-        self.offset + id
-    }
-
-    fn block_total(&self, block: u32) -> u32 {
-        self.offset + self.bound + block
-    }
-
-    fn preceding_total(&self, block: u32) -> u32 {
-        self.offset + self.bound + block - 1
     }
 }
 
@@ -300,18 +250,23 @@ fn scan_planes(planes: PlaneSizes) -> PlaneWidth {
 }
 
 #[cube]
+fn plane_width() -> u32 {
+    let hardware = comptime::hardware_properties().comptime();
+    match comptime!(scan_planes(PlaneSizes {
+        min: hardware.plane_size_min,
+        max: hardware.plane_size_max,
+    })) {
+        PlaneWidth::Fixed(width) => u32::new(comptime!(i64::from(width))),
+        PlaneWidth::Varying => PLANE_DIM,
+    }
+}
+
+#[cube]
 pub fn scan_minimum(value: u32, #[comptime] mode: ScanMode, members: &Members) -> u32 {
     match mode {
         ScanMode::Shared => reduce::<u32>(value, comptime!(Reduction::Minimum), members),
         ScanMode::Plane => {
-            let hardware = comptime::hardware_properties().comptime();
-            let width = match comptime!(scan_planes(PlaneSizes {
-                min: hardware.plane_size_min,
-                max: hardware.plane_size_max,
-            })) {
-                PlaneWidth::Fixed(width) => u32::new(comptime!(i64::from(width))),
-                PlaneWidth::Varying => PLANE_DIM,
-            };
+            let width = plane_width();
             let mut least = plane_min(value);
             if members.width > width {
                 let mut planes = workgroup::WorkgroupTree::planes::<u32>();
@@ -334,14 +289,7 @@ pub fn scan_prefix(value: u32, #[comptime] mode: ScanMode, members: &Members) ->
     match mode {
         ScanMode::Shared => prefix_sum::<u32>(value, members),
         ScanMode::Plane => {
-            let hardware = comptime::hardware_properties().comptime();
-            let width = match comptime!(scan_planes(PlaneSizes {
-                min: hardware.plane_size_min,
-                max: hardware.plane_size_max,
-            })) {
-                PlaneWidth::Fixed(width) => u32::new(comptime!(i64::from(width))),
-                PlaneWidth::Varying => PLANE_DIM,
-            };
+            let width = plane_width();
             let inclusive = plane_inclusive_sum(value);
             let mut preceding = 0u32;
             let mut total = 0u32;

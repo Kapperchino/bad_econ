@@ -224,10 +224,7 @@ impl WorldBuilder {
             |mut plots, (name, schema)| {
                 let owner = self.owners.get(name).copied().unwrap_or(name);
                 let rows = self.rows.get(name).copied().unwrap_or(0);
-                let shape = TableShape {
-                    layout: schema.layout(&self.extents),
-                    schema: Arc::new(schema),
-                };
+                let shape = TableShape::over(schema, &self.extents);
                 plots.entry(owner).or_default().push(Plot {
                     lattice: self.lattices.get(name).copied(),
                     ..Plot::new(shape, rows)

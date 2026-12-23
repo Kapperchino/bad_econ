@@ -1,32 +1,14 @@
+use crate::syntax::{comptime, named_fields};
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Field, Fields, Ident, ItemStruct, Result, parse2};
-
-fn comptime(field: &Field) -> bool {
-    field
-        .attrs
-        .iter()
-        .filter(|attribute| attribute.path().is_ident("cube"))
-        .any(|attribute| {
-            attribute
-                .parse_args::<Ident>()
-                .is_ok_and(|argument| argument == "comptime")
-        })
-}
+use syn::{ItemStruct, Result, parse2};
 
 pub fn expand(item: TokenStream) -> Result<TokenStream> {
     let item: ItemStruct = parse2(item)?;
-    let fields = match &item.fields {
-        Fields::Named(fields) => Ok(fields
-            .named
-            .iter()
-            .filter(|field| !comptime(field))
-            .collect::<Vec<_>>()),
-        fields => Err(syn::Error::new_spanned(
-            fields,
-            "a framed argument needs named fields",
-        )),
-    }?;
+    let fields = named_fields(&item, "a framed argument needs named fields")?
+        .iter()
+        .filter(|field| !comptime(field))
+        .collect::<Vec<_>>();
     let names = fields.iter().map(|field| &field.ident);
     let types = fields.iter().map(|field| &field.ty);
     let name = &item.ident;

@@ -134,6 +134,12 @@ pub fn shop(firm: &ActorView) -> bool {
 }
 
 #[cube]
+pub fn operating(firm: &ActorView) -> bool {
+    firm.code::<EnterpriseState>()
+        .is(EnterpriseState::Operating)
+}
+
+#[cube]
 pub fn construction_commitment(firm: &ActorView) -> u32 {
     number(firm.construction_remaining()) + number(firm.requested_work())
 }

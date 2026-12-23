@@ -1,14 +1,14 @@
 use super::{TableStore, World};
 use crate::{
     system,
-    table::{ColumnId, Mirror, TableName},
+    table::{Column, ColumnId, Identity, Mirror, TableName},
 };
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     storage::{
         layout::{TICK_WORDS, decode},
         tiles::Words,
-        words::{plus, ticks},
+        words::{Ticks, plus, ticks},
     },
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
@@ -49,7 +49,7 @@ impl World {
             .schema
             .columns
             .iter()
-            .find(|column| column.identity == crate::table::Identity::Assigned)
+            .find(|column| column.identity == Identity::Assigned)
             .map(|column| column.id)
     }
 
@@ -64,8 +64,7 @@ impl World {
             dispatch(&self.device, stamp_rows, Tiling::items(rows.len()), {
                 StampInputLaunch {
                     words: table.buffer.buffer_arg(),
-                    column: (table.base + table.layout.span(column).start as usize * table.stride)
-                        as u32,
+                    column: table.strip(column, 0).start as u32,
                     first: rows.start as u32,
                     rows: rows.len() as u32,
                     next_low: next as u32,
@@ -91,16 +90,15 @@ impl World {
     pub(super) fn identified(&mut self, name: &'static str, mirror: &Mirror) -> Mirror {
         let mut mirror = mirror.clone();
         self.identity_column(name).iter().for_each(|&column| {
-            let start = mirror.layout.span(column).start as usize * mirror.stride;
             let mut next = self.next_identity(name);
             let mut last = 0;
-            mirror.words[start..start + mirror.rows * TICK_WORDS]
+            mirror
+                .strip_mut(column, 0)
                 .chunks_exact_mut(TICK_WORDS)
                 .for_each(|words| {
-                    let supplied = u64::from(words[0]) | u64::from(words[1]) << u32::BITS;
-                    let identity = match supplied {
+                    let identity = match Ticks::decode(words) {
                         0 => next,
-                        _ => supplied,
+                        supplied => supplied,
                     };
                     assert!(
                         identity > last,
@@ -116,12 +114,11 @@ impl World {
     }
 
     fn identities_of(&self, table: &TableStore, column: ColumnId) -> Result<Vec<u64>> {
-        let start = table.base + table.layout.span(column).start as usize * table.stride;
-        Ok(decode(&self.device.read_range(
-            &table.buffer,
-            start,
-            table.rows * TICK_WORDS,
-        )?))
+        let cells = table.strip(column, 0);
+        let words = self
+            .device
+            .read_range(&table.buffer, cells.start, cells.len())?;
+        Ok(decode(&words))
     }
 
     pub fn find<T: TableName>(&self, identity: u64) -> Result<Option<usize>> {

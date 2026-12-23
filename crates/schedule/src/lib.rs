@@ -1,4 +1,3 @@
-mod hazards;
 mod levels;
 mod touch;
 

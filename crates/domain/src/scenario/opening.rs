@@ -1,4 +1,4 @@
-use super::{Scenario, ScenarioBasis, ScenarioConfig};
+use super::{Scenario, ScenarioBasis, ScenarioConfig, SourceIndex};
 use crate::{
     ActorKind, Economy, Field, Good, HiringTerm, LayoutColumn, NextIdentity, Position,
     RetailAccount, Row, State, StoreNetwork, Technique,
@@ -46,7 +46,6 @@ impl<'a> Opening<'a> {
             Self::audit_railway_companies,
             Self::open_enterprises,
             Self::open_merchants,
-            Self::open_unit_crews,
             Self::open_plants,
             Self::open_input_costs,
             Self::open_service_prices,
@@ -72,11 +71,7 @@ impl<'a> Opening<'a> {
         let config = self.config;
         let food_reserve = supply::StartingReserves::new(config);
         let settlement = employment::InitialSettlement::new(config);
-        let mut state = self.scenario.empty_opening_state(
-            self.scenario
-                .next_identity()
-                .context("actor identity capacity exhausted")?,
-        );
+        let mut state = self.scenario.empty_opening_state()?;
         (0..actors).try_for_each(|actor| -> Result<()> {
             let entry = state.actors.at(actor);
             let kind = entry.kind;
@@ -87,7 +82,7 @@ impl<'a> Opening<'a> {
                     None => self
                         .basis
                         .initial_employment
-                        .cash(config, self.scenario.source(Row(actor)))?,
+                        .cash(config, SourceIndex(actor))?,
                 },
                 ActorKind::Firm(good) => {
                     self.basis.production.working_cash(config, good, merchant)?
@@ -96,11 +91,9 @@ impl<'a> Opening<'a> {
             state.set(Field::Cash, actor, cash);
             let farmers = match (kind, &self.scenario.cohorts) {
                 (ActorKind::Household, Some(layout)) => Some(layout.rows[actor].farmers),
-                (ActorKind::Household, None) => Some(u32::from(
-                    settlement
-                        .worker(self.scenario.source(Row(actor)))
-                        .is_none(),
-                )),
+                (ActorKind::Household, None) => {
+                    Some(u32::from(settlement.worker(SourceIndex(actor)).is_none()))
+                }
                 _ => None,
             };
             if let Some(farm) =
@@ -320,19 +313,13 @@ impl<'a> Opening<'a> {
         Ok(state)
     }
 
-    fn open_unit_crews(&self, mut state: State) -> Result<State> {
+    fn open_plants(&self, mut state: State) -> Result<State> {
         for actor in self.scenario.population_rows()..self.scenario.actors() {
             state.set(
                 Field::WorkersPerPlot,
                 actor,
                 self.scenario.unit_crew(actor).into(),
             );
-        }
-        Ok(state)
-    }
-
-    fn open_plants(&self, mut state: State) -> Result<State> {
-        for actor in self.scenario.population_rows()..self.scenario.actors() {
             let method = self.scenario.opening_method(actor);
             state.set(
                 Field::PlantMethod,

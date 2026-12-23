@@ -25,24 +25,21 @@ policy_document! {
     }
 }
 
-impl TryFrom<BargainingDocument> for BargainingPolicy {
-    type Error = anyhow::Error;
-
-    fn try_from(document: BargainingDocument) -> Result<Self> {
-        let policy = document.policy();
-        let denominator = policy
+impl BargainingPolicy {
+    fn checked(self) -> Result<Self> {
+        let denominator = self
             .participating_adults
-            .checked_mul(policy.normal_day_minutes)
+            .checked_mul(self.normal_day_minutes)
             .and_then(|minutes| minutes.checked_mul(REFUSAL_SCALE));
-        let admitted = (1..=10_000).contains(&policy.legal_minimum)
-            && (1..=10_000).contains(&policy.quantum)
-            && (1..=1440).contains(&policy.normal_day_minutes)
-            && policy.participating_adults > 0
+        let admitted = (1..=10_000).contains(&self.legal_minimum)
+            && (1..=10_000).contains(&self.quantum)
+            && (1..=1440).contains(&self.normal_day_minutes)
+            && self.participating_adults > 0
             && denominator.is_some()
-            && policy.work_cost_per_minute <= 10_000
-            && policy.desired_wage <= 10_000;
+            && self.work_cost_per_minute <= 10_000
+            && self.desired_wage <= 10_000;
         admitted
-            .then_some(policy)
+            .then_some(self)
             .context("bargaining policy exceeds wage, fraction or household denominator bounds")
     }
 }

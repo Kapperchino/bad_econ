@@ -57,7 +57,7 @@ pub(super) fn note_supplier(
 
 pub fn schedule_news<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
-        .stage("survey_sellers", Series::of(survey_sellers))
+        .stage("survey_sellers", survey_sellers)
         .within(Phase::ProvisionPurchase, Slot::Close);
     schedule
         .stage("carry_news", Series::of(record_dealings).then(hear_news))

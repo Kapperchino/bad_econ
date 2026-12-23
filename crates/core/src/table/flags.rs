@@ -76,6 +76,5 @@ impl Given for Flags {
 }
 
 impl Giveable for Flags {
-    const LIMBS: usize = 1;
     const KIND: GiftKind = GiftKind::Flag;
 }

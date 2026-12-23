@@ -23,7 +23,7 @@ pub struct Counts {
 impl Counts {
     pub fn new(device: &Device, streams: usize) -> Self {
         Self {
-            words: device.tensor(&vec![0; streams.max(1) * COUNT_WORDS]),
+            words: device.tensor(&vec![0; Self::width(streams)]),
         }
     }
 
@@ -49,7 +49,7 @@ impl Counts {
         streams: usize,
         holdings: impl IntoIterator<Item = usize>,
     ) -> Vec<Self> {
-        let width = streams.max(1) * COUNT_WORDS;
+        let width = Self::width(streams);
         let words = holdings
             .into_iter()
             .flat_map(|count| std::iter::repeat_n(count as u32, width))
@@ -63,23 +63,18 @@ impl Counts {
 
     pub fn holding(device: &Device, stream: &StreamStore, count: usize) -> Self {
         Self {
-            words: device.tensor(&vec![count as u32; (stream.slot + 1) * COUNT_WORDS]),
+            words: device.tensor(&vec![count as u32; Self::width(stream.slot + 1)]),
         }
     }
 
     pub fn unset(device: &Device, streams: usize) -> Self {
         Self {
-            words: device.empty(streams.max(1) * COUNT_WORDS),
+            words: device.empty(Self::width(streams)),
         }
     }
 
     pub fn full(device: &Device, stream: &StreamStore) -> Self {
-        Self {
-            words: device.tensor(&vec![
-                stream.capacity as u32;
-                (stream.slot + 1) * COUNT_WORDS
-            ]),
-        }
+        Self::holding(device, stream, stream.capacity)
     }
 
     pub fn count_word(stream: usize) -> usize {
@@ -157,18 +152,7 @@ impl StreamStore {
     }
 
     pub fn vacant<R: Record>(device: &Device) -> Self {
-        Self::unfilled(device, std::any::type_name::<R>(), R::WORDS)
-    }
-
-    fn unfilled(device: &Device, label: &str, record_words: usize) -> Self {
-        Self {
-            label: label.into(),
-            words: device.tensor(&[0; FLAG_ALIGNMENT]),
-            capacity: 0,
-            slot: 0,
-            record_words,
-            base: 0,
-        }
+        Self::sized(device, std::any::type_name::<R>(), R::WORDS, 0)
     }
 
     pub fn placed<R: Record>(
@@ -217,7 +201,14 @@ impl StreamStore {
         capacity: usize,
     ) -> Self {
         match capacity {
-            0 => Self::unfilled(device, label, record_words),
+            0 => Self {
+                label: label.into(),
+                words: device.tensor(&[0; FLAG_ALIGNMENT]),
+                capacity,
+                slot: 0,
+                record_words,
+                base: 0,
+            },
             rows => Self::over(
                 device.empty(Self::raw_words(record_words, rows)),
                 label,
@@ -290,7 +281,7 @@ impl StreamStore {
     pub fn records(&self) -> CubeTensor {
         word_slice(
             &self.words,
-            Self::flag_words(self.capacity),
+            self.records_start(),
             self.record_words * self.capacity,
         )
     }
@@ -309,7 +300,7 @@ impl StreamStore {
             StreamInputLaunch {
                 words: words.buffer_arg(),
                 capacity: self.capacity as u32,
-                flags: Self::flag_words(self.capacity) as u32,
+                flags: self.records_start() as u32,
                 count_word: Counts::count_word(self.slot) as u32,
                 base: self.base as u32,
             },

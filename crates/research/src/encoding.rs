@@ -38,9 +38,9 @@ pub(super) struct EncodedResearch {
     pub configuration_hash: String,
 }
 
-fn append(words: &mut Vec<u32>, values: &[u32]) -> Result<u32> {
+fn append(words: &mut Vec<u32>, values: Vec<u32>) -> Result<u32> {
     let offset = u32::try_from(words.len()).context("research buffer capacity exceeded")?;
-    words.extend_from_slice(values);
+    words.extend(values);
     Ok(offset)
 }
 
@@ -179,52 +179,34 @@ impl EncodedResearch {
                 strike_count: strikes.len() as u32,
                 labs: append(
                     &mut configuration,
-                    &labs.labs.iter().copied().collect::<LabLayoutRows>().words(),
+                    LabLayoutRows::from_iter(labs.labs.clone()).words(),
                 )?,
                 methods: append(
                     &mut configuration,
-                    &labs
-                        .methods
-                        .iter()
-                        .copied()
-                        .collect::<MethodLayoutRows>()
-                        .words(),
+                    MethodLayoutRows::from_iter(labs.methods.clone()).words(),
                 )?,
                 method_count: labs.methods.len() as u32,
                 projects: append(
                     &mut configuration,
-                    &labs
-                        .projects
-                        .iter()
-                        .copied()
-                        .collect::<ProjectLayoutRows>()
-                        .words(),
+                    ProjectLayoutRows::from_iter(labs.projects.clone()).words(),
                 )?,
                 machines: append(
                     &mut configuration,
-                    &machines
-                        .iter()
-                        .copied()
-                        .collect::<MachineLayoutRows>()
-                        .words(),
+                    MachineLayoutRows::from_iter(machines.clone()).words(),
                 )?,
                 stocks: append(
                     &mut configuration,
-                    &stocks.iter().copied().collect::<StockLayoutRows>().words(),
+                    StockLayoutRows::from_iter(stocks.clone()).words(),
                 )?,
                 strikes: append(
                     &mut configuration,
-                    &strikes
-                        .iter()
-                        .copied()
-                        .collect::<StrikeLayoutRows>()
-                        .words(),
+                    StrikeLayoutRows::from_iter(strikes.clone()).words(),
                 )?,
-                lab_state: append(&mut state, &labs.states.words())?,
-                project_state: append(&mut state, &labs.project_states.words())?,
-                machine_state: append(&mut state, &machine_states.words())?,
-                stock_state: append(&mut state, &stock_states.words())?,
-                strike_state: append(&mut state, &strike_states.words())?,
+                lab_state: append(&mut state, labs.states.words())?,
+                project_state: append(&mut state, labs.project_states.words())?,
+                machine_state: append(&mut state, machine_states.words())?,
+                stock_state: append(&mut state, stock_states.words())?,
+                strike_state: append(&mut state, strike_states.words())?,
             },
             seed: scenario.config().seed.into(),
         };
@@ -236,11 +218,9 @@ impl EncodedResearch {
             machines.len(),
             stocks.len(),
             strikes.len(),
-            1,
         ]
         .into_iter()
-        .max()
-        .unwrap_or(1);
+        .fold(1, usize::max);
         Ok(Self {
             configuration_hash: configuration_hash(&config, &configuration, &state)?,
             tables: header.tables,

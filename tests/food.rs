@@ -1,9 +1,6 @@
-use super::fixtures::{Households, ScenarioFixture, resume_state};
+use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::testing as support;
-use bad_econ_domain::PerMille;
 use bad_econ_domain::{demography::*, enterprise::HouseholdProduction, food::FoodPolicy, *};
-use bad_econ_simulation::Simulation;
 
 fn diet_config() -> Result<ScenarioConfig> {
     let mut config = ScenarioFixture::baseline(3, 42, Experiment::Concentrated)?
@@ -32,24 +29,21 @@ fn diet_config() -> Result<ScenarioConfig> {
         firms: [Good::Grain, Good::Flour, Good::Bread]
             .into_iter()
             .enumerate()
-            .map(|(index, good)| FirmSeed {
-                identity: Identity(4 + index as u64),
-                position: Position { x: 500, y: 500 },
-                owner: Identity(1),
-                good,
-                cash: 0,
-                inventories: PerGood::default(),
-                capacity: 1,
-                technique: Technique {
-                    labor_minutes: 20,
-                    input_ticks: bad_econ_domain::InputTicks::each(u32::from(good != Good::Grain)),
-                    output_ticks: 1,
-                    crew: bad_econ_domain::Technique::SINGLE,
-                },
-                wage: 1,
-                price: 1000,
+            .map(|(index, good)| {
+                Ok(FirmSeed {
+                    identity: Identity(4 + index as u64),
+                    position: Position { x: 500, y: 500 },
+                    owner: Identity(1),
+                    good,
+                    cash: 0,
+                    inventories: PerGood::default(),
+                    capacity: 1,
+                    technique: Technique::new(20, u32::from(good != Good::Grain), 1)?,
+                    wage: 1,
+                    price: 1000,
+                })
             })
-            .collect(),
+            .collect::<Result<_>>()?,
     });
     Ok(config)
 }
@@ -82,9 +76,8 @@ struct SalaryConsumption {
 #[test]
 fn salary_tiers_consume_one_two_or_ten_daily_bread_units_on_gpu() -> Result<()> {
     let scenario = salary_scenario()?;
-    let mut simulation = Simulation::new(scenario, support::device(64)?)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let mut simulation = simulate(&scenario)?;
+    let state = next_day(&mut simulation)?;
     let mut outcomes = (0..3)
         .map(|household| SalaryConsumption {
             salary: state.get(Field::GrossIncome, household),
@@ -128,9 +121,7 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         for household in &mut population.households {
             household.inventories = Good::food([100, 0, 0]);
         }
-        config
-            .stores
-            .push(super::fixtures::merchant_site(Identity(6), Good::Flour));
+        config.stores.push(merchant_site(Identity(6), Good::Flour));
         population.firms[2].good = Good::Flour;
         population.firms[2].cash = 10_000;
         population.firms[2].price = 10;
@@ -146,36 +137,29 @@ fn only_the_mill_makes_flour_and_a_farmer_buys_it_to_bake_on_gpu() -> Result<()>
         let Row(store) = scenario.row_of(Identity(6)).unwrap();
         initial.set(Field::LandPlots, 0, 1);
         initial.set(Field::Demand, mill, 4);
-        initial.set(Field::Job, 1, mill as u64 + 1);
-        initial.set(Field::JobDaysRemaining, 1, 5);
-        initial.set(Field::Job, 2, store as u64 + 1);
-        initial.set(Field::JobDaysRemaining, 2, 5);
+        employ(&mut initial, 1, mill, 5);
+        employ(&mut initial, 2, store, 5);
         let mut simulation = resume_state(&scenario, &initial)?;
-        simulation.advance()?;
-        let milled = simulation.download()?;
-        let count = milled.actors.len();
-        let flour_output = (PRODUCTION_FIELDS + Good::Flour as usize - 1) * count;
-        let bread_output = (PRODUCTION_FIELDS + Good::Bread as usize - 1) * count;
+        let milled = next_day(&mut simulation)?;
         assert_eq!(milled.get(Field::Produced, mill), 4);
         assert_eq!(milled.get(Field::Grain, mill), 0);
-        assert_eq!(milled.values.at(bread_output), 0);
-        simulation.advance()?;
-        let restocked = simulation.download()?;
-        let flour_transit = (TRANSIT_FIELDS + Good::Flour as usize - 1) * count;
-        assert_eq!(restocked.values.at(flour_transit + store), 4);
+        assert_eq!(milled.get(StateColumn::HouseholdOutput(Good::Bread), 0), 0);
+        let restocked = next_day(&mut simulation)?;
+        assert_eq!(restocked.get(StateColumn::Transit(Good::Flour), store), 4);
         assert_eq!(restocked.get(Field::Sales, mill), 4);
-        simulation.advance()?;
-        let traded = simulation.download()?;
-        assert_eq!(traded.values.at(flour_transit), 0);
+        let traded = next_day(&mut simulation)?;
+        assert_eq!(traded.get(StateColumn::Transit(Good::Flour), 0), 0);
         assert_eq!(traded.get(Field::Purchased, 0), 4);
         assert_eq!(traded.get(Field::Sales, store), 4);
-        simulation.advance()?;
-        let baked = simulation.download()?;
-        assert_eq!(baked.values.at(bread_output), 10);
+        let baked = next_day(&mut simulation)?;
+        assert_eq!(baked.get(StateColumn::HouseholdOutput(Good::Bread), 0), 10);
         assert_eq!(baked.get(Field::BakingRemainder, 0), 6);
         assert_eq!(baked.get(Field::Miller, 0), 0);
         for household in 0..3 {
-            assert_eq!(baked.values.at(flour_output + household), 0);
+            assert_eq!(
+                baked.get(StateColumn::HouseholdOutput(Good::Flour), household),
+                0
+            );
             assert_eq!(baked.get(Field::Grain, household), 100);
         }
         simulation.checkpoint()?.restore()?;
@@ -204,49 +188,28 @@ fn landless_households_buy_finished_bread_and_cannot_process_stored_ingredients_
         population.firms[2].inventories = Good::food([0, 0, 1000]);
         population.firms[2].price = 100;
         population.firms[2].cash = 1000;
-        config
-            .stores
-            .push(super::fixtures::merchant_site(Identity(6), Good::Bread));
+        config.stores.push(merchant_site(Identity(6), Good::Bread));
         let scenario = Scenario::new(config)?;
         let mut initial = scenario.initial()?;
         let Row(store) = scenario.row_of(Identity(6)).unwrap();
-        initial.set(Field::Job, 2, store as u64 + 1);
-        initial.set(Field::JobDaysRemaining, 2, 5);
+        employ(&mut initial, 2, store, 5);
         let mut simulation = resume_state(&scenario, &initial)?;
-        simulation.advance()?;
-        let ordered = simulation.download()?;
-        let count = ordered.actors.len();
+        let ordered = next_day(&mut simulation)?;
         for household in 0..3 {
             assert_eq!(ordered.get(Field::LandPlots, household), 0);
             for good in [Good::Grain, Good::Flour] {
-                assert_eq!(
-                    ordered
-                        .values
-                        .at((TRANSIT_FIELDS + good as usize - 1) * count + household),
-                    0
-                );
+                assert_eq!(ordered.get(StateColumn::Transit(good), household), 0);
             }
         }
-        assert_eq!(
-            ordered
-                .values
-                .at((TRANSIT_FIELDS + Good::Bread as usize - 1) * count + 2),
-            0
-        );
+        assert_eq!(ordered.get(StateColumn::Transit(Good::Bread), 2), 0);
         assert!(ordered.get(Field::Purchased, 2) > 0);
         assert!(ordered.get(Field::Consumed, 2) >= ordered.get(Field::NutritionNeed, 2));
-        simulation.advance()?;
-        let state = simulation.download()?;
+        let state = next_day(&mut simulation)?;
         assert_eq!(state.get(Field::Grain, 1), 5);
         assert_eq!(state.get(Field::Flour, 1), 5);
         assert_eq!(state.get(Field::GrainReserve, 1), 0);
         for good in [Good::Flour, Good::Bread] {
-            assert_eq!(
-                state
-                    .values
-                    .at((PRODUCTION_FIELDS + good as usize - 1) * count + 1),
-                0
-            );
+            assert_eq!(state.get(StateColumn::HouseholdOutput(good), 1), 0);
         }
         assert_eq!(state.get(Field::Consumed, 1), 0);
         assert!(state.get(Field::Consumed, 2) >= state.get(Field::NutritionNeed, 2));
@@ -274,8 +237,7 @@ fn farms_plant_to_fund_meals_and_reserve_only_seed_on_gpu() -> Result<()> {
     initial.set(Field::LandPlots, 0, 1);
     initial.set(Field::LandPlots, 1, 1);
     let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     assert!(state.get(Field::FoodNeed, 0) > state.get(Field::NutritionNeed, 0));
     assert_eq!(state.get(Field::Consumed, 0), state.get(Field::FoodNeed, 0));
     assert_eq!(state.get(Field::GrainReserve, 0), 91);
@@ -288,18 +250,9 @@ fn farms_plant_to_fund_meals_and_reserve_only_seed_on_gpu() -> Result<()> {
 
 #[test]
 fn farms_open_with_fodder_beside_wheat_and_horses_eat_it() -> Result<()> {
-    let scenario = Scenario::for_people(
-        20_000,
-        CohortSizes::default(),
-        Economy::Industrial,
-        7,
-        Experiment::Baseline,
-    )?;
+    let scenario = industrial_town(20_000, 7)?;
     let state = scenario.initial()?;
-    let fodder_line = scenario.layout().column(LayoutColumn::Retail {
-        account: RetailAccount::Position,
-        good: Good::Fodder,
-    });
+    let fodder_line = retail(&scenario, RetailAccount::Position, Good::Fodder);
     let rows = 0..state.actors.len();
     let kind = |row: usize| state.actors.kind(row);
     let farms = rows

@@ -4,8 +4,7 @@ use crate::{
     *,
 };
 use bad_econ_compute::gpu::random::mix;
-use bad_econ_core::table::Reading;
-use bad_econ_core::table::Ref;
+use bad_econ_core::table::{Reading, Ref};
 use bad_econ_domain::{
     Economy, HiringTerm, codes::word_codes, enterprise::EnterpriseModel, labor::UnionStanding,
     legislation::SETTING_SCALE,
@@ -80,6 +79,12 @@ impl StandingJob {
     }
 }
 
+#[cube]
+pub(crate) fn working_conditions(firm: &ActorView) -> u32 {
+    500 + firm.equipment_condition().extract(LOW_WORD) / 2
+        + firm.safety_provision().extract(LOW_WORD) / 4
+}
+
 #[derive(CubeType)]
 pub(crate) struct LaborOffer {
     pub eligible: bool,
@@ -91,28 +96,6 @@ pub(crate) struct LaborOffer {
 
 #[cube]
 impl LaborOffer {
-    pub fn new(
-        config: &EconomyConfig,
-        profiles: &Profiles<Reading>,
-        worker: &ActorView,
-        firm: &ActorView,
-        control: &mut [u32],
-    ) -> Self {
-        let worker_at = profiles.at(Ref::beside(worker.id())).location();
-        let trip = worker_at.distance(&profiles.at(Ref::beside(firm.id())).location());
-        let mut offer = LaborOffer {
-            eligible: false,
-            wage: 0,
-            shifts: 0,
-            score: zero(),
-            trip,
-        };
-        if trip <= config.search_radius {
-            offer.evaluate(config, profiles, worker, firm, control);
-        }
-        offer
-    }
-
     pub fn application(
         &self,
         config: &EconomyConfig,
@@ -168,10 +151,7 @@ impl LaborOffer {
         eligible = eligible && slots > 0 && day.capacity >= duration;
         let mut score = divide(times32(wage * shift, POLICY_SCALE), duration);
         if comptime!(config.home_production == HomeProduction::Available) {
-            let conditions = 500
-                + firm.equipment_condition().extract(LOW_WORD) / 2
-                + firm.safety_provision().extract(LOW_WORD) / 4;
-            score = ratio(score, conditions, 1000).record(control);
+            score = ratio(score, working_conditions(firm), 1000).record(control);
             let need = worker.food_need().extract(LOW_WORD);
             let bread = worker
                 .inventory(each_good(good_word(Good::Bread)))
@@ -255,7 +235,21 @@ impl<'a> Seeker<'a> {
     }
 
     pub fn offer(&self, worker: &ActorView, firm: &ActorView, control: &mut [u32]) -> LaborOffer {
-        LaborOffer::new(self.config, self.profiles, worker, firm, control)
+        let config = self.config;
+        let profiles = self.profiles;
+        let worker_at = profiles.at(Ref::beside(worker.id())).location();
+        let trip = worker_at.distance(&profiles.at(Ref::beside(firm.id())).location());
+        let mut offer = LaborOffer {
+            eligible: false,
+            wage: 0,
+            shifts: 0,
+            score: zero(),
+            trip,
+        };
+        if trip <= config.search_radius {
+            offer.evaluate(config, profiles, worker, firm, control);
+        }
+        offer
     }
 }
 
@@ -339,16 +333,16 @@ fn contract_days(
     let producer = firm.code::<EnterpriseModel>().is(EnterpriseModel::Producer);
     let farm_term = select(
         worker.land_plots().extract(LOW_WORD) > 0,
-        term_days(HiringTerm::Day),
-        term_days(HiringTerm::Year),
+        HiringTerm::Day as u32,
+        HiringTerm::Year as u32,
     );
     let regular_term = select(
         producer && good == good_word(Good::Coal),
-        term_days(HiringTerm::Month),
-        term_days(HiringTerm::Fortnight),
+        HiringTerm::Month as u32,
+        HiringTerm::Fortnight as u32,
     );
     let term = select(farming::is_farm(firm, good), farm_term, regular_term);
-    select(struck(config, firm), term_days(HiringTerm::Day), term)
+    select(struck(config, firm), HiringTerm::Day as u32, term)
 }
 
 #[cube]
@@ -392,11 +386,6 @@ pub(crate) fn payroll_members(
         HouseholdMembers::Multiple => max(profiles.at(Ref::beside(actor)).capacity(), 1),
         HouseholdMembers::Single => u32::new(1),
     }
-}
-
-#[cube]
-fn term_days(#[comptime] term: HiringTerm) -> u32 {
-    comptime!(term as u32)
 }
 
 word_codes! {
@@ -493,29 +482,19 @@ pub fn bid_for_vacancies(
     }
 }
 
-#[derive(CubeType)]
-struct Union {
-    organised: bool,
+#[cube]
+fn organised(config: &EconomyConfig, firm: &ActorView, day: u32) -> bool {
+    let draw = mix(firm.id().row() ^ mix(day ^ UNION_DRAW)) % SETTING_SCALE;
+    draw < config.statutes.setting(Statute::UnionProtection) && unionized(config, firm)
 }
 
 #[cube]
-impl Union {
-    fn at(config: &EconomyConfig, firm: &ActorView, day: u32) -> Self {
-        let draw = mix(firm.id().row() ^ mix(day ^ UNION_DRAW)) % SETTING_SCALE;
-        let protected = draw < config.statutes.setting(Statute::UnionProtection);
-        Union {
-            organised: protected && unionized(config, firm),
-        }
-    }
-
-    fn claims_premium(&self, config: &EconomyConfig, firm: &ActorView, increment: u32) -> bool {
-        let rise = times32(
-            increment * shift_minutes(config, firm),
-            max(firm.plan().extract(LOW_WORD), 1) * UNION_RESERVE_DAYS,
-        );
-        let spare = positive(firm.cash(), firm.operating_reserve());
-        self.organised && !lt(spare, rise)
-    }
+fn affords_premium(config: &EconomyConfig, firm: &ActorView, increment: u32) -> bool {
+    let rise = times32(
+        increment * shift_minutes(config, firm),
+        max(firm.plan().extract(LOW_WORD), 1) * UNION_RESERVE_DAYS,
+    );
+    !lt(positive(firm.cash(), firm.operating_reserve()), rise)
 }
 
 #[cube]
@@ -524,10 +503,10 @@ pub fn adjust_wage(config: &EconomyConfig, firm: &mut ActorRow, day: u32, contro
     if increment > 0 {
         let plan = firm.plan().extract(LOW_WORD);
         let industrial = comptime!(config.economy == Economy::Industrial);
-        let trade_union = Union::at(config, &firm.view(), day);
-        let premium = trade_union.claims_premium(config, &firm.view(), increment);
+        let organised = organised(config, &firm.view(), day);
+        let premium = organised && affords_premium(config, &firm.view(), increment);
         let mut cash = firm.cash();
-        let mut cut = !trade_union.organised;
+        let mut cut = !organised;
         if comptime!(config.economy == Economy::Industrial) {
             cash = positive(cash, obligation(&firm.view(), control));
             cut = cut && plan > 0 && firm.slots().extract(LOW_WORD) == 0;

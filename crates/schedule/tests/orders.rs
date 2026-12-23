@@ -1,4 +1,4 @@
-use bad_econ_schedule::{Constant, Constants, Level, Levels, Span, Touch};
+use bad_econ_schedule::{Constant, Constants, Level, Levels, Span, Touch, Usage};
 
 #[derive(Clone)]
 enum Step {
@@ -6,10 +6,21 @@ enum Step {
     Join,
 }
 
+fn conflicts(first: &Touch, second: &Touch) -> bool {
+    first.span.overlaps(second.span)
+        && match (&first.usage, &second.usage) {
+            (Usage::Read, Usage::Read) => false,
+            (Usage::Settle(early), Usage::Settle(late)) => {
+                first.span != second.span || !early.agrees(late)
+            }
+            _ => true,
+        }
+}
+
 fn conflict(first: &[Touch], second: &[Touch]) -> bool {
     first
         .iter()
-        .any(|early| second.iter().any(|late| early.conflicts(late)))
+        .any(|early| second.iter().any(|late| conflicts(early, late)))
 }
 
 fn assert_levels_order_every_conflict(steps: &[Step]) -> u32 {

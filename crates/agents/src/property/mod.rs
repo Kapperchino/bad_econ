@@ -21,7 +21,7 @@ use bad_econ_domain::{
     property::{ProjectStatus, PropertyUse},
 };
 use bad_econ_world::{
-    business::{machine_shortfall, merchant},
+    business::{machine_shortfall, merchant, operating},
     host::Control,
     stock::{consume_final, each_good, use_input},
     subsystem::{Hosted, Placed, Slot},
@@ -41,8 +41,36 @@ word_codes! {
 }
 
 #[system(over = Actor)]
-fn register_property(mut row: ActorRow, profiles: Profiles<Reading>, regions: Regions) {
-    initialize(&profiles, &regions, &mut row);
+fn register_property(mut site: ActorRow, profiles: Profiles<Reading>, regions: Regions) {
+    let held = site.id().row();
+    let current = site.property_region().extract(LOW_WORD);
+    let mut selected = current;
+    for region in 0..regions.count() {
+        let area = regions.at(Ref::<Region>::new(region));
+        selected = select(
+            current == 0 && contains(&area, &profiles, held),
+            region + 1,
+            selected,
+        );
+    }
+    site.set_property_region(ticks(selected, 0));
+    let purpose = usage(&profiles, &site.view());
+    site.set_code(purpose);
+    let kind = profiles.at(Ref::beside(site.id())).kind();
+    let status = site.code::<EnterpriseState>();
+    let abandoned = select(
+        kind.is_household(),
+        site.estate_settled().extract(LOW_WORD) > 0,
+        status.at_least(EnterpriseState::Liquidating),
+    );
+    if abandoned && project_open(&site.view()) {
+        site.set_requested_plots(zero());
+        site.set_reserved_plots(zero());
+        site.set_construction_remaining(zero());
+        site.set_requested_work(zero());
+        site.set_construction_days_remaining(zero());
+        site.set_code(Code::<ProjectStatus>::of(ProjectStatus::Cancelled));
+    }
 }
 
 #[system(over = Region)]
@@ -53,23 +81,63 @@ fn allocate_land(
     actors: Actors,
     mut control: Control,
 ) {
-    allocate(
-        &config,
-        &profiles,
-        &actors,
-        &area.view(),
-        &mut control.words,
-    );
+    let area = area.view();
+    let control = &mut control.words;
+    let region = area.id().row();
+    let capacity = ticks(area.plots(), 0);
+    let mut occupied = zero();
+    for holder in 0..config.actors {
+        let site = actors.live(Ref::<Actor>::new(holder));
+        if site.property_region().extract(LOW_WORD) == region + 1 {
+            occupied = plus(occupied, site.occupied_plots()).record(control);
+            occupied = plus(occupied, site.reserved_plots()).record(control);
+        }
+    }
+    if lt(capacity, occupied) {
+        KernelFaults::new(comptime!(FaultFlags::PROPERTY_CAPACITY)).record(control);
+    }
+    let mut free = positive(capacity, occupied);
+    for holder in 0..config.actors {
+        let site = actors.at(Ref::<Actor>::new(holder));
+        if site.property_region().extract(LOW_WORD) == region + 1 {
+            free = reserve(&mut landholder(&actors, holder), free);
+        }
+    }
+    for holder in 0..config.actors {
+        if profiles.at(Ref::new(holder)).kind().is_household() && contains(&area, &profiles, holder)
+        {
+            free = allocate_plots(&mut landholder(&actors, holder), free);
+        }
+    }
 }
 
 #[system(over = Actor)]
 pub fn build_property(
-    mut row: ActorRow,
+    mut site: ActorRow,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     mut control: Control,
 ) {
-    construct(&config, &profiles, &mut row, &mut control.words);
+    if profiles
+        .at(Ref::beside(site.id()))
+        .kind()
+        .produces(Good::Housing)
+    {
+        let due = landlords::maintenance_due(&config, &site.view());
+        premises::repair(&mut site, due);
+    }
+    premises::maintain(&profiles, &mut site);
+    install_machines(&config, &profiles, &mut site);
+    let stock = site.inventory(each_good(good_word(Good::Construction)));
+    let work = if building(&site.view()) {
+        advance_construction(&config, &profiles, &mut site, stock, &mut control.words)
+    } else {
+        zero()
+    };
+    let unused = minus(stock, work);
+    if !equal(unused, zero()) {
+        consume_final(&mut site, good_word(Good::Construction), unused, unused);
+    }
 }
 
 #[system(over = Nation, lanes = Workgroup)]
@@ -161,9 +229,7 @@ pub fn schedule_consolidation<C: Hosted>(schedule: &mut Schedule<C>, scenario: &
 fn consolidation_status(config: &EconomyConfig, farm: &ActorView) -> Code<ConsolidationState> {
     let output = farm.output_ticks().extract(LOW_WORD);
     let labor = farm.labor_minutes().extract(LOW_WORD);
-    let operating = farm
-        .code::<EnterpriseState>()
-        .is(EnterpriseState::Operating);
+    let operating = operating(farm);
     let producer = farm.code::<EnterpriseModel>().is(EnterpriseModel::Producer);
     let completed = !project_open(farm);
     let labor_efficient =
@@ -389,41 +455,6 @@ fn contains(region: &RegionView, profiles: &Profiles<Reading>, actor: u32) -> bo
 }
 
 #[cube]
-fn allocate(
-    config: &EconomyConfig,
-    profiles: &Profiles<Reading>,
-    actors: &Actors,
-    area: &RegionView,
-    control: &mut [u32],
-) {
-    let region = area.id().row();
-    let capacity = ticks(area.plots(), 0);
-    let mut occupied = zero();
-    for holder in 0..config.actors {
-        let site = actors.live(Ref::<Actor>::new(holder));
-        if site.property_region().extract(LOW_WORD) == region + 1 {
-            occupied = plus(occupied, site.occupied_plots()).record(control);
-            occupied = plus(occupied, site.reserved_plots()).record(control);
-        }
-    }
-    if lt(capacity, occupied) {
-        KernelFaults::new(comptime!(FaultFlags::PROPERTY_CAPACITY)).record(control);
-    }
-    let mut free = positive(capacity, occupied);
-    for holder in 0..config.actors {
-        let site = actors.at(Ref::<Actor>::new(holder));
-        if site.property_region().extract(LOW_WORD) == region + 1 {
-            free = reserve(&mut landholder(actors, holder), free);
-        }
-    }
-    for holder in 0..config.actors {
-        if profiles.at(Ref::new(holder)).kind().is_household() && contains(area, profiles, holder) {
-            free = allocate_plots(&mut landholder(actors, holder), free);
-        }
-    }
-}
-
-#[cube]
 fn discard_grain(site: &mut ActorRow) {
     let grain = site.inventory(each_good(good_word(Good::Grain)));
     use_input(site, good_word(Good::Grain), grain, grain);
@@ -456,39 +487,6 @@ pub fn scale_output(site: &mut ActorRow, output: Ticks, control: &mut [u32]) -> 
         scaled
     } else {
         output
-    }
-}
-
-#[cube]
-fn initialize(profiles: &Profiles<Reading>, regions: &Regions, site: &mut ActorRow) {
-    let held = site.id().row();
-    let current = site.property_region().extract(LOW_WORD);
-    let mut selected = current;
-    for region in 0..regions.count() {
-        let area = regions.at(Ref::<Region>::new(region));
-        selected = select(
-            current == 0 && contains(&area, profiles, held),
-            region + 1,
-            selected,
-        );
-    }
-    site.set_property_region(ticks(selected, 0));
-    let purpose = usage(profiles, &site.view());
-    site.set_code(purpose);
-    let kind = profiles.at(Ref::beside(site.id())).kind();
-    let status = site.code::<EnterpriseState>();
-    let abandoned = select(
-        kind.is_household(),
-        site.estate_settled().extract(LOW_WORD) > 0,
-        status.at_least(EnterpriseState::Liquidating),
-    );
-    if abandoned && project_open(&site.view()) {
-        site.set_requested_plots(zero());
-        site.set_reserved_plots(zero());
-        site.set_construction_remaining(zero());
-        site.set_requested_work(zero());
-        site.set_construction_days_remaining(zero());
-        site.set_code(Code::<ProjectStatus>::of(ProjectStatus::Cancelled));
     }
 }
 
@@ -672,34 +670,6 @@ pub fn build_by_hand(config: &EconomyConfig, site: &mut ActorRow, owner: &mut Ac
         owner,
         spare.minutes() - work.extract(LOW_WORD) * config.building_minutes,
     );
-}
-
-#[cube]
-pub fn construct(
-    config: &EconomyConfig,
-    profiles: &Profiles<Reading>,
-    site: &mut ActorRow,
-    control: &mut [u32],
-) {
-    if profiles
-        .at(Ref::beside(site.id()))
-        .kind()
-        .produces(Good::Housing)
-    {
-        landlords::maintain(config, site);
-    }
-    premises::maintain(profiles, site);
-    install_machines(config, profiles, site);
-    let stock = site.inventory(each_good(good_word(Good::Construction)));
-    let work = if building(&site.view()) {
-        advance_construction(config, profiles, site, stock, control)
-    } else {
-        zero()
-    };
-    let unused = minus(stock, work);
-    if !equal(unused, zero()) {
-        consume_final(site, good_word(Good::Construction), unused, unused);
-    }
 }
 
 #[cube]

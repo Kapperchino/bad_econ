@@ -9,7 +9,7 @@ use super::{
         Actor, Contact, Firm, LandCell, Nation, Portfolio, RingMark, Rings, TradeCell, extents,
     },
     transport::{
-        RouteAvailability,
+        NetworkActivity,
         rail::{Network, Terminal},
     },
 };
@@ -26,8 +26,7 @@ use bad_econ_core::{
     },
 };
 use bad_econ_domain::{
-    ColumnIndex, Legislation, Scenario, ShopDiscovery, State, StateValues,
-    network::{ColumnReader, PortfolioReader},
+    ColumnIndex, Legislation, Scenario, ShopDiscovery, State, StateValues, network::ColumnReader,
 };
 use std::{
     ops::{Deref, DerefMut, Range},
@@ -129,7 +128,7 @@ impl World {
         LedgerMap::record(&mut core, &values)?;
         drop(values);
         core.follow::<Rings>();
-        let rail = config.transport.rail.as_ref();
+        let rail = config.railway.as_ref();
         config
             .quotes(device, &scenario)
             .into_iter()
@@ -190,7 +189,7 @@ impl World {
 
     pub fn reconfigure(&mut self, configured: Configured) {
         let Configured { config, rolls } = configured;
-        let rerouted = match (&self.config.transport.rail, &config.transport.rail) {
+        let rerouted = match (&self.config.railway, &config.railway) {
             (Some(held), Some(rail)) if held.companies.records != rail.companies.records => {
                 Some(rail.companies.clone())
             }
@@ -223,25 +222,22 @@ impl World {
             .map(|_| Growth::to::<T>(rows))
     }
 
-    pub fn announce_routes(&mut self, availability: RouteAvailability) {
-        let rail = self.config.transport.rail.as_ref();
-        let changed = rail
-            .filter(|rail| rail.availability != availability)
-            .map(|rail| Network {
-                availability,
-                ..rail.clone()
+    pub fn announce_routes(&mut self, activity: NetworkActivity) {
+        let railway = self.config.railway.as_ref();
+        if railway.is_some_and(|railway| railway.activity != activity) {
+            let config = Arc::make_mut(&mut self.config);
+            config.railway.iter_mut().for_each(|railway| {
+                railway.activity = activity;
+                self.core.tune(railway.terms());
             });
-        changed.into_iter().for_each(|rail| {
-            self.core.tune(rail.terms());
-            Arc::make_mut(&mut self.config).transport.rail = Some(rail);
-        });
+        }
     }
 
     fn supply_terms(&mut self) {
         let config = self.config.clone();
         self.core.tune(config.towns.terms());
         self.core.supply::<EconomyTerms>(move || config.launch());
-        if let Some(rail) = &self.config.transport.rail {
+        if let Some(rail) = &self.config.railway {
             self.core.tune(rail.terms());
         }
     }
@@ -376,14 +372,12 @@ impl World {
 #[cfg(test)]
 mod tests;
 
-impl ColumnReader for &World {
-    fn column(&mut self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {
+impl ColumnReader for World {
+    fn column(&self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {
         self.read_column(column, rows)
     }
-}
 
-impl PortfolioReader for &World {
-    fn portfolios(&mut self) -> Result<Vec<u32>> {
+    fn portfolios(&self) -> Result<Vec<u32>> {
         portfolios::history(&self.core, Version::Live)
     }
 }

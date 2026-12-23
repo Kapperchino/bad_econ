@@ -1,25 +1,11 @@
+use crate::syntax::{comptime, named_fields};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Field, Fields, Ident, ItemStruct, Result, parse2};
-
-fn fixed(field: &Field) -> bool {
-    field.attrs.iter().any(|attribute| {
-        attribute.path().is_ident("cube")
-            && attribute
-                .parse_args::<Ident>()
-                .is_ok_and(|setting| setting == "comptime")
-    })
-}
+use syn::{ItemStruct, Result, parse2};
 
 pub fn expand(item: TokenStream) -> Result<TokenStream> {
     let item: ItemStruct = parse2(item)?;
-    let fields = match &item.fields {
-        Fields::Named(fields) => Ok(fields.named.iter().collect::<Vec<_>>()),
-        fields => Err(syn::Error::new_spanned(
-            fields,
-            "parameters need named fields",
-        )),
-    }?;
+    let fields = named_fields(&item, "parameters need named fields")?;
     let attributes = &item.attrs;
     let visibility = &item.vis;
     let name = &item.ident;
@@ -28,7 +14,7 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
     let names = fields.iter().map(|field| &field.ident).collect::<Vec<_>>();
     let values = fields.iter().map(|field| &field.ty);
     let settings = fields.iter().map(|field| &field.attrs);
-    let traced = match fields.iter().any(|field| fixed(field)) {
+    let traced = match fields.iter().any(comptime) {
         true => quote! {
             fn stand_ins() -> ::bad_econ_compute::system::StandIns {
                 ::bad_econ_compute::system::StandIns::supplied(

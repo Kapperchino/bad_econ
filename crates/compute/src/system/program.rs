@@ -1,6 +1,6 @@
 use super::{
     AccessScope, BoundArgument, Cast, ConfigId, LaneMode, Lanes, Members, Stage, StageInput,
-    System, SystemHandle, SystemSpec,
+    System, SystemHandle, SystemSpec, dispatch::Dispatched,
 };
 use crate::{
     Device,
@@ -336,7 +336,7 @@ impl Linked {
         };
         Self {
             cast,
-            system: SystemHandle::teamed(system, lane_mode),
+            system: SystemHandle::new(Dispatched { system, lane_mode }),
             work,
         }
     }
@@ -658,10 +658,6 @@ impl Program {
         }
     }
 
-    pub fn launches(&self) -> usize {
-        self.launches.len()
-    }
-
     fn roster(&self, launch: &Launch) -> RosterLaunch {
         let gathering = Gathering::of(self.parts);
         let mut counts = SequenceArg::new();
@@ -904,7 +900,7 @@ mod tests {
                     .items(lift_rows, |part| counts[part])
                     .teams(choose_together, searched)
                     .build();
-                assert_eq!(program.launches(), launches, "{counts:?}");
+                assert_eq!(program.launches.len(), launches, "{counts:?}");
                 program.run(&device, &[Binding::of::<LedgerInput>(|| ledger.launch())]);
                 let rows = device.read(&ledger.rows)?;
                 let chosen = device.read(&ledger.nearest)?;

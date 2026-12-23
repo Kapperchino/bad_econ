@@ -1,6 +1,7 @@
 use super::{
+    climb::wide,
     ladder::{SLOTS, want},
-    room::Room,
+    room::{Room, tier_end},
 };
 use crate::{
     record,
@@ -12,7 +13,7 @@ use bad_econ_compute::{
     storage::{
         layout::TICK_WORDS,
         tiles::Words,
-        words::{equal, native, ticks, zero},
+        words::{equal, native, zero},
     },
     system::{AsBufferArg, Binding, Config, Members, Program, Tiling, dispatch},
 };
@@ -176,10 +177,8 @@ impl SplitInput {
     }
 
     fn set_change(&mut self, at: u32, amount: u64) {
-        self.change.set_amount(
-            at * comptime!(TICK_WORDS as u32),
-            ticks(u32::cast_from(amount), u32::cast_from(amount >> 32u64)),
-        );
+        self.change
+            .set_amount(at * comptime!(TICK_WORDS as u32), wide(amount));
     }
 
     fn share(&self, at: u32) -> u64 {
@@ -193,14 +192,6 @@ impl SplitInput {
     fn allowed(&self, at: u32, cash: u64) -> u64 {
         let floor = native(self.floors.amount(at * comptime!(TICK_WORDS as u32)));
         cash - min(cash, floor)
-    }
-
-    fn past(&self, first: u32) -> u32 {
-        let mut past = first + 1;
-        while past < self.stands && self.tiers.get(past) == self.tiers.get(first) {
-            past += 1;
-        }
-        past
     }
 
     fn holdings(&self, buyer: u32, first: u32, past: u32) -> Holdings {
@@ -257,7 +248,7 @@ fn split_again(input: Config<SplitInput>, members: Members) {
             let mut first = 0u32;
             let mut short = false;
             while first < stands {
-                let past = input.past(first);
+                let past = tier_end(&input.tiers, first, stands);
                 if !short {
                     let tier = input.holdings(buyer, first, past);
                     let purse = carried + tier.cash;

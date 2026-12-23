@@ -23,24 +23,21 @@ policy_document! {
     }
 }
 
-impl TryFrom<PayrollDocument> for PayrollPolicy {
-    type Error = anyhow::Error;
-
-    fn try_from(document: PayrollDocument) -> Result<Self> {
-        let policy = document.policy();
-        let rates = std::iter::once(policy.base_rate)
-            .chain(policy.brackets.iter().map(|bracket| bracket.marginal_rate));
-        let ordered = policy
+impl PayrollPolicy {
+    fn checked(self) -> Result<Self> {
+        let rates = std::iter::once(self.base_rate)
+            .chain(self.brackets.iter().map(|bracket| bracket.marginal_rate));
+        let ordered = self
             .brackets
             .windows(2)
             .all(|pair| pair[0].threshold < pair[1].threshold);
-        let admitted = policy.employee_charge < PAYROLL_SCALE
+        let admitted = self.employee_charge < PAYROLL_SCALE
             && rates
                 .into_iter()
-                .all(|rate| rate < PAYROLL_SCALE - policy.employee_charge)
-            && policy.brackets.len() <= MAX_TAX_BRACKETS
+                .all(|rate| rate < PAYROLL_SCALE - self.employee_charge)
+            && self.brackets.len() <= MAX_TAX_BRACKETS
             && ordered;
-        admitted.then_some(policy).with_context(|| {
+        admitted.then_some(self).with_context(|| {
             format!(
                 "payroll requires ordered thresholds, at most {MAX_TAX_BRACKETS} brackets, and positive marginal net income"
             )

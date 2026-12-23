@@ -6,7 +6,6 @@ use bad_econ_domain::Scenario;
 use bad_econ_economy::prelude::*;
 use bad_econ_world::tables::{Profile, ProfileMirror};
 
-#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::Simulation;

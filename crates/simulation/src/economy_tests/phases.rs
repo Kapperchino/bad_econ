@@ -1,11 +1,10 @@
-#[cfg(test)]
 pub(crate) mod tests {
     use crate::Simulation;
     use anyhow::Result;
     use bad_econ_compute::testing::device;
     use bad_econ_core::table::Table;
     use bad_econ_domain::{Experiment, Field, Scenario};
-    use bad_econ_economy::phases::actors::close_production;
+    use bad_econ_economy::phases::close_production;
     use bad_econ_world::{tables::Actor, world::World};
 
     pub(crate) fn hold_large_values(world: &mut World) {

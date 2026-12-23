@@ -4,7 +4,6 @@ use bad_econ_world::tables::ActorView;
 
 const BAKING_FLOUR_UNITS: u32 = 25;
 const BAKING_BREAD_UNITS: u32 = 64;
-const MAXIMUM_PORTIONS: u32 = FoodPolicy::MAXIMUM_PORTIONS;
 
 #[derive(CubeType)]
 pub(crate) struct ConvertedFood {
@@ -143,45 +142,46 @@ impl HomeKitchen {
 #[cube]
 impl BreadDemand {
     pub fn target(&self, config: &EconomyConfig) -> u32 {
-        let gross = select(
-            comptime!(config.food.income == FoodIncome::PurchasingPower),
+        let portion = self.members * config.household_need;
+        let desired = match comptime!(config.food.income) {
+            FoodIncome::PurchasingPower => self.affordable(portion),
+            FoodIncome::Nominal => portion * self.portions(config),
+        };
+        config.food.rationed(desired, self.minimum)
+    }
+
+    fn affordable(&self, portion: u32) -> u32 {
+        let income = native(
             plus(
                 divide(self.expected_income, POLICY_SCALE),
                 self.daily_savings,
             )
             .value,
-            self.gross_income,
         );
-        let salary = native(gross);
-        let per_capita = salary
-            / u64::cast_from(select(
-                comptime!(config.household_members == HouseholdMembers::Multiple),
-                max(self.members, 1),
-                1,
-            ));
-        let portions = select(
-            per_capita >= u64::cast_from(config.food.rich_salary),
+        let loaves = (income / 5) * 4 / u64::cast_from(max(self.price, 1));
+        max(
+            max(self.minimum, portion),
+            u32::cast_from(min(
+                loaves,
+                u64::cast_from(portion * comptime!(FoodPolicy::MAXIMUM_PORTIONS)),
+            )),
+        )
+    }
+
+    fn portions(&self, config: &EconomyConfig) -> u32 {
+        let earners = match comptime!(config.household_members) {
+            HouseholdMembers::Multiple => max(self.members, 1),
+            HouseholdMembers::Single => u32::new(1),
+        };
+        let salary = native(self.gross_income) / u64::cast_from(earners);
+        select(
+            salary >= u64::cast_from(config.food.rich_salary),
             10u32,
             select(
-                per_capita >= u64::cast_from(config.food.medium_salary),
+                salary >= u64::cast_from(config.food.medium_salary),
                 2u32,
                 1u32,
             ),
-        );
-        let portion = self.members * config.household_need;
-        let nominal = portion * portions;
-        let affordable = (salary / 5) * 4 / u64::cast_from(max(self.price, 1));
-        let purchasing = max(
-            max(self.minimum, portion),
-            min(affordable, u64::cast_from(portion * MAXIMUM_PORTIONS)) as u32,
-        );
-        config.food.rationed(
-            select(
-                comptime!(config.food.income == FoodIncome::PurchasingPower),
-                purchasing,
-                nominal,
-            ),
-            self.minimum,
         )
     }
 }

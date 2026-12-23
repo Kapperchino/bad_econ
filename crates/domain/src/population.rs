@@ -57,37 +57,33 @@ impl Technique {
             .context("housing requires one to one hundred units per plot")
     }
 
-    pub fn for_good(self, good: Good) -> Result<Self> {
+    fn suits(self, good: Good) -> bool {
         match good {
             Good::Railway => {
-                (self.input_ticks.is_none() && self.output_ticks == 1 && self.labor_minutes <= 1440)
-                    .then_some(self)
-                    .context("railways use infrastructure rather than production packets")
+                self.input_ticks.is_none() && self.output_ticks == 1 && self.labor_minutes <= 1440
             }
-            Good::Housing => (self.labor_minutes == 0
-                && (1..=100).contains(&self.input_ticks.first())
-                && (1..=100).contains(&self.output_ticks))
-            .then_some(self)
-            .context("housing requires maintenance inputs and zero workers"),
+            Good::Housing => {
+                self.labor_minutes == 0
+                    && (1..=100).contains(&self.input_ticks.first())
+                    && (1..=100).contains(&self.output_ticks)
+            }
             _ => Self::batch(
                 self.labor_minutes,
                 self.crew,
                 self.input_ticks,
                 self.output_ticks,
-            ),
+            )
+            .is_ok(),
         }
     }
 
     pub fn new(labor_minutes: u32, input_ticks: u32, output_ticks: u32) -> Result<Self> {
-        Self::with_inputs(labor_minutes, InputTicks::each(input_ticks), output_ticks)
-    }
-
-    pub fn with_inputs(
-        labor_minutes: u32,
-        input_ticks: InputTicks,
-        output_ticks: u32,
-    ) -> Result<Self> {
-        Self::batch(labor_minutes, Self::SINGLE, input_ticks, output_ticks)
+        Self::batch(
+            labor_minutes,
+            Self::SINGLE,
+            InputTicks::each(input_ticks),
+            output_ticks,
+        )
     }
 
     pub fn batch(
@@ -171,17 +167,13 @@ impl Default for BehaviorPolicy {
         }
     }
 }
-impl TryFrom<BehaviorDocument> for BehaviorPolicy {
-    type Error = anyhow::Error;
-
-    fn try_from(document: BehaviorDocument) -> Result<Self> {
-        let policy = document.policy();
-        (policy.wage_increment <= 10_000)
-            .then_some(policy)
+impl BehaviorPolicy {
+    fn checked(self) -> Result<Self> {
+        (self.wage_increment <= 10_000)
+            .then_some(self)
             .context("behavior policy exceeds fixed-point bounds")
     }
-}
-impl BehaviorPolicy {
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -253,7 +245,7 @@ impl Population {
                 && (config.minimum_price.get()..=crate::arithmetic::PRICE_LIMIT)
                     .contains(&actor.price)
                 && actor.technique.labor_minutes <= config.work_cap
-                && actor.technique.for_good(actor.good).is_ok()
+                && actor.technique.suits(actor.good)
                 && input
         });
         let bounds = [
@@ -282,7 +274,7 @@ impl Population {
             })
             .map(SourceIndex)
     }
-    pub fn next_identity(&self) -> Option<NextIdentity> {
+    pub(super) fn next_identity(&self) -> Option<NextIdentity> {
         let household = self.households.last().map(|actor| actor.identity);
         let firm = self.firms.last().map(|actor| actor.identity);
         NextIdentity::after(household.max(firm).unwrap_or_default().0)
@@ -319,10 +311,7 @@ impl Population {
         }
     }
     pub fn initial(&self, scenario: &Scenario) -> Result<State> {
-        let mut state = scenario.empty_opening_state(
-            self.next_identity()
-                .context("actor identity capacity exhausted")?,
-        );
+        let mut state = scenario.empty_opening_state()?;
         for (source, seed) in self.households.iter().enumerate() {
             let Row(row) = scenario.row(SourceIndex(source));
             for (field, value) in [

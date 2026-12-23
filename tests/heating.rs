@@ -1,12 +1,9 @@
-use super::fixtures::{Households, ScenarioFixture, resume_state};
+use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::testing as support;
-use bad_econ_domain::ActorKind;
 use bad_econ_domain::{
     demography::{DeathCause, LivingState},
     *,
 };
-use bad_econ_simulation::Simulation;
 
 fn heating_scenario(households: u32) -> Result<Scenario> {
     let mut config = ScenarioFixture::baseline(households, 19, Experiment::Baseline)?
@@ -78,10 +75,8 @@ fn cold_households_burn_substitute_fuels_and_conserve_every_unit() -> Result<()>
     fuel(&mut initial, 2, Good::Coal, 1);
     fuel(&mut initial, 2, Good::Wood, 1);
     fuel(&mut initial, 4, Good::Wood, 1);
-    let checkpoint = Checkpoint::new(&scenario, &initial)?;
-    let mut simulation = Simulation::from_checkpoint(checkpoint, support::device(64)?)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let mut simulation = resume_state(&scenario, &initial)?;
+    let state = next_day(&mut simulation)?;
     for household in 0..5 {
         assert_eq!(state.get(Field::HeatingNeed, household), 3);
     }
@@ -102,10 +97,7 @@ fn cold_households_burn_substitute_fuels_and_conserve_every_unit() -> Result<()>
         [0, 0, 0, 1000, 0]
     );
     assert_eq!(simulation.snapshot.population.cold_exposure, 1000);
-    assert_eq!(
-        simulation.snapshot,
-        ObservationSnapshot::from_state(&scenario, &state)?
-    );
+    assert_audited(&simulation, &state)?;
     simulation.checkpoint()?.restore()?;
     Ok(())
 }
@@ -129,19 +121,17 @@ fn household_buys_cheaper_distant_coal_at_the_posted_price_on_gpu() -> Result<()
     population.firms[1].position.x = 300;
     population.households[2].position.x = 300;
     config.stores = vec![
-        super::fixtures::merchant_site(Identity(4), Good::Wood),
-        super::fixtures::merchant_site(Identity(5), Good::Coal),
+        merchant_site(Identity(4), Good::Wood),
+        merchant_site(Identity(5), Good::Coal),
     ];
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
     for (worker, identity) in [(1, 4), (2, 5)] {
         let Row(store) = scenario.row_of(Identity(identity)).unwrap();
-        initial.set(Field::Job, worker, store as u64 + 1);
-        initial.set(Field::JobDaysRemaining, worker, 5);
+        employ(&mut initial, worker, store, 5);
     }
     let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(state.get(Field::Transit, 0), 0);
     assert_eq!(state.get(Field::Purchased, 0), 3);
     assert_eq!(state.get(Field::Wood, 0), 0);
@@ -165,13 +155,9 @@ fn unheated_exposure_has_a_distinct_cause_and_checkpoint_replay() -> Result<()> 
     for person in &mut initial.people {
         person.cold_exposure = 28_000;
     }
-    let checkpoint = Checkpoint::new(&scenario, &initial)?;
-    let mut original = Simulation::from_checkpoint(checkpoint.clone(), support::device(64)?)?;
-    let mut replay = Simulation::from_checkpoint(checkpoint, support::device(64)?)?;
-    original.advance()?;
-    replay.advance()?;
-    let state = original.download()?;
-    assert_eq!(state, replay.download()?);
+    let mut original = resume_state(&scenario, &initial)?;
+    let mut replay = resume_state(&scenario, &initial)?;
+    let state = assert_same_day(&mut original, &mut replay)?;
     assert_eq!(
         original.snapshot.population.deaths,
         demography::DeathCounts::from([0, 0, 0, 3, 0])
@@ -184,10 +170,7 @@ fn unheated_exposure_has_a_distinct_cause_and_checkpoint_replay() -> Result<()> 
             cause: DeathCause::Cold
         }
     )));
-    assert_eq!(
-        original.snapshot,
-        ObservationSnapshot::from_state(&scenario, &state)?
-    );
+    assert_audited(&original, &state)?;
     original.checkpoint()?.restore()?;
     Ok(())
 }

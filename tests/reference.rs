@@ -1,6 +1,7 @@
+use super::fixtures::{industrial_town, simulate};
 use anyhow::{Context, Result, anyhow};
 use bad_econ_domain::{CohortSizes, Economy, Experiment, Phase, Scenario, State, StateValues};
-use bad_econ_simulation::{Simulation, Trace};
+use bad_econ_simulation::Trace;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -42,7 +43,7 @@ fn records(state: &State) -> Result<String> {
 }
 
 fn trajectory(scenario: Scenario) -> Result<Vec<PhaseRecord>> {
-    let mut simulation = Simulation::new(scenario, bad_econ_compute::testing::device(64)?)?;
+    let mut simulation = simulate(&scenario)?;
     let mut previous = columns(&simulation.download()?);
     (0..DAYS)
         .flat_map(|day| Phase::ALL.into_iter().map(move |phase| (day, phase)))
@@ -110,16 +111,7 @@ fn check(name: &str, scenario: Scenario) -> Result<()> {
 
 #[test]
 fn industrial_phases_match_the_reference_on_gpu() -> Result<()> {
-    check(
-        "industrial",
-        Scenario::for_people(
-            6000,
-            CohortSizes::default(),
-            Economy::Industrial,
-            42,
-            Experiment::Baseline,
-        )?,
-    )
+    check("industrial", industrial_town(6000, 42)?)
 }
 
 #[test]

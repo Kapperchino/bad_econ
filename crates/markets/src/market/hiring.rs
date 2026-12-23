@@ -1,5 +1,5 @@
 use crate::{
-    employment::Seeker,
+    employment::{Seeker, working_conditions},
     households,
     settlement::labor::{Application, Applications},
     *,
@@ -158,12 +158,7 @@ fn list_seekers(
 fn advertised_pay(config: &EconomyConfig, firm: &ActorView) -> u32 {
     let pay = firm.wage().extract(LOW_WORD) * comptime!(PAY_SCALE);
     match comptime!(config.home_production) {
-        HomeProduction::Available => {
-            let conditions = 500
-                + firm.equipment_condition().extract(LOW_WORD) / 2
-                + firm.safety_provision().extract(LOW_WORD) / 4;
-            pay * conditions / 1000
-        }
+        HomeProduction::Available => pay * working_conditions(firm) / 1000,
         HomeProduction::Unavailable => pay,
     }
 }

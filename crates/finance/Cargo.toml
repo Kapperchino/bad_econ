@@ -18,5 +18,4 @@ cubecl.workspace = true
 bytemuck.workspace = true
 
 [dev-dependencies]
-bad_econ_routing.workspace = true
 bad_econ_compute = { workspace = true, features = ["testing"] }

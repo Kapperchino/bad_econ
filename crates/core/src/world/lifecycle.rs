@@ -1,4 +1,4 @@
-use super::{Growth, Store, TableStore, World, launch::StreamSet};
+use super::{Growth, Store, World, launch::StreamSet};
 use crate::{
     fault::{DanglingReference, FaultId, Faults, FaultsLaunch},
     operator::RowCopy,
@@ -120,82 +120,49 @@ impl LifecycleStage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum FatePass {
-    Mark,
-    Survive,
-}
-
 #[derive(CubeType, CubeLaunch)]
-struct FateInput {
+struct MarkInput {
     records: Words,
     counts: Words,
     fates: Words,
-    places: Words,
     capacity: u32,
     count_word: u32,
-    rows: u32,
-    #[cube(comptime)]
-    pass: FatePass,
 }
 
 #[system(threads)]
-fn decide_fates(input: Config<FateInput>, members: Members) {
-    let input = input.value;
-    let mut fates = input.fates;
-    let mut places = input.places;
+fn mark_removals(input: Config<MarkInput>, members: Members) {
+    let mut input = input.value;
     let item = members.item;
-    match comptime!(input.pass) {
-        FatePass::Mark => {
-            if item < input.counts.get(input.count_word) {
-                let heir = input.records.get(input.capacity + item);
-                fates.set(input.records.get(item), heir + 1);
-            }
-        }
-        FatePass::Survive => {
-            if item < input.rows {
-                places.set(item, u32::cast_from(fates.get(item) == 0));
-            }
-        }
+    if item < input.counts.get(input.count_word) {
+        let heir = input.records.get(input.capacity + item);
+        input.fates.set(input.records.get(item), heir + 1);
     }
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct MoveInput {
-    source: Words,
-    target: Words,
+struct SurvivorInput {
     fates: Words,
     places: Words,
-    source_base: u32,
-    source_stride: u32,
-    target_base: u32,
-    target_stride: u32,
+    survivors: Words,
     rows: u32,
-    #[cube(comptime)]
-    span: ColumnSpan,
 }
 
 #[system(threads)]
-fn move_rows(input: Config<MoveInput>, members: Members) {
-    let input = input.value;
-    let mut target = input.target;
+fn mark_survivors(input: Config<SurvivorInput>, members: Members) {
+    let mut input = input.value;
+    let row = members.item;
+    if row < input.rows {
+        let survives = input.fates.get(row) == 0;
+        input.places.set(row, u32::cast_from(survives));
+    }
+}
+
+#[system(threads)]
+fn list_survivors(input: Config<SurvivorInput>, members: Members) {
+    let mut input = input.value;
     let row = members.item;
     if row < input.rows && input.fates.get(row) == 0 {
-        let place = input.places.get(row) - 1;
-        for key in 0..comptime!(input.span.outer * input.span.inner) {
-            let to = cell_word(
-                input.span,
-                input.target_base,
-                input.target_stride,
-                place,
-                key,
-            );
-            let from = cell_word(input.span, input.source_base, input.source_stride, row, key);
-            #[unroll]
-            for word in 0..comptime!(input.span.words) {
-                target.set(to + word, input.source.get(from + word));
-            }
-        }
+        input.survivors.set(input.places.get(row) - 1, row);
     }
 }
 
@@ -218,7 +185,7 @@ struct RelinkInput {
 #[system(threads)]
 fn relink_rows(input: Config<RelinkInput>, members: Members) {
     let mut input = input.value;
-    let keys = comptime!(input.span.outer * input.span.inner);
+    let keys = comptime!(input.span.keys());
     let item = members.item;
     let row = item % input.rows;
     let key = item / input.rows;
@@ -258,6 +225,7 @@ type Marks = BTreeMap<&'static str, CubeTensor>;
 struct Fates {
     marks: CubeTensor,
     places: CubeTensor,
+    listed: CubeTensor,
     survivors: usize,
 }
 
@@ -269,72 +237,29 @@ impl World {
     }
 
     fn settle_fates(&self, marks: CubeTensor, rows: usize) -> Result<Fates> {
-        let words = ScanHierarchy::new(0, rows, self.device.workgroup(), 1).end;
-        let places = self.device.empty(words.max(1));
-        let records = self.device.empty(1);
-        self.decide(
-            &records,
-            &self.faults,
-            &marks,
-            &places,
-            [0, 0, rows],
-            FatePass::Survive,
-        );
-        scan(&self.device, &places, 0, rows);
+        let device = &self.device;
+        let words = ScanHierarchy::new(0, rows, device.workgroup(), 1).end;
+        let places = device.empty(words.max(1));
+        let listed = device.empty(rows.max(1));
+        let input = || SurvivorInputLaunch {
+            fates: marks.buffer_arg(),
+            places: places.buffer_arg(),
+            survivors: listed.buffer_arg(),
+            rows: rows as u32,
+        };
+        dispatch(device, mark_survivors, Tiling::items(rows), input());
+        scan(device, &places, 0, rows);
+        dispatch(device, list_survivors, Tiling::items(rows), input());
         let survivors = match rows {
             0 => 0,
-            _ => self.device.read_range(&places, rows - 1, 1)?[0] as usize,
+            _ => device.read_range(&places, rows - 1, 1)?[0] as usize,
         };
         Ok(Fates {
             marks,
             places,
+            listed,
             survivors,
         })
-    }
-
-    fn decide(
-        &self,
-        records: &CubeTensor,
-        counts: &CubeTensor,
-        marks: &CubeTensor,
-        places: &CubeTensor,
-        [capacity, count_word, rows]: [usize; 3],
-        pass: FatePass,
-    ) {
-        dispatch(
-            &self.device,
-            decide_fates,
-            Tiling::items(capacity.max(rows)),
-            FateInputLaunch {
-                records: records.buffer_arg(),
-                counts: counts.buffer_arg(),
-                fates: marks.buffer_arg(),
-                places: places.buffer_arg(),
-                capacity: capacity as u32,
-                count_word: count_word as u32,
-                rows: rows as u32,
-                pass,
-            },
-        );
-    }
-
-    fn move_survivors(&self, source: &TableStore, target: &TableStore, fates: &Fates) {
-        source.layout.spans().iter().for_each(|&span| {
-            dispatch(&self.device, move_rows, Tiling::items(source.rows), {
-                MoveInputLaunch {
-                    source: source.buffer.buffer_arg(),
-                    target: target.buffer.buffer_arg(),
-                    fates: fates.marks.buffer_arg(),
-                    places: fates.places.buffer_arg(),
-                    source_base: source.base as u32,
-                    source_stride: source.stride as u32,
-                    target_base: target.base as u32,
-                    target_stride: target.stride as u32,
-                    rows: source.rows as u32,
-                    span,
-                }
-            });
-        });
     }
 
     fn thinned(&self, name: &str, fates: &Fates) -> Store {
@@ -346,7 +271,13 @@ impl World {
         let pairs = store.tables().iter().zip(next.tables());
         pairs.for_each(|(source, target)| match source.schema.name == name {
             true => {
-                self.move_survivors(source, target, fates);
+                RowCopy {
+                    source,
+                    target,
+                    rows: fates.survivors,
+                    places: Places::From(&fates.listed),
+                }
+                .run(&self.device);
                 let spans = target.layout.spans().into();
                 self.clear_rows(target, spans, fates.survivors..target.stride);
             }
@@ -412,15 +343,19 @@ impl World {
             true => {}
             false => {
                 self.relink(name, &fates, marks);
-                let thinned = self.thinned(name, &fates);
-                self.replace(thinned);
-                let survivors = self.table(name).with_rows(fates.survivors);
-                self.adopt([survivors]);
+                self.thin(name, &fates);
                 self.thin_seats(name, &fates)?;
                 self.forget_derived();
             }
         }
         Ok(())
+    }
+
+    fn thin(&mut self, name: &str, fates: &Fates) {
+        let thinned = self.thinned(name, fates);
+        self.replace(thinned);
+        let survivors = self.table(name).with_rows(fates.survivors);
+        self.tables.insert(survivors);
     }
 
     fn thin_seats(&mut self, name: &'static str, fates: &Fates) -> Result<()> {
@@ -431,10 +366,7 @@ impl World {
                 "{name} rows cannot be removed while others stand in {}",
                 part.name
             );
-            let thinned = self.thinned(part.seats, fates);
-            self.replace(thinned);
-            let seats = self.table(part.seats).with_rows(fates.survivors);
-            self.tables.insert(seats);
+            self.thin(part.seats, fates);
         });
         self.compact(name)
     }
@@ -453,13 +385,17 @@ impl World {
             .or_insert_with(|| self.row_marks(rows));
         let last = stage.plan.output().0;
         let store = &streams.stores[last];
-        self.decide(
-            &store.records(),
-            &streams.counts.words,
-            marked,
-            &self.faults,
-            [store.capacity, Counts::count_word(last), 0],
-            FatePass::Mark,
+        dispatch(
+            &self.device,
+            mark_removals,
+            Tiling::items(store.capacity),
+            MarkInputLaunch {
+                records: store.records().buffer_arg(),
+                counts: streams.counts.words.buffer_arg(),
+                fates: marked.buffer_arg(),
+                capacity: store.capacity as u32,
+                count_word: Counts::count_word(last) as u32,
+            },
         );
     }
 

@@ -1,10 +1,7 @@
 use crate::*;
-use bad_econ_domain::{
-    enterprise::EnterpriseState,
-    property::{REPAIR_CYCLE_DAYS, REPAIRS_PER_MILLE},
-};
+use bad_econ_domain::property::{REPAIR_CYCLE_DAYS, REPAIRS_PER_MILLE};
 use bad_econ_world::{
-    business::{installed_units, unit_building},
+    business::{installed_units, operating, unit_building},
     stock::{each_good, use_input},
     tables::{ActorRow, ActorView},
 };
@@ -23,18 +20,31 @@ fn occupies(profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
 }
 
 #[cube]
-fn expired(profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
-    occupies(profiles, firm)
-        && firm.maintenance_days().extract(LOW_WORD) == 0
-        && firm
-            .code::<EnterpriseState>()
-            .is(EnterpriseState::Operating)
+pub(super) fn lapsed(firm: &ActorView) -> bool {
+    firm.maintenance_days().extract(LOW_WORD) == 0 && operating(firm)
+}
+
+#[cube]
+pub(super) fn repair(firm: &mut ActorRow, due: Ticks) -> bool {
+    let construction = good_word(Good::Construction);
+    let stock = firm.inventory(each_good(construction));
+    let work = minimum(due, stock);
+    let complete = lapsed(&firm.view()) && equal(work, due);
+    if !equal(work, zero()) {
+        use_input(firm, construction, stock, work);
+        firm.add_maintenance_work(work);
+    }
+    if complete {
+        firm.set_maintenance_days(ticks(REPAIR_CYCLE_DAYS, 0));
+        firm.set_maintenance_work(zero());
+    }
+    complete
 }
 
 #[cube]
 pub fn maintenance_due(profiles: &Profiles<Reading>, firm: &ActorView) -> Ticks {
     select(
-        expired(profiles, firm),
+        occupies(profiles, firm) && lapsed(firm),
         positive(upkeep(profiles, firm), firm.maintenance_work()),
         zero(),
     )
@@ -48,22 +58,11 @@ pub fn neglected(profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
 #[cube]
 pub fn maintain(profiles: &Profiles<Reading>, firm: &mut ActorRow) {
     if occupies(profiles, &firm.view()) {
-        let due = maintenance_due(profiles, &firm.view());
-        let lapsed = expired(profiles, &firm.view());
-        let construction = each_good(good_word(Good::Construction));
-        let stock = firm.inventory(construction);
-        let work = minimum(due, stock);
-        if !equal(work, zero()) {
-            use_input(firm, good_word(Good::Construction), stock, work);
-            firm.add_maintenance_work(work);
-        }
-        let complete = lapsed && equal(work, due);
         let days = firm.maintenance_days().extract(LOW_WORD);
-        let done = firm.maintenance_work();
-        firm.set_maintenance_days(ticks(
-            select(complete, REPAIR_CYCLE_DAYS, max(days, 1) - 1),
-            0,
-        ));
-        firm.set_maintenance_work(select(complete, zero(), done));
+        let due = maintenance_due(profiles, &firm.view());
+        let repaired = repair(firm, due);
+        if !repaired {
+            firm.set_maintenance_days(ticks(max(days, 1) - 1, 0));
+        }
     }
 }

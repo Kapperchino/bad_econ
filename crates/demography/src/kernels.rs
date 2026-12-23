@@ -36,9 +36,7 @@ use bad_econ_world::{
     configuration::{EconomyConfig, HouseholdMembers},
     policy::POLICY_SCALE,
     stock::stock_with_transit,
-    tables::{
-        Actor, ActorRow, ActorView, Actors, Ages, Profiles, Residence, ResidenceRow, Residences,
-    },
+    tables::{Actor, ActorRow, ActorView, Actors, Ages, Profiles, Residence, ResidenceRow},
 };
 use cubecl::prelude::*;
 
@@ -340,7 +338,7 @@ pub(super) struct HouseholdDay<'a> {
     config: &'a EconomyConfig,
     actors: &'a Actors,
     row: ActorRow,
-    residents: Residents,
+    residents: &'a Residents,
     residence: ResidenceRow,
     policy: &'a PolicyTables,
     day: u32,
@@ -350,36 +348,26 @@ pub(super) struct HouseholdDay<'a> {
 
 #[cube]
 impl<'a> HouseholdDay<'a> {
-    pub fn new(
-        config: &'a EconomyConfig,
-        actors: &'a Actors,
-        row: ActorRow,
-        residents: Residents,
-        residences: Residences,
-        policy: &'a PolicyTables,
-        day: u32,
-    ) -> Self {
+    pub fn new(homes: &'a Homes, row: ActorRow) -> Self {
         let household = row.id().row();
         HouseholdDay::<'a> {
-            config,
-            actors,
-            residents,
-            residence: residences.claim(Unique::<Residence>::assume(Ref::<Residence>::new(
-                household,
-            ))),
-            policy,
-            day,
+            config: &homes.config,
+            actors: &homes.actors,
+            residents: &homes.residents,
+            residence: homes
+                .residences
+                .claim(Unique::<Residence>::assume(Ref::<Residence>::new(
+                    household,
+                ))),
+            policy: &homes.policy,
+            day: homes.clock.day(),
             household,
-            members: MemberSpan::of(&residences, household),
+            members: MemberSpan::of(&homes.residences, household),
             row,
         }
     }
 
-    fn profile(
-        &mut self,
-        #[comptime] labor: LaborRecords,
-        #[comptime] model: PopulationModel,
-    ) -> HouseholdProfile {
+    fn profile(&mut self, #[comptime] labor: LaborRecords) -> HouseholdProfile {
         let config = self.config;
         let mut profile = HouseholdProfile {
             living: 0,
@@ -392,7 +380,7 @@ impl<'a> HouseholdDay<'a> {
             household_time: 0,
             household_work: 0,
         };
-        if comptime!(model == PopulationModel::Cohorts) {
+        if comptime!(self.policy.population.model == PopulationModel::Cohorts) {
             profile.living = self.row.living_members().extract(LOW_WORD);
             for band in 0..AGE_BANDS {
                 profile.demand +=
@@ -413,7 +401,7 @@ impl<'a> HouseholdDay<'a> {
             let index = self.members.start
                 + (offset + self.day % max(self.members.count, 1)) % max(self.members.count, 1);
             if comptime!(labor == LaborRecords::Cleared) {
-                let mut worker = member(&self.residents, index);
+                let mut worker = member(self.residents, index);
                 worker.set_employer(Link::<Actor>::none());
                 worker.set_work(0);
             }
@@ -441,17 +429,17 @@ impl<'a> HouseholdDay<'a> {
         profile
     }
 
-    pub fn observe(&mut self, #[comptime] model: PopulationModel) {
+    pub fn observe(&mut self) {
         let config = self.config;
         self.residence.set_birth(0);
         self.row.set_split_person(ticks(0, 0));
-        let profile = self.profile(LaborRecords::Cleared, model);
+        let profile = self.profile(LaborRecords::Cleared);
         self.row.set_living_members(ticks(profile.living, 0));
         self.row
             .set_heating_need(ticks(profile.living * config.heating_per_person, 0));
         self.row.set_heating_served(ticks(0, 0));
         self.row.set_worker(ticks(profile.worker, 0));
-        if comptime!(model == PopulationModel::Individuals) {
+        if comptime!(self.policy.population.model == PopulationModel::Individuals) {
             self.row.set_seniors(ticks(profile.pensioners, 0));
         }
         let mut workers = u32::cast_from(profile.available > 0);
@@ -488,15 +476,15 @@ impl<'a> HouseholdDay<'a> {
         self.row.set_opening_gross_income(gross);
     }
 
-    pub fn plan_diet(&mut self, #[comptime] model: PopulationModel) {
+    pub fn plan_diet(&mut self) {
         let config = self.config;
-        let profile = self.profile(LaborRecords::Kept, model);
+        let profile = self.profile(LaborRecords::Kept);
         self.plan_food(profile.living, profile.living * config.household_need);
     }
 
-    pub fn require_food(&mut self, #[comptime] model: PopulationModel) {
+    pub fn require_food(&mut self) {
         let config = self.config;
-        let profile = self.profile(LaborRecords::Kept, model);
+        let profile = self.profile(LaborRecords::Kept);
         let work = self.row.hours().extract(LOW_WORD)
             + self.row.medical_minutes().extract(LOW_WORD)
             + self.row.cartage_minutes().extract(LOW_WORD)
@@ -548,9 +536,7 @@ impl<'a> HouseholdDay<'a> {
         samples: &Lookup<Fates>,
     ) {
         let config = self.config;
-        let mut living = self
-            .profile(LaborRecords::Kept, PopulationModel::Individuals)
-            .living;
+        let mut living = self.profile(LaborRecords::Kept).living;
         let consumed = consumed_food(&self.row.view(), control);
         let need = self.row.nutrition_need().extract(LOW_WORD);
         let deficit = deficit_per_mille(need, consumed);
@@ -593,7 +579,7 @@ impl<'a> HouseholdDay<'a> {
             let first = select(selected == NO_WORKER, self.members.start, selected + 1);
             let index = self.members.start
                 + (first - self.members.start + offset) % max(self.members.count, 1);
-            let mut person = member(&self.residents, index);
+            let mut person = member(self.residents, index);
             if person.cause() == LIVING {
                 let age = person.age();
                 let group = band(age);

@@ -1,8 +1,5 @@
-use super::fixtures::{ScenarioFixture, resume_state};
+use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::testing as support;
-use bad_econ_domain::ActorKind;
-use bad_econ_domain::PerMille;
 use bad_econ_domain::*;
 
 fn scenario() -> Result<Scenario> {
@@ -16,17 +13,7 @@ fn scenario() -> Result<Scenario> {
         price_response: PerMille::ZERO,
         ..BehaviorPolicy::default()
     };
-    config.resources = ResourceMap::Explicit {
-        regions: vec![ResourceRegion::new(
-            Good::Grain,
-            Position { x: 0, y: 0 },
-            Position {
-                x: config.map_size,
-                y: config.map_size,
-            },
-            config.map_size,
-        )?],
-    };
+    config.resources = deposits_everywhere(&config, [Good::Grain])?;
     config.population = Some(Population {
         households: [901, 101, 303]
             .into_iter()
@@ -82,10 +69,9 @@ fn scenario() -> Result<Scenario> {
 
 #[test]
 fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
-    use bad_econ_simulation::Simulation;
     let scenario = scenario()?;
     let mut expected = scenario.initial()?;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let mut simulation = simulate(&scenario)?;
     expected.ground = simulation.download()?.ground;
     assert_eq!(simulation.download()?, expected);
     let encoded = serde_json::to_value(&expected)?;
@@ -159,7 +145,6 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
 
 #[test]
 fn worker_cohorts_settle_multiple_shifts_and_pay_negotiated_hires_on_gpu() -> Result<()> {
-    use bad_econ_simulation::Simulation;
     let scenario = Scenario::for_people(
         29,
         CohortSizes::default(),
@@ -219,10 +204,8 @@ fn worker_cohorts_settle_multiple_shifts_and_pay_negotiated_hires_on_gpu() -> Re
     assert_eq!(encoded["people"], 29);
     assert!(encoded.get("households").is_none());
     assert_eq!(Scenario::new(serde_json::from_value(encoded)?)?, scenario);
-    let device = support::device(64)?;
-    let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let mut simulation = simulate(&scenario)?;
+    let state = next_day(&mut simulation)?;
     assert!(
         state
             .actors
@@ -258,17 +241,9 @@ fn worker_cohorts_settle_multiple_shifts_and_pay_negotiated_hires_on_gpu() -> Re
             state.get(Field::Hours, row) * u64::from(scenario.config().wage)
         );
     }
-    assert_eq!(
-        simulation.snapshot,
-        ObservationSnapshot::from_state(&scenario, &state)?
-    );
-    let mut restored = Simulation::from_checkpoint(simulation.checkpoint()?, device)?;
-    restored.advance()?;
-    simulation.advance()?;
-    assert_eq!(
-        restored.download()?.digest(),
-        simulation.download()?.digest()
-    );
+    assert_audited(&simulation, &state)?;
+    let mut restored = replica(&mut simulation)?;
+    assert_same_day(&mut simulation, &mut restored)?;
     Ok(())
 }
 
@@ -407,9 +382,7 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
     assert_eq!(initial.get(Field::Fatigue, 0), 5);
     initial.set(Field::InvestmentGood, 0, 1);
     let mut sim = resume_state(&scenario, &initial)?;
-    sim.advance()?;
-    sim.advance()?;
-    let separated = sim.download()?;
+    let separated = run_days(&mut sim, 2)?;
     let founder = separated
         .actors
         .iter()
@@ -421,8 +394,7 @@ fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<
         .0;
     assert_eq!(separated.get(Field::LivingMembers, founder), 1);
     assert_eq!(separated.get(Field::LivingMembers, 0), 9);
-    sim.advance()?;
-    let state = sim.download()?;
+    let state = next_day(&mut sim)?;
     assert!(
         state
             .actors
@@ -469,13 +441,7 @@ impl OpeningTrades {
 #[test]
 fn generated_people_open_housed_and_employed_in_the_census_trades_on_gpu() -> Result<()> {
     let people = 100_000;
-    let scenario = Scenario::for_people(
-        people,
-        CohortSizes::default(),
-        Economy::Industrial,
-        42,
-        Experiment::Baseline,
-    )?;
+    let scenario = industrial_town(people, 42)?;
     let opening = scenario.initial()?;
     let households = scenario.population_rows();
     let farmers = (0..households)
@@ -483,10 +449,8 @@ fn generated_people_open_housed_and_employed_in_the_census_trades_on_gpu() -> Re
         .map(|row| u64::from(opening.actors.at(row).capacity))
         .sum::<u64>();
     assert_eq!(farmers, u64::from(people) * 33 / 1000);
-    let mut simulation = bad_econ_simulation::Simulation::new(scenario, support::device(64)?)?;
-    simulation.advance()?;
     let day = OpeningTrades {
-        state: simulation.download()?,
+        state: next_day(&mut simulate(&scenario)?)?,
         households,
     };
     let workers = day.workers(day.landless());

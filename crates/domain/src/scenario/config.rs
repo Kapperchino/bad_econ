@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
-use std::num::NonZeroU32;
+use std::{collections::BTreeMap, num::NonZeroU32};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum)]
 pub enum Experiment {
@@ -380,48 +380,33 @@ impl TryFrom<ScenarioDocument> for ScenarioConfig {
     type Error = anyhow::Error;
     fn try_from(document: ScenarioDocument) -> Result<Self> {
         let mut value = document.0;
-        match value.get("version").and_then(serde_json::Value::as_u64) {
+        let version = value.get("version").and_then(serde_json::Value::as_u64);
+        match version {
             Some(1) => {
                 value["version"] = 2.into();
-                if let Some(behavior) = value
-                    .get_mut("behavior")
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    behavior.remove("health_recovery");
-                    behavior.remove("hunger_damage");
-                }
-                if let Some(policy) = value
-                    .get_mut("household_policy")
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    policy.remove("recovery");
-                    policy.remove("deficit_damage");
-                    policy.remove("fatigue_damage");
-                }
-                if let Some(households) = value
+                forget(
+                    value.get_mut("behavior"),
+                    &["health_recovery", "hunger_damage"],
+                );
+                forget(
+                    value.get_mut("household_policy"),
+                    &["recovery", "deficit_damage", "fatigue_damage"],
+                );
+                value
                     .get_mut("population")
                     .and_then(|population| population.get_mut("households"))
                     .and_then(serde_json::Value::as_array_mut)
-                {
-                    for household in households {
-                        if let Some(household) = household.as_object_mut() {
-                            household.remove("health");
-                        }
-                    }
-                }
+                    .into_iter()
+                    .flatten()
+                    .for_each(|household| forget(Some(household), &["health"]));
             }
             Some(version) if (2..=u64::from(SCENARIO_VERSION)).contains(&version) => (),
             _ => Err(anyhow!(
                 "unsupported scenario format; expected version 1 through {SCENARIO_VERSION}"
             ))?,
         }
-        let legislated = value
-            .get("version")
-            .and_then(serde_json::Value::as_u64)
-            .is_some_and(|version| version >= u64::from(ScenarioFeature::Legislation.introduced()));
-        match legislated {
-            true => (),
-            false => legislate(&mut value)?,
+        if version < Some(ScenarioFeature::Legislation.introduced().into()) {
+            legislate(&mut value)?;
         }
         let current = CurrentScenario::deserialize(value)?;
         match (current.people, current.households) {
@@ -432,6 +417,14 @@ impl TryFrom<ScenarioDocument> for ScenarioConfig {
             _ => (),
         }
         Ok(current)
+    }
+}
+
+fn forget(value: Option<&mut serde_json::Value>, fields: &[&str]) {
+    if let Some(object) = value.and_then(serde_json::Value::as_object_mut) {
+        for field in fields {
+            object.remove(*field);
+        }
     }
 }
 
@@ -463,21 +456,9 @@ fn legislate(value: &mut serde_json::Value) -> Result<()> {
             ]
         })
         .chain(working_age.map(|years| (Statute::ChildLabor, years)))
-        .map(|(statute, setting)| {
-            Ok((
-                serde_json::to_value(statute)?
-                    .as_str()
-                    .context("statutes serialize as names")?
-                    .to_owned(),
-                serde_json::Value::from(setting),
-            ))
-        })
-        .collect::<Result<serde_json::Map<_, _>>>()?;
-    match (settings.is_empty(), value.as_object_mut()) {
-        (false, Some(scenario)) => {
-            scenario.insert("legislation".into(), settings.into());
-        }
-        _ => (),
+        .collect::<BTreeMap<_, _>>();
+    if !settings.is_empty() {
+        value["legislation"] = serde_json::to_value(settings)?;
     }
     Ok(())
 }

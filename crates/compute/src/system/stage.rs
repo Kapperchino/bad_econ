@@ -44,9 +44,20 @@ pub(super) enum Fit {
 }
 
 impl Stage {
-    pub fn new(systems: impl IntoIterator<Item = SystemHandle>) -> Self {
+    pub fn holding(
+        systems: impl IntoIterator<Item = SystemHandle>,
+        arguments: impl IntoIterator<Item = BoundArgument>,
+    ) -> Self {
+        let held = Vec::with_capacity(USUAL_ARGUMENTS);
         Self {
-            arguments: Vec::new(),
+            arguments: arguments.into_iter().fold(
+                held,
+                |mut held: Vec<BoundArgument>, argument| {
+                    let known = held.iter().any(|held| held.key() == argument.key());
+                    held.extend((!known).then_some(argument));
+                    held
+                },
+            ),
             systems: systems.into_iter().collect(),
             seating: None,
         }
@@ -61,7 +72,7 @@ impl Stage {
     ) -> Fit {
         let client = &device.client;
         let width = seating.width;
-        let label = self.label();
+        let label = label(&self.systems);
         let stage = Self {
             seating: Some(seating),
             ..self
@@ -100,41 +111,6 @@ impl Stage {
         }
     }
 
-    pub fn holding(
-        systems: impl IntoIterator<Item = SystemHandle>,
-        arguments: impl IntoIterator<Item = BoundArgument>,
-    ) -> Self {
-        let mut stage = Self {
-            arguments: Vec::with_capacity(USUAL_ARGUMENTS),
-            ..Self::new(systems)
-        };
-        arguments
-            .into_iter()
-            .for_each(|argument| stage.hold(argument));
-        stage
-    }
-
-    pub fn bind(mut self, argument: BoundArgument) -> Self {
-        self.hold(argument);
-        self
-    }
-
-    fn hold(&mut self, argument: BoundArgument) {
-        let held = self
-            .arguments
-            .iter()
-            .any(|held| held.key() == argument.key());
-        self.arguments.extend((!held).then_some(argument));
-    }
-
-    fn label(&self) -> String {
-        self.systems
-            .iter()
-            .map(SystemHandle::label)
-            .collect::<Vec<_>>()
-            .join(" + ")
-    }
-
     pub(super) fn launch_program(
         self,
         device: &Device,
@@ -144,7 +120,7 @@ impl Stage {
         pace: Pace,
     ) {
         let count = group_count(device, groups, width);
-        let label = self.label();
+        let label = label(&self.systems);
         device.meter.measure(
             device,
             || label,
@@ -168,7 +144,7 @@ impl Stage {
         let groups = tiling.groups();
         let route = tiling.route(device);
         let launcher = tiling.launcher(device, &route);
-        let label = self.label();
+        let label = label(&self.systems);
         let stay = tiling.stay();
         let launch = || match route {
             Route::Levels | Route::Counted(_) => walk_tiles::launch(
@@ -192,6 +168,14 @@ impl Stage {
         };
         device.meter.measure(device, || label, groups, launch);
     }
+}
+
+fn label(systems: &[SystemHandle]) -> String {
+    systems
+        .iter()
+        .map(SystemHandle::label)
+        .collect::<Vec<_>>()
+        .join(" + ")
 }
 
 fn group_count(device: &Device, groups: usize, width: u32) -> CubeCount {
@@ -311,11 +295,7 @@ impl StageInputExpand {
         assert!(
             !frame.writes_shared(scope),
             "instances of {} write a buffer that other instances use",
-            self.systems
-                .iter()
-                .map(SystemHandle::label)
-                .collect::<Vec<_>>()
-                .join(" + ")
+            label(&self.systems)
         );
         frame.settle(scope);
     }
@@ -527,8 +507,8 @@ mod tests {
         let device = device(64)?;
         let words = device.tensor(&(0..ROWS as u32).collect::<Vec<_>>());
         stages.iter().for_each(|steps| {
-            Stage::new(steps.iter().copied().map(SystemHandle::new))
-                .bind(BoundArgument::new::<Words>("rows", words.buffer_arg()))
+            let rows = BoundArgument::new::<Words>("rows", words.buffer_arg());
+            Stage::holding(steps.iter().copied().map(SystemHandle::new), [rows])
                 .launch(&device, Tiling::whole(ROWS, device.workgroup()));
         });
         device.read(&words)

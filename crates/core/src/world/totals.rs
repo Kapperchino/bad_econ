@@ -2,21 +2,22 @@ use super::{TableStore, World};
 use crate::{
     fault::{ArithmeticOverflow, FaultId, Faults, FaultsLaunch},
     system,
-    table::{Column, ColumnId, ColumnMarker, ColumnSpan},
+    table::{ColumnId, ColumnMarker, ColumnSpan, cell_word},
 };
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     gpu::device::WordRange,
     parallel::workgroup::{TickTree, WorkgroupTree},
     storage::{
-        layout::TICK_WORDS,
+        layout::{TICK_WORDS, decode},
         tiles::Words,
-        words::{Ticks, plus, ticks, zero},
+        words::{plus, ticks, zero},
     },
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(CubeType, CubeLaunch)]
 struct ColumnSumInput {
@@ -44,9 +45,7 @@ fn sum_column(input: Config<ColumnSumInput>, members: Members) {
     if outer < comptime!(input.span.outer) && row < input.rows {
         for inner in 0..comptime!(input.span.inner) {
             let key = outer * comptime!(input.span.inner) + inner;
-            let at = input.base
-                + (comptime!(input.span.start) + key * comptime!(input.span.words)) * input.stride
-                + row * comptime!(input.span.words);
+            let at = cell_word(input.span, input.base, input.stride, row, key);
             let value = match comptime!(input.span.words) {
                 1 => ticks(input.table.get(at), 0),
                 _ => input.table.amount(at),
@@ -108,13 +107,21 @@ fn sum_partials(input: Config<PartialSumInput>, members: Members) {
     }
 }
 
-pub(super) struct ColumnTotals {
-    pub words: CubeTensor,
-    pub start: usize,
-    pub channels: usize,
+struct ColumnTotals {
+    words: CubeTensor,
+    start: usize,
+    channels: usize,
 }
 
 impl ColumnTotals {
+    fn range(&self) -> WordRange<'_> {
+        WordRange {
+            tensor: &self.words,
+            start: self.start,
+            words: self.channels * TICK_WORDS,
+        }
+    }
+
     fn over(world: &World, table: &TableStore, span: ColumnSpan) -> Self {
         let device = &world.device;
         let faults = || FaultsLaunch::bound(world.faults.buffer_arg(), world.fault_kinds.clone());
@@ -169,21 +176,20 @@ impl ColumnTotals {
     }
 }
 
-struct ColumnSum {
-    column: ColumnId,
-    keys: Vec<u64>,
+pub(super) struct Tally {
+    day: u32,
+    totals: BTreeMap<ColumnId, ColumnTotals>,
 }
 
 pub struct ColumnSums {
-    sums: Vec<ColumnSum>,
+    pub(super) day: u32,
+    sums: BTreeMap<ColumnId, Vec<u64>>,
 }
 
 impl ColumnSums {
     pub fn keys<C: ColumnMarker>(&self) -> &[u64] {
         self.sums
-            .iter()
-            .find(|sum| sum.column == C::ID)
-            .map(|sum| sum.keys.as_slice())
+            .get(&C::ID)
             .unwrap_or_else(|| panic!("{}::{} was not summed", C::ID.table, C::ID.name))
     }
 
@@ -193,34 +199,60 @@ impl ColumnSums {
             .try_fold(0u64, |total, &sum| total.checked_add(sum))
             .with_context(|| format!("the total of {}::{} overflows", C::ID.table, C::ID.name))
     }
+
+    pub(super) fn summed(&self, columns: &[ColumnId]) -> Result<Vec<u64>> {
+        columns.iter().try_fold(Vec::new(), |mut sums, column| {
+            let keys = &self.sums[column];
+            sums.resize(sums.len().max(keys.len()), 0u64);
+            keys.iter()
+                .zip(sums.iter_mut())
+                .try_for_each(|(&value, sum)| {
+                    *sum = sum
+                        .checked_add(value)
+                        .context("an audited total overflows")?;
+                    Ok::<_, anyhow::Error>(())
+                })?;
+            Ok(sums)
+        })
+    }
 }
 
 impl World {
-    pub fn sum_columns(&self, columns: &[ColumnId]) -> Result<ColumnSums> {
-        let totals = columns
-            .iter()
-            .map(|&column| self.column_totals(column))
-            .collect::<Vec<_>>();
-        let words = self
-            .device
-            .read_batch(totals.iter().map(|total| WordRange {
-                tensor: &total.words,
-                start: total.start,
-                words: total.channels * TICK_WORDS,
-            }))?;
-        Ok(ColumnSums {
-            sums: columns
-                .iter()
-                .zip(words)
-                .map(|(&column, words)| ColumnSum {
-                    column,
-                    keys: words.chunks_exact(TICK_WORDS).map(Ticks::decode).collect(),
-                })
+    pub(super) fn tally(&self, columns: impl IntoIterator<Item = ColumnId>) -> Tally {
+        let columns = columns.into_iter().collect::<BTreeSet<_>>();
+        Tally {
+            day: self.moment.day,
+            totals: columns
+                .into_iter()
+                .map(|column| (column, self.column_totals(column)))
                 .collect(),
-        })
+        }
     }
 
-    pub(super) fn column_totals(&self, column: ColumnId) -> ColumnTotals {
+    pub(super) fn read_tallies(&self, tallies: &[Tally]) -> Result<Vec<ColumnSums>> {
+        let totals = tallies.iter().flat_map(|tally| tally.totals.values());
+        let ranges = totals.map(ColumnTotals::range);
+        let mut read = self.device.read_batch(ranges)?.into_iter();
+        Ok(tallies
+            .iter()
+            .map(|tally| ColumnSums {
+                day: tally.day,
+                sums: tally
+                    .totals
+                    .keys()
+                    .copied()
+                    .zip(read.by_ref().map(|words| decode(&words)))
+                    .collect(),
+            })
+            .collect())
+    }
+
+    pub fn sum_columns(&self, columns: &[ColumnId]) -> Result<ColumnSums> {
+        let mut sums = self.read_tallies(&[self.tally(columns.iter().copied())])?;
+        Ok(sums.remove(0))
+    }
+
+    fn column_totals(&self, column: ColumnId) -> ColumnTotals {
         let table = self.home(column);
         ColumnTotals::over(self, table, table.layout.span(column))
     }

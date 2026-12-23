@@ -283,13 +283,6 @@ enum Workload<'a> {
 }
 
 #[derive(Serialize)]
-struct Provenance {
-    state_hash_version: &'static str,
-    profile: &'static str,
-    policy_table_hash: String,
-}
-
-#[derive(Serialize)]
 struct RunReport<'a> {
     property: Option<PropertySnapshot>,
     backend: &'a str,
@@ -345,8 +338,9 @@ struct BenchmarkReport<'a> {
     statistics: DayStatistics,
     readback_bytes: u64,
     final_state_hash: String,
-    #[serde(flatten)]
-    provenance: Provenance,
+    state_hash_version: &'static str,
+    profile: &'static str,
+    policy_table_hash: String,
     estimated_bytes: u64,
     memory_budget_bytes: u64,
     memory_budget: &'a MemoryBudget,
@@ -458,16 +452,6 @@ impl Workload<'_> {
             Self::Restore(path) => Start::restore(path),
             Self::File(path) => generation.load(path).map(Start::Scenario),
             Self::People(people) => generation.people(people).map(Start::Scenario),
-        }
-    }
-}
-
-impl Provenance {
-    fn current() -> Self {
-        Self {
-            state_hash_version: STATE_HASH_VERSION,
-            profile: arithmetic::PROFILE,
-            policy_table_hash: arithmetic::table_hash(),
         }
     }
 }
@@ -621,7 +605,9 @@ impl BenchmarkArgs {
             statistics: DayStatistics::of(&daily),
             readback_bytes,
             final_state_hash: final_state_hash.clone(),
-            provenance: Provenance::current(),
+            state_hash_version: STATE_HASH_VERSION,
+            profile: arithmetic::PROFILE,
+            policy_table_hash: arithmetic::table_hash(),
             estimated_bytes,
             memory_budget_bytes: simulation.device().memory_budget.bytes(),
             memory_budget: &simulation.device().memory_budget,

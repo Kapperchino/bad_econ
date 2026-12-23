@@ -5,7 +5,7 @@ use bad_econ_core::{
     system::Group,
     table::{At, Ref},
 };
-use bad_econ_domain::enterprise::{EnterpriseModel, EnterpriseState};
+use bad_econ_domain::enterprise::EnterpriseModel;
 use bad_econ_world::{
     configuration::post_tools_quote,
     host::Control,
@@ -95,10 +95,7 @@ impl Quotes {
 
 #[cube]
 fn offers_service(firm: &ActorView) -> bool {
-    firm.code::<EnterpriseModel>().is(EnterpriseModel::Producer)
-        && firm
-            .code::<EnterpriseState>()
-            .is(EnterpriseState::Operating)
+    firm.code::<EnterpriseModel>().is(EnterpriseModel::Producer) && eligibility::operating(firm)
 }
 
 #[system(over = Provider, per = Stretch, lanes = Workgroup)]

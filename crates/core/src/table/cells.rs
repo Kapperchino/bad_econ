@@ -3,6 +3,7 @@ use super::{
     Ref, Run, SeatingInput, Table, TableLayout, TableName, TableSchema, Unique, Width, cell_word,
     layout::strip_place,
     part::{HOME_STRIPS, Home},
+    span_word,
 };
 use crate::fault::{ArithmeticOverflow, Claims, FaultId, Faults, column_mark};
 use bad_econ_compute::{
@@ -80,8 +81,7 @@ fn echo_row(live: &Words, table: &TableInput, next: &PastInput, row: u32) {
         let source = comptime!(table.layout.span(target.column));
         for key in 0..comptime!(target.keys()) {
             let from = cell_word(source, table.base, table.stride, row, key);
-            let to = (comptime!(target.start) + key * comptime!(target.words)) * next.stride
-                + row * comptime!(target.words);
+            let to = span_word(target, next.stride, row, key);
             #[unroll]
             for word in 0..comptime!(target.words) {
                 words.set(to + word, live.get(from + word));
@@ -286,11 +286,10 @@ impl Holding {
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
-pub struct PartCells {
+struct Ground {
     words: Words,
     past: PastInput,
     claims: ComptimeOption<Claims>,
-    seating: SeatingInput,
     base: u32,
     stride: u32,
     rows: u32,
@@ -300,41 +299,38 @@ pub struct PartCells {
     layout: TableLayout,
 }
 
-impl PartCellsExpand {
-    fn bound(unit: &Unit<'_>, part: &PartSchema) -> Self {
-        let table = unit.arguments.read::<TableInput>(part.name);
-        let words = unit.arguments.read::<Words>(table.storage.owner);
+impl GroundExpand {
+    fn of(unit: &Unit<'_>, table: &'static str) -> Self {
+        let input = unit.arguments.read::<TableInput>(table);
+        let words = unit.arguments.read::<Words>(input.storage.owner);
         Self {
-            past: PastInputExpand::kept(unit, part.name, &words),
+            past: PastInputExpand::kept(unit, table, &words),
             words: words.clone(),
-            claims: Claims::audited(unit, table.storage.owner),
-            seating: unit.arguments.read::<SeatingInput>(part.seats).clone(),
-            base: table.base,
-            stride: table.stride,
-            rows: table.rows,
-            storage: table.storage,
-            layout: table.layout.clone(),
+            claims: Claims::audited(unit, input.storage.owner),
+            base: input.base,
+            stride: input.stride,
+            rows: input.rows,
+            storage: input.storage,
+            layout: input.layout.clone(),
         }
     }
 }
 
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
+pub struct PartCells {
+    ground: Ground,
+    seating: SeatingInput,
+}
+
+#[derive(CubeType, Clone)]
+#[expand(derive(Clone))]
 pub struct Cells {
-    words: Words,
-    past: PastInput,
+    ground: Ground,
     faults: Faults,
-    claims: ComptimeOption<Claims>,
     parts: Sequence<PartCells>,
-    base: u32,
-    stride: u32,
-    rows: u32,
     origin: u32,
     row: u32,
-    #[cube(comptime)]
-    storage: Storage,
-    #[cube(comptime)]
-    layout: TableLayout,
     #[cube(comptime)]
     parted: Arc<[TableLayout]>,
     #[cube(comptime)]
@@ -352,8 +348,30 @@ fn loaded<C: Column>(words: &Words, at: u32, #[comptime] width: Width) -> C {
 }
 
 #[cube]
-fn lent_row(row: u32, origin: u32) -> u32 {
-    row + origin
+fn stored<C: Column>(
+    words: &mut Words,
+    faults: &mut Faults,
+    at: u32,
+    value: C,
+    mark: u32,
+    #[comptime] width: Width,
+) {
+    match comptime!(width) {
+        Width::Narrow => {
+            faults.outgrow(mark, C::outgrown(&value));
+            C::store_narrow(words, at, value);
+        }
+        Width::Whole => C::store(words, at, value),
+    }
+}
+
+#[cube]
+fn claim(claims: &ComptimeOption<Claims>, at: u32, faults: &mut Faults) {
+    #[comptime]
+    match claims {
+        ComptimeOption::Some(claims) => claims.mark(at, faults),
+        ComptimeOption::None => (),
+    }
 }
 
 #[cube]
@@ -368,18 +386,11 @@ impl Cells {
 
     fn placed(&self, row: u32, #[comptime] holding: Holding, #[comptime] reach: Reach) -> Cells {
         Cells {
-            words: self.words.clone(),
-            past: self.past.clone(),
+            ground: self.ground.clone(),
             faults: self.faults.clone(),
-            claims: self.claims.clone(),
             parts: self.parts.clone(),
-            base: self.base,
-            stride: self.stride,
-            rows: self.rows,
             origin: self.origin,
             row,
-            storage: comptime!(self.storage),
-            layout: comptime!(self.layout.clone()),
             parted: comptime!(self.parted.clone()),
             holding,
             reach,
@@ -388,18 +399,11 @@ impl Cells {
 
     fn seated(&self, part: &PartCells, seat: u32, #[comptime] reach: Reach) -> Cells {
         Cells {
-            words: part.words.clone(),
-            past: part.past.clone(),
+            ground: part.ground.clone(),
             faults: self.faults.clone(),
-            claims: part.claims.clone(),
             parts: Sequence::<PartCells>::new(),
-            base: part.base,
-            stride: part.stride,
-            rows: part.rows,
             origin: 0u32,
             row: seat,
-            storage: comptime!(part.storage),
-            layout: comptime!(part.layout.clone()),
             parted: comptime!(Arc::<[TableLayout]>::default()),
             holding: comptime!(self.holding),
             reach,
@@ -486,7 +490,7 @@ impl Cells {
         outer
             * comptime!(
                 Home::of(&self.parted, column)
-                    .layout(&self.layout, &self.parted)
+                    .layout(&self.ground.layout, &self.parted)
                     .span(column)
                     .inner
             )
@@ -494,19 +498,18 @@ impl Cells {
     }
 
     fn at(&self, #[comptime] column: ColumnId, key: u32) -> u32 {
-        let span = comptime!(self.layout.span(column));
-        cell_word(span, self.base, self.stride, self.row, key)
+        let span = comptime!(self.ground.layout.span(column));
+        cell_word(span, self.ground.base, self.ground.stride, self.row, key)
     }
 
     fn past_at(&self, #[comptime] column: ColumnId, key: u32) -> u32 {
-        let span = comptime!(self.past.layout.span(column));
-        (comptime!(span.start) + key * comptime!(span.words)) * self.past.stride
-            + self.row * comptime!(span.words)
+        let span = comptime!(self.ground.past.layout.span(column));
+        span_word(span, self.ground.past.stride, self.row, key)
     }
 
     fn reached(&self, at: u32, end: u32) -> u32 {
         match comptime!(self.reach) {
-            Reach::Bounded => select(self.row < self.rows, at, end),
+            Reach::Bounded => select(self.row < self.ground.rows, at, end),
             Reach::Assured => at,
             Reach::Seated => select(self.row > 0, at, end),
         }
@@ -514,20 +517,27 @@ impl Cells {
 
     pub fn get<C: Column>(&self, #[comptime] column: ColumnId, key: u32) -> C {
         comptime!(self.holding.sees(Access::Read, column));
-        self.viewed(column).load::<C>(column, key)
+        let cells = self.viewed(column);
+        let version = comptime!(cells.holding.version(&cells.ground.past.layout, column));
+        cells.load::<C>(column, key, version)
     }
 
-    fn load<C: Column>(&self, #[comptime] column: ColumnId, key: u32) -> C {
-        let width = comptime!(self.layout.fit(column, C::WORDS));
-        match comptime!(self.holding.version(&self.past.layout, column)) {
+    fn load<C: Column>(
+        &self,
+        #[comptime] column: ColumnId,
+        key: u32,
+        #[comptime] version: Version,
+    ) -> C {
+        let width = comptime!(self.ground.layout.fit(column, C::WORDS));
+        match comptime!(version) {
             Version::Live => loaded::<C>(
-                &self.words,
-                self.reached(self.at(column, key), self.words.len()),
+                &self.ground.words,
+                self.reached(self.at(column, key), self.ground.words.len()),
                 width,
             ),
             Version::Past => loaded::<C>(
-                &self.past.words,
-                self.reached(self.past_at(column, key), self.past.words.len()),
+                &self.ground.past.words,
+                self.reached(self.past_at(column, key), self.ground.past.words.len()),
                 width,
             ),
         }
@@ -535,43 +545,38 @@ impl Cells {
 
     pub fn set<C: Column>(&mut self, #[comptime] column: ColumnId, key: u32, value: C) {
         let mut cells = self.occupied::<C>(column, &value);
+        comptime!(cells.holding.writes(&cells.ground.layout, column));
         cells.store::<C>(column, key, value);
     }
 
     fn store<C: Column>(&mut self, #[comptime] column: ColumnId, key: u32, value: C) {
-        comptime!(self.holding.writes(&self.layout, column));
-        self.put::<C>(
-            column,
-            self.reached(self.at(column, key), self.words.len()),
+        let at = self.reached(self.at(column, key), self.ground.words.len());
+        if comptime!(self.holding == Holding::Claimed) {
+            claim(&self.ground.claims, at, &mut self.faults);
+        }
+        stored::<C>(
+            &mut self.ground.words,
+            &mut self.faults,
+            at,
             value,
+            comptime!(column_mark(column)),
+            comptime!(self.ground.layout.fit(column, C::WORDS)),
         );
     }
 
-    fn put<C: Column>(&mut self, #[comptime] column: ColumnId, at: u32, value: C) {
-        if comptime!(self.holding == Holding::Claimed) {
-            #[comptime]
-            match &self.claims {
-                ComptimeOption::Some(claims) => claims.mark(at, &mut self.faults),
-                ComptimeOption::None => (),
-            }
-        }
-        match comptime!(self.layout.fit(column, C::WORDS)) {
-            Width::Narrow => {
-                self.faults
-                    .outgrow(comptime!(column_mark(column)), C::outgrown(&value));
-                C::store_narrow(&mut self.words, at, value);
-            }
-            Width::Whole => C::store(&mut self.words, at, value),
-        }
-    }
-
-    pub fn add(&mut self, #[comptime] column: ColumnId, key: u32, amount: Ticks) {
-        let sum = plus(self.get::<Ticks>(column, key), amount);
+    fn raised(&mut self, held: Ticks, amount: Ticks) -> Ticks {
+        let sum = plus(held, amount);
         self.faults.raise(
             comptime!(FaultId::of::<ArithmeticOverflow>()),
             !sum.faults.is_empty(),
         );
-        self.set::<Ticks>(column, key, sum.value);
+        sum.value
+    }
+
+    pub fn add(&mut self, #[comptime] column: ColumnId, key: u32, amount: Ticks) {
+        let held = self.get::<Ticks>(column, key);
+        let sum = self.raised(held, amount);
+        self.set::<Ticks>(column, key, sum);
     }
 
     pub fn subtract(
@@ -598,74 +603,49 @@ impl Cells {
                 .iter()
                 .for_each(|&column| self.holding.sees(Access::Read, column))
         );
-        self.viewed(comptime!(run.first()))
-            .run_load::<C>(run, index)
-    }
-
-    fn run_load<C: Column>(&self, #[comptime] run: Run, index: u32) -> C {
         let first = comptime!(run.first());
-        let width = comptime!(self.layout.fit(first, C::WORDS));
-        match comptime!(self.holding.run_version(&self.past.layout, run)) {
-            Version::Live => loaded::<C>(
-                &self.words,
-                self.reached(self.at(first, index), self.words.len()),
-                width,
-            ),
-            Version::Past => loaded::<C>(
-                &self.past.words,
-                self.reached(self.past_at(first, index), self.past.words.len()),
-                width,
-            ),
-        }
+        let cells = self.viewed(first);
+        let version = comptime!(cells.holding.run_version(&cells.ground.past.layout, run));
+        cells.load::<C>(first, index, version)
     }
 
     pub fn run_set<C: Column>(&mut self, #[comptime] run: Run, index: u32, value: C) {
-        let mut cells = self.occupied::<C>(comptime!(run.first()), &value);
-        cells.run_store::<C>(run, index, value);
-    }
-
-    fn run_store<C: Column>(&mut self, #[comptime] run: Run, index: u32, value: C) {
+        let first = comptime!(run.first());
+        let mut cells = self.occupied::<C>(first, &value);
         comptime!(
             run.columns
                 .iter()
-                .for_each(|&column| self.holding.writes(&self.layout, column))
+                .for_each(|&column| cells.holding.writes(&cells.ground.layout, column))
         );
-        let first = comptime!(run.first());
-        self.put::<C>(
-            first,
-            self.reached(self.at(first, index), self.words.len()),
-            value,
-        );
+        cells.store::<C>(first, index, value);
     }
 
     pub fn run_add(&mut self, #[comptime] run: Run, index: u32, amount: Ticks) {
-        let sum = plus(self.run_get::<Ticks>(run, index), amount);
-        self.faults.raise(
-            comptime!(FaultId::of::<ArithmeticOverflow>()),
-            !sum.faults.is_empty(),
-        );
-        self.run_set::<Ticks>(run, index, sum.value);
+        let held = self.run_get::<Ticks>(run, index);
+        let sum = self.raised(held, amount);
+        self.run_set::<Ticks>(run, index, sum);
     }
 
     pub fn pick(&self, #[comptime] column: ColumnId, key: u32) -> Pick {
         let cells = self.viewed(column);
-        let span = comptime!(cells.layout.span(column));
+        let ground = &cells.ground;
+        let span = comptime!(ground.layout.span(column));
         Pick {
-            words: cells.words.clone(),
+            words: ground.words.clone(),
             faults: cells.faults.clone(),
-            claims: cells.claims.clone(),
+            claims: ground.claims.clone(),
             seating: self.seating(column),
-            at: cells.reached(cells.at(column, key), cells.words.len()),
-            strip: cell_word(span, cells.base, cells.stride, 0u32, key),
+            at: cells.reached(cells.at(column, key), ground.words.len()),
+            strip: cell_word(span, ground.base, ground.stride, 0u32, key),
             row: self.row,
             held: comptime!(span.words).runtime(),
             mark: comptime!(column_mark(column)).runtime(),
             chosen: comptime!(vec![Chosen {
                 holding: cells.holding,
-                storage: cells.storage,
+                storage: ground.storage,
                 column,
-                layout: cells.layout.clone(),
-                past: cells.past.layout.clone(),
+                layout: ground.layout.clone(),
+                past: ground.past.layout.clone(),
             }]),
         }
     }
@@ -692,12 +672,16 @@ impl Cells {
     }
 
     fn strip(&self, strip: u32) -> Ticks {
-        let strips = comptime!(self.holding.live_strips(&self.layout, &self.past.layout));
-        let place = strip_place(comptime!(self.layout.clone()), strip);
-        let end = self.words.len();
-        let at = self.base + place.start * self.stride + self.row * place.words;
+        let ground = &self.ground;
+        let strips = comptime!(
+            self.holding
+                .live_strips(&ground.layout, &ground.past.layout)
+        );
+        let place = strip_place(comptime!(ground.layout.clone()), strip);
+        let end = ground.words.len();
+        let at = ground.base + place.start * ground.stride + self.row * place.words;
         <Ticks as ColumnLoad>::load_held(
-            &self.words,
+            &ground.words,
             self.reached(select(strip < strips, at, end), end),
             place.words,
         )
@@ -819,17 +803,18 @@ impl Pick {
             ComptimeOption::None => (),
         }
         if comptime!(self.chosen.iter().any(Chosen::claimed)) {
-            #[comptime]
-            match &self.claims {
-                ComptimeOption::Some(claims) => claims.mark(at, &mut self.faults),
-                ComptimeOption::None => (),
-            }
+            claim(&self.claims, at, &mut self.faults);
         }
         match comptime!(Picked::of(&self.chosen, C::WORDS)) {
-            Picked::Alike(Width::Whole) => C::store(&mut self.words, at, value),
-            Picked::Alike(Width::Narrow) => {
-                self.faults.outgrow(self.mark, C::outgrown(&value));
-                C::store_narrow(&mut self.words, at, value);
+            Picked::Alike(width) => {
+                stored::<C>(
+                    &mut self.words,
+                    &mut self.faults,
+                    at,
+                    value,
+                    self.mark,
+                    width,
+                );
             }
             Picked::Mixed => {
                 self.faults
@@ -863,7 +848,7 @@ impl SortedProbe for EarlierRow {
 impl CellsExpand {
     fn at_place<T: TableName>(unit: &Unit<'_>, row: NativeExpand<u32>, holding: Holding) -> Self {
         let table = unit.arguments.read::<TableInput>(T::NAME);
-        let words = unit.arguments.read::<Words>(table.storage.owner);
+        let ground = |name| GroundExpand::of(unit, name);
         let parted = table.parts.iter().map(|part| {
             let part = unit.arguments.read::<TableInput>(part.name);
             part.layout.clone()
@@ -871,24 +856,21 @@ impl CellsExpand {
         let parts = table.parts.iter().fold(
             Sequence::<PartCells>::__expand_new(unit.scope),
             |mut parts, part| {
-                parts.__expand_push_method(unit.scope, PartCellsExpand::bound(unit, part));
+                let part = PartCellsExpand {
+                    ground: ground(part.name),
+                    seating: unit.arguments.read::<SeatingInput>(part.seats).clone(),
+                };
+                parts.__expand_push_method(unit.scope, part);
                 parts
             },
         );
         Self {
-            past: PastInputExpand::kept(unit, T::NAME, &words),
-            words: words.clone(),
+            ground: ground(T::NAME),
             faults: unit.arguments.read::<Faults>("").clone(),
-            claims: Claims::audited(unit, table.storage.owner),
             parts,
-            base: table.base,
-            stride: table.stride,
-            rows: table.rows,
             origin: table.origin,
             row,
-            storage: table.storage,
             parted: parted.collect(),
-            layout: table.layout.clone(),
             holding,
             reach: holding.reach(),
         }
@@ -906,7 +888,7 @@ impl CellsExpand {
             | Extent::Dispatched => None,
         };
         let row = lent.map_or(unit.place().row, |origin| {
-            lent_row::expand(unit.scope, unit.place().row, origin)
+            unit.place().row.__expand_add_method(unit.scope, origin)
         });
         Self::at_place::<T>(unit, row, Holding::of(unit.spec.extent))
     }

@@ -99,13 +99,11 @@ impl Tables {
     }
 
     pub(super) fn stores(&self) -> BTreeMap<&'static str, Vec<&TableStore>> {
-        self.values().fold(BTreeMap::new(), |mut stores, table| {
-            stores
-                .entry(table.storage.owner)
-                .or_insert_with(Vec::new)
-                .push(table);
-            stores
-        })
+        self.values()
+            .fold(BTreeMap::<_, Vec<_>>::new(), |mut stores, table| {
+                stores.entry(table.storage.owner).or_default().push(table);
+                stores
+            })
     }
 }
 

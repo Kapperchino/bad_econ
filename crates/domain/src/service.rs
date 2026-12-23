@@ -1,14 +1,14 @@
 use crate::Good;
 
+enumerated! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Service {
     Construction,
     Haulage,
 }
+}
 
 impl Service {
-    pub const ALL: [Self; 2] = [Self::Construction, Self::Haulage];
-
     pub const fn provider(self) -> Good {
         match self {
             Self::Construction => Good::Construction,

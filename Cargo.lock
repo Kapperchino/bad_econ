@@ -767,7 +767,6 @@ dependencies = [
  "bad_econ_domain",
  "bad_econ_finance",
  "bad_econ_research",
- "bad_econ_routing",
  "bad_econ_simulation",
  "bad_econ_viewer",
  "bad_econ_world",
@@ -789,7 +788,6 @@ dependencies = [
  "bad_econ_compute",
  "bad_econ_core",
  "bad_econ_domain",
- "bad_econ_routing",
  "bad_econ_world",
  "burn-wgpu",
  "bytemuck",
@@ -927,7 +925,6 @@ dependencies = [
  "bad_econ_compute",
  "bad_econ_core",
  "bad_econ_domain",
- "bad_econ_routing",
  "bad_econ_world",
  "burn-wgpu",
  "bytemuck",
@@ -984,7 +981,6 @@ dependencies = [
  "burn-wgpu",
  "bytemuck",
  "cubecl",
- "cubek",
 ]
 
 [[package]]
@@ -995,7 +991,6 @@ dependencies = [
  "bad_econ_compute",
  "bad_econ_core",
  "bad_econ_domain",
- "bad_econ_routing",
  "bad_econ_world",
  "burn-wgpu",
  "bytemuck",
@@ -1008,9 +1003,7 @@ dependencies = [
 name = "bad_econ_routing"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "bad_econ_cartage",
- "bad_econ_compute",
  "bad_econ_domain",
  "bad_econ_freight",
  "bad_econ_world",

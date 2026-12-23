@@ -20,6 +20,5 @@ serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
-bad_econ_routing.workspace = true
 bad_econ_compute = { workspace = true, features = ["testing"] }
 bad_econ_core = { workspace = true, features = ["testing"] }

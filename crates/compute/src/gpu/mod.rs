@@ -2,7 +2,6 @@
 pub mod batch;
 pub mod capabilities;
 pub(super) mod clear;
-pub mod control;
 pub mod device;
 pub mod floats;
 pub mod memory;

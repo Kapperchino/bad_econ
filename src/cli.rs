@@ -20,24 +20,17 @@ impl Trials {
     }
 }
 
-pub struct BenchmarkFile<'a> {
-    path: &'a Path,
-    reports: Vec<serde_json::Value>,
-}
-
-impl<'a> BenchmarkFile<'a> {
-    pub fn new(path: &'a Path) -> Self {
-        Self {
-            path,
-            reports: Vec::new(),
-        }
-    }
-
-    pub fn record(&mut self, report: serde_json::Value) -> Result<()> {
-        self.reports.push(report);
-        Ok(std::fs::write(
-            self.path,
-            serde_json::to_vec_pretty(&self.reports)?,
-        )?)
-    }
+pub fn record_each<T>(
+    path: &Path,
+    sizes: &[T],
+    measure: impl Fn(&T) -> Result<serde_json::Value>,
+) -> Result<()> {
+    sizes
+        .iter()
+        .try_fold(Vec::new(), |mut reports, size| {
+            reports.push(measure(size)?);
+            std::fs::write(path, serde_json::to_vec_pretty(&reports)?)?;
+            Ok(reports)
+        })
+        .map(drop)
 }

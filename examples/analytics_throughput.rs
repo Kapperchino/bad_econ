@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow};
-use bad_econ::cli::{BenchmarkFile, Trials};
+use bad_econ::cli::{Trials, record_each};
 use bad_econ_analytics::{
     Coefficient, Contraction, DeviceOperator, DeviceVector, Diagnostic, SolveBudget, SparseMatrix,
 };
@@ -41,11 +41,9 @@ struct SolveReport<'a> {
 fn main() -> Result<()> {
     let args = Arguments::parse();
     let device = Device::headless(args.workgroup)?;
-    let mut reports = BenchmarkFile::new(&args.output);
-    for &rows in &args.sizes {
-        reports.record(measure(&device, rows, &args)?)?;
-    }
-    Ok(())
+    record_each(&args.output, &args.sizes, |&rows| {
+        measure(&device, rows, &args)
+    })
 }
 
 fn measure(device: &Device, rows: usize, args: &Arguments) -> Result<serde_json::Value> {

@@ -4,10 +4,7 @@ use bad_econ_core::{
     system,
     table::{At, Ref, Unique},
 };
-use bad_econ_domain::{
-    CommercialAccount,
-    enterprise::{CommercialNetworks, EnterpriseState},
-};
+use bad_econ_domain::{CommercialAccount, enterprise::CommercialNetworks};
 use bad_econ_world::{
     business::{HandlingBatch, distributor},
     commerce::portfolios::portfolio_of,
@@ -45,9 +42,7 @@ pub fn receives_visitors(config: &EconomyConfig, firm: &ActorView) -> bool {
         config.commercial_networks,
         CommercialNetworks::Enabled
     )) && distributor(firm)
-        && firm
-            .code::<EnterpriseState>()
-            .is(EnterpriseState::Operating)
+        && eligibility::operating(firm)
         && !lt(firm.retail_open(), visit_time(config, firm, 1u32))
 }
 

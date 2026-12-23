@@ -61,12 +61,12 @@ struct FirmColumns {
 
 impl FirmColumns {
     fn read(
-        reader: &mut impl ColumnReader,
+        reader: &impl ColumnReader,
         scenario: &Scenario,
         rows: std::ops::Range<usize>,
         goods: &BTreeSet<Good>,
     ) -> Result<Self> {
-        let mut field = |field: Field| reader.column(field.into(), rows.clone());
+        let field = |field: Field| reader.column(field.into(), rows.clone());
         let status = field(Field::EnterpriseStatus)?;
         let model = field(Field::EnterpriseModel)?;
         let margin = field(Field::RetailMargin)?;
@@ -144,7 +144,7 @@ pub struct MerchantMarkets {
 
 impl MerchantMarkets {
     pub fn read(
-        reader: &mut impl ColumnReader,
+        reader: &impl ColumnReader,
         actors: &ActorRows,
         scenario: &Scenario,
         query: &MarketQuery,

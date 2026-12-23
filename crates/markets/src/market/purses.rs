@@ -303,7 +303,7 @@ fn estimate_costs(
         let market = Marketplace::new(&tables, &config, &profiles);
         let shopper = Trader::at(&actors, &firms, buyer);
         let shops = Shops::new(&places, &quotes, &trays, &actors, &firms);
-        let order = PurchaseRequest::with_quotes(
+        let order = PurchaseRequest::new(
             &Sources::new(&market, &shops, &networks),
             &terms.value,
             &shopper,
@@ -318,7 +318,7 @@ fn estimate_costs(
         if order.search {
             let expected =
                 expected_cost(&market, &shopper, &terms.value, &order, &mut control.words);
-            cost = wide(max(expected, 1u64));
+            cost = narrowed(max(expected, 1u64));
             power = order.purchasing_power;
         }
     }
@@ -386,11 +386,6 @@ fn fraction(part: u64, whole: u64) -> u64 {
 fn scaled(amount: u64, fraction: u64) -> u64 {
     let whole = u64::cast_from(WHOLE);
     (amount / whole) * fraction + (amount % whole) * fraction / whole
-}
-
-#[cube]
-fn wide(amount: u64) -> Ticks {
-    ticks(u32::cast_from(amount), u32::cast_from(amount >> 32u64))
 }
 
 #[cube]
@@ -469,8 +464,8 @@ fn bound(budget: &mut BudgetRow, cash: u64, errand: At<Errand>) {
     let floor = cash - native(budget.power(errand));
     let reserve = native(budget.cost(errand)) * HEADROOM;
     let spare = native(budget.wanted(errand)) - native(budget.needed(errand));
-    budget.set_floor(errand, wide(floor));
-    budget.set_reserve(errand, wide(reserve));
+    budget.set_floor(errand, narrowed(floor));
+    budget.set_reserve(errand, narrowed(reserve));
     budget.set_gate(
         errand,
         u32::cast_from(min(spare, comptime!(u64::from(u32::MAX)))),

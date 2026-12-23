@@ -201,6 +201,10 @@ impl IndexInput {
     pub(crate) fn past(&self, key: u32) -> u32 {
         self.ranges.get(self.domain + key)
     }
+
+    pub(crate) fn held(&self, key: u32) -> u32 {
+        self.past(key) - self.first(key)
+    }
 }
 
 impl IndexInput {
@@ -235,7 +239,7 @@ impl<C: ColumnMarker> Partition<C> {
     }
 
     pub fn count(&self, key: u32) -> u32 {
-        self.input.ranges.get(self.input.domain + key) - self.input.ranges.get(key)
+        self.input.held(key)
     }
 
     pub fn nth(&self, key: u32, at: u32) -> Ref<C::Table> {
@@ -243,11 +247,11 @@ impl<C: ColumnMarker> Partition<C> {
     }
 
     pub fn first(&self, key: u32) -> u32 {
-        self.input.ranges.get(key)
+        self.input.first(key)
     }
 
     pub fn past(&self, key: u32) -> u32 {
-        self.input.ranges.get(self.input.domain + key)
+        self.input.past(key)
     }
 
     pub fn before(&self, key: u32, row: Ref<C::Table>) -> u32 {

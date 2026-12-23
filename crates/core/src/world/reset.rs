@@ -1,5 +1,8 @@
 use super::{TableStore, World};
-use crate::{system, table::ColumnSpan};
+use crate::{
+    system,
+    table::{ColumnSpan, cell_word},
+};
 use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
@@ -26,14 +29,11 @@ fn reset_columns(input: Config<ResetInput>, members: Members) {
         #[unroll]
         for at in 0..comptime!(input.spans.len()) {
             let span = comptime!(input.spans[at]);
-            for key in 0..comptime!(span.outer * span.inner) {
+            for key in 0..comptime!(span.keys()) {
+                let cell = cell_word(span, input.base, input.stride, row, key);
                 #[unroll]
                 for word in 0..comptime!(span.words) {
-                    let start = comptime!(span.start) + key * comptime!(span.words);
-                    input.words.set(
-                        input.base + start * input.stride + row * comptime!(span.words) + word,
-                        0,
-                    );
+                    input.words.set(cell + word, 0);
                 }
             }
         }
@@ -69,17 +69,13 @@ impl World {
             .iter()
             .filter(|reset| self.moment.day.is_multiple_of(reset.days))
             .map(|reset| reset.column)
-            .collect();
-        self.wrote(&due);
+            .collect::<Vec<_>>();
+        self.wrote(&due.iter().copied().collect());
         self.tables.values().for_each(|table| {
-            let spans = self
-                .policies
-                .resets
+            let spans = due
                 .iter()
-                .filter(|reset| {
-                    table.layout.lists(reset.column) && self.moment.day.is_multiple_of(reset.days)
-                })
-                .map(|reset| table.layout.span(reset.column))
+                .filter(|&&column| table.layout.lists(column))
+                .map(|&column| table.layout.span(column))
                 .collect::<Arc<[_]>>();
             if !spans.is_empty() {
                 self.clear_rows(table, spans, 0..table.rows);

@@ -26,7 +26,7 @@ impl FirmSite {
         let models = read(Field::EnterpriseModel)?;
         let opening = read(Field::BusinessOpeningCash)?;
         let closing = read(Field::BusinessClosingCash)?;
-        let founders = CompanyFounders::from(world.metadata.company_founders());
+        let founders = CompanyFounders::of(&world.metadata);
         actors
             .firm_indices()
             .map(|index| {

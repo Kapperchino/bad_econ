@@ -1,13 +1,12 @@
 use super::{
-    Dashboard, DashboardPage, Watch, cabinet, reveal,
+    Dashboard, DashboardPage, cabinet, changed,
     theme::Tone,
-    ui::{self, UiAction},
+    ui::{self, UiAction, WorkspaceSection},
 };
-use bad_econ_domain::{Chapter, Legislation, ObservationSnapshot, Statute};
+use bad_econ_domain::{Chapter, ObservationSnapshot, Statute, enumerated};
 use bevy::{
     picking::Pickable,
     prelude::*,
-    ui::RelativeCursorPosition,
     ui_widgets::{
         Slider, SliderPrecision, SliderRange, SliderStep, SliderThumb, SliderValue, TrackClick,
         ValueChange,
@@ -23,8 +22,7 @@ impl Plugin for ParliamentPlugin {
         app.add_observer(amend).add_systems(
             Update,
             (
-                show,
-                settle.run_if(bill_changed),
+                settle.run_if(changed(|dashboard| dashboard.bill)),
                 account.run_if(on_parliament),
             )
                 .after(super::controls),
@@ -32,39 +30,30 @@ impl Plugin for ParliamentPlugin {
     }
 }
 
-#[derive(Component)]
-struct ParliamentPanel;
-
 #[derive(Component, Clone, Copy)]
 pub(super) struct Clause(pub Statute);
 
 #[derive(Component, Clone, Copy)]
-struct Thumb(Statute);
-
-#[derive(Component, Clone, Copy)]
-struct Fill(Statute);
+enum Gauge {
+    Thumb(Statute),
+    Fill(Statute),
+}
 
 #[derive(Component, Clone, Copy)]
 struct Setting(Statute);
 
-#[derive(Component, Clone, Copy)]
-enum Account {
-    Funds,
-    Revenue,
-    Benefits,
-    Salaries,
-    Officers,
+enumerated! {
+    #[derive(Component, Clone, Copy)]
+    enum Account {
+        Funds,
+        Revenue,
+        Benefits,
+        Salaries,
+        Officers,
+    }
 }
 
 impl Account {
-    const ALL: [Self; 5] = [
-        Self::Funds,
-        Self::Revenue,
-        Self::Benefits,
-        Self::Salaries,
-        Self::Officers,
-    ];
-
     fn label(self) -> &'static str {
         match self {
             Self::Funds => "Public funds",
@@ -92,15 +81,7 @@ impl Account {
 
 pub(super) fn panel(parent: &mut ChildSpawnerCommands) {
     parent
-        .spawn((
-            ParliamentPanel,
-            Node {
-                display: bevy::ui::Display::None,
-                ..ui::report_panel()
-            },
-            ScrollPosition::default(),
-            RelativeCursorPosition::default(),
-        ))
+        .spawn(ui::workspace_panel(WorkspaceSection::Parliament))
         .with_children(|panel| {
             cabinet::masthead(panel, |title| {
                 title.spawn(ui::heading("Parliament", 36.0, Tone::OnPrimary));
@@ -210,7 +191,7 @@ fn clause(parent: &mut ChildSpawnerCommands, statute: Statute) {
                 ))
                 .with_children(|lane| {
                     lane.spawn((
-                        Fill(statute),
+                        Gauge::Fill(statute),
                         Node {
                             position_type: PositionType::Absolute,
                             left: px(0),
@@ -224,7 +205,7 @@ fn clause(parent: &mut ChildSpawnerCommands, statute: Statute) {
                         Pickable::IGNORE,
                     ));
                     lane.spawn((
-                        Thumb(statute),
+                        Gauge::Thumb(statute),
                         SliderThumb,
                         Node {
                             position_type: PositionType::Absolute,
@@ -266,21 +247,6 @@ fn on_parliament(dashboard: Res<Dashboard>) -> bool {
     dashboard.page == DashboardPage::Parliament
 }
 
-fn bill_changed(
-    dashboard: Res<Dashboard>,
-    mut previous: Local<Watch<Option<Legislation>>>,
-) -> bool {
-    previous.changed(Some(dashboard.bill))
-}
-
-fn show(dashboard: Res<Dashboard>, mut panels: Query<&mut Node, With<ParliamentPanel>>) {
-    let display = match dashboard.page {
-        DashboardPage::Parliament => bevy::ui::Display::Flex,
-        _ => bevy::ui::Display::None,
-    };
-    panels.iter_mut().for_each(|node| reveal(node, display));
-}
-
 fn fraction(statute: Statute, setting: u32) -> f32 {
     let scale = statute.scale();
     (setting - scale.least) as f32 / (scale.most - scale.least) as f32
@@ -289,8 +255,7 @@ fn fraction(statute: Statute, setting: u32) -> f32 {
 fn settle(
     dashboard: Res<Dashboard>,
     clauses: Query<(Entity, &Clause)>,
-    mut thumbs: Query<(&Thumb, &mut Node), Without<Fill>>,
-    mut fills: Query<(&Fill, &mut Node), Without<Thumb>>,
+    mut gauges: Query<(&Gauge, &mut Node)>,
     mut settings: Query<(&Setting, &mut Text)>,
     mut commands: Commands,
 ) {
@@ -300,12 +265,13 @@ fn settle(
             .entity(entity)
             .insert(SliderValue(bill.setting(statute) as f32));
     });
-    thumbs.iter_mut().for_each(|(&Thumb(statute), mut node)| {
-        node.left = percent(100.0 * fraction(statute, bill.setting(statute)));
-    });
-    fills.iter_mut().for_each(|(&Fill(statute), mut node)| {
-        node.width = percent(100.0 * fraction(statute, bill.setting(statute)));
-    });
+    let extent = |statute| percent(100.0 * fraction(statute, bill.setting(statute)));
+    gauges
+        .iter_mut()
+        .for_each(|(&gauge, mut node)| match gauge {
+            Gauge::Thumb(statute) => node.left = extent(statute),
+            Gauge::Fill(statute) => node.width = extent(statute),
+        });
     settings
         .iter_mut()
         .for_each(|(&Setting(statute), mut text)| {
@@ -315,14 +281,10 @@ fn settle(
 
 fn account(dashboard: Res<Dashboard>, mut figures: Query<(&Account, &mut Text)>) {
     let display = dashboard.data.lock();
-    let latest = display.history.back().unwrap_or(&display.snapshot);
+    let latest = &display.snapshot;
     let prior = display.history.iter().rev().nth(1).unwrap_or(latest);
-    figures.iter_mut().for_each(|(&entry, mut text)| {
-        let figure = grouped(entry.value(latest, prior));
-        match text.0 == figure {
-            true => (),
-            false => text.0 = figure,
-        }
+    figures.iter_mut().for_each(|(entry, mut text)| {
+        text.set_if_neq(Text(grouped(entry.value(latest, prior))));
     });
 }
 

@@ -79,9 +79,9 @@ fn admit(spec: &SystemSpec, access: Access, column: ColumnId) {
     };
     assert!(
         admitted,
-        "{} needs {access:?} access to {}::{}; list the column, or take its raw view as `mut` to \
+        "{} needs {access:?} access to {column}; list the column, or take its raw view as `mut` to \
          write it",
-        spec.name, column.table, column.name
+        spec.name
     );
 }
 

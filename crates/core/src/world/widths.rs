@@ -1,4 +1,4 @@
-use super::*;
+use super::{ownership::Dice, *};
 use crate::{
     Ticks,
     fault::{ArithmeticOverflow, FaultId, Faults},
@@ -391,19 +391,6 @@ fn values_written_from_outside_widen_their_columns_on_gpu() -> Result<()> {
     Ok(())
 }
 
-struct Dice {
-    state: u64,
-}
-
-impl Dice {
-    fn below(&mut self, sides: usize) -> usize {
-        self.state ^= self.state << 13;
-        self.state ^= self.state >> 7;
-        self.state ^= self.state << 17;
-        (self.state >> 20) as usize % sides
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Fortunes {
     Modest,
@@ -513,9 +500,7 @@ impl Trial {
 }
 
 fn lived(device: &Device, fortunes: Fortunes, seed: u64) -> Result<Trial> {
-    let mut dice = Dice {
-        state: 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(seed),
-    };
+    let mut dice = Dice::seeded(seed);
     let world = household(device)?;
     let mut trial = Trial {
         audited: held(&world, Version::Audited)?,

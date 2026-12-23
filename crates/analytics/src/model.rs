@@ -51,7 +51,7 @@ impl Coefficient {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "MatrixDefinition", rename(serialize = "MatrixDefinition"))]
+#[serde(try_from = "MatrixDefinition")]
 pub struct SparseMatrix {
     rows: usize,
     columns: usize,
@@ -224,10 +224,7 @@ pub struct ApproximateValues {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(
-    try_from = "ContractionDefinition",
-    rename(serialize = "ContractionDefinition")
-)]
+#[serde(try_from = "ContractionDefinition")]
 pub struct Contraction {
     pub(super) numerator: u32,
     pub(super) denominator: u32,

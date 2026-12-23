@@ -2,7 +2,7 @@ use bad_econ_domain::enumerated;
 use bad_econ_domain::{
     Good, ObservationSnapshot, QuoteDistribution,
     demography::{DeathCause, Occupation},
-    diagnostics::BusinessType,
+    diagnostics::{BusinessAccount, BusinessType},
     enterprise::EnterpriseState,
     labor::Dispute,
 };
@@ -115,15 +115,33 @@ impl SeriesSelection {
 }
 
 #[derive(Clone, Copy)]
-pub enum ValueFormat {
-    Money,
-    Quantity,
+pub enum Unit {
+    Money(&'static str),
+    Quantity(&'static str),
+    Percent,
+}
+impl Unit {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Money(label) | Self::Quantity(label) => label,
+            Self::Percent => "%",
+        }
+    }
+
+    pub fn exact(self, value: f64) -> String {
+        match self {
+            Self::Money(_) if value.is_finite() => format!("{value:.0}"),
+            _ => exact_value(value),
+        }
+    }
 }
 
-#[derive(Clone, Copy)]
-pub enum Scale {
-    Observed,
-    Percent,
+pub fn exact_value(value: f64) -> String {
+    match value {
+        _ if !value.is_finite() => "unavailable".into(),
+        _ if value.fract().abs() < 0.000_001 => format!("{value:.0}"),
+        _ => format!("{value:.3}"),
+    }
 }
 
 enumerated! {
@@ -169,7 +187,7 @@ macro_rules! chart_menus {
         }
 
         impl Chart {
-            const fn menu(self) -> Menu {
+            pub fn menu(self) -> Menu {
                 match self {
                     $($(Self::$chart)|+ => Menu::$menu),+
                 }
@@ -226,6 +244,10 @@ impl<'a> Reading<'a> {
             })
             .unwrap_or(f64::NAN)
     }
+
+    fn accounts(self, amount: fn(&BusinessAccount) -> f64) -> f64 {
+        self.daily(self.economy.accounts.values().map(amount).sum())
+    }
 }
 
 impl Deref for Reading<'_> {
@@ -237,30 +259,23 @@ impl Deref for Reading<'_> {
 }
 
 #[derive(Clone, Copy)]
-enum Measure {
-    Listed(&'static Line),
-    Good(Good, fn(Reading, Good) -> f64),
-    Occupation(Occupation, fn(Reading, Occupation) -> f64),
-}
-
-#[derive(Clone, Copy)]
 pub struct Series {
     pub index: usize,
-    measure: Measure,
+    lines: &'static Lines,
 }
 
 impl Series {
     pub fn value(self, reading: Reading) -> f64 {
-        match self.measure {
-            Measure::Listed(line) => (line.value)(reading),
-            Measure::Good(good, value) => value(reading, good),
-            Measure::Occupation(occupation, value) => value(reading, occupation),
+        match self.lines {
+            Lines::Listed(lines) => (lines[self.index].value)(reading),
+            Lines::Goods(value) => value(reading, Good::ALL[self.index]),
+            Lines::Occupations(value) => value(reading, Occupation::ALL[self.index]),
         }
     }
 
     pub fn occupation(self) -> Option<Occupation> {
-        match self.measure {
-            Measure::Occupation(occupation, _) => Some(occupation),
+        match self.lines {
+            Lines::Occupations(_) => Some(Occupation::ALL[self.index]),
             _ => None,
         }
     }
@@ -268,10 +283,10 @@ impl Series {
 
 impl fmt::Display for Series {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.measure {
-            Measure::Listed(line) => formatter.write_str(line.name),
-            Measure::Good(good, _) => fmt::Display::fmt(&good, formatter),
-            Measure::Occupation(occupation, _) => formatter.write_str(occupation.label()),
+        match self.lines {
+            Lines::Listed(lines) => formatter.write_str(lines[self.index].name),
+            Lines::Goods(_) => fmt::Display::fmt(&Good::ALL[self.index], formatter),
+            Lines::Occupations(_) => formatter.write_str(Occupation::ALL[self.index].label()),
         }
     }
 }
@@ -301,31 +316,22 @@ impl Lines {
             Self::Occupations(_) => Occupation::ALL.len(),
         }
     }
-
-    fn series(&self, index: usize) -> Series {
-        let measure = match *self {
-            Self::Listed(lines) => Measure::Listed(&lines[index]),
-            Self::Goods(value) => Measure::Good(Good::ALL[index], value),
-            Self::Occupations(value) => Measure::Occupation(Occupation::ALL[index], value),
-        };
-        Series { index, measure }
-    }
 }
 
 pub struct ChartSpec {
     pub tab: &'static str,
     pub label: &'static str,
-    pub unit: &'static str,
-    pub menu: Menu,
-    pub format: ValueFormat,
-    pub scale: Scale,
+    pub unit: Unit,
     pub description: &'static str,
     lines: Lines,
 }
 
 impl ChartSpec {
-    pub fn series(&self) -> impl Iterator<Item = Series> + Clone {
-        (0..self.lines.len()).map(|index| self.lines.series(index))
+    pub fn series(&'static self) -> impl Iterator<Item = Series> + Clone {
+        (0..self.lines.len()).map(|index| Series {
+            index,
+            lines: &self.lines,
+        })
     }
 
     pub fn series_count(&self) -> usize {
@@ -343,7 +349,7 @@ macro_rules! charts {
         impl Chart {
             pub fn spec(self) -> &'static ChartSpec {
                 static SPECS: [ChartSpec; Chart::ALL.len()] = [
-                    $(ChartSpec { menu: Chart::$chart.menu(), $($field: $value),+ }),+
+                    $(ChartSpec { $($field: $value),+ }),+
                 ];
                 &SPECS[self as usize]
             }
@@ -356,9 +362,7 @@ charts![
         chart: Employment,
         tab: "Employment",
         label: "Labor status",
-        unit: "count",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("count"),
         lines: Lines::Listed(&[
             Line::new("Wage workers", |r| r.daily(
                 (r.economy.wage_employed(r.employed) + r.economy.medical_officers) as f64
@@ -383,9 +387,7 @@ charts![
         chart: Unemployment,
         tab: "Unemployment",
         label: "Unemployment rate",
-        unit: "%",
-        format: ValueFormat::Quantity,
-        scale: Scale::Percent,
+        unit: Unit::Percent,
         lines: Lines::Listed(&[Line::new("No paid work", |r| r
             .population
             .unemployment_rate()
@@ -397,9 +399,7 @@ charts![
         chart: Cash,
         tab: "Cash brackets",
         label: "Liquid cash distribution",
-        unit: "count",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("count"),
         lines: Lines::Listed(&[
             Line::new("0", bracket::<0, 1>),
             Line::new("1-15", bracket::<1, 5>),
@@ -416,9 +416,7 @@ charts![
         chart: Money,
         tab: "Money",
         label: "Spendable cash by sector",
-        unit: "cash",
-        format: ValueFormat::Money,
-        scale: Scale::Observed,
+        unit: Unit::Money("cash"),
         lines: Lines::Listed(&[
             Line::new("Population", |r| r.economy.household_cash as f64),
             Line::new("Businesses", |r| r
@@ -435,9 +433,7 @@ charts![
         chart: Prices,
         tab: "Prices",
         label: "Mean asking prices",
-        unit: "cash / tick",
-        format: ValueFormat::Money,
-        scale: Scale::Observed,
+        unit: Unit::Money("cash / tick"),
         lines: Lines::Goods(|r, good| quote_mean(r.markets[good].prices)),
         description: "Mean firm asking prices, not transaction-weighted prices. Missing industries have no observation.",
     },
@@ -445,9 +441,7 @@ charts![
         chart: Production,
         tab: "Production",
         label: "Goods produced per day",
-        unit: "ticks / day",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("ticks / day"),
         lines: Lines::Goods(|r, good| r.change(|s| s.produced[good])),
         description: "Total new output from businesses and households. Computed from changes in cumulative production; inventories and resold goods are not new production.",
     },
@@ -455,9 +449,7 @@ charts![
         chart: Consumption,
         tab: "Consumption",
         label: "Final consumption per day",
-        unit: "ticks / day",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("ticks / day"),
         lines: Lines::Goods(|r, good| r.change(|s| s.consumption[good])),
         description: "Goods consumed by households and other final uses, including expiring housing services. Does not include production inputs.",
     },
@@ -465,9 +457,7 @@ charts![
         chart: Inputs,
         tab: "Inputs",
         label: "Goods used as inputs per day",
-        unit: "ticks / day",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("ticks / day"),
         lines: Lines::Goods(|r, good| r.change(|s| s.used[good])),
         description: "Goods used by production, maintenance and construction. Research consumption is tracked separately by the simulation.",
     },
@@ -475,9 +465,7 @@ charts![
         chart: Inventories,
         tab: "Stocks",
         label: "Available stocks by good",
-        unit: "ticks",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("ticks"),
         lines: Lines::Goods(|r, good| r.inventories[good] as f64),
         description: "Economy-wide stocks held by households and firms; goods in transit are shown in Deliveries.",
     },
@@ -485,9 +473,7 @@ charts![
         chart: Transit,
         tab: "Deliveries",
         label: "Goods in transit",
-        unit: "ticks",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("ticks"),
         lines: Lines::Goods(|r, good| r.transit[good] as f64),
         description: "Paid goods still traveling to their buyers. Compare with production and stocks to identify delivery bottlenecks.",
     },
@@ -495,9 +481,7 @@ charts![
         chart: Shortages,
         tab: "Food shortage",
         label: "Unmet daily bread need",
-        unit: "bread ticks / day",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("bread ticks / day"),
         lines: Lines::Listed(&[Line::new("Unmet bread", |r| r.shortages as f64)]),
         description: "Daily unmet household bread requirement, measured in goods ticks, not a count of households.",
     },
@@ -505,9 +489,7 @@ charts![
         chart: Profits,
         tab: "Profits",
         label: "Business cash profit by industry",
-        unit: "cash / day",
-        format: ValueFormat::Money,
-        scale: Scale::Observed,
+        unit: Unit::Money("cash / day"),
         lines: Lines::Goods(|r, good| r.daily(r.economy.accounts[good].profit() as f64)),
         description: "Cash receipts minus cash outlays between planning and owner distributions. Includes inventory, rent, wages and construction spending; excludes loan funding, debt service and owner payouts. Not accrual profit or GDP.",
     },
@@ -515,31 +497,13 @@ charts![
         chart: Accounts,
         tab: "Accounts",
         label: "Business receipts, outlays and profit",
-        unit: "cash / day",
-        format: ValueFormat::Money,
-        scale: Scale::Observed,
+        unit: Unit::Money("cash / day"),
         lines: Lines::Listed(&[
-            Line::new("Receipts", |r| r.daily(
-                r.economy
-                    .accounts
-                    .values()
-                    .map(|account| account.revenue as f64)
-                    .sum()
-            )),
-            Line::new("Cash outlays", |r| r.daily(
-                r.economy
-                    .accounts
-                    .values()
-                    .map(|account| account.outlays() as f64)
-                    .sum()
-            )),
-            Line::new("Cash profit", |r| r.daily(
-                r.economy
-                    .accounts
-                    .values()
-                    .map(|account| account.profit() as f64)
-                    .sum()
-            ))
+            Line::new("Receipts", |r| r.accounts(|account| account.revenue as f64)),
+            Line::new("Cash outlays", |r| r
+                .accounts(|account| account.outlays() as f64)),
+            Line::new("Cash profit", |r| r
+                .accounts(|account| account.profit() as f64))
         ]),
         description: "Receipts use actual trading-day prices and collected rent. Outlays include wages, inputs and capital purchases. Profit can be negative; no depreciation or inventory revaluation is applied.",
     },
@@ -547,9 +511,7 @@ charts![
         chart: BusinessTypes,
         tab: "Types",
         label: "Open businesses by type",
-        unit: "business sites",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("business sites"),
         lines: Lines::Listed(&[
             Line::new(
                 "Producers",
@@ -572,9 +534,7 @@ charts![
         chart: Industries,
         tab: "Industries",
         label: "Open business sites by industry",
-        unit: "business sites",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("business sites"),
         lines: Lines::Goods(|r, good| r.economy.active_by_good[good] as f64),
         description: "Counts non-closed sites by the good they supply. Multi-site companies contribute one count per site.",
     },
@@ -582,9 +542,7 @@ charts![
         chart: Businesses,
         tab: "Lifecycle",
         label: "Business lifecycle",
-        unit: "business sites",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("business sites"),
         lines: Lines::Listed(&[
             Line::new(
                 "Forming",
@@ -609,9 +567,7 @@ charts![
         chart: BusinessChanges,
         tab: "Entry / exit",
         label: "Business entries and closures per day",
-        unit: "sites / day",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("sites / day"),
         lines: Lines::Listed(&[
             Line::new("Entries", |r| r.change(|s| s.firm_entries)),
             Line::new("Closures", |r| r.change(|s| s.firm_closures))
@@ -622,9 +578,7 @@ charts![
         chart: Wages,
         tab: "Wages",
         label: "Mean offered wages",
-        unit: "cash / minute",
-        format: ValueFormat::Money,
-        scale: Scale::Observed,
+        unit: Unit::Money("cash / minute"),
         lines: Lines::Goods(|r, good| quote_mean(r.markets[good].wages)),
         description: "Mean posted wage per working minute. Negotiated or realized worker pay can differ.",
     },
@@ -632,9 +586,7 @@ charts![
         chart: Unions,
         tab: "Unions",
         label: "Organized labor",
-        unit: "workers",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("workers"),
         lines: Lines::Listed(&[
             Line::new("Union members", |r| r.economy.labor.union_members as f64),
             Line::new("On strike", |r| r.economy.labor.strikers as f64),
@@ -647,9 +599,7 @@ charts![
         chart: Disputes,
         tab: "Disputes",
         label: "Labor disputes",
-        unit: "business sites",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("business sites"),
         lines: Lines::Listed(&[
             Line::new("On strike", |r| r.economy.labor.disputes[Dispute::Strike]
                 as f64),
@@ -668,9 +618,7 @@ charts![
         chart: Occupations,
         tab: "Occupations",
         label: "Population by occupation",
-        unit: "%",
-        format: ValueFormat::Quantity,
-        scale: Scale::Percent,
+        unit: Unit::Percent,
         lines: Lines::Occupations(|r, occupation| match r.population.living {
             0 => f64::NAN,
             living => r.daily(100.0 * r.population.occupations[occupation] as f64 / living as f64),
@@ -681,9 +629,7 @@ charts![
         chart: Population,
         tab: "Population",
         label: "Living population",
-        unit: "people",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("people"),
         lines: Lines::Listed(&[
             Line::new("Living", |r| r.population.living as f64),
             Line::new("Dependents", |r| r.population.dependents as f64),
@@ -698,9 +644,7 @@ charts![
         chart: Demography,
         tab: "Births / deaths",
         label: "Daily demographic change",
-        unit: "people / day",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("people / day"),
         lines: Lines::Listed(&[
             Line::new("Births", |r| r.change(|s| s.population.births)),
             Line::new("Background deaths", |r| r
@@ -720,9 +664,7 @@ charts![
         chart: Deaths,
         tab: "Death causes",
         label: "Deaths by cause",
-        unit: "people",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("people"),
         lines: Lines::Listed(&[
             Line::new(
                 "Background",
@@ -744,9 +686,7 @@ charts![
         chart: Housing,
         tab: "Housing",
         label: "Accounts with insufficient housing",
-        unit: "accounts",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("accounts"),
         lines: Lines::Listed(
             &[Line::new("Insufficient housing", |r| r.homeless_households as f64)]
         ),
@@ -756,9 +696,7 @@ charts![
         chart: Credit,
         tab: "Loans",
         label: "Active and overdue loans",
-        unit: "loans",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("loans"),
         lines: Lines::Listed(&[
             Line::new("Active loans", |r| r.active_loans as f64),
             Line::new("Overdue loans", |r| r.overdue_loans as f64)
@@ -769,9 +707,7 @@ charts![
         chart: Debt,
         tab: "Debt",
         label: "Outstanding credit obligations",
-        unit: "cash",
-        format: ValueFormat::Money,
-        scale: Scale::Observed,
+        unit: Unit::Money("cash"),
         lines: Lines::Listed(&[
             Line::new("Principal", |r| r.loan_principal as f64),
             Line::new("Interest due", |r| r.loan_interest as f64)
@@ -782,9 +718,7 @@ charts![
         chart: Rent,
         tab: "Rent",
         label: "Daily rent payments",
-        unit: "cash / day",
-        format: ValueFormat::Money,
-        scale: Scale::Observed,
+        unit: Unit::Money("cash / day"),
         lines: Lines::Listed(&[Line::new("Rent paid", |r| r.change(|s| s.rent_collected))]),
         description: "Change in cumulative rent actually collected. Arrears are tracked separately.",
     },
@@ -792,9 +726,7 @@ charts![
         chart: Arrears,
         tab: "Arrears",
         label: "Unpaid rent and payroll reserves",
-        unit: "cash",
-        format: ValueFormat::Money,
-        scale: Scale::Observed,
+        unit: Unit::Money("cash"),
         lines: Lines::Listed(&[
             Line::new("Rent arrears", |r| r.rent_arrears as f64),
             Line::new("Payroll reserves", |r| r.payroll_reserves as f64)
@@ -805,9 +737,7 @@ charts![
         chart: Taxes,
         tab: "Taxes",
         label: "Daily tax and employee charges",
-        unit: "cash / day",
-        format: ValueFormat::Money,
-        scale: Scale::Observed,
+        unit: Unit::Money("cash / day"),
         lines: Lines::Listed(&[
             Line::new("Income tax", |r| r.change(|s| s.income_tax)),
             Line::new("Employee charges", |r| r.change(|s| s.employee_charges))
@@ -818,9 +748,7 @@ charts![
         chart: Treasury,
         tab: "Treasury",
         label: "Public funds, revenue and benefits",
-        unit: "cash",
-        format: ValueFormat::Money,
-        scale: Scale::Observed,
+        unit: Unit::Money("cash"),
         lines: Lines::Listed(&[
             Line::new("Public funds", |r| r.public_funds as f64),
             Line::new("Taxes and rates", |r| r.change(|s| s.public_revenue)),
@@ -833,9 +761,7 @@ charts![
         chart: Research,
         tab: "Research",
         label: "Research and industrial action",
-        unit: "count",
-        format: ValueFormat::Quantity,
-        scale: Scale::Observed,
+        unit: Unit::Quantity("count"),
         lines: Lines::Listed(&[
             Line::new("Attempts", |r| r.research.attempts as f64),
             Line::new("Discoveries", |r| r.research.discoveries as f64),
@@ -912,9 +838,9 @@ impl ChartRange {
             first_day: *days.start(),
             last_day: *days.end(),
             minimum,
-            maximum: match chart.spec().scale {
-                Scale::Percent => 100.0,
-                Scale::Observed => maximum,
+            maximum: match chart.spec().unit {
+                Unit::Percent => 100.0,
+                _ => maximum,
             },
         }
     }
@@ -1068,12 +994,12 @@ mod tests {
             day: 1,
             ..Default::default()
         };
-        snapshot.economy.accounts[Good::Grain] = bad_econ_domain::diagnostics::BusinessAccount {
+        snapshot.economy.accounts[Good::Grain] = BusinessAccount {
             opening_cash: 300,
             closing_cash: 100,
             revenue: 50,
         };
-        snapshot.economy.accounts[Good::Flour] = bad_econ_domain::diagnostics::BusinessAccount {
+        snapshot.economy.accounts[Good::Flour] = BusinessAccount {
             opening_cash: 100,
             closing_cash: 1100,
             revenue: 1000,

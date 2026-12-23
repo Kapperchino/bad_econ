@@ -1,16 +1,12 @@
-use super::RouteAvailability;
+mod network;
+
 use crate::tables::Actor;
-use bad_econ_compute::{Device, storage::codes::Code};
-use bad_econ_core::{
-    bundle,
-    index::Partition,
-    parameters, table,
-    table::Ref,
-    world::{Store, TableStore},
-};
-use bad_econ_domain::Identity;
+use bad_econ_compute::storage::codes::Code;
+use bad_econ_core::{bundle, index::Partition, parameters, table, table::Ref};
 use bad_econ_domain::codes::word_codes;
 use cubecl::prelude::*;
+
+pub use network::{Companies, Network};
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,53 +158,3 @@ impl Tracks {
 
 pub type Timetables = ComptimeOption<Timetable>;
 pub type Networks = ComptimeOption<Tracks>;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CompanyRecord {
-    pub firm: u32,
-    pub founder: u32,
-    pub freight_rate: u32,
-    pub access_fee: u32,
-    pub identity: Identity,
-}
-
-#[derive(Clone)]
-pub struct Companies {
-    pub records: Vec<CompanyRecord>,
-    pub carriers: TableStore,
-    pub rights: TableStore,
-}
-
-#[derive(Clone)]
-pub struct Network {
-    pub availability: RouteAvailability,
-    pub companies: Companies,
-    pub tracks: Store,
-    pub routes: TableStore,
-    pub quotes: TableStore,
-    pub layout: RailTerms,
-}
-
-impl Network {
-    pub fn terms(&self) -> RailTerms {
-        RailTerms {
-            open: match self.availability {
-                RouteAvailability::Available => 1,
-                RouteAvailability::Dormant => 0,
-            },
-            ..self.layout
-        }
-    }
-
-    pub fn geography(&self) -> impl Iterator<Item = &TableStore> {
-        self.tracks.tables().iter().chain([&self.companies.rights])
-    }
-
-    pub fn service(&self) -> [&TableStore; 3] {
-        [&self.companies.carriers, &self.routes, &self.quotes]
-    }
-
-    pub fn terminals(device: &Device, actors: usize) -> TableStore {
-        TableStore::cleared::<Terminal>(device, actors)
-    }
-}

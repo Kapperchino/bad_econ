@@ -46,7 +46,7 @@ impl SpatialGrid {
     }
 
     pub fn cell(self, position: Position) -> u32 {
-        position.y / self.tile * self.side + position.x / self.tile
+        self.cell_at(position.x, position.y)
     }
 }
 

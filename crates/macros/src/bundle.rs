@@ -1,16 +1,11 @@
+use crate::syntax::named_fields;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Fields, ItemStruct, Result, parse2};
+use syn::{ItemStruct, Result, parse2};
 
 pub fn expand(item: TokenStream) -> Result<TokenStream> {
     let item: ItemStruct = parse2(item)?;
-    let fields = match &item.fields {
-        Fields::Named(fields) => Ok(&fields.named),
-        fields => Err(syn::Error::new_spanned(
-            fields,
-            "a bundle needs named parts",
-        )),
-    }?;
+    let fields = named_fields(&item, "a bundle needs named parts")?;
     let name = &item.ident;
     let expanded = format_ident!("{name}Expand");
     let names = fields.iter().map(|field| &field.ident);

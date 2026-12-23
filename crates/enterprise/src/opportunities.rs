@@ -157,8 +157,9 @@ impl EntryPlan {
                     index => Good::try_from(index as u32).map(Some),
                 };
                 Recipe {
-                    technique: Technique::with_inputs(
+                    technique: Technique::batch(
                         state.get(Field::BasicLaborMinutes, source) as u32,
+                        Technique::SINGLE,
                         InputTicks::slots(
                             state.get(Field::BasicFirstInputTicks, source) as u32,
                             state.get(Field::BasicSecondInputTicks, source) as u32,

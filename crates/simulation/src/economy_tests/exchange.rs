@@ -24,7 +24,7 @@ use bad_econ_economy::{
     configuration::Configured,
     market::{
         eligibility::Trader,
-        exchange::{Trade, desks::BrokerLabor, open_desks, relationships::Connection},
+        exchange::{AddressBook, Connection, Trade, desks::BrokerLabor, open_desks},
     },
     prelude::*,
 };
@@ -160,7 +160,7 @@ pub(crate) mod tests {
                         &config,
                         &tables,
                         &contacts,
-                        terms.value,
+                        terms.value.day,
                         remembering.buyer,
                         &purchases,
                         &Group::alone(),
@@ -171,7 +171,7 @@ pub(crate) mod tests {
                 &config,
                 &tables,
                 &contacts,
-                terms.value,
+                terms.value.day,
                 remembering.buyer,
                 &purchases,
                 &group,
@@ -184,28 +184,25 @@ pub(crate) mod tests {
         config: &EconomyConfig,
         tables: &MarketTables,
         contacts: &Contacts,
-        terms: EconomyParameters,
+        day: u32,
         buyer: u32,
         purchases: &Purchases,
         group: &Group,
     ) {
-        let mut terms = terms;
         for row in 0..purchases.count() {
             let purchase = purchases.at(Ref::<Purchase>::new(row));
-            terms.good = purchase.good();
-            Trade {
-                buyer,
-                peer: purchase.peer(),
-                quantity: ticks(1, 0),
-                value: purchase.value(),
-            }
-            .remember(
+            let mut book = AddressBook::open(config, contacts, buyer, day, group);
+            book.record(
                 config,
                 tables,
                 contacts,
-                &terms,
-                comptime!(Connection::Supplier),
-                group,
+                &Trade {
+                    buyer,
+                    peer: purchase.peer(),
+                    quantity: ticks(1, 0),
+                    value: purchase.value(),
+                },
+                Connection::code(purchase.good(), comptime!(Connection::Supplier)),
             );
         }
     }

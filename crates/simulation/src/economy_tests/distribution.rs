@@ -44,6 +44,21 @@ pub(crate) mod tests {
             state.set(self.column(account), self.actor, value);
         }
 
+        fn order_stock(&self, state: &mut State) {
+            self.set(state, RetailAccount::Demand, 1);
+            self.set(
+                state,
+                RetailAccount::Position,
+                bad_econ_domain::position::PositionState::Trading.opening_word(),
+            );
+            self.set(state, RetailAccount::Quote, 2 * BOOKED);
+        }
+
+        fn employ(&self, state: &mut State, worker: usize) {
+            state.set(Field::Job, worker, self.actor as u64 + 1);
+            state.set(Field::JobDaysRemaining, worker, 14);
+        }
+
         fn get(&self, state: &State, account: RetailAccount) -> u64 {
             state.get(self.column(account), self.actor)
         }
@@ -133,8 +148,7 @@ pub(crate) mod tests {
         );
         let Row(worker) = scenario.row_of(Identity(1)).context("missing worker")?;
         let mut initial = scenario.initial()?;
-        initial.set(Field::Job, worker, warehouse.actor as u64 + 1);
-        initial.set(Field::JobDaysRemaining, worker, 14);
+        warehouse.employ(&mut initial, worker);
         warehouse.set(&mut initial, RetailAccount::Cost, BOOKED);
         warehouse.set(&mut initial, RetailAccount::Quote, BOOKED + HANDLING);
         let device = bad_econ_compute::testing::device(64)?;
@@ -147,52 +161,38 @@ pub(crate) mod tests {
         assert!((road + HANDLING..BOOKED + HANDLING).contains(&ask));
         assert_eq!(warehouse.get(&closed, RetailAccount::Orders), 0);
         assert_eq!(closed.get(Field::Flour, warehouse.actor), STOCK);
-        customer.set(&mut closed, RetailAccount::Demand, 1);
-        customer.set(
-            &mut closed,
-            RetailAccount::Position,
-            bad_econ_domain::position::PositionState::Trading.opening_word(),
-        );
-        customer.set(&mut closed, RetailAccount::Quote, 2 * BOOKED);
-        closed.set(Field::Job, worker, warehouse.actor as u64 + 1);
-        closed.set(Field::JobDaysRemaining, worker, 14);
+        customer.order_stock(&mut closed);
+        warehouse.employ(&mut closed, worker);
 
-        {
-            let quote = ask;
-            warehouse.set(&mut closed, RetailAccount::Quote, quote);
-            let mut trial =
-                Simulation::from_checkpoint(Checkpoint::new(&scenario, &closed)?, device.clone())?;
-            for phase in Phase::ALL {
-                trial.phase(phase, Trace::Discard)?;
-                match phase {
-                    Phase::WorkPayment => {
-                        let state = trial.download()?;
-                        assert_eq!(warehouse.get(&state, RetailAccount::Quote), quote);
-                        assert_eq!(state.get(Field::RetailOpen, warehouse.actor), HANDLING);
-                    }
-                    Phase::ProvisionPurchase => {
-                        let state = trial.download()?;
-                        let quantity = 1;
-                        assert_eq!(state.get(Field::Flour, warehouse.actor), STOCK - quantity);
-                        assert_eq!(state.get(Field::Sales, warehouse.actor), quantity);
-                        assert_eq!(state.get(Field::RoadFreight, customer.actor), quantity);
-                        assert_eq!(
-                            state.get(StateColumn::Transit(Good::Flour), customer.actor),
-                            quantity
-                        );
-                        assert_eq!(
-                            customer.get(&state, RetailAccount::Cost),
-                            (quote + road) * quantity
-                        );
-                    }
-                    Phase::AccountsDecisions => {
-                        let state = trial.download()?;
-                        assert_eq!(warehouse.get(&state, RetailAccount::Orders), reserve);
-                        assert!(warehouse.get(&state, RetailAccount::Quote) <= ask);
-                        assert_eq!(warehouse.get(&state, RetailAccount::Cost), BOOKED);
-                    }
-                    _ => (),
+        warehouse.set(&mut closed, RetailAccount::Quote, ask);
+        let mut trial =
+            Simulation::from_checkpoint(Checkpoint::new(&scenario, &closed)?, device.clone())?;
+        for phase in Phase::ALL {
+            trial.phase(phase, Trace::Discard)?;
+            match phase {
+                Phase::WorkPayment => {
+                    let state = trial.download()?;
+                    assert_eq!(warehouse.get(&state, RetailAccount::Quote), ask);
+                    assert_eq!(state.get(Field::RetailOpen, warehouse.actor), HANDLING);
                 }
+                Phase::ProvisionPurchase => {
+                    let state = trial.download()?;
+                    assert_eq!(state.get(Field::Flour, warehouse.actor), STOCK - 1);
+                    assert_eq!(state.get(Field::Sales, warehouse.actor), 1);
+                    assert_eq!(state.get(Field::RoadFreight, customer.actor), 1);
+                    assert_eq!(
+                        state.get(StateColumn::Transit(Good::Flour), customer.actor),
+                        1
+                    );
+                    assert_eq!(customer.get(&state, RetailAccount::Cost), ask + road);
+                }
+                Phase::AccountsDecisions => {
+                    let state = trial.download()?;
+                    assert_eq!(warehouse.get(&state, RetailAccount::Orders), reserve);
+                    assert!(warehouse.get(&state, RetailAccount::Quote) <= ask);
+                    assert_eq!(warehouse.get(&state, RetailAccount::Cost), BOOKED);
+                }
+                _ => (),
             }
         }
         let capped = clearance_market(WarehouseInventory {
@@ -202,19 +202,12 @@ pub(crate) mod tests {
         let warehouse = FlourShelf::new(&capped, WAREHOUSE)?;
         let customer = FlourShelf::new(&capped, CUSTOMER)?;
         let mut initial = capped.initial()?;
-        initial.set(Field::Job, worker, warehouse.actor as u64 + 1);
-        initial.set(Field::JobDaysRemaining, worker, 14);
+        warehouse.employ(&mut initial, worker);
         initial.set(Field::Demand, warehouse.actor, 1);
         warehouse.set(&mut initial, RetailAccount::Demand, 1);
         warehouse.set(&mut initial, RetailAccount::Cost, BOOKED);
         warehouse.set(&mut initial, RetailAccount::Quote, ask);
-        customer.set(&mut initial, RetailAccount::Demand, 1);
-        customer.set(
-            &mut initial,
-            RetailAccount::Position,
-            bad_econ_domain::position::PositionState::Trading.opening_word(),
-        );
-        customer.set(&mut initial, RetailAccount::Quote, 2 * BOOKED);
+        customer.order_stock(&mut initial);
 
         let checkpoint =
             Checkpoint::new(&capped, &initial).context("checkpoint with forecast reserve")?;

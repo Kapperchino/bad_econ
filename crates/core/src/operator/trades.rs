@@ -1,19 +1,17 @@
 use super::{
     order::{Arranging, OrderKey},
-    rows::{Records, RecordsLaunch, RowCount, RowCountLaunch},
     terms::{Trade, TradeHost, trade},
 };
 use crate::stream::{Counts, FieldSpan, Record, RecordLoad, StreamStore};
-use crate::system;
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
     parallel::{
+        columns::{ColumnCopy, ColumnRun, Columns, Places},
         group::key_bits,
         search::{SortedProbe, SortedProbeExpand, partition_point},
     },
     storage::tiles::Words,
-    system::{Config, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
 use std::sync::Arc;
@@ -81,34 +79,6 @@ impl TradeRows {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
-struct GatherInput {
-    source: Records,
-    target: Records,
-    count: RowCount,
-    first: u32,
-    trades: u32,
-    #[cube(comptime)]
-    fields: Arc<[FieldSpan]>,
-}
-
-#[system(threads)]
-fn gather_trades(input: Config<GatherInput>, members: Members) {
-    let mut input = input.value;
-    let row = members.item;
-    if row == 0 {
-        input.count.set(input.target.capacity());
-    }
-    if row < input.trades {
-        input.target.copy(
-            input.first + row,
-            &input.source,
-            row,
-            comptime!(input.fields.clone()),
-        );
-    }
-}
-
 pub struct Booked {
     pub rows: StreamStore,
     pub count: usize,
@@ -128,17 +98,58 @@ pub struct Claimed<'a> {
     pub claims: usize,
 }
 
-impl Claimed<'_> {
+impl<'a> Claimed<'a> {
+    fn of(parts: impl IntoIterator<Item = &'a Booked>, claims: usize) -> Self {
+        Self {
+            parts: parts.into_iter().collect(),
+            claims,
+        }
+    }
+
     fn trades(&self) -> usize {
         self.parts.iter().map(|part| part.count).sum()
     }
 
-    fn source(&self, device: &Device, counts: &Counts) -> StreamStore {
+    fn source(&self, device: &Device) -> StreamStore {
         match self.parts.as_slice() {
             [part] => part.rows.clone(),
-            parts => TradeBook::gathered(device, counts, parts, self.trades()),
+            parts => gathered(device, parts, self.trades()),
         }
     }
+}
+
+fn columns(rows: &StreamStore) -> Columns<'_> {
+    Columns {
+        words: &rows.words,
+        base: rows.records_start(),
+        stride: rows.capacity,
+    }
+}
+
+fn gathered(device: &Device, parts: &[&Booked], all: usize) -> StreamStore {
+    let gathered = StreamStore::new::<Trade>(device, "gathered", all, GATHERED);
+    let runs = Trade::fields()
+        .into_iter()
+        .map(|field| ColumnRun {
+            source: field.start,
+            target: field.start,
+            held: field.words,
+            width: field.words,
+            columns: 1,
+        })
+        .collect::<Arc<[_]>>();
+    parts.iter().fold(0, |first, part| {
+        ColumnCopy {
+            source: columns(&part.rows),
+            target: columns(&gathered),
+            runs: runs.clone(),
+            rows: part.count,
+            places: Places::After(first),
+        }
+        .run(device);
+        first + part.count
+    });
+    gathered
 }
 
 #[derive(Clone)]
@@ -148,34 +159,12 @@ pub struct TradeBook {
 }
 
 impl TradeBook {
-    fn gathered(device: &Device, counts: &Counts, parts: &[&Booked], all: usize) -> StreamStore {
-        let gathered = StreamStore::new::<Trade>(device, "gathered", all, GATHERED);
-        parts.iter().fold(0, |first, part| {
-            dispatch(device, gather_trades, Tiling::items(part.count), {
-                GatherInputLaunch {
-                    source: RecordsLaunch::of(&part.rows),
-                    target: RecordsLaunch::of(&gathered),
-                    count: RowCountLaunch::of(counts, &gathered),
-                    first: first as u32,
-                    trades: part.count as u32,
-                    fields: Trade::fields().into(),
-                }
-            });
-            first + part.count
-        });
-        gathered
-    }
-
     pub fn by_claim<'b>(
         device: &Device,
         parts: impl IntoIterator<Item = &'b Booked>,
         claims: usize,
     ) -> Option<Self> {
-        let claimed = Claimed {
-            parts: parts.into_iter().collect(),
-            claims,
-        };
-        Self::by_claims(device, &[claimed]).remove(0)
+        Self::by_claims(device, &[Claimed::of(parts, claims)]).remove(0)
     }
 
     pub fn listed<'b>(
@@ -183,11 +172,7 @@ impl TradeBook {
         parts: impl IntoIterator<Item = &'b Booked>,
         claims: usize,
     ) -> StreamStore {
-        let claimed = Claimed {
-            parts: parts.into_iter().collect(),
-            claims,
-        };
-        Self::lists(device, &[claimed]).remove(0)
+        Self::lists(device, &[Claimed::of(parts, claims)]).remove(0)
     }
 
     pub fn lists(device: &Device, claimed: &[Claimed<'_>]) -> Vec<StreamStore> {
@@ -208,8 +193,7 @@ impl TradeBook {
             .collect::<Vec<_>>();
         let held = Counts::strip(device, SLOTS, all());
         let sources = booked()
-            .zip(&books)
-            .map(|(claimed, book)| claimed.source(device, &book.counts))
+            .map(|claimed| claimed.source(device))
             .collect::<Vec<_>>();
         let arrangings = booked()
             .zip(&books)

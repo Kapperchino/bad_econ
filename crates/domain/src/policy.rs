@@ -62,11 +62,14 @@ macro_rules! policy_document {
             $($(#[$field_meta])* $field: $ty),+
         }
 
-        impl $document {
-            fn policy(self) -> $policy {
-                $policy {
-                    $($field: self.$field),+
+        impl TryFrom<$document> for $policy {
+            type Error = anyhow::Error;
+
+            fn try_from(document: $document) -> anyhow::Result<Self> {
+                Self {
+                    $($field: document.$field),+
                 }
+                .checked()
             }
         }
     };

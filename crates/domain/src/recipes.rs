@@ -6,12 +6,6 @@ const MARKUP_QUARTERS: u64 = 5;
 const SHARE_SCALE: u64 = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BatchCrew {
-    Building,
-    Worker,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchInputs {
     Amounts([u32; 2]),
     Shares([u32; 2]),
@@ -19,7 +13,6 @@ pub enum BatchInputs {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuildingRecipe {
-    pub crew: BatchCrew,
     pub output: u32,
     pub inputs: BatchInputs,
 }
@@ -41,11 +34,7 @@ impl BuildingRecipe {
             Good::Furniture => Some(Self::shares(60, [400, 30])),
             Good::LuxuryFurniture => Some(Self::shares(60, [450, 50])),
             Good::Locomotives => Some(Self::shares(1, [450, 50])),
-            Good::Construction => Some(Self {
-                crew: BatchCrew::Worker,
-                output: 1,
-                inputs: BatchInputs::Shares([170, 30]),
-            }),
+            Good::Construction => Some(Self::shares(1, [170, 30])),
             Good::Grain
             | Good::Flour
             | Good::Flax
@@ -75,7 +64,6 @@ impl BuildingRecipe {
 
     const fn amounts(output: u32, inputs: [u32; 2]) -> Self {
         Self {
-            crew: BatchCrew::Building,
             output,
             inputs: BatchInputs::Amounts(inputs),
         }
@@ -83,16 +71,8 @@ impl BuildingRecipe {
 
     const fn shares(output: u32, shares: [u32; 2]) -> Self {
         Self {
-            crew: BatchCrew::Building,
             output,
             inputs: BatchInputs::Shares(shares),
-        }
-    }
-
-    pub fn crew(self, good: Good) -> u32 {
-        match self.crew {
-            BatchCrew::Building => EnterpriseModel::Producer.unit_crew(good),
-            BatchCrew::Worker => Technique::SINGLE,
         }
     }
 
@@ -103,7 +83,10 @@ impl BuildingRecipe {
         trade: Trade,
         input_price: impl Fn(Good) -> u32,
     ) -> Technique {
-        let crew = self.crew(good);
+        let crew = match good {
+            Good::Construction => Technique::SINGLE,
+            _ => EnterpriseModel::Producer.unit_crew(good),
+        };
         let minutes = trade.minutes();
         let amounts = match self.inputs {
             BatchInputs::Amounts(amounts) => amounts,
@@ -115,17 +98,15 @@ impl BuildingRecipe {
                     * u64::from(minutes)
                     * u64::from(config.wage);
                 let retained = 4 * SHARE_SCALE - MARKUP_QUARTERS * total;
-                let mut amounts = [0; 2];
-                good.inputs().into_iter().zip(shares).enumerate().for_each(
-                    |(slot, (input, share))| {
-                        amounts[slot] = input.map_or(0, |input| {
-                            let price = u64::from(input_price(input).max(1)) * retained;
-                            ((u64::from(share) * batch_value + price * SHARE_SCALE / 2)
-                                / (price * SHARE_SCALE)) as u32
-                        })
-                    },
-                );
-                amounts
+                let amount = |input: Option<Good>, share: u32| {
+                    input.map_or(0, |input| {
+                        let price = u64::from(input_price(input).max(1)) * retained;
+                        ((u64::from(share) * batch_value + price * SHARE_SCALE / 2)
+                            / (price * SHARE_SCALE)) as u32
+                    })
+                };
+                let [first, second] = good.inputs();
+                [amount(first, shares[0]), amount(second, shares[1])]
             }
         };
         Technique {

@@ -1,42 +1,21 @@
-use crate::{columns::value_type, table::snake};
+use crate::{columns::value_type, syntax::named_fields, table::snake};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Fields, Ident, ItemStruct, Result, Type, parse2, spanned::Spanned};
-
-struct RecordField {
-    name: Ident,
-    value: Type,
-}
+use syn::{ItemStruct, Result, parse2};
 
 pub fn expand(item: TokenStream) -> Result<TokenStream> {
     let item: ItemStruct = parse2(item)?;
-    let fields = match &item.fields {
-        Fields::Named(fields) => fields
-            .named
-            .iter()
-            .map(|field| {
-                field
-                    .ident
-                    .clone()
-                    .map(|name| RecordField {
-                        name,
-                        value: value_type(&field.ty),
-                    })
-                    .ok_or_else(|| syn::Error::new(field.span(), "record fields need names"))
-            })
-            .collect::<Result<Vec<_>>>(),
-        fields => Err(syn::Error::new_spanned(
-            fields,
-            "a record needs named fields",
-        )),
-    }?;
+    let fields = named_fields(&item, "a record needs named fields")?;
     let visibility = &item.vis;
     let name = &item.ident;
     let label = name.to_string();
     let module = snake(name);
     let host = format_ident!("{name}Host");
-    let names = fields.iter().map(|field| &field.name).collect::<Vec<_>>();
-    let values = fields.iter().map(|field| &field.value).collect::<Vec<_>>();
+    let names = fields.iter().map(|field| &field.ident).collect::<Vec<_>>();
+    let values = fields
+        .iter()
+        .map(|field| value_type(&field.ty))
+        .collect::<Vec<_>>();
     let starts = (0..fields.len())
         .map(|at| {
             let preceding = &values[..at];

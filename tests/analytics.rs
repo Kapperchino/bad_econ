@@ -1,10 +1,10 @@
 use super::{
-    estimates::{self, available},
+    estimates::{self, available, exact},
     fixtures::dense_matrix as dense,
 };
 use bad_econ_compute::testing as support;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use bad_econ_analytics::*;
 
 fn grain_goods() -> Result<SparseMatrix> {
@@ -28,13 +28,10 @@ fn contains(estimate: Estimate, numerator: u64, denominator: u64) {
 #[test]
 fn estimates_round_ticks_beyond_f32_precision_on_gpu() -> Result<()> {
     let device = support::device(64)?;
-    let exact = (1u64 << 24) + 1;
+    let ticks = (1u64 << 24) + 1;
     assert_eq!(
-        DeviceVector::from_ticks(&device, &[exact])?.read(&device)?,
-        [Estimate {
-            low: exact - 1,
-            high: exact - 1
-        }]
+        DeviceVector::from_ticks(&device, &[ticks])?.read(&device)?,
+        [exact(ticks - 1)]
     );
     Ok(())
 }
@@ -156,18 +153,12 @@ fn serialized_analysis_request_runs_complete_device_account() -> Result<()> {
     };
     let restored: AnalysisRequest = serde_json::from_str(&serde_json::to_string(&request)?)?;
     let report = restored.run(&device)?;
-    match &report.plan_value {
-        Diagnostic::Available(total) => contains(total[0], 12000, 1),
-        diagnostic => Err(anyhow!("plan total unavailable: {diagnostic:?}"))?,
-    }
+    contains(available(report.plan_value.clone())?[0], 12000, 1);
     assert!(matches!(
         report.normalized_coupled,
         Diagnostic::Available(_)
     ));
-    match &report.residual_scale {
-        Diagnostic::Available(scale) => contains(scale[0], 250, 1),
-        diagnostic => Err(anyhow!("residual scale unavailable: {diagnostic:?}"))?,
-    }
+    contains(available(report.residual_scale.clone())?[0], 250, 1);
     assert!(matches!(report.comparator, Diagnostic::Available(_)));
     let json = serde_json::to_value(&report)?;
     assert_eq!(json["profile"], ANALYTICAL_PROFILE);
@@ -198,19 +189,13 @@ fn vector_arithmetic_preserves_partial_workgroups_empty_shapes_and_lane_faults()
             let expected = left
                 .iter()
                 .zip(&right)
-                .map(|(a, b)| Estimate {
-                    low: a + b,
-                    high: a + b,
-                })
+                .map(|(a, b)| exact(a + b))
                 .collect::<Vec<_>>();
             assert_eq!(a.add(&device, &b)?.read(&device)?, expected);
             let dot = left.iter().zip(&right).map(|(a, b)| a * b).sum();
             assert_eq!(
                 a.dot(&device, &b, Scale::try_from(1)?)?.read(&device)?,
-                [Estimate {
-                    low: dot,
-                    high: dot
-                }]
+                [exact(dot)]
             );
         }
         for lane in 0..4 {
@@ -244,7 +229,7 @@ fn iterative_solver_retains_transient_overflow_and_recovers_on_the_next_solve() 
                 .solve(&device, &zero, &certificate, budget)?
                 .read(&device)?,
         )?;
-        assert_eq!(recovered.values, [Estimate { low: 0, high: 0 }; 2]);
+        assert_eq!(recovered.values, [exact(0); 2]);
         assert_eq!(recovered.weighted_error, 0);
     }
     Ok(())

@@ -1,9 +1,8 @@
-use crate::capabilities::PlaneOps;
 use crate::{
     Device,
     parallel::{
         crew::{CREW, Chunk, Tally},
-        workgroup::{self, Reduction, WorkgroupTree},
+        workgroup::{Reduction, TreeStorage, TreeStorageExpand, WorkgroupTree},
     },
     storage::{
         codes::Code,
@@ -11,7 +10,7 @@ use crate::{
         layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
         strip::Strip,
         tiles::Words,
-        words::{CheckedTicks, Ticks, narrowed, ticks},
+        words::{CheckedTicks, narrowed, ticks},
     },
     system,
     system::{
@@ -19,113 +18,8 @@ use crate::{
         ProgramHost,
     },
 };
-use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
-use cubecl::{
-    ir::{FloatKind, UIntKind},
-    prelude::*,
-    std::tensor::TensorHandle,
-};
-use cubek::reduce::{Reduce, ReduceElements, ReduceKernel, ReduceOperation, ReduceStrategy};
-
-fn reduction_strategy(device: &Device, elements: ReduceElements) -> ReduceStrategy {
-    let supported_types = [elements.input, elements.accumulator, elements.out]
-        .iter()
-        .all(|dtype| {
-            matches!(
-                dtype,
-                ElemType::Float(FloatKind::F32) | ElemType::UInt(UIntKind::U32)
-            )
-        });
-    match supported_types && device.capabilities.plane_ops == PlaneOps::Supported {
-        true => ReduceStrategy::Heuristic,
-        false => ReduceStrategy::Specific(ReduceKernel::Unit),
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reduced {
-    U32,
-    U64,
-    F32,
-}
-
-impl Reduced {
-    pub(crate) fn elem_type(self) -> ElemType {
-        match self {
-            Self::U32 => u32::elem_type_native(),
-            Self::U64 => u64::elem_type_native(),
-            Self::F32 => f32::elem_type_native(),
-        }
-    }
-
-    fn identity(self, operation: ReduceOperation) -> u64 {
-        match (self, operation) {
-            (Self::F32, ReduceOperation::Min) => u64::from(f32::INFINITY.to_bits()),
-            (Self::F32, ReduceOperation::Max) => u64::from(f32::NEG_INFINITY.to_bits()),
-            (Self::F32, ReduceOperation::All | ReduceOperation::Prod) => {
-                u64::from(1.0f32.to_bits())
-            }
-            (Self::U32 | Self::U64, ReduceOperation::Min) => u64::MAX,
-            (Self::U32 | Self::U64, ReduceOperation::All | ReduceOperation::Prod) => 1,
-            _ => 0,
-        }
-    }
-}
-
-pub fn reduce(
-    device: &Device,
-    input: &TensorHandle,
-    axis: usize,
-    operation: ReduceOperation,
-    reduced: Reduced,
-) -> Result<TensorHandle> {
-    let mut shape = input.shape().to_vec();
-    let length = *shape
-        .get(axis)
-        .context("reduction axis exceeds tensor rank")?;
-    shape[axis] = 1;
-    let count = shape.iter().product::<usize>();
-    let dtype = reduced.elem_type();
-    let elements = ReduceElements {
-        input: input.dtype,
-        accumulator: dtype,
-        out: dtype,
-    };
-    let output = match (length, count) {
-        (0, _) | (_, 0) => {
-            let bytes = reduced.identity(operation).to_le_bytes();
-            let values = bytes[..dtype.size()].repeat(count.max(1));
-            TensorHandle::new_contiguous(shape, device.client.create_from_slice(&values), dtype)
-        }
-        _ => {
-            let output = TensorHandle::new_contiguous(
-                shape,
-                device.client.empty(count * dtype.size()),
-                dtype,
-            );
-            let mut outcome = Ok(());
-            device.meter.measure(
-                device,
-                || format!("reduce {operation:?} over {length}"),
-                count,
-                || {
-                    outcome = Reduce::new(reduction_strategy(device, elements)).execute(
-                        &device.client,
-                        input.clone().binding(),
-                        output.clone().binding(),
-                        axis,
-                        operation,
-                        elements,
-                    );
-                },
-            );
-            outcome?;
-            output
-        }
-    };
-    Ok(output)
-}
+use cubecl::prelude::*;
 
 const ROWS_EACH: u32 = 16;
 const CREW_ROWS: u32 = CREW * ROWS_EACH;
@@ -158,10 +52,6 @@ impl ProgramHost for Audited<'_> {
 impl TickRows<'_> {
     fn crews(&self) -> usize {
         self.rows.div_ceil(CREW_ROWS as usize).max(1)
-    }
-
-    pub fn sums(self, device: &Device, control: &CubeTensor) -> CubeTensor {
-        Self::summed(device, &[self], control).part(0)
     }
 
     pub fn summed(device: &Device, tables: &[Self], control: &CubeTensor) -> Strip {
@@ -240,11 +130,6 @@ impl ColumnHalves {
     }
 }
 
-#[cube]
-fn split(value: u64) -> Ticks {
-    ticks(u32::cast_from(value), u32::cast_from(value >> 32))
-}
-
 #[system(threads)]
 fn add_rows(input: Config<ColumnInput>, members: Members) {
     let mut input = input.value;
@@ -273,10 +158,10 @@ fn add_rows(input: Config<ColumnInput>, members: Members) {
         let high = tally.prefix(halves.high[column as usize], &members).total;
         if members.unit == 0 {
             let at = (members.group * columns + column) * comptime!(PARTIAL_WORDS as u32);
-            input.partials.set_amount(at, split(low));
+            input.partials.set_amount(at, narrowed(low));
             input
                 .partials
-                .set_amount(at + comptime!(TICK_WORDS as u32), split(high));
+                .set_amount(at + comptime!(TICK_WORDS as u32), narrowed(high));
         }
     }
 }
@@ -328,7 +213,7 @@ struct MetricTree {
 }
 
 #[cube]
-impl workgroup::TreeStorage for MetricTree {
+impl TreeStorage for MetricTree {
     fn merge(&mut self, destination: usize, source: usize) {
         self.values[destination] = combine_metric(
             self.values[destination],
@@ -409,6 +294,8 @@ impl Folded {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{gpu::profiling::Metering, storage::flags::CONTROL_WORDS};
+    use anyhow::Result;
 
     fn split_words(values: &[u64]) -> Vec<u32> {
         values
@@ -432,41 +319,31 @@ mod tests {
 
     #[test]
     fn tick_columns_sum_every_row_on_gpu() -> Result<()> {
-        use crate::{gpu::control::ControlWords, storage::flags::CONTROL_WORDS};
         let device = crate::testing::device(64)?;
         let control = device.tensor(&[0; CONTROL_WORDS]);
         [[1, 1], [255, 3], [4096, 8], [4097, 8], [70_000, 5]]
             .into_iter()
             .try_for_each(|[rows, columns]| {
                 let amounts = amounts(rows, columns);
-                let words = &device.tensor(&split_words(&amounts));
-                let sums = TickRows {
-                    words,
+                let table = TickRows {
+                    words: &device.tensor(&split_words(&amounts)),
                     rows,
                     columns,
-                }
-                .sums(&device, &control);
+                };
+                let sums = TickRows::summed(&device, &[table], &control);
                 assert_eq!(
-                    device.read(&sums)?,
+                    device.read(&sums.words)?,
                     column_sums(&amounts, columns),
                     "{rows} rows of {columns}"
                 );
                 Ok::<_, anyhow::Error>(())
             })?;
-        assert!(
-            ControlWords::record(&device, &control)?
-                .fault_flags()?
-                .is_empty()
-        );
+        assert!(FaultFlags::read(&device.read(&control)?)?.is_empty());
         Ok(())
     }
 
     #[test]
     fn several_tables_are_summed_in_one_go_on_gpu() -> Result<()> {
-        use crate::{
-            gpu::{control::ControlWords, profiling::Metering},
-            storage::flags::CONTROL_WORDS,
-        };
         let device = crate::testing::device(64)?;
         let control = device.tensor(&[0; CONTROL_WORDS]);
         [([3, 250, 1], 1), ([3, 70_000, 4097], 2)]
@@ -500,29 +377,23 @@ mod tests {
                     Ok::<_, anyhow::Error>(())
                 })
             })?;
-        assert!(
-            ControlWords::record(&device, &control)?
-                .fault_flags()?
-                .is_empty()
-        );
+        assert!(FaultFlags::read(&device.read(&control)?)?.is_empty());
         Ok(())
     }
 
     #[test]
     fn tick_columns_report_overflow_on_gpu() -> Result<()> {
-        use crate::{gpu::control::ControlWords, storage::flags::CONTROL_WORDS};
         let device = crate::testing::device(64)?;
         let control = device.tensor(&[0; CONTROL_WORDS]);
-        let words = &device.tensor(&split_words(&[u64::from(u32::MAX), u64::MAX, 1, 1]));
-        let sums = TickRows {
-            words,
+        let table = TickRows {
+            words: &device.tensor(&split_words(&[u64::from(u32::MAX), u64::MAX, 1, 1])),
             rows: 2,
             columns: 2,
-        }
-        .sums(&device, &control);
-        assert_eq!(device.read(&sums)?, split_words(&[1 << 32, 0]));
+        };
+        let sums = TickRows::summed(&device, &[table], &control);
+        assert_eq!(device.read(&sums.words)?, split_words(&[1 << 32, 0]));
         assert_eq!(
-            ControlWords::record(&device, &control)?.fault_flags()?,
+            FaultFlags::read(&device.read(&control)?)?,
             FaultFlags::ARITHMETIC_OVERFLOW
         );
         Ok(())

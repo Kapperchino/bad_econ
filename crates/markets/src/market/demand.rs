@@ -8,7 +8,7 @@ use crate::*;
 use bad_econ_core::table::Ref;
 use bad_econ_domain::{
     Economy,
-    enterprise::{EnterpriseModel, EnterpriseState},
+    enterprise::EnterpriseModel,
     food::{FlourMill, FoodIncome},
 };
 use bad_econ_world::{
@@ -60,26 +60,7 @@ pub struct PurchaseRequest {
 
 #[cube]
 impl PurchaseRequest {
-    pub fn new(
-        sources: &Sources<'_, '_>,
-        parameters: &EconomyParameters,
-        buyer: &Trader,
-        #[comptime] purse: PurseRule,
-        control: &mut [u32],
-    ) -> Self {
-        Self::with_quotes(
-            sources,
-            parameters,
-            buyer,
-            comptime!(ConsumerQuotes {
-                source: QuoteSource::Posted,
-                purse,
-            }),
-            control,
-        )
-    }
-
-    pub(super) fn with_quotes(
+    pub(super) fn new(
         sources: &Sources<'_, '_>,
         parameters: &EconomyParameters,
         buyer: &Trader,
@@ -275,8 +256,7 @@ impl PurchaseRequest {
             && actor.enterprise_model().extract(LOW_WORD) == 0
             && comptime!(config.home_production == HomeProduction::Available)
         {
-            wanted = ProducerReplenishment::new(config, profiles, actor, k.bits(), good, control)
-                .units(control);
+            wanted = replenishment(config, profiles, actor, k.bits(), good, control);
         }
         if k.is_household()
             && (good == good_word(Good::Grain) || good == good_word(Good::Flour))
@@ -357,58 +337,42 @@ impl PurchaseRequest {
     }
 }
 
-#[derive(CubeType)]
-pub(super) struct ProducerReplenishment {
-    forecast: Ticks,
-    trial: Ticks,
-    capacity: Ticks,
-    input: u32,
-    profitable: bool,
-}
-
 #[cube]
-impl ProducerReplenishment {
-    pub(super) fn new(
-        config: &EconomyConfig,
-        profiles: &Profiles<Reading>,
-        producer: &ActorView,
-        output_good: u32,
-        input_good: u32,
-        control: &mut [u32],
-    ) -> Self {
-        let horizon = config.coverage + config.ring;
-        let output = producer.output_ticks().extract(LOW_WORD);
-        let demand_days = select(output_good == good_word(Good::Construction), 1u32, horizon);
-        let forecast = divide(
-            plus(
-                times(producer.demand(), demand_days).record(control),
-                ticks(output - 1, 0),
-            )
-            .record(control),
-            max(output, 1),
-        );
-        ProducerReplenishment {
-            forecast,
-            trial: trial_packet(config, producer, output_good),
-            capacity: times32(
-                business::batches_staffed(config, profiles, producer),
-                horizon,
-            ),
-            input: business::input_ticks_of(producer, input_good),
-            profitable: comptime!(config.economy != Economy::Industrial)
-                || config.price_response == 0
-                || pricing::covers_batch(config, producer, output_good, control),
-        }
-    }
-
-    pub(super) fn units(&self, control: &mut [u32]) -> Ticks {
-        let forecast = select(self.profitable, self.forecast, zero());
-        times(
-            minimum(maximum(forecast, self.trial), self.capacity),
-            self.input,
+fn replenishment(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    producer: &ActorView,
+    output_good: u32,
+    input_good: u32,
+    control: &mut [u32],
+) -> Ticks {
+    let horizon = config.coverage + config.ring;
+    let output = producer.output_ticks().extract(LOW_WORD);
+    let demand_days = select(output_good == good_word(Good::Construction), 1u32, horizon);
+    let batches = divide(
+        plus(
+            times(producer.demand(), demand_days).record(control),
+            ticks(output - 1, 0),
         )
-        .record(control)
-    }
+        .record(control),
+        max(output, 1),
+    );
+    let profitable = comptime!(config.economy != Economy::Industrial)
+        || config.price_response == 0
+        || pricing::covers_batch(config, producer, output_good, control);
+    let forecast = select(profitable, batches, zero());
+    let capacity = times32(
+        business::batches_staffed(config, profiles, producer),
+        horizon,
+    );
+    times(
+        minimum(
+            maximum(forecast, trial_packet(config, producer, output_good)),
+            capacity,
+        ),
+        business::input_ticks_of(producer, input_good),
+    )
+    .record(control)
 }
 
 #[cube]
@@ -417,9 +381,7 @@ pub fn trial_packet(config: &EconomyConfig, firm: &ActorView, good: u32) -> Tick
         config.economy == Economy::Industrial
             && config.home_production == HomeProduction::Available
     ) && firm.code::<EnterpriseModel>().is(EnterpriseModel::Producer)
-        && firm
-            .code::<EnterpriseState>()
-            .is(EnterpriseState::Operating)
+        && eligibility::operating(firm)
         && !farming::is_farm(firm, good)
         && equal(firm.inventory(each_good(good)), zero())
         && equal(firm.pipeline(), zero());

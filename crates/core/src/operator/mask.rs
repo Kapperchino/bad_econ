@@ -1,6 +1,6 @@
 use crate::{
     system,
-    table::{ColumnId, ColumnSpan},
+    table::{ColumnId, ColumnSpan, cell_word},
     world::TableStore,
 };
 use anyhow::Result;
@@ -31,13 +31,11 @@ struct MaskInput {
 #[cube]
 impl MaskInput {
     fn holds(&self, row: u32) -> bool {
-        let width = comptime!(self.column.row_words());
+        let cell = cell_word(self.column, self.base, self.stride, row, 0u32);
         let mut held = 0u32;
         #[unroll]
-        for word in 0..width {
-            held |= self
-                .table
-                .get(self.base + comptime!(self.column.start) * self.stride + row * width + word);
+        for word in 0..comptime!(self.column.words) {
+            held |= self.table.get(cell + word);
         }
         held != 0
     }

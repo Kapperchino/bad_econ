@@ -33,7 +33,11 @@ use bad_econ_world::{
 
 pub(crate) mod tests {
     use super::*;
-    use crate::Simulation;
+    use crate::{
+        Simulation,
+        economy_tests::railway::tests::{open_every_line, open_lines, railway_config},
+        registry::{request::RequestWord, tests::Filed},
+    };
     use anyhow::Result;
     use bad_econ_core::world::Rewound;
     use bad_econ_domain::{Identity, Row, Scenario, StateValues};
@@ -47,12 +51,21 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    fn bakery_requests(simulation: &Simulation) -> Vec<RequestWord> {
+        let mut requests = vec![RequestWord::NONE; simulation.actors().len()];
+        requests[0] = RequestWord::produce(Good::Bread);
+        requests
+    }
+
+    fn enter_bakery(simulation: &mut Simulation) -> Result<()> {
+        let requests = bakery_requests(simulation);
+        Filed::requests(simulation, &requests)?.commit(simulation)?;
+        simulation.world.save()
+    }
+
     #[test]
     fn freight_after_firm_entry_matches_rebuilt_markets_and_cash_on_gpu() -> Result<()> {
-        use crate::registry;
-
-        let mut config: bad_econ_domain::ScenarioConfig =
-            serde_json::from_str(include_str!("../../../../scenarios/railway.json"))?;
+        let mut config = railway_config()?;
         config.entrepreneurship.interested_per_mille = bad_econ_domain::PerMille::ZERO;
         let population = config.population.as_mut().expect("explicit population");
         population.households[0].cash = 50_000;
@@ -72,19 +85,8 @@ pub(crate) mod tests {
         reused.advance()?;
         rebuilt.advance()?;
         assert_eq!(reused.snapshot, rebuilt.snapshot);
-        let count = reused.world.metadata.actors.len();
-        let mut requests = vec![registry::request::RequestWord::NONE; count];
-        requests[0] = registry::request::RequestWord::produce(Good::Bread);
-        let pending = registry::records::from_dense(&requests, &vec![0; count])?;
-        let growth = registry::entries::EntryGrowth::new(
-            &scenario,
-            &reused.world.metadata,
-            &reused.migrations,
-            &pending,
-        )?
-        .expect("firm entry");
-        reused.entries().commit_entries(growth, &pending)?;
-        reused.world.save()?;
+        let requests = bakery_requests(&reused);
+        enter_bakery(&mut reused)?;
         let mut expected = rebuilt.download()?;
         bad_econ_enterprise::enter(&mut expected, &scenario, &requests)?;
         rebuilt.replace(scenario.clone(), expected)?;
@@ -264,10 +266,18 @@ pub(crate) mod tests {
     }
 
     impl FitRoute {
+        const ALL: [Self; 6] = [
+            Self::Short,
+            Self::Boundary,
+            Self::Repeated,
+            Self::ManyNodes,
+            Self::Property,
+            Self::Long,
+        ];
+
         fn scenario(self) -> Result<Scenario> {
             use bad_econ_domain::Position;
-            let mut config: bad_econ_domain::ScenarioConfig =
-                serde_json::from_str(include_str!("../../../../scenarios/railway.json"))?;
+            let mut config = railway_config()?;
             config.railway.length_unit = match self {
                 Self::Short => 1000,
                 Self::Boundary => 500,
@@ -388,25 +398,10 @@ pub(crate) mod tests {
             let device = bad_econ_compute::testing::device(workgroup)?;
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
             let mut state = scenario.initial()?;
-            for company in &scenario.config().railway.companies {
-                let firm = state
-                    .actors
-                    .firm_indices()
-                    .find(|&index| state.actors.at(index).identity == company.firm)
-                    .expect("railway operator");
-                let built = scenario
-                    .config()
-                    .railway
-                    .segments
-                    .iter()
-                    .filter(|segment| segment.company == company.firm)
-                    .count() as u64;
-                state.set(Field::RailBuilt, firm, built);
-                state.set(Field::RailOperating, firm, built);
-            }
+            open_every_line(&scenario, &mut state);
             simulation.world.write_state(&state.values);
             for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
-                bad_econ_freight::transport::railway::run(&simulation.world, stage);
+                run(&simulation.world, stage);
             }
             let world = &simulation.world;
             let rows = world.config().actors as usize + world.rows::<RailRegion>();
@@ -484,73 +479,26 @@ pub(crate) mod tests {
     fn check_fit_route(route: FitRoute) -> Result<()> {
         for workgroup in [32, 64, 256] {
             let fixture = FitFixture::new(route, workgroup)?;
-            for case in [
-                FitBudget {
-                    quantity: 0,
-                    regional_budget: 0,
-                    sender_budget: 0,
-                },
-                FitBudget {
-                    quantity: 1,
-                    regional_budget: u64::MAX,
-                    sender_budget: u64::MAX,
-                },
-                FitBudget {
-                    quantity: 1,
-                    regional_budget: 1,
-                    sender_budget: u64::MAX,
-                },
-                FitBudget {
-                    quantity: 1,
-                    regional_budget: 2,
-                    sender_budget: u64::MAX,
-                },
-                FitBudget {
-                    quantity: 2,
-                    regional_budget: 1,
-                    sender_budget: u64::MAX,
-                },
-                FitBudget {
-                    quantity: 2,
-                    regional_budget: 3,
-                    sender_budget: u64::MAX,
-                },
-                FitBudget {
-                    quantity: 2,
-                    regional_budget: 6,
-                    sender_budget: u64::MAX,
-                },
-                FitBudget {
-                    quantity: 1,
-                    regional_budget: 8,
-                    sender_budget: u64::MAX,
-                },
-                FitBudget {
-                    quantity: 2,
-                    regional_budget: 16,
-                    sender_budget: u64::MAX,
-                },
-                FitBudget {
-                    quantity: u64::from(u32::MAX),
-                    regional_budget: u64::MAX,
-                    sender_budget: u64::MAX,
-                },
-                FitBudget {
-                    quantity: 1u64 << 32,
-                    regional_budget: u64::MAX,
-                    sender_budget: u64::MAX,
-                },
-                FitBudget {
-                    quantity: u64::MAX,
-                    regional_budget: u64::MAX,
-                    sender_budget: u64::MAX,
-                },
-                FitBudget {
-                    quantity: u64::MAX,
-                    regional_budget: 0,
-                    sender_budget: 0,
-                },
+            for (quantity, regional_budget, sender_budget) in [
+                (0, 0, 0),
+                (1, u64::MAX, u64::MAX),
+                (1, 1, u64::MAX),
+                (1, 2, u64::MAX),
+                (2, 1, u64::MAX),
+                (2, 3, u64::MAX),
+                (2, 6, u64::MAX),
+                (1, 8, u64::MAX),
+                (2, 16, u64::MAX),
+                (u64::from(u32::MAX), u64::MAX, u64::MAX),
+                (1u64 << 32, u64::MAX, u64::MAX),
+                (u64::MAX, u64::MAX, u64::MAX),
+                (u64::MAX, 0, 0),
             ] {
+                let case = FitBudget {
+                    quantity,
+                    regional_budget,
+                    sender_budget,
+                };
                 let mut observations = Vec::new();
                 for method in [
                     FitMethod::Tracked,
@@ -588,14 +536,7 @@ pub(crate) mod tests {
 
     #[test]
     fn monotone_segment_regions_bound_every_route_resource_multiplicity_on_gpu() -> Result<()> {
-        for route in [
-            FitRoute::Short,
-            FitRoute::Boundary,
-            FitRoute::Repeated,
-            FitRoute::ManyNodes,
-            FitRoute::Property,
-            FitRoute::Long,
-        ] {
+        for route in FitRoute::ALL {
             let fixture = FitFixture::new(route, 64)?;
             assert_eq!(fixture.violations(check_segment)?, [0], "{route:?}");
             assert_eq!(fixture.violations(check_route)?, [0], "{route:?}");
@@ -615,16 +556,7 @@ pub(crate) mod tests {
 
     #[test]
     fn freight_fit_methods_agree_across_routes_and_wide_faults_on_gpu() -> Result<()> {
-        [
-            FitRoute::Short,
-            FitRoute::Boundary,
-            FitRoute::Repeated,
-            FitRoute::ManyNodes,
-            FitRoute::Property,
-            FitRoute::Long,
-        ]
-        .into_iter()
-        .try_for_each(check_fit_route)
+        FitRoute::ALL.into_iter().try_for_each(check_fit_route)
     }
 
     #[test]
@@ -634,14 +566,7 @@ pub(crate) mod tests {
         let world = &fixture.simulation.world;
         let terminals = world.read::<Terminal>()?;
         let stops = world.read::<Stop>()?;
-        let nodes = world
-            .config()
-            .transport
-            .rail
-            .as_ref()
-            .unwrap()
-            .layout
-            .stations as usize;
+        let nodes = world.config().railway.as_ref().unwrap().layout.stations as usize;
         let origin = terminals.station(world.config().actors as usize - 9);
         let stop = (0..stops.cells.rows)
             .find(|&stop| stops.station(stop) == origin && stops.carrier(stop) == 0)
@@ -652,7 +577,7 @@ pub(crate) mod tests {
         let original = simulation.world.read::<RailRoute>()?;
         assert_eq!(original.visits(target), 2);
         for _ in 0..2 {
-            bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+            run(&simulation.world, RailStage::Routes);
             assert_eq!(simulation.world.read::<RailRoute>()?, original);
         }
         let operator = simulation.world.read::<Carrier>()?.firm(0) as usize;
@@ -665,15 +590,15 @@ pub(crate) mod tests {
         let world = &mut fixture.simulation.world;
         world.amend(&operating.written(&[0]).collect::<Vec<_>>())?;
         let simulation = &fixture.simulation;
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        run(&simulation.world, RailStage::Routes);
         let stopped = simulation.world.read::<RailRoute>()?;
         assert_eq!(stopped.edge(target), None);
         assert_eq!(stopped.visits(target), 0);
         let world = &mut fixture.simulation.world;
         world.amend(&operating.written(&track).collect::<Vec<_>>())?;
         let simulation = &fixture.simulation;
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        run(&simulation.world, RailStage::Routes);
+        run(&simulation.world, RailStage::Quotes);
         assert_eq!(simulation.world.read::<RailRoute>()?, original);
         let world = &mut fixture.simulation.world;
         let regions = world.table(RailRegion::NAME).with_rows(0);
@@ -685,8 +610,8 @@ pub(crate) mod tests {
         (0..store.rows)
             .for_each(|row| carriers.set_routes(row, u32::from(RouteCacheState::Unknown)));
         device.write(&store.buffer, &carriers.cells.words);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        run(&simulation.world, RailStage::Routes);
+        run(&simulation.world, RailStage::Quotes);
         assert_eq!(simulation.world.read::<RailRoute>()?.visits(target), 1);
         for quantity in [0, 1, u64::from(u32::MAX), 1u64 << 32, u64::MAX] {
             let mut observations = Vec::new();
@@ -802,9 +727,8 @@ pub(crate) mod tests {
 
     impl FreightFixture {
         fn new(source: Seller, load: FreightLoad, buyers: usize, workgroup: u32) -> Result<Self> {
-            use bad_econ_domain::{HouseholdSeed, Position, ScenarioConfig};
-            let mut config: ScenarioConfig =
-                serde_json::from_str(include_str!("../../../../scenarios/railway.json"))?;
+            use bad_econ_domain::{HouseholdSeed, Position};
+            let mut config = railway_config()?;
             let wagon = wagon_kilograms(shipped(source));
             let room = load.capacity() * wagon;
             config.railway.units_per_level = room.max(1) as u32;
@@ -857,8 +781,7 @@ pub(crate) mod tests {
             }
             recast(&simulation, shipments, Good::Flour as u32)?;
             for firm in [buyers + 1, buyers + 2] {
-                state.set(Field::RailBuilt, firm, 1);
-                state.set(Field::RailOperating, firm, 1);
+                open_lines(&mut state, firm, 1);
                 state.set(Field::Railway, firm, room);
             }
             for region in 0..scenario.rail_geography().regions.len() {
@@ -904,7 +827,7 @@ pub(crate) mod tests {
             );
             simulation.world.write_state(&state.values);
             for stage in [RailStage::Access, RailStage::Routes, RailStage::Quotes] {
-                bad_econ_freight::transport::railway::run(&simulation.world, stage);
+                run(&simulation.world, stage);
             }
             Ok(Self {
                 scenario,
@@ -1130,27 +1053,10 @@ pub(crate) mod tests {
     }
 
     fn buffered_freight(room: TrackRoom) -> Result<()> {
-        use crate::{Trace, registry};
+        use crate::Trace;
         use bad_econ_domain::{HouseholdSeed, Position};
 
-        fn enter_bakery(simulation: &mut Simulation) -> Result<()> {
-            let count = simulation.world.metadata.actors.len();
-            let mut requests = vec![registry::request::RequestWord::NONE; count];
-            requests[0] = registry::request::RequestWord::produce(Good::Bread);
-            let pending = registry::records::from_dense(&requests, &vec![0; count])?;
-            let growth = registry::entries::EntryGrowth::new(
-                &simulation.world.scenario,
-                &simulation.world.metadata,
-                &simulation.migrations,
-                &pending,
-            )?
-            .expect("funded bakery entry");
-            simulation.entries().commit_entries(growth, &pending)?;
-            simulation.world.save()
-        }
-
-        let mut config: bad_econ_domain::ScenarioConfig =
-            serde_json::from_str(include_str!("../../../../scenarios/railway.json"))?;
+        let mut config = railway_config()?;
         config.railway.units_per_level = match room {
             TrackRoom::Ample => 100_000,
             TrackRoom::Scarce => 12,

@@ -1,7 +1,7 @@
 use crate::{
     index::{IndexId, IndexInput, IndexStore, OrderPlace},
     system,
-    table::{ColumnSpan, Domain, Mirror},
+    table::{ColumnSpan, Domain, Mirror, cell_word},
     world::TableStore,
 };
 use bad_econ_compute::{
@@ -44,9 +44,9 @@ impl KeyedRowsLaunch {
 #[cube]
 impl KeyedRows {
     pub fn stored(&self, row: u32) -> u32 {
-        let value = self.table.get(
-            self.base + comptime!(self.span.start) * self.stride + row * comptime!(self.span.words),
-        );
+        let value = self
+            .table
+            .get(cell_word(self.span, self.base, self.stride, row, 0u32));
         let stored = match comptime!(self.domain) {
             Domain::Links(_) => value,
             Domain::Rows(_) | Domain::Codes(_) | Domain::Unbounded => min(value, u32::MAX - 1) + 1,
@@ -227,10 +227,6 @@ impl HeldSeats {
     fn before(&self, seat: Seat) -> u32 {
         seats_before::<HeldSeats>(self.clone(), seat, self.count())
     }
-
-    fn range(&self, key: u32) -> u32 {
-        self.index.past(key) - self.index.first(key)
-    }
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -269,7 +265,7 @@ impl RekeyInput {
         let closing = Seat::opening(key + 1);
         let left = self.leaving.before(opening);
         let joined = self.joining.before(opening);
-        let held = self.held.range(key);
+        let held = self.held.index.held(key);
         let count =
             held + self.joining.before(closing) - joined + left - self.leaving.before(closing);
         let mut start = 0u32;

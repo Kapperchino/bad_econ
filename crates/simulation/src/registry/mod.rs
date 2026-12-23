@@ -249,20 +249,7 @@ impl RegistryPlan {
         }
     }
 
-    #[cfg(test)]
     pub fn new(
-        scenario: &Scenario,
-        metadata: &State,
-        migrations: &MigrationRegistry,
-        requests: &[PendingRecord],
-        additions: usize,
-    ) -> Result<Option<Self>> {
-        Self::over(scenario, metadata, migrations, requests, || {
-            metadata.actors.clone_for_growth(additions)
-        })
-    }
-
-    pub fn over(
         scenario: &Scenario,
         metadata: &State,
         migrations: &MigrationRegistry,

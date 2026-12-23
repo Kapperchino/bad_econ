@@ -93,11 +93,7 @@ impl ForeignOrder {
             units: firm.foreign_orders(),
             price,
             credit: firm.foreign_credit(),
-            open: price > 0
-                && price <= ceiling
-                && firm
-                    .code::<EnterpriseState>()
-                    .is(EnterpriseState::Operating),
+            open: price > 0 && price <= ceiling && eligibility::operating(firm),
         }
     }
 

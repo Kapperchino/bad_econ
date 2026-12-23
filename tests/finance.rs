@@ -1,3 +1,4 @@
+use super::fixtures::*;
 use anyhow::Result;
 use bad_econ_compute::{Device, system::System, testing as support};
 use bad_econ_core::world::Version;
@@ -22,8 +23,8 @@ impl Economy {
             .for_each(|(row, &cash)| state.set(Field::Cash, row, cash));
         let layout = finance.layout(state.values.len())?;
         state.values.append(&finance.initial_values());
-        let config = Configured::new(device, &scenario, &state, &bad_econ_routing::Transports);
-        let contracts = Contracts::new(device, finance, &actors(cash.len()))?;
+        let config = Configured::new(device, &scenario, &state);
+        let contracts = contracts(device, finance, &state.actors)?;
         let opening = Opening {
             scenario,
             capacity: state.actors.len(),
@@ -32,7 +33,7 @@ impl Economy {
             balances: balances(finance),
         };
         let mut world = World::new(device, opening)?;
-        world.adopt(contracts.tables());
+        world.adopt(contracts);
         Ok(Self { world, layout })
     }
 
@@ -51,52 +52,13 @@ impl Economy {
     }
 }
 
-fn actors(count: usize) -> Vec<FinancialActor> {
-    (0..count)
-        .map(|index| FinancialActor {
-            identity: Identity(index as u64 + 1),
-            row: index as u32,
-            kind: FinancialActorKind::Household,
-        })
-        .collect()
-}
-
-fn bank() -> BankSeed {
-    BankSeed {
-        identity: BankIdentity(10),
-        reserves: 100,
-        minimum_capital: 100,
-        risk_weight: 1000,
-    }
-}
-
-fn loan(identity: LoanIdentity, borrower: Identity, requested: u64) -> LoanContract {
-    LoanContract {
-        identity,
-        bank: BankIdentity(10),
-        borrower,
-        requested,
-        target_cash: 60,
-        first_day: 0,
-        term: 2,
-        daily_rate: 100,
-        surplus: 100,
-        debt_service: 0,
-        service_fraction: 1000,
-        advance: 1000,
-        collateral: 1000,
-        secured: 0,
-        consent: Consent::Granted,
-    }
-}
-
 #[test]
 fn funded_loan_creation_accrual_repayment_and_balance_sheet_run_on_device() -> Result<()> {
     let device = support::device(64)?;
     let config = FinanceConfig::new(
         FinanceConfig {
             banks: vec![bank()],
-            loans: vec![loan(LoanIdentity(1), Identity(1), 40)],
+            loans: vec![loan(Identity(1))],
             support: None,
         },
         &[Identity(1)],
@@ -145,18 +107,7 @@ fn support_rounding_preserves_treasury_and_individual_bounds_at_u64_width() -> R
         FinanceConfig {
             banks: vec![],
             loans: vec![],
-            support: Some(SupportPolicy {
-                treasury: capacity,
-                recipients: needs
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, target_cash)| SupportRecipient {
-                        household: Identity(index as u64 + 1),
-                        target_cash,
-                        consent: Consent::Granted,
-                    })
-                    .collect(),
-            }),
+            support: Some(household_support(capacity, needs)),
         },
         &[1, 2, 3, 4].map(Identity),
         &[1, 2, 3, 4].map(Identity),
@@ -189,19 +140,21 @@ fn support_rounding_preserves_treasury_and_individual_bounds_at_u64_width() -> R
 
 #[test]
 fn loan_arithmetic_fault_restores_the_simulations_entire_audited_boundary() -> Result<()> {
-    use bad_econ_simulation::{Simulation, runtime::RuntimeState};
+    use bad_econ_simulation::runtime::RuntimeState;
     let mut scenario = Scenario::baseline(3, 42, Experiment::Baseline)?
         .config()
         .clone();
-    let mut contract = loan(LoanIdentity(1), Identity(4), 1);
-    contract.surplus = u64::MAX;
-    contract.target_cash = u64::MAX;
     scenario.finance = Some(FinanceConfig {
         banks: vec![bank()],
-        loans: vec![contract],
+        loans: vec![LoanContract {
+            requested: 1,
+            surplus: u64::MAX,
+            target_cash: u64::MAX,
+            ..loan(Identity(4))
+        }],
         support: None,
     });
-    let mut simulation = Simulation::new(Scenario::new(scenario)?, support::device(64)?)?;
+    let mut simulation = simulate(&Scenario::new(scenario)?)?;
     let audited = simulation.download()?;
     assert!(simulation.advance().is_err());
     assert!(matches!(

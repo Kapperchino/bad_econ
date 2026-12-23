@@ -1,12 +1,13 @@
 use super::{
-    market::{feedback, news, quoting, services},
+    market::{feedback, news, quoting, rivals::survey_rivals, services},
     subsystem::{Hosted, Hosts, Placed, Slot, Turn, recorded_stage},
-    transport::{NetworkActivity, TransportRuntime, TransportStage},
+    transport::NetworkActivity,
+    world::World,
 };
-use crate::phases::{actors, opening};
+use crate::phases::{self, opening};
 use crate::property::{self, landlords};
-use crate::routing::Modes;
-use crate::trade::{Markets, ProvisionMarket};
+use crate::routing::railway::{self, RailStage};
+use crate::trade::{Markets, provision::provision};
 use anyhow::Result;
 use bad_econ_core::schedule::{HostStage, Schedule};
 use bad_econ_domain::{Phase, Scenario, calendar::Weather};
@@ -21,7 +22,7 @@ impl EconomyRuntime {
     pub fn schedule<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         Phase::ALL.into_iter().for_each(|phase| {
             schedule
-                .stage("set_weather", weather_stage())
+                .stage("set_weather", recorded_stage(set_weather))
                 .within(phase, Slot::Prepare);
             services::schedule_quotes(schedule, phase);
         });
@@ -33,7 +34,7 @@ impl EconomyRuntime {
             .stage("labor_market", recorded_stage(clear_labor_market))
             .within(Phase::Commitment, Slot::Main);
         schedule
-            .stage("produce_batches", actors::produce_batches)
+            .stage("produce_batches", phases::produce_batches)
             .within(Phase::Commitment, Slot::Close);
         Self::schedule_work(schedule, scenario);
         schedule
@@ -41,7 +42,7 @@ impl EconomyRuntime {
             .within(Phase::ProvisionPurchase, Slot::Main);
         news::schedule_news(schedule);
         schedule
-            .stage("close_production", actors::close_production)
+            .stage("close_production", phases::close_production)
             .within(Phase::PhysicalClose, Slot::Main);
         crate::exports::schedule_exports(schedule);
         schedule
@@ -49,19 +50,25 @@ impl EconomyRuntime {
             .within(Phase::PhysicalClose, Slot::Main);
         Self::schedule_accounts(schedule, scenario);
         schedule
-            .stage("close_transport", transport_stage(TransportStage::Close))
+            .stage(
+                "close_transport",
+                world_stage(|world| railway::run(world, RailStage::Close)),
+            )
             .within(Phase::Audit, Slot::Main);
     }
 
     fn schedule_opening<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
-            .stage("clear_feedback", feedback_stage())
+            .stage(
+                "clear_feedback",
+                world_stage(|world| feedback::clear(world)),
+            )
             .within(Phase::Opening, Slot::Main);
         schedule
             .stage("settle_arrivals", opening::settle_arrivals)
             .within(Phase::Opening, Slot::Main);
         schedule
-            .stage("reset_daily_columns", reset_stage())
+            .stage("reset_daily_columns", world_stage(|world| world.reset()))
             .within(Phase::Opening, Slot::Main);
         schedule
             .stage("land_deliveries", opening::land_deliveries)
@@ -71,16 +78,16 @@ impl EconomyRuntime {
 
     fn schedule_proposal<C: Hosts<Self>>(schedule: &mut Schedule<C>) {
         schedule
-            .stage("quote_transport", transport_stage(TransportStage::Quotes))
+            .stage("quote_transport", world_stage(railway::refresh_quotes))
             .within(Phase::Proposal, Slot::Main);
         schedule
-            .stage("quote_inputs", input_quote_stage())
+            .stage("quote_inputs", world_stage(quoting::requote_inputs))
             .within(Phase::Proposal, Slot::Main);
         schedule
-            .stage("survey_rivals", actors::survey_rivals)
+            .stage("survey_rivals", survey_rivals)
             .within(Phase::Proposal, Slot::Main);
         schedule
-            .stage("plan_production", actors::plan_production)
+            .stage("plan_production", phases::plan_production)
             .within(Phase::Proposal, Slot::Main);
     }
 
@@ -90,18 +97,18 @@ impl EconomyRuntime {
             .within(Phase::WorkPayment, Slot::Main);
         crate::production::grist::schedule_grist(schedule);
         schedule
-            .stage("finish_work", actors::finish_work)
+            .stage("finish_work", phases::finish_work)
             .within(Phase::WorkPayment, Slot::Main);
         scenario.config().rent.iter().for_each(|_| {
             schedule
-                .stage("collect_firm_rent", actors::collect_firm_rent)
+                .stage("collect_firm_rent", phases::collect_firm_rent)
                 .within(Phase::WorkPayment, Slot::Main);
         });
         bad_econ_agents::public::treasury::schedule_treasury(schedule);
         schedule
             .stage(
                 "operate_transport",
-                transport_stage(TransportStage::Operations),
+                world_stage(|world| railway::run(world, RailStage::Infrastructure)),
             )
             .within(Phase::WorkPayment, Slot::Main);
         schedule
@@ -111,73 +118,46 @@ impl EconomyRuntime {
 
     fn schedule_accounts<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
-            .stage("requote_inputs", input_quote_stage())
+            .stage("requote_inputs", world_stage(quoting::requote_inputs))
             .within(Phase::AccountsDecisions, Slot::Main);
         schedule
-            .stage("update_accounts", actors::update_accounts)
+            .stage("update_accounts", phases::update_accounts)
             .within(Phase::AccountsDecisions, Slot::Main);
         property::schedule_consolidation(schedule, scenario);
         landlords::schedule_settlement(schedule);
     }
 }
 
-fn weather_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
-    HostStage::open(|context: &mut C| {
-        let world = context.turn().world;
-        let heating = Weather::on_day(world.clock.day).heating_units_per_person;
-        if world.config().heating_per_person != heating {
-            world.configure(|config| config.heating_per_person = heating);
-        }
-        Ok(())
-    })
-}
-
-fn reset_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
-    HostStage::open(|context: &mut C| {
-        context.economy().reset();
-        Ok(())
-    })
-}
-
-fn transport_stage<C: Hosts<EconomyRuntime>>(stage: TransportStage) -> HostStage<C> {
+fn world_stage<C: Hosted>(run: impl Fn(&World) + Send + Sync + 'static) -> HostStage<C> {
     HostStage::open(move |context: &mut C| {
-        Modes::run(context.economy(), stage);
+        run(context.economy());
         Ok(())
     })
 }
 
-fn input_quote_stage<C: Hosts<EconomyRuntime>>() -> HostStage<C> {
-    HostStage::open(|context: &mut C| {
-        quoting::requote_inputs(context.economy());
-        Ok(())
-    })
-}
-
-fn feedback_stage<C: Hosted>() -> HostStage<C> {
-    HostStage::open(|context: &mut C| {
-        feedback::clear(context.economy());
-        Ok(())
-    })
+fn set_weather(turn: EconomyTurn<'_>) -> Result<()> {
+    let heating = Weather::on_day(turn.world.clock.day).heating_units_per_person;
+    if turn.world.config().heating_per_person != heating {
+        turn.world
+            .configure(|config| config.heating_per_person = heating);
+    }
+    Ok(())
 }
 
 fn clear_labor_market(turn: EconomyTurn<'_>) -> Result<()> {
-    let mut markets = Markets::new(turn.world, turn.runtime);
-    markets.clearing().hire(turn.trace, turn.evidence)?;
-    markets.clearing().market_result(turn.evidence)
+    let markets = Markets::new(turn.world, turn.runtime);
+    markets.hire(turn.trace, turn.evidence)?;
+    markets.market_result(turn.evidence)
 }
 
 fn pay_wages(turn: EconomyTurn<'_>) -> Result<()> {
-    Markets::new(turn.world, turn.runtime)
-        .clearing()
-        .pay_wages(turn.trace, turn.evidence)
+    Markets::new(turn.world, turn.runtime).pay_wages(turn.trace, turn.evidence)
 }
 
 fn report_market(turn: EconomyTurn<'_>) -> Result<()> {
-    Markets::new(turn.world, turn.runtime)
-        .clearing()
-        .market_result(turn.evidence)
+    Markets::new(turn.world, turn.runtime).market_result(turn.evidence)
 }
 
 fn clear_provision_markets(turn: EconomyTurn<'_>) -> Result<()> {
-    ProvisionMarket::provision(&mut Markets::new(turn.world, turn.runtime), turn.evidence)
+    provision(&mut Markets::new(turn.world, turn.runtime), turn.evidence)
 }

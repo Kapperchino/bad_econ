@@ -1,7 +1,7 @@
 use super::{
     assets::SiteBook,
     reserve_floor,
-    shares::{ProRata, SHARE_UNITS},
+    shares::{SHARE_UNITS, cumulative_payments},
 };
 use anyhow::Result;
 use bad_econ_domain::{
@@ -16,14 +16,12 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct CompanyFounders(BTreeMap<Identity, Identity>);
 
 impl CompanyFounders {
+    pub fn of(state: &State) -> Self {
+        Self(state.company_founders())
+    }
+
     pub fn company(&self, site: Identity) -> Identity {
         self.0.get(&site).copied().unwrap_or(site)
-    }
-}
-
-impl From<BTreeMap<Identity, Identity>> for CompanyFounders {
-    fn from(founders: BTreeMap<Identity, Identity>) -> Self {
-        Self(founders)
     }
 }
 
@@ -106,7 +104,7 @@ struct CompanyIndex {
 
 impl CompanyIndex {
     fn new(state: &State) -> Self {
-        let founders = CompanyFounders::from(state.company_founders());
+        let founders = CompanyFounders::of(state);
         let holdings = state.actors.firm_indices().fold(
             BTreeMap::<_, Holdings>::new(),
             |mut holdings, row| {
@@ -337,17 +335,15 @@ impl Purchase {
             state.get(Field::Cash, payer) - self.price,
         );
         let sellers = index.issued(state, self.seller).shares.clone();
-        ProRata::new(&sellers)
-            .cumulative_floor(self.price)
-            .try_for_each(|payment| {
-                let receiver = index.actors[&payment.household];
-                state.set(
-                    Field::Cash,
-                    receiver,
-                    add(state.get(Field::Cash, receiver), payment.amount)?,
-                );
-                anyhow::Ok(())
-            })?;
+        cumulative_payments(&sellers, self.price).try_for_each(|payment| {
+            let receiver = index.actors[&payment.household];
+            state.set(
+                Field::Cash,
+                receiver,
+                add(state.get(Field::Cash, receiver), payment.amount)?,
+            );
+            anyhow::Ok(())
+        })?;
         let shares = self.bidder.shares(state, index);
         for &site in &index.holdings[&self.seller].sites {
             let mut actor = state.actors.at(site);

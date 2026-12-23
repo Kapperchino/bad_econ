@@ -10,9 +10,8 @@ use bad_econ_economy::configuration::Configured;
 use bad_econ_economy::prelude::*;
 use bad_econ_freight::transport::railway::freight::Rail;
 use bad_econ_freight::transport::railway::routing::FreightRequest;
-use bad_econ_freight::transport::railway::routing::FreightRoute;
 use bad_econ_freight::transport::railway::*;
-use bad_econ_routing::{Timetables, TransportMode};
+use bad_econ_routing::Timetables;
 use bad_econ_world::transport::{
     Route,
     rail::{
@@ -25,10 +24,48 @@ pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
     use anyhow::{Context, Result};
-    use bad_econ_domain::{Experiment, Scenario, company::Company};
-    use bad_econ_domain::{Identity, Row};
+    use bad_econ_compute::testing::device;
+    use bad_econ_domain::{
+        Checkpoint, Experiment, Identity, Row, Scenario, ScenarioConfig, State, company::Company,
+    };
 
-    fn operators(scenario: &Scenario, state: &bad_econ_domain::State) -> Vec<usize> {
+    pub(crate) fn railway_config() -> Result<ScenarioConfig> {
+        Ok(serde_json::from_str(include_str!(
+            "../../../../scenarios/railway.json"
+        ))?)
+    }
+
+    pub(crate) fn open_lines(state: &mut State, firm: usize, segments: u64) {
+        state.set(Field::RailBuilt, firm, segments);
+        state.set(Field::RailOperating, firm, segments);
+    }
+
+    pub(crate) fn open_every_line(scenario: &Scenario, state: &mut State) {
+        let railway = &scenario.config().railway;
+        operators(scenario, state)
+            .into_iter()
+            .zip(&railway.companies)
+            .for_each(|(firm, company)| {
+                let owned = railway
+                    .segments
+                    .iter()
+                    .filter(|segment| segment.company == company.firm)
+                    .count();
+                open_lines(state, firm, owned as u64);
+            });
+    }
+
+    fn opened(scenario: &Scenario, state: &State, workgroup: u32) -> Result<Simulation> {
+        Simulation::from_checkpoint(Checkpoint::new(scenario, state)?, device(workgroup)?)
+    }
+
+    fn refresh(simulation: &Simulation) {
+        [RailStage::Routes, RailStage::Quotes]
+            .into_iter()
+            .for_each(|stage| run(&simulation.world, stage));
+    }
+
+    fn operators(scenario: &Scenario, state: &State) -> Vec<usize> {
         scenario
             .config()
             .railway
@@ -44,7 +81,7 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn unify_operators(config: &mut bad_econ_domain::ScenarioConfig) -> Result<()> {
+    fn unify_operators(config: &mut ScenarioConfig) -> Result<()> {
         let company = Company::new(Company {
             identity: config.railway.companies[0].firm,
             sites: config
@@ -70,11 +107,8 @@ pub(crate) mod tests {
 
     #[test]
     fn incident_routes_preserve_original_parallel_segment_ties_on_gpu() -> Result<()> {
-        use bad_econ_domain::Checkpoint;
-
         for first in [0usize, 1] {
-            let mut config: bad_econ_domain::ScenarioConfig =
-                serde_json::from_str(include_str!("../../../../scenarios/railway.json"))?;
+            let mut config = railway_config()?;
             let mut primary = config.railway.segments[1].clone();
             let mut secondary = primary.clone();
             primary.company = config.railway.companies[first].firm;
@@ -85,27 +119,9 @@ pub(crate) mod tests {
             unify_operators(&mut config)?;
             let scenario = Scenario::new(config)?;
             let mut initial = scenario.initial()?;
-            for company in &scenario.config().railway.companies {
-                let firm = initial
-                    .actors
-                    .firm_indices()
-                    .find(|&index| initial.actors.at(index).identity == company.firm)
-                    .expect("railway operator");
-                let built = scenario
-                    .config()
-                    .railway
-                    .segments
-                    .iter()
-                    .filter(|segment| segment.company == company.firm)
-                    .count() as u64;
-                initial.set(Field::RailBuilt, firm, built);
-                initial.set(Field::RailOperating, firm, built);
-            }
-            let simulation = Simulation::from_checkpoint(
-                Checkpoint::new(&scenario, &initial)?,
-                bad_econ_compute::testing::device(64)?,
-            )?;
-            bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+            open_every_line(&scenario, &mut initial);
+            let simulation = opened(&scenario, &initial, 64)?;
+            run(&simulation.world, RailStage::Routes);
             let stations = scenario.config().railway.stations();
             let target = stations
                 .iter()
@@ -123,16 +139,12 @@ pub(crate) mod tests {
     fn unchanged_railway_companies_reuse_buffers_and_refresh_remapped_sites_on_gpu() -> Result<()> {
         use bad_econ_domain::Actor;
 
-        let scenario = Scenario::new(serde_json::from_str(include_str!(
-            "../../../../scenarios/railway.json"
-        ))?)?;
-        let device = bad_econ_compute::testing::device(64)?;
+        let scenario = Scenario::new(railway_config()?)?;
+        let device = device(64)?;
         let mut state = scenario.initial()?;
-        let built =
-            |state: &bad_econ_domain::State| build(&device, &scenario, state).expect("a railway");
+        let built = |state: &State| Network::new(&device, &scenario, state).expect("a railway");
         let original = built(&state);
-        let retained =
-            bad_econ_freight::transport::railway::updated(&original, &device, &scenario, &state);
+        let retained = original.updated(&device, &scenario, &state);
         state.actors.extend([Actor {
             identity: state.next_identity.actor(),
             position: state.actors.at(0).position,
@@ -144,8 +156,7 @@ pub(crate) mod tests {
             .next_identity
             .advanced(1)
             .context("identity capacity exhausted")?;
-        let extended =
-            bad_econ_freight::transport::railway::updated(&retained, &device, &scenario, &state);
+        let extended = retained.updated(&device, &scenario, &state);
         let shared = |before: &Network, after: &Network| {
             [
                 (&before.companies.carriers, &after.companies.carriers),
@@ -162,8 +173,7 @@ pub(crate) mod tests {
         let second = state.actors.at(operators[1]);
         state.actors.set(operators[0], second);
         state.actors.set(operators[1], first);
-        let remapped =
-            bad_econ_freight::transport::railway::updated(&extended, &device, &scenario, &state);
+        let remapped = extended.updated(&device, &scenario, &state);
         let rebuilt = built(&state);
         assert_eq!(shared(&extended, &remapped), [false; 2]);
         assert_eq!(
@@ -178,8 +188,8 @@ pub(crate) mod tests {
     }
 
     fn network(simulation: &Simulation) -> &Network {
-        let transport = &simulation.world.config().transport;
-        transport.rail.as_ref().expect("a railway")
+        let config = simulation.world.config();
+        config.railway.as_ref().expect("a railway")
     }
 
     #[derive(Clone, Debug, PartialEq)]
@@ -199,9 +209,7 @@ pub(crate) mod tests {
     fn priced(simulation: &mut Simulation, rail: &Network) {
         let held = network(simulation).clone();
         lay(simulation, rail);
-        [RailStage::Routes, RailStage::Quotes]
-            .into_iter()
-            .for_each(|stage| run(&simulation.world, stage));
+        refresh(simulation);
         lay(simulation, &held);
     }
 
@@ -235,15 +243,10 @@ pub(crate) mod tests {
             ]
         }
 
-        fn rebuilt(simulation: &mut Simulation, state: &bad_econ_domain::State) -> Result<Self> {
-            let config = Configured::new(
-                &simulation.world.device,
-                &simulation.world.scenario,
-                state,
-                &bad_econ_routing::Transports,
-            )
-            .config;
-            let network = config.transport.rail.as_ref().expect("a railway");
+        fn rebuilt(simulation: &mut Simulation, state: &State) -> Result<Self> {
+            let config =
+                Configured::new(&simulation.world.device, &simulation.world.scenario, state).config;
+            let network = config.railway.as_ref().expect("a railway");
             priced(simulation, network);
             Self::read(&simulation.world.device, network)
         }
@@ -276,28 +279,20 @@ pub(crate) mod tests {
 
     #[test]
     fn exact_route_cache_reuses_clean_tables_and_preserves_pending_quotes_on_gpu() -> Result<()> {
-        use bad_econ_domain::Checkpoint;
-
-        let scenario = Scenario::new(serde_json::from_str(include_str!(
-            "../../../../scenarios/railway.json"
-        ))?)?;
+        let scenario = Scenario::new(railway_config()?)?;
         let mut state = scenario.initial()?;
         let operators = operators(&scenario, &state);
         for &firm in &operators {
-            state.set(Field::RailBuilt, firm, 1);
-            state.set(Field::RailOperating, firm, 1);
+            open_lines(&mut state, firm, 1);
         }
-        let mut simulation = Simulation::from_checkpoint(
-            Checkpoint::new(&scenario, &state)?,
-            bad_econ_compute::testing::device(64)?,
-        )?;
+        let mut simulation = opened(&scenario, &state, 64)?;
         let unknown = u32::from(RouteCacheState::Unknown);
         let dirty = u32::from(RouteCacheState::Dirty);
         let clean = u32::from(RouteCacheState::Clean);
         assert_eq!(route_cache_states(&simulation)?, [unknown, unknown]);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        run(&simulation.world, RailStage::Routes);
         assert_eq!(route_cache_states(&simulation)?, [dirty, dirty]);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        run(&simulation.world, RailStage::Quotes);
         assert_eq!(route_cache_states(&simulation)?, [dirty, clean]);
         let original = RailTables::held(&simulation)?;
         let mut marked = original.clone();
@@ -305,28 +300,27 @@ pub(crate) mod tests {
         marked.quotes.set_days(0, 0x8765_4321);
         marked.write(&simulation);
         for stage in [RailStage::Routes, RailStage::Routes, RailStage::Quotes] {
-            bad_econ_freight::transport::railway::run(&simulation.world, stage);
+            run(&simulation.world, stage);
         }
         assert_eq!(route_cache_states(&simulation)?, [clean, clean]);
         assert_eq!(RailTables::held(&simulation)?, marked);
         original.write(&simulation);
         state.set(Field::RailOperating, operators[1], 0);
         simulation.world.write_state(&state.values);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        run(&simulation.world, RailStage::Quotes);
         assert_eq!(RailTables::held(&simulation)?, original);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        run(&simulation.world, RailStage::Routes);
         assert_eq!(route_cache_states(&simulation)?, [dirty, dirty]);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        run(&simulation.world, RailStage::Routes);
         assert_eq!(route_cache_states(&simulation)?, [clean, dirty]);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        run(&simulation.world, RailStage::Quotes);
         assert_eq!(route_cache_states(&simulation)?, [clean, clean]);
         let suspended = RailTables::held(&simulation)?;
         assert_eq!(suspended, RailTables::rebuilt(&mut simulation, &state)?);
         assert_ne!(suspended, original);
         state.set(Field::RailOperating, operators[1], 1);
         simulation.world.write_state(&state.values);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        refresh(&simulation);
         assert_eq!(RailTables::held(&simulation)?, original);
         assert_eq!(
             RailTables::held(&simulation)?,
@@ -338,38 +332,26 @@ pub(crate) mod tests {
     #[test]
     fn exact_route_cache_initializes_empty_service_and_invalidates_company_access_on_gpu()
     -> Result<()> {
-        use bad_econ_domain::{Checkpoint, railway::RailSharing};
+        use bad_econ_domain::railway::RailSharing;
 
-        let mut config: bad_econ_domain::ScenarioConfig =
-            serde_json::from_str(include_str!("../../../../scenarios/railway.json"))?;
+        let mut config = railway_config()?;
         for company in &mut config.railway.companies {
             company.sharing = RailSharing::Private;
         }
         let scenario = Scenario::new(config)?;
         let mut state = scenario.initial()?;
-        let mut simulation = Simulation::from_checkpoint(
-            Checkpoint::new(&scenario, &state)?,
-            bad_econ_compute::testing::device(64)?,
-        )?;
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        let mut simulation = opened(&scenario, &state, 64)?;
+        refresh(&simulation);
         assert_eq!(
             RailTables::held(&simulation)?,
             RailTables::rebuilt(&mut simulation, &state)?
         );
-        for company in &scenario.config().railway.companies {
-            let firm = state
-                .actors
-                .firm_indices()
-                .find(|&index| state.actors.at(index).identity == company.firm)
-                .expect("railway operator");
-            state.set(Field::RailBuilt, firm, 1);
-            state.set(Field::RailOperating, firm, 1);
+        for firm in operators(&scenario, &state) {
+            open_lines(&mut state, firm, 1);
         }
         simulation.world.write_state(&state.values);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+        refresh(&simulation);
+        run(&simulation.world, RailStage::Routes);
         let private = RailTables::held(&simulation)?;
         let previous = state.actors.clone();
         let company = Company::new(Company {
@@ -391,7 +373,7 @@ pub(crate) mod tests {
             &state,
         );
         let before = network(&simulation);
-        let after = updated.config.transport.rail.as_ref().expect("a railway");
+        let after = updated.config.railway.as_ref().expect("a railway");
         let kept = |network: &Network| {
             let tracks = network.tracks.tables().iter();
             tracks
@@ -415,13 +397,8 @@ pub(crate) mod tests {
             route_cache_states(&simulation)?,
             [u32::from(RouteCacheState::Unknown); 2]
         );
-        let rebuilt = Configured::new(
-            &simulation.world.device,
-            &scenario,
-            &state,
-            &bad_econ_routing::Transports,
-        );
-        let rebuilt = rebuilt.config.transport.rail.as_ref().expect("a railway");
+        let rebuilt = Configured::new(&simulation.world.device, &scenario, &state);
+        let rebuilt = rebuilt.config.railway.as_ref().expect("a railway");
         let device = &simulation.world.device;
         let companies = |network: &Network| -> Result<_> {
             let Companies {
@@ -430,8 +407,7 @@ pub(crate) mod tests {
             Ok([carriers.download(device)?, rights.download(device)?])
         };
         assert_eq!(companies(network(&simulation))?, companies(rebuilt)?);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
-        bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+        refresh(&simulation);
         let shared = RailTables::held(&simulation)?;
         assert_eq!(shared, RailTables::rebuilt(&mut simulation, &state)?);
         assert_ne!(shared, private);
@@ -441,10 +417,7 @@ pub(crate) mod tests {
     #[test]
     fn carrier_route_cache_preserves_unaffected_rows_and_access_dependencies_on_gpu() -> Result<()>
     {
-        use bad_econ_domain::{
-            Checkpoint,
-            railway::{RailAgreement, RailSharing},
-        };
+        use bad_econ_domain::railway::{RailAgreement, RailSharing};
 
         #[derive(Clone, Copy, Debug)]
         enum Access {
@@ -463,8 +436,7 @@ pub(crate) mod tests {
                 Access::Agreement,
                 Access::Unified,
             ] {
-                let mut config: bad_econ_domain::ScenarioConfig =
-                    serde_json::from_str(include_str!("../../../../scenarios/railway.json"))?;
+                let mut config = railway_config()?;
                 for company in &mut config.railway.companies {
                     company.sharing = match access {
                         Access::Shared => RailSharing::Shared,
@@ -485,16 +457,10 @@ pub(crate) mod tests {
                 let mut state = scenario.initial()?;
                 let operators = operators(&scenario, &state);
                 for &firm in &operators {
-                    state.set(Field::RailBuilt, firm, 1);
-                    state.set(Field::RailOperating, firm, 1);
+                    open_lines(&mut state, firm, 1);
                 }
-                let mut simulation = Simulation::from_checkpoint(
-                    Checkpoint::new(&scenario, &state)?,
-                    bad_econ_compute::testing::device(workgroup)?,
-                )?;
-                for stage in [RailStage::Routes, RailStage::Quotes] {
-                    bad_econ_freight::transport::railway::run(&simulation.world, stage);
-                }
+                let mut simulation = opened(&scenario, &state, workgroup)?;
+                refresh(&simulation);
                 assert_eq!(carrier_routes(&simulation)?, [dirty, dirty]);
                 let nodes = network(&simulation).layout.stations as usize;
                 let stops = simulation.world.read::<Stop>()?;
@@ -521,7 +487,7 @@ pub(crate) mod tests {
                     );
                     simulation.world.write_state(&state.values);
                     let expected = RailTables::rebuilt(&mut simulation, &state)?;
-                    bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+                    run(&simulation.world, RailStage::Routes);
                     let flags = match access {
                         Access::Private => match owner {
                             0 => [dirty, clean],
@@ -557,9 +523,9 @@ pub(crate) mod tests {
                             .set_distance(first, expected.routes.distance(first));
                     }
                     actual.write(&simulation);
-                    bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Quotes);
+                    run(&simulation.world, RailStage::Quotes);
                     assert_eq!(RailTables::held(&simulation)?, expected);
-                    bad_econ_freight::transport::railway::run(&simulation.world, RailStage::Routes);
+                    run(&simulation.world, RailStage::Routes);
                     assert_eq!(carrier_routes(&simulation)?, [clean, clean],);
                 }
             }
@@ -603,7 +569,7 @@ pub(crate) mod tests {
             let stops = &self.rail.map.stops;
             let request = FreightRequest::new(profiles, config, timetable, buyer, seller, good);
             let origin = timetable.terminal(seller).station().row();
-            let mut expected = FreightRoute::by_road(profiles, config, buyer, seller);
+            let mut expected = request.animal();
             for stop in 0..stops.count() {
                 if stops.at(Ref::<Stop>::new(stop)).station().row() == origin {
                     let path = self.rail.candidate(config, &request, stop);
@@ -644,18 +610,13 @@ pub(crate) mod tests {
             let delivery =
                 bad_econ_routing::Delivery::new(buyer, seller, trip, good_word(Good::Grain));
             let actual = bad_econ_routing::route(&config, &timetables, &delivery);
-            let doubled = bad_econ_routing::Both::<Railways, Railways>::offer(
-                &config,
-                &timetables,
-                &delivery,
-            );
-            let mut equal = same_quote(&doubled, &actual);
+            let mut equal = !actual.networked();
             #[comptime]
             match railway {
                 ComptimeOption::Some(railway) => {
-                    equal = equal && railway.agrees(&config, &profiles, buyer, seller, &actual);
+                    equal = railway.agrees(&config, &profiles, buyer, seller, &actual);
                 }
-                ComptimeOption::None => equal = equal && !actual.networked(),
+                ComptimeOption::None => (),
             }
             mismatches.fill(0u32, ticks(u32::cast_from(!equal), 0));
         }
@@ -663,8 +624,7 @@ pub(crate) mod tests {
 
     #[test]
     fn cached_quotes_match_exhaustive_carriers_on_gpu() -> Result<()> {
-        let config = serde_json::from_str(include_str!("../../../../scenarios/railway.json"))?;
-        let railway = Scenario::new(config)?;
+        let railway = Scenario::new(railway_config()?)?;
         let mut slow = railway.config().clone();
         slow.shipment_speed = 16;
         slow.railway.speed_multiplier = 2;
@@ -675,7 +635,7 @@ pub(crate) mod tests {
             Scenario::industrial(17, 42, Experiment::Transport)?,
         ];
         for scenario in scenarios {
-            let device = bad_econ_compute::testing::device(64)?;
+            let device = device(64)?;
             let simulation = Simulation::new(scenario, device.clone())?;
             for _ in 0..2 {
                 for stage in [
@@ -684,7 +644,7 @@ pub(crate) mod tests {
                     RailStage::Routes,
                     RailStage::Quotes,
                 ] {
-                    bad_econ_freight::transport::railway::run(&simulation.world, stage);
+                    run(&simulation.world, stage);
                 }
                 simulation.world.check()?;
                 let count = simulation.world.metadata.actors.len();

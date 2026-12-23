@@ -142,7 +142,7 @@ mod tests {
         let scenario =
             bad_econ_domain::Scenario::baseline(1, 42, bad_econ_domain::Experiment::Baseline)?;
         let state = scenario.initial()?;
-        let mut config = Configured::new(&device, &scenario, &state, &bad_econ_routing::Transports);
+        let mut config = Configured::new(&device, &scenario, &state);
         config.config.tax_base_rate = 100;
         config.config.employee_charge = 50;
         config.config.tax_brackets = vec![TaxBracket {

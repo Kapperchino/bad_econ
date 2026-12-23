@@ -9,6 +9,7 @@ use cubecl::prelude::*;
 use std::{
     borrow::Cow,
     hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
     sync::Arc,
 };
 
@@ -111,6 +112,11 @@ impl ColumnSpan {
         (0..self.keys() as usize).map(move |key| self.word(stride, 0, [0, key]))
     }
 
+    pub(crate) fn strip(&self, stride: usize, rows: usize, key: u32) -> Range<usize> {
+        let start = self.word(stride, 0, [0, key as usize]);
+        start..start + rows * self.words as usize
+    }
+
     pub fn word(&self, stride: usize, row: usize, [outer, inner]: [usize; 2]) -> usize {
         let key = outer * self.inner as usize + inner;
         (self.start as usize + key * self.words as usize) * stride + row * self.words as usize
@@ -118,9 +124,13 @@ impl ColumnSpan {
 }
 
 #[cube]
+pub(crate) fn span_word(#[comptime] span: ColumnSpan, stride: u32, row: u32, key: u32) -> u32 {
+    (comptime!(span.start) + key * comptime!(span.words)) * stride + row * comptime!(span.words)
+}
+
+#[cube]
 pub fn cell_word(#[comptime] span: ColumnSpan, base: u32, stride: u32, row: u32, key: u32) -> u32 {
-    base + (comptime!(span.start) + key * comptime!(span.words)) * stride
-        + row * comptime!(span.words)
+    base + span_word(span, stride, row, key)
 }
 
 #[cube]

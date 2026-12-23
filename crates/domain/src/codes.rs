@@ -173,7 +173,7 @@ mod tests {
         let values = PerGood::from_fn(|good| good.word());
         assert_eq!(
             serde_json::to_string(&values).unwrap(),
-            serde_json::to_string(values.as_array()).unwrap()
+            serde_json::to_string(&values.into_array()).unwrap()
         );
         assert_eq!(values[Good::Flour], 2);
         let legacy: PerGood<u32> = PerGood::legacy(serde_json::json!([4, 5, 6])).unwrap();

@@ -1,11 +1,14 @@
-use super::{estimates::available, fixtures::uniform_matrix};
+use super::{
+    estimates::{available, exact},
+    fixtures::dense_matrix,
+};
 use bad_econ_compute::testing as support;
 
 use anyhow::Result;
 use bad_econ_analytics::*;
 
 fn matrix(rows: usize, columns: usize, values: &[u32]) -> Result<SparseMatrix> {
-    uniform_matrix(rows, columns, values, 1)
+    dense_matrix(rows, columns, values, &vec![1; values.len()])
 }
 
 fn request() -> Result<AnalysisRequest> {
@@ -55,15 +58,7 @@ fn lean_valuation_keeps_context_raw_hours_and_support_together() -> Result<()> {
         assert_eq!(record.scale, 1000);
         assert_eq!(
             record.occupational_hours,
-            Diagnostic::Available(
-                hours
-                    .into_iter()
-                    .map(|value| Estimate {
-                        low: value,
-                        high: value
-                    })
-                    .collect()
-            )
+            Diagnostic::Available(hours.into_iter().map(exact).collect())
         );
         assert_eq!(
             record.supporting_capabilities,

@@ -1,15 +1,8 @@
 use super::feedback::{Refusal, Refusals};
-use super::rivals::{Contest, Rivals};
 use crate::*;
-use bad_econ_core::{
-    system::Group,
-    table::{ColumnMarker, Reading, Ref},
-};
+use bad_econ_core::table::{ColumnMarker, Reading, Ref};
 use bad_econ_domain::{
-    Economy,
-    codes::word_codes,
-    enterprise::{CommercialNetworks, EnterpriseState, MerchantSite},
-    position::PositionState,
+    Economy, codes::word_codes, enterprise::CommercialNetworks, position::PositionState,
 };
 use bad_econ_world::{
     business::{self, HandlingBatch, PriceQuote, ShiftBudget},
@@ -33,14 +26,8 @@ pub(crate) fn profitable_resale(
     let cost = routing::Shipment::new(market.config, timetables, &request).buyer_price(quote);
     buyer.row() != seller.row()
         && quote > 0
-        && buyer
-            .actor
-            .code::<EnterpriseState>()
-            .before(EnterpriseState::Liquidating)
-        && seller
-            .actor
-            .code::<EnterpriseState>()
-            .is(EnterpriseState::Operating)
+        && eligibility::trading(&buyer.actor)
+        && eligibility::operating(&seller.actor)
         && cost < resale_ceiling(market.profiles, buyer, good)
 }
 
@@ -55,45 +42,30 @@ pub(crate) fn resale_ceiling(profiles: &Profiles<Reading>, buyer: &Trader, good:
     ask - min(ask, handling)
 }
 
-#[derive(CubeType)]
-pub(super) struct FlourClearance {
-    forecast_reserve: Ticks,
-    pub(super) marked_down: bool,
-}
-
 #[cube]
-impl FlourClearance {
-    pub(super) fn new(
-        market: &Marketplace<'_>,
-        trader: &Trader,
-        output: u32,
-        good: u32,
-        ask: u32,
-    ) -> Self {
-        let config = market.config;
-        let firm = &trader.actor;
-        let mut clearance = FlourClearance {
-            forecast_reserve: zero(),
-            marked_down: false,
-        };
-        if comptime!(
-            config.economy == Economy::Industrial
-                && config.home_production == HomeProduction::Available
-                && config.store_network == StoreNetwork::Separate
-        ) && good == good_word(Good::Flour)
-            && output != good
+pub(crate) fn flour_reserve(market: &Marketplace<'_>, trader: &Trader, good: u32) -> Ticks {
+    let config = market.config;
+    let firm = &trader.actor;
+    let mut reserve = zero();
+    if comptime!(
+        config.economy == Economy::Industrial
+            && config.home_production == HomeProduction::Available
+            && config.store_network == StoreNetwork::Separate
+    ) && good == good_word(Good::Flour)
+    {
+        let at = each_good(good);
+        let output = market.kind(firm).bits();
+        let ask = trader.retail.retail_quote(at).extract(LOW_WORD);
+        if output != good
             && config.price_response > 0
             && ask > 0
             && business::merchant(firm)
-            && firm
-                .code::<EnterpriseState>()
-                .is(EnterpriseState::Operating)
+            && eligibility::operating(firm)
         {
-            let demand = trader.retail.retail_demand(each_good(good));
             let coverage = pricing::secondary_coverage(config, firm) + config.ring;
-            let target = times(demand, coverage);
-            let stock = firm.inventory(each_good(good));
-            let reserve = select(
+            let target = times(trader.retail.retail_demand(at), coverage);
+            let stock = firm.inventory(at);
+            let covered = select(
                 target.faults.is_empty(),
                 minimum(target.value, stock),
                 stock,
@@ -104,61 +76,11 @@ impl FlourClearance {
                 .extract(LOW_WORD);
             let booked = select(cost == 0, market.tables.opening_price(good - 1), cost);
             let basis = plus(business::batch_payroll(firm), times32(booked, units));
-            clearance.forecast_reserve = reserve;
-            clearance.marked_down = basis.faults.is_empty() && lt(times32(ask, units), basis.value);
+            let marked_down = basis.faults.is_empty() && lt(times32(ask, units), basis.value);
+            reserve = select(marked_down, covered, zero());
         }
-        clearance
-    }
-}
-
-#[cube]
-pub(crate) fn flour_reserve(market: &Marketplace<'_>, trader: &Trader, good: u32) -> Ticks {
-    let mut reserve = zero();
-    if good == good_word(Good::Flour) {
-        let output = market
-            .profiles
-            .at(Ref::beside(trader.actor.id()))
-            .kind()
-            .bits();
-        let ask = trader
-            .retail
-            .retail_quote(each_good(good))
-            .extract(LOW_WORD);
-        let clearance = FlourClearance::new(market, trader, output, good, ask);
-        reserve = select(clearance.marked_down, clearance.forecast_reserve, zero());
     }
     reserve
-}
-
-#[cube]
-fn reviewing(firm: u32, day: u32) -> bool {
-    (day + firm).is_multiple_of(comptime!(MerchantSite::MARGIN_REVIEW_DAYS))
-}
-
-#[cube]
-pub fn survey_rivals(
-    contest: &Contest<'_>,
-    firm: ActorView,
-    retail: &mut FirmRow,
-    good: u32,
-    day: u32,
-    group: &Group,
-) {
-    if business::merchant(&firm) && reviewing(firm.id().row(), day) {
-        let rivals = Rivals::around(contest, &firm, good, group);
-        if group.leader() {
-            post_rivals(retail, &rivals, good);
-        }
-    }
-}
-
-#[cube]
-fn post_rivals(retail: &mut FirmRow, rivals: &Rivals, good: u32) {
-    let contested = rivals.count > 0 && rivals.delivered < u32::MAX;
-    retail.set_retail_rival(
-        each_good(good),
-        ticks(select(contested, rivals.delivered, 0u32), 0),
-    );
 }
 
 word_codes! {
@@ -197,17 +119,13 @@ impl RetailVolumes {
     }
 
     fn selling(&self, tables: &MarketTables, response: u32) -> u32 {
-        let unfilled = positive(self.orders, self.sold);
-        let excess = divide(positive(self.stock, self.target), max(self.season, 1));
-        let raise = !lt(unfilled, excess);
-        let magnitude = select(raise, minus(unfilled, excess), minus(excess, unfilled));
-        let scaled =
-            fraction_index(magnitude, maximum(self.demand, ticks(1, 0))) * response / POLICY_SCALE;
-        tables.multiplier(select(
-            raise,
-            PRICE_INDEX_LIMIT + scaled,
-            PRICE_INDEX_LIMIT - scaled,
-        ))
+        pricing::pressure_multiplier(
+            tables,
+            positive(self.orders, self.sold),
+            divide(positive(self.stock, self.target), max(self.season, 1)),
+            self.demand,
+            response,
+        )
     }
 
     fn discovering(&self, tables: &MarketTables, response: u32, price: u32, going: u32) -> u32 {
@@ -502,23 +420,16 @@ pub fn close_trading(
             let restock = select(position.stocks(), positive(target, evidence.stock), zero());
             let space = times(restock, business::storage_decilitres(config, good)).record(control);
             wanted = plus(wanted, space).record(control);
-            match position.state.bits() {
-                PositionState::HOLDING_WORD => {}
-                PositionState::LIQUIDATING_WORD => {
-                    let volumes =
-                        RetailVolumes::of(&firm.view(), &retail.view(), good, zero(), 0u32);
-                    terms.reprice(tables, config, &firm.view(), retail, good, &volumes);
-                }
-                _ => {
-                    let volumes = RetailVolumes::of(
-                        &firm.view(),
-                        &retail.view(),
-                        good,
-                        target,
-                        coverage.season(good),
-                    );
-                    terms.reprice(tables, config, &firm.view(), retail, good, &volumes);
-                }
+            if !position.state.is(PositionState::Holding) {
+                let clearing = position.state.is(PositionState::Liquidating);
+                let volumes = RetailVolumes::of(
+                    &firm.view(),
+                    &retail.view(),
+                    good,
+                    select(clearing, zero(), target),
+                    select(clearing, 0u32, coverage.season(good)),
+                );
+                terms.reprice(tables, config, &firm.view(), retail, good, &volumes);
             }
         }
     }

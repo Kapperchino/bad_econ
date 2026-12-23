@@ -335,10 +335,7 @@ fn main() -> Result<()> {
                 initial_people: cohorts.population(&state),
                 industries: industries(&state),
             };
-            println!(
-                "{}",
-                serde_json::to_string(&serde_json::to_value(&report)?)?
-            );
+            println!("{}", serde_json::to_value(&report)?);
         }
     }
     if let Some(path) = arguments.checkpoint {

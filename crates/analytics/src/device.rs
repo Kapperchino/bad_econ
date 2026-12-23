@@ -44,9 +44,7 @@ impl DeviceVector {
 
     pub(super) fn basis(device: &Device, length: usize, index: usize, ticks: u64) -> Result<Self> {
         let mut values = vec![0; length];
-        if let Some(value) = values.get_mut(index) {
-            *value = ticks;
-        }
+        values[index] = ticks;
         Self::from_ticks(device, &values)
     }
 

@@ -9,7 +9,6 @@ use bad_econ_domain::State;
 use bad_econ_domain::demography::*;
 use bad_econ_economy::registry::records::PendingRecord;
 
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::Simulation;

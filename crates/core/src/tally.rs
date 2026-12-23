@@ -556,69 +556,6 @@ impl Opened {
             }
         }
     }
-
-    fn keyed(&self) -> Option<(&'static str, ScatterGroups)> {
-        match &self.entries {
-            Entries::ByKey(groups) => Some((self.name, groups.clone())),
-            Entries::Running(_)
-            | Entries::Columns { .. }
-            | Entries::List(_)
-            | Entries::Many { .. } => None,
-        }
-    }
-
-    fn listed(&self) -> Option<(&'static str, StreamStore)> {
-        match &self.entries {
-            Entries::List(rows) | Entries::Many { rows, .. } => Some((self.name, rows.clone())),
-            Entries::ByKey(_) | Entries::Running(_) | Entries::Columns { .. } => None,
-        }
-    }
-
-    fn added(&self) -> Option<(&'static str, CubeTensor)> {
-        match &self.entries {
-            Entries::Many { added, .. } => Some((self.name, added.clone())),
-            Entries::List(_)
-            | Entries::ByKey(_)
-            | Entries::Running(_)
-            | Entries::Columns { .. } => None,
-        }
-    }
-
-    fn running(&self, device: &Device) -> Option<(&'static str, Gathered)> {
-        match &self.entries {
-            Entries::Running(entries) => {
-                tick_prefix(device, entries, self.items);
-                Some((
-                    self.name,
-                    Gathered {
-                        strip: Rc::new(Strip::whole(entries.clone())),
-                        part: 0,
-                        rows: self.items,
-                    },
-                ))
-            }
-            Entries::ByKey(_)
-            | Entries::List(_)
-            | Entries::Many { .. }
-            | Entries::Columns { .. } => None,
-        }
-    }
-
-    fn columns(&self) -> Option<(&'static str, TickRows<'_>)> {
-        match &self.entries {
-            Entries::Columns { rows, columns } => Some((
-                self.name,
-                TickRows {
-                    words: rows,
-                    rows: self.items,
-                    columns: *columns,
-                },
-            )),
-            Entries::ByKey(_) | Entries::List(_) | Entries::Many { .. } | Entries::Running(_) => {
-                None
-            }
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -629,6 +566,14 @@ struct Gathered {
 }
 
 impl Gathered {
+    fn alone(words: &CubeTensor, rows: usize) -> Self {
+        Self {
+            strip: Rc::new(Strip::whole(words.clone())),
+            part: 0,
+            rows,
+        }
+    }
+
     fn words(&self) -> CubeTensor {
         self.strip.part(self.part)
     }
@@ -671,6 +616,11 @@ pub struct Pooled<T> {
     pub firsts: Vec<u32>,
     words: CubeTensor,
     tally: PhantomData<T>,
+}
+
+fn latest<V: Clone>(kept: &RefCell<BTreeMap<&'static str, V>>, name: &str, missing: &str) -> V {
+    let held = kept.borrow().get(name).cloned();
+    held.unwrap_or_else(|| panic!("{missing} {name}"))
 }
 
 #[derive(Default)]
@@ -766,36 +716,51 @@ impl<'a> Passing<'a> {
 
     pub fn close(self) {
         let device = &self.cues[0].world.device;
-        let opened = || {
-            self.cues
-                .iter()
-                .zip(&self.opened)
-                .flat_map(|(cue, opened)| opened.iter().map(|opened| (cue.totals, opened)))
-        };
+        let (mut keyed, mut groups) = (Vec::new(), Vec::new());
+        let (mut sheets, mut columns) = (Vec::new(), Vec::new());
         self.cues
             .iter()
             .zip(&self.opened)
-            .for_each(|(cue, opened)| cue.totals.keep(device, opened));
-        let keyed = opened().filter_map(|(totals, opened)| Some((totals, opened.keyed()?)));
-        let (keyed, groups): (Vec<_>, Vec<_>) = keyed
-            .map(|(totals, (name, groups))| {
-                (
-                    Sheaf {
-                        totals,
-                        name,
-                        rows: 0,
-                    },
-                    groups,
-                )
-            })
-            .unzip();
-        let columns = opened().filter_map(|(totals, opened)| Some((totals, opened.columns()?)));
-        let (sheets, columns): (Vec<_>, Vec<_>) = columns
-            .map(|(totals, (name, columns))| {
-                let rows = columns.rows;
-                (Sheaf { totals, name, rows }, columns)
-            })
-            .unzip();
+            .for_each(|(cue, opened)| {
+                let totals = cue.totals;
+                opened.iter().for_each(|opened| {
+                    let (name, items) = (opened.name, opened.items);
+                    match &opened.entries {
+                        Entries::List(rows) => totals.keep_list(name, rows),
+                        Entries::Many { rows, added } => {
+                            totals.keep_list(name, rows);
+                            totals.added.borrow_mut().insert(name, added.clone());
+                        }
+                        Entries::Running(words) => {
+                            tick_prefix(device, words, items);
+                            totals.gather(name, Gathered::alone(words, items));
+                        }
+                        Entries::ByKey(posted) => {
+                            keyed.push(Sheaf {
+                                totals,
+                                name,
+                                rows: 0,
+                            });
+                            groups.push(posted.clone());
+                        }
+                        &Entries::Columns {
+                            ref rows,
+                            columns: count,
+                        } => {
+                            sheets.push(Sheaf {
+                                totals,
+                                name,
+                                rows: items,
+                            });
+                            columns.push(TickRows {
+                                words: rows,
+                                rows: items,
+                                columns: count,
+                            });
+                        }
+                    }
+                });
+            });
         if !groups.is_empty() {
             Sheaf::store_all(keyed, ScatterGroups::summed(device, &groups));
         }
@@ -821,11 +786,7 @@ impl Sheaf<'_> {
                 part,
                 rows: sheaf.rows,
             };
-            sheaf
-                .totals
-                .gathered
-                .borrow_mut()
-                .insert(sheaf.name, gathered);
+            sheaf.totals.gather(sheaf.name, gathered);
         });
     }
 }
@@ -863,11 +824,7 @@ impl Totals {
     }
 
     fn room(&self, name: &str) -> usize {
-        *self
-            .rooms
-            .borrow()
-            .get(name)
-            .unwrap_or_else(|| panic!("no room was made for the list {name}"))
+        latest(&self.rooms, name, "no room was made for the list")
     }
 
     pub(crate) fn make_room<L: List>(&self, rows: usize) {
@@ -884,21 +841,13 @@ impl Totals {
     }
 
     pub fn sheet<S: Sheet>(&self) -> CubeTensor {
-        let name = type_name::<S>();
-        self.gathered
-            .borrow()
-            .get(name)
-            .map(Gathered::words)
-            .unwrap_or_else(|| panic!("no earlier system fills the sheet {name}"))
+        let missing = "no earlier system fills the sheet";
+        latest(&self.gathered, type_name::<S>(), missing).words()
     }
 
     fn summed<T: Tally>(&self) -> Gathered {
-        let name = type_name::<T>();
-        self.gathered
-            .borrow()
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| panic!("no earlier system posts the tally {name}"))
+        let missing = "no earlier system posts the tally";
+        latest(&self.gathered, type_name::<T>(), missing)
     }
 
     pub(crate) fn pooled<'s, T: Tally>(
@@ -921,22 +870,11 @@ impl Totals {
     }
 
     pub(crate) fn hand_over_sums<T: Tally>(&self, pooled: &Pooled<T>) {
-        self.gathered.borrow_mut().insert(
-            type_name::<T>(),
-            Gathered {
-                strip: Rc::new(Strip::whole(pooled.words.clone())),
-                part: 0,
-                rows: 0,
-            },
-        );
+        self.gather(type_name::<T>(), Gathered::alone(&pooled.words, 0));
     }
 
     pub(crate) fn listed(&self, name: &str) -> StreamStore {
-        self.lists
-            .borrow()
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| panic!("no earlier system fills the list {name}"))
+        latest(&self.lists, name, "no earlier system fills the list")
     }
 
     pub fn hand_over<L: List>(&self, rows: StreamStore) {
@@ -948,15 +886,11 @@ impl Totals {
         self.lists.borrow_mut().insert(name, named);
     }
 
-    fn keep(&self, device: &Device, opened: &[Opened]) {
-        self.lists
-            .borrow_mut()
-            .extend(opened.iter().filter_map(Opened::listed));
-        self.added
-            .borrow_mut()
-            .extend(opened.iter().filter_map(Opened::added));
-        self.gathered
-            .borrow_mut()
-            .extend(opened.iter().filter_map(|opened| opened.running(device)));
+    fn keep_list(&self, name: &'static str, rows: &StreamStore) {
+        self.lists.borrow_mut().insert(name, rows.clone());
+    }
+
+    fn gather(&self, name: &'static str, gathered: Gathered) {
+        self.gathered.borrow_mut().insert(name, gathered);
     }
 }

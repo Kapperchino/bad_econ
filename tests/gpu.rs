@@ -1,3 +1,4 @@
+use super::fixtures::*;
 use anyhow::{Context, Result};
 use bad_econ_compute::MemoryBudget;
 use bad_econ_compute::testing as support;
@@ -50,10 +51,9 @@ fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
 fn gpu_memory_budget_reclaims_released_buffers_and_survives_restore() -> Result<()> {
     use bad_econ_simulation::runtime::{RuntimeState, SimulationCommand};
     let scenario = Scenario::baseline(48, 42, Experiment::Baseline)?;
-    let mut constrained = Simulation::new(scenario, support::device(64)?)?;
+    let mut constrained = simulate(&scenario)?;
     constrained.advance()?;
-    let mut reference =
-        Simulation::from_checkpoint(constrained.checkpoint()?, support::device(64)?)?;
+    let mut reference = replica(&mut constrained)?;
     let before = constrained.memory_usage().reserved_bytes;
     let budget = MemoryEstimate::of(constrained.scenario())
         .bytes()
@@ -120,43 +120,23 @@ fn growing_gpu_readbacks_preserve_ranges_and_bound_cached_staging() -> Result<()
 
 #[test]
 fn scarce_work_is_accessible_beyond_the_first_identity_block() -> Result<()> {
-    let mut config = Scenario::baseline(1000, 42, Experiment::Concentrated)?
-        .config()
-        .clone();
+    let mut config = ScenarioFixture::baseline(1000, 42, Experiment::Concentrated)?
+        .stable_population()
+        .without_famine()
+        .retained_profits()
+        .fixed_forecasts()
+        .config();
     config.firms = 3;
-    config.land_access = Some(enterprise::LandAccess {
-        total_plots: 1000,
-        allocations: (1..=1000)
-            .map(|household| enterprise::LandGrant {
-                household: Identity(household),
-                plots: 1,
-            })
-            .collect(),
-    });
-    config.distribution_rate = PerMille::ZERO;
-    config.forecast_weight = PerMille::ZERO;
-    config.demography.annual_births_per_million_fertile_women = 0;
-    config.demography.mortality.background_annual_ppm = [0; 5];
-    config.demography.mortality.occupational_annual_ppm = [0; Good::COUNT];
-    config.demography.mortality.famine_daily_ppm_at_thirty_days = 0;
-    config.resources = ResourceMap::Explicit {
-        regions: vec![ResourceRegion::new(
-            Good::Grain,
-            Position { x: 0, y: 0 },
-            Position { x: 1000, y: 1000 },
-            1000,
-        )?],
-    };
+    let technique = Technique::new(60, 0, 1)?;
+    config.land_access = farmland(1000, 1..=1000);
+    config.resources = deposits_everywhere(&config, [Good::Grain])?;
     config.population = Some(Population {
-        households: (1..=1000)
-            .map(|identity| HouseholdSeed {
-                identity: Identity(identity),
-                position: Position { x: 500, y: 500 },
-                cash: 0,
-                inventories: PerGood::default(),
-                fatigue: 0,
-            })
-            .collect(),
+        households: Households {
+            position: Position { x: 500, y: 500 },
+            cash: 0,
+            inventories: PerGood::default(),
+        }
+        .seeds(1..=1000),
         firms: (1001..=1003)
             .map(|identity| FirmSeed {
                 identity: Identity(identity),
@@ -166,12 +146,7 @@ fn scarce_work_is_accessible_beyond_the_first_identity_block() -> Result<()> {
                 cash: if identity == 1001 { 1_000_000 } else { 0 },
                 inventories: PerGood::default(),
                 capacity: 25,
-                technique: Technique {
-                    labor_minutes: 60,
-                    input_ticks: bad_econ_domain::InputTicks::each(0),
-                    output_ticks: 1,
-                    crew: bad_econ_domain::Technique::SINGLE,
-                },
+                technique,
                 wage: 1,
                 price: 1,
             })
@@ -181,12 +156,10 @@ fn scarce_work_is_accessible_beyond_the_first_identity_block() -> Result<()> {
     let mut state = scenario.initial()?;
     state.day = 59;
     state.set(Field::Demand, 1000, 1000);
-    let checkpoint = Checkpoint::new(&scenario, &state)?;
-    let mut simulation = Simulation::from_checkpoint(checkpoint, support::device(64)?)?;
+    let mut simulation = resume_state(&scenario, &state)?;
     let mut worked = vec![0; 1000];
     for _ in 0..12 {
-        simulation.advance()?;
-        let state = simulation.download()?;
+        let state = next_day(&mut simulation)?;
         assert_eq!(simulation.snapshot.employed, 25);
         for (index, days) in worked.iter_mut().enumerate() {
             *days += state.get(Field::Employed, index);

@@ -6,11 +6,11 @@ use bad_econ_core::{
 };
 use bad_econ_world::{
     business::HandlingBatch,
-    tables::{Actor, ActorView, Actors, Brokerage, FirmView, Firms},
-};
-use bad_econ_world::{
     commerce::portfolios::portfolio_of,
-    tables::{Broker, BrokerRow, Portfolio, PortfolioRow, Portfolios},
+    tables::{
+        Actor, ActorView, Actors, Broker, BrokerRow, Brokerage, FirmView, Firms, Portfolio,
+        PortfolioRow, Portfolios,
+    },
     world::World,
 };
 

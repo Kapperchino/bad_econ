@@ -48,10 +48,6 @@ impl Position {
     pub fn stocks(&self) -> bool {
         self.state.is(PositionState::Trial) || self.state.is(PositionState::Trading)
     }
-
-    pub fn liquidating(&self) -> bool {
-        self.state.is(PositionState::Liquidating)
-    }
 }
 
 #[derive(CubeType)]

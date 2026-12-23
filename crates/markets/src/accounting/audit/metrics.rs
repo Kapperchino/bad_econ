@@ -135,6 +135,22 @@ impl MetricDefinition {
             subject: good + 1,
             ..sum(source, Field::Cash, scope)
         };
+        let wage = |operation| {
+            measured(
+                Source::QuoteField,
+                Field::Wage,
+                MetricScope::Firms,
+                operation,
+            )
+        };
+        let price = |operation| {
+            measured(
+                Source::PriceField,
+                Field::Price,
+                MetricScope::Firms,
+                operation,
+            )
+        };
         match metric {
             S::CASH => sum(Source::Cash, Field::Cash, MetricScope::Everyone),
             S::PAYROLL_RESERVES => field(Field::PayrollReserve, MetricScope::Everyone),
@@ -188,26 +204,10 @@ impl MetricDefinition {
                 metric - S::CONSUMPTION,
                 MetricScope::Everyone,
             ),
-            S::MINIMUM_WAGE | S::MAXIMUM_WAGE | S::MINIMUM_PRICE | S::MAXIMUM_PRICE => {
-                let operation = match metric {
-                    S::MINIMUM_WAGE | S::MINIMUM_PRICE => Reduction::Minimum,
-                    _ => Reduction::Maximum,
-                };
-                match metric {
-                    S::MINIMUM_WAGE | S::MAXIMUM_WAGE => measured(
-                        Source::QuoteField,
-                        Field::Wage,
-                        MetricScope::Firms,
-                        operation,
-                    ),
-                    _ => measured(
-                        Source::PriceField,
-                        Field::Price,
-                        MetricScope::Firms,
-                        operation,
-                    ),
-                }
-            }
+            S::MINIMUM_WAGE => wage(Reduction::Minimum),
+            S::MAXIMUM_WAGE => wage(Reduction::Maximum),
+            S::MINIMUM_PRICE => price(Reduction::Minimum),
+            S::MAXIMUM_PRICE => price(Reduction::Maximum),
             S::FIRMS_BY_GOOD..S::WORKFORCE => {
                 let index = (metric - S::FIRMS_BY_GOOD) % goods;
                 let quote = |column, source, operation| {

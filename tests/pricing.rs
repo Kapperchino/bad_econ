@@ -1,9 +1,6 @@
-use super::fixtures::{ScenarioFixture, resume_state};
+use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::testing as support;
-use bad_econ_domain::PerMille;
 use bad_econ_domain::{enterprise::*, food::FoodPolicy, *};
-use bad_econ_simulation::Simulation;
 
 #[test]
 fn small_prices_accumulate_changes_and_replay_without_rounding_floors_on_gpu() -> Result<()> {
@@ -12,20 +9,14 @@ fn small_prices_accumulate_changes_and_replay_without_rounding_floors_on_gpu() -
         firm.price = 10;
         firm.cash = 1_000_000;
     }
-    let mut simulation = Simulation::new(Scenario::new(config)?, support::device(64)?)?;
-    for _ in 0..8 {
-        simulation.advance()?;
-    }
-    let state = simulation.download()?;
+    let mut simulation = simulate(&Scenario::new(config)?)?;
+    let state = run_days(&mut simulation, 8)?;
     for firm in 1..4 {
         assert!((6..10).contains(&state.get(Field::Price, firm)));
     }
-    let mut resumed = Simulation::from_checkpoint(simulation.checkpoint()?, support::device(64)?)?;
-    simulation.advance()?;
-    resumed.advance()?;
-    assert_eq!(simulation.download()?, resumed.download()?);
-    (9..45).try_for_each(|_| resumed.advance())?;
-    let state = resumed.download()?;
+    let mut resumed = replica(&mut simulation)?;
+    assert_same_day(&mut simulation, &mut resumed)?;
+    let state = run_days(&mut resumed, 36)?;
     for firm in 1..4 {
         assert_eq!(state.get(Field::Price, firm), 1);
     }
@@ -83,14 +74,7 @@ fn pricing_config() -> Result<ScenarioConfig> {
 fn builders_restock_inputs_for_their_backlog_not_a_horizon_of_it_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
     config.economy = Economy::Industrial;
-    config.resources = ResourceMap::Explicit {
-        regions: vec![ResourceRegion::new(
-            Good::Wood,
-            Position { x: 0, y: 0 },
-            Position { x: 1000, y: 1000 },
-            1000,
-        )?],
-    };
+    config.resources = deposits_everywhere(&config, [Good::Wood])?;
     config.population.as_mut().unwrap().firms = [Good::Wood, Good::Tools, Good::Construction]
         .into_iter()
         .enumerate()
@@ -127,10 +111,8 @@ fn builders_restock_inputs_for_their_backlog_not_a_horizon_of_it_on_gpu() -> Res
     let Row(builder) = scenario.row_of(Identity(4)).unwrap();
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, builder, 100);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let mut simulation = resume_state(&scenario, &initial)?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(state.get(Field::Purchased, builder), 200);
     assert_eq!(
         state.get(Field::Wood, builder)
@@ -146,14 +128,7 @@ fn input_quotes_ignore_empty_and_distant_suppliers_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
     config.search_radius = 100;
     config.shipment_speed = 100;
-    config.resources = ResourceMap::Explicit {
-        regions: vec![ResourceRegion::new(
-            Good::Grain,
-            Position { x: 0, y: 0 },
-            Position { x: 1000, y: 1000 },
-            1000,
-        )?],
-    };
+    config.resources = deposits_everywhere(&config, [Good::Grain])?;
     let firms = &mut config.population.as_mut().unwrap().firms;
     firms[0].capacity = 22;
     let mut empty = firms[0].clone();
@@ -170,8 +145,7 @@ fn input_quotes_ignore_empty_and_distant_suppliers_on_gpu() -> Result<()> {
     let mut initial = scenario.initial()?;
     initial.set(Field::FirstInputCost, 2, 0);
     let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(state.get(Field::FirstInputCost, 2), 100);
     assert_eq!(state.get(Field::Plan, 2), 0);
     assert_eq!(state.get(Field::Wage, 2), 1000);
@@ -202,15 +176,11 @@ fn an_empty_bakery_reprices_at_its_going_cost_and_bakes_again_from_zero_demand_o
     let mut initial = scenario.initial()?;
     initial.set(Field::Demand, bakery, 0);
     let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let opening = simulation.download()?;
+    let opening = next_day(&mut simulation)?;
     assert_eq!(opening.get(Field::Demand, bakery), 0);
     assert!(opening.get(Field::Price, bakery) < 400);
     assert_eq!(opening.get(Field::Transit, bakery), 25);
-    for _ in 0..6 {
-        simulation.advance()?;
-    }
-    let state = simulation.download()?;
+    let state = run_days(&mut simulation, 6)?;
     assert!(state.get(Field::Produced, bakery) >= 64);
     assert_eq!(simulation.snapshot.cash, initial.initial_cash);
     simulation.checkpoint()?.restore()?;
@@ -233,15 +203,13 @@ fn a_bakery_marks_down_its_first_batch_only_after_a_sales_opportunity_on_gpu() -
     initial.set(Field::Demand, bakery, 0);
     let mut simulation = resume_state(&scenario, &initial)?;
     assert_eq!(initial.get(Field::Bread, bakery), 0);
-    simulation.advance()?;
-    let fresh = simulation.download()?;
+    let fresh = next_day(&mut simulation)?;
     assert_eq!(fresh.get(Field::Produced, bakery), 64);
     assert_eq!(fresh.get(Field::Bread, bakery), 64);
     assert_eq!(fresh.get(Field::Sales, bakery), 0);
     assert_eq!(fresh.get(Field::Unfilled, bakery), 0);
     assert_eq!(fresh.get(Field::Price, bakery), opening_price);
-    simulation.advance()?;
-    let unsold = simulation.download()?;
+    let unsold = next_day(&mut simulation)?;
     assert_eq!(unsold.get(Field::Produced, bakery), 64);
     assert_eq!(unsold.get(Field::Bread, bakery), 64);
     assert_eq!(unsold.get(Field::Sales, bakery), 0);
@@ -275,8 +243,7 @@ fn a_bakery_with_bread_orders_prices_from_the_local_delivered_flour_cost_on_gpu(
     initial.set(Field::Demand, bakery, 0);
     initial.set(Field::FirstInputCost, bakery, 5);
     let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let closing = simulation.download()?;
+    let closing = next_day(&mut simulation)?;
     assert!(closing.get(Field::Sales, bakery) > 0);
     assert_eq!(closing.get(Field::Flour, bakery), 50);
     assert_eq!(closing.get(Field::Transit, bakery), 0);
@@ -299,7 +266,7 @@ fn make_wholesale_bread_buyer(config: &mut ScenarioConfig) -> Result<()> {
     buyer.wage = 1;
     config
         .distributors
-        .push(super::fixtures::merchant_site(buyer.identity, Good::Bread));
+        .push(merchant_site(buyer.identity, Good::Bread));
     Ok(())
 }
 
@@ -322,8 +289,7 @@ fn a_mill_with_surplus_flour_preserves_working_capital_on_gpu() -> Result<()> {
     initial.set(Field::FirstInputCost, mill, 80);
     initial.set(Field::Demand, bakery, 0);
     let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(state.get(Field::Price, mill), 12);
     assert_eq!(state.get(Field::Grain, mill), 25);
     assert_eq!(state.get(Field::FirstInputCost, mill), 80);
@@ -357,18 +323,15 @@ fn a_partial_steel_batch_marks_down_until_a_sale_restores_working_capital_protec
     initial.set(Field::Demand, steel, 19);
     let Row(buyer) = scenario.row_of(Identity(3)).unwrap();
     let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let unsold = simulation.download()?;
+    let unsold = next_day(&mut simulation)?;
     assert_eq!(unsold.get(Field::Sales, steel), 0);
     assert!(unsold.get(Field::Price, steel) < 100);
-    simulation.advance()?;
-    simulation.advance()?;
-    let sold = simulation.download()?;
+    let sold = run_days(&mut simulation, 2)?;
     assert_eq!(sold.get(Field::Sales, steel), 1);
     assert_eq!(sold.get(Field::Steel, steel), 1);
     assert!(sold.get(Field::Price, steel) > 100);
-    simulation.advance()?;
-    assert_eq!(simulation.download()?.get(Field::Steel, buyer), 1);
+    let delivered = next_day(&mut simulation)?;
+    assert_eq!(delivered.get(Field::Steel, buyer), 1);
     Ok(())
 }
 
@@ -377,7 +340,7 @@ fn household_grain_floor_includes_paid_cartage_minutes_on_gpu() -> Result<()> {
     let mut config = pricing_config()?;
     config.behavior.price_response = PerMille::WHOLE;
     config.wage = 2;
-    super::fixtures::add_bread_shops(&mut config, 5..6, Position { x: 500, y: 500 }, 500)?;
+    add_bread_shops(&mut config, 5..6, Position { x: 500, y: 500 }, 500)?;
     let population = config.population.as_mut().unwrap();
     population.households[0].cash = 80;
     population.households[0].inventories = Good::food([100, 0, 0]);
@@ -391,8 +354,7 @@ fn household_grain_floor_includes_paid_cartage_minutes_on_gpu() -> Result<()> {
     initial.set(Field::LandPlots, 0, 1);
     initial.set(Field::GrainQuote, 0, 15);
     let mut simulation = resume_state(&scenario, &initial)?;
-    simulation.advance()?;
-    let after = simulation.download()?;
+    let after = next_day(&mut simulation)?;
     assert_eq!(after.get(Field::Hours, 0), 0);
     let minutes = after.get(Field::CartageMinutes, 0);
     let earnings = after.get(Field::CartageIncome, 0);

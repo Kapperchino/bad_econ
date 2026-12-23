@@ -11,16 +11,4 @@ pub mod visits;
 
 pub(crate) use desks::capacity;
 pub use desks::open_desks;
-pub use relationships::Trade;
-pub(crate) use relationships::{AddressBook, Connection};
-
-pub(crate) const fn brokered(market: MarketFlag) -> bool {
-    matches!(
-        market,
-        MarketFlag::Input(InputMarket::Grain | InputMarket::Flour | InputMarket::Other)
-    )
-}
-
-pub(crate) fn applies_to(networks: CommercialNetworks, market: MarketFlag) -> bool {
-    !networks.is_disabled() && matches!(market, MarketFlag::Input(_))
-}
+pub use relationships::{AddressBook, Connection, Trade};

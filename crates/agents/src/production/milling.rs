@@ -17,7 +17,8 @@ pub fn historical(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &A
 }
 
 #[cube]
-fn wind_or_water_shifts(crew: u32) -> u32 {
+fn installed_shifts(firm: &ActorView) -> u32 {
+    let crew = unit_crew(firm);
     select(
         crew >= comptime!(FlourMill::Watermill.crew()),
         comptime!(FlourMill::Watermill.weekly_shifts()),
@@ -27,11 +28,6 @@ fn wind_or_water_shifts(crew: u32) -> u32 {
             comptime!(FlourMill::TraditionalWindmill.weekly_shifts()),
         ),
     )
-}
-
-#[cube]
-fn installed_shifts(firm: &ActorView) -> u32 {
-    wind_or_water_shifts(unit_crew(firm))
 }
 
 #[cube]
@@ -113,14 +109,7 @@ pub fn select_method(
         comptime!(FlourMill::STEAM_BATCH_KG),
         comptime!(FlourMill::BASIC_BATCH_KG),
     );
-    firm.set_active_method(ticks(
-        select(
-            steam,
-            code_word::<ProductionMethod>(ProductionMethod::SteamMilling),
-            0,
-        ),
-        0,
-    ));
+    firm.set_active_method(ticks(select(steam, steam_method, 0), 0));
     let minutes = firm.basic_labor_minutes().extract(LOW_WORD);
     firm.set_labor_minutes(ticks(minutes, 0));
     firm.set_output_ticks(ticks(output, 0));

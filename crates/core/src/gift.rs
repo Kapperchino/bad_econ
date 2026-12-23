@@ -5,7 +5,7 @@ use crate::{
     system::{StandIn, StandIns, SystemParam, Unit, name_seed},
     table::{
         Column, ColumnLoad, ColumnMarker, ColumnSpan, Link, LinksTo, Ref, TableName, amount_at,
-        set_amount_at,
+        cell_word, set_amount_at,
     },
     world::{Scratch, World},
 };
@@ -23,7 +23,6 @@ pub struct GiftOutOfRange;
 
 impl Fault for GiftOutOfRange {}
 
-const WIDE_LIMBS: usize = 2;
 pub(crate) const DECIMAL_LIMBS: usize = 3;
 const FRACTION_BITS: u32 = 40;
 const MANTISSA_BITS: u32 = 23;
@@ -155,7 +154,6 @@ pub trait Given: ColumnLoad {
 }
 
 pub trait Giveable: Given + Column {
-    const LIMBS: usize;
     const KIND: GiftKind;
 }
 
@@ -234,10 +232,9 @@ impl Given for f32 {
 }
 
 macro_rules! giveable {
-    ($($value:ty = $kind:ident * $limbs:expr),+ $(,)?) => {
+    ($($value:ty = $kind:ident),+ $(,)?) => {
         $(
             impl Giveable for $value {
-                const LIMBS: usize = $limbs;
                 const KIND: GiftKind = GiftKind::$kind;
             }
         )+
@@ -245,19 +242,13 @@ macro_rules! giveable {
 }
 
 giveable!(
-    u32 = Word * WIDE_LIMBS,
-    u64 = Wide * WIDE_LIMBS,
-    Ticks = Wide * WIDE_LIMBS,
-    i32 = Signed * WIDE_LIMBS,
-    bool = Flag * 1,
-    f32 = Decimal * DECIMAL_LIMBS,
+    u32 = Word,
+    u64 = Wide,
+    Ticks = Wide,
+    i32 = Signed,
+    bool = Flag,
+    f32 = Decimal,
 );
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Settle {
-    Sum(GiftKind),
-    Winner,
-}
 
 #[derive(CubeType, CubeLaunch)]
 struct SettleInput {
@@ -272,7 +263,7 @@ struct SettleInput {
     #[cube(comptime)]
     span: ColumnSpan,
     #[cube(comptime)]
-    settle: Settle,
+    settling: Settling,
 }
 
 #[cube]
@@ -325,11 +316,10 @@ impl SettleInput {
     }
 
     fn settle(&mut self, row: u32) {
-        let at =
-            self.base + comptime!(self.span.start) * self.stride + row * comptime!(self.span.words);
-        match comptime!(self.settle) {
-            Settle::Sum(kind) => self.add(row, at, kind),
-            Settle::Winner => {
+        let at = cell_word(self.span, self.base, self.stride, row, 0u32);
+        match comptime!(self.settling) {
+            Settling::Sum(kind) => self.add(row, at, kind),
+            Settling::Winner { .. } => {
                 let ticket = self.gifts.get(row);
                 let winner = Ticket::new(self.first, self.second).holder(ticket) + 1;
                 self.table.set(at, select(ticket == u32::MAX, 0u32, winner));
@@ -490,10 +480,7 @@ impl OpenGift {
                 first: self.first,
                 second: self.second,
                 span: table.layout.span(self.gift.column),
-                settle: match self.gift.settling {
-                    Settling::Sum(kind) => Settle::Sum(kind),
-                    Settling::Winner { .. } => Settle::Winner,
-                },
+                settling: self.gift.settling,
             },
         );
     }
@@ -534,7 +521,10 @@ where
             C::Value::give(
                 &amount,
                 &self.words,
-                to.row() * comptime!(<C::Value as Giveable>::LIMBS as u32),
+                to.row()
+                    * comptime!(
+                        <C::Value as Giveable>::KIND.limbs(<C::Value as Column>::WORDS as u32)
+                    ),
             );
         }
     }

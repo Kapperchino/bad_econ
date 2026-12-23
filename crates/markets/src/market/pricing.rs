@@ -151,6 +151,24 @@ impl MerchantCoverage {
 }
 
 #[cube]
+pub fn pressure_multiplier(
+    tables: &MarketTables,
+    unfilled: Ticks,
+    excess: Ticks,
+    demand: Ticks,
+    response: u32,
+) -> u32 {
+    let raise = !lt(unfilled, excess);
+    let magnitude = select(raise, minus(unfilled, excess), minus(excess, unfilled));
+    let scaled = fraction_index(magnitude, maximum(demand, ticks(1, 0))) * response / POLICY_SCALE;
+    tables.multiplier(select(
+        raise,
+        PRICE_INDEX_LIMIT + scaled,
+        PRICE_INDEX_LIMIT - scaled,
+    ))
+}
+
+#[cube]
 fn packet_cost(config: &EconomyConfig, firm: &ActorView, good: u32, control: &mut [u32]) -> Ticks {
     let payroll = business::batch_payroll(firm);
     let mut cost = select(
@@ -219,9 +237,7 @@ fn quote_rule(firm: &ActorView, orders: &ProductOrders, excess: Ticks) -> Code<Q
             && lt(firm.demand(), firm.basic_output_ticks());
         let operating = (firm.first_input().extract(LOW_WORD) > 0 || dealer)
             && !stale_retail
-            && firm
-                .code::<EnterpriseState>()
-                .is(EnterpriseState::Operating);
+            && eligibility::operating(firm);
         select(
             operating,
             code_word::<QuoteRule>(QuoteRule::DiscountToCost),
@@ -262,7 +278,7 @@ fn price_response(
         );
         let output = max(firm.output_ticks().extract(LOW_WORD), 1);
         let quote = minimum(
-            divide(plus(target, ticks(output - 1, 0)).record(control), output),
+            divide_up(target, output, control),
             ticks(comptime!(PRICE_LIMIT), 0),
         );
         let price = max(firm.price().extract(LOW_WORD), 1);
@@ -434,12 +450,7 @@ pub fn offered_price(market: &Marketplace<'_>, seller: &Trader, good: u32) -> u3
     } else {
         eligibility::offers(market, seller, good)
     };
-    let available = (market
-        .profiles
-        .at(Ref::beside(seller.actor.id()))
-        .kind()
-        .bits()
-        == good
+    let available = (market.kind(&seller.actor).bits() == good
         || business::merchant(&seller.actor))
         && status.before(EnterpriseState::Liquidating)
         && offered;
@@ -511,12 +522,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
 
     pub fn replacement(&self, buyer: &Trader, input: u32, control: &mut [u32]) -> u32 {
         let firm = &buyer.actor;
-        let output = self
-            .market
-            .profiles
-            .at(Ref::beside(firm.id()))
-            .kind()
-            .bits();
+        let output = self.market.kind(firm).bits();
         let good = match input {
             0 | 1 => firm.inputs(At::<Inputs>::new(input)).extract(LOW_WORD),
             _ => select(
@@ -526,12 +532,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
             ),
         };
         let mut quote = 0u32;
-        if good > 0
-            && output != 0
-            && firm
-                .code::<EnterpriseState>()
-                .before(EnterpriseState::Liquidating)
-        {
+        if good > 0 && output != 0 && eligibility::trading(firm) {
             let stock = stock_with_transit(firm, good).record(control);
             let batch = max(
                 select(

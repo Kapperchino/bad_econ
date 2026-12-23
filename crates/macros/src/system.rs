@@ -1,5 +1,6 @@
 use crate::{
     columns::{argument, path_name, type_name},
+    syntax::{assigned, attribute},
     table::snake,
 };
 use proc_macro2::TokenStream;
@@ -33,6 +34,21 @@ struct SystemArguments {
     filter: Option<Path>,
 }
 
+impl Parse for Over {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let ty: Type = input.parse()?;
+        match (argument(&ty, "Stream"), argument(&ty, "Listed"), &ty) {
+            (Some(record), ..) => Ok(Self::Stream(record.clone())),
+            (None, Some(list), _) => Ok(Self::Listed(list.clone())),
+            (None, None, Type::Path(path)) => Ok(Self::Table(path.path.clone())),
+            _ => Err(syn::Error::new(
+                ty.span(),
+                "expected a table, Stream<Record> or Listed<List>",
+            )),
+        }
+    }
+}
+
 fn separator(input: ParseStream) -> Result<()> {
     match input.is_empty() {
         true => Ok(()),
@@ -50,46 +66,16 @@ impl Parse for SystemArguments {
         while !input.is_empty() {
             let name: Ident = input.parse()?;
             match name.to_string().as_str() {
-                "threads" => {
-                    form = Form::Threads;
-                    Ok(())
-                }
-                "over" => {
-                    input.parse::<Token![=]>()?;
-                    let ty: Type = input.parse()?;
-                    let streamed = argument(&ty, "Stream");
-                    let listed = argument(&ty, "Listed");
-                    over = Some(match (streamed, listed, &ty) {
-                        (Some(record), ..) => Ok(Over::Stream(record.clone())),
-                        (None, Some(list), _) => Ok(Over::Listed(list.clone())),
-                        (None, None, Type::Path(path)) => Ok(Over::Table(path.path.clone())),
-                        _ => Err(syn::Error::new(
-                            ty.span(),
-                            "expected a table, Stream<Record> or Listed<List>",
-                        )),
-                    }?);
-                    Ok(())
-                }
-                "per" => {
-                    input.parse::<Token![=]>()?;
-                    per = Some(input.parse()?);
-                    Ok(())
-                }
-                "lanes" => {
-                    input.parse::<Token![=]>()?;
-                    lanes = Some(input.parse()?);
-                    Ok(())
-                }
-                "filter" => {
-                    input.parse::<Token![=]>()?;
-                    filter = Some(input.parse()?);
-                    Ok(())
-                }
+                "threads" => form = Form::Threads,
+                "over" => over = Some(assigned(input)?),
+                "per" => per = Some(assigned(input)?),
+                "lanes" => lanes = Some(assigned(input)?),
+                "filter" => filter = Some(assigned(input)?),
                 _ => Err(syn::Error::new(
                     name.span(),
                     "expected threads, over, per, lanes or filter",
-                )),
-            }?;
+                ))?,
+            }
             separator(input)?;
         }
         let over = match (over, &form) {
@@ -198,23 +184,6 @@ enum Learning {
     Traced,
 }
 
-impl Learning {
-    fn of(item: &ItemFn) -> Self {
-        let listed = item
-            .attrs
-            .iter()
-            .any(|attribute| attribute.path().is_ident("access"));
-        let opaque = item.sig.inputs.iter().any(|argument| match argument {
-            FnArg::Typed(argument) => matches!(*argument.ty, Type::Reference(_)),
-            FnArg::Receiver(_) => true,
-        });
-        match listed || opaque {
-            true => Self::Listed,
-            false => Self::Traced,
-        }
-    }
-}
-
 struct Parameter {
     pattern: Pat,
     inner: Type,
@@ -242,24 +211,18 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         filter,
     } = parse2(arguments)?;
     let item: ItemFn = parse2(item)?;
-    let access = item
-        .attrs
-        .iter()
-        .find(|attribute| attribute.path().is_ident("access"))
-        .map(|attribute| attribute.parse_args::<AccessList>())
-        .transpose()?
-        .unwrap_or_default();
-    let reads = access
-        .reads
-        .iter()
-        .map(|path| Touched::new(path, &over))
-        .collect::<Result<Vec<_>>>()?;
-    let writes = access
-        .writes
-        .iter()
-        .map(|path| Touched::new(path, &over))
-        .collect::<Result<Vec<_>>>()?;
-    let learning = Learning::of(&item);
+    let (learning, access) = match attribute::<AccessList>(&item.attrs, "access")? {
+        Some(access) => (Learning::Listed, access),
+        None => (Learning::Traced, AccessList::default()),
+    };
+    let touched = |paths: &[Path]| {
+        paths
+            .iter()
+            .map(|path| Touched::new(path, &over))
+            .collect::<Result<Vec<_>>>()
+    };
+    let reads = touched(&access.reads)?;
+    let writes = touched(&access.writes)?;
     let name = &item.sig.ident;
     let visibility = &item.vis;
     let body_name = format_ident!("{name}_body");
@@ -320,15 +283,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .iter()
         .map(|parameter| &parameter.inner)
         .collect::<Vec<_>>();
-    let fetches = types.iter().map(|ty| match ty {
-        Type::Reference(_) => quote!(unit.space()),
-        _ => quote!(<#ty as ::bad_econ_compute::system::SystemParam>::fetch(unit)),
-    });
-    let held = parameters
-        .iter()
-        .filter(|parameter| !matches!(parameter.outer, Type::Reference(_)))
-        .collect::<Vec<_>>();
-    let owned = held
+    let owned = parameters
         .iter()
         .map(|parameter| &parameter.outer)
         .collect::<Vec<_>>();
@@ -337,10 +292,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         Over::Table(_) | Over::Stream(_) | Over::Dispatched => None,
     };
     let walked = walked.iter().collect::<Vec<_>>();
-    let grasps = held
-        .iter()
-        .map(|parameter| parameter.grasp())
-        .collect::<Vec<_>>();
+    let grasps = parameters.iter().map(Parameter::grasp).collect::<Vec<_>>();
     let read_markers = reads.iter().map(|touched| &touched.marker);
     let write_markers = writes
         .iter()
@@ -458,7 +410,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             pub fn expand(unit: &::bad_econ_compute::system::Unit<'_>) {
                 body::expand(
                     unit.scope,
-                    #(#fetches),*
+                    #(<#types as ::bad_econ_compute::system::SystemParam>::fetch(unit)),*
                 );
             }
         }

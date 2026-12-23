@@ -34,10 +34,6 @@ impl ScenarioVersion {
     pub const OLDEST: u32 = 2;
     pub const CURRENT: Self = Self(SCENARIO_VERSION);
 
-    pub const fn number(self) -> u32 {
-        self.0
-    }
-
     pub const fn supports(self, feature: ScenarioFeature) -> bool {
         self.0 >= feature.introduced()
     }

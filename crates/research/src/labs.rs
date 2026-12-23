@@ -59,6 +59,15 @@ struct Knowledge {
 
 #[cube]
 impl Knowledge {
+    fn of(lab: &LabRow) -> Knowledge {
+        Knowledge {
+            discovered: lab.discovered(),
+            mastered: lab.mastered(),
+            permitted: lab.permitted(),
+            adopted: lab.adopted(),
+        }
+    }
+
     fn usable(&self) -> u32 {
         self.discovered & self.mastered & self.permitted & self.adopted
     }
@@ -84,12 +93,7 @@ pub fn apply_methods(
 ) {
     let lab = row.own();
     let mut owner = actors.claim(rules.at(Ref::<LabRule>::beside::<Lab>(row.id())).owner());
-    let known = Knowledge {
-        discovered: row.discovered(),
-        mastered: row.mastered(),
-        permitted: row.permitted(),
-        adopted: row.adopted(),
-    };
+    let known = Knowledge::of(&row);
     for at in 0..offered.count(lab.row()) {
         let method = methods.at(offered.nth(lab.row(), at));
         if known.grants(method.requirements()) {
@@ -116,12 +120,7 @@ pub fn open_projects(mut row: ProjectRow) {
 #[system(over = Lab)]
 pub fn require_mastered_methods(row: LabRow, rules: LabRules, actors: Actors) {
     let rule = rules.at(Ref::<LabRule>::beside::<Lab>(row.id()));
-    let known = Knowledge {
-        discovered: row.discovered(),
-        mastered: row.mastered(),
-        permitted: row.permitted(),
-        adopted: row.adopted(),
-    };
+    let known = Knowledge::of(&row);
     if !known.grants(rule.production_requirements()) {
         cap_plan(&mut actors.claim(rule.owner()), zero());
     }
@@ -189,12 +188,7 @@ pub fn attempt_discoveries(
     let rule = rules.at(Ref::<LabRule>::beside::<Lab>(row.id()));
     let mut owner = actors.claim(rule.owner());
     let mut researcher = actors.claim(rule.researcher());
-    let mut known = Knowledge {
-        discovered: row.discovered(),
-        mastered: row.mastered(),
-        permitted: row.permitted(),
-        adopted: row.adopted(),
-    };
+    let mut known = Knowledge::of(&row);
     let automatic = rule.adoption().is_not(AdoptionPolicy::Manual);
     for at in 0..pursued.count(lab.row()) {
         let held = pursued.own(lab, at);

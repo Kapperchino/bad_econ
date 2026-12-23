@@ -7,7 +7,6 @@ use bad_econ_compute::{
     storage::{tiles::Words, words::ceildiv},
     system::AsBufferArg,
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::sync::Arc;
 
@@ -20,13 +19,9 @@ pub(super) struct Records {
 
 impl RecordsLaunch {
     pub fn of(store: &StreamStore) -> Self {
-        Self::over(&store.records(), store.capacity)
-    }
-
-    pub fn over(words: &CubeTensor, capacity: usize) -> Self {
         Self {
-            words: words.buffer_arg(),
-            capacity: capacity as u32,
+            words: store.records().buffer_arg(),
+            capacity: store.capacity as u32,
         }
     }
 }
@@ -70,7 +65,7 @@ impl Records {
             let field = comptime!(fields[at]);
             #[unroll]
             for word in 0..comptime!(field.words) {
-                let value = source.words.get(source.at(from, field) + word);
+                let value = source.word_at(from, field, word);
                 let target = self.at(row, field) + word;
                 self.words.set(target, value);
             }
@@ -100,13 +95,9 @@ impl RowCount {
         self.counts.get(self.at)
     }
 
-    pub fn set(&mut self, count: u32) {
-        self.counts.set(self.at, count);
-    }
-
     pub fn publish(&mut self, count: u32, span: u32) {
         let groups = ceildiv(count, span);
-        self.set(count);
+        self.counts.set(self.at, count);
         self.counts
             .set(self.at + 1, min(groups, comptime!(DISPATCH_GROUPS)));
         self.counts

@@ -1,3 +1,4 @@
+use crate::households;
 use crate::*;
 use bad_econ_domain::{FIRM_RENT_GRACE_DAYS, HousingState, food::FoodIncome};
 use bad_econ_world::{
@@ -5,14 +6,6 @@ use bad_econ_world::{
     service::unfunded_freight,
     tables::{Actor, ActorRow, ActorView, Actors},
 };
-
-use crate::households;
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum Tenants {
-    Households,
-    Firms,
-}
 
 #[cube]
 pub fn landlord_of(actors: &Actors, household: &ActorView) -> ActorView {
@@ -37,164 +30,161 @@ pub fn current_quote(config: &EconomyConfig, actors: &Actors, household: &ActorV
 }
 
 #[cube]
-pub fn household_due(config: &EconomyConfig, household: &ActorView, landlord: &ActorView) -> Ticks {
-    let units = select(
-        config.rental_businesses > 0,
-        household.housing_available().extract(LOW_WORD),
-        households::consumers(config, household),
-    );
-    let charged = household.living_members().extract(LOW_WORD) > 0
-        && household.land_plots().extract(LOW_WORD) == 0
-        && (config.rental_businesses == 0 || household.landlord().extract(LOW_WORD) > 0);
-    let daily = select(
-        charged,
-        times32(household_quote(config, household, landlord), units),
-        zero(),
-    );
-    plus(household.rent_arrears(), daily).value
+fn assigned(config: &EconomyConfig, tenant: &ActorView) -> bool {
+    config.rental_businesses == 0 || tenant.landlord().extract(LOW_WORD) > 0
 }
 
 #[cube]
-pub fn settle_rent(
+fn rented_units(config: &EconomyConfig, household: &ActorView) -> u32 {
+    select(
+        config.rental_businesses > 0,
+        household.housing_available().extract(LOW_WORD),
+        households::consumers(config, household),
+    )
+}
+
+#[cube]
+fn daily_rent(config: &EconomyConfig, household: &ActorView, quote: u32) -> Ticks {
+    let charged = household.living_members().extract(LOW_WORD) > 0
+        && household.land_plots().extract(LOW_WORD) == 0
+        && assigned(config, household);
+    select(
+        charged,
+        times32(quote, rented_units(config, household)),
+        zero(),
+    )
+}
+
+#[cube]
+pub fn household_due(config: &EconomyConfig, household: &ActorView, landlord: &ActorView) -> Ticks {
+    let quote = household_quote(config, household, landlord);
+    plus(
+        household.rent_arrears(),
+        daily_rent(config, household, quote),
+    )
+    .value
+}
+
+#[cube]
+fn rent_budget(
+    config: &EconomyConfig,
+    household: &ActorView,
+    quote: u32,
+    control: &mut [u32],
+) -> Ticks {
+    let uncommitted = positive(household.cash(), unfunded_freight(config, household));
+    let mut budget = uncommitted;
+    if comptime!(config.food.income == FoodIncome::PurchasingPower) && quote > config.household_rent
+    {
+        let ration = food::HouseholdRation::of(household);
+        let next_order = times(
+            times32(ration.minimum(), config.coverage),
+            household.food_price().extract(LOW_WORD),
+        )
+        .record(control);
+        let base_rent = times32(config.household_rent, rented_units(config, household));
+        budget = minimum(
+            uncommitted,
+            maximum(base_rent, positive(uncommitted, next_order)),
+        );
+    }
+    budget
+}
+
+#[cube]
+fn pay_rent(tenant: &mut ActorRow, daily: Ticks, budget: Ticks, control: &mut [u32]) -> Ticks {
+    let cash = tenant.cash();
+    let due = plus(tenant.rent_arrears(), daily).record(control);
+    let paid = minimum(budget, due);
+    let remaining = minus(due, paid);
+    tenant.set_cash(minus(cash, paid));
+    tenant.set_rent_arrears(remaining);
+    tenant.add_rent_pending(paid);
+    tenant.add_rent_treasury(paid);
+    remaining
+}
+
+#[cube]
+pub fn settle_firm_rent(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
-    tenant: &mut ActorRow,
-    landlord: &ActorView,
-    #[comptime] tenants: Tenants,
+    firm: &mut ActorRow,
     control: &mut [u32],
 ) {
-    if tenant.id().row() < config.actors {
-        let household = profiles.at(Ref::beside(tenant.id())).kind().is_household();
-        let selected = match tenants {
-            Tenants::Households => household,
-            Tenants::Firms => !household,
-        };
-        if selected {
-            let assigned = config.rental_businesses == 0 || tenant.landlord().extract(LOW_WORD) > 0;
-            let mut units = 0u32;
-            let mut quote = 0u32;
-            if comptime!(tenants == Tenants::Households) {
-                units = select(
-                    config.rental_businesses > 0,
-                    tenant.housing_available().extract(LOW_WORD),
-                    households::consumers(config, &tenant.view()),
-                );
-                quote = household_quote(config, &tenant.view(), landlord);
-            }
-            let mut daily = match tenants {
-                Tenants::Households => select(
-                    tenant.living_members().extract(LOW_WORD) > 0
-                        && tenant.land_plots().extract(LOW_WORD) == 0,
-                    times32(quote, units),
-                    zero(),
-                ),
-                Tenants::Firms => select(
-                    tenant
-                        .code::<EnterpriseState>()
-                        .before(EnterpriseState::Liquidating),
-                    select(
-                        profiles
-                            .at(Ref::beside(tenant.id()))
-                            .kind()
-                            .produces(Good::Housing),
-                        zero(),
-                        premises_rent(config, profiles, &tenant.view()),
-                    ),
-                    zero(),
-                ),
-            };
-            daily = select(assigned, daily, zero());
-            if comptime!(tenants == Tenants::Firms) {
-                tenant.set_premises_rent(daily);
-            }
-            let arrears = tenant.rent_arrears();
-            let obligation = plus(arrears, daily).record(control);
-            let cash = tenant.cash();
-            let mut available = cash;
-            if comptime!(tenants == Tenants::Households) {
-                let uncommitted = positive(cash, unfunded_freight(config, &tenant.view()));
-                let mut funded = uncommitted;
-                if comptime!(config.food.income == FoodIncome::PurchasingPower)
-                    && quote > config.household_rent
-                {
-                    let ration = food::HouseholdRation::of(&tenant.view());
-                    let next_order = times(
-                        times32(ration.minimum(), config.coverage),
-                        tenant.food_price().extract(LOW_WORD),
-                    )
-                    .record(control);
-                    let base_rent = times32(config.household_rent, units);
-                    funded = minimum(
-                        uncommitted,
-                        maximum(base_rent, positive(uncommitted, next_order)),
-                    );
-                }
-                available = funded;
-            }
-            available = select(assigned, available, zero());
-            let mut housing = 0u32;
-            if comptime!(tenants == Tenants::Households) {
-                let previous = tenant.code::<HousingState>();
-                let supplied = config.rental_businesses == 0
-                    || tenant.housing_available().extract(LOW_WORD) > 0;
-                let exempt = config.household_rent == 0
-                    || tenant.land_plots().extract(LOW_WORD) > 0
-                    || tenant.living_members().extract(LOW_WORD) == 0;
-                let sheltered = exempt
-                    || (assigned
-                        && supplied
-                        && (previous.is(HousingState::Housed) || !lt(available, obligation)));
-                daily = select(sheltered, daily, zero());
-                housing = Code::<HousingState>::select(
-                    sheltered,
-                    Code::<HousingState>::of(HousingState::Housed),
-                    Code::<HousingState>::of(HousingState::Homeless),
-                )
-                .bits();
-            }
-            let due = plus(arrears, daily).record(control);
-            let paid = minimum(available, due);
-            let remaining = minus(due, paid);
-            match tenants {
-                Tenants::Households => {
-                    let charged = !equal(daily, zero());
-                    let partial = comptime!(config.household_members == HouseholdMembers::Multiple)
-                        && charged
-                        && config.rental_businesses > 0
-                        && tenant.housing_available().extract(LOW_WORD)
-                            < households::consumers(config, &tenant.view());
-                    let evicted = partial || (charged && !equal(remaining, zero()));
-                    tenant.set_code(Code::<HousingState>::select(
-                        evicted,
-                        Code::<HousingState>::of(HousingState::Homeless),
-                        Code::<HousingState>::load(housing),
-                    ));
-                }
-                Tenants::Firms => {
-                    let previous = tenant.rent_overdue_days().extract(LOW_WORD);
-                    let days = select(
-                        equal(remaining, zero()),
-                        0,
-                        min(previous + 1, FIRM_RENT_GRACE_DAYS),
-                    );
-                    let status = tenant.code::<EnterpriseState>().bits();
-                    let next = select(
-                        days == FIRM_RENT_GRACE_DAYS,
-                        max(
-                            status,
-                            code_word::<EnterpriseState>(EnterpriseState::Liquidating),
-                        ),
-                        status,
-                    );
-                    tenant.set_rent_overdue_days(ticks(days, 0));
-                    tenant.set_code(Code::<EnterpriseState>::load(next));
-                }
-            }
-            tenant.add_rent_pending(paid);
-            tenant.set_cash(minus(cash, paid));
-            tenant.set_rent_arrears(remaining);
-            tenant.add_rent_treasury(paid);
-        }
+    let kind = profiles.at(Ref::beside(firm.id())).kind();
+    if !kind.is_household() {
+        let assigned = assigned(config, &firm.view());
+        let status = firm.code::<EnterpriseState>();
+        let charged = assigned
+            && !kind.produces(Good::Housing)
+            && status.before(EnterpriseState::Liquidating);
+        let daily = select(
+            charged,
+            premises_rent(config, profiles, &firm.view()),
+            zero(),
+        );
+        let budget = select(assigned, firm.cash(), zero());
+        firm.set_premises_rent(daily);
+        let remaining = pay_rent(firm, daily, budget, control);
+        let overdue = firm.rent_overdue_days().extract(LOW_WORD);
+        let days = select(
+            equal(remaining, zero()),
+            0,
+            min(overdue + 1, FIRM_RENT_GRACE_DAYS),
+        );
+        let evicted = days == FIRM_RENT_GRACE_DAYS && status.before(EnterpriseState::Liquidating);
+        firm.set_rent_overdue_days(ticks(days, 0));
+        firm.set_code(Code::<EnterpriseState>::select(
+            evicted,
+            Code::<EnterpriseState>::of(EnterpriseState::Liquidating),
+            status,
+        ));
+    }
+}
+
+#[cube]
+pub fn settle_household_rent(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    household: &mut ActorRow,
+    landlord: &ActorView,
+    control: &mut [u32],
+) {
+    if profiles
+        .at(Ref::beside(household.id()))
+        .kind()
+        .is_household()
+    {
+        let tenant = household.view();
+        let assigned = assigned(config, &tenant);
+        let quote = household_quote(config, &tenant, landlord);
+        let daily = daily_rent(config, &tenant, quote);
+        let budget = select(
+            assigned,
+            rent_budget(config, &tenant, quote, control),
+            zero(),
+        );
+        let obligation = plus(tenant.rent_arrears(), daily).record(control);
+        let supplied =
+            config.rental_businesses == 0 || tenant.housing_available().extract(LOW_WORD) > 0;
+        let exempt = config.household_rent == 0
+            || tenant.land_plots().extract(LOW_WORD) > 0
+            || tenant.living_members().extract(LOW_WORD) == 0;
+        let settled = tenant.code::<HousingState>().is(HousingState::Housed);
+        let sheltered = exempt || (assigned && supplied && (settled || !lt(budget, obligation)));
+        let daily = select(sheltered, daily, zero());
+        let remaining = pay_rent(household, daily, budget, control);
+        let charged = !equal(daily, zero());
+        let partial = comptime!(config.household_members == HouseholdMembers::Multiple)
+            && config.rental_businesses > 0
+            && household.housing_available().extract(LOW_WORD)
+                < households::consumers(config, &household.view());
+        let evicted = charged && (partial || !equal(remaining, zero()));
+        household.set_code(Code::<HousingState>::select(
+            sheltered && !evicted,
+            Code::<HousingState>::of(HousingState::Housed),
+            Code::<HousingState>::of(HousingState::Homeless),
+        ));
     }
 }
 
@@ -220,27 +210,13 @@ mod tests {
         mut control: Control,
     ) {
         let landlord = landlord_of(&actors, &row.view());
-        settle_rent(
-            &config,
-            &profiles,
-            &mut row,
-            &landlord,
-            Tenants::Firms,
-            &mut control.words,
-        );
-        settle_rent(
-            &config,
-            &profiles,
-            &mut row,
-            &landlord,
-            Tenants::Households,
-            &mut control.words,
-        );
+        settle_firm_rent(&config, &profiles, &mut row, &mut control.words);
+        settle_household_rent(&config, &profiles, &mut row, &landlord, &mut control.words);
     }
 
     fn collect_rent(workgroup: u32, scenario: &Scenario, initial: &State) -> Result<State> {
         let device = device(workgroup)?;
-        let config = Configured::new(&device, scenario, initial, &bad_econ_routing::Transports);
+        let config = Configured::new(&device, scenario, initial);
         let opening = Opening {
             scenario: scenario.clone(),
             state: initial.clone(),

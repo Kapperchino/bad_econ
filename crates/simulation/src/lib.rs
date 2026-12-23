@@ -19,14 +19,14 @@ use bad_econ_core::{
 };
 use bad_econ_demography::{DemographyRuntime, Populace};
 use bad_econ_domain::{
-    ActorKind, ActorRows, Checkpoint, Good, Inspection, InspectionRequest, Legislation,
-    ObservationSnapshot, Phase, PhaseEvidence, Scenario, ShopDiscovery, State, StateAudit,
-    ledger::Decision, property::PropertySnapshot,
+    ActorRows, Checkpoint, Good, Inspection, InspectionRequest, Legislation, ObservationSnapshot,
+    Phase, PhaseEvidence, Scenario, ShopDiscovery, State, StateAudit, ledger::Decision,
+    property::PropertySnapshot,
 };
 pub use bad_econ_economy::subsystem::Trace;
 pub(crate) use bad_econ_economy::world::World;
 use bad_econ_economy::{
-    accounting::audit,
+    accounting::audit::{self, RingValidation},
     configuration,
     ledger::{ledger_row_limit, ledger_ticks},
     market::{feedback, news},
@@ -37,12 +37,10 @@ use bad_econ_economy::{
     world::Opening,
 };
 use bad_econ_enterprise::vacancies;
-use bad_econ_finance::{Contracts, FinancialActor, FinancialActorKind};
 use bad_econ_research::{Laboratories, ResearchRuntime};
-use registry::{commit::EnterpriseCommit, growth::EntryCommit, transitions::TransitionCommit};
-use reporting::observation::Observer;
+use reporting::observation::observe_rings;
 use runtime::day::{self, DaySchedule, DayTurn};
-use runtime::lifecycle::{Lifecycle, PhaseChecks};
+use runtime::lifecycle::{self, PhaseChecks};
 pub use runtime::memory::MemoryEstimate;
 use runtime::memory::{STATE_COPIES, TICK_BYTES};
 
@@ -103,21 +101,6 @@ hosts! {
     Option<ResearchRuntime> => research,
 }
 
-fn financial_actors(actors: &ActorRows) -> Vec<FinancialActor> {
-    actors
-        .iter()
-        .enumerate()
-        .map(|(index, actor)| FinancialActor {
-            identity: actor.identity,
-            row: index as u32,
-            kind: match actor.kind {
-                ActorKind::Household => FinancialActorKind::Household,
-                ActorKind::Firm(_) => FinancialActorKind::Firm,
-            },
-        })
-        .collect()
-}
-
 impl Simulation {
     pub fn new(scenario: Scenario, device: Device) -> Result<Self> {
         device
@@ -155,12 +138,7 @@ impl Simulation {
         device.reclaim_memory(required)?;
         StateAudit::new(&scenario, &initial)?;
         let populace = DemographyRuntime::enrolled(&device, &scenario, &mut initial)?;
-        let config = configuration::Configured::new(
-            &device,
-            &scenario,
-            &initial,
-            &bad_econ_routing::Transports,
-        );
+        let config = configuration::Configured::new(&device, &scenario, &initial);
         initial.ground.clone_from(&config.config.towns.map.occupied);
         let count = initial.actors.len();
         let capacity = match (count, scenario.config().finance.as_ref()) {
@@ -179,7 +157,7 @@ impl Simulation {
             .transpose()?;
         let finance = scenario.config().finance.as_ref();
         let contracts = finance
-            .map(|config| Contracts::new(&device, config, &financial_actors(&initial.actors)))
+            .map(|config| bad_econ_finance::contracts(&device, config, &initial.actors))
             .transpose()?;
         let balances = finance.map_or_else(Vec::new, bad_econ_finance::balances);
         let holdings = registry::holdings(
@@ -208,7 +186,7 @@ impl Simulation {
         world.adopt(feedback::tables(&device, count));
         let crafts = handicrafts::table(&device, &world.scenario);
         world.adopt([news::sourcings(&device, firms), ventures, crafts]);
-        world.adopt(contracts.into_iter().flat_map(Contracts::tables));
+        world.adopt(contracts.into_iter().flatten());
         let demography = populace.settle(&mut world);
         let research = laboratories
             .map(|laboratories| laboratories.settle(&mut world, researched.as_ref()))
@@ -256,15 +234,15 @@ impl Simulation {
     }
 
     pub fn phase(&mut self, phase: Phase, trace: Trace) -> Result<PhaseEvidence> {
-        Lifecycle::new(self).phase(phase, trace)
+        lifecycle::phase(self, phase, trace)
     }
 
     pub fn advance(&mut self) -> Result<()> {
-        Lifecycle::new(self).advance()
+        lifecycle::advance(self)
     }
 
     pub fn command(&mut self, command: SimulationCommand) -> Result<()> {
-        Lifecycle::new(self).command(command)
+        lifecycle::command(self, command)
     }
 
     pub fn benchmark_day(&mut self) -> Result<()> {
@@ -302,7 +280,7 @@ impl Simulation {
     }
 
     pub fn observe(&mut self) -> Result<ObservationSnapshot> {
-        self.observer().observe()
+        observe_rings(self, RingValidation::All)
     }
 
     pub fn property_snapshot(&mut self) -> Result<Option<PropertySnapshot>> {
@@ -345,10 +323,6 @@ impl Simulation {
         self.world.metadata.shop_discovery
     }
 
-    pub fn set_shop_discovery(&mut self, discovery: ShopDiscovery) {
-        self.world.set_shop_discovery(discovery);
-    }
-
     pub fn legislation(&self) -> Legislation {
         self.world.legislation()
     }
@@ -356,11 +330,6 @@ impl Simulation {
     #[cfg(test)]
     pub(crate) fn markets(&mut self) -> bad_econ_economy::trade::Markets<'_> {
         bad_econ_economy::trade::Markets::new(&mut self.world, &mut self.economy)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn markets_ref(&self) -> bad_econ_economy::trade::MarketsRef<'_> {
-        bad_econ_economy::trade::MarketsRef::new(&self.world, &self.economy)
     }
 
     pub fn scenario(&self) -> &Scenario {
@@ -392,21 +361,5 @@ impl Simulation {
         let rewound = self.world.rewind_past(shortfall?)?;
         self.migrations = registry::MigrationRegistry::read(&self.world)?;
         Ok(rewound)
-    }
-
-    pub(crate) fn observer(&self) -> Observer<'_> {
-        Observer::new(self)
-    }
-
-    pub(crate) fn enterprises(&mut self) -> EnterpriseCommit<'_> {
-        EnterpriseCommit::new(self)
-    }
-
-    pub(crate) fn entries(&mut self) -> EntryCommit<'_> {
-        EntryCommit::new(self)
-    }
-
-    pub(crate) fn transitions(&mut self) -> TransitionCommit<'_> {
-        TransitionCommit::new(self)
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ledger::FIRM_ALIGNMENT, tables::LaterActor, transport::NoTransport};
+use crate::{ledger::FIRM_ALIGNMENT, tables::LaterActor};
 use bad_econ_compute::testing::device;
 use bad_econ_domain::Experiment;
 
@@ -33,7 +33,7 @@ fn ledger_overlays_keep_their_origins_through_growth_and_rewind_on_gpu() -> Resu
         &device,
         Opening {
             scenario: scenario.clone(),
-            config: Configured::new(&device, &scenario, &state, &NoTransport),
+            config: Configured::new(&device, &scenario, &state),
             capacity: state.actors.len(),
             state: state.clone(),
             balances: Vec::new(),
@@ -51,7 +51,7 @@ fn ledger_overlays_keep_their_origins_through_growth_and_rewind_on_gpu() -> Resu
     world.rewind()?;
     assert_eq!(Origins::of(&world), expected);
     assert_eq!(world.table(Firm::NAME).rows, rows - expected.firms);
-    world.reconfigure(Configured::new(&device, &scenario, &state, &NoTransport));
+    world.reconfigure(Configured::new(&device, &scenario, &state));
     assert_eq!(Origins::of(&world), expected);
     Ok(())
 }

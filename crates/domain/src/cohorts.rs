@@ -467,20 +467,17 @@ fn generated_groups(plan: &CohortPlan, Span { start, stop: end }: Span) -> Vec<G
                 });
             let workers_start = mix.workers_before(start);
             let workers_end = mix.workers_before(end);
-            let source = move |ordinal: u32, offset: u32| mix.worker_source(ordinal + offset);
-            let worker_run = |ordinal: u32| {
-                let employer = basis
+            let employer = |ordinal: u32| {
+                basis
                     .initial_employment
-                    .employer(SourceIndex(source(ordinal, 0) as usize));
+                    .employer(SourceIndex(mix.worker_source(ordinal) as usize))
+            };
+            let worker_run = |ordinal: u32| {
+                let hired = employer(ordinal);
                 let count = last_matching(
                     1,
                     (workers_end - ordinal).min(sizes.workers.get()),
-                    &|length| {
-                        basis
-                            .initial_employment
-                            .employer(SourceIndex(source(ordinal, length - 1) as usize))
-                            == employer
-                    },
+                    &|length| employer(ordinal + length - 1) == hired,
                 );
                 WorkerRun { ordinal, count }
             };
@@ -492,7 +489,7 @@ fn generated_groups(plan: &CohortPlan, Span { start, stop: end }: Span) -> Vec<G
                 },
             )
             .map(|run| Group {
-                first: source(run.ordinal, 0),
+                first: mix.worker_source(run.ordinal),
                 count: run.count,
             });
             let mut groups = farmers.chain(workers).collect::<Vec<_>>();

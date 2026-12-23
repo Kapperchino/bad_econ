@@ -28,6 +28,20 @@ struct BankBook {
 
 #[cube]
 impl BankBook {
+    fn of(row: &BankRow) -> BankBook {
+        BankBook {
+            reserve: row.reserve(),
+            equity: row.equity(),
+            risk_assets: row.risk_assets(),
+        }
+    }
+
+    fn post(&self, row: &mut BankRow) {
+        row.set_reserve(self.reserve);
+        row.set_equity(self.equity);
+        row.set_risk_assets(self.risk_assets);
+    }
+
     fn lend(&mut self, amount: Ticks, risk_assets: Ticks) {
         self.reserve = minus(self.reserve, amount);
         self.risk_assets = risk_assets;
@@ -54,11 +68,7 @@ pub fn issue_loans(
     let bank = row.own();
     let day = clock.day();
     let rule = rules.at(Ref::<BankRule>::new(bank.row()));
-    let mut book = BankBook {
-        reserve: row.reserve(),
-        equity: row.equity(),
-        risk_assets: row.risk_assets(),
-    };
+    let mut book = BankBook::of(&row);
     let mut raised = KernelFaults::none();
     for at in 0..held.count(bank.row()) {
         let mut contract = terms.claim(held.own(bank, at));
@@ -119,9 +129,7 @@ pub fn issue_loans(
         }
         contract.set_decision(decision);
     }
-    row.set_reserve(book.reserve);
-    row.set_equity(book.equity);
-    row.set_risk_assets(book.risk_assets);
+    book.post(&mut row);
     raise(&mut faults, raised);
 }
 
@@ -137,11 +145,7 @@ pub fn collect_loans(
 ) {
     let bank = row.own();
     let day = clock.day();
-    let mut book = BankBook {
-        reserve: row.reserve(),
-        equity: row.equity(),
-        risk_assets: row.risk_assets(),
-    };
+    let mut book = BankBook::of(&row);
     let mut raised = KernelFaults::none();
     for at in 0..held.count(bank.row()) {
         let mut contract = terms.claim(held.own(bank, at));
@@ -205,9 +209,7 @@ pub fn collect_loans(
         }
         contract.set_decision(decision);
     }
-    row.set_reserve(book.reserve);
-    row.set_equity(book.equity);
-    row.set_risk_assets(book.risk_assets);
+    book.post(&mut row);
     raise(&mut faults, raised);
 }
 

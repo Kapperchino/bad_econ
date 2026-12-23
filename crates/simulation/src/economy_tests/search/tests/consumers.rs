@@ -177,8 +177,7 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     );
     for good in [Good::Coal, Good::LuxuryClothes] {
         let parameters = simulation
-            .markets_ref()
-            .context()
+            .markets()
             .first_round_parameters(Phase::ProvisionPurchase, Market::Consumer(good))?;
         for stock in [100_000, 0] {
             for &firm in &firms {

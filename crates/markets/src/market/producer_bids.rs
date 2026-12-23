@@ -1,11 +1,11 @@
 use super::{
     assignment::Buyers,
-    demand::Sources,
+    demand::{ConsumerQuotes, Sources},
     distribution,
     manifest::{Shipped, consign_deals, manifest},
     posting::{Deals, SupplierMemory, Trades, strike_dealers_deals},
     purses::{Budgets, BuyerRows, PurseRule, Purses, spendable},
-    search::quotes::{ShopQuotes, Shops},
+    search::quotes::{QuoteSource, ShopQuotes, Shops},
     stall::{Booth, Seller, Stall, whole},
 };
 use crate::market::eligibility::{Marketplace, Trader};
@@ -22,10 +22,7 @@ use bad_econ_core::{
     system::{Config, RowId},
     table::{Ref, Unique},
 };
-use bad_econ_domain::{
-    Market,
-    enterprise::{CommercialNetworks, EnterpriseState},
-};
+use bad_econ_domain::enterprise::CommercialNetworks;
 use bad_econ_world::{
     business::{distributor, merchant},
     columns::TradeCells,
@@ -57,55 +54,6 @@ impl List for Spare {
     type Row = Supply;
 }
 
-#[derive(Clone, Copy)]
-pub enum SellerDirectory {
-    FarmsAndFirms,
-    Firms,
-}
-
-impl SellerDirectory {
-    pub fn first(self, config: &Configuration) -> u32 {
-        match self {
-            Self::FarmsAndFirms => 0,
-            Self::Firms => config.first_firm,
-        }
-    }
-
-    pub fn for_market(
-        networks: CommercialNetworks,
-        market: Market,
-        home: HomeProduction,
-    ) -> Option<Self> {
-        match (market, home, networks) {
-            (Market::Input(Good::Grain | Good::Fodder), _, _)
-            | (Market::Input(Good::Bread), HomeProduction::Available, _) => {
-                Some(Self::FarmsAndFirms)
-            }
-            (Market::Input(good), _, CommercialNetworks::Enabled)
-                if !matches!(good, Good::Construction | Good::Housing | Good::Railway) =>
-            {
-                Some(Self::Firms)
-            }
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mailbox {
-    Kept,
-    Unused,
-}
-
-impl Mailbox {
-    fn of(market: MarketFlag) -> Self {
-        match market {
-            MarketFlag::Input(InputMarket::Grain) => Self::Kept,
-            _ => Self::Unused,
-        }
-    }
-}
-
 pub struct BidMarket<'a> {
     pub booth: Booth<'a>,
     pub network: NetworkActivity,
@@ -127,20 +75,10 @@ impl Bids {
     }
 }
 
-pub struct Collected {
-    trades: StreamStore,
-}
-
-impl Collected {
-    pub fn is_empty(&self) -> bool {
-        self.trades.capacity == 0
-    }
-}
-
 pub fn collect(
     world: &World,
     parameters: &EconomyParameters,
-    sellers: SellerDirectory,
+    first_seller: u32,
     network: NetworkActivity,
 ) -> Result<Option<StreamStore>> {
     world.play().run(empty_trays);
@@ -159,24 +97,19 @@ pub fn collect(
         tier: 0,
         goods: 0,
         first_buyer: buyers.first as u32,
-        first_seller: sellers.first(world.config()),
+        first_seller,
     };
     let market = BidMarket {
         booth: Booth::open(world, &purses, stall, *parameters),
         network,
     };
-    let collected = BidMarket::clear(std::slice::from_ref(&market))?;
-    Ok(collected
-        .iter()
-        .map(|collected| market.post(collected))
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-        .next())
+    BidMarket::clear(std::slice::from_ref(&market))?
+        .first()
+        .map_or(Ok(None), |trades| market.post(trades))
 }
 
 impl BidMarket<'_> {
-    pub fn clear(markets: &[Self]) -> Result<Vec<Collected>> {
+    pub fn clear(markets: &[Self]) -> Result<Vec<StreamStore>> {
         markets.first().map_or(Ok(Vec::new()), |market| {
             let world = market.booth.world;
             match world.rows::<Dealer>() {
@@ -186,7 +119,7 @@ impl BidMarket<'_> {
         })
     }
 
-    fn clear_at(world: &World, markets: &[Self]) -> Result<Vec<Collected>> {
+    fn clear_at(world: &World, markets: &[Self]) -> Result<Vec<StreamStore>> {
         let device = &world.device;
         let days = markets
             .iter()
@@ -209,38 +142,33 @@ impl BidMarket<'_> {
             .zip(&bids)
             .map(|(cleared, bids)| cleared.claimed(bids.orders.capacity))
             .collect::<Vec<_>>();
-        Ok(TradeBook::lists(device, &claimed)
-            .into_iter()
-            .map(|trades| Collected { trades })
-            .collect())
+        Ok(TradeBook::lists(device, &claimed))
     }
 
-    pub fn post(&self, collected: &Collected) -> Result<Option<StreamStore>> {
-        match collected.is_empty() {
-            true => Ok(None),
-            false => self.post_trades(collected),
-        }
-    }
-
-    fn post_trades(&self, collected: &Collected) -> Result<Option<StreamStore>> {
-        let day = self.booth.day();
-        day.hand_over::<Trades>(collected.trades.clone())
-            .run(strike_dealers_deals);
-        let shipped = match self.network {
-            NetworkActivity::Active => {
-                let shipped = day.run(consign_deals).list::<Shipped>();
-                manifest(self.booth.world, &[shipped])?
+    pub fn post(&self, trades: &StreamStore) -> Result<Option<StreamStore>> {
+        match trades.capacity {
+            0 => Ok(None),
+            _ => {
+                let day = self.booth.day();
+                day.hand_over::<Trades>(trades.clone())
+                    .run(strike_dealers_deals);
+                let shipped = match self.network {
+                    NetworkActivity::Active => {
+                        let shipped = day.run(consign_deals).list::<Shipped>();
+                        manifest(self.booth.world, &[shipped])?
+                    }
+                    NetworkActivity::Dormant => None,
+                };
+                match self.booth.parameters.market {
+                    MarketFlag::Input(InputMarket::Grain) => {
+                        self.booth.settle(&day, SupplierMemory::Unused);
+                        day.run(mark_collected);
+                    }
+                    _ => self.booth.settle(&day, SupplierMemory::Kept),
+                }
+                Ok(shipped)
             }
-            NetworkActivity::Dormant => None,
-        };
-        match Mailbox::of(self.booth.parameters.market) {
-            Mailbox::Kept => {
-                self.booth.settle(&day, SupplierMemory::Unused);
-                day.run(mark_collected);
-            }
-            Mailbox::Unused => self.booth.settle(&day, SupplierMemory::Kept),
         }
-        Ok(shipped)
     }
 }
 
@@ -324,19 +252,17 @@ fn list_orders(
 ) {
     let buyer = dealer.firm().row();
     let purchaser = Trader::at(&actors, &firms, buyer);
-    if distributor(&purchaser.actor)
-        && purchaser
-            .actor
-            .code::<EnterpriseState>()
-            .is(EnterpriseState::Operating)
-    {
+    if distributor(&purchaser.actor) && eligibility::operating(&purchaser.actor) {
         let market = Marketplace::new(&tables, &config, &profiles);
         let shops = Shops::new(&places, &quotes, &trays, &actors, &firms);
         let order = PurchaseRequest::new(
             &Sources::new(&market, &shops, &networks),
             &terms.value,
             &purchaser,
-            comptime!(stall.purse),
+            comptime!(ConsumerQuotes {
+                source: QuoteSource::Posted,
+                purse: stall.purse,
+            }),
             &mut control.words,
         );
         if order.search {
@@ -423,7 +349,7 @@ fn surplus_offer(
     parameters: &EconomyParameters,
 ) -> SurplusOffer {
     let actor = &seller.actor;
-    let output = market.profiles.at(Ref::beside(actor.id())).kind().bits();
+    let output = market.kind(actor).bits();
     let good = parameters.traded_good();
     let household = output == 0 && actor.land_plots().extract(LOW_WORD) > 0;
     let producer = (good == good_word(Good::Grain)

@@ -5,6 +5,7 @@ mod frame;
 mod parameters;
 mod record;
 mod states;
+mod syntax;
 mod system;
 mod table;
 

@@ -1,5 +1,8 @@
 use crate::households;
-use crate::market::eligibility::{Marketplace, Trader};
+use crate::market::{
+    eligibility::{Marketplace, Trader},
+    search::quotes::QuoteSamples,
+};
 use crate::*;
 use bad_econ_core::{
     list::{List, Listed, Listing},
@@ -33,11 +36,6 @@ pub struct SiteNeeds;
 
 impl List for SiteNeeds {
     type Row = LocalNeeds;
-}
-
-#[cube]
-fn sample_offset(sample: u32, length: u32, samples: u32) -> u32 {
-    sample * (length / samples) + sample * (length % samples) / samples
 }
 
 #[derive(CubeType)]
@@ -102,19 +100,14 @@ impl LocalNeeds {
         let destination = site.id().row();
         let destination_at = profiles.at(Ref::beside(site.id())).location();
         let market = traders.market();
-        let length = traders.listed.total();
-        let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
+        let samples = QuoteSamples::new(traders.listed.total(), day + destination);
         let mut needs = LocalNeeds {
             bread: comptime!(PRICE_LIMIT) + 1,
             coal: 2 * comptime!(PRICE_LIMIT) + 1,
             wood: comptime!(PRICE_LIMIT) + 1,
         };
-        for sample in 0..samples {
-            let offset = sample_offset(sample, length, samples);
-            let row = traders
-                .listed
-                .listed((offset + day + destination) % length)
-                .row();
+        for sample in 0..samples.count() {
+            let row = traders.listed.listed(samples.member(sample)).row();
             let seller = traders.quoting(traders.at(row));
             let output = profiles.at(Ref::new(row)).kind().bits();
             let dealer = merchant(&seller.actor);
@@ -124,10 +117,7 @@ impl LocalNeeds {
                     household_seller(config, &seller.actor) && (output == good || dealer);
                 if relevant {
                     let trip = destination_at.distance(&traders.location(row));
-                    let available = seller
-                        .actor
-                        .code::<EnterpriseState>()
-                        .before(EnterpriseState::Liquidating)
+                    let available = eligibility::trading(&seller.actor)
                         && trip <= config.search_radius
                         && eligibility::offers(&market, &seller, good);
                     let price = pricing::posted_price(profiles, &seller, good);
@@ -236,8 +226,7 @@ fn work_target(
     let actors = traders.actors;
     let row = household.id().row();
     let consumers = households::consumers(config, household);
-    let length = traders.listed.total();
-    let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
+    let samples = QuoteSamples::new(traders.listed.total(), day + row);
     let employer = household.employer().extract(LOW_WORD);
     let plots = household.land_plots().extract(LOW_WORD);
     let rural = plots > 0;
@@ -280,7 +269,7 @@ fn work_target(
     let reviews = match review.bits() {
         WorkReview::INACTIVE_WORD => 0u32,
         WorkReview::EMPLOYER_WORD => 1u32,
-        _ => samples,
+        _ => samples.count(),
     };
     let mover = Mover {
         nutrition,
@@ -293,11 +282,10 @@ fn work_target(
     let mut earnings = zero();
     let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
     for sample in 0..reviews {
-        let offset = sample_offset(sample, length, samples);
         let site = select(
             employer > 0,
             assigned_row(employer),
-            traders.listed.listed((offset + day + row) % length).row(),
+            traders.listed.listed(samples.member(sample)).row(),
         );
         let firm = traders.at(site);
         let good = profiles.at(Ref::new(site)).kind().bits();
@@ -326,9 +314,7 @@ fn work_target(
         let available = hiring
             && urban
             && (trip > config.commute_speed || review.is(WorkReview::Employer))
-            && firm
-                .code::<EnterpriseState>()
-                .is(EnterpriseState::Operating)
+            && eligibility::operating(&firm)
             && !lt(firm.cash(), paid);
         let relocation = mover.relocation(
             config,

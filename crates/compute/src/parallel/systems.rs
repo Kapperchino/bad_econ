@@ -1,6 +1,6 @@
-use super::{LevelSlots, ScanMode, ceildiv, scan_prefix};
+use super::{ScanMode, scan_prefix};
 use crate::{
-    storage::tiles::Words,
+    storage::{tiles::Words, words::ceildiv},
     system,
     system::{Config, Members},
 };
@@ -19,21 +19,19 @@ pub(super) struct BlockScanInput {
 pub(super) fn accumulate_blocks(input: Config<BlockScanInput>, members: Members) {
     let mut input = input.value;
     let mut words = input.buffer;
-    let level = LevelSlots::new(input.offset, input.count);
-
-    let id = members.item;
+    let place = input.offset + members.item;
     let block = members.group;
-    let present = id < input.count;
+    let present = members.item < input.count;
     let mut value = 0u32;
     if present {
-        value = words.get(level.value(id));
+        value = words.get(place);
     }
     let prefix = scan_prefix(value, comptime!(input.mode), &members);
     if present {
-        words.set(level.value(id), prefix.inclusive);
+        words.set(place, prefix.inclusive);
     }
     if members.unit == 0 && block < ceildiv(input.count, members.width) {
-        words.set(level.block_total(block), prefix.total);
+        words.set(input.offset + input.count + block, prefix.total);
     }
 }
 
@@ -95,11 +93,10 @@ pub(super) struct BlockOffsetInput {
 pub(super) fn carry_block_totals(input: Config<BlockOffsetInput>, members: Members) {
     let mut input = input.value;
     let mut words = input.buffer;
-    let level = LevelSlots::new(input.offset, input.count);
-    let id = members.item;
+    let place = input.offset + members.item;
     let block = members.group;
-    if id < input.count && block > 0 {
-        let total = words.get(level.value(id)) + words.get(level.preceding_total(block));
-        words.set(level.value(id), total);
+    if members.item < input.count && block > 0 {
+        let preceding = words.get(input.offset + input.count + block - 1);
+        words.set(place, words.get(place) + preceding);
     }
 }

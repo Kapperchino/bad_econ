@@ -54,6 +54,10 @@ impl<'a> Marketplace<'a> {
             profiles,
         }
     }
+
+    pub fn kind(&self, actor: &ActorView) -> Code<ActorKind> {
+        self.profiles.at(Ref::beside(actor.id())).kind()
+    }
 }
 
 #[cube]
@@ -61,13 +65,7 @@ pub(crate) fn reserve(market: &Marketplace<'_>, trader: &Trader, good: u32) -> T
     let config = market.config;
     let actor = &trader.actor;
     let mut held = zero();
-    if market
-        .profiles
-        .at(Ref::beside(actor.id()))
-        .kind()
-        .is_household()
-        && good == good_word(Good::Bread)
-    {
+    if market.kind(actor).is_household() && good == good_word(Good::Bread) {
         held = ticks(
             actor.food_need().extract(LOW_WORD)
                 * (food::HouseholdRation::shopping_days(config) + 1),
@@ -93,7 +91,7 @@ pub(crate) fn reserve(market: &Marketplace<'_>, trader: &Trader, good: u32) -> T
 pub(crate) fn supplier(market: &Marketplace<'_>, trader: &Trader, good: u32) -> bool {
     let config = market.config;
     let actor = &trader.actor;
-    let k = market.profiles.at(Ref::beside(actor.id())).kind();
+    let k = market.kind(actor);
     let farming = comptime!(config.home_production == HomeProduction::Available)
         && actor.living_members().extract(LOW_WORD) > 0
         && actor.grain_quote().extract(LOW_WORD) > 0;
@@ -209,7 +207,14 @@ impl Listing {
 }
 
 #[cube]
-fn trading(actor: &ActorView) -> bool {
+pub fn operating(actor: &ActorView) -> bool {
+    actor
+        .code::<EnterpriseState>()
+        .is(EnterpriseState::Operating)
+}
+
+#[cube]
+pub(crate) fn trading(actor: &ActorView) -> bool {
     actor
         .code::<EnterpriseState>()
         .before(EnterpriseState::Liquidating)
@@ -217,7 +222,7 @@ fn trading(actor: &ActorView) -> bool {
 
 #[cube]
 pub(super) fn makes(market: &Marketplace<'_>, trader: &Trader, good: u32) -> bool {
-    let kind = market.profiles.at(Ref::beside(trader.actor.id())).kind();
+    let kind = market.kind(&trader.actor);
     trading(&trader.actor)
         && !merchant(&trader.actor)
         && (kind.bits() == good || by_product(kind.bits()) == good)
@@ -226,11 +231,7 @@ pub(super) fn makes(market: &Marketplace<'_>, trader: &Trader, good: u32) -> boo
 #[cube]
 pub(super) fn opened(market: &Marketplace<'_>, trader: &Trader) -> bool {
     let actor = &trader.actor;
-    market
-        .profiles
-        .at(Ref::beside(actor.id()))
-        .kind()
-        .is_household()
+    market.kind(actor).is_household()
         || actor
             .code::<EnterpriseState>()
             .is_not(EnterpriseState::Forming)
@@ -247,7 +248,7 @@ pub(super) fn discoverable(
     let actor = &trader.actor;
     let good = parameters.traded_good();
     let distributor = merchant(actor);
-    let k = market.profiles.at(Ref::beside(actor.id())).kind();
+    let k = market.kind(actor);
     let trading = trading(actor);
     let producer = !k.is_household() && k.bits() == good && trading;
     match comptime!(Listing::of(parameters.market, config.store_network)) {

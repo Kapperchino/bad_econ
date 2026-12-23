@@ -1,15 +1,7 @@
-use super::fixtures::resume_state;
+use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::testing as support;
 use bad_econ_domain::{calendar::Weather, *};
-use bad_econ_simulation::{Simulation, Trace};
-
-const BEFORE_RELIEF: [Phase; 4] = [
-    Phase::Opening,
-    Phase::Observation,
-    Phase::Proposal,
-    Phase::Commitment,
-];
+use bad_econ_simulation::Trace;
 
 struct Parish {
     scenario: Scenario,
@@ -32,7 +24,6 @@ impl Parish {
                 opening.set(field, ratepayer, opening.get(field, ratepayer) + held);
             }
         }
-        let layout = scenario.layout();
         let stores = scenario
             .config()
             .stores
@@ -44,7 +35,7 @@ impl Parish {
             let dearness = index as u64 % 4 + 2;
             for (good, markup) in [(Good::Wood, 3), (Good::Coal, dearness)] {
                 let price = u64::from(scenario.initial_price(good)) * markup;
-                opening.set(layout.column(quote(good)), store, price);
+                opening.set(retail(&scenario, RetailAccount::Quote, good), store, price);
             }
         }
         for household in (0..ratepayer).filter(|household| household % 4 > 0) {
@@ -56,10 +47,7 @@ impl Parish {
 
     fn after_work(&self) -> Result<State> {
         let mut simulation = resume_state(&self.scenario, &self.opening)?;
-        for phase in BEFORE_RELIEF {
-            simulation.phase(phase, Trace::Record)?;
-        }
-        simulation.phase(Phase::WorkPayment, Trace::Record)?;
+        run_until(&mut simulation, Phase::ProvisionPurchase, Trace::Record)?;
         simulation.download()
     }
 
@@ -81,7 +69,7 @@ impl Parish {
         let price = |good: Good| match state.get(Field::BreadShop, household) {
             0 => u64::from(self.scenario.initial_price(good)),
             shop => state.get(
-                self.scenario.layout().column(quote(good)),
+                retail(&self.scenario, RetailAccount::Quote, good),
                 shop as usize - 1,
             ),
         };
@@ -92,19 +80,6 @@ impl Parish {
             + (days * frost * state.get(Field::LivingMembers, household)).saturating_sub(heat)
                 * fuel
     }
-}
-
-fn quote(good: Good) -> LayoutColumn {
-    LayoutColumn::Retail {
-        account: RetailAccount::Quote,
-        good,
-    }
-}
-
-fn total(state: &State, field: Field) -> u64 {
-    (0..state.actors.len())
-        .map(|actor| state.get(field, actor))
-        .sum()
 }
 
 #[test]
@@ -155,13 +130,7 @@ fn scenarios_without_a_poor_law_raise_no_rate_on_gpu() -> Result<()> {
 #[test]
 fn every_town_sells_its_exported_goods_abroad_and_still_makes_them() -> Result<()> {
     for people in [1_000, 5_000, 10_000, 20_000, 50_000] {
-        let scenario = Scenario::for_people(
-            people,
-            CohortSizes::default(),
-            Economy::Industrial,
-            7,
-            Experiment::Baseline,
-        )?;
+        let scenario = industrial_town(people, 7)?;
         let state = scenario.initial()?;
         for good in Good::ALL
             .into_iter()
@@ -183,21 +152,14 @@ fn every_town_sells_its_exported_goods_abroad_and_still_makes_them() -> Result<(
 
 #[test]
 fn foreign_buyers_pay_the_road_price_while_no_track_runs_on_gpu() -> Result<()> {
-    let scenario = Scenario::for_people(
-        20_000,
-        CohortSizes::default(),
-        Economy::Industrial,
-        7,
-        Experiment::Baseline,
-    )?;
+    let scenario = industrial_town(20_000, 7)?;
     let opening = scenario.initial()?;
     let exporters = (scenario.population_rows()..opening.actors.len())
         .filter(|&firm| opening.get(Field::ForeignOrders, firm) > 0)
         .collect::<Vec<_>>();
     assert!(!exporters.is_empty());
-    let mut simulation = Simulation::new(scenario, support::device(64)?)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let mut simulation = simulate(&scenario)?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(total(&state, Field::RailOperating), 0);
     for firm in exporters {
         assert_eq!(

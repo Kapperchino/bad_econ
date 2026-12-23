@@ -67,17 +67,9 @@ fn sum(held: f32, added: f32, faults: &mut Faults) -> f32 {
 }
 
 #[cube]
-fn rounded_down(difference: f32, faults: &mut Faults) -> f32 {
-    let rounded = f32::floor(difference);
-    in_range(f32::abs(rounded), faults);
-    rounded
-}
-
-#[cube]
-fn rounded_up(difference: f32, faults: &mut Faults) -> f32 {
-    let rounded = f32::ceil(difference);
-    in_range(f32::abs(rounded), faults);
-    rounded
+fn signed_in_range(difference: f32, faults: &mut Faults) -> f32 {
+    in_range(f32::abs(difference), faults);
+    difference
 }
 
 #[system(over = Image)]
@@ -229,10 +221,12 @@ pub(super) fn compare(
     let upper = requirement.upper();
     let living = comparing.living;
     let scale = comparing.scale;
-    comparison.set_surplus_low(rounded_down(living - upper, &mut faults));
-    comparison.set_surplus_high(rounded_up(living - lower, &mut faults));
+    comparison.set_surplus_low(signed_in_range(f32::floor(living - upper), &mut faults));
+    comparison.set_surplus_high(signed_in_range(f32::ceil(living - lower), &mut faults));
     if lower > 0.0 {
-        comparison.set_rate_low(rounded_down(living * scale / upper - scale, &mut faults));
-        comparison.set_rate_high(rounded_up(living * scale / lower - scale, &mut faults));
+        let low = f32::floor(living * scale / upper - scale);
+        let high = f32::ceil(living * scale / lower - scale);
+        comparison.set_rate_low(signed_in_range(low, &mut faults));
+        comparison.set_rate_high(signed_in_range(high, &mut faults));
     }
 }

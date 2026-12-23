@@ -563,9 +563,9 @@ The workspace is split into layers. Each crate depends only on crates listed abo
 | `bad_econ_compute` | The GPU device, kernel launching, parallel building blocks and audited snapshots. |
 | `bad_econ_core` | The simulation engine: tables, systems, schedules, pipelines, neighbour search and audited days. See [Write your own simulation](#write-your-own-simulation). |
 | `bad_econ_analytics` | A separate input-output solver behind the `analyze` command. |
-| `bad_econ_world` | The economy's `World`, which every subsystem shares: one engine world that holds all GPU state, with the scenario, clock and settings beside it. Also the economy's tables and the transport contract. |
+| `bad_econ_world` | The economy's `World`, which every subsystem shares: one engine world that holds all GPU state, with the scenario, clock and settings beside it. Also the economy's tables and the rail network. |
 | `bad_econ_cartage` | Road transport: tariffs, cart crews and carter dispatch. |
-| `bad_econ_freight` | Rail transport: networks, routes, crews and capacity booking. |
+| `bad_econ_freight` | Rail transport: routes, crews and capacity booking. |
 | `bad_econ_routing` | Combines road and rail and picks the best route for each delivery. |
 | `bad_econ_agents` | What households and firms do on their own: food, heating, production and property. Also the public sector: taxes, relief and medical officers. |
 | `bad_econ_markets` | How they meet: assignment, orders, pricing, settlement, jobs, shopping and moving. |

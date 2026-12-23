@@ -40,7 +40,7 @@ bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5.17"
 cubecl = { version = "=0.12.0-pre.4", default-features = false, features = ["std", "wgpu", "tile"] }
-cubek = { version = "=0.4.0-pre.4", default-features = false, features = ["std", "stdlib", "reduce", "matmul", "random"] }
+cubek = { version = "=0.4.0-pre.4", default-features = false, features = ["std", "stdlib", "matmul", "random"] }
 dark-light = "3"
 enumflags2 = { version = "0.7.12", features = ["std"] }
 mimalloc = "0.1.52"
@@ -97,7 +97,6 @@ bad_econ_core = { workspace = true, features = ["testing"] }
 bad_econ_domain = { workspace = true, features = ["testing"] }
 bad_econ_finance.workspace = true
 bad_econ_research.workspace = true
-bad_econ_routing.workspace = true
 bad_econ_world.workspace = true
 sha2.workspace = true
 

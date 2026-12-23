@@ -6,7 +6,7 @@ use bad_econ_core::{
     tally::{Post, Sums, Tally},
 };
 use bad_econ_world::{
-    business::batch_payroll,
+    business::{batch_payroll, operating},
     host::Control,
     service::unfunded_freight,
     stock::{each_good, stock_with_transit},
@@ -38,9 +38,7 @@ fn grinds_own_grain(config: &EconomyConfig, mill: &ActorView, household: &ActorV
     household.miller().extract(LOW_WORD) > 0
         && food::HomeKitchen::available(config, household)
         && household.living_members().extract(LOW_WORD) > 0
-        && mill
-            .code::<EnterpriseState>()
-            .is(EnterpriseState::Operating)
+        && operating(mill)
 }
 
 #[cube]

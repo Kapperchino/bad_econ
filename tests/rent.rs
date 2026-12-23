@@ -1,9 +1,7 @@
-use super::fixtures::ScenarioFixture;
+use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::testing as support;
-use bad_econ_domain::ActorKind;
 use bad_econ_domain::{enterprise::HouseholdProduction, *};
-use bad_econ_simulation::{Simulation, Trace};
+use bad_econ_simulation::Trace;
 
 #[test]
 fn daily_rent_conserves_cash_and_replays_arrears_on_gpu() -> Result<()> {
@@ -37,16 +35,8 @@ fn daily_rent_conserves_cash_and_replays_arrears_on_gpu() -> Result<()> {
         initial.set(Field::Landlord, household, landlord as u64 + 1);
         initial.set(Field::HousingAvailable, household, 1);
     }
-    let checkpoint = Checkpoint::new(&scenario, &initial)?;
-    let mut simulation = Simulation::from_checkpoint(checkpoint, support::device(64)?)?;
-    for phase in [
-        Phase::Opening,
-        Phase::Observation,
-        Phase::Proposal,
-        Phase::Commitment,
-    ] {
-        simulation.phase(phase, Trace::Record)?;
-    }
+    let mut simulation = resume_state(&scenario, &initial)?;
+    run_until(&mut simulation, Phase::WorkPayment, Trace::Record)?;
     let before = simulation.download()?;
     assert_eq!(before.get(Field::RentTreasury, 1), 0);
     simulation.phase(Phase::WorkPayment, Trace::Record)?;
@@ -82,29 +72,21 @@ fn daily_rent_conserves_cash_and_replays_arrears_on_gpu() -> Result<()> {
             }
         }
     }
-    for phase in [Phase::PhysicalClose, Phase::AccountsDecisions, Phase::Audit] {
-        simulation.phase(phase, Trace::Record)?;
-    }
+    run_until(&mut simulation, Phase::Opening, Trace::Record)?;
     assert_eq!(simulation.snapshot.rent_collected, 270);
     assert_eq!(simulation.snapshot.rent_arrears, 90);
     assert_eq!(simulation.snapshot.cash, initial.initial_cash);
     let state = simulation.download()?;
-    assert_eq!(
-        simulation.snapshot,
-        ObservationSnapshot::from_state(&scenario, &state)?
-    );
+    assert_audited(&simulation, &state)?;
     let request = InspectionRequest::new(Identity(2), &scenario)?;
     assert_eq!(
         simulation.inspect(request.clone())?,
         Inspection::from_state(&scenario, &state, &request)?
     );
     let encoded = serde_json::to_string(&simulation.checkpoint()?)?;
-    let mut resumed =
-        Simulation::from_checkpoint(serde_json::from_str(&encoded)?, support::device(64)?)?;
+    let mut resumed = resume(serde_json::from_str(&encoded)?)?;
     for day in 2..=4 {
-        simulation.advance()?;
-        resumed.advance()?;
-        assert_eq!(simulation.download()?, resumed.download()?);
+        assert_same_day(&mut simulation, &mut resumed)?;
         assert_eq!(simulation.snapshot, resumed.snapshot);
         assert_eq!(
             simulation.snapshot.rent_collected + simulation.snapshot.rent_arrears,

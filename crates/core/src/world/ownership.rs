@@ -773,12 +773,18 @@ fn a_program_drives_its_own_day_with_growth_and_a_fault_on_gpu() -> Result<()> {
     Ok(())
 }
 
-struct Dice {
+pub(super) struct Dice {
     state: u64,
 }
 
 impl Dice {
-    fn below(&mut self, sides: usize) -> usize {
+    pub fn seeded(seed: u64) -> Self {
+        Self {
+            state: 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(seed),
+        }
+    }
+
+    pub fn below(&mut self, sides: usize) -> usize {
         self.state ^= self.state << 13;
         self.state ^= self.state >> 7;
         self.state ^= self.state << 17;
@@ -969,9 +975,7 @@ fn random_growth_writes_saves_and_rewinds_match_a_host_model_on_gpu() -> Result<
     ]
     .into_iter()
     .try_for_each(|(device, seed)| {
-        let mut dice = Dice {
-            state: 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(seed),
-        };
+        let mut dice = Dice::seeded(seed);
         let mut trial = Trial::new(&device)?;
         (0..80).try_for_each(|step| {
             trial.step(&mut dice)?;

@@ -1,20 +1,18 @@
 use super::{
     Reduction, ScanHierarchy, ScanMode,
-    crew::{self, Chunk, RowPass, RowSorter, hand_over, one_crew},
+    crew::{Chunk, DIGIT_BITS, RowPass, RowSorter, hand_over, one_crew},
     level_scan, reduce, scan_prefix,
 };
-use crate::storage::strip::Strip;
 use crate::{
     Device,
     gpu::tensor::word_slice,
-    storage::tiles::Words,
+    storage::{strip::Strip, tiles::Words},
     system,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
-const DIGIT_BITS: u32 = 4;
 const MAX_BINS: usize = 1 << DIGIT_BITS;
 const CREW_ITEMS: usize = 1 << 13;
 const CREW_LISTINGS: usize = 1 << 14;
@@ -198,28 +196,21 @@ impl KeyGroups {
     }
 
     pub fn crew_passes(key_bits: u32) -> u32 {
-        key_bits.div_ceil(crew::DIGIT_BITS)
-    }
-
-    fn crew_order(&self, key_bits: u32) -> GroupedOrder {
-        GroupedOrder {
-            items: self.items as u32,
-            region: (Self::crew_passes(key_bits) + LISTED) % 2,
-        }
-    }
-
-    pub fn order(&self, key_bits: u32) -> GroupedOrder {
-        match self.route(key_bits) {
-            SortRoute::Crew => self.crew_order(key_bits),
-            SortRoute::Groups => GroupedOrder {
-                items: self.items as u32,
-                region: (Self::group_passes(key_bits) - 1) % 2,
-            },
-        }
+        key_bits.div_ceil(DIGIT_BITS)
     }
 
     fn group_passes(key_bits: u32) -> u32 {
-        key_bits.div_ceil(DIGIT_BITS).max(1)
+        Self::crew_passes(key_bits).max(1)
+    }
+
+    pub fn order(&self, key_bits: u32) -> GroupedOrder {
+        GroupedOrder {
+            items: self.items as u32,
+            region: match self.route(key_bits) {
+                SortRoute::Crew => (Self::crew_passes(key_bits) + LISTED) % 2,
+                SortRoute::Groups => (Self::group_passes(key_bits) - 1) % 2,
+            },
+        }
     }
 
     pub fn sort(&self, device: &Device, key_bits: u32) -> GroupedOrder {
@@ -227,10 +218,10 @@ impl KeyGroups {
             SortRoute::Crew => self.sort_by_crew(device, key_bits),
             SortRoute::Groups => self.sort_by_groups(device, key_bits),
         }
+        self.order(key_bits)
     }
 
-    fn sort_by_crew(&self, device: &Device, key_bits: u32) -> GroupedOrder {
-        let passes = Self::crew_passes(key_bits);
+    fn sort_by_crew(&self, device: &Device, key_bits: u32) {
         dispatch(
             device,
             sort_by_crew,
@@ -238,13 +229,12 @@ impl KeyGroups {
             CrewSortInputLaunch {
                 buffer: self.buffer.buffer_arg(),
                 items: self.items as u32,
-                passes,
+                passes: Self::crew_passes(key_bits),
             },
         );
-        self.crew_order(key_bits)
     }
 
-    fn sort_by_groups(&self, device: &Device, key_bits: u32) -> GroupedOrder {
+    fn sort_by_groups(&self, device: &Device, key_bits: u32) {
         let passes = Self::group_passes(key_bits);
         let mode = ScanMode::new(device);
         let tiling = || Tiling::items(self.groups * device.workgroup() as usize);
@@ -274,7 +264,6 @@ impl KeyGroups {
             );
             dispatch(device, scatter_digits, tiling(), input());
         });
-        self.order(key_bits)
     }
 }
 
@@ -346,7 +335,7 @@ pub fn sort_in_crew<K: CrewKeys>(
                 source: regions.order((pass + LISTED) % 2),
                 target: regions.order(pass % 2),
                 count: prefix.total,
-                shift: pass * crew::DIGIT_BITS,
+                shift: pass * DIGIT_BITS,
             },
             members,
         );
@@ -379,18 +368,11 @@ struct RadixItem {
 
 #[cube]
 impl RadixItem {
-    fn load(
-        words: &Words,
-        regions: &GroupRegions,
-        slot: u32,
-        shift: u32,
-        origin: u32,
-        #[comptime] source: OrderSource,
-        #[comptime] bins: u32,
-    ) -> RadixItem {
+    fn load(input: &RadixInput, regions: &GroupRegions, slot: u32) -> RadixItem {
+        let words = &input.buffer;
         let mut item = slot;
         let mut stored = 0u32;
-        match comptime!(source) {
+        match comptime!(input.source) {
             OrderSource::Keys => {
                 if slot < regions.items {
                     stored = words.get(regions.key(slot));
@@ -398,7 +380,7 @@ impl RadixItem {
             }
             OrderSource::Sorted => {
                 if slot < words.get(regions.total()) {
-                    item = words.get(regions.order(origin) + slot);
+                    item = words.get(regions.order(input.origin) + slot);
                     stored = words.get(regions.key(item));
                 }
             }
@@ -406,7 +388,7 @@ impl RadixItem {
         RadixItem {
             slot,
             item,
-            digit: ((stored - 1) >> shift) & comptime!(bins - 1),
+            digit: ((stored - 1) >> input.shift) & comptime!(input.bins - 1),
             present: stored != 0,
         }
     }
@@ -415,17 +397,9 @@ impl RadixItem {
 #[system(threads)]
 fn rank_digits(input: Config<RadixInput>, members: Members) {
     let input = input.value;
-    let mut words = input.buffer;
     let regions = GroupRegions::new(input.items);
-    let entry = RadixItem::load(
-        &words,
-        &regions,
-        members.item,
-        input.shift,
-        input.origin,
-        comptime!(input.source),
-        comptime!(input.bins),
-    );
+    let entry = RadixItem::load(&input, &regions, members.item);
+    let mut words = input.buffer;
     let occupied = match comptime!(input.source) {
         OrderSource::Keys => reduce::<u32>(
             u32::cast_from(entry.present),
@@ -467,17 +441,9 @@ fn rank_digits(input: Config<RadixInput>, members: Members) {
 #[system(threads)]
 fn scatter_digits(input: Config<RadixInput>, members: Members) {
     let input = input.value;
-    let mut words = input.buffer;
     let regions = GroupRegions::new(input.items);
-    let entry = RadixItem::load(
-        &words,
-        &regions,
-        members.item,
-        input.shift,
-        input.origin,
-        comptime!(input.source),
-        comptime!(input.bins),
-    );
+    let entry = RadixItem::load(&input, &regions, members.item);
+    let mut words = input.buffer;
     if entry.present {
         let index = entry.digit * input.groups + members.group;
         let preceding = words.get(regions.counts() + max(index, 1) - 1);

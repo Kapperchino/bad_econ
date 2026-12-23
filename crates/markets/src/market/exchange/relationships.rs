@@ -1,33 +1,13 @@
 use super::*;
 use bad_econ_core::{
     system::Group,
-    table::{Reads, Ref, Unique},
+    table::{Ref, Unique},
 };
 use bad_econ_domain::commerce::{PORTFOLIO_SLOTS, RELATIONSHIPS_PER_GOOD};
 use bad_econ_world::{
     commerce::portfolios::contact_of,
-    tables::{Contact, ContactView, Contacts, contact},
+    tables::{Contact, ContactView, Contacts},
 };
-
-pub trait ReadsContacts:
-    Reads<contact::key>
-    + Reads<contact::last_trade>
-    + Reads<contact::peer>
-    + Reads<contact::volume>
-    + Reads<contact::weight>
-    + 'static
-{
-}
-
-impl<A> ReadsContacts for A where
-    A: Reads<contact::key>
-        + Reads<contact::last_trade>
-        + Reads<contact::peer>
-        + Reads<contact::volume>
-        + Reads<contact::weight>
-        + 'static
-{
-}
 
 #[derive(Clone, Copy)]
 pub enum Connection {
@@ -51,23 +31,6 @@ pub struct Trade {
     pub peer: u32,
     pub quantity: Ticks,
     pub value: Ticks,
-}
-
-#[cube]
-impl Trade {
-    pub fn remember(
-        &self,
-        config: &EconomyConfig,
-        tables: &MarketTables,
-        contacts: &Contacts,
-        parameters: &EconomyParameters,
-        #[comptime] connection: Connection,
-        group: &Group,
-    ) -> bool {
-        let key = Connection::code(parameters.traded_good(), connection);
-        let mut book = AddressBook::open(config, contacts, self.buyer, parameters.day, group);
-        book.record(config, tables, contacts, self, key)
-    }
 }
 
 #[derive(CubeType)]
@@ -99,7 +62,7 @@ impl Entry {
         self.weight = next.weight;
     }
 
-    fn of<A: ReadsContacts>(contact: &ContactView<A>) -> Entry {
+    fn of(contact: &ContactView) -> Entry {
         Entry {
             key: contact.key(),
             peer: contact.peer(),
@@ -171,18 +134,13 @@ fn saturating_sum(left: Ticks, right: Ticks) -> Ticks {
 #[cube]
 fn decayed(amount: Ticks, age: u32) -> Ticks {
     let days = comptime!(CommercialNetworks::RELATIONSHIP_DAYS);
-    ratio_fixed(
-        amount,
-        days - age,
-        comptime!(CommercialNetworks::RELATIONSHIP_DAYS),
-    )
-    .value
+    ratio_fixed(amount, days - age, days).value
 }
 
 #[cube]
-pub(super) fn knows_supplier<A: ReadsContacts>(
+pub(super) fn knows_supplier(
     config: &EconomyConfig,
-    contacts: &Contacts<A>,
+    contacts: &Contacts,
     buyer: u32,
     seller: u32,
     parameters: &EconomyParameters,
@@ -192,7 +150,7 @@ pub(super) fn knows_supplier<A: ReadsContacts>(
     for slot in 0..comptime!(PORTFOLIO_SLOTS as u32) {
         let at = contact_of(config, buyer, slot);
         if contacts.at(at).key() == good {
-            let contact = Entry::of::<A>(&contacts.at(at));
+            let contact = Entry::of(&contacts.at(at));
             known =
                 known || (contact.peer == seller && contact.current(config, buyer, parameters.day));
         }
@@ -235,7 +193,7 @@ impl Weakest {
 }
 
 #[derive(CubeType)]
-pub(crate) struct AddressBook {
+pub struct AddressBook {
     buyer: u32,
     day: u32,
     first: Entry,

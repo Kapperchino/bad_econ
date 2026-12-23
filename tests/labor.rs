@@ -1,6 +1,5 @@
-use super::fixtures::{Households, ScenarioFixture, resume_state};
+use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::testing as support;
 use bad_econ_domain::{
     labor::{Dispute, EmployerTactic, LaborRelations, UnionStanding},
     *,
@@ -14,13 +13,6 @@ const WORKS: usize = HOUSEHOLDS;
 const OWNER: usize = HOUSEHOLDS - 1;
 const WAGE: u64 = 100;
 const SHIFT: u64 = 400;
-const MORNING: [Phase; 2] = [Phase::Opening, Phase::Observation];
-const HIRING: [Phase; 4] = [
-    Phase::Opening,
-    Phase::Observation,
-    Phase::Proposal,
-    Phase::Commitment,
-];
 
 struct Works {
     scenario: Scenario,
@@ -39,25 +31,13 @@ impl Works {
             .fixed_prices()
             .config();
         let position = Position { x: 0, y: 0 };
+        let technique = Technique::new(400, 0, 1)?;
         config.economy = Economy::Industrial;
         config.household_production = enterprise::HouseholdProduction::industrial();
-        config.land_access = Some(enterprise::LandAccess {
-            total_plots: 0,
-            allocations: Vec::new(),
-        });
+        config.land_access = farmland(0, []);
         config.coverage = 30;
         config.labor = Some(labor);
-        config.resources = ResourceMap::Explicit {
-            regions: vec![ResourceRegion::new(
-                Good::Wood,
-                position,
-                Position {
-                    x: config.map_size,
-                    y: config.map_size,
-                },
-                config.map_size,
-            )?],
-        };
+        config.resources = deposits_everywhere(&config, [Good::Wood])?;
         config.population = Some(Population {
             households: Households {
                 position,
@@ -74,7 +54,7 @@ impl Works {
                     cash: [100_000_000, 0, 0][firm],
                     inventories: Good::food([0; 3]),
                     capacity: [HANDS as u32, 1, 1][firm],
-                    technique: Technique::new(400, 0, 1).expect("wood technique"),
+                    technique,
                     wage: 100,
                     price: 1000,
                 })
@@ -83,8 +63,7 @@ impl Works {
         let scenario = Scenario::new(config)?;
         let mut opening = scenario.initial()?;
         (0..HANDS).for_each(|hand| {
-            opening.set(Field::Job, hand, WORKS as u64 + 1);
-            opening.set(Field::JobDaysRemaining, hand, 10);
+            employ(&mut opening, hand, WORKS, 10);
         });
         opening.set(Field::Demand, WORKS, 1_000);
         opening.set(Field::Plan, WORKS, HANDS as u64);
@@ -125,16 +104,14 @@ impl Works {
         resume_state(&self.scenario, &self.opening)
     }
 
-    fn after(&self, phases: &[Phase]) -> Result<State> {
+    fn before(&self, phase: Phase) -> Result<State> {
         let mut simulation = self.run()?;
-        phases
-            .iter()
-            .try_for_each(|&phase| simulation.phase(phase, Trace::Record).map(drop))?;
+        run_until(&mut simulation, phase, Trace::Record)?;
         simulation.download()
     }
 
     fn morning(&self) -> Result<State> {
-        self.after(&MORNING)
+        self.before(Phase::Proposal)
     }
 }
 
@@ -152,12 +129,6 @@ fn count(state: &State, standing: UnionStanding) -> Result<usize> {
 fn at_work(state: &State, rows: std::ops::Range<usize>) -> Vec<usize> {
     rows.filter(|&row| state.assigned(Field::Employer, row).row() == Some(WORKS))
         .collect()
-}
-
-fn total(state: &State, field: Field) -> u64 {
-    (0..state.actors.len())
-        .map(|row| state.get(field, row))
-        .sum()
 }
 
 fn bitter(hostile: u32, ruthless: u32) -> LaborRelations {
@@ -207,7 +178,7 @@ fn a_tolerant_owner_shuts_the_gates_and_hungry_strikers_give_in_on_gpu() -> Resu
             works.opening.get(Field::Cash, WORKS) + cash - 2 * bread,
         );
     }
-    let state = works.after(&HIRING)?;
+    let state = works.before(Phase::WorkPayment)?;
     assert_eq!(state.code::<Dispute>(WORKS)?, Dispute::Strike);
     assert_eq!(
         state.code::<EmployerTactic>(WORKS)?,
@@ -216,9 +187,7 @@ fn a_tolerant_owner_shuts_the_gates_and_hungry_strikers_give_in_on_gpu() -> Resu
     assert_eq!(count(&state, UnionStanding::Striking)?, HANDS);
     assert!(at_work(&state, 0..HOUSEHOLDS).is_empty());
 
-    let mut simulation = works.run()?;
-    simulation.advance()?;
-    works.opening = simulation.download()?;
+    works.opening = next_day(&mut works.run()?)?;
     for hand in 0..HANDS {
         let cash = works.opening.get(Field::Cash, hand);
         works.opening.set(Field::Cash, hand, 0);
@@ -229,12 +198,10 @@ fn a_tolerant_owner_shuts_the_gates_and_hungry_strikers_give_in_on_gpu() -> Resu
         );
     }
     let mut simulation = works.run()?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(count(&state, UnionStanding::Unorganized)?, HOUSEHOLDS);
     assert_eq!(at_work(&state, 0..HANDS).len(), HANDS);
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(state.code::<Dispute>(WORKS)?, Dispute::Defeat);
     Ok(())
 }
@@ -252,13 +219,7 @@ fn the_parish_feeds_the_unemployed_but_not_strikers_on_gpu() -> Result<()> {
         works.opening.set(Field::Cash, household, 900);
         works.opening.set(Field::Cash, WORKS, till + cash - 900);
     }
-    let state = works.after(&[
-        Phase::Opening,
-        Phase::Observation,
-        Phase::Proposal,
-        Phase::Commitment,
-        Phase::WorkPayment,
-    ])?;
+    let state = works.before(Phase::ProvisionPurchase)?;
     assert_eq!(count(&state, UnionStanding::Striking)?, HANDS);
     for hand in 0..HANDS {
         assert_eq!(state.get(Field::PoorRelief, hand), 0);
@@ -275,8 +236,7 @@ fn strikebreakers_cross_the_picket_line_by_the_day_and_union_members_do_not_on_g
         .organized(0..HANDS + 1)
         .aggrieved();
     let mut simulation = works.run()?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(
         state.code::<EmployerTactic>(WORKS)?,
         EmployerTactic::Strikebreak
@@ -308,20 +268,15 @@ fn strikebreakers_let_a_hostile_owner_hold_out_longer_before_signing_on_gpu() ->
         let state = (0..30).try_fold(works.opening.clone(), |state, _| {
             match state.code::<Dispute>(WORKS)? {
                 Dispute::Agreement => Ok(state),
-                _ => {
-                    simulation.advance()?;
-                    simulation.download()
-                }
+                _ => next_day(&mut simulation),
             }
         })?;
         assert_eq!(state.code::<Dispute>(WORKS)?, Dispute::Agreement);
         assert_eq!(state.get(Field::AgreedWage, WORKS), WAGE + WAGE / 10);
         assert_eq!(at_work(&state, 0..HANDS).len(), HANDS);
         assert_eq!(count(&state, UnionStanding::Striking)?, 0);
-        simulation.advance()?;
-        simulation.advance()?;
         assert_eq!(
-            simulation.download()?.get(Field::Wage, WORKS),
+            run_days(&mut simulation, 2)?.get(Field::Wage, WORKS),
             WAGE + WAGE / 10
         );
         Ok(state.day)
@@ -340,8 +295,7 @@ fn informers_get_members_dismissed_and_blacklisted_on_gpu() -> Result<()> {
     })?
     .organized(0..HANDS);
     let mut simulation = works.run()?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(count(&state, UnionStanding::Blacklisted)?, HANDS);
     assert_eq!(
         at_work(&state, 0..HOUSEHOLDS),
@@ -351,8 +305,7 @@ fn informers_get_members_dismissed_and_blacklisted_on_gpu() -> Result<()> {
         assert_eq!(state.get(Field::Job, hand), 0);
     }
     assert_eq!(simulation.snapshot.economy.labor.blacklisted, HANDS as u64);
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(count(&state, UnionStanding::Blacklisted)?, 0);
     assert_eq!(at_work(&state, 0..HOUSEHOLDS).len(), HANDS);
     Ok(())
@@ -383,8 +336,7 @@ fn union_protection_defends_wages_only_where_a_union_exists_on_gpu() -> Result<(
             .under(Legislation::default().enact(Statute::UnionProtection, protection)?)?
             .organized(0..members);
         let mut simulation = works.run()?;
-        simulation.advance()?;
-        let state = simulation.download()?;
+        let state = next_day(&mut simulation)?;
         assert_eq!(state.code::<Dispute>(WORKS)?, Dispute::Peace);
         Ok(state.get(Field::Wage, WORKS))
     };
@@ -414,10 +366,7 @@ fn a_ruthless_owner_kills_only_when_likely_to_get_away_with_it_on_gpu() -> Resul
     let mut simulation = works.run()?;
     let state = (0..20).try_fold(works.opening.clone(), |state, _| {
         match total(&state, Field::MarkedWorkers) {
-            0 => {
-                simulation.advance()?;
-                simulation.download()
-            }
+            0 => next_day(&mut simulation),
             _ => Ok(state),
         }
     })?;
@@ -469,8 +418,7 @@ fn a_murder_that_is_solved_hangs_the_owner_and_compensates_the_bereaved_on_gpu()
     );
     assert_eq!(state.get(Field::Intimidation, WORKS), 0);
     let mut simulation = works.run()?;
-    simulation.advance()?;
-    let night = simulation.download()?;
+    let night = next_day(&mut simulation)?;
     assert_eq!(night.get(Field::LivingMembers, OWNER), 0);
     assert_eq!(
         simulation.snapshot.population.deaths[demography::DeathCause::Violence],
@@ -531,8 +479,7 @@ fn an_owner_who_closes_the_works_pockets_the_strike_fund_on_gpu() -> Result<()> 
         .set_code(CLOSING, enterprise::EnterpriseState::Dormant);
     works.opening.set(Field::IdleDays, CLOSING, 89);
     let mut simulation = works.run()?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let state = next_day(&mut simulation)?;
     assert_eq!(
         state.code::<enterprise::EnterpriseState>(CLOSING)?,
         enterprise::EnterpriseState::Closed
@@ -562,15 +509,7 @@ fn labor_wars_balance_the_books_and_replay_from_a_checkpoint_on_gpu() -> Result<
         .enact(Statute::UnionProtection, 300)?
         .enact(Statute::WorkdayLimit, 480)?
         .enact(Statute::ChildLabor, 10)?;
-    let mut config = Scenario::for_people(
-        4_000,
-        CohortSizes::default(),
-        Economy::Industrial,
-        7,
-        Experiment::Baseline,
-    )?
-    .config()
-    .clone();
+    let mut config = industrial_town(4_000, 7)?.config().clone();
     config.labor = Some(LaborRelations {
         organizing: PerMille::WHOLE,
         militancy: PerMille::literal(200),
@@ -581,7 +520,7 @@ fn labor_wars_balance_the_books_and_replay_from_a_checkpoint_on_gpu() -> Result<
     });
     config.legislation = reform;
     let scenario = Scenario::new(config)?;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let mut simulation = simulate(&scenario)?;
     let opening = simulation.snapshot.cash;
     let mut strikes = 0;
     for _ in 0..40 {
@@ -589,20 +528,13 @@ fn labor_wars_balance_the_books_and_replay_from_a_checkpoint_on_gpu() -> Result<
         strikes += simulation.snapshot.economy.labor.disputes[Dispute::Strike];
     }
     let state = simulation.download()?;
-    assert_eq!(
-        simulation.snapshot,
-        ObservationSnapshot::from_state(&scenario, &state)?
-    );
+    assert_audited(&simulation, &state)?;
     assert_eq!(simulation.snapshot.cash, opening);
     assert!(strikes > 0);
     assert!(total(&state, Field::MedicalOfficers) > 0);
     assert!(simulation.snapshot.population.deaths[demography::DeathCause::Violence] > 0);
-    let mut resumed = Simulation::from_checkpoint(simulation.checkpoint()?, support::device(64)?)?;
-    for _ in 0..3 {
-        simulation.advance()?;
-        resumed.advance()?;
-    }
-    assert_eq!(simulation.download()?, resumed.download()?);
+    let mut resumed = replica(&mut simulation)?;
+    assert_eq!(run_days(&mut simulation, 3)?, run_days(&mut resumed, 3)?);
     Ok(())
 }
 

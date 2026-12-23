@@ -37,8 +37,7 @@ impl Mirror {
             Some(_) => layout.strips().fold(
                 Self::empty(layout.clone(), stride, rows),
                 |mut mirror, (span, key)| {
-                    let start = span.word(stride, 0, [0, key as usize]);
-                    let stored = &words[start..start + rows * span.words as usize];
+                    let stored = &words[span.strip(stride, rows, key)];
                     mirror
                         .strip_mut(span.column, key)
                         .copy_from_slice(&span.unpacked(stored));
@@ -56,8 +55,7 @@ impl Mirror {
                 .fold(
                     vec![0; layout.row_words() * self.stride],
                     |mut words, (span, key)| {
-                        let start = span.word(self.stride, 0, [0, key as usize]);
-                        let stored = start..start + self.rows * span.words as usize;
+                        let stored = span.strip(self.stride, self.rows, key);
                         words[stored].copy_from_slice(&span.packed(self.strip(span.column, key)));
                         words
                     },
@@ -76,8 +74,7 @@ impl Mirror {
 
     fn cells(&self, column: ColumnId, key: u32) -> Range<usize> {
         let span = self.layout.span(column);
-        let start = span.word(self.stride, 0, [0, key as usize]);
-        start..start + self.rows * span.words as usize
+        span.strip(self.stride, self.rows, key)
     }
 
     pub fn strip(&self, column: ColumnId, key: u32) -> &[u32] {

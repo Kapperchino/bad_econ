@@ -1,9 +1,8 @@
-use crate::transport::{Delivery, Mode, Route, TransportMode, travel_days};
+use crate::transport::{Delivery, Mode, NetworkActivity, Route, travel_days};
 use crate::world::World;
 
 use crate::*;
 use anyhow::Result;
-use bad_econ_compute::Device;
 use bad_econ_compute::storage::codes::{Code, code_word};
 use bad_econ_core::{
     system,
@@ -11,12 +10,12 @@ use bad_econ_core::{
     table::{Link, Ref, Unique},
 };
 use bad_econ_domain::enterprise::EnterpriseState;
-use bad_econ_domain::railway::{MAINTENANCE_TRACK_UNITS, RailCapacityField};
+use bad_econ_domain::railway::RailCapacityField;
 use bad_econ_world::{
     tables::{Actor, ActorRow, Actors, Profile, Profiles},
     transport::rail::{
         Carrier, CarrierRow, Carriers, RailQuote, RailQuoteRow, RailRoutes, RailTerms, Station,
-        Stations, Stop, StopRow, Stops, Terminal, TerminalRow, TrackRights, Tracks,
+        Stations, Stop, StopRow, Stops, Terminal, TerminalRow, TrackRights,
     },
 };
 
@@ -25,23 +24,23 @@ pub mod freight;
 pub const UNREACHABLE: u32 = u32::MAX / 4;
 
 pub mod layout;
-pub mod network;
+mod memory;
 pub mod operations;
 pub mod rail_network;
-mod railways;
 pub mod regional;
 pub mod routing;
 
 use layout::*;
-use operations::{close, dormant_demand, fuel_burned, infrastructure, railway, record_use};
+use operations::{
+    close_railways, fuel_burned, operate_railways, railway, record_dormant_demand, record_use,
+};
 use rail_network::{RailMap, RouteTree, StopsAt, Survey};
 use regional::RegionalCapacity;
 
-pub use bad_econ_world::transport::RouteAvailability;
 pub use bad_econ_world::transport::rail::{Network, RailRegion, RouteCacheState};
-pub use network::{build, updated};
-pub use operations::demand;
-pub use railways::Railways;
+pub use freight::consign;
+pub use memory::memory_words;
+pub use operations::{crews, demand};
 pub use routing::{FreightRequest, FreightRoute};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -52,41 +51,6 @@ pub enum RailStage {
     Routes,
     Quotes,
     Close,
-}
-
-#[cube]
-fn operator(actors: &Actors, carrier: &CarrierRow) -> ActorRow {
-    actors.claim(Unique::<Actor>::assume(carrier.firm()))
-}
-
-#[system(over = Carrier)]
-fn operate_railways(
-    carrier: CarrierRow,
-    tracks: Tracks,
-    config: EconomyConfig,
-    profiles: Profiles<Reading>,
-    actors: Actors,
-    clock: Clock,
-) {
-    infrastructure(
-        &config,
-        &profiles,
-        &mut operator(&actors, &carrier),
-        &actors,
-        &tracks,
-        carrier.id().row(),
-        clock.day() % comptime!(MAINTENANCE_TRACK_UNITS),
-    );
-}
-
-#[system(over = RailRegion)]
-fn record_dormant_demand(region: RowId, terms: RailTerms, actors: Actors) {
-    let capacity = RegionalCapacity::new(&terms, region.row);
-    dormant_demand(
-        &mut actors.claim(Unique::<Actor>::assume(capacity.holder())),
-        &capacity,
-        &terms,
-    );
 }
 
 #[system(over = Terminal)]
@@ -202,16 +166,6 @@ fn complete_rail_quotes(mut carrier: CarrierRow) {
     carrier.set_quotes(Code::<RouteCacheState>::of(RouteCacheState::Clean));
 }
 
-#[system(over = Carrier)]
-fn close_railways(carrier: CarrierRow, tracks: Tracks, actors: Actors) {
-    close(
-        &mut operator(&actors, &carrier),
-        &actors,
-        &tracks,
-        carrier.id().row(),
-    );
-}
-
 enum Track {
     Unfounded,
     Planned,
@@ -230,7 +184,7 @@ impl Track {
 
 pub fn run(world: &World, stage: RailStage) {
     let day = world.play();
-    match (Track::of(world.config().transport.rail.as_ref()), stage) {
+    match (Track::of(world.config().railway.as_ref()), stage) {
         (Track::Unfounded, _)
         | (Track::Planned, RailStage::Access | RailStage::Routes | RailStage::Quotes) => &day,
         (_, RailStage::Infrastructure) => day.run(operate_railways),
@@ -250,4 +204,22 @@ pub fn refresh_quotes(world: &World) {
     [RailStage::Access, RailStage::Routes, RailStage::Quotes]
         .into_iter()
         .for_each(|stage| run(world, stage));
+}
+
+pub fn open_trade(world: &mut World) -> Result<NetworkActivity> {
+    let railway = world.config().railway.as_ref();
+    let carriers = railway.map(|_| world.read::<Carrier>()).transpose()?;
+    let activity = match carriers {
+        Some(carriers) if (0..carriers.cells.rows).any(|row| carriers.operating(row) != 0) => {
+            NetworkActivity::Active
+        }
+        _ => NetworkActivity::Dormant,
+    };
+    world.announce_routes(activity);
+    Ok(activity)
+}
+
+pub fn close_trade(world: &mut World) {
+    run(world, RailStage::DormantDemand);
+    world.announce_routes(NetworkActivity::Active);
 }

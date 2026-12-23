@@ -113,13 +113,6 @@ impl ScatterGroups {
         3 * items.max(1) + 3 * tiles * TILE as usize + tiles + (Self::buckets(keys) + 1) * tiles
     }
 
-    pub fn new(device: &Device, items: usize, keys: usize) -> Self {
-        Self::over(
-            device.empty(Self::words(items, keys)),
-            ScatterSize { items, keys },
-        )
-    }
-
     pub fn strip(device: &Device, sizes: impl IntoIterator<Item = ScatterSize>) -> Vec<Self> {
         let sizes = sizes.into_iter().collect::<Vec<_>>();
         let strip = Strip::new(
@@ -129,26 +122,18 @@ impl ScatterGroups {
         sizes
             .into_iter()
             .zip(strip.parts())
-            .map(|(size, buffer)| Self::over(buffer, size))
+            .map(|(size, buffer)| Self {
+                buffer,
+                items: size.items.max(1),
+                keys: size.keys.max(1),
+            })
             .collect()
-    }
-
-    fn over(buffer: CubeTensor, size: ScatterSize) -> Self {
-        Self {
-            buffer,
-            items: size.items.max(1),
-            keys: size.keys.max(1),
-        }
     }
 
     pub fn none(device: &Device, keys: usize) -> CubeTensor {
         let sums = device.empty(2 * keys.max(1));
         device.clear(&sums);
         sums
-    }
-
-    pub fn sums(&self, device: &Device) -> CubeTensor {
-        Self::summed(device, std::slice::from_ref(self)).part(0)
     }
 
     pub fn summed(device: &Device, groups: &[Self]) -> Strip {

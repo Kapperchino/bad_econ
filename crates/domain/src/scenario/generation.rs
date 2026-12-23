@@ -89,7 +89,7 @@ impl IndustrialPopulation {
             .filter(|good| good.exported_per_mille() > 0)
             .filter_map(|good| export_house(&config, good))
             .collect::<BTreeSet<_>>();
-        (config.stores, config.distributors) = (0..config.firms)
+        let (stores, distributors) = (0..config.firms)
             .map(|firm| (firm, generated_good(&config, firm as usize)))
             .filter(|&(firm, good)| match good {
                 Good::Bread => firm % 3 == 0 || firm % 6 == 1,
@@ -101,26 +101,39 @@ impl IndustrialPopulation {
                 Good::Construction | Good::Housing | Good::Railway => false,
                 _ => ordinary_dealer(firm) || export_houses.contains(&firm),
             })
-            .map(|(firm, good)| (firm, good, generated_model(firm, good)))
-            .map(|(firm, good, model)| (firm, good, model, merchant_shift(&config, model)))
-            .map(|(firm, good, model, shift)| enterprise::MerchantSite {
-                firm: generated_firm_identity(&config, firm as usize),
-                good,
-                handling_minutes: shift.labor_minutes,
-                units_per_shift: shift.output_ticks,
-                reserve_days: match good {
-                    Good::Grain => crate::calendar::DAYS_PER_YEAR,
-                    _ if firm % 3 == 0 => 3,
-                    _ => config.coverage,
+            .partition::<Vec<_>, _>(|&(firm, good)| good == Good::Bread && firm % 3 == 0);
+        let merchants = |sites: Vec<(u32, Good)>, model| {
+            let shift = config.shifts.merchant(
+                model,
+                Technique {
+                    labor_minutes: 5,
+                    input_ticks: crate::inputs::InputTicks::NONE,
+                    crew: Technique::SINGLE,
+                    output_ticks: 24,
                 },
-                margin_per_mille: PerMille::literal(enterprise::MerchantSite::starting_margin(
-                    model, good,
-                )),
-            })
-            .partition(|site| {
-                site.good == Good::Bread
-                    && (site.firm.0 - u64::from(households) - 1).is_multiple_of(3)
-            });
+            );
+            sites
+                .into_iter()
+                .map(|(firm, good)| enterprise::MerchantSite {
+                    firm: generated_firm_identity(&config, firm as usize),
+                    good,
+                    handling_minutes: shift.labor_minutes,
+                    units_per_shift: shift.output_ticks,
+                    reserve_days: match good {
+                        Good::Grain => crate::calendar::DAYS_PER_YEAR,
+                        _ if firm % 3 == 0 => 3,
+                        _ => config.coverage,
+                    },
+                    margin_per_mille: PerMille::literal(enterprise::MerchantSite::starting_margin(
+                        model, good,
+                    )),
+                })
+                .collect::<Vec<_>>()
+        };
+        let stores = merchants(stores, enterprise::EnterpriseModel::Store);
+        let distributors = merchants(distributors, enterprise::EnterpriseModel::Distributor);
+        config.stores = stores;
+        config.distributors = distributors;
         let labs = (0..config.firms.min(households))
             .map(|firm| {
                 (
@@ -191,25 +204,6 @@ fn export_house(config: &ScenarioConfig, good: Good) -> Option<u32> {
         true => None,
         false => firms.last().copied(),
     }
-}
-
-fn generated_model(firm: u32, good: Good) -> enterprise::EnterpriseModel {
-    match good == Good::Bread && firm.is_multiple_of(3) {
-        true => enterprise::EnterpriseModel::Store,
-        false => enterprise::EnterpriseModel::Distributor,
-    }
-}
-
-fn merchant_shift(config: &ScenarioConfig, model: enterprise::EnterpriseModel) -> Technique {
-    config.shifts.merchant(
-        model,
-        Technique {
-            labor_minutes: 5,
-            input_ticks: crate::inputs::InputTicks::NONE,
-            crew: Technique::SINGLE,
-            output_ticks: 24,
-        },
-    )
 }
 
 pub(crate) fn generated_firm_identity(config: &ScenarioConfig, firm: usize) -> Identity {

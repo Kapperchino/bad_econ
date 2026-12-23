@@ -152,17 +152,15 @@ impl Feedback {
 
     fn tick(&mut self, delta: Duration) {
         self.notice = match self.notice {
-            Notice::Showing { cue, elapsed } => match (cue, elapsed + delta) {
-                (Cue::Error, elapsed) => Notice::Showing {
+            Notice::Showing { cue, elapsed }
+                if cue == Cue::Error || elapsed + delta < Duration::from_secs(3) =>
+            {
+                Notice::Showing {
                     cue,
-                    elapsed: elapsed.min(Duration::from_secs(3)),
-                },
-                (_, elapsed) if elapsed < Duration::from_secs(3) => {
-                    Notice::Showing { cue, elapsed }
+                    elapsed: elapsed + delta,
                 }
-                _ => Notice::Quiet,
-            },
-            Notice::Quiet => Notice::Quiet,
+            }
+            _ => Notice::Quiet,
         };
     }
 
@@ -262,9 +260,7 @@ fn animate(
             .unwrap_or(status),
     };
     labels.iter_mut().for_each(|mut label| {
-        if label.0 != text {
-            label.0.clone_from(&text);
-        }
+        label.set_if_neq(Text::new(&text));
     });
     let flash = feedback.flash();
     let color = theme

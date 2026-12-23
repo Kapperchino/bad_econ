@@ -6,7 +6,7 @@ use bad_econ_core::{
     tally::Totals,
 };
 use bad_econ_domain::{CohortSizes, Economy, Experiment, RentPolicy, Scenario, State};
-use bad_econ_economy::phases::actors::{collect_firm_rent, collect_household_rent};
+use bad_econ_economy::phases::{collect_firm_rent, collect_household_rent};
 
 const PEOPLE: u32 = 4000;
 const WARM_DAYS: usize = 3;

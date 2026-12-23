@@ -1,9 +1,12 @@
-use crate::table::snake;
+use crate::{
+    syntax::{attribute, every_attribute, marked},
+    table::snake,
+};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    Attribute, Expr, Field, GenericArgument, Ident, LitInt, Path, PathArguments, Result, Token,
-    Type, TypePath, Visibility,
+    Expr, Field, GenericArgument, Ident, LitInt, Path, PathArguments, Result, Token, Type,
+    TypePath, Visibility,
     parse::{Parse, ParseStream},
     parse_quote,
     spanned::Spanned,
@@ -138,14 +141,6 @@ pub fn link_target(ty: &Type) -> Option<&Type> {
         .find_map(|name| argument(ty, name))
 }
 
-fn attribute<T: syn::parse::Parse>(attributes: &[Attribute], name: &str) -> Result<Option<T>> {
-    attributes
-        .iter()
-        .find(|attribute| attribute.path().is_ident(name))
-        .map(|attribute| attribute.parse_args::<T>())
-        .transpose()
-}
-
 impl ColumnField {
     pub fn parse(field: &Field) -> Result<Self> {
         let name = field
@@ -164,12 +159,7 @@ impl ColumnField {
             )),
             None => Ok((Keys::Single, value_type(&field.ty))),
         }?;
-        let policies = field
-            .attrs
-            .iter()
-            .filter(|attribute| attribute.path().is_ident("policy"))
-            .map(|attribute| attribute.parse_args::<Type>())
-            .collect::<Result<Vec<_>>>()?;
+        let policies = every_attribute(&field.attrs, "policy")?;
         let underflow = attribute::<Type>(&field.attrs, "underflow")?
             .unwrap_or_else(|| parse_quote!(::bad_econ_core::fault::ArithmeticUnderflow));
         let removal = attribute::<Expr>(&field.attrs, "removed")?;
@@ -187,22 +177,11 @@ impl ColumnField {
             Err(syn::Error::new(field.ty.span(), reason))
         })?;
         let arithmetic = Arithmetic::of(&value);
-        let opening = match field
-            .attrs
-            .iter()
-            .any(|attribute| attribute.path().is_ident("opening"))
-        {
+        let opening = match marked(&field.attrs, "opening") {
             true => Opening::Supplied,
             false => Opening::Derived,
         };
-        let identity = match (
-            field
-                .attrs
-                .iter()
-                .any(|attribute| attribute.path().is_ident("identity")),
-            &arithmetic,
-            &keys,
-        ) {
+        let identity = match (marked(&field.attrs, "identity"), &arithmetic, &keys) {
             (false, ..) => Ok(Identity::None),
             (true, Arithmetic::Checked, Keys::Single) => Ok(Identity::Assigned),
             (true, ..) => Err(syn::Error::new(
@@ -211,18 +190,9 @@ impl ColumnField {
             )),
         }?;
         let sight = attribute::<Expr>(&field.attrs, "sight")?;
-        let runs = field
-            .attrs
-            .iter()
-            .filter(|attribute| attribute.path().is_ident("run"))
-            .map(|attribute| attribute.parse_args::<RunMark>())
-            .collect::<Result<Vec<_>>>()?;
+        let runs = every_attribute(&field.attrs, "run")?;
         let part = attribute::<Ident>(&field.attrs, "part")?;
-        let wide = field
-            .attrs
-            .iter()
-            .any(|attribute| attribute.path().is_ident("wide"));
-        let width = match (wide, &arithmetic, identity) {
+        let width = match (marked(&field.attrs, "wide"), &arithmetic, identity) {
             (false, Arithmetic::Checked | Arithmetic::Wide, Identity::None) => Width::Narrow,
             _ => Width::Whole,
         };

@@ -1,31 +1,15 @@
+use crate::syntax::setting;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
-    ItemFn, Path, Result, Token,
-    parse::{Parse, ParseStream},
+    ItemFn, Path, Result,
+    parse::{ParseStream, Parser},
     parse2,
 };
 
-struct Filtered {
-    table: Path,
-}
-
-impl Parse for Filtered {
-    fn parse(input: ParseStream) -> Result<Self> {
-        let name = input.parse::<syn::Ident>()?;
-        match name == "over" {
-            true => Ok(()),
-            false => Err(syn::Error::new(name.span(), "expected over = Table")),
-        }?;
-        input.parse::<Token![=]>()?;
-        Ok(Self {
-            table: input.parse()?,
-        })
-    }
-}
-
 pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
-    let Filtered { table } = parse2(arguments)?;
+    let over = |input: ParseStream| setting::<Path>(input, "over");
+    let table = over.parse2(arguments)?;
     let item: ItemFn = parse2(item)?;
     let attributes = &item.attrs;
     let visibility = &item.vis;

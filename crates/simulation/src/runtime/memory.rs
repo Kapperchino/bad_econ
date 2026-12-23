@@ -3,8 +3,7 @@ use bad_econ_domain::{DemographicRecords, Scenario, commerce, enterprise, financ
 use bad_econ_economy::configuration::Configuration;
 use bad_econ_economy::ledger::ledger_ticks;
 use bad_econ_economy::towns::TownIndex;
-use bad_econ_economy::transport::TransportRuntime;
-use bad_econ_routing::Modes;
+use bad_econ_routing::railway;
 use bad_econ_world::tables::Broker;
 
 pub(crate) const STATE_COPIES: u64 = 2;
@@ -60,7 +59,7 @@ impl<'a> MemoryEstimate<'a> {
             + finance
             + research
             + self.market_bytes()
-            + Modes::memory_words(self.scenario, actors) * WORD_BYTES
+            + railway::memory_words(self.scenario, actors) * WORD_BYTES
             + CONTROL_BYTES
             + RUNTIME_RESERVE_BYTES
     }

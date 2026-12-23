@@ -1,6 +1,7 @@
 use super::{
-    Dashboard, DashboardPage, Speed, Watch, atlas,
+    Dashboard, DashboardPage, Speed, atlas,
     cabinet::{self, Register},
+    changed,
     companies::{self, Direction, Ranking},
     feedback,
     model::{Chart, Menu, Period, SeriesSelection},
@@ -41,8 +42,16 @@ impl Plugin for UiPlugin {
                     style_markers,
                     style_workspace,
                     scroll,
-                    reset_report_scroll,
-                    reset_inspector_scroll,
+                    rewind::<Report>
+                        .run_if(changed(|dashboard| (dashboard.menu(), dashboard.page))),
+                    rewind::<InspectorDetails>.run_if(changed(|dashboard| {
+                        dashboard
+                            .data
+                            .lock()
+                            .inspection
+                            .as_ref()
+                            .map(|inspection| inspection.actor.identity)
+                    })),
                 )
                     .after(super::controls),
             );
@@ -149,7 +158,7 @@ pub(super) enum Label {
 }
 
 #[derive(Component)]
-pub(super) struct Report;
+struct Report;
 #[derive(Component)]
 struct InspectorDetails;
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,11 +174,13 @@ pub(super) struct Crosshair;
 pub(super) struct ChartTooltip;
 
 #[derive(Component)]
-enum WorkspaceSection {
+pub(super) enum WorkspaceSection {
     Report,
     Grid,
     Detail,
     Preview(Chart),
+    Companies,
+    Parliament,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -662,27 +673,26 @@ fn style_theme_switch(
     }
 }
 
-pub(super) fn report_panel() -> Node {
-    Node {
-        flex_grow: 1.0,
-        flex_basis: px(0),
-        min_width: px(0),
-        min_height: px(0),
-        padding: UiRect::all(px(12)),
-        overflow: Overflow::scroll_y(),
-        ..column(10.0)
-    }
+pub(super) fn workspace_panel(section: WorkspaceSection) -> impl Bundle {
+    (
+        section,
+        Node {
+            flex_grow: 1.0,
+            flex_basis: px(0),
+            min_width: px(0),
+            min_height: px(0),
+            padding: UiRect::all(px(12)),
+            overflow: Overflow::scroll_y(),
+            ..column(10.0)
+        },
+        ScrollPosition::default(),
+        RelativeCursorPosition::default(),
+    )
 }
 
 fn report(parent: &mut ChildSpawnerCommands) {
     parent
-        .spawn((
-            Report,
-            WorkspaceSection::Report,
-            report_panel(),
-            ScrollPosition::default(),
-            RelativeCursorPosition::default(),
-        ))
+        .spawn((Report, workspace_panel(WorkspaceSection::Report)))
         .with_children(|report| {
             cabinet::masthead(report, |title| {
                 title.spawn((Label::Title, heading("", 36.0, Tone::OnPrimary)));
@@ -796,7 +806,7 @@ fn metric_card(parent: &mut ChildSpawnerCommands, chart: Chart) {
                 title.spawn(heading(spec.label, 16.0, Tone::Text));
                 title.spawn(text("Open ›", 11.0, Tone::Accent));
             });
-            card.spawn(text(spec.unit, 11.0, Tone::Muted));
+            card.spawn(text(spec.unit.label(), 11.0, Tone::Muted));
             plot(
                 card,
                 Plot::Preview(chart),
@@ -831,13 +841,7 @@ fn metric_card(parent: &mut ChildSpawnerCommands, chart: Chart) {
 
 fn chart_detail(parent: &mut ChildSpawnerCommands) {
     parent
-        .spawn((
-            WorkspaceSection::Detail,
-            Node {
-                display: bevy::ui::Display::None,
-                ..column(12.0)
-            },
-        ))
+        .spawn((WorkspaceSection::Detail, column(12.0)))
         .with_children(|detail| {
             detail
                 .spawn(Node {
@@ -1033,14 +1037,13 @@ fn style_workspace(dashboard: Res<Dashboard>, mut nodes: Query<(&WorkspaceSectio
     if dashboard.is_changed() {
         for (section, node) in &mut nodes {
             let display = match (dashboard.page, section) {
-                (DashboardPage::Companies(_) | DashboardPage::Parliament, _) => {
-                    bevy::ui::Display::None
-                }
-                (_, WorkspaceSection::Report)
+                (DashboardPage::Companies(_), WorkspaceSection::Companies)
+                | (DashboardPage::Parliament, WorkspaceSection::Parliament)
+                | (DashboardPage::Metrics | DashboardPage::Chart, WorkspaceSection::Report)
                 | (DashboardPage::Chart, WorkspaceSection::Detail)
                 | (DashboardPage::Metrics, WorkspaceSection::Grid) => bevy::ui::Display::Flex,
                 (DashboardPage::Metrics, WorkspaceSection::Preview(chart))
-                    if chart.spec().menu == dashboard.menu() =>
+                    if chart.menu() == dashboard.menu() =>
                 {
                     bevy::ui::Display::Flex
                 }
@@ -1139,26 +1142,10 @@ fn scroll(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ReportPlace {
-    menu: Menu,
-    page: DashboardPage,
-}
-
-fn reset_report_scroll(
-    dashboard: Res<Dashboard>,
-    mut panels: Query<&mut ScrollPosition, With<Report>>,
-    mut previous: Local<Watch<Option<ReportPlace>>>,
-) {
-    let current = ReportPlace {
-        menu: dashboard.menu(),
-        page: dashboard.page,
-    };
-    if previous.changed(Some(current)) {
-        panels
-            .iter_mut()
-            .for_each(|mut position| position.0 = Vec2::ZERO);
-    }
+fn rewind<Panel: Component>(mut panels: Query<&mut ScrollPosition, With<Panel>>) {
+    panels
+        .iter_mut()
+        .for_each(|mut position| position.0 = Vec2::ZERO);
 }
 
 fn style_markers(
@@ -1181,22 +1168,4 @@ fn style_markers(
             border.set_if_neq(BorderColor::all(rim));
             background.set_if_neq(BackgroundColor(paper));
         });
-}
-
-fn reset_inspector_scroll(
-    dashboard: Res<Dashboard>,
-    mut panels: Query<&mut ScrollPosition, With<InspectorDetails>>,
-    mut previous: Local<Watch<Option<bad_econ_domain::Identity>>>,
-) {
-    let current = dashboard
-        .data
-        .lock()
-        .inspection
-        .as_ref()
-        .map(|inspection| inspection.actor.identity);
-    if previous.changed(current) {
-        panels
-            .iter_mut()
-            .for_each(|mut position| position.0 = Vec2::ZERO);
-    }
 }

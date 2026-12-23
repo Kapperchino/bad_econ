@@ -13,6 +13,14 @@ pub enum Version {
     Audited,
 }
 
+pub(super) fn assembled(pieces: impl IntoIterator<Item = Vec<u32>>) -> Vec<u32> {
+    let words = pieces.into_iter().reduce(|mut words, piece| {
+        words.extend(piece);
+        words
+    });
+    words.unwrap_or_default()
+}
+
 pub(super) struct Request<'a> {
     table: &'a TableStore,
     layout: TableLayout,
@@ -26,7 +34,7 @@ impl<'a> Request<'a> {
         pieces: impl Fn(Range<usize>) -> P,
     ) -> Self {
         let listed = |column| columns.contains(&column);
-        let runs = table.cells_of(listed).fold(Vec::new(), joined);
+        let runs = joined(table.cells_of(listed), 0);
         Self {
             pieces: runs.into_iter().flat_map(pieces).collect(),
             layout: table.layout.retain(listed).packed(),
@@ -35,15 +43,11 @@ impl<'a> Request<'a> {
     }
 
     fn mirror(&self, pieces: impl Iterator<Item = Vec<u32>>) -> Mirror {
-        let words = pieces.reduce(|mut words, piece| {
-            words.extend(piece);
-            words
-        });
         Mirror::unpacked(
             &self.layout,
             self.table.stride,
             self.table.rows,
-            words.unwrap_or_default(),
+            assembled(pieces),
         )
     }
 }

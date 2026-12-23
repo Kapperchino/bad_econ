@@ -12,6 +12,7 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{codes::word_codes, landlords::COMMUTE_LIMIT_MINUTES};
 use bad_econ_world::{
+    business::operating,
     host::Control,
     service::unfunded_freight,
     stock::{each_good, use_input},
@@ -79,17 +80,12 @@ struct LettingTerms {
     seed: u32,
 }
 
-pub fn let_homes(world: &World, seed: u32) -> Result<()> {
-    match world.rows::<Landlord>() {
-        0 => Ok(()),
-        _ => clear_homes(world, seed),
-    }
-}
-
-fn clear_homes(world: &World, seed: u32) -> Result<()> {
+pub fn let_homes(world: &World) -> Result<()> {
     let device = &world.device;
     let config = world.config();
-    let day = world.play().tune(LettingTerms { seed });
+    let day = world.play().tune(LettingTerms {
+        seed: world.scenario.config().seed as u32,
+    });
     day.run(keep_tenancies)
         .run(list_seekers)
         .run(list_vacancies);
@@ -275,9 +271,7 @@ fn list_vacancies(
         .inventory(each_good(good_word(Good::Housing)))
         .extract(LOW_WORD);
     let vacancy = supply - min(supply, kept.first(landlord_key(&config, firm.id().row())));
-    let operating = firm
-        .code::<EnterpriseState>()
-        .is(EnterpriseState::Operating);
+    let operating = operating(&firm);
     if vacancy > 0 && operating {
         let place = profiles.at(Ref::beside(firm.id())).location();
         vacancies.list(Supply {

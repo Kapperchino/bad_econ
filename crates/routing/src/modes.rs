@@ -1,129 +1,39 @@
-use anyhow::Result;
-use bad_econ_cartage::{Roads, rail_cost, road_cost};
-use bad_econ_domain::Scenario;
-use bad_econ_domain::enterprise::EnterpriseState;
+use bad_econ_cartage::{carting_crews, fed_crews, feed_demand, rail_cost, road_cost};
 use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
-use bad_econ_freight::Railways;
-use bad_econ_world::business::{ShiftBudget, Workday};
+use bad_econ_freight::transport::railway::{self, FreightRequest};
+use bad_econ_world::business::{ShiftBudget, Workday, operating};
 use bad_econ_world::tables::{ActorRow, ActorView, Actors};
-use bad_econ_world::transport::{
-    BookingPlan, Delivery, NetworkActivity, Networks, OperatorDemand, Route, Timetables,
-    TradeBooking, TransportMode, TransportRuntime, TransportStage, travel_days,
-};
-use bad_econ_world::world::World;
+use bad_econ_world::transport::{Delivery, Networks, Route, Timetables, travel_days};
 use bad_econ_world::*;
-use core::marker::PhantomData;
-
-pub type Modes = Both<Roads, Railways>;
-
-pub struct Both<A: TransportMode, B: TransportMode> {
-    modes: PhantomData<(A, B)>,
-}
-
-#[cube]
-impl<A: TransportMode, B: TransportMode> TransportMode for Both<A, B> {
-    fn networked(timetables: &Timetables) -> bool {
-        A::networked(timetables) || B::networked(timetables)
-    }
-
-    fn offer(config: &EconomyConfig, timetables: &Timetables, delivery: &Delivery) -> Route {
-        let mut best = Route::road(travel_days(delivery.trip, config.shipment_speed));
-        consider::<A>(config, timetables, delivery, &mut best);
-        consider::<B>(config, timetables, delivery, &mut best);
-        best
-    }
-
-    fn demand(
-        config: &EconomyConfig,
-        profiles: &Profiles<Reading>,
-        actors: &Actors,
-        networks: &Networks,
-        firm: &ActorView,
-        good: u32,
-    ) -> OperatorDemand {
-        let first = A::demand(config, profiles, actors, networks, firm, good);
-        let second = B::demand(config, profiles, actors, networks, firm, good);
-        first.and(&second)
-    }
-
-    fn crews(networks: &Networks, firm: &ActorView) -> u32 {
-        A::crews(networks, firm) + B::crews(networks, firm)
-    }
-
-    fn workload(firm: &ActorView) -> u32 {
-        A::workload(firm) + B::workload(firm)
-    }
-
-    fn revenue(firm: &ActorView, control: &mut [u32]) -> Ticks {
-        let first = A::revenue(firm, control);
-        let second = B::revenue(firm, control);
-        plus(first, second).record(control)
-    }
-}
-
-impl<A, B> TransportRuntime for Both<A, B>
-where
-    A: TransportMode + TransportRuntime,
-    B: TransportMode + TransportRuntime,
-{
-    fn run(world: &World, stage: TransportStage) {
-        A::run(world, stage);
-        B::run(world, stage);
-    }
-
-    fn open_trade(world: &mut World) -> Result<NetworkActivity> {
-        let first = A::open_trade(world)?;
-        Ok(first.either(B::open_trade(world)?))
-    }
-
-    fn close_trade(world: &mut World) {
-        A::close_trade(world);
-        B::close_trade(world);
-    }
-
-    fn haul(world: &World) -> Result<()> {
-        A::haul(world)?;
-        B::haul(world)
-    }
-
-    fn booking(scenario: &Scenario) -> BookingPlan {
-        A::booking(scenario).either(B::booking(scenario))
-    }
-
-    fn consign(world: &mut World, trade: &TradeBooking<'_>) -> Result<()> {
-        A::consign(world, trade)?;
-        B::consign(world, trade)
-    }
-
-    fn memory_words(scenario: &Scenario, actors: u64) -> u64 {
-        A::memory_words(scenario, actors) + B::memory_words(scenario, actors)
-    }
-}
-
-#[cube]
-fn consider<M: TransportMode>(
-    config: &EconomyConfig,
-    timetables: &Timetables,
-    delivery: &Delivery,
-    best: &mut Route,
-) {
-    if M::networked(timetables) {
-        let offer = M::offer(config, timetables, delivery);
-        let cheaper = (best.networked() && offer.fee < best.fee)
-            || (!best.networked()
-                && lt(
-                    rail_cost(config, delivery.good, offer.fee),
-                    road_cost(config, delivery.good, best.days),
-                ));
-        if offer.networked() && offer.days < best.days && cheaper {
-            best.replace(&offer);
-        }
-    }
-}
 
 #[cube]
 pub fn route(config: &EconomyConfig, timetables: &Timetables, delivery: &Delivery) -> Route {
-    Modes::offer(config, timetables, delivery)
+    let mut best = Route::road(travel_days(delivery.trip, config.shipment_speed));
+    #[comptime]
+    match timetables {
+        ComptimeOption::Some(timetable) => {
+            if timetable.serves() {
+                let rail = FreightRequest::delivery(config, timetable, delivery)
+                    .quoted(timetable)
+                    .route();
+                let cheaper = lt(
+                    rail_cost(config, delivery.good, rail.fee),
+                    road_cost(config, delivery.good, best.days),
+                );
+                if rail.networked() && rail.days < best.days && cheaper {
+                    best.replace(&rail);
+                }
+            }
+        }
+        ComptimeOption::None => (),
+    }
+    best
+}
+
+#[derive(CubeType, Clone, Copy)]
+pub struct OperatorDemand {
+    pub wanted: Ticks,
+    pub needed: Ticks,
 }
 
 #[cube]
@@ -135,17 +45,33 @@ pub fn operator_demand(
     firm: &ActorView,
     good: u32,
 ) -> OperatorDemand {
-    Modes::demand(config, profiles, actors, networks, firm, good)
+    let needed = feed_demand(config, profiles, firm, good);
+    let mut wanted = needed;
+    #[comptime]
+    match networks {
+        ComptimeOption::Some(tracks) => {
+            let materials = railway::demand(config, profiles, actors, tracks, firm, good);
+            wanted = plus(needed, materials).value;
+        }
+        ComptimeOption::None => (),
+    }
+    OperatorDemand { wanted, needed }
 }
 
 #[cube]
 pub fn operator_revenue(firm: &ActorView, control: &mut [u32]) -> Ticks {
-    Modes::revenue(firm, control)
+    plus(firm.cartage_income(), firm.rail_revenue()).record(control)
 }
 
 #[cube]
 pub fn operator_workload(firm: &ActorView) -> u32 {
-    Modes::workload(firm)
+    let minutes = plus(firm.cartage_minutes(), firm.unfilled()).value;
+    let shift = max(firm.labor_minutes().extract(LOW_WORD), 1);
+    minimum(
+        CheckedTicks::ceiling_ratio(minutes, 1, shift).value,
+        ticks(comptime!(MAXIMUM_CREW_CAPACITY), 0),
+    )
+    .extract(LOW_WORD)
 }
 
 #[cube]
@@ -158,7 +84,7 @@ pub fn offer_crew_jobs(
 ) {
     let view = firm.view();
     let crews = min(
-        Modes::crews(networks, &view),
+        min(carting_crews(&view), fed_crews(&view)) + railway::crews(networks, &view),
         comptime!(MAXIMUM_CREW_CAPACITY),
     );
     let limit = profiles.at(Ref::beside(firm.id())).capacity();
@@ -166,9 +92,7 @@ pub fn offer_crew_jobs(
     let requested = day.workers_for(ticks(crews, 0));
     let budget = ShiftBudget::of(config, &view, control);
     let funded = divide(budget.cash, max(budget.pay, 1));
-    let operating = view
-        .code::<EnterpriseState>()
-        .is(EnterpriseState::Operating);
+    let operating = operating(&view);
     let staffed = minimum(requested, ticks(day.roster(limit), 0));
     let jobs = minimum(funded, select(operating, staffed, zero()));
     let affordable = minimum(

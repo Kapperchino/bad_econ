@@ -302,48 +302,23 @@ impl RentalRegistry {
             .any(|actor| actor.kind == ActorKind::Firm(Good::Housing));
         match (state.actors.len() >= previous.len(), housing) {
             (true, false) => {
-                let additions = state
-                    .actors
-                    .iter_from(previous.len())
-                    .enumerate()
-                    .map(|(offset, actor)| {
-                        let index = previous.len() + offset;
-                        RentalTenant::new(index, &actor).assignment(scenario, &self.regions)
-                    })
-                    .collect::<Vec<_>>();
-                let mut counts = vec![0; self.accounts.len()];
-                for &account in additions.iter().flatten() {
-                    counts[account] += 1;
-                }
                 let mut assignments = Vec::with_capacity(state.actors.len());
                 assignments.extend_from_slice(&self.assignments);
-                let accounts = self
-                    .accounts
-                    .iter()
-                    .enumerate()
-                    .map(|(index, account)| {
-                        let mut tenants = Vec::with_capacity(account.tenants.len() + counts[index]);
-                        tenants.extend_from_slice(&account.tenants);
-                        RentalAccount {
-                            landlord: account.landlord,
-                            tenants,
-                        }
-                    })
-                    .collect();
                 let mut current = Self {
-                    accounts,
+                    accounts: self.accounts.clone(),
                     assignments,
                     locations: self.locations.clone(),
                     regions: self.regions.clone(),
                 };
-                for (offset, &assignment) in additions.iter().enumerate() {
+                for (index, actor) in (previous.len()..).zip(state.actors.iter_from(previous.len()))
+                {
+                    let assignment =
+                        RentalTenant::new(index, &actor).assignment(scenario, &self.regions);
                     if let Some(account) = assignment {
-                        current.accounts[account]
-                            .tenants
-                            .push(previous.len() + offset);
+                        current.accounts[account].tenants.push(index);
                     }
+                    current.assignments.push(assignment);
                 }
-                current.assignments.extend_from_slice(&additions);
                 let changes = match changes {
                     #[cfg(any(test, feature = "testing"))]
                     RentalChanges::Compared => previous.rental_changes(&state.actors),

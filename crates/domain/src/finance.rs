@@ -1,4 +1,4 @@
-use super::{Identity, StateValues};
+use super::{Identity, StateValues, arithmetic::accumulate};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, ops::Range};
@@ -335,13 +335,9 @@ impl FinanceStateView {
                 .with_context(|| format!("invalid financial loan state for {}", loan.identity.0))?;
                 principal_total += u128::from(principal);
                 risk_total += u128::from(risk);
-                view.principal = view
-                    .principal
-                    .checked_add(principal)
+                accumulate(&mut view.principal, principal)
                     .context("loan principal total overflow")?;
-                view.interest_due = view
-                    .interest_due
-                    .checked_add(interest)
+                accumulate(&mut view.interest_due, interest)
                     .context("loan interest total overflow")?;
                 view.active_loans += u64::from(status == Some(LoanStatus::Active));
                 view.overdue_loans += u64::from(status == Some(LoanStatus::Overdue));
@@ -351,15 +347,10 @@ impl FinanceStateView {
                 && equity >= bank.reserves)
                 .then_some(())
                 .with_context(|| format!("bank balance sheet failed for {}", bank.identity.0))?;
-            view.cash = view
-                .cash
-                .checked_add(reserve)
-                .context("bank reserve total overflow")?;
+            accumulate(&mut view.cash, reserve).context("bank reserve total overflow")?;
         }
         if config.support.is_some() {
-            view.cash = view
-                .cash
-                .checked_add(values.at(layout.treasury as usize))
+            accumulate(&mut view.cash, values.at(layout.treasury as usize))
                 .context("support treasury total overflow")?;
         }
         Ok(view)

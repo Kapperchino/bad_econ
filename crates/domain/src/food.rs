@@ -77,15 +77,12 @@ policy_document! {
     }
 }
 
-impl TryFrom<FoodDocument> for FoodPolicy {
-    type Error = anyhow::Error;
-
-    fn try_from(document: FoodDocument) -> Result<Self> {
-        let policy = document.policy();
-        (policy.medium_daily_salary > 0
-            && policy.medium_daily_salary < policy.rich_daily_salary
-            && (1..=10_000).contains(&policy.wheat_kg_per_hectare))
-        .then_some(policy)
+impl FoodPolicy {
+    fn checked(self) -> Result<Self> {
+        (self.medium_daily_salary > 0
+            && self.medium_daily_salary < self.rich_daily_salary
+            && (1..=10_000).contains(&self.wheat_kg_per_hectare))
+        .then_some(self)
         .context("food policy requires ordered salary thresholds and a positive crop yield")
     }
 }

@@ -31,7 +31,7 @@ impl HouseholdLiquidity {
                 }
             }
         };
-        crate::arithmetic::floor_ratio(reference, weight, 1000)
+        u64::try_from(u128::from(reference) * u128::from(weight) / 1000).context("ratio overflow")
     }
 }
 

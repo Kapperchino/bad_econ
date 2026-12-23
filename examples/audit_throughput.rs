@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use bad_econ::cli::{BenchmarkFile, Trials};
+use bad_econ::cli::{Trials, record_each};
 use bad_econ_compute::Device;
 use bad_econ_domain::{Experiment, ObservationSnapshot, Scenario};
 use bad_econ_simulation::Simulation;
@@ -41,11 +41,9 @@ struct ObservationReport<'a> {
 
 fn main() -> Result<()> {
     let args = Arguments::parse();
-    let mut reports = BenchmarkFile::new(&args.output);
-    for &households in &args.sizes {
-        reports.record(measure(households, &args)?)?;
-    }
-    Ok(())
+    record_each(&args.output, &args.sizes, |&households| {
+        measure(households, &args)
+    })
 }
 
 fn measure(households: u32, args: &Arguments) -> Result<serde_json::Value> {

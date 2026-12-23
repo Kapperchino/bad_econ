@@ -1,13 +1,14 @@
 use super::{Good, Scenario, Technique, industry::Recipe, inputs::InputTicks};
 
+enumerated! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handicraft {
     Timber,
     Toolmaking,
 }
+}
 
 impl Handicraft {
-    pub const ALL: [Self; 2] = [Self::Timber, Self::Toolmaking];
     pub const DAYS_APART: u32 = 7;
     const MINUTES: u64 = 300;
     const TIMBER_PER_MILLE: u64 = 200;

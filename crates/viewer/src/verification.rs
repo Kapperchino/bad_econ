@@ -72,7 +72,10 @@ enum VerificationState {
     Start,
     AwaitReset,
     AwaitDay,
-    Countdown(Countdown),
+    Countdown {
+        frames: u32,
+        capture: Capture,
+    },
     AwaitCapture,
     InspectHousehold,
     AwaitInspection,
@@ -135,9 +138,17 @@ impl Capture {
     fn take(self, commands: &mut Commands) -> VerificationState {
         let mut screenshot = commands.spawn(Screenshot::primary_window());
         match self {
-            Self::StepFeedback => screenshot.observe(capture_step_feedback),
-            Self::Companies => screenshot.observe(capture_companies),
-            Self::Parliament => screenshot.observe(capture_parliament),
+            Self::StepFeedback => screenshot.observe(capture_then(
+                "step-feedback",
+                VerificationState::InspectHousehold,
+            )),
+            Self::Companies => {
+                screenshot.observe(capture_then("companies", VerificationState::LeaveCompanies))
+            }
+            Self::Parliament => screenshot.observe(capture_then(
+                "parliament",
+                VerificationState::LeaveParliament,
+            )),
             Self::Chart => screenshot.observe(capture_verified_frame),
             Self::Compact => screenshot.observe(capture_compact_frame),
             Self::Light => screenshot.observe(capture_light_frame),
@@ -146,27 +157,13 @@ impl Capture {
     }
 
     fn after(self, frames: u32) -> VerificationState {
-        VerificationState::Countdown(Countdown {
+        VerificationState::Countdown {
             frames,
             capture: self,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Countdown {
-    frames: u32,
-    capture: Capture,
-}
-
-impl Countdown {
-    fn tick(self, commands: &mut Commands) -> VerificationState {
-        match self.frames {
-            0 => self.capture.take(commands),
-            frames => self.capture.after(frames - 1),
         }
     }
 }
+
 #[derive(Clone, Copy, Debug)]
 struct RetainedPresentation {
     plot: Entity,
@@ -210,8 +207,14 @@ struct VerificationPresentation<'w, 's> {
     theme: Res<'w, Theme>,
     appearance: Res<'w, AppearanceSettings>,
     atlas: Res<'w, atlas::Layer>,
+    appearances: MessageWriter<'w, WindowThemeChanged>,
 }
 impl VerificationPresentation<'_, '_> {
+    fn change_system_theme(&mut self, theme: WindowTheme) {
+        let (window, _) = self.windows.single().expect("primary window");
+        self.appearances.write(WindowThemeChanged { window, theme });
+    }
+
     fn window(&mut self) -> Mut<'_, Window> {
         self.windows.single_mut().expect("primary window").1
     }
@@ -326,7 +329,7 @@ impl VerificationPresentation<'_, '_> {
     }
     fn grid_plots(&self, menu: model::Menu) -> impl Iterator<Item = &Children> {
         self.plots.iter().filter_map(move |(plot, node, children)| {
-            (matches!(plot, ui::Plot::Preview(chart) if chart.spec().menu == menu)
+            (matches!(plot, ui::Plot::Preview(chart) if chart.menu() == menu)
                 && node.size().min_element() > 0.0)
                 .then_some(children)
         })
@@ -374,12 +377,6 @@ impl VerificationPresentation<'_, '_> {
     }
 }
 
-#[derive(SystemParam)]
-struct VerificationMessages<'w> {
-    exit: MessageWriter<'w, AppExit>,
-    appearances: MessageWriter<'w, WindowThemeChanged>,
-}
-
 fn verify(
     mut verification: ResMut<Verification>,
     dashboard: Res<Dashboard>,
@@ -387,7 +384,7 @@ fn verify(
     feedback: Res<feedback::Feedback>,
     mut presentation: VerificationPresentation,
     mut commands: Commands,
-    mut messages: VerificationMessages,
+    mut exit: MessageWriter<AppExit>,
 ) {
     let display = dashboard.data.lock();
     let idle = matches!(verification.click, VerificationClick::Idle);
@@ -406,22 +403,19 @@ fn verify(
             display.status.label(),
             display.error.as_deref().unwrap_or("")
         );
-        messages.exit.write(AppExit::error());
+        exit.write(AppExit::error());
         verification.state = VerificationState::Complete;
     } else {
         verification.state = match verification.state {
             VerificationState::Start => {
-                let (window, settings) = presentation.windows.single().expect("primary window");
+                let (_, settings) = presentation.windows.single().expect("primary window");
                 assert_eq!(presentation.appearance.selection, Appearance::System);
                 assert_eq!(
                     *presentation.theme,
                     settings.window_theme.map(Theme::from).unwrap_or_default(),
                     "startup appearance should follow the primary window"
                 );
-                messages.appearances.write(WindowThemeChanged {
-                    window,
-                    theme: WindowTheme::Dark,
-                });
+                presentation.change_system_theme(WindowTheme::Dark);
                 verification.press(UiAction::Reset, VerificationState::AwaitReset)
             }
             VerificationState::AwaitReset if feedback.current() == Some(Cue::Reset) => {
@@ -431,7 +425,8 @@ fn verify(
                 assert_eq!(display.snapshot.day, 1);
                 Capture::StepFeedback.after(6)
             }
-            VerificationState::Countdown(countdown) => countdown.tick(&mut commands),
+            VerificationState::Countdown { frames: 0, capture } => capture.take(&mut commands),
+            VerificationState::Countdown { frames, capture } => capture.after(frames - 1),
             VerificationState::InspectHousehold => verification.press(
                 UiAction::Inspect(ActorSelection::Household),
                 VerificationState::AwaitInspection,
@@ -678,7 +673,7 @@ fn verify(
             }
             VerificationState::AwaitMenu(chart)
                 if dashboard.page == DashboardPage::Metrics
-                    && dashboard.menu() == chart.spec().menu
+                    && dashboard.menu() == chart.menu()
                     && presentation.grid_ready(dashboard.menu())
                     && idle =>
             {
@@ -742,10 +737,7 @@ fn verify(
                     && idle =>
             {
                 assert_eq!(*presentation.theme, Theme::Dark);
-                messages.appearances.write(WindowThemeChanged {
-                    window: presentation.windows.single().expect("primary window").0,
-                    theme: WindowTheme::Light,
-                });
+                presentation.change_system_theme(WindowTheme::Light);
                 VerificationState::AwaitSystemSetting
             }
             VerificationState::AwaitSystemSetting
@@ -782,66 +774,48 @@ fn verify_clicks(
     mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
     mut input: MessageWriter<PointerInput>,
 ) {
+    let target = match verification.click {
+        VerificationClick::Slide(statute, fraction) => clauses
+            .iter()
+            .find(|(clause, node, _)| clause.0 == statute && node.size().x > 0.0)
+            .map(|(_, node, transform)| {
+                transform.translation + Vec2::new((fraction - 0.5) * node.size().x, 0.0)
+            }),
+        VerificationClick::Move(action) | VerificationClick::Hover(action) => buttons
+            .iter()
+            .find(|(candidate, node, _, tab)| {
+                let target = match action {
+                    UiAction::Chart(_) => *tab == (dashboard.page == DashboardPage::Chart),
+                    _ => true,
+                };
+                target && **candidate == action && node.size().min_element() > 0.0
+            })
+            .map(|(_, _, transform, _)| transform.translation),
+        _ => None,
+    };
+    let reached = target
+        .zip(windows.single_mut().ok())
+        .map(|(point, (window, mut properties))| {
+            let position = point / properties.scale_factor();
+            assert!(
+                Rect::from_corners(Vec2::ZERO, properties.size()).contains(position),
+                "{:?} lies outside the window at {position:?}",
+                verification.click
+            );
+            input.write(pointer_input(
+                window,
+                position,
+                PointerAction::Move { delta: Vec2::ZERO },
+            ));
+            match verification.click {
+                VerificationClick::Hover(_) => {
+                    properties.set_physical_cursor_position(Some(point.as_dvec2()));
+                    VerificationClick::Idle
+                }
+                _ => VerificationClick::Press { window, position },
+            }
+        });
     verification.click = match verification.click {
-        VerificationClick::Slide(statute, fraction) => windows
-            .single()
-            .ok()
-            .and_then(|(window, properties)| {
-                clauses
-                    .iter()
-                    .find(|(clause, node, _)| clause.0 == statute && node.size().x > 0.0)
-                    .map(|(_, node, transform)| {
-                        let offset = Vec2::new((fraction - 0.5) * node.size().x, 0.0);
-                        let position = (transform.translation + offset) / properties.scale_factor();
-                        assert!(
-                            Rect::from_corners(Vec2::ZERO, properties.size()).contains(position),
-                            "{statute:?} lies outside the window at {position:?}"
-                        );
-                        input.write(pointer_input(
-                            window,
-                            position,
-                            PointerAction::Move { delta: Vec2::ZERO },
-                        ));
-                        VerificationClick::Press { window, position }
-                    })
-            })
-            .unwrap_or(verification.click),
-        VerificationClick::Move(action) | VerificationClick::Hover(action) => windows
-            .single_mut()
-            .ok()
-            .and_then(|(window, mut properties)| {
-                buttons
-                    .iter()
-                    .find(|(candidate, node, _, tab)| {
-                        let target = match action {
-                            UiAction::Chart(_) => *tab == (dashboard.page == DashboardPage::Chart),
-                            _ => true,
-                        };
-                        target && **candidate == action && node.size().min_element() > 0.0
-                    })
-                    .map(|(_, _, transform, _)| {
-                        let position = transform.translation / properties.scale_factor();
-                        assert!(
-                            Rect::from_corners(Vec2::ZERO, properties.size()).contains(position),
-                            "{action:?} lies outside the window at {position:?}"
-                        );
-                        input.write(pointer_input(
-                            window,
-                            position,
-                            PointerAction::Move { delta: Vec2::ZERO },
-                        ));
-                        match verification.click {
-                            VerificationClick::Hover(_) => {
-                                properties.set_physical_cursor_position(Some(
-                                    transform.translation.as_dvec2(),
-                                ));
-                                VerificationClick::Idle
-                            }
-                            _ => VerificationClick::Press { window, position },
-                        }
-                    })
-            })
-            .unwrap_or(verification.click),
         VerificationClick::Press { window, position } => {
             input.write(pointer_input(
                 window,
@@ -858,7 +832,7 @@ fn verify_clicks(
             ));
             VerificationClick::Idle
         }
-        VerificationClick::Idle => VerificationClick::Idle,
+        click => reached.unwrap_or(click),
     };
 }
 
@@ -895,19 +869,14 @@ impl Verification {
     }
 }
 
-fn capture_step_feedback(captured: On<ScreenshotCaptured>, mut verification: ResMut<Verification>) {
-    verification.capture(&captured.image, "step-feedback");
-    verification.state = VerificationState::InspectHousehold;
-}
-
-fn capture_companies(captured: On<ScreenshotCaptured>, mut verification: ResMut<Verification>) {
-    verification.capture(&captured.image, "companies");
-    verification.state = VerificationState::LeaveCompanies;
-}
-
-fn capture_parliament(captured: On<ScreenshotCaptured>, mut verification: ResMut<Verification>) {
-    verification.capture(&captured.image, "parliament");
-    verification.state = VerificationState::LeaveParliament;
+fn capture_then(
+    label: &'static str,
+    next: VerificationState,
+) -> impl Fn(On<ScreenshotCaptured>, ResMut<Verification>) {
+    move |captured, mut verification| {
+        verification.capture(&captured.image, label);
+        verification.state = next;
+    }
 }
 
 fn capture_verified_frame(
@@ -918,15 +887,13 @@ fn capture_verified_frame(
     let chart = dashboard.chart;
     verification.capture(&captured.image, &chart.file_label());
     let next = chart.next();
-    let menu = next.spec().menu;
+    let menu = next.menu();
     let (action, state) = match chart {
         Chart::Research => (
             UiAction::Period(Period::Month),
             VerificationState::AwaitPeriod(Period::Month),
         ),
-        _ if menu == chart.spec().menu => {
-            (UiAction::Chart(next), VerificationState::AwaitChart(next))
-        }
+        _ if menu == chart.menu() => (UiAction::Chart(next), VerificationState::AwaitChart(next)),
         _ => (UiAction::Menu(menu), VerificationState::AwaitMenu(next)),
     };
     verification.state = verification.press(action, state);

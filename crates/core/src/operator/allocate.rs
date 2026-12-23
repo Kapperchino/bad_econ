@@ -7,7 +7,7 @@ use super::{
 use crate::{
     stream::{Counts, FieldSpan, Granted, Record, StreamStore},
     system,
-    table::{ColumnId, ColumnSpan, amount_at},
+    table::{ColumnId, ColumnSpan, amount_at, cell_word},
     world::TableStore,
 };
 use bad_econ_compute::{
@@ -66,9 +66,8 @@ impl GrantInput {
     fn grant(&mut self, row: u32) {
         let quantity = self.segments.quantity(row);
         let before = self.segments.before(row);
-        let cell = self.base
-            + comptime!(self.column.start) * self.stride
-            + self.segments.target(row) * comptime!(self.column.words);
+        let target = self.segments.target(row);
+        let cell = cell_word(self.column, self.base, self.stride, target, 0u32);
         let held = amount_at(&self.table, cell, comptime!(self.column));
         let available = positive(held, before);
         let granted = match comptime!(self.mode) {

@@ -1,20 +1,21 @@
 use crate::market::eligibility::Trader;
 use crate::*;
 use bad_econ_core::{
-    system::Group,
-    table::{Reading, Ref},
+    system,
+    system::{Clock, Group},
+    table::{At, Reading, Ref},
 };
-use bad_econ_domain::enterprise::{CommercialNetworks, EnterpriseState};
+use bad_econ_domain::enterprise::{CommercialNetworks, MerchantSite};
 use bad_econ_world::{
-    business::distributor,
+    business::{distributor, merchant},
     stock::each_good,
-    tables::{ActorView, Actors, Broker, Brokers, Firms},
+    tables::{ActorRow, ActorView, Actors, Broker, Brokers, EachGood, Firm, FirmRow, Firms},
 };
 
 #[derive(CubeType)]
-pub struct Contest<'a> {
-    pub config: &'a EconomyConfig,
-    pub profiles: &'a Profiles<Reading>,
+struct Contest<'a> {
+    config: &'a EconomyConfig,
+    profiles: &'a Profiles<Reading>,
     actors: &'a Actors,
     firms: &'a Firms,
     brokers: &'a Brokers,
@@ -22,7 +23,7 @@ pub struct Contest<'a> {
 
 #[cube]
 impl<'a> Contest<'a> {
-    pub fn new(
+    fn new(
         config: &'a EconomyConfig,
         profiles: &'a Profiles<Reading>,
         actors: &'a Actors,
@@ -39,15 +40,47 @@ impl<'a> Contest<'a> {
     }
 }
 
+#[system(over = Firm, per = EachGood, lanes = Plane)]
+pub fn survey_rivals(
+    row: ActorRow,
+    mut retail: FirmRow,
+    good: At<EachGood>,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    firms: Firms,
+    brokers: Brokers,
+    clock: Clock,
+    group: Group,
+) {
+    let site = row.view();
+    let turn = clock.day() + site.id().row();
+    if !profiles.at(Ref::beside(site.id())).kind().is_household()
+        && merchant(&site)
+        && turn.is_multiple_of(comptime!(MerchantSite::MARGIN_REVIEW_DAYS))
+    {
+        let contest = Contest::new(&config, &profiles, &actors, &firms, &brokers);
+        let good = good.index() + 1;
+        let rivals = Rivals::around(&contest, &site, good, &group);
+        if group.leader() {
+            let contested = rivals.count > 0 && rivals.delivered < u32::MAX;
+            retail.set_retail_rival(
+                each_good(good),
+                ticks(select(contested, rivals.delivered, 0u32), 0),
+            );
+        }
+    }
+}
+
 #[derive(CubeType)]
-pub struct Rivals {
-    pub count: u32,
-    pub delivered: u32,
+struct Rivals {
+    count: u32,
+    delivered: u32,
 }
 
 #[cube]
 impl Rivals {
-    pub fn around(contest: &Contest<'_>, site: &ActorView, good: u32, group: &Group) -> Rivals {
+    fn around(contest: &Contest<'_>, site: &ActorView, good: u32, group: &Group) -> Rivals {
         let config = contest.config;
         let brokers = contest.brokers;
         let mut rivals = Rivals {
@@ -84,10 +117,7 @@ impl Rivals {
         if profiles.at(Ref::new(row)).kind().bits() == good
             && row != site.id().row()
             && distributor(&rival.actor)
-            && rival
-                .actor
-                .code::<EnterpriseState>()
-                .is(EnterpriseState::Operating)
+            && eligibility::operating(&rival.actor)
         {
             let ask = pricing::posted_price(profiles, &rival, good);
             let site_at = profiles.at(Ref::beside(site.id())).location();

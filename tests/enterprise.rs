@@ -1,12 +1,9 @@
-use super::fixtures::{Households, ScenarioFixture, resume_state};
+use super::fixtures::*;
 use anyhow::{Context, Result};
-use bad_econ_compute::testing as support;
-use bad_econ_domain::PerMille;
 use bad_econ_domain::{
     enterprise::{HouseholdProduction, Ownership, OwnershipShare},
     *,
 };
-use bad_econ_simulation::Simulation;
 
 #[test]
 fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<()> {
@@ -19,13 +16,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     config.firms = 6;
     config.entrepreneurship.interested_per_mille = PerMille::WHOLE;
     config.household_production = HouseholdProduction::industrial();
-    config.land_access = Some(enterprise::LandAccess {
-        total_plots: 1,
-        allocations: vec![enterprise::LandGrant {
-            household: Identity(1),
-            plots: 1,
-        }],
-    });
+    config.land_access = farmland(1, [1]);
     config.prices = [10, 15, 45];
     config.population = Some(Population {
         households: (1..=252)
@@ -61,7 +52,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
                 Good::Flour => inventories[good] = 20_000,
                 _ => inventories[good] = 2000,
             }
-            FirmSeed {
+            Ok(FirmSeed {
                 identity: Identity(1000 + index as u64),
                 position: Position { x: 500, y: 500 },
                 owner: Identity(2),
@@ -73,24 +64,23 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
                 },
                 inventories,
                 capacity: 1,
-                technique: Technique {
-                    labor_minutes: 60,
-                    input_ticks: bad_econ_domain::InputTicks::each(match good {
+                technique: Technique::new(
+                    60,
+                    match good {
                         Good::Construction => 1,
                         _ => 10 * u32::from(good.inputs()[0].is_some()),
-                    }),
-                    output_ticks: 10,
-                    crew: bad_econ_domain::Technique::SINGLE,
-                },
+                    },
+                    10,
+                )?,
                 wage: 1,
                 price: match good {
                     Good::Bread => 60,
                     Good::Construction => 100,
                     _ => 10,
                 },
-            }
+            })
         })
-        .collect(),
+        .collect::<Result<_>>()?,
     });
     let scenario = Scenario::new(config)?;
     let mut initial = scenario.initial()?;
@@ -116,8 +106,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     let mut saved = 0;
     let state = (0..150)
         .map(|_| -> Result<Option<State>> {
-            simulation.advance()?;
-            let state = simulation.download()?;
+            let state = next_day(&mut simulation)?;
             saved = saved.max(state.get(Field::Cash, 0));
             Ok(producing(&state).then_some(state))
         })
@@ -126,10 +115,7 @@ fn household_surplus_finances_construction_and_subsequent_paid_work() -> Result<
     assert!(saved >= 10_000);
     assert!(simulation.snapshot.firm_entries > 0);
     assert_eq!(simulation.snapshot.cash, initial.initial_cash);
-    assert_eq!(
-        simulation.snapshot,
-        ObservationSnapshot::from_state(&scenario, &state)?
-    );
+    assert_audited(&simulation, &state)?;
     simulation.checkpoint()?.restore()?;
     Ok(())
 }
@@ -143,8 +129,7 @@ fn restored_runs_reproduce_firms_waiting_on_construction_on_gpu() -> Result<()> 
     config.household_liquidity = HouseholdLiquidity::Uniform;
     config.household_cash = 1_000_000;
     let scenario = Scenario::new(config)?;
-    let device = support::device(64)?;
-    let mut simulation = Simulation::new(scenario, device.clone())?;
+    let mut simulation = simulate(&scenario)?;
     let waiting = |state: &State| {
         state
             .actors
@@ -152,17 +137,12 @@ fn restored_runs_reproduce_firms_waiting_on_construction_on_gpu() -> Result<()> 
             .any(|firm| state.get(Field::ConstructionRemaining, firm) > 0)
     };
     let found = (0..30)
-        .map(|_| -> Result<bool> {
-            simulation.advance()?;
-            Ok(waiting(&simulation.download()?))
-        })
+        .map(|_| -> Result<bool> { Ok(waiting(&next_day(&mut simulation)?)) })
         .find(|outcome| !matches!(outcome, Ok(false)));
     assert!(matches!(found, Some(Ok(true))));
-    let mut resumed = Simulation::from_checkpoint(simulation.checkpoint()?, device)?;
-    for day in 0..6 {
-        simulation.advance()?;
-        resumed.advance()?;
-        assert_eq!(simulation.download()?, resumed.download()?, "day {day}");
+    let mut resumed = replica(&mut simulation)?;
+    for _ in 0..6 {
+        assert_same_day(&mut simulation, &mut resumed)?;
     }
     Ok(())
 }
@@ -180,17 +160,15 @@ fn only_a_builder_puts_up_its_own_premises_on_gpu() -> Result<()> {
         fixture()?.without_home_production().config(),
     ] {
         let position = Position { x: 500, y: 500 };
+        let technique = Technique::new(60, 1, 1)?;
         config.firms = 3;
         config.population = Some(Population {
-            households: (1..=3)
-                .map(|identity| HouseholdSeed {
-                    identity: Identity(identity),
-                    position,
-                    cash: 10_000,
-                    inventories: Good::food([0, 0, 500]),
-                    fatigue: 0,
-                })
-                .collect(),
+            households: Households {
+                position,
+                cash: 10_000,
+                inventories: Good::food([0, 0, 500]),
+            }
+            .seeds(1..=3),
             firms: [Good::Construction, Good::Bread, Good::Flour]
                 .into_iter()
                 .zip(1..)
@@ -202,12 +180,7 @@ fn only_a_builder_puts_up_its_own_premises_on_gpu() -> Result<()> {
                     cash: 1_000_000,
                     inventories: PerGood::default(),
                     capacity: 1,
-                    technique: Technique {
-                        labor_minutes: 60,
-                        input_ticks: InputTicks::each(1),
-                        output_ticks: 1,
-                        crew: Technique::SINGLE,
-                    },
+                    technique,
                     wage: 1,
                     price: 100,
                 })
@@ -231,10 +204,7 @@ fn only_a_builder_puts_up_its_own_premises_on_gpu() -> Result<()> {
             }
         }
         let mut simulation = resume_state(&scenario, &initial)?;
-        for _ in 0..30 {
-            simulation.advance()?;
-        }
-        let state = simulation.download()?;
+        let state = run_days(&mut simulation, 30)?;
         assert_eq!(state.get(Field::ConstructionRemaining, builder), 0);
         assert_eq!(state.get(Field::InstalledCapital, builder), WORK);
         assert_eq!(
@@ -277,10 +247,8 @@ fn explicit_partnership_shares_pay_exact_distributions_on_gpu() -> Result<()> {
     let bread = initial.get(Field::Bread, 0);
     initial.set(Field::Bread, 0, 0);
     initial.set(Field::Bread, 5, initial.get(Field::Bread, 5) + bread);
-    let mut simulation =
-        Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, support::device(64)?)?;
-    simulation.advance()?;
-    let state = simulation.download()?;
+    let mut simulation = resume_state(&scenario, &initial)?;
+    let state = next_day(&mut simulation)?;
     let profit = |row| {
         state
             .get(Field::BusinessClosingCash, row)
@@ -306,6 +274,7 @@ fn transition_economy() -> Result<Scenario> {
     config.search_radius = 200;
     config.shipment_speed = 100;
     config.household_production = HouseholdProduction::industrial();
+    let technique = Technique::new(60, 1, 1)?;
     config.population = Some(Population {
         households: Households {
             position: Position { x: 0, y: 0 },
@@ -324,12 +293,7 @@ fn transition_economy() -> Result<Scenario> {
                 cash: 0,
                 inventories: Good::food([0, 0, if index == 0 { 200 } else { 0 }]),
                 capacity: 1,
-                technique: Technique {
-                    labor_minutes: 60,
-                    input_ticks: bad_econ_domain::InputTicks::each(1),
-                    output_ticks: 1,
-                    crew: bad_econ_domain::Technique::SINGLE,
-                },
+                technique,
                 wage: 1,
                 price: 10,
             })
@@ -342,11 +306,8 @@ fn transition_economy() -> Result<Scenario> {
 fn repeated_migration_preserves_accounts_and_rebuilds_market_access() -> Result<()> {
     use bad_econ_simulation::runtime::SimulationCommand;
     let scenario = transition_economy()?;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
-    for _ in 0..7 {
-        simulation.advance()?;
-    }
-    let mut state = simulation.download()?;
+    let mut simulation = simulate(&scenario)?;
+    let mut state = run_days(&mut simulation, 7)?;
     assert_eq!(state.actors.at(0).position.x, 400);
     let bread = state.get(Field::Bread, 3);
     state.set(Field::Bread, 3, 0);
@@ -357,8 +318,7 @@ fn repeated_migration_preserves_accounts_and_rebuilds_market_access() -> Result<
     )?)))?;
     let mut observed_second_move = false;
     for _ in 0..25 {
-        simulation.advance()?;
-        let state = simulation.download()?;
+        let state = next_day(&mut simulation)?;
         observed_second_move |= state.actors.at(0).position.x == 400
             && state.get(Field::MoveDue, 0) > 0
             && state.get(Field::MoveX, 0) == 900;
@@ -408,24 +368,21 @@ fn liquidation_distributes_assets_and_deliveries_by_shares_without_reusing_ident
     state.day = 26;
     state.set(Field::Bread, 3, 0);
     let slot = 28 % scenario.ring();
-    let delivery = state
-        .shipment_coordinate(Good::Bread, slot, scenario.layout(), 3)
-        .0 as usize;
-    state.values.set(delivery, 7);
-    state.values.set(
-        (TRANSIT_FIELDS + Good::Bread as usize - 1) * state.actors.len() + 3,
-        7,
-    );
+    let delivery = scenario.layout().column(LayoutColumn::Shipment {
+        good: Good::Bread,
+        slot,
+    });
+    state.set(delivery, 3, 7);
+    state.set(StateColumn::Transit(Good::Bread), 3, 7);
     state.set(Field::Transit, 3, 7);
     state.set(Field::EnterpriseStatus, 3, EnterpriseState::Dormant as u64);
     state.set(Field::IdleDays, 3, 89);
     let next_identity = state.next_identity;
-    let mut simulation = Simulation::new(scenario.clone(), support::device(64)?)?;
+    let mut simulation = simulate(&scenario)?;
     simulation.command(SimulationCommand::Restore(Box::new(Checkpoint::new(
         &scenario, &state,
     )?)))?;
-    simulation.advance()?;
-    let closed = simulation.download()?;
+    let closed = next_day(&mut simulation)?;
     assert_eq!(
         closed.get(Field::EnterpriseStatus, 3),
         EnterpriseState::Closed as u64
@@ -437,9 +394,9 @@ fn liquidation_distributes_assets_and_deliveries_by_shares_without_reusing_ident
     assert_eq!(closed.get(Field::Transit, 3), 0);
     assert_eq!(closed.next_identity, next_identity);
     simulation.checkpoint()?.restore()?;
-    simulation.advance()?;
-    assert_eq!(simulation.download()?.get(Field::InvestmentFirm, 0), 0);
-    simulation.advance()?;
-    assert_eq!(simulation.download()?.get(Field::Transit, 0), 0);
+    let state = next_day(&mut simulation)?;
+    assert_eq!(state.get(Field::InvestmentFirm, 0), 0);
+    let state = next_day(&mut simulation)?;
+    assert_eq!(state.get(Field::Transit, 0), 0);
     Ok(())
 }

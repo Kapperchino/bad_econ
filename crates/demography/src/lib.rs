@@ -198,9 +198,7 @@ impl DemographyParameters {
             cold: mortality.cold_daily_ppm_at_seven_days,
         }
     }
-}
 
-impl DemographyParameters {
     fn enacting(self, legislation: &Legislation) -> Self {
         Self {
             working_age: legislation.setting(Statute::ChildLabor) * DAYS_PER_YEAR,
