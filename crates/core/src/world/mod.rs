@@ -5,12 +5,14 @@ mod checkpoint;
 mod day;
 mod growth;
 mod identity;
+mod inventory;
 mod launch;
 mod lifecycle;
 mod partition;
 mod past;
 mod profile;
 mod reading;
+mod recording;
 mod reset;
 mod shared;
 mod store;
@@ -23,12 +25,18 @@ pub use builder::{Module, WorldBuilder};
 pub use checkpoint::{Checkpoint, TableRecord};
 pub use day::{DayReport, QuantityTotal};
 pub use growth::Growth;
+pub use inventory::{ColumnInventory, Inventory, TableInventory};
 pub use launch::{Offer, StreamSet};
 pub use lifecycle::{Despawn, DespawnHost};
 pub(crate) use partition::Partition;
 pub use partition::{Rewound, Shortfall};
 pub use profile::{Profile, ProfiledStep};
 pub use reading::{Readings, Version};
+pub use recording::{
+    Author, Difference, Divergence, Entry, Event, Lens, Outcome, Place, Recording, Timeline,
+    TraceEvent, Watch, Witnesses,
+};
+pub(crate) use recording::{Recorder, Scope, recorded};
 pub use shared::{Plot, Store};
 pub use store::{Derived, Hosting, Scratch, TableShape, TableStore, World};
 pub use strips::Strip;

@@ -79,6 +79,7 @@ viewer = ["dep:bad_econ_viewer"]
 [dependencies]
 bad_econ_analytics.workspace = true
 bad_econ_compute.workspace = true
+bad_econ_core.workspace = true
 bad_econ_domain.workspace = true
 bad_econ_simulation.workspace = true
 bad_econ_viewer = { workspace = true, optional = true }

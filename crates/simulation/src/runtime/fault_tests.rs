@@ -11,7 +11,7 @@ use bad_econ_core::{
     system,
     system::RowId,
     table::{Mirror, TableName},
-    world::Rewound,
+    world::{Event, Lens, Outcome, Rewound},
 };
 use bad_econ_demography::tables::Resident;
 use bad_econ_domain::{
@@ -20,7 +20,7 @@ use bad_econ_domain::{
 };
 use bad_econ_economy::{
     prelude::*,
-    subsystem::{Placed, Slot},
+    subsystem::{Placed, Slot, phase_name},
 };
 use bad_econ_enterprise::{
     companies::Site,
@@ -271,6 +271,67 @@ fn people(finance: Option<FinanceConfig>) -> Result<Scenario> {
     config.household_cash = 1_000_000;
     config.finance = finance;
     Scenario::new(config)
+}
+
+#[test]
+fn no_fault_goes_unnoticed_while_households_move_and_found_firms_on_gpu() -> Result<()> {
+    let bank = BankSeed {
+        identity: BankIdentity(1_000_000),
+        reserves: 100,
+        minimum_capital: 100,
+        risk_weight: 1000,
+    };
+    let mut simulation = Simulation::new(
+        people(Some(FinanceConfig {
+            banks: vec![bank],
+            loans: Vec::new(),
+            support: None,
+        }))?,
+        device(64)?,
+    )?;
+    let recording = simulation.record(Lens::default().faults(), 8)?;
+    assert_eq!(recording.outcome, Outcome::Finished);
+    assert!(recording.unnoticed().is_empty(), "{recording}");
+    Ok(())
+}
+
+#[test]
+fn a_failed_day_is_replayed_to_find_what_raised_its_fault_on_gpu() -> Result<()> {
+    let mut simulation = Simulation::new(people(None)?, device(64)?)?;
+    simulation.advance()?;
+    let due = expecting(&mut simulation)?;
+    *due.lock().expect("trouble") = Some(Trouble::Fault(Phase::Commitment));
+    assert!(simulation.advance().is_err());
+    let before = Boundary::of(&mut simulation)?;
+    let recording = simulation.investigate()?;
+    assert!(Boundary::of(&mut simulation)? == before);
+    assert!(matches!(simulation.status, RuntimeState::Fault { .. }));
+    let culprit = recording.culprit().expect("a culprit");
+    assert_eq!(culprit.stage.as_deref(), Some("spoil_day"));
+    assert_eq!(
+        culprit.phase.as_deref(),
+        Some(phase_name(Phase::Commitment))
+    );
+    let Event::Raised {
+        by,
+        fault,
+        witnesses: Some(witnesses),
+    } = &culprit.event
+    else {
+        panic!("{culprit}");
+    };
+    assert_eq!(
+        (by.system.as_str(), fault.as_str()),
+        ("raise_alarm", "InvalidCoordinate")
+    );
+    assert_eq!(
+        (witnesses.rows_of.as_str(), witnesses.first),
+        (Nation::NAME, 0)
+    );
+    *due.lock().expect("trouble") = None;
+    let mended = simulation.record(Lens::default().contents(), 1)?;
+    assert_eq!(mended.outcome, Outcome::Finished);
+    Ok(())
 }
 
 #[test]

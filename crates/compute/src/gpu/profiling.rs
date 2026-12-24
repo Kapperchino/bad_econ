@@ -5,9 +5,14 @@ use cubecl::{
     profile::{Duration, ProfileDuration, TimingMethod},
 };
 use std::{
+    any::Any,
     collections::BTreeMap,
     num::NonZeroU64,
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
 };
 
 pub enum DeviceTimer {
@@ -54,56 +59,209 @@ pub struct LaunchCost {
     pub elapsed: Duration,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Occurrence {
+    Launch {
+        system: String,
+        groups: usize,
+        elapsed: Option<Duration>,
+    },
+    Read {
+        bytes: u64,
+    },
+    Write {
+        bytes: u64,
+    },
+    Sync,
+}
+
+#[derive(Clone, Debug)]
+pub struct Observed {
+    pub occurrence: Occurrence,
+    pub began: Instant,
+    pub took: Duration,
+}
+
+pub trait Observer: Any + Send + Sync {
+    fn observe(&self, observed: Observed);
+}
+
 #[derive(Default)]
 struct Metered {
     metering: Metering,
     costs: BTreeMap<String, LaunchCost>,
+    observer: Option<Arc<dyn Observer>>,
+}
+
+#[derive(Default)]
+struct MeterState {
+    attentive: AtomicBool,
+    metered: Mutex<Metered>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Attention {
+    Idle,
+    Attentive,
+}
+
+pub(crate) struct Notice {
+    system: String,
+    metering: Metering,
+    observer: Option<Arc<dyn Observer>>,
 }
 
 #[derive(Clone, Default)]
 pub struct LaunchMeter {
-    metered: Arc<Mutex<Metered>>,
+    state: Arc<MeterState>,
+}
+
+fn timed(device: &Device, launch: impl FnOnce()) -> Option<Duration> {
+    let timer = DeviceTimer::device(device);
+    launch();
+    timer
+        .and_then(|timer| timer.stop(device))
+        .ok()
+        .flatten()
+        .and_then(DeviceSpan::elapsed)
 }
 
 impl LaunchMeter {
     fn metered(&self) -> MutexGuard<'_, Metered> {
-        self.metered.lock().expect("launch meter")
+        self.state.metered.lock().expect("launch meter")
+    }
+
+    fn attention(&self) -> Attention {
+        match self.state.attentive.load(Ordering::Relaxed) {
+            true => Attention::Attentive,
+            false => Attention::Idle,
+        }
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Metered)) {
+        let mut metered = self.metered();
+        change(&mut metered);
+        let attentive = metered.metering != Metering::Off || metered.observer.is_some();
+        self.state.attentive.store(attentive, Ordering::Relaxed);
     }
 
     pub fn start(&self, metering: Metering) {
-        *self.metered() = Metered {
-            metering,
-            costs: BTreeMap::new(),
-        };
+        self.change(|metered| {
+            metered.metering = metering;
+            metered.costs = BTreeMap::new();
+        });
     }
 
     pub fn costs(&self) -> BTreeMap<String, LaunchCost> {
         self.metered().costs.clone()
     }
 
+    pub fn attach(&self, observer: Arc<dyn Observer>) {
+        self.change(|metered| metered.observer = Some(observer));
+    }
+
+    pub fn detach(&self) {
+        self.change(|metered| metered.observer = None);
+    }
+
+    pub fn observer<O: Observer>(&self) -> Option<Arc<O>> {
+        match self.attention() {
+            Attention::Idle => None,
+            Attention::Attentive => {
+                let observer: Arc<dyn Any + Send + Sync> = self.metered().observer.clone()?;
+                observer.downcast().ok()
+            }
+        }
+    }
+
+    pub fn aside<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.state.attentive.store(false, Ordering::Relaxed);
+        let outcome = work();
+        self.change(|_| {});
+        outcome
+    }
+
+    pub(crate) fn notice(&self, system: impl FnOnce() -> String) -> Option<Notice> {
+        match self.attention() {
+            Attention::Idle => None,
+            Attention::Attentive => {
+                let metered = self.metered();
+                Some(Notice {
+                    system: system(),
+                    metering: metered.metering,
+                    observer: metered.observer.clone(),
+                })
+            }
+        }
+    }
+
     pub(crate) fn measure(
         &self,
         device: &Device,
-        label: impl FnOnce() -> String,
+        notice: Option<Notice>,
         groups: usize,
         launch: impl FnOnce(),
     ) {
-        let metering = self.metered().metering;
-        match metering {
-            Metering::Off => launch(),
-            Metering::Launches => {
+        match notice {
+            None => launch(),
+            Some(notice) => self.noted(device, notice, groups, launch),
+        }
+    }
+
+    fn noted(&self, device: &Device, notice: Notice, groups: usize, launch: impl FnOnce()) {
+        let Notice {
+            system,
+            metering,
+            observer,
+        } = notice;
+        let began = Instant::now();
+        let elapsed = match metering {
+            Metering::Durations => timed(device, launch),
+            Metering::Off | Metering::Launches => {
                 launch();
-                self.charge(label(), groups, Duration::ZERO);
+                None
             }
-            Metering::Durations => {
-                let timer = DeviceTimer::device(device);
-                launch();
-                let elapsed = timer
-                    .and_then(|timer| timer.stop(device))
-                    .ok()
-                    .flatten()
-                    .and_then(DeviceSpan::elapsed);
-                self.charge(label(), groups, elapsed.unwrap_or_default());
+        };
+        let took = began.elapsed();
+        match metering {
+            Metering::Off => {}
+            Metering::Launches | Metering::Durations => {
+                self.charge(system.clone(), groups, elapsed.unwrap_or_default());
+            }
+        }
+        if let Some(observer) = observer {
+            observer.observe(Observed {
+                occurrence: Occurrence::Launch {
+                    system,
+                    groups,
+                    elapsed,
+                },
+                began,
+                took,
+            });
+        }
+    }
+
+    pub(crate) fn transfer<T>(
+        &self,
+        occurrence: impl FnOnce(&T) -> Occurrence,
+        work: impl FnOnce() -> T,
+    ) -> T {
+        match self.attention() {
+            Attention::Idle => work(),
+            Attention::Attentive => {
+                let observer = self.metered().observer.clone();
+                let began = Instant::now();
+                let outcome = work();
+                let took = began.elapsed();
+                if let Some(observer) = observer {
+                    observer.observe(Observed {
+                        occurrence: occurrence(&outcome),
+                        began,
+                        took,
+                    });
+                }
+                outcome
             }
         }
     }

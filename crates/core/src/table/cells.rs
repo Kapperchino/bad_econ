@@ -1065,7 +1065,7 @@ impl CellsExpand {
         );
         Self {
             ground: ground(T::NAME),
-            faults: unit.arguments.read::<Faults>("").clone(),
+            faults: Faults::of(unit),
             parts,
             origin: table.origin,
             row,

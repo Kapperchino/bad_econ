@@ -15,7 +15,7 @@ use bad_econ_compute::{Device, MemoryBudget};
 use bad_econ_core::{
     operator::Excerpt,
     schedule::Driver,
-    world::{Rewound, Version, World as CoreWorld},
+    world::{Inventory, Lens, Recording, Rewound, Version, World as CoreWorld},
 };
 use bad_econ_demography::{DemographyRuntime, Populace};
 use bad_econ_domain::{
@@ -239,6 +239,21 @@ impl Simulation {
 
     pub fn advance(&mut self) -> Result<()> {
         lifecycle::advance(self)
+    }
+
+    pub fn record(&mut self, lens: Lens, days: u32) -> Result<Recording> {
+        self.status = RuntimeState::Paused;
+        Recording::of(self, lens, |simulation| {
+            (0..days).try_for_each(|_| simulation.advance())
+        })
+    }
+
+    pub fn investigate(&mut self) -> Result<Recording> {
+        self.record(Lens::default().faults(), 1)
+    }
+
+    pub fn inventory(&self) -> Inventory {
+        self.world.inventory()
     }
 
     pub fn command(&mut self, command: SimulationCommand) -> Result<()> {

@@ -108,6 +108,11 @@ pub struct ColumnSchema {
     pub sight: Option<Sight>,
     pub keys: KeySet,
     pub share: Option<Share>,
+    pub show: fn(&[u32]) -> String,
+}
+
+fn shown<C: Column>(words: &[u32]) -> String {
+    format!("{:?}", C::decode(words))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +142,7 @@ impl ColumnSchema {
             sight: None,
             keys: KeySet::Every,
             share: None,
+            show: shown::<C>,
         }
     }
 

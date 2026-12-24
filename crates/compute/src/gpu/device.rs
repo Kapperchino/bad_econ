@@ -2,7 +2,7 @@ use super::{
     capabilities::{Backend, Capabilities},
     clear::{ClearScope, fill_words},
     memory::MemoryBudget,
-    profiling::LaunchMeter,
+    profiling::{LaunchMeter, Occurrence},
     shelf::{SHELVED_BYTES, Shelf, Sweep},
     sightings::Sightings,
 };
@@ -438,7 +438,15 @@ impl Device {
             .collect::<Result<Vec<_>>>()?;
         let data = match handles.is_empty() {
             true => Vec::new(),
-            false => self.client.read(handles)?,
+            false => self.meter.transfer(
+                |read: &PendingBytes| {
+                    let read = read.iter().flatten();
+                    Occurrence::Read {
+                        bytes: read.map(|bytes| bytes.len() as u64).sum(),
+                    }
+                },
+                || self.client.read(handles),
+            )?,
         };
         self.readbacks
             .carry(data.iter().map(|bytes| bytes.len() as u64).sum());
@@ -479,7 +487,13 @@ impl Device {
                 Backend::Metal => (offset, chunk.min(length - offset)),
                 _ => (offset.min(length - chunk), chunk),
             };
-            let bytes = self.client.read_one(range(start + base, span).handle()?)?;
+            let handle = range(start + base, span).handle()?;
+            let bytes = self.meter.transfer(
+                |_| Occurrence::Read {
+                    bytes: (span * WORD_BYTES) as u64,
+                },
+                || self.client.read_one(handle),
+            )?;
             self.readbacks.carry(bytes.len() as u64);
             words.extend(little_endian(&bytes).skip(offset - base));
         }
@@ -529,16 +543,28 @@ impl Device {
             "write exceeds GPU tensor bounds"
         );
         let handle = tensor.handle.clone();
-        self.client.write(
-            &handle.offset_start((start * WORD_BYTES) as u64),
-            burn::tensor::Bytes::from_elems(words),
+        self.meter.transfer(
+            |()| Occurrence::Write {
+                bytes: ((end - start) * WORD_BYTES) as u64,
+            },
+            || {
+                self.client.write(
+                    &handle.offset_start((start * WORD_BYTES) as u64),
+                    burn::tensor::Bytes::from_elems(words),
+                );
+            },
         );
     }
     pub fn flush(&self) -> Result<()> {
         self.client.flush().map_err(Into::into)
     }
     pub fn sync(&self) -> Result<()> {
-        pollster::block_on(self.client.sync()).map_err(Into::into)
+        self.meter
+            .transfer(
+                |_| Occurrence::Sync,
+                || pollster::block_on(self.client.sync()),
+            )
+            .map_err(Into::into)
     }
     pub fn memory_usage(&self) -> cubecl::MemoryUsage {
         self.client

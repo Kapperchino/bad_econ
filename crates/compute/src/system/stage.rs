@@ -72,7 +72,7 @@ impl Stage {
     ) -> Fit {
         let client = &device.client;
         let width = seating.width;
-        let label = label(&self.systems);
+        let notice = device.meter.notice(|| label(&self.systems));
         let stage = Self {
             seating: Some(seating),
             ..self
@@ -96,12 +96,9 @@ impl Stage {
                     pace,
                 );
                 let count = group_count(device, groups, width);
-                device.meter.measure(
-                    device,
-                    || label,
-                    groups,
-                    || launcher.launch(count, kernel, client),
-                );
+                device.meter.measure(device, notice, groups, || {
+                    launcher.launch(count, kernel, client);
+                });
                 Fit::Launched
             }
             false => {
@@ -120,23 +117,18 @@ impl Stage {
         pace: Pace,
     ) {
         let count = group_count(device, groups, width);
-        let label = label(&self.systems);
-        device.meter.measure(
-            device,
-            || label,
-            groups,
-            || {
-                walk_program::launch(
-                    &device.client,
-                    count,
-                    CubeDim::new_1d(width),
-                    self,
-                    roster,
-                    width,
-                    pace,
-                )
-            },
-        );
+        let notice = device.meter.notice(|| label(&self.systems));
+        device.meter.measure(device, notice, groups, || {
+            walk_program::launch(
+                &device.client,
+                count,
+                CubeDim::new_1d(width),
+                self,
+                roster,
+                width,
+                pace,
+            );
+        });
     }
 
     pub fn launch(self, device: &Device, tiling: Tiling) {
@@ -144,7 +136,7 @@ impl Stage {
         let groups = tiling.groups();
         let route = tiling.route(device);
         let launcher = tiling.launcher(device, &route);
-        let label = label(&self.systems);
+        let notice = device.meter.notice(|| label(&self.systems));
         let stay = tiling.stay();
         let count = launcher.cube_count();
         let turnout = tiling.turnout(&count);
@@ -170,7 +162,7 @@ impl Stage {
                 stay,
             ),
         };
-        device.meter.measure(device, || label, groups, launch);
+        device.meter.measure(device, notice, groups, launch);
     }
 }
 
@@ -389,11 +381,13 @@ impl LaunchArg for StageInput {
                 width: seating.width,
                 fusing: seating.fusing,
             }),
-            arguments: stage
-                .arguments
-                .into_iter()
-                .map(|argument| argument.register(launcher))
-                .collect(),
+            arguments: stage.arguments.into_iter().fold(
+                Vec::with_capacity(USUAL_ARGUMENTS),
+                |mut held, argument| {
+                    held.extend(argument.fitted(&held, launcher));
+                    held
+                },
+            ),
             systems: stage.systems,
         }
     }

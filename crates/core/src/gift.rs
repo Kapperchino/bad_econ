@@ -587,7 +587,7 @@ where
         Give::<C>::__expand_over(
             unit.scope,
             &unit.arguments.read::<GiftInput>(&Self::GIFT.label()),
-            &unit.arguments.read::<Faults>(""),
+            &Faults::of(unit),
         )
     }
 }
@@ -657,7 +657,7 @@ where
         Claim::<C>::__expand_over(
             unit.scope,
             &unit.arguments.read::<GiftInput>(&Self::GIFT.label()),
-            &unit.arguments.read::<Faults>(""),
+            &Faults::of(unit),
             unit.place().row,
         )
     }

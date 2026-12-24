@@ -17,7 +17,8 @@ pub use crate::{
     table,
     table::{At, Key, KeyCount, LatticeShape, Link, Ref, Unique, Vec2, Vec3},
     world::{
-        DayReport, Despawn, Growth, Module, Plot, Profile, Store, Version, World, WorldBuilder,
+        DayReport, Despawn, Growth, Lens, Module, Plot, Profile, Recording, Store, Version, Watch,
+        World, WorldBuilder,
     },
 };
 pub use cubecl::prelude::*;

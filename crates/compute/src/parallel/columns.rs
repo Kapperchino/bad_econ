@@ -112,7 +112,10 @@ impl ColumnCopyInput {
                 + row.target * width;
             #[unroll]
             for word in 0..held {
-                let value = select(row.held, self.source.get(from + word), 0u32);
+                let mut value = 0u32;
+                if row.held {
+                    value = self.source.get(from + word);
+                }
                 self.target.set(to + word, value);
             }
             #[unroll]
@@ -347,6 +350,41 @@ mod tests {
             .iter()
             .for_each(|patch| expected[patch.at as usize] = patch.value);
         assert_eq!(device.read(&target)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn rows_that_a_copy_does_not_hold_are_never_read_on_gpu() -> Result<()> {
+        const ROWS: usize = 256;
+        const COLUMNS: usize = 17;
+        let device = crate::testing::device(64)?;
+        let run = |place, width, columns| ColumnRun {
+            source: place,
+            target: place,
+            held: width,
+            width,
+            columns,
+        };
+        let source = device.tensor(&[5, 6, 7]);
+        let target = device.tensor(&[u32::MAX; COLUMNS * ROWS]);
+        ColumnCopy {
+            source: Columns {
+                words: &source,
+                base: 0,
+                stride: 100_000_000,
+            },
+            target: Columns {
+                words: &target,
+                base: 0,
+                stride: ROWS,
+            },
+            runs: Arc::new([run(0, 1, 4), run(4, 2, 5), run(14, 1, 3)]),
+            rows: ROWS,
+            places: Places::Padded { held: 0 },
+        }
+        .run(&device);
+        assert_eq!(device.read(&target)?, [0; COLUMNS * ROWS]);
+        assert_eq!(device.read(&source)?, [5, 6, 7]);
         Ok(())
     }
 }

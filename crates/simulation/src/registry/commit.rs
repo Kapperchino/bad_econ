@@ -111,6 +111,7 @@ pub(crate) fn commit_enterprises(simulation: &mut Simulation) -> Result<()> {
     simulation.world.device.flush()?;
     let foresight = Foresight::of(&simulation.world.metadata.actors);
     let records = PendingRecord::read(&simulation.world.device, &petitions)?;
+    simulation.world.check()?;
     match (request_count(&records), newborn_count(&records)) {
         (0, 0) => admit_memory(&simulation.world, Phase::Audit),
         (0, _) => commit_births(simulation, &records, foresight),

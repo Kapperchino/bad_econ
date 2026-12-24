@@ -70,7 +70,6 @@ impl World {
             .filter(|reset| self.moment.day.is_multiple_of(reset.days))
             .map(|reset| reset.column)
             .collect::<Vec<_>>();
-        self.wrote(&due.iter().copied().collect());
         self.tables.values().for_each(|table| {
             let spans = due
                 .iter()
@@ -81,5 +80,6 @@ impl World {
                 self.clear_rows(table, spans, 0..table.rows);
             }
         });
+        self.wrote(&due.into_iter().collect());
     }
 }

@@ -14,6 +14,12 @@ and remainders with calls to exact functions built from 32-bit divisions
 `OpUMod` inside a loop so that other values in the loop come out wrong. Signed
 and vector 64-bit divisions are refused on that driver.
 
+Every Vulkan storage allocation is 1 KiB larger than asked. Kernels reach buffers
+through raw addresses, which `robustBufferAccess` does not cover, and CubeCL's
+`CheckedIo` pass, which should clamp their indexes, never matches a buffer. A read
+shortly past the end of an allocation could then hit unmapped memory and lose the
+device.
+
 ## Configuration
 
 You can set `CUBECL_WGPU_MAX_TASKS` to a positive integer that determines how many computing tasks are submitted in batches to the graphics API.

@@ -1,5 +1,5 @@
 use super::{
-    World,
+    Recorder, World,
     audit::{Auditing, CLAIMS, ClaimMarks},
     past::Past,
     store::Supply,
@@ -633,6 +633,13 @@ impl ProgramHost for World {
     }
 
     fn host(&self, casts: &[Cast], launch: impl FnOnce(Vec<BoundArgument>)) {
+        let recorder = Recorder::on(&self.device);
+        if let Some(recorder) = &recorder {
+            recorder.hosting(self, casts);
+        }
+        let witness = recorder
+            .as_ref()
+            .and_then(|recorder| recorder.witness(self));
         let plan = self.admitted(casts);
         let gifts = OpenGift::all(self, gifts(casts));
         let standing = self
@@ -640,10 +647,14 @@ impl ProgramHost for World {
             .into_iter()
             .chain(gifts.iter().map(OpenGift::argument))
             .chain(self.supplied(casts))
+            .chain(witness)
             .collect();
         self.tracked(casts, || launch(standing));
         gifts.into_iter().for_each(|gift| gift.settle(self));
         self.wrote(&plan.written);
+        if let Some(recorder) = &recorder {
+            recorder.hosted(self);
+        }
     }
 }
 

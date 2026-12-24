@@ -127,6 +127,10 @@ impl FaultKinds {
         self.base + self.kind(fault)
     }
 
+    pub(crate) fn listed(&self) -> &[FaultId] {
+        &self.kinds
+    }
+
     pub fn raised(&self, words: &[u32]) -> Vec<FaultId> {
         self.kinds
             .iter()
@@ -137,17 +141,125 @@ impl FaultKinds {
     }
 }
 
+const MARK_WORDS: usize = 3;
+
+#[derive(CubeType, CubeLaunch)]
+pub struct FaultAudit {
+    marks: AtomicWords,
+}
+
+impl FaultAuditLaunch {
+    pub fn marking(marks: <AtomicWords as LaunchArg>::RuntimeArg) -> Self {
+        Self { marks }
+    }
+}
+
+#[derive(CubeType, CubeLaunch, Clone)]
+#[expand(derive(Clone))]
+pub struct Witness {
+    marks: AtomicWords,
+    row: u32,
+    #[cube(comptime)]
+    system: u32,
+}
+
+#[cube]
+impl Witness {
+    pub fn over(audit: &FaultAudit, row: u32, #[comptime] system: u32) -> Witness {
+        Witness {
+            marks: audit.marks.clone(),
+            row,
+            system,
+        }
+    }
+
+    fn note(&self, #[comptime] kind: u32) {
+        let at = comptime!(kind as usize * MARK_WORDS);
+        self.marks[at].fetch_min(self.row);
+        self.marks[at + 1].fetch_add(1u32);
+        self.marks[at + 2].fetch_or(comptime!(self.system));
+    }
+}
+
+impl Witness {
+    fn called(unit: &Unit<'_>) -> ComptimeOptionExpand<Self> {
+        match unit.arguments.find::<FaultAudit>("") {
+            Some(audit) => ComptimeOptionExpand::Some(Self::__expand_over(
+                unit.scope,
+                &audit,
+                unit.place().row,
+                system_mark(unit.spec.name),
+            )),
+            None => ComptimeOptionExpand::None,
+        }
+    }
+}
+
+fn system_mark(name: &str) -> u32 {
+    1 << (name_seed(name) % u32::BITS)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FaultMark {
+    pub first: u32,
+    pub count: u32,
+    systems: u32,
+}
+
+impl FaultMark {
+    pub fn blank(kinds: &FaultKinds) -> Vec<u32> {
+        [u32::MAX, 0, 0].repeat(kinds.kinds.len())
+    }
+
+    pub fn all(words: &[u32]) -> Vec<Option<Self>> {
+        let (marks, _) = words.as_chunks::<MARK_WORDS>();
+        marks
+            .iter()
+            .map(|&[first, count, systems]| {
+                (count > 0).then_some(Self {
+                    first,
+                    count,
+                    systems,
+                })
+            })
+            .collect()
+    }
+
+    pub fn answered(words: &[u32]) -> bool {
+        let (marks, _) = words.as_chunks::<MARK_WORDS>();
+        marks.iter().all(|mark| *mark != [0; MARK_WORDS])
+    }
+
+    pub fn names(&self, system: &str) -> bool {
+        self.systems & system_mark(system) != 0
+    }
+}
+
 #[derive(CubeType, CubeLaunch, Clone)]
 #[expand(derive(Clone))]
 pub struct Faults {
     words: Words,
+    witness: ComptimeOption<Witness>,
     #[cube(comptime)]
     kinds: FaultKinds,
 }
 
 impl FaultsLaunch {
     pub fn bound(words: <Words as LaunchArg>::RuntimeArg, kinds: FaultKinds) -> Self {
-        Self { words, kinds }
+        Self {
+            words,
+            witness: ComptimeOptionArgs::None,
+            kinds,
+        }
+    }
+}
+
+#[cube]
+fn note(witness: &ComptimeOption<Witness>, #[comptime] kind: u32) {
+    #[comptime]
+    match witness {
+        ComptimeOption::Some(witness) => witness.note(kind),
+        ComptimeOption::None => (),
     }
 }
 
@@ -160,6 +272,7 @@ impl Faults {
                 comptime!(self.kinds.word(fault)),
                 comptime!(1u32 << self.kinds.kind(fault)),
             );
+            note(&self.witness, comptime!(self.kinds.kind(fault)));
         }
     }
 
@@ -178,9 +291,17 @@ impl Faults {
             "",
             FaultsCompilationArg {
                 words: Words::standing(),
+                witness: ComptimeOptionCompilationArg::None,
                 kinds: FaultKinds::assumed(),
             },
         )
+    }
+
+    pub fn of(unit: &Unit<'_>) -> FaultsExpand {
+        FaultsExpand {
+            witness: Witness::called(unit),
+            ..unit.arguments.read::<Faults>("").clone()
+        }
     }
 }
 
@@ -190,7 +311,7 @@ impl SystemParam for Faults {
     }
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
-        unit.arguments.read::<Faults>("").clone()
+        Self::of(unit)
     }
 }
 

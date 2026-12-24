@@ -5,7 +5,7 @@ use super::{
 use crate::{
     system::{ConfigId, Extent, Reach, SystemInstance},
     tally::Totals,
-    world::{Offer, World},
+    world::{Offer, Scope, World, recorded},
 };
 use anyhow::{Result, anyhow};
 use bad_econ_compute::system::{AccessScope, Overlap, Settling, Standings, TallyUse};
@@ -463,10 +463,22 @@ impl<C: Driver> CompiledSchedule<C> {
     }
 
     pub fn run_phase(&self, phase: &'static str, context: &mut C) -> Result<()> {
-        self.steps
-            .iter()
-            .filter(|planned| planned.phase == Some(phase))
-            .try_for_each(|planned| self.run_planned(planned, context))
+        recorded(
+            context,
+            Scope::Phase,
+            || phase.to_string(),
+            |context| {
+                self.steps
+                    .iter()
+                    .filter(|planned| planned.phase == Some(phase))
+                    .try_for_each(|planned| self.run_planned(planned, context))
+            },
+        )
+    }
+
+    fn name(&self, planned: &PlannedStep<C>) -> String {
+        let names = planned.stages.iter().map(|&stage| self.stages[stage].name);
+        names.collect::<Vec<_>>().join(" + ")
     }
 
     pub fn run_stage(&self, name: &str, context: &mut C) -> Result<()> {
@@ -485,7 +497,12 @@ impl<C: Driver> CompiledSchedule<C> {
     fn run_planned(&self, planned: &PlannedStep<C>, context: &mut C) -> Result<()> {
         let gated = planned.gate.map_or(Gating::Run, |gate| gate(context));
         match (planned.cadence.runs_on(context.world().moment.day), gated) {
-            (Gating::Run, Gating::Run) => self.run_step(planned, context),
+            (Gating::Run, Gating::Run) => recorded(
+                context,
+                Scope::Stage,
+                || self.name(planned),
+                |context| self.run_step(planned, context),
+            ),
             _ => Ok(()),
         }
     }

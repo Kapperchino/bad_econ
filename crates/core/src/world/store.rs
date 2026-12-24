@@ -1,5 +1,5 @@
 use super::{
-    DayReport, Growth, Readings, Rewound, Shortfall, Store, Tables, Version,
+    DayReport, Growth, Readings, Recorder, Rewound, Shortfall, Store, Tables, Version,
     archive::{Archive, Boundary},
     growth::Capacities,
     launch::LaunchPlans,
@@ -941,6 +941,12 @@ impl World {
 
     pub(super) fn forget_derived(&self) {
         self.tables.values().for_each(|table| table.derived.clear());
+        if let Some(recorder) = Recorder::on(&self.device) {
+            recorder.wrote(
+                self,
+                &self.tables.values().flat_map(TableStore::columns).collect(),
+            );
+        }
     }
 
     pub fn adopt(&mut self, tables: impl IntoIterator<Item = TableStore>) {
@@ -1093,6 +1099,9 @@ impl World {
             self.supplies = boundary.supplies;
         }
         self.clear_faults();
+        if let Some(recorder) = Recorder::on(&self.device) {
+            recorder.rewound(self);
+        }
         self.forget_derived();
         let Shortfall { called, outgrown } = self.restorable(shortfall);
         let rewound = match (called.is_empty(), outgrown.is_empty()) {
@@ -1240,6 +1249,9 @@ impl World {
         self.tables
             .values()
             .for_each(|table| table.derived.wrote(columns));
+        if let Some(recorder) = Recorder::on(&self.device) {
+            recorder.wrote(self, columns);
+        }
     }
 
     pub(super) fn wrote_all(&self, name: &str) {

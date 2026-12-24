@@ -105,7 +105,8 @@ fn audit_day(simulation: &mut Simulation) -> Result<()> {
         .world
         .scenario
         .weather(simulation.world.clock.day);
-    commit_enterprises(simulation)
+    commit_enterprises(simulation)?;
+    check_world(simulation)
 }
 
 fn schedule_anchors(schedule: &mut Schedule<Simulation>) {

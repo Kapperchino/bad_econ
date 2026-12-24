@@ -74,6 +74,28 @@ Around the dashboard:
 
 To run without a window, save results, or resume from a checkpoint, see the commands that `cargo run --release -- --help` lists.
 
+## Look inside a run
+
+When a day fails, `run` replays it and prints which rule raised the fault and at which row. To look at any day yourself, record it with `debug`. It takes the same scenario options as `run`:
+
+```sh
+cargo run --release -- tables
+cargo run --release -- debug --skip 6 --days 1 --watch Actor::cash@17
+cargo run --release -- debug --skip 6 --timeline day.json
+cargo run --release -- debug --skip 6 --contents --recording here.json
+cargo run --release -- compare here.json there.json
+```
+
+| Option | Purpose |
+| --- | --- |
+| `--skip N`, `--days N` | Run N days at full speed, then record the next N. |
+| `--watch PLACE` | Print every change to `Table::column@row`, `Table::column[key]@row` or `Table@row`, and the system that made it. Repeat it for more places. `tables` lists the names. |
+| `--timeline FILE` | Time each launch on the GPU and save a timeline for [Perfetto](https://ui.perfetto.dev). |
+| `--contents` | Fingerprint what each launch writes. `compare` then finds the first stage where two recordings differ, for example one from a Mac and one from a PC. |
+| `--recording FILE` | Save everything as JSON. |
+
+[When something goes wrong](#write-your-own-simulation) describes the same tools for your own simulations.
+
 ## Simulations
 
 Every run starts from a scenario: a seed, a map, a population and a set of firms. You can generate one from a few options or write one as a JSON file. There are two economies. `industrial` is the default and uses all 22 goods. `agrarian` is a simpler food economy.
@@ -550,7 +572,37 @@ When the column itself depends on the row, `person.pick(person::cash::ID, 0).or(
 - It keeps grids, totals and indexes until a column they depend on changes.
 - `world.run(days)` sends up to 64 days to the GPU at once and checks them together. If one fails, it goes back and replays them to stop at the exact day. Worlds with births, deaths or host code run day by day, which costs about 2 ms a day at a million rows.
 
-`Profile::of(&mut world, 10)` shows how long each of your systems takes. `world.schedule()` has `explain()`, which shows what runs together and why.
+`Profile::of(&mut world, 10)` shows how long each of your systems takes. `world.schedule()` has `explain()`, which shows what runs together and why. `world.inventory()` lists the tables with their rows, bytes and columns.
+
+**When something goes wrong.** A `Recording` runs some days under a `Lens` and keeps what happened. A failed day is undone and always fails the same way again, so you can run at full speed and look closely only afterwards:
+
+```rust
+if world.run(365).is_err() {
+    let lens = Lens::default().faults();
+    let recording = Recording::of(&mut world, lens, |world| world.run(1).map(drop))?;
+    println!("{recording}");
+}
+```
+
+```text
+failed: day 4 raised Overdrawn
+  day 4 / pay + visit: pay + visit raised Overdrawn, in pay, at Purse row 170 first, 10 times in all
+      coins = 18446744073709551615
+      spent = 1
+```
+
+| Lens | What it adds |
+| --- | --- |
+| `Lens::default()` | The stages, launches, reads and writes, in order and with their times. |
+| `.faults()` | Which rule raised a fault, the first row that did, how many times, and the row's values after the launch. If the GPU stops answering, the launch that stopped it. Also any fault that was raised without the day being undone, which means nothing checked for it. |
+| `.watching(..)` | Every change to a cell, or to a whole row with `Watch::row::<Account>(17)`, and who made it. |
+| `.balances()` | Each launch that moves the balance of a `Conserved` quantity. The one that is never evened out is the leak. |
+| `.contents()` | A fingerprint of every saved column a launch writes. `left.divergence(&right)` then finds the first stage where two recordings differ, and the launch that wrote the difference. It works across computers too, where the same stage can be split into other launches. |
+| `.timed()` | The GPU time of each launch. |
+
+`recording.timeline()` saved as JSON opens in [Perfetto](https://ui.perfetto.dev). A recording can itself be saved and loaded with `serde`.
+
+Recording does not change what the rules compute, but it is slow: `faults`, `watching`, `balances` and `contents` wait for the GPU after the launches they look at. While nothing is recorded, the kernels are the same as without this feature, and a launch only checks a flag. The row that raised a fault needs one more GPU buffer. If a rule has none left, which can happen on Metal, the recording still names the launch but not the row.
 
 ## Crates
 

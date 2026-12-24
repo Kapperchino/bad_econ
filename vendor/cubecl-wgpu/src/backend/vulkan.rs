@@ -289,6 +289,8 @@ pub(crate) fn shader_words<'a>(
     }
 }
 
+const STRAY_READ_BYTES: u64 = 1024;
+
 pub(crate) fn create_storage_buffer(
     wgpu_device: &wgpu::Device,
     desc: &wgpu::BufferDescriptor,
@@ -302,7 +304,7 @@ pub(crate) fn create_storage_buffer(
     let usage_flags = wgpu::hal::vulkan::conv::map_buffer_usage(uses);
 
     let vk_info = ash::vk::BufferCreateInfo::default()
-        .size(desc.size)
+        .size(desc.size + STRAY_READ_BYTES)
         .usage(usage_flags | BufferUsageFlags::SHADER_DEVICE_ADDRESS)
         .sharing_mode(SharingMode::EXCLUSIVE);
 

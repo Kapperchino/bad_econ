@@ -354,7 +354,7 @@ impl<T: Roll> SystemParam for Shares<T> {
         Shares::<T>::__expand_over(
             unit.scope,
             &unit.arguments.read::<GatheredInput>(type_name::<T>()),
-            &unit.arguments.read::<Faults>(""),
+            &Faults::of(unit),
         )
     }
 }

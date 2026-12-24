@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use bad_econ_analytics::AnalysisRequest;
 use bad_econ_compute::gpu::profiling::{LaunchCost, Metering};
 use bad_econ_compute::{Device, MemoryBudget};
+use bad_econ_core::world::{Lens, Recording, Watch};
 use bad_econ_domain::{arithmetic, labor::LaborRelations, property::PropertySnapshot, *};
 use bad_econ_simulation::{
     MemoryEstimate, Simulation, reporting::network::NetworkReport, runtime::PhaseTiming,
@@ -43,6 +44,12 @@ enum Command {
     Scenario(ExportArgs),
     #[command(about = "Print the compiled day schedule and the reason for each step")]
     ExplainSchedule(ScenarioArgs),
+    #[command(about = "Record chosen days closely and report faults, changes and timings")]
+    Debug(DebugArgs),
+    #[command(about = "Find the first stage where two recordings made with --contents differ")]
+    Compare(CompareArgs),
+    #[command(about = "List the tables and columns that --watch can name")]
+    Tables(ScenarioArgs),
     #[command(about = "Measure startup and daily throughput")]
     Benchmark(BenchmarkArgs),
     #[cfg(feature = "viewer")]
@@ -134,6 +141,44 @@ struct RunArgs {
     structure_every: u32,
     #[arg(long)]
     output: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct DebugArgs {
+    #[arg(long, conflicts_with = "scenario")]
+    restore: Option<PathBuf>,
+    #[command(flatten)]
+    scenario: ScenarioArgs,
+    #[arg(long, default_value_t = 0, help = "Days to run at full speed first")]
+    skip: u32,
+    #[arg(long, default_value_t = 1, help = "Days to record")]
+    days: u32,
+    #[arg(long, default_value_t = 64)]
+    workgroup: u32,
+    #[arg(
+        long = "watch",
+        help = "Report every change to Table::column@row, Table::column[key]@row or Table@row \
+                (repeatable)"
+    )]
+    watches: Vec<Watch>,
+    #[arg(
+        long,
+        help = "Fingerprint what each launch writes, so that recordings can be compared"
+    )]
+    contents: bool,
+    #[arg(
+        long,
+        help = "Time each launch on the GPU and save a timeline for ui.perfetto.dev"
+    )]
+    timeline: Option<PathBuf>,
+    #[arg(long, help = "Save the whole recording as JSON")]
+    recording: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CompareArgs {
+    left: PathBuf,
+    right: PathBuf,
 }
 
 #[derive(Args)]
@@ -361,6 +406,13 @@ fn main() -> Result<()> {
             print!("{}", simulation.explain_schedule());
             Ok(())
         }
+        Command::Debug(args) => args.debug(),
+        Command::Compare(args) => args.compare(),
+        Command::Tables(args) => {
+            let simulation = Simulation::new(args.scenario()?, Device::headless(64)?)?;
+            print!("{}", simulation.inventory());
+            Ok(())
+        }
         Command::Benchmark(args) => args.benchmark(),
         #[cfg(feature = "viewer")]
         Command::View(args) => args.open(bad_econ_viewer::ViewMode::Interactive),
@@ -434,6 +486,13 @@ impl ScenarioArgs {
 }
 
 impl Start {
+    fn of(checkpoint: Option<&Path>, scenario: &ScenarioArgs) -> Result<Self> {
+        match checkpoint {
+            Some(path) => Self::restore(path),
+            None => scenario.scenario().map(Self::Scenario),
+        }
+    }
+
     fn restore(path: &Path) -> Result<Self> {
         read_json(path).map(Self::Checkpoint)
     }
@@ -456,16 +515,63 @@ impl Workload<'_> {
     }
 }
 
-impl RunArgs {
-    fn start(&self) -> Result<Start> {
-        match &self.restore {
-            Some(path) => Start::restore(path),
-            None => self.scenario.scenario().map(Start::Scenario),
-        }
+impl DebugArgs {
+    fn lens(&self) -> Lens {
+        let lens = match self.contents {
+            true => Lens::default().contents(),
+            false => Lens::default(),
+        };
+        let lens = match self.timeline {
+            Some(_) => lens.timed(),
+            None => lens,
+        };
+        self.watches
+            .iter()
+            .cloned()
+            .fold(lens.faults(), Lens::watching)
     }
 
+    fn debug(self) -> Result<()> {
+        let start = Start::of(self.restore.as_deref(), &self.scenario)?;
+        let mut simulation = start.simulation(Device::headless(self.workgroup)?)?;
+        (0..self.skip).try_for_each(|_| simulation.advance())?;
+        let recording = simulation.record(self.lens(), self.days)?;
+        print!("{recording}");
+        save_json(self.timeline.as_deref(), &recording.timeline())?;
+        save_json(self.recording.as_deref(), &recording)
+    }
+}
+
+impl CompareArgs {
+    fn compare(&self) -> Result<()> {
+        let left: Recording = read_json(&self.left)?;
+        let right: Recording = read_json(&self.right)?;
+        match left.divergence(&right)? {
+            Some(divergence) => println!("{divergence}"),
+            None => println!("the recordings are the same"),
+        }
+        Ok(())
+    }
+}
+
+fn explain_failure(simulation: &mut Simulation, finished: u32) {
+    let replayed = simulation
+        .device()
+        .sync()
+        .and_then(|()| simulation.investigate());
+    match replayed {
+        Ok(recording) => eprint!("replaying the failed day: {recording}"),
+        Err(_) => eprintln!(
+            "the GPU stopped answering on day {}; run `debug --skip {finished}` with the same \
+             scenario options to find the launch responsible",
+            simulation.snapshot.day + 1
+        ),
+    }
+}
+
+impl RunArgs {
     fn run(self) -> Result<()> {
-        let launch = self.start()?;
+        let launch = Start::of(self.restore.as_deref(), &self.scenario)?;
         let startup = Instant::now();
         let mut simulation = launch.simulation(Device::headless(self.workgroup)?)?;
         let startup_seconds = startup.elapsed().as_secs_f64();
@@ -476,8 +582,12 @@ impl RunArgs {
             })
             .transpose()?;
         let start = Instant::now();
-        (0..self.days).try_for_each(|_| -> Result<()> {
-            simulation.advance()?;
+        (0..self.days).try_for_each(|finished| -> Result<()> {
+            let advanced = simulation.advance();
+            if advanced.is_err() {
+                explain_failure(&mut simulation, finished);
+            }
+            advanced?;
             eprintln!(
                 "day {}: living={} births={} deaths={:?} employed={} shortage={} elapsed={:.3}s",
                 simulation.snapshot.day,
@@ -703,6 +813,13 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 
 fn create(path: Option<&Path>) -> Result<Option<BufWriter<File>>> {
     Ok(path.map(File::create).transpose()?.map(BufWriter::new))
+}
+
+fn save_json(path: Option<&Path>, value: &impl Serialize) -> Result<()> {
+    match create(path)? {
+        Some(mut writer) => write_line(&mut writer, value),
+        None => Ok(()),
+    }
 }
 
 fn write_line(writer: &mut impl Write, value: &impl Serialize) -> Result<()> {

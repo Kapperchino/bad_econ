@@ -1,5 +1,6 @@
 use super::frame::ScalarCount;
 use crate::{
+    Device,
     memo::Memo,
     storage::tiles::{Words, WordsExpand},
 };
@@ -452,8 +453,17 @@ impl ErasedArgument for Framed {
 
 type Register = dyn FnOnce(&mut KernelLauncher) -> Arc<dyn ErasedArgument> + Send + Sync;
 
+const RESERVED_BUFFERS: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Need {
+    Required,
+    WithinBuffers(usize),
+}
+
 pub struct BoundArgument {
     key: ArgumentKey,
+    need: Need,
     register: Box<Register>,
 }
 
@@ -464,6 +474,7 @@ impl BoundArgument {
     {
         Self {
             key: ArgumentKey::of::<P>(label),
+            need: Need::Required,
             register: Box::new(move |launcher| {
                 Arc::new(Registered::<P> {
                     argument: P::register(argument, launcher),
@@ -474,6 +485,28 @@ impl BoundArgument {
 
     pub fn key(&self) -> &ArgumentKey {
         &self.key
+    }
+
+    pub fn spare(self, device: &Device) -> Self {
+        let most = device.client.properties().hardware.max_bindings as usize;
+        Self {
+            need: Need::WithinBuffers(most.saturating_sub(RESERVED_BUFFERS)),
+            ..self
+        }
+    }
+
+    pub(super) fn fitted(
+        self,
+        held: &[CompiledArgument],
+        launcher: &mut KernelLauncher,
+    ) -> Option<CompiledArgument> {
+        let fits = match self.need {
+            Need::Required => true,
+            Need::WithinBuffers(most) => {
+                held.iter().map(CompiledArgument::buffers).sum::<usize>() < most
+            }
+        };
+        fits.then(|| self.register(launcher))
     }
 
     pub(super) fn register(self, launcher: &mut KernelLauncher) -> CompiledArgument {
@@ -561,6 +594,7 @@ impl CompiledArgument {
     ) -> BoundArgument {
         BoundArgument {
             key: self.key.clone(),
+            need: Need::Required,
             register: Box::new(move |launcher| {
                 register(launcher);
                 argument
@@ -649,5 +683,32 @@ impl Arguments {
 
     pub fn write<P: LaunchArg>(&self, label: &str) -> RefMut<'_, P::ExpandType> {
         self.cell::<P>(label).borrow_mut()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{system::AsBufferArg, testing::device};
+    use anyhow::Result;
+
+    #[test]
+    fn a_spare_argument_is_left_out_when_no_buffer_is_free_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let words = device.tensor(&[0]);
+        let bound = |label: &str| BoundArgument::new::<Words>(label, words.buffer_arg());
+        let kept = |most: usize| {
+            let mut launcher = KernelLauncher::new(scratch_settings());
+            let held = ["first", "second"].map(|label| bound(label).register(&mut launcher));
+            let spare = BoundArgument {
+                need: Need::WithinBuffers(most),
+                ..bound("spare")
+            };
+            let kept = spare.fitted(&held, &mut launcher).is_some();
+            launcher.discard();
+            kept
+        };
+        assert_eq!([2, 3].map(kept), [false, true]);
+        Ok(())
     }
 }
