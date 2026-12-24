@@ -97,10 +97,7 @@ pub fn let_homes(world: &World) -> Result<()> {
         wants: Sharing::InTurn,
         supplies: Sharing::InTurn,
         prices: PriceOrder::CheapestFirst,
-        fare: Fare {
-            speed: config.commute_speed,
-            reach: commute_reach(config.commute_speed),
-        },
+        fare: Fare::new(config.commute_speed, commute_reach(config.commute_speed)),
     }
     .run(device, &seekers, &[&day.list::<Vacancies>()])?;
     day.hand_over::<Trades>(TradeBook::listed(device, &cleared.trades, seekers.capacity))

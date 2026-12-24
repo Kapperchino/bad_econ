@@ -144,18 +144,18 @@ impl<'a> LedgerMap<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bad_econ_domain::{CohortSizes, Economy, Experiment};
-    use std::num::NonZeroU32;
+    use bad_econ_domain::{Economy, Experiment, GroupTarget};
 
     #[test]
     fn the_row_limit_fills_the_words_one_store_can_address() -> Result<()> {
-        let one = NonZeroU32::MIN;
-        let sizes = CohortSizes {
-            workers: one,
-            farmers: one,
-        };
-        let scenario =
-            Scenario::for_people(2_000, sizes, Economy::Industrial, 42, Experiment::Baseline)?;
+        let people = 2_000;
+        let scenario = Scenario::for_people(
+            people,
+            GroupTarget::at_least_one(people),
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
         let words = |rows: usize| {
             let plots = ledger_plots(&scenario, scenario.actors(), rows);
             plots.iter().map(Plot::words).sum::<usize>()

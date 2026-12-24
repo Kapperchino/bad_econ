@@ -12,6 +12,7 @@ pub use emit::{Emit, StreamInput, StreamInputExpand, StreamInputLaunch};
 pub use granted::{Granted, GrantedHost};
 pub use parts::{Part, PartInput, PartInputExpand, PartInputLaunch, Parts};
 pub use records::Records;
+pub(crate) use store::Layout;
 pub use store::{Counts, DISPATCH_GROUPS, Placed, StreamStore};
 
 use crate::{system::System, table::Column};

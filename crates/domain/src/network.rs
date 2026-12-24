@@ -17,13 +17,20 @@ const HUB_LAG_DAYS: u32 = 30;
 const MARGIN_BINS: usize = 5;
 
 pub trait ColumnReader {
-    fn column(&self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>>;
+    fn columns(&self, columns: &[ColumnIndex], rows: Range<usize>) -> Result<Vec<Vec<u64>>>;
     fn portfolios(&self) -> Result<Vec<u32>>;
+
+    fn column(&self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {
+        Ok(self.columns(&[column], rows)?.remove(0))
+    }
 }
 
 impl ColumnReader for State {
-    fn column(&self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {
-        Ok(rows.map(|row| self.get(column, row)).collect())
+    fn columns(&self, columns: &[ColumnIndex], rows: Range<usize>) -> Result<Vec<Vec<u64>>> {
+        Ok(columns
+            .iter()
+            .map(|&column| rows.clone().map(|row| self.get(column, row)).collect())
+            .collect())
     }
 
     fn portfolios(&self) -> Result<Vec<u32>> {

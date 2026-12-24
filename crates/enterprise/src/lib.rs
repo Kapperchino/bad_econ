@@ -1,13 +1,14 @@
 use bad_econ_core::{
-    list::{Listed, Listing},
+    list::Listing,
     parameters,
     stream::StreamStore,
     system,
     system::Clock,
     table::{Reading, Ref},
+    tally::Sums,
 };
 use bad_econ_markets::{
-    households::mobility::{self, SiteNeeds, Traders},
+    households::mobility::{self, Traders},
     market::news::{Hearsay, News},
 };
 use bad_econ_world::{
@@ -25,6 +26,8 @@ pub mod management;
 mod opportunities;
 pub mod ownership;
 mod placement;
+pub mod regrouping;
+mod residents;
 pub mod runtime;
 pub mod settlement;
 mod shares;
@@ -36,6 +39,7 @@ use companies::{Companies, Sites, SitesByCompany, SitesByFirm};
 pub use formation::{enter, enter_markets, form_households};
 use opportunities::Founder;
 pub use placement::{MarketQuery, MerchantMarkets};
+use regrouping::{Engagements, RegroupingTerms, Transfers};
 pub use succession::HouseholdIndex;
 pub use transitions::{transitions, transitions_in_rows};
 use vacancies::Ventures;
@@ -87,9 +91,9 @@ pub(crate) fn firm_reserve(
 }
 
 #[cube]
-fn pooled(config: &EconomyConfig, profiles: &Profiles<Reading>, household: &ActorView) -> bool {
+fn pooled(config: &EconomyConfig, household: &ActorView) -> bool {
     comptime!(config.household_members == HouseholdMembers::Multiple)
-        && profiles.at(Ref::beside(household.id())).capacity() > 1
+        && household.living_members().extract(LOW_WORD) > 1
 }
 
 #[derive(CubeType)]
@@ -107,7 +111,7 @@ impl FoundingInterest {
         per_mille: u32,
     ) -> Self {
         let row = household.id().row();
-        let pooled = pooled(config, profiles, household);
+        let pooled = pooled(config, household);
         let adults = select(
             pooled,
             household.young_adults().extract(LOW_WORD) + household.older_adults().extract(LOW_WORD),
@@ -115,12 +119,10 @@ impl FoundingInterest {
         );
         let cycle = (day + row) / comptime!(REVIEW_DAYS);
         let salt = mix(row ^ mix(cycle ^ mix(config.checkout_seed ^ comptime!(FOUNDING_STREAM))));
-        let mut drawn = 0u32;
-        for adult in 0..adults {
-            let draw =
-                (u64::cast_from(mix(adult ^ salt)) * comptime!(POLICY_SCALE as u64)) >> 32u64;
-            drawn += u32::cast_from(draw < u64::cast_from(per_mille));
-        }
+        let expected = u64::cast_from(adults) * u64::cast_from(per_mille);
+        let scale = comptime!(POLICY_SCALE as u64);
+        let draw = (u64::cast_from(mix(salt)) * scale) >> 32u64;
+        let drawn = u32::cast_from(expected / scale) + u32::cast_from(draw < expected % scale);
         let individual = u32::cast_from(
             profiles
                 .at(Ref::beside(household.id()))
@@ -143,13 +145,9 @@ impl FoundingInterest {
 }
 
 #[cube]
-pub(crate) fn founder_shares(
-    config: &EconomyConfig,
-    profiles: &Profiles<Reading>,
-    household: &ActorView,
-) -> u32 {
+pub(crate) fn founder_shares(config: &EconomyConfig, household: &ActorView) -> u32 {
     let living = household.living_members().extract(LOW_WORD);
-    select(pooled(config, profiles, household), max(living, 1), 1)
+    select(pooled(config, household), max(living, 1), 1)
 }
 
 #[parameters]
@@ -174,11 +172,8 @@ fn awaits_investment(config: &EconomyConfig, household: &ActorView) -> bool {
 }
 
 #[cube]
-fn capital(config: &EconomyConfig, profiles: &Profiles<Reading>, household: &ActorView) -> Ticks {
-    divide(
-        household.cash(),
-        founder_shares(config, profiles, household),
-    )
+fn capital(config: &EconomyConfig, household: &ActorView) -> Ticks {
+    divide(household.cash(), founder_shares(config, household))
 }
 
 #[cube]
@@ -202,10 +197,7 @@ pub(crate) fn reviewing(
         && !equal(household.living_members(), zero())
         && equal(household.investment_firm(), zero())
         && equal(household.rent_arrears(), zero())
-        && !lt(
-            capital(config, profiles, household),
-            ticks(ENTRY_CAPITAL, 0),
-        )
+        && !lt(capital(config, household), ticks(ENTRY_CAPITAL, 0))
         && (planning || interest.reviews(household.id().row(), day))
 }
 
@@ -275,17 +267,31 @@ fn propose_enterprises(
     sites: Sites,
     by_firm: SitesByFirm,
     by_company: SitesByCompany,
-    needs: Listed<SiteNeeds>,
+    transfers: Sums<Transfers>,
+    engagements: Sums<Engagements>,
     clock: Clock,
     mut petitions: Listing<Petitions>,
 ) {
-    let request = petition(
-        &Traders::new(&tables, &config, &profiles, &actors, &retail, &firms),
-        &Companies::new(&sites, &by_firm, &by_company),
-        &needs,
-        &mut petitioner,
-        clock.day(),
-    );
+    let row = petitioner.id().row();
+    let source = transfers.first(row);
+    let host = transfers.second(row);
+    let mut request = 0u32;
+    petitioner.set_splits_from(ticks(source, 0));
+    petitioner.set_joins_group(ticks(host, 0));
+    if source > 0 {
+        let home = profiles.at(Ref::new(source - 1)).location();
+        petitioner.set_move_x(ticks(home.x, 0));
+        petitioner.set_move_y(ticks(home.y, 0));
+        request = KernelRequest::targeting(RequestKind::Part, source - 1).bits();
+    }
+    if source + host + engagements.first(row) == 0 {
+        request = petition(
+            &Traders::new(&tables, &config, &profiles, &actors, &retail, &firms),
+            &Companies::new(&sites, &by_firm, &by_company),
+            &mut petitioner,
+            clock.day(),
+        );
+    }
     let birth = residences
         .at(Ref::<Residence>::new(petitioner.id().row()))
         .birth();
@@ -316,7 +322,6 @@ fn seeks_business(plan: &KernelRequest) -> bool {
 fn petition(
     traders: &Traders<'_>,
     companies: &Companies<'_>,
-    needs: &Listed<SiteNeeds>,
     petitioner: &mut ActorRow,
     day: u32,
 ) -> u32 {
@@ -325,12 +330,9 @@ fn petition(
     let actor = petitioner.id().row();
     let kind = profiles.at(Ref::beside(petitioner.id())).kind();
     let household = kind.is_household();
-    if comptime!(config.home_production == HomeProduction::Available) && household {
-        mobility::plan_move(traders, needs, petitioner, day);
-    }
     let cash = petitioner.cash();
-    let people = founder_shares(config, profiles, &petitioner.view());
-    let capital = capital(config, profiles, &petitioner.view());
+    let people = founder_shares(config, &petitioner.view());
+    let capital = capital(config, &petitioner.view());
     let plan = KernelRequest::load(petitioner.investment_good().extract(0usize));
     let pending_investment = awaits_investment(config, &petitioner.view());
     let mut proposal = select(pending_investment, 0, plan.bits());
@@ -467,11 +469,16 @@ fn petition(
 
 pub fn propose(world: &World) -> StreamStore {
     bad_econ_markets::market::services::refresh(world);
-    world
+    let day = world
         .play()
         .tune(FoundingTerms::of(world))
-        .run(mobility::price_needs)
+        .tune(RegroupingTerms::of(world));
+    day.run(mobility::price_needs)
         .run(seek_openings)
-        .run(propose_enterprises)
-        .list::<Petitions>()
+        .run(mobility::list_movers)
+        .pack::<mobility::Movers>()
+        .run(mobility::plan_moves)
+        .run(mobility::follow_openings);
+    regrouping::arrange(&day);
+    day.run(propose_enterprises).list::<Petitions>()
 }

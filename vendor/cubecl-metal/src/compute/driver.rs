@@ -143,6 +143,9 @@ pub struct MetalBindings {
     pub buffers: Vec<MetalResource>,
     /// The launch's metadata, bound right after the buffers.
     pub info: Vec<u64>,
+    /// The buffer the GPU reads the threadgroup count from, for a launch
+    /// sized by earlier work.
+    pub grid: Option<MetalResource>,
     /// The allocations the buffers are carved from, held so that no later
     /// launch is handed one while this launch still waits to be encoded: the
     /// two would share memory, and so would have to run one after the other.
@@ -290,6 +293,14 @@ impl Driver for Metal {
     ) -> Result<(), LaunchError> {
         if stream.capturing.is_recording() {
             let bindings = core::mem::take(bindings);
+            if bindings.grid.is_some() {
+                return Err(LaunchError::Unknown {
+                    reason: "a captured graph carries its grid by value, so a launch sized on \
+                             the GPU cannot be captured"
+                        .to_string(),
+                    backtrace: cubecl_common::backtrace::BackTrace::capture(),
+                });
+            }
             stream
                 .recording
                 .push(RecordedDispatch::new(kernel, count, bindings));

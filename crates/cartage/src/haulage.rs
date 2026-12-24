@@ -56,7 +56,12 @@ impl List for Trades {
     type Row = Trade;
 }
 
+struct Trips;
 struct Fares;
+
+impl Tally for Trips {
+    type By = Carter;
+}
 
 impl Tally for Fares {
     type By = Carter;
@@ -104,10 +109,7 @@ fn assign(world: &World, loads: &StreamStore, carts: &StreamStore) -> Result<Cle
         wants: Sharing::InTurn,
         supplies: Sharing::InTurn,
         prices: PriceOrder::CheapestFirst,
-        fare: Fare {
-            speed: config.commute_speed,
-            reach: u32::MAX,
-        },
+        fare: Fare::new(config.commute_speed, u32::MAX),
     }
     .run(&world.device, loads, &[carts])
 }
@@ -291,17 +293,21 @@ fn load_carts(
     terms: HaulTerms,
     clock: Clock,
     trades: Listed<Trades>,
+    mut trips: PostEach<Trips, Trades>,
     mut fares: PostEach<Fares, Trades>,
     mut crewed: Fill<Crewed>,
 ) {
     let row = client.id().row();
     let trades = trades.trades();
+    let first = trades.first(row);
+    let last = trades.first(row + 1);
     let haul = Haul {
         goods: rings.of(row),
         firms: terms.firms,
         day: clock.day(),
-        first: trades.first(row),
-        last: trades.first(row + 1),
+        first,
+        last,
+        trades,
     };
     if haul.first < haul.last {
         let drivers = Drivers::new(&actors, &carters, &profiles);
@@ -309,7 +315,7 @@ fn load_carts(
             &config,
             &mut client,
             &drivers,
-            &trades,
+            &mut trips,
             &mut fares,
             &mut control.words,
         );
@@ -324,6 +330,7 @@ struct Haul {
     day: u32,
     first: u32,
     last: u32,
+    trades: TradeRows,
 }
 
 #[derive(CubeType)]
@@ -400,7 +407,7 @@ impl Haul {
         config: &EconomyConfig,
         client: &mut ActorRow,
         drivers: &Drivers<'_>,
-        trades: &TradeRows,
+        trips: &mut PostEach<Trips, Trades>,
         fares: &mut PostEach<Fares, Trades>,
         control: &mut [u32],
     ) -> u32 {
@@ -408,7 +415,7 @@ impl Haul {
         let mut waiting = client.road_freight();
         let mut crewed_minutes = 0u32;
         for row in self.first..self.last {
-            let trade = trades.trade(row);
+            let trade = self.trades.trade(row);
             let crewed = trade.offer < self.firms;
             let driver = drivers.of(trade.offer);
             let price = carter_price(config, &driver, crewed);
@@ -456,12 +463,13 @@ impl Haul {
             let worked = offered - minutes;
             let trip = drivers.trip(&driver, &client.view());
             let travel = ceildiv(trip, config.commute_speed) * comptime!(COMMUTE_LEGS);
-            fares.post(
+            trips.post(
                 row,
                 trade.offer,
                 select(worked > 0, worked + travel, 0u32),
-                income.extract(LOW_WORD),
+                0u32,
             );
+            fares.post_amount(row, trade.offer, income);
             crewed_minutes += select(crewed, worked, 0u32);
         }
         purse.store(client);
@@ -476,6 +484,7 @@ fn pay_carters(
     config: EconomyConfig,
     actors: Actors,
     terms: HaulTerms,
+    trips: Sums<Trips>,
     fares: Sums<Fares>,
     crewed_minutes: Columns<Crewed>,
     needed: Columns<Needed>,
@@ -485,8 +494,8 @@ fn pay_carters(
     let crewed = row < terms.firms;
     let free = free_minutes(&driver.view(), crewed);
     let offered = min(free, fed_minutes(&config, &driver.view()));
-    let worked = min(fares.first(row), free);
-    let income = ticks(fares.second(row), 0);
+    let worked = min(trips.first(row), free);
+    let income = fares.amount(row);
     if worked > 0 {
         let fodder = good_word(Good::Fodder);
         let stock = driver.inventory(each_good(fodder));

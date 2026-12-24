@@ -17,7 +17,7 @@ use bad_econ_compute::{
     storage::{
         layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
         tiles::Words,
-        words::{Ticks, bounded_product_ratio, lt, maximum, minus, ticks, zero},
+        words::{Ticks, bounded_product_ratio, equal, lt, maximum, minus, ticks, zero},
     },
     system::{
         AsBufferArg, BoundArgument, Extent, FrameArg, Gathering, InstanceArgument, TallyId,
@@ -99,6 +99,24 @@ impl GatheredInput {
 }
 
 #[derive(CubeType)]
+struct Halves {
+    low: u32,
+    high: u32,
+}
+
+#[cube]
+impl Halves {
+    fn of(amount: Ticks) -> Halves {
+        let low = amount.extract(LOW_WORD);
+        let high = amount.extract(HIGH_WORD);
+        Halves {
+            low: low & comptime!((1u32 << HALF_BITS) - 1),
+            high: (low >> comptime!(HALF_BITS)) | (high << comptime!(HALF_BITS)),
+        }
+    }
+}
+
+#[derive(CubeType)]
 pub struct Post<T: 'static> {
     words: Words,
     slots: ScatterSlots,
@@ -127,13 +145,8 @@ impl<T: Tally> Post<T> {
     }
 
     pub fn post_amount(&mut self, key: u32, amount: Ticks) {
-        let low = amount.extract(LOW_WORD);
-        let high = amount.extract(HIGH_WORD);
-        self.post(
-            key,
-            low & comptime!((1u32 << HALF_BITS) - 1),
-            (low >> comptime!(HALF_BITS)) | (high << comptime!(HALF_BITS)),
-        );
+        let halves = Halves::of(amount);
+        self.post(key, halves.low, halves.high);
     }
 }
 
@@ -175,6 +188,11 @@ impl<T: Tally, L: List> PostEach<T, L> {
 
     pub fn post(&mut self, row: u32, key: u32, first: u32, second: u32) {
         self.slots.store(&mut self.words, row, key, first, second);
+    }
+
+    pub fn post_amount(&mut self, row: u32, key: u32, amount: Ticks) {
+        let halves = Halves::of(amount);
+        self.post(row, key, halves.low, halves.high);
     }
 }
 
@@ -334,10 +352,14 @@ impl<T: Roll> Shares<T> {
             comptime!(FaultId::of::<ArithmeticOverflow>()),
             lt(through, before),
         );
-        minus(
-            bounded_product_ratio(through, amount, total),
-            bounded_product_ratio(before, amount, total),
-        )
+        let mut share = zero();
+        if !equal(through, before) {
+            share = minus(
+                bounded_product_ratio(through, amount, total),
+                bounded_product_ratio(before, amount, total),
+            );
+        }
+        share
     }
 }
 

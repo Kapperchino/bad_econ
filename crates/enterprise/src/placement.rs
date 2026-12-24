@@ -2,7 +2,8 @@ use anyhow::Result;
 use bad_econ_domain::codes::WordCode;
 use bad_econ_domain::network::ColumnReader;
 use bad_econ_domain::{
-    ActorKind, ActorRows, Field, Good, LayoutColumn, Position, RetailAccount, Scenario, State,
+    ActorKind, ActorRows, ColumnIndex, Field, Good, LayoutColumn, Position, RetailAccount,
+    Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState},
 };
 use bad_econ_world::registry::request::{RequestKind, RequestWord};
@@ -60,44 +61,48 @@ struct FirmColumns {
 }
 
 impl FirmColumns {
+    const FIELDS: [Field; 9] = [
+        Field::EnterpriseStatus,
+        Field::EnterpriseModel,
+        Field::RetailMargin,
+        Field::Demand,
+        Field::BasicOutputTicks,
+        Field::BasicFirstInput,
+        Field::BasicFirstInputTicks,
+        Field::BasicSecondInput,
+        Field::BasicSecondInputTicks,
+    ];
+
     fn read(
         reader: &impl ColumnReader,
         scenario: &Scenario,
         rows: std::ops::Range<usize>,
         goods: &BTreeSet<Good>,
     ) -> Result<Self> {
-        let field = |field: Field| reader.column(field.into(), rows.clone());
-        let status = field(Field::EnterpriseStatus)?;
-        let model = field(Field::EnterpriseModel)?;
-        let margin = field(Field::RetailMargin)?;
-        let demand = field(Field::Demand)?;
-        let output = field(Field::BasicOutputTicks)?;
-        let first = InputColumns {
-            good: field(Field::BasicFirstInput)?,
-            ticks: field(Field::BasicFirstInputTicks)?,
-        };
-        let second = InputColumns {
-            good: field(Field::BasicSecondInput)?,
-            ticks: field(Field::BasicSecondInputTicks)?,
-        };
-        let shelves = goods
-            .iter()
-            .map(|&good| {
-                let column = scenario.layout().column(LayoutColumn::Retail {
-                    account: RetailAccount::Demand,
-                    good,
-                });
-                Ok((good, reader.column(column, rows.clone())?))
+        let shelves = goods.iter().map(|&good| {
+            scenario.layout().column(LayoutColumn::Retail {
+                account: RetailAccount::Demand,
+                good,
             })
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        });
+        let columns = Self::FIELDS
+            .into_iter()
+            .map(ColumnIndex::from)
+            .chain(shelves)
+            .collect::<Vec<_>>();
+        let mut read = reader.columns(&columns, rows)?.into_iter();
+        let mut next = || read.next().unwrap_or_default();
         Ok(Self {
-            status,
-            model,
-            margin,
-            demand,
-            output,
-            inputs: [first, second],
-            shelves,
+            status: next(),
+            model: next(),
+            margin: next(),
+            demand: next(),
+            output: next(),
+            inputs: std::array::from_fn(|_| InputColumns {
+                good: next(),
+                ticks: next(),
+            }),
+            shelves: goods.iter().copied().zip(read).collect(),
         })
     }
 

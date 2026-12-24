@@ -5,7 +5,7 @@ mod setup;
 mod version;
 
 use crate::{
-    Actor, ActorKind, ActorRows, CohortSizes, Economy, Good, Identity, InitialTotals, Market,
+    Actor, ActorKind, ActorRows, Economy, Good, GroupTarget, Identity, InitialTotals, Market,
     NextIdentity, PerGood, Position, ProductionMethod, ProductionSite, Row, SiteArea, State,
     StateLayout, StateValues, Technique,
     arithmetic::{add, hex},
@@ -130,14 +130,14 @@ impl Scenario {
             households,
             seed,
             experiment,
-            cohorts: None,
+            groups: None,
         }
         .scenario()
     }
 
     pub fn for_people(
         people: u32,
-        sizes: CohortSizes,
+        groups: GroupTarget,
         economy: Economy,
         seed: u64,
         experiment: Experiment,
@@ -147,13 +147,13 @@ impl Scenario {
                 households: people,
                 seed,
                 experiment,
-                cohorts: Some(sizes),
+                groups: Some(groups),
             }
             .scenario(),
             Economy::Agrarian => {
                 let mut config = ScenarioConfig::baseline(people, seed, experiment)?;
                 config.people = Some(people);
-                config.cohort_sizes = sizes;
+                config.groups = Some(groups);
                 Self::new(config)
             }
         }

@@ -1,7 +1,7 @@
 [alias]
 gpu-10m = [
     "run", "--locked", "--release", "--", "benchmark",
-    "--sizes", "10000000", "--worker-cohort-size", "10", "--farmer-cohort-size", "10",
+    "--sizes", "10000000", "--groups", "1000000",
     "--seed", "40", "--workgroup", "64", "--warmup", "4", "--days", "60",
     "--determinism", "verified",
 ]

@@ -318,19 +318,13 @@ impl CartageAccounts {
             .filter(|&row| state.actors.kind(row) == ActorKind::Firm(Good::Railway))
             .collect::<Vec<_>>();
         let firms = carriers.len() as u32;
-        carriers.extend(
-            state
-                .actors
-                .iter()
-                .enumerate()
-                .filter(|(_, actor)| actor.kind.is_household())
-                .map(|(row, _)| row),
-        );
+        carriers
+            .extend((0..state.actors.len()).filter(|&row| state.actors.kind(row).is_household()));
         Self {
-            carters: TableStore::filled::<Carter, CarterMirror, _>(
+            carters: TableStore::written::<Carter, CarterMirror>(
                 device,
-                carriers,
-                |carters, row, actor| carters.set_actor(row, actor as u32),
+                carriers.len(),
+                |carters| carters.fill_actor(carriers.into_iter().map(|row| row as u32)),
             ),
             firms,
         }
@@ -345,10 +339,17 @@ pub struct RentalTables {
 impl RentalTables {
     fn new(device: &Device, rentals: &RentalRegistry) -> Self {
         Self {
-            landlords: TableStore::filled::<Landlord, LandlordMirror, _>(
+            landlords: TableStore::written::<Landlord, LandlordMirror>(
                 device,
-                &rentals.accounts,
-                |landlords, row, account| landlords.set_firm(row, account.landlord as u32),
+                rentals.accounts.len(),
+                |landlords| {
+                    landlords.fill_firm(
+                        rentals
+                            .accounts
+                            .iter()
+                            .map(|account| account.landlord as u32),
+                    )
+                },
             ),
             tenants: TableStore::written::<Tenant, TenantMirror>(
                 device,
@@ -539,7 +540,6 @@ pub struct Configuration {
     pub food: FoodConfig,
     pub home: HomeProductionTerms,
     pub trading: SpatialGrid,
-    pub land: SpatialGrid,
     pub shops: u32,
     pub fatigue: FatigueConfig,
     pub legislation: Legislation,
@@ -664,7 +664,7 @@ impl Configuration {
         changes: RentalChanges<'_>,
         directory: BrokerDirectory,
     ) -> Configured {
-        let cartage = match changes {
+        let cartage = || match changes {
             RentalChanges::Selected(_)
                 if state.actors.iter_from(previous.len()).all(|actor| {
                     actor.kind.is_firm() && actor.kind != ActorKind::Firm(Good::Railway)
@@ -675,12 +675,20 @@ impl Configuration {
             _ => Some(CartageAccounts::new(device, state)),
         };
         let brokers = (directory != self.broker_directory).then(|| directory.table(device));
+        let (cartage, rentals) = std::thread::scope(|scope| {
+            let cartage = scope.spawn(cartage);
+            let rentals = self.rentals.updated(scenario, previous, state, changes);
+            let cartage = cartage
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (cartage, rentals)
+        });
         let Configured { config, rolls } = Self::from_tables(
             device,
             scenario,
             state,
             ConfigurationTables {
-                rentals: self.rentals.updated(scenario, previous, state, changes),
+                rentals,
                 railway: self
                     .railway
                     .as_ref()
@@ -877,7 +885,6 @@ impl Configuration {
             towns,
             broker_directory,
             trading: SpatialGrid::market(config),
-            land: SpatialGrid::query(config),
             shops: state.actors.firms() as u32,
             fatigue: FatigueConfig::new(config),
             bargaining: BargainingConfig::new(config.bargaining.as_ref()),

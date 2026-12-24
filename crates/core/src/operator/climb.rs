@@ -21,7 +21,7 @@ use bad_econ_compute::{
             positive, ticks, times, zero,
         },
     },
-    system::{Config, Members},
+    system::{CallInput, Config, Members},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -37,6 +37,8 @@ pub(super) enum Tracked {
     Queued,
     Line,
     Keenest,
+    Resigned,
+    Seekers,
     Marks,
 }
 
@@ -70,7 +72,33 @@ pub(super) enum Line {
     Admitted = 5,
     Claimed = 7,
     Cut = 9,
-    End = 11,
+    Seeking = 11,
+    Mustered = 13,
+    End = 14,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum Audience {
+    Everyone = 0,
+    Queued = 1,
+}
+
+impl Audience {
+    pub fn of(round: usize, classes: usize) -> Self {
+        match (round, classes) {
+            (1.., 1) => Self::Queued,
+            _ => Self::Everyone,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub(super) enum Call {
+    Seek = 0,
+    Trade = 1,
+    End = 2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -92,6 +120,7 @@ pub(super) enum PlaceRule {
 }
 
 const BROWSED_STALLS: u32 = 128;
+const SCANNED_STALLS: u32 = 16;
 const SHARED_STALLS: usize = 128;
 const SHARED_BUYERS: usize = 1 << 14;
 
@@ -320,6 +349,7 @@ impl Edges {
 pub(super) struct Joined {
     pub count: u32,
     pub keenest: u32,
+    pub resigned: u32,
 }
 
 #[derive(CubeType)]
@@ -522,7 +552,8 @@ pub(super) struct ClimbInput {
     room: u32,
     scale: u32,
     class: u32,
-    round: u32,
+    pub round: u32,
+    audience: u32,
     mark: u32,
 }
 
@@ -568,6 +599,7 @@ impl ClimbInput {
             scale: square.plot(stand, comptime!(Plot::Scale)),
             class: square.class,
             round: square.round,
+            audience: square.audience,
             mark: square.rung * square.plot(stand, comptime!(Plot::Classes)) + square.class,
         }
     }
@@ -769,15 +801,46 @@ impl ClimbInput {
         stands.total
     }
 
-    pub(super) fn close_shelf(&mut self, listed: u32, stands: u32) {
+    pub(super) fn close_shelf(&mut self, listed: u32, stands: u32) -> u32 {
         let end = self.view.shelf(comptime!(Shelf::First)) + stands;
+        let mut seekers = 0u32;
+        if listed > 0 {
+            seekers = select(
+                self.everyone_seeks(),
+                self.view.buyers,
+                self.view.tracked(comptime!(Tracked::Queued)),
+            );
+        }
         self.view.board.set(end, listed);
         self.view.track(comptime!(Tracked::Shown), listed);
         self.view.track(comptime!(Tracked::Stands), stands);
+        self.view.track(comptime!(Tracked::Seekers), seekers);
+        seekers
+    }
+
+    fn everyone_seeks(&self) -> bool {
+        self.audience == comptime!(Audience::Everyone as u32)
+    }
+
+    pub(super) fn seekers(&self) -> u32 {
+        self.view.tracked(comptime!(Tracked::Seekers))
+    }
+
+    pub(super) fn seeking(&self, round: u32) -> u32 {
+        self.view.line(comptime!(Line::Seeking)) + (round % 2) * self.view.strides.line
+    }
+
+    fn seeker(&self, at: u32) -> u32 {
+        let mut row = at;
+        if !self.everyone_seeks() {
+            row = self.view.board.get(self.seeking(self.round) + at);
+        }
+        row
     }
 
     fn raise(
         &mut self,
+        calls: &CallInput,
         members: &Members,
         #[comptime] place: PlaceRule,
         #[comptime] prices: PriceOrder,
@@ -827,7 +890,8 @@ impl ClimbInput {
             prices,
         );
         if members.unit == 0 {
-            self.close_shelf(listed, stands);
+            let seekers = self.close_shelf(listed, stands);
+            calls.call(members.part, seekers, comptime!(Call::Seek as usize));
         }
     }
 
@@ -902,6 +966,28 @@ impl ClimbInput {
         partition_point::<PlaceProbe>(&probe, 0u32, stalls)
     }
 
+    fn stalls_around(&self, x: u32, radius: u32, stalls: u32) -> Stretch {
+        Stretch {
+            first: self.stalls_west_of(x - min(x, radius), stalls),
+            past: self.stalls_west_of(x + min(radius, max_word() - 1 - x) + 1, stalls),
+        }
+    }
+
+    fn first_radius(&self, stalls: u32) -> u32 {
+        select(
+            stalls <= comptime!(SCANNED_STALLS),
+            self.view.fare.reach,
+            min(self.view.fare.speed, self.view.fare.reach),
+        )
+    }
+
+    fn wider(&self, radius: u32) -> u32 {
+        min(
+            select(radius > max_word() / 4, max_word(), radius * 4),
+            self.view.fare.reach,
+        )
+    }
+
     fn nearest_stall(&self, row: u32, members: &Members, #[comptime] search: StallSearch) -> u32 {
         let seeker = Seeker {
             owner: self
@@ -927,37 +1013,43 @@ impl ClimbInput {
         let stalls = self.view.tracked(comptime!(Tracked::Stands));
         match comptime!(search) {
             StallSearch::Alone => {
-                for stall in 0..stalls {
-                    self.consider(&seeker, &mut best, stall);
+                let mut radius = self.first_radius(stalls);
+                let mut seeking = true;
+                while seeking {
+                    let nearby = self.stalls_around(seeker.x, radius, stalls);
+                    best.bound = radius;
+                    for stall in nearby.first..nearby.past {
+                        self.consider(&seeker, &mut best, stall);
+                    }
+                    seeking = best.stall == max_word() && radius < self.view.fare.reach;
+                    radius = self.wider(radius);
                 }
             }
             StallSearch::Browsing => {
                 let start = mix(seeker.owner ^ mix(self.round + 1)) % max(stalls, 1);
                 best.bound = max_word();
                 for step in 0..min(stalls, comptime!(BROWSED_STALLS)) {
-                    self.bargain(&seeker, &mut best, (start + step) % max(stalls, 1));
+                    let stall = start + step;
+                    self.bargain(
+                        &seeker,
+                        &mut best,
+                        stall - select(stall < stalls, 0, stalls),
+                    );
                 }
             }
             StallSearch::Together(mode) => {
-                let mut radius = min(self.view.fare.speed, self.view.fare.reach);
+                let mut radius = self.first_radius(stalls);
                 let mut seeking = true;
                 while seeking {
-                    let first = self.stalls_west_of(seeker.x - min(seeker.x, radius), stalls);
-                    let past = self.stalls_west_of(
-                        seeker.x + min(radius, max_word() - 1 - seeker.x) + 1,
-                        stalls,
-                    );
-                    let chunk = Chunk::of(past - first, members);
+                    let nearby = self.stalls_around(seeker.x, radius, stalls);
+                    let chunk = Chunk::of(nearby.past - nearby.first, members);
                     best.bound = radius;
                     for at in chunk.start..chunk.end {
-                        self.consider(&seeker, &mut best, first + at);
+                        self.consider(&seeker, &mut best, nearby.first + at);
                     }
                     best.agree(members, mode);
                     seeking = best.stall == max_word() && radius < self.view.fare.reach;
-                    radius = min(
-                        select(radius > max_word() / 4, max_word(), radius * 4),
-                        self.view.fare.reach,
-                    );
+                    radius = self.wider(radius);
                 }
             }
         }
@@ -997,6 +1089,18 @@ impl ClimbInput {
         self.view.board.get(self.view.shelf(column) + stand)
     }
 
+    fn seek_at(
+        &mut self,
+        at: u32,
+        members: &Members,
+        #[comptime] place: PlaceRule,
+        #[comptime] search: StallSearch,
+    ) {
+        if at < self.seekers() {
+            self.seek(self.seeker(at), members, place, search);
+        }
+    }
+
     fn seek(
         &mut self,
         row: u32,
@@ -1004,16 +1108,13 @@ impl ClimbInput {
         #[comptime] place: PlaceRule,
         #[comptime] search: StallSearch,
     ) {
-        let mut wanted = zero();
-        if row < self.view.buyers {
-            wanted = self.view.wants.amount(
-                self.view
-                    .want_at(row, comptime!(FieldSpan::of::<want::amount>())),
-            );
-        }
+        let wanted = self.view.wants.amount(
+            self.view
+                .want_at(row, comptime!(FieldSpan::of::<want::amount>())),
+        );
         let mut stand = max_word();
         let mut admitted = zero();
-        if !equal(wanted, zero()) && self.view.tracked(comptime!(Tracked::Shown)) > 0 {
+        if !equal(wanted, zero()) {
             stand = match comptime!(place) {
                 PlaceRule::Stalls => self.reachable_stall(row, members, search),
                 _ => self.stand_at(row, place),
@@ -1103,24 +1204,32 @@ impl ClimbInput {
         tally: &mut Tally<u32>,
         part: &Part,
         target: u32,
+        kept: u32,
         members: &Members,
     ) -> Joined {
-        let shown = self.view.tracked(comptime!(Tracked::Shown));
-        let waiting = Chunk::of(select(shown > 0, part.count, 0), members);
+        let waiting = Chunk::of(part.count, members);
         let mut joining = 0u32;
         let mut keenest = 0u32;
+        let mut resigned = 0u32;
         for at in waiting.start..waiting.end {
-            let row = part.start + at;
-            joining += u32::cast_from(self.view.stand_of_want(row) != max_word());
-            keenest = max(keenest, self.keenness(row));
+            let row = self.seeker(part.start + at);
+            let keenness = self.keenness(row);
+            if self.view.stand_of_want(row) != max_word() {
+                joining += 1;
+                keenest = max(keenest, keenness);
+            } else {
+                resigned = max(resigned, keenness);
+            }
         }
         let keenest = workgroup::reduce::<u32>(keenest, Reduction::Maximum, members);
+        let resigned = workgroup::reduce::<u32>(resigned, Reduction::Maximum, members);
         let joined = tally.prefix(joining, members);
-        let mut next = target + joined.inclusive - joining;
+        let mut next = joined.inclusive - joining;
         for at in waiting.start..waiting.end {
-            let row = part.start + at;
+            let row = self.seeker(part.start + at);
             if self.view.stand_of_want(row) != max_word() {
-                self.view.board.set(next, row);
+                self.view.board.set(target + next, row);
+                self.view.board.set(kept + next, row);
                 next += 1;
             }
         }
@@ -1128,6 +1237,7 @@ impl ClimbInput {
         Joined {
             count: joined.total,
             keenest,
+            resigned,
         }
     }
 
@@ -1161,22 +1271,37 @@ impl ClimbInput {
         }
     }
 
-    pub(super) fn close_line(&mut self, joined: &Joined, side: u32) {
+    pub(super) fn close_line(&mut self, joined: &Joined, side: u32, calls: &CallInput, stand: u32) {
         if self.view.tracked(comptime!(Tracked::Shown)) > 0 {
-            self.view.track(comptime!(Tracked::Keenest), joined.keenest);
+            let before = select(
+                self.everyone_seeks(),
+                0,
+                self.view.tracked(comptime!(Tracked::Resigned)),
+            );
+            let resigned = max(before, joined.resigned);
+            self.view.track(comptime!(Tracked::Resigned), resigned);
+            self.view
+                .track(comptime!(Tracked::Keenest), max(resigned, joined.keenest));
         }
         self.view.track(comptime!(Tracked::Queued), joined.count);
         self.view.track(comptime!(Tracked::Line), side % 2);
+        calls.call(stand, self.slots(), comptime!(Call::Trade as usize));
     }
 
-    fn line_up(&mut self, members: &Members) {
+    fn line_up(&mut self, calls: &CallInput, members: &Members) {
         let mut sorter = RowSorter::idle();
         let mut totals = Tally::<u64>::idle();
         let everyone = Part {
             start: 0,
-            count: self.view.buyers,
+            count: self.seekers(),
         };
-        let joined = self.join(&mut sorter.tally, &everyone, self.view.queue(0), members);
+        let joined = self.join(
+            &mut sorter.tally,
+            &everyone,
+            self.view.queue(0),
+            self.seeking(self.round + 1),
+            members,
+        );
         let passes = self.line_passes();
         let line = Part {
             start: 0,
@@ -1208,7 +1333,7 @@ impl ClimbInput {
         }
         hand_over();
         if members.unit == 0 {
-            self.close_line(&joined, passes);
+            self.close_line(&joined, passes, calls, members.part);
         }
     }
 
@@ -1283,7 +1408,7 @@ impl ClimbInput {
         let mut totals = Tally::<u64>::idle();
         let shelf = Part {
             start: 0,
-            count: self.view.tracked(comptime!(Tracked::Shown)),
+            count: self.facing(),
         };
         let offered = self.stock_shelf(&shelf, members, place, prices);
         let before = totals.prefix(offered, members).inclusive - offered;
@@ -1547,8 +1672,16 @@ impl ClimbInput {
         }
     }
 
+    pub(super) fn facing(&self) -> u32 {
+        select(
+            self.view.tracked(comptime!(Tracked::Queued)) > 0,
+            self.view.tracked(comptime!(Tracked::Shown)),
+            0,
+        )
+    }
+
     pub(super) fn slots(&self) -> u32 {
-        self.view.tracked(comptime!(Tracked::Queued)) + self.view.tracked(comptime!(Tracked::Shown))
+        self.view.tracked(comptime!(Tracked::Queued)) + self.facing()
     }
 
     pub(super) fn count_trades(&self, part: &Part, members: &Members) -> Dealt {
@@ -1773,11 +1906,13 @@ pub(super) fn wide(value: u64) -> Ticks {
 #[system(threads)]
 pub(super) fn raise_stalls(
     input: Config<SquareInput>,
+    calls: Config<CallInput>,
     rules: Config<ShelfRules>,
     members: Members,
 ) {
     let rules = rules.value;
     ClimbInput::at(&input.value.square, members.part).raise(
+        &calls.value,
         &members,
         comptime!(rules.place),
         comptime!(rules.prices),
@@ -1787,12 +1922,12 @@ pub(super) fn raise_stalls(
 #[system(threads)]
 pub(super) fn seek_stall(input: Config<SquareInput>, rules: Config<SearchRules>, members: Members) {
     let rules = rules.value;
-    let row = match comptime!(rules.search) {
+    let at = match comptime!(rules.search) {
         StallSearch::Together(_) => members.group,
         StallSearch::Alone | StallSearch::Browsing => members.item,
     };
-    ClimbInput::at(&input.value.square, members.part).seek(
-        row,
+    ClimbInput::at(&input.value.square, members.part).seek_at(
+        at,
         &members,
         comptime!(rules.place),
         comptime!(rules.search),
@@ -1800,8 +1935,8 @@ pub(super) fn seek_stall(input: Config<SquareInput>, rules: Config<SearchRules>,
 }
 
 #[system(threads)]
-pub(super) fn line_up(input: Config<SquareInput>, members: Members) {
-    ClimbInput::at(&input.value.square, members.part).line_up(&members);
+pub(super) fn line_up(input: Config<SquareInput>, calls: Config<CallInput>, members: Members) {
+    ClimbInput::at(&input.value.square, members.part).line_up(&calls.value, &members);
 }
 
 #[system(threads)]
@@ -1819,7 +1954,7 @@ pub(super) fn ration(input: Config<SquareInput>, rules: Config<SharingRules>, me
     let rules = rules.value;
     let mut climb = ClimbInput::at(&input.value.square, members.part);
     let queued = climb.view.tracked(comptime!(Tracked::Queued));
-    let shown = climb.view.tracked(comptime!(Tracked::Shown));
+    let shown = climb.facing();
     let row = members.item;
     if row < queued {
         climb.ration_claim(row, comptime!(rules.wants));
@@ -1836,7 +1971,7 @@ pub(super) fn ration(input: Config<SquareInput>, rules: Config<SharingRules>, me
 pub(super) fn meet(input: Config<SquareInput>, members: Members) {
     let mut climb = ClimbInput::at(&input.value.square, members.part);
     let queued = climb.view.tracked(comptime!(Tracked::Queued));
-    let shown = climb.view.tracked(comptime!(Tracked::Shown));
+    let shown = climb.facing();
     let row = members.item;
     if row < queued {
         climb.meet_claim(row);
@@ -1854,7 +1989,7 @@ pub(super) fn record_trades(input: Config<SquareInput>, members: Members) {
 pub(super) fn settle(input: Config<SquareInput>, members: Members) {
     let mut climb = ClimbInput::at(&input.value.square, members.part);
     let queued = climb.view.tracked(comptime!(Tracked::Queued));
-    let shown = climb.view.tracked(comptime!(Tracked::Shown));
+    let shown = climb.facing();
     let row = members.item;
     if row < queued {
         climb.settle_claim(row);

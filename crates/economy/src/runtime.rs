@@ -123,7 +123,7 @@ impl EconomyRuntime {
         schedule
             .stage("update_accounts", phases::update_accounts)
             .within(Phase::AccountsDecisions, Slot::Main);
-        property::schedule_consolidation(schedule, scenario);
+        property::enclosure::schedule_consolidation(schedule, scenario);
         landlords::schedule_settlement(schedule);
     }
 }

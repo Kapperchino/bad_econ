@@ -1,4 +1,7 @@
-use super::{Growth, Plot, Store, TableShape, TableStore, Tables, World};
+use super::{
+    CellRun, Growth, Plot, Store, TableShape, TableStore, Tables, World,
+    runs::{SeatWords, StoredRun},
+};
 use crate::{
     fault::{Faults, FaultsLaunch},
     gift::AtomicWords,
@@ -25,7 +28,6 @@ use cubecl::prelude::*;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
-    ops::Range,
     sync::Arc,
 };
 
@@ -33,7 +35,7 @@ const ROOM_STEP: usize = 64;
 const SPARE_PART: usize = 4;
 const LEAST_FREE_PART: usize = 16;
 const SPRAWL: usize = 2;
-const FADING_PART: usize = 8;
+const FADING_PART: usize = 64;
 const PATCH_WORDS: usize = 5;
 
 pub(super) fn room_for(seated: usize) -> usize {
@@ -199,12 +201,13 @@ impl Partition {
 
     fn unfit(&self, SeatUse { called, daily }: SeatUse) -> Option<usize> {
         let Seating { room, first, .. } = self.seating;
-        let spare = daily.max(room / LEAST_FREE_PART);
-        let wanted = (called + daily).min(first);
+        let expected = daily + daily / SPARE_PART;
+        let spare = expected.max(room / LEAST_FREE_PART);
+        let wanted = (called + expected).min(first);
         match (first, room) {
             (0, _) => None,
             (_, room) if room < (called + spare).min(room_for(first)) => Some(spare),
-            (_, room) if room > SPRAWL * room_for(wanted) => Some(daily),
+            (_, room) if room > SPRAWL * room_for(wanted) => Some(expected),
             _ => None,
         }
     }
@@ -578,7 +581,7 @@ impl World {
         }
     }
 
-    fn home_of(&self, column: ColumnId, key: u32) -> &TableStore {
+    pub(super) fn home_of(&self, column: ColumnId, key: u32) -> &TableStore {
         self.tables
             .homes(column)
             .find(|home| home.layout.holds(column, key))
@@ -953,32 +956,24 @@ impl World {
         );
     }
 
-    pub fn read_cells(&self, column: ColumnId, key: u32, rows: Range<usize>) -> Result<Vec<u32>> {
-        let home = self.home_of(column, key);
-        let span = home.layout.span(column);
-        let width = span.words as usize;
-        let strip = home.strip(column, key);
-        let partition = self.tables.partition(column);
-        let partition = partition.filter(|held| held.cells.layout.holds(column, key));
-        let stored = match partition {
-            None => self.device.read_range(
-                &home.buffer,
-                strip.start + rows.start * width,
-                rows.len() * width,
-            ),
-            Some(Partition { seats, seating, .. }) => {
-                let held = self
-                    .device
-                    .read_range(&home.buffer, strip.start, strip.len())?;
-                let seats = self
-                    .device
-                    .read_range(&seats.buffer, seats.base, seating.first)?;
-                let mut target = vec![0; seating.rows * width];
-                seating.spread(&seating.seated(&seats), width, &held, &mut target);
-                Ok(target[rows.start * width..rows.end * width].to_vec())
-            }
-        }?;
-        Ok(span.unpacked(&stored).into_owned())
+    pub fn read_cells(&self, runs: &[CellRun]) -> Result<Vec<Vec<u32>>> {
+        let stored = runs
+            .iter()
+            .map(|run| StoredRun::of(self, run))
+            .collect::<Vec<_>>();
+        let seats = stored
+            .iter()
+            .filter_map(StoredRun::seats)
+            .collect::<BTreeMap<_, _>>();
+        let cells = stored.iter().map(|stored| &stored.cells);
+        let mut words = self.device.read_pieces(cells.chain(seats.values()))?;
+        let seated = words.split_off(stored.len());
+        let seats = seats.into_keys().zip(seated).collect::<SeatWords>();
+        Ok(stored
+            .iter()
+            .zip(words)
+            .map(|(stored, held)| stored.unpacked(held, &seats))
+            .collect())
     }
 
     pub fn excerpt(

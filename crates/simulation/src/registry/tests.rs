@@ -24,11 +24,7 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{demography::PersonIdentity, enterprise::OwnershipShare, *};
 use bad_econ_economy::world::World;
-use bad_econ_economy::{
-    configuration::Configured,
-    profiles::ProfileSource,
-    spatial::{ActorsByLand, FirmsByCell},
-};
+use bad_econ_economy::{configuration::Configured, profiles::ProfileSource, spatial::FirmsByCell};
 use bad_econ_enterprise::{
     companies::Site,
     management::{OwnedFirm, Owner},
@@ -96,7 +92,7 @@ impl<'a> Filed<'a> {
     fn rejected_without_memory(&self, gpu: &mut Simulation) -> Result<()> {
         let before = gpu.download()?;
         let budget = gpu.world.device.memory_budget;
-        gpu.world.device.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
+        gpu.world.device.memory_budget = MemoryBudget::Fixed { bytes: 1 };
         assert!(self.commit(gpu).is_err());
         gpu.world.device.memory_budget = budget;
         assert_eq!(gpu.download()?, before);
@@ -1002,7 +998,6 @@ fn company_investment_updates_every_site_and_closing_one_site_preserves_the_othe
 #[derive(Debug, PartialEq, Eq)]
 struct MapCells {
     firms: Vec<Vec<u32>>,
-    actors: Vec<Vec<u32>>,
 }
 
 impl MapCells {
@@ -1014,7 +1009,6 @@ impl MapCells {
         let map = simulation.world.beside([profiles.clone()]);
         Ok(Self {
             firms: map.grouped::<FirmsByCell>()?,
-            actors: map.grouped::<ActorsByLand>()?,
         })
     }
 }
@@ -1064,7 +1058,7 @@ fn capacity_changes_preserve_gpu_metadata_spatial_membership_and_rollback() -> R
 fn registry_indexes_match_a_rebuild_after_every_day_on_gpu() -> Result<()> {
     let scenario = Scenario::for_people(
         100_000,
-        CohortSizes::default(),
+        GroupTarget::usual(100_000),
         Economy::Industrial,
         42,
         Experiment::Baseline,

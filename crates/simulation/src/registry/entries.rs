@@ -118,7 +118,7 @@ impl EntryBatch {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let gathered = StagedRows::new(source, &selected, &[], "entry staging")?
+        let gathered = StagedRows::whole(world, &selected, "entry staging")?
             .request(device)
             .read(device)?
             .values();

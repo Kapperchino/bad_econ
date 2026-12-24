@@ -1,14 +1,14 @@
 use super::{LaneMode, Lanes, StandIns, SystemParam, Unit};
-use crate::storage::{layout::WORD_BYTES, words::ceildiv};
+use crate::storage::layout::WORD_BYTES;
 use crate::{
     Device,
     capabilities::{Backend, SIMDGROUP_WIDTH},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 use cubecl::tile::launch::Grid;
 use cubecl::tile::space::{CubeOrder, PlaneOrder};
-use cubecl::tile::{Dimension, Launcher, Levels, Region, Space, Walk};
+use cubecl::tile::{Dimension, Launcher, Levels, Region, Space};
+use cubecl::{prelude::*, server};
 
 use std::{
     collections::HashMap,
@@ -71,26 +71,6 @@ impl SystemParam for Members {
     }
 }
 
-#[cube]
-pub(super) fn active_walk(space: &Partitioning, active: u32) -> Walk {
-    let work = comptime!(space.levels()[0].dimensions().next().unwrap());
-    let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
-    let walk = space.walk();
-    let total = walk.total() as u32;
-    let first = walk.region(0usize).origin(work) as u32 / width;
-    let next = walk
-        .region(select(total > 1u32, 1u32, 0u32) as usize)
-        .origin(work) as u32
-        / width;
-    let stride = max(next - first, 1u32);
-    let steps = select(
-        active > first,
-        min(total, ceildiv(active - first, stride)),
-        0u32,
-    );
-    walk.range(0usize, steps as usize)
-}
-
 pub trait AsBufferArg {
     fn buffer_arg(&self) -> BufferArg;
 }
@@ -122,30 +102,26 @@ enum Dispatch {
 pub(super) enum Route {
     Levels,
     Counted(CubeCount),
-    Bounded { counts: BufferArg, offset: u32 },
 }
 
 impl Dispatch {
-    fn route(&self, backend: Backend) -> Route {
-        match (self, backend) {
-            (Self::Levels, _) => Route::Levels,
-            (Self::Indirect { dispatches, slot }, Backend::Metal) => Route::Bounded {
-                counts: dispatches.buffer_arg(),
-                offset: u32::try_from(*slot)
-                    .expect("dispatch offset exceeds GPU indexing capacity"),
-            },
-            (Self::Indirect { dispatches, slot }, Backend::Wgpu) => {
-                let handle = dispatches.handle.clone();
-                let size = handle.size_in_used();
-                Route::Counted(CubeCount::Dynamic(
-                    handle
-                        .offset_start((slot * WORD_BYTES) as u64)
-                        .offset_end(size - ((slot + DISPATCH_WORDS) * WORD_BYTES) as u64)
-                        .binding(),
-                ))
+    fn route(&self) -> Route {
+        match self {
+            Self::Levels => Route::Levels,
+            Self::Indirect { dispatches, slot } => {
+                Route::Counted(CubeCount::Dynamic(count_binding(dispatches, *slot)))
             }
         }
     }
+}
+
+pub(super) fn count_binding(dispatches: &CubeTensor, slot: usize) -> server::BufferBinding {
+    let handle = dispatches.handle.clone();
+    let size = handle.size_in_used();
+    handle
+        .offset_start((slot * WORD_BYTES) as u64)
+        .offset_end(size - ((slot + DISPATCH_WORDS) * WORD_BYTES) as u64)
+        .binding()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -414,14 +390,14 @@ impl Tiling {
         )
     }
 
-    pub(super) fn route(&self, device: &Device) -> Route {
-        self.dispatch.route(device.capabilities.backend)
+    pub(super) fn route(&self) -> Route {
+        self.dispatch.route()
     }
 
     pub(super) fn launcher(&self, device: &Device, route: &Route) -> Launcher {
         match route {
             Route::Counted(count) => self.built(device, Some(count.clone())),
-            Route::Levels | Route::Bounded { .. } => device
+            Route::Levels => device
                 .launchers
                 .of(&self.shape, || self.built(device, None)),
         }

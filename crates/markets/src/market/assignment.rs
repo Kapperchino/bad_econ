@@ -340,10 +340,7 @@ impl Rules {
             wants: Sharing::ProRata,
             supplies: Sharing::CheapestFirst,
             prices: PriceOrder::CheapestFirst,
-            fare: Fare {
-                speed: config.shipment_speed,
-                reach: config.search_radius,
-            },
+            fare: Fare::new(config.shipment_speed, config.search_radius),
         }
     }
 }

@@ -95,7 +95,7 @@ pub(crate) fn retail(scenario: &Scenario, account: RetailAccount, good: Good) ->
 pub(crate) fn industrial_town(people: u32, seed: u64) -> Result<Scenario> {
     Scenario::for_people(
         people,
-        CohortSizes::default(),
+        GroupTarget::usual(people),
         Economy::Industrial,
         seed,
         Experiment::Baseline,

@@ -1,6 +1,6 @@
 use super::fixtures::{industrial_town, simulate};
 use anyhow::{Context, Result, anyhow};
-use bad_econ_domain::{CohortSizes, Economy, Experiment, Phase, Scenario, State, StateValues};
+use bad_econ_domain::{Economy, Experiment, GroupTarget, Phase, Scenario, State, StateValues};
 use bad_econ_simulation::Trace;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -120,7 +120,7 @@ fn agrarian_phases_match_the_reference_on_gpu() -> Result<()> {
         "agrarian",
         Scenario::for_people(
             4000,
-            CohortSizes::default(),
+            GroupTarget::usual(4000),
             Economy::Agrarian,
             7,
             Experiment::Baseline,

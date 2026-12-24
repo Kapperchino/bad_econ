@@ -41,7 +41,7 @@ use bad_econ_research::{Laboratories, ResearchRuntime};
 use reporting::observation::observe_rings;
 use runtime::day::{self, DaySchedule, DayTurn};
 use runtime::lifecycle::{self, PhaseChecks};
-pub use runtime::memory::MemoryEstimate;
+pub use runtime::memory::{MemoryEstimate, affordable_groups};
 use runtime::memory::{STATE_COPIES, TICK_BYTES};
 
 pub struct Simulation {

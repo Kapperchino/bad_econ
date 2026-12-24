@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow};
 use bad_econ_analytics::AnalysisRequest;
 use bad_econ_domain::{
-    Checkpoint, CohortSizes, Economy, Experiment, Phase, Scenario, ScenarioConfig,
+    Checkpoint, Economy, Experiment, GroupTarget, Phase, Scenario, ScenarioConfig,
 };
 use bad_econ_simulation::{Simulation, Trace};
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,13 @@ impl Origin {
                 economy,
                 seed,
                 experiment,
-            } => Scenario::for_people(people, CohortSizes::default(), economy, seed, experiment),
+            } => Scenario::for_people(
+                people,
+                GroupTarget::usual(people),
+                economy,
+                seed,
+                experiment,
+            ),
             Origin::Households {
                 households,
                 seed,
@@ -50,7 +56,7 @@ impl Origin {
                 labor: None,
                 ..Scenario::for_people(
                     people,
-                    CohortSizes::default(),
+                    GroupTarget::usual(people),
                     Economy::Industrial,
                     seed,
                     Experiment::Baseline,

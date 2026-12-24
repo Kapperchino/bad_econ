@@ -1,6 +1,7 @@
 pub(super) mod commit;
 pub(super) mod entries;
 pub(super) mod growth;
+mod rows;
 pub(super) mod settlement;
 mod staging;
 pub(crate) use staging::accounts;
@@ -16,8 +17,8 @@ use bad_econ_core::{
     world::TableStore,
 };
 use bad_econ_domain::{
-    ActorRows, Field, Identity, Position, Scenario, State, StateValues, company::Company,
-    enterprise::Ownership,
+    ActorRows, ColumnIndex, Field, Identity, Position, Scenario, State, StateValues,
+    company::Company, enterprise::Ownership,
 };
 pub(crate) use bad_econ_economy::registry::{records, request};
 use bad_econ_economy::world::World;
@@ -140,17 +141,16 @@ impl MigrationRegistry {
 
     pub fn read(world: &World) -> Result<Self> {
         let rows = 0..world.metadata.actors.len();
-        let columns = [
+        let fields = [
             Field::MoveDue,
             Field::MoveX,
             Field::MoveY,
             Field::ParentHousehold,
-        ]
-        .into_iter()
-        .map(|field| Ok((field, world.read_column(field, rows.clone())?)))
-        .collect::<Result<Vec<_>>>()?;
+        ];
+        let columns = world.read_columns(&fields.map(ColumnIndex::from), rows.clone())?;
         let value = |field, actor: usize| {
-            let column = columns.iter().find(|(read, _)| *read == field);
+            let mut read = fields.iter().zip(&columns);
+            let column = read.find(|(read, _)| **read == field);
             column.map_or(0, |(_, values)| values[actor])
         };
         Ok(Self::of(rows.len(), value))
@@ -249,10 +249,14 @@ impl RegistryPlan {
         rows: impl FnOnce() -> ActorRows,
     ) -> Result<Option<Self>> {
         let requested = |kind: RequestKind| requests.iter().any(|record| record.request.is(kind));
-        let arriving = requested(RequestKind::Arrive);
+        let arriving = requested(RequestKind::Arrive) || requested(RequestKind::Part);
         let expanding = requested(RequestKind::Expand);
         let supported = requests.iter().all(|record| match record.request.decode() {
-            Request::None | Request::Move(_) | Request::Arrive | Request::WageDependency => true,
+            Request::None
+            | Request::Move(_)
+            | Request::Arrive
+            | Request::WageDependency
+            | Request::Part(_) => true,
             Request::Close | Request::Estate | Request::Invest(_) | Request::Purchase(_) => {
                 scenario.config().finance.is_none()
             }
@@ -283,6 +287,7 @@ impl RegistryPlan {
                         .copied()
                         .filter(|record| {
                             record.request.is(RequestKind::Arrive)
+                                || record.request.is(RequestKind::Part)
                                 || record.request.is(RequestKind::Expand)
                         })
                         .collect(),
@@ -296,7 +301,9 @@ impl RegistryPlan {
     fn arrivals(&self) -> impl Iterator<Item = usize> + '_ {
         self.changes
             .iter()
-            .filter(|record| record.request.is(RequestKind::Arrive))
+            .filter(|record| {
+                record.request.is(RequestKind::Arrive) || record.request.is(RequestKind::Part)
+            })
             .map(|record| record.actor as usize)
     }
 
@@ -403,6 +410,12 @@ impl PlannedRegistry {
                 let rows = self.actors.as_mut().context("missing arrival registry")?;
                 let mut actor = rows.at(index);
                 actor.position = position;
+                rows.set(index, actor);
+            }
+            Request::Part(group) => {
+                let rows = self.actors.as_mut().context("missing group registry")?;
+                let mut actor = rows.at(index);
+                actor.position = rows.position(group);
                 rows.set(index, actor);
             }
             Request::Expand(capacity) => {

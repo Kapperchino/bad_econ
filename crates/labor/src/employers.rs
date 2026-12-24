@@ -1,6 +1,6 @@
 use crate::{
     rules::{Chance, LaborRules, MILLION},
-    workers::{Mood, Toll, UnionRoll, density},
+    workers::{Anger, Contributions, Stamina, Toll, UnionRoll, density},
 };
 use bad_econ_core::{
     system,
@@ -68,15 +68,20 @@ struct Local {
 
 #[cube]
 impl Local {
-    fn tallied(roll: &Sums<UnionRoll>, mood: &Sums<Mood>, row: u32) -> Self {
+    fn tallied(
+        roll: &Sums<UnionRoll>,
+        anger: &Sums<Anger>,
+        stamina: &Sums<Stamina>,
+        row: u32,
+    ) -> Self {
         let workforce = roll.first(row);
         let members = roll.second(row);
         Local {
             workforce,
             members,
             density: density(members, workforce),
-            grievance: mood.first(row) / max(members, 1),
-            endurance: mood.second(row) / max(members, 1),
+            grievance: divide(anger.amount(row), max(members, 1)).extract(LOW_WORD),
+            endurance: divide(stamina.amount(row), max(members, 1)).extract(LOW_WORD),
         }
     }
 
@@ -265,11 +270,12 @@ pub(crate) fn settle_disputes(
     profiles: Profiles<Reading>,
     rules: LaborRules,
     roll: Sums<UnionRoll>,
-    mood: Sums<Mood>,
+    anger: Sums<Anger>,
+    stamina: Sums<Stamina>,
 ) {
     let profile = profiles.at(Ref::beside(firm.id()));
     if !profile.kind().is_household() {
-        let local = Local::tallied(&roll, &mood, id.row);
+        let local = Local::tallied(&roll, &anger, &stamina, id.row);
         let owner = Owner::of(&config, &rules, profile.owner().row());
         let stakes = Stakes::weigh(&config, &firm.view(), &rules, &local, &owner);
         firm.set_workforce(ticks(local.workforce, 0));
@@ -324,6 +330,7 @@ pub(crate) fn hold_inquests(
     profiles: Profiles<Reading>,
     rules: LaborRules,
     toll: Sums<Toll>,
+    contributions: Sums<Contributions>,
     mut verdicts: Post<Verdicts>,
     mut compensations: Post<Compensation>,
     mut hangings: Post<Hangings>,
@@ -332,7 +339,7 @@ pub(crate) fn hold_inquests(
     let profile = profiles.at(Ref::beside(firm.id()));
     if !profile.kind().is_household() {
         let victims = toll.first(row);
-        let moved = ticks(toll.second(row), 0);
+        let moved = contributions.amount(row);
         let place = Workplace::of(&firm.view());
         let held = firm.strike_fund();
         let fund = select(place.struck(), minus(held, moved), plus(held, moved).value);

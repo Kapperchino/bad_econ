@@ -5,7 +5,7 @@ use bad_econ_core::{
     schedule::{StageLaunch, StageTiling},
     tally::Totals,
 };
-use bad_econ_domain::{CohortSizes, Economy, Experiment, RentPolicy, Scenario, State};
+use bad_econ_domain::{Economy, Experiment, GroupTarget, RentPolicy, Scenario, State};
 use bad_econ_economy::phases::{collect_firm_rent, collect_household_rent};
 
 const PEOPLE: u32 = 4000;
@@ -45,7 +45,7 @@ fn collected(scenario: &Scenario, initial: &State, launching: Launching) -> Resu
 fn fused_rent_systems_match_separate_launches_on_gpu() -> Result<()> {
     let mut config = Scenario::for_people(
         PEOPLE,
-        CohortSizes::default(),
+        GroupTarget::usual(PEOPLE),
         Economy::Industrial,
         42,
         Experiment::Baseline,

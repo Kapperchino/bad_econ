@@ -1,6 +1,6 @@
 use super::version::{SCENARIO_VERSION, ScenarioFeature, ScenarioVersion};
 use crate::{
-    BehaviorPolicy, CohortSizes, Economy, Good, HouseholdLiquidity, HouseholdPolicy, Legislation,
+    BehaviorPolicy, Economy, Good, GroupTarget, HouseholdLiquidity, HouseholdPolicy, Legislation,
     PayrollPolicy, PerMille, Population, Position, RentPolicy, ResourceMap, Statute, bargaining,
     company, demography, enterprise, finance, food, labor, property, railway, research, supply,
 };
@@ -53,8 +53,8 @@ scenario_config! {
     pub seed: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub people: Option<u32>,
-    #[serde(default, skip_serializing_if = "CohortSizes::is_default")]
-    pub cohort_sizes: CohortSizes,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<GroupTarget>,
     #[serde(default, skip_serializing_if = "is_zero_count")]
     pub households: u32,
     pub firms: u32,
@@ -200,13 +200,15 @@ impl ScenarioConfig {
     pub fn population_size(&self) -> u32 {
         self.people.unwrap_or(self.households)
     }
+    pub const MOST_PEOPLE: u32 = 4_000_000_000;
     pub(super) const HOUSEHOLDS: std::ops::RangeInclusive<u32> = 1..=1_000_000;
 
     pub(super) fn normalized(self) -> Result<Self> {
         let mut config = self;
-        if config.people.is_some() {
+        if let Some(people) = config.people {
             config.households = 0;
             config.demography.initial_household_members = 1;
+            config.groups = config.groups.or(Some(GroupTarget::usual(people)));
         }
         config.property = config
             .property
@@ -249,7 +251,7 @@ impl ScenarioConfig {
         }?;
         let bounds = [
             match config.people {
-                Some(people) => (1..=1_000_000_000).contains(&people),
+                Some(people) => (1..=ScenarioConfig::MOST_PEOPLE).contains(&people),
                 None => ScenarioConfig::HOUSEHOLDS.contains(&config.households),
             },
             (3..=20_000).contains(&config.firms),
@@ -287,7 +289,7 @@ impl ScenarioConfig {
     }
 
     pub(super) fn baseline(households: u32, seed: u64, experiment: Experiment) -> Result<Self> {
-        (1..=1_000_000_000)
+        (1..=Self::MOST_PEOPLE)
             .contains(&households)
             .then_some(())
             .context("scenario parameter outside DeterministicV1 bounds")?;
@@ -302,7 +304,7 @@ impl ScenarioConfig {
             version: ScenarioVersion::CURRENT,
             seed,
             people: None,
-            cohort_sizes: CohortSizes::default(),
+            groups: None,
             households,
             firms,
             map_size,
@@ -408,11 +410,14 @@ impl TryFrom<ScenarioDocument> for ScenarioConfig {
         if version < Some(ScenarioFeature::Legislation.introduced().into()) {
             legislate(&mut value)?;
         }
+        if version < Some(ScenarioFeature::AttributeGroups.introduced().into()) {
+            count_groups(&mut value)?;
+        }
         let current = CurrentScenario::deserialize(value)?;
         match (current.people, current.households) {
             (Some(_), 1..) => Err(anyhow!("choose one population count: people or households"))?,
-            (None, _) if current.cohort_sizes != CohortSizes::default() => {
-                Err(anyhow!("cohort sizes require a people count"))?
+            (None, _) if current.groups.is_some() => {
+                Err(anyhow!("a number of groups requires a people count"))?
             }
             _ => (),
         }
@@ -425,6 +430,46 @@ fn forget(value: Option<&mut serde_json::Value>, fields: &[&str]) {
         for field in fields {
             object.remove(*field);
         }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct CohortSizes {
+    workers: NonZeroU32,
+    farmers: NonZeroU32,
+}
+
+impl Default for CohortSizes {
+    fn default() -> Self {
+        let usual = NonZeroU32::new(GroupTarget::USUAL_SIZE).expect("a usual group has people");
+        Self {
+            workers: usual,
+            farmers: usual,
+        }
+    }
+}
+
+fn count_groups(value: &mut serde_json::Value) -> Result<()> {
+    let sizes = value
+        .as_object_mut()
+        .and_then(|scenario| scenario.remove("cohort_sizes"))
+        .map(CohortSizes::deserialize)
+        .transpose()?;
+    let people = value
+        .get("people")
+        .and_then(serde_json::Value::as_u64)
+        .map(u32::try_from)
+        .transpose()?;
+    match (people, sizes) {
+        (Some(people), sizes) => {
+            let CohortSizes { workers, farmers } = sizes.unwrap_or_default();
+            let size = workers.min(farmers).get();
+            value["groups"] = serde_json::to_value(GroupTarget::averaging(people, size))?;
+            Ok(())
+        }
+        (None, None) => Ok(()),
+        (None, Some(_)) => Err(anyhow!("cohort sizes require a people count")),
     }
 }
 

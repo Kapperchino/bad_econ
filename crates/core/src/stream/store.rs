@@ -122,6 +122,12 @@ pub struct Placed<H> {
     pub record: H,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Layout {
+    Columns,
+    Interleaved { record_words: u32 },
+}
+
 #[derive(Clone)]
 pub struct StreamStore {
     pub label: std::sync::Arc<str>,
@@ -130,6 +136,7 @@ pub struct StreamStore {
     pub slot: usize,
     pub record_words: usize,
     pub base: usize,
+    pub(crate) layout: Layout,
 }
 
 impl StreamStore {
@@ -208,6 +215,7 @@ impl StreamStore {
                 slot: 0,
                 record_words,
                 base: 0,
+                layout: Layout::Columns,
             },
             rows => Self::over(
                 device.empty(Self::raw_words(record_words, rows)),
@@ -263,6 +271,16 @@ impl StreamStore {
             slot,
             record_words,
             base: 0,
+            layout: Layout::Columns,
+        }
+    }
+
+    pub(crate) fn interleaved(self) -> Self {
+        Self {
+            layout: Layout::Interleaved {
+                record_words: self.record_words as u32,
+            },
+            ..self
         }
     }
 

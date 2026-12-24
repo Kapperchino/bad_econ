@@ -1,3 +1,4 @@
+pub mod enclosure;
 pub mod landlords;
 pub mod lettings;
 pub mod premises;
@@ -9,13 +10,12 @@ use bad_econ_core::table::Reading;
 use bad_econ_core::{
     schedule::Schedule,
     system,
-    system::Group,
     table::{Ref, Unique},
 };
 use bad_econ_domain::{
-    Economy, Scenario,
+    Scenario,
     codes::word_codes,
-    enterprise::{EnterpriseModel, HouseholdProduction},
+    enterprise::EnterpriseModel,
     food::WheatHusbandry,
     industry::ProductionScale,
     property::{ProjectStatus, PropertyUse},
@@ -25,10 +25,7 @@ use bad_econ_world::{
     host::Control,
     stock::{consume_final, each_good, use_input},
     subsystem::{Hosted, Placed, Slot},
-    tables::{
-        Actor, ActorRow, ActorView, Actors, GrainFarm, GrainFarms, Nation, Profile, Region,
-        RegionRow, RegionView, Regions,
-    },
+    tables::{Actor, ActorRow, ActorView, Actors, Region, RegionRow, RegionView, Regions},
 };
 
 word_codes! {
@@ -140,68 +137,6 @@ pub fn build_property(
     }
 }
 
-#[system(over = Nation, lanes = Workgroup)]
-fn consolidate_farms(
-    config: EconomyConfig,
-    profiles: Profiles<Reading>,
-    actors: Actors,
-    mut control: Control,
-    farms: GrainFarms,
-    land: ActorsByLand,
-    group: Group,
-) {
-    let mut own = next_expanding(&config, &actors, &farms, group.lane(), group.width());
-    let mut at = group.minimum(own);
-    while at < farms.count() {
-        let farm = farms.at(Ref::<GrainFarm>::new(at)).actor();
-        let site = actors.at(farm);
-        let output = site.output_ticks().extract(LOW_WORD);
-        let required = site.pending_capacity().extract(LOW_WORD);
-        let replacement = divide_up(
-            times32(required, output * 365),
-            config.home.annual_yield_per_plot,
-            &mut control.words,
-        );
-        consolidate_farm(
-            &config,
-            &profiles,
-            &actors,
-            &land,
-            farm.row(),
-            replacement.extract(LOW_WORD),
-            &group,
-        );
-        if own == at {
-            own = next_expanding(&config, &actors, &farms, at + group.width(), group.width());
-        }
-        at = group.minimum(own);
-    }
-}
-
-#[cube]
-fn expands(config: &EconomyConfig, farm: &ActorView) -> bool {
-    consolidation_status(config, farm).is(ConsolidationState::Ready)
-        && farm.pending_capacity().extract(LOW_WORD) > 0
-}
-
-#[cube]
-fn next_expanding(
-    config: &EconomyConfig,
-    actors: &Actors,
-    farms: &GrainFarms,
-    from: u32,
-    stride: u32,
-) -> u32 {
-    let mut at = from;
-    let mut searching = true;
-    while searching && at < farms.count() {
-        let farm = actors.at(farms.at(Ref::<GrainFarm>::new(at)).actor());
-        searching = !expands(config, &farm);
-        at += select(searching, stride, 0u32);
-    }
-    min(at, farms.count())
-}
-
 pub fn schedule_regions<C: Hosted>(schedule: &mut Schedule<C>, scenario: &Scenario) {
     scenario.config().property.iter().for_each(|_| {
         schedule
@@ -210,19 +145,6 @@ pub fn schedule_regions<C: Hosted>(schedule: &mut Schedule<C>, scenario: &Scenar
             .stage("allocate_land", allocate_land)
             .within(Phase::Opening, Slot::Main);
     });
-}
-
-pub fn schedule_consolidation<C: Hosted>(schedule: &mut Schedule<C>, scenario: &Scenario) {
-    let config = scenario.config();
-    if let (None, Economy::Industrial, HouseholdProduction::Available { .. }) = (
-        &config.property,
-        config.economy,
-        &config.household_production,
-    ) {
-        schedule
-            .stage("consolidate_farms", consolidate_farms)
-            .within(Phase::AccountsDecisions, Slot::Main);
-    }
 }
 
 #[cube]
@@ -258,192 +180,6 @@ fn consolidation_status(config: &EconomyConfig, farm: &ActorView) -> Code<Consol
 #[cube]
 fn landholder(actors: &Actors, holder: u32) -> ActorRow {
     actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(holder)))
-}
-
-#[cube]
-fn local_plots(profiles: &Profiles<Reading>, actors: &Actors, household: u32) -> u64 {
-    let plots = actors
-        .live(Ref::<Actor>::new(household))
-        .land_plots()
-        .extract(LOW_WORD);
-    u64::cast_from(select(
-        profiles.at(Ref::new(household)).kind().is_household(),
-        plots,
-        0,
-    ))
-}
-
-#[derive(CubeType)]
-struct LandNeighborhood {
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
-    side: u32,
-}
-
-#[cube]
-impl LandNeighborhood {
-    fn new(profiles: &Profiles<Reading>, config: &EconomyConfig, farm: u32, radius: u32) -> Self {
-        let place = profiles.at(Ref::new(farm)).location();
-        let x = place.x;
-        let y = place.y;
-        let size = ceildiv(config.map_size, QUERY_GRID);
-        let side = ceildiv(config.map_size, size);
-        let lower_x = (max(x, radius) - radius) / size;
-        let lower_y = (max(y, radius) - radius) / size;
-        let upper_x = min((x + radius) / size, side - 1);
-        let upper_y = min((y + radius) / size, side - 1);
-        LandNeighborhood {
-            x: lower_x,
-            y: lower_y,
-            width: upper_x - lower_x + 1,
-            height: upper_y - lower_y + 1,
-            side,
-        }
-    }
-
-    fn cell(&self, index: u32) -> u32 {
-        (self.y + index / self.width) * self.side + self.x + index % self.width
-    }
-}
-
-#[cube]
-fn earlier(land: &ActorsByLand, cell: u32, actor: u32) -> u32 {
-    land.first(cell) + land.before(cell, Ref::<Profile>::new(actor))
-}
-
-#[cube]
-fn nearby_plots(
-    config: &EconomyConfig,
-    profiles: &Profiles<Reading>,
-    actors: &Actors,
-    land: &ActorsByLand,
-    farm: u32,
-    radius: u32,
-    group: &Group,
-) -> u64 {
-    let neighborhood = LandNeighborhood::new(profiles, config, farm, radius);
-    let farm_at = profiles.at(Ref::new(farm)).location();
-    let mut plots = u64::new(0);
-    for index in 0..neighborhood.width * neighborhood.height {
-        let cell = neighborhood.cell(index);
-        for member in group.split(land.first(cell), land.past(cell)) {
-            let household = land.listed(member).row();
-            let grant = local_plots(profiles, actors, household);
-            plots += select(
-                farm_at.distance(&profiles.at(Ref::new(household)).location()) <= radius,
-                grant,
-                u64::new(0),
-            );
-        }
-    }
-    group.sum64(plots)
-}
-
-#[cube]
-fn consolidate_farm(
-    config: &EconomyConfig,
-    profiles: &Profiles<Reading>,
-    actors: &Actors,
-    land: &ActorsByLand,
-    farm: u32,
-    required: u32,
-    group: &Group,
-) {
-    if required > 0 {
-        let mut low = 0;
-        let mut high = min(1u32, config.search_radius);
-        let mut available = nearby_plots(config, profiles, actors, land, farm, high, group);
-        while high < config.search_radius && available < u64::cast_from(required) {
-            low = high + 1;
-            high = min(high * 2, config.search_radius);
-            available = nearby_plots(config, profiles, actors, land, farm, high, group);
-        }
-        while low < high {
-            let radius = low + (high - low) / 2;
-            let plots = nearby_plots(config, profiles, actors, land, farm, radius, group);
-            let short = plots < u64::cast_from(required);
-            low = select(short, radius + 1, low);
-            high = select(short, high, radius);
-        }
-        let radius = low;
-        let neighborhood = LandNeighborhood::new(profiles, config, farm, radius);
-        let farm_at = profiles.at(Ref::new(farm)).location();
-        let block = ceildiv(config.actors, group.width());
-        let start = group.lane() * block;
-        let end = min(start + block, config.actors);
-        let mut closer = u64::new(0);
-        let mut boundary = u64::new(0);
-        for index in 0..neighborhood.width * neighborhood.height {
-            let cell = neighborhood.cell(index);
-            let first = earlier(land, cell, start);
-            let last = earlier(land, cell, end);
-            for member in first..last {
-                let household = land.listed(member).row();
-                let plots = local_plots(profiles, actors, household);
-                let trip = farm_at.distance(&profiles.at(Ref::new(household)).location());
-                closer += select(trip < radius, plots, u64::new(0));
-                boundary += select(trip == radius, plots, u64::new(0));
-            }
-        }
-        let preceding = group.sum64(closer) + group.before64(boundary);
-        let mut last = config.actors;
-        if preceding < u64::cast_from(required) && preceding + boundary >= u64::cast_from(required)
-        {
-            let mut low = start;
-            let mut high = end - 1;
-            while low < high {
-                let middle = low + (high - low) / 2;
-                let mut plots = preceding;
-                for index in 0..neighborhood.width * neighborhood.height {
-                    let cell = neighborhood.cell(index);
-                    let first = earlier(land, cell, start);
-                    let last = earlier(land, cell, middle + 1);
-                    for member in first..last {
-                        let household = land.listed(member).row();
-                        plots += select(
-                            farm_at.distance(&profiles.at(Ref::new(household)).location())
-                                == radius,
-                            local_plots(profiles, actors, household),
-                            u64::new(0),
-                        );
-                    }
-                }
-                let short = plots < u64::cast_from(required);
-                low = select(short, middle + 1, low);
-                high = select(short, high, middle);
-            }
-            last = low;
-        }
-        let cutoff = group.minimum(last);
-        let mut acquired = u64::new(0);
-        for index in 0..neighborhood.width * neighborhood.height {
-            let cell = neighborhood.cell(index);
-            for member in group.split(land.first(cell), land.past(cell)) {
-                let household = land.listed(member).row();
-                let plots = local_plots(profiles, actors, household);
-                let trip = farm_at.distance(&profiles.at(Ref::new(household)).location());
-                let selected =
-                    plots > u64::new(0) && (trip < radius || trip == radius && household <= cutoff);
-                if selected {
-                    let mut holder = landholder(actors, household);
-                    holder.add_displaced_plots(ticks(u32::cast_from(plots), 0));
-                    holder.set_land_plots(zero());
-                    holder.set_crop_work(zero());
-                    discard_grain(&mut holder);
-                    acquired += plots;
-                }
-            }
-        }
-        let total = group.sum64(acquired);
-        group.settle();
-        if group.leader() {
-            landholder(actors, farm)
-                .add_occupied_plots(ticks(u32::cast_from(total), u32::cast_from(total >> 32)));
-        }
-        group.settle();
-    }
 }
 
 #[cube]

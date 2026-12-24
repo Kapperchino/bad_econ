@@ -2,16 +2,39 @@ use super::super::{
     PendingRecord,
     records::Petitions,
     request::Request,
+    rows::{RowSet, RowSlots},
     systems::{MoveAccount, MoveAccountMirror, settle_moves},
 };
 use bad_econ_core::{stream::StreamStore, world::TableStore};
 use bad_econ_world::world::World;
-use std::{cmp::Ordering, collections::BTreeMap};
+use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Default)]
 struct Arrivals {
     earlier: u32,
     later: u32,
+}
+
+impl Arrivals {
+    fn from(mover: usize, target: usize) -> Self {
+        match mover.cmp(&target) {
+            Ordering::Less => Self {
+                earlier: 1,
+                later: 0,
+            },
+            Ordering::Equal | Ordering::Greater => Self {
+                earlier: 0,
+                later: 1,
+            },
+        }
+    }
+
+    fn with(self, others: Self) -> Self {
+        Self {
+            earlier: self.earlier + others.earlier,
+            later: self.later + others.later,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -32,88 +55,64 @@ impl Movement {
     }
 }
 
-pub(super) struct SettlingRows {
-    words: Vec<u64>,
+pub(super) fn connected(requests: &[PendingRecord], selected: RowSet) -> RowSet {
+    let movements = requests.iter().filter_map(Movement::of).collect::<Vec<_>>();
+    let mut settling = selected;
+    while spread(&mut settling, &movements) > 0 {}
+    settling
 }
 
-impl SettlingRows {
-    pub fn connected(
-        actors: usize,
-        requests: &[PendingRecord],
-        selected: impl Iterator<Item = usize>,
-    ) -> Self {
-        let movements = requests.iter().filter_map(Movement::of).collect::<Vec<_>>();
-        let mut settling = Self {
-            words: vec![0; actors.div_ceil(u64::BITS as usize)],
-        };
-        selected.for_each(|actor| settling.join(actor));
-        while settling.spread(&movements) > 0 {}
-        settling
-    }
-
-    fn join(&mut self, actor: usize) {
-        self.words[actor / u64::BITS as usize] |= 1 << (actor % u64::BITS as usize);
-    }
-
-    fn holds(&self, actor: usize) -> bool {
-        self.words[actor / u64::BITS as usize] >> (actor % u64::BITS as usize) & 1 != 0
-    }
-
-    fn spread(&mut self, movements: &[Movement]) -> usize {
-        movements.iter().fold(0, |joined, &Movement { from, to }| {
-            match self.holds(from) == self.holds(to) {
-                true => joined,
-                false => {
-                    self.join(from);
-                    self.join(to);
-                    joined + 1
-                }
+fn spread(settling: &mut RowSet, movements: &[Movement]) -> usize {
+    movements.iter().fold(0, |joined, &Movement { from, to }| {
+        match settling.contains(from) == settling.contains(to) {
+            true => joined,
+            false => {
+                settling.extend([from, to]);
+                joined + 1
             }
-        })
-    }
+        }
+    })
+}
 
-    pub fn rows(&self) -> Vec<usize> {
-        self.words
-            .iter()
-            .enumerate()
-            .filter(|(_, word)| **word != 0)
-            .flat_map(|(at, &word)| {
-                let first = at * u64::BITS as usize;
-                (0..u64::BITS as usize)
-                    .filter(move |bit| word >> bit & 1 != 0)
-                    .map(move |bit| first + bit)
-            })
-            .collect()
-    }
+struct Account {
+    actor: u32,
+    arrivals: Arrivals,
 }
 
 pub(super) struct IndependentMoves {
-    accounts: BTreeMap<usize, Arrivals>,
+    accounts: Vec<Account>,
 }
 
 impl IndependentMoves {
-    pub fn new(requests: &[PendingRecord], settling: &SettlingRows) -> Self {
-        let mut accounts = BTreeMap::<usize, Arrivals>::new();
-        for record in requests
+    pub fn new(requests: &[PendingRecord], settling: &RowSlots) -> Self {
+        let mut accounts = requests
             .iter()
             .filter(|record| !settling.holds(record.actor as usize))
-        {
-            let actor = record.actor as usize;
-            match record.request.decode() {
-                Request::Move(target) => {
-                    accounts.entry(actor).or_default();
-                    let receiver = accounts.entry(target).or_default();
-                    match actor.cmp(&target) {
-                        Ordering::Less => receiver.earlier += 1,
-                        Ordering::Equal | Ordering::Greater => receiver.later += 1,
-                    }
+            .flat_map(|record| {
+                let actor = record.actor;
+                let own = |arrivals| Account { actor, arrivals };
+                match record.request.decode() {
+                    Request::Move(target) => [
+                        Some(own(Arrivals::default())),
+                        Some(Account {
+                            actor: target as u32,
+                            arrivals: Arrivals::from(actor as usize, target),
+                        }),
+                    ],
+                    Request::Arrive => [Some(own(Arrivals::default())), None],
+                    _ => [None, None],
                 }
-                Request::Arrive => {
-                    accounts.entry(actor).or_default();
-                }
-                _ => (),
+            })
+            .flatten()
+            .collect::<Vec<_>>();
+        accounts.sort_unstable_by_key(|account| account.actor);
+        accounts.dedup_by(|later, held| {
+            let same = later.actor == held.actor;
+            if same {
+                held.arrivals = held.arrivals.with(later.arrivals);
             }
-        }
+            same
+        });
         Self { accounts }
     }
 
@@ -124,8 +123,8 @@ impl IndependentMoves {
                 let accounts = TableStore::filled::<MoveAccount, MoveAccountMirror, _>(
                     &world.device,
                     &self.accounts,
-                    |moves, row, (&actor, arrivals)| {
-                        moves.set_actor(row, actor as u32);
+                    |moves, row, Account { actor, arrivals }| {
+                        moves.set_actor(row, *actor);
                         moves.set_earlier(row, arrivals.earlier);
                         moves.set_later(row, arrivals.later);
                     },

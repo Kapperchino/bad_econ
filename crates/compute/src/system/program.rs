@@ -1,6 +1,7 @@
 use super::{
-    AccessScope, BoundArgument, Cast, ConfigId, LaneMode, Lanes, Members, Stage, StageInput,
-    System, SystemHandle, SystemSpec, dispatch::Dispatched,
+    AccessScope, BoundArgument, Cast, ConfigId, DISPATCH_WORDS, LaneMode, Lanes, Members, Stage,
+    StageInput, System, SystemHandle, SystemSpec, dispatch::Dispatched, stage::group_count,
+    tiling::count_binding,
 };
 use crate::{
     Device,
@@ -10,7 +11,7 @@ use crate::{
         crew::hand_over,
         search::{SortedProbe, SortedProbeExpand, partition_point},
     },
-    storage::tiles::Words,
+    storage::{tiles::Words, words::ceildiv},
     system::AsBufferArg,
 };
 use burn_wgpu::CubeTensor;
@@ -19,6 +20,7 @@ use std::sync::Arc;
 
 const FUSED_WIDTH: u32 = MAX_WORKGROUP_SIZE;
 const FUSED_THREADS: usize = 2 * FUSED_WIDTH as usize;
+const MOST_CALLED: usize = u16::MAX as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Work {
@@ -41,6 +43,51 @@ impl Work {
 pub(super) struct Step {
     work: Work,
     lanes: u32,
+}
+
+impl Step {
+    fn rows_per_group(self, width: u32) -> u32 {
+        match self.work {
+            Work::Items => width,
+            Work::Teams => width / self.lanes,
+            Work::Crews => 1,
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub struct CallInput {
+    words: Box<[Atomic<u32>]>,
+    first: u32,
+    stride: u32,
+    rows_per_group: Sequence<u32>,
+}
+
+#[cube]
+impl CallInput {
+    pub fn call(&self, part: u32, rows: u32, #[comptime] place: usize) {
+        let call = self.first + comptime!(place as u32) * self.stride;
+        self.words[(call + comptime!(DISPATCH_WORDS as u32) + part) as usize].store(rows);
+        self.words[call as usize].fetch_add(ceildiv(rows, *self.rows_per_group.index(place)));
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Calls<'a> {
+    pub words: &'a CubeTensor,
+    pub run: usize,
+}
+
+impl Calls<'_> {
+    fn stride(parts: usize) -> usize {
+        DISPATCH_WORDS + parts
+    }
+
+    pub fn waiting(parts: usize, places: usize, runs: usize) -> Vec<u32> {
+        (0..places * runs)
+            .flat_map(|_| [0, 1, 1].into_iter().chain((0..parts).map(|_| 0)))
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -73,6 +120,7 @@ pub(super) struct Roster {
 pub(super) enum Gathering {
     Alone,
     Many,
+    Called,
 }
 
 impl Gathering {
@@ -107,13 +155,40 @@ impl Roster {
                 let row = self.first + comptime!(at as u32);
                 self.tables.index(0usize).get(row * self.parts + part)
             }
+            Gathering::Called => self.tables.index(0usize).get(self.first + part),
         }
     }
 
     pub(super) fn seat(&self, members: &Members) -> Members {
         match comptime!(self.gathering) {
-            Gathering::Alone => members.clone(),
+            Gathering::Alone | Gathering::Called => members.clone(),
             Gathering::Many => self.seated(members),
+        }
+    }
+
+    fn place(&self, members: &Members, #[comptime] rows_per_group: u32) -> Members {
+        match comptime!(self.gathering) {
+            Gathering::Alone | Gathering::Many => self.seat(members),
+            Gathering::Called => self.called(members, rows_per_group),
+        }
+    }
+
+    fn called(&self, members: &Members, #[comptime] rows_per_group: u32) -> Members {
+        let mut part = 0u32;
+        let mut earlier = 0u32;
+        let mut past = ceildiv(self.count(0u32, comptime!(0usize)), rows_per_group);
+        while members.group >= past && part + 1 < self.parts {
+            part += 1;
+            earlier = past;
+            past += ceildiv(self.count(part, comptime!(0usize)), rows_per_group);
+        }
+        let group = members.group - earlier;
+        Members {
+            unit: members.unit,
+            width: members.width,
+            item: group * members.width + members.unit,
+            group,
+            part,
         }
     }
 
@@ -293,7 +368,11 @@ pub(super) fn walk_program(
     match comptime!(pace.clone()) {
         Pace::Fused(steps) => walk_steps(&input, &roster, &part_members(width), steps),
         Pace::Spread(step) => {
-            walk_spread(&input, &roster, &roster.seat(&thread_members(width)), step)
+            let members = roster.place(
+                &thread_members(width),
+                comptime!(step.rows_per_group(width)),
+            );
+            walk_spread(&input, &roster, &members, step)
         }
     }
 }
@@ -357,9 +436,16 @@ impl From<usize> for Rows {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Summons {
+    Planned,
+    Called(usize),
+}
+
 struct Link {
     linked: Linked,
     counts: Vec<Rows>,
+    summons: Summons,
 }
 
 impl Link {
@@ -405,6 +491,7 @@ impl<'a> ProgramBuilder<'a> {
                 .map(|(at, linked)| Link {
                     linked: linked.clone(),
                     counts: counts.iter().map(|counts| counts[at]).collect(),
+                    summons: Summons::Planned,
                 })
                 .collect(),
         }
@@ -420,7 +507,17 @@ impl<'a> ProgramBuilder<'a> {
         self.links.push(Link {
             linked: Linked::new(self.device, system, cast, work),
             counts: (0..self.parts).map(|part| count(part).into()).collect(),
+            summons: Summons::Planned,
         });
+        self
+    }
+
+    pub fn called(mut self, place: usize) -> Self {
+        self.links
+            .iter_mut()
+            .last()
+            .into_iter()
+            .for_each(|link| link.summons = Summons::Called(place));
         self
     }
 
@@ -530,10 +627,32 @@ impl<'a> ProgramBuilder<'a> {
                 .map(|&link| self.links[link].linked.cast.clone())
                 .collect(),
             pace,
+            summons: match (segment.fusing, groups) {
+                (Fusing::Spread, ..=MOST_CALLED) => self.links[first].summons,
+                _ => Summons::Planned,
+            },
             width,
             groups,
             past_groups,
         }
+    }
+
+    fn rows_per_group(&self) -> Vec<u32> {
+        let mut called = self
+            .links
+            .iter()
+            .enumerate()
+            .filter_map(|(at, link)| match link.summons {
+                Summons::Planned => None,
+                Summons::Called(place) => {
+                    let width = self.device.workgroup();
+                    Some((place, self.step(at, width).rows_per_group(width)))
+                }
+            })
+            .collect::<Vec<_>>();
+        called.sort_unstable();
+        called.dedup_by_key(|&mut (place, _)| place);
+        called.into_iter().map(|(_, rows)| rows).collect()
     }
 
     pub(super) fn planned(&self) -> Planned {
@@ -555,9 +674,10 @@ impl<'a> ProgramBuilder<'a> {
         let Planned { launches, table } = self.planned();
         Program {
             launches,
+            rows_per_group: self.rows_per_group(),
             table: match Gathering::of(self.parts) {
-                Gathering::Alone => None,
                 Gathering::Many => Some(self.device.tensor(&table)),
+                Gathering::Alone | Gathering::Called => None,
             },
             counts: table,
             parts: self.parts,
@@ -591,6 +711,7 @@ pub(super) struct Launch {
     pub systems: Vec<SystemHandle>,
     pub casts: Vec<Cast>,
     pub pace: Pace,
+    summons: Summons,
     pub width: u32,
     pub groups: usize,
     pub past_groups: u32,
@@ -644,6 +765,7 @@ impl<'a> Binding<'a> {
 
 pub struct Program {
     launches: Vec<Launch>,
+    rows_per_group: Vec<u32>,
     counts: Vec<u32>,
     table: Option<CubeTensor>,
     parts: usize,
@@ -667,7 +789,7 @@ impl Program {
                 .links
                 .iter()
                 .for_each(|&link| counts.push(self.counts[link])),
-            Gathering::Many => {}
+            Gathering::Many | Gathering::Called => {}
         }
         self.table
             .iter()
@@ -682,18 +804,75 @@ impl Program {
         }
     }
 
+    pub fn call_input(&self, calls: Calls<'_>) -> CallInputLaunch {
+        let mut rows_per_group = SequenceArg::new();
+        self.rows_per_group
+            .iter()
+            .for_each(|&rows| rows_per_group.push(rows));
+        CallInputLaunch {
+            words: calls.words.buffer_arg(),
+            first: self.called_at(calls, 0) as u32,
+            stride: Calls::stride(self.parts) as u32,
+            rows_per_group,
+        }
+    }
+
+    fn called_at(&self, calls: Calls<'_>, place: usize) -> usize {
+        (calls.run * self.rows_per_group.len() + place) * Calls::stride(self.parts)
+    }
+
+    fn summoned(
+        &self,
+        device: &Device,
+        launch: &Launch,
+        calls: Option<Calls<'_>>,
+    ) -> (CubeCount, RosterLaunch) {
+        match (launch.summons, calls) {
+            (Summons::Called(place), Some(calls)) => {
+                let at = self.called_at(calls, place);
+                let mut tables = SequenceArg::new();
+                tables.push(calls.words.buffer_arg());
+                (
+                    CubeCount::Dynamic(count_binding(calls.words, at)),
+                    RosterLaunch {
+                        counts: SequenceArg::new(),
+                        tables,
+                        first: (at + DISPATCH_WORDS) as u32,
+                        parts: self.parts as u32,
+                        past_groups: 0,
+                        gathering: Gathering::Called,
+                    },
+                )
+            }
+            _ => (
+                group_count(device, launch.groups, launch.width),
+                self.roster(launch),
+            ),
+        }
+    }
+
     pub fn run(&self, host: &impl ProgramHost, bindings: &[Binding<'_>]) {
+        self.launch(host, bindings, None);
+    }
+
+    pub fn run_called(&self, host: &impl ProgramHost, bindings: &[Binding<'_>], calls: Calls<'_>) {
+        self.launch(host, bindings, Some(calls));
+    }
+
+    fn launch(&self, host: &impl ProgramHost, bindings: &[Binding<'_>], calls: Option<Calls<'_>>) {
         self.launches.iter().for_each(|launch| {
             host.host(&launch.casts, |standing| {
                 let bound = bindings
                     .iter()
                     .filter(|binding| launch.takes(binding.taker))
                     .map(|binding| (binding.argument)());
+                let (count, roster) = self.summoned(host.device(), launch, calls);
                 Stage::holding(launch.systems.iter().cloned(), bound.chain(standing))
                     .launch_program(
                         host.device(),
                         launch.groups,
-                        self.roster(launch),
+                        count,
+                        roster,
                         launch.width,
                         launch.pace.clone(),
                     );

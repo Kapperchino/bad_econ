@@ -1,6 +1,6 @@
 use crate::households;
 use crate::*;
-use bad_econ_domain::{FIRM_RENT_GRACE_DAYS, HousingState, food::FoodIncome};
+use bad_econ_domain::{FIRM_RENT_GRACE_DAYS, HousingState, Parting, food::FoodIncome};
 use bad_econ_world::{
     business::premises_rent,
     service::unfunded_freight,
@@ -180,6 +180,19 @@ pub fn settle_household_rent(
             && household.housing_available().extract(LOW_WORD)
                 < households::consumers(config, &household.view());
         let evicted = charged && (partial || !equal(remaining, zero()));
+        let crowded_out = evicted && partial && equal(household.parting_workers(), zero());
+        if crowded_out {
+            let people = households::consumers(config, &household.view());
+            let housed = household.housing_available().extract(LOW_WORD);
+            let unhoused = CheckedTicks::ceiling_ratio(
+                ticks(people - housed, 0),
+                households::team(config, &household.view()),
+                max(people, 1),
+            )
+            .record(control);
+            household.set_parting_workers(unhoused);
+            household.set_code(Code::<Parting>::of(Parting::Unhoused));
+        }
         household.set_code(Code::<HousingState>::select(
             sheltered && !evicted,
             Code::<HousingState>::of(HousingState::Housed),

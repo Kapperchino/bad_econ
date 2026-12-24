@@ -335,6 +335,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn about_as_many_migrants_set_off_as_there_are_openings_on_gpu() -> anyhow::Result<()> {
+        let device = bad_econ_compute::testing::device(64)?;
+        let scenario = migration_scenario()?;
+        let households = scenario.config().households as usize;
+        let setting_off = |slots: u64| -> anyhow::Result<Vec<u64>> {
+            let mut state = migration_state(&scenario)?;
+            for firm in state.actors.firm_indices().collect::<Vec<_>>() {
+                state.set(Field::Slots, firm, slots);
+            }
+            let mut simulation = roomy(scenario.clone(), device.clone())?;
+            (1..=30).try_fold(vec![0; scenario.actors() + 1], |mut arrivals, day| {
+                simulation.world.write_state(&state.values);
+                propose(&mut simulation, &device, day)?;
+                for target in move_targets(&simulation, households)? {
+                    arrivals[target as usize] += 1;
+                }
+                Ok(arrivals)
+            })
+        };
+        let plenty = setting_off(households as u64)?;
+        let scarce = setting_off(1)?;
+        let crowded = (1..plenty.len())
+            .filter(|&firm| plenty[firm] >= 300)
+            .collect::<Vec<_>>();
+        assert!(!crowded.is_empty(), "{plenty:?}");
+        assert!(
+            crowded
+                .iter()
+                .all(|&firm| (10..=60).contains(&scarce[firm])),
+            "{:?}",
+            crowded
+                .iter()
+                .map(|&firm| (plenty[firm], scarce[firm]))
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn pooled_founding_reviews_scale_with_interested_adults_on_gpu() -> anyhow::Result<()> {
         #[derive(Clone, Copy, Debug)]
         enum Interest {
@@ -346,10 +385,7 @@ pub(crate) mod tests {
         for interest in [Interest::Universal, Interest::Absent] {
             let mut config = Scenario::for_people(
                 3000,
-                bad_econ_domain::CohortSizes {
-                    workers: std::num::NonZeroU32::new(30).expect("cohort size"),
-                    farmers: std::num::NonZeroU32::new(30).expect("cohort size"),
-                },
+                bad_econ_domain::GroupTarget::averaging(3000, 30),
                 bad_econ_domain::Economy::Industrial,
                 42,
                 Experiment::Baseline,

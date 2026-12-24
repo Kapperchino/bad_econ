@@ -10,8 +10,8 @@ use bad_econ_core::{
     system,
     tally::{Post, Sums, Tally},
 };
-use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::labor::{Dispute, EmployerTactic, UnionStanding};
+use bad_econ_domain::{Parting, codes::word_codes};
 use bad_econ_world::{
     business::shift_minutes,
     host::Control,
@@ -34,14 +34,27 @@ struct Hand {
     worker: u32,
     firm: u32,
     crew: u32,
+    staff: u32,
     able: bool,
     hired: bool,
     standing: Code<UnionStanding>,
 }
 
+#[derive(CubeType)]
+struct Canvass {
+    standing: Code<UnionStanding>,
+    parting: u32,
+    reason: Code<Parting>,
+}
+
 #[cube]
 impl Hand {
-    fn at(config: &EconomyConfig, actors: &Actors, household: ActorView) -> Self {
+    fn at(
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        actors: &Actors,
+        household: ActorView,
+    ) -> Self {
         let job = household.job().extract(LOW_WORD);
         let firm = assigned_row(job);
         let able = able_workers(config, &household) > 0;
@@ -55,6 +68,10 @@ impl Hand {
             worker: household.id().row(),
             firm,
             crew: team(config, &household),
+            staff: min(
+                team(config, &household),
+                max(profiles.at(Ref::new(firm)).capacity(), 1),
+            ),
             able,
             hired,
             standing: household.code::<UnionStanding>(),
@@ -79,8 +96,8 @@ impl Hand {
     }
 
     fn fund_share(&self) -> u64 {
-        let members = max(self.employer.union_members().extract(LOW_WORD), self.crew);
-        native(self.employer.strike_fund()) / u64::cast_from(members) * u64::cast_from(self.crew)
+        let members = max(self.employer.union_members().extract(LOW_WORD), self.staff);
+        native(self.employer.strike_fund()) / u64::cast_from(members) * u64::cast_from(self.staff)
     }
 
     fn strike_pay(&self) -> u64 {
@@ -90,7 +107,7 @@ impl Hand {
     fn daily_wages(&self, config: &EconomyConfig) -> u64 {
         u64::cast_from(self.employer.wage().extract(LOW_WORD))
             * u64::cast_from(shift_minutes(config, &self.employer))
-            * u64::cast_from(self.crew)
+            * u64::cast_from(self.staff)
     }
 
     fn endurance(&self) -> u32 {
@@ -114,50 +131,81 @@ impl Hand {
             / GRIEVANCE_MEMORY
     }
 
-    fn canvassed(
-        &self,
-        config: &EconomyConfig,
-        rules: &LaborRules,
-        grievance: u32,
-    ) -> Code<UnionStanding> {
+    fn canvassed(&self, config: &EconomyConfig, rules: &LaborRules, grievance: u32) -> Canvass {
         let density = density(
             self.employer.union_members().extract(LOW_WORD),
             self.employer.workforce().extract(LOW_WORD),
         );
         let intimidation = self.employer.intimidation().extract(LOW_WORD);
-        let joins = self.hired
-            && self.standing.is(UnionStanding::Unorganized)
-            && rules.happens(
+        let joining = select(
+            self.hired && self.standing.is(UnionStanding::Unorganized),
+            rules.turnout(
                 config,
                 self.worker,
+                self.crew,
                 rules.joining(grievance, density, intimidation),
                 Chance::Joining,
-            );
-        let quits = self.hired
-            && self.standing.is(UnionStanding::Member)
-            && rules.happens(
+            ),
+            0,
+        );
+        let quitting = select(
+            self.hired && self.standing.is(UnionStanding::Member),
+            rules.turnout(
                 config,
                 self.worker,
+                self.crew,
                 rules.leaving(grievance, intimidation),
                 Chance::Leaving,
-            );
-        let pardoned = self.standing.is(UnionStanding::Blacklisted)
-            && rules.happens(
+            ),
+            0,
+        );
+        let pardoned = select(
+            self.standing.is(UnionStanding::Blacklisted),
+            rules.turnout(
                 config,
                 self.worker,
+                self.crew,
                 MILLION / rules.blacklist_days,
                 Chance::Pardon,
-            );
-        let stranded = self.standing.is(UnionStanding::Striking) && !self.hired;
-        Code::<UnionStanding>::select(
-            quits || pardoned || !self.able,
-            Code::<UnionStanding>::of(UnionStanding::Unorganized),
-            Code::<UnionStanding>::select(
-                joins || stranded,
-                Code::<UnionStanding>::of(UnionStanding::Member),
-                self.standing,
             ),
-        )
+            0,
+        );
+        let leaving = quitting + pardoned;
+        let stranded = self.standing.is(UnionStanding::Striking) && !self.hired;
+        let whole = joining + leaving == self.crew;
+        Canvass {
+            standing: Code::<UnionStanding>::select(
+                (whole && leaving > 0) || !self.able,
+                Code::<UnionStanding>::of(UnionStanding::Unorganized),
+                Code::<UnionStanding>::select(
+                    (whole && joining > 0) || stranded,
+                    Code::<UnionStanding>::of(UnionStanding::Member),
+                    self.standing,
+                ),
+            ),
+            parting: select(whole || !self.able, 0, joining + leaving),
+            reason: Code::<Parting>::select(
+                joining > 0,
+                Code::<Parting>::of(Parting::Joining),
+                Code::<Parting>::of(Parting::Leaving),
+            ),
+        }
+    }
+
+    fn informed_on(&self, config: &EconomyConfig, rules: &LaborRules) -> u32 {
+        let busted = self.organized()
+            && Workplace::of(&self.employer)
+                .tactic
+                .is(EmployerTactic::Bust)
+            && !rules.protects(config, self.worker);
+        let informed = rules.turnout(
+            config,
+            self.worker,
+            self.crew,
+            rules.informers * (MILLION / POLICY_SCALE),
+            Chance::Informing,
+        );
+        select(busted, informed, 0)
     }
 }
 
@@ -167,14 +215,24 @@ pub(crate) fn density(members: u32, workforce: u32) -> u32 {
 }
 
 pub(crate) struct UnionRoll;
-pub(crate) struct Mood;
+pub(crate) struct Anger;
+pub(crate) struct Stamina;
 pub(crate) struct Toll;
+pub(crate) struct Contributions;
 
 impl Tally for UnionRoll {
     type By = LaterActor;
 }
 
-impl Tally for Mood {
+impl Tally for Anger {
+    type By = LaterActor;
+}
+
+impl Tally for Stamina {
+    type By = LaterActor;
+}
+
+impl Tally for Contributions {
     type By = LaterActor;
 }
 
@@ -190,23 +248,26 @@ pub(crate) fn canvass_workers(
     actors: Actors,
     rules: LaborRules,
     mut roll: Post<UnionRoll>,
-    mut mood: Post<Mood>,
+    mut anger: Post<Anger>,
+    mut stamina: Post<Stamina>,
 ) {
     if profiles.at(Ref::beside(worker.id())).kind().is_household() {
-        let visited = Hand::at(&config, &actors, worker.view());
+        let visited = Hand::at(&config, &profiles, &actors, worker.view());
         let grievance = visited.grievance();
-        let standing = visited.canvassed(&config, &rules, grievance);
+        let canvass = visited.canvassed(&config, &rules, grievance);
         worker.set_grievance(ticks(grievance, 0));
-        worker.set_code(standing);
-        let hand = Hand::at(&config, &actors, worker.view());
+        worker.set_code(canvass.standing);
+        if canvass.parting > 0 {
+            worker.set_parting_workers(ticks(canvass.parting, 0));
+            worker.set_code(canvass.reason);
+        }
+        let hand = Hand::at(&config, &profiles, &actors, worker.view());
         if hand.hired {
-            let member_crew = select(hand.organized(), hand.crew, 0);
-            roll.post(hand.key(&config), hand.crew, member_crew);
-            mood.post(
-                hand.key(&config),
-                member_crew * grievance,
-                member_crew * hand.endurance(),
-            );
+            let members = select(hand.organized(), hand.staff, 0);
+            let key = hand.key(&config);
+            roll.post(key, hand.staff, members);
+            anger.post_amount(key, times32(members, grievance));
+            stamina.post_amount(key, times32(members, hand.endurance()));
         }
     }
 }
@@ -233,16 +294,9 @@ impl Hand {
         let beaten = back
             && place.dispute.is(Dispute::Defeat)
             && place.tactic.is_not(EmployerTactic::Tolerate);
-        let informed_on = organized
-            && place.tactic.is(EmployerTactic::Bust)
-            && rules.happens(
-                config,
-                self.worker,
-                rules.informers * (MILLION / POLICY_SCALE),
-                Chance::Informing,
-            );
+        let informed_on = self.informed_on(config, rules) == self.crew;
         let resolved = Code::<Fate>::select(
-            (beaten || informed_on) && !rules.protects(config, self.worker),
+            (beaten && !rules.protects(config, self.worker)) || informed_on,
             Code::<Fate>::of(Fate::Dismissal),
             Code::<Fate>::select(
                 back,
@@ -275,7 +329,7 @@ impl Hand {
         Workplace::of(&self.employer)
             .tactic
             .is(EmployerTactic::Murder)
-            && below(rules.draw(config, self.worker, Chance::Killing), members) < self.crew
+            && below(rules.draw(config, self.worker, Chance::Killing), members) < self.staff
     }
 }
 
@@ -302,11 +356,17 @@ pub(crate) fn take_sides(
     actors: Actors,
     rules: LaborRules,
     mut toll: Post<Toll>,
+    mut contributions: Post<Contributions>,
 ) {
     if profiles.at(Ref::beside(worker.id())).kind().is_household() {
-        let hand = Hand::at(&config, &actors, worker.view());
+        let hand = Hand::at(&config, &profiles, &actors, worker.view());
         let cash = native(worker.cash());
+        let informed = hand.informed_on(&config, &rules);
         let mut moved = 0u64;
+        if informed > 0 && informed < hand.crew {
+            worker.set_parting_workers(ticks(informed, 0));
+            worker.set_code(Code::<Parting>::of(Parting::Dismissed));
+        }
         match hand.fate(&config, &rules).bits() {
             Fate::WALKOUT => {
                 moved = hand.strike_pay();
@@ -327,11 +387,12 @@ pub(crate) fn take_sides(
                 worker.set_cash(narrowed(cash - moved));
             }
         }
-        let remaining = Hand::at(&config, &actors, worker.view());
+        let remaining = Hand::at(&config, &profiles, &actors, worker.view());
         let victims = u32::cast_from(remaining.organized() && remaining.targeted(&config, &rules));
         worker.set_marked_workers(ticks(victims, 0));
         if hand.organized() {
-            toll.post(hand.key(&config), victims, u32::cast_from(moved));
+            toll.post(hand.key(&config), victims, 0u32);
+            contributions.post_amount(hand.key(&config), narrowed(moved));
         }
     }
 }
@@ -352,7 +413,7 @@ pub(crate) fn mourn(
         .kind()
         .is_household()
     {
-        let hand = Hand::at(&config, &actors, household.view());
+        let hand = Hand::at(&config, &profiles, &actors, household.view());
         let key = hand.key(&config);
         let outraged = hand.hired && Code::<Verdict>::load(verdicts.first(key)).is(Verdict::Hanged);
         let killed = household.marked_workers().extract(LOW_WORD);

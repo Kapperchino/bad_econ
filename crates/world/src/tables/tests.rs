@@ -11,7 +11,7 @@ use bad_econ_core::{
     world::{TableStore, Version},
 };
 use bad_econ_domain::{
-    CohortSizes, CommercialAccount, Economy, Experiment, Field, GoodAccount, LayoutColumn,
+    CommercialAccount, Economy, Experiment, Field, GoodAccount, GroupTarget, LayoutColumn,
     RetailHistory, Scenario, ScenarioConfig, StateColumn, StateValues, TRANSIT_FIELDS,
     enterprise::CommercialNetworks,
 };
@@ -44,7 +44,7 @@ fn firm_layout(layout: StateLayout) -> TableLayout {
     Firm::schema().layout(&extents(layout))
 }
 
-const FIELDS: [Field; 220] = [
+const FIELDS: [Field; 224] = [
     Field::Cash,
     Field::Grain,
     Field::Flour,
@@ -265,6 +265,10 @@ const FIELDS: [Field; 220] = [
     Field::StrikeFund,
     Field::Intimidation,
     Field::Notoriety,
+    Field::PartingWorkers,
+    Field::PartingReason,
+    Field::SplitsFrom,
+    Field::JoinsGroup,
 ];
 
 fn snake(field: Field) -> String {
@@ -358,7 +362,7 @@ fn check(scenario: &Scenario) {
 fn every_logical_column_names_its_table_column_and_key() -> Result<()> {
     check(&Scenario::for_people(
         2000,
-        CohortSizes::default(),
+        GroupTarget::usual(2000),
         Economy::Industrial,
         42,
         Experiment::Baseline,
@@ -380,7 +384,7 @@ fn every_logical_column_names_its_table_column_and_key() -> Result<()> {
 }
 
 const HOUSEHOLDS: u32 = 600;
-const SIGHTS: usize = 289;
+const SIGHTS: usize = 293;
 const RUNS: [(Field, usize); 11] = [
     (Field::LaborMinutes, 7),
     (Field::FirstInputTicks, 2),

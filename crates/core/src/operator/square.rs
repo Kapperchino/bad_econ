@@ -1,5 +1,5 @@
 use super::climb::{
-    Grounds, Line, Meeting, SearchRules, SearchRulesLaunch, Seeking, SharingRules,
+    Audience, Call, Grounds, Line, Meeting, SearchRules, SearchRulesLaunch, Seeking, SharingRules,
     SharingRulesLaunch, Shelf, ShelfRules, ShelfRulesLaunch, SquareInput, SquareInputLaunch,
     StallSearch, Tracked, line_up, meet, offer_stock, raise_stalls, ration, record_trades,
     seek_stall, settle,
@@ -17,7 +17,7 @@ use bad_econ_compute::{
     gpu::{device::WordRange, tensor::word_slice},
     parallel::crew::DIGIT_BITS,
     storage::tiles::Words,
-    system::{AsBufferArg, Binding, Config, Members, Program, Tiling, dispatch},
+    system::{AsBufferArg, Binding, CallInput, Calls, Config, Members, Program, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -63,6 +63,7 @@ pub(super) struct SquareView {
     pub fare: Fare,
     pub class: u32,
     pub round: u32,
+    pub audience: u32,
     pub rung: u32,
 }
 
@@ -291,6 +292,7 @@ pub(super) struct Square<'a> {
     tallies: CubeTensor,
     unmapped: CubeTensor,
     table: CubeTensor,
+    calls: CubeTensor,
     lanes: Vec<Lane>,
     stands: usize,
     levels: usize,
@@ -429,6 +431,11 @@ impl<'a> Square<'a> {
             tallies: device.empty(tallies[traders.len()].max(1)),
             unmapped: device.blank(),
             table,
+            calls: device.tensor(&Calls::waiting(
+                traders.len(),
+                Call::End as usize,
+                rungs * classes,
+            )),
             lanes,
             stands: traders.len(),
             levels,
@@ -483,7 +490,8 @@ impl<'a> Square<'a> {
         let program = match search {
             StallSearch::Together(_) => program.teams(seek_stall, buyers),
             StallSearch::Alone | StallSearch::Browsing => program.items(seek_stall, buyers),
-        };
+        }
+        .called(Call::Seek as usize);
         let program = match route.buying {
             Breadth::Narrow => program.crew(line_up),
             Breadth::Wide => program
@@ -497,7 +505,11 @@ impl<'a> Square<'a> {
                 .crews(offer_shelves, selling)
                 .crews(total_offers, selling),
         };
-        let program = program.items(ration, everyone).items(meet, everyone);
+        let program = program
+            .items(ration, everyone)
+            .called(Call::Trade as usize)
+            .items(meet, everyone)
+            .called(Call::Trade as usize);
         match route.booking {
             Breadth::Narrow => program.crew(record_trades),
             Breadth::Wide => program
@@ -505,6 +517,7 @@ impl<'a> Square<'a> {
                 .crews(book_trades, booking),
         }
         .items(settle, everyone)
+        .called(Call::Trade as usize)
         .build()
     }
 
@@ -556,6 +569,7 @@ impl<'a> Square<'a> {
             fare: self.terms.fare.launch(),
             class: standing.class as u32,
             round: standing.round as u32,
+            audience: Audience::of(standing.round, self.lanes.len()) as u32,
             rung: standing.rung as u32,
         }
     }
@@ -569,9 +583,14 @@ impl<'a> Square<'a> {
             ..
         } = self.terms;
         let place = grounds.place;
-        program.run(
+        let calls = Calls {
+            words: &self.calls,
+            run: standing.rung * self.lanes.len() + standing.class,
+        };
+        program.run_called(
             self.device,
             &[
+                Binding::of::<CallInput>(|| program.call_input(calls)),
                 Binding::of::<SquareInput>(|| SquareInputLaunch {
                     square: self.view(grounds, standing),
                     tallies: self.tallies.buffer_arg(),
@@ -583,6 +602,7 @@ impl<'a> Square<'a> {
                 }),
                 Binding::of::<SharingRules>(|| SharingRulesLaunch { wants, supplies }),
             ],
+            calls,
         );
     }
 }

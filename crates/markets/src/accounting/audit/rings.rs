@@ -11,13 +11,7 @@ use bad_econ_world::tables::{ActorRow, ActorView, Actors, EachGood, RingSlot};
 
 pub enum RingValidation<'a> {
     All,
-    Occupied,
-    Unchanged,
-    Selected(&'a TableStore),
-    Changed {
-        entries: &'a TableStore,
-        settlements: &'a TableStore,
-    },
+    Occupied { changed: Vec<&'a TableStore> },
 }
 
 #[table]
@@ -39,28 +33,15 @@ impl RingValidation<'_> {
             Self::All => {
                 world.play().run(track_rings).run(audit_rings);
             }
-            Self::Occupied => {
+            Self::Occupied { changed } => {
+                changed.iter().for_each(|&suspects| {
+                    let beside = world.beside([suspects.clone()]);
+                    beside.play().run(track_suspects);
+                });
                 world.play().run(audit_occupied_rings);
-            }
-            Self::Unchanged => (),
-            Self::Selected(actors) => check_suspects(world, actors),
-            Self::Changed {
-                entries,
-                settlements,
-            } => {
-                check_suspects(world, entries);
-                check_suspects(world, settlements);
             }
         }
     }
-}
-
-fn check_suspects(world: &CoreWorld, suspects: &TableStore) {
-    world
-        .beside([suspects.clone()])
-        .play()
-        .run(track_suspects)
-        .run(audit_suspects);
 }
 
 #[cube]
@@ -122,20 +103,4 @@ fn audit_occupied_rings(
 #[system(over = Suspect)]
 fn track_suspects(suspect: SuspectRow, actors: Actors, mut rings: RingGoods) {
     track(&rings, &actors.at(suspect.actor()));
-}
-
-#[system(over = Suspect, per = EachGood)]
-fn audit_suspects(
-    suspect: SuspectRow,
-    good: At<EachGood>,
-    config: EconomyConfig,
-    actors: Actors,
-    mut control: Control,
-) {
-    audit(
-        &config,
-        &actors.at(suspect.actor()),
-        good.index(),
-        &mut control.words,
-    );
 }

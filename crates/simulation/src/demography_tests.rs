@@ -23,13 +23,13 @@ mod tests {
     #[test]
     fn mortality_reads_whole_shortages_and_faults_shortages_above_food_need_on_gpu() -> Result<()> {
         use bad_econ_compute::storage::flags::FaultFlags;
-        use bad_econ_domain::{CohortSizes, Economy};
+        use bad_econ_domain::{Economy, GroupTarget};
         let device = bad_econ_compute::testing::device(64)?;
         for scenario in [
             Scenario::baseline(4, 42, Experiment::Baseline)?,
             Scenario::for_people(
                 40,
-                CohortSizes::default(),
+                GroupTarget::usual(40),
                 Economy::Industrial,
                 11,
                 Experiment::Baseline,
@@ -129,7 +129,7 @@ mod tests {
                 observed
             );
             let mut constrained = device.clone();
-            constrained.memory_budget = MemoryBudget::Reported { available_bytes: 2 };
+            constrained.memory_budget = MemoryBudget::Fixed { bytes: 1 };
             let refused = simulation.populace().grow_births(
                 &constrained,
                 &records,

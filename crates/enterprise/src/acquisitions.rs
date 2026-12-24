@@ -1,6 +1,7 @@
 use super::{
     assets::SiteBook,
     reserve_floor,
+    residents::Residents,
     shares::{SHARE_UNITS, cumulative_payments},
 };
 use anyhow::Result;
@@ -11,7 +12,10 @@ use bad_econ_domain::{
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
 };
 use bad_econ_world::registry::request::{Request, RequestWord};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 pub struct CompanyFounders(BTreeMap<Identity, Identity>);
 
@@ -56,13 +60,60 @@ impl TargetValue {
         )
     }
 
-    fn agreed_price(&self, available: u64, stubbornness: OwnerStubbornness) -> Option<u64> {
+    fn worth(&self) -> u64 {
+        let worth = self.assets.max(1) + self.profit.max(0) * 7;
+        u64::try_from(worth).unwrap_or(u64::MAX)
+    }
+
+    fn ask(&self, stubbornness: OwnerStubbornness) -> Option<u64> {
         let assets = self.assets.max(1);
-        let bid = i128::from(available).min(assets + self.profit.max(0) * 7);
         let ask = (assets * i128::from(1500 + stubbornness.per_mille()) / 2000 + self.profit * 30)
             .max(assets / 2)
             .max(1);
-        (bid >= ask).then_some(bid as u64)
+        u64::try_from(ask).ok()
+    }
+}
+
+struct Offer {
+    seller: Identity,
+    manager: Row,
+    ask: u64,
+    worth: u64,
+}
+
+impl Offer {
+    fn new(
+        state: &State,
+        scenario: &Scenario,
+        index: &CompanyIndex,
+        target: usize,
+    ) -> Option<Self> {
+        let seller = index.founder(state, target);
+        let owners = &index.issued(state, seller).shares;
+        let status = state.code::<EnterpriseState>(target).ok()?;
+        let open = matches!(
+            status,
+            EnterpriseState::Operating | EnterpriseState::Dormant
+        ) && owners
+            .iter()
+            .all(|share| state.get(Field::LivingMembers, index.actors[share.household]) > 0);
+        open.then_some(())?;
+        let stubbornness = owners
+            .iter()
+            .map(|owner| OwnerStubbornness::from_seed(scenario.config().seed, owner.household))
+            .max()?;
+        let value = TargetValue::new(state, &index.holdings[&seller].sites);
+        Some(Self {
+            seller,
+            manager: state.actors.at(index.actors[seller]).owner,
+            ask: value.ask(stubbornness)?,
+            worth: value.worth(),
+        })
+    }
+
+    fn agreed_price(&self, available: u64) -> Option<u64> {
+        let bid = available.min(self.worth);
+        (bid >= self.ask).then_some(bid)
     }
 }
 
@@ -96,7 +147,7 @@ impl Holdings {
 }
 
 struct CompanyIndex {
-    actors: BTreeMap<Identity, usize>,
+    actors: Residents,
     ownership: BTreeMap<Identity, usize>,
     founders: CompanyFounders,
     holdings: BTreeMap<Identity, Holdings>,
@@ -116,12 +167,7 @@ impl CompanyIndex {
             },
         );
         Self {
-            actors: state
-                .actors
-                .iter()
-                .enumerate()
-                .map(|(row, actor)| (actor.identity, row))
-                .collect(),
+            actors: Residents::new(&state.actors),
             ownership: state
                 .ownership
                 .iter()
@@ -163,7 +209,7 @@ impl Bidder {
                 Self::Company {
                     buyer,
                     site: row,
-                    manager: state.actors.at(index.actors[&buyer]).owner,
+                    manager: state.actors.at(index.actors[buyer]).owner,
                 }
             }
         }
@@ -288,33 +334,18 @@ impl Purchase {
         index: &CompanyIndex,
         traded: &BTreeSet<Identity>,
         bidder: Bidder,
-        target: usize,
+        offer: &Offer,
     ) -> Option<Self> {
+        let price = offer.agreed_price(bidder.funds(state, scenario))?;
         let buyer = bidder.identity(state);
-        let seller = index.founder(state, target);
+        let seller = offer.seller;
         let manager = bidder.manager();
-        let owners = &index.issued(state, seller).shares;
-        let status = state.code::<EnterpriseState>(target).ok()?;
         let eligible = !traded.contains(&buyer)
             && !traded.contains(&seller)
             && bidder.admits(state, index, seller)
-            && matches!(
-                status,
-                EnterpriseState::Operating | EnterpriseState::Dormant
-            )
             && state.get(Field::LivingMembers, manager.0) > 0
-            && state.actors.at(index.actors[&seller]).owner != manager
-            && owners
-                .iter()
-                .all(|share| state.get(Field::LivingMembers, index.actors[&share.household]) > 0);
-        eligible.then_some(())?;
-        let stubbornness = owners
-            .iter()
-            .map(|owner| OwnerStubbornness::from_seed(scenario.config().seed, owner.household))
-            .max()?;
-        let price = TargetValue::new(state, &index.holdings[&seller].sites)
-            .agreed_price(bidder.funds(state, scenario), stubbornness)?;
-        Some(Self {
+            && offer.manager != manager;
+        eligible.then_some(Self {
             buyer,
             seller,
             bidder,
@@ -336,7 +367,7 @@ impl Purchase {
         );
         let sellers = index.issued(state, self.seller).shares.clone();
         cumulative_payments(&sellers, self.price).try_for_each(|payment| {
-            let receiver = index.actors[&payment.household];
+            let receiver = index.actors[payment.household];
             state.set(
                 Field::Cash,
                 receiver,
@@ -358,7 +389,7 @@ impl Purchase {
             state.actors.set(site, actor);
         }
         self.bidder
-            .take_over(state, global_row(index.actors[&self.seller]));
+            .take_over(state, global_row(index.actors[self.seller]));
         Ok(self.bidder.merger(state, index, self.seller))
     }
 }
@@ -379,13 +410,17 @@ pub(super) fn settle(
         .peekable();
     if bids.peek().is_some() {
         let index = CompanyIndex::new(state);
+        let offers = std::iter::repeat_with(OnceCell::new)
+            .take(state.actors.len())
+            .collect::<Vec<_>>();
         let mut traded = BTreeSet::new();
         let mut mergers = Vec::new();
         for (row, target) in bids {
             let bidder = Bidder::new(state, &index, row);
-            if let Some(sale) =
-                Purchase::negotiate(state, scenario, &index, &traded, bidder, target)
-            {
+            let offer = offers[target].get_or_init(|| Offer::new(state, scenario, &index, target));
+            if let Some(sale) = offer.as_ref().and_then(|offer| {
+                Purchase::negotiate(state, scenario, &index, &traded, bidder, offer)
+            }) {
                 mergers.extend(sale.complete(state, &index, &global_row)?);
                 traded.extend([sale.buyer, sale.seller]);
             }

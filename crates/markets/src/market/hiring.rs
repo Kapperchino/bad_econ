@@ -103,10 +103,7 @@ pub fn offer_jobs(world: &World, day: &Play<'_>) -> Result<()> {
         wants: Sharing::InTurn,
         supplies: Sharing::CheapestFirst,
         prices: PriceOrder::CheapestFirst,
-        fare: Fare {
-            speed: config.commute_speed,
-            reach: config.search_radius,
-        },
+        fare: Fare::new(config.commute_speed, config.search_radius),
     }
     .run(device, &seekers, &[&day.list::<Vacancies>()])?;
     let hires = TradeBook::listed(device, &hired.trades, seekers.capacity);

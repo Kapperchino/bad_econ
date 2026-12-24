@@ -2,7 +2,7 @@ use crate::Simulation;
 use anyhow::Result;
 use bad_econ_compute::testing::device;
 use bad_econ_domain::{
-    ActorKind, CohortSizes, Economy, Experiment, Good, Scenario, StateColumn,
+    ActorKind, Economy, Experiment, Good, GroupTarget, Scenario, StateColumn,
     handicrafts::Handicraft,
 };
 use bad_econ_world::tables::LocalMarket;
@@ -13,7 +13,7 @@ const DAYS: u64 = 63;
 fn families_on_woodland_farms_make_a_little_wood_and_a_few_tools_on_gpu() -> Result<()> {
     let scenario = Scenario::for_people(
         20_000,
-        CohortSizes::default(),
+        GroupTarget::usual(20_000),
         Economy::Agrarian,
         5,
         Experiment::Baseline,
@@ -58,7 +58,7 @@ fn families_on_woodland_farms_make_a_little_wood_and_a_few_tools_on_gpu() -> Res
 fn a_town_knows_what_farm_tools_cost_and_still_lacks_a_toolmaker_on_gpu() -> Result<()> {
     let scenario = Scenario::for_people(
         20_000,
-        CohortSizes::default(),
+        GroupTarget::usual(20_000),
         Economy::Agrarian,
         5,
         Experiment::Baseline,

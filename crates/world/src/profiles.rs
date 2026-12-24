@@ -32,7 +32,6 @@ impl ProfileSource<'_> {
     pub fn place(&self, profiles: &mut ProfileMirror, rows: &[u32]) {
         let config = self.scenario.config();
         let trading = SpatialGrid::market(config);
-        let land = SpatialGrid::query(config);
         let patches = SpatialGrid::patches(config.map_size);
         profiles.fill_x(self.described(rows).map(|actor| actor.position.x));
         profiles.fill_y(self.described(rows).map(|actor| actor.position.y));
@@ -44,7 +43,6 @@ impl ProfileSource<'_> {
             self.described(rows)
                 .map(|actor| actor.kind.is_firm().then(|| patches.cell(actor.position))),
         );
-        profiles.fill_land_cell(self.described(rows).map(|actor| land.cell(actor.position)));
     }
 
     pub fn describe(&self, profiles: &mut ProfileMirror, rows: &[u32]) {

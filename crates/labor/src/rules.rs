@@ -3,6 +3,7 @@ use bad_econ_core::parameters;
 use bad_econ_domain::{Statute, labor::LaborRelations, legislation::SETTING_SCALE};
 use bad_econ_world::*;
 
+const PARTIES_PER_CREW: u32 = 4;
 pub(crate) const MILLION: u32 = 1_000_000;
 const SOLITARY_REACH: u32 = 100;
 const UNPROMPTED_JUSTICE: u32 = 50;
@@ -73,6 +74,26 @@ impl LaborRules {
         #[comptime] chance: Chance,
     ) -> bool {
         below(self.draw(config, actor, chance), MILLION) < per_million
+    }
+
+    pub fn turnout(
+        &self,
+        config: &EconomyConfig,
+        worker: u32,
+        crew: u32,
+        per_million: u32,
+        #[comptime] chance: Chance,
+    ) -> u32 {
+        let expected = u64::cast_from(crew) * u64::cast_from(per_million);
+        let million = u64::cast_from(MILLION);
+        let least = u32::cast_from(expected.div_ceil(million));
+        let party = max(max(crew / comptime!(PARTIES_PER_CREW), least), 1);
+        let odds = u32::cast_from(expected / u64::cast_from(party));
+        select(
+            below(self.draw(config, worker, chance), MILLION) < odds,
+            party,
+            0,
+        )
     }
 
     pub fn protects(&self, config: &EconomyConfig, worker: u32) -> bool {

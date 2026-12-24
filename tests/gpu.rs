@@ -4,7 +4,6 @@ use bad_econ_compute::MemoryBudget;
 use bad_econ_compute::testing as support;
 use bad_econ_domain::*;
 use bad_econ_simulation::{MemoryEstimate, Simulation};
-use std::num::NonZeroU32;
 
 #[test]
 fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
@@ -19,11 +18,11 @@ fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
     eprintln!("{} memory budget: {:?}", device.name, device.memory_budget);
     assert!(matches!(
         device.memory_budget,
-        MemoryBudget::Reported { .. } | MemoryBudget::Dedicated { .. }
+        MemoryBudget::Shared { .. } | MemoryBudget::Dedicated { .. }
     ));
     assert!(device.memory_budget.bytes() > 0);
-    device.memory_budget = MemoryBudget::Reported {
-        available_bytes: (MemoryEstimate::of(&scenario).bytes() - 1) * 2,
+    device.memory_budget = MemoryBudget::Fixed {
+        bytes: MemoryEstimate::of(&scenario).bytes() - 1,
     };
     let client = device.client.clone();
     let reserved = client
@@ -66,9 +65,7 @@ fn gpu_memory_budget_reclaims_released_buffers_and_survives_restore() -> Result<
     let inflated = constrained.memory_usage().reserved_bytes;
     drop(spare);
     assert!(inflated > budget);
-    constrained.set_memory_budget(MemoryBudget::Reported {
-        available_bytes: budget * 2,
-    });
+    constrained.set_memory_budget(MemoryBudget::Fixed { bytes: budget });
     for _ in 0..2 {
         constrained.advance()?;
         reference.advance()?;
@@ -79,7 +76,7 @@ fn gpu_memory_budget_reclaims_released_buffers_and_survives_restore() -> Result<
     let checkpoint = constrained.checkpoint()?;
     constrained.command(SimulationCommand::Restore(checkpoint.into()))?;
     assert_eq!(constrained.device().memory_budget.bytes(), budget);
-    constrained.set_memory_budget(MemoryBudget::Reported { available_bytes: 2 });
+    constrained.set_memory_budget(MemoryBudget::Fixed { bytes: 1 });
     assert!(constrained.advance().is_err());
     assert!(matches!(constrained.status, RuntimeState::Fault { .. }));
     Ok(())
@@ -87,13 +84,14 @@ fn gpu_memory_budget_reclaims_released_buffers_and_survives_restore() -> Result<
 
 #[test]
 fn markets_that_count_their_customers_first_end_every_day_alike_on_gpu() -> Result<()> {
-    let one = NonZeroU32::MIN;
-    let sizes = CohortSizes {
-        workers: one,
-        farmers: one,
-    };
-    let scenario =
-        Scenario::for_people(2_000, sizes, Economy::Industrial, 42, Experiment::Baseline)?;
+    let people = 2_000;
+    let scenario = Scenario::for_people(
+        people,
+        GroupTarget::at_least_one(people),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
     let roomy = support::device(64)?;
     let mut counting = roomy.clone();
     counting.flagged_rows = 0;

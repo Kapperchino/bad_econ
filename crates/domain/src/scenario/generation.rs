@@ -1,6 +1,6 @@
 use super::{Experiment, Scenario, ScenarioConfig};
 use crate::{
-    CohortSizes, Economy, Good, HouseholdLiquidity, Identity, Legislation, PerMille,
+    Economy, Good, GroupTarget, HouseholdLiquidity, Identity, Legislation, PerMille,
     ProductionMethod, RentPolicy, Technique, Technology, employment, enterprise, food,
     labor::LaborRelations,
     prices, railway, research,
@@ -13,7 +13,7 @@ pub(super) struct IndustrialPopulation {
     pub(super) households: u32,
     pub(super) seed: u64,
     pub(super) experiment: Experiment,
-    pub(super) cohorts: Option<CohortSizes>,
+    pub(super) groups: Option<GroupTarget>,
 }
 
 impl IndustrialPopulation {
@@ -22,14 +22,14 @@ impl IndustrialPopulation {
             households,
             seed,
             experiment,
-            cohorts,
+            groups,
         } = self;
-        if cohorts.is_none() && !ScenarioConfig::HOUSEHOLDS.contains(&households) {
+        if groups.is_none() && !ScenarioConfig::HOUSEHOLDS.contains(&households) {
             Err(anyhow!("legacy household count must be in 1..=1000000"))?;
         }
         let mut config = ScenarioConfig::baseline(households, seed, experiment)?;
-        config.people = cohorts.map(|_| households);
-        config.cohort_sizes = cohorts.unwrap_or_default();
+        config.people = groups.map(|_| households);
+        config.groups = groups;
         config.economy = Economy::Industrial;
         config.commercial_networks = enterprise::CommercialNetworks::Enabled;
         config.rent = Some(RentPolicy::default());
@@ -42,7 +42,7 @@ impl IndustrialPopulation {
             Experiment::Transport => 50,
             _ => 100,
         } * transport_scale;
-        config.demography.initial_household_members = match cohorts {
+        config.demography.initial_household_members = match groups {
             Some(_) => 1,
             None => 3,
         };

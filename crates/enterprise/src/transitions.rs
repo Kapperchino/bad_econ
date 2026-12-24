@@ -138,7 +138,8 @@ pub fn transitions_in_rows(
             | Request::Produce(_)
             | Request::Household
             | Request::SourcedEntry(_)
-            | Request::Purchase(_) => Ok(()),
+            | Request::Purchase(_)
+            | Request::Part(_) => Ok(()),
         })?;
     acquisitions::settle(state, scenario, requests, global_row)
 }

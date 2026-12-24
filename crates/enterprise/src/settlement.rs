@@ -1,5 +1,6 @@
 use super::{
     assets::{SiteBook, TransferableAssets, forfeit_land},
+    residents::Residents,
     shares::{SHARE_UNITS, remaining_shares},
     succession::HouseholdIndex,
 };
@@ -54,7 +55,7 @@ impl Claims {
     }
 }
 
-fn heirs(state: &State) -> HashMap<Identity, usize> {
+fn heirs_of(state: &State) -> HashMap<Identity, usize> {
     (0..state.actors.len())
         .filter_map(|actor| {
             match (
@@ -75,10 +76,11 @@ fn heirs(state: &State) -> HashMap<Identity, usize> {
 fn successor(
     scenario: &Scenario,
     state: &State,
-    heirs: &HashMap<Identity, usize>,
+    heirs: &OnceCell<HashMap<Identity, usize>>,
     households: &OnceCell<HouseholdIndex>,
     estate: usize,
 ) -> Result<Option<usize>> {
+    let heirs = heirs.get_or_init(|| heirs_of(state));
     match heirs.get(&state.actors.at(estate).identity) {
         Some(&heir) => Ok(Some(heir)),
         None => households
@@ -97,7 +99,7 @@ fn successor(
 
 impl<'a> Settlement<'a> {
     pub fn new(scenario: &'a Scenario, state: &State, requests: &[RequestWord]) -> Result<Self> {
-        let heirs = heirs(state);
+        let heirs = OnceCell::new();
         let households = OnceCell::new();
         let successors = requests
             .iter()
@@ -247,7 +249,7 @@ fn transfer_estate(
 }
 
 struct SettlementSites {
-    rows: HashMap<Identity, usize>,
+    rows: Residents,
     issued: HashMap<Identity, usize>,
     companies: HashMap<Identity, usize>,
 }
@@ -255,13 +257,7 @@ struct SettlementSites {
 impl SettlementSites {
     fn new(state: &State) -> Self {
         Self {
-            rows: state
-                .actors
-                .identities()
-                .iter()
-                .enumerate()
-                .map(|(row, &id)| (id, row))
-                .collect(),
+            rows: Residents::new(&state.actors),
             issued: state
                 .ownership
                 .iter()
@@ -372,9 +368,9 @@ fn liquidate(
         .context("liquidation requires ownership")?;
     let ownership = state.ownership[*issued].clone();
     remaining_shares(&ownership.shares).try_for_each(|share| {
-        let receiver = *sites
+        let receiver = sites
             .rows
-            .get(&share.household)
+            .row(share.household)
             .context("liquidation shareholder is missing")?;
         TransferableAssets::liquidation(scenario.layout()).try_for_each(|column| {
             let balance = state.get(column, firm);
@@ -407,8 +403,8 @@ fn invest(state: &mut State, index: &SettlementSites, investor: usize, firm: usi
     let book = u128::from(paid)
         + sites
             .iter()
-            .filter_map(|id| index.rows.get(id))
-            .map(|&site| SiteBook::read(state, site).book_value())
+            .filter_map(|&id| index.rows.row(id))
+            .map(|site| SiteBook::read(state, site).book_value())
             .sum::<u128>();
     let units = (u128::from(paid) * u128::from(SHARE_UNITS) / book.max(1))
         .clamp(1, MAXIMUM_STAKE_UNITS) as u32;

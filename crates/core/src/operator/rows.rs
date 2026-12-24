@@ -1,6 +1,6 @@
 use crate::{
     Ticks,
-    stream::{Counts, DISPATCH_GROUPS, FieldSpan, StreamStore},
+    stream::{Counts, DISPATCH_GROUPS, FieldSpan, Layout, StreamStore},
 };
 use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::{
@@ -15,6 +15,8 @@ use std::sync::Arc;
 pub(super) struct Records {
     words: Words,
     capacity: u32,
+    #[cube(comptime)]
+    layout: Layout,
 }
 
 impl RecordsLaunch {
@@ -22,6 +24,7 @@ impl RecordsLaunch {
         Self {
             words: store.records().buffer_arg(),
             capacity: store.capacity as u32,
+            layout: store.layout,
         }
     }
 }
@@ -33,7 +36,14 @@ impl Records {
     }
 
     fn at(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
-        comptime!(field.start) * self.capacity + row * comptime!(field.words)
+        match comptime!(self.layout) {
+            Layout::Columns => {
+                comptime!(field.start) * self.capacity + row * comptime!(field.words)
+            }
+            Layout::Interleaved { record_words } => {
+                row * comptime!(record_words) + comptime!(field.start)
+            }
+        }
     }
 
     pub fn word(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {

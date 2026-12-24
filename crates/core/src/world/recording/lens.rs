@@ -1,6 +1,6 @@
 use crate::{
     table::{ColumnId, ColumnMarker, ColumnSpan, TableName},
-    world::World,
+    world::{CellRun, World},
 };
 use anyhow::{Context, Error, Result};
 use std::{fmt, str::FromStr};
@@ -155,9 +155,11 @@ impl Cell {
                 .tables
                 .homes(column)
                 .any(|home| home.layout.holds(column, key));
-        present
-            .then(|| world.read_cells(column, key, row..row + 1))
-            .transpose()
+        let rows = row..row + 1;
+        let read = present
+            .then(|| world.read_cells(&[CellRun { column, key, rows }]))
+            .transpose()?;
+        Ok(read.and_then(|runs| runs.into_iter().next()))
     }
 
     pub fn shown(&self, world: &World, words: &[u32]) -> Option<String> {

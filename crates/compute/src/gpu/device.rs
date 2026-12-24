@@ -232,9 +232,7 @@ impl Device {
             .find(|(gpu, _)| gpu.supportsFamily(MTLGPUFamily::Metal3))
             .context("no GPU supporting Metal 3")?;
         let cube = cubecl::Device::metal(kind)?;
-        let memory_budget = MemoryBudget::Reported {
-            available_bytes: super::memory::metal_available_memory(gpu),
-        };
+        let memory_budget = super::memory::metal_memory(gpu);
         Ok(Self::gpu(
             cube,
             Backend::Metal,
@@ -461,7 +459,19 @@ impl Device {
     ) -> Result<Vec<Vec<u32>>> {
         let pieces = pieces.into_iter().collect::<Vec<_>>();
         match pieces.iter().map(|piece| piece.words).sum::<usize>() {
-            0..=MAX_READBACK_WORDS => self.read_batch(pieces.iter().map(|piece| piece.range())),
+            0..=MAX_READBACK_WORDS => {
+                let filled = pieces.iter().filter(|piece| piece.words > 0);
+                let mut read = self
+                    .read_batch(filled.map(|piece| piece.range()))?
+                    .into_iter();
+                Ok(pieces
+                    .iter()
+                    .filter_map(|piece| match piece.words {
+                        0 => Some(Vec::new()),
+                        _ => read.next(),
+                    })
+                    .collect())
+            }
             _ => pieces
                 .iter()
                 .map(|piece| self.read_range(&piece.tensor, piece.start, piece.words))

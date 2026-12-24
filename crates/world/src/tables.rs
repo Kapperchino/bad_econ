@@ -96,12 +96,6 @@ impl TableName for TradeCell {
     const NAME: &'static str = "TradeCell";
 }
 
-pub struct LandCell;
-
-impl TableName for LandCell {
-    const NAME: &'static str = "LandCell";
-}
-
 pub struct Nation;
 
 impl TableName for Nation {
@@ -121,7 +115,6 @@ pub struct Profile {
     woodland: bool,
     trade_cell: Option<Ref<TradeCell>>,
     patch: Option<Ref<Ground>>,
-    land_cell: Ref<LandCell>,
 }
 
 #[cube]
@@ -313,6 +306,7 @@ pub struct Actor {
     #[policy(Reset<Daily>)]
     employed: Ticks,
     #[part(Business)]
+    #[wide]
     transit: Ticks,
     #[policy(Reset<Daily>)]
     sales: Ticks,
@@ -321,9 +315,12 @@ pub struct Actor {
     #[wide]
     unfilled: Ticks,
     #[part(Business)]
+    #[wide]
     produced: Ticks,
     #[part(Farming)]
+    #[wide]
     used: Ticks,
+    #[wide]
     consumed: Ticks,
     #[policy(Reset<Daily>)]
     shortage: Ticks,
@@ -333,6 +330,7 @@ pub struct Actor {
     purchased: Ticks,
     #[policy(Reset<Daily>)]
     hours: Ticks,
+    #[wide]
     gross_income: Ticks,
     #[policy(Conserved<Cash>)]
     #[part(Occasional)]
@@ -453,6 +451,7 @@ pub struct Actor {
     #[part(Business)]
     pending_capacity: Ticks,
     job: Ticks,
+    #[wide]
     rent_treasury: Ticks,
     rent_arrears: Ticks,
     #[part(Business)]
@@ -477,6 +476,7 @@ pub struct Actor {
     #[part(Business)]
     workers_per_plot: Ticks,
     #[part(Business)]
+    #[wide]
     unscaled_produced: Ticks,
     #[part(Business)]
     scale_remainder: Ticks,
@@ -484,6 +484,7 @@ pub struct Actor {
     rent_pending: Ticks,
     landlord: Ticks,
     #[part(Business)]
+    #[wide]
     rental_income: Ticks,
     housing_available: Ticks,
     #[part(Business)]
@@ -495,8 +496,10 @@ pub struct Actor {
     #[wide]
     business_closing_cash: Ticks,
     #[part(Business)]
+    #[wide]
     business_opening_rent: Ticks,
     #[part(Business)]
+    #[wide]
     business_revenue: Ticks,
     #[part(Business)]
     rail_built: Ticks,
@@ -519,9 +522,11 @@ pub struct Actor {
     farm_hectares: Ticks,
     #[part(Business)]
     harvested_this_year: Ticks,
+    #[wide]
     opening_gross_income: Ticks,
     #[wide]
     price_quote: Ticks,
+    #[wide]
     income_forecast: Ticks,
     food_price: Ticks,
     job_days_remaining: Ticks,
@@ -552,6 +557,7 @@ pub struct Actor {
     #[part(Occasional)]
     recovering_mothers: Ticks,
     #[part(Farming)]
+    #[wide]
     grain_reserve: Ticks,
     grain_quote: Ticks,
     #[policy(Reset<Daily>)]
@@ -560,13 +566,16 @@ pub struct Actor {
     #[part(Farming)]
     expected_grain_sales: Ticks,
     #[part(Business)]
+    #[wide]
     road_freight: Ticks,
     #[part(Occasional)]
     cartage_minutes: Ticks,
     #[policy(Reset<Daily>)]
     #[part(Occasional)]
+    #[wide]
     cartage_income: Ticks,
     #[part(Business)]
+    #[wide]
     cartage_payable: Ticks,
     #[part(Business)]
     crew_minutes: Ticks,
@@ -574,11 +583,14 @@ pub struct Actor {
     maintenance_work: Ticks,
     #[part(Business)]
     construction_days_remaining: Ticks,
+    #[wide]
     grain_review_earnings: Ticks,
+    #[wide]
     grain_review_minutes: Ticks,
     #[part(Farming)]
     grain_review_sales: Ticks,
     #[part(Business)]
+    #[wide]
     primary_retail_unfilled: Ticks,
     #[part(Business)]
     uncapped_wage: Ticks,
@@ -586,6 +598,7 @@ pub struct Actor {
     finished_today: Ticks,
     #[policy(Conserved<Cash>)]
     #[part(Business)]
+    #[wide]
     delivery_escrow: Ticks,
     #[policy(Reset<Daily>)]
     #[part(Business)]
@@ -596,6 +609,7 @@ pub struct Actor {
     #[part(Business)]
     storage_space: Ticks,
     #[part(Business)]
+    #[wide]
     storage_wanted: Ticks,
     #[part(Business)]
     premises_rent: Ticks,
@@ -608,10 +622,14 @@ pub struct Actor {
     #[part(Business)]
     foreign_price: Ticks,
     #[part(Business)]
+    #[wide]
     poor_rate: Ticks,
+    #[wide]
     poor_relief: Ticks,
     #[policy(Conserved<Cash>)]
+    #[wide]
     public_funds: Ticks,
+    #[wide]
     public_revenue: Ticks,
     #[policy(Reset<Daily>)]
     medical_care: Ticks,
@@ -626,6 +644,7 @@ pub struct Actor {
     #[part(Occasional)]
     public_wages: Ticks,
     #[policy(Reset<Daily>)]
+    #[wide]
     public_claims: Ticks,
     #[policy(Reset<Daily>)]
     #[part(Business)]
@@ -656,12 +675,27 @@ pub struct Actor {
     intimidation: Ticks,
     #[part(Business)]
     notoriety: Ticks,
+    #[policy(Reset<Daily>)]
+    #[part(Occasional)]
+    parting_workers: Ticks,
+    #[policy(Reset<Daily>)]
+    #[part(Occasional)]
+    parting_reason: Ticks,
+    #[policy(Reset<Daily>)]
+    #[part(Occasional)]
+    splits_from: Ticks,
+    #[policy(Reset<Daily>)]
+    #[part(Occasional)]
+    joins_group: Ticks,
     #[part(Farming)]
+    #[wide]
     goods_used: Indexed<EachGood, Ticks>,
     #[underflow(TransitUnderflow)]
     #[part(Business)]
+    #[wide]
     goods_transit: Indexed<EachGood, Ticks>,
     #[part(Business, keys = NeverConsumedAtHome)]
+    #[wide]
     goods_consumed: Indexed<EachGood, Ticks>,
     #[part(Farming)]
     household_output: Indexed<EachGood, Ticks>,

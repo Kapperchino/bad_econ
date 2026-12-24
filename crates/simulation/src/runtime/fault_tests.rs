@@ -15,7 +15,7 @@ use bad_econ_core::{
 };
 use bad_econ_demography::tables::Resident;
 use bad_econ_domain::{
-    CohortSizes, Economy, Experiment, ObservationSnapshot, PerMille, Phase, Scenario, State,
+    Economy, Experiment, GroupTarget, ObservationSnapshot, PerMille, Phase, Scenario, State,
     finance::{BankIdentity, BankSeed, FinanceConfig},
 };
 use bad_econ_economy::{
@@ -34,7 +34,7 @@ use bad_econ_world::{
     },
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
@@ -175,6 +175,11 @@ impl Boundary {
         let audited = simulation.checkpoint()?.restore()?.state;
         let world = &simulation.world;
         let config = world.config();
+        let parts = world
+            .tables
+            .values()
+            .flat_map(|table| table.schema.parts.iter().map(|part| part.name))
+            .collect::<BTreeSet<_>>();
         let held = Self::HELD
             .into_iter()
             .filter(|name| *name != Residence::NAME);
@@ -187,6 +192,7 @@ impl Boundary {
             rows: world
                 .tables
                 .values()
+                .filter(|table| !parts.contains(table.schema.name))
                 .map(|table| (table.schema.name, table.rows))
                 .collect(),
             rolls: held
@@ -368,7 +374,7 @@ fn a_fault_in_any_phase_leaves_a_rebuilt_registry_with_a_bank_untouched_on_gpu()
 fn a_fault_in_any_phase_leaves_cohorts_on_the_move_untouched_on_gpu() -> Result<()> {
     let scenario = Scenario::for_people(
         6_000,
-        CohortSizes::default(),
+        GroupTarget::usual(6_000),
         Economy::Industrial,
         42,
         Experiment::Baseline,
@@ -402,7 +408,7 @@ fn settle_wages(mut row: ActorRow) {
 fn strained_days(strain: fn(&Simulation), room: fn(&Simulation) -> usize) -> Result<()> {
     let scenario = Scenario::for_people(
         6_000,
-        CohortSizes::default(),
+        GroupTarget::usual(6_000),
         Economy::Industrial,
         42,
         Experiment::Baseline,

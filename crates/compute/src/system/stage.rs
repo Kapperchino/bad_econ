@@ -5,7 +5,7 @@ use super::{
         Fusing, Pace, Roster, RosterExpand, RosterLaunch, part_members, thread_members,
         walk_instances, walk_program,
     },
-    tiling::{Attendance, Invited, Partitioning, Route, Stay, active_walk},
+    tiling::{Attendance, Invited, Partitioning, Route, Stay},
 };
 use crate::Device;
 use cubecl::{
@@ -112,11 +112,11 @@ impl Stage {
         self,
         device: &Device,
         groups: usize,
+        count: CubeCount,
         roster: RosterLaunch,
         width: u32,
         pace: Pace,
     ) {
-        let count = group_count(device, groups, width);
         let notice = device.meter.notice(|| label(&self.systems));
         device.meter.measure(device, notice, groups, || {
             walk_program::launch(
@@ -134,14 +134,14 @@ impl Stage {
     pub fn launch(self, device: &Device, tiling: Tiling) {
         let tiling = tiling.fitted(device, Lanes::Single);
         let groups = tiling.groups();
-        let route = tiling.route(device);
+        let route = tiling.route();
         let launcher = tiling.launcher(device, &route);
         let notice = device.meter.notice(|| label(&self.systems));
         let stay = tiling.stay();
         let count = launcher.cube_count();
         let turnout = tiling.turnout(&count);
-        let launch = || match route {
-            Route::Levels | Route::Counted(_) => walk_tiles::launch(
+        let launch = || {
+            walk_tiles::launch(
                 &device.client,
                 count,
                 launcher.cube_dim(),
@@ -150,17 +150,7 @@ impl Stage {
                 turnout.invited,
                 turnout.attendance,
                 stay,
-            ),
-            Route::Bounded { counts, offset } => walk_counted_tiles::launch(
-                &device.client,
-                count,
-                launcher.cube_dim(),
-                self,
-                launcher.partitioning_arg(),
-                counts,
-                offset,
-                stay,
-            ),
+            )
         };
         device.meter.measure(device, notice, groups, launch);
     }
@@ -174,7 +164,7 @@ fn label(systems: &[SystemHandle]) -> String {
         .join(" + ")
 }
 
-fn group_count(device: &Device, groups: usize, width: u32) -> CubeCount {
+pub(super) fn group_count(device: &Device, groups: usize, width: u32) -> CubeCount {
     match u16::try_from(groups) {
         Ok(groups) => CubeCount::Static(u32::from(groups), 1, 1),
         Err(_) => Tiling::whole(groups * width as usize, width)
@@ -453,20 +443,6 @@ fn walk_tiles(
                 }
             }
         }
-    }
-}
-
-#[cube(launch)]
-fn walk_counted_tiles(
-    input: StageInput,
-    space: Partitioning,
-    counts: &[u32],
-    offset: u32,
-    #[comptime] stay: Stay,
-) {
-    let active = counts[offset as usize] * counts[offset as usize + 1];
-    for group in active_walk(&space, active) {
-        walk_group(&input, &space, &group, stay);
     }
 }
 

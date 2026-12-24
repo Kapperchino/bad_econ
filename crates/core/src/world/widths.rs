@@ -384,16 +384,20 @@ fn values_written_from_outside_widen_their_columns_on_gpu() -> Result<()> {
     looked_up(&world)?;
     let filled = held(&world, Version::Live)?;
     assert!((0..SAVERS).all(|row| filled[row].cash == large(row)));
-    let cells = world.read_cells(saver::cash::ID, 0, 5..60)?;
-    let hoard = world.read_cells(saver::hoard::ID, 1, 5..60)?;
-    let gifts = world.read_cells(saver::gifts::ID, 0, 5..60)?;
+    let run = |column, key, rows| CellRun { column, key, rows };
+    let read = world.read_cells(&[
+        run(saver::cash::ID, 0, 5..60),
+        run(saver::hoard::ID, 1, 5..60),
+        run(saver::gifts::ID, 0, 5..60),
+        run(saver::gifts::ID, 0, 5..5),
+    ])?;
     let whole = |value: &dyn Fn(usize) -> u64| {
         (5..60)
             .flat_map(|row| [value(row) as u32, (value(row) >> u32::BITS) as u32])
             .collect::<Vec<_>>()
     };
-    assert_eq!([cells, hoard], [whole(&large), whole(&large)]);
-    assert_eq!(gifts, whole(&|row| row as u64));
+    let gifts = whole(&|row| row as u64);
+    assert_eq!(read, [whole(&large), whole(&large), gifts, Vec::new()]);
     world.save()?;
     world.play().run(stumble);
     assert!(world.check().is_err());

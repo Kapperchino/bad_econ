@@ -20,6 +20,7 @@ enumerated! {
         WageDependency = 10,
         Purchase = 11,
         StoreEntry = 12,
+        Part = 13,
     }
 }
 
@@ -65,6 +66,7 @@ pub enum Request {
     SourcedEntry(usize),
     WageDependency,
     Purchase(usize),
+    Part(usize),
     Malformed,
 }
 
@@ -139,11 +141,13 @@ impl RequestWord {
             ) => Request::SourcedEntry(row),
             (Some(RequestKind::WageDependency), _) => Request::WageDependency,
             (Some(RequestKind::Purchase), Some(row)) => Request::Purchase(row),
+            (Some(RequestKind::Part), Some(row)) => Request::Part(row),
             (
                 Some(
                     RequestKind::Move
                     | RequestKind::Invest
                     | RequestKind::Purchase
+                    | RequestKind::Part
                     | RequestKind::ProducerEntry
                     | RequestKind::DistributorEntry
                     | RequestKind::StoreEntry,
@@ -299,8 +303,8 @@ mod tests {
             }
             assert_eq!(RequestWord::bare(kind), RequestWord::new(kind, 0));
         }
-        assert_eq!(RequestKind::from_code(13), None);
-        assert_eq!(RequestWord::from_bits(13 << 24).kind(), None);
+        assert_eq!(RequestKind::from_code(14), None);
+        assert_eq!(RequestWord::from_bits(14 << 24).kind(), None);
         assert_eq!(
             RequestWord::household(HouseholdSplit::Form).bits(),
             0x0100_0001
@@ -345,7 +349,7 @@ mod tests {
             Request::Expand(5)
         );
         assert_eq!(
-            RequestWord::from_bits(13 << 24).decode(),
+            RequestWord::from_bits(14 << 24).decode(),
             Request::Malformed
         );
     }

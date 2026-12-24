@@ -1,5 +1,8 @@
+use bad_econ_compute::MemoryBudget;
 use bad_econ_core::table::Table;
-use bad_econ_domain::{DemographicRecords, Scenario, commerce, enterprise, finance, research};
+use bad_econ_domain::{
+    DemographicRecords, GroupTarget, Scenario, commerce, enterprise, finance, research,
+};
 use bad_econ_economy::configuration::Configuration;
 use bad_econ_economy::ledger::ledger_ticks;
 use bad_econ_economy::towns::TownIndex;
@@ -16,6 +19,20 @@ const COHORT_BYTES: u64 = 16 * 8 + 4;
 const PERSON_BYTES: u64 = 164;
 const CONTROL_BYTES: u64 = 12;
 const RUNTIME_RESERVE_BYTES: u64 = 128 * 1024 * 1024;
+
+const WORLD_BYTES: u64 = 850_000_000;
+const GROUP_BYTES: u64 = 4_000;
+const HOST_GROUP_BYTES: u64 = 700;
+const TIMELY_GROUPS: u64 = 120_000;
+
+pub fn affordable_groups(budget: MemoryBudget) -> GroupTarget {
+    let group_bytes = match budget {
+        MemoryBudget::Shared { .. } => GROUP_BYTES + HOST_GROUP_BYTES,
+        MemoryBudget::Dedicated { .. } | MemoryBudget::Fixed { .. } => GROUP_BYTES,
+    };
+    let held = budget.bytes().saturating_sub(WORLD_BYTES) / group_bytes;
+    GroupTarget::at_least_one(held.min(TIMELY_GROUPS) as u32)
+}
 
 pub struct MemoryEstimate<'a> {
     scenario: &'a Scenario,
@@ -106,13 +123,13 @@ mod tests {
     use anyhow::Result;
     use bad_econ_compute::testing::device;
     use bad_econ_core::table::TableName;
-    use bad_econ_domain::{CohortSizes, Economy, Experiment, Scenario};
+    use bad_econ_domain::{Economy, Experiment, GroupTarget, Scenario};
     use bad_econ_world::tables::{Actor, Broker, Firm, MarketTerm, PricePoint};
 
     fn industrial_simulation() -> Result<Simulation> {
         let scenario = Scenario::for_people(
             2_000,
-            CohortSizes::default(),
+            GroupTarget::usual(2_000),
             Economy::Industrial,
             11,
             Experiment::Baseline,

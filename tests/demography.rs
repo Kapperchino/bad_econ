@@ -118,8 +118,8 @@ fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<
     let initial = simulation.download()?;
     run_until(&mut simulation, Phase::Audit, Trace::Record)?;
     let prior_budget = simulation.device().memory_budget;
-    simulation.set_memory_budget(MemoryBudget::Reported {
-        available_bytes: simulation.memory_usage().in_use_bytes * 2,
+    simulation.set_memory_budget(MemoryBudget::Fixed {
+        bytes: simulation.memory_usage().in_use_bytes,
     });
     let error = simulation.phase(Phase::Audit, Trace::Record).unwrap_err();
     assert!(

@@ -46,6 +46,7 @@ pub enum RentalPlan {
     Rebuilt(RentalRegistry),
 }
 
+#[derive(Clone, Copy)]
 pub enum RentalChanges<'a> {
     #[cfg(any(test, feature = "testing"))]
     Compared,

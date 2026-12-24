@@ -23,6 +23,7 @@ cubek.workspace = true
 pollster.workspace = true
 serde.workspace = true
 sha2.workspace = true
+sysinfo.workspace = true
 
 [target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "macos"))'.dependencies]
 ash.workspace = true
@@ -37,7 +38,6 @@ cubecl = { workspace = true, features = ["metal", "persistence"] }
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2.workspace = true
 objc2-metal.workspace = true
-sysinfo.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

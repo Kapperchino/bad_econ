@@ -31,7 +31,9 @@ pub use dispatch::dispatch;
 pub use frame::{FrameArg, FrameContents};
 pub use group::{Group, LaneMode, Winner};
 pub use instances::{Chain, Instance, InstanceArgument};
-pub use program::{Binding, Footing, Program, ProgramBuilder, ProgramHost, Rows};
+pub use program::{
+    Binding, CallInput, CallInputLaunch, Calls, Footing, Program, ProgramBuilder, ProgramHost, Rows,
+};
 pub use resource::{Constant, Overlap, Res, ResMut, Resource, ResourceId, ResourceTouch, Sharing};
 pub use stage::{Stage, StageInput};
 pub use streams::{StreamBinding, StreamBindings};

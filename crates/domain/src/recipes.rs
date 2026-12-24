@@ -121,13 +121,13 @@ impl BuildingRecipe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CohortSizes, Economy, Experiment, Scenario};
+    use crate::{Economy, Experiment, GroupTarget, Scenario};
 
     #[test]
     fn building_recipes_spend_their_input_shares_at_opening_prices() {
         let scenario = Scenario::for_people(
             100_000,
-            CohortSizes::default(),
+            GroupTarget::usual(100_000),
             Economy::Industrial,
             42,
             Experiment::Baseline,
@@ -179,7 +179,7 @@ mod tests {
             .for_each(|economy| {
                 let scenario = Scenario::for_people(
                     20_000,
-                    CohortSizes::default(),
+                    GroupTarget::usual(20_000),
                     economy,
                     42,
                     Experiment::Baseline,

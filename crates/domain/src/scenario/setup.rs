@@ -222,7 +222,10 @@ impl ScenarioBasis {
             identity: actor.identity,
             position: actor.position,
             kind: actor.kind,
-            owner: row_of(cohorts, actor.owner).expect("registered source"),
+            owner: match actor.kind {
+                ActorKind::Household => row,
+                ActorKind::Firm(_) => row_of(cohorts, actor.owner).expect("registered source"),
+            },
             capacity: cohorts
                 .and_then(|layout| layout.rows.get(row.0))
                 .map_or(actor.capacity, |cohort| cohort.count),

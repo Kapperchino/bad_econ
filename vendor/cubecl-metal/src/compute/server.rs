@@ -134,68 +134,28 @@ impl MetalComputeServer {
         self.timestamps.failure(error);
     }
 
-    /// The grid dimensions this launch runs with, host-read from the count
-    /// buffer when the count is dynamic.
-    ///
-    /// Read on the host rather than dispatched indirectly, because a captured
-    /// graph's commands carry their grid by value: one way to launch, inside
-    /// a capture window and out of it.
-    ///
-    /// Resolved before the launch's scope opens — see the call site — so the
-    /// count buffer is checked here the way the scope checks every other
-    /// read: grid dimensions taken from bytes a failure left unwritten
-    /// dispatch an absurd grid or scatter into memory that carried no
-    /// failure at all.
-    ///
-    /// # Errors
-    ///
-    /// The failure the count buffer carries, and the readback's own — which
-    /// includes the refusal inside a capture window, where the count a later
-    /// replay needs is not known yet.
-    fn resolve_cube_count(
-        &mut self,
-        count: CubeCount,
-        stream_id: StreamId,
-    ) -> Result<(u32, u32, u32), ServerError> {
-        match count {
-            CubeCount::Static(x, y, z) => Ok((x, y, z)),
-            CubeCount::Dynamic(binding) => {
-                self.streams.ensure_written([&binding].into_iter())?;
-                let mut command = self.command(stream_id, [&binding].into_iter())?;
-                let data = future::block_on(command.read_async(vec![CopyDescriptor::new(
-                    binding,
-                    [3].into(),
-                    [1].into(),
-                    4,
-                )]))?;
-                let data = bytemuck::cast_slice(&data[0]);
-                assert!(
-                    data.len() == 3,
-                    "Dynamic cube count should contain 3 values"
-                );
-                Ok((data[0], data[1], data[2]))
-            }
-        }
-    }
-
     fn launch_checked(
         &mut self,
         kernel_id: KernelId,
         kernel: &MetalCompiledKernel,
-        count: (u32, u32, u32),
+        count: CubeCount,
         bindings: KernelArguments,
         stream_id: StreamId,
     ) -> Result<(), ServerError> {
         // Arguments refused while they were registered never run: the scope
         // leaves the outputs carrying why.
         bindings.check_arguments()?;
-        let mut command = self.command(stream_id, bindings.buffers())?;
+        let (count, grid) = match count {
+            CubeCount::Static(x, y, z) => ((x, y, z), None),
+            CubeCount::Dynamic(grid) => ((0, 0, 0), Some(grid)),
+        };
+        let mut command = self.command(stream_id, bindings.buffers().chain(&grid))?;
 
         let KernelArguments {
             resources, info, ..
         } = bindings;
 
-        let mut held = Vec::with_capacity(resources.len());
+        let mut held = Vec::with_capacity(resources.len() + 1);
         let buffers = resources
             .into_iter()
             .map(|resource| match resource {
@@ -209,9 +169,11 @@ impl MetalComputeServer {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
+        held.extend(grid.iter().map(|grid| grid.memory.clone()));
         let mut bindings = MetalBindings {
             buffers,
             info: info.data,
+            grid: grid.map(|grid| command.resource(grid)).transpose()?,
             held,
         };
 
@@ -612,27 +574,15 @@ impl DeferredRunner for MetalComputeServer {
     ) {
         let io = compiled.io.clone();
 
-        // The count resolves before the scope opens, because entering the
-        // scope replaces whatever claim the outputs carry — and a count that
-        // resolves to zero dispatches nothing, so those claims must be left
-        // exactly as they were, which no exit can restore once entry took
-        // them.
-        let count = match self.resolve_cube_count(count, stream_id) {
-            Ok(count) => count,
-            Err(err) => {
-                // The launch cannot run, so its outputs take the failure
-                // exactly as a failed launch's would: a tainted or unreadable
-                // count buffer travels to everything downstream of it.
-                let written = self.written_buffers(&bindings, io.as_deref());
-                self.fail_writing(stream_id, written, err);
-                return;
-            }
-        };
         // Zero threadgroups writes nothing — no scope opens, so a claim an
-        // earlier failure holds on the outputs stays exactly where it was.
-        if count.0 == 0 || count.1 == 0 || count.2 == 0 {
-            return;
-        }
+        // earlier failure holds on the outputs stays exactly where it was. A
+        // count the GPU writes is not known here, and its buffer is one more
+        // the launch reads.
+        let grid = match &count {
+            CubeCount::Static(x, y, z) if [x, y, z].contains(&&0) => return,
+            CubeCount::Static(..) => None,
+            CubeCount::Dynamic(grid) => Some(grid.clone()),
+        };
 
         // The scope claims what the launch writes until the body proves the
         // work enqueued, so a failure — or a panic — anywhere in it leaves a
@@ -653,7 +603,7 @@ impl DeferredRunner for MetalComputeServer {
             self,
             kernel_id.clone(),
             stream_id,
-            bindings.buffers_read(io.as_deref()),
+            bindings.buffers_read(io.as_deref()).chain(&grid),
             written,
         )
         .execute(|server| server.launch_checked(kernel_id, &compiled, count, bindings, stream_id));

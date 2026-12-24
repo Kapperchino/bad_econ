@@ -3,13 +3,16 @@ use crate::*;
 use bad_econ_core::{
     system,
     system::{Clock, Group},
-    table::{At, Reading, Ref},
+    table::{Reading, Ref},
 };
-use bad_econ_domain::enterprise::{CommercialNetworks, MerchantSite};
+use bad_econ_domain::{
+    Good,
+    enterprise::{CommercialNetworks, MerchantSite},
+};
 use bad_econ_world::{
     business::{distributor, merchant},
     stock::each_good,
-    tables::{ActorRow, ActorView, Actors, Broker, Brokers, EachGood, Firm, FirmRow, Firms},
+    tables::{ActorRow, ActorView, Actors, Broker, Brokers, Firm, FirmRow, Firms},
 };
 
 #[derive(CubeType)]
@@ -40,11 +43,10 @@ impl<'a> Contest<'a> {
     }
 }
 
-#[system(over = Firm, per = EachGood, lanes = Plane)]
+#[system(over = Firm, lanes = Plane)]
 pub fn survey_rivals(
     row: ActorRow,
     mut retail: FirmRow,
-    good: At<EachGood>,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -60,61 +62,62 @@ pub fn survey_rivals(
         && turn.is_multiple_of(comptime!(MerchantSite::MARGIN_REVIEW_DAYS))
     {
         let contest = Contest::new(&config, &profiles, &actors, &firms, &brokers);
-        let good = good.index() + 1;
-        let rivals = Rivals::around(&contest, &site, good, &group);
-        if group.leader() {
-            let contested = rivals.count > 0 && rivals.delivered < u32::MAX;
-            retail.set_retail_rival(
-                each_good(good),
-                ticks(select(contested, rivals.delivered, 0u32), 0),
-            );
+        let rivals = Rivals::around(&contest, &site, &group);
+        for good in 1..comptime!(Good::COUNT as u32) + 1 {
+            let delivered = group.minimum(rivals.delivered[good as usize]);
+            if group.leader() {
+                let contested = delivered < u32::MAX;
+                retail.set_retail_rival(
+                    each_good(good),
+                    ticks(select(contested, delivered, 0u32), 0),
+                );
+            }
         }
     }
 }
 
 #[derive(CubeType)]
 struct Rivals {
-    count: u32,
-    delivered: u32,
+    delivered: Array<u32>,
 }
 
 #[cube]
 impl Rivals {
-    fn around(contest: &Contest<'_>, site: &ActorView, good: u32, group: &Group) -> Rivals {
+    fn around(contest: &Contest<'_>, site: &ActorView, group: &Group) -> Rivals {
         let config = contest.config;
         let brokers = contest.brokers;
         let mut rivals = Rivals {
-            count: 0u32,
-            delivered: u32::MAX,
+            delivered: Array::<u32>::new(comptime!(Good::COUNT + 1)),
         };
+        for good in 0..comptime!(Good::COUNT + 1) {
+            rivals.delivered[good] = u32::MAX;
+        }
         match comptime!(config.commercial_networks) {
             CommercialNetworks::Enabled => {
                 let mut slot = group.lane();
                 while slot < brokers.count() {
                     let firm = brokers.at(Ref::<Broker>::new(slot)).firm().row();
-                    rivals.consider(contest, site, firm, good);
+                    rivals.consider(contest, site, firm);
                     slot += group.width();
                 }
             }
             _ => {
                 let mut firm = config.first_firm + group.lane();
                 while firm < config.actors {
-                    rivals.consider(contest, site, firm, good);
+                    rivals.consider(contest, site, firm);
                     firm += group.width();
                 }
             }
         }
-        Rivals {
-            count: group.sum(rivals.count),
-            delivered: group.minimum(rivals.delivered),
-        }
+        rivals
     }
 
-    fn consider(&mut self, contest: &Contest<'_>, site: &ActorView, row: u32, good: u32) {
+    fn consider(&mut self, contest: &Contest<'_>, site: &ActorView, row: u32) {
         let config = contest.config;
         let profiles = contest.profiles;
         let rival = Trader::at(contest.actors, contest.firms, row);
-        if profiles.at(Ref::new(row)).kind().bits() == good
+        let good = profiles.at(Ref::new(row)).kind().bits();
+        if good > 0
             && row != site.id().row()
             && distributor(&rival.actor)
             && eligibility::operating(&rival.actor)
@@ -125,8 +128,8 @@ impl Rivals {
             let stocked = !equal(rival.actor.inventory(each_good(good)), zero());
             if ask > 0 && stocked && distance <= config.search_radius {
                 let landed = ask + cartage::trip_rate(config, good, distance);
-                self.delivered = min(landed, self.delivered);
-                self.count += 1;
+                let held = self.delivered[good as usize];
+                self.delivered[good as usize] = min(landed, held);
             }
         }
     }

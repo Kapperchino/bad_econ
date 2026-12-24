@@ -5,7 +5,8 @@ use bad_econ_compute::{Device, MemoryBudget};
 use bad_econ_core::world::{Lens, Recording, Watch};
 use bad_econ_domain::{arithmetic, labor::LaborRelations, property::PropertySnapshot, *};
 use bad_econ_simulation::{
-    MemoryEstimate, Simulation, reporting::network::NetworkReport, runtime::PhaseTiming,
+    MemoryEstimate, Simulation, affordable_groups, reporting::network::NetworkReport,
+    runtime::PhaseTiming,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use cubecl::MemoryUsage;
@@ -19,6 +20,8 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
+
+const DEFAULT_WORKGROUP: u32 = 64;
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
@@ -63,25 +66,18 @@ enum Command {
 }
 
 #[derive(Args, Clone, Copy)]
-struct CohortArgs {
+struct GroupArgs {
     #[arg(
         long,
-        value_parser = CohortSizes::parse_setting,
-        help = "Maximum workers per starting cohort (10 through 100, default 10)"
+        help = "Number of population groups to aim for (default: as many as this machine can hold, up to 120,000, which keeps a day near a tenth of a second)"
     )]
-    worker_cohort_size: Option<NonZeroU32>,
-    #[arg(
-        long,
-        value_parser = CohortSizes::parse_setting,
-        help = "Maximum farmers per starting cohort (10 through 100, default 10)"
-    )]
-    farmer_cohort_size: Option<NonZeroU32>,
+    groups: Option<GroupTarget>,
 }
 
 #[derive(Args)]
 struct GenerationArgs {
     #[command(flatten)]
-    cohorts: CohortArgs,
+    detail: GroupArgs,
     #[arg(long, default_value_t = 42)]
     seed: u64,
     #[arg(long, value_enum, default_value_t = Experiment::Baseline)]
@@ -106,7 +102,7 @@ struct ScenarioArgs {
     #[arg(
         long,
         help = "Generate a legacy household-based population",
-        conflicts_with_all = ["worker_cohort_size", "farmer_cohort_size"]
+        conflicts_with = "groups"
     )]
     households: Option<u32>,
     #[command(flatten)]
@@ -422,21 +418,20 @@ fn main() -> Result<()> {
     }
 }
 
-impl CohortArgs {
-    fn over(self, base: CohortSizes) -> CohortSizes {
-        CohortSizes {
-            workers: self.worker_cohort_size.unwrap_or(base.workers),
-            farmers: self.farmer_cohort_size.unwrap_or(base.farmers),
+impl GroupArgs {
+    fn target(self) -> Result<GroupTarget> {
+        match self.groups {
+            Some(groups) => Ok(groups),
+            None => Ok(affordable_groups(
+                Device::headless(DEFAULT_WORKGROUP)?.memory_budget,
+            )),
         }
     }
 
     fn configured(self, config: ScenarioConfig) -> ScenarioConfig {
         ScenarioConfig {
-            people: config.people.or(self
-                .worker_cohort_size
-                .or(self.farmer_cohort_size)
-                .map(|_| config.households)),
-            cohort_sizes: self.over(config.cohort_sizes),
+            people: config.people.or(self.groups.map(|_| config.households)),
+            groups: self.groups.or(config.groups),
             ..config
         }
     }
@@ -446,7 +441,7 @@ impl GenerationArgs {
     fn people(&self, people: u32) -> Result<Scenario> {
         Scenario::for_people(
             people,
-            self.cohorts.over(CohortSizes::default()),
+            self.detail.target()?,
             self.economy,
             self.seed,
             self.experiment,
@@ -463,7 +458,7 @@ impl GenerationArgs {
     }
 
     fn load(&self, path: &Path) -> Result<Scenario> {
-        Scenario::new(self.cohorts.configured(read_json(path)?))
+        Scenario::new(self.detail.configured(read_json(path)?))
             .and_then(|scenario| self.labor.over(scenario))
     }
 }

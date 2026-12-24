@@ -140,19 +140,46 @@ fn divide_nonunit(a: Ticks, b: u32) -> Ticks {
     let head = select(high == 0, low, high) / b;
     let mut quotient = ticks(head, 0);
     if high != 0 {
-        let mut remainder = high - head * b;
-        let mut remaining = low;
-        let mut tail = 0u32;
-        for _ in 0..WORD_BITS {
-            let shifted = (remainder << 1) | (remaining >> WORD_TOP_BIT);
-            let digit = (remainder >> WORD_TOP_BIT != 0) | (shifted >= b);
-            remainder = shifted - select(digit, b, 0);
-            remaining <<= 1;
-            tail = (tail << 1) | u32::cast_from(digit);
-        }
-        quotient = ticks(tail, head);
+        let shift = b.leading_zeros();
+        let divisor = b << shift;
+        let carried = (low >> 1) >> (WORD_TOP_BIT - shift);
+        let below = low << shift;
+        let upper = LimbDivision::of(
+            ((high - head * b) << shift) | carried,
+            below >> LIMB_BITS,
+            divisor,
+        );
+        let lower = LimbDivision::of(upper.remainder, below & LIMB_MASK, divisor);
+        quotient = ticks((upper.digit << LIMB_BITS) | lower.digit, head);
     }
     quotient
+}
+
+#[derive(CubeType)]
+struct LimbDivision {
+    digit: u32,
+    remainder: u32,
+}
+
+#[cube]
+impl LimbDivision {
+    fn of(head: u32, next: u32, divisor: u32) -> LimbDivision {
+        let leading = divisor >> LIMB_BITS;
+        let trailing = divisor & LIMB_MASK;
+        let mut digit = head / leading;
+        let mut left = head - digit * leading;
+        #[unroll]
+        for _correction in 0..2 {
+            let excessive = left <= LIMB_MASK
+                && (digit > LIMB_MASK || digit * trailing > ((left << LIMB_BITS) | next));
+            digit -= u32::cast_from(excessive);
+            left += select(excessive, leading, 0u32);
+        }
+        LimbDivision {
+            digit,
+            remainder: ((head << LIMB_BITS) | next) - digit * divisor,
+        }
+    }
 }
 #[cube]
 pub fn ratio(a: Ticks, numerator: u32, denominator: u32) -> CheckedTicks {
@@ -273,11 +300,31 @@ pub fn fraction_index(numerator: Ticks, denominator: Ticks) -> u32 {
     select(equal(bounded, denominator), PRICE_INDEX_LIMIT, result)
 }
 #[cube]
+pub fn leading_zeros(value: Ticks) -> u32 {
+    let high = value.extract(HIGH_WORD);
+    select(
+        high == 0,
+        WORD_BITS + value.extract(LOW_WORD).leading_zeros(),
+        high.leading_zeros(),
+    )
+}
+
+#[cube]
 pub fn bounded_product_ratio(a: Ticks, b: Ticks, denominator: Ticks) -> Ticks {
+    let blank = leading_zeros(b);
+    if leading_zeros(a) + blank >= TICK_BITS && !equal(denominator, zero()) {
+        narrowed(native(a) * native(b) / native(denominator))
+    } else {
+        long_product_ratio(a, b, denominator, TICK_BITS - blank)
+    }
+}
+
+#[cube]
+fn long_product_ratio(a: Ticks, b: Ticks, denominator: Ticks, bits: u32) -> Ticks {
     let mut quotient = zero();
     let mut remainder = zero();
-    for index in 0..TICK_BITS {
-        let bit = TICK_BITS - 1 - index;
+    for index in 0..bits {
+        let bit = bits - 1 - index;
         let digit = (select(bit >= WORD_BITS, b.extract(HIGH_WORD), b.extract(LOW_WORD))
             >> (bit & WORD_TOP_BIT))
             & 1;
@@ -614,7 +661,7 @@ mod tests {
                 ProbeInput {
                     left: draw.into(),
                     numerator: 0,
-                    denominator: draw.rotate_left(19) as u32,
+                    denominator: draw.rotate_left(19) as u32 >> (index % 32),
                     right: 0u64.into(),
                 }
             }))
@@ -632,6 +679,57 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    word_layout!(
+        #[derive(Debug)]
+        struct ShareInput {
+            part: TickLayout => PART,
+            amount: TickLayout => AMOUNT,
+            whole: TickLayout => WHOLE,
+        }
+    );
+
+    #[test]
+    fn product_ratios_match_a_wide_oracle_on_gpu() -> Result<()> {
+        let cases = (0..4096u64)
+            .map(|index| {
+                let [part, amount, whole] =
+                    [91, 92, 93].map(|seed| drawn(seed, index) >> (drawn(seed + 7, index) % 64));
+                let part = match index % 16 {
+                    0 => 0,
+                    1 => whole,
+                    _ => part % (whole + 1).max(1),
+                };
+                ShareInput {
+                    part: part.into(),
+                    amount: amount.into(),
+                    whole: whole.max(1).into(),
+                }
+            })
+            .collect::<Vec<_>>();
+        let device = crate::testing::device(TEST_WORKGROUP)?;
+        let ratios = batch::records::<_, TickLayout, ShareInput>(&device, share_probe, &cases)?;
+        for (case, ratio) in cases.iter().zip(ratios) {
+            let [part, amount, whole] = [case.part, case.amount, case.whole].map(u64::from);
+            let expected = u128::from(part) * u128::from(amount) / u128::from(whole);
+            assert_eq!(u128::from(u64::from(ratio)), expected, "{case:?}");
+        }
+        Ok(())
+    }
+
+    #[system(threads)]
+    fn share_probe(probe: Config<RecordInput>, members: Members) {
+        let mut probe = probe.value;
+        if members.item < probe.count {
+            let case = probe.record(members.item);
+            let ratio = bounded_product_ratio(
+                case.amount(ShareInput::PART),
+                case.amount(ShareInput::AMOUNT),
+                case.amount(ShareInput::WHOLE),
+            );
+            probe.result(members.item).set_amount(0usize, ratio);
+        }
     }
 
     #[system(threads)]

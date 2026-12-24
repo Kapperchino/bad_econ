@@ -46,7 +46,12 @@ pub(crate) mod tests {
                 state.set(Field::Transit, actor, amount);
             }
             let everyone = Suspect::listed(&device, &(0..count as u32).collect::<Vec<_>>());
-            for rings in [RingValidation::All, RingValidation::Selected(&everyone)] {
+            for rings in [
+                RingValidation::All,
+                RingValidation::Occupied {
+                    changed: vec![&everyone],
+                },
+            ] {
                 simulation.world.write_state(&state.values);
                 launch(&simulation, rings);
                 simulation.world.check()?;
@@ -110,7 +115,12 @@ pub(crate) mod tests {
                 }
             };
             simulation.world.write_state(&state.values);
-            let sparse = observe_rings(&simulation, RingValidation::Selected(&indices));
+            let sparse = observe_rings(
+                &simulation,
+                RingValidation::Occupied {
+                    changed: vec![&indices],
+                },
+            );
             let selected = summary(&simulation)?;
             let control = simulation.world.device.read(&simulation.world.faults)?;
             let full = simulation.observe();
@@ -124,9 +134,8 @@ pub(crate) mod tests {
             assert_eq!(FaultFlags::read(&control)?, expected);
             let combined = observe_rings(
                 &simulation,
-                RingValidation::Changed {
-                    entries: &entries,
-                    settlements: &indices,
+                RingValidation::Occupied {
+                    changed: vec![&entries, &indices],
                 },
             );
             assert_eq!(combined.is_ok(), full.is_ok());
@@ -138,7 +147,15 @@ pub(crate) mod tests {
             if let (Ok(sparse), Ok(full), Ok(combined)) = (sparse, full, combined) {
                 assert_eq!(sparse, full);
                 assert_eq!(combined, full);
-                assert_eq!(observe_rings(&simulation, RingValidation::Unchanged)?, full);
+                assert_eq!(
+                    observe_rings(
+                        &simulation,
+                        RingValidation::Occupied {
+                            changed: Vec::new()
+                        }
+                    )?,
+                    full
+                );
             }
         }
         Ok(())

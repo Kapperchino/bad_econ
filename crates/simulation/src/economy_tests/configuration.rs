@@ -59,7 +59,12 @@ pub(crate) mod tests {
         assert_eq!(simulation.snapshot.transit, PerGood::default());
         simulation.world.track_rings();
         simulation.advance()?;
-        let tracked = observe_rings(&simulation, RingValidation::Occupied)?;
+        let tracked = observe_rings(
+            &simulation,
+            RingValidation::Occupied {
+                changed: Vec::new(),
+            },
+        )?;
         simulation.world.save()?;
         let world = &simulation.world;
         assert_eq!(

@@ -1,5 +1,5 @@
 use super::climb::{
-    ClimbInput, Dealt, Edges, Joined, Line, Listing, Part, PlaceRule, Shelf, ShelfRules,
+    Call, ClimbInput, Dealt, Edges, Joined, Line, Listing, Part, PlaceRule, Shelf, ShelfRules,
     SquareInput, Tracked, wide,
 };
 use super::square::{Breadth, Plot};
@@ -8,7 +8,7 @@ use crate::system;
 use bad_econ_compute::{
     parallel::crew::{Chunk, RowSorter, Tally, hand_over},
     storage::{layout::TICK_WORDS, tiles::Words},
-    system::{Config, Members},
+    system::{CallInput, Config, Members},
 };
 use cubecl::prelude::*;
 
@@ -33,7 +33,9 @@ impl Hands {
 
     pub fn at_stalls(buyers: usize, stalls: usize) -> Self {
         match Self::over(buyers) {
-            Self::Crews(crews) if crews * stalls <= MOST_RUNS => Self::Crews(crews),
+            Self::Crews(crews) if stalls <= MOST_RUNS / 2 => {
+                Self::Crews(crews.min(MOST_RUNS / stalls.max(1)))
+            }
             _ => Self::One,
         }
     }
@@ -72,7 +74,8 @@ enum Entry {
     Booked = 5,
     Served = 6,
     Spent = 8,
-    End = 10,
+    Resigned = 10,
+    End = 11,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +175,7 @@ impl Crew {
 
     fn shelve(
         &mut self,
+        calls: &CallInput,
         members: &Members,
         #[comptime] place: PlaceRule,
         #[comptime] prices: PriceOrder,
@@ -226,7 +230,8 @@ impl Crew {
         if members.item == 0 {
             let open = self.climb.opening();
             self.climb.track_opening(open);
-            self.climb.close_shelf(listed, stands);
+            let seekers = self.climb.close_shelf(listed, stands);
+            calls.call(members.part, seekers, comptime!(Call::Seek as usize));
         }
     }
 
@@ -245,12 +250,13 @@ impl Crew {
     fn muster(&mut self, members: &Members) {
         let mut sorter = RowSorter::idle();
         let mut totals = Tally::<u64>::idle();
-        let part = self.part(self.climb.view.buyers, members);
+        let part = self.part(self.climb.seekers(), members);
         self.forget_runs(members);
         let joined = self.climb.join(
             &mut sorter.tally,
             &part,
             self.climb.view.queue(0) + part.start,
+            self.climb.view.line(comptime!(Line::Mustered)) + part.start,
             members,
         );
         let passes = self.climb.line_passes();
@@ -286,6 +292,7 @@ impl Crew {
         if members.unit == 0 {
             self.tell(members.group, comptime!(Entry::Rows), joined.count);
             self.tell(members.group, comptime!(Entry::Keenest), joined.keenest);
+            self.tell(members.group, comptime!(Entry::Resigned), joined.resigned);
         }
     }
 
@@ -305,7 +312,7 @@ impl Crew {
                 .wide(self.run(stand, crew, comptime!(Run::Before)))
     }
 
-    fn merge(&mut self, members: &Members) {
+    fn merge(&mut self, calls: &CallInput, members: &Members) {
         let mut places = Tally::<u32>::idle();
         let mut totals = Tally::<u64>::idle();
         let chunk = Chunk::of(self.climb.view.tracked(comptime!(Tracked::Stands)), members);
@@ -344,23 +351,30 @@ impl Crew {
         hand_over();
         if members.unit == 0 {
             let mut keenest = 0u32;
+            let mut resigned = 0u32;
             for crew in 0..self.crews {
                 keenest = max(keenest, self.told(crew, comptime!(Entry::Keenest)));
+                resigned = max(resigned, self.told(crew, comptime!(Entry::Resigned)));
             }
             let side = self.climb.line_passes() + 1;
             self.climb.close_line(
                 &Joined {
                     count: joined.total,
                     keenest,
+                    resigned,
                 },
                 side,
+                calls,
+                members.part,
             );
         }
     }
 
     fn seat(&mut self, members: &Members) {
         let mut totals = Tally::<u64>::idle();
-        let part = self.part(self.climb.view.buyers, members);
+        let part = self.part(self.climb.seekers(), members);
+        let mustered = self.climb.view.line(comptime!(Line::Mustered)) + part.start;
+        let seeking = self.climb.seeking(self.climb.round + 1) + self.rows_before(members.group);
         let passes = self.climb.line_passes();
         let queue = self.climb.view.queue(passes) + part.start;
         let target = self.climb.view.queue(passes + 1);
@@ -381,6 +395,8 @@ impl Crew {
                 .tallies
                 .wide(self.run(stand, members.group, comptime!(Run::Before)));
             through += self.climb.admitted(row);
+            let kept = self.climb.view.board.get(mustered + at);
+            self.climb.view.board.set(seeking + at, kept);
             self.climb.view.board.set(target + shift + at, row);
             self.climb.view.board.set_amount(
                 claims + (shift + at) * comptime!(TICK_WORDS as u32),
@@ -390,7 +406,7 @@ impl Crew {
     }
 
     fn shown(&self, members: &Members) -> Part {
-        self.part(self.climb.view.tracked(comptime!(Tracked::Shown)), members)
+        self.part(self.climb.facing(), members)
     }
 
     fn offer(
@@ -438,7 +454,7 @@ impl Crew {
         }
     }
 
-    fn trades_before(&self, crew: u32) -> u32 {
+    fn rows_before(&self, crew: u32) -> u32 {
         let mut before = 0u32;
         for earlier in 0..crew {
             before += self.told(earlier, comptime!(Entry::Rows));
@@ -458,15 +474,14 @@ impl Crew {
         self.climb.book_trades(
             &part,
             &Dealt {
-                trades: booked + self.trades_before(members.group) + trades,
+                trades: booked + self.rows_before(members.group) + trades,
                 served: self.told_before(members.group, comptime!(Entry::Served)) + served,
                 spent: self.told_before(members.group, comptime!(Entry::Spent)) + spent,
             },
             members,
         );
         if members.item == 0 {
-            self.climb
-                .close_book(booked, self.trades_before(self.crews));
+            self.climb.close_book(booked, self.rows_before(self.crews));
         }
     }
 }
@@ -485,12 +500,14 @@ pub(super) fn stock_stalls(
 #[system(threads)]
 pub(super) fn shelve_stalls(
     input: Config<SquareInput>,
+    calls: Config<CallInput>,
     rules: Config<ShelfRules>,
     members: Members,
 ) {
     let input = input.value;
     let rules = rules.value;
     Crew::of(&input, &members, comptime!(Plot::Selling)).shelve(
+        &calls.value,
         &members,
         comptime!(rules.place),
         comptime!(rules.prices),
@@ -504,9 +521,9 @@ pub(super) fn muster_buyers(input: Config<SquareInput>, members: Members) {
 }
 
 #[system(threads)]
-pub(super) fn merge_lines(input: Config<SquareInput>, members: Members) {
+pub(super) fn merge_lines(input: Config<SquareInput>, calls: Config<CallInput>, members: Members) {
     let input = input.value;
-    Crew::of(&input, &members, comptime!(Plot::Buying)).merge(&members);
+    Crew::of(&input, &members, comptime!(Plot::Buying)).merge(&calls.value, &members);
 }
 
 #[system(threads)]
@@ -546,4 +563,26 @@ pub(super) fn count_trades(input: Config<SquareInput>, members: Members) {
 pub(super) fn book_trades(input: Config<SquareInput>, members: Members) {
     let input = input.value;
     Crew::of(&input, &members, comptime!(Plot::Booking)).book_trades(&members);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crowd_at_many_stalls_shares_fewer_crews_instead_of_queueing_for_one() {
+        let crowd = 1 << 20;
+        let hands = [1, MOST_RUNS / MOST_CREWS, 1 << 14, MOST_RUNS]
+            .map(|stalls| Hands::at_stalls(crowd, stalls));
+        assert_eq!(
+            hands,
+            [
+                Hands::Crews(MOST_CREWS),
+                Hands::Crews(MOST_CREWS),
+                Hands::Crews(8),
+                Hands::One,
+            ]
+        );
+        assert_eq!(Hands::at_stalls(LONE_ROWS, 1), Hands::One);
+    }
 }

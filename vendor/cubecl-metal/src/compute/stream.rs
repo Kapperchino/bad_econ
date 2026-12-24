@@ -90,7 +90,11 @@ impl Work {
         match self {
             Work::Dispatch {
                 kernel, bindings, ..
-            } => kernel.touches(&bindings.buffers),
+            } => kernel
+                .touches(&bindings.buffers)
+                .into_iter()
+                .chain(bindings.grid.iter().map(|grid| Touch::read(grid.span())))
+                .collect(),
             Work::Write { target, .. } => vec![Touch::write(target.span())],
         }
     }
@@ -467,14 +471,27 @@ fn encode_dispatch(
         },
         None => {}
     }
-    encoder.dispatchThreadgroups_threadsPerThreadgroup(
-        MTLSize {
-            width: count.0 as usize,
-            height: count.1 as usize,
-            depth: count.2 as usize,
+    let threadgroup = kernel.threads_per_threadgroup();
+    match &bindings.grid {
+        // SAFETY: the resource holds the three words of the count, which the
+        // schedule keeps behind a barrier from the work that wrote them, and
+        // the batch's command buffer retains the buffer until it completes.
+        Some(grid) => unsafe {
+            encoder.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
+                grid.buffer(),
+                grid.offset(),
+                threadgroup,
+            )
         },
-        kernel.threads_per_threadgroup(),
-    );
+        None => encoder.dispatchThreadgroups_threadsPerThreadgroup(
+            MTLSize {
+                width: count.0 as usize,
+                height: count.1 as usize,
+                depth: count.2 as usize,
+            },
+            threadgroup,
+        ),
+    }
 }
 
 /// A stream's command queue: the batch it is filling, and what its committed

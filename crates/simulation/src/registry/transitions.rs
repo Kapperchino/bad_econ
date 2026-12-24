@@ -4,8 +4,7 @@ use super::commit::{
 };
 use super::{
     Lineage, RegistryPlan, RegistrySource, RegistryTransition, growth::joined,
-    records::PendingRecord, request::Request, settlement::SettlementBatch, staging::living_rows,
-    with_actors,
+    records::PendingRecord, settlement::SettlementBatch, staging::living_rows, with_actors,
 };
 use crate::{Simulation, World, reporting::observation};
 use anyhow::Result;
@@ -19,28 +18,6 @@ use bad_econ_economy::{
 use bad_econ_enterprise::{companies, management, ownership};
 use bad_econ_world::tables::Profile;
 use std::sync::Arc;
-
-enum RegistryObservation {
-    Existing,
-    Updated,
-}
-
-impl RegistryObservation {
-    fn new(records: &[PendingRecord], settlement: Option<&SettlementBatch>) -> Self {
-        match (
-            settlement,
-            records.iter().all(|record| {
-                matches!(
-                    record.request.decode(),
-                    Request::None | Request::Produce(_) | Request::Estate | Request::Expand(_)
-                )
-            }),
-        ) {
-            (None, true) => Self::Existing,
-            _ => Self::Updated,
-        }
-    }
-}
 
 #[derive(Default)]
 struct Reorganization {
@@ -207,28 +184,15 @@ impl AuditedRegistry {
     fn observe(
         simulation: &Simulation,
         plan: &RegistryPlan,
-        records: &[PendingRecord],
         settlement: Option<&SettlementBatch>,
     ) -> Result<Self> {
         let world = &simulation.world;
-        let indexes = || RegistryIndexes::prepare(world, plan, settlement);
-        let audited = match RegistryObservation::new(records, settlement) {
-            RegistryObservation::Existing => {
-                world.check()?;
-                Self {
-                    snapshot: simulation.snapshot.clone(),
-                    indexes: indexes()?,
-                }
-            }
-            RegistryObservation::Updated => {
-                let launched = observation::launch(simulation, ring_validation(None, settlement));
-                world.device.flush()?;
-                let indexes = indexes()?;
-                Self {
-                    snapshot: observation::collect(simulation, launched)?,
-                    indexes,
-                }
-            }
+        let launched = observation::launch(simulation, ring_validation(None, settlement));
+        world.device.flush()?;
+        let indexes = RegistryIndexes::prepare(world, plan, settlement)?;
+        let audited = Self {
+            snapshot: observation::collect(simulation, launched)?,
+            indexes,
         };
         world
             .device
@@ -293,7 +257,7 @@ pub(crate) fn commit_registry(
         world.metadata = Arc::new(with_actors(&world.metadata, rows));
     });
     let AuditedRegistry { snapshot, indexes } =
-        AuditedRegistry::observe(simulation, &plan, births, settlement.as_ref())?;
+        AuditedRegistry::observe(simulation, &plan, settlement.as_ref())?;
     let world = &mut simulation.world;
     indexes.commit(world, trade);
     settlement

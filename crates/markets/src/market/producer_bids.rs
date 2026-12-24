@@ -181,10 +181,7 @@ fn collection(config: &Configuration) -> Ladder<'_> {
         wants: Sharing::ProRata,
         supplies: Sharing::ProRata,
         prices: PriceOrder::DearestFirst,
-        fare: Fare {
-            speed: config.shipment_speed,
-            reach: config.search_radius,
-        },
+        fare: Fare::new(config.shipment_speed, config.search_radius),
     }
 }
 

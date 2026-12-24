@@ -3,16 +3,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub(super) const SHELVED_BYTES: usize = 32 * 1024 * 1024;
 const LOOSEST_FIT: usize = 2;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Taken {
-    SinceLastSweep,
-    Earlier,
-}
+const SIZE_STEPS: usize = 16;
+const IDLE_SWEEPS: usize = 16;
 
 struct Shelved {
     buffer: Handle,
-    taken: Taken,
+    unused_sweeps: usize,
 }
 
 impl Shelved {
@@ -26,7 +22,7 @@ impl Shelved {
     }
 
     fn idle(&self) -> bool {
-        self.finished() && self.taken == Taken::Earlier
+        self.finished() && self.unused_sweeps >= IDLE_SWEEPS
     }
 }
 
@@ -34,6 +30,10 @@ impl Shelved {
 pub(super) enum Sweep {
     Nothing,
     Removed,
+}
+
+fn roomy(bytes: usize) -> usize {
+    bytes.next_multiple_of(bytes.next_power_of_two().div_ceil(SIZE_STEPS))
 }
 
 #[derive(Clone, Default)]
@@ -47,13 +47,13 @@ impl Shelf {
         let snuggest = (0..buffers.len())
             .filter(|&place| buffers[place].fits(bytes))
             .min_by_key(|&place| buffers[place].buffer.size());
-        let capacity = snuggest.map_or(bytes, |place| {
+        let capacity = snuggest.map_or(roomy(bytes), |place| {
             buffers.swap_remove(place).buffer.size() as usize
         });
         let buffer = client.memory_persistent_allocation(capacity, |bytes| client.empty(bytes));
         buffers.push(Shelved {
             buffer: buffer.clone(),
-            taken: Taken::SinceLastSweep,
+            unused_sweeps: 0,
         });
         buffer.offset_end((capacity - bytes) as u64)
     }
@@ -64,7 +64,7 @@ impl Shelf {
         buffers.retain(|shelved| !shelved.idle());
         buffers
             .iter_mut()
-            .for_each(|shelved| shelved.taken = Taken::Earlier);
+            .for_each(|shelved| shelved.unused_sweeps += 1);
         match before - buffers.len() {
             0 => Sweep::Nothing,
             _ => Sweep::Removed,
@@ -142,13 +142,23 @@ mod tests {
     }
 
     #[test]
-    fn only_finished_buffers_idle_since_the_last_sweep_are_returned_on_gpu() -> Result<()> {
+    fn a_request_that_grows_a_little_reuses_its_buffer_on_gpu() -> Result<()> {
+        let device = crate::testing::device(64)?.metered();
+        drop(device.empty(3 * WORDS + 5));
+        device.sync()?;
+        drop(device.empty(3 * WORDS + WORDS / 8));
+        assert_eq!(shelved(&device), [bytes(3 * WORDS + WORDS / 4)]);
+        Ok(())
+    }
+
+    #[test]
+    fn only_finished_buffers_idle_for_many_sweeps_are_returned_on_gpu() -> Result<()> {
         let device = crate::testing::device(64)?.metered();
         let held = device.empty(WORDS);
         drop(device.empty(2 * WORDS));
         device.sync()?;
         let reserved = device.memory_usage().reserved_bytes;
-        device.return_idle_memory()?;
+        (0..IDLE_SWEEPS).try_for_each(|_| device.return_idle_memory())?;
         assert_eq!(shelved(&device), [bytes(WORDS), bytes(2 * WORDS)]);
         device.return_idle_memory()?;
         assert_eq!(shelved(&device), [bytes(WORDS)]);

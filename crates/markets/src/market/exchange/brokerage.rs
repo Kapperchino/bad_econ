@@ -140,10 +140,7 @@ fn introductions<'l>(config: &Configuration, levels: &'l [Level]) -> Ladder<'l> 
         wants: Sharing::ProRata,
         supplies: Sharing::CheapestFirst,
         prices: PriceOrder::CheapestFirst,
-        fare: Fare {
-            speed: config.shipment_speed,
-            reach: config.search_radius,
-        },
+        fare: Fare::new(config.shipment_speed, config.search_radius),
     }
 }
 
@@ -453,7 +450,7 @@ fn pay_brokers(
             if speaks {
                 let quantity = service.amount.extract(LOW_WORD);
                 let worth = native(times32(quantity, ask)) >> comptime!(VALUE_SHIFT as u64);
-                fees.post(row, service.offer, quantity, quantity * fee);
+                fees.post(row, service.offer, quantity, 0u32);
                 orders.post(row, service.offer, 1u32, u32::cast_from(repeat));
                 turnover.post(row, service.offer, u32::cast_from(worth), 0u32);
             }
@@ -514,6 +511,7 @@ fn post_desks(
     tables: MarketTables,
     portfolios: Portfolios,
     terms: Config<EconomyParameters>,
+    desks: Listed<Desks>,
     fees: Sums<Fees>,
     orders: Sums<Orders>,
     turnover: Sums<Turnover>,
@@ -531,7 +529,6 @@ fn post_desks(
         terms.value.traded_good(),
     );
     let units = fees.first(slot);
-    let earned = ticks(fees.second(slot), 0);
     let settled = orders.first(slot);
     let repeat = orders.second(slot);
     let turnover = u64::cast_from(turnover.first(slot)) << comptime!(VALUE_SHIFT as u64);
@@ -540,6 +537,7 @@ fn post_desks(
     let requested_units = units + ceildiv(unserved_units, config.brokers);
     let requested_orders = settled + ceildiv(unserved_orders, config.brokers);
     if units > 0 {
+        let earned = times32(units, desks.at(slot).price);
         let labor = BrokerLabor::of(&config, &portfolios, &trader);
         let admin = labor.administration(settled) as u32;
         broker.set_retail_open(positive(broker.retail_open(), ticks(admin, 0)));

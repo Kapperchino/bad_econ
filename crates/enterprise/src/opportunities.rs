@@ -324,7 +324,7 @@ impl<'a, 'b> Founder<'a, 'b> {
         hearsay: Hearsay<'a>,
         household: &ActorView,
     ) -> Founder<'a, 'b> {
-        let members = crate::founder_shares(traders.config, traders.profiles, household);
+        let members = crate::founder_shares(traders.config, household);
         Founder::<'a, 'b> {
             traders,
             hearsay,

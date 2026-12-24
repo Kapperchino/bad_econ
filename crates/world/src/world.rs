@@ -5,7 +5,7 @@ use super::{
     host::fault_kinds,
     ledger::{LedgerMap, ledger_plots},
     profiles::ProfileSource,
-    tables::{Actor, Contact, Firm, LandCell, Nation, Portfolio, RingMark, TradeCell, extents},
+    tables::{Actor, Contact, Firm, LedgerCell, Nation, Portfolio, RingMark, TradeCell, extents},
     transport::{
         NetworkActivity,
         rail::{Network, Terminal},
@@ -20,7 +20,8 @@ use bad_econ_core::{
     system::Moment,
     table::TableName,
     world::{
-        Growth, Hosting, Plot, Rewound, Shortfall, Store, TableStore, Version, World as CoreWorld,
+        CellRun, Growth, Hosting, Plot, Rewound, Shortfall, Store, TableStore, Version,
+        World as CoreWorld,
     },
 };
 use bad_econ_domain::{
@@ -152,7 +153,6 @@ impl World {
                     profiles.table(device),
                     TableStore::numbered::<Nation>(device, 1),
                     TableStore::numbered::<TradeCell>(device, config.trading.cells() as usize),
-                    TableStore::numbered::<LandCell>(device, config.land.cells() as usize),
                 ])
                 .chain(config.towns.tables())
                 .chain(rail.into_iter().flat_map(Network::geography).cloned()),
@@ -307,12 +307,37 @@ impl World {
         column: impl Into<ColumnIndex>,
         rows: Range<usize>,
     ) -> Result<Vec<u64>> {
-        let cell = LedgerMap::of(&self.core, Version::Live)?.cell(column.into());
-        let origin = self.core.table(cell.column.table).origin;
-        let [start, end] = [rows.start, rows.end].map(|row| row.saturating_sub(origin));
-        let stored = decode(&self.core.read_cells(cell.column, cell.key, start..end)?);
-        Ok(std::iter::repeat_n(0, rows.len() - stored.len())
-            .chain(stored)
+        Ok(self.read_columns(&[column.into()], rows)?.remove(0))
+    }
+
+    pub fn read_columns(
+        &self,
+        columns: &[ColumnIndex],
+        rows: Range<usize>,
+    ) -> Result<Vec<Vec<u64>>> {
+        let map = LedgerMap::of(&self.core, Version::Live)?;
+        let runs = columns
+            .iter()
+            .map(|&column| {
+                let LedgerCell { column, key } = map.cell(column);
+                let origin = self.core.table(column.table).origin;
+                CellRun {
+                    column,
+                    key,
+                    rows: rows.start.saturating_sub(origin)..rows.end.saturating_sub(origin),
+                }
+            })
+            .collect::<Vec<_>>();
+        Ok(self
+            .core
+            .read_cells(&runs)?
+            .iter()
+            .map(|words| {
+                let stored = decode(words);
+                std::iter::repeat_n(0, rows.len() - stored.len())
+                    .chain(stored)
+                    .collect()
+            })
             .collect())
     }
 
@@ -370,8 +395,8 @@ impl World {
 mod tests;
 
 impl ColumnReader for World {
-    fn column(&self, column: ColumnIndex, rows: Range<usize>) -> Result<Vec<u64>> {
-        self.read_column(column, rows)
+    fn columns(&self, columns: &[ColumnIndex], rows: Range<usize>) -> Result<Vec<Vec<u64>>> {
+        self.read_columns(columns, rows)
     }
 
     fn portfolios(&self) -> Result<Vec<u32>> {

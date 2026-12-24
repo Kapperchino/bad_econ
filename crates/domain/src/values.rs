@@ -5,10 +5,18 @@ use serde::{
 use std::{fmt, ops::Range};
 
 const BLOCK: usize = 4096;
+const FEW: usize = 32;
+
+#[derive(Clone, Copy, Debug)]
+struct Exception {
+    offset: usize,
+    value: u64,
+}
 
 #[derive(Clone, Debug)]
 enum Block {
     Even(u64),
+    Few { common: u64, others: Vec<Exception> },
     Narrow(Box<[u32]>),
     Wide(Box<[u64]>),
 }
@@ -28,6 +36,9 @@ impl Block {
     fn at(&self, offset: usize) -> u64 {
         match self {
             Self::Even(value) => *value,
+            Self::Few { common, others } => others
+                .binary_search_by_key(&offset, |other| other.offset)
+                .map_or(*common, |place| others[place].value),
             Self::Narrow(values) => values[offset].into(),
             Self::Wide(values) => values[offset],
         }
@@ -36,6 +47,18 @@ impl Block {
     fn set(&mut self, offset: usize, value: u64) {
         match (&mut *self, u32::try_from(value)) {
             (Self::Even(held), _) if *held == value => (),
+            (Self::Even(held), _) => {
+                *self = Self::Few {
+                    common: *held,
+                    others: vec![Exception { offset, value }],
+                }
+            }
+            (Self::Few { others, .. }, _) if others.len() < FEW => {
+                match others.binary_search_by_key(&offset, |other| other.offset) {
+                    Ok(place) => others[place].value = value,
+                    Err(place) => others.insert(place, Exception { offset, value }),
+                }
+            }
             (Self::Narrow(values), Ok(value)) => values[offset] = value,
             (Self::Wide(values), _) => values[offset] = value,
             _ => {
@@ -50,6 +73,14 @@ impl Block {
     fn read(&self, offsets: Range<usize>, target: &mut Vec<u64>) {
         match self {
             Self::Even(value) => target.extend(std::iter::repeat_n(*value, offsets.len())),
+            Self::Few { common, others } => {
+                let start = target.len();
+                target.extend(std::iter::repeat_n(*common, offsets.len()));
+                others
+                    .iter()
+                    .filter(|other| offsets.contains(&other.offset))
+                    .for_each(|other| target[start + other.offset - offsets.start] = other.value);
+            }
             Self::Narrow(values) => target.extend(values[offsets].iter().copied().map(u64::from)),
             Self::Wide(values) => target.extend_from_slice(&values[offsets]),
         }
@@ -58,15 +89,22 @@ impl Block {
     fn write(&mut self, offsets: Range<usize>, values: &[u64]) {
         match offsets.len() {
             BLOCK => *self = Self::of(values),
-            _ => offsets
+            ..=FEW => offsets
                 .zip(values)
                 .for_each(|(offset, &value)| self.set(offset, value)),
+            _ => {
+                let mut held = Vec::with_capacity(BLOCK);
+                self.read(0..BLOCK, &mut held);
+                held[offsets].copy_from_slice(values);
+                *self = Self::of(&held);
+            }
         }
     }
 
     fn bytes(&self) -> usize {
         match self {
             Self::Even(_) => 0,
+            Self::Few { others, .. } => size_of_val(&**others),
             Self::Narrow(values) => size_of_val(&**values),
             Self::Wide(values) => size_of_val(&**values),
         }
@@ -100,8 +138,12 @@ pub struct StateValues {
 
 impl StateValues {
     pub fn zeroed(len: usize) -> Self {
+        Self::filled(len, 0)
+    }
+
+    pub fn filled(len: usize, value: u64) -> Self {
         Self {
-            blocks: vec![Block::Even(0); len.div_ceil(BLOCK)],
+            blocks: vec![Block::Even(value); len.div_ceil(BLOCK)],
             len,
         }
     }
@@ -134,9 +176,12 @@ impl StateValues {
     pub fn read(&self, positions: Range<usize>) -> Vec<u64> {
         assert!(positions.end <= self.len, "no values {positions:?}");
         let mut values = Vec::with_capacity(positions.len());
-        overlaps(positions)
-            .for_each(|part| self.blocks[part.block].read(part.offsets, &mut values));
+        self.read_into(positions, &mut values);
         values
+    }
+
+    pub fn read_into(&self, positions: Range<usize>, target: &mut Vec<u64>) {
+        overlaps(positions).for_each(|part| self.blocks[part.block].read(part.offsets, target));
     }
 
     pub fn write(&mut self, start: usize, values: &[u64]) {
@@ -232,7 +277,7 @@ impl<'de> Deserialize<'de> for StateValues {
 
 #[cfg(test)]
 mod tests {
-    use super::{BLOCK, StateValues};
+    use super::{BLOCK, Exception, FEW, StateValues};
 
     fn mixed() -> Vec<u64> {
         (0..3 * BLOCK as u64 + 5)
@@ -265,10 +310,14 @@ mod tests {
         held.set(3, 0);
         assert_eq!(held.bytes(), empty);
         held.set(3, 9);
+        held.set(3, 8);
+        assert_eq!(held.bytes(), empty + size_of::<Exception>());
+        assert_eq!(held.read(2..6), [0, 8, 0, 0]);
+        (0..=FEW).for_each(|offset| held.set(2 * offset + 3, 9));
         assert_eq!(held.bytes(), empty + BLOCK * size_of::<u32>());
         held.set(4, u64::MAX);
         assert_eq!(held.bytes(), empty + BLOCK * size_of::<u64>());
-        assert_eq!(held.read(2..6), [0, 9, u64::MAX, 0]);
+        assert_eq!(held.read(2..6), [0, 9, u64::MAX, 9]);
         assert_eq!(held.at(BLOCK), 0);
     }
 

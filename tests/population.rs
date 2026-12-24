@@ -147,7 +147,7 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
 fn worker_cohorts_settle_multiple_shifts_and_pay_negotiated_hires_on_gpu() -> Result<()> {
     let scenario = Scenario::for_people(
         29,
-        CohortSizes::default(),
+        GroupTarget::usual(29),
         Economy::Agrarian,
         42,
         Experiment::Concentrated,
@@ -183,21 +183,21 @@ fn worker_cohorts_settle_multiple_shifts_and_pay_negotiated_hires_on_gpu() -> Re
     let scenario = Scenario::new(config)?;
     let initial = scenario.initial()?;
     assert_eq!(initial.initial_population, 29);
-    assert_eq!(scenario.population_rows(), 6);
+    assert_eq!(scenario.population_rows(), 4);
     assert_eq!(
         initial
             .actors
             .iter()
-            .take(6)
+            .take(4)
             .map(|actor| actor.capacity)
             .collect::<Vec<_>>(),
-        [1, 1, 1, 10, 10, 6]
+        [1, 1, 1, 26]
     );
     for firm in initial.actors.iter().filter(|actor| actor.kind.is_firm()) {
         assert_eq!(initial.actors.at(firm.owner.0).capacity, 1);
         assert_eq!(
             scenario.row_of(firm.identity),
-            Some(Row(firm.identity.0 as usize - 30 + 6))
+            Some(Row(firm.identity.0 as usize - 30 + 4))
         );
     }
     let encoded = serde_json::to_value(scenario.config())?;
@@ -248,28 +248,20 @@ fn worker_cohorts_settle_multiple_shifts_and_pay_negotiated_hires_on_gpu() -> Re
 }
 
 #[test]
-fn farmer_and_worker_sizes_preserve_people_and_opening_resources() -> Result<()> {
-    use std::num::NonZeroU32;
-    let make = |workers, farmers| {
+fn every_level_of_detail_preserves_people_and_opening_resources() -> Result<()> {
+    let people = 1001;
+    let make = |groups| {
         Scenario::for_people(
-            1001,
-            CohortSizes {
-                workers: NonZeroU32::new(workers).unwrap(),
-                farmers: NonZeroU32::new(farmers).unwrap(),
-            },
+            people,
+            GroupTarget::at_least_one(groups),
             Economy::Industrial,
             42,
             Experiment::Concentrated,
         )
     };
-    let individual = make(1, 1)?;
-    let grouped = make(4, 7)?;
+    let individual = make(people)?;
     let original = individual.initial()?;
-    let initial = grouped.initial()?;
-    assert_eq!(original.initial_cash, initial.initial_cash);
-    assert_eq!(original.initial_goods, initial.initial_goods);
-    assert_eq!(initial.initial_population, 1001);
-    assert_eq!(original.ownership, initial.ownership);
+    assert_eq!(individual.population_rows(), people as usize);
     let jobs = |state: &State| {
         let mut counts = std::collections::BTreeMap::new();
         for (row, actor) in state
@@ -287,35 +279,31 @@ fn farmer_and_worker_sizes_preserve_people_and_opening_resources() -> Result<()>
         }
         counts
     };
-    let opening_jobs = jobs(&initial);
-    assert_eq!(jobs(&original), opening_jobs);
+    let opening_jobs = jobs(&original);
     assert!(
         opening_jobs
             .keys()
             .any(|&(_, days)| (1..14).contains(&days))
     );
     assert!(opening_jobs.keys().any(|&(_, days)| days > 30));
-    for row in 0..grouped.population_rows() {
-        let actor = initial.actors.at(row);
-        let bound = if initial.get(Field::LandPlots, row) > 0 {
-            7
-        } else {
-            4
-        };
-        assert!((1..=bound).contains(&actor.capacity));
-    }
-    assert!(
-        initial
-            .actors
-            .iter()
-            .any(|actor| actor.kind.is_household() && actor.capacity == 7)
-    );
-    assert!(
-        initial
-            .actors
-            .iter()
-            .any(|actor| actor.kind.is_household() && actor.capacity == 4)
-    );
+    let coarsest = make(1)?.population_rows();
+    let rows = [300, 500, 900]
+        .into_iter()
+        .map(|groups| {
+            let grouped = make(groups as u32)?;
+            let initial = grouped.initial()?;
+            assert_eq!(original.initial_cash, initial.initial_cash);
+            assert_eq!(original.initial_goods, initial.initial_goods);
+            assert_eq!(initial.initial_population, u64::from(people));
+            assert_eq!(original.ownership, initial.ownership);
+            assert_eq!(jobs(&initial), opening_jobs);
+            assert_eq!(make(groups as u32)?.initial()?, initial);
+            assert!(grouped.population_rows() <= groups);
+            Ok(grouped.population_rows())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    assert!(coarsest < rows[0], "{coarsest} {rows:?}");
+    assert!(rows.is_sorted_by(|fewer, more| fewer < more), "{rows:?}");
     Ok(())
 }
 
@@ -323,7 +311,7 @@ fn farmer_and_worker_sizes_preserve_people_and_opening_resources() -> Result<()>
 fn a_founder_leaves_an_explicit_cohort_to_finance_a_new_firm_on_gpu() -> Result<()> {
     let mut config = ScenarioFixture::of(&Scenario::for_people(
         11,
-        CohortSizes::default(),
+        GroupTarget::usual(11),
         Economy::Agrarian,
         42,
         Experiment::Concentrated,
@@ -458,12 +446,17 @@ fn generated_people_open_housed_and_employed_in_the_census_trades_on_gpu() -> Re
         day.landless()
             .filter(|&row| opening.get(Field::Job, row) > 0),
     );
-    let homeless =
-        day.workers(day.landless().filter(|&row| {
-            day.state.get(Field::HousingStatus, row) == HousingState::Homeless as u64
-        }));
+    let homeless = day
+        .landless()
+        .map(|row| {
+            day.state.get(Field::LivingMembers, row) - day.state.get(Field::HousingAvailable, row)
+        })
+        .sum::<u64>();
     assert!(hired * 10 >= workers * 9, "{hired} of {workers} hired");
-    assert!(homeless * 100 < workers, "{homeless} of {workers} homeless");
+    assert!(
+        homeless * 100 < u64::from(people),
+        "{homeless} of {people} homeless"
+    );
     let textiles = day.paid_by(&[Good::Cloth, Good::Linen]);
     let clothing = day.paid_by(&[Good::Clothes, Good::LuxuryClothes]);
     let building = day.paid_by(&[Good::Construction]);

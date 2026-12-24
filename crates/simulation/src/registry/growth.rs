@@ -85,7 +85,16 @@ pub(crate) fn commit_entries(
         .collect::<Vec<_>>();
     let source = RegistrySource::of(world);
     let previous = &world.metadata.actors;
-    let (configured, holdings) = std::thread::scope(|scope| {
+    let profiles = world.table(Profile::NAME);
+    let reowned = settlement
+        .iter()
+        .flat_map(|batch| batch.owners.iter().map(|change| change.firm));
+    let described = plan
+        .changed_rows()
+        .chain(reowned)
+        .filter(|&row| row < previous.len())
+        .collect();
+    let (configured, holdings, revision, resurvey) = std::thread::scope(|scope| {
         let holdings = scope.spawn(|| {
             super::holdings(
                 device,
@@ -93,6 +102,22 @@ pub(crate) fn commit_entries(
                 &metadata.companies,
                 &metadata.ownership,
             )
+        });
+        let revision = scope.spawn(|| {
+            source.revision(
+                profiles,
+                ProfileChanges {
+                    previous,
+                    current: &metadata.actors,
+                    rows: described,
+                },
+            )
+        });
+        let resurvey = scope.spawn(|| {
+            world
+                .config()
+                .towns
+                .resurveyed(world, world.clock.day, &metadata.actors)
         });
         let config = world.config().updated_for_registry(
             device,
@@ -102,11 +127,11 @@ pub(crate) fn commit_entries(
             &rental_changes,
             &batch.brokers,
         );
-        (config, joined(holdings))
+        (config, joined(holdings), joined(revision), joined(resurvey))
     });
     let holdings = holdings?;
+    let resurvey = resurvey?;
     let Configured { mut config, rolls } = configured;
-    let profiles = world.table(Profile::NAME);
     let extended = append_rows(
         device,
         profiles,
@@ -115,26 +140,7 @@ pub(crate) fn commit_entries(
             .rows(device, previous.len()..count),
     );
     let petitions = PendingRecord::listed(device, &entries.transitions, count);
-    let reowned = settlement
-        .iter()
-        .flat_map(|batch| batch.owners.iter().map(|change| change.firm));
-    let described = source
-        .revision(
-            profiles,
-            ProfileChanges {
-                previous,
-                current: &metadata.actors,
-                rows: plan
-                    .changed_rows()
-                    .chain(reowned)
-                    .filter(|&row| row < previous.len())
-                    .collect(),
-            },
-        )
-        .run(device);
-    let resurvey = config
-        .towns
-        .resurveyed(world, world.clock.day, &metadata.actors)?;
+    let described = revision.run(device);
     let bulletins = resurvey.as_ref().map(|survey| survey.bulletins.clone());
     let surveyed = resurvey.as_ref().map(|survey| survey.towns.tables());
     config.towns = resurvey.map_or(config.towns, |survey| survey.towns);

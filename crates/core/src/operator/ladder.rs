@@ -498,7 +498,10 @@ impl Emitted<'_> {
         let counts = (0..listed.len())
             .map(|part| Counts::part(&tallies, part))
             .collect::<Vec<_>>();
-        let packed = StreamStore::strip::<R>(device, "packed", sizes(), PACKED);
+        let packed = StreamStore::strip::<R>(device, "packed", sizes(), PACKED)
+            .into_iter()
+            .map(StreamStore::interleaved)
+            .collect::<Vec<_>>();
         let ranked = listed
             .iter()
             .map(|(place, emitted)| Placed::of::<R>(strip, *place, emitted.listed).store)
@@ -1858,10 +1861,7 @@ mod tests {
     }
 
     const RATE: u32 = 3;
-    const FARE: Fare = Fare {
-        speed: 100,
-        reach: 1_500,
-    };
+    const FARE: Fare = Fare::new(100, 1_500);
 
     fn agreed(want: &WantHost, supply: &SupplyHost) -> bool {
         let distance = want.x.abs_diff(supply.x) + want.y.abs_diff(supply.y);

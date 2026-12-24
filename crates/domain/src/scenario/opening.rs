@@ -490,6 +490,10 @@ impl<'a> Opening<'a> {
                 .basis
                 .initial_employment
                 .employer(self.scenario.source(Row(actor)))
+                .filter(|_| {
+                    state.get(Field::EstateSettled, actor)
+                        == u64::from(enterprise::EstateStatus::Open)
+                })
                 .map(|source| self.scenario.row(source))
             {
                 let employer = state.actors.at(firm);

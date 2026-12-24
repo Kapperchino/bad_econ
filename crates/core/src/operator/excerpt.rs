@@ -178,12 +178,21 @@ impl Excerpt {
         });
     }
 
-    pub fn read(device: &Device, excerpts: &[Self]) -> Result<SparseTicks> {
+    pub fn read<'a>(
+        device: &Device,
+        excerpts: impl IntoIterator<Item = &'a Self> + Clone,
+    ) -> Result<SparseTicks> {
         Self::request(device, excerpts).read(device)
     }
 
-    pub fn request(device: &Device, excerpts: &[Self]) -> AwaitedTicks {
-        let held = || excerpts.iter().filter(|excerpt| excerpt.ticks() > 0);
+    pub fn request<'a>(
+        device: &Device,
+        excerpts: impl IntoIterator<Item = &'a Self> + Clone,
+    ) -> AwaitedTicks {
+        let held = || {
+            let excerpts = excerpts.clone().into_iter();
+            excerpts.filter(|excerpt| excerpt.ticks() > 0)
+        };
         match held().map(Self::words).sum() {
             0 => AwaitedTicks::nothing(),
             words => {
@@ -223,8 +232,13 @@ impl Excerpt {
             .map(|(at, &value)| self.patch(at, value))
     }
 
-    pub fn changes(excerpts: &[Self], held: &SparseTicks, after: &[u64]) -> Vec<TickPatch> {
-        let starts = starts(excerpts.iter().map(Self::ticks));
+    pub fn changes<'a>(
+        excerpts: impl IntoIterator<Item = &'a Self>,
+        held: &SparseTicks,
+        after: &[u64],
+    ) -> Vec<TickPatch> {
+        let excerpts = excerpts.into_iter().collect::<Vec<_>>();
+        let starts = starts(excerpts.iter().map(|excerpt| excerpt.ticks()));
         held.changed(after)
             .into_iter()
             .map(|at| {

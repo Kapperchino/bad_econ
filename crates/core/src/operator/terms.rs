@@ -1,5 +1,5 @@
 use crate::{Ticks, record};
-use bad_econ_compute::storage::{layout::LOW_WORD, words::ceildiv};
+use bad_econ_compute::storage::layout::LOW_WORD;
 use cubecl::prelude::*;
 
 #[record]
@@ -67,18 +67,25 @@ impl Welcome {
 pub struct Fare {
     pub speed: u32,
     pub reach: u32,
+    pace: u32,
 }
 
 impl Fare {
-    pub const FREE: Self = Self {
-        speed: 1,
-        reach: u32::MAX,
-    };
+    pub const FREE: Self = Self::new(1, u32::MAX);
+
+    pub const fn new(speed: u32, reach: u32) -> Self {
+        Self {
+            speed,
+            reach,
+            pace: u32::MAX / speed,
+        }
+    }
 
     pub(super) fn launch(self) -> FareLaunch {
         FareLaunch {
             speed: self.speed,
             reach: self.reach,
+            pace: self.pace,
         }
     }
 }
@@ -86,7 +93,9 @@ impl Fare {
 #[cube]
 impl Fare {
     pub(super) fn trips(&self, distance: u32) -> u32 {
-        ceildiv(distance, self.speed)
+        let least = u32::mul_hi(distance, self.pace);
+        let left = distance - least * self.speed;
+        least + u32::cast_from(left > 0) + u32::cast_from(left > self.speed)
     }
 }
 

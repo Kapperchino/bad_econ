@@ -6,8 +6,8 @@ use crate::{
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_core::table::{Reading, Ref};
 use bad_econ_domain::{
-    Economy, HiringTerm, codes::word_codes, enterprise::EnterpriseModel, labor::UnionStanding,
-    legislation::SETTING_SCALE,
+    Economy, HiringTerm, Parting, codes::word_codes, enterprise::EnterpriseModel,
+    labor::UnionStanding, legislation::SETTING_SCALE,
 };
 use bad_econ_world::{
     business::{ShiftBudget, agreed_wage, obligation, shift_minutes},
@@ -114,7 +114,6 @@ impl LaborOffer {
     fn evaluate(
         &mut self,
         config: &EconomyConfig,
-        profiles: &Profiles<Reading>,
         worker: &ActorView,
         firm: &ActorView,
         control: &mut [u32],
@@ -123,7 +122,7 @@ impl LaborOffer {
         let mut eligible = true;
         let mut wage = firm.wage().extract(LOW_WORD);
         if comptime!(config.bargaining.wages == WageSetting::Bargained) {
-            let members = payroll_members(profiles, config, worker.id());
+            let members = max(households::consumers(config, worker), 1);
             let negotiation = negotiate(
                 NegotiationRequest {
                     prior_gross: divide(worker.gross_income(), members),
@@ -247,7 +246,7 @@ impl<'a> Seeker<'a> {
             trip,
         };
         if trip <= config.search_radius {
-            offer.evaluate(config, profiles, worker, firm, control);
+            offer.evaluate(config, worker, firm, control);
         }
         offer
     }
@@ -368,6 +367,12 @@ pub fn finish_day(
     if employer > 0 && !continuing {
         let firm = actors.at(Ref::<Actor>::new(employer - 1));
         days = contract_days(config, profiles, &worker.view(), &firm);
+        let hired = worker.employed().extract(LOW_WORD);
+        let unhired = households::team(config, &worker.view()) - hired;
+        if unhired > 0 {
+            worker.set_parting_workers(ticks(unhired, 0));
+            worker.set_code(Code::<Parting>::of(Parting::Unhired));
+        }
     }
     let remaining = select(living, max(days, 1) - 1, 0);
     let renewal = living && continuing;

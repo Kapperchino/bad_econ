@@ -13,6 +13,7 @@ pub(crate) mod fixtures;
 mod food;
 mod golden;
 mod gpu;
+mod groups;
 mod heating;
 mod industry;
 mod institutions;

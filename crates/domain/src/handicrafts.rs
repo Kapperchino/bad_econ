@@ -51,7 +51,7 @@ impl Handicraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CohortSizes, Economy, Experiment};
+    use crate::{Economy, Experiment, GroupTarget};
 
     #[test]
     fn handicrafts_earn_a_labourers_wage_and_make_little() {
@@ -60,7 +60,7 @@ mod tests {
             .for_each(|economy| {
                 let scenario = Scenario::for_people(
                     20_000,
-                    CohortSizes::default(),
+                    GroupTarget::usual(20_000),
                     economy,
                     5,
                     Experiment::Baseline,
