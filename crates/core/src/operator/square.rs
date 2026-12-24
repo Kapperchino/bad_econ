@@ -17,7 +17,9 @@ use bad_econ_compute::{
     gpu::{device::WordRange, tensor::word_slice},
     parallel::crew::DIGIT_BITS,
     storage::tiles::Words,
-    system::{AsBufferArg, Binding, CallInput, Calls, Config, Members, Program, Tiling, dispatch},
+    system::{
+        AsBufferArg, Binding, CallInput, Calls, Config, Members, Program, Rows, Tiling, dispatch,
+    },
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -477,12 +479,21 @@ impl<'a> Square<'a> {
     ) -> Program {
         let buyers = |stand: usize| traders[stand].buyers.rows();
         let everyone = |stand: usize| traders[stand].everyone(class).rows();
-        let selling = |stand: usize| traders[stand].selling(class).count();
-        let buying = |stand: usize| traders[stand].buying().count();
-        let booking = |stand: usize| traders[stand].booking(class).count();
+        let sellers = |stand: usize| traders[stand].sellers[class].listed.expected;
+        let seekers = |stand: usize| traders[stand].buyers.expected;
+        let both = |stand: usize| traders[stand].everyone(class).expected;
+        let selling =
+            |stand: usize| Rows::shared_by(traders[stand].selling(class).count(), sellers(stand));
+        let buying =
+            |stand: usize| Rows::shared_by(traders[stand].buying().count(), seekers(stand));
+        let booking =
+            |stand: usize| Rows::shared_by(traders[stand].booking(class).count(), both(stand));
+        let seller = |stand: usize| Rows::shared_by(1, sellers(stand));
+        let buyer = |stand: usize| Rows::shared_by(1, seekers(stand));
+        let booker = |stand: usize| Rows::shared_by(1, both(stand));
         let program = Program::over(device, traders.len());
         let program = match route.selling {
-            Breadth::Narrow => program.crew(raise_stalls),
+            Breadth::Narrow => program.crews(raise_stalls, seller),
             Breadth::Wide => program
                 .crews(stock_stalls, selling)
                 .crews(shelve_stalls, selling),
@@ -493,14 +504,14 @@ impl<'a> Square<'a> {
         }
         .called(Call::Seek as usize);
         let program = match route.buying {
-            Breadth::Narrow => program.crew(line_up),
+            Breadth::Narrow => program.crews(line_up, buyer),
             Breadth::Wide => program
                 .crews(muster_buyers, buying)
                 .crew(merge_lines)
                 .crews(seat_buyers, buying),
         };
         let program = match route.selling {
-            Breadth::Narrow => program.crew(offer_stock),
+            Breadth::Narrow => program.crews(offer_stock, seller),
             Breadth::Wide => program
                 .crews(offer_shelves, selling)
                 .crews(total_offers, selling),
@@ -511,7 +522,7 @@ impl<'a> Square<'a> {
             .items(meet, everyone)
             .called(Call::Trade as usize);
         match route.booking {
-            Breadth::Narrow => program.crew(record_trades),
+            Breadth::Narrow => program.crews(record_trades, booker),
             Breadth::Wide => program
                 .crews(count_trades, booking)
                 .crews(book_trades, booking),

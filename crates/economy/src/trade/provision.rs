@@ -8,6 +8,7 @@ use crate::{
     routing::{cartage, railway},
 };
 use anyhow::Result;
+use bad_econ_compute::gpu::ledger::Scope;
 use bad_econ_domain::{Good, Market, PhaseEvidence, StoreNetwork};
 
 pub(crate) fn provision(markets: &mut Markets<'_>, evidence: &mut PhaseEvidence) -> Result<()> {
@@ -27,7 +28,12 @@ fn shop(markets: &mut Markets<'_>) -> Result<()> {
         markets.world.config(),
         &markets.world.scenario.goods_markets(),
     );
-    joint::collect_grain(markets)?;
+    let meter = markets.world.device.meter.clone();
+    meter.within(
+        Scope::Market,
+        || "grain collection".to_string(),
+        || joint::collect_grain(markets),
+    )?;
     fairs
         .iter()
         .try_for_each(|parties| Party::clear_all(parties, markets))?;

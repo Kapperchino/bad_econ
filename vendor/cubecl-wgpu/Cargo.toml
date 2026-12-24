@@ -101,6 +101,9 @@ optional = true
 [dependencies.bad_econ_schedule]
 path = "../../crates/schedule"
 
+[dependencies.bad_econ_timing]
+path = "../../crates/timing"
+
 [dependencies.bytemuck]
 version = "1.16.1"
 

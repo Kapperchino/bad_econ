@@ -6,6 +6,7 @@ pub(crate) mod pipelines;
 pub mod server;
 pub(crate) mod shelf;
 pub(crate) mod stream;
+pub(crate) mod trace;
 
 pub use context::MetalContext;
 pub use pipelines::MetalCompiledKernel;

@@ -23,6 +23,7 @@ mod legislation;
 mod payroll;
 mod population;
 mod pricing;
+mod profiling;
 mod property;
 mod railway;
 mod reference;

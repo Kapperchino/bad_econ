@@ -342,7 +342,8 @@ pub struct Account {
 
 - It traces each system to learn which columns it reads and writes. It merges steps over the same table into one launch when neither reads what the other changes in other rows.
 - `world.run(days)` sends up to 64 days to the GPU at once and checks them together. If one fails, it goes back and replays them to stop at the exact day. Worlds with births, deaths, host code or gates run day by day.
-- `Profile::of(&mut world, 10)` shows how long each system takes. `world.schedule()` has `explain()`, which shows what runs together and why. `world.inventory()` lists the tables with their rows, bytes and columns.
+- `DayProfile::of(&mut world, |world| world.run(1).map(drop))` shows when the GPU was busy or idle and why, and `timeline()` turns it into a timeline for [Perfetto](https://ui.perfetto.dev). `device.within(Scope::Market, || "labor".to_string(), || ..)` labels everything launched inside it.
+- `Profile::of(&mut world, 10)` shows how long each system takes on its own. `world.schedule()` has `explain()`, which shows what runs together and why. `world.inventory()` lists the tables with their rows, bytes and columns.
 
 ## When something goes wrong
 

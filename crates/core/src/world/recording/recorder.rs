@@ -14,6 +14,7 @@ use bad_econ_compute::{
     Device,
     gpu::{
         device::WordRange,
+        ledger::{self, Transfer},
         profiling::{Observed, Observer, Occurrence},
         tensor::same_buffer,
     },
@@ -33,6 +34,15 @@ const CONTENT_PRIME: u64 = 0x0000_0100_0000_01b3;
 pub(crate) enum Scope {
     Phase,
     Stage,
+}
+
+impl Scope {
+    fn label(self) -> ledger::Scope {
+        match self {
+            Self::Phase => ledger::Scope::Phase,
+            Self::Stage => ledger::Scope::Stage,
+        }
+    }
 }
 
 pub(crate) struct Span {
@@ -190,10 +200,11 @@ pub(crate) struct Recorder {
 pub(crate) fn recorded<C: Driver>(
     context: &mut C,
     scope: Scope,
-    name: impl FnOnce() -> String,
+    name: impl Fn() -> String,
     work: impl FnOnce(&mut C) -> Result<()>,
 ) -> Result<()> {
-    match Recorder::on(&context.world().device) {
+    let meter = context.world().device.meter.clone();
+    let work = || match Recorder::on(&context.world().device) {
         None => work(context),
         Some(recorder) => {
             let span = recorder.enter(scope, name(), context.world());
@@ -201,7 +212,8 @@ pub(crate) fn recorded<C: Driver>(
             recorder.leave(span, &outcome);
             outcome
         }
-    }
+    };
+    meter.within(scope.label(), &name, work)
 }
 
 fn contents(world: &World, columns: &BTreeSet<ColumnId>) -> Result<BTreeMap<String, u64>> {
@@ -564,12 +576,14 @@ impl Observer for Recorder {
                 session.note(event, began, took);
                 self.look(&mut session);
             }
-            Occurrence::Read { bytes } => session.note(Event::Read { bytes }, began, took),
-            Occurrence::Write { bytes } => {
+            Occurrence::Transfer(Transfer::Read { bytes }) => {
+                session.note(Event::Read { bytes }, began, took);
+            }
+            Occurrence::Transfer(Transfer::Write { bytes }) => {
                 session.system = "a host write".to_string();
                 session.note(Event::Write { bytes }, began, took);
             }
-            Occurrence::Sync => session.note(Event::Sync, began, took),
+            Occurrence::Transfer(Transfer::Sync) => session.note(Event::Sync, began, took),
         }
     }
 }

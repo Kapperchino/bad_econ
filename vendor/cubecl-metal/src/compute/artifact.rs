@@ -5,6 +5,7 @@ use crate::MetalCompiler;
 use crate::compute::pipelines::MetalCompiledKernel;
 use crate::compute::shelf::{Pipelines, SourceHash};
 use bad_econ_schedule::ConstantBuffers;
+use bad_econ_timing::{Effort, Log};
 use cubecl_common::backtrace::BackTrace;
 use cubecl_core::{ir::DeviceProperties, prelude::*};
 use cubecl_opt::analyses::constant_writes::constant_writes;
@@ -107,15 +108,21 @@ impl ArtifactCompiler for MetalArtifactCompiler {
         log::trace!("Compiling kernel to MSL");
 
         let mut constants = ConstantBuffers::default();
-        let mut lowered = CompiledKernel::lower(kernel, recording, |definition| {
-            constants = constant_writes(&definition.body);
-            CompiledKernel::compile(
-                kernel,
-                definition,
-                &mut MetalCompiler::default(),
-                &self.options,
-            )
-        })?;
+        let mut lowered = Log::compiling(
+            id.kernel.type_name(),
+            || {
+                CompiledKernel::lower(kernel, recording, |definition| {
+                    constants = constant_writes(&definition.body);
+                    CompiledKernel::compile(
+                        kernel,
+                        definition,
+                        &mut MetalCompiler::default(),
+                        &self.options,
+                    )
+                })
+            },
+            |_| Some(Effort::Translating),
+        )?;
 
         if logger.compilation_source_activated() {
             lowered.debug_info = Some(DebugInformation::new("msl", id.kernel.clone()));
@@ -140,7 +147,7 @@ impl ArtifactCompiler for MetalArtifactCompiler {
     /// compilation from MSL is most of what a Metal kernel costs.
     fn finalize(
         &self,
-        _id: &ArtifactId<()>,
+        id: &ArtifactId<()>,
         lowered: Self::Lowered,
     ) -> Result<MetalArtifact, LaunchError> {
         let LoweredKernel {
@@ -155,7 +162,11 @@ impl ArtifactCompiler for MetalArtifactCompiler {
             source: lowered.source,
             constants,
         };
-        let kernel = self.pipelines.compiled(SourceHash::of(&entry), &entry)?;
+        let kernel = Log::compiling(
+            id.kernel.type_name(),
+            || self.pipelines.compiled(SourceHash::of(&entry), &entry),
+            |_| Some(Effort::Building),
+        )?;
         Ok(MetalArtifact::Compiled { entry, kernel })
     }
 }

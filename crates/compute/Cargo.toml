@@ -11,6 +11,7 @@ workspace = true
 testing = []
 
 [dependencies]
+bad_econ_timing.workspace = true
 bad_econ_words.workspace = true
 bad_econ_macros.workspace = true
 anyhow.workspace = true
@@ -19,6 +20,7 @@ burn.workspace = true
 burn-wgpu.workspace = true
 bytemuck.workspace = true
 cubecl.workspace = true
+cubecl-runtime.workspace = true
 cubek.workspace = true
 pollster.workspace = true
 serde.workspace = true

@@ -10,7 +10,6 @@ pub use comparison::{Difference, Divergence, Place};
 pub use entry::{Author, Entry, Event, Witnesses};
 pub use lens::{Lens, Watch};
 pub(crate) use recorder::{Recorder, Scope, recorded};
-pub use timeline::{Timeline, TraceEvent};
 
 use crate::schedule::Driver;
 use anyhow::Result;

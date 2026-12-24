@@ -15,7 +15,7 @@ use crate::{
     system,
     system::{
         AsBufferArg, BoundArgument, Chain, Config, ConfigId, FrameArg, Instance, Members,
-        ProgramHost,
+        ProgramHost, Rows,
     },
 };
 use burn_wgpu::CubeTensor;
@@ -76,7 +76,11 @@ impl TickRows<'_> {
     }
 
     fn summing(&self, partials: &CubeTensor, totals: &CubeTensor) -> Instance {
-        Instance::counting([self.crews(), 1]).with::<ColumnInput>(ColumnInputLaunch {
+        Instance::counting([
+            Rows::shared_by(self.crews(), self.rows),
+            Rows::shared_by(1, self.crews()),
+        ])
+        .with::<ColumnInput>(ColumnInputLaunch {
             rows: self.words.buffer_arg(),
             partials: partials.buffer_arg(),
             totals: totals.buffer_arg(),

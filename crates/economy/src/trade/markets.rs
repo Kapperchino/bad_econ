@@ -13,7 +13,10 @@ use crate::{
     world::World,
 };
 use anyhow::{Context, Result};
-use bad_econ_compute::storage::flags::{COMPLETED_WORD, PROGRESS_WORD};
+use bad_econ_compute::{
+    gpu::ledger::Scope,
+    storage::flags::{COMPLETED_WORD, PROGRESS_WORD},
+};
 use bad_econ_core::stream::StreamStore;
 use bad_econ_domain::{
     Good, Market, Phase, PhaseEvidence,
@@ -78,13 +81,17 @@ impl<'a> Markets<'a> {
     }
 
     pub(crate) fn hire(&self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
-        LABOR_ROUNDS
-            .into_iter()
-            .try_fold(Decisions::new(), |mut standing, round| {
-                standing.extend(self.hiring_round(round, trace)?);
-                evidence.decisions.extend(standing.values());
-                anyhow::Ok(standing)
-            })?;
+        let rounds = || {
+            LABOR_ROUNDS
+                .into_iter()
+                .try_fold(Decisions::new(), |mut standing, round| {
+                    standing.extend(self.hiring_round(round, trace)?);
+                    evidence.decisions.extend(standing.values());
+                    anyhow::Ok(standing)
+                })
+        };
+        let device = &self.world.device;
+        device.within(Scope::Market, || "labor".to_string(), rounds)?;
         Ok(())
     }
 
@@ -94,13 +101,25 @@ impl<'a> Markets<'a> {
             _ => Recruitment::Open,
         };
         let turn = MarketTurn::standard(Market::Labor, Phase::Commitment, MatchingRound(round));
-        labor::hire(self.world, recruitment, self.parameters(turn)?, trace)
+        let parameters = self.parameters(turn)?;
+        self.world.device.within(
+            Scope::Round,
+            || match recruitment {
+                Recruitment::Retained => "hiring round for standing jobs".to_string(),
+                Recruitment::Open => format!("hiring round {round}"),
+            },
+            || labor::hire(self.world, recruitment, parameters, trace),
+        )
     }
 
     pub(crate) fn pay_wages(&self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
         let turn = MarketTurn::standard(Market::Payroll, Phase::WorkPayment, MatchingRound::LAST);
         let rotation = self.parameters(turn)?.settlement_rotation;
-        let decisions = payroll::pay_wages(self.world, rotation, trace)?;
+        let decisions = self.world.device.within(
+            Scope::Market,
+            || "payroll".to_string(),
+            || payroll::pay_wages(self.world, rotation, trace),
+        )?;
         evidence.decisions.extend(decisions.into_values());
         Ok(())
     }

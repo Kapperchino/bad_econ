@@ -42,6 +42,7 @@ Run them with `cargo run --release -- COMMAND`, and add `--help` for every optio
 | `run` | Advance some days without a window and print a report. It can save and restore checkpoints. |
 | `scenario` | Print the full configuration of a scenario as JSON. |
 | `debug` | Record chosen days closely: faults, changes to a cell, timings. |
+| `profile` | Show where a day goes on the GPU and the CPU, and what the GPU waits for. |
 | `compare` | Find the first stage where two recordings differ. |
 | `tables` | List the tables and columns that `debug --watch` can name. |
 | `explain-schedule` | Print the order of a day's steps and the reason for it. |
@@ -57,6 +58,31 @@ cargo run --release -- debug --skip 6 --timeline day.json
 
 The first prints every change to one cell and the system that made it. The second saves a GPU timeline for [Perfetto](https://ui.perfetto.dev).
 
+## Find out why a day is slow
+
+```sh
+cargo run --release -- profile --people 1000000 --skip 6 --timeline day.json
+```
+
+This runs six days, profiles the seventh and prints:
+
+- how long the GPU was busy and idle, and what the CPU was doing while the GPU sat idle,
+- the longest idle stretches, each with its phase, market and round,
+- GPU, idle and CPU time for each phase, market and round, and for each system,
+- crowded launches: 65,536 rows or more for each thread group, on fewer groups than the GPU has cores,
+- shaders compiled during the day, which slow only the first day that needs them.
+
+Open `day.json` in [Perfetto](https://ui.perfetto.dev) to see the same day as one timeline, with the CPU above the GPU. Click a launch to see its rows and thread groups.
+
+It covers Metal and Vulkan. The Vulkan side has only been tested through `wgpu` on a Mac so far. Keep in mind:
+
+- A profiled day is slower, by about a tenth for a million people on an Apple M5 Pro. The results stay the same.
+- Launches that ran side by side share their time. `alone ms` counts only the time a system had the GPU to itself.
+- Rows are what the launch expected to handle. The real number can be lower.
+- On Vulkan, copies between launches are not timed and count as idle.
+
+`debug --timeline` and `benchmark --meter durations` time each launch by itself. They give each system's own cost, but not the gaps.
+
 ## Crates
 
 Each crate has a README with the rules it owns. A crate depends only on crates listed above it.
@@ -66,6 +92,7 @@ Each crate has a README with the rules it owns. A crate depends only on crates l
 | [`words`](crates/words/README.md) | Number layouts and coded enums shared by the engine and the economy. |
 | [`macros`](crates/macros/README.md) | The engine's macros, such as `#[table]` and `#[system]`. |
 | [`schedule`](crates/schedule/README.md) | Finds GPU launches that can run side by side, for the patched CubeCL in `vendor/`. |
+| [`timing`](crates/timing/README.md) | Notes when GPU work ran, for the profiler and the patched CubeCL in `vendor/`. |
 | [`compute`](crates/compute/README.md) | The GPU device, kernel launching and parallel building blocks. |
 | [`core`](crates/core/README.md) | The simulation engine, and the guide to writing your own simulation. |
 | [`domain`](crates/domain/README.md) | Scenarios, goods, recipes, statutes, checkpoints. Plain Rust with no GPU code. |

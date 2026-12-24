@@ -1,4 +1,5 @@
 use bad_econ_schedule::{ConstantBuffers, Touch};
+use bad_econ_timing::Tag;
 use cubecl_core::server::{DeviceCaptures, ServerStorage};
 use cubecl_opt::analyses::constant_writes::touch;
 use cubecl_server::kernel::BufferIOAttr;
@@ -993,6 +994,7 @@ impl<C: WgpuCompiler> DeferredRunner for WgpuComputeServer<C> {
                 .map_err(ServerError::Io)?;
 
             let task = ScheduleTask::Execute {
+                tag: Tag::current(),
                 pipeline: compiled.pipeline,
                 count,
                 resources,

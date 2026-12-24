@@ -18,6 +18,7 @@
 
 use crate::WgpuResource;
 use crate::schedule::Addresses;
+use bad_econ_timing::Tag;
 use cubecl_core::server::BufferBinding;
 use cubecl_server::memory_management::{PageGuard, SharedMemoryBindings};
 use std::sync::Arc;
@@ -53,6 +54,8 @@ pub struct WgpuGraph {
 /// One recorded dispatch, resolved down to what `wgpu` needs at encode time.
 #[derive(Debug)]
 pub(crate) struct ReplayTask {
+    /// What the timing log files the launch under.
+    pub(crate) tag: Tag,
     pub(crate) pipeline: Arc<ComputePipeline>,
     /// Built once at record time; bind groups are reusable and the buffers
     /// they reference are pinned by the graph. `None` when the kernel binds

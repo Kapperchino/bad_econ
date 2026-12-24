@@ -1,9 +1,10 @@
 use super::graph::{ReplayDispatch, ReplayTask};
+use super::trace::Trace;
 use crate::WgpuResource;
 use bad_econ_schedule::{Level, Levels, Touch};
 use core::iter;
 use std::collections::HashSet;
-use wgpu::{BufferTransition, BufferUses, ComputePass};
+use wgpu::{BufferTransition, BufferUses, CommandEncoder, ComputePass, ComputePassDescriptor};
 
 #[derive(Debug)]
 struct PendingTask {
@@ -28,11 +29,31 @@ impl PendingTasks {
     }
 
     pub(crate) fn encode(&mut self, pass: &mut ComputePass<'_>) {
+        self.encode_levels(|level| encode_level(pass, level));
+    }
+
+    /// Encodes each level in a pass of its own, since only a whole pass can be
+    /// timed.
+    pub(crate) fn encode_traced(&mut self, encoder: &mut CommandEncoder, trace: &mut Trace) {
+        self.encode_levels(|level| {
+            let launches = level.iter().map(|PendingTask { task, .. }| (task.tag, &task.dispatch));
+            let timestamp_writes = trace.pass(encoder, launches);
+            let mut pass = encoder
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: None,
+                    timestamp_writes,
+                })
+                .forget_lifetime();
+            encode_level(&mut pass, level);
+        });
+    }
+
+    fn encode_levels(&mut self, encode: impl FnMut(&[PendingTask])) {
         self.levels.clear();
         self.tasks.sort_by_key(|pending| pending.level);
         self.tasks
             .chunk_by(|pending, next| pending.level == next.level)
-            .for_each(|level| encode_level(pass, level));
+            .for_each(encode);
         self.tasks.clear();
     }
 }

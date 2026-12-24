@@ -1,4 +1,5 @@
 use crate::prelude::*;
+use crate::world::DayProfile;
 use crate::{
     fault::{ArithmeticUnderflow, Fault, FaultId},
     index::{Partition, SortedBy},
@@ -6,6 +7,7 @@ use crate::{
     table::ColumnMarker,
 };
 use anyhow::Result;
+use bad_econ_compute::{Device, gpu::ledger::Scope};
 
 fn scattered(row: usize, salt: u32) -> f32 {
     let mixed = (row as u32 ^ salt)
@@ -974,4 +976,61 @@ fn neighbours_stay_one_step_behind_whatever_else_writes_them_on_gpu() -> Result<
         }
     }
     Ok(())
+}
+
+fn flock(device: Device) -> Result<World> {
+    let mut builder = WorldBuilder::default();
+    builder
+        .parameters(Sight { reach: 2.0 })
+        .populate::<Boid>(BOIDS, |boids, row| boids.set_position(row, perch(row)))
+        .step(look_around);
+    let mut world = builder.build(device, 1)?;
+    world.open()?;
+    Ok(world)
+}
+
+fn profiled(device: Device) -> Result<()> {
+    const DAYS: u32 = 3;
+    let mut plain = flock(device.clone())?;
+    let mut watched = flock(device)?;
+    plain.run(DAYS)?;
+    let profile = DayProfile::of(&mut watched, |world| world.run(DAYS).map(|_| ()))?;
+    println!("{}\n{profile}", watched.device.name);
+    let crowds = |world: &World| {
+        world
+            .read::<Boid>()
+            .map(|boids| (0..BOIDS).map(|row| boids.crowd(row)).collect::<Vec<_>>())
+    };
+    assert_eq!(crowds(&plain)?, crowds(&watched)?);
+    assert_eq!(profile.trace.traced.lost, 0);
+    assert!(profile.trace.clock.doubt() < 1_000_000);
+    let looks = profile
+        .launched
+        .iter()
+        .filter(|launch| launch.system.contains("look_around"))
+        .collect::<Vec<_>>();
+    assert_eq!(looks.len(), DAYS as usize);
+    assert!(looks.iter().all(|launch| launch.rows == Some(BOIDS)));
+    let days = looks
+        .iter()
+        .filter_map(|launch| launch.place.named(Scope::Day));
+    assert_eq!(days.collect::<Vec<_>>(), ["day 1", "day 2", "day 3"]);
+    assert!(profile.launched.iter().all(|launch| {
+        launch.ran.nanoseconds() > 0 && launch.groups.is_some_and(|groups| groups > 0)
+    }));
+    assert_eq!(
+        profile.busy.nanoseconds() + profile.idle(),
+        profile.whole.nanoseconds()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_profile_covers_every_launch_and_changes_nothing_on_gpu() -> Result<()> {
+    profiled(Device::shared()?)
+}
+
+#[test]
+fn a_profile_through_wgpu_covers_every_launch_too_on_gpu() -> Result<()> {
+    profiled(Device::portable(64)?)
 }

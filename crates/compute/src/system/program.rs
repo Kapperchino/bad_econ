@@ -6,7 +6,7 @@ use super::{
 use crate::{
     Device,
     capabilities::{SIMDGROUP_WIDTH, SharedMemory},
-    gpu::device::MAX_WORKGROUP_SIZE,
+    gpu::{device::MAX_WORKGROUP_SIZE, profiling::Workload},
     parallel::{
         crew::hand_over,
         search::{SortedProbe, SortedProbeExpand, partition_point},
@@ -423,16 +423,31 @@ impl Linked {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rows {
-    pub most: usize,
-    pub likely: usize,
+    most: usize,
+    likely: usize,
+    shared: Option<usize>,
+}
+
+impl Rows {
+    pub fn expecting(likely: usize, most: usize) -> Self {
+        Self {
+            most,
+            likely,
+            shared: None,
+        }
+    }
+
+    pub fn shared_by(crews: usize, rows: usize) -> Self {
+        Self {
+            shared: Some(rows),
+            ..Self::from(crews)
+        }
+    }
 }
 
 impl From<usize> for Rows {
     fn from(count: usize) -> Self {
-        Self {
-            most: count,
-            likely: count,
-        }
+        Self::expecting(count, count)
     }
 }
 
@@ -454,12 +469,20 @@ impl Link {
     }
 
     fn light(&self, part: usize, lanes: u32) -> bool {
-        let Rows { most, likely } = self.counts[part];
+        let Rows { most, likely, .. } = self.counts[part];
         match self.linked.work {
             Work::Items => likely <= FUSED_THREADS,
             Work::Teams => likely * lanes as usize <= FUSED_THREADS,
             Work::Crews => most <= 1,
         }
+    }
+
+    fn rows(&self) -> Option<usize> {
+        let rows = |count: &Rows| match self.linked.work {
+            Work::Items | Work::Teams => Some(count.likely),
+            Work::Crews => count.shared,
+        };
+        self.counts.iter().map(rows).sum()
     }
 }
 
@@ -529,12 +552,12 @@ impl<'a> ProgramBuilder<'a> {
         self.link(system, Work::Teams, count)
     }
 
-    pub fn crews<S: System>(self, system: S, count: impl Fn(usize) -> usize) -> Self {
+    pub fn crews<S: System, E: Into<Rows>>(self, system: S, count: impl Fn(usize) -> E) -> Self {
         self.link(system, Work::Crews, count)
     }
 
     pub fn crew<S: System>(self, system: S) -> Self {
-        self.crews(system, |_| 1)
+        self.crews(system, |_| 1usize)
     }
 
     fn fusing(&self, at: usize) -> Fusing {
@@ -632,7 +655,14 @@ impl<'a> ProgramBuilder<'a> {
                 _ => Summons::Planned,
             },
             width,
-            groups,
+            workload: Workload {
+                groups,
+                rows: segment
+                    .links
+                    .iter()
+                    .filter_map(|&link| self.links[link].rows())
+                    .max(),
+            },
             past_groups,
         }
     }
@@ -665,7 +695,7 @@ impl<'a> ProgramBuilder<'a> {
             .segments()
             .iter()
             .map(|segment| self.launch(segment, &mut table))
-            .filter(|launch| launch.groups > 0)
+            .filter(|launch| launch.workload.groups > 0)
             .collect();
         Planned { launches, table }
     }
@@ -713,7 +743,7 @@ pub(super) struct Launch {
     pub pace: Pace,
     summons: Summons,
     pub width: u32,
-    pub groups: usize,
+    pub workload: Workload,
     pub past_groups: u32,
 }
 
@@ -845,7 +875,7 @@ impl Program {
                 )
             }
             _ => (
-                group_count(device, launch.groups, launch.width),
+                group_count(device, launch.workload.groups, launch.width),
                 self.roster(launch),
             ),
         }
@@ -870,7 +900,7 @@ impl Program {
                 Stage::holding(launch.systems.iter().cloned(), bound.chain(standing))
                     .launch_program(
                         host.device(),
-                        launch.groups,
+                        launch.workload,
                         count,
                         roster,
                         launch.width,

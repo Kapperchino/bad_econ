@@ -31,10 +31,7 @@ impl Listed {
     }
 
     pub fn rows(self) -> Rows {
-        Rows {
-            most: self.room,
-            likely: self.expected.min(self.room),
-        }
+        Rows::expecting(self.expected.min(self.room), self.room)
     }
 
     pub fn holds(self, count: usize) -> bool {

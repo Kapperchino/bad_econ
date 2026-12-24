@@ -4,6 +4,7 @@ use super::{
     pending::PendingTasks,
     poll::WgpuPoll,
     timings::{QueryProfiler, TimestampQuerySetBudget, TimestampSampling},
+    trace::{Sheets, Trace},
 };
 use crate::compute::device_poison::PoisonWatch;
 use crate::compute::relocation_copier::WgpuRelocationCopier;
@@ -13,6 +14,7 @@ use crate::{
     staging::MappingStaging,
 };
 use bad_econ_schedule::Touch;
+use bad_econ_timing::{Moment, Tag};
 use core::iter;
 use core::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(renderdoc)]
@@ -93,6 +95,9 @@ pub struct WgpuStream {
     compute_pass: Option<wgpu::ComputePass<'static>>,
     pending: PendingTasks,
     timings: Timings,
+    /// The record of the submission being filled, `None` unless the timing log listens.
+    trace: Option<Trace>,
+    sheets: Arc<Sheets>,
     tasks_count: usize,
     tasks_max: usize,
     queue: wgpu::Queue,
@@ -196,6 +201,11 @@ impl WgpuStream {
         poison: PoisonWatch,
         pending_write_count: Arc<AtomicUsize>,
     ) -> Self {
+        let sheets = Arc::new(Sheets::new(
+            device.clone(),
+            queue.clone(),
+            timing_budget.clone(),
+        ));
         let timings = match timing_method {
             TimingMethod::Device => Timings::Unclaimed {
                 budget: timing_budget,
@@ -231,6 +241,8 @@ impl WgpuStream {
             compute_pass: None,
             pending: PendingTasks::default(),
             timings,
+            trace: None,
+            sheets,
             encoder: {
                 device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("CubeCL Tasks Encoder"),
@@ -364,6 +376,7 @@ impl WgpuStream {
                 }
             }
             ScheduleTask::Execute {
+                tag,
                 pipeline,
                 count,
                 mut resources,
@@ -374,7 +387,14 @@ impl WgpuStream {
                     // lifetime, not to the next submission.
                     self.recording.shared.append(&mut shared_inputs);
                     let (resources, custom_handles, addresses) = resources.into_resources(self);
-                    self.record_pipeline(pipeline, &resources, &custom_handles, addresses, &count);
+                    self.record_pipeline(
+                        tag,
+                        pipeline,
+                        &resources,
+                        &custom_handles,
+                        addresses,
+                        &count,
+                    );
                     return;
                 }
                 // Drain into the stream's pending pins; the handle returns its buffer to the
@@ -383,6 +403,7 @@ impl WgpuStream {
                 let touches = core::mem::take(&mut resources.touches);
                 let (resources, transitions, addresses) = resources.into_resources(self);
                 self.register_pipeline(
+                    tag,
                     pipeline,
                     &resources,
                     transitions,
@@ -931,7 +952,12 @@ impl WgpuStream {
         };
 
         // This will _first_ fire off all pending write_buffer work.
+        let committed = Moment::now();
         let index = self.queue.submit([tasks_encoder.finish()]);
+
+        if let Some(trace) = self.trace.take() {
+            trace.submitted(committed, self.poll.start_polling());
+        }
 
         // Release cross-stream input pins.
         if !self.shared_bindings.is_empty() {
@@ -983,7 +1009,14 @@ impl WgpuStream {
     }
 
     fn encode_pending(&mut self) {
-        if !self.pending.is_empty() {
+        if self.pending.is_empty() {
+            return;
+        }
+        self.trace = self.trace.take().or_else(|| Trace::open(&self.sheets));
+        if let Some(trace) = &mut self.trace {
+            self.compute_pass = None;
+            self.pending.encode_traced(&mut self.encoder, trace);
+        } else {
             let pass = Self::current_pass(
                 &mut self.compute_pass,
                 &mut self.timings,
@@ -1028,6 +1061,7 @@ impl WgpuStream {
     /// resolved — so replaying is nothing but re-encoding prebuilt state.
     fn record_pipeline(
         &mut self,
+        tag: Tag,
         pipeline: Arc<ComputePipeline>,
         resources: &[WgpuResource],
         custom_resources: &[WgpuResource],
@@ -1062,6 +1096,7 @@ impl WgpuStream {
         };
 
         self.recording.tasks.push(ReplayTask {
+            tag,
             pipeline,
             bind_group,
             immediates,
@@ -1130,8 +1165,10 @@ impl WgpuStream {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn register_pipeline(
         &mut self,
+        tag: Tag,
         pipeline: Arc<ComputePipeline>,
         resources: &[WgpuResource],
         transitions: Vec<WgpuResource>,
@@ -1157,6 +1194,7 @@ impl WgpuStream {
         };
         self.pending.push(
             ReplayTask {
+                tag,
                 pipeline,
                 bind_group,
                 immediates,

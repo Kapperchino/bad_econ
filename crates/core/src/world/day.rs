@@ -4,6 +4,7 @@ use crate::{
     schedule::{CompiledSchedule, Pace},
 };
 use anyhow::{Context, Result, anyhow};
+use bad_econ_compute::gpu::ledger;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +21,11 @@ pub struct DayReport {
 }
 
 const LONGEST_STRIDE: u32 = 64;
+
+enum Attempt {
+    Finished,
+    Outgrown,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Balance {
@@ -160,6 +166,16 @@ impl World {
     }
 
     pub fn advance(&mut self) -> Result<&DayReport> {
+        let meter = self.device.meter.clone();
+        let day = self.moment.day + 1;
+        let attempt = || self.attempt_day();
+        match meter.within(ledger::Scope::Day, || format!("day {day}"), attempt)? {
+            Attempt::Finished => Ok(&self.report),
+            Attempt::Outgrown => self.advance(),
+        }
+    }
+
+    fn attempt_day(&mut self) -> Result<Attempt> {
         let schedule = self
             .schedule
             .take()
@@ -186,10 +202,10 @@ impl World {
                 self.report = report;
                 self.moment.day += 1;
                 self.save()?;
-                Ok(&self.report)
+                Ok(Attempt::Finished)
             }
             Err(error) => match self.rewind()? {
-                Rewound::Roomier => self.advance(),
+                Rewound::Roomier => Ok(Attempt::Outgrown),
                 Rewound::Alike => Err(error),
             },
         }
@@ -211,10 +227,19 @@ impl World {
     }
 
     fn unchecked_days(&mut self, schedule: &CompiledSchedule, days: u32) -> Result<DayReport> {
+        let meter = self.device.meter.clone();
         let tallies = (0..days)
             .map(|_| {
-                self.reset();
-                schedule.run(self)?;
+                let day = self.moment.day + 1;
+                let ran = meter.within(
+                    ledger::Scope::Day,
+                    || format!("day {day}"),
+                    || {
+                        self.reset();
+                        schedule.run(self)
+                    },
+                );
+                ran?;
                 let tally = self.tally(self.policies.tallied());
                 self.moment.day += 1;
                 Ok(tally)

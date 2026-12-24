@@ -49,6 +49,8 @@ enum Command {
     ExplainSchedule(ScenarioArgs),
     #[command(about = "Record chosen days closely and report faults, changes and timings")]
     Debug(DebugArgs),
+    #[command(about = "Show where a day goes on the GPU and the CPU, and what the GPU waits for")]
+    Profile(ProfileArgs),
     #[command(about = "Find the first stage where two recordings made with --contents differ")]
     Compare(CompareArgs),
     #[command(about = "List the tables and columns that --watch can name")]
@@ -169,6 +171,26 @@ struct DebugArgs {
     timeline: Option<PathBuf>,
     #[arg(long, help = "Save the whole recording as JSON")]
     recording: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct ProfileArgs {
+    #[arg(long, conflicts_with = "scenario")]
+    restore: Option<PathBuf>,
+    #[command(flatten)]
+    scenario: ScenarioArgs,
+    #[arg(
+        long,
+        default_value_t = 2,
+        help = "Days to run first, so that shaders are built and buffers have settled"
+    )]
+    skip: u32,
+    #[arg(long, default_value_t = NonZeroU32::MIN, help = "Days to profile")]
+    days: NonZeroU32,
+    #[arg(long, default_value_t = 64)]
+    workgroup: u32,
+    #[arg(long, help = "Save the days as a timeline for ui.perfetto.dev")]
+    timeline: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -403,6 +425,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Debug(args) => args.debug(),
+        Command::Profile(args) => args.profile(),
         Command::Compare(args) => args.compare(),
         Command::Tables(args) => {
             let simulation = Simulation::new(args.scenario()?, Device::headless(64)?)?;
@@ -534,6 +557,17 @@ impl DebugArgs {
         print!("{recording}");
         save_json(self.timeline.as_deref(), &recording.timeline())?;
         save_json(self.recording.as_deref(), &recording)
+    }
+}
+
+impl ProfileArgs {
+    fn profile(self) -> Result<()> {
+        let start = Start::of(self.restore.as_deref(), &self.scenario)?;
+        let mut simulation = start.simulation(Device::headless(self.workgroup)?)?;
+        (0..self.skip).try_for_each(|_| simulation.advance())?;
+        let profile = simulation.profile(self.days.get())?;
+        print!("{profile}");
+        save_json(self.timeline.as_deref(), &profile.timeline())
     }
 }
 

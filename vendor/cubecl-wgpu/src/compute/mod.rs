@@ -14,6 +14,7 @@ pub(super) mod schedule;
 mod server;
 pub(super) mod stream;
 pub(super) mod timings;
+mod trace;
 
 pub use server::*;
 pub use storage::*;

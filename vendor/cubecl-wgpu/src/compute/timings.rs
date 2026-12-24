@@ -75,7 +75,7 @@ impl TimestampQuerySetBudget {
     }
 
     /// Return `n` previously-acquired slots to the budget.
-    fn release(&self, n: u32) {
+    pub(crate) fn release(&self, n: u32) {
         if n > 0 {
             self.live.fetch_sub(n, Ordering::Relaxed);
         }

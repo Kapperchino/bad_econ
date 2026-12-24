@@ -11,7 +11,7 @@ use crate::{
     Device,
     storage::{strip::Strip, tiles::Words},
     system,
-    system::{AsBufferArg, Chain, Config, Instance, Members},
+    system::{AsBufferArg, Chain, Config, Instance, Members, Rows},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -153,22 +153,25 @@ impl ScatterGroups {
     fn summing(&self, device: &Device, sums: &CubeTensor) -> Instance {
         let tiles = Self::tiles(self.items);
         let buckets = Self::buckets(self.keys);
-        Instance::counting([tiles, buckets])
-            .with::<ScatterInput>(ScatterInputLaunch {
-                words: self.buffer.buffer_arg(),
-                items: self.items as u32,
-                tiles: tiles as u32,
-                buckets: buckets as u32,
-                mode: ScanMode::new(device),
-            })
-            .with::<CombineInput>(CombineInputLaunch {
-                words: self.buffer.buffer_arg(),
-                sums: sums.buffer_arg(),
-                items: self.items as u32,
-                tiles: tiles as u32,
-                keys: self.keys as u32,
-                mode: ScanMode::new(device),
-            })
+        Instance::counting([
+            Rows::shared_by(tiles, self.items),
+            Rows::shared_by(buckets, self.items),
+        ])
+        .with::<ScatterInput>(ScatterInputLaunch {
+            words: self.buffer.buffer_arg(),
+            items: self.items as u32,
+            tiles: tiles as u32,
+            buckets: buckets as u32,
+            mode: ScanMode::new(device),
+        })
+        .with::<CombineInput>(CombineInputLaunch {
+            words: self.buffer.buffer_arg(),
+            sums: sums.buffer_arg(),
+            items: self.items as u32,
+            tiles: tiles as u32,
+            keys: self.keys as u32,
+            mode: ScanMode::new(device),
+        })
     }
 }
 

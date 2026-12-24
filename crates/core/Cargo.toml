@@ -12,6 +12,7 @@ testing = ["bad_econ_compute/testing"]
 
 [dependencies]
 bad_econ_compute.workspace = true
+bad_econ_timing.workspace = true
 bad_econ_words.workspace = true
 bad_econ_macros.workspace = true
 anyhow.workspace = true

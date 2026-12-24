@@ -16,6 +16,7 @@ use crate::{
     transport::NetworkActivity,
 };
 use anyhow::Result;
+use bad_econ_compute::gpu::ledger::Scope;
 use bad_econ_core::{
     operator::{Room, Unspent},
     play::Play,
@@ -24,6 +25,7 @@ use bad_econ_core::{
 use bad_econ_domain::{Good, Market, enterprise::CommercialNetworks};
 
 const FREEZING: u32 = 2;
+const NAMED_MARKETS: usize = 3;
 
 fn precedence(visit: Provisioning, market: Market) -> u32 {
     match (visit, market) {
@@ -169,30 +171,73 @@ impl Party {
             .collect()
     }
 
+    fn name(&self) -> String {
+        let goods = self.markets.iter().take(NAMED_MARKETS);
+        let goods = goods.map(|market| match market {
+            Market::Labor => "labor".to_string(),
+            Market::Payroll => "payroll".to_string(),
+            Market::Household => "food".to_string(),
+            Market::Input(good) | Market::Consumer(good) => format!("{good:?}").to_lowercase(),
+        });
+        let goods = goods.collect::<Vec<_>>().join(", ");
+        let others = match self.markets.len().saturating_sub(NAMED_MARKETS) {
+            0 => String::new(),
+            others => format!(" and {others} more"),
+        };
+        let purpose = match (self.side, self.visit) {
+            (Buyers::Shoppers, Provisioning::Minimum) => "necessities",
+            (Buyers::Shoppers, _) => "shopping",
+            (Buyers::Firms, _) => "firms",
+        };
+        format!("{purpose}: {goods}{others}")
+    }
+
     pub(super) fn clear_all(parties: &[Self], markets: &mut Markets<'_>) -> Result<()> {
-        let opened = parties
-            .iter()
-            .map(|party| party.open(markets))
-            .collect::<Result<Vec<_>>>()?;
-        let shoppings = opened.iter().map(|stalls| &stalls.purses);
-        let customers = Shopping::customers(&markets.world.device, &shoppings.collect::<Vec<_>>())?;
-        let stalls = parties
-            .iter()
-            .zip(opened)
-            .zip(customers)
-            .map(|((party, stalls), customers)| stalls.fund(markets, customers, party.budgeting()))
-            .collect::<Vec<_>>();
-        let assignments = assign(markets, &stalls)?;
+        let meter = markets.world.device.meter.clone();
+        let names = || parties.iter().map(Self::name).collect::<Vec<_>>();
+        meter.within(
+            Scope::Market,
+            || names().join(" + "),
+            || Self::clear_together(parties, markets),
+        )
+    }
+
+    fn clear_together(parties: &[Self], markets: &mut Markets<'_>) -> Result<()> {
+        let meter = markets.world.device.meter.clone();
+        let step = |name: &'static str| move || name.to_string();
+        let opened = meter.within(Scope::Step, step("open the stalls"), || {
+            parties
+                .iter()
+                .map(|party| party.open(markets))
+                .collect::<Result<Vec<_>>>()
+        })?;
+        let stalls = meter.within(Scope::Step, step("fill the purses"), || {
+            let shoppings = opened.iter().map(|stalls| &stalls.purses);
+            let shoppings = shoppings.collect::<Vec<_>>();
+            let customers = Shopping::customers(&markets.world.device, &shoppings)?;
+            let stalls = parties.iter().zip(opened).zip(customers);
+            let funded = stalls.map(|((party, stalls), customers)| {
+                stalls.fund(markets, customers, party.budgeting())
+            });
+            anyhow::Ok(funded.collect::<Vec<_>>())
+        })?;
+        let assignments = meter.within(Scope::Step, step("match buyers and sellers"), || {
+            assign(markets, &stalls)
+        })?;
         let assigned = || parties.iter().zip(&stalls).zip(&assignments);
-        let sales = assigned()
-            .map(|((party, stalls), assignments)| party.settle(markets, stalls, assignments))
-            .collect::<Result<Vec<_>>>()?;
-        assigned()
-            .zip(&sales)
-            .try_for_each(|(((party, stalls), assignments), sales)| {
-                party.report_unmet(markets, stalls, assignments, sales);
-                party.restock_dealers(markets, stalls)
-            })
+        let sales = meter.within(Scope::Step, step("settle the trades"), || {
+            assigned()
+                .map(|((party, stalls), assignments)| party.settle(markets, stalls, assignments))
+                .collect::<Result<Vec<_>>>()
+        })?;
+        meter.within(Scope::Step, step("report and restock"), || {
+            assigned()
+                .zip(&sales)
+                .try_for_each(|(((party, stalls), assignments), sales)| {
+                    party.report_unmet(markets, stalls, assignments, sales);
+                    party.restock_dealers(markets, stalls)
+                })
+        })
     }
 
     fn budgeting(&self) -> Budgeting {

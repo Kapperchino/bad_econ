@@ -7,7 +7,7 @@ use super::{
     },
     tiling::{Attendance, Invited, Partitioning, Route, Stay},
 };
-use crate::Device;
+use crate::{Device, gpu::profiling::Workload};
 use cubecl::{
     ir::{
         AddressSpace, AddressType,
@@ -66,7 +66,7 @@ impl Stage {
     pub(super) fn launch_instances(
         self,
         device: &Device,
-        groups: usize,
+        workload: Workload,
         seating: Seating,
         pace: Pace,
     ) -> Fit {
@@ -95,8 +95,8 @@ impl Stage {
                     plan,
                     pace,
                 );
-                let count = group_count(device, groups, width);
-                device.meter.measure(device, notice, groups, || {
+                let count = group_count(device, workload.groups, width);
+                device.meter.measure(device, notice, workload, || {
                     launcher.launch(count, kernel, client);
                 });
                 Fit::Launched
@@ -111,14 +111,14 @@ impl Stage {
     pub(super) fn launch_program(
         self,
         device: &Device,
-        groups: usize,
+        workload: Workload,
         count: CubeCount,
         roster: RosterLaunch,
         width: u32,
         pace: Pace,
     ) {
         let notice = device.meter.notice(|| label(&self.systems));
-        device.meter.measure(device, notice, groups, || {
+        device.meter.measure(device, notice, workload, || {
             walk_program::launch(
                 &device.client,
                 count,
@@ -133,7 +133,7 @@ impl Stage {
 
     pub fn launch(self, device: &Device, tiling: Tiling) {
         let tiling = tiling.fitted(device, Lanes::Single);
-        let groups = tiling.groups();
+        let workload = tiling.workload();
         let route = tiling.route();
         let launcher = tiling.launcher(device, &route);
         let notice = device.meter.notice(|| label(&self.systems));
@@ -152,7 +152,7 @@ impl Stage {
                 stay,
             )
         };
-        device.meter.measure(device, notice, groups, launch);
+        device.meter.measure(device, notice, workload, launch);
     }
 }
 

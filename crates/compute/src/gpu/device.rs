@@ -1,8 +1,9 @@
 use super::{
     capabilities::{Backend, Capabilities},
     clear::{ClearScope, fill_words},
+    ledger::{Scope, Transfer},
     memory::MemoryBudget,
-    profiling::{LaunchMeter, Occurrence},
+    profiling::LaunchMeter,
     shelf::{SHELVED_BYTES, Shelf, Sweep},
     sightings::Sightings,
 };
@@ -25,6 +26,7 @@ use std::{
 
 pub const MAX_WORKGROUP_SIZE: u32 = 256;
 const WORKGROUP_SIZES: [u32; 4] = [32, 64, 128, MAX_WORKGROUP_SIZE];
+const USUAL_CORES: u32 = 16;
 const DEDICATED_UPLOAD_BYTES: usize = 1024 * 1024;
 const STATE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READBACK_WORDS: usize = 4 * 1024 * 1024;
@@ -35,11 +37,17 @@ type PendingBytes = std::result::Result<Vec<burn::tensor::Bytes>, cubecl::server
 
 pub struct PendingWord {
     bytes: Pin<Box<dyn Future<Output = PendingBytes> + Send>>,
+    meter: LaunchMeter,
 }
 
 impl PendingWord {
     pub fn wait(self) -> Result<u32> {
-        let buffers = pollster::block_on(self.bytes)?;
+        let transfer = |_: &PendingBytes| Transfer::Read {
+            bytes: WORD_BYTES as u64,
+        };
+        let buffers = self
+            .meter
+            .transfer(transfer, || pollster::block_on(self.bytes))?;
         buffers
             .first()
             .and_then(|bytes| bytes.first_chunk::<WORD_BYTES>())
@@ -244,6 +252,11 @@ impl Device {
 
     #[cfg(not(target_os = "macos"))]
     pub fn headless(workgroup: u32) -> Result<Self> {
+        Self::portable(workgroup)
+    }
+
+    #[cfg(any(test, feature = "testing", not(target_os = "macos")))]
+    pub fn portable(workgroup: u32) -> Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN | wgpu::Backends::METAL,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -439,7 +452,7 @@ impl Device {
             false => self.meter.transfer(
                 |read: &PendingBytes| {
                     let read = read.iter().flatten();
-                    Occurrence::Read {
+                    Transfer::Read {
                         bytes: read.map(|bytes| bytes.len() as u64).sum(),
                     }
                 },
@@ -499,7 +512,7 @@ impl Device {
             };
             let handle = range(start + base, span).handle()?;
             let bytes = self.meter.transfer(
-                |_| Occurrence::Read {
+                |_| Transfer::Read {
                     bytes: (span * WORD_BYTES) as u64,
                 },
                 || self.client.read_one(handle),
@@ -539,6 +552,7 @@ impl Device {
         self.readbacks.carry(WORD_BYTES as u64);
         PendingWord {
             bytes: Box::pin(self.client.read_async(vec![handle])),
+            meter: self.meter.clone(),
         }
     }
 
@@ -554,7 +568,7 @@ impl Device {
         );
         let handle = tensor.handle.clone();
         self.meter.transfer(
-            |()| Occurrence::Write {
+            |()| Transfer::Write {
                 bytes: ((end - start) * WORD_BYTES) as u64,
             },
             || {
@@ -565,13 +579,31 @@ impl Device {
             },
         );
     }
+
+    pub fn within<T>(
+        &self,
+        scope: Scope,
+        name: impl FnOnce() -> String,
+        work: impl FnOnce() -> T,
+    ) -> T {
+        self.meter.within(scope, name, work)
+    }
+
+    pub fn cores(&self) -> usize {
+        self.client
+            .properties()
+            .hardware
+            .num_streaming_multiprocessors
+            .unwrap_or(USUAL_CORES) as usize
+    }
+
     pub fn flush(&self) -> Result<()> {
         self.client.flush().map_err(Into::into)
     }
     pub fn sync(&self) -> Result<()> {
         self.meter
             .transfer(
-                |_| Occurrence::Sync,
+                |_| Transfer::Sync,
                 || pollster::block_on(self.client.sync()),
             )
             .map_err(Into::into)

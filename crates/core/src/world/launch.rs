@@ -156,7 +156,7 @@ impl Crew {
             Lanes::Single => items,
             _ => items.max(1) * self.width as usize,
         };
-        Tiling::whole(threads, self.width)
+        Tiling::whole(threads, self.width).sharing(items)
     }
 }
 

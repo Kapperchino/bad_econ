@@ -1,3 +1,4 @@
+use super::ledger::{Doing, Ledger, Scope, Transfer};
 use crate::Device;
 use anyhow::Result;
 use cubecl::{
@@ -66,13 +67,13 @@ pub enum Occurrence {
         groups: usize,
         elapsed: Option<Duration>,
     },
-    Read {
-        bytes: u64,
-    },
-    Write {
-        bytes: u64,
-    },
-    Sync,
+    Transfer(Transfer),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Workload {
+    pub groups: usize,
+    pub rows: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +92,17 @@ struct Metered {
     metering: Metering,
     costs: BTreeMap<String, LaunchCost>,
     observer: Option<Arc<dyn Observer>>,
+    ledger: Option<Arc<Ledger>>,
+}
+
+impl Metered {
+    fn attention(&self) -> Attention {
+        let watchers = self.observer.iter().len() + self.ledger.iter().len();
+        match (self.metering, watchers) {
+            (Metering::Off, 0) => Attention::Idle,
+            _ => Attention::Attentive,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -109,6 +121,7 @@ pub(crate) struct Notice {
     system: String,
     metering: Metering,
     observer: Option<Arc<dyn Observer>>,
+    ledger: Option<Arc<Ledger>>,
 }
 
 #[derive(Clone, Default)]
@@ -141,7 +154,7 @@ impl LaunchMeter {
     fn change(&self, change: impl FnOnce(&mut Metered)) {
         let mut metered = self.metered();
         change(&mut metered);
-        let attentive = metered.metering != Metering::Off || metered.observer.is_some();
+        let attentive = metered.attention() == Attention::Attentive;
         self.state.attentive.store(attentive, Ordering::Relaxed);
     }
 
@@ -162,6 +175,36 @@ impl LaunchMeter {
 
     pub fn detach(&self) {
         self.change(|metered| metered.observer = None);
+    }
+
+    pub(super) fn keep(&self, ledger: Arc<Ledger>) {
+        self.change(|metered| metered.ledger = Some(ledger));
+    }
+
+    pub(super) fn put_away(&self) {
+        self.change(|metered| metered.ledger = None);
+    }
+
+    fn ledger(&self) -> Option<Arc<Ledger>> {
+        match self.attention() {
+            Attention::Idle => None,
+            Attention::Attentive => self.metered().ledger.clone(),
+        }
+    }
+
+    pub fn within<T>(
+        &self,
+        scope: Scope,
+        name: impl FnOnce() -> String,
+        work: impl FnOnce() -> T,
+    ) -> T {
+        match self.ledger() {
+            None => work(),
+            Some(ledger) => ledger.enter(work, |_| Doing::Scope {
+                scope,
+                name: name(),
+            }),
+        }
     }
 
     pub fn observer<O: Observer>(&self) -> Option<Arc<O>> {
@@ -190,6 +233,7 @@ impl LaunchMeter {
                     system: system(),
                     metering: metered.metering,
                     observer: metered.observer.clone(),
+                    ledger: metered.ledger.clone(),
                 })
             }
         }
@@ -199,21 +243,30 @@ impl LaunchMeter {
         &self,
         device: &Device,
         notice: Option<Notice>,
-        groups: usize,
+        workload: Workload,
         launch: impl FnOnce(),
     ) {
         match notice {
             None => launch(),
-            Some(notice) => self.noted(device, notice, groups, launch),
+            Some(notice) => self.noted(device, notice, workload, launch),
         }
     }
 
-    fn noted(&self, device: &Device, notice: Notice, groups: usize, launch: impl FnOnce()) {
+    fn noted(&self, device: &Device, notice: Notice, workload: Workload, launch: impl FnOnce()) {
         let Notice {
             system,
             metering,
             observer,
+            ledger,
         } = notice;
+        let Workload { groups, rows } = workload;
+        let launch = || match ledger {
+            None => launch(),
+            Some(ledger) => ledger.enter(launch, |()| Doing::Launch {
+                system: system.clone(),
+                rows,
+            }),
+        };
         let began = Instant::now();
         let elapsed = match metering {
             Metering::Durations => timed(device, launch),
@@ -244,19 +297,25 @@ impl LaunchMeter {
 
     pub(crate) fn transfer<T>(
         &self,
-        occurrence: impl FnOnce(&T) -> Occurrence,
+        transfer: impl Fn(&T) -> Transfer,
         work: impl FnOnce() -> T,
     ) -> T {
         match self.attention() {
             Attention::Idle => work(),
             Attention::Attentive => {
                 let observer = self.metered().observer.clone();
+                let ledger = self.ledger();
                 let began = Instant::now();
-                let outcome = work();
+                let outcome = match ledger {
+                    None => work(),
+                    Some(ledger) => {
+                        ledger.enter(work, |outcome| Doing::Transfer(transfer(outcome)))
+                    }
+                };
                 let took = began.elapsed();
                 if let Some(observer) = observer {
                     observer.observe(Observed {
-                        occurrence: occurrence(&outcome),
+                        occurrence: Occurrence::Transfer(transfer(&outcome)),
                         began,
                         took,
                     });

@@ -175,11 +175,12 @@ impl Keying {
         let (crewed, grouped) = keyings.iter().partition::<Vec<_>, _>(|keying| {
             keying.groups.route(keying.key_bits) == SortRoute::Crew
         });
-        Chain::on(device).crews(fill_and_sort_keys).launch(
-            crewed
-                .into_iter()
-                .map(|keying| Instance::counting([1]).with::<KeyedSortInput>(keying.sorting())),
-        );
+        Chain::on(device)
+            .crews(fill_and_sort_keys)
+            .launch(crewed.into_iter().map(|keying| {
+                Instance::counting([Rows::shared_by(1, keying.groups.items())])
+                    .with::<KeyedSortInput>(keying.sorting())
+            }));
         grouped
             .into_iter()
             .for_each(|keying| keying.sort_groups(device));
@@ -391,7 +392,8 @@ impl Arranged<'_> {
     }
 
     fn together<R: Record>(self, device: &Device) -> Instance {
-        Instance::counting([1.into(), self.arranging.rows])
+        let sorted = Rows::shared_by(1, self.arranging.items);
+        Instance::counting([sorted, self.arranging.rows])
             .with::<KeyedSortInput>(self.keying.sorting())
             .with::<GatherInput>(self.gathering::<R>(device))
     }

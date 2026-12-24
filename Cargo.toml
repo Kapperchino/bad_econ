@@ -26,6 +26,7 @@ bad_econ_routing = { path = "crates/routing" }
 bad_econ_markets = { path = "crates/markets" }
 bad_econ_research = { path = "crates/research" }
 bad_econ_simulation = { path = "crates/simulation" }
+bad_econ_timing = { path = "crates/timing" }
 bad_econ_viewer = { path = "crates/viewer" }
 bad_econ_words = { path = "crates/words" }
 bad_econ_world = { path = "crates/world" }
@@ -40,6 +41,7 @@ bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5.17"
 cubecl = { version = "=0.12.0-pre.4", default-features = false, features = ["std", "wgpu", "tile"] }
+cubecl-runtime = { version = "=0.12.0-pre.4", default-features = false, features = ["std"] }
 cubek = { version = "=0.4.0-pre.4", default-features = false, features = ["std", "stdlib", "matmul", "random"] }
 dark-light = "3"
 enumflags2 = { version = "0.7.12", features = ["std"] }

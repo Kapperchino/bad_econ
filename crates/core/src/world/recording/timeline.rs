@@ -1,6 +1,6 @@
 use super::{Entry, Event, Recording};
-use serde::Serialize;
-use std::{collections::BTreeMap, time::Duration};
+use crate::world::timeline::{Microseconds, Timeline, TraceEvent, TrackId};
+use std::time::Duration;
 
 const PROCESS: u32 = 1;
 
@@ -35,6 +35,13 @@ impl Track {
         }
     }
 
+    const fn id(self) -> TrackId {
+        TrackId {
+            process: PROCESS,
+            thread: self as u32,
+        }
+    }
+
     fn of(event: &Event) -> Self {
         match event {
             Event::Phase { .. } => Self::Phases,
@@ -52,75 +59,43 @@ impl Track {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct TraceEvent {
-    pub name: String,
-    pub ph: &'static str,
-    pub ts: f64,
-    pub dur: f64,
-    pub pid: u32,
-    pub tid: u32,
-    pub args: BTreeMap<&'static str, String>,
+fn microseconds(time: Duration) -> Microseconds {
+    Microseconds(time.as_secs_f64() * 1e6)
 }
 
-fn microseconds(time: Duration) -> f64 {
-    time.as_secs_f64() * 1e6
-}
-
-impl TraceEvent {
-    fn labelling(track: Track) -> Self {
-        Self {
-            name: "thread_name".to_string(),
-            ph: "M",
-            ts: 0.0,
-            dur: 0.0,
-            pid: PROCESS,
-            tid: track as u32,
-            args: BTreeMap::from([("name", track.name().to_string())]),
-        }
-    }
-
-    fn spanning(
-        entry: &Entry,
-        name: String,
-        track: Track,
-        began: Duration,
-        took: Duration,
-    ) -> Self {
-        Self {
-            name,
-            ph: match track {
-                Track::Findings => "i",
-                _ => "X",
-            },
-            ts: microseconds(began),
-            dur: microseconds(took),
-            pid: PROCESS,
-            tid: track as u32,
-            args: [("phase", &entry.phase), ("stage", &entry.stage)]
-                .into_iter()
-                .filter_map(|(place, name)| Some((place, name.clone()?)))
-                .chain([("day", entry.day.to_string())])
-                .collect(),
-        }
-    }
-
-    fn of(entry: &Entry) -> Self {
-        let name = match &entry.event {
-            Event::Phase { name } | Event::Stage { name } => name.clone(),
-            Event::Launch { by, .. } => by.to_string(),
-            event => event.to_string(),
-        };
-        let track = Track::of(&entry.event);
-        Self::spanning(entry, name, track, entry.began, entry.took)
+fn spanning(
+    entry: &Entry,
+    name: String,
+    track: Track,
+    began: Duration,
+    took: Duration,
+) -> TraceEvent {
+    let args = [("phase", &entry.phase), ("stage", &entry.stage)]
+        .into_iter()
+        .filter_map(|(place, name)| Some((place, name.clone()?)))
+        .chain([("day", entry.day.to_string())])
+        .collect();
+    let slice = TraceEvent::slice(
+        track.id(),
+        name,
+        microseconds(began),
+        microseconds(took),
+        args,
+    );
+    match track {
+        Track::Findings => slice.instant(),
+        _ => slice,
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Timeline {
-    pub trace_events: Vec<TraceEvent>,
-    pub display_time_unit: &'static str,
+fn traced(entry: &Entry) -> TraceEvent {
+    let name = match &entry.event {
+        Event::Phase { name } | Event::Stage { name } => name.clone(),
+        Event::Launch { by, .. } => by.to_string(),
+        event => event.to_string(),
+    };
+    let track = Track::of(&entry.event);
+    spanning(entry, name, track, entry.began, entry.took)
 }
 
 impl Recording {
@@ -137,16 +112,15 @@ impl Recording {
             let began = entry.began.max(*free);
             *free = began + device;
             let name = by.to_string();
-            Some(TraceEvent::spanning(entry, name, Track::Gpu, began, device))
+            Some(spanning(entry, name, Track::Gpu, began, device))
         });
-        Timeline {
-            trace_events: Track::ALL
+        Timeline::of(
+            Track::ALL
                 .into_iter()
-                .map(TraceEvent::labelling)
-                .chain(self.entries.iter().map(TraceEvent::of))
+                .map(|track| TraceEvent::track(track.id(), track.name()))
+                .chain(self.entries.iter().map(traced))
                 .chain(on_gpu)
                 .collect(),
-            display_time_unit: "ms",
-        }
+        )
     }
 }

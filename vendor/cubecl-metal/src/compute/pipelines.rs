@@ -5,6 +5,7 @@ use crate::compute::artifact::{MetalArtifact, MetalArtifactCompiler};
 use crate::compute::shelf::Shelf;
 use crate::memory::MetalResource;
 use bad_econ_schedule::{ConstantBuffers, Touch};
+use bad_econ_timing::{Effort, Log};
 use cubecl_core::prelude::*;
 use cubecl_opt::analyses::constant_writes::touch;
 use cubecl_server::compiler::{ArtifactId, CompilationError, CompilationTarget, TargetInfo};
@@ -86,7 +87,12 @@ impl CompilationTarget for MetalPipelines {
     }
 
     fn stored(&mut self, id: &ArtifactId<()>) -> Option<MetalArtifact> {
-        let kernel = self.shelf.as_mut()?.take(&id.kernel)?;
+        let shelf = self.shelf.as_mut()?;
+        let kernel = Log::compiling(
+            id.kernel.type_name(),
+            || shelf.take(&id.kernel),
+            |kernel| kernel.as_ref().map(|_| Effort::Loading),
+        )?;
         Some(MetalArtifact::Stored(kernel))
     }
 

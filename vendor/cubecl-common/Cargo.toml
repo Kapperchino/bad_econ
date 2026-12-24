@@ -51,6 +51,7 @@ hash = ["xxhash-rust"]
 serde = []
 shared-bytes = ["dep:bytes"]
 std = [
+    "dep:bad_econ_timing",
     "rand/std",
     "rand/thread_rng",
     "dep:futures-lite",
@@ -139,6 +140,10 @@ version = "2.3.0"
 features = ["std"]
 optional = true
 default-features = false
+
+[dependencies.bad_econ_timing]
+path = "../../crates/timing"
+optional = true
 
 [dependencies.half]
 version = "2.5"

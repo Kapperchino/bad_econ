@@ -3,6 +3,7 @@ mod audit;
 mod builder;
 mod checkpoint;
 mod day;
+mod day_profile;
 mod growth;
 mod identity;
 mod inventory;
@@ -19,12 +20,17 @@ mod shared;
 mod store;
 mod strips;
 mod tables;
+mod timeline;
 mod totals;
 mod tracker;
 
 pub use builder::{Module, WorldBuilder};
 pub use checkpoint::{Checkpoint, TableRecord};
 pub use day::{DayReport, QuantityTotal};
+pub use day_profile::{
+    Blame, Cause, Compiled, DayProfile, Gap, Label, Launched, Location, LocationCost, Spread,
+    SystemLoad,
+};
 pub use growth::Growth;
 pub use inventory::{ColumnInventory, Inventory, TableInventory};
 pub use launch::{Offer, StreamSet};
@@ -34,8 +40,7 @@ pub use partition::{Rewound, Shortfall};
 pub use profile::{Profile, ProfiledStep};
 pub use reading::{Readings, Version};
 pub use recording::{
-    Author, Difference, Divergence, Entry, Event, Lens, Outcome, Place, Recording, Timeline,
-    TraceEvent, Watch, Witnesses,
+    Author, Difference, Divergence, Entry, Event, Lens, Outcome, Place, Recording, Watch, Witnesses,
 };
 pub(crate) use recording::{Recorder, Scope, recorded};
 pub use runs::CellRun;
@@ -43,6 +48,7 @@ pub use shared::{Plot, Store};
 pub use store::{Derived, Hosting, Scratch, TableShape, TableStore, World};
 pub use strips::Strip;
 pub use tables::Tables;
+pub use timeline::{Timeline, TraceEvent};
 pub use totals::ColumnSums;
 
 #[cfg(test)]

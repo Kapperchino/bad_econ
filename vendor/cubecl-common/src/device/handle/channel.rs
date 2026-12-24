@@ -16,6 +16,7 @@ use std::{
     vec::Vec,
 };
 
+use bad_econ_timing::Tag;
 use custom_channel::DeviceClient;
 
 // For debugging and benchmarking.
@@ -88,7 +89,7 @@ impl DeviceHandleSpec for ChannelDeviceHandle {
         task: T,
     ) -> Result<R, CallError> {
         let state = self.state.service.clone();
-        let current = StreamId::current();
+        let current = Caller::current();
         self.run_scoped(move || state.act_on(|s| current.executes(|| task(s.as_mut()))))?
     }
 
@@ -103,7 +104,7 @@ impl DeviceHandleSpec for ChannelDeviceHandle {
         task: T,
     ) -> SpawnedCall<R> {
         let state = self.state.service.clone();
-        let current = StreamId::current();
+        let current = Caller::current();
         let (sender, receiver) = oneshot::channel();
         let call = move || {
             let result = catch_unwind(AssertUnwindSafe(|| {
@@ -127,7 +128,7 @@ impl DeviceHandleSpec for ChannelDeviceHandle {
     /// Runs `task` on the device thread while propagating the caller's
     /// `StreamId`, blocking until it returns.
     fn exclusive<R: Send, T: FnOnce() -> R + Send>(&self, task: T) -> Result<R, CallError> {
-        let current = StreamId::current();
+        let current = Caller::current();
         self.run_scoped(move || current.executes(task))
     }
 
@@ -147,6 +148,27 @@ impl DeviceHandleSpec for ChannelDeviceHandle {
 const SEND_FLUSH: bool = true;
 const SEND_NO_FLUSH: bool = false;
 
+/// What a task takes along to the device thread: its caller's stream, and the tag the
+/// timing log files the caller's work under.
+#[derive(Clone, Copy)]
+struct Caller {
+    stream: StreamId,
+    tag: Tag,
+}
+
+impl Caller {
+    fn current() -> Self {
+        Self {
+            stream: StreamId::current(),
+            tag: Tag::current(),
+        }
+    }
+
+    fn executes<T>(self, task: impl FnOnce() -> T) -> T {
+        self.stream.executes(|| self.tag.within(task))
+    }
+}
+
 impl ChannelDeviceHandle {
     /// Asynchronously dispatches a task to the device thread.
     fn submit_inner<T: FnOnce(&mut dyn Any) + Send + 'static, const FLUSH: bool>(
@@ -155,7 +177,7 @@ impl ChannelDeviceHandle {
     ) -> Result<(), CallError> {
         let state = self.state.service.clone();
 
-        let current = StreamId::current();
+        let current = Caller::current();
 
         let func_init = move || {
             // Nobody waits on an asynchronous task, so a closed service has nobody to tell.

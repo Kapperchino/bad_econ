@@ -6,6 +6,7 @@ use crate::{
 };
 use alloc::sync::Arc;
 use bad_econ_schedule::Touch;
+use bad_econ_timing::Tag;
 use core::sync::atomic::AtomicUsize;
 use cubecl_common::{bytes::Bytes, pool::LeaseHandle, profile::TimingMethod};
 use cubecl_core::server::{BufferBinding, DeviceCaptures};
@@ -32,6 +33,9 @@ pub enum ScheduleTask {
     },
     /// Represents a task to execute a compute pipeline.
     Execute {
+        /// What the timing log files the launch under. Streams take turns to run their tasks,
+        /// so a task cannot tell who asked for it by when it runs.
+        tag: Tag,
         /// The compute pipeline to execute.
         pipeline: Arc<wgpu::ComputePipeline>,
         /// The number of workgroups to dispatch.

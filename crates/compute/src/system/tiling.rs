@@ -3,6 +3,7 @@ use crate::storage::layout::WORD_BYTES;
 use crate::{
     Device,
     capabilities::{Backend, SIMDGROUP_WIDTH},
+    gpu::profiling::Workload,
 };
 use burn_wgpu::CubeTensor;
 use cubecl::tile::launch::Grid;
@@ -225,13 +226,21 @@ pub struct Tiling {
     shape: Shape,
     dispatch: Dispatch,
     sizing: Sizing,
+    rows: Option<usize>,
 }
 
 impl Tiling {
     pub fn items(count: usize) -> Self {
         Self {
             sizing: Sizing::Fitted,
-            ..Self::over(count, 1)
+            ..Self::over(count, 1).sharing(count)
+        }
+    }
+
+    pub fn sharing(self, rows: usize) -> Self {
+        Self {
+            rows: Some(rows),
+            ..self
         }
     }
 
@@ -272,6 +281,7 @@ impl Tiling {
             },
             dispatch: Dispatch::Levels,
             sizing: Sizing::Stated,
+            rows: None,
         }
     }
 
@@ -297,15 +307,9 @@ impl Tiling {
     }
 
     fn capped(self, device: &Device) -> Self {
-        let cores = device
-            .client
-            .properties()
-            .hardware
-            .num_streaming_multiprocessors
-            .unwrap_or(16) as usize;
         Self {
             shape: Shape {
-                launch: Launch::Capped(cores * PERSISTENT_GROUPS_PER_CORE),
+                launch: Launch::Capped(device.cores() * PERSISTENT_GROUPS_PER_CORE),
                 ..self.shape
             },
             ..self
@@ -332,8 +336,15 @@ impl Tiling {
         }
     }
 
-    pub(super) fn groups(&self) -> usize {
+    fn groups(&self) -> usize {
         self.shape.extent.div_ceil(self.shape.width as usize)
+    }
+
+    pub(super) fn workload(&self) -> Workload {
+        Workload {
+            groups: self.groups(),
+            rows: self.rows,
+        }
     }
 
     pub(super) fn turnout(&self, launched: &CubeCount) -> Turnout {

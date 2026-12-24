@@ -451,7 +451,7 @@ impl Batch {
             let mut fit = Fit::Launched;
             host.host(&launch.casts, |standing| {
                 fit = Stage::holding(launch.systems, framed.into_iter().chain(standing))
-                    .launch_instances(device, launch.groups, seating, launch.pace);
+                    .launch_instances(device, launch.workload, seating, launch.pace);
             });
             match fit {
                 Fit::Launched => {}

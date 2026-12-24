@@ -15,7 +15,7 @@ use crate::{
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
-    gpu::{device::WordRange, sightings::Site, tensor::word_slice},
+    gpu::{device::WordRange, ledger::Scope, sightings::Site, tensor::word_slice},
     parallel::group::KeyGroups,
     storage::{
         layout::TICK_WORDS,
@@ -28,6 +28,7 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::{
     cell::{OnceCell, RefCell},
+    collections::BTreeSet,
     ops::Range,
     rc::Rc,
 };
@@ -1237,20 +1238,37 @@ impl Opened<'_> {
             .max()
             .unwrap_or(0);
         (0..longest).for_each(|stop| {
-            opened
+            let visited = opened
                 .iter()
                 .filter(|opened| planned(opened).contains(&stop))
-                .for_each(|opened| {
-                    opened.share_again(device, stop);
-                    opened
-                        .rows
-                        .iter()
-                        .filter_map(|row| {
-                            Some((row, opened.tours.get(stop.checked_sub(row.start)?)?))
-                        })
-                        .for_each(|(row, tour)| row.climb(tour));
-                });
+                .collect::<Vec<_>>();
+            device.within(
+                Scope::Round,
+                || Self::round(&visited, stop),
+                || visited.iter().for_each(|opened| opened.visit(device, stop)),
+            );
         });
+    }
+
+    fn round(visited: &[&Self], stop: usize) -> String {
+        let levels = visited
+            .iter()
+            .flat_map(|opened| opened.climbing(stop))
+            .map(|(_, tour)| tour.level + 1)
+            .collect::<BTreeSet<_>>();
+        let levels = levels.iter().map(usize::to_string).collect::<Vec<_>>();
+        format!("round {} at level {}", stop + 1, levels.join(", "))
+    }
+
+    fn climbing(&self, stop: usize) -> impl Iterator<Item = (&Row<'_>, &Tour)> {
+        self.rows
+            .iter()
+            .filter_map(move |row| Some((row, self.tours.get(stop.checked_sub(row.start)?)?)))
+    }
+
+    fn visit(&self, device: &Device, stop: usize) {
+        self.share_again(device, stop);
+        self.climbing(stop).for_each(|(row, tour)| row.climb(tour));
     }
 
     fn share_again(&self, device: &Device, stop: usize) {

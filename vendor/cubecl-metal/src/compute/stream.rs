@@ -1,8 +1,10 @@
 use crate::compute::capture::RecordedDispatch;
 use crate::compute::driver::MetalBindings;
 use crate::compute::pipelines::MetalCompiledKernel;
+use crate::compute::trace::{Sheets, Trace};
 use crate::memory::{MetalResource, MetalStorage};
 use bad_econ_schedule::{Level, Levels, Touch};
+use bad_econ_timing::{Moment, Tag};
 use cubecl_common::sync::Mutex;
 use cubecl_core::{
     MemoryConfiguration,
@@ -104,10 +106,13 @@ impl Work {
 /// levels hold everything it depends on. Work that shares a level touches no
 /// bytes another piece of that level writes differently, so a level runs
 /// concurrently and one barrier separates it from the next.
+///
+/// Each piece keeps the tag it was asked for under, which the timing log files
+/// it by.
 #[derive(Default)]
 struct Schedule {
     levels: Levels,
-    work: Vec<(Level, Work)>,
+    work: Vec<(Level, Tag, Work)>,
 }
 
 impl Schedule {
@@ -121,13 +126,13 @@ impl Schedule {
 
     fn push(&mut self, work: Work) {
         let level = self.levels.place(&work.touches());
-        self.work.push((level, work));
+        self.work.push((level, Tag::current(), work));
     }
 
-    fn take(&mut self) -> Vec<(Level, Work)> {
+    fn take(&mut self) -> Vec<(Level, Tag, Work)> {
         self.levels.clear();
         let mut work = std::mem::take(&mut self.work);
-        work.sort_by_key(|(level, _)| *level);
+        work.sort_by_key(|(level, ..)| *level);
         work
     }
 }
@@ -213,10 +218,12 @@ pub struct Batch {
     /// appended as staged reads are encoded, drained once in the command buffer completion
     /// handler).
     readbacks: Vec<PendingReadback>,
+    /// `None` unless the timing log was listening when the batch opened.
+    trace: Option<Trace>,
 }
 
 impl Batch {
-    fn open(queue: &ProtocolObject<dyn MTLCommandQueue>) -> Self {
+    fn open(queue: &ProtocolObject<dyn MTLCommandQueue>, sheets: &Arc<Sheets>) -> Self {
         let command_buffer = objc2::rc::autoreleasepool(|_| {
             queue
                 .commandBuffer()
@@ -227,18 +234,27 @@ impl Batch {
             pass: None,
             temporaries: Vec::new(),
             readbacks: Vec::new(),
+            trace: Trace::open(sheets),
         }
     }
 
     /// The batch's compute pass, opened in place of whatever pass is open and
-    /// past everything already encoded in it.
+    /// past everything already encoded in it. A traced batch opens another each
+    /// time, since only a whole pass can be timed.
     pub fn compute(&mut self) -> &ProtocolObject<dyn MTLComputeCommandEncoder> {
-        if !matches!(self.pass, Some(Pass::Compute(_))) {
+        let splits = self.trace.as_ref().is_some_and(Trace::splits);
+        if splits || !matches!(self.pass, Some(Pass::Compute(_))) {
             self.end_pass();
             let encoder = objc2::rc::autoreleasepool(|_| {
-                self.command_buffer
-                    .computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent)
-                    .expect("Failed to create compute command encoder")
+                match &mut self.trace {
+                    Some(trace) => self
+                        .command_buffer
+                        .computeCommandEncoderWithDescriptor(&trace.compute_pass()),
+                    None => self
+                        .command_buffer
+                        .computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent),
+                }
+                .expect("Failed to create compute command encoder")
             });
             self.pass = Some(Pass::Compute(encoder));
         }
@@ -256,11 +272,18 @@ impl Batch {
         if !matches!(self.pass, Some(Pass::Blit(_))) {
             self.end_pass();
             let encoder = objc2::rc::autoreleasepool(|_| {
-                self.command_buffer
-                    .blitCommandEncoder()
-                    .expect("Failed to create blit command encoder")
+                match &mut self.trace {
+                    Some(trace) => self
+                        .command_buffer
+                        .blitCommandEncoderWithDescriptor(&trace.blit_pass()),
+                    None => self.command_buffer.blitCommandEncoder(),
+                }
+                .expect("Failed to create blit command encoder")
             });
             self.pass = Some(Pass::Blit(encoder));
+        }
+        if let Some(trace) = &mut self.trace {
+            trace.copied(Tag::current());
         }
         match &self.pass {
             Some(Pass::Blit(encoder)) => encoder,
@@ -297,6 +320,7 @@ impl Batch {
             readback_gate.clone(),
             signal,
             fault,
+            self.trace,
         );
         self.command_buffer.commit();
         (self.command_buffer, readback_gate)
@@ -371,11 +395,15 @@ fn install_completion_handler(
     readback_gate: Option<Arc<ReadbackGate>>,
     signal_event: (Retained<ProtocolObject<dyn MTLSharedEvent>>, u64),
     fault: Arc<Mutex<Option<String>>>,
+    trace: Option<Trace>,
 ) {
     let temporaries = Mutex::new(Some(temporaries));
     let readbacks = Mutex::new(Some(readbacks));
+    let trace = Mutex::new(trace);
+    let committed = Moment::now();
     let block = block2::RcBlock::new(
         move |cmd_buf: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+            let finished = Moment::now();
             let cmd_buf = unsafe { cmd_buf.as_ref() };
             let pending_readbacks = readbacks.lock().take();
             handle_command_buffer_completion(cmd_buf, pending_readbacks, &signal_event, &fault);
@@ -383,14 +411,17 @@ fn install_completion_handler(
                 gate.signal();
             }
             let _ = temporaries.lock().take();
+            if let Some(trace) = trace.lock().take() {
+                trace.finish(cmd_buf, committed, finished);
+            }
         },
     );
 
     // SAFETY: `addCompletedHandler` copies the block, so the pointer need not outlive
     // this call. The raw-pointer form bypasses block2's `Send` bound, but everything the
     // block touches on the Metal completion thread is thread-safe: `Retained` drops via
-    // atomic Obj-C `release`, `setSignaledValue` is an atomic write, the temporaries are
-    // behind a `Mutex`, and `log` is `Sync`.
+    // atomic Obj-C `release`, `setSignaledValue` is an atomic write, the temporaries
+    // and the trace are behind a `Mutex` each, and `log` is `Sync`.
     unsafe {
         command_buffer.addCompletedHandler(block2::RcBlock::as_ptr(&block) as *mut _);
     }
@@ -502,6 +533,8 @@ pub struct MetalQueue {
     batch: Option<Batch>,
     schedule: Schedule,
     copies: [WordCopy; 2],
+    /// Where traced batches write their timestamps.
+    sheets: Arc<Sheets>,
     batch_ops: usize,
     batch_bytes: usize,
     shared_event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
@@ -541,7 +574,8 @@ impl MetalQueue {
     /// stream was asked to run so far.
     pub fn batch(&mut self) -> &mut Batch {
         self.encode_schedule();
-        self.batch.get_or_insert_with(|| Batch::open(&self.queue))
+        self.batch
+            .get_or_insert_with(|| Batch::open(&self.queue, &self.sheets))
     }
 
     fn encode_schedule(&mut self) {
@@ -549,9 +583,11 @@ impl MetalQueue {
         if work.is_empty() {
             return;
         }
-        let batch = self.batch.get_or_insert_with(|| Batch::open(&self.queue));
+        let batch = self
+            .batch
+            .get_or_insert_with(|| Batch::open(&self.queue, &self.sheets));
         let mut level = Level::default();
-        for (at, work) in work {
+        for (at, tag, work) in work {
             if at != level {
                 batch.compute();
                 level = at;
@@ -568,6 +604,14 @@ impl MetalQueue {
                 } => {
                     encode_dispatch(encoder, &kernel, count, &bindings, info_buffer.as_deref());
                     batch.temporaries.extend(info_buffer);
+                    match (&mut batch.trace, &bindings.grid) {
+                        (Some(trace), Some(grid)) => {
+                            let [_, words] = &self.copies;
+                            trace.launched_counted(tag, encoder, &words.pipeline, grid);
+                        }
+                        (Some(trace), None) => trace.launched(tag, count),
+                        (None, _) => (),
+                    }
                 }
                 Work::Write {
                     source,
@@ -604,6 +648,9 @@ impl MetalQueue {
                     encoder.dispatchThreads_threadsPerThreadgroup(line(words), line(words.min(64)));
                     if let WriteSource::Staged(buffer) = source {
                         batch.temporaries.push(buffer);
+                    }
+                    if let Some(trace) = &mut batch.trace {
+                        trace.wrote(tag);
                     }
                 }
             }
@@ -1266,6 +1313,7 @@ impl EventStreamSyncer for MetalEventStreamSyncer {
         Ok(MetalStream {
             queue: Box::new(RefCell::new(MetalQueue {
                 copies: WordCopy::pipelines(&self.device),
+                sheets: Arc::new(Sheets::new(self.device.clone())),
                 queue,
                 batch: None,
                 schedule: Schedule::default(),

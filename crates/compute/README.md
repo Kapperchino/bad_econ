@@ -11,6 +11,8 @@ The GPU layer: it opens the device, launches kernels, hands out buffers and prov
 | [src/gpu/shelf.rs](src/gpu/shelf.rs) | Reuse of large buffers |
 | [src/gpu/packed.rs](src/gpu/packed.rs) | `PackedBuffer`, a compressed copy of a buffer |
 | [src/gpu/profiling.rs](src/gpu/profiling.rs) | `LaunchMeter`: launch counts and durations |
+| [src/gpu/ledger.rs](src/gpu/ledger.rs) | `Ledger`: what the CPU did, and within which phase, market and round. `Device::within` adds a label |
+| [src/gpu/tracing.rs](src/gpu/tracing.rs) | `Trace`: the ledger next to what the GPU ran, on one clock |
 | [src/system](src/system/mod.rs) | Kernels as systems, launches, thread groups |
 | [src/parallel](src/parallel/mod.rs) | Prefix sums, sorts, sums by key, searches |
 | [src/storage](src/storage/mod.rs) | `Ticks`, bounds-checked words, fault words, row layouts |

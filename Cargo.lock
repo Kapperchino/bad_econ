@@ -826,12 +826,14 @@ dependencies = [
  "anyhow",
  "ash",
  "bad_econ_macros",
+ "bad_econ_timing",
  "bad_econ_words",
  "bitflags 2.13.2",
  "burn",
  "burn-wgpu",
  "bytemuck",
  "cubecl",
+ "cubecl-runtime",
  "cubek",
  "objc2 0.6.5",
  "objc2-metal 0.3.2",
@@ -849,6 +851,7 @@ dependencies = [
  "anyhow",
  "bad_econ_compute",
  "bad_econ_macros",
+ "bad_econ_timing",
  "bad_econ_words",
  "burn-wgpu",
  "cubecl",
@@ -1044,6 +1047,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "bad_econ_timing"
+version = "0.1.0"
 
 [[package]]
 name = "bad_econ_viewer"
@@ -3576,6 +3583,7 @@ name = "cubecl-common"
 version = "0.12.0-pre.4"
 dependencies = [
  "async-channel",
+ "bad_econ_timing",
  "bytemuck",
  "bytes",
  "cfg-if",
@@ -3848,6 +3856,7 @@ name = "cubecl-metal"
 version = "0.12.0-pre.4"
 dependencies = [
  "bad_econ_schedule",
+ "bad_econ_timing",
  "block2 0.6.2",
  "bytemuck",
  "cubecl-common",
@@ -4024,6 +4033,7 @@ version = "0.12.0-pre.4"
 dependencies = [
  "ash",
  "bad_econ_schedule",
+ "bad_econ_timing",
  "bytemuck",
  "cfg-if",
  "cfg_aliases",

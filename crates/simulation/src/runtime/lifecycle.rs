@@ -4,6 +4,7 @@ use crate::runtime::{
 };
 use crate::{Simulation, Trace};
 use anyhow::{Result, anyhow};
+use bad_econ_compute::gpu::ledger::Scope;
 use bad_econ_core::world::Rewound;
 use bad_econ_domain::*;
 use bad_econ_economy::subsystem::phase_name;
@@ -140,7 +141,7 @@ pub(crate) fn advance(simulation: &mut Simulation) -> Result<()> {
             "finish the current diagnostic day before advancing"
         )),
     }?;
-    replayed(simulation, &run_day)
+    replayed(simulation, &attempt_day)
 }
 
 fn record_fault(simulation: &mut Simulation, error: &anyhow::Error) {
@@ -148,6 +149,13 @@ fn record_fault(simulation: &mut Simulation, error: &anyhow::Error) {
         last_audited_day: simulation.world.clock.audited_day,
         message: error.to_string(),
     };
+}
+
+fn attempt_day(simulation: &mut Simulation) -> Result<()> {
+    let meter = simulation.world.device.meter.clone();
+    let day = simulation.world.clock.day + 1;
+    let attempt = || run_day(simulation);
+    meter.within(Scope::Day, || format!("day {day}"), attempt)
 }
 
 fn run_day(simulation: &mut Simulation) -> Result<()> {

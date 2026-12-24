@@ -10,6 +10,7 @@ use crate::{
     AutoRepresentation, AutoRepresentationRef, CompilerInfo, WgpuCompiledKernel, WgpuCompiler,
 };
 use bad_econ_schedule::ConstantBuffers;
+use bad_econ_timing::{Effort, Log};
 use cubecl_core::{ExecutionMode, WgpuCompilationOptions, prelude::*};
 use cubecl_opt::analyses::constant_writes::constant_writes;
 use cubecl_server::compiler::CompilationError;
@@ -82,6 +83,18 @@ impl<C> WgpuArtifactCompiler<C> {
         id: &ArtifactId<MetadataLayout>,
         artifact: &WgpuArtifact,
     ) -> Result<WgpuCompiledKernel, CompilationError> {
+        Log::compiling(
+            id.kernel.type_name(),
+            || self.build_pipeline(id, artifact),
+            |_| Some(Effort::Building),
+        )
+    }
+
+    fn build_pipeline(
+        &self,
+        id: &ArtifactId<MetadataLayout>,
+        artifact: &WgpuArtifact,
+    ) -> Result<WgpuCompiledKernel, CompilationError> {
         let repr = artifact.repr.as_ref().map(|repr| repr.as_ref());
         let module = self.create_module(
             &artifact.entrypoint_name,
@@ -138,10 +151,16 @@ impl<C: WgpuCompiler> ArtifactCompiler for WgpuArtifactCompiler<C> {
 
         let mut compiler = C::init(self.backend, &self.options);
         let mut constants = ConstantBuffers::default();
-        let mut lowered = CompiledKernel::lower(kernel, recording, |definition| {
-            constants = constant_writes(&definition.body);
-            compiler.compile_kernel(kernel, definition, &self.options)
-        })?;
+        let mut lowered = Log::compiling(
+            id.kernel.type_name(),
+            || {
+                CompiledKernel::lower(kernel, recording, |definition| {
+                    constants = constant_writes(&definition.body);
+                    compiler.compile_kernel(kernel, definition, &self.options)
+                })
+            },
+            |_| Some(Effort::Translating),
+        )?;
 
         if logger.compilation_source_activated() {
             lowered.debug_info = Some(DebugInformation::new(
