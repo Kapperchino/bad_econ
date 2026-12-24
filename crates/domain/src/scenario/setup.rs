@@ -3,8 +3,8 @@ use super::{
     generated_good,
 };
 use crate::{
-    Actor, ActorKind, ActorRows, Economy, Experiment, Good, Identity, InitialTotals, PerGood,
-    Position, Row, StateLayout,
+    Actor, ActorKind, ActorRows, Economy, Establishments, Experiment, Good, Identity,
+    InitialTotals, PerGood, Position, Row, StateLayout,
     arithmetic::{DrawKey, DrawPurpose, add},
     cohorts, employment, enterprise, prices, railway, resources, supply,
 };
@@ -29,7 +29,7 @@ impl GrainMarkets {
         ) {
             (true, Economy::Industrial, None) => {
                 let rows = |good| {
-                    (0..config.firms as usize)
+                    (0..config.firm_rows() as usize)
                         .filter(move |&firm| generated_good(config, firm) == good)
                         .map(move |firm| SourceIndex(config.population_size() as usize + firm))
                 };
@@ -52,7 +52,7 @@ impl GrainMarkets {
 fn dealer_sites(config: &ScenarioConfig) -> BTreeMap<SourceIndex, SourceIndex> {
     match (config.economy, &config.population) {
         (Economy::Industrial, None) => {
-            let firms = config.firms as usize;
+            let firms = config.firm_rows() as usize;
             let source = |firm: usize| SourceIndex(config.population_size() as usize + firm);
             let identity = |firm: usize| generated_firm_identity(config, firm);
             let dealers = config
@@ -194,19 +194,15 @@ impl ScenarioBasis {
                 stock.add_to(&mut goods)?;
             }
         }
-        for firm in 0..config.firms as usize {
-            let good = generated_good(config, firm);
-            let merchant = self.merchants.get(&generated_firm_identity(config, firm));
-            cash += u128::from(self.production.working_cash(config, good, merchant)?);
+        for firm in 0..config.firm_rows() as usize {
+            let business = supply::Business::generated(config, &self.merchants, firm);
+            cash += u128::from(self.production.working_cash(config, business)?);
             cash += u128::from(
                 self.production
-                    .foreign_trade(config, &self.starting_prices, good, merchant)
+                    .foreign_trade(config, &self.starting_prices, business)
                     .credit,
             );
-            for stock in self
-                .production
-                .inventory(config, &food_reserve, good, merchant)
-            {
+            for stock in self.production.inventory(config, &food_reserve, business) {
                 stock.add_to(&mut goods)?;
             }
         }
@@ -229,6 +225,7 @@ impl ScenarioBasis {
             capacity: cohorts
                 .and_then(|layout| layout.rows.get(row.0))
                 .map_or(actor.capacity, |cohort| cohort.count),
+            establishments: actor.establishments,
         }
     }
 
@@ -310,18 +307,19 @@ impl ScenarioBasis {
                 self.resources.place(good, identity, config, position)
             }
         };
+        let firm = index.checked_sub(config.population_size() as usize);
         SourceActor {
             identity,
             position,
             kind,
             owner: SourceIndex(index % config.population_size() as usize),
-            capacity: match (kind, merchant) {
-                (ActorKind::Household, _) => 1,
-                (ActorKind::Firm(_), Some(store)) => {
-                    self.production.merchant_capacity(config, store)
-                }
-                (ActorKind::Firm(good), None) => self.production.capacities[good],
-            },
+            capacity: firm.map_or(1, |firm| {
+                let business = supply::Business::generated(config, &self.merchants, firm);
+                self.production.capacity(config, business)
+            }),
+            establishments: firm.map_or(Establishments::NONE, |firm| {
+                Establishments::opened(config.establishments(firm))
+            }),
         }
     }
 }

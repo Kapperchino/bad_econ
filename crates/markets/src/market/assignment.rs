@@ -237,7 +237,7 @@ fn permitted(
     match comptime!(config.store_network) {
         StoreNetwork::Separate => {
             let large = shop(buyer)
-                && profiles.at(Ref::beside(buyer.id())).capacity()
+                && profiles.at(Ref::beside(buyer.id())).typical_capacity()
                     >= comptime!(EnterpriseModel::FACTORY_PURCHASE_CAPACITY);
             let restocking = select(
                 grain,

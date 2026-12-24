@@ -1,5 +1,6 @@
 use super::{
-    Actor, ActorKind, ActorRows, Field, Good, Position, Row, Scenario, State, Technique,
+    Actor, ActorKind, ActorRows, Establishments, Field, Good, Position, Row, Scenario, State,
+    Technique,
     actors::Axis,
     enterprise::{EnterpriseState, Ownership},
     property::{AssignedRegion, PropertyUse, RegionIndex, first_repair_day},
@@ -509,6 +510,7 @@ pub fn initialize(scenario: &Scenario, state: &mut State) -> Result<()> {
                     kind: ActorKind::Firm(Good::Housing),
                     owner,
                     capacity: 0,
+                    establishments: Establishments::ONE,
                 });
                 state.next_identity = state
                     .next_identity

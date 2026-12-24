@@ -7,7 +7,11 @@ use bad_econ_agents::production::{
     farming::{CropCalendar, harvested_crop},
     outlets,
 };
-use bad_econ_compute::storage::{layout::LOW_WORD, words::*};
+use bad_econ_compute::storage::{
+    codes::Code,
+    layout::{LOW_WORD, NO_ACTOR},
+    words::*,
+};
 use bad_econ_core::table::Ref;
 use bad_econ_domain::{
     Field, Good, MillModel, Scenario, State, StoreNetwork, Technique, UnitSizing,
@@ -536,6 +540,65 @@ impl<'a, 'b> Founder<'a, 'b> {
             }
             seen += visited;
         }
+    }
+}
+
+#[cube]
+impl<'a, 'b> Founder<'a, 'b> {
+    pub fn joining(&self, nearby: &FirmsByPatch, founding: &KernelRequest) -> KernelRequest {
+        let source = founding.target();
+        let mut host = select(founding.is(RequestKind::ProducerEntry), source, NO_ACTOR);
+        if founding.is(RequestKind::DistributorEntry) {
+            host = self.colleague(
+                nearby,
+                Code::<EnterpriseModel>::of(EnterpriseModel::Distributor),
+                self.product(source),
+            );
+        }
+        if founding.is(RequestKind::StoreEntry) {
+            let product = self.product(source);
+            host = self.colleague(
+                nearby,
+                Code::<EnterpriseModel>::of(EnterpriseModel::Store),
+                select(
+                    product == good_word(Good::Grain),
+                    good_word(Good::Bread),
+                    product,
+                ),
+            );
+        }
+        KernelRequest::load(select(
+            host == NO_ACTOR,
+            founding.bits(),
+            KernelRequest::targeting(RequestKind::Join, host).bits(),
+        ))
+    }
+
+    fn product(&self, firm: u32) -> u32 {
+        self.traders.profiles.at(Ref::new(firm)).kind().bits()
+    }
+
+    fn colleague(&self, nearby: &FirmsByPatch, model: Code<EnterpriseModel>, product: u32) -> u32 {
+        let patch = self.hearsay.outing();
+        let mut seen = 0u32;
+        let mut host = u32::new(comptime!(i64::from(NO_ACTOR)));
+        for step in 0..comptime!(Stop::ALL) {
+            let stop = self.hearsay.stop(patch, step);
+            let firms = select(stop.on_map, nearby.count(stop.patch), 0u32);
+            let visited = min(firms, comptime!(VISITED_FIRMS) - seen);
+            for index in 0..visited {
+                let row = nearby.nth(stop.patch, index).row();
+                let firm = self.traders.at(row);
+                let alike = self.product(row) == product
+                    && firm.code::<EnterpriseModel>().bits() == model.bits()
+                    && firm
+                        .code::<EnterpriseState>()
+                        .is(EnterpriseState::Operating);
+                host = select(host == NO_ACTOR && alike, row, host);
+            }
+            seen += visited;
+        }
+        host
     }
 }
 

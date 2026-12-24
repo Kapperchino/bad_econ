@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v58";
+pub const STATE_HASH_VERSION: &str = "bad-econ/state/CubekV2/v59";
 pub const USED_FIELDS: usize = Field::JoinsGroup as usize + 1;
 pub const TRANSIT_FIELDS: usize = USED_FIELDS + Good::COUNT;
 pub const CONSUMPTION_FIELDS: usize = TRANSIT_FIELDS + Good::COUNT;
@@ -679,6 +679,8 @@ impl State {
             hash.update(u32::from(actor.kind).to_le_bytes());
             hash.update(actor.owner.word().to_le_bytes());
             hash.update(actor.capacity.to_le_bytes());
+            hash.update(actor.establishments.open.to_le_bytes());
+            hash.update(actor.establishments.closed.to_le_bytes());
         });
         hash.update(serde_json::to_vec(&self.ownership).expect("serializable ownership registry"));
         hash.update(serde_json::to_vec(&self.companies).expect("serializable company registry"));

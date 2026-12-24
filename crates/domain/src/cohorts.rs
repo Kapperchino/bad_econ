@@ -114,7 +114,7 @@ impl<'s> CohortPlan<'s> {
     fn new(basis: &'s ScenarioBasis, run: u32) -> Result<Self> {
         let config = &basis.config;
         let count = config.population_size();
-        let sites = (count..count + config.firms)
+        let sites = (count..count + config.firm_rows())
             .map(|firm| basis.source_actor(SourceIndex(firm as usize)))
             .collect::<Vec<_>>();
         let housing = sites

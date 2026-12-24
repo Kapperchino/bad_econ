@@ -358,8 +358,9 @@ pub fn is_farm(farm: &ActorView, good: u32) -> bool {
 }
 
 #[cube]
-pub fn sells_direct(farm: &ActorView, good: u32) -> bool {
-    let required = ticks(comptime!(WheatHusbandry::DIRECT_MILL_HECTARES), 0);
+pub fn sells_direct(profiles: &Profiles<Reading>, farm: &ActorView, good: u32) -> bool {
+    let firms = profiles.at(Ref::beside(farm.id())).firms();
+    let required = times32(firms, comptime!(WheatHusbandry::DIRECT_MILL_HECTARES));
     good == good_word(Good::Grain)
         && !lt(
             farm.occupied_plots(),

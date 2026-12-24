@@ -116,6 +116,7 @@ pub fn shares<'a>(
         Actor::cash,
         Actor::estate_settled,
         Actor::operating_reserve,
+        Profile::establishments,
         Profile::kind
     ),
     writes(payment),
@@ -130,9 +131,11 @@ pub fn declare_dividends(
 ) {
     let firm = actors.at(row.firm());
     let mut raised = KernelFaults::none();
+    let profile = profiles.at(Ref::beside(firm.id()));
     let reserve = firm_reserve(
         &config,
-        profiles.at(Ref::beside(firm.id())).kind(),
+        profile.kind(),
+        profile.firms(),
         firm.operating_reserve(),
     );
     let profit = positive(firm.business_closing_cash(), firm.business_opening_cash());

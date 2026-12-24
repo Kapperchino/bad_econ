@@ -42,6 +42,28 @@ impl GroupTarget {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Detail {
+    pub people: GroupTarget,
+    pub firms: GroupTarget,
+}
+
+impl Detail {
+    const PEOPLE_GROUPS_PER_FIRM_GROUP: u32 = 24;
+    const FEWEST_FIRM_GROUPS: u32 = 1_000;
+}
+
+impl From<GroupTarget> for Detail {
+    fn from(people: GroupTarget) -> Self {
+        Self {
+            people,
+            firms: GroupTarget::at_least_one(
+                (people.get() / Self::PEOPLE_GROUPS_PER_FIRM_GROUP).max(Self::FEWEST_FIRM_GROUPS),
+            ),
+        }
+    }
+}
+
 impl FromStr for GroupTarget {
     type Err = ParseIntError;
 

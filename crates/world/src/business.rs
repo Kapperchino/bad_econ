@@ -488,7 +488,11 @@ pub fn storage_used(config: &EconomyConfig, firm: &ActorView, control: &mut [u32
 }
 
 #[cube]
-pub fn expands(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
+pub fn expanding_firms(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+) -> u32 {
     let profile = profiles.at(Ref::beside(firm.id()));
     let kind = profile.kind();
     let industrial_goods = comptime!(
@@ -499,19 +503,24 @@ pub fn expands(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &Acto
     );
     let industrial_producer = industrial_goods & (1u32 << kind.bits()) != 0
         && firm.code::<EnterpriseModel>().is(EnterpriseModel::Producer);
-    let workers = profile.capacity();
+    let workers = profile.typical_capacity();
     let homes = times32(number(firm.occupied_plots()), number(firm.output_ticks()));
     let capacity = select(kind.produces(Good::Housing), homes, ticks(workers, 0));
     let at_industrial_capacity = !lt(
         capacity,
         ticks(comptime!(BusinessScale::INDUSTRIAL_CAPACITY), 0),
     );
-    let draw = profile.expansion_draw();
-    draw < select(
+    let rate = select(
         industrial_producer || at_industrial_capacity,
         config.industrial_expansion,
         config.small_business_expansion,
-    )
+    );
+    (profile.firms() * rate + POLICY_SCALE - 1 - profile.expansion_draw()) / POLICY_SCALE
+}
+
+#[cube]
+pub fn expands(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
+    expanding_firms(config, profiles, firm) > 0
 }
 
 #[cube]

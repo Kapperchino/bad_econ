@@ -58,6 +58,8 @@ scenario_config! {
     #[serde(default, skip_serializing_if = "is_zero_count")]
     pub households: u32,
     pub firms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firm_groups: Option<GroupTarget>,
     pub map_size: u32,
     #[serde(default)]
     pub resources: ResourceMap,
@@ -200,7 +202,28 @@ impl ScenarioConfig {
     pub fn population_size(&self) -> u32 {
         self.people.unwrap_or(self.households)
     }
+
+    pub fn firm_rows(&self) -> u32 {
+        self.firm_groups
+            .map_or(self.firms, |groups| groups.get().min(self.firms))
+    }
+
+    pub fn establishments(&self, firm: usize) -> u32 {
+        let rows = self.firm_rows();
+        self.firms / rows + u32::from(firm < (self.firms % rows) as usize)
+    }
+
+    pub(crate) fn firm_capacity(&self) -> u32 {
+        self.capacity
+            .min(Self::MOST_WORKERS / self.firms.div_ceil(self.firm_rows()))
+    }
+
     pub const MOST_PEOPLE: u32 = 4_000_000_000;
+    pub const PEOPLE_PER_FIRM: u32 = 100;
+    const MOST_FIRMS: u32 = Self::MOST_PEOPLE / Self::PEOPLE_PER_FIRM;
+    const MOST_FIRM_ROWS: u32 = 20_000;
+    pub(super) const MOST_FIRMS_PER_ROW: u32 = 20_000;
+    const MOST_WORKERS: u32 = u32::MAX / 1440;
     pub(super) const HOUSEHOLDS: std::ops::RangeInclusive<u32> = 1..=1_000_000;
 
     pub(super) fn normalized(self) -> Result<Self> {
@@ -249,12 +272,27 @@ impl ScenarioConfig {
                 "labor relations need an industrial economy with household production and posted wages"
             )),
         }?;
+        match (
+            config.firm_groups,
+            config.people,
+            config.economy,
+            &config.population,
+            &config.property,
+            &config.finance,
+        ) {
+            (None, ..) | (_, Some(_), Economy::Industrial, None, None, None) => Ok(()),
+            _ => Err(anyhow!(
+                "grouped firms need a generated industrial population without property or finance"
+            )),
+        }?;
         let bounds = [
             match config.people {
                 Some(people) => (1..=ScenarioConfig::MOST_PEOPLE).contains(&people),
                 None => ScenarioConfig::HOUSEHOLDS.contains(&config.households),
             },
-            (3..=20_000).contains(&config.firms),
+            (3..=Self::MOST_FIRMS).contains(&config.firms),
+            (3..=Self::MOST_FIRM_ROWS).contains(&config.firm_rows()),
+            config.firms.div_ceil(config.firm_rows()) <= Self::MOST_FIRMS_PER_ROW,
             (1..=100_000).contains(&config.map_size),
             (1..=config.map_size).contains(&config.search_radius),
             config.commute_speed > 0,
@@ -293,7 +331,7 @@ impl ScenarioConfig {
             .contains(&households)
             .then_some(())
             .context("scenario parameter outside DeterministicV1 bounds")?;
-        let firms = (households / 100).clamp(3, 20_000);
+        let firms = (households / Self::PEOPLE_PER_FIRM).clamp(3, Self::MOST_FIRM_ROWS);
         let map_size = match households {
             0..=10_000 => 1000,
             10_001..=100_000 => 3000,
@@ -307,6 +345,7 @@ impl ScenarioConfig {
             groups: None,
             households,
             firms,
+            firm_groups: None,
             map_size,
             resources: ResourceMap::Generated,
             search_radius: 1000,

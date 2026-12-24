@@ -173,7 +173,7 @@ impl CompanyHoldings {
             let model = firm.code::<EnterpriseModel>();
             let profile = profiles.at(Ref::beside(firm.id()));
             let line = select(open, 1u32 << profile.kind().bits(), 0u32);
-            workers += select(open, profile.capacity(), 0u32);
+            workers += select(open, profile.typical_capacity(), 0u32);
             sites += u32::cast_from(open);
             production |= select(model.is(EnterpriseModel::Producer), line, 0u32);
             distribution |= select(model.is(EnterpriseModel::Distributor), line, 0u32);

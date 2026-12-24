@@ -123,7 +123,7 @@ impl ResourceGeography {
                 super::Economy::Industrial => Good::COUNT,
             };
             for good in Good::produced()
-                .take(count.min(config.firms as usize))
+                .take(count.min(config.firm_rows() as usize))
                 .filter(|good| good.kind() == GoodKind::Natural)
             {
                 geography

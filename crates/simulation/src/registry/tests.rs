@@ -1055,6 +1055,88 @@ fn capacity_changes_preserve_gpu_metadata_spatial_membership_and_rollback() -> R
 }
 
 #[test]
+fn firms_joining_and_leaving_a_group_match_rebuilds_on_gpu() -> Result<()> {
+    use bad_econ_domain::{enterprise::EnterpriseState, property::ProjectStatus};
+    let scenario = Scenario::for_people(
+        20_000,
+        Detail {
+            people: GroupTarget::at_least_one(400),
+            firms: GroupTarget::at_least_one(66),
+        },
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut initial = scenario.initial()?;
+    let firm = scenario.population_rows();
+    let [busy, failing, both] = [firm, firm + 1, firm + 2];
+    let opening = initial.actors.clone();
+    let crew = |row: usize| opening.at(row).capacity / opening.at(row).establishments.open;
+    initial.set(Field::PendingCapacity, busy, crew(busy).into());
+    initial.set(Field::InstalledCapital, busy, 1);
+    let founders = (0..firm)
+        .filter(|&row| opening.at(row).capacity == 1)
+        .filter(|&row| initial.get(Field::Cash, row) > 1)
+        .take(4)
+        .collect::<Vec<_>>();
+    let &[first, second, third, investor] = founders.as_slice() else {
+        anyhow::bail!("not enough founders");
+    };
+    let mut gpu = Simulation::from_state(scenario.clone(), initial, device(64)?)?;
+    let mut expected = gpu.download()?;
+    let mut requests = vec![RequestWord::NONE; expected.actors.len()];
+    requests[first] = RequestWord::targeting(RequestKind::Join, busy);
+    requests[second] = RequestWord::targeting(RequestKind::Join, busy);
+    requests[third] = RequestWord::targeting(RequestKind::Join, both);
+    requests[investor] = RequestWord::targeting(RequestKind::Join, failing + 2);
+    requests[busy] = RequestWord::new(RequestKind::Expand, crew(busy));
+    requests[failing] = RequestWord::new(RequestKind::Shrink, crew(failing));
+    requests[both] = RequestWord::new(RequestKind::Shrink, crew(both));
+    let pending = Filed::requests(&gpu, &requests)?;
+    pending.rejected_without_memory(&mut gpu)?;
+    pending.commit(&mut gpu)?;
+    observed(&mut gpu)?;
+    bad_econ_enterprise::transitions(&mut expected, &scenario, &requests)?;
+    let actual = gpu.download()?;
+    assert_eq!(actual, expected);
+    let firms = |row: usize| (opening.at(row), actual.actors.at(row));
+    let (before, after) = firms(busy);
+    assert_eq!(
+        after.establishments,
+        before.establishments.joined().joined()
+    );
+    assert_eq!(after.capacity, before.capacity + crew(busy));
+    assert_eq!(
+        actual.get(Field::PendingCapacity, busy),
+        2 * actual.get(Field::WorkersPerPlot, busy)
+    );
+    assert_eq!(actual.code::<ProjectStatus>(busy)?, ProjectStatus::Building);
+    let (before, after) = firms(failing);
+    assert_eq!(after.establishments, before.establishments.halved());
+    assert_eq!(after.capacity, before.capacity - crew(failing));
+    assert_eq!(
+        actual.code::<EnterpriseState>(failing)?,
+        EnterpriseState::Dormant
+    );
+    assert_eq!(
+        gpu.world.table(Profile::NAME).download(&gpu.world.device)?,
+        ProfileSource {
+            scenario: &scenario,
+            actors: &expected.actors,
+        }
+        .table(&gpu.world.device)
+        .download(&gpu.world.device)?
+    );
+    let mut reference = Simulation::from_state(scenario.clone(), expected, device(64)?)?;
+    gpu.world.save()?;
+    for day in 0..3 {
+        advance_together(&mut gpu, &mut reference, &format!("day {day}"))?;
+    }
+    gpu.checkpoint()?.restore()?;
+    Ok(())
+}
+
+#[test]
 fn registry_indexes_match_a_rebuild_after_every_day_on_gpu() -> Result<()> {
     let scenario = Scenario::for_people(
         100_000,

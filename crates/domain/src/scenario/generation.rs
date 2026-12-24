@@ -1,6 +1,6 @@
 use super::{Experiment, Scenario, ScenarioConfig};
 use crate::{
-    Economy, Good, GroupTarget, HouseholdLiquidity, Identity, Legislation, PerMille,
+    Detail, Economy, Good, GroupTarget, HouseholdLiquidity, Identity, Legislation, PerMille,
     ProductionMethod, RentPolicy, Technique, Technology, employment, enterprise, food,
     labor::LaborRelations,
     prices, railway, research,
@@ -13,7 +13,7 @@ pub(super) struct IndustrialPopulation {
     pub(super) households: u32,
     pub(super) seed: u64,
     pub(super) experiment: Experiment,
-    pub(super) groups: Option<GroupTarget>,
+    pub(super) detail: Option<Detail>,
 }
 
 impl IndustrialPopulation {
@@ -22,14 +22,14 @@ impl IndustrialPopulation {
             households,
             seed,
             experiment,
-            groups,
+            detail,
         } = self;
-        if groups.is_none() && !ScenarioConfig::HOUSEHOLDS.contains(&households) {
+        if detail.is_none() && !ScenarioConfig::HOUSEHOLDS.contains(&households) {
             Err(anyhow!("legacy household count must be in 1..=1000000"))?;
         }
         let mut config = ScenarioConfig::baseline(households, seed, experiment)?;
-        config.people = groups.map(|_| households);
-        config.groups = groups;
+        config.people = detail.map(|_| households);
+        config.groups = detail.map(|detail| detail.people);
         config.economy = Economy::Industrial;
         config.commercial_networks = enterprise::CommercialNetworks::Enabled;
         config.rent = Some(RentPolicy::default());
@@ -42,13 +42,21 @@ impl IndustrialPopulation {
             Experiment::Transport => 50,
             _ => 100,
         } * transport_scale;
-        config.demography.initial_household_members = match groups {
+        config.demography.initial_household_members = match detail {
             Some(_) => 1,
             None => 3,
         };
         config.household_production = enterprise::HouseholdProduction::industrial();
-        config.firms = config.firms.max(3 * Good::produced().count() as u32);
-        config.capacity = 1000u32.max(households.div_ceil(100_000)).min(10_000);
+        let fewest = 3 * Good::produced().count() as u32;
+        config.firms = detail
+            .map_or(config.firms, |_| {
+                households / ScenarioConfig::PEOPLE_PER_FIRM
+            })
+            .max(fewest);
+        let fewest_rows = fewest.max(config.firms.div_ceil(ScenarioConfig::MOST_FIRMS_PER_ROW));
+        config.firm_groups =
+            detail.map(|detail| GroupTarget::at_least_one(detail.firms.get().max(fewest_rows)));
+        config.capacity = 1000;
         config.firm_cash = 1_000_000;
         config.reserve = config.firm_cash;
         config.coverage = 6;
@@ -89,7 +97,7 @@ impl IndustrialPopulation {
             .filter(|good| good.exported_per_mille() > 0)
             .filter_map(|good| export_house(&config, good))
             .collect::<BTreeSet<_>>();
-        let (stores, distributors) = (0..config.firms)
+        let (stores, distributors) = (0..config.firm_rows())
             .map(|firm| (firm, generated_good(&config, firm as usize)))
             .filter(|&(firm, good)| match good {
                 Good::Bread => firm % 3 == 0 || firm % 6 == 1,
@@ -134,7 +142,7 @@ impl IndustrialPopulation {
         let distributors = merchants(distributors, enterprise::EnterpriseModel::Distributor);
         config.stores = stores;
         config.distributors = distributors;
-        let labs = (0..config.firms.min(households))
+        let labs = (0..config.firm_rows().min(households))
             .map(|firm| {
                 (
                     firm,
@@ -197,7 +205,7 @@ fn ordinary_dealer(firm: u32) -> bool {
 }
 
 fn export_house(config: &ScenarioConfig, good: Good) -> Option<u32> {
-    let firms = (Good::produced().count() as u32..config.firms)
+    let firms = (Good::produced().count() as u32..config.firm_rows())
         .filter(|&firm| generated_good(config, firm as usize) == good)
         .collect::<Vec<_>>();
     match firms.iter().copied().any(ordinary_dealer) {

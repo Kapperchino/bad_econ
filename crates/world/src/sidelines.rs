@@ -27,11 +27,11 @@ pub fn sells_on_the_side(profiles: &Profiles<Reading>, seller: &ActorView, good:
 }
 
 #[cube]
-pub fn kept_back(good: u32) -> Ticks {
+pub fn kept_back(profiles: &Profiles<Reading>, firm: &ActorView, good: u32) -> Ticks {
     let units = select(
         good == good_word(Good::Tools),
         comptime!(TOOLS_KEPT),
         comptime!(WOOD_KEPT),
     );
-    ticks(units, 0)
+    times32(profiles.at(Ref::beside(firm.id())).firms(), units)
 }

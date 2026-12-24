@@ -262,6 +262,20 @@ fn industrial_households_match_golden_trajectory_on_gpu() -> Result<()> {
 }
 
 #[test]
+fn grouped_firms_match_golden_trajectory_on_gpu() -> Result<()> {
+    check(
+        "industrial-grouped-firms",
+        Origin::People {
+            people: 150_000,
+            economy: Economy::Industrial,
+            seed: 5,
+            experiment: Experiment::Baseline,
+        },
+        30,
+    )
+}
+
+#[test]
 fn agrarian_people_match_golden_trajectory_on_gpu() -> Result<()> {
     check(
         "agrarian-people",

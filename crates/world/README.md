@@ -34,7 +34,7 @@ A new law waits as a bill. `open_session` puts it in force at Opening and `close
 
 ## Accounts
 
-- `Actor` has one row for each group of households and each firm. Firms come after households.
+- `Actor` has one row for each group of households and each group of firms. Firms come after households. `Profile.establishments` is the number of open firms in a row.
 - `Firm` adds the retail columns. It covers only the rows from the first firm on, rounded down to a multiple of 256.
 - The columns follow the order of `Field` in domain. That order is part of the saved state. `every_logical_column_names_its_table_column_and_key` checks it.
 - `LedgerCell` finds the table column for a `Field`.

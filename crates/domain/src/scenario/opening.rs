@@ -1,6 +1,6 @@
 use super::{Scenario, ScenarioBasis, ScenarioConfig, SourceIndex};
 use crate::{
-    ActorKind, Economy, Field, Good, HiringTerm, LayoutColumn, NextIdentity, Position,
+    Actor, ActorKind, Economy, Field, Good, HiringTerm, LayoutColumn, NextIdentity, Position,
     RetailAccount, Row, State, StoreNetwork, Technique,
     arithmetic::{accumulate, add},
     codes::WordCode,
@@ -16,6 +16,18 @@ use std::collections::BTreeMap;
 struct ExportQuote {
     firm: usize,
     price: u32,
+}
+
+fn business<'a>(
+    good: Good,
+    merchant: Option<&'a enterprise::MerchantSite>,
+    actor: &Actor,
+) -> supply::Business<'a> {
+    supply::Business {
+        good,
+        merchant,
+        establishments: actor.establishments.open,
+    }
 }
 
 pub(super) struct Opening<'a> {
@@ -84,9 +96,10 @@ impl<'a> Opening<'a> {
                         .initial_employment
                         .cash(config, SourceIndex(actor))?,
                 },
-                ActorKind::Firm(good) => {
-                    self.basis.production.working_cash(config, good, merchant)?
-                }
+                ActorKind::Firm(good) => self
+                    .basis
+                    .production
+                    .working_cash(config, business(good, merchant, &entry))?,
             };
             state.set(Field::Cash, actor, cash);
             let farmers = match (kind, &self.scenario.cohorts) {
@@ -113,10 +126,11 @@ impl<'a> Opening<'a> {
                     }
                 }
                 ActorKind::Firm(output) => {
-                    for stock in
-                        self.basis
-                            .production
-                            .inventory(config, &food_reserve, output, merchant)
+                    let business = business(output, merchant, &entry);
+                    for stock in self
+                        .basis
+                        .production
+                        .inventory(config, &food_reserve, business)
                     {
                         stock.seed(&mut state, actor)?;
                     }
@@ -135,14 +149,13 @@ impl<'a> Opening<'a> {
                             Economy::Agrarian => {
                                 u64::from(entry.capacity) * u64::from(config.packet_output)
                             }
-                            Economy::Industrial => self.basis.production.daily(output, merchant),
+                            Economy::Industrial => self.basis.production.daily(business),
                         },
                     );
                     let foreign = self.basis.production.foreign_trade(
                         config,
                         &self.basis.starting_prices,
-                        output,
-                        merchant,
+                        business,
                     );
                     state.set(Field::ForeignOrders, actor, foreign.orders);
                     state.set(Field::ForeignPrice, actor, foreign.price);
@@ -239,6 +252,7 @@ impl<'a> Opening<'a> {
             (state.actors.kind(firm) == ActorKind::Firm(merchant.good))
                 .then_some(())
                 .context("merchant inventory good must match its firm")?;
+            let site = business(merchant.good, Some(merchant), &state.actors.at(firm));
             state.set_code(firm, model);
             state.set(Field::StockCoverage, firm, merchant.reserve_days.into());
             state.set(Field::RetailMargin, firm, merchant.margin_per_mille.into());
@@ -251,7 +265,7 @@ impl<'a> Opening<'a> {
                 Field::Demand,
                 firm,
                 match &self.config.population {
-                    None => self.basis.production.daily(merchant.good, Some(merchant)),
+                    None => self.basis.production.daily(site),
                     Some(_) => {
                         u64::from(state.actors.at(firm).capacity)
                             * u64::from(merchant.units_per_shift)
@@ -261,7 +275,11 @@ impl<'a> Opening<'a> {
             if self.config.population.is_none()
                 && self.config.store_network() == StoreNetwork::Separate
             {
-                let demand = self.basis.production.shelf_demand(self.config, merchant);
+                let demand = self
+                    .basis
+                    .production
+                    .shelf_demand(self.config, merchant)
+                    .map(|daily| daily * u64::from(site.establishments));
                 let layout = self.scenario.layout();
                 for (good, &daily) in demand.iter() {
                     let shelf = |account| layout.column(LayoutColumn::Retail { account, good });
@@ -290,7 +308,9 @@ impl<'a> Opening<'a> {
                 state.set(
                     line(RetailAccount::Demand),
                     firm,
-                    self.basis.production.daily(good, Some(merchant)),
+                    self.basis
+                        .production
+                        .daily(supply::Business { good, ..site }),
                 );
                 state.set(
                     line(RetailAccount::Position),

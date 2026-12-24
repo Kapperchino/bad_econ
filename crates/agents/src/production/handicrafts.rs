@@ -54,8 +54,9 @@ fn spend_material(craft: &CraftView, farm: &mut ActorRow) {
 }
 
 #[cube]
-fn wanted(craft: &CraftView, farm: &ActorView) -> bool {
-    let lot = plus(kept_back(craft.good()), ticks(craft.output(), 0)).value;
+fn wanted(profiles: &Profiles<Reading>, craft: &CraftView, farm: &ActorView) -> bool {
+    let kept = kept_back(profiles, farm, craft.good());
+    let lot = plus(kept, ticks(craft.output(), 0)).value;
     lt(farm.inventory(each_good(craft.good())), lot)
 }
 
@@ -71,7 +72,7 @@ pub fn practise(
             let craft = crafts.at(Ref::<Craft>::new(row));
             let spare = SpareTime::of(&farmer.view());
             if spare.minutes() >= craft.minutes()
-                && wanted(&craft, &farm.view())
+                && wanted(profiles, &craft, &farm.view())
                 && supplied(&craft, &farm.view())
             {
                 spend_material(&craft, farm);
@@ -113,7 +114,7 @@ pub fn reprice(
             let at = each_good(good);
             let quote = retail.retail_quote(at).extract(LOW_WORD);
             let sold = !equal(retail.retail_sold(at), zero());
-            let left = lt(kept_back(good), farm.inventory(at));
+            let left = lt(kept_back(profiles, farm, good), farm.inventory(at));
             let step = max(ceildiv(quote * config.price_response, 20 * POLICY_SCALE), 1);
             let dearer = min(quote + step, comptime!(PRICE_LIMIT));
             let cheaper = max(quote, step + config.minimum_price) - step;

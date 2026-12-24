@@ -34,7 +34,7 @@ const SHARED_FIELDS: [Field; 14] = [
     Field::LandPlots,
     Field::CropWork,
 ];
-const SITE_FIELDS: [Field; 8] = [
+const SITE_FIELDS: [Field; 14] = [
     Field::EnterpriseStatus,
     Field::EnterpriseModel,
     Field::OperatingReserve,
@@ -43,6 +43,12 @@ const SITE_FIELDS: [Field; 8] = [
     Field::InstalledCapital,
     Field::BusinessOpeningCash,
     Field::BusinessClosingCash,
+    Field::IdleDays,
+    Field::RentArrears,
+    Field::WorkersPerPlot,
+    Field::ProjectStatus,
+    Field::ConstructionRemaining,
+    Field::ConstructionDaysRemaining,
 ];
 
 pub(super) fn living_rows(

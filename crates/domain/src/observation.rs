@@ -65,6 +65,7 @@ pub struct ObservationSnapshot {
     pub households: u64,
     pub homeless_households: u64,
     pub firms: u64,
+    pub firm_groups: u64,
     pub firm_entries: u64,
     pub firm_closures: u64,
     pub distributors: u64,
@@ -213,13 +214,20 @@ impl ObservationSnapshot {
         output: Good,
     ) -> Result<()> {
         let status = state.code::<enterprise::EnterpriseState>(i)?;
-        self.firms += 1;
-        self.firm_entries += u64::from(i >= scenario.actors());
-        self.firm_closures += u64::from(status == enterprise::EnterpriseState::Closed);
-        self.distributors += u64::from(
-            enterprise::EnterpriseModel::at(state, i) == enterprise::EnterpriseModel::Distributor
-                && status != enterprise::EnterpriseState::Closed,
-        );
+        let establishments = state.actors.at(i).establishments;
+        let founded = u64::from(establishments.founded());
+        let (open, closed) = match status {
+            enterprise::EnterpriseState::Closed => (0, founded),
+            _ => (establishments.open.into(), establishments.closed.into()),
+        };
+        self.firms += founded;
+        self.firm_groups += 1;
+        self.firm_entries += founded - u64::from(scenario.opening_firms(i));
+        self.firm_closures += closed;
+        self.distributors += match enterprise::EnterpriseModel::at(state, i) {
+            enterprise::EnterpriseModel::Distributor => open,
+            _ => 0,
+        };
         if matches!(
             status,
             enterprise::EnterpriseState::Operating | enterprise::EnterpriseState::Dormant

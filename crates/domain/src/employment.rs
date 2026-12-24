@@ -4,9 +4,9 @@ use super::{
     enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
     occupations::Occupation,
     prices::StartingPrices,
-    scenario::{SourceIndex, generated_firm_identity, generated_good},
+    scenario::{SourceIndex, generated_good},
     shifts::Trade,
-    supply::StartingProduction,
+    supply::{Business, StartingProduction},
 };
 use crate::arithmetic::{DrawKey, DrawPurpose, add};
 use anyhow::{Context, Result};
@@ -258,13 +258,12 @@ impl InitialEmployment {
                 };
                 let mut slots = 0;
                 let share = WorkingShare::new(config);
-                let employers = (0..config.firms as usize)
+                let employers = (0..config.firm_rows() as usize)
                     .map(|firm| {
-                        let good = generated_good(config, firm);
                         let actor = config.population_size() as usize + firm;
-                        let merchant = merchants.get(&generated_firm_identity(config, firm));
-                        slots += share.sources(production.opening_workers(config, good, merchant))
-                            as usize;
+                        let business = Business::generated(config, merchants, firm);
+                        slots +=
+                            share.sources(production.opening_workers(config, business)) as usize;
                         EmployerSlots {
                             actor: SourceIndex(actor),
                             end: slots,

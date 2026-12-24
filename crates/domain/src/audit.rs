@@ -55,6 +55,9 @@ impl<'a> StateAudit<'a> {
                 && u128::from(actor.capacity)
                     == u128::from(state.get(Field::WorkersPerPlot, index))
                         * u128::from(state.get(Field::OccupiedPlots, index).max(1)))
+                || opening
+                    .as_ref()
+                    .is_some_and(|opening| actor.establishments != opening.establishments)
                 || state.get(Field::InstalledCapital, index) > 0
                 || state.get(Field::EnterpriseStatus, index)
                     == enterprise::EnterpriseState::Closed as u64;

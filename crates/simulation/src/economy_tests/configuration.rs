@@ -7,7 +7,7 @@ use bad_econ_economy::configuration::*;
 pub(crate) mod tests {
     use super::*;
     use anyhow::{Context, Result};
-    use bad_econ_domain::{Actor, Experiment, Position};
+    use bad_econ_domain::{Actor, Establishments, Experiment, Position};
     use bad_econ_domain::{Identity, Row};
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -185,6 +185,7 @@ pub(crate) mod tests {
                         kind: ActorKind::Firm(kind),
                         owner: Row(3),
                         capacity: 1,
+                        establishments: Establishments::ONE,
                     }]);
                     state.next_identity = state
                         .next_identity

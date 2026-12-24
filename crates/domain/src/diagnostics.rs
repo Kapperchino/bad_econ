@@ -233,10 +233,11 @@ impl EconomyObservation {
         match state.code::<EnterpriseState>(index)? {
             EnterpriseState::Closed => (),
             status => {
-                self.active_by_good[output] += 1;
+                let firms = u64::from(state.actors.at(index).establishments.open);
+                self.active_by_good[output] += firms;
                 self.business_types[BusinessType::of(output, EnterpriseModel::at(state, index))] +=
-                    1;
-                self.business_states[status] += 1;
+                    firms;
+                self.business_states[status] += firms;
             }
         }
         self.labor = self.labor.with_firm(state, index)?;

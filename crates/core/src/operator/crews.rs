@@ -40,6 +40,13 @@ impl Hands {
         }
     }
 
+    pub fn within(self, breadth: Breadth) -> Self {
+        match (self, breadth) {
+            (Self::One, Breadth::Wide) => Self::Crews(1),
+            _ => self,
+        }
+    }
+
     pub fn count(self) -> usize {
         match self {
             Self::One => 1,

@@ -9,7 +9,7 @@ pub fn sells_direct(profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
     let good = profile.kind().bits();
     select(
         good == good_word(Good::Grain),
-        super::farming::sells_direct(firm, good),
-        profile.capacity() >= comptime!(EnterpriseModel::DIRECT_SALE_CAPACITY),
+        super::farming::sells_direct(profiles, firm, good),
+        profile.typical_capacity() >= comptime!(EnterpriseModel::DIRECT_SALE_CAPACITY),
     )
 }

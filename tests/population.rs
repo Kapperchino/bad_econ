@@ -98,7 +98,7 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
     assert!(serde_json::from_value::<Checkpoint>(old).is_err());
     let check_rows = |rows: &ActorRows| -> Result<()> {
         let encoded = serde_json::to_value(rows)?;
-        assert_eq!(encoded.as_object().unwrap().len(), 6);
+        assert_eq!(encoded.as_object().unwrap().len(), 7);
         let decoded: ActorRows = serde_json::from_value(encoded)?;
         assert_eq!(&decoded, rows);
         assert_eq!(rows.iter().collect::<ActorRows>(), *rows);
@@ -136,6 +136,7 @@ fn actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths() -> Result<()> {
             kind,
             owner: Row(0),
             capacity: 1,
+            establishments: Establishments::ONE,
         };
         rows = rows.iter().chain(std::iter::once(actor)).collect();
         check_rows(&rows)?;

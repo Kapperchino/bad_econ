@@ -250,16 +250,21 @@ impl RegistryPlan {
     ) -> Result<Option<Self>> {
         let requested = |kind: RequestKind| requests.iter().any(|record| record.request.is(kind));
         let arriving = requested(RequestKind::Arrive) || requested(RequestKind::Part);
-        let expanding = requested(RequestKind::Expand);
+        let resizing = [RequestKind::Expand, RequestKind::Shrink, RequestKind::Join]
+            .into_iter()
+            .any(requested);
         let supported = requests.iter().all(|record| match record.request.decode() {
             Request::None
             | Request::Move(_)
             | Request::Arrive
             | Request::WageDependency
             | Request::Part(_) => true,
-            Request::Close | Request::Estate | Request::Invest(_) | Request::Purchase(_) => {
-                scenario.config().finance.is_none()
-            }
+            Request::Close
+            | Request::Estate
+            | Request::Invest(_)
+            | Request::Purchase(_)
+            | Request::Shrink(_)
+            | Request::Join(_) => scenario.config().finance.is_none(),
             Request::Expand(capacity) => capacity > 0,
             Request::Produce(_)
             | Request::Household
@@ -270,13 +275,13 @@ impl RegistryPlan {
             .then(|| -> Result<Self> {
                 let initial = PlannedRegistry {
                     migrations: MigrationChanges::default(),
-                    actors: (arriving || expanding).then(rows),
+                    actors: (arriving || resizing).then(rows),
                 };
                 let planned = requests.iter().try_fold(initial, |planned, record| {
                     planned.apply(record, metadata, migrations)
                 })?;
                 Ok(Self {
-                    transition: match (arriving, expanding) {
+                    transition: match (arriving, resizing) {
                         (true, _) => RegistryTransition::Migration,
                         (_, true) => RegistryTransition::Capacity,
                         _ => RegistryTransition::Unchanged,
@@ -286,9 +291,14 @@ impl RegistryPlan {
                         .iter()
                         .copied()
                         .filter(|record| {
-                            record.request.is(RequestKind::Arrive)
-                                || record.request.is(RequestKind::Part)
-                                || record.request.is(RequestKind::Expand)
+                            matches!(
+                                record.request.decode(),
+                                Request::Arrive
+                                    | Request::Part(_)
+                                    | Request::Expand(_)
+                                    | Request::Shrink(_)
+                                    | Request::Join(_)
+                            )
                         })
                         .collect(),
                     migrations: planned.migrations,
@@ -319,7 +329,12 @@ impl RegistryPlan {
     }
 
     fn changed_rows(&self) -> impl Iterator<Item = usize> + '_ {
-        self.changes.iter().map(|record| record.actor as usize)
+        self.changes
+            .iter()
+            .map(|record| match record.request.decode() {
+                Request::Join(firm) => firm,
+                _ => record.actor as usize,
+            })
     }
 
     fn revision<'a>(
@@ -426,6 +441,22 @@ impl PlannedRegistry {
                     .checked_add(capacity)
                     .context("firm capacity exhausted")?;
                 rows.set(index, actor);
+            }
+            Request::Shrink(lost) => {
+                let rows = self.actors.as_mut().context("missing capacity registry")?;
+                let mut actor = rows.at(index);
+                actor.capacity = actor
+                    .capacity
+                    .checked_sub(lost)
+                    .context("closing firms employ more workers than their group")?;
+                actor.establishments = actor.establishments.halved();
+                rows.set(index, actor);
+            }
+            Request::Join(firm) => {
+                let rows = self.actors.as_mut().context("missing capacity registry")?;
+                let mut actor = rows.at(firm);
+                actor.establishments = actor.establishments.joined();
+                rows.set(firm, actor);
             }
             _ => (),
         }

@@ -59,6 +59,7 @@ impl ProfileSource<'_> {
         profiles.fill_kind(self.described(rows).map(|actor| actor.kind.into()));
         profiles.fill_owner(self.described(rows).map(|actor| actor.owner.word()));
         profiles.fill_capacity(self.described(rows).map(|actor| actor.capacity));
+        profiles.fill_establishments(self.described(rows).map(|actor| actor.establishments.open));
         profiles.fill_geographic_capacity(
             self.described(rows)
                 .map(|actor| scenario.geographic_capacity(&actor)),

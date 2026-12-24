@@ -10,6 +10,8 @@ use bad_econ_domain::{
     arithmetic::{add, mul},
     enterprise::{EnterpriseState, EstateStatus, Ownership, OwnershipShare},
     finance::{LoanField, LoanStatus},
+    industry::Plant,
+    property::{ProjectStatus, PropertyUse},
     railway::Carting,
 };
 use bad_econ_world::registry::request::{RequestKind, RequestWord};
@@ -177,8 +179,47 @@ impl<'a> Settlement<'a> {
 
     pub fn invest(&self, state: &mut State, investor: usize, firm: usize) -> Result<()> {
         let sites = self.sites.get_or_init(|| SettlementSites::new(state));
-        invest(state, sites, investor, firm)
+        let stake = Stake {
+            investor,
+            firm,
+            paid: EQUITY_STAKE,
+        };
+        stake.buy(state, sites)
     }
+
+    pub fn join(&self, state: &mut State, founder: usize, firm: usize) -> Result<()> {
+        let sites = self.sites.get_or_init(|| SettlementSites::new(state));
+        let stake = Stake {
+            investor: founder,
+            firm,
+            paid: state.get(Field::Cash, founder) / 2,
+        };
+        stake.buy(state, sites)?;
+        state.set(Field::InvestmentGood, founder, 0);
+        open_branch(state, firm)
+    }
+}
+
+fn open_branch(state: &mut State, firm: usize) -> Result<()> {
+    let crew = state.get(Field::WorkersPerPlot, firm).max(1);
+    let work = crew * u64::from(Plant::HANDICRAFT.building_work);
+    let days = PropertyUse::for_site(state, firm).construction_days();
+    let (unfinished, days) = match state.code::<ProjectStatus>(firm)? {
+        ProjectStatus::Requested | ProjectStatus::Building => (
+            state.get(Field::ConstructionRemaining, firm),
+            state.get(Field::ConstructionDaysRemaining, firm),
+        ),
+        _ => (0, days.into()),
+    };
+    state.set(Field::ConstructionRemaining, firm, add(unfinished, work)?);
+    state.set(Field::ConstructionDaysRemaining, firm, days);
+    state.set_code(firm, ProjectStatus::Building);
+    let pending = add(state.get(Field::PendingCapacity, firm), crew)?;
+    state.set(Field::PendingCapacity, firm, pending);
+    let mut group = state.actors.at(firm);
+    group.establishments = group.establishments.joined();
+    state.actors.set(firm, group);
+    Ok(())
 }
 
 fn bequeath(shares: &mut Vec<OwnershipShare>, from: Identity, to: Identity) {
@@ -386,66 +427,78 @@ fn liquidate(
 const EQUITY_STAKE: u64 = 5000;
 const MAXIMUM_STAKE_UNITS: u128 = 250_000;
 
-fn invest(state: &mut State, index: &SettlementSites, investor: usize, firm: usize) -> Result<()> {
-    let paid = EQUITY_STAKE;
-    let household_cash = state
-        .get(Field::Cash, investor)
-        .checked_sub(paid)
-        .context("unfunded household investment")?;
-    let funds = add(state.get(Field::Cash, firm), paid)?;
-    let identity = state.actors.at(firm).identity;
-    let sites = index
-        .companies
-        .get(&identity)
-        .map_or(std::slice::from_ref(&identity), |&row| {
-            state.companies[row].sites.as_slice()
-        });
-    let book = u128::from(paid)
-        + sites
+struct Stake {
+    investor: usize,
+    firm: usize,
+    paid: u64,
+}
+
+impl Stake {
+    fn buy(self, state: &mut State, index: &SettlementSites) -> Result<()> {
+        let Self {
+            investor,
+            firm,
+            paid,
+        } = self;
+        let household_cash = state
+            .get(Field::Cash, investor)
+            .checked_sub(paid)
+            .context("unfunded household investment")?;
+        let funds = add(state.get(Field::Cash, firm), paid)?;
+        let identity = state.actors.at(firm).identity;
+        let sites = index
+            .companies
+            .get(&identity)
+            .map_or(std::slice::from_ref(&identity), |&row| {
+                state.companies[row].sites.as_slice()
+            });
+        let book = u128::from(paid)
+            + sites
+                .iter()
+                .filter_map(|&id| index.rows.row(id))
+                .map(|site| SiteBook::read(state, site).book_value())
+                .sum::<u128>();
+        let units = (u128::from(paid) * u128::from(SHARE_UNITS) / book.max(1))
+            .clamp(1, MAXIMUM_STAKE_UNITS) as u32;
+        let owner = state.actors.at(investor).identity;
+        let issued = *index
+            .issued
+            .get(&identity)
+            .context("investment requires issued shares")?;
+        let mut combined = state.ownership[issued]
+            .shares
             .iter()
-            .filter_map(|&id| index.rows.row(id))
-            .map(|site| SiteBook::read(state, site).book_value())
-            .sum::<u128>();
-    let units = (u128::from(paid) * u128::from(SHARE_UNITS) / book.max(1))
-        .clamp(1, MAXIMUM_STAKE_UNITS) as u32;
-    let owner = state.actors.at(investor).identity;
-    let issued = *index
-        .issued
-        .get(&identity)
-        .context("investment requires issued shares")?;
-    let mut combined = state.ownership[issued]
-        .shares
-        .iter()
-        .map(|share| {
-            let retained = (u64::from(share.units) * u64::from(SHARE_UNITS - units)
-                / u64::from(SHARE_UNITS)) as u32;
-            (share.household, retained)
-        })
-        .filter(|&(_, retained)| retained > 0)
-        .collect::<BTreeMap<Identity, u32>>();
-    *combined.entry(owner).or_default() += units;
-    let allocated = combined.values().sum::<u32>();
-    let founder = state.actors.at(state.actors.at(firm).owner.0).identity;
-    *combined.entry(founder).or_default() += SHARE_UNITS - allocated;
-    if combined.get(&founder).copied().unwrap_or(0) == 0 {
-        combined.insert(founder, 1);
-        *combined
-            .get_mut(&owner)
-            .context("investment shares are missing")? -= 1;
+            .map(|share| {
+                let retained = (u64::from(share.units) * u64::from(SHARE_UNITS - units)
+                    / u64::from(SHARE_UNITS)) as u32;
+                (share.household, retained)
+            })
+            .filter(|&(_, retained)| retained > 0)
+            .collect::<BTreeMap<Identity, u32>>();
+        *combined.entry(owner).or_default() += units;
+        let allocated = combined.values().sum::<u32>();
+        let founder = state.actors.at(state.actors.at(firm).owner.0).identity;
+        *combined.entry(founder).or_default() += SHARE_UNITS - allocated;
+        if combined.get(&founder).copied().unwrap_or(0) == 0 {
+            combined.insert(founder, 1);
+            *combined
+                .get_mut(&owner)
+                .context("investment shares are missing")? -= 1;
+        }
+        let ownership = Ownership::new(Ownership {
+            firm: identity,
+            shares: combined
+                .into_iter()
+                .filter(|(_, units)| *units > 0)
+                .map(|(household, units)| OwnershipShare { household, units })
+                .collect(),
+        })?;
+        for row in sites.iter().filter_map(|site| index.issued.get(site)) {
+            state.ownership[*row].shares.clone_from(&ownership.shares);
+        }
+        state.set(Field::Cash, investor, household_cash);
+        state.set(Field::Cash, firm, funds);
+        state.set(Field::EquityInvested, investor, paid);
+        Ok(())
     }
-    let ownership = Ownership::new(Ownership {
-        firm: identity,
-        shares: combined
-            .into_iter()
-            .filter(|(_, units)| *units > 0)
-            .map(|(household, units)| OwnershipShare { household, units })
-            .collect(),
-    })?;
-    for row in sites.iter().filter_map(|site| index.issued.get(site)) {
-        state.ownership[*row].shares.clone_from(&ownership.shares);
-    }
-    state.set(Field::Cash, investor, household_cash);
-    state.set(Field::Cash, firm, funds);
-    state.set(Field::EquityInvested, investor, paid);
-    Ok(())
 }

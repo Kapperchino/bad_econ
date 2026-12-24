@@ -3,8 +3,8 @@ use super::{
 };
 use anyhow::{Context, Result, anyhow};
 use bad_econ_domain::{
-    Economy, Field, MOVING_FARE, Position, Scenario, State, arithmetic::add,
-    demography::LivingState,
+    Economy, Establishments, Field, MOVING_FARE, Position, Scenario, State, arithmetic::add,
+    demography::LivingState, enterprise::EnterpriseState,
 };
 use bad_econ_world::registry::HouseholdFormation;
 use bad_econ_world::registry::request::{Request, RequestWord};
@@ -92,14 +92,38 @@ fn depend_on_wages(state: &mut State, actor: usize) {
     forfeit_land(state, actor);
 }
 
-fn expand(state: &mut State, actor: usize) -> Result<()> {
+fn expand(state: &mut State, actor: usize, workers: u32) -> Result<()> {
     let mut firm = state.actors.at(actor);
     firm.capacity = firm
         .capacity
-        .checked_add(state.get(Field::PendingCapacity, actor) as u32)
+        .checked_add(workers)
         .context("firm capacity exhausted")?;
     state.actors.set(actor, firm);
-    state.set(Field::PendingCapacity, actor, 0);
+    let pending = state
+        .get(Field::PendingCapacity, actor)
+        .checked_sub(workers.into())
+        .context("firm opens more places than it built")?;
+    state.set(Field::PendingCapacity, actor, pending);
+    Ok(())
+}
+
+fn shrink(state: &mut State, actor: usize, lost: u32) -> Result<()> {
+    let mut firm = state.actors.at(actor);
+    let Establishments { open, .. } = firm.establishments;
+    let written_off = state.get(Field::RentArrears, actor) * u64::from(open - open / 2);
+    state.set(
+        Field::RentArrears,
+        actor,
+        state.get(Field::RentArrears, actor) - written_off / u64::from(open.max(1)),
+    );
+    firm.capacity = firm
+        .capacity
+        .checked_sub(lost)
+        .context("closing firms employ more workers than their group")?;
+    firm.establishments = firm.establishments.halved();
+    state.actors.set(actor, firm);
+    state.set(Field::IdleDays, actor, 0);
+    state.set_code(actor, EnterpriseState::Dormant);
     Ok(())
 }
 
@@ -129,8 +153,10 @@ pub fn transitions_in_rows(
                 depend_on_wages(state, actor);
                 Ok(())
             }
-            Request::Expand(_) => expand(state, actor),
+            Request::Expand(workers) => expand(state, actor, workers),
+            Request::Shrink(lost) => shrink(state, actor, lost),
             Request::Invest(target) => settlement.invest(state, actor, target),
+            Request::Join(target) => settlement.join(state, actor, target),
             Request::Close => settlement.close_firm(state, actor),
             Request::Estate => settlement.inherit(state, actor),
             Request::Malformed => Err(anyhow!("malformed registry request")),

@@ -65,7 +65,7 @@ Rows change only at the audit. `commit_enterprises` reads one petition per row a
 
 1. Nothing asked: only the totals are read.
 2. Births only: people are added.
-3. Changes to rows that exist, such as moves, closures, estates and purchases: rows are updated on the GPU.
+3. Changes to rows that exist, such as moves, closures, estates, purchases, and firms that join or leave a group: rows are updated on the GPU.
 4. New firms or households: the tables grow on the GPU.
 5. Anything else: the state is read back, changed on the CPU and built again as a new `Simulation`. The old one is held until the day is saved, so the day can still be undone.
 

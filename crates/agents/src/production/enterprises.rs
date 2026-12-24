@@ -5,9 +5,9 @@ use bad_econ_domain::{codes::word_codes, legislation::VOLUNTARY_SAFETY};
 use bad_econ_world::{
     business::{
         batch_crew, batch_labor, batch_payroll, batches_staffed, capital_commitment, cost, crew_at,
-        daily_handling_capacity, expands, fitted, handling_demand, installed_units, machine_tools,
-        merchant, obligation, operating, plant_units, shift_minutes, staffing_at, storage_capacity,
-        storage_used, tools_cost, unit_building, unit_crew,
+        daily_handling_capacity, expanding_firms, fitted, handling_demand, installed_units,
+        machine_tools, merchant, obligation, operating, plant_units, shift_minutes, staffing_at,
+        storage_capacity, storage_used, tools_cost, unit_building, unit_crew,
     },
     stock::{each_good, stock_with_transit, use_input},
     tables::{
@@ -22,6 +22,13 @@ word_codes! {
         Voluntary = 1,
         Mandated = 2,
     }
+}
+
+#[cube]
+fn expanding_units(wanted: u32, expanding: u32, firms: u32) -> u32 {
+    let share = u64::cast_from(wanted) * u64::cast_from(expanding);
+    let firms = u64::cast_from(firms);
+    u32::cast_from((share + firms - 1) / firms)
 }
 
 #[derive(CubeType)]
@@ -78,10 +85,7 @@ impl Expansion {
         );
         let spare = native(positive(firm.cash(), firm.operating_reserve()));
         let units = u32::cast_from(min(native(missing), spare / price));
-        Expansion {
-            units,
-            work: units * work,
-        }
+        Expansion { units, work }
     }
 }
 
@@ -94,17 +98,22 @@ pub fn expand(
     firm: &mut ActorRow,
     growth: &Expansion,
 ) {
-    let kind = profiles.at(Ref::beside(firm.id())).kind();
-    if growth.units > 0
+    let profile = profiles.at(Ref::beside(firm.id()));
+    let kind = profile.kind();
+    let units = expanding_units(
+        growth.units,
+        expanding_firms(config, profiles, &firm.view()),
+        profile.firms(),
+    );
+    if units > 0
         && operating(&firm.view())
-        && expands(config, profiles, &firm.view())
         && !kind.produces(Good::Housing)
         && !kind.produces(Good::Railway)
         && property::authorized(config, regions, &firm.view(), owner)
     {
-        property::extend_construction(config, profiles, firm, growth.units, growth.work);
+        property::extend_construction(config, profiles, firm, units, units * growth.work);
         let granted = match comptime!(config.property) {
-            PropertyModel::Implicit => growth.units * unit_crew(&firm.view()),
+            PropertyModel::Implicit => units * unit_crew(&firm.view()),
             PropertyModel::Regional => 0u32,
         };
         let pending = firm.pending_capacity().extract(LOW_WORD);
@@ -160,20 +169,28 @@ fn replacement_cost(firm: &ActorView, output: u32, control: &mut [u32]) -> Ticks
 }
 
 #[cube]
-pub fn maintain_equipment(config: &EconomyConfig, firm: &mut ActorRow, packets: u32) {
+pub fn maintain_equipment(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &mut ActorRow,
+    packets: u32,
+) {
+    let firms = profiles.at(Ref::beside(firm.id())).firms();
+    let needed = ticks(firms, 0);
     let status = firm.code::<EnterpriseState>();
     let condition = firm.equipment_condition().extract(LOW_WORD);
-    let worn = max(condition, min(packets, POLICY_SCALE)) - min(packets, POLICY_SCALE);
+    let wear = min(packets / firms, POLICY_SCALE);
+    let worn = max(condition, wear) - wear;
     let tools_at = each_good(good_word(Good::Tools));
     let tools = firm.inventory(tools_at);
-    let maintenance = worn < 700 && !equal(tools, zero()) && status.is(EnterpriseState::Operating);
+    let maintenance = worn < 700 && !lt(tools, needed) && status.is(EnterpriseState::Operating);
     if maintenance {
-        use_input(firm, good_word(Good::Tools), tools, ticks(1, 0));
+        use_input(firm, good_word(Good::Tools), tools, needed);
     }
     firm.set_equipment_condition(ticks(select(maintenance, POLICY_SCALE, worn), 0));
     let safety = firm.safety_provision().extract(LOW_WORD);
     let spare = firm.inventory(tools_at);
-    let funded = !lt(firm.cash(), ticks(5000, 0));
+    let funded = !lt(firm.cash(), times32(firms, 5000));
     let mandate = config.statutes.setting(Statute::LaborProtection);
     let duty = Code::<SafetyDuty>::select(
         safety < mandate,
@@ -184,8 +201,8 @@ pub fn maintain_equipment(config: &EconomyConfig, firm: &mut ActorRow, packets: 
             Code::<SafetyDuty>::of(SafetyDuty::Met),
         ),
     );
-    if duty.is_not(SafetyDuty::Met) && !equal(spare, zero()) {
-        use_input(firm, good_word(Good::Tools), spare, ticks(1, 0));
+    if duty.is_not(SafetyDuty::Met) && !lt(spare, needed) {
+        use_input(firm, good_word(Good::Tools), spare, needed);
         firm.set_safety_provision(ticks(
             select(
                 duty.is(SafetyDuty::Mandated),
@@ -208,11 +225,16 @@ pub fn advance_lifecycle(
 ) {
     let status = firm.code::<EnterpriseState>();
     let cash = firm.cash();
-    let payroll = times32(
-        firm.wage().extract(LOW_WORD),
-        shift_minutes(config, &firm.view()),
-    );
-    let good = profiles.at(Ref::beside(firm.id())).kind().bits();
+    let profile = profiles.at(Ref::beside(firm.id()));
+    let payroll = times(
+        times32(
+            firm.wage().extract(LOW_WORD),
+            shift_minutes(config, &firm.view()),
+        ),
+        profile.firms(),
+    )
+    .record(control);
+    let good = profile.kind().bits();
     let crop = farming::is_farm(&firm.view(), good);
     let payroll = select(
         crop && !farming::CropCalendar::new(config).on(day).fieldwork(good),

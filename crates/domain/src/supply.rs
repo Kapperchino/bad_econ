@@ -191,6 +191,31 @@ impl StartingFarm {
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct Business<'a> {
+    pub good: Good,
+    pub merchant: Option<&'a MerchantSite>,
+    pub establishments: u32,
+}
+
+impl<'a> Business<'a> {
+    pub fn generated(
+        config: &ScenarioConfig,
+        merchants: &'a BTreeMap<Identity, MerchantSite>,
+        firm: usize,
+    ) -> Self {
+        Self {
+            good: generated_good(config, firm),
+            merchant: merchants.get(&generated_firm_identity(config, firm)),
+            establishments: config.establishments(firm),
+        }
+    }
+
+    fn together(self, each: u64) -> u64 {
+        each * u64::from(self.establishments)
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Scale {
     numerator: u64,
     denominator: u64,
@@ -262,7 +287,7 @@ pub(super) struct StartingProduction {
     daily: PerGood<u64>,
     distributor_daily: PerGood<u64>,
     store_ids: BTreeSet<Identity>,
-    general_warehouses: usize,
+    general_warehouses: u64,
     store_shelves: PerGood<u64>,
     warehouse_shelves: PerGood<u64>,
     stocks: PerGood<u64>,
@@ -272,16 +297,22 @@ pub(super) struct StartingProduction {
 impl StartingProduction {
     pub fn new(config: &ScenarioConfig, merchants: &BTreeMap<Identity, MerchantSite>) -> Self {
         let mut firm_counts = PerGood::<u32>::default();
-        for firm in 0..config.firms as usize {
-            if !merchants.contains_key(&generated_firm_identity(config, firm)) {
-                firm_counts[generated_good(config, firm)] += 1;
+        let mut sizes = BTreeMap::<Identity, u64>::new();
+        for firm in 0..config.firm_rows() as usize {
+            let business = Business::generated(config, merchants, firm);
+            match business.merchant {
+                Some(site) => {
+                    sizes.insert(site.firm, business.establishments.into());
+                }
+                None => firm_counts[business.good] += business.establishments,
             }
         }
+        let size = |site: &MerchantSite| sizes.get(&site.firm).copied().unwrap_or(1);
         let demand = StartingDemand::new(config);
         let staffing = Staffing::new(config, &firm_counts, &demand);
         let mut distributor_counts = PerGood::<u64>::default();
         for store in &config.distributors {
-            distributor_counts[store.good] += 1;
+            distributor_counts[store.good] += size(store);
         }
         let grain_dealers = distributor_counts[Good::Grain];
         let household_grain = match grain_dealers {
@@ -350,7 +381,7 @@ impl StartingProduction {
                 whole_units(
                     production[good].div_ceil(u64::from(output)),
                     crew,
-                    config.capacity,
+                    config.firm_capacity(),
                 )
             }
         });
@@ -382,19 +413,20 @@ impl StartingProduction {
             .distributors
             .iter()
             .filter(|site| site.good != Good::Grain)
-            .count();
-        let shelves = |count: usize| {
+            .map(size)
+            .sum::<u64>();
+        let shelves = |count: u64| {
             demand.household.map(|units| match count {
                 0 => 0,
-                _ => units.div_ceil(count as u64),
+                _ => units.div_ceil(count),
             })
         };
         Self {
             store_ids: config.stores.iter().map(|site| site.firm).collect(),
-            store_shelves: shelves(config.stores.len()),
+            store_shelves: shelves(config.stores.iter().map(size).sum()),
             general_warehouses,
             warehouse_shelves: shelves(match general_warehouses {
-                0 => config.distributors.len(),
+                0 => config.distributors.iter().map(size).sum(),
                 count => count,
             }),
             capacities,
@@ -412,28 +444,25 @@ impl StartingProduction {
         &self,
         config: &ScenarioConfig,
         prices: &super::prices::StartingPrices,
-        good: Good,
-        merchant: Option<&MerchantSite>,
+        business: Business<'_>,
     ) -> ForeignTrade {
+        let Business { good, merchant, .. } = business;
         match (merchant, self.model(merchant)) {
-            (Some(site), EnterpriseModel::Distributor) => {
-                ForeignTrade::new(self.foreign[good], u64::from(prices.retail(site, config)))
-            }
+            (Some(site), EnterpriseModel::Distributor) => ForeignTrade::new(
+                business.together(self.foreign[good]),
+                u64::from(prices.retail(site, config)),
+            ),
             _ => ForeignTrade::CLOSED,
         }
     }
 
-    pub fn opening_workers(
-        &self,
-        config: &ScenarioConfig,
-        good: Good,
-        merchant: Option<&MerchantSite>,
-    ) -> u64 {
-        match (merchant, good) {
+    pub fn opening_workers(&self, config: &ScenarioConfig, business: Business<'_>) -> u64 {
+        let Business { good, merchant, .. } = business;
+        business.together(match (merchant, good) {
             (Some(store), _) => self
-                .daily(good, merchant)
+                .typical_daily(good, merchant)
                 .div_ceil(u64::from(store.units_per_shift))
-                .clamp(1, u64::from(config.capacity)),
+                .clamp(1, u64::from(config.firm_capacity())),
             (None, Good::Railway) => self.daily[good],
             (None, _) => {
                 let technique = food::technique(config, good);
@@ -443,10 +472,14 @@ impl StartingProduction {
                     * u64::from(technique.crew))
                 .min(u64::from(self.capacities[good]))
             }
-        }
+        })
     }
 
-    pub fn daily(&self, good: Good, merchant: Option<&MerchantSite>) -> u64 {
+    pub fn daily(&self, business: Business<'_>) -> u64 {
+        business.together(self.typical_daily(business.good, business.merchant))
+    }
+
+    fn typical_daily(&self, good: Good, merchant: Option<&MerchantSite>) -> u64 {
         match merchant {
             Some(site) if self.store_ids.contains(&site.firm) => self.store_shelves[good].max(1),
             Some(_) => self.distributor_daily[good],
@@ -466,7 +499,18 @@ impl StartingProduction {
         }
     }
 
-    pub fn merchant_capacity(&self, config: &ScenarioConfig, store: &MerchantSite) -> u32 {
+    pub fn capacity(&self, config: &ScenarioConfig, business: Business<'_>) -> u32 {
+        business.establishments * self.typical_capacity(config, business)
+    }
+
+    fn typical_capacity(&self, config: &ScenarioConfig, business: Business<'_>) -> u32 {
+        business.merchant.map_or_else(
+            || self.capacities[business.good],
+            |store| self.merchant_capacity(config, store),
+        )
+    }
+
+    fn merchant_capacity(&self, config: &ScenarioConfig, store: &MerchantSite) -> u32 {
         let days = match (store.good, config.household_production) {
             (Good::Grain, HouseholdProduction::Available { harvest_days, .. })
                 if config.version.supports(ScenarioFeature::GrainDealers) =>
@@ -475,13 +519,17 @@ impl StartingProduction {
             }
             _ => 1,
         };
-        let workers = (self.daily(store.good, Some(store)) * u64::from(days))
+        let workers = (self.typical_daily(store.good, Some(store)) * u64::from(days))
             .div_ceil(u64::from(store.units_per_shift));
         match config.economy {
             Economy::Agrarian => workers.clamp(1, u64::from(config.capacity)) as u32,
             Economy::Industrial => {
                 let crew = self.model(Some(store)).unit_crew(store.good);
-                whole_units(workers.div_ceil(u64::from(crew)), crew, config.capacity)
+                whole_units(
+                    workers.div_ceil(u64::from(crew)),
+                    crew,
+                    config.firm_capacity(),
+                )
             }
         }
     }
@@ -494,45 +542,45 @@ impl StartingProduction {
         }
     }
 
-    pub fn working_cash(
-        &self,
-        config: &ScenarioConfig,
-        good: Good,
-        merchant: Option<&MerchantSite>,
-    ) -> Result<u64> {
-        match (merchant, config.shifts) {
+    pub fn working_cash(&self, config: &ScenarioConfig, business: Business<'_>) -> Result<u64> {
+        let Business { good, merchant, .. } = business;
+        let founding = config.firm_cash;
+        let typical = match (merchant, config.shifts) {
             (Some(store), _)
                 if store.good == Good::Grain
                     && config.version.supports(ScenarioFeature::GrainDealers) =>
             {
                 let stock = u128::from(self.distributor_daily[Good::Grain])
                     * u128::from(store.reserve_days);
-                Ok(config
-                    .firm_cash
-                    .max(u64::try_from(stock * u128::from(config.prices[0]))?))
+                Ok(founding.max(u64::try_from(stock * u128::from(config.prices[0]))?))
             }
-            (Some(store), ShiftLengths::Historical) => Ok(config.firm_cash.max(payroll(
+            (Some(store), ShiftLengths::Historical) => Ok(founding.max(payroll(
                 config,
                 self.merchant_capacity(config, store),
                 store.handling_minutes,
             ))),
-            (None, ShiftLengths::Historical) => Ok(config.firm_cash.max(payroll(
+            (None, ShiftLengths::Historical) => Ok(founding.max(payroll(
                 config,
                 self.capacities[good],
                 food::technique(config, good).labor_minutes,
             ))),
-            _ => Ok(config.firm_cash),
-        }
+            _ => Ok(founding),
+        };
+        typical.map(|cash| business.together(cash))
     }
 
     pub fn inventory<'a>(
         &self,
         config: &ScenarioConfig,
         reserves: &'a StartingReserves,
-        output: Good,
-        merchant: Option<&MerchantSite>,
+        business: Business<'_>,
     ) -> impl Iterator<Item = StartingStock> + use<'a> {
-        let daily = self.daily(output, merchant);
+        let Business {
+            good: output,
+            merchant,
+            establishments,
+        } = business;
+        let daily = self.typical_daily(output, merchant);
         let economy = config.economy;
         let construction_stock = !config.version.supports(ScenarioFeature::ConstructionSupply);
         let units = match merchant {
@@ -584,6 +632,10 @@ impl StartingProduction {
                 }),
         )
         .filter(move |stock| construction_stock || stock.good != Good::Construction)
+        .map(move |stock| StartingStock {
+            units: stock.units * u64::from(establishments),
+            ..stock
+        })
     }
 }
 

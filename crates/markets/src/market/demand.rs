@@ -14,7 +14,7 @@ use bad_econ_domain::{
 use bad_econ_world::{
     business,
     service::unfunded_freight,
-    sidelines::{TOOLS_KEPT, WOOD_KEPT},
+    sidelines::kept_back,
     stock::{each_good, stock_with_transit},
     tables::{ActorView, BidTray},
 };
@@ -285,9 +285,15 @@ impl PurchaseRequest {
             && good == good_word(Good::Wood)
             && actor.slots().extract(LOW_WORD) == 0
             && actor.plan().extract(LOW_WORD) > 0
-            && !lt(actor.cash(), ticks(EXPANSION_CASH_FLOOR, 0))
+            && !lt(
+                actor.cash(),
+                times32(
+                    profiles.at(Ref::beside(actor.id())).firms(),
+                    EXPANSION_CASH_FLOOR,
+                ),
+            )
         {
-            let wood = ticks(WOOD_KEPT, 0);
+            let wood = kept_back(profiles, actor, good);
             wanted = select(search, maximum(wanted, wood), wood);
             search = true;
         }
@@ -296,7 +302,7 @@ impl PurchaseRequest {
             && good == good_word(Good::Tools)
             && comptime!(config.home_production == HomeProduction::Available)
         {
-            let tools = ticks(TOOLS_KEPT, 0);
+            let tools = kept_back(profiles, actor, good);
             let kept = select(search, maximum(wanted, tools), tools);
             let machines = ticks(business::machine_shortfall(config, profiles, actor), 0);
             wanted = plus(kept, machines).record(control);

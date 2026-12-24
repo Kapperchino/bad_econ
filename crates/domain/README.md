@@ -31,7 +31,8 @@ All paths are under `src/`.
 - `economy` is `Agrarian` or `Industrial`. Generated agrarian firms make only grain, flour and bread.
 - `experiment` is `Baseline`, `Shortage` (`buffer_days` is 0), `Transport` (slow shipments) or `Concentrated` (everybody in the middle of the map).
 - Farms, mines and forests need their natural good underfoot, or they produce nothing. A generated map has four patches of each. `resources` can place them by hand.
-- Generated scenarios have a firm for every hundred people, from 3 to 20,000, and at least 66 when industrial.
+- Generated scenarios have a firm for every hundred people, and at least 66 when industrial. Without groups there are at most 20,000.
+- `firm_groups` puts several firms in one row. It needs `people` and an industrial economy, and cannot be used with `population`, `property` or `finance`. There can be 20,000 rows with up to 20,000 firms each.
 - Generated industrial populations open with the occupations of the 1851 census. One household in thirty farms, unless `landless_share` says otherwise. The others open with an employer as far as there are jobs.
 
 Other crates describe the rules behind the optional sections: [labor](../labor/README.md) for `labor`, [finance](../finance/README.md) for `finance`, [research](../research/README.md) for `research`, [world](../world/README.md) for `railway`, and [agents](../agents/README.md) for `property`, `rent` and `household_production`.
@@ -125,3 +126,10 @@ When a world is made, people are put into groups by an ordered list, `Attribute`
 - People the scenario names, such as owners and borrowers, get a group of their own.
 - To add an attribute, add a variant where it belongs in the order and give its value in `cohorts.rs`.
 - When some members leave a group, `SHARED_FIELDS` are split in proportion, `AVERAGED_FIELDS` are averaged with the group they join, and `COMMON_FIELDS` are copied into a new group. [Enterprise](../enterprise/README.md) does the moving.
+
+## Groups of firms
+
+- The firms in a row share a trade, a site and an owner. `Establishments` counts those that are open and those that have closed.
+- `capacity` is the total for the row. `typical_capacity` is that of one firm.
+- Rules about a single firm, such as its opening stock or whether it is large enough to sell direct, look at a typical firm. Amounts are then multiplied by the number of open firms.
+- Reports count firms. `firm_groups` in an observation is the number of rows.

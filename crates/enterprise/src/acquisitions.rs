@@ -133,7 +133,7 @@ impl Holdings {
                 .code::<EnterpriseModel>(site)
                 .and_then(|model| BusinessLine::from_site(actor.kind, model))
                 .expect("audited enterprise");
-            self.size.count_site(actor.capacity);
+            self.size.count_site(actor.typical_capacity());
             self.lines.insert(line);
         }
     }
@@ -253,7 +253,7 @@ impl Bidder {
         match self {
             Self::Company { site, .. } => {
                 let reserve = state.get(Field::OperatingReserve, site).max(reserve_floor(
-                    state.actors.kind(site),
+                    &state.actors.at(site),
                     scenario.config().reserve,
                 ));
                 state.get(Field::Cash, site).saturating_sub(reserve)

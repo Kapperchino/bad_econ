@@ -5,9 +5,9 @@ mod setup;
 mod version;
 
 use crate::{
-    Actor, ActorKind, ActorRows, Economy, Good, GroupTarget, Identity, InitialTotals, Market,
-    NextIdentity, PerGood, Position, ProductionMethod, ProductionSite, Row, SiteArea, State,
-    StateLayout, StateValues, Technique,
+    Actor, ActorKind, ActorRows, Detail, Economy, Establishments, Good, Identity, InitialTotals,
+    Market, NextIdentity, PerGood, Position, ProductionMethod, ProductionSite, Row, SiteArea,
+    State, StateLayout, StateValues, Technique,
     arithmetic::{add, hex},
     calendar, cohorts, enterprise, finance, food, industry, landlords, railway, research,
 };
@@ -38,6 +38,7 @@ pub(super) struct SourceActor {
     pub kind: ActorKind,
     pub owner: SourceIndex,
     pub capacity: u32,
+    pub establishments: Establishments,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +60,7 @@ impl Scenario {
             .transpose()?;
         let totals = basis.opening_totals(cohorts.as_deref())?;
         let population_rows = basis.population_rows(cohorts.as_deref());
-        let initial_actors = (0..population_rows + basis.config.firms as usize)
+        let initial_actors = (0..population_rows + basis.config.firm_rows() as usize)
             .map(|row| basis.generated_actor(cohorts.as_deref(), Row(row)))
             .collect::<ActorRows>();
         let research = basis
@@ -130,30 +131,31 @@ impl Scenario {
             households,
             seed,
             experiment,
-            groups: None,
+            detail: None,
         }
         .scenario()
     }
 
     pub fn for_people(
         people: u32,
-        groups: GroupTarget,
+        detail: impl Into<Detail>,
         economy: Economy,
         seed: u64,
         experiment: Experiment,
     ) -> Result<Self> {
+        let detail = detail.into();
         match economy {
             Economy::Industrial => IndustrialPopulation {
                 households: people,
                 seed,
                 experiment,
-                groups: Some(groups),
+                detail: Some(detail),
             }
             .scenario(),
             Economy::Agrarian => {
                 let mut config = ScenarioConfig::baseline(people, seed, experiment)?;
                 config.people = Some(people);
-                config.groups = Some(groups);
+                config.groups = Some(detail.people);
                 Self::new(config)
             }
         }
@@ -314,6 +316,10 @@ impl Scenario {
     pub(crate) fn opening_actor(&self, row: usize) -> Option<Actor> {
         self.initial_actors.get(row)
     }
+    pub fn opening_firms(&self, row: usize) -> u32 {
+        self.opening_actor(row)
+            .map_or(0, |actor| actor.establishments.open)
+    }
     pub fn population_rows(&self) -> usize {
         self.basis.population_rows(self.cohorts())
     }
@@ -353,9 +359,11 @@ impl Scenario {
     pub(super) fn member_row(&self, identity: Identity) -> Option<Row> {
         match &self.basis.config.population {
             Some(population) => population.source_of(identity),
-            None => (1..=u64::from(self.basis.config.population_size() + self.basis.config.firms))
-                .contains(&identity.0)
-                .then(|| SourceIndex((identity.0 - 1) as usize)),
+            None => {
+                (1..=u64::from(self.basis.config.population_size() + self.basis.config.firm_rows()))
+                    .contains(&identity.0)
+                    .then(|| SourceIndex((identity.0 - 1) as usize))
+            }
         }
         .and_then(|source| self.member_source(source))
     }
@@ -366,7 +374,7 @@ impl Scenario {
         match &self.basis.config.population {
             Some(population) => population.next_identity(),
             None => NextIdentity::after(u64::from(
-                self.basis.config.population_size() + self.basis.config.firms,
+                self.basis.config.population_size() + self.basis.config.firm_rows(),
             )),
         }
     }

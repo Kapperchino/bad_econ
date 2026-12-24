@@ -331,6 +331,7 @@ fn rental_growth_preserves_assignments_and_sorted_tenants() -> Result<()> {
                     kind,
                     owner: Row(2 + offset as usize),
                     capacity: 1,
+                    establishments: Establishments::ONE,
                 }]);
                 state.next_identity = state
                     .next_identity

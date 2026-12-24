@@ -1,10 +1,11 @@
 use super::climb::{Choosing, Grounds, PlaceRule};
-use super::crews::Hands;
 use super::forecast::{Emptiness, Forecast, Listed, Listing};
 use super::order::{Arranging, Keying, OrderKey, Ordering, Reordering};
 use super::pool::{Census, ContributionHost, Pool, Service, Unspent};
 use super::room::Room;
-use super::square::{Allowance, Booking, Goods, Route, Sellers, Square, Standing, Terms, Trader};
+use super::square::{
+    Allowance, Booking, Breadth, Goods, Route, Sellers, Square, Standing, Terms, Trader,
+};
 use super::terms::{Fare, PriceOrder, Sharing};
 use super::trades::{Booked, Claimed, TradeBook};
 use crate::{
@@ -819,6 +820,7 @@ struct Tour {
 }
 
 struct Fair {
+    routes: Vec<Route>,
     counted: usize,
     stocked: Vec<usize>,
     wants: Queue,
@@ -838,6 +840,7 @@ impl Fair {
                 buyers: wants.listed,
                 counted: self.counted,
                 sellers: self.sellers.iter().map(|(_, sellers)| sellers).collect(),
+                routes: &self.routes,
                 grounds: &self.grounds,
             })
     }
@@ -980,6 +983,42 @@ struct RowBase {
     supplies: usize,
 }
 
+struct Kind {
+    tier: u32,
+    routes: Vec<Route>,
+    stands: Vec<usize>,
+}
+
+impl Kind {
+    fn takes(&self, other: &Self) -> bool {
+        let mut routes = self.routes.iter().zip(&other.routes);
+        self.tier == other.tier
+            && self.routes.len() == other.routes.len()
+            && routes.all(|(known, route)| known.joins(*route))
+    }
+
+    fn join(&mut self, other: Self) {
+        self.routes
+            .iter_mut()
+            .zip(other.routes)
+            .for_each(|(known, route)| *known = known.widest(route));
+        self.stands.extend(other.stands);
+    }
+
+    fn sort_all(kinds: impl Iterator<Item = Self>) -> Vec<Self> {
+        kinds.fold(Vec::new(), |mut known, kind| {
+            match known
+                .iter_mut()
+                .find(|known: &&mut Self| known.takes(&kind))
+            {
+                Some(known) => known.join(kind),
+                None => known.push(kind),
+            }
+            known
+        })
+    }
+}
+
 struct Row<'a> {
     start: usize,
     base: RowBase,
@@ -1069,20 +1108,12 @@ impl<'a> Bazaar<'a> {
             })
             .collect::<Vec<_>>();
         let room = |list: usize| lists[list].room;
-        let kinds = places.iter().enumerate().fold(
-            Vec::<((u32, Vec<Route>), Vec<usize>)>::new(),
-            |mut rows, (place, list)| {
-                let tier = self.pool.map_or(0, |pool| pool.tiers[place]);
-                let routes = Route::all(lists[list.start], &lists[list.start + 1..list.end]);
-                let kind = (tier, routes);
-                match rows.iter_mut().find(|(known, _)| *known == kind) {
-                    Some((_, stands)) => stands.push(place),
-                    None => rows.push((kind, vec![place])),
-                }
-                rows
-            },
-        );
-        let seated = || kinds.iter().flat_map(|(_, stands)| stands);
+        let kinds = Kind::sort_all(places.iter().enumerate().map(|(place, list)| Kind {
+            tier: self.pool.map_or(0, |pool| pool.tiers[place]),
+            routes: Route::all(lists[list.start], &lists[list.start + 1..list.end]),
+            stands: vec![place],
+        }));
+        let seated = || kinds.iter().flat_map(|kind| &kind.stands);
         let stocks = || seated().flat_map(|&place| places[place].clone().skip(1));
         let levels = tours.last().map_or(0, |tour| tour.level + 1);
         let wanted = Strip::new(
@@ -1092,7 +1123,12 @@ impl<'a> Bazaar<'a> {
         let stocked = Strip::new(device, stocks().map(|list| stored::<Supply>(room(list))));
         let arranged = Strip::new(
             device,
-            stocks().map(|list| arranged(device, lists[list], levels)),
+            kinds.iter().flat_map(|kind| {
+                kind.stands.iter().flat_map(|&place| {
+                    let stocks = places[place].clone().skip(1).map(|list| lists[list]);
+                    arranged(device, stocks, &kind.routes, levels)
+                })
+            }),
         );
         let emitted = |stream: &'a StreamStore, list: usize| Emitted {
             stream,
@@ -1130,7 +1166,12 @@ impl<'a> Bazaar<'a> {
         };
         let rows = kinds
             .into_iter()
-            .scan((0, 0), |(stand, stock), ((tier, routes), stands)| {
+            .scan((0, 0), |(stand, stock), kind| {
+                let Kind {
+                    tier,
+                    routes,
+                    stands,
+                } = kind;
                 let lists = stands
                     .iter()
                     .flat_map(|&place| places[place].clone())
@@ -1151,7 +1192,7 @@ impl<'a> Bazaar<'a> {
                         stands,
                         &lists,
                         shelves,
-                        routes.len(),
+                        &routes,
                         Booking {
                             rungs: tours.len(),
                             allowance,
@@ -1176,7 +1217,7 @@ impl<'a> Bazaar<'a> {
         places: Vec<usize>,
         lists: &[Listed],
         shelves: Shelving,
-        classes: usize,
+        routes: &[Route],
         booking: Booking,
     ) -> Row<'d> {
         let ladder = self.ladder;
@@ -1184,7 +1225,7 @@ impl<'a> Bazaar<'a> {
             .iter()
             .map(|&place| &self.stands[place])
             .collect::<Vec<_>>();
-        let (fairs, goods) = ladder.open(device, &stands, lists, shelves);
+        let (fairs, goods) = ladder.open(device, &stands, lists, routes, shelves);
         let traders = fairs.iter().filter_map(Fair::trader).collect::<Vec<_>>();
         let square = (!traders.is_empty()).then(|| {
             Square::new(
@@ -1205,7 +1246,7 @@ impl<'a> Bazaar<'a> {
             base: RowBase::default(),
             places,
             fairs,
-            classes,
+            classes: routes.len(),
             square,
         }
     }
@@ -1556,6 +1597,7 @@ impl<'a> Ladder<'a> {
         device: &Device,
         stands: &[&Stand<'_>],
         lists: &[Listed],
+        routes: &[Route],
         shelves: Shelving,
     ) -> (Vec<Fair>, Goods) {
         let rows = stands
@@ -1615,9 +1657,13 @@ impl<'a> Ladder<'a> {
                         let rows = queue.rows.as_ref()?;
                         let held = tallied.stocked.counts(place)?;
                         let counted = tallied.stocked.word(place)?;
-                        Some((
+                        Some((class, place, rows, held, counted))
+                    })
+                    .zip(routes)
+                    .map(|((class, place, rows, held, counted), route)| {
+                        (
                             class,
-                            Self::sellers(rows, counted, &levels, |slot, order| {
+                            Self::sellers(rows, counted, &levels, route.selling, |slot, order| {
                                 let laying = Laying {
                                     rows: &rows.store,
                                     held: &held,
@@ -1630,10 +1676,11 @@ impl<'a> Ladder<'a> {
                                 laid.borrow_mut().push(keying);
                                 start
                             }),
-                        ))
+                        )
                     })
                     .collect();
                 Fair {
+                    routes: routes.to_vec(),
                     counted: tallied.wanted.word(place).unwrap_or_default(),
                     stocked: places
                         .iter()
@@ -1721,6 +1768,7 @@ impl<'a> Ladder<'a> {
         rows: &Placed,
         counted: usize,
         levels: &[Level],
+        selling: Breadth,
         arrange: impl Fn(usize, PlaceOrder) -> usize,
     ) -> Sellers {
         Sellers {
@@ -1734,9 +1782,9 @@ impl<'a> Ladder<'a> {
             places: levels
                 .iter()
                 .enumerate()
-                .map(|(slot, level)| match Hands::over(rows.listed.expected) {
-                    Hands::One => None,
-                    Hands::Crews(_) => level.places.order().map(|order| arrange(slot + 1, order)),
+                .map(|(slot, level)| match selling {
+                    Breadth::Narrow => None,
+                    Breadth::Wide => level.places.order().map(|order| arrange(slot + 1, order)),
                 })
                 .collect(),
         }
@@ -1782,12 +1830,22 @@ fn stored<R: Record>(count: usize) -> usize {
     }
 }
 
-fn arranged(device: &Device, listed: Listed, levels: usize) -> usize {
-    match (listed.room, Hands::over(listed.expected)) {
-        (0, _) => 0,
-        (room, Hands::One) => KeyGroups::words(device, room),
-        (room, Hands::Crews(_)) => KeyGroups::words(device, room) * (1 + levels),
-    }
+fn arranged(
+    device: &Device,
+    stocks: impl Iterator<Item = Listed>,
+    routes: &[Route],
+    levels: usize,
+) -> Vec<usize> {
+    let mut routes = routes.iter();
+    stocks
+        .map(|listed| match listed.room {
+            0 => 0,
+            room => routes.next().map_or(0, |route| match route.selling {
+                Breadth::Narrow => KeyGroups::words(device, room),
+                Breadth::Wide => KeyGroups::words(device, room) * (1 + levels),
+            }),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -3142,6 +3200,59 @@ mod tests {
             .collect::<Result<Vec<_>>>()?;
         assert!(alone.iter().all(|trades| !trades.is_empty()));
         assert_eq!(together, alone);
+        Ok(())
+    }
+
+    #[test]
+    fn markets_of_every_size_clear_together_as_they_do_alone_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let levels = [
+            Places::Spots { side: 4_096 },
+            Places::Lots { bits: 4 },
+            Places::Stalls {
+                side: 4_096,
+                rounds: 3,
+            },
+        ]
+        .map(|places| Level {
+            places,
+            shortest_trip: 0,
+        });
+        let ladder = browsing(&levels);
+        let markets = [
+            (300, 40),
+            (300, 400),
+            (20_000, 40),
+            (20_000, 9_000),
+            (2_000, 300),
+        ]
+        .map(|(buyers, sellers)| market(buyers, sellers));
+        let listed = || {
+            markets.each_ref().map(|(wants, supplies)| {
+                (
+                    stream::<Want>(&device, wants, 0),
+                    stream::<Supply>(&device, supplies, 1),
+                )
+            })
+        };
+        let clear = |streams: &[(StreamStore, StreamStore)]| {
+            let stands = streams
+                .iter()
+                .map(|(wants, supplies)| stand(wants, supplies))
+                .collect::<Vec<_>>();
+            ladder
+                .clear_together(&device, &stands, None)?
+                .iter()
+                .map(|cleared| booked(&device, cleared))
+                .collect::<Result<Vec<_>>>()
+        };
+        let alone = listed()
+            .chunks(1)
+            .map(clear)
+            .collect::<Result<Vec<_>>>()?
+            .concat();
+        assert!(alone.iter().all(|trades| !trades.is_empty()));
+        assert_eq!(clear(&listed())?, alone);
         Ok(())
     }
 }

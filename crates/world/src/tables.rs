@@ -109,6 +109,7 @@ pub struct Profile {
     kind: KernelActorKind,
     owner: Ref<Actor>,
     capacity: u32,
+    establishments: u32,
     geographic_capacity: u32,
     entrepreneurial_interest: u32,
     expansion_draw: u32,
@@ -124,6 +125,20 @@ impl<A: 'static> ProfileView<A> {
         A: Reads<profile::x> + Reads<profile::y>,
     {
         Location::new(self.x(), self.y())
+    }
+
+    pub fn firms(&self) -> u32
+    where
+        A: Reads<profile::establishments>,
+    {
+        max(self.establishments(), 1)
+    }
+
+    pub fn typical_capacity(&self) -> u32
+    where
+        A: Reads<profile::capacity> + Reads<profile::establishments>,
+    {
+        self.capacity() / self.firms()
     }
 }
 

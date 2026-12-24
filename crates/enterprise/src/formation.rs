@@ -3,7 +3,7 @@ use super::{assets::TransferableAssets, opportunities, shares::SHARE_UNITS};
 use anyhow::{Context, Result};
 use bad_econ_domain::enumerated;
 use bad_econ_domain::{
-    Actor, ActorKind, AssignedRow, Field, Identity, Row, Scenario, State,
+    Actor, ActorKind, AssignedRow, Establishments, Field, Identity, Row, Scenario, State,
     demography::PersonIdentity,
     enterprise::{EnterpriseModel, EnterpriseState, Ownership, OwnershipShare},
     industry::Plant,
@@ -95,6 +95,7 @@ pub fn enter_markets(
                 kind: ActorKind::Firm(entry.good),
                 owner: Row(entry.owner),
                 capacity: entry.crew,
+                establishments: Establishments::ONE,
             }
         },
     )?;
@@ -211,6 +212,7 @@ pub fn form_households(
             kind: ActorKind::Household,
             owner: Row(before + slot.offset),
             capacity: 1,
+            establishments: Establishments::NONE,
         },
     )?;
     rows.zip(splits)

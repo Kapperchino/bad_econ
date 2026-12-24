@@ -499,6 +499,7 @@ impl Measure {
     ) -> u64 {
         let actor = &measured.actor;
         let actor_kind = measured.kind;
+        let firms = u64::cast_from(profiles.at(Ref::beside(actor.id())).firms());
         let mut amount = native(actor.by_index(self.ordinal));
         match self.source.bits() {
             Source::CASH => amount = held_total(actor, control),
@@ -514,17 +515,19 @@ impl Measure {
             }
             Source::QUOTED_FIRM | Source::PRICED_FIRM => amount = 1,
             Source::DISTRIBUTOR => {
-                amount = u64::cast_from(
-                    actor
-                        .code::<EnterpriseModel>()
-                        .is(EnterpriseModel::Distributor)
-                        && actor
-                            .code::<EnterpriseState>()
-                            .is_not(EnterpriseState::Closed),
-                )
+                amount = firms
+                    * u64::cast_from(
+                        actor
+                            .code::<EnterpriseModel>()
+                            .is(EnterpriseModel::Distributor)
+                            && actor
+                                .code::<EnterpriseState>()
+                                .is_not(EnterpriseState::Closed),
+                    )
             }
             Source::CLOSURE => {
-                amount = u64::cast_from(actor.code::<EnterpriseState>().is(EnterpriseState::Closed))
+                amount = firms
+                    * u64::cast_from(actor.code::<EnterpriseState>().is(EnterpriseState::Closed))
             }
             Source::QUOTE_SQUARE | Source::PRICE_SQUARE => {
                 amount &= 0xffff_ffff;
@@ -578,11 +581,12 @@ impl Measure {
                 );
             }
             Source::ACTIVE_FIRM => {
-                amount = u64::cast_from(
-                    actor
-                        .code::<EnterpriseState>()
-                        .before(EnterpriseState::Closed),
-                );
+                amount = firms
+                    * u64::cast_from(
+                        actor
+                            .code::<EnterpriseState>()
+                            .before(EnterpriseState::Closed),
+                    );
             }
             Source::BUSINESS_TYPE => {
                 let category = select(
@@ -590,16 +594,17 @@ impl Measure {
                     HOUSING_BUSINESS_TYPE,
                     actor.code::<EnterpriseModel>().bits(),
                 );
-                amount = u64::cast_from(
-                    category == self.subject
-                        && actor
-                            .code::<EnterpriseState>()
-                            .before(EnterpriseState::Closed),
-                );
+                amount = firms
+                    * u64::cast_from(
+                        category == self.subject
+                            && actor
+                                .code::<EnterpriseState>()
+                                .before(EnterpriseState::Closed),
+                    );
             }
             Source::BUSINESS_STATE => {
-                amount =
-                    u64::cast_from(actor.enterprise_status().extract(LOW_WORD) == self.subject);
+                amount = firms
+                    * u64::cast_from(actor.enterprise_status().extract(LOW_WORD) == self.subject);
             }
             Source::STRIKERS => {
                 amount *= u64::cast_from(actor.code::<Dispute>().is(Dispute::Strike));

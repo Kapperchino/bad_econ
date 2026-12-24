@@ -35,6 +35,7 @@ struct Hand {
     firm: u32,
     crew: u32,
     staff: u32,
+    firms: u32,
     able: bool,
     hired: bool,
     standing: Code<UnionStanding>,
@@ -59,6 +60,7 @@ impl Hand {
         let firm = assigned_row(job);
         let able = able_workers(config, &household) > 0;
         let employer = actors.at(Ref::<Actor>::new(firm));
+        let business = profiles.at(Ref::new(firm));
         let hired = job > 0
             && able
             && employer
@@ -68,10 +70,8 @@ impl Hand {
             worker: household.id().row(),
             firm,
             crew: team(config, &household),
-            staff: min(
-                team(config, &household),
-                max(profiles.at(Ref::new(firm)).capacity(), 1),
-            ),
+            staff: min(team(config, &household), max(business.capacity(), 1)),
+            firms: business.firms(),
             able,
             hired,
             standing: household.code::<UnionStanding>(),
@@ -325,7 +325,10 @@ impl Hand {
     }
 
     fn targeted(&self, config: &EconomyConfig, rules: &LaborRules) -> bool {
-        let members = max(self.employer.union_members().extract(LOW_WORD), 1);
+        let members = max(
+            self.employer.union_members().extract(LOW_WORD) / self.firms,
+            1,
+        );
         Workplace::of(&self.employer)
             .tactic
             .is(EmployerTactic::Murder)

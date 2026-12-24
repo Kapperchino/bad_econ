@@ -151,6 +151,7 @@ pub(crate) mod tests {
             kind: bad_econ_domain::ActorKind::Firm(Good::Bread),
             owner: Row(0),
             capacity: 1,
+            establishments: bad_econ_domain::Establishments::ONE,
         }]);
         state.next_identity = state
             .next_identity

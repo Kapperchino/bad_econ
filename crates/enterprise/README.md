@@ -19,7 +19,7 @@ The life of a firm and of the household behind it: founding, growth, ownership, 
 
 ## How a request works
 
-1. In the evening `propose` runs on the GPU. Each household or firm may file one request: found a firm, expand, move, invest, buy a business, close, form a household, give up land or settle an estate.
+1. In the evening `propose` runs on the GPU. Each household or firm may file one request: found a firm, join a group of firms, expand, move, invest, buy a business, close, close half a group, form a household, give up land or settle an estate.
 2. The host reads the requests. [simulation](../simulation/README.md) calls `propose` from `crates/simulation/src/registry/commit.rs` and decides whether rows must be added.
 3. `transitions_in_rows` carries them out: new households first, then each request in turn, then acquisitions.
 
@@ -94,6 +94,15 @@ A group splits when part of it does something the rest does not. The reason is a
 4. The next morning people, cash and goods move.
 
 A match needs the same job, union standing, property region, part of the map and kind of home. Landlord and wealth count too while at least half the reserve is empty.
+
+## Groups of firms
+
+With `firm_groups`, a row can hold many firms. See [domain](../domain/README.md).
+
+- Once there are as many rows as `firm_groups`, a founder joins a row instead of starting one (`Join`). A producer joins the firm it copied. A shop or warehouse joins a working one nearby that sells the same good, and starts a new row if there is none.
+- The founder puts in half its cash and receives shares in the row. The new firm has a building to put up, like any other. A household that already holds shares does not found.
+- When a row with several firms fails, half of them close (`Shrink`). Their workers lose their jobs and their part of the unpaid rent is written off. The others stay, dormant, and may open again. A row with one firm closes as usual.
+- A row has one owner, and is bought and sold whole.
 
 ## What to keep in mind
 

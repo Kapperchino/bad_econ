@@ -12,7 +12,7 @@ use bad_econ_markets::{
     market::news::{Hearsay, News},
 };
 use bad_econ_world::{
-    business::batch_crew,
+    business::{batch_crew, unit_crew},
     spatial::{FirmsByCell, FirmsByPatch},
     tables::{Actor, ActorRow, ActorView, Actors, Firms, Profiles, Regions, Residence, Residences},
     world::World,
@@ -49,7 +49,7 @@ use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::words::*;
 use bad_econ_compute::storage::{codes::code_word, layout::LOW_WORD};
 use bad_econ_domain::{
-    ActorKind, Good, MOVING_FARE,
+    ActorKind, Good, GroupTarget, MOVING_FARE,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
     property::ProjectStatus,
 };
@@ -67,10 +67,10 @@ use cubecl::prelude::*;
 const ENTRY_CAPITAL: u32 = 10_000;
 const FOUNDING_STREAM: u32 = 0x464f_554e;
 
-fn reserve_floor(kind: ActorKind, reserve: u64) -> u64 {
-    match kind {
+fn reserve_floor(site: &bad_econ_domain::Actor, reserve: u64) -> u64 {
+    match site.kind {
         ActorKind::Firm(Good::Housing) => 0,
-        _ => reserve,
+        _ => reserve * u64::from(site.establishments.open.max(1)),
     }
 }
 
@@ -78,14 +78,16 @@ fn reserve_floor(kind: ActorKind, reserve: u64) -> u64 {
 pub(crate) fn firm_reserve(
     config: &EconomyConfig,
     kind: KernelActorKind,
+    firms: u32,
     operating: Ticks,
 ) -> Ticks {
+    let kept = ticks(config.reserve_low, config.reserve_high);
     maximum(
         operating,
         select(
             kind.produces(Good::Housing),
             zero(),
-            ticks(config.reserve_low, config.reserve_high),
+            times(kept, firms).value,
         ),
     )
 }
@@ -153,12 +155,18 @@ pub(crate) fn founder_shares(config: &EconomyConfig, household: &ActorView) -> u
 #[parameters]
 pub(crate) struct FoundingTerms {
     entrepreneurship: u32,
+    firm_groups: u32,
 }
 
 impl FoundingTerms {
     pub(crate) fn of(world: &World) -> Self {
         Self {
             entrepreneurship: world.config().entrepreneurship,
+            firm_groups: world
+                .scenario
+                .config()
+                .firm_groups
+                .map_or(u32::MAX, GroupTarget::get),
         }
     }
 }
@@ -220,12 +228,19 @@ fn seek_openings(
     let household = founder.view();
     let day = clock.day();
     let mut plan = KernelRequest::none();
-    if reviewing(&config, &profiles, &household, day, terms.entrepreneurship) {
+    let crowded = firms.total() >= terms.firm_groups;
+    let partner = crowded && !equal(household.equity_invested(), zero());
+    if !partner && reviewing(&config, &profiles, &household, day, terms.entrepreneurship) {
         let traders = Traders::new(&tables, &config, &profiles, &actors, &retail, &firms);
         let row = household.id().row();
         let hearsay = Hearsay::of(&news, &actors, &household, traders.location(row), day);
         let prospects = Founder::new(&traders, hearsay, &household);
-        let founding = opportunities::discover(&prospects, &ventures, &nearby, &mut founder);
+        let mut founding = opportunities::discover(&prospects, &ventures, &nearby, &mut founder);
+        if crowded {
+            founding = prospects
+                .joining(&nearby, &KernelRequest::load(founding))
+                .bits();
+        }
         plan = KernelRequest::load(select(
             may_build(&traders, &regions, &KernelRequest::load(founding), row),
             founding,
@@ -304,13 +319,30 @@ fn propose_enterprises(
 fn needs_living_household(request: &KernelRequest) -> bool {
     request.bits() <= comptime!(Good::COUNT as u32)
         || request.is_sourced_entry()
+        || request.is(RequestKind::Join)
         || request.is(RequestKind::WageDependency)
         || request.is(RequestKind::Purchase)
 }
 
 #[cube]
 fn changes_ownership(request: &KernelRequest) -> bool {
-    request.enters_enterprise() || request.is(RequestKind::Invest)
+    request.enters_enterprise() || request.is(RequestKind::Join) || request.is(RequestKind::Invest)
+}
+
+#[cube]
+fn closure(profiles: &Profiles<Reading>, firm: &ActorView) -> KernelRequest {
+    let profile = profiles.at(Ref::beside(firm.id()));
+    let firms = profile.firms();
+    let crew = unit_crew(firm);
+    let units = u64::cast_from(profile.capacity() / crew);
+    let surviving = units * u64::cast_from(firms / 2) / u64::cast_from(firms);
+    let kept = max(u32::cast_from(surviving), 1) * crew;
+    let lost = profile.capacity() - min(kept, profile.capacity());
+    KernelRequest::load(select(
+        firms > 1,
+        KernelRequest::new(RequestKind::Shrink, lost).bits(),
+        KernelRequest::bare(RequestKind::Close).bits(),
+    ))
 }
 
 #[cube]
@@ -374,7 +406,7 @@ fn petition(
     }
     let estate = petitioner.estate_settled().extract(LOW_WORD);
     if !household && status.is(EnterpriseState::Liquidating) {
-        action = KernelRequest::bare(RequestKind::Close);
+        action = closure(profiles, &petitioner.view());
     }
     if household
         && living == 0
@@ -446,12 +478,13 @@ fn petition(
         && status.is(EnterpriseState::Operating)
     {
         let reserve = petitioner.operating_reserve();
+        let firms = profiles.at(Ref::beside(petitioner.id())).firms();
         action = KernelRequest::load(opportunities::purchase(
             traders,
             companies,
             &petitioner.view(),
             day,
-            positive(cash, firm_reserve(config, kind, reserve)),
+            positive(cash, firm_reserve(config, kind, firms, reserve)),
         ));
     }
     if people > 1 && changes_ownership(&action) {

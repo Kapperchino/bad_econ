@@ -187,6 +187,51 @@ impl Axis {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Establishments {
+    pub open: u32,
+    pub closed: u32,
+}
+
+impl Establishments {
+    pub const NONE: Self = Self::opened(0);
+    pub const ONE: Self = Self::opened(1);
+
+    pub const fn opened(open: u32) -> Self {
+        Self { open, closed: 0 }
+    }
+
+    fn plus(self, other: Self) -> Self {
+        Self {
+            open: self.open + other.open,
+            closed: self.closed + other.closed,
+        }
+    }
+
+    pub fn joined(self) -> Self {
+        Self {
+            open: self.open + 1,
+            ..self
+        }
+    }
+
+    pub fn halved(self) -> Self {
+        let surviving = self.surviving();
+        Self {
+            open: surviving,
+            closed: self.closed + self.open - surviving,
+        }
+    }
+
+    pub fn surviving(self) -> u32 {
+        self.open / 2
+    }
+
+    pub fn founded(self) -> u32 {
+        self.open + self.closed
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Actor {
     pub identity: Identity,
@@ -194,7 +239,15 @@ pub struct Actor {
     pub kind: ActorKind,
     pub owner: Row,
     pub capacity: u32,
+    pub establishments: Establishments,
 }
+
+impl Actor {
+    pub fn typical_capacity(&self) -> u32 {
+        self.capacity / self.establishments.open.max(1)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct ActorRows {
     identity: Vec<Identity>,
@@ -203,6 +256,7 @@ pub struct ActorRows {
     kind: Vec<ActorKind>,
     owner: Vec<u32>,
     capacity: Vec<u32>,
+    establishments: Vec<Establishments>,
     #[serde(skip)]
     firms: usize,
     #[serde(skip)]
@@ -247,6 +301,7 @@ impl ActorRows {
             kind: column(&self.kind, capacity),
             owner: column(&self.owner, capacity),
             capacity: column(&self.capacity, capacity),
+            establishments: column(&self.establishments, capacity),
             firms: self.firms,
             first_firm: self.first_firm,
         }
@@ -260,6 +315,7 @@ impl ActorRows {
             self.kind.capacity(),
             self.owner.capacity(),
             self.capacity.capacity(),
+            self.establishments.capacity(),
         ]
         .into_iter()
         .min()
@@ -279,6 +335,12 @@ impl ActorRows {
     pub fn firms(&self) -> usize {
         self.firms
     }
+    pub fn establishments(&self) -> Establishments {
+        self.establishments[self.first_firm..]
+            .iter()
+            .copied()
+            .fold(Establishments::NONE, Establishments::plus)
+    }
     #[inline]
     pub fn position(&self, index: usize) -> Position {
         Position {
@@ -293,6 +355,7 @@ impl ActorRows {
             kind: self.kind[index],
             owner: Row(self.owner[index] as usize),
             capacity: self.capacity[index],
+            establishments: self.establishments[index],
         }
     }
     pub fn get(&self, index: usize) -> Option<Actor> {
@@ -307,6 +370,7 @@ impl ActorRows {
         self.kind[index] = actor.kind;
         self.owner[index] = actor.owner.word();
         self.capacity[index] = actor.capacity;
+        self.establishments[index] = actor.establishments;
         self.first_firm = match (actor.kind, index.cmp(&self.first_firm)) {
             (ActorKind::Household, std::cmp::Ordering::Equal) => self.kind[index + 1..]
                 .iter()
@@ -326,6 +390,7 @@ impl ActorRows {
         self.kind.reserve(additional);
         self.owner.reserve(additional);
         self.capacity.reserve(additional);
+        self.establishments.reserve(additional);
         for actor in actors {
             self.firms += usize::from(actor.kind.is_firm());
             self.identity.push(actor.identity);
@@ -334,6 +399,7 @@ impl ActorRows {
             self.kind.push(actor.kind);
             self.owner.push(actor.owner.word());
             self.capacity.push(actor.capacity);
+            self.establishments.push(actor.establishments);
         }
         self.first_firm = if self.first_firm < start {
             self.first_firm
@@ -397,6 +463,7 @@ impl<'de> Deserialize<'de> for ActorRows {
             kind: Vec<ActorKind>,
             owner: Vec<u32>,
             capacity: Vec<u32>,
+            establishments: Vec<Establishments>,
         }
         let rows = Rows::deserialize(deserializer)?;
         [
@@ -405,6 +472,7 @@ impl<'de> Deserialize<'de> for ActorRows {
             rows.kind.len(),
             rows.owner.len(),
             rows.capacity.len(),
+            rows.establishments.len(),
         ]
         .into_iter()
         .all(|len| len == rows.identity.len())
@@ -421,6 +489,7 @@ impl<'de> Deserialize<'de> for ActorRows {
             kind: rows.kind,
             owner: rows.owner,
             capacity: rows.capacity,
+            establishments: rows.establishments,
         })
         .ok_or_else(|| serde::de::Error::custom("actor rows have different lengths"))
     }

@@ -1,7 +1,7 @@
 use super::policy::policy_document;
 use super::{
-    ActorKind, Field, Good, Identity, NextIdentity, PerGood, PerMille, Position, Row, Scenario,
-    ScenarioConfig, State,
+    ActorKind, Establishments, Field, Good, Identity, NextIdentity, PerGood, PerMille, Position,
+    Row, Scenario, ScenarioConfig, State,
     scenario::{SourceActor, SourceIndex},
 };
 use crate::arithmetic::add;
@@ -289,6 +289,7 @@ impl Population {
                     kind: ActorKind::Household,
                     owner: source,
                     capacity: 1,
+                    establishments: Establishments::NONE,
                 }
             }
             Some(firm) => {
@@ -306,6 +307,7 @@ impl Population {
                         (Good::Railway, 0) => super::railway::DEFAULT_CREW_CAPACITY,
                         _ => seed.capacity,
                     },
+                    establishments: Establishments::ONE,
                 }
             }
         }

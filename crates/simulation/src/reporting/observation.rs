@@ -87,6 +87,7 @@ pub(crate) fn collect(
         .map(|_| bad_econ_research::observe(world))
         .transpose()?
         .unwrap_or_default();
+    let establishments = actors.establishments();
     let snapshot = ObservationSnapshot {
         economy: diagnostics::EconomyObservation {
             workforce: totals.workforce.into(),
@@ -140,12 +141,10 @@ pub(crate) fn collect(
         homeless_households: totals.homeless_households.into(),
         households: (actors.len() - actors.firms()) as u64,
         shortages: totals.shortages.into(),
-        firms: actors.firms() as u64,
-        firm_entries: actors
-            .iter_from(world.scenario.actors())
-            .filter(|actor| actor.kind.is_firm())
-            .count() as u64,
-        firm_closures: totals.closures.into(),
+        firms: establishments.founded().into(),
+        firm_groups: actors.firms() as u64,
+        firm_entries: establishments.founded().saturating_sub(config.firms).into(),
+        firm_closures: u64::from(totals.closures) + u64::from(establishments.closed),
         distributors: totals.distributors.into(),
         household_production: totals.household_production.map(u64::from).into(),
         population: demography.observation(world.rows::<Resident>(), &population)?,

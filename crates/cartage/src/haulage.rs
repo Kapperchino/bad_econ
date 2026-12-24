@@ -100,6 +100,7 @@ pub fn haul(world: &World) -> Result<()> {
     Ok(())
 }
 
+#[track_caller]
 fn assign(world: &World, loads: &StreamStore, carts: &StreamStore) -> Result<Cleared> {
     let config = world.config();
     Ladder {

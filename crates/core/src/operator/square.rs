@@ -133,6 +133,7 @@ pub(super) struct Trader<'a> {
     pub buyers: Listed,
     pub counted: usize,
     pub sellers: Vec<&'a Sellers>,
+    pub routes: &'a [Route],
     pub grounds: &'a [Grounds],
 }
 
@@ -146,15 +147,15 @@ impl Trader<'_> {
     }
 
     fn buying(&self) -> Hands {
-        Hands::at_stalls(self.buyers.expected, self.stalls())
+        Hands::at_stalls(self.buyers.expected, self.stalls()).within(self.routes[0].buying)
     }
 
     fn selling(&self, class: usize) -> Hands {
-        Hands::over(self.sellers[class].listed.expected)
+        Hands::over(self.sellers[class].listed.expected).within(self.routes[class].selling)
     }
 
     fn booking(&self, class: usize) -> Hands {
-        Hands::over(self.everyone(class).expected)
+        Hands::over(self.everyone(class).expected).within(self.routes[class].booking)
     }
 
     fn everyone(&self, class: usize) -> Listed {
@@ -181,17 +182,9 @@ impl Trader<'_> {
         let most = self.climbs(booking.rungs) * traders;
         booking.allowance.trades(traders).min(most)
     }
-
-    fn route(&self, class: usize) -> Route {
-        Route::among(
-            self.buyers.expected,
-            self.stalls(),
-            self.sellers[class].listed.expected,
-        )
-    }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Breadth {
     Narrow,
     Wide,
@@ -199,9 +192,10 @@ pub(super) enum Breadth {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Route {
-    selling: Breadth,
+    pub selling: Breadth,
     buying: Breadth,
     booking: Breadth,
+    splitting: Breadth,
     seeking: Seeking,
 }
 
@@ -220,7 +214,22 @@ impl Route {
             selling: Hands::over(sellers).breadth(),
             buying: Hands::at_stalls(buyers, stalls).breadth(),
             booking: Hands::over(buyers + sellers).breadth(),
+            splitting: Hands::at_stalls(usize::MAX, stalls).breadth(),
             seeking: Seeking::among(buyers, sellers),
+        }
+    }
+
+    pub fn joins(self, other: Self) -> bool {
+        self.splitting == other.splitting && self.seeking.joins(other.seeking)
+    }
+
+    pub fn widest(self, other: Self) -> Self {
+        Self {
+            selling: self.selling.max(other.selling),
+            buying: self.buying.max(other.buying),
+            booking: self.booking.max(other.booking),
+            seeking: self.seeking.max(other.seeking),
+            ..self
         }
     }
 }
@@ -452,7 +461,7 @@ impl<'a> Square<'a> {
     }
 
     fn lane(device: &Device, traders: &[Trader<'_>], class: usize) -> Lane {
-        let route = traders[0].route(class);
+        let route = traders[0].routes[class];
         let searches = traders[0]
             .grounds
             .iter()

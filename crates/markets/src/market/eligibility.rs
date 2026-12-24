@@ -76,7 +76,7 @@ pub(crate) fn reserve(market: &Marketplace<'_>, trader: &Trader, good: u32) -> T
         held = actor.grain_reserve();
     }
     if sells_handmade(market.profiles, actor, good) {
-        held = kept_back(good);
+        held = kept_back(market.profiles, actor, good);
     }
     if merchant(actor) {
         let available = crate::market::exchange::capacity(config, actor, &trader.retail);
@@ -169,7 +169,9 @@ pub(crate) fn counterparty(
             seller_is_dealer
                 || direct
                 || (factory
-                    && profiles.at(Ref::beside(buyer.actor.id())).capacity()
+                    && profiles
+                        .at(Ref::beside(buyer.actor.id()))
+                        .typical_capacity()
                         >= comptime!(EnterpriseModel::FACTORY_PURCHASE_CAPACITY))
         } else if buyer_is_dealer {
             !merchant(&seller.actor)
@@ -181,7 +183,7 @@ pub(crate) fn counterparty(
     } else if good == good_word(Good::Grain) {
         seller_is_dealer
             || (profiles.at(Ref::beside(buyer.actor.id())).kind().bits() == good_word(Good::Flour)
-                && farming::sells_direct(&seller.actor, output))
+                && farming::sells_direct(profiles, &seller.actor, output))
     } else {
         output > 0 || comptime!(market.config.home_production == HomeProduction::Unavailable)
     }

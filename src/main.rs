@@ -74,6 +74,12 @@ struct GroupArgs {
         help = "Number of population groups to aim for (default: as many as this machine can hold, up to 120,000, which keeps a day near a tenth of a second)"
     )]
     groups: Option<GroupTarget>,
+    #[arg(
+        long,
+        conflicts_with_all = ["scenario", "households"],
+        help = "Number of firm groups to aim for (default: one for every 24 population groups, but at least 1,000)"
+    )]
+    firm_groups: Option<GroupTarget>,
 }
 
 #[derive(Args)]
@@ -386,6 +392,7 @@ struct BenchmarkReport<'a> {
     population_rows: usize,
     people: u64,
     firms: u32,
+    firm_rows: u32,
     scenario: &'a ScenarioConfig,
     scenario_hash: String,
     device: &'a str,
@@ -442,13 +449,17 @@ fn main() -> Result<()> {
 }
 
 impl GroupArgs {
-    fn target(self) -> Result<GroupTarget> {
-        match self.groups {
-            Some(groups) => Ok(groups),
-            None => Ok(affordable_groups(
+    fn target(self) -> Result<Detail> {
+        let usual = match self.groups {
+            Some(groups) => Detail::from(groups),
+            None => Detail::from(affordable_groups(
                 Device::headless(DEFAULT_WORKGROUP)?.memory_budget,
             )),
-        }
+        };
+        Ok(Detail {
+            firms: self.firm_groups.unwrap_or(usual.firms),
+            ..usual
+        })
     }
 
     fn configured(self, config: ScenarioConfig) -> ScenarioConfig {
@@ -726,6 +737,7 @@ impl BenchmarkArgs {
             population_rows,
             people,
             firms: simulation.scenario().config().firms,
+            firm_rows: simulation.scenario().config().firm_rows(),
             scenario: simulation.scenario().config(),
             scenario_hash,
             device: &simulation.device().name,

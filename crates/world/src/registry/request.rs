@@ -21,6 +21,8 @@ enumerated! {
         Purchase = 11,
         StoreEntry = 12,
         Part = 13,
+        Shrink = 14,
+        Join = 15,
     }
 }
 
@@ -67,6 +69,8 @@ pub enum Request {
     WageDependency,
     Purchase(usize),
     Part(usize),
+    Shrink(u32),
+    Join(usize),
     Malformed,
 }
 
@@ -142,12 +146,15 @@ impl RequestWord {
             (Some(RequestKind::WageDependency), _) => Request::WageDependency,
             (Some(RequestKind::Purchase), Some(row)) => Request::Purchase(row),
             (Some(RequestKind::Part), Some(row)) => Request::Part(row),
+            (Some(RequestKind::Shrink), _) => Request::Shrink(self.payload()),
+            (Some(RequestKind::Join), Some(row)) => Request::Join(row),
             (
                 Some(
                     RequestKind::Move
                     | RequestKind::Invest
                     | RequestKind::Purchase
                     | RequestKind::Part
+                    | RequestKind::Join
                     | RequestKind::ProducerEntry
                     | RequestKind::DistributorEntry
                     | RequestKind::StoreEntry,
@@ -303,8 +310,8 @@ mod tests {
             }
             assert_eq!(RequestWord::bare(kind), RequestWord::new(kind, 0));
         }
-        assert_eq!(RequestKind::from_code(14), None);
-        assert_eq!(RequestWord::from_bits(14 << 24).kind(), None);
+        assert_eq!(RequestKind::from_code(16), None);
+        assert_eq!(RequestWord::from_bits(16 << 24).kind(), None);
         assert_eq!(
             RequestWord::household(HouseholdSplit::Form).bits(),
             0x0100_0001
@@ -349,7 +356,19 @@ mod tests {
             Request::Expand(5)
         );
         assert_eq!(
-            RequestWord::from_bits(14 << 24).decode(),
+            RequestWord::new(RequestKind::Shrink, 5).decode(),
+            Request::Shrink(5)
+        );
+        assert_eq!(
+            RequestWord::targeting(RequestKind::Join, 3).decode(),
+            Request::Join(3)
+        );
+        assert_eq!(
+            RequestWord::bare(RequestKind::Join).decode(),
+            Request::Malformed
+        );
+        assert_eq!(
+            RequestWord::from_bits(16 << 24).decode(),
             Request::Malformed
         );
     }

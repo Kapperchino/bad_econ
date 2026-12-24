@@ -34,7 +34,9 @@ mod scenario;
 mod state;
 mod values;
 
-pub use actors::{Actor, ActorKind, ActorRows, AssignedRow, Identity, Position, Row};
+pub use actors::{
+    Actor, ActorKind, ActorRows, AssignedRow, Establishments, Identity, Position, Row,
+};
 pub use audit::StateAudit;
 pub use checkpoint::{Checkpoint, Restored};
 pub use goods::{Good, GoodKind, HomeUse, PerGood};
@@ -67,7 +69,9 @@ pub mod finance;
 pub mod food;
 mod groups;
 pub mod handicrafts;
-pub use groups::{AVERAGED_FIELDS, Attribute, COMMON_FIELDS, GroupTarget, Parting, SHARED_FIELDS};
+pub use groups::{
+    AVERAGED_FIELDS, Attribute, COMMON_FIELDS, Detail, GroupTarget, Parting, SHARED_FIELDS,
+};
 mod households;
 pub mod industry;
 pub mod inputs;

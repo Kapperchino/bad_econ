@@ -72,6 +72,7 @@ impl SelectedRows {
                     actions[slot] = match request.decode() {
                         Request::Move(target)
                         | Request::Invest(target)
+                        | Request::Join(target)
                         | Request::Purchase(target) => request.retarget(
                             self.rows
                                 .slot(target)
@@ -95,7 +96,12 @@ impl SettlementBatch {
         requests.iter().any(|record| {
             matches!(
                 record.request.decode(),
-                Request::Close | Request::Estate | Request::Invest(_) | Request::Purchase(_)
+                Request::Close
+                    | Request::Estate
+                    | Request::Invest(_)
+                    | Request::Purchase(_)
+                    | Request::Shrink(_)
+                    | Request::Join(_)
             )
         })
     }
@@ -354,7 +360,7 @@ impl SettlementSelection {
         let actor = record.actor as usize;
         self.selected.insert(actor);
         match record.request.decode() {
-            Request::Invest(target) => {
+            Request::Invest(target) | Request::Join(target) => {
                 let Row(owner) = context.metadata.actors.at(target).owner;
                 self.selected.insert(target);
                 self.firms.insert(target);

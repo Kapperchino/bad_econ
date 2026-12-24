@@ -514,7 +514,7 @@ fn close_trading_firm(
         );
         let capacity = profiles.at(Ref::beside(firm.id())).capacity();
         let packets = select(dealer, min(packets, capacity), packets);
-        enterprises::maintain_equipment(config, firm, packets);
+        enterprises::maintain_equipment(config, profiles, firm, packets);
     }
     if comptime!(config.home_production == HomeProduction::Available) || dealer {
         enterprises::advance_lifecycle(tables, config, profiles, firm, day, control);

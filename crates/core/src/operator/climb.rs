@@ -137,8 +137,9 @@ pub(super) enum StallSearch {
     Browsing,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Seeking {
+    Either,
     Alone,
     Together,
 }
@@ -147,8 +148,13 @@ impl Seeking {
     pub fn among(buyers: usize, stalls: usize) -> Self {
         match (buyers, stalls) {
             (..=SHARED_BUYERS, SHARED_STALLS..) => Self::Together,
+            (..=SHARED_BUYERS, _) => Self::Either,
             _ => Self::Alone,
         }
+    }
+
+    pub fn joins(self, other: Self) -> bool {
+        self == other || self.min(other) == Self::Either
     }
 
     pub fn search(self, device: &Device, grounds: &Grounds) -> StallSearch {

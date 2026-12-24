@@ -77,6 +77,41 @@ fn people_change_groups_without_losing_anybody_or_anything_on_gpu() -> Result<()
 }
 
 #[test]
+fn grouped_firms_start_fail_and_open_without_losing_any_on_gpu() -> Result<()> {
+    let scenario = Scenario::for_people(
+        PEOPLE,
+        Detail {
+            people: GroupTarget::averaging(PEOPLE, 10),
+            firms: GroupTarget::at_least_one(66),
+        },
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let firms = u64::from(PEOPLE / ScenarioConfig::PEOPLE_PER_FIRM);
+    let mut simulation = simulate(&scenario)?;
+    assert_eq!(simulation.snapshot.firms, firms);
+    assert_eq!(simulation.snapshot.firm_groups, 66);
+    for _ in 0..60 {
+        let state = next_day(&mut simulation)?;
+        assert_audited(&simulation, &state)?;
+        assert_eq!(
+            simulation.snapshot.firms,
+            firms + simulation.snapshot.firm_entries
+        );
+    }
+    let establishments = simulation.actors().establishments();
+    assert!(establishments.closed > 0);
+    assert_eq!(
+        u64::from(establishments.founded()),
+        simulation.snapshot.firms
+    );
+    let mut restored = replica(&mut simulation)?;
+    assert_same_day(&mut simulation, &mut restored)?;
+    Ok(())
+}
+
+#[test]
 fn everybody_keeps_a_group_of_their_own_when_there_is_room_on_gpu() -> Result<()> {
     let mut simulation = simulate(&industrial(2_000, 1)?)?;
     for _ in 0..5 {
