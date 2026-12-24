@@ -49,7 +49,7 @@ impl<'a> StateAudit<'a> {
             let capacity = opening.as_ref().is_none_or(|opening| {
                 actor.capacity == opening.capacity
                     || (actor.kind == ActorKind::Firm(Good::Railway)
-                        && (opening.capacity..=railway::MAXIMUM_CREW_CAPACITY)
+                        && (opening.capacity..=railway::most_crews(actor.establishments.open))
                             .contains(&actor.capacity))
             }) || (c.property.is_some()
                 && u128::from(actor.capacity)

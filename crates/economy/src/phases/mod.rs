@@ -474,7 +474,13 @@ fn close_railway(market: &Marketplace<'_>, railway: &mut ActorRow, day: u32, con
     book.reprice(market.tables, config, railway, control);
     let forecast = blend(
         railway.demand(),
-        ticks(routing::operator_workload(&railway.view()), 0),
+        ticks(
+            routing::operator_workload(
+                &railway.view(),
+                market.profiles.at(Ref::beside(railway.id())).firms(),
+            ),
+            0,
+        ),
         config.forecast_weight,
         control,
     );

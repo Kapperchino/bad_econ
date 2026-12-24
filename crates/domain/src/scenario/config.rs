@@ -223,7 +223,7 @@ impl ScenarioConfig {
     const MOST_FIRMS: u32 = Self::MOST_PEOPLE / Self::PEOPLE_PER_FIRM;
     const MOST_FIRM_ROWS: u32 = 20_000;
     pub(super) const MOST_FIRMS_PER_ROW: u32 = 20_000;
-    const MOST_WORKERS: u32 = u32::MAX / 1440;
+    pub const MOST_WORKERS: u32 = u32::MAX / 1440;
     pub(super) const HOUSEHOLDS: std::ops::RangeInclusive<u32> = 1..=1_000_000;
 
     pub(super) fn normalized(self) -> Result<Self> {

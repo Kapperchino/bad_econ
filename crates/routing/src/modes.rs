@@ -1,5 +1,4 @@
-use bad_econ_cartage::{carting_crews, fed_crews, feed_demand, rail_cost, road_cost};
-use bad_econ_domain::railway::MAXIMUM_CREW_CAPACITY;
+use bad_econ_cartage::{carting_crews, fed_crews, feed_demand, most_crews, rail_cost, road_cost};
 use bad_econ_freight::transport::railway::{self, FreightRequest};
 use bad_econ_world::business::{ShiftBudget, Workday, operating};
 use bad_econ_world::tables::{ActorRow, ActorView, Actors};
@@ -64,12 +63,12 @@ pub fn operator_revenue(firm: &ActorView, control: &mut [u32]) -> Ticks {
 }
 
 #[cube]
-pub fn operator_workload(firm: &ActorView) -> u32 {
+pub fn operator_workload(firm: &ActorView, firms: u32) -> u32 {
     let minutes = plus(firm.cartage_minutes(), firm.unfilled()).value;
     let shift = max(firm.labor_minutes().extract(LOW_WORD), 1);
     minimum(
         CheckedTicks::ceiling_ratio(minutes, 1, shift).value,
-        ticks(comptime!(MAXIMUM_CREW_CAPACITY), 0),
+        ticks(most_crews(firms), 0),
     )
     .extract(LOW_WORD)
 }
@@ -83,11 +82,13 @@ pub fn offer_crew_jobs(
     control: &mut [u32],
 ) {
     let view = firm.view();
+    let profile = profiles.at(Ref::beside(firm.id()));
+    let firms = profile.firms();
     let crews = min(
-        min(carting_crews(&view), fed_crews(&view)) + railway::crews(networks, &view),
-        comptime!(MAXIMUM_CREW_CAPACITY),
+        min(carting_crews(&view, firms), fed_crews(&view, firms)) + railway::crews(networks, &view),
+        most_crews(firms),
     );
-    let limit = profiles.at(Ref::beside(firm.id())).capacity();
+    let limit = profile.capacity();
     let day = Workday::of(config, &view);
     let requested = day.workers_for(ticks(crews, 0));
     let budget = ShiftBudget::of(config, &view, control);
@@ -97,7 +98,7 @@ pub fn offer_crew_jobs(
     let jobs = minimum(funded, select(operating, staffed, zero()));
     let affordable = minimum(
         day.positions_for(minimum(funded, requested)),
-        ticks(comptime!(MAXIMUM_CREW_CAPACITY), 0),
+        ticks(most_crews(firms), 0),
     )
     .extract(LOW_WORD);
     firm.set_pending_capacity(ticks(

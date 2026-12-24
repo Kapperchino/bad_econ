@@ -266,17 +266,17 @@ fn fund_introductions(
 #[system(over = Nation)]
 fn count_requests(errands: Errands, stall: Stall, asked: Columns<Asked>) {
     let mut errand = errands.claim(Unique::<Errand>::assume(Ref::<Errand>::new(stall.errand)));
-    errand.set_requested(asked.total(0u32).extract(LOW_WORD));
+    errand.set_requested(asked.total(0u32));
 }
 
 #[cube]
 fn requested_share(errands: &Errands, errand: u32, units: u32) -> u32 {
-    let mut all = 0u64;
+    let mut all = zero();
     for other in 0..errands.count() {
-        all += u64::cast_from(errands.at(Ref::<Errand>::new(other)).requested());
+        all = plus(all, errands.at(Ref::<Errand>::new(other)).requested()).value;
     }
-    let own = u64::cast_from(errands.at(Ref::<Errand>::new(errand)).requested());
-    u32::cast_from(u64::cast_from(units) * own / max(all, 1u64))
+    let own = errands.at(Ref::<Errand>::new(errand)).requested();
+    bounded_product_ratio(ticks(units, 0), own, maximum(all, ticks(1, 0))).extract(LOW_WORD)
 }
 
 #[cube]
@@ -532,9 +532,9 @@ fn post_desks(
     let settled = orders.first(slot);
     let repeat = orders.second(slot);
     let turnover = u64::cast_from(turnover.first(slot)) << comptime!(VALUE_SHIFT as u64);
-    let unserved_units = waiting.total(UNITS).extract(LOW_WORD);
+    let unserved_units = CheckedTicks::ceiling_ratio(waiting.total(UNITS), 1, config.brokers);
     let unserved_orders = waiting.total(ORDERS).extract(LOW_WORD);
-    let requested_units = units + ceildiv(unserved_units, config.brokers);
+    let requested_units = plus(ticks(units, 0), unserved_units.value).value;
     let requested_orders = settled + ceildiv(unserved_orders, config.brokers);
     if units > 0 {
         let earned = times32(units, desks.at(slot).price);
@@ -559,9 +559,9 @@ fn post_desks(
     portfolio.add_settled_orders(settled);
     portfolio.add_repeat_orders(repeat);
     let traded = plus(portfolio.turnover(), narrowed(turnover));
-    let units = plus(portfolio.requested_units(), ticks(requested_units, 0));
+    let units = plus(portfolio.requested_units(), requested_units);
     let orders = plus(portfolio.requested_orders(), ticks(requested_orders, 0));
-    let fees = plus(portfolio.expected_fees(), times32(requested_units, fee));
+    let fees = plus(portfolio.expected_fees(), times(requested_units, fee).value);
     portfolio.set_turnover(traded.value);
     portfolio.set_requested_units(units.value);
     portfolio.set_requested_orders(orders.value);

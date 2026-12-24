@@ -320,6 +320,13 @@ pub fn bounded_product_ratio(a: Ticks, b: Ticks, denominator: Ticks) -> Ticks {
 }
 
 #[cube]
+pub fn bounded_product_ceiling(a: Ticks, b: Ticks, denominator: Ticks) -> Ticks {
+    let floor = bounded_product_ratio(a, b, denominator);
+    let left = native(a) * native(b) - native(floor) * native(denominator);
+    plus(floor, ticks(u32::cast_from(left != 0), 0)).value
+}
+
+#[cube]
 fn long_product_ratio(a: Ticks, b: Ticks, denominator: Ticks, bits: u32) -> Ticks {
     let mut quotient = zero();
     let mut remainder = zero();

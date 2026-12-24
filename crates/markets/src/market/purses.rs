@@ -53,7 +53,7 @@ pub enum PurseRule {
 #[table]
 pub struct Errand {
     tier: u32,
-    requested: u32,
+    requested: Ticks,
 }
 
 impl Key for Errand {

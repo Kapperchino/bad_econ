@@ -8,9 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_CREW_CAPACITY: u32 = 32;
 pub const MAXIMUM_CREW_CAPACITY: u32 = 10_000;
+pub const MOST_CREWED_FIRMS: u32 = crate::ScenarioConfig::MOST_WORKERS / MAXIMUM_CREW_CAPACITY;
 pub const CART_LOAD_KILOGRAMS: u32 = crate::Vehicle::Cart.payload_kilograms();
 pub const CART_FEED_PER_SHIFT: u32 = 7;
 pub const GENERATED_FREIGHT_RATE: u32 = 2;
+
+pub fn most_crews(firms: u32) -> u32 {
+    firms.clamp(1, MOST_CREWED_FIRMS) * MAXIMUM_CREW_CAPACITY
+}
 
 pub const fn opening_feed(crews: u64, days: u32) -> u64 {
     crews * CART_FEED_PER_SHIFT as u64 * days as u64

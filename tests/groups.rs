@@ -85,14 +85,14 @@ fn grouped_firms_start_fail_and_open_without_losing_any_on_gpu() -> Result<()> {
             firms: GroupTarget::at_least_one(66),
         },
         Economy::Industrial,
-        42,
+        1,
         Experiment::Baseline,
     )?;
     let firms = u64::from(PEOPLE / ScenarioConfig::PEOPLE_PER_FIRM);
     let mut simulation = simulate(&scenario)?;
     assert_eq!(simulation.snapshot.firms, firms);
     assert_eq!(simulation.snapshot.firm_groups, 66);
-    for _ in 0..60 {
+    for _ in 0..80 {
         let state = next_day(&mut simulation)?;
         assert_audited(&simulation, &state)?;
         assert_eq!(
@@ -101,6 +101,7 @@ fn grouped_firms_start_fail_and_open_without_losing_any_on_gpu() -> Result<()> {
         );
     }
     let establishments = simulation.actors().establishments();
+    assert!(simulation.snapshot.firm_entries > 0);
     assert!(establishments.closed > 0);
     assert_eq!(
         u64::from(establishments.founded()),
@@ -134,5 +135,31 @@ fn groups_of_a_million_to_a_billion_people_balance_on_gpu() -> Result<()> {
             assert_audited(&simulation, &state)?;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn carriers_keep_pace_with_the_people_however_many_firms_share_a_row_on_gpu() -> Result<()> {
+    let carriers_per_million = |people: u32| -> Result<u64> {
+        let mut simulation = simulate(&Scenario::for_people(
+            people,
+            Detail {
+                people: GroupTarget::at_least_one(2_000),
+                firms: GroupTarget::at_least_one(100),
+            },
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?)?;
+        for _ in 0..10 {
+            next_day(&mut simulation)?;
+        }
+        Ok(simulation.snapshot.economy.transport_workers / u64::from(people / 1_000_000))
+    };
+    let [few, many] = [
+        carriers_per_million(1_000_000)?,
+        carriers_per_million(1_000_000_000)?,
+    ];
+    assert!(many * 2 > few, "{few} fell to {many}");
     Ok(())
 }

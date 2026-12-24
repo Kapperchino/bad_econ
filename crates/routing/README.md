@@ -14,7 +14,7 @@ Combines road and rail. It picks the way each delivery travels, and works out th
 
 ## Railway companies as employers
 
-- `offer_crew_jobs` asks for the cart crews that demand calls for and the fodder can feed, plus the crews the track needs. Cash limits how many are offered. A company never plans for more than 10,000 crews (`MAXIMUM_CREW_CAPACITY`).
+- `offer_crew_jobs` asks for the cart crews that demand calls for and the fodder can feed, plus the crews the track needs. Cash limits how many are offered. A company never plans for more than 10,000 crews (`MAXIMUM_CREW_CAPACITY`), so a row can plan for that many for each of its firms.
 - `operator_demand` adds feed for the horses to materials for the track. It reports the feed separately, because running costs come before new works.
 - `operator_workload` turns the minutes carted and the minutes turned away into crews, for the forecast.
 - `operator_revenue` adds cart fares to rail receipts.

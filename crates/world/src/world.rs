@@ -5,7 +5,9 @@ use super::{
     host::fault_kinds,
     ledger::{LedgerMap, ledger_plots},
     profiles::ProfileSource,
-    tables::{Actor, Contact, Firm, LedgerCell, Nation, Portfolio, RingMark, TradeCell, extents},
+    tables::{
+        Actor, Contact, Firm, LedgerCell, Nation, Portfolio, RingMark, TradeCell, actor, extents,
+    },
     transport::{
         NetworkActivity,
         rail::{Network, Terminal},
@@ -18,7 +20,7 @@ use bad_econ_compute::{
 };
 use bad_econ_core::{
     system::Moment,
-    table::TableName,
+    table::{ColumnMarker, TableName},
     world::{
         CellRun, Growth, Hosting, Plot, Rewound, Shortfall, Store, TableStore, Version,
         World as CoreWorld,
@@ -97,6 +99,16 @@ impl DerefMut for World {
     }
 }
 
+fn foresee_large_amounts(core: &mut CoreWorld) {
+    match core.extents.whole().contains(&actor::inventory::ID) {
+        true => {
+            let columns = core.table(Actor::NAME).schema.columns.iter();
+            core.hold_whole(&columns.map(|column| column.id).collect());
+        }
+        false => (),
+    }
+}
+
 fn kernel_day(day: u64) -> Result<u32> {
     u32::try_from(day).context("day identity capacity exhausted")
 }
@@ -126,6 +138,7 @@ impl World {
         let values = std::mem::take(&mut state.values);
         LedgerMap::record(&mut core, &values)?;
         drop(values);
+        foresee_large_amounts(&mut core);
         let rail = config.railway.as_ref();
         config
             .quotes(device, &scenario)

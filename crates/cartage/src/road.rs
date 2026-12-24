@@ -2,7 +2,9 @@ use bad_econ_core::table::Reading;
 use bad_econ_domain::arithmetic::PRICE_LIMIT;
 use bad_econ_domain::codes::word_codes;
 use bad_econ_domain::measures::GRAMS_PER_KILOGRAM;
-use bad_econ_domain::railway::{CART_FEED_PER_SHIFT, CART_LOAD_KILOGRAMS, MAXIMUM_CREW_CAPACITY};
+use bad_econ_domain::railway::{
+    CART_FEED_PER_SHIFT, CART_LOAD_KILOGRAMS, MAXIMUM_CREW_CAPACITY, MOST_CREWED_FIRMS,
+};
 use bad_econ_world::business::{input_ticks_of, merchant};
 use bad_econ_world::columns::TradeCells;
 use bad_econ_world::configuration::{CART_FREIGHT_TABLE_START, WAGON_FREIGHT_TABLE_START};
@@ -235,18 +237,20 @@ pub fn haul_capacity(config: &EconomyConfig, good: u32, minutes: u32, days: u32)
 }
 
 #[cube]
-pub fn carting_crews(firm: &ActorView) -> u32 {
-    1 + min(
-        firm.demand().extract(LOW_WORD),
-        comptime!(MAXIMUM_CREW_CAPACITY),
-    )
+pub fn most_crews(firms: u32) -> u32 {
+    min(firms, comptime!(MOST_CREWED_FIRMS)) * comptime!(MAXIMUM_CREW_CAPACITY)
 }
 
 #[cube]
-pub fn fed_crews(firm: &ActorView) -> u32 {
+pub fn carting_crews(firm: &ActorView, firms: u32) -> u32 {
+    firms + min(firm.demand().extract(LOW_WORD), most_crews(firms))
+}
+
+#[cube]
+pub fn fed_crews(firm: &ActorView, firms: u32) -> u32 {
     minimum(
         divide(feed(firm), comptime!(CART_FEED_PER_SHIFT)),
-        ticks(comptime!(MAXIMUM_CREW_CAPACITY), 0),
+        ticks(most_crews(firms), 0),
     )
     .extract(LOW_WORD)
 }
@@ -258,15 +262,12 @@ pub fn feed_demand(
     firm: &ActorView,
     good: u32,
 ) -> Ticks {
-    let carter = good == good_word(Good::Fodder)
-        && profiles
-            .at(Ref::beside(firm.id()))
-            .kind()
-            .produces(Good::Railway);
+    let profile = profiles.at(Ref::beside(firm.id()));
+    let carter = good == good_word(Good::Fodder) && profile.kind().produces(Good::Railway);
     times32(
         select(
             carter,
-            carting_crews(firm) * comptime!(CART_FEED_PER_SHIFT),
+            carting_crews(firm, profile.firms()) * comptime!(CART_FEED_PER_SHIFT),
             0u32,
         ),
         config.coverage,
@@ -293,13 +294,12 @@ pub fn fed_minutes(config: &EconomyConfig, carter: &ActorView) -> u32 {
 #[cube]
 pub fn eaten(config: &EconomyConfig, carter: &ActorView, minutes: u32) -> Ticks {
     minimum(
-        ticks(
-            ceildiv(
-                minutes * comptime!(CART_FEED_PER_SHIFT),
-                config.cart_minutes,
-            ),
-            0,
-        ),
+        CheckedTicks::ceiling_ratio(
+            ticks(minutes, 0),
+            comptime!(CART_FEED_PER_SHIFT),
+            config.cart_minutes,
+        )
+        .value,
         feed(carter),
     )
 }

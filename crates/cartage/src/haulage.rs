@@ -504,12 +504,12 @@ fn pay_carters(
         use_input(&mut driver, fodder, stock, fed);
     }
     if crewed {
-        let carried = crewed_minutes.total(0u32).extract(LOW_WORD);
-        let stranded = needed.total(0u32).extract(LOW_WORD) - carried;
+        let carried = crewed_minutes.total(0u32);
+        let stranded = positive(needed.total(0u32), carried);
         driver.set_crew_minutes(ticks(free - worked, 0));
         driver.add_unfilled(select(
             worked >= offered,
-            CheckedTicks::ceiling_ratio(ticks(stranded, 0), worked, max(carried, 1)).value,
+            bounded_product_ceiling(stranded, ticks(worked, 0), maximum(carried, ticks(1, 0))),
             zero(),
         ));
     } else {

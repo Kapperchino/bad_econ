@@ -58,7 +58,8 @@ Most rows never use most columns. A column marked `#[part(...)]` is stored only 
 ### Wide columns
 
 - An amount takes one 32-bit word until some value needs more.
-- That write raises `ColumnOutgrown`. The day is undone, the column gets two words and the day runs again.
+- That write raises `ColumnOutgrown`. The day is undone, the column gets two words and the day runs again. Shaders are rebuilt too, which can take seconds in a new world.
+- When stocks open too large for one word, every column starts with two. Such a world would outgrow most of them anyway, and each time costs seconds.
 - A column marked `#[wide]` has two words from the start. Use it for totals that are sure to grow.
 
 ### Money and daily columns
