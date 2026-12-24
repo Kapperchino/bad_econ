@@ -28,7 +28,7 @@ use bad_econ_world::{
     business::merchant,
     columns::INPUT_SLOTS,
     host::Control,
-    tables::{Actors, BidTrays, Firms, InputCosts, Inputs},
+    tables::{Actors, BidTrays, EachGood, Firms, InputCosts, Inputs},
 };
 use burn_wgpu::CubeTensor;
 use std::sync::Arc;
@@ -36,7 +36,6 @@ use std::sync::Arc;
 const WHOLE: u32 = 1_000_000;
 const PRECISE: u64 = 1 << 40;
 const HEADROOM: u64 = 3;
-const ERRANDS: &str = "errands";
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Budgeting {
@@ -57,7 +56,7 @@ pub struct Errand {
 }
 
 impl Key for Errand {
-    const COUNT: KeyCount = KeyCount::Named(ERRANDS);
+    const COUNT: KeyCount = EachGood::COUNT;
 }
 
 #[table]
@@ -178,9 +177,8 @@ impl Shopping {
         tiers: Vec<u32>,
         unspent: Unspent,
     ) -> Self {
-        let extents = Extents::default().with(ERRANDS, tiers.len() as u32);
         Self {
-            pairs: Pairs::new(device, &extents, buyers.count),
+            pairs: Pairs::new(device, buyers.count, tiers.len()),
             errands: TableStore::filled::<Errand, ErrandMirror, _>(
                 device,
                 tiers.iter().copied(),

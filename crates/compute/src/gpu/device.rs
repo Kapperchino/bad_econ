@@ -28,10 +28,9 @@ pub const MAX_WORKGROUP_SIZE: u32 = 256;
 const WORKGROUP_SIZES: [u32; 4] = [32, 64, 128, MAX_WORKGROUP_SIZE];
 const USUAL_CORES: u32 = 16;
 const DEDICATED_UPLOAD_BYTES: usize = 1024 * 1024;
-const STATE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_READBACK_WORDS: usize = 4 * 1024 * 1024;
 const DIRECT_READBACK_WORDS: usize = 1024;
-const FLAGGED_ROWS: usize = 1 << 17;
+const FLAGGED_ROWS: usize = 1 << 16;
 
 type PendingBytes = std::result::Result<Vec<burn::tensor::Bytes>, cubecl::server::ServerError>;
 
@@ -411,25 +410,6 @@ impl Device {
     pub fn blank(&self) -> CubeTensor {
         self.blank.get_or_init(|| self.empty(1)).clone()
     }
-    pub fn state_buffer(&self, words: usize) -> CubeTensor {
-        match words * WORD_BYTES {
-            bytes if (STATE_BUFFER_BYTES..256 * 1024 * 1024).contains(&bytes) => {
-                let granularity = (bytes / 16).next_power_of_two().max(STATE_BUFFER_BYTES);
-                let memory = &self.client.properties().memory;
-                let limit = memory.max_page_size / memory.alignment * memory.alignment;
-                let capacity = bytes
-                    .next_multiple_of(granularity)
-                    .min(limit as usize)
-                    .max(bytes);
-                let handle = self
-                    .client
-                    .memory_persistent_allocation(capacity, |capacity| self.client.empty(capacity))
-                    .offset_end((capacity - bytes) as u64);
-                self.contiguous([words], handle, DType::U32)
-            }
-            _ => self.empty(words),
-        }
-    }
     pub fn read(&self, tensor: &CubeTensor) -> Result<Vec<u32>> {
         self.read_range(tensor, 0, word_count(tensor))
     }
@@ -710,30 +690,20 @@ mod tests {
     }
 
     #[test]
-    fn reusable_state_buffers_preserve_logical_bounds_and_clear_stale_snapshots() -> Result<()> {
-        let device = crate::testing::device(64)?;
-        let words = STATE_BUFFER_BYTES / WORD_BYTES + 4;
-        let stale = device.state_buffer(words + 4);
+    fn a_reused_buffer_keeps_its_own_length_and_clears_what_was_there_on_gpu() -> Result<()> {
+        let device = crate::testing::device(64)?.metered();
+        let words = SHELVED_BYTES / WORD_BYTES + 4;
+        let stale = device.empty(words + 4);
         device.write(&stale, &vec![u32::MAX; words + 4]);
         device.sync()?;
-        let reserved = || {
-            device
-                .client
-                .memory_report(cubecl::MemoryScope::Device)
-                .streams
-                .iter()
-                .map(|stream| stream.pools.persistent.usage.reserved_bytes)
-                .sum::<u64>()
-        };
-        let before = reserved();
+        let before = device.memory_usage().reserved_bytes;
         drop(stale);
-        let target = device.state_buffer(words);
+        let target = device.empty(words);
         device.sync()?;
         assert_eq!(target.handle.size_in_used(), (words * WORD_BYTES) as u64);
-        assert_eq!(reserved(), before);
-        let values = vec![0; words];
+        assert_eq!(device.memory_usage().reserved_bytes, before);
         device.clear(&target);
-        assert_eq!(device.read(&target)?, values);
+        assert_eq!(device.read(&target)?, vec![0; words]);
         Ok(())
     }
 }

@@ -470,12 +470,11 @@ impl Party {
 
     fn restock_dealers(&self, markets: &mut Markets<'_>, stalls: &Stalls<Purses>) -> Result<()> {
         let bids = self.bids(markets.world.config(), stalls);
-        let manifests = collect(markets, &stalls.purses, &bids)?;
-        bids.iter()
-            .zip(manifests)
-            .filter_map(|(bid, manifest)| Some((bid.market, manifest?)))
-            .try_for_each(|(market, manifest)| {
-                markets.consign_trades(self.turn(market, MatchingRound::LAST), &manifest)
+        let manifest = collect(markets, &stalls.purses, &bids)?;
+        bids.first()
+            .zip(manifest)
+            .map_or(Ok(()), |(bid, manifest)| {
+                markets.consign_trades(self.turn(bid.market, MatchingRound::LAST), &manifest)
             })
     }
 
@@ -516,11 +515,7 @@ fn assign(markets: &Markets<'_>, stalls: &[Stalls<Purses>]) -> Result<Vec<Vec<As
     Assignment::side_by_side(markets.world, &joints)
 }
 
-fn collect(
-    markets: &Markets<'_>,
-    purses: &Purses,
-    bids: &[Bid],
-) -> Result<Vec<Option<StreamStore>>> {
+fn collect(markets: &Markets<'_>, purses: &Purses, bids: &[Bid]) -> Result<Option<StreamStore>> {
     let sites = bids
         .iter()
         .map(|bid| BidMarket {
@@ -534,11 +529,7 @@ fn collect(
         .take(1)
         .filter(|(_, trades)| trades.capacity == 0)
         .try_for_each(|(bid, _)| record_orders(markets, bid.market))?;
-    sites
-        .iter()
-        .zip(&collected)
-        .map(|(site, trades)| site.post(trades))
-        .collect()
+    BidMarket::post(&sites, &collected)
 }
 
 fn first_seller(config: &Configuration, market: Market) -> u32 {

@@ -104,9 +104,8 @@ pub fn collect(
         booth: Booth::open(world, &purses, stall, *parameters),
         network,
     };
-    BidMarket::clear(std::slice::from_ref(&market))?
-        .first()
-        .map_or(Ok(None), |trades| market.post(trades))
+    let markets = std::slice::from_ref(&market);
+    BidMarket::post(markets, &BidMarket::clear(markets)?)
 }
 
 impl BidMarket<'_> {
@@ -146,29 +145,50 @@ impl BidMarket<'_> {
         Ok(TradeBook::lists(device, &claimed))
     }
 
-    pub fn post(&self, trades: &StreamStore) -> Result<Option<StreamStore>> {
-        match trades.capacity {
-            0 => Ok(None),
-            _ => {
-                let day = self.booth.day();
-                day.hand_over::<Trades>(trades.clone())
-                    .run(strike_dealers_deals);
-                let shipped = match self.network {
-                    NetworkActivity::Active => {
-                        let shipped = day.run(consign_deals).list::<Shipped>();
-                        manifest(self.booth.world, &[shipped])?
-                    }
-                    NetworkActivity::Dormant => None,
-                };
-                match self.booth.parameters.market {
-                    MarketFlag::Input(InputMarket::Grain) => {
-                        self.booth.settle(&day, SupplierMemory::Unused);
-                        day.run(mark_collected);
-                    }
-                    _ => self.booth.settle(&day, SupplierMemory::Kept),
-                }
-                Ok(shipped)
+    pub fn post(markets: &[Self], trades: &[StreamStore]) -> Result<Option<StreamStore>> {
+        let collections = markets
+            .iter()
+            .zip(trades)
+            .filter(|(_, trades)| trades.capacity > 0)
+            .map(|(market, trades)| Collection::new(market, trades))
+            .collect::<Vec<_>>();
+        Play::together(collections.iter().map(|collection| &collection.day))
+            .run(strike_dealers_deals);
+        let shipping = collections
+            .iter()
+            .filter(|collection| collection.market.network == NetworkActivity::Active)
+            .map(|collection| &collection.day);
+        let shipped = Play::together(shipping)
+            .run(consign_deals)
+            .list::<Shipped>();
+        let shipped = markets
+            .first()
+            .map_or(Ok(None), |market| manifest(market.booth.world, &shipped))?;
+        collections.iter().for_each(Collection::settle);
+        Ok(shipped)
+    }
+}
+
+struct Collection<'a> {
+    market: &'a BidMarket<'a>,
+    day: Play<'a>,
+}
+
+impl<'a> Collection<'a> {
+    fn new(market: &'a BidMarket<'a>, trades: &StreamStore) -> Self {
+        let day = market.booth.day();
+        day.hand_over::<Trades>(trades.clone());
+        Self { market, day }
+    }
+
+    fn settle(&self) {
+        let booth = &self.market.booth;
+        match booth.parameters.market {
+            MarketFlag::Input(InputMarket::Grain) => {
+                booth.settle(&self.day, SupplierMemory::Unused);
+                self.day.run(mark_collected);
             }
+            _ => booth.settle(&self.day, SupplierMemory::Kept),
         }
     }
 }

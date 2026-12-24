@@ -38,7 +38,7 @@ impl Measured {
         let (ends, held) = held.map(|held| (held.ends, held.packed)).unzip();
         let ends = ends
             .filter(|ends| capacity(ends) == room)
-            .unwrap_or_else(|| device.state_buffer(room));
+            .unwrap_or_else(|| device.empty(room));
         dispatch(
             device,
             measure_blocks,
@@ -66,7 +66,7 @@ impl Measured {
         let fitting = total.max(1)..=2 * roomy.max(BLOCK_WORDS);
         let Self { ends, held, words } = self;
         let held = held.filter(|held| fitting.contains(&capacity(held)));
-        let packed = held.unwrap_or_else(|| device.state_buffer(roomy.max(BLOCK_WORDS)));
+        let packed = held.unwrap_or_else(|| device.empty(roomy.max(BLOCK_WORDS)));
         let blocks = words.div_ceil(BLOCK_WORDS);
         dispatch(
             device,

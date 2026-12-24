@@ -25,6 +25,7 @@ pub struct NumberedList<'a> {
 
 pub struct Pairs<C> {
     precision: Precision,
+    keys: usize,
     links: TableStore,
     cells: TableStore,
     column: PhantomData<fn() -> C>,
@@ -43,13 +44,15 @@ where
     C: ColumnMarker<Table: Table>,
     C::Value: LinksTo<Target: Table>,
 {
-    pub fn new(device: &Device, extents: &Extents, rows: usize) -> Self {
+    pub fn new(device: &Device, rows: usize, keys: usize) -> Self {
         let precision = Precision::of(device, rows);
         let schema = Arc::new(<C::Table as Table>::schema());
-        let links = TableStore::unwritten(device, schema, extents, rows);
-        let keys = links.layout.span(C::ID).keys() as usize;
+        let links = TableStore::unwritten(device, schema, &Extents::default(), rows);
+        let most = links.layout.span(C::ID).keys() as usize;
+        assert!(keys <= most, "{keys} keys do not fit a column of {most}");
         Self {
             precision,
+            keys,
             cells: Self::room(
                 device,
                 match precision {
@@ -85,8 +88,7 @@ where
     }
 
     pub fn by_row(&self) -> impl Iterator<Item = Numbering> {
-        let keys = self.links.layout.span(C::ID).keys() as usize;
-        self.numbered(std::iter::repeat_n(self.links.rows, keys))
+        self.numbered(std::iter::repeat_n(self.links.rows, self.keys))
     }
 
     pub fn by_list<'a>(&self, lists: &'a [StreamStore]) -> impl Iterator<Item = NumberedList<'a>> {
@@ -107,6 +109,7 @@ where
             .map(|pairs| Holders {
                 table: &pairs.links,
                 column: C::ID,
+                keys: pairs.keys,
             })
             .collect::<Vec<_>>();
         Holders::list(device, &holders)
@@ -170,7 +173,7 @@ mod tests {
         ]
         .into_iter()
         .try_for_each(|(device, room)| {
-            let pairs = Pairs::<guest::bill>::new(&device, &Extents::default(), GUESTS);
+            let pairs = Pairs::<guest::bill>::new(&device, GUESTS, VISITS);
             let numberings = pairs.by_row().map(|numbering| numbering.first as usize);
             let numberings = numberings.collect::<Vec<_>>();
             assert_eq!(numberings, [0, GUESTS, 2 * GUESTS]);
@@ -198,6 +201,21 @@ mod tests {
                     .all(|numbered| (0..GUESTS).any(|row| pays(row, numbered.key))
                         || pairs.precision() == Precision::Flagged)
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn fewer_keys_share_the_layout_and_list_only_themselves_on_gpu() -> Result<()> {
+        let flagging = device(64)?;
+        let mut counting = flagging.clone();
+        counting.flagged_rows = 0;
+        [flagging, counting].iter().try_for_each(|device| {
+            let [every, one] =
+                [VISITS, 1].map(|keys| Pairs::<guest::bill>::new(device, GUESTS, keys));
+            assert_eq!(one.links().layout, every.links().layout);
+            assert_eq!(one.by_row().count(), 1);
+            assert_eq!(Pairs::list(device, &[&one])?[0].len(), 1);
             Ok(())
         })
     }

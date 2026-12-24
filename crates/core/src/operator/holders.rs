@@ -37,6 +37,7 @@ struct Holdings {
 struct FlagInput {
     holdings: Holdings,
     lists: Words,
+    keys: u32,
     pitch: u32,
     records: u32,
 }
@@ -109,7 +110,7 @@ fn flag_holders(input: Config<FlagInput>, members: Members) {
     let mut input = input.value;
     let rows = input.holdings.rows;
     let key = members.item / rows;
-    if key < comptime!(input.holdings.column.keys()) {
+    if key < input.keys {
         let row = members.item % rows;
         let flag = key * input.pitch + row;
         let held = input.holdings.holds(key, row);
@@ -188,6 +189,7 @@ impl Roll {
 pub struct Holders<'a> {
     pub table: &'a TableStore,
     pub column: ColumnId,
+    pub keys: usize,
 }
 
 struct Marked {
@@ -234,7 +236,7 @@ impl Holders<'_> {
 
     fn flag(&self, device: &Device) -> Vec<StreamStore> {
         let rows = self.table.rows;
-        let keys = self.table.layout.span(self.column).keys() as usize;
+        let keys = self.keys;
         let raw = StreamStore::raw_words(Holder::WORDS, rows);
         let strip = Strip::new(device, std::iter::repeat_n(raw, keys));
         let lists = (0..keys)
@@ -248,6 +250,7 @@ impl Holders<'_> {
                 FlagInputLaunch {
                     holdings: self.holdings(),
                     lists: strip.words.buffer_arg(),
+                    keys: keys as u32,
                     pitch: strip.start(keys.min(2) - 1) as u32,
                     records: first.records_start() as u32,
                 },
@@ -257,14 +260,13 @@ impl Holders<'_> {
     }
 
     fn mark(&self, device: &Device) -> Marked {
-        let column = self.table.layout.span(self.column);
         let width = device.workgroup();
         let tiles = self
             .table
             .rows
             .div_ceil((width * u32::BITS) as usize)
             .max(1);
-        let all = tiles * column.keys() as usize;
+        let all = tiles * self.keys;
         let marks = device.empty(all + 2 * all * width as usize);
         dispatch(
             device,
@@ -368,10 +370,14 @@ mod tests {
         stock: Indexed<Good, Ticks>,
     }
 
+    fn flagging(device: &Device, rows: usize) -> Device {
+        let mut flagging = device.clone();
+        flagging.flagged_rows = rows;
+        flagging
+    }
+
     fn counting(device: &Device) -> Device {
-        let mut counting = device.clone();
-        counting.flagged_rows = 0;
-        counting
+        flagging(device, 0)
     }
 
     fn stock(row: usize, good: u32) -> u64 {
@@ -403,9 +409,10 @@ mod tests {
         let holders = pantries.each_ref().map(|table| Holders {
             table,
             column: pantry::stock::ID,
+            keys: GOODS as usize,
         });
         let exact = Holders::list(&counting(&device), &holders)?;
-        let flagged = Holders::list(&device, &holders)?;
+        let flagged = Holders::list(&flagging(&device, usize::MAX), &holders)?;
         let lists = exact.iter().zip(&flagged);
         pantries
             .iter()
@@ -439,6 +446,7 @@ mod tests {
             let holders = Holders {
                 table: &table,
                 column: cellar::stock::ID,
+                keys: 0,
             };
             assert!(Holders::list(device, &[holders])?[0].is_empty());
             Ok(())
@@ -454,6 +462,7 @@ mod tests {
             &[Holders {
                 table: &table,
                 column: pantry::stock::ID,
+                keys: GOODS as usize,
             }],
         )?;
         assert!(lists[0].iter().all(|list| list.capacity == 0));

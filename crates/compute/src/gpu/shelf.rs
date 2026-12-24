@@ -168,6 +168,19 @@ mod tests {
     }
 
     #[test]
+    fn a_buffer_held_for_long_is_returned_once_nobody_needs_it_on_gpu() -> Result<()> {
+        let device = crate::testing::device(64)?.metered();
+        let held = device.empty(WORDS);
+        (0..=IDLE_SWEEPS).try_for_each(|_| device.return_idle_memory())?;
+        assert_eq!(shelved(&device), [bytes(WORDS)]);
+        drop(held);
+        device.sync()?;
+        device.return_idle_memory()?;
+        assert!(shelved(&device).is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn a_cleared_shelf_returns_its_memory_on_gpu() -> Result<()> {
         let device = crate::testing::device(64)?.metered();
         drop(device.empty(3 * WORDS));

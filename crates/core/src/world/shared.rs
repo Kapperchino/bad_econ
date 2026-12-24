@@ -88,7 +88,7 @@ fn allocated(device: &Device, words: usize) -> CubeTensor {
         u32::try_from(words).is_ok(),
         "{words} words lie past what one store can address"
     );
-    device.state_buffer(words.max(1))
+    device.empty(words.max(1))
 }
 
 #[derive(Clone)]

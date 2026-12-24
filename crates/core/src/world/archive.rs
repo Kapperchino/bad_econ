@@ -110,7 +110,7 @@ impl Archive {
     pub fn recall(&self, device: &Device, name: &str) -> Result<Store> {
         let held = self.held(name)?;
         let words = held.packed.words();
-        let buffer = device.state_buffer(words);
+        let buffer = device.empty(words);
         held.packed.unpack(device, 0..words, &buffer);
         Ok(held.store.moved(&buffer))
     }

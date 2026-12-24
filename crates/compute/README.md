@@ -39,7 +39,7 @@ Start with `Device` and `dispatch` in [src/system/dispatch.rs](src/system/dispat
 
 - `admit_estimate` refuses work whose estimate is over the budget. `Device::admit` does the same for memory already reserved plus a request.
 - Buffers of 32 MiB or more from `Device::empty` come from a shelf. A request takes the smallest finished buffer that is large enough and at most twice the size asked for.
-- A shelved buffer that goes unused for 16 sweeps is dropped. `return_idle_memory` is one sweep. `release_memory` empties the shelf at once.
+- A shelved buffer that goes unused for 16 sweeps is dropped. One that was held for longer, such as a table that has since grown, is dropped at the first sweep after it is let go. `return_idle_memory` is one sweep. `release_memory` empties the shelf at once.
 - A buffer from `Device::empty` holds whatever was there before. Clear it or write every word.
 
 ## Launches

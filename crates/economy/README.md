@@ -59,7 +59,7 @@ Two steps that touch the same data run in the order they were registered. `stage
 - Money a household leaves unspent in the first visit passes on to its other needs.
 - Bread and fuel missed in the first visit are not reported as unfilled, because those households come back.
 - When `shop_discovery` is below 1,000, households know only some bread shops, and bread clears in a round of its own.
-- After each round of firms' trade, dealers bid for producers' remaining stock.
+- After each round of firms' trade, dealers bid for producers' remaining stock. All their purchases are then booked on the railways together.
 
 ## What to keep in mind
 
