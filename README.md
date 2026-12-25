@@ -17,7 +17,7 @@ You need the Rust toolchain in [`rust-toolchain.toml`](rust-toolchain.toml), whi
 cargo run --release --features viewer -- view
 ```
 
-This opens an industrial economy with 10,000 people and seed 42, paused. Press **Space** to run it. The [viewer's README](crates/viewer/README.md) lists the keys and pages.
+This opens an industrial economy with 10,000 people and seed 42, paused. Press **Space** to run it.
 
 These options shape the world, in the viewer and in most of the commands below:
 
@@ -35,8 +35,6 @@ These options shape the world, in the viewer and in most of the commands below:
 
 The three group options do not depend on each other: some parts can be grouped while others are not. `--groups each` alone leaves all three ungrouped.
 
-[Scenarios, statutes and groups](crates/domain/README.md) are described with the domain crate.
-
 ## Commands
 
 Run them with `cargo run --release -- COMMAND`, and add `--help` for every option.
@@ -51,7 +49,7 @@ Run them with `cargo run --release -- COMMAND`, and add `--help` for every optio
 | `tables` | List the tables and columns that `debug --watch` can name. |
 | `explain-schedule` | Print the order of a day's steps and the reason for it. |
 | `benchmark` | Measure startup and the time a day takes. |
-| `analyze` | Solve an [input-output analysis](crates/analytics/README.md). |
+| `analyze` | Solve an input-output analysis. |
 
 When a day fails, `run` replays it and prints which rule raised the fault and at which row. To look closer:
 
@@ -89,32 +87,32 @@ It covers Metal and Vulkan. The Vulkan side has only been tested through `wgpu` 
 
 ## Crates
 
-Each crate has a README with the rules it owns. A crate depends only on crates listed above it.
+A crate depends only on crates listed above it.
 
 | Crate | What it holds |
 | --- | --- |
-| [`words`](crates/words/README.md) | Number layouts and coded enums shared by the engine and the economy. |
-| [`macros`](crates/macros/README.md) | The engine's macros, such as `#[table]` and `#[system]`. |
-| [`schedule`](crates/schedule/README.md) | Finds GPU launches that can run side by side, for the patched CubeCL in `vendor/`. |
-| [`timing`](crates/timing/README.md) | Notes when GPU work ran, for the profiler and the patched CubeCL in `vendor/`. |
-| [`compute`](crates/compute/README.md) | The GPU device, kernel launching and parallel building blocks. |
-| [`core`](crates/core/README.md) | The simulation engine, and the guide to writing your own simulation. |
-| [`domain`](crates/domain/README.md) | Scenarios, goods, recipes, statutes, checkpoints. Plain Rust with no GPU code. |
-| [`analytics`](crates/analytics/README.md) | A separate input-output solver behind `analyze`. |
-| [`world`](crates/world/README.md) | The economy's tables and the `World` every subsystem shares. |
-| [`cartage`](crates/cartage/README.md) | Road transport. |
-| [`freight`](crates/freight/README.md) | Rail transport. |
-| [`routing`](crates/routing/README.md) | Picks road or rail for each delivery. |
-| [`agents`](crates/agents/README.md) | What households and firms do on their own, and the public purse. |
-| [`markets`](crates/markets/README.md) | Jobs, orders, shopping, prices, news and settlement. |
-| [`economy`](crates/economy/README.md) | The order of a day. |
-| [`demography`](crates/demography/README.md) | Births, aging and deaths. |
-| [`enterprise`](crates/enterprise/README.md) | Founding, ownership, inheritance and acquisitions, and moves between groups. |
-| [`finance`](crates/finance/README.md) | Banks, loans and household support. |
-| [`research`](crates/research/README.md) | Research, equipment wear, natural stocks and single-household strikes. |
-| [`labor`](crates/labor/README.md) | Unions, strikes and violence against union members. |
-| [`simulation`](crates/simulation/README.md) | Owns the world, runs and audits each day, undoes a day that fails, reports results. |
-| [`viewer`](crates/viewer/README.md) | The desktop viewer. |
+| `words` | Number layouts and coded enums shared by the engine and the economy. |
+| `macros` | The engine's macros, such as `#[table]` and `#[system]`. |
+| `schedule` | Finds GPU launches that can run side by side, for the patched CubeCL in `vendor/`. |
+| `timing` | Notes when GPU work ran, for the profiler and the patched CubeCL in `vendor/`. |
+| `compute` | The GPU device, kernel launching and parallel building blocks. |
+| `core` | The simulation engine. |
+| `domain` | Scenarios, goods, recipes, statutes, checkpoints. Plain Rust with no GPU code. |
+| `analytics` | A separate input-output solver behind `analyze`. |
+| `world` | The economy's tables and the `World` every subsystem shares. |
+| `cartage` | Road transport. |
+| `freight` | Rail transport. |
+| `routing` | Picks road or rail for each delivery. |
+| `agents` | What households and firms do on their own, and the public purse. |
+| `markets` | Jobs, orders, shopping, prices, news and settlement. |
+| `economy` | The order of a day. |
+| `demography` | Births, aging and deaths. |
+| `enterprise` | Founding, ownership, inheritance and acquisitions, and moves between groups. |
+| `finance` | Banks, loans and household support. |
+| `research` | Research, equipment wear, natural stocks and single-household strikes. |
+| `labor` | Unions, strikes and violence against union members. |
+| `simulation` | Owns the world, runs and audits each day, undoes a day that fails, reports results. |
+| `viewer` | The desktop viewer. |
 
 ## Test
 
