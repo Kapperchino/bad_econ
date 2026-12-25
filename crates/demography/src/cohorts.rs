@@ -20,8 +20,13 @@ use cubecl::prelude::*;
 const CAUSES: usize = 4;
 
 #[cube]
+fn lot(seed: u32, stream: u32) -> u32 {
+    mix(seed + stream * 0x9e3779b9u32)
+}
+
+#[cube]
 fn events(count: u32, probability: u64, seed: u32, stream: u32) -> u32 {
-    let draw = mix(seed + stream * 0x9e3779b9u32);
+    let draw = lot(seed, stream);
     let scale = comptime!(PROBABILITY_SCALE);
     let threshold = (u64::cast_from(draw) * (scale >> 16)) >> 16;
     let expected = u64::cast_from(count) * min(probability, scale);
@@ -301,5 +306,11 @@ pub(super) fn advance(
         household.set_living_members(ticks(survivors + births, 0));
         let workers = CohortWorkforce::of(&household.view(), &policy.parameters).total();
         household.set_cohort_delegate(ticks(u32::cast_from(workers > 0), 0));
+        Bereavement {
+            workers: workforce.total(),
+            lost: workforce.total() - min(workforce.total(), workers),
+            murdered: violent,
+        }
+        .leave_union(household, lot(seed, 26));
     }
 }

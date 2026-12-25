@@ -251,7 +251,7 @@ impl<'s> CohortPlan<'s> {
             Kinship::Employer => employment
                 .employer(source)
                 .map_or(0, |SourceIndex(employer)| employer as u64 + 1),
-            Kinship::Union => UnionStanding::Unorganized.into(),
+            Kinship::Union => UnionStanding::Working.into(),
             Kinship::Landlord => 0,
             Kinship::Wealth => wealth.doublings(),
             Kinship::Town => home.town(),

@@ -132,7 +132,7 @@ People are grouped by `Kinship` in `groups.rs`, a list of [attributes](../words/
 - People the scenario names, such as owners and borrowers, get a group of their own.
 - To add an attribute, add a line where it belongs. The compiler asks for its opening value in `cohorts.rs` and for its value during play in `crates/enterprise/src/regrouping.rs`.
 - `groups`, `firm_groups` and `order_groups` in a scenario are a number or `"each"`, for no groups. They do not depend on each other.
-- When some members leave a group, `SHARED_FIELDS` are split in proportion, `AVERAGED_FIELDS` are averaged with the group they join, and `COMMON_FIELDS` are copied into a new group. [Enterprise](../enterprise/README.md) does the moving.
+- When some members leave a group, `SHARED_FIELDS` are split in proportion, `AVERAGED_FIELDS` are averaged with the group they join, and `COMMON_FIELDS` are copied into a new group. `UnionMembers` counts some of the workers, and those who leave take their share of them. [Enterprise](../enterprise/README.md) does the moving.
 
 ## Groups of firms
 

@@ -138,7 +138,7 @@ pub fn plan_production(
         actor.set_slots(planned);
         actor.set_plan(planned);
     }
-    employment::bid_for_vacancies(&config, &mut actor, kind.bits(), day, &previous, control);
+    employment::bid_for_vacancies(&config, &profiles, &mut actor, day, &previous, control);
 }
 
 #[cube]

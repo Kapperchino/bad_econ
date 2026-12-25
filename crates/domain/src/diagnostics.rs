@@ -95,11 +95,16 @@ impl LaborObservation {
     fn with_firm(mut self, state: &State, index: usize) -> Result<Self> {
         let dispute = state.code::<Dispute>(index)?;
         let members = state.get(Field::UnionMembers, index);
-        let strikers = match dispute {
-            Dispute::Strike => members,
-            _ => 0,
+        let firms = u64::from(state.actors.at(index).establishments.open);
+        let (struck, strikers) = match dispute {
+            Dispute::Strike => (
+                state.get(Field::OrganizedFirms, index).min(firms),
+                state.get(Field::OrganizedMembers, index),
+            ),
+            _ => (firms, 0),
         };
-        self.disputes[dispute] += u64::from(state.actors.at(index).establishments.open);
+        self.disputes[dispute] += struck;
+        self.disputes[Dispute::Peace] += firms - struck;
         Ok(Self {
             union_members: add(self.union_members, members)?,
             strikers: add(self.strikers, strikers)?,

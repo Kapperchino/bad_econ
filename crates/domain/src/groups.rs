@@ -121,8 +121,8 @@ word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub enum Parting {
     Unhired = 0 => UNHIRED_WORD,
-    Joining = 1 => JOINING_WORD,
-    Leaving = 2 => LEAVING_WORD,
+    WalkingOut = 1 => WALKING_OUT_WORD,
+    Pardoned = 2 => PARDONED_WORD,
     Dismissed = 3 => DISMISSED_WORD,
     Migrating = 4 => MIGRATING_WORD,
     Unhoused = 5 => UNHOUSED_WORD,

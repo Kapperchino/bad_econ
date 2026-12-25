@@ -8,10 +8,9 @@ use std::fmt;
 word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub enum UnionStanding {
-    Unorganized = 0,
-    Member = 1,
-    Striking = 2,
-    Blacklisted = 3,
+    Working = 0,
+    Striking = 1 => STRIKING_WORD,
+    Blacklisted = 2 => BLACKLISTED_WORD,
 }
 }
 
@@ -36,8 +35,8 @@ impl StateCode for Dispute {
 word_codes! {
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub enum EmployerTactic {
-    Tolerate = 0,
-    Bust = 1,
+    Tolerate = 0 => TOLERATE_WORD,
+    Bust = 1 => BUST_WORD,
     Strikebreak = 2,
     Murder = 3,
 }
@@ -51,6 +50,8 @@ impl StateCode for EmployerTactic {
 pub enum LaborInspection {
     Worker {
         standing: UnionStanding,
+        union_members: u64,
+        workers: u64,
         grievance: u64,
     },
     Employer {
@@ -58,6 +59,7 @@ pub enum LaborInspection {
         days: u64,
         tactic: EmployerTactic,
         union_members: u64,
+        organized_firms: u64,
         workforce: u64,
         strike_fund: u64,
     },
@@ -68,6 +70,8 @@ impl LaborInspection {
         Ok(match kind {
             ActorKind::Household => Self::Worker {
                 standing: value(Field::UnionStanding).try_into()?,
+                union_members: value(Field::UnionMembers),
+                workers: value(Field::EligibleWorkers).max(1),
                 grievance: value(Field::Grievance),
             },
             ActorKind::Firm(_) => Self::Employer {
@@ -75,6 +79,7 @@ impl LaborInspection {
                 days: value(Field::DisputeDays),
                 tactic: value(Field::EmployerTactic).try_into()?,
                 union_members: value(Field::UnionMembers),
+                organized_firms: value(Field::OrganizedFirms),
                 workforce: value(Field::Workforce),
                 strike_fund: value(Field::StrikeFund),
             },
@@ -87,21 +92,26 @@ impl fmt::Display for LaborInspection {
         match self {
             Self::Worker {
                 standing,
+                union_members,
+                workers,
                 grievance,
             } => {
                 let standing = match standing {
-                    UnionStanding::Unorganized => "Not in a union",
-                    UnionStanding::Member => "Union member",
+                    UnionStanding::Working => "At work or looking for it",
                     UnionStanding::Striking => "On strike",
                     UnionStanding::Blacklisted => "Blacklisted by employers",
                 };
-                write!(formatter, "{standing} | grievance {grievance}/1000")
+                write!(
+                    formatter,
+                    "{standing} | union {union_members} of {workers} workers | grievance {grievance}/1000"
+                )
             }
             Self::Employer {
                 dispute,
                 days,
                 tactic,
                 union_members,
+                organized_firms,
                 workforce,
                 strike_fund,
             } => {
@@ -121,7 +131,7 @@ impl fmt::Display for LaborInspection {
                 }?;
                 write!(
                     formatter,
-                    " | owner {tactic}\nUnion {union_members} of {workforce} workers | strike fund {strike_fund}"
+                    " | owner {tactic}\nUnion {union_members} of {workforce} workers, strong at {organized_firms} firms | strike fund {strike_fund}"
                 )
             }
         }

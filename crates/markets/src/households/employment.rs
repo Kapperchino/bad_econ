@@ -291,10 +291,12 @@ fn unionized(config: &EconomyConfig, firm: &ActorView) -> bool {
 }
 
 #[cube]
-fn struck(config: &EconomyConfig, firm: &ActorView) -> bool {
+fn picketed(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
     match comptime!(config.labor) {
         LaborOrganization::Individual => false,
-        LaborOrganization::Unions => Workplace::of(firm).struck(),
+        LaborOrganization::Unions => {
+            Workplace::of(firm).picketed(profiles.at(Ref::beside(firm.id())).firms())
+        }
     }
 }
 
@@ -341,7 +343,11 @@ fn contract_days(
         HiringTerm::Fortnight as u32,
     );
     let term = select(farming::is_farm(firm, good), farm_term, regular_term);
-    select(struck(config, firm), HiringTerm::Day as u32, term)
+    select(
+        picketed(config, profiles, firm),
+        HiringTerm::Day as u32,
+        term,
+    )
 }
 
 #[cube]
@@ -458,8 +464,8 @@ impl PlannedCrew {
 #[cube]
 pub fn bid_for_vacancies(
     config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
     firm: &mut ActorRow,
-    good: u32,
     day: u32,
     previous: &PlannedCrew,
     control: &mut [u32],
@@ -470,8 +476,9 @@ pub fn bid_for_vacancies(
         && increment > 0
         && previous.vacancies > 0
         && plan > previous.plan - previous.vacancies
-        && !struck(config, &firm.view())
+        && !picketed(config, profiles, &firm.view())
     {
+        let good = profiles.at(Ref::beside(firm.id())).kind().bits();
         let minutes = shift_minutes(config, &firm.view());
         let wage = min(standing_wage(&firm.view()) + increment, MAXIMUM_WAGE);
         let cash = spendable_cash(&firm.view(), control);

@@ -12,6 +12,7 @@ pub enum LaborOrganization {
 pub struct Workplace {
     pub dispute: Code<Dispute>,
     pub tactic: Code<EmployerTactic>,
+    pub organized: u32,
 }
 
 #[cube]
@@ -20,6 +21,7 @@ impl Workplace {
         Workplace {
             dispute: firm.code::<Dispute>(),
             tactic: firm.code::<EmployerTactic>(),
+            organized: firm.organized_firms().extract(LOW_WORD),
         }
     }
 
@@ -27,7 +29,11 @@ impl Workplace {
         self.dispute.is(Dispute::Strike)
     }
 
-    pub fn idled(&self) -> bool {
-        self.struck() && self.tactic.is(EmployerTactic::Tolerate)
+    pub fn picketed(&self, firms: u32) -> bool {
+        self.struck() && 2 * self.organized >= firms
+    }
+
+    pub fn idled(&self, firms: u32) -> bool {
+        self.picketed(firms) && self.tactic.is(EmployerTactic::Tolerate)
     }
 }

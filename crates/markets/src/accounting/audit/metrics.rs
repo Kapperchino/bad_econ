@@ -277,7 +277,11 @@ impl MetricDefinition {
                 MetricScope::Output(metric - S::PRICE_COUNTS + 1),
             ),
             S::UNION_MEMBERS => field(Field::UnionMembers, MetricScope::Firms),
-            S::STRIKERS => sum(Source::Strikers, Field::UnionMembers, MetricScope::Firms),
+            S::STRIKERS => sum(
+                Source::Strikers,
+                Field::OrganizedMembers,
+                MetricScope::Firms,
+            ),
             S::STRIKEBREAKERS => sum(
                 Source::Strikebreakers,
                 Field::Employed,
@@ -649,7 +653,11 @@ impl Measure {
                     * u64::cast_from(actor.code::<UnionStanding>().is(UnionStanding::Blacklisted));
             }
             Source::DISPUTE => {
-                amount = firms * u64::cast_from(actor.code::<Dispute>().bits() == self.subject);
+                let place = Workplace::of(actor);
+                let struck = min(u64::cast_from(place.organized), firms);
+                let involved = select(place.struck(), struck, firms);
+                let quiet = select(self.subject == Dispute::PEACE_WORD, firms - involved, 0);
+                amount = involved * u64::cast_from(place.dispute.bits() == self.subject) + quiet;
             }
             Source::HOMELESS => {
                 let people = households::consumers(config, actor);

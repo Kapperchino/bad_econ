@@ -238,7 +238,16 @@ impl<'s> ActorRow<'s> {
             && self.get(Field::Grievance) <= 1000
             && self.get(Field::Intimidation) <= 1000
             && self.get(Field::Notoriety) <= 1000
-            && self.get(Field::UnionMembers) <= self.get(Field::Workforce)
+            && self.get(Field::UnionMembers) <= self.workforce()
+            && self.get(Field::OrganizedMembers) <= self.get(Field::UnionMembers)
+            && self.get(Field::OrganizedFirms) <= u64::from(self.actor.establishments.founded())
+    }
+
+    fn workforce(&self) -> u64 {
+        match self.actor.kind {
+            ActorKind::Household => self.get(Field::EligibleWorkers).max(1),
+            ActorKind::Firm(_) => self.get(Field::Workforce),
+        }
     }
 
     fn settled(&self) -> bool {
@@ -410,7 +419,7 @@ impl<'s> ActorRow<'s> {
                 Field::Plan,
                 Field::Produced,
                 Field::Dispute,
-                Field::UnionMembers,
+                Field::OrganizedMembers,
                 Field::StrikeFund,
             ]),
             ActorKind::Firm(_) => self.all_zero([

@@ -1,11 +1,11 @@
 use bad_econ_compute::gpu::random::mix;
-use bad_econ_core::parameters;
+use bad_econ_core::{groups, parameters};
 use bad_econ_domain::{Statute, labor::LaborRelations, legislation::SETTING_SCALE};
 use bad_econ_world::*;
 
 const PARTIES_PER_CREW: u32 = 4;
 pub(crate) const MILLION: u32 = 1_000_000;
-const SOLITARY_REACH: u32 = 100;
+pub(crate) const SOLITARY_REACH: u32 = 100;
 const UNPROMPTED_JUSTICE: u32 = 50;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -18,6 +18,10 @@ pub(crate) enum Chance {
     Inquest = 0x4a55_5259,
     Temper = 0x5445_4d50,
     Protection = 0x5052_4f54,
+    Spreading = 0x5350_5244,
+    Gathering = 0x4741_5448,
+    Drifting = 0x4452_4946,
+    Walkout = 0x5741_4c4b,
 }
 
 #[parameters]
@@ -56,7 +60,7 @@ impl LaborRules {
 }
 
 #[cube]
-pub(crate) fn below(draw: u32, limit: u32) -> u32 {
+fn below(draw: u32, limit: u32) -> u32 {
     u32::cast_from((u64::cast_from(draw) * u64::cast_from(limit)) >> 32u64)
 }
 
@@ -77,6 +81,22 @@ impl LaborRules {
     }
 
     pub fn turnout(
+        &self,
+        config: &EconomyConfig,
+        worker: u32,
+        people: u32,
+        per_million: u32,
+        #[comptime] chance: Chance,
+    ) -> u32 {
+        groups::turnout(
+            self.draw(config, worker, chance),
+            people,
+            per_million,
+            MILLION,
+        )
+    }
+
+    pub fn detachment(
         &self,
         config: &EconomyConfig,
         worker: u32,

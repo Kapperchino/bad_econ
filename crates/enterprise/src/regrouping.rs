@@ -6,9 +6,10 @@ use bad_econ_compute::storage::{
 };
 use bad_econ_core::{
     bundle, filter,
-    groups::{Grouping, Regrouping, Role, Room},
+    groups::{Grouping, Regrouping, Role, Room, picked},
     schedule::Gating,
     system,
+    system::{Draw, Purpose},
     table::{At, Reading, Ref, Unique},
 };
 use bad_econ_domain::{
@@ -25,6 +26,12 @@ use bad_econ_world::{
     world::World,
 };
 use cubecl::prelude::*;
+
+struct Seats;
+
+impl Purpose for Seats {
+    const NAME: &'static str = "seats";
+}
 
 const AGE_BANDS: u32 = 5;
 const FIRST_ADULTS: u32 = 2;
@@ -148,20 +155,20 @@ fn parts_with(group: &ActorView, #[comptime] reason: Parting) -> bool {
 
 #[cube]
 fn union_standing(group: &ActorView) -> Code<UnionStanding> {
-    let joined = Code::<UnionStanding>::select(
-        parts_with(group, Parting::Joining),
-        Code::<UnionStanding>::of(UnionStanding::Member),
+    let staying = Code::<UnionStanding>::select(
+        parts_with(group, Parting::WalkingOut),
+        Code::<UnionStanding>::of(UnionStanding::Striking),
         group.code::<UnionStanding>(),
     );
-    let left = Code::<UnionStanding>::select(
-        parts_with(group, Parting::Leaving),
-        Code::<UnionStanding>::of(UnionStanding::Unorganized),
-        joined,
+    let pardoned = Code::<UnionStanding>::select(
+        parts_with(group, Parting::Pardoned),
+        Code::<UnionStanding>::of(UnionStanding::Working),
+        staying,
     );
     Code::<UnionStanding>::select(
         parts_with(group, Parting::Dismissed),
         Code::<UnionStanding>::of(UnionStanding::Blacklisted),
-        left,
+        pardoned,
     )
 }
 
@@ -209,6 +216,17 @@ impl Movers {
             debtors: select(unhoused, living - housed, living),
             homes: select(unhoused, 0, homes),
         }
+    }
+
+    fn union_members(&self, group: &ActorView, draw: u32) -> u32 {
+        let members = min(group.union_members().extract(LOW_WORD), self.crew);
+        let organized =
+            parts_with(group, Parting::WalkingOut) || parts_with(group, Parting::Dismissed);
+        select(
+            organized,
+            min(self.workers, members),
+            picked(draw, self.workers, members, self.crew),
+        )
     }
 
     fn adults(&self, group: &ActorView) -> u32 {
@@ -316,7 +334,12 @@ fn transfers_people(group: ActorRow) -> bool {
 }
 
 #[system(over = Actor, filter = transfers_people)]
-pub(crate) fn move_people(group: ActorRow, actors: Actors, mut control: Control) {
+pub(crate) fn move_people(
+    group: ActorRow,
+    actors: Actors,
+    draw: Draw<Seats>,
+    mut control: Control,
+) {
     let own = group.id().row() + 1;
     let source = group.splits_from().extract(LOW_WORD);
     let target = group.joins_group().extract(LOW_WORD);
@@ -325,8 +348,18 @@ pub(crate) fn move_people(group: ActorRow, actors: Actors, mut control: Control)
     let mut host = actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(host)));
     let mut giver = actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(giver)));
     let movers = Movers::of(&giver.view());
+    let union_members = movers.union_members(&giver.view(), draw.word(0));
     let mut faults = KernelFaults::none();
     receive_people(&mut host, &giver.view(), &movers, &mut faults);
+    host.add_union_members(ticks(
+        select(
+            parts_with(&giver.view(), Parting::Dismissed),
+            0,
+            union_members,
+        ),
+        0,
+    ));
+    giver.set_union_members(minus(giver.union_members(), ticks(union_members, 0)));
     release_people(&mut giver, &movers, &mut faults);
     faults.record(&mut control.words);
 }
@@ -342,17 +375,18 @@ fn settle_in(host: &mut ActorRow, giver: &ActorView) {
     host.set_move_target(zero());
     host.set_split_person(zero());
     host.set_investment_good(zero());
+    host.set_union_members(zero());
     host.set_estate_settled(ticks(code_word::<EstateStatus>(EstateStatus::Open), 0));
     match giver.code::<Parting>().bits() {
         Parting::UNHIRED_WORD => {
             host.set_job(zero());
             host.set_job_days_remaining(zero());
         }
-        Parting::JOINING_WORD => {
-            host.set_code(Code::<UnionStanding>::of(UnionStanding::Member));
+        Parting::WALKING_OUT_WORD => {
+            host.set_code(Code::<UnionStanding>::of(UnionStanding::Striking));
         }
-        Parting::LEAVING_WORD => {
-            host.set_code(Code::<UnionStanding>::of(UnionStanding::Unorganized));
+        Parting::PARDONED_WORD => {
+            host.set_code(Code::<UnionStanding>::of(UnionStanding::Working));
         }
         Parting::DISMISSED_WORD => {
             host.set_job(zero());

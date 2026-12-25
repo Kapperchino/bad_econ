@@ -90,7 +90,7 @@ impl Works {
 
     fn organized(mut self, members: std::ops::Range<usize>) -> Self {
         members.for_each(|household| {
-            self.opening.set_code(household, UnionStanding::Member);
+            self.opening.set(Field::UnionMembers, household, 1);
         });
         self
     }
@@ -126,6 +126,12 @@ fn count(state: &State, standing: UnionStanding) -> Result<usize> {
         .count())
 }
 
+fn organized(state: &State) -> u64 {
+    (0..HOUSEHOLDS)
+        .map(|row| state.get(Field::UnionMembers, row))
+        .sum()
+}
+
 fn at_work(state: &State, rows: std::ops::Range<usize>) -> Vec<usize> {
     rows.filter(|&row| state.assigned(Field::Employer, row).row() == Some(WORKS))
         .collect()
@@ -144,7 +150,7 @@ fn bitter(hostile: u32, ruthless: u32) -> LaborRelations {
 
 #[test]
 fn aggrieved_workers_organize_until_fear_silences_them_on_gpu() -> Result<()> {
-    let joined = |intimidation: u64| -> Result<usize> {
+    let joined = |intimidation: u64| -> Result<u64> {
         let mut works = Works::new(LaborRelations {
             organizing: PerMille::WHOLE,
             militancy: PerMille::WHOLE,
@@ -155,12 +161,12 @@ fn aggrieved_workers_organize_until_fear_silences_them_on_gpu() -> Result<()> {
         works.opening.set(Field::UnionMembers, WORKS, HANDS as u64);
         works.opening.set(Field::Intimidation, WORKS, intimidation);
         let state = works.morning()?;
-        let members = count(&state, UnionStanding::Member)?;
+        let members = organized(&state);
         assert_eq!(state.get(Field::Workforce, WORKS), HANDS as u64);
-        assert_eq!(state.get(Field::UnionMembers, WORKS), members as u64);
+        assert_eq!(state.get(Field::UnionMembers, WORKS), members);
         Ok(members)
     };
-    assert!(joined(0)? > HANDS / 2);
+    assert!(joined(0)? > HANDS as u64 / 2);
     assert_eq!(joined(1000)?, 0);
     Ok(())
 }
@@ -199,7 +205,8 @@ fn a_tolerant_owner_shuts_the_gates_and_hungry_strikers_give_in_on_gpu() -> Resu
     }
     let mut simulation = works.run()?;
     let state = next_day(&mut simulation)?;
-    assert_eq!(count(&state, UnionStanding::Unorganized)?, HOUSEHOLDS);
+    assert_eq!(count(&state, UnionStanding::Working)?, HOUSEHOLDS);
+    assert_eq!(organized(&state), 0);
     assert_eq!(at_work(&state, 0..HANDS).len(), HANDS);
     let state = next_day(&mut simulation)?;
     assert_eq!(state.code::<Dispute>(WORKS)?, Dispute::Defeat);
@@ -493,7 +500,7 @@ fn an_owner_who_closes_the_works_pockets_the_strike_fund_on_gpu() -> Result<()> 
     assert_eq!(
         inspected.labor.map(|labor| labor.to_string()),
         Some(format!(
-            "Union member | grievance {}/1000",
+            "At work or looking for it | union 1 of 1 workers | grievance {}/1000",
             state.get(Field::Grievance, 0)
         ))
     );

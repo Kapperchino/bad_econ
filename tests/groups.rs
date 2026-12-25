@@ -107,7 +107,7 @@ fn grouped_firms_start_fail_and_open_without_losing_any_on_gpu() -> Result<()> {
             ..Detail::from(GroupTarget::averaging(people, 100))
         },
         Economy::Industrial,
-        4,
+        2,
         Experiment::Baseline,
     )?;
     let firms = u64::from(people / ScenarioConfig::PEOPLE_PER_FIRM);
@@ -321,15 +321,54 @@ fn carriers_keep_pace_with_the_people_however_many_firms_share_a_row_on_gpu() ->
             42,
             Experiment::Baseline,
         )?)?;
-        for _ in 0..10 {
+        let worked = (0..10).try_fold(0, |worked, _| -> Result<u64> {
             next_day(&mut simulation)?;
-        }
-        Ok(simulation.snapshot.economy.transport_workers / u64::from(people / 1_000_000))
+            Ok(worked + simulation.snapshot.economy.transport_workers)
+        })?;
+        Ok(worked / u64::from(people / 1_000_000))
     };
     let [few, many] = [
         carriers_per_million(1_000_000)?,
         carriers_per_million(1_000_000_000)?,
     ];
     assert!(many * 2 > few, "{few} fell to {many}");
+    Ok(())
+}
+
+#[test]
+fn unions_fight_as_hard_however_many_firms_share_a_row_on_gpu() -> Result<()> {
+    let killings = |firms: GroupTarget| -> Result<(u64, u64)> {
+        let mut simulation = simulate(&Scenario::for_people(
+            1_000_000,
+            Detail {
+                firms,
+                ..Detail::from(GroupTarget::at_least_one(10_000))
+            },
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?)?;
+        (0..60).try_fold((0, 0), |(killed, divided), _| {
+            let state = next_day(&mut simulation)?;
+            let rows = (0..state.actors.len()).filter(|&row| {
+                state.get(Field::Dispute, row) == labor::Dispute::Strike as u64
+                    && state.get(Field::OrganizedFirms, row)
+                        < u64::from(state.actors.at(row).establishments.open)
+            });
+            Ok((
+                killed + total(&state, Field::MarkedWorkers),
+                divided + rows.count() as u64,
+            ))
+        })
+    };
+    let (alone, never) = killings(GroupTarget::EACH)?;
+    let (together, sometimes) = killings(GroupTarget::at_least_one(1_000))?;
+    assert_eq!(never, 0);
+    assert!(sometimes > 0);
+    assert!(alone > 100, "{alone}");
+    assert!(
+        (alone / 2..alone * 2).contains(&together),
+        "{alone} {together}"
+    );
     Ok(())
 }

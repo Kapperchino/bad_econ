@@ -1,5 +1,6 @@
 mod employers;
 mod rules;
+mod strongholds;
 mod workers;
 
 use bad_econ_core::schedule::{Schedule, Series};

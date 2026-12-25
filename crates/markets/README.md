@@ -35,7 +35,7 @@ To follow one market, start with `Assignment::side_by_side` in `market/assignmen
 - Firms hire only the shifts they can pay for. The wages move from cash into escrow at once.
 - Most contracts run for a fortnight. Coal mines hire by the month. Farms hire landless workers by the year and workers with plots by the day. Struck firms hire by the day.
 - A worker whose employer planned no work may look elsewhere only when that employer cannot afford a shift. Workers on seasonal farms may take a temporary job and keep their own.
-- Blacklisted workers get no job, and only workers outside a union cross a picket line. The rules are in [labor](../labor/README.md).
+- Blacklisted workers get no job, and only workers outside a union cross a picket line. A group with some union members crosses it by lot, as often as the share of the others. The rules are in [labor](../labor/README.md).
 
 ## Wages
 

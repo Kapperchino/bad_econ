@@ -8,11 +8,13 @@ use crate::{
     table,
     table::{At, Link, Ref, TableName, Unique},
     tally::Sums,
+    testing::run_cases,
     world::{TableStore, World},
 };
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
+    gpu::random::mix,
     storage::{
         codes::Code,
         words::{Ticks, narrowed, native, plus, zero},
@@ -427,5 +429,145 @@ fn groups_that_match_merge_and_the_rest_take_empty_rows_on_gpu() -> Result<()> {
     assert!(crowded.adopted + crowded.merged > roomy.adopted + roomy.merged);
     let never = moves(&device, Regrouping::Never)?;
     assert_eq!(never.adopted + never.seated + never.merged, 0);
+    Ok(())
+}
+
+#[table]
+pub struct Poll {
+    people: u32,
+    odds: u32,
+    whole: u32,
+    chosen: u32,
+    marked: u32,
+    came: u32,
+    found: u32,
+}
+
+#[system(over = Poll)]
+fn ask_around(id: RowId, mut poll: PollRow) {
+    let draw = mix(id.row + 1);
+    poll.set_came(turnout(draw, poll.people(), poll.odds(), poll.whole()));
+    poll.set_found(picked(draw, poll.chosen(), poll.marked(), poll.people()));
+}
+
+const POLLS: usize = 40_000;
+
+#[derive(Clone, Copy)]
+struct Asked {
+    people: u32,
+    odds: u32,
+    of: u32,
+    chosen: u32,
+    marked: u32,
+}
+
+fn asked(cases: Vec<Asked>) -> Result<PollMirror> {
+    run_cases::<Poll, _>(
+        &device(64)?,
+        cases,
+        |poll, row, case: Asked| {
+            poll.set_people(row, case.people);
+            poll.set_odds(row, case.odds);
+            poll.set_whole(row, case.of);
+            poll.set_chosen(row, case.chosen);
+            poll.set_marked(row, case.marked);
+        },
+        ask_around,
+    )
+}
+
+struct Spread {
+    mean: f64,
+    variance: f64,
+}
+
+impl Spread {
+    fn of(counts: impl Fn(usize) -> u32) -> Self {
+        let rows = POLLS as f64;
+        let mean = (0..POLLS).map(|row| f64::from(counts(row))).sum::<f64>() / rows;
+        let variance = (0..POLLS)
+            .map(|row| (f64::from(counts(row)) - mean).powi(2))
+            .sum::<f64>()
+            / rows;
+        Self { mean, variance }
+    }
+
+    fn near(value: f64, expected: f64) -> bool {
+        (value - expected).abs() <= 0.1 * expected
+    }
+}
+
+#[test]
+fn a_group_turns_out_as_its_people_would_one_by_one_on_gpu() -> Result<()> {
+    [(1, 300), (5, 300), (16, 300), (100, 5), (1_000, 1)]
+        .into_iter()
+        .try_for_each(|(people, odds)| {
+            let polls = asked(vec![
+                Asked {
+                    people,
+                    odds,
+                    of: 1_000,
+                    chosen: 0,
+                    marked: 0,
+                };
+                POLLS
+            ])?;
+            let share = f64::from(odds) / 1_000.0;
+            let spread = Spread::of(|row| polls.came(row));
+            assert!(Spread::near(spread.mean, f64::from(people) * share));
+            assert!(Spread::near(
+                spread.variance,
+                f64::from(people) * share * (1.0 - share)
+            ));
+            Ok(())
+        })
+}
+
+#[test]
+fn those_who_leave_take_a_fair_share_of_the_marked_along_on_gpu() -> Result<()> {
+    [(10, 5, 4), (10, 9, 5), (40, 4, 10), (40, 38, 30)]
+        .into_iter()
+        .try_for_each(|(people, chosen, marked)| {
+            let polls = asked(vec![
+                Asked {
+                    people,
+                    odds: 0,
+                    of: 1,
+                    chosen,
+                    marked,
+                };
+                POLLS
+            ])?;
+            let share = f64::from(marked) / f64::from(people);
+            let spread = Spread::of(|row| polls.found(row));
+            assert!(Spread::near(spread.mean, f64::from(chosen) * share));
+            let staying = people - chosen;
+            assert!((0..POLLS).all(|row| {
+                let found = polls.found(row);
+                found <= marked.min(chosen) && marked - found <= staying
+            }));
+            Ok(())
+        })
+}
+
+#[test]
+fn everybody_or_nobody_turns_out_in_the_largest_groups_on_gpu() -> Result<()> {
+    let cases = [0, 1, 7, 17, 1_000_003, u32::MAX]
+        .into_iter()
+        .flat_map(|people| {
+            [0, 1_000].map(|odds| Asked {
+                people,
+                odds,
+                of: 1_000,
+                chosen: people,
+                marked: people / 1_000 * odds,
+            })
+        })
+        .collect::<Vec<_>>();
+    let polls = asked(cases.clone())?;
+    cases.into_iter().enumerate().for_each(|(row, case)| {
+        assert_eq!(polls.came(row), case.people * (case.odds / case.of));
+        assert_eq!(polls.found(row), case.marked);
+    });
     Ok(())
 }

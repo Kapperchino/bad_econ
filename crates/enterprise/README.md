@@ -84,14 +84,15 @@ A group splits when part of it does something the rest does not. The reason is a
 | --- | --- |
 | `Unhired` | Those for whom an employer had no room |
 | `Migrating` | Those who leave for a job elsewhere |
-| `Joining`, `Leaving` | Those who join or leave a union |
+| `WalkingOut` | Union members who go on strike |
+| `Pardoned` | Those whose blacklisting ends |
 | `Dismissed` | Union members who lose their job |
 | `Unhoused` | Those who lose their home. The unpaid rent goes with them |
 
 1. In the evening `regroup` sorts groups by the attributes the movers will have and pairs neighbours.
 2. Movers join a matching group, or take an empty row. Migrants always take an empty row, because they travel. At least one adult stays behind.
 3. When empty rows run short, whole groups that match merge. The target is one empty row for every 16 groups. A merged group is at most four times the average size. Groups that own a firm, hold shares, employ officers, do research or wait for goods do not merge.
-4. The next morning people, cash and goods move.
+4. The next morning people, cash and goods move. Strikers and dismissed workers are all union members. Other movers take a share of the group's members, drawn by lot.
 
 A match needs the same job, union standing, property region, part of the map and kind of home. Landlord and wealth count too while at least half the reserve is empty.
 

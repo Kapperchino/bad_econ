@@ -681,8 +681,11 @@ pub struct Actor {
     employer_tactic: Ticks,
     #[part(Business)]
     workforce: Ticks,
-    #[part(Business)]
     union_members: Ticks,
+    #[part(Business)]
+    organized_firms: Ticks,
+    #[part(Business)]
+    organized_members: Ticks,
     #[policy(Conserved<Cash>)]
     #[part(Business)]
     strike_fund: Ticks,

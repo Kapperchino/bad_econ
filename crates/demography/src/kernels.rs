@@ -14,14 +14,18 @@ use bad_econ_agents::{
         medicine::{officers_in_post, practice_day},
     },
 };
-use bad_econ_compute::storage::{
-    codes::{Code, code_word},
-    flags::{FaultFlags, KernelFaults},
-    layout::{HIGH_WORD, LOW_WORD},
-    words::*,
+use bad_econ_compute::{
+    gpu::random::mix,
+    storage::{
+        codes::{Code, code_word},
+        flags::{FaultFlags, KernelFaults},
+        layout::{HIGH_WORD, LOW_WORD},
+        words::*,
+    },
 };
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
+    groups::picked,
     lookup::Lookup,
     table::{At, Link, Ref, Unique},
 };
@@ -65,6 +69,26 @@ const WORK_DAY: u64 = NORMAL_WORK_MINUTES as u64;
 const MECHANIZED_RISK: u32 = 1250;
 const WIDE_SCALE: u64 = POLICY_SCALE as u64;
 pub(super) const AGE_BANDS: u32 = AgeBand::ALL.len() as u32;
+
+#[derive(CubeType)]
+pub(super) struct Bereavement {
+    pub workers: u32,
+    pub lost: u32,
+    pub murdered: u32,
+}
+
+#[cube]
+impl Bereavement {
+    pub fn leave_union(&self, household: &mut ActorRow, draw: u32) {
+        let members = min(household.union_members().extract(LOW_WORD), self.workers);
+        let murdered = min(self.murdered, members);
+        let workers = self.workers - murdered;
+        let others = min(max(self.lost, murdered) - murdered, workers);
+        let remaining = members - murdered;
+        let gone = picked(draw, others, remaining, workers);
+        household.set_union_members(ticks(remaining - gone, 0));
+    }
+}
 
 #[cube]
 fn band(age: u32) -> u32 {
@@ -583,6 +607,11 @@ impl<'a> HouseholdDay<'a> {
         let shift = minutes / max(paid_workers, 1);
         let mut delegate = zero();
         let mut marked = self.row.marked_workers().extract(LOW_WORD);
+        let mut bereavement = Bereavement {
+            workers: 0,
+            lost: 0,
+            murdered: 0,
+        };
         for offset in 0..self.members.count {
             let first = select(selected == NO_WORKER, self.members.start, selected + 1);
             let index = self.members.start
@@ -668,12 +697,15 @@ impl<'a> HouseholdDay<'a> {
                 .cause(draw);
                 let killed = eligible && natural == LIVING && marked > 0;
                 marked -= u32::cast_from(killed);
+                bereavement.workers += u32::cast_from(eligible);
+                bereavement.murdered += u32::cast_from(killed);
                 let cause = select(
                     killed,
                     code_word::<DeathCause>(DeathCause::Violence),
                     natural,
                 );
                 person.set_cause(cause);
+                bereavement.lost += u32::cast_from(eligible && cause != LIVING);
                 officers = select(index == selected && cause > 0, 0, officers);
                 living -= u32::cast_from(cause > 0);
                 if comptime!(config.household_members == HouseholdMembers::Multiple)
@@ -720,6 +752,8 @@ impl<'a> HouseholdDay<'a> {
         }
         if comptime!(config.household_members == HouseholdMembers::Multiple) {
             self.row.set_cohort_delegate(delegate);
+            let draw = mix(self.row.id().row() ^ mix(self.day ^ mix(config.checkout_seed)));
+            bereavement.leave_union(&mut self.row, draw);
         }
         self.row.set_medical_officers(ticks(officers, 0));
         self.row.set_living_members(ticks(living, 0));

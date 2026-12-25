@@ -13,7 +13,7 @@ use bad_econ_core::{
     play::Play,
     stream::StreamStore,
     system,
-    system::{Config, RowId},
+    system::{Config, Draw, Purpose, RowId},
     table,
     table::{At, Key, KeyCount, Link, Ref, TableName, Unique},
     tally::{Post, Sums, Tally},
@@ -36,6 +36,12 @@ const TURN_BITS: u32 = 8;
 const LOTTERY_BITS: u32 = 16;
 const USUAL_SHIFT_MINUTES: u32 = 600;
 
+struct Loyalty;
+
+impl Purpose for Loyalty {
+    const NAME: &'static str = "loyalty";
+}
+
 #[derive(Clone, Copy)]
 pub enum Gate {
     Open,
@@ -53,25 +59,27 @@ impl Key for Gate {
 }
 
 #[cube]
-fn passable(config: &EconomyConfig, worker: &ActorView) -> u32 {
+fn passable(config: &EconomyConfig, worker: &ActorView, draw: &Draw<Loyalty>) -> u32 {
     match comptime!(config.labor) {
         LaborOrganization::Individual => u32::new(comptime!(i64::from(Gate::OPEN))),
-        LaborOrganization::Unions => select(
-            worker
-                .code::<UnionStanding>()
-                .is(UnionStanding::Unorganized),
-            comptime!(Gate::EVERY),
-            comptime!(Gate::OPEN),
-        ),
+        LaborOrganization::Unions => {
+            let spokesman = draw.below(0, households::team(config, worker));
+            select(
+                worker.code::<UnionStanding>().is(UnionStanding::Working)
+                    && spokesman >= worker.union_members().extract(LOW_WORD),
+                comptime!(Gate::EVERY),
+                comptime!(Gate::OPEN),
+            )
+        }
     }
 }
 
 #[cube]
-fn gate(config: &EconomyConfig, firm: &ActorView) -> u32 {
+fn gate(config: &EconomyConfig, firm: &ActorView, firms: u32) -> u32 {
     match comptime!(config.labor) {
         LaborOrganization::Individual => u32::new(comptime!(Gate::Open as i64)),
         LaborOrganization::Unions => select(
-            Workplace::of(firm).struck(),
+            Workplace::of(firm).picketed(firms),
             comptime!(Gate::Picketed as u32),
             comptime!(Gate::Open as u32),
         ),
@@ -79,10 +87,10 @@ fn gate(config: &EconomyConfig, firm: &ActorView) -> u32 {
 }
 
 #[cube]
-fn recruits(config: &EconomyConfig, firm: &ActorView) -> bool {
+fn recruits(config: &EconomyConfig, firm: &ActorView, firms: u32) -> bool {
     match comptime!(config.labor) {
         LaborOrganization::Individual => true,
-        LaborOrganization::Unions => !Workplace::of(firm).idled(),
+        LaborOrganization::Unions => !Workplace::of(firm).idled(firms),
     }
 }
 
@@ -200,6 +208,7 @@ fn seek_work(
     crowds: CrowdOf,
     mut control: Control,
     terms: Config<EconomyParameters>,
+    draw: Draw<Loyalty>,
     mut hands: Post<Hands>,
 ) {
     let mut passes = 0u32;
@@ -211,7 +220,7 @@ fn seek_work(
         let worker = actors.at(Ref::<Actor>::beside(candidate.id()));
         let seeker = Seeker::new(&config, &profiles, &actors);
         if seeker.seeks_work(&worker, &terms.value, &mut control.words) {
-            passes = passable(&config, &worker);
+            passes = passable(&config, &worker, &draw);
             candidate.set_hands(households::team(&config, &worker));
         }
     }
@@ -287,13 +296,14 @@ fn list_vacancies(
 ) {
     let firm = firm.view();
     let slots = firm.slots().extract(LOW_WORD);
-    if slots > 0 && recruits(&config, &firm) {
+    let firms = profiles.at(Ref::beside(firm.id())).firms();
+    if slots > 0 && recruits(&config, &firm, firms) {
         let pay = min(advertised_pay(&config, &firm), comptime!(HIGHEST_PAY));
         let asked = comptime!(HIGHEST_PAY) - pay;
         let place = profiles.at(Ref::beside(firm.id())).location();
         vacancies.list(Supply {
             owner: id.row,
-            kind: gate(&config, &firm),
+            kind: gate(&config, &firm, firms),
             home: towns.of(place),
             node: 0u32,
             rank: asked << comptime!(TURN_BITS)

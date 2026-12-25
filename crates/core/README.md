@@ -271,6 +271,11 @@ let evening = world.beside(parties.tables());
 - Groups are as fine as the number you ask for allows. Only a group of more than four times the average size is cut by number.
 - `Split` divides an amount among members in proportion to their weights. The parts always add up to the amount.
 
+Some things are true of some members and not of others, such as who is ill. Keep a count of them in the row, so that the group need not split:
+
+- `turnout(draw, people, odds, of)` is how many of `people` do something that each does with odds of `odds` in `of`. For one person it is a single draw. Up to 16 people are drawn one by one. Larger groups are drawn in 16 parts, with the right average and a spread as wide as for single people while the event is rare.
+- `picked(draw, chosen, marked, people)` is how many of the `marked` are among `chosen` people picked at random. Use it when part of a group leaves.
+
 ### Grouped or not
 
 A rule reads the members of a group through `GroupMembers`, and is written once:
