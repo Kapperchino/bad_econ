@@ -86,9 +86,9 @@ impl LaborRules {
     ) -> u32 {
         let expected = u64::cast_from(crew) * u64::cast_from(per_million);
         let million = u64::cast_from(MILLION);
-        let least = u32::cast_from(expected.div_ceil(million));
+        let least = u32::cast_from(quotient_up(expected, million));
         let party = max(max(crew / comptime!(PARTIES_PER_CREW), least), 1);
-        let odds = u32::cast_from(expected / u64::cast_from(party));
+        let odds = u32::cast_from(quotient(expected, u64::cast_from(party)));
         select(
             below(self.draw(config, worker, chance), MILLION) < odds,
             party,

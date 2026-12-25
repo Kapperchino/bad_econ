@@ -10,10 +10,11 @@ mod systems;
 pub(crate) mod tests;
 pub(super) mod transitions;
 use anyhow::{Context, Result};
-use bad_econ_compute::Device;
+use bad_econ_compute::{Device, threads::hurried};
 use bad_econ_core::{
     operator::{RowChanges, RowRevision},
     stream::StreamStore,
+    table::ColumnMarker,
     world::TableStore,
 };
 use bad_econ_domain::{
@@ -22,8 +23,11 @@ use bad_econ_domain::{
 };
 pub(crate) use bad_econ_economy::registry::{records, request};
 use bad_econ_economy::world::World;
-use bad_econ_enterprise::{HouseholdIndex, companies, management, ownership};
-use bad_econ_world::{profiles::ProfileSource, tables::ProfileMirror};
+use bad_econ_enterprise::{companies, management, ownership};
+use bad_econ_world::{
+    profiles::ProfileSource,
+    tables::{ProfileMirror, profile},
+};
 use growth::joined;
 use records::{PendingRecord, Petitions};
 use request::{Request, RequestKind};
@@ -65,14 +69,20 @@ impl<'a> RegistrySource<'a> {
             current,
             rows,
         } = changes;
+        let (firms, households) = rows.into_iter().partition(|&row| current.is_firm(row));
         RowChanges {
             table: profiles,
             rows: current.len(),
-            changed: rows,
+            changed: firms,
         }
         .revision::<ProfileMirror>(
             |profiles, rows| self.profiles(previous).place(profiles, rows),
             |profiles, rows| self.profiles(current).describe(profiles, rows),
+        )
+        .adjusting::<ProfileMirror>(
+            &[profile::x::ID, profile::y::ID],
+            households,
+            |profiles, rows| self.profiles(current).relocate(profiles, rows),
         )
     }
 }
@@ -84,7 +94,9 @@ pub(crate) fn holdings(
     issued: &[Ownership],
 ) -> Result<Vec<TableStore>> {
     std::thread::scope(|scope| {
-        let shares = scope.spawn(|| ownership::shares(device, actors.identities(), issued));
+        let shares = scope.spawn(hurried(|| {
+            ownership::shares(device, actors.identities(), issued)
+        }));
         let roster = companies::roster(device, actors, sites);
         let holdings = management::holdings(device, actors);
         let shares = joined(shares)?;
@@ -204,7 +216,6 @@ impl MigrationRegistry {
 pub(crate) struct Lineage<'a> {
     pub registry: &'a MigrationRegistry,
     pub changes: &'a MigrationChanges,
-    pub neighbors: Option<&'a HouseholdIndex>,
 }
 
 impl<'a> Lineage<'a> {
@@ -231,16 +242,8 @@ pub(crate) struct RegistryPlan {
     pub actors: Option<ActorRows>,
     pub changes: Vec<PendingRecord>,
     pub migrations: MigrationChanges,
-    pub neighbors: Option<HouseholdIndex>,
 }
 impl RegistryPlan {
-    pub fn knowing(self, neighbors: HouseholdIndex) -> Self {
-        Self {
-            neighbors: Some(neighbors),
-            ..self
-        }
-    }
-
     pub fn new(
         scenario: &Scenario,
         metadata: &State,
@@ -302,7 +305,6 @@ impl RegistryPlan {
                         })
                         .collect(),
                     migrations: planned.migrations,
-                    neighbors: None,
                 })
             })
             .transpose()

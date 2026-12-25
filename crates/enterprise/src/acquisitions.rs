@@ -27,6 +27,19 @@ impl CompanyFounders {
     pub fn company(&self, site: Identity) -> Identity {
         self.0.get(&site).copied().unwrap_or(site)
     }
+
+    pub fn sites(&self, companies: &BTreeSet<Identity>) -> impl Iterator<Item = Identity> {
+        let absorbed = self
+            .0
+            .iter()
+            .filter(|(_, company)| companies.contains(company))
+            .map(|(&site, _)| site);
+        companies
+            .iter()
+            .copied()
+            .filter(|&company| self.company(company) == company)
+            .chain(absorbed)
+    }
 }
 
 fn closed(state: &State, site: usize) -> bool {

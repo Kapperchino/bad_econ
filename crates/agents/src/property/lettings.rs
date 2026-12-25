@@ -164,7 +164,6 @@ impl Tenancy {
         let landlord = household.landlord().extract(LOW_WORD);
         let firm = select(landlord > 0, landlord - 1, household.id().row());
         let open = landlord > 0
-            && equal(household.rent_arrears(), zero())
             && !equal(
                 actors
                     .at(Ref::<Actor>::new(firm))

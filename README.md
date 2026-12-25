@@ -28,9 +28,12 @@ These options shape the world, in the viewer and in most of the commands below:
 | `--experiment NAME` | `baseline`, `shortage`, `transport` or `concentrated`. |
 | `--labor individual` | Keep workers out of unions. |
 | `--law NAME=SETTING` | Enact a statute at launch, such as `--law income_tax=120`. Repeat it for more. |
-| `--groups N` | How many groups the people are divided into. More groups give more detail and slower days. |
-| `--firm-groups N` | How many groups the firms are divided into. The default is one for every 24 groups of people, and at least 1,000. With few groups, shops are far apart and people go hungry. |
+| `--groups N` | How many groups the people are divided into, or `each` to simulate every person alone. More groups give more detail and slower days. |
+| `--firm-groups N` | How many groups the firms are divided into, or `each`. The default is one for every 24 groups of people, and at least 1,000. With few groups, shops are far apart and people go hungry. |
+| `--order-groups N` | How many groups people form when they shop or look for work, or `each` to let everybody go alone. The default is 40,000. |
 | `--scenario PATH` | Load a scenario file instead of generating one, such as one from [`scenarios/`](scenarios/). |
+
+The three group options do not depend on each other: some parts can be grouped while others are not. `--groups each` alone leaves all three ungrouped.
 
 [Scenarios, statutes and groups](crates/domain/README.md) are described with the domain crate.
 

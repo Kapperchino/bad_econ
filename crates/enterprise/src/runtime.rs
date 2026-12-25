@@ -3,7 +3,7 @@ use super::{
     consulting::consult_brokers,
     management::assign_owner_firms,
     ownership::{declare_dividends, distribute_dividends, levy_corporate_tax},
-    regrouping::{announce_guests, receive_people, release_people},
+    regrouping::{move_people, people_moving},
 };
 use bad_econ_core::schedule::{Gating, Schedule, Series};
 use bad_econ_domain::{Phase, Statute, enterprise::CommercialNetworks};
@@ -42,13 +42,9 @@ fn brokering<C: Hosted>(context: &C) -> Gating {
 pub fn schedule<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .tune(|context: &mut C| Ok(FoundingTerms::of(context.economy())))
-        .stage(
-            "regroup_people",
-            Series::of(announce_guests)
-                .then(receive_people)
-                .then(release_people),
-        )
+        .stage("regroup_people", move_people)
         .within(Phase::Opening, Slot::Open)
+        .when(people_moving)
         .stage(
             "consult_brokers",
             Series::of(consult_brokers).then(receive_visitors),

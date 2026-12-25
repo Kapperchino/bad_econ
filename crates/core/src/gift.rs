@@ -327,6 +327,7 @@ impl SettleInput {
                 }
                 given != 0
             }
+            Settling::Most => self.gifts.get(row) != 0,
             Settling::Winner { .. } => self.gifts.get(row) != u32::MAX,
         }
     }
@@ -349,6 +350,10 @@ impl SettleInput {
         let at = cell_word(self.span, self.base, self.stride, lies, 0u32);
         match comptime!(self.settling) {
             Settling::Sum(kind) => self.add(row, at, kind),
+            Settling::Most => {
+                let held = self.table.get(at);
+                self.table.set(at, max(held, self.gifts.get(row)));
+            }
             Settling::Winner { .. } => {
                 let ticket = self.gifts.get(row);
                 let winner = Ticket::new(self.first, self.second).holder(ticket) + 1;
@@ -460,6 +465,7 @@ impl OpenGift {
         let span = world.home(gift.column).layout.span(gift.column);
         let (limbs, empty) = match gift.settling {
             Settling::Sum(kind) => (kind.limbs(span.value_words()) as usize, 0),
+            Settling::Most => (1, 0),
             Settling::Winner { .. } => (1, u32::MAX),
         };
         let rows = table.rows;
@@ -585,6 +591,62 @@ where
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         Give::<C>::__expand_over(
+            unit.scope,
+            &unit.arguments.read::<GiftInput>(&Self::GIFT.label()),
+            &Faults::of(unit),
+        )
+    }
+}
+
+#[derive(CubeType)]
+pub struct Raise<C: 'static> {
+    words: AtomicWords,
+    rows: u32,
+    faults: Faults,
+    #[cube(comptime)]
+    column: PhantomData<C>,
+}
+
+#[cube]
+impl<C: ColumnMarker<Value = u32>> Raise<C> {
+    #[allow(dead_code)]
+    fn over(input: &GiftInput, faults: &Faults) -> Raise<C> {
+        Raise::<C> {
+            words: input.words.clone(),
+            rows: input.rows,
+            faults: faults.clone(),
+            column: comptime!(PhantomData),
+        }
+    }
+
+    pub fn raise(&mut self, to: Ref<C::Table>, level: u32) {
+        let inside = to.row() < self.rows;
+        self.faults
+            .raise(comptime!(FaultId::of::<DanglingReference>()), !inside);
+        if inside {
+            self.words[to.row() as usize].fetch_max(level);
+        }
+    }
+}
+
+impl<C: ColumnMarker<Value = u32>> Raise<C> {
+    const GIFT: Gift = Gift {
+        column: C::ID,
+        settling: Settling::Most,
+    };
+}
+
+impl<C: ColumnMarker<Value = u32>> SystemParam for Raise<C> {
+    fn gifts() -> Vec<Gift> {
+        vec![Self::GIFT]
+    }
+
+    fn stand_ins() -> StandIns {
+        GiftInput::stand_ins(Self::GIFT)
+    }
+
+    fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
+        Raise::<C>::__expand_over(
             unit.scope,
             &unit.arguments.read::<GiftInput>(&Self::GIFT.label()),
             &Faults::of(unit),

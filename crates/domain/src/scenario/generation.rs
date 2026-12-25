@@ -1,13 +1,14 @@
 use super::{Experiment, Scenario, ScenarioConfig};
+use crate::firms::Firms;
+use crate::resources::ResourceGeography;
 use crate::{
     Detail, Economy, Good, GroupTarget, HouseholdLiquidity, Identity, Legislation, PerMille,
-    ProductionMethod, RentPolicy, Technique, Technology, employment, enterprise, food,
+    ProductionMethod, RentPolicy, Technique, Technology, enterprise, food,
     labor::LaborRelations,
     prices, railway, research,
     shifts::{ShiftLengths, Trade},
 };
 use anyhow::{Result, anyhow};
-use std::collections::BTreeSet;
 
 pub(super) struct IndustrialPopulation {
     pub(super) households: u32,
@@ -56,6 +57,7 @@ impl IndustrialPopulation {
         let fewest_rows = fewest.max(config.firms.div_ceil(ScenarioConfig::MOST_FIRMS_PER_ROW));
         config.firm_groups =
             detail.map(|detail| GroupTarget::at_least_one(detail.firms.get().max(fewest_rows)));
+        config.order_groups = detail.map(|detail| detail.orders);
         config.capacity = 1000;
         config.firm_cash = 1_000_000;
         config.reserve = config.firm_cash;
@@ -90,27 +92,17 @@ impl IndustrialPopulation {
         }
         config.prices = prices::StartingPrices::production(&config).food();
         config.household_liquidity = HouseholdLiquidity::PaycheckToPaycheck;
-        let commercial_farm_spacing =
-            employment::InitialSettlement::new(&config).commercial_farm_spacing();
-        let mut grain_businesses = 0usize;
-        let export_houses = Good::produced()
-            .filter(|good| good.exported_per_mille() > 0)
-            .filter_map(|good| export_house(&config, good))
-            .collect::<BTreeSet<_>>();
-        let (stores, distributors) = (0..config.firm_rows())
-            .map(|firm| (firm, generated_good(&config, firm as usize)))
-            .filter(|&(firm, good)| match good {
-                Good::Bread => firm % 3 == 0 || firm % 6 == 1,
-                Good::Grain => {
-                    let merchant = !grain_businesses.is_multiple_of(commercial_farm_spacing);
-                    grain_businesses += 1;
-                    merchant
-                }
-                Good::Construction | Good::Housing | Good::Railway => false,
-                _ => ordinary_dealer(firm) || export_houses.contains(&firm),
-            })
-            .partition::<Vec<_>, _>(|&(firm, good)| good == Good::Bread && firm % 3 == 0);
-        let merchants = |sites: Vec<(u32, Good)>, model| {
+        let firms = Firms::generated(&config, &ResourceGeography::new(&config)?);
+        let sites = |model| {
+            firms
+                .groups()
+                .iter()
+                .map(|group| (group.first, firms.firm(group.first)))
+                .filter(|(_, firm)| firm.model == model)
+                .map(|(first, firm)| (first, firm.good))
+                .collect::<Vec<_>>()
+        };
+        let merchants = |model| {
             let shift = config.shifts.merchant(
                 model,
                 Technique {
@@ -120,10 +112,10 @@ impl IndustrialPopulation {
                     output_ticks: 24,
                 },
             );
-            sites
+            sites(model)
                 .into_iter()
                 .map(|(firm, good)| enterprise::MerchantSite {
-                    firm: generated_firm_identity(&config, firm as usize),
+                    firm: generated_firm_identity(&config, firm),
                     good,
                     handling_minutes: shift.labor_minutes,
                     units_per_shift: shift.output_ticks,
@@ -138,25 +130,19 @@ impl IndustrialPopulation {
                 })
                 .collect::<Vec<_>>()
         };
-        let stores = merchants(stores, enterprise::EnterpriseModel::Store);
-        let distributors = merchants(distributors, enterprise::EnterpriseModel::Distributor);
+        let stores = merchants(enterprise::EnterpriseModel::Store);
+        let distributors = merchants(enterprise::EnterpriseModel::Distributor);
         config.stores = stores;
         config.distributors = distributors;
-        let labs = (0..config.firm_rows().min(households))
-            .map(|firm| {
-                (
-                    firm,
-                    generated_firm_identity(&config, firm as usize),
-                    generated_good(&config, firm as usize),
-                )
+        let labs = sites(enterprise::EnterpriseModel::Producer)
+            .into_iter()
+            .filter(|&(firm, good)| {
+                firm < households as usize && !matches!(good, Good::Housing | Good::Railway)
             })
-            .filter(|&(_, owner, good)| {
-                !matches!(good, Good::Housing | Good::Railway)
-                    && !config.merchants().any(|store| store.firm == owner)
-            })
+            .map(|(firm, good)| (firm as u64, generated_firm_identity(&config, firm), good))
             .map(|(firm, owner, good)| research::ResearchLab {
                 owner,
-                researcher: Identity(u64::from(firm + 1)),
+                researcher: Identity(firm + 1),
                 discovered: 0,
                 mastered: 0,
                 permitted: 31,
@@ -169,9 +155,7 @@ impl IndustrialPopulation {
                     .into_iter()
                     .enumerate()
                     .map(|(index, technology)| research::ResearchProject {
-                        identity: research::ProjectIdentity(
-                            10_000_000 + u64::from(firm) * 5 + index as u64,
-                        ),
+                        identity: research::ProjectIdentity(10_000_000 + firm * 5 + index as u64),
                         prerequisites: technology.prerequisites().bits(),
                         outcomes: technology as u32,
                         inputs: [0; Good::COUNT],
@@ -193,24 +177,11 @@ impl IndustrialPopulation {
         });
         let scenario = Scenario::new(config)?;
         let railway = railway::RailwayConfig::generated(
+            &scenario.basis.firm_sites(),
             &scenario.initial_actors,
             scenario.basis.config.map_size,
         );
         scenario.with_railway(railway)
-    }
-}
-
-fn ordinary_dealer(firm: u32) -> bool {
-    firm >= Good::produced().count() as u32 && firm % 6 == 1
-}
-
-fn export_house(config: &ScenarioConfig, good: Good) -> Option<u32> {
-    let firms = (Good::produced().count() as u32..config.firm_rows())
-        .filter(|&firm| generated_good(config, firm as usize) == good)
-        .collect::<Vec<_>>();
-    match firms.iter().copied().any(ordinary_dealer) {
-        true => None,
-        false => firms.last().copied(),
     }
 }
 

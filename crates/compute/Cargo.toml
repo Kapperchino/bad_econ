@@ -20,6 +20,7 @@ burn.workspace = true
 burn-wgpu.workspace = true
 bytemuck.workspace = true
 cubecl.workspace = true
+cubecl-common.workspace = true
 cubecl-runtime.workspace = true
 cubek.workspace = true
 pollster.workspace = true

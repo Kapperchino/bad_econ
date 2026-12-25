@@ -1,8 +1,8 @@
 use super::climb::{
-    Audience, Call, Grounds, Line, Meeting, SearchRules, SearchRulesLaunch, Seeking, SharingRules,
-    SharingRulesLaunch, Shelf, ShelfRules, ShelfRulesLaunch, SquareInput, SquareInputLaunch,
-    StallSearch, Tracked, line_up, meet, offer_stock, raise_stalls, ration, record_trades,
-    seek_stall, settle,
+    AISLE_STALLS, Audience, Call, Grounds, Line, Meeting, SearchRules, SearchRulesLaunch, Seeking,
+    SharingRules, SharingRulesLaunch, Shelf, ShelfRules, ShelfRulesLaunch, SquareInput,
+    SquareInputLaunch, StallSearch, Tracked, line_up, meet, offer_stock, price_aisles,
+    raise_stalls, ration, record_trades, seek_stall, settle,
 };
 use super::crews::{
     Hands, book_trades, count_trades, merge_lines, muster_buyers, offer_shelves, seat_buyers,
@@ -507,9 +507,20 @@ impl<'a> Square<'a> {
                 .crews(stock_stalls, selling)
                 .crews(shelve_stalls, selling),
         };
+        let aisles = |stand: usize| {
+            traders[stand].sellers[class]
+                .listed
+                .in_runs_of(AISLE_STALLS as usize)
+                .rows()
+        };
         let program = match search {
-            StallSearch::Together(_) => program.teams(seek_stall, buyers),
-            StallSearch::Alone | StallSearch::Browsing => program.items(seek_stall, buyers),
+            StallSearch::Together(_) => program
+                .items(price_aisles, aisles)
+                .teams(seek_stall, buyers),
+            StallSearch::Alone => program
+                .items(price_aisles, aisles)
+                .items(seek_stall, buyers),
+            StallSearch::Scanning | StallSearch::Browsing => program.items(seek_stall, buyers),
         }
         .called(Call::Seek as usize);
         let program = match route.buying {

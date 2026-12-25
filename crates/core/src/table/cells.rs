@@ -707,6 +707,10 @@ impl Cells {
     }
 
     pub fn by_index<T: Table>(&self, index: u32) -> Ticks {
+        self.strand::<T>(index).of(self.row)
+    }
+
+    pub fn strand<T: Table>(&self, index: u32) -> Strand {
         comptime!(self.holding.sees_every(&T::schema()));
         let index = moved_index(
             comptime!(StripMove::all(
@@ -718,37 +722,96 @@ impl Cells {
         );
         let home = index / HOME_STRIPS;
         let strip = index % HOME_STRIPS;
-        let mut value = zero();
-        if home == 0 {
-            value = self.strip(strip);
-        }
+        let own = self.ground.lie(strip, self.holding);
+        let mut first = own.first;
+        let mut words = own.words;
+        let mut count = own.count;
         #[unroll]
         for at in 0..comptime!(self.parted.len()) {
-            if home == comptime!(Home::Part(at).number()) {
-                let part = self.parts.index(at);
-                let seat = part.seating.seat(self.row);
-                value = self
-                    .seated(part, seat, comptime!(Reach::Assured))
-                    .strip(strip);
-            }
+            let apart = self.parts.index(at).ground.lie(strip, self.holding);
+            let there = home == comptime!(Home::Part(at).number());
+            first = select(there, apart.first, first);
+            words = select(there, apart.words, words);
+            count = select(there, apart.count, count);
         }
-        value
+        Strand {
+            cells: self.clone(),
+            home,
+            lie: Lie {
+                first,
+                words,
+                count,
+            },
+        }
+    }
+}
+
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
+struct Lie {
+    first: u32,
+    words: u32,
+    count: u32,
+}
+
+#[cube]
+impl Ground {
+    fn lie(&self, strip: u32, #[comptime] holding: Holding) -> Lie {
+        let strips = comptime!(holding.live_strips(&self.layout, &self.past.layout));
+        let place = strip_place(comptime!(self.layout.clone()), strip);
+        Lie {
+            first: self.base + place.start * self.stride,
+            words: place.words,
+            count: select(strip < strips, self.rows, 0u32),
+        }
     }
 
-    fn strip(&self, strip: u32) -> Ticks {
-        let ground = &self.ground;
-        let strips = comptime!(
-            self.holding
-                .live_strips(&ground.layout, &ground.past.layout)
-        );
-        let place = strip_place(comptime!(ground.layout.clone()), strip);
-        let end = ground.words.len();
-        let at = ground.base + place.start * ground.stride + self.row * place.words;
+    fn amount(&self, lie: &Lie, cell: u32) -> Ticks {
+        let at = lie.first + cell * lie.words;
         <Ticks as ColumnLoad>::load_held(
-            &ground.words,
-            self.reached(select(strip < strips, at, end), end),
-            place.words,
+            &self.words,
+            select(cell < lie.count, at, self.words.len()),
+            lie.words,
         )
+    }
+}
+
+#[derive(CubeType)]
+pub struct Strand {
+    cells: Cells,
+    home: u32,
+    lie: Lie,
+}
+
+#[cube]
+impl Strand {
+    pub fn count(&self) -> u32 {
+        self.lie.count
+    }
+
+    pub fn cell(&self, cell: u32) -> Ticks {
+        let mut amount = zero();
+        if self.home == 0 {
+            amount = self.cells.ground.amount(&self.lie, cell);
+        }
+        #[unroll]
+        for at in 0..comptime!(self.cells.parted.len()) {
+            if self.home == comptime!(Home::Part(at).number()) {
+                amount = self.cells.parts.index(at).ground.amount(&self.lie, cell);
+            }
+        }
+        amount
+    }
+
+    pub fn of(&self, row: u32) -> Ticks {
+        let mut cell = row;
+        #[unroll]
+        for at in 0..comptime!(self.cells.parted.len()) {
+            if self.home == comptime!(Home::Part(at).number()) {
+                cell = self.cells.parts.index(at).seating.seat(row);
+            }
+        }
+        self.cell(cell)
     }
 }
 

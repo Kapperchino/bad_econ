@@ -1,5 +1,6 @@
 use crate::{
     fault::{ArithmeticOverflow, FaultId, Faults},
+    gift::AtomicWords,
     list::{List, ManyInput},
     operator::{prefix_words, tick_prefix},
     stream::{StreamStore, Strip},
@@ -10,10 +11,7 @@ use crate::{
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
-    parallel::{
-        reduction::TickRows,
-        scatter::{ScatterGroups, ScatterSize, ScatterSlots},
-    },
+    parallel::reduction::TickRows,
     storage::{
         layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
         tiles::Words,
@@ -69,6 +67,12 @@ pub struct OpenInput {
 }
 
 #[derive(CubeType, CubeLaunch, FrameArg)]
+pub struct PostInput {
+    pub sums: AtomicWords,
+    pub keys: u32,
+}
+
+#[derive(CubeType, CubeLaunch, FrameArg)]
 pub struct GatheredInput {
     pub words: Words,
     pub rows: u32,
@@ -81,6 +85,18 @@ impl OpenInput {
             OpenInputCompilationArg {
                 words: Words::standing(),
                 items: Default::default(),
+            },
+        )])
+    }
+}
+
+impl PostInput {
+    fn stand_ins(name: &str) -> StandIns {
+        StandIns::Known(vec![StandIn::new::<Self>(
+            name,
+            PostInputCompilationArg {
+                sums: Words::standing(),
+                keys: Default::default(),
             },
         )])
     }
@@ -118,41 +134,56 @@ impl Halves {
 
 #[derive(CubeType)]
 pub struct Post<T: 'static> {
-    words: Words,
-    slots: ScatterSlots,
-    item: u32,
+    sums: AtomicWords,
+    keys: u32,
     #[cube(comptime)]
     tally: PhantomData<T>,
 }
 
 #[cube]
 impl<T: Tally> Post<T> {
-    pub fn open(input: &OpenInput, item: u32) -> Post<T> {
-        let mut words = input.words.clone();
-        let slots = ScatterSlots::new(input.items);
-        slots.clear(&mut words, item);
+    pub fn open(input: &PostInput) -> Post<T> {
         Post::<T> {
-            words,
-            slots,
-            item,
+            sums: input.sums.clone(),
+            keys: input.keys,
             tally: comptime!(PhantomData),
         }
     }
 
+    fn add(&mut self, word: u32, value: u32) {
+        if value != 0 {
+            self.sums[word as usize].fetch_add(value);
+        }
+    }
+
+    fn add_carrying(&mut self, word: u32, value: u32) -> u32 {
+        let mut carried = false;
+        if value != 0 {
+            let before = self.sums[word as usize].fetch_add(value);
+            carried = before > comptime!(u32::MAX) - value;
+        }
+        select(carried, comptime!(1u32 << HALF_BITS), 0u32)
+    }
+
     pub fn post(&mut self, key: u32, first: u32, second: u32) {
-        self.slots
-            .store(&mut self.words, self.item, key, first, second);
+        if key < self.keys {
+            self.add(2 * key, first);
+            self.add(2 * key + 1, second);
+        }
     }
 
     pub fn post_amount(&mut self, key: u32, amount: Ticks) {
-        let halves = Halves::of(amount);
-        self.post(key, halves.low, halves.high);
+        if key < self.keys {
+            let halves = Halves::of(amount);
+            let carry = self.add_carrying(2 * key, halves.low);
+            self.add(2 * key + 1, halves.high + carry);
+        }
     }
 }
 
 impl<T: Tally> SystemParam for Post<T> {
     fn stand_ins() -> StandIns {
-        OpenInput::stand_ins(type_name::<T>())
+        PostInput::stand_ins(type_name::<T>())
     }
 
     fn tallies() -> Vec<TallyUse> {
@@ -162,56 +193,7 @@ impl<T: Tally> SystemParam for Post<T> {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         Post::<T>::__expand_open(
             unit.scope,
-            &unit.arguments.read::<OpenInput>(type_name::<T>()),
-            unit.place().item,
-        )
-    }
-}
-
-#[derive(CubeType)]
-pub struct PostEach<T: 'static, L: 'static> {
-    words: Words,
-    slots: ScatterSlots,
-    #[cube(comptime)]
-    tally: PhantomData<(T, L)>,
-}
-
-#[cube]
-impl<T: Tally, L: List> PostEach<T, L> {
-    pub fn open(input: &OpenInput) -> PostEach<T, L> {
-        PostEach::<T, L> {
-            words: input.words.clone(),
-            slots: ScatterSlots::new(input.items),
-            tally: comptime!(PhantomData),
-        }
-    }
-
-    pub fn post(&mut self, row: u32, key: u32, first: u32, second: u32) {
-        self.slots.store(&mut self.words, row, key, first, second);
-    }
-
-    pub fn post_amount(&mut self, row: u32, key: u32, amount: Ticks) {
-        let halves = Halves::of(amount);
-        self.post(row, key, halves.low, halves.high);
-    }
-}
-
-impl<T: Tally, L: List> SystemParam for PostEach<T, L> {
-    fn stand_ins() -> StandIns {
-        OpenInput::stand_ins(type_name::<T>())
-    }
-
-    fn tallies() -> Vec<TallyUse> {
-        vec![TallyUse::PostsEach {
-            tally: tally::<T>(),
-            list: type_name::<L>(),
-        }]
-    }
-
-    fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
-        PostEach::<T, L>::__expand_open(
-            unit.scope,
-            &unit.arguments.read::<OpenInput>(type_name::<T>()),
+            &unit.arguments.read::<PostInput>(type_name::<T>()),
         )
     }
 }
@@ -473,7 +455,7 @@ enum Entries {
         rows: StreamStore,
         added: CubeTensor,
     },
-    ByKey(ScatterGroups),
+    ByKey(Gathered),
     Running(CubeTensor),
     Columns {
         rows: CubeTensor,
@@ -488,34 +470,32 @@ struct Opened {
 }
 
 impl Entries {
-    fn words(&self) -> &CubeTensor {
+    fn words(&self) -> CubeTensor {
         match self {
-            Self::List(rows) | Self::Many { rows, .. } => &rows.words,
-            Self::ByKey(groups) => &groups.buffer,
-            Self::Running(words) | Self::Columns { rows: words, .. } => words,
+            Self::List(rows) | Self::Many { rows, .. } => rows.words.clone(),
+            Self::ByKey(sums) => sums.words(),
+            Self::Running(words) | Self::Columns { rows: words, .. } => words.clone(),
         }
     }
 
-    fn strip(device: &Device, id: TallyId, sizes: &[Size]) -> Vec<Self> {
-        let items = || sizes.iter().map(Size::items);
+    fn strip(device: &Device, id: TallyId, postings: &[usize]) -> Vec<Self> {
+        let items = || postings.iter().map(|&posting| posting.max(1));
         match id.gathering {
             Gathering::List { words } => StreamStore::strip_of(device, id.name, words, items(), 0)
                 .into_iter()
                 .map(Self::List)
                 .collect(),
-            Gathering::Many { words } => sizes
+            Gathering::Many { words } => postings
                 .iter()
-                .map(|size| Self::Many {
-                    rows: StreamStore::sized(device, id.name, words, size.posting),
+                .map(|&posting| Self::Many {
+                    rows: StreamStore::sized(device, id.name, words, posting),
                     added: device.tensor(&[0]),
                 })
                 .collect(),
             Gathering::ByKey(_) => {
-                let groups = sizes.iter().map(|size| ScatterSize {
-                    items: size.items(),
-                    keys: size.keys,
-                });
-                ScatterGroups::strip(device, groups)
+                let sums = Strip::new(device, items().map(|keys| keys * SUM_WORDS));
+                device.clear(&sums.words);
+                Gathered::sharing(sums, items())
                     .into_iter()
                     .map(Self::ByKey)
                     .collect()
@@ -538,27 +518,15 @@ impl Entries {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Size {
-    posting: usize,
-    keys: usize,
-}
-
-impl Size {
-    fn items(&self) -> usize {
-        self.posting.max(1)
-    }
-}
-
 impl Opened {
-    fn new(device: &Device, name: &'static str, size: &Size, entries: Entries) -> Self {
-        match size.posting {
-            0 => device.clear(entries.words()),
+    fn new(device: &Device, name: &'static str, posting: usize, entries: Entries) -> Self {
+        match posting {
+            0 => device.clear(&entries.words()),
             _ => {}
         }
         Self {
             name,
-            items: size.items(),
+            items: posting.max(1),
             entries,
         }
     }
@@ -567,15 +535,20 @@ impl Opened {
         match &self.entries {
             Entries::List(list) => list.emit_argument(),
             Entries::Many { rows, added } => ManyInput::argument(self.name, rows, added),
-            Entries::ByKey(_) | Entries::Running(_) | Entries::Columns { .. } => {
-                InstanceArgument::of::<OpenInput>(
-                    self.name,
-                    OpenInputLaunch {
-                        words: self.entries.words().buffer_arg(),
-                        items: self.items as u32,
-                    },
-                )
-            }
+            Entries::ByKey(sums) => InstanceArgument::of::<PostInput>(
+                self.name,
+                PostInputLaunch {
+                    sums: sums.words().buffer_arg(),
+                    keys: self.items as u32,
+                },
+            ),
+            Entries::Running(_) | Entries::Columns { .. } => InstanceArgument::of::<OpenInput>(
+                self.name,
+                OpenInputLaunch {
+                    words: self.entries.words().buffer_arg(),
+                    items: self.items as u32,
+                },
+            ),
         }
     }
 }
@@ -596,6 +569,17 @@ impl Gathered {
         }
     }
 
+    fn sharing(strip: Strip, rows: impl Iterator<Item = usize>) -> Vec<Self> {
+        let strip = Rc::new(strip);
+        rows.enumerate()
+            .map(|(part, rows)| Self {
+                strip: strip.clone(),
+                part,
+                rows,
+            })
+            .collect()
+    }
+
     fn words(&self) -> CubeTensor {
         self.strip.part(self.part)
     }
@@ -608,16 +592,10 @@ impl Gathered {
         match gathered {
             [first, others @ ..] if !others.iter().all(|other| other.shares(first)) => {
                 let words = gathered.iter().map(Self::words).collect::<Vec<_>>();
-                let strip = Rc::new(Strip::joining(device, &words));
-                gathered
-                    .iter()
-                    .enumerate()
-                    .map(|(part, gathered)| Self {
-                        strip: strip.clone(),
-                        part,
-                        rows: gathered.rows,
-                    })
-                    .collect()
+                Self::sharing(
+                    Strip::joining(device, &words),
+                    gathered.iter().map(|gathered| gathered.rows),
+                )
             }
             _ => gathered.to_vec(),
         }
@@ -671,18 +649,11 @@ impl Cue<'_> {
         }
     }
 
-    fn size(&self, spec: &SystemSpec, tally: TallyUse, id: TallyId) -> Size {
-        let posting = match (tally, id.gathering) {
-            (TallyUse::Posts(_), Gathering::Many { .. }) => self.totals.room(id.name),
-            (TallyUse::PostsEach { list, .. }, _) => self.totals.listed(list).capacity,
-            (TallyUse::Posts(_) | TallyUse::Reads(_), _) => self.items(spec),
-        };
-        Size {
-            posting,
-            keys: match id.gathering {
-                Gathering::ByKey(table) => self.world.table(table).rows,
-                _ => 0,
-            },
+    fn posting(&self, spec: &SystemSpec, id: TallyId) -> usize {
+        match id.gathering {
+            Gathering::ByKey(table) => self.world.table(table).rows,
+            Gathering::Many { .. } => self.totals.room(id.name),
+            Gathering::Running | Gathering::Columns(_) | Gathering::List { .. } => self.items(spec),
         }
     }
 }
@@ -697,22 +668,23 @@ impl<'a> Passing<'a> {
         let posted = specs.into_iter().flat_map(|spec| {
             spec.tallies
                 .iter()
-                .filter_map(move |&tally| tally.posted().map(|id| (spec, tally, id)))
+                .filter_map(move |tally| tally.posted().map(|id| (spec, id)))
         });
         let opened = posted.fold(
             cues.iter().map(|_| Vec::new()).collect::<Vec<_>>(),
-            |mut opened, (spec, tally, id)| {
-                let sizes = cues
+            |mut opened, (spec, id)| {
+                let postings = cues
                     .iter()
-                    .map(|cue| cue.size(spec, tally, id))
+                    .map(|cue| cue.posting(spec, id))
                     .collect::<Vec<_>>();
                 let device = &cues[0].world.device;
-                let entries = Entries::strip(device, id, &sizes);
-                opened.iter_mut().zip(sizes.iter().zip(entries)).for_each(
-                    |(opened, (size, entries))| {
-                        opened.push(Opened::new(device, id.name, size, entries));
-                    },
-                );
+                let entries = Entries::strip(device, id, &postings);
+                opened
+                    .iter_mut()
+                    .zip(postings.iter().zip(entries))
+                    .for_each(|(opened, (&posting, entries))| {
+                        opened.push(Opened::new(device, id.name, posting, entries));
+                    });
                 opened
             },
         );
@@ -738,7 +710,6 @@ impl<'a> Passing<'a> {
 
     pub fn close(self) {
         let device = &self.cues[0].world.device;
-        let (mut keyed, mut groups) = (Vec::new(), Vec::new());
         let (mut sheets, mut columns) = (Vec::new(), Vec::new());
         self.cues
             .iter()
@@ -757,14 +728,7 @@ impl<'a> Passing<'a> {
                             tick_prefix(device, words, items);
                             totals.gather(name, Gathered::alone(words, items));
                         }
-                        Entries::ByKey(posted) => {
-                            keyed.push(Sheaf {
-                                totals,
-                                name,
-                                rows: 0,
-                            });
-                            groups.push(posted.clone());
-                        }
+                        Entries::ByKey(sums) => totals.gather(name, sums.clone()),
                         &Entries::Columns {
                             ref rows,
                             columns: count,
@@ -783,9 +747,6 @@ impl<'a> Passing<'a> {
                     }
                 });
             });
-        if !groups.is_empty() {
-            Sheaf::store_all(keyed, ScatterGroups::summed(device, &groups));
-        }
         if !columns.is_empty() {
             let totals = TickRows::summed(device, &columns, &self.cues[0].world.faults);
             Sheaf::store_all(sheets, totals);
@@ -801,15 +762,11 @@ struct Sheaf<'a> {
 
 impl Sheaf<'_> {
     fn store_all(sheaves: Vec<Self>, strip: Strip) {
-        let strip = Rc::new(strip);
-        sheaves.into_iter().enumerate().for_each(|(part, sheaf)| {
-            let gathered = Gathered {
-                strip: strip.clone(),
-                part,
-                rows: sheaf.rows,
-            };
-            sheaf.totals.gather(sheaf.name, gathered);
-        });
+        let gathered = Gathered::sharing(strip, sheaves.iter().map(|sheaf| sheaf.rows));
+        sheaves
+            .iter()
+            .zip(gathered)
+            .for_each(|(sheaf, gathered)| sheaf.totals.gather(sheaf.name, gathered));
     }
 }
 
@@ -881,7 +838,7 @@ impl Totals {
         Pooled {
             words: match sums.first() {
                 Some(first) => first.strip.words.clone(),
-                None => ScatterGroups::none(device, 1),
+                None => device.tensor(&[0; SUM_WORDS]),
             },
             firsts: sums
                 .iter()
@@ -889,6 +846,12 @@ impl Totals {
                 .collect(),
             tally: PhantomData,
         }
+    }
+
+    pub(crate) fn clear<T: Tally>(&self, device: &Device, rows: usize) {
+        let words = device.empty((SUM_WORDS * rows).max(1));
+        device.clear(&words);
+        self.gather(type_name::<T>(), Gathered::alone(&words, rows));
     }
 
     pub(crate) fn hand_over_sums<T: Tally>(&self, pooled: &Pooled<T>) {

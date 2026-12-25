@@ -60,7 +60,7 @@ impl Scenario {
             .transpose()?;
         let totals = basis.opening_totals(cohorts.as_deref())?;
         let population_rows = basis.population_rows(cohorts.as_deref());
-        let initial_actors = (0..population_rows + basis.config.firm_rows() as usize)
+        let initial_actors = (0..population_rows + basis.firms.groups().len())
             .map(|row| basis.generated_actor(cohorts.as_deref(), Row(row)))
             .collect::<ActorRows>();
         let research = basis
@@ -156,6 +156,7 @@ impl Scenario {
                 let mut config = ScenarioConfig::baseline(people, seed, experiment)?;
                 config.people = Some(people);
                 config.groups = Some(detail.people);
+                config.order_groups = Some(detail.orders);
                 Self::new(config)
             }
         }
@@ -323,6 +324,9 @@ impl Scenario {
     pub fn population_rows(&self) -> usize {
         self.basis.population_rows(self.cohorts())
     }
+    pub fn firm_rows(&self) -> usize {
+        self.basis.firms.groups().len()
+    }
     pub fn actors(&self) -> usize {
         self.initial_actors.len()
     }
@@ -359,11 +363,10 @@ impl Scenario {
     pub(super) fn member_row(&self, identity: Identity) -> Option<Row> {
         match &self.basis.config.population {
             Some(population) => population.source_of(identity),
-            None => {
-                (1..=u64::from(self.basis.config.population_size() + self.basis.config.firm_rows()))
-                    .contains(&identity.0)
-                    .then(|| SourceIndex((identity.0 - 1) as usize))
-            }
+            None => (1..=u64::from(self.basis.config.population_size())
+                + self.basis.firms.len() as u64)
+                .contains(&identity.0)
+                .then(|| SourceIndex((identity.0 - 1) as usize)),
         }
         .and_then(|source| self.member_source(source))
     }
@@ -373,19 +376,19 @@ impl Scenario {
     fn next_identity(&self) -> Option<NextIdentity> {
         match &self.basis.config.population {
             Some(population) => population.next_identity(),
-            None => NextIdentity::after(u64::from(
-                self.basis.config.population_size() + self.basis.config.firm_rows(),
-            )),
+            None => NextIdentity::after(
+                u64::from(self.basis.config.population_size()) + self.basis.firms.len() as u64,
+            ),
         }
     }
     pub(super) fn source(&self, row: Row) -> SourceIndex {
-        setup::source_of(self.cohorts(), row)
+        self.basis.source_of(self.cohorts(), row)
     }
     pub(super) fn row(&self, source: SourceIndex) -> Row {
         self.member_source(source).expect("registered source")
     }
     fn member_source(&self, source: SourceIndex) -> Option<Row> {
-        setup::row_of(self.cohorts(), source)
+        self.basis.row_of(self.cohorts(), source)
     }
     pub fn technique(&self, index: usize) -> Technique {
         let actor = self.actor(index);

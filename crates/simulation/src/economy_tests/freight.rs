@@ -1,6 +1,6 @@
 use bad_econ_core::{
     operator::Excerpt,
-    parameters, system,
+    system,
     system::System,
     table,
     table::{ColumnMarker, Ref, TableName},
@@ -14,7 +14,7 @@ use bad_econ_freight::transport::railway::{
         Rail,
         accounts::{Limit, LimitMirror, Limits},
         booking::{Booking, BookingMirror},
-        capacity::CapacityRequest,
+        capacity::room,
         ship,
     },
     layout::ROAD,
@@ -23,7 +23,6 @@ use bad_econ_freight::transport::railway::{
     *,
 };
 use bad_econ_world::{
-    host::Control,
     tables::{Actor, Profile, ProfileMirror, actor},
     transport::rail::{
         Carrier, CarrierMirror, Crossing, RailRegion, RailRoute, RailRouteRow, Segment, SegmentRow,
@@ -101,16 +100,9 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    enum FitMethod {
-        Tracked,
-        Exhaustive,
-        Bounded,
-    }
-
     #[derive(Debug, PartialEq)]
-    struct FitObservation {
-        fits: bool,
+    struct RoomObservation {
+        room: u64,
         regions: u32,
         visits: u32,
         multiplicity: u32,
@@ -119,17 +111,11 @@ pub(crate) mod tests {
 
     #[table]
     pub struct Parcel {
-        quantity: Ticks,
-        fits: bool,
+        load: Ticks,
+        room: Ticks,
         regions: u32,
         visits: u32,
         multiplicity: u32,
-    }
-
-    #[parameters]
-    struct FitTerms {
-        #[cube(comptime)]
-        method: FitMethod,
     }
 
     #[cube]
@@ -185,35 +171,25 @@ pub(crate) mod tests {
     }
 
     #[system(over = Parcel)]
-    fn fit_parcel(
+    fn measure_room(
         mut parcel: ParcelRow,
         config: EconomyConfig,
         profiles: Profiles<Reading>,
         rail: Rail,
-        mut control: Control,
         limits: Limits,
-        terms: FitTerms,
     ) {
         let map = &rail.map;
-        let seller = config.actors - 9;
-        let path = grain_path(&config, &profiles, &rail, seller, 0);
-        let request = CapacityRequest::new(
+        let path = grain_path(&config, &profiles, &rail, config.actors - 9, 0);
+        let span = RouteSpan::of(&path, map);
+        let route = path.stop * map.terms.stations + path.destination;
+        parcel.set_room(room(
             &config,
             map,
             &limits,
             &path,
-            parcel.quantity(),
-            seller,
-            zero(),
-        );
-        let fits = match comptime!(terms.method) {
-            FitMethod::Tracked => request.fits_tracked(&mut control.words),
-            FitMethod::Exhaustive => request.fits_exhaustive(&mut control.words),
-            FitMethod::Bounded => request.fits(&mut control.words),
-        };
-        let span = RouteSpan::of(&path, map);
-        let route = path.stop * map.terms.stations + path.destination;
-        parcel.set_fits(fits);
+            parcel.load(),
+            ticks(1, 0),
+        ));
         parcel.set_regions(span.regions);
         parcel.set_visits(map.routes.at(Ref::<RailRoute>::new(route)).visits());
         parcel.set_multiplicity(span.multiplicity);
@@ -332,13 +308,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[derive(Clone, Copy, Debug)]
-    struct FitBudget {
-        quantity: u64,
-        regional_budget: u64,
-        sender_budget: u64,
-    }
-
     struct FitFixture {
         simulation: Simulation,
         limits: TableStore,
@@ -409,19 +378,10 @@ pub(crate) mod tests {
             Ok(Self { simulation, limits })
         }
 
-        fn budgets(&self, case: FitBudget) {
+        fn offer(&self, space: u64) {
             let world = &self.simulation.world;
-            let seller = world.config().actors as usize - 9;
             let mut limits = LimitMirror::from(self.limits.mirror());
-            (0..self.limits.rows).for_each(|row| {
-                limits.set_available(
-                    row,
-                    match row == seller {
-                        true => case.sender_budget,
-                        false => case.regional_budget,
-                    },
-                )
-            });
+            (0..self.limits.rows).for_each(|row| limits.set_available(row, space));
             world.device.write(&self.limits.buffer, &limits.cells.words);
             world.clear_faults();
         }
@@ -431,20 +391,18 @@ pub(crate) mod tests {
             world.beside([self.limits.clone(), cases])
         }
 
-        fn observe(&self, quantity: u64, method: FitMethod) -> Result<FitObservation> {
+        fn observe(&self, load: u32, space: u64) -> Result<RoomObservation> {
+            self.offer(space);
             let world = &self.simulation.world;
             let parcels = TableStore::filled::<Parcel, ParcelMirror, _>(
                 &world.device,
-                [quantity],
-                ParcelMirror::set_quantity,
+                [u64::from(load)],
+                ParcelMirror::set_load,
             );
-            self.stage(parcels.clone())
-                .play()
-                .tune(FitTerms { method })
-                .run(fit_parcel);
+            self.stage(parcels.clone()).play().run(measure_room);
             let parcels = ParcelMirror::from(parcels.download(&world.device)?);
-            Ok(FitObservation {
-                fits: parcels.fits(0),
+            Ok(RoomObservation {
+                room: parcels.room(0),
                 regions: parcels.regions(0),
                 visits: parcels.visits(0),
                 multiplicity: parcels.multiplicity(0),
@@ -476,58 +434,43 @@ pub(crate) mod tests {
         }
     }
 
-    fn check_fit_route(route: FitRoute) -> Result<()> {
+    fn check_room(route: FitRoute) -> Result<()> {
         for workgroup in [32, 64, 256] {
             let fixture = FitFixture::new(route, workgroup)?;
-            for (quantity, regional_budget, sender_budget) in [
-                (0, 0, 0),
-                (1, u64::MAX, u64::MAX),
-                (1, 1, u64::MAX),
-                (1, 2, u64::MAX),
-                (2, 1, u64::MAX),
-                (2, 3, u64::MAX),
-                (2, 6, u64::MAX),
-                (1, 8, u64::MAX),
-                (2, 16, u64::MAX),
-                (u64::from(u32::MAX), u64::MAX, u64::MAX),
-                (1u64 << 32, u64::MAX, u64::MAX),
-                (u64::MAX, u64::MAX, u64::MAX),
-                (u64::MAX, 0, 0),
+            for (load, space) in [
+                (0, 0),
+                (1, u64::MAX),
+                (1, 1),
+                (1, 2),
+                (2, 1),
+                (2, 3),
+                (2, 6),
+                (1, 8),
+                (2, 16),
+                (1000, 999),
+                (u32::MAX, u64::from(u32::MAX) + 1),
+                (u32::MAX, u64::MAX),
+                (u32::MAX, 0),
             ] {
-                let case = FitBudget {
-                    quantity,
-                    regional_budget,
-                    sender_budget,
+                let observed = fixture.observe(load, space)?;
+                let regions = match route {
+                    FitRoute::Long => observed.regions.max(17),
+                    FitRoute::Repeated | FitRoute::ManyNodes => 9,
+                    FitRoute::Property => 5,
+                    FitRoute::Boundary => 3,
+                    FitRoute::Short => 2,
                 };
-                let mut observations = Vec::new();
-                for method in [
-                    FitMethod::Tracked,
-                    FitMethod::Exhaustive,
-                    FitMethod::Bounded,
-                ] {
-                    fixture.budgets(case);
-                    let observed = fixture.observe(case.quantity, method)?;
-                    match route {
-                        FitRoute::Long => assert!(observed.regions > 16),
-                        FitRoute::Repeated | FitRoute::ManyNodes => {
-                            assert_eq!(observed.regions, 9)
-                        }
-                        FitRoute::Property => assert_eq!(observed.regions, 5),
-                        FitRoute::Boundary => assert_eq!(observed.regions, 3),
-                        FitRoute::Short => assert_eq!(observed.regions, 2),
-                    }
-                    assert!(observed.visits >= observed.multiplicity);
-                    assert!(observed.visits <= observed.regions.max(1));
-                    assert_eq!(observed.visits, 2);
-                    observations.push(observed);
-                }
+                assert!(observed.multiplicity <= 2);
                 assert_eq!(
-                    observations[0], observations[1],
-                    "{route:?}, workgroup {workgroup}, {case:?}"
-                );
-                assert_eq!(
-                    observations[0], observations[2],
-                    "bounded {route:?}, workgroup {workgroup}, {case:?}"
+                    observed,
+                    RoomObservation {
+                        room: u64::from(load).min(space / u64::from(observed.multiplicity)),
+                        regions,
+                        visits: 2,
+                        multiplicity: observed.multiplicity,
+                        faults: FaultFlags::empty(),
+                    },
+                    "{route:?}, workgroup {workgroup}, load {load}, space {space}"
                 );
             }
         }
@@ -555,8 +498,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn freight_fit_methods_agree_across_routes_and_wide_faults_on_gpu() -> Result<()> {
-        FitRoute::ALL.into_iter().try_for_each(check_fit_route)
+    fn a_load_finds_the_room_its_narrowest_stretch_leaves_on_gpu() -> Result<()> {
+        FitRoute::ALL.into_iter().try_for_each(check_room)
     }
 
     #[test]
@@ -613,22 +556,17 @@ pub(crate) mod tests {
         run(&simulation.world, RailStage::Routes);
         run(&simulation.world, RailStage::Quotes);
         assert_eq!(simulation.world.read::<RailRoute>()?.visits(target), 1);
-        for quantity in [0, 1, u64::from(u32::MAX), 1u64 << 32, u64::MAX] {
-            let mut observations = Vec::new();
-            for method in [FitMethod::Tracked, FitMethod::Bounded] {
-                fixture.budgets(FitBudget {
-                    quantity,
-                    regional_budget: 0,
-                    sender_budget: u64::MAX,
-                });
-                let observed = fixture.observe(quantity, method)?;
-                assert_eq!(
-                    [observed.regions, observed.visits, observed.multiplicity],
-                    [0, 1, 0]
-                );
-                observations.push(observed);
-            }
-            assert_eq!(observations[0], observations[1], "quantity {quantity}");
+        for load in [0, 1, u32::MAX] {
+            assert_eq!(
+                fixture.observe(load, 0)?,
+                RoomObservation {
+                    room: load.into(),
+                    regions: 0,
+                    visits: 1,
+                    multiplicity: 0,
+                    faults: FaultFlags::empty(),
+                }
+            );
         }
         Ok(())
     }
@@ -648,6 +586,7 @@ pub(crate) mod tests {
         SparseConstrained,
         CashConstrained,
         Cascading,
+        Bulky,
         Empty,
     }
 
@@ -663,14 +602,22 @@ pub(crate) mod tests {
                 | Self::CashConstrained
                 | Self::Cascading => true,
                 Self::Sparse | Self::SparseConstrained => buyer.is_multiple_of(3),
+                Self::Bulky => buyer == 0,
                 Self::Empty => false,
+            }
+        }
+
+        fn quantity(self) -> u64 {
+            match self {
+                Self::Bulky => 1000,
+                _ => 1,
             }
         }
 
         fn capacity(self) -> u64 {
             match self {
                 Self::Unavailable => 0,
-                Self::Constrained | Self::SparseConstrained => 7,
+                Self::Constrained | Self::SparseConstrained | Self::Bulky => 7,
                 Self::Cascading => 5,
                 _ => 1000,
             }
@@ -808,7 +755,7 @@ pub(crate) mod tests {
             };
             for buyer in 0..shipments {
                 let delivery = state.cartage_coordinate(good, 9, scenario.layout(), buyer);
-                let amount = u64::from(load.accepts(buyer));
+                let amount = u64::from(load.accepts(buyer)) * load.quantity();
                 state.values.set(delivery.0 as usize, amount);
                 state.set(Field::RoadFreight, buyer, amount);
                 state.set(Field::CartagePayable, buyer, amount * road);
@@ -820,8 +767,8 @@ pub(crate) mod tests {
                     bookings.set_buyer(order, buyer as u32);
                     bookings.set_seller(order, load.sender(buyer, seller) as u32);
                     bookings.set_good(order, good as u32);
-                    bookings.set_bought(order, 1);
-                    bookings.set_quantity(order, 1);
+                    bookings.set_bought(order, load.quantity() as u32);
+                    bookings.set_quantity(order, load.quantity());
                     bookings.set_place(order, order as u32);
                 },
             );
@@ -932,7 +879,7 @@ pub(crate) mod tests {
                 read(RailCapacityField::Available),
                 load.capacity() * wagon - carried
             );
-            assert!(read(RailCapacityField::Demand) >= wanted);
+            assert_eq!(read(RailCapacityField::Offered), wanted);
         }
         for buyer in 0..fixture.shipments {
             let delivery = actual.shipment_coordinate(
@@ -950,6 +897,44 @@ pub(crate) mod tests {
             assert_eq!(actual.values.at(animal.0 as usize), waiting);
         }
         Ok(actual.values)
+    }
+
+    #[test]
+    fn a_load_too_big_for_the_track_is_split_between_rail_and_carts_on_gpu() -> Result<()> {
+        let bread = Good::Bread;
+        let fixture = FreightFixture::shipped(Seller::Firm(bread), FreightLoad::Bulky, 1, 64)?;
+        let scenario = &fixture.scenario;
+        let actual = fixture.settled()?;
+        let grams = u64::from(bad_econ_domain::Vehicle::Wagon.freight_grams(bread));
+        let kilograms = |units: u64| (units * grams).div_ceil(1000);
+        let space = FreightLoad::Bulky.capacity() * fixture.wagon;
+        let railed = space * 1000 / grams;
+        let carted = FreightLoad::Bulky.quantity() - railed;
+        assert!(railed > 0 && carted > 0);
+        let day = (fixture.simulation.world.moment.day as usize + 1) % scenario.ring();
+        let arriving = actual.shipment_coordinate(bread, day, scenario.layout(), 0);
+        let waiting = actual.cartage_coordinate(bread, 9, scenario.layout(), 0);
+        assert_eq!(actual.values.at(arriving.0 as usize), railed);
+        assert_eq!(actual.values.at(waiting.0 as usize), carted);
+        assert_eq!(actual.get(Field::RoadFreight, 0), carted);
+        assert_eq!(actual.get(Field::CartagePayable, 0), carted * fixture.road);
+        assert_eq!(
+            actual.get(Field::Cash, fixture.seller),
+            fixture.state.get(Field::Cash, fixture.seller) - kilograms(railed) * ROUTE_FEE
+        );
+        for region in 0..scenario.rail_geography().regions.len() {
+            let read = |field| {
+                actual.values.at(scenario
+                    .rail_geography()
+                    .coordinate(scenario, &actual, field, region))
+            };
+            assert_eq!(
+                read(RailCapacityField::Available),
+                space - kilograms(railed)
+            );
+            assert_eq!(read(RailCapacityField::Offered), kilograms(railed + carted));
+        }
+        Ok(())
     }
 
     #[test]

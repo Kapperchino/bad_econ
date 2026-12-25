@@ -1,7 +1,7 @@
 use crate::{
     Device,
     gpu::device::WordRange,
-    parallel::{ScanHierarchy, scan},
+    parallel::prefix_sum,
     storage::{tiles::Words, words::ceildiv},
     system,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
@@ -11,78 +11,87 @@ use cubecl::prelude::*;
 use std::ops::Range;
 
 const MASK_WORDS: usize = 4;
+const HEAD_WORDS: usize = MASK_WORDS + 1;
 const BLOCK_WORDS: usize = MASK_WORDS * u32::BITS as usize;
 const SPARE_SHARE: usize = 8;
 
 pub struct PackedBuffer {
-    ends: CubeTensor,
+    places: CubeTensor,
     packed: CubeTensor,
     words: usize,
 }
 
-pub struct Measured {
-    ends: CubeTensor,
-    held: Option<CubeTensor>,
-    words: usize,
+pub struct Packing {
+    buffer: PackedBuffer,
+    used: CubeTensor,
 }
 
 fn capacity(tensor: &CubeTensor) -> usize {
     tensor.meta.num_elements()
 }
 
-impl Measured {
+impl Packing {
     pub fn of(device: &Device, source: &CubeTensor, held: Option<PackedBuffer>) -> Self {
         let words = capacity(source);
         let blocks = words.div_ceil(BLOCK_WORDS);
-        let room = ScanHierarchy::new(0, blocks, device.workgroup(), 1).end;
-        let (ends, held) = held.map(|held| (held.ends, held.packed)).unzip();
-        let ends = ends
-            .filter(|ends| capacity(ends) == room)
-            .unwrap_or_else(|| device.empty(room));
-        dispatch(
+        let (places, packed) = held.map(|held| (held.places, held.packed)).unzip();
+        let places = places
+            .filter(|places| capacity(places) == blocks)
+            .unwrap_or_else(|| device.empty(blocks));
+        let packed = packed.unwrap_or_else(|| device.empty(BLOCK_WORDS));
+        Self::into_room(
             device,
-            measure_blocks,
-            Tiling::items(blocks),
-            MeasureInputLaunch {
-                source: source.buffer_arg(),
-                ends: ends.buffer_arg(),
-                blocks: blocks as u32,
+            source,
+            PackedBuffer {
+                places,
+                packed,
+                words,
             },
-        );
-        scan(device, &ends, 0, blocks);
-        Self { ends, held, words }
+        )
     }
 
-    pub fn total(&self) -> WordRange<'_> {
-        WordRange {
-            tensor: &self.ends,
-            start: self.words.div_ceil(BLOCK_WORDS) - 1,
-            words: 1,
-        }
-    }
-
-    pub fn pack(self, device: &Device, source: &CubeTensor, total: usize) -> PackedBuffer {
-        let roomy = (total + total / SPARE_SHARE).next_multiple_of(BLOCK_WORDS);
-        let fitting = total.max(1)..=2 * roomy.max(BLOCK_WORDS);
-        let Self { ends, held, words } = self;
-        let held = held.filter(|held| fitting.contains(&capacity(held)));
-        let packed = held.unwrap_or_else(|| device.empty(roomy.max(BLOCK_WORDS)));
-        let blocks = words.div_ceil(BLOCK_WORDS);
+    fn into_room(device: &Device, source: &CubeTensor, buffer: PackedBuffer) -> Self {
+        let used = device.tensor(&[0]);
+        let blocks = capacity(&buffer.places);
         dispatch(
             device,
             pack_blocks,
             Tiling::items(blocks),
             PackInputLaunch {
                 source: source.buffer_arg(),
-                ends: ends.buffer_arg(),
-                packed: packed.buffer_arg(),
+                places: buffer.places.buffer_arg(),
+                packed: buffer.packed.buffer_arg(),
+                used: used.buffer_arg(),
                 blocks: blocks as u32,
             },
         );
-        PackedBuffer {
-            ends,
-            packed,
-            words,
+        Self { buffer, used }
+    }
+
+    pub fn total(&self) -> WordRange<'_> {
+        WordRange {
+            tensor: &self.used,
+            start: 0,
+            words: 1,
+        }
+    }
+
+    pub fn settled(self, device: &Device, source: &CubeTensor, total: usize) -> PackedBuffer {
+        let roomy = (total + total / SPARE_SHARE)
+            .next_multiple_of(BLOCK_WORDS)
+            .max(BLOCK_WORDS);
+        match (total..=2 * roomy).contains(&capacity(&self.buffer.packed)) {
+            true => self.buffer,
+            false => {
+                let PackedBuffer { places, words, .. } = self.buffer;
+                let packed = device.empty(roomy);
+                let buffer = PackedBuffer {
+                    places,
+                    packed,
+                    words,
+                };
+                Self::into_room(device, source, buffer).buffer
+            }
         }
     }
 }
@@ -93,7 +102,7 @@ impl PackedBuffer {
     }
 
     pub fn held_words(&self) -> usize {
-        capacity(&self.ends) + capacity(&self.packed)
+        capacity(&self.places) + capacity(&self.packed)
     }
 
     pub fn unpack(&self, device: &Device, words: Range<usize>, target: &CubeTensor) {
@@ -104,7 +113,7 @@ impl PackedBuffer {
             unpack_blocks,
             Tiling::items(blocks),
             UnpackInputLaunch {
-                ends: self.ends.buffer_arg(),
+                places: self.places.buffer_arg(),
                 packed: self.packed.buffer_arg(),
                 target: target.buffer_arg(),
                 first: first as u32,
@@ -117,23 +126,17 @@ impl PackedBuffer {
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct MeasureInput {
-    source: Words,
-    ends: Words,
-    blocks: u32,
-}
-
-#[derive(CubeType, CubeLaunch)]
 struct PackInput {
     source: Words,
-    ends: Words,
+    places: Words,
     packed: Words,
+    used: Box<[Atomic<u32>]>,
     blocks: u32,
 }
 
 #[derive(CubeType, CubeLaunch)]
 struct UnpackInput {
-    ends: Words,
+    places: Words,
     packed: Words,
     target: Words,
     first: u32,
@@ -142,51 +145,68 @@ struct UnpackInput {
     words: u32,
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(CubeType)]
 struct Bale {
-    first: u32,
-    words: u32,
+    mask: Array<u32>,
+    held: u32,
+    width: u32,
 }
 
 #[cube]
 impl Bale {
-    fn of(ends: &Words, block: u32) -> Bale {
-        let mut first = 0u32;
-        if block > 0 {
-            first = ends.get(block - 1);
-        }
-        Bale {
-            first,
-            words: ends.get(block) - first,
-        }
-    }
-
-    fn values(&self) -> u32 {
-        self.first + comptime!(MASK_WORDS as u32)
-    }
-
-    fn width(&self, held: u32) -> u32 {
-        let room = (self.words - comptime!(MASK_WORDS as u32)) * comptime!(u32::BITS);
-        min(room / max(held, 1u32), comptime!(u32::BITS))
-    }
-}
-
-#[system(threads)]
-fn measure_blocks(input: Config<MeasureInput>, members: Members) {
-    let mut input = input.value;
-    let block = members.item;
-    if block < input.blocks {
+    fn of(source: &Words, block: u32) -> Bale {
         let first = block * comptime!(BLOCK_WORDS as u32);
+        let mut mask = Array::<u32>::new(MASK_WORDS);
         let mut bits = 0u32;
         let mut held = 0u32;
-        for at in 0..comptime!(BLOCK_WORDS as u32) {
-            let value = input.source.get(first + at);
-            bits |= value;
-            held += u32::cast_from(value != 0);
+        for part in 0..comptime!(MASK_WORDS as u32) {
+            let mut filled = 0u32;
+            for bit in 0..comptime!(u32::BITS) {
+                let value = source.get(first + part * comptime!(u32::BITS) + bit);
+                bits |= value;
+                filled |= u32::cast_from(value != 0) << bit;
+            }
+            held += filled.count_ones();
+            mask[part as usize] = filled;
         }
-        let width = comptime!(u32::BITS) - bits.leading_zeros();
-        let words = comptime!(MASK_WORDS as u32) + ceildiv(held * width, comptime!(u32::BITS));
-        input.ends.set(block, select(held > 0, words, 0u32));
+        Bale {
+            mask,
+            held,
+            width: comptime!(u32::BITS) - bits.leading_zeros(),
+        }
+    }
+
+    fn words(&self) -> u32 {
+        let values = ceildiv(self.held * self.width, comptime!(u32::BITS));
+        select(self.held > 0, comptime!(HEAD_WORDS as u32) + values, 0u32)
+    }
+
+    fn store(&self, source: &Words, block: u32, packed: &mut Words, start: u32) {
+        #[unroll]
+        for part in 0..comptime!(MASK_WORDS as u32) {
+            packed.set(start + part, self.mask[part as usize]);
+        }
+        packed.set(start + comptime!(MASK_WORDS as u32), self.width);
+        let first = block * comptime!(BLOCK_WORDS as u32);
+        let mut place = start + comptime!(HEAD_WORDS as u32);
+        let mut pending = 0u64;
+        let mut bits = 0u32;
+        for at in 0..comptime!(BLOCK_WORDS as u32) {
+            let value = source.get(first + at);
+            if value != 0 {
+                pending |= u64::cast_from(value) << u64::cast_from(bits);
+                bits += self.width;
+                if bits >= comptime!(u32::BITS) {
+                    packed.set(place, u32::cast_from(pending));
+                    place += 1;
+                    pending >>= 32u64;
+                    bits -= comptime!(u32::BITS);
+                }
+            }
+        }
+        if bits > 0 {
+            packed.set(place, u32::cast_from(pending));
+        }
     }
 }
 
@@ -194,40 +214,19 @@ fn measure_blocks(input: Config<MeasureInput>, members: Members) {
 fn pack_blocks(input: Config<PackInput>, members: Members) {
     let mut input = input.value;
     let block = members.item;
+    let bale = Bale::of(&input.source, block);
+    let words = bale.words();
+    let claimed = prefix_sum::<u32>(words, &members);
+    let mut start = Shared::<[u32]>::new_slice(1usize);
+    if members.unit == 0 {
+        start[0] = input.used[0].fetch_add(claimed.total);
+    }
+    sync_cube();
+    let start = start[0] + claimed.inclusive - words;
     if block < input.blocks {
-        let bale = Bale::of(&input.ends, block);
-        if bale.words > 0 {
-            let first = block * comptime!(BLOCK_WORDS as u32);
-            let mut held = 0u32;
-            for part in 0..comptime!(MASK_WORDS as u32) {
-                let mut mask = 0u32;
-                for bit in 0..comptime!(u32::BITS) {
-                    let value = input.source.get(first + part * comptime!(u32::BITS) + bit);
-                    mask |= u32::cast_from(value != 0) << bit;
-                }
-                held += mask.count_ones();
-                input.packed.set(bale.first + part, mask);
-            }
-            let width = bale.width(held);
-            let mut place = bale.values();
-            let mut pending = 0u64;
-            let mut bits = 0u32;
-            for at in 0..comptime!(BLOCK_WORDS as u32) {
-                let value = input.source.get(first + at);
-                if value != 0 {
-                    pending |= u64::cast_from(value) << u64::cast_from(bits);
-                    bits += width;
-                    if bits >= comptime!(u32::BITS) {
-                        input.packed.set(place, u32::cast_from(pending));
-                        place += 1;
-                        pending >>= 32u64;
-                        bits -= comptime!(u32::BITS);
-                    }
-                }
-            }
-            if bits > 0 {
-                input.packed.set(place, u32::cast_from(pending));
-            }
+        input.places.set(block, select(words > 0, start + 1, 0u32));
+        if words > 0 {
+            bale.store(&input.source, block, &mut input.packed, start);
         }
     }
 }
@@ -236,21 +235,17 @@ fn pack_blocks(input: Config<PackInput>, members: Members) {
 fn unpack_blocks(input: Config<UnpackInput>, members: Members) {
     let mut input = input.value;
     if members.item < input.blocks {
-        let bale = Bale::of(&input.ends, input.first + members.item);
-        let mut held = 0u32;
-        if bale.words > 0 {
-            for part in 0..comptime!(MASK_WORDS as u32) {
-                held += input.packed.get(bale.first + part).count_ones();
-            }
-        }
-        let width = bale.width(held);
-        let mut place = bale.values();
+        let place = input.places.get(input.first + members.item);
+        let filled = place != 0;
+        let start = max(place, 1u32) - 1;
+        let width = input.packed.get(start + comptime!(MASK_WORDS as u32));
+        let mut place = start + comptime!(HEAD_WORDS as u32);
         let mut pending = 0u64;
         let mut bits = 0u32;
         for part in 0..comptime!(MASK_WORDS as u32) {
             let mut mask = 0u32;
-            if held > 0 {
-                mask = input.packed.get(bale.first + part);
+            if filled {
+                mask = input.packed.get(start + part);
             }
             for bit in 0..comptime!(u32::BITS) {
                 let mut value = 0u32;
@@ -285,9 +280,9 @@ mod tests {
 
     fn packed(device: &Device, values: &[u32], held: Option<PackedBuffer>) -> Result<PackedBuffer> {
         let source = device.tensor(values);
-        let measured = Measured::of(device, &source, held);
-        let total = device.read_batch([measured.total()])?[0][0] as usize;
-        Ok(measured.pack(device, &source, total))
+        let packing = Packing::of(device, &source, held);
+        let total = device.read_batch([packing.total()])?[0][0] as usize;
+        Ok(packing.settled(device, &source, total))
     }
 
     fn unpacked(device: &Device, packed: &PackedBuffer, words: Range<usize>) -> Result<Vec<u32>> {
@@ -344,7 +339,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let held = packed(&device, &values, None)?.held_words();
-        assert!(held < words / 12, "{held}");
+        assert!(held < words / 11, "{held}");
         Ok(())
     }
 }

@@ -69,30 +69,20 @@ pub(super) fn release_limits(
     let held = limit.available();
     let left = minus(held, limit.taken());
     if row >= config.actors {
-        let demand = maximum(limit.wanted(), limit.preferred());
         let capacity = RegionalCapacity::new(&terms, row - config.actors);
         let mut holder = actors.claim(Unique::<Actor>::assume(capacity.holder()));
-        let carried = minus(
-            times32(capacity.level(&holder.view()), terms.units_per_level),
-            held,
+        let offered = capacity.value(&holder.view(), comptime!(RailCapacityField::Offered));
+        capacity.set(&mut holder, comptime!(RailCapacityField::Available), left);
+        capacity.set(
+            &mut holder,
+            comptime!(RailCapacityField::Offered),
+            saturated_sum(offered, limit.preferred()),
         );
-        record_track(&mut holder, &capacity, left, saturated_sum(carried, demand));
     }
     limit.set_available(left);
     limit.set_wanted(zero());
     limit.set_preferred(zero());
     limit.set_taken(zero());
-}
-
-#[cube]
-fn record_track(holder: &mut ActorRow, capacity: &RegionalCapacity, left: Ticks, demand: Ticks) {
-    let previous = capacity.value(&holder.view(), comptime!(RailCapacityField::Demand));
-    capacity.set(holder, comptime!(RailCapacityField::Available), left);
-    capacity.set(
-        holder,
-        comptime!(RailCapacityField::Demand),
-        maximum(previous, demand),
-    );
 }
 
 #[cube]

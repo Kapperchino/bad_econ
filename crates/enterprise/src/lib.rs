@@ -1,4 +1,5 @@
 use bad_econ_core::{
+    groups::{Engagements, Transfers, regroup},
     list::Listing,
     parameters,
     stream::StreamStore,
@@ -39,17 +40,17 @@ use companies::{Companies, Sites, SitesByCompany, SitesByFirm};
 pub use formation::{enter, enter_markets, form_households};
 use opportunities::Founder;
 pub use placement::{MarketQuery, MerchantMarkets};
-use regrouping::{Engagements, RegroupingTerms, Transfers};
-pub use succession::HouseholdIndex;
+use regrouping::People;
+pub use succession::Neighbors;
 pub use transitions::{transitions, transitions_in_rows};
 use vacancies::Ventures;
 
-use bad_econ_agents::property;
+use bad_econ_agents::{households::moving_fare, property};
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::words::*;
 use bad_econ_compute::storage::{codes::code_word, layout::LOW_WORD};
 use bad_econ_domain::{
-    ActorKind, Good, GroupTarget, MOVING_FARE,
+    ActorKind, Good, GroupTarget,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
     property::ProjectStatus,
 };
@@ -124,7 +125,8 @@ impl FoundingInterest {
         let expected = u64::cast_from(adults) * u64::cast_from(per_mille);
         let scale = comptime!(POLICY_SCALE as u64);
         let draw = (u64::cast_from(mix(salt)) * scale) >> 32u64;
-        let drawn = u32::cast_from(expected / scale) + u32::cast_from(draw < expected % scale);
+        let certain = quotient(expected, scale);
+        let drawn = u32::cast_from(certain) + u32::cast_from(draw < expected - certain * scale);
         let individual = u32::cast_from(
             profiles
                 .at(Ref::beside(household.id()))
@@ -282,8 +284,8 @@ fn propose_enterprises(
     sites: Sites,
     by_firm: SitesByFirm,
     by_company: SitesByCompany,
-    transfers: Sums<Transfers>,
-    engagements: Sums<Engagements>,
+    transfers: Sums<Transfers<People>>,
+    engagements: Sums<Engagements<People>>,
     clock: Clock,
     mut petitions: Listing<Petitions>,
 ) {
@@ -335,7 +337,7 @@ fn closure(profiles: &Profiles<Reading>, firm: &ActorView) -> KernelRequest {
     let firms = profile.firms();
     let crew = unit_crew(firm);
     let units = u64::cast_from(profile.capacity() / crew);
-    let surviving = units * u64::cast_from(firms / 2) / u64::cast_from(firms);
+    let surviving = quotient(units * u64::cast_from(firms / 2), u64::cast_from(firms));
     let kept = max(u32::cast_from(surviving), 1) * crew;
     let lost = profile.capacity() - min(kept, profile.capacity());
     KernelRequest::load(select(
@@ -368,9 +370,11 @@ fn petition(
     let plan = KernelRequest::load(petitioner.investment_good().extract(0usize));
     let pending_investment = awaits_investment(config, &petitioner.view());
     let mut proposal = select(pending_investment, 0, plan.bits());
+    let firms = profiles.at(Ref::beside(petitioner.id())).firms();
+    let reserve = firm_reserve(config, kind, firms, petitioner.operating_reserve());
+    let funds = select(household, divide(cash, 2), positive(cash, reserve));
     if seeks_business(&plan) {
-        proposal =
-            opportunities::purchase(traders, companies, &petitioner.view(), day, divide(cash, 2));
+        proposal = opportunities::purchase(traders, companies, &petitioner.view(), day, funds);
     }
     let mut action = KernelRequest::load(proposal);
     petitioner.set_investment_good(ticks(proposal, 0));
@@ -386,7 +390,7 @@ fn petition(
         let rural = !equal(petitioner.land_plots(), zero());
         let nearby = rural && distance <= config.commute_speed;
         let migration = select(
-            !lt(cash, ticks(MOVING_FARE, 0)),
+            !lt(cash, moving_fare(config, &petitioner.view())),
             KernelRequest::new(RequestKind::Move, destination).bits(),
             0,
         );
@@ -477,15 +481,19 @@ fn petition(
         && !household
         && status.is(EnterpriseState::Operating)
     {
-        let reserve = petitioner.operating_reserve();
-        let firms = profiles.at(Ref::beside(petitioner.id())).firms();
         action = KernelRequest::load(opportunities::purchase(
             traders,
             companies,
             &petitioner.view(),
             day,
-            positive(cash, firm_reserve(config, kind, firms, reserve)),
+            funds,
         ));
+    }
+    if action.is(RequestKind::Purchase)
+        && lt(funds, opportunities::lowest_ask(traders, action.target()))
+    {
+        petitioner.set_investment_good(zero());
+        action = KernelRequest::none();
     }
     if people > 1 && changes_ownership(&action) {
         petitioner.set_investment_good(ticks(action.bits(), 0));
@@ -502,16 +510,13 @@ fn petition(
 
 pub fn propose(world: &World) -> StreamStore {
     bad_econ_markets::market::services::refresh(world);
-    let day = world
-        .play()
-        .tune(FoundingTerms::of(world))
-        .tune(RegroupingTerms::of(world));
-    day.run(mobility::price_needs)
+    let day = world.play().tune(FoundingTerms::of(world));
+    day.run(mobility::describe_workplaces)
         .run(seek_openings)
         .run(mobility::list_movers)
         .pack::<mobility::Movers>()
         .run(mobility::plan_moves)
         .run(mobility::follow_openings);
-    regrouping::arrange(&day);
+    regroup::<People>(&day, regrouping::regrouping(world));
     day.run(propose_enterprises).list::<Petitions>()
 }

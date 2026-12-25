@@ -2,6 +2,7 @@ use super::{
     Economy, Good, Identity, PerMille, ScenarioConfig, State,
     calendar::{CalendarDate, DAYS_PER_YEAR, HarvestSeason, growing_days},
     enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
+    firms::FirmGroup,
     occupations::Occupation,
     prices::StartingPrices,
     scenario::{SourceIndex, generated_good},
@@ -231,6 +232,7 @@ impl InitialEmployment {
         config: &ScenarioConfig,
         production: &StartingProduction,
         merchants: &std::collections::BTreeMap<Identity, MerchantSite>,
+        firms: &[FirmGroup],
     ) -> Self {
         match (
             config.economy,
@@ -258,10 +260,11 @@ impl InitialEmployment {
                 };
                 let mut slots = 0;
                 let share = WorkingShare::new(config);
-                let employers = (0..config.firm_rows() as usize)
-                    .map(|firm| {
-                        let actor = config.population_size() as usize + firm;
-                        let business = Business::generated(config, merchants, firm);
+                let employers = firms
+                    .iter()
+                    .map(|group| {
+                        let actor = config.population_size() as usize + group.first;
+                        let business = Business::of(config, merchants, group);
                         slots +=
                             share.sources(production.opening_workers(config, business)) as usize;
                         EmployerSlots {

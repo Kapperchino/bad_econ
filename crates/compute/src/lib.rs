@@ -7,6 +7,7 @@ pub mod storage;
 pub mod system;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod threads;
 
 pub use bad_econ_macros::system;
 pub use gpu::{capabilities, device::Device, memory::MemoryBudget};

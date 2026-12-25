@@ -64,10 +64,10 @@ pub fn restocking_cost(
         .get::<Ticks>()
         .extract(LOW_WORD);
     let price = pricing::posted_price(market.profiles, trader, good);
-    let expected = u32::cast_from(
-        u64::cast_from(price) * u64::cast_from(POLICY_SCALE)
-            / u64::cast_from(POLICY_SCALE + firm.retail_margin().extract(LOW_WORD)),
-    );
+    let expected = u32::cast_from(quotient(
+        u64::cast_from(price) * u64::cast_from(POLICY_SCALE),
+        u64::cast_from(POLICY_SCALE + firm.retail_margin().extract(LOW_WORD)),
+    ));
     let quoted = select(price == 0, market.tables.opening_price(good - 1), expected);
     let cost = max(select(booked == 0, quoted, booked), 1);
     let daily = select(
@@ -94,7 +94,10 @@ pub fn earmark_restocking(
         let own = claim(market, trader, good, day, control);
         let total = own + later;
         let shift = select(total > comptime!(1u64 << 40), 20u64, 0u64);
-        let share = (later >> shift) * u64::cast_from(SHARE_SCALE) / max(total >> shift, 1);
+        let share = quotient(
+            (later >> shift) * u64::cast_from(SHARE_SCALE),
+            max(total >> shift, 1),
+        );
         retail.set_retail_earmarked(each_good(good), ticks(u32::cast_from(share), 0));
         later += own;
     }

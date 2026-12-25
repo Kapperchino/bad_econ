@@ -292,6 +292,24 @@ pub(super) fn purchase(
     select(related > 0, related, fallback)
 }
 
+#[cube]
+pub(super) fn lowest_ask(traders: &Traders<'_>, target: u32) -> Ticks {
+    let site = traders.at(target);
+    let profile = traders.profiles.at(Ref::new(target));
+    let stock = times(
+        site.inventory(each_good(profile.kind().bits())),
+        site.price().extract(LOW_WORD),
+    )
+    .value;
+    let plant = plus(
+        times(site.installed_capital(), 100).value,
+        times32(profile.capacity(), 100),
+    )
+    .value;
+    let assets = plus(plus(site.cash(), stock).value, plant).value;
+    maximum(ticks(1, 0), divide(assets, 2))
+}
+
 #[derive(CubeType)]
 pub(crate) struct Prospect {
     pub request: u32,

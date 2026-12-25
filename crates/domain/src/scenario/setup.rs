@@ -1,111 +1,11 @@
-use super::{
-    ScenarioConfig, ScenarioFeature, SourceActor, SourceIndex, generated_firm_identity,
-    generated_good,
-};
+use super::{ScenarioConfig, SourceActor, SourceIndex, generated_firm_identity};
 use crate::{
-    Actor, ActorKind, ActorRows, Economy, Establishments, Experiment, Good, Identity,
-    InitialTotals, PerGood, Position, Row, StateLayout,
-    arithmetic::{DrawKey, DrawPurpose, add},
-    cohorts, employment, enterprise, prices, railway, resources, supply,
+    Actor, ActorKind, ActorRows, Establishments, Identity, InitialTotals, PerGood, Position, Row,
+    StateLayout, arithmetic::add, cohorts, employment, enterprise, firms, prices, railway,
+    resources, supply,
 };
 use anyhow::{Context, Result};
-use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct GrainMarkets {
-    pub sites: BTreeMap<SourceIndex, SourceIndex>,
-    pub villages: Vec<SourceIndex>,
-}
-
-impl GrainMarkets {
-    fn new(
-        config: &ScenarioConfig,
-        merchants: &BTreeMap<Identity, enterprise::MerchantSite>,
-    ) -> Self {
-        match (
-            config.version.supports(ScenarioFeature::GrainDealers),
-            config.economy,
-            &config.population,
-        ) {
-            (true, Economy::Industrial, None) => {
-                let rows = |good| {
-                    (0..config.firm_rows() as usize)
-                        .filter(move |&firm| generated_good(config, firm) == good)
-                        .map(move |firm| SourceIndex(config.population_size() as usize + firm))
-                };
-                let dealer = |source: &SourceIndex| merchants.get(&Identity(source.0 as u64 + 1));
-                let villages = rows(Good::Grain)
-                    .filter(|source| dealer(source).is_some_and(|store| store.good == Good::Grain))
-                    .collect();
-                let sites = rows(Good::Flour)
-                    .zip(rows(Good::Grain))
-                    .filter(|(mill, _)| dealer(mill).is_none())
-                    .chain(rows(Good::Bread).zip(rows(Good::Grain)))
-                    .collect();
-                Self { sites, villages }
-            }
-            _ => Self::default(),
-        }
-    }
-}
-
-fn dealer_sites(config: &ScenarioConfig) -> BTreeMap<SourceIndex, SourceIndex> {
-    match (config.economy, &config.population) {
-        (Economy::Industrial, None) => {
-            let firms = config.firm_rows() as usize;
-            let source = |firm: usize| SourceIndex(config.population_size() as usize + firm);
-            let identity = |firm: usize| generated_firm_identity(config, firm);
-            let dealers = config
-                .distributors
-                .iter()
-                .map(|site| site.firm)
-                .collect::<BTreeSet<_>>();
-            let merchants = config
-                .merchants()
-                .map(|site| site.firm)
-                .collect::<BTreeSet<_>>();
-            let stores = (0..firms)
-                .filter(|&firm| {
-                    merchants.contains(&identity(firm)) && !dealers.contains(&identity(firm))
-                })
-                .collect::<Vec<_>>();
-            Good::ALL
-                .into_iter()
-                .filter(|good| !matches!(good, Good::Grain | Good::Bread))
-                .flat_map(|good| {
-                    let placed = (0..firms)
-                        .filter(|&firm| {
-                            generated_good(config, firm) == good
-                                && dealers.contains(&identity(firm))
-                        })
-                        .collect::<Vec<_>>();
-                    let users = (0..firms)
-                        .filter(|&firm| {
-                            !merchants.contains(&identity(firm))
-                                && generated_good(config, firm).inputs().contains(&Some(good))
-                        })
-                        .collect::<Vec<_>>();
-                    let buyers = match users.is_empty() {
-                        true => stores.clone(),
-                        false => users,
-                    };
-                    placed
-                        .iter()
-                        .enumerate()
-                        .filter(|_| !buyers.is_empty())
-                        .map(|(rank, &dealer)| {
-                            (
-                                source(dealer),
-                                source(buyers[rank * buyers.len() / placed.len()]),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect()
-        }
-        _ => BTreeMap::new(),
-    }
-}
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ScenarioBasis {
@@ -114,8 +14,7 @@ pub(crate) struct ScenarioBasis {
     pub production: supply::StartingProduction,
     pub starting_prices: prices::StartingPrices,
     pub merchants: BTreeMap<Identity, enterprise::MerchantSite>,
-    pub grain_markets: GrainMarkets,
-    pub dealer_sites: BTreeMap<SourceIndex, SourceIndex>,
+    pub firms: firms::Firms,
     pub initial_employment: employment::InitialEmployment,
 }
 
@@ -129,14 +28,15 @@ impl ScenarioBasis {
         (merchants.len() == config.merchants().count())
             .then_some(())
             .context("stores and distributors must have distinct firm identities")?;
-        let production = supply::StartingProduction::new(&config, &merchants);
+        let resources = resources::ResourceGeography::new(&config)?;
+        let firms = firms::Firms::configured(&config, &resources, &merchants);
+        let production = supply::StartingProduction::new(&config, &merchants, firms.groups());
         let initial_employment =
-            employment::InitialEmployment::new(&config, &production, &merchants);
+            employment::InitialEmployment::new(&config, &production, &merchants, firms.groups());
         Ok(Self {
-            resources: resources::ResourceGeography::new(&config)?,
+            resources,
             starting_prices: prices::StartingPrices::configured(&config),
-            grain_markets: GrainMarkets::new(&config, &merchants),
-            dealer_sites: dealer_sites(&config),
+            firms,
             config,
             production,
             merchants,
@@ -194,8 +94,8 @@ impl ScenarioBasis {
                 stock.add_to(&mut goods)?;
             }
         }
-        for firm in 0..config.firm_rows() as usize {
-            let business = supply::Business::generated(config, &self.merchants, firm);
+        for group in self.firms.groups() {
+            let business = supply::Business::of(config, &self.merchants, group);
             cash += u128::from(self.production.working_cash(config, business)?);
             cash += u128::from(
                 self.production
@@ -213,14 +113,16 @@ impl ScenarioBasis {
     }
 
     pub fn generated_actor(&self, cohorts: Option<&cohorts::CohortLayout>, row: Row) -> Actor {
-        let actor = self.source_actor(source_of(cohorts, row));
+        let actor = self.source_actor(self.source_of(cohorts, row));
         Actor {
             identity: actor.identity,
             position: actor.position,
             kind: actor.kind,
             owner: match actor.kind {
                 ActorKind::Household => row,
-                ActorKind::Firm(_) => row_of(cohorts, actor.owner).expect("registered source"),
+                ActorKind::Firm(_) => self
+                    .row_of(cohorts, actor.owner)
+                    .expect("registered source"),
             },
             capacity: cohorts
                 .and_then(|layout| layout.rows.get(row.0))
@@ -237,99 +139,113 @@ impl ScenarioBasis {
     }
 
     fn generated_source_actor(&self, source: SourceIndex) -> SourceActor {
-        let config = &self.config;
-        let index = source.0;
-        let identity = Identity(index as u64 + 1);
-        let kind = match index.checked_sub(config.population_size() as usize) {
-            None => ActorKind::Household,
-            Some(firm) => ActorKind::Firm(generated_good(config, firm)),
-        };
-        let position = match config.experiment {
-            Experiment::Concentrated => Position {
-                x: config.map_size / 2,
-                y: config.map_size / 2,
+        let people = self.config.population_size() as usize;
+        match source.0.checked_sub(people) {
+            None => SourceActor {
+                identity: Identity(source.0 as u64 + 1),
+                position: self.home(source),
+                kind: ActorKind::Household,
+                owner: source,
+                capacity: 1,
+                establishments: Establishments::NONE,
             },
-            _ => {
-                let draw =
-                    DrawKey::opening(config.seed, identity, DrawPurpose::ActorPosition).draw();
-                Position {
-                    x: draw as u32 % config.map_size,
-                    y: (draw >> 32) as u32 % config.map_size,
+            Some(firm) => {
+                let holder = self.firms.holder(firm).expect("registered firm");
+                let group = self.firms.groups()[holder];
+                let business = supply::Business::of(&self.config, &self.merchants, &group);
+                SourceActor {
+                    identity: generated_firm_identity(&self.config, firm),
+                    position: self.firms.position(&self.config, &self.resources, firm),
+                    kind: ActorKind::Firm(self.firms.firm(firm).good),
+                    owner: SourceIndex(source.0 % people),
+                    capacity: self.production.capacity(&self.config, business),
+                    establishments: Establishments::opened(group.firms),
                 }
             }
-        };
-        let merchant = self.merchants.get(&identity);
-        let site = self
-            .grain_markets
-            .sites
-            .get(&source)
-            .or_else(|| self.dealer_sites.get(&source));
-        let position = match (kind, merchant, site) {
-            (ActorKind::Household, _, _) => match (
-                config.household_production,
-                employment::InitialSettlement::new(config).worker(source),
-            ) {
-                (enterprise::HouseholdProduction::Available { .. }, None)
-                    if !self.grain_markets.villages.is_empty() =>
-                {
-                    let village = (u64::from(position.x) * u64::from(config.map_size)
-                        + u64::from(position.y))
-                        % self.grain_markets.villages.len() as u64;
-                    self.source_actor(self.grain_markets.villages[village as usize])
-                        .position
-                }
-                (enterprise::HouseholdProduction::Available { .. }, None) => {
-                    self.resources
-                        .place(Good::Grain, identity, config, position)
-                }
-                _ => match self.initial_employment.employer(source) {
-                    Some(employer) => {
-                        let workplace = self.source_actor(employer).position;
-                        Position {
-                            x: (workplace.x + position.x % 16).min(config.map_size - 1),
-                            y: (workplace.y + position.y % 16).min(config.map_size - 1),
-                        }
-                    }
-                    None => position,
-                },
-            },
-            (_, _, Some(&site)) => self.source_actor(site).position,
-            (_, Some(store), _)
-                if config.version.supports(ScenarioFeature::GrainDealers)
-                    && config.economy == Economy::Industrial
-                    && store.good == Good::Grain =>
-            {
-                self.resources
-                    .place(Good::Grain, identity, config, position)
-            }
-            (_, Some(_), _) => position,
-            (ActorKind::Firm(good), None, None) => {
-                self.resources.place(good, identity, config, position)
-            }
-        };
-        let firm = index.checked_sub(config.population_size() as usize);
-        SourceActor {
-            identity,
-            position,
-            kind,
-            owner: SourceIndex(index % config.population_size() as usize),
-            capacity: firm.map_or(1, |firm| {
-                let business = supply::Business::generated(config, &self.merchants, firm);
-                self.production.capacity(config, business)
-            }),
-            establishments: firm.map_or(Establishments::NONE, |firm| {
-                Establishments::opened(config.establishments(firm))
-            }),
         }
     }
-}
 
-pub(super) fn source_of(cohorts: Option<&cohorts::CohortLayout>, row: Row) -> SourceIndex {
-    cohorts.map_or(SourceIndex(row.0), |layout| layout.source(row))
-}
+    fn home(&self, source: SourceIndex) -> Position {
+        let config = &self.config;
+        let identity = Identity(source.0 as u64 + 1);
+        let position = firms::opening_position(config, identity);
+        let farmer = config.household_production != enterprise::HouseholdProduction::Unavailable
+            && employment::InitialSettlement::new(config)
+                .worker(source)
+                .is_none();
+        match farmer {
+            true => self
+                .firms
+                .village(u64::from(position.x) * u64::from(config.map_size) + u64::from(position.y))
+                .map_or_else(
+                    || {
+                        self.resources
+                            .place(crate::Good::Grain, identity, config, position)
+                    },
+                    |village| self.firms.position(config, &self.resources, village),
+                ),
+            false => self
+                .initial_employment
+                .employer(source)
+                .map_or(position, |employer| {
+                    let workplace = self.source_actor(employer).position;
+                    Position {
+                        x: (workplace.x + position.x % 16).min(config.map_size - 1),
+                        y: (workplace.y + position.y % 16).min(config.map_size - 1),
+                    }
+                }),
+        }
+    }
 
-pub(super) fn row_of(cohorts: Option<&cohorts::CohortLayout>, source: SourceIndex) -> Option<Row> {
-    cohorts.map_or(Some(Row(source.0)), |layout| layout.row(source))
+    pub fn firm_actors(&self) -> impl Iterator<Item = SourceActor> + '_ {
+        let people = self.config.population_size() as usize;
+        self.firms
+            .groups()
+            .iter()
+            .map(move |group| self.source_actor(SourceIndex(people + group.first)))
+    }
+
+    pub(super) fn firm_sites(&self) -> Vec<railway::FirmSite> {
+        (0..self.firms.len())
+            .map(|firm| {
+                let holder = self.firms.holder(firm).expect("registered firm");
+                let first = self.firms.groups()[holder].first;
+                railway::FirmSite {
+                    identity: generated_firm_identity(&self.config, firm),
+                    operator: generated_firm_identity(&self.config, first),
+                    good: self.firms.firm(firm).good,
+                    position: self.firms.position(&self.config, &self.resources, firm),
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn source_of(
+        &self,
+        cohorts: Option<&cohorts::CohortLayout>,
+        row: Row,
+    ) -> SourceIndex {
+        match row.0.checked_sub(self.population_rows(cohorts)) {
+            Some(group) => SourceIndex(
+                self.config.population_size() as usize + self.firms.groups()[group].first,
+            ),
+            None => cohorts.map_or(SourceIndex(row.0), |layout| layout.source(row)),
+        }
+    }
+
+    pub(super) fn row_of(
+        &self,
+        cohorts: Option<&cohorts::CohortLayout>,
+        source: SourceIndex,
+    ) -> Option<Row> {
+        match source.0.checked_sub(self.config.population_size() as usize) {
+            Some(firm) => self
+                .firms
+                .holder(firm)
+                .map(|group| Row(self.population_rows(cohorts) + group)),
+            None => cohorts.map_or(Some(Row(source.0)), |layout| layout.row(source)),
+        }
+    }
 }
 
 pub(super) struct RailNetwork {

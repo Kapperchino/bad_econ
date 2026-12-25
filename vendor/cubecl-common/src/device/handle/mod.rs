@@ -13,7 +13,7 @@ mod channel;
 mod placement;
 
 #[cfg(feature = "std")]
-pub use placement::ProcessCpus;
+pub use placement::{ProcessCpus, hurry_current_thread};
 
 #[cfg(feature = "std")]
 mod exit;

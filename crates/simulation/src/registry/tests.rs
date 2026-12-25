@@ -528,8 +528,8 @@ fn gpu_parent_estates_preserve_inheritance_without_full_state_readback() -> Resu
     let scenario = Scenario::new(config)?;
     let mut initial = estate_fixture(&scenario, 1700, &[0, 1, 31, 40, 41])?;
     assert!(
-        bad_econ_domain::landlords::RentalRegistry::new(&scenario, &initial)
-            .accounts
+        bad_econ_domain::landlords::RentalRegistry::new(&scenario, &initial.actors)
+            .landlords()
             .len()
             > 1
     );
@@ -1060,8 +1060,8 @@ fn firms_joining_and_leaving_a_group_match_rebuilds_on_gpu() -> Result<()> {
     let scenario = Scenario::for_people(
         20_000,
         Detail {
-            people: GroupTarget::at_least_one(400),
             firms: GroupTarget::at_least_one(66),
+            ..Detail::from(GroupTarget::at_least_one(400))
         },
         Economy::Industrial,
         42,
@@ -1133,6 +1133,65 @@ fn firms_joining_and_leaving_a_group_match_rebuilds_on_gpu() -> Result<()> {
         advance_together(&mut gpu, &mut reference, &format!("day {day}"))?;
     }
     gpu.checkpoint()?.restore()?;
+    Ok(())
+}
+
+#[test]
+fn every_person_in_a_moving_group_pays_a_fare_on_gpu() -> Result<()> {
+    let scenario = Scenario::for_people(
+        20_000,
+        Detail {
+            firms: GroupTarget::at_least_one(66),
+            ..Detail::from(GroupTarget::at_least_one(400))
+        },
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let initial = scenario.initial()?;
+    let firm = scenario.population_rows();
+    let fare = |row: usize| u64::from(MOVING_FARE) * initial.get(Field::LivingMembers, row);
+    let movers = (0..firm)
+        .filter(|&row| initial.get(Field::LivingMembers, row) > 1)
+        .filter(|&row| initial.get(Field::Cash, row) >= fare(row))
+        .take(2)
+        .collect::<Vec<_>>();
+    let &[apart, beside] = movers.as_slice() else {
+        anyhow::bail!("not enough movers");
+    };
+    let founder = (0..firm)
+        .filter(|row| !movers.contains(row))
+        .filter(|&row| initial.actors.at(row).capacity == 1)
+        .find(|&row| initial.get(Field::Cash, row) > 1)
+        .context("founder")?;
+    for founding in [
+        RequestWord::NONE,
+        RequestWord::targeting(RequestKind::Join, firm),
+    ] {
+        let mut gpu = Simulation::from_state(scenario.clone(), initial.clone(), device(64)?)?;
+        let mut expected = gpu.download()?;
+        let mut requests = vec![RequestWord::NONE; expected.actors.len()];
+        requests[apart] = RequestWord::targeting(RequestKind::Move, firm + 5);
+        requests[beside] = RequestWord::targeting(RequestKind::Move, firm);
+        requests[founder] = founding;
+        Filed::requests(&gpu, &requests)?.commit(&mut gpu)?;
+        observed(&mut gpu)?;
+        bad_econ_enterprise::transitions(&mut expected, &scenario, &requests)?;
+        let settled = gpu.download()?;
+        assert_eq!(settled, expected, "{founding:?}");
+        for mover in [apart, beside] {
+            assert_eq!(
+                settled.get(Field::Cash, mover) + fare(mover),
+                initial.get(Field::Cash, mover),
+                "{founding:?}"
+            );
+        }
+        assert_eq!(
+            settled.get(Field::Cash, firm + 5),
+            initial.get(Field::Cash, firm + 5) + fare(apart),
+            "{founding:?}"
+        );
+    }
     Ok(())
 }
 

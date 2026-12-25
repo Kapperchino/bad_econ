@@ -29,7 +29,7 @@ fn toll(mill: &ActorView) -> u32 {
     let output = u64::cast_from(max(mill.output_ticks().extract(LOW_WORD), 1));
     let scaled = wages * u64::cast_from(TOLL_PER_MILLE_OF_WAGES);
     let divisor = output * u64::cast_from(POLICY_SCALE);
-    let toll = scaled.div_ceil(divisor);
+    let toll = quotient_up(scaled, divisor);
     u32::cast_from(max(min(toll, u64::cast_from(PRICE_LIMIT)), 1))
 }
 
@@ -150,9 +150,10 @@ fn serve_grist(
         let requested = max(requested.first(key), order.flour);
         let stock =
             minimum(flour_in_stock(&actors, order.mill), ticks(requested, 0)).extract(LOW_WORD);
-        let flour = u32::cast_from(
-            u64::cast_from(order.flour) * u64::cast_from(stock) / u64::cast_from(requested),
-        );
+        let flour = u32::cast_from(quotient(
+            u64::cast_from(order.flour) * u64::cast_from(stock),
+            u64::cast_from(requested),
+        ));
         let grain = grain_for(flour);
         let fee = flour * order.toll;
         let grain_at = each_good(good_word(Good::Grain));

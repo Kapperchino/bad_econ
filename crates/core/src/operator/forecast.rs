@@ -1,7 +1,6 @@
 use bad_econ_compute::system::Rows;
 
-const SPARE_ROWS: usize = 64;
-const SPARE_SHARE: usize = 16;
+const SPARE_ROWS: usize = 256;
 const GUESSED_ROWS: usize = 1 << 13;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +33,13 @@ impl Listed {
         Rows::expecting(self.expected.min(self.room), self.room)
     }
 
+    pub fn in_runs_of(self, length: usize) -> Self {
+        Self {
+            expected: self.expected.div_ceil(length),
+            room: self.room.div_ceil(length),
+        }
+    }
+
     pub fn holds(self, count: usize) -> bool {
         count <= self.room
     }
@@ -43,7 +49,7 @@ impl Listed {
             expected: last,
             room: match (listing.emptiness, most) {
                 (Emptiness::Usual, 0) => 0,
-                _ => (2 * most + SPARE_ROWS + listing.capacity / SPARE_SHARE).min(listing.capacity),
+                _ => (most + most / 2 + SPARE_ROWS).min(listing.capacity),
             },
         }
     }
@@ -61,9 +67,8 @@ impl Forecast {
             .iter()
             .map(|listing| listing.capacity)
             .sum::<usize>();
-        let expected = recent.last().map(|last| last.iter().sum::<usize>());
-        match (recent.last(), expected.unwrap_or(capacity)) {
-            (Some(last), ..=GUESSED_ROWS) => Self::Expected(
+        match (recent.last(), capacity) {
+            (Some(last), _) => Self::Expected(
                 listings
                     .iter()
                     .enumerate()
@@ -96,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn rooms_hold_twice_the_most_rows_seen_and_never_exceed_the_capacity() {
+    fn rooms_hold_half_again_the_most_rows_seen_and_never_exceed_the_capacity() {
         let listings = [
             listing(100_000, Emptiness::Rare),
             listing(300, Emptiness::Rare),
@@ -107,7 +112,7 @@ mod tests {
             Forecast::Expected(vec![
                 Listed {
                     expected: 3_000,
-                    room: 14_314,
+                    room: 6_256,
                 },
                 Listed {
                     expected: 100,
@@ -124,7 +129,19 @@ mod tests {
             panic!("a forecast");
         };
         let rooms = listed.iter().map(|listed| listed.room);
-        assert_eq!(rooms.collect::<Vec<_>>(), [164, 0]);
+        assert_eq!(rooms.collect::<Vec<_>>(), [256, 0]);
+    }
+
+    #[test]
+    fn large_lists_are_guessed_once_they_have_been_seen() {
+        let listings = [listing(1_005_054, Emptiness::Rare)];
+        assert_eq!(
+            Forecast::of(&[vec![73_085], vec![70_754]], &listings),
+            Forecast::Expected(vec![Listed {
+                expected: 70_754,
+                room: 109_883,
+            }])
+        );
     }
 
     #[test]

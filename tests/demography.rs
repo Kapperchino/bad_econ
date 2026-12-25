@@ -173,7 +173,11 @@ fn households_formed_later_work_shop_and_survive_on_gpu() -> Result<()> {
     let settled = run_days(&mut simulation, 45)?;
     let people = total(&formed, Field::LivingMembers);
     assert!(people > 0);
-    assert!(total(&settled, Field::LivingMembers) * 10 >= people * 9);
+    let deaths = demography::DeathCause::ALL
+        .into_iter()
+        .map(|cause| total(&settled, cause.field()))
+        .sum::<u64>();
+    assert!(deaths * 10 <= people, "{deaths} of {people} died");
     assert!(total(&settled, Field::Job) > 0);
     assert!(total(&settled, Field::Bread) >= people);
     Ok(())

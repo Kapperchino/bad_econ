@@ -12,9 +12,12 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     configuration::EconomyConfig,
+    policy::POLICY_SCALE,
     tables::{Actor, ActorRow, ActorView, Actors, Ages, Deaths, FemaleAges, Profiles},
 };
 use cubecl::prelude::*;
+
+const CAUSES: usize = 4;
 
 #[cube]
 fn events(count: u32, probability: u64, seed: u32, stream: u32) -> u32 {
@@ -22,18 +25,38 @@ fn events(count: u32, probability: u64, seed: u32, stream: u32) -> u32 {
     let scale = comptime!(PROBABILITY_SCALE);
     let threshold = (u64::cast_from(draw) * (scale >> 16)) >> 16;
     let expected = u64::cast_from(count) * min(probability, scale);
-    (expected / scale) as u32 + u32::cast_from(threshold < expected % scale)
+    let mut certain = 0u64;
+    if expected >= scale {
+        certain = quotient(expected, scale);
+    }
+    u32::cast_from(certain) + u32::cast_from(threshold < expected - certain * scale)
 }
 
 #[cube]
 fn share(amount: u32, subgroup: u32, population: u32, seed: u32, stream: u32) -> u32 {
-    let proportion = u64::cast_from(subgroup) * comptime!(PROBABILITY_SCALE)
-        / u64::cast_from(max(population, 1));
-    clamp(
-        events(amount, proportion, seed, stream),
-        amount - min(amount, population - subgroup),
-        min(amount, subgroup),
-    )
+    let fewest = amount - min(amount, population - subgroup);
+    let most = min(amount, subgroup);
+    let mut shared = fewest;
+    if fewest < most {
+        let proportion = quotient(
+            u64::cast_from(subgroup) * comptime!(PROBABILITY_SCALE),
+            u64::cast_from(max(population, 1)),
+        );
+        shared = clamp(events(amount, proportion, seed, stream), fewest, most);
+    }
+    shared
+}
+
+#[cube]
+fn dithered(people: u32, days: u32, dither: u64, span: u32) -> u32 {
+    let span = u64::cast_from(span);
+    let days = u64::cast_from(people) * u64::cast_from(days);
+    u32::cast_from(quotient(days + remainder(dither, span), span))
+}
+
+#[cube]
+fn spread(hazard: u64, count: u32) -> u64 {
+    quotient(hazard, u64::cast_from(max(count, 1)))
 }
 
 #[derive(CubeType)]
@@ -55,17 +78,13 @@ impl CohortWorkforce {
         );
         let children = household.children().extract(LOW_WORD);
         let young = household.young_adults().extract(LOW_WORD);
-        let child_span = comptime!((ADOLESCENCE_DAYS - DAYS_PER_YEAR) as u64);
-        let adult_span = u64::cast_from(max(middle - adolescence, 1));
+        let child_span = comptime!(ADOLESCENCE_DAYS - DAYS_PER_YEAR);
+        let adult_span = max(middle - adolescence, 1);
         let dither = u64::cast_from(household.id().row()) * comptime!(WORKFORCE_DITHER);
-        let excluded =
-            (u64::cast_from(young) * u64::cast_from(late) + dither % adult_span) / adult_span;
+        let excluded = dithered(young, late, dither, adult_span);
         CohortWorkforce {
-            children: u32::cast_from(
-                (u64::cast_from(children) * u64::cast_from(early) + dither % child_span)
-                    / child_span,
-            ),
-            young: young - u32::cast_from(excluded),
+            children: dithered(children, early, dither, child_span),
+            young: young - excluded,
             older: household.older_adults().extract(LOW_WORD),
         }
     }
@@ -127,20 +146,24 @@ pub(super) fn advance(
         let adults =
             household.young_adults().extract(LOW_WORD) + household.older_adults().extract(LOW_WORD);
         let workforce = CohortWorkforce::of(&household.view(), &policy.parameters);
-        let care = u64::cast_from(medical_care(&household.view()));
+        let care = medical_care(&household.view());
         let fatigue = household.fatigue().extract(LOW_WORD);
         let mut workplace = 0u64;
         if employer > 0 && paid > 0 {
             let shift = household.hours().extract(LOW_WORD) / paid;
             let firm = actors.at(Ref::<Actor>::new(employer - 1));
-            workplace = native(policy.workplace_risk(profiles, &firm, shift, fatigue))
-                * u64::cast_from(paid)
-                / u64::cast_from(max(workforce.total(), 1));
+            workplace = spread(
+                native(policy.workplace_risk(profiles, &firm, shift, fatigue))
+                    * u64::cast_from(paid),
+                workforce.total(),
+            );
         }
         let officers = household.medical_officers().extract(LOW_WORD);
         let practice = household.medical_minutes().extract(LOW_WORD) / max(officers, 1);
-        workplace += native(policy.medical_risk(practice, fatigue)) * u64::cast_from(officers)
-            / u64::cast_from(max(workforce.total(), 1));
+        workplace += spread(
+            native(policy.medical_risk(practice, fatigue)) * u64::cast_from(officers),
+            workforce.total(),
+        );
         let home = household.home_minutes().extract(LOW_WORD) / max(adults, 1);
         let cartage = household.cartage_minutes().extract(LOW_WORD) / max(adults, 1);
         let domestic = native(policy.cartage_risk(cartage, fatigue))
@@ -164,21 +187,24 @@ pub(super) fn advance(
         let older_adults = code_word::<AgeBand>(AgeBand::OlderAdult);
         let elders = code_word::<AgeBand>(AgeBand::Elder);
         let mut marked = household.marked_workers().extract(LOW_WORD);
+        let mut dead = Array::<u32>::new(CAUSES);
+        let mut violent = 0u32;
+        for cause in 0..CAUSES {
+            dead[cause] = 0u32;
+        }
         for band in 0..AGE_BANDS {
             let ages = At::<Ages>::new(band);
             let count = household.ages(ages).extract(LOW_WORD);
             let mut remaining = count;
             let mut cumulative = 0u64;
             let mut allocated = 0u32;
-            for cause in 0..4u32 {
+            for cause in 0..CAUSES as u32 {
                 let probability = match cause {
                     0 => {
-                        native(rate(policy.background(band))) * care
-                            / comptime!(bad_econ_world::policy::POLICY_SCALE as u64)
+                        native(ratio_fixed(rate(policy.background(band)), care, POLICY_SCALE).value)
                     }
                     1 => {
-                        workplace * u64::cast_from(workforce.in_band(band))
-                            / u64::cast_from(max(count, 1))
+                        spread(workplace * u64::cast_from(workforce.in_band(band)), count)
                             + select(band == young_adults || band == older_adults, domestic, 0u64)
                     }
                     2 => native(famine_risk(
@@ -196,16 +222,13 @@ pub(super) fn advance(
                 let total = events(count, cumulative, seed, band);
                 let died = total - allocated;
                 allocated = total;
-                let deaths = At::<Deaths>::new(cause);
-                let total_deaths = plus(household.deaths(deaths), ticks(died, 0)).value;
-                household.set_deaths(deaths, total_deaths);
+                dead[cause as usize] += died;
                 remaining -= died;
             }
             let killed = min(marked, min(remaining, workforce.in_band(band)));
             marked -= killed;
             remaining -= killed;
-            let violent = plus(household.violent_deaths(), ticks(killed, 0)).value;
-            household.set_violent_deaths(violent);
+            violent += killed;
             let female_ages = At::<FemaleAges>::new(band);
             let female = household.female_ages(female_ages).extract(LOW_WORD);
             let surviving_female = share(remaining, female, count, seed, band + 12);
@@ -219,7 +242,7 @@ pub(super) fn advance(
                 band < elders,
                 events(
                     remaining,
-                    comptime!(PROBABILITY_SCALE) / u64::cast_from(duration),
+                    quotient(comptime!(PROBABILITY_SCALE), u64::cast_from(duration)),
                     seed,
                     band + 5,
                 ),
@@ -233,15 +256,19 @@ pub(super) fn advance(
                 let retained = share(retained_female, recovering, female, seed, 22);
                 let recovered = events(
                     retained,
-                    comptime!(PROBABILITY_SCALE) / u64::cast_from(policy.parameters.spacing),
+                    quotient(
+                        comptime!(PROBABILITY_SCALE),
+                        u64::cast_from(policy.parameters.spacing),
+                    ),
                     seed,
                     23,
                 );
                 let waiting = retained - recovered;
                 let fertile_days = middle - max(minimum, ADULTHOOD);
-                let fertility = native(rate(policy.parameters.births))
-                    * u64::cast_from(fertile_days)
-                    / u64::cast_from(middle - minimum);
+                let fertility = quotient(
+                    native(rate(policy.parameters.births)) * u64::cast_from(fertile_days),
+                    u64::cast_from(middle - minimum),
+                );
                 births = select(
                     supported,
                     events(retained_female - waiting, fertility, seed, 11),
@@ -257,6 +284,13 @@ pub(super) fn advance(
             incoming = select(bypass, aging + occupants, aging);
             survivors += remaining;
         }
+        for cause in 0..CAUSES as u32 {
+            let deaths = At::<Deaths>::new(cause);
+            let total = plus(household.deaths(deaths), ticks(dead[cause as usize], 0)).value;
+            household.set_deaths(deaths, total);
+        }
+        let killed = plus(household.violent_deaths(), ticks(violent, 0)).value;
+        household.set_violent_deaths(killed);
         let infants = household.infants().extract(LOW_WORD) + births;
         household.set_infants(ticks(infants, 0));
         let female_infants = household.female_infants().extract(LOW_WORD)

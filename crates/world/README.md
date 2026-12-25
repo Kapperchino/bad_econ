@@ -13,6 +13,7 @@ The state that every subsystem shares: accounts, prices, towns, the rail network
 | [src/subsystem.rs](src/subsystem.rs) | How a subsystem hangs its work on a phase |
 | [src/host.rs](src/host.rs) | The faults the economy can raise |
 | [src/towns.rs](src/towns.rs) | `TownMap` |
+| [src/crowds.rs](src/crowds.rs) | `gather`: households of one town who act together for a while: with similar cash per person to shop, or drawn by lot to look for work |
 | [src/bargaining.rs](src/bargaining.rs) | `negotiate` |
 | [src/transport/rail/network.rs](src/transport/rail/network.rs) | `Network`: tracks, stations, companies |
 | [src/registry/request.rs](src/registry/request.rs) | `Request`, what a row asks for at the end of a day |

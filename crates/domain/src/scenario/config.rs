@@ -60,6 +60,8 @@ scenario_config! {
     pub firms: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firm_groups: Option<GroupTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_groups: Option<GroupTarget>,
     pub map_size: u32,
     #[serde(default)]
     pub resources: ResourceMap,
@@ -203,25 +205,50 @@ impl ScenarioConfig {
         self.people.unwrap_or(self.households)
     }
 
-    pub fn firm_rows(&self) -> u32 {
+    pub(crate) fn firm_target(&self) -> u32 {
         self.firm_groups
             .map_or(self.firms, |groups| groups.get().min(self.firms))
     }
 
-    pub fn establishments(&self, firm: usize) -> u32 {
-        let rows = self.firm_rows();
-        self.firms / rows + u32::from(firm < (self.firms % rows) as usize)
+    pub(crate) fn model_firms(&self) -> u32 {
+        match self.version.supports(ScenarioFeature::FirmAttributes) {
+            true => self
+                .firm_target()
+                .saturating_mul(2)
+                .max(Self::FULLY_LISTED_FIRMS)
+                .min(self.firms),
+            false => self.firm_target(),
+        }
+    }
+
+    pub(crate) fn most_model_firms_together(&self) -> u32 {
+        let usual = self.firms.div_ceil(self.firm_target());
+        let most = usual
+            .saturating_mul(Self::MOST_CROWDED)
+            .min((Self::MOST_WORKERS / self.capacity).max(usual));
+        (most / self.firms.div_ceil(self.model_firms())).max(1)
+    }
+
+    pub fn orders(&self) -> GroupTarget {
+        self.order_groups.unwrap_or(GroupTarget::USUAL_ORDERS)
+    }
+
+    pub(crate) fn establishments(&self, model_firm: usize) -> u32 {
+        let models = self.model_firms();
+        self.firms / models + u32::from(model_firm < (self.firms % models) as usize)
     }
 
     pub(crate) fn firm_capacity(&self) -> u32 {
         self.capacity
-            .min(Self::MOST_WORKERS / self.firms.div_ceil(self.firm_rows()))
+            .min(Self::MOST_WORKERS / self.firms.div_ceil(self.firm_target()))
     }
 
     pub const MOST_PEOPLE: u32 = 4_000_000_000;
     pub const PEOPLE_PER_FIRM: u32 = 100;
     const MOST_FIRMS: u32 = Self::MOST_PEOPLE / Self::PEOPLE_PER_FIRM;
-    const MOST_FIRM_ROWS: u32 = 20_000;
+    const MOST_UNGROUPED_FIRMS: u32 = 20_000;
+    const FULLY_LISTED_FIRMS: u32 = 200_000;
+    const MOST_CROWDED: u32 = 4;
     pub(super) const MOST_FIRMS_PER_ROW: u32 = 20_000;
     pub const MOST_WORKERS: u32 = u32::MAX / 1440;
     pub(super) const HOUSEHOLDS: std::ops::RangeInclusive<u32> = 1..=1_000_000;
@@ -291,8 +318,8 @@ impl ScenarioConfig {
                 None => ScenarioConfig::HOUSEHOLDS.contains(&config.households),
             },
             (3..=Self::MOST_FIRMS).contains(&config.firms),
-            (3..=Self::MOST_FIRM_ROWS).contains(&config.firm_rows()),
-            config.firms.div_ceil(config.firm_rows()) <= Self::MOST_FIRMS_PER_ROW,
+            config.firm_target() >= 3,
+            config.firms.div_ceil(config.firm_target()) <= Self::MOST_FIRMS_PER_ROW,
             (1..=100_000).contains(&config.map_size),
             (1..=config.map_size).contains(&config.search_radius),
             config.commute_speed > 0,
@@ -331,7 +358,7 @@ impl ScenarioConfig {
             .contains(&households)
             .then_some(())
             .context("scenario parameter outside DeterministicV1 bounds")?;
-        let firms = (households / Self::PEOPLE_PER_FIRM).clamp(3, Self::MOST_FIRM_ROWS);
+        let firms = (households / Self::PEOPLE_PER_FIRM).clamp(3, Self::MOST_UNGROUPED_FIRMS);
         let map_size = match households {
             0..=10_000 => 1000,
             10_001..=100_000 => 3000,
@@ -346,6 +373,7 @@ impl ScenarioConfig {
             households,
             firms,
             firm_groups: None,
+            order_groups: None,
             map_size,
             resources: ResourceMap::Generated,
             search_radius: 1000,
@@ -452,6 +480,9 @@ impl TryFrom<ScenarioDocument> for ScenarioConfig {
         if version < Some(ScenarioFeature::AttributeGroups.introduced().into()) {
             count_groups(&mut value)?;
         }
+        if version < Some(ScenarioFeature::LightTrack.introduced().into()) {
+            refine_track_upkeep(&mut value);
+        }
         let current = CurrentScenario::deserialize(value)?;
         match (current.people, current.households) {
             (Some(_), 1..) => Err(anyhow!("choose one population count: people or households"))?,
@@ -462,6 +493,19 @@ impl TryFrom<ScenarioDocument> for ScenarioConfig {
         }
         Ok(current)
     }
+}
+
+fn refine_track_upkeep(value: &mut serde_json::Value) {
+    value
+        .pointer_mut("/railway/maintenance")
+        .and_then(serde_json::Value::as_object_mut)
+        .into_iter()
+        .flat_map(|upkeep| upkeep.values_mut())
+        .for_each(|rate| {
+            if let Some(old) = rate.as_u64() {
+                *rate = (old * 10).into();
+            }
+        });
 }
 
 fn forget(value: Option<&mut serde_json::Value>, fields: &[&str]) {

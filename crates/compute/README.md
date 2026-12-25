@@ -14,6 +14,7 @@ The GPU layer: it opens the device, launches kernels, hands out buffers and prov
 | [src/gpu/ledger.rs](src/gpu/ledger.rs) | `Ledger`: what the CPU did, and within which phase, market and round. `Device::within` adds a label |
 | [src/gpu/tracing.rs](src/gpu/tracing.rs) | `Trace`: the ledger next to what the GPU ran, on one clock |
 | [src/system](src/system/mod.rs) | Kernels as systems, launches, thread groups |
+| [src/threads.rs](src/threads.rs) | `hurry` and `hurried`: threads a day waits on run ahead of background programs |
 | [src/parallel](src/parallel/mod.rs) | Prefix sums, sorts, sums by key, searches |
 | [src/storage](src/storage/mod.rs) | `Ticks`, bounds-checked words, fault words, row layouts |
 
@@ -58,7 +59,6 @@ Start with `Device` and `dispatch` in [src/system/dispatch.rs](src/system/dispat
 | --- | --- |
 | `scan` | Inclusive prefix sum. `ScanHierarchy` gives the room it needs |
 | `KeyGroups` | Stable sort by key. Items without a key are left out |
-| `ScatterGroups` | Sums by key |
 | `TickRows` | Column totals over rows of 64-bit amounts |
 | `ColumnCopy`, `patch_words` | Moving columns and writing single words |
 | `partition_point` | Binary search inside a kernel |
@@ -78,9 +78,9 @@ Start with `Device` and `dispatch` in [src/system/dispatch.rs](src/system/dispat
 
 `PackedBuffer` keeps a lossless copy of a buffer in less space. Core uses it to hold the last audited day.
 
-- Words are packed in blocks of 128. A block stores a mask of its non-zero words and then those words at the width of the largest.
+- Words are packed in blocks of 128. A block stores a mask of its non-zero words, the width of the largest, and then those words at that width.
 - A block of zeros takes no space beyond its index entry.
-- `Measured` finds the packed size first, so the copy is allocated once. The old copy's buffer is reused when it still fits.
+- `Packing` packs into the old copy's buffer and counts the room it needed. When that does not fit, `settled` packs once more into a buffer of the right size.
 
 ## Environment variables
 

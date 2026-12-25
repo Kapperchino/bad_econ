@@ -13,7 +13,7 @@ All paths are under `src/`.
 | `recipes.rs`, `industry.rs`, `food.rs`, `handicrafts.rs` | What a crew makes in a shift, better production methods, farm yields, mills. |
 | `shifts.rs`, `calendar.rs` | Shift lengths, opening hours, seasons and weather. |
 | `legislation.rs` | `Statute` and `Legislation`. |
-| `groups.rs`, `cohorts.rs` | How people are put into groups when a world is made. |
+| `groups.rs`, `cohorts.rs`, `firms.rs` | How people and firms are put into groups when a world is made. |
 | `employment.rs`, `occupations.rs`, `population.rs`, `resources.rs`, `supply.rs` | Who opens with which job, land and home, and where natural goods are found. |
 | `enterprise.rs`, `company.rs`, `property.rs`, `landlords.rs`, `rent.rs`, `railway.rs` | Settings and records of firms, companies, buildings, landlords and railways. |
 | `labor.rs`, `bargaining.rs`, `payroll.rs`, `finance.rs`, `research.rs`, `demography.rs` | Settings for the optional parts of a scenario. |
@@ -27,12 +27,12 @@ All paths are under `src/`.
 
 - A file gives `people` or `households`, not both. `groups` needs `people`, and defaults to one group for every ten.
 - Unknown fields are errors. Settings are checked while the file is read.
-- `version` is 10. Versions 1 to 9 are read and converted.
+- `version` is 11. Versions 1 to 10 are read and converted.
 - `economy` is `Agrarian` or `Industrial`. Generated agrarian firms make only grain, flour and bread.
 - `experiment` is `Baseline`, `Shortage` (`buffer_days` is 0), `Transport` (slow shipments) or `Concentrated` (everybody in the middle of the map).
 - Farms, mines and forests need their natural good underfoot, or they produce nothing. A generated map has four patches of each. `resources` can place them by hand.
-- Generated scenarios have a firm for every hundred people, and at least 66 when industrial. Without groups there are at most 20,000.
-- `firm_groups` puts several firms in one row. It needs `people` and an industrial economy, and cannot be used with `population`, `property` or `finance`. There can be 20,000 rows with up to 20,000 firms each.
+- Generated scenarios have a firm for every hundred people, and at least 66 when industrial. A generated agrarian economy, which cannot group its firms, has at most 20,000.
+- `firm_groups` puts several firms in one row. It needs `people` and an industrial economy, and cannot be used with `population`, `property` or `finance`. There can be as many rows as firms, so a row can be a single firm, and there may be 20,000 firms for each row asked for.
 - Generated industrial populations open with the occupations of the 1851 census. One household in thirty farms, unless `landless_share` says otherwise. The others open with an employer as far as there are jobs.
 
 Other crates describe the rules behind the optional sections: [labor](../labor/README.md) for `labor`, [finance](../finance/README.md) for `finance`, [research](../research/README.md) for `research`, [world](../world/README.md) for `railway`, and [agents](../agents/README.md) for `property`, `rent` and `household_production`.
@@ -119,16 +119,34 @@ To add a statute, add a variant to `Statute` with its scale, chapter, title and 
 
 ## Group attributes
 
-When a world is made, people are put into groups by an ordered list, `Attribute`: `Status` (farmer or worker), `District`, `Employer`, `Wealth`, `Town`, `FineWealth`, `Home`, `Age`, `Sex`.
+People are grouped by `Kinship` in `groups.rs`, a list of [attributes](../words/README.md):
 
-- People who differ in one of the first three never open in the same group, even if that makes more groups than asked for.
-- After that, groups are divided by as many attributes as the number of groups allows. Then the largest groups are divided by one more.
+| | Attributes |
+| --- | --- |
+| Strict | `Status`, `Region`, `District`, `Employer`, `Union` |
+| Loose | `Landlord`, `Wealth` |
+| Fine | `Town`, `FineWealth`, `Home`, `Age`, `Sex` |
+
+- People who differ in a strict one are never in the same group, even if that makes more groups than asked for.
+- When a world is made, groups are divided by as many attributes as the number of groups allows. Then the largest groups are divided by one more.
 - People the scenario names, such as owners and borrowers, get a group of their own.
-- To add an attribute, add a variant where it belongs in the order and give its value in `cohorts.rs`.
+- To add an attribute, add a line where it belongs. The compiler asks for its opening value in `cohorts.rs` and for its value during play in `crates/enterprise/src/regrouping.rs`.
+- `groups`, `firm_groups` and `order_groups` in a scenario are a number or `"each"`, for no groups. They do not depend on each other.
 - When some members leave a group, `SHARED_FIELDS` are split in proportion, `AVERAGED_FIELDS` are averaged with the group they join, and `COMMON_FIELDS` are copied into a new group. [Enterprise](../enterprise/README.md) does the moving.
 
 ## Groups of firms
 
+When a world is made, `firms.rs` first works out every firm as if none were grouped: its trade, whether it is a producer, a store or a distributor, and where it stands. A world with more than 200,000 firms uses 200,000 model firms that each stand for several, or two for each row if that is more. Then it groups them by `Calling`:
+
+| | Attributes |
+| --- | --- |
+| Strict | `Trade`, `Model` |
+| Fine | `District`, `Station`, `Town`, `Site` |
+
+- A row takes its site, identity and owner from its first firm.
+- A row holds at most four times the average number of firms, so there can be somewhat more rows than asked for.
+- The railway is laid between the firms themselves, not between rows, so a world has the same routes however its firms are grouped.
+- Scenarios of version 10 and older are grouped by number, as they were when they were saved.
 - The firms in a row share a trade, a site and an owner. `Establishments` counts those that are open and those that have closed.
 - `capacity` is the total for the row. `typical_capacity` is that of one firm.
 - Rules about a single firm, such as its opening stock or whether it is large enough to sell direct, look at a typical firm. Amounts are then multiplied by the number of open firms.

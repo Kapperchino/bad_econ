@@ -1,4 +1,5 @@
 pub mod assignment;
+pub mod crew;
 pub mod demand;
 pub mod distribution;
 pub mod earmarks;

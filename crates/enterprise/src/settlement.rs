@@ -2,7 +2,7 @@ use super::{
     assets::{SiteBook, TransferableAssets, forfeit_land},
     residents::Residents,
     shares::{SHARE_UNITS, remaining_shares},
-    succession::HouseholdIndex,
+    succession::Neighbors,
 };
 use anyhow::{Context, Result};
 use bad_econ_domain::{
@@ -79,36 +79,31 @@ fn successor(
     scenario: &Scenario,
     state: &State,
     heirs: &OnceCell<HashMap<Identity, usize>>,
-    households: &OnceCell<HouseholdIndex>,
+    neighbors: &Neighbors<'_>,
     estate: usize,
 ) -> Result<Option<usize>> {
     let heirs = heirs.get_or_init(|| heirs_of(state));
     match heirs.get(&state.actors.at(estate).identity) {
         Some(&heir) => Ok(Some(heir)),
-        None => households
-            .get_or_init(|| {
-                let living = (0..state.actors.len())
-                    .filter(|&candidate| state.get(Field::LivingMembers, candidate) > 0);
-                HouseholdIndex::new(&state.actors, living)
-            })
-            .nearest(
-                scenario.config().property.as_ref(),
-                state.actors.at(estate).position,
-                |_| true,
-            ),
+        None => neighbors.nearest(
+            scenario.config().property.as_ref(),
+            state.actors.position(estate),
+            |candidate| state.get(Field::LivingMembers, candidate) > 0,
+        ),
     }
 }
 
 impl<'a> Settlement<'a> {
     pub fn new(scenario: &'a Scenario, state: &State, requests: &[RequestWord]) -> Result<Self> {
         let heirs = OnceCell::new();
-        let households = OnceCell::new();
-        let successors = requests
-            .iter()
-            .enumerate()
-            .filter(|(_, request)| request.is(RequestKind::Estate))
-            .filter_map(|(estate, _)| {
-                successor(scenario, state, &heirs, &households, estate)
+        let estates = (0..requests.len())
+            .filter(|&actor| requests[actor].is(RequestKind::Estate))
+            .collect::<Vec<_>>();
+        let neighbors = Neighbors::of(&state.actors, estates.len());
+        let successors = estates
+            .into_iter()
+            .filter_map(|estate| {
+                successor(scenario, state, &heirs, &neighbors, estate)
                     .map(|found| found.map(|heir| (estate, heir)))
                     .transpose()
             })

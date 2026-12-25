@@ -1,13 +1,18 @@
 use super::evidence::{
     Decisions, Rotation, Turnout, Turnouts, Verdict, Verdicts, count_orders, decisions,
 };
-use crate::{employment::Seeker, market::hiring, *};
+use crate::{
+    employment::Seeker,
+    market::hiring::{self, Jobseekers},
+    *,
+};
 use anyhow::Result;
 use bad_econ_core::{
     list::{List, Listed, Listing, Packed},
     record, system,
     system::RowId,
     table::{Ref, Unique},
+    world::World as CoreWorld,
 };
 use bad_econ_world::{
     business::shift_minutes,
@@ -17,10 +22,19 @@ use bad_econ_world::{
     world::World,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Recruitment {
+#[derive(Clone, Copy)]
+pub enum Recruitment<'a> {
     Retained,
-    Open,
+    Open(&'a Jobseekers),
+}
+
+impl<'a> Recruitment<'a> {
+    fn stage(self, world: &'a World) -> &'a CoreWorld {
+        match self {
+            Self::Retained => world,
+            Self::Open(seekers) => seekers.stage(),
+        }
+    }
 }
 
 #[record]
@@ -47,18 +61,19 @@ impl List for Applications {
 
 pub fn hire(
     world: &World,
-    recruitment: Recruitment,
+    recruitment: Recruitment<'_>,
     parameters: EconomyParameters,
     trace: Trace,
 ) -> Result<Decisions> {
-    let day = world.play().tune(parameters).tune(Rotation {
+    let stage = recruitment.stage(world);
+    let day = stage.play().tune(parameters).tune(Rotation {
         start: parameters.settlement_rotation,
     });
     match recruitment {
         Recruitment::Retained => {
             day.run(return_to_work);
         }
-        Recruitment::Open => hiring::offer_jobs(world, &day)?,
+        Recruitment::Open(_) => hiring::offer_jobs(world, &day)?,
     }
     match day.list::<Applications>().capacity {
         0 => &day,
@@ -140,15 +155,20 @@ impl Vacancies {
 }
 
 #[cube]
+fn fits(balance: Ticks, price: Ticks, shifts: u32) -> bool {
+    let cost = times(price, shifts);
+    cost.faults.is_empty() && !lt(balance, cost.value)
+}
+
+#[cube]
 fn affordable(balance: Ticks, price: Ticks, limit: u32) -> u32 {
-    let mut low = 0u32;
+    let mut low = select(fits(balance, price, limit), limit, 0);
     let mut high = limit;
     while low < high {
         let middle = low + ceildiv(high - low, 2);
-        let cost = times(price, middle);
-        let fits = cost.faults.is_empty() && !lt(balance, cost.value);
-        low = select(fits, middle, low);
-        high = select(fits, high, middle - 1);
+        let paid = fits(balance, price, middle);
+        low = select(paid, middle, low);
+        high = select(paid, high, middle - 1);
     }
     low
 }

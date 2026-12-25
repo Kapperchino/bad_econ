@@ -57,7 +57,9 @@ impl Carting {
     }
 }
 pub const SEGMENTS_PER_CREW: u32 = 4;
-pub const MAINTENANCE_TRACK_UNITS: u32 = 1000;
+pub const MAINTENANCE_TRACK_UNITS: u32 = 10_000;
+pub const MAX_TRACK_LEVEL: u32 = 10_000;
+const LEVELS_PER_TRAIN: u32 = 5;
 pub const FUEL_UNITS: u32 = 1000;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -127,6 +129,75 @@ pub struct RailSegment {
     pub to: Position,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Track {
+    company: Identity,
+    lower: Position,
+    upper: Position,
+}
+
+impl RailSegment {
+    fn track(&self) -> Track {
+        Track {
+            company: self.company,
+            lower: self.from.min(self.to),
+            upper: self.from.max(self.to),
+        }
+    }
+}
+
+struct PlannedTrack {
+    turn: usize,
+    segment: RailSegment,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirmSite {
+    pub identity: Identity,
+    pub operator: Identity,
+    pub good: Good,
+    pub position: Position,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Neighbour {
+    distance: u32,
+    identity: Identity,
+    position: Position,
+}
+
+impl FirmSite {
+    const NEIGHBOURS: usize = 6;
+
+    fn nearest(&self, firms: &[Self]) -> Vec<Position> {
+        firms
+            .iter()
+            .filter(|firm| firm.position != self.position)
+            .map(|firm| Neighbour {
+                distance: self.position.distance(firm.position),
+                identity: firm.identity,
+                position: firm.position,
+            })
+            .fold(BTreeSet::new(), |mut nearest, neighbour| {
+                match nearest.last() {
+                    Some(farthest)
+                        if nearest.len() == Self::NEIGHBOURS && neighbour > *farthest => {}
+                    _ => {
+                        nearest.insert(neighbour);
+                    }
+                }
+                match nearest.len() > Self::NEIGHBOURS {
+                    true => nearest.pop_last(),
+                    false => None,
+                };
+                nearest
+            })
+            .into_iter()
+            .map(|neighbour| neighbour.position)
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct RailwayConfig {
@@ -154,8 +225,8 @@ impl Default for RailwayConfig {
                 locomotives: 5,
             },
             maintenance: RailUpkeep {
-                steel: 20,
-                locomotives: 2,
+                steel: 200,
+                locomotives: 20,
             },
             fuel: 9,
             companies: Vec::new(),
@@ -167,53 +238,74 @@ impl Default for RailwayConfig {
 }
 
 impl RailwayConfig {
-    pub fn generated(actors: &ActorRows, map_size: u32) -> Self {
-        let mut config = Self {
-            length_unit: (map_size / 10).max(1),
-            units_per_level: crate::Vehicle::goods_train_kilograms(),
-            ..Self::default()
-        };
-        let sites = actors.firm_actors().collect::<Vec<_>>();
-        let firms = sites
+    pub fn generated(firms: &[FirmSite], actors: &ActorRows, map_size: u32) -> Self {
+        let railways = firms
             .iter()
-            .filter(|actor| actor.kind == ActorKind::Firm(Good::Railway))
+            .filter(|firm| firm.good == Good::Railway)
             .collect::<Vec<_>>();
         let station = |position: Position| Position {
             x: (position.x * 8 / map_size * map_size / 8 + map_size / 16).min(map_size - 1),
             y: (position.y * 8 / map_size * map_size / 8 + map_size / 16).min(map_size - 1),
         };
-        config.companies = firms
+        let mut planned = railways
             .iter()
-            .map(|firm| RailwayCompany {
-                firm: firm.identity,
-                freight_rate: GENERATED_FREIGHT_RATE,
-                access_fee: 1,
-                sharing: RailSharing::Shared,
+            .enumerate()
+            .flat_map(|(index, firm)| {
+                let from = station(firm.position);
+                firm.nearest(firms)
+                    .into_iter()
+                    .chain(railways.get(index + 1).map(|next| next.position))
+                    .map(station)
+                    .filter(|&to| to != from)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(turn, to)| PlannedTrack {
+                        turn,
+                        segment: RailSegment {
+                            company: firm.operator,
+                            from,
+                            to,
+                        },
+                    })
             })
+            .collect::<Vec<_>>();
+        planned.sort_by_key(|track| (track.segment.company, track.turn));
+        let mut laid = BTreeSet::new();
+        let segments = planned
+            .into_iter()
+            .map(|track| track.segment)
+            .filter(|segment| laid.insert(segment.track()))
             .collect();
-        for (index, firm) in firms.iter().enumerate() {
-            let origin = station(firm.position);
-            let mut neighbors = sites
+        let usual = Self::default();
+        let mut config = Self {
+            length_unit: (map_size / 10).max(1),
+            units_per_level: crate::Vehicle::goods_train_kilograms() / LEVELS_PER_TRAIN,
+            construction: RailMaterials {
+                coal: usual.construction.coal / LEVELS_PER_TRAIN,
+                steel: usual.construction.steel / LEVELS_PER_TRAIN,
+                locomotives: usual.construction.locomotives / LEVELS_PER_TRAIN,
+            },
+            maintenance: RailUpkeep {
+                steel: usual.maintenance.steel / LEVELS_PER_TRAIN,
+                locomotives: usual.maintenance.locomotives / LEVELS_PER_TRAIN,
+            },
+            companies: railways
                 .iter()
-                .filter(|actor| actor.identity != firm.identity && actor.position != firm.position)
-                .collect::<Vec<_>>();
-            neighbors.sort_by_key(|actor| (firm.position.distance(actor.position), actor.identity));
-            let destinations = neighbors
+                .map(|firm| firm.operator)
+                .collect::<BTreeSet<_>>()
                 .into_iter()
-                .take(6)
-                .map(|actor| actor.position)
-                .chain(firms.get(index + 1).map(|actor| actor.position))
-                .map(station)
-                .filter(|position| *position != origin)
-                .collect::<BTreeSet<_>>();
-            config
-                .segments
-                .extend(destinations.into_iter().map(|to| RailSegment {
-                    company: firm.identity,
-                    from: origin,
-                    to,
-                }));
-        }
+                .map(|firm| RailwayCompany {
+                    firm,
+                    freight_rate: GENERATED_FREIGHT_RATE,
+                    access_fee: 1,
+                    sharing: RailSharing::Shared,
+                })
+                .collect(),
+            segments,
+            ..usual
+        };
+        let sites = actors.firm_actors().collect::<Vec<_>>();
         let stations = config.stations();
         config.connections = sites
             .iter()
@@ -294,7 +386,7 @@ impl RailwayConfig {
                 && from != to
                 && from.on_map(map_size)
                 && to.on_map(map_size)
-                && edges.insert((segment.company, from.min(to), from.max(to)))
+                && edges.insert(segment.track())
         });
         let materials = [
             (config.construction.steel, config.maintenance.steel),
@@ -410,6 +502,7 @@ pub enum RailCapacityField {
     Level,
     Available,
     Demand,
+    Offered,
 }
 }
 
@@ -531,7 +624,7 @@ impl RailGeography {
             };
             let level = value(RailCapacityField::Level);
             let stock = value(RailCapacityField::Available);
-            (level <= 1000
+            (level <= u64::from(MAX_TRACK_LEVEL)
                 && stock <= level * u64::from(scenario.config().railway.units_per_level))
             .then_some(())
             .context("invalid regional railway capacity")?;
@@ -546,6 +639,29 @@ impl RailGeography {
                 .then_some(())
                 .context("regional rail supply disagrees with railway inventory")?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Experiment, Scenario, ScenarioConfig};
+    use serde_json::json;
+
+    #[test]
+    fn track_wears_as_it_did_when_an_older_scenario_was_saved() -> Result<()> {
+        let mut document =
+            serde_json::to_value(Scenario::baseline(3, 42, Experiment::Baseline)?.config())?;
+        document["railway"]["maintenance"] = json!({ "steel": 20, "locomotives": 2 });
+        let current: ScenarioConfig = serde_json::from_value(document.clone())?;
+        assert_eq!(current.railway.maintenance.quantities(), [0, 20, 2]);
+        document["version"] = json!(10);
+        let old: ScenarioConfig = serde_json::from_value(document)?;
+        assert_eq!(
+            old.railway.maintenance,
+            RailwayConfig::default().maintenance
+        );
         Ok(())
     }
 }

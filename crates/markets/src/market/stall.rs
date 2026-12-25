@@ -29,6 +29,7 @@ pub struct Stall {
     purse: PurseRule,
     errand: u32,
     tier: u32,
+    urgent: u32,
     goods: u32,
     first_buyer: u32,
     first_seller: u32,

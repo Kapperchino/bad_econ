@@ -341,7 +341,7 @@ impl<C> Schedule<C> {
                                 gift.column.table,
                                 gift.column.name
                             )),
-                            (Settling::Sum(_), _) => None,
+                            (Settling::Sum(_) | Settling::Most, _) => None,
                         });
                 unread.or(misclaimed)
             })

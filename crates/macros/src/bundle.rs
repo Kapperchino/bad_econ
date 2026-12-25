@@ -8,6 +8,7 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
     let fields = named_fields(&item, "a bundle needs named parts")?;
     let name = &item.ident;
     let expanded = format_ident!("{name}Expand");
+    let (parameters, arguments, bounds) = item.generics.split_for_impl();
     let names = fields.iter().map(|field| &field.ident);
     let parts = fields.iter().map(|field| &field.ty).collect::<Vec<_>>();
     let lists = [
@@ -36,7 +37,7 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
         #[derive(::cubecl::prelude::CubeType)]
         #item
 
-        impl ::bad_econ_compute::system::SystemParam for #name {
+        impl #parameters ::bad_econ_compute::system::SystemParam for #name #arguments #bounds {
             fn scope(
                 scope: &dyn Fn(::bad_econ_compute::system::View) -> ::bad_econ_compute::system::AccessScope,
             ) -> ::bad_econ_compute::system::AccessScope {

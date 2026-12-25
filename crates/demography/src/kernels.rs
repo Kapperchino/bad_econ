@@ -116,8 +116,7 @@ pub(super) fn probability_draw(high: f32, low: f32) -> Ticks {
 
 #[cube]
 pub(super) fn rate(annual_ppm: u32) -> Ticks {
-    let daily = u64::cast_from(annual_ppm) * 1_000_000u64 / comptime!(DAYS_PER_YEAR as u64);
-    ticks(u32::cast_from(daily), u32::cast_from(daily >> 32))
+    divide_fixed(times32(annual_ppm, 1_000_000), DAYS_PER_YEAR)
 }
 
 word_codes! {
@@ -252,9 +251,13 @@ fn prolonged_risk(
     vulnerability: u32,
     #[comptime] reference: u32,
 ) -> Ticks {
-    let base = ratio_fixed(times32(daily_ppm, 1_000_000), severity, reference).value;
-    let duration = ratio_fixed(base, severity, reference).value;
-    ratio_fixed(duration, vulnerability, POLICY_SCALE).value
+    let mut risk = zero();
+    if severity > 0 {
+        let base = ratio_fixed(times32(daily_ppm, 1_000_000), severity, reference).value;
+        let duration = ratio_fixed(base, severity, reference).value;
+        risk = ratio_fixed(duration, vulnerability, POLICY_SCALE).value;
+    }
+    risk
 }
 
 #[cube]
@@ -471,7 +474,10 @@ impl<'a> HouseholdDay<'a> {
             ),
             0,
         ));
-        self.plan_nutrition(profile.living, profile.demand.div_ceil(WIDE_SCALE) as u32);
+        self.plan_nutrition(
+            profile.living,
+            quotient_up(profile.demand, WIDE_SCALE) as u32,
+        );
         let gross = self.row.gross_income();
         self.row.set_opening_gross_income(gross);
     }
@@ -489,16 +495,18 @@ impl<'a> HouseholdDay<'a> {
             + self.row.medical_minutes().extract(LOW_WORD)
             + self.row.cartage_minutes().extract(LOW_WORD)
             + self.row.home_minutes().extract(LOW_WORD);
-        let additional = u64::cast_from(work)
-            * u64::cast_from(self.policy.parameters.work_food)
-            * u64::cast_from(config.household_need)
-            / WORK_DAY;
+        let additional = quotient(
+            u64::cast_from(work)
+                * u64::cast_from(self.policy.parameters.work_food)
+                * u64::cast_from(config.household_need),
+            WORK_DAY,
+        );
         let total = profile.demand
             + additional
             + u64::cast_from(self.row.food_fraction().extract(LOW_WORD));
-        self.plan_nutrition(profile.living, (total / WIDE_SCALE) as u32);
+        self.plan_nutrition(profile.living, quotient(total, WIDE_SCALE) as u32);
         self.row
-            .set_food_fraction(ticks((total % WIDE_SCALE) as u32, 0));
+            .set_food_fraction(ticks(remainder(total, WIDE_SCALE) as u32, 0));
     }
 
     fn plan_nutrition(&mut self, members: u32, minimum: u32) {

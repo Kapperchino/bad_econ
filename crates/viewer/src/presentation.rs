@@ -565,11 +565,7 @@ fn metric_values(menu: Menu, s: &ObservationSnapshot) -> [MetricValue; 4] {
             people("Living population", s.population.living),
             people("Dependents", s.population.dependents),
             people("Births to date", s.population.births),
-            metric(
-                "Housing shortage",
-                "accounts",
-                u128::from(s.homeless_households),
-            ),
+            metric("Without a home", "people", u128::from(s.homeless)),
         ],
         Menu::Finance => [
             metric("Active loans", "loans", u128::from(s.active_loans)),
@@ -616,13 +612,13 @@ fn summary(menu: Menu, s: &ObservationSnapshot) -> String {
             number(s.research.striking)
         ),
         Menu::Population => format!(
-            "Population / dependents    {} / {}\nBirths    {}\nDeaths: background / work / famine / cold    {:?}\nCold exposure    {:.1} person-days\nAccounts short of housing    {}",
+            "Population / dependents    {} / {}\nBirths    {}\nDeaths: background / work / famine / cold    {:?}\nCold exposure    {:.1} person-days\nPeople without a home    {}",
             number(s.population.living),
             number(s.population.dependents),
             number(s.population.births),
             s.population.deaths,
             s.population.cold_exposure as f64 / 1000.0,
-            number(s.homeless_households)
+            number(s.homeless)
         ),
         Menu::Finance => format!(
             "Bank & support cash    {}\nLoan principal / interest    {} / {}\nIncome tax / employee charges    {} / {}\nPayroll reserves    {}\nRent collected / arrears    {} / {}",

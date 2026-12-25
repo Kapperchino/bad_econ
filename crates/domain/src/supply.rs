@@ -3,6 +3,7 @@ use super::{
     StoreNetwork, Technique, calendar,
     employment::InitialSettlement,
     enterprise::{EnterpriseModel, HouseholdProduction, MerchantSite},
+    firms::FirmGroup,
     food,
     occupations::Occupation,
     property, railway,
@@ -198,15 +199,15 @@ pub(super) struct Business<'a> {
 }
 
 impl<'a> Business<'a> {
-    pub fn generated(
+    pub fn of(
         config: &ScenarioConfig,
         merchants: &'a BTreeMap<Identity, MerchantSite>,
-        firm: usize,
+        group: &FirmGroup,
     ) -> Self {
         Self {
-            good: generated_good(config, firm),
-            merchant: merchants.get(&generated_firm_identity(config, firm)),
-            establishments: config.establishments(firm),
+            good: generated_good(config, group.first),
+            merchant: merchants.get(&generated_firm_identity(config, group.first)),
+            establishments: group.firms,
         }
     }
 
@@ -295,11 +296,15 @@ pub(super) struct StartingProduction {
 }
 
 impl StartingProduction {
-    pub fn new(config: &ScenarioConfig, merchants: &BTreeMap<Identity, MerchantSite>) -> Self {
+    pub fn new(
+        config: &ScenarioConfig,
+        merchants: &BTreeMap<Identity, MerchantSite>,
+        firms: &[FirmGroup],
+    ) -> Self {
         let mut firm_counts = PerGood::<u32>::default();
         let mut sizes = BTreeMap::<Identity, u64>::new();
-        for firm in 0..config.firm_rows() as usize {
-            let business = Business::generated(config, merchants, firm);
+        for group in firms {
+            let business = Business::of(config, merchants, group);
             match business.merchant {
                 Some(site) => {
                     sizes.insert(site.firm, business.establishments.into());

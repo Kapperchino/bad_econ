@@ -1,6 +1,7 @@
 use crate::transport::rail::{
     Crossing, CrossingMirror, Junction, JunctionMirror, RailRegion, RailRegionMirror, Segment,
-    SegmentMirror, Station, StationMirror, Stop, StopMirror, TrackMaterial, TrackMaterialMirror,
+    SegmentMirror, Station, StationMirror, StationPair, Stop, StopMirror, TrackMaterial,
+    TrackMaterialMirror,
 };
 use bad_econ_compute::Device;
 use bad_econ_core::world::{Store, TableStore};
@@ -96,7 +97,8 @@ impl NetworkTopology {
                 self.segments(device, config, geography, &ordinals),
                 regions(device, geography, &ordinals),
                 crossings(device, geography),
-                self.junctions(device),
+                self.junctions(device, stations.len()),
+                TableStore::numbered::<StationPair>(device, stations.len() * stations.len()),
                 self.calls(device),
                 stands(device, stations),
                 materials(device, config),
@@ -135,20 +137,22 @@ impl NetworkTopology {
         })
     }
 
-    fn junctions(&self, device: &Device) -> TableStore {
+    fn junctions(&self, device: &Device, stations: usize) -> TableStore {
         let ends = self
             .placements
             .iter()
             .enumerate()
             .flat_map(|(segment, placement)| {
-                [placement.from, placement.to].map(|station| (station, segment as u32))
+                let SegmentPlacement { from, to, .. } = *placement;
+                [(from, to), (to, from)]
+                    .map(|(near, far)| (near * stations as u32 + far, segment as u32))
             })
             .collect::<Vec<_>>();
         TableStore::filled::<Junction, JunctionMirror, _>(
             device,
             ends,
-            |junctions, row, (station, segment)| {
-                junctions.set_station(row, station);
+            |junctions, row, (pair, segment)| {
+                junctions.set_stations(row, pair);
                 junctions.set_segment(row, segment);
             },
         )

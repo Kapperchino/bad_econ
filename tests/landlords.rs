@@ -1,6 +1,6 @@
 use super::fixtures::*;
 use anyhow::{Context, Result};
-use bad_econ_domain::landlords::{RentalChanges, RentalPlan, RentalRegistry};
+use bad_econ_domain::landlords::RentalRegistry;
 use bad_econ_domain::*;
 
 fn unit_upkeep(homes: u32) -> Technique {
@@ -275,14 +275,19 @@ fn paid_maintenance_work_can_span_days_without_storing_construction_on_gpu() -> 
     Ok(())
 }
 
+fn assert_same_rentals(revised: &RentalRegistry, rebuilt: &RentalRegistry) {
+    assert!(revised.landlords().eq(rebuilt.landlords()));
+    assert!(revised.tenancies().eq(rebuilt.tenancies()));
+}
+
 #[test]
-fn rental_growth_preserves_assignments_and_sorted_tenants() -> Result<()> {
+fn revised_rentals_match_rebuilt_ones_as_firms_enter_and_move() -> Result<()> {
     for scenario in [
         Scenario::industrial(128, 42, Experiment::Baseline)?,
         Scenario::baseline(31, 42, Experiment::Concentrated)?,
     ] {
         let mut state = scenario.initial()?;
-        let mut cached = RentalRegistry::new(&scenario, &state);
+        let mut cached = RentalRegistry::new(&scenario, &state.actors);
         for step in 0..4u32 {
             let previous = state.actors.clone();
             let mut changes = (1..8).collect::<Vec<_>>();
@@ -338,96 +343,75 @@ fn rental_growth_preserves_assignments_and_sorted_tenants() -> Result<()> {
                     .advanced(1)
                     .context("rental identity capacity exhausted")?;
             }
-            let selected = cached.updated(
-                &scenario,
-                &previous,
-                &state,
-                RentalChanges::Selected(&changes),
-            );
-            cached = cached.updated(&scenario, &previous, &state, RentalChanges::Compared);
-            assert_eq!(selected.assignments, cached.assignments, "step {step}");
-            assert_eq!(selected.accounts, cached.accounts, "step {step}");
-            let rebuilt = RentalRegistry::new(&scenario, &state);
-            assert_eq!(cached.assignments, rebuilt.assignments, "step {step}");
-            assert_eq!(cached.accounts, rebuilt.accounts, "step {step}");
-            assert!(
-                cached
-                    .accounts
-                    .iter()
-                    .all(|account| account.tenants.is_sorted())
-            );
+            let compared = previous.rental_changes(&state.actors);
+            let rebuilt = RentalRegistry::new(&scenario, &state.actors);
+            for changes in [compared, changes] {
+                let revised = cached
+                    .revised(&scenario, &state.actors, changes)
+                    .context("entries change the rentals")?;
+                assert_same_rentals(&revised, &rebuilt);
+            }
+            cached = rebuilt;
         }
     }
     Ok(())
 }
 
 #[test]
-fn sparse_and_dense_rental_moves_match_rebuilt_assignments() -> Result<()> {
+fn moved_firms_rent_from_the_landlords_a_rebuilt_registry_names() -> Result<()> {
     let scenario = Scenario::industrial(1024, 42, Experiment::Baseline)?;
     let mut initial = scenario.initial()?;
-    let housing = initial
+    let (housing, firms) = initial
         .actors
         .firm_indices()
-        .filter(|&index| initial.actors.kind(index) == ActorKind::Firm(Good::Housing))
-        .collect::<Vec<_>>();
+        .partition::<Vec<_>, _>(|&index| {
+            initial.actors.kind(index) == ActorKind::Firm(Good::Housing)
+        });
     assert!(housing.len() >= 2);
+    let place = |actors: &mut ActorRows, index, position| {
+        let actor = actors.at(index);
+        actors.set(index, Actor { position, ..actor });
+    };
+    let near = Position { x: 0, y: 0 };
+    let far = Position { x: 999, y: 999 };
     for (ordinal, &index) in housing.iter().enumerate() {
-        let mut actor = initial.actors.at(index);
-        actor.position = match ordinal {
-            0 => Position { x: 0, y: 0 },
-            _ => Position { x: 999, y: 999 },
-        };
-        initial.actors.set(index, actor);
-    }
-    for index in 0..scenario.config().households as usize {
-        let mut actor = initial.actors.at(index);
-        actor.position = Position { x: 0, y: 0 };
-        initial.actors.set(index, actor);
-    }
-    let original = RentalRegistry::new(&scenario, &initial);
-    for count in [0usize, 3, 255, 256, 513] {
-        let mut state = initial.clone();
-        for index in 0..count {
-            let mut actor = state.actors.at(index);
-            actor.position = Position { x: 999, y: 999 };
-            state.actors.set(index, actor);
-        }
-        let rebuilt = RentalRegistry::new(&scenario, &state);
-        let changes = (0..count).rev().chain(0..count).collect::<Vec<_>>();
-        let selected = original.updated(
-            &scenario,
-            &initial.actors,
-            &state,
-            RentalChanges::Selected(&changes),
+        place(
+            &mut initial.actors,
+            index,
+            match ordinal {
+                0 => near,
+                _ => far,
+            },
         );
-        let compared =
-            original.updated(&scenario, &initial.actors, &state, RentalChanges::Compared);
-        assert_eq!(selected.assignments, compared.assignments, "moves {count}");
-        assert_eq!(selected.accounts, compared.accounts, "moves {count}");
+    }
+    for &index in &firms {
+        place(&mut initial.actors, index, near);
+    }
+    let original = RentalRegistry::new(&scenario, &initial.actors);
+    for count in [1, 3, firms.len()] {
+        let mut actors = initial.actors.clone();
+        for &index in &firms[..count] {
+            place(&mut actors, index, far);
+        }
+        let changes = || firms[..count].iter().copied();
+        let revised = original
+            .revised(&scenario, &actors, changes().rev().chain(changes()))
+            .context("firms moved")?;
+        assert_same_rentals(&revised, &RentalRegistry::new(&scenario, &actors));
         assert_eq!(
             original
-                .assignments
-                .iter()
-                .zip(&rebuilt.assignments)
+                .tenancies()
+                .zip(revised.tenancies())
                 .filter(|(before, after)| before != after)
                 .count(),
             count
         );
-        let mut cached = original.clone();
-        let plan = cached.plan(&scenario, &state.actors, (0..count).rev().chain(0..count));
-        match (count, &plan) {
-            (0, RentalPlan::Current) | (1.., RentalPlan::Moved(_)) => (),
-            _ => panic!("rental refresh classification changed"),
-        }
-        cached.apply(plan);
-        assert_eq!(cached.assignments, rebuilt.assignments, "moves {count}");
-        assert_eq!(cached.accounts, rebuilt.accounts, "moves {count}");
-        assert!(
-            cached
-                .accounts
-                .iter()
-                .all(|account| account.tenants.is_sorted())
-        );
     }
+    let households = 0..initial.actors.first_firm();
+    assert!(
+        original
+            .revised(&scenario, &initial.actors, households)
+            .is_none()
+    );
     Ok(())
 }

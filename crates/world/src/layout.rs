@@ -15,7 +15,7 @@ tick_layout!(
         public_wages: TickLayout => PUBLIC_WAGES,
         rent_collected: TickLayout => RENT_COLLECTED,
         rent_arrears: TickLayout => RENT_ARREARS,
-        homeless_households: TickLayout => HOMELESS_HOUSEHOLDS,
+        homeless: TickLayout => HOMELESS,
         employed: TickLayout => EMPLOYED,
         shortages: TickLayout => SHORTAGES,
         inventories: [TickLayout; Good::COUNT] => INVENTORIES,

@@ -13,6 +13,7 @@ Everything that changes hands between people and firms: jobs, wages, goods, pric
 | `settlement/` | `labor.rs` signs contracts, `payroll.rs` pays wages, `withholding.rs` works out income tax and payroll charges. |
 | `market/eligibility.rs` | Who may sell what to whom. |
 | `market/demand.rs`, `purses.rs`, `assignment.rs`, `posting.rs` | One round of a market in order: orders, budgets, matching, deals. |
+| `market/crew.rs` | The households behind each shopper. |
 | `market/unmet.rs`, `feedback.rs` | Orders nobody filled, and how sellers hear of them. |
 | `market/pricing.rs`, `distribution.rs`, `rivals.rs` | Prices of producers, prices and staffing of merchants, and the survey of competitors. |
 | `market/positions.rs`, `earmarks.rs`, `producer_bids.rs` | Which goods a merchant stocks, the cash it sets aside for them, and its bids for producers' stock. |
@@ -27,6 +28,8 @@ To follow one market, start with `Assignment::side_by_side` in `market/assignmen
 ## Jobs
 
 - Workers take turns by lottery. Each picks the job with the best pay per minute, counting the time spent travelling, adjusted for the state of the equipment and the safety provision. Ties go to the current employer.
+- Households look for work in crowds. A crowd is drawn by lot each day from the households of one town, so it mixes union members with others and rich with poor. It asks as one for jobs for all its members who want work. Members outside a union also ask at struck firms, because only they cross picket lines, and take the better of the two offers.
+- The jobs a crowd finds go to its members one after another, starting from a random one. Each member then weighs its own job by the rules here, so distance, time and pay are always its own.
 - A job must lie within `search_radius`, and the shift with the way there and back must fit in the day.
 - Workers turn down pay that buys less bread than they could make at home in the same time.
 - Firms hire only the shifts they can pay for. The wages move from cash into escrow at once.
@@ -48,10 +51,11 @@ Wages move by `wage_increment` and stay between 1 and 10,000 per minute. The min
 
 ## Moving
 
-Households look for a new home in the evening. `price_needs`, `list_movers`, `plan_moves` and `follow_openings` run in that order, called from `propose` in [enterprise](../enterprise/README.md).
+Households look for a new home in the evening. `describe_workplaces`, `list_movers`, `plan_moves` and `follow_openings` run in that order, called from `propose` in [enterprise](../enterprise/README.md).
 
 - Landless households look when they are idle and found no bread for sale. In the industrial economy they also look when they have no job, or a job too far away to commute. Rural households look every 30 days, when paid work would pay better than their land.
-- A move costs a fare of 100, and nobody sets off without it.
+- A move costs a fare of 100 for each person, and nobody sets off without it.
+- `describe_workplaces` works out each firm's openings, pay, rent and the cheapest bread and fuel near it once a day, and every household looking at the firm reads that.
 - A household with an employer moves toward that employer. Others sample up to 128 firms that are hiring, can pay, and lie beyond commuting distance. Bread and fuel must be on sale there, the first days must be affordable, and the pay must exceed the daily costs. The best paid opening wins, then the nearest.
 - Households without an employer who pick the same firm draw lots, so that about one worker sets off for each opening. The others stay and may try again the next evening.
 - When an opening has room for only some of a group, the group splits. See [enterprise](../enterprise/README.md).
@@ -64,6 +68,16 @@ Households look for a new home in the evening. `price_needs`, `list_movers`, `pl
 - Households buy whichever fuel gives cheaper heat. A unit of coal heats twice as much as a unit of wood.
 - They buy cloth, furniture and other durables only with a full food reserve and more cash than 30 days of food and rent cost.
 - A mill or bakery with a batch in stock pays no more for inputs than its output earns after labor.
+
+### Shopping together
+
+A world with many households has too many buyers to match one by one. So households form crowds before each round of shopping, and a crowd is one buyer.
+
+- A crowd holds households of one town with similar cash per person. `order_groups` in the scenario sets how many crowds there may be, and how similar follows from that. When it is `"each"`, or there are no more households than that, each one shops alone.
+- A crowd orders what its members want, added up, and has their cash to spend. Each member puts in only whole units' worth at the last price it paid, and keeps the change for its rent. A member that is itself a group of people keeps change for each of them: with `c` cash a head and a price of `p`, that is `cp / (2c + p)` a head. It is nearly all the cash of the poor and half a unit's price for the rich. Someone alone keeps exactly what is left over.
+- A member's cash goes first to the most urgent thing that member wants, and to later things once that is settled. Others in the crowd may start elsewhere: one that needs no fuel spends on clothes from the start.
+- What it buys is divided by how much each member wanted and can pay for, at the crowd's average price. The few units that no member could pay for alone go to those still short, and the others cover them in proportion to the cash they have left.
+- When only part of an order is filled, every member gets the same share of it. Alone, some would get all they wanted and others nothing.
 
 A buyer who goes without looks through up to 128 displays from a random starting point. The order counts as missed at the cheapest seller with stock that it could afford. If all of them are bare, it counts at the first one the buyer comes to. When nobody within reach has stock, the town also records the shortage, and the news spreads it.
 

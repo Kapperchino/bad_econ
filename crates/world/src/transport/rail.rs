@@ -2,7 +2,12 @@ mod network;
 
 use crate::tables::Actor;
 use bad_econ_compute::storage::codes::Code;
-use bad_econ_core::{bundle, index::Partition, parameters, table, table::Ref};
+use bad_econ_core::{
+    bundle,
+    index::Partition,
+    parameters, table,
+    table::{Ref, TableName},
+};
 use bad_econ_domain::codes::word_codes;
 use cubecl::prelude::*;
 
@@ -64,9 +69,15 @@ pub struct Stop {
     carrier: Ref<Carrier>,
 }
 
+pub struct StationPair;
+
+impl TableName for StationPair {
+    const NAME: &'static str = "StationPair";
+}
+
 #[table]
 pub struct Junction {
-    station: Ref<Station>,
+    stations: Ref<StationPair>,
     segment: Ref<Segment>,
 }
 

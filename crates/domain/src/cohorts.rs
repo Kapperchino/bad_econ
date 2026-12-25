@@ -3,12 +3,14 @@ use super::{
     demography::DAYS_PER_YEAR,
     employment::InitialSettlement,
     enterprise::{EstateStatus, HouseholdProduction},
-    groups::{Attribute, Home, Member, Traits, Wealth, grouped},
+    groups::{Home, Kinship, Wealth},
+    labor::UnionStanding,
     property::RegionIndex,
     scenario::{ScenarioBasis, SourceIndex},
 };
 use crate::arithmetic::accumulate;
 use anyhow::{Context, Result};
+use bad_econ_words::attributes::{Member, Traits, grouped};
 use std::collections::{BTreeMap, BTreeSet};
 
 const FULLY_LISTED_PEOPLE: u32 = 1_000_000;
@@ -24,7 +26,7 @@ pub(super) struct Cohort {
 }
 
 impl Cohort {
-    fn of(plan: &CohortPlan, members: &[Member]) -> Result<Self> {
+    fn of(plan: &CohortPlan, members: &[Member<Kinship>]) -> Result<Self> {
         members.iter().try_fold(
             Self {
                 first: u32::MAX,
@@ -34,11 +36,11 @@ impl Cohort {
         )
     }
 
-    fn joined(mut self, plan: &CohortPlan, member: &Member) -> Result<Self> {
+    fn joined(mut self, plan: &CohortPlan, member: &Member<Kinship>) -> Result<Self> {
         let config = &plan.basis.config;
         let Member {
             order: source,
-            people,
+            count: people,
             ..
         } = *member;
         let index = SourceIndex(source as usize);
@@ -96,7 +98,7 @@ enum Standing {
 }
 
 struct Settler {
-    member: Member,
+    member: Member<Kinship>,
     standing: Standing,
 }
 
@@ -113,10 +115,7 @@ struct CohortPlan<'s> {
 impl<'s> CohortPlan<'s> {
     fn new(basis: &'s ScenarioBasis, run: u32) -> Result<Self> {
         let config = &basis.config;
-        let count = config.population_size();
-        let sites = (count..count + config.firm_rows())
-            .map(|firm| basis.source_actor(SourceIndex(firm as usize)))
-            .collect::<Vec<_>>();
+        let sites = basis.firm_actors().collect::<Vec<_>>();
         let housing = sites
             .iter()
             .filter(|site| site.kind == super::ActorKind::Firm(super::Good::Housing))
@@ -232,7 +231,7 @@ impl<'s> CohortPlan<'s> {
         }
     }
 
-    fn traits(&self, run: Run, home: Home, status: Status) -> Result<Traits> {
+    fn traits(&self, run: Run, home: Home, status: Status) -> Result<Traits<Kinship>> {
         let source = SourceIndex(run.first as usize);
         let employment = &self.basis.initial_employment;
         let wealth = Wealth(match &self.basis.config.population {
@@ -246,17 +245,20 @@ impl<'s> CohortPlan<'s> {
             .position(|&count| count == 1)
             .filter(|_| run.people == 1);
         Ok(Traits::of(|attribute| match attribute {
-            Attribute::Status => status as u64,
-            Attribute::District => (region as u64) << 32 | home.district(),
-            Attribute::Employer => employment
+            Kinship::Status => status as u64,
+            Kinship::Region => region as u64,
+            Kinship::District => home.district(),
+            Kinship::Employer => employment
                 .employer(source)
                 .map_or(0, |SourceIndex(employer)| employer as u64 + 1),
-            Attribute::Wealth => wealth.doublings(),
-            Attribute::Town => home.town(),
-            Attribute::FineWealth => wealth.fine(),
-            Attribute::Home => home.exact(),
-            Attribute::Age => person.map_or(0, |band| band as u64 + 1),
-            Attribute::Sex => person.map_or(0, |band| odd_woman(run.first, band).into()),
+            Kinship::Union => UnionStanding::Unorganized.into(),
+            Kinship::Landlord => 0,
+            Kinship::Wealth => wealth.doublings(),
+            Kinship::Town => home.town(),
+            Kinship::FineWealth => wealth.fine(),
+            Kinship::Home => home.exact(),
+            Kinship::Age => person.map_or(0, |band| band as u64 + 1),
+            Kinship::Sex => person.map_or(0, |band| odd_woman(run.first, band).into()),
         }))
     }
 
@@ -278,7 +280,7 @@ impl<'s> CohortPlan<'s> {
             member: Member {
                 traits: self.traits(run, home, self.status(actor.identity, source))?,
                 order: run.first,
-                people: run.people,
+                count: run.people,
             },
             standing: match (site, self.individuals.contains(&actor.identity)) {
                 (true, _) => Standing::RentalSite(region),
@@ -404,27 +406,20 @@ impl CohortLayout {
     }
 
     pub fn source(&self, row: Row) -> SourceIndex {
-        SourceIndex(match self.rows.get(row.0) {
-            Some(cohort) => cohort.first as usize,
-            None => self.population as usize + (row.0 - self.rows.len()),
-        })
+        SourceIndex(self.rows[row.0].first as usize)
     }
 
     pub fn row(&self, source: SourceIndex) -> Option<Row> {
-        match source.0.checked_sub(self.population as usize) {
-            Some(firm) => Some(self.rows.len() + firm),
-            None => self
-                .assignments
-                .get(source.0)
-                .map(|&row| row as usize)
-                .or_else(|| self.grants.get(&(source.0 as u32)).copied())
-                .or_else(|| {
-                    self.rows
-                        .binary_search_by_key(&(source.0 as u32), |row| row.first)
-                        .ok()
-                }),
-        }
-        .map(Row)
+        self.assignments
+            .get(source.0)
+            .map(|&row| row as usize)
+            .or_else(|| self.grants.get(&(source.0 as u32)).copied())
+            .or_else(|| {
+                self.rows
+                    .binary_search_by_key(&(source.0 as u32), |row| row.first)
+                    .ok()
+            })
+            .map(Row)
     }
 
     pub fn initialize(&self, scenario: &Scenario, state: &mut State) -> Result<()> {
@@ -505,7 +500,7 @@ impl CohortLayout {
 
 struct Settled<'m> {
     cohort: Cohort,
-    members: &'m [Member],
+    members: &'m [Member<Kinship>],
 }
 
 fn vacant<'m>(groups: &[Settled<'_>], vacancies: usize) -> Vec<Settled<'m>> {

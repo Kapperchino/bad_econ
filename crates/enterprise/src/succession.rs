@@ -14,6 +14,54 @@ struct Candidate {
     row: usize,
 }
 
+const SCANNED_ESTATES: usize = 32;
+
+pub enum Neighbors<'a> {
+    Scanned(&'a ActorRows),
+    Indexed(HouseholdIndex),
+}
+
+impl<'a> Neighbors<'a> {
+    pub fn of(actors: &'a ActorRows, estates: usize) -> Self {
+        match estates {
+            0..=SCANNED_ESTATES => Self::Scanned(actors),
+            _ => Self::Indexed(HouseholdIndex::new(actors)),
+        }
+    }
+
+    fn closest(&self, origin: Position, admits: impl Fn(&Household) -> bool) -> Option<usize> {
+        match self {
+            Self::Scanned(actors) => actors.nearest(origin, |row| {
+                actors.kind(row).is_household()
+                    && admits(&Household {
+                        position: actors.position(row),
+                        row,
+                    })
+            }),
+            Self::Indexed(households) => households
+                .closest(origin, admits)
+                .map(|candidate| candidate.row),
+        }
+    }
+
+    pub fn nearest(
+        &self,
+        property: Option<&PropertyConfig>,
+        origin: Position,
+        living: impl Fn(usize) -> bool,
+    ) -> Result<Option<usize>> {
+        let region = property
+            .map(|property| property.region(origin).map(|region| property.at(region)))
+            .transpose()?;
+        let inside = region.and_then(|region| {
+            self.closest(origin, |household| {
+                region.contains(household.position) && living(household.row)
+            })
+        });
+        Ok(inside.or_else(|| self.closest(origin, |household| living(household.row))))
+    }
+}
+
 pub struct HouseholdIndex {
     width: u32,
     ends: Vec<usize>,
@@ -21,10 +69,11 @@ pub struct HouseholdIndex {
 }
 
 impl HouseholdIndex {
-    pub fn new(actors: &ActorRows, rows: impl Iterator<Item = usize>) -> Self {
+    fn new(actors: &ActorRows) -> Self {
         let mut households = Vec::with_capacity(actors.len());
         households.extend(
-            rows.filter(|&row| actors.kind(row).is_household())
+            (0..actors.len())
+                .filter(|&row| actors.kind(row).is_household())
                 .map(|row| Household {
                     position: actors.position(row),
                     row,
@@ -72,25 +121,6 @@ impl HouseholdIndex {
         &self.households[start..self.ends[column]]
     }
 
-    pub fn nearest(
-        &self,
-        property: Option<&PropertyConfig>,
-        origin: Position,
-        living: impl Fn(usize) -> bool,
-    ) -> Result<Option<usize>> {
-        let region = property
-            .map(|property| property.region(origin).map(|region| property.at(region)))
-            .transpose()?;
-        let inside = region.and_then(|region| {
-            self.closest(origin, |household| {
-                region.contains(household.position) && living(household.row)
-            })
-        });
-        Ok(inside
-            .or_else(|| self.closest(origin, |household| living(household.row)))
-            .map(|candidate| candidate.row))
-    }
-
     fn closest(&self, origin: Position, admits: impl Fn(&Household) -> bool) -> Option<Candidate> {
         let home = ((origin.x / self.width) as usize).min(self.columns() - 1);
         let right = self.sweep(home..self.columns(), origin, &admits, None);
@@ -127,5 +157,29 @@ impl HouseholdIndex {
         let lower = column as u32 * self.width;
         let upper = lower + (self.width - 1);
         lower.saturating_sub(x).max(x.saturating_sub(upper))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bad_econ_domain::{Experiment, Scenario};
+
+    #[test]
+    fn scanned_and_indexed_neighbors_agree() -> Result<()> {
+        let scenario = Scenario::industrial(5_000, 42, Experiment::Baseline)?;
+        let actors = scenario.initial()?.actors;
+        let property = scenario.config().property.as_ref();
+        let scanned = Neighbors::of(&actors, SCANNED_ESTATES);
+        let indexed = Neighbors::of(&actors, SCANNED_ESTATES + 1);
+        for estate in (0..actors.len()).step_by(37) {
+            for thinned in [1, 2, 997, usize::MAX] {
+                let living = |row: usize| row != estate && row.is_multiple_of(thinned);
+                let [scanned, indexed] = [&scanned, &indexed]
+                    .map(|neighbors| neighbors.nearest(property, actors.position(estate), living));
+                assert_eq!(scanned?, indexed?, "estate {estate} of 1 in {thinned}");
+            }
+        }
+        Ok(())
     }
 }

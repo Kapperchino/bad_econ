@@ -13,7 +13,7 @@ use bad_econ_compute::{
     storage::{
         layout::TICK_WORDS,
         tiles::Words,
-        words::{equal, native, zero},
+        words::{equal, native, quotient, zero},
     },
     system::{AsBufferArg, Binding, Config, Members, Program, Tiling, dispatch},
 };
@@ -257,7 +257,7 @@ impl SplitInput {
         for stand in first..past {
             if self.cells.held(stand, buyer) != 0 {
                 let at = self.cells.at(stand, buyer);
-                let part = ((purse >> shift) * self.share(at) / max(shares, 1u64)) << shift;
+                let part = quotient((purse >> shift) * self.share(at), max(shares, 1u64)) << shift;
                 let granted = min(part, self.allowed(at, cash));
                 self.set_change(at, granted);
                 given += granted;

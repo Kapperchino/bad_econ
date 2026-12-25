@@ -3,6 +3,7 @@ extern crate self as bad_econ_core;
 pub mod fault;
 pub mod filter;
 pub mod gift;
+pub mod groups;
 pub mod index;
 pub mod list;
 pub mod lookup;

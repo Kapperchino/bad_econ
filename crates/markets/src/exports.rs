@@ -25,23 +25,27 @@ impl Carriage {
         timetables: &routing::Timetables,
         works: u32,
     ) -> u32 {
-        let merchant_at = profiles.at(Ref::new(self.merchant)).location();
-        let trip = merchant_at.distance(&profiles.at(Ref::new(works)).location());
-        let road = cartage::trip_deposit(config, self.good, trip);
-        let route = routing::route(
-            config,
-            timetables,
-            &routing::Delivery::new(self.merchant, works, trip, self.good),
-        );
-        let rail = select(
-            route.networked(),
-            cartage::rail_fare(config, self.good, route.fee),
-            road,
-        );
-        let supplies = profiles.at(Ref::new(works)).kind().bits() == self.good
-            && !merchant(&actors.at(Ref::<Actor>::new(works)))
-            && trip <= config.search_radius;
-        select(supplies, min(road, rail), u32::MAX)
+        let site = profiles.at(Ref::new(works));
+        let mut carriage = u32::MAX.runtime();
+        if site.kind().bits() == self.good {
+            let merchant_at = profiles.at(Ref::new(self.merchant)).location();
+            let trip = merchant_at.distance(&site.location());
+            if trip <= config.search_radius && !merchant(&actors.at(Ref::<Actor>::new(works))) {
+                let road = cartage::trip_deposit(config, self.good, trip);
+                let route = routing::route(
+                    config,
+                    timetables,
+                    &routing::Delivery::new(self.merchant, works, trip, self.good),
+                );
+                let rail = select(
+                    route.networked(),
+                    cartage::rail_fare(config, self.good, route.fee),
+                    road,
+                );
+                carriage = min(road, rail);
+            }
+        }
+        carriage
     }
 
     fn cheapest(
@@ -71,7 +75,7 @@ fn asking_price(config: &EconomyConfig, merchant: &ActorView, cost: u64) -> u32 
     let marked = (cost * units + handling)
         * u64::cast_from(comptime!(POLICY_SCALE) + merchant.retail_margin().extract(LOW_WORD));
     let divisor = units * comptime!(POLICY_SCALE as u64);
-    let price = min(marked.div_ceil(divisor), comptime!(PRICE_LIMIT as u64));
+    let price = min(quotient_up(marked, divisor), comptime!(PRICE_LIMIT as u64));
     max(u32::cast_from(price), config.minimum_price)
 }
 

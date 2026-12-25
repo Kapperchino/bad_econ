@@ -6,8 +6,8 @@ use crate::{
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    Expr, FnArg, Ident, ItemFn, Pat, PatIdent, Path, PathArguments, Result, Token, Type,
-    parenthesized,
+    Expr, FnArg, Generics, Ident, ItemFn, Pat, PatIdent, Path, PathArguments, Result, Token, Type,
+    Visibility, parenthesized,
     parse::{Parse, ParseStream},
     parse_quote, parse2,
     punctuated::Punctuated,
@@ -178,6 +178,76 @@ impl Touched {
     }
 }
 
+struct Kinds<'a> {
+    generics: &'a Generics,
+}
+
+impl Kinds<'_> {
+    fn declared(&self, visibility: &Visibility, name: &Ident) -> TokenStream {
+        match self.generics.params.is_empty() {
+            true => quote! {
+                #[allow(non_camel_case_types)]
+                #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+                #visibility struct #name;
+            },
+            false => self.marked(visibility, name),
+        }
+    }
+
+    fn marked(&self, visibility: &Visibility, name: &Ident) -> TokenStream {
+        let (parameters, arguments, bounds) = self.generics.split_for_impl();
+        let kinds = self.generics.type_params().map(|kind| &kind.ident);
+        quote! {
+            #[allow(non_camel_case_types)]
+            #visibility struct #name #parameters (
+                ::std::marker::PhantomData<fn() -> (#(#kinds,)*)>
+            ) #bounds;
+
+            impl #parameters Default for #name #arguments #bounds {
+                fn default() -> Self {
+                    Self(::std::marker::PhantomData)
+                }
+            }
+
+            impl #parameters Clone for #name #arguments #bounds {
+                fn clone(&self) -> Self {
+                    *self
+                }
+            }
+
+            impl #parameters Copy for #name #arguments #bounds {}
+
+            impl #parameters PartialEq for #name #arguments #bounds {
+                fn eq(&self, _other: &Self) -> bool {
+                    true
+                }
+            }
+
+            impl #parameters Eq for #name #arguments #bounds {}
+
+            impl #parameters ::std::hash::Hash for #name #arguments #bounds {
+                fn hash<H: ::std::hash::Hasher>(&self, state: &mut H) {
+                    ::std::any::type_name::<Self>().hash(state);
+                }
+            }
+
+            impl #parameters ::std::fmt::Debug for #name #arguments #bounds {
+                fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                    formatter.write_str(::std::any::type_name::<Self>())
+                }
+            }
+        }
+    }
+
+    fn label(&self, name: &Ident) -> TokenStream {
+        let plain = name.to_string();
+        match self.generics.params.is_empty() {
+            true => quote!(#plain),
+            false => quote!(::std::any::type_name::<Self>()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Learning {
     Listed,
@@ -211,6 +281,9 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         filter,
     } = parse2(arguments)?;
     let item: ItemFn = parse2(item)?;
+    let kinds = Kinds {
+        generics: &item.sig.generics,
+    };
     let (learning, access) = match attribute::<AccessList>(&item.attrs, "access")? {
         Some(access) => (Learning::Listed, access),
         None => (Learning::Traced, AccessList::default()),
@@ -225,9 +298,12 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let writes = touched(&access.writes)?;
     let name = &item.sig.ident;
     let visibility = &item.vis;
+    let declared = kinds.declared(visibility, name);
+    let label = kinds.label(name);
+    let (parameters_of, arguments_of, bounds_of) = item.sig.generics.split_for_impl();
+    let exactly = arguments_of.as_turbofish();
     let body_name = format_ident!("{name}_body");
     let block = &item.block;
-    let label = name.to_string();
     let mut owners = reads
         .iter()
         .chain(&writes)
@@ -314,7 +390,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .collect::<Vec<_>>();
     let emitting = match emitted.as_slice() {
         [record] => quote! {
-            impl ::bad_econ_core::stream::Emitting for #name {
+            impl #parameters_of ::bad_econ_core::stream::Emitting for #name #arguments_of #bounds_of {
                 type Record = #record;
             }
         },
@@ -326,7 +402,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .collect::<Vec<_>>();
     let launched = match configs.as_slice() {
         [input] => quote! {
-            impl ::bad_econ_compute::system::Launched for #name {
+            impl #parameters_of ::bad_econ_compute::system::Launched for #name #arguments_of #bounds_of {
                 type Input = #input;
             }
         },
@@ -389,9 +465,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         ),
     };
     Ok(quote! {
-        #[allow(non_camel_case_types)]
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-        #visibility struct #name;
+        #declared
 
         #(impl ::bad_econ_core::table::Reads<#only_reads> for #name {})*
         #(
@@ -405,17 +479,19 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             use ::cubecl::prelude::*;
 
             #[::cubecl::prelude::cube]
-            pub fn body(#(#patterns: #types),*) #block
+            pub fn body #parameters_of (#(#patterns: #types),*) #bounds_of #block
 
-            pub fn expand(unit: &::bad_econ_compute::system::Unit<'_>) {
-                body::expand(
+            pub fn expand #parameters_of (
+                unit: &::bad_econ_compute::system::Unit<'_>,
+            ) #bounds_of {
+                body::expand #exactly (
                     unit.scope,
                     #(<#types as ::bad_econ_compute::system::SystemParam>::fetch(unit)),*
                 );
             }
         }
 
-        impl ::bad_econ_compute::system::System for #name {
+        impl #parameters_of ::bad_econ_compute::system::System for #name #arguments_of #bounds_of {
             const FORM: ::bad_econ_compute::system::Form = #form;
 
             fn spec_under(
@@ -498,7 +574,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             }
 
             fn expand(&self, unit: &::bad_econ_compute::system::Unit<'_>) {
-                #body_name::expand(unit);
+                #body_name::expand #exactly (unit);
             }
         }
 

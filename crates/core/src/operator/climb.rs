@@ -17,8 +17,8 @@ use bad_econ_compute::{
         layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
         tiles::Words,
         words::{
-            bounded_product_ratio, ceildiv, divide, equal, lt, minimum, minus, native, plus,
-            positive, ticks, times, zero,
+            bounded_product_ratio, ceildiv, divide, equal, lt, minimum, minus, narrowed, native,
+            plus, positive, quotient, ticks, times, zero,
         },
     },
     system::{CallInput, Config, Members},
@@ -59,7 +59,8 @@ pub(super) enum Shelf {
     Slot = 12,
     Offered = 13,
     Cut = 15,
-    End = 17,
+    Aisle = 17,
+    End = 18,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,6 +122,7 @@ pub(super) enum PlaceRule {
 
 const BROWSED_STALLS: u32 = 128;
 const SCANNED_STALLS: u32 = 16;
+pub(super) const AISLE_STALLS: u32 = 16;
 const SHARED_STALLS: usize = 128;
 const SHARED_BUYERS: usize = 1 << 14;
 
@@ -132,6 +134,7 @@ pub(super) enum Choosing {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum StallSearch {
+    Scanning,
     Alone,
     Together(ScanMode),
     Browsing,
@@ -161,7 +164,8 @@ impl Seeking {
         match (grounds.choosing, grounds.place, self) {
             (Choosing::Browsing, ..) => StallSearch::Browsing,
             (_, PlaceRule::Stalls, Self::Together) => StallSearch::Together(ScanMode::new(device)),
-            _ => StallSearch::Alone,
+            (_, PlaceRule::Stalls, Self::Alone) => StallSearch::Alone,
+            _ => StallSearch::Scanning,
         }
     }
 }
@@ -258,8 +262,7 @@ fn share(part: Ticks, served: Ticks, offered: Ticks) -> Ticks {
     let mut shared = part;
     if !equal(served, offered) {
         if offered.extract(HIGH_WORD) == 0 {
-            let product = native(part) * native(served) / native(offered);
-            shared = ticks(u32::cast_from(product), u32::cast_from(product >> 32));
+            shared = narrowed(quotient(native(part) * native(served), native(offered)));
         } else {
             shared = bounded_product_ratio(part, served, offered);
         }
@@ -946,6 +949,69 @@ impl ClimbInput {
         }
     }
 
+    fn price_aisle(&mut self, aisle: u32) {
+        let stalls = self.view.tracked(comptime!(Tracked::Stands));
+        let first = aisle * comptime!(AISLE_STALLS);
+        if first < stalls {
+            let mut cheapest = max_word();
+            for stall in first..min(first + comptime!(AISLE_STALLS), stalls) {
+                cheapest = min(cheapest, self.led(stall, comptime!(Shelf::LeadPrice)));
+            }
+            let priced = self.view.shelf(comptime!(Shelf::Aisle)) + aisle;
+            self.view.board.set(priced, cheapest);
+        }
+    }
+
+    fn beckons(&self, seeker: &Seeker, bound: u32, aisle: u32, stalls: u32) -> bool {
+        let first = aisle * comptime!(AISLE_STALLS);
+        let last = min(first + comptime!(AISLE_STALLS), stalls) - 1;
+        let west = self.led(first, comptime!(Shelf::LeadX));
+        let east = self.led(last, comptime!(Shelf::LeadX));
+        let distance = (max(seeker.x, west) - seeker.x) + (seeker.x - min(seeker.x, east));
+        let least = self.led(aisle, comptime!(Shelf::Aisle));
+        distance <= bound && least + self.view.fare.trips(distance) * seeker.rate <= seeker.means
+    }
+
+    fn walk(&self, seeker: &Seeker, best: &mut Found, nearby: &Stretch, first: u32, step: u32) {
+        let stalls = self.view.tracked(comptime!(Tracked::Stands));
+        let mut aisle = nearby.first / comptime!(AISLE_STALLS) + first;
+        let past = ceildiv(nearby.past, comptime!(AISLE_STALLS));
+        while aisle < past {
+            if self.beckons(seeker, best.bound, aisle, stalls) {
+                let opens = aisle * comptime!(AISLE_STALLS);
+                let from = max(opens, nearby.first);
+                let to = min(opens + comptime!(AISLE_STALLS), nearby.past);
+                for stall in from..to {
+                    self.consider(seeker, best, stall);
+                }
+            }
+            aisle += step;
+        }
+    }
+
+    fn look_around(
+        &self,
+        seeker: &Seeker,
+        best: &mut Found,
+        nearby: &Stretch,
+        members: &Members,
+        #[comptime] search: StallSearch,
+    ) {
+        match comptime!(search) {
+            StallSearch::Scanning => {
+                for stall in nearby.first..nearby.past {
+                    self.consider(seeker, best, stall);
+                }
+            }
+            StallSearch::Alone => self.walk(seeker, best, nearby, 0u32, 1u32),
+            StallSearch::Together(mode) => {
+                self.walk(seeker, best, nearby, members.unit, members.width);
+                best.agree(members, mode);
+            }
+            StallSearch::Browsing => {}
+        }
+    }
+
     fn bargain(&self, seeker: &Seeker, best: &mut Found, stall: u32) {
         let distance = gap(seeker.x, self.led(stall, comptime!(Shelf::LeadX)))
             + gap(seeker.y, self.led(stall, comptime!(Shelf::LeadY)));
@@ -995,7 +1061,18 @@ impl ClimbInput {
     }
 
     fn nearest_stall(&self, row: u32, members: &Members, #[comptime] search: StallSearch) -> u32 {
+        let welcome = self.view.welcome(row);
+        let budget = self.view.wants.amount(
+            self.view
+                .want_at(row, comptime!(FieldSpan::of::<want::budget>())),
+        );
+        let cash = select(
+            budget.extract(HIGH_WORD) == 0,
+            budget.extract(LOW_WORD),
+            max_word(),
+        );
         let seeker = Seeker {
+            means: min(cash, welcome.dearest()),
             owner: self
                 .view
                 .want(row, comptime!(FieldSpan::of::<want::owner>())),
@@ -1004,11 +1081,8 @@ impl ClimbInput {
             rate: self
                 .view
                 .want(row, comptime!(FieldSpan::of::<want::rate>())),
-            welcome: self.view.welcome(row),
-            budget: self.view.wants.amount(
-                self.view
-                    .want_at(row, comptime!(FieldSpan::of::<want::budget>())),
-            ),
+            welcome,
+            budget,
         };
         let mut best = Found {
             stall: max_word(),
@@ -1018,19 +1092,6 @@ impl ClimbInput {
         };
         let stalls = self.view.tracked(comptime!(Tracked::Stands));
         match comptime!(search) {
-            StallSearch::Alone => {
-                let mut radius = self.first_radius(stalls);
-                let mut seeking = true;
-                while seeking {
-                    let nearby = self.stalls_around(seeker.x, radius, stalls);
-                    best.bound = radius;
-                    for stall in nearby.first..nearby.past {
-                        self.consider(&seeker, &mut best, stall);
-                    }
-                    seeking = best.stall == max_word() && radius < self.view.fare.reach;
-                    radius = self.wider(radius);
-                }
-            }
             StallSearch::Browsing => {
                 let start = mix(seeker.owner ^ mix(self.round + 1)) % max(stalls, 1);
                 best.bound = max_word();
@@ -1043,17 +1104,13 @@ impl ClimbInput {
                     );
                 }
             }
-            StallSearch::Together(mode) => {
+            _ => {
                 let mut radius = self.first_radius(stalls);
                 let mut seeking = true;
                 while seeking {
                     let nearby = self.stalls_around(seeker.x, radius, stalls);
-                    let chunk = Chunk::of(nearby.past - nearby.first, members);
                     best.bound = radius;
-                    for at in chunk.start..chunk.end {
-                        self.consider(&seeker, &mut best, nearby.first + at);
-                    }
-                    best.agree(members, mode);
+                    self.look_around(&seeker, &mut best, &nearby, members, search);
                     seeking = best.stall == max_word() && radius < self.view.fare.reach;
                     radius = self.wider(radius);
                 }
@@ -1086,8 +1143,8 @@ impl ClimbInput {
 
     fn speaks(&self, members: &Members, #[comptime] search: StallSearch) -> bool {
         match comptime!(search) {
-            StallSearch::Alone | StallSearch::Browsing => true,
             StallSearch::Together(_) => members.unit == 0,
+            _ => true,
         }
     }
 
@@ -1865,6 +1922,7 @@ struct Seeker {
     rate: u32,
     welcome: Welcome,
     budget: Ticks,
+    means: u32,
 }
 
 #[derive(CubeType)]
@@ -1926,11 +1984,16 @@ pub(super) fn raise_stalls(
 }
 
 #[system(threads)]
+pub(super) fn price_aisles(input: Config<SquareInput>, members: Members) {
+    ClimbInput::at(&input.value.square, members.part).price_aisle(members.item);
+}
+
+#[system(threads)]
 pub(super) fn seek_stall(input: Config<SquareInput>, rules: Config<SearchRules>, members: Members) {
     let rules = rules.value;
     let at = match comptime!(rules.search) {
         StallSearch::Together(_) => members.group,
-        StallSearch::Alone | StallSearch::Browsing => members.item,
+        _ => members.item,
     };
     ClimbInput::at(&input.value.square, members.part).seek_at(
         at,

@@ -138,7 +138,7 @@ pub(crate) fn collect(
         overdue_loans: financial.overdue_loans,
         research,
         employed: totals.employed.into(),
-        homeless_households: totals.homeless_households.into(),
+        homeless: totals.homeless.into(),
         households: (actors.len() - actors.firms()) as u64,
         shortages: totals.shortages.into(),
         firms: establishments.founded().into(),

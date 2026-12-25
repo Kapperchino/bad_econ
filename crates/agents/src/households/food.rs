@@ -158,7 +158,7 @@ impl BreadDemand {
             )
             .value,
         );
-        let loaves = (income / 5) * 4 / u64::cast_from(max(self.price, 1));
+        let loaves = quotient(quotient(income, 5) * 4, u64::cast_from(max(self.price, 1)));
         max(
             max(self.minimum, portion),
             u32::cast_from(min(
@@ -173,7 +173,7 @@ impl BreadDemand {
             HouseholdMembers::Multiple => max(self.members, 1),
             HouseholdMembers::Single => u32::new(1),
         };
-        let salary = native(self.gross_income) / u64::cast_from(earners);
+        let salary = quotient(native(self.gross_income), u64::cast_from(earners));
         select(
             salary >= u64::cast_from(config.food.rich_salary),
             10u32,

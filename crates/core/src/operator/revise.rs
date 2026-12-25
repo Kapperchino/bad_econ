@@ -1,11 +1,12 @@
 use super::arrange::{RowCopy, resize_rows};
 use crate::{
+    index::IndexId,
     rekey::{KeyMoves, Rekey},
-    table::{Mirror, Storage},
+    table::{ColumnId, Mirror, Storage, TableLayout},
     world::{TableShape, TableStore},
 };
 use bad_econ_compute::{Device, parallel::columns::Places};
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 pub struct RowChanges<'a> {
     pub table: &'a TableStore,
@@ -14,75 +15,132 @@ pub struct RowChanges<'a> {
 }
 
 impl<'a> RowChanges<'a> {
-    fn described<M: From<Mirror> + Into<Mirror>>(
-        &self,
-        places: &[u32],
-        fill: impl FnOnce(&mut M, &[u32]),
-    ) -> Mirror {
-        let rows = places.len();
-        let mut mirror = M::from(Mirror::empty(self.table.layout.clone(), rows, rows));
-        fill(&mut mirror, places);
-        mirror.into()
-    }
-
     pub fn revision<M: From<Mirror> + Into<Mirror>>(
         self,
         keys_before: impl FnOnce(&mut M, &[u32]),
         after: impl FnOnce(&mut M, &[u32]),
     ) -> RowRevision<'a> {
-        let added = self.table.rows..self.rows;
-        let changed = self.changed.iter().copied().collect::<BTreeSet<_>>();
-        let places = changed
-            .iter()
-            .copied()
-            .chain(added)
-            .map(|row| row as u32)
-            .collect::<Vec<_>>();
+        let Self {
+            table,
+            rows,
+            changed,
+        } = self;
+        let mut places = distinct(changed);
+        let before = Rewrite::new(&table.layout, places.clone(), keys_before);
+        places.extend(table.rows as u32..rows as u32);
         RowRevision {
-            before: self.described(&places[..changed.len()], keys_before),
-            after: self.described(&places, after),
-            table: self.table,
-            rows: self.rows,
+            before: before.values,
+            after: Rewrite::new(&table.layout, places, after),
+            adjusted: Rewrite::none(),
+            table,
+            rows,
+        }
+    }
+}
+
+fn distinct(rows: Vec<usize>) -> Vec<u32> {
+    let mut places = rows.into_iter().map(|row| row as u32).collect::<Vec<_>>();
+    places.sort_unstable();
+    places.dedup();
+    places
+}
+
+struct Rewrite {
+    places: Vec<u32>,
+    values: Mirror,
+}
+
+impl Rewrite {
+    fn new<M: From<Mirror> + Into<Mirror>>(
+        layout: &TableLayout,
+        places: Vec<u32>,
+        fill: impl FnOnce(&mut M, &[u32]),
+    ) -> Self {
+        let rows = places.len();
+        let mut mirror = M::from(Mirror::empty(layout.clone(), rows, rows));
+        fill(&mut mirror, &places);
+        Self {
+            values: mirror.into(),
             places,
         }
+    }
+
+    fn none() -> Self {
+        Self {
+            places: Vec::new(),
+            values: Mirror::empty(TableLayout::new([]), 0, 0),
+        }
+    }
+
+    fn store(&self, device: &Device, target: &TableStore) {
+        let schema = target.schema.clone();
+        RowCopy {
+            source: &TableStore::within(
+                &TableShape {
+                    layout: self.values.layout.clone(),
+                    schema: schema.clone(),
+                },
+                device.tensor(&self.values.words),
+                Storage { owner: schema.name },
+                0,
+                self.values.rows,
+            ),
+            target,
+            rows: self.values.rows,
+            places: Places::To(&device.tensor(&self.places)),
+        }
+        .run(device);
     }
 }
 
 pub struct RowRevision<'a> {
     table: &'a TableStore,
     rows: usize,
-    places: Vec<u32>,
     before: Mirror,
-    after: Mirror,
+    after: Rewrite,
+    adjusted: Rewrite,
 }
 
 impl RowRevision<'_> {
-    fn copied(&self, device: &Device) -> TableStore {
-        let revised = resize_rows(device, self.table, self.rows);
-        let schema = self.table.schema.clone();
-        RowCopy {
-            source: &TableStore::within(
-                &TableShape {
-                    layout: self.after.layout.clone(),
-                    schema: schema.clone(),
-                },
-                device.tensor(&self.after.words),
-                Storage { owner: schema.name },
-                0,
-                self.after.rows,
-            ),
-            target: &revised,
-            rows: self.after.rows,
-            places: Places::To(&device.tensor(&self.places)),
+    pub fn adjusting<M: From<Mirror> + Into<Mirror>>(
+        self,
+        columns: &[ColumnId],
+        rows: Vec<usize>,
+        fill: impl FnOnce(&mut M, &[u32]),
+    ) -> Self {
+        let layout = self
+            .table
+            .layout
+            .retain(|column| columns.contains(&column))
+            .packed();
+        Self {
+            adjusted: Rewrite::new(&layout, distinct(rows), fill),
+            ..self
         }
-        .run(device);
-        revised
     }
 
-    fn rekeyed(&self, device: &Device) -> TableStore {
-        let revised = self.copied(device);
+    fn rewrites(&self) -> impl Iterator<Item = &Rewrite> {
+        [&self.after, &self.adjusted]
+            .into_iter()
+            .filter(|rewrite| !rewrite.places.is_empty())
+    }
+
+    fn moves(&self, id: IndexId) -> KeyMoves {
+        assert!(
+            !self.adjusted.values.layout.lists(id.column),
+            "{}::{} orders an index, so it cannot be adjusted alone",
+            id.column.table,
+            id.column.name
+        );
+        KeyMoves::between(id, &self.after.places, &self.before, &self.after.values)
+    }
+
+    fn revised(&self, device: &Device) -> TableStore {
+        let revised = resize_rows(device, self.table, self.rows);
+        self.rewrites()
+            .for_each(|rewrite| rewrite.store(device, &revised));
         revised.derived.rekey(&self.table.derived, |id, held| {
-            let moves = KeyMoves::between(id, &self.places, &self.before, &self.after);
+            let moves = self.moves(id);
             match moves.is_empty() && self.rows == self.table.rows {
                 true => held.clone(),
                 false => Arc::new(
@@ -101,9 +159,9 @@ impl RowRevision<'_> {
     }
 
     pub fn run(&self, device: &Device) -> TableStore {
-        match self.places.is_empty() {
-            true => self.table.clone(),
-            false => self.rekeyed(device),
+        match self.rewrites().next() {
+            None => self.table.clone(),
+            Some(_) => self.revised(device),
         }
     }
 }
@@ -114,7 +172,7 @@ mod tests {
     use crate::{
         index::{Index, Partition, SortedBy},
         system, table,
-        table::Ref,
+        table::{ColumnMarker, Ref},
         world::World,
     };
     use anyhow::Result;
@@ -271,6 +329,42 @@ mod tests {
                 });
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn adjusted_rows_change_only_the_named_columns_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let mut stays = (0..500).map(|row| Stay::of(row, 0)).collect::<Vec<_>>();
+        let lodgers = filled(&device, &stays);
+        let id = Partition::<lodger::floor>::id();
+        let held = world(&device, &lodgers).index(id);
+        let raised = (0..500).step_by(3).collect::<Vec<_>>();
+        let revised = RowChanges {
+            table: &lodgers,
+            rows: stays.len(),
+            changed: Vec::new(),
+        }
+        .revision::<LodgerMirror>(
+            |lodgers, rows| write(&stays, lodgers, rows),
+            |lodgers, rows| write(&stays, lodgers, rows),
+        )
+        .adjusting::<LodgerMirror>(&[lodger::rent::ID], raised.clone(), |lodgers, rows| {
+            (0..rows.len()).for_each(|at| lodgers.set_rent(at, rows[at] + 5000));
+        })
+        .run(&device);
+        raised.iter().for_each(|&row| stays[row].rent = row + 5000);
+        let revised = world(&device, &revised);
+        assert!(Arc::ptr_eq(&held, &revised.index(id)));
+        let (revised, expected) = (
+            revised.read::<Lodger>()?,
+            world(&device, &filled(&device, &stays)).read::<Lodger>()?,
+        );
+        (0..stays.len()).for_each(|row| {
+            assert_eq!(revised.floor(row), expected.floor(row));
+            assert_eq!(revised.room(row), expected.room(row));
+            assert_eq!(revised.rent(row), expected.rent(row));
+        });
         Ok(())
     }
 

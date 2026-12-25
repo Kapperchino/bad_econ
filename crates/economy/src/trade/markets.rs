@@ -1,5 +1,6 @@
 use super::{MarketTurn, MatchingRound};
 use crate::{
+    market::hiring::Jobseekers,
     parameters::EconomyParameters,
     policy::{MATCHING_ROUNDS, RETAINED_LABOR_ROUND},
     routing::railway,
@@ -82,10 +83,11 @@ impl<'a> Markets<'a> {
 
     pub(crate) fn hire(&self, trace: Trace, evidence: &mut PhaseEvidence) -> Result<()> {
         let rounds = || {
+            let seekers = Jobseekers::gather(self.world);
             LABOR_ROUNDS
                 .into_iter()
                 .try_fold(Decisions::new(), |mut standing, round| {
-                    standing.extend(self.hiring_round(round, trace)?);
+                    standing.extend(self.hiring_round(round, &seekers, trace)?);
                     evidence.decisions.extend(standing.values());
                     anyhow::Ok(standing)
                 })
@@ -95,10 +97,10 @@ impl<'a> Markets<'a> {
         Ok(())
     }
 
-    fn hiring_round(&self, round: usize, trace: Trace) -> Result<Decisions> {
+    fn hiring_round(&self, round: usize, seekers: &Jobseekers, trace: Trace) -> Result<Decisions> {
         let recruitment = match round {
             RETAINED_LABOR_ROUND => Recruitment::Retained,
-            _ => Recruitment::Open,
+            _ => Recruitment::Open(seekers),
         };
         let turn = MarketTurn::standard(Market::Labor, Phase::Commitment, MatchingRound(round));
         let parameters = self.parameters(turn)?;
@@ -106,7 +108,7 @@ impl<'a> Markets<'a> {
             Scope::Round,
             || match recruitment {
                 Recruitment::Retained => "hiring round for standing jobs".to_string(),
-                Recruitment::Open => format!("hiring round {round}"),
+                Recruitment::Open(_) => format!("hiring round {round}"),
             },
             || labor::hire(self.world, recruitment, parameters, trace),
         )

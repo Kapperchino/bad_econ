@@ -1,11 +1,8 @@
-pub mod bits;
 pub mod columns;
 pub mod crew;
 pub mod group;
 pub mod reduction;
-pub mod scatter;
 pub mod search;
-pub mod sort;
 pub mod sparse;
 mod systems;
 pub mod workgroup;
@@ -51,7 +48,7 @@ impl ScanHierarchy {
     }
 }
 
-const FLAT_SCAN_LIMIT: usize = 1 << 16;
+const FLAT_SCAN_LIMIT: usize = 1 << 14;
 
 pub fn scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
     match (device.workgroup() as usize + 1..=FLAT_SCAN_LIMIT).contains(&count) {

@@ -2,9 +2,13 @@ mod tests {
     use crate::{Simulation, Trace};
     use anyhow::Result;
     use bad_econ_compute::testing::device;
-    use bad_econ_domain::{Experiment, Field, Market, Phase, Scenario, State, ledger::Decision};
+    use bad_econ_domain::{
+        Experiment, Field, GroupTarget, Market, Phase, Scenario, ScenarioConfig, State,
+        ledger::Decision,
+    };
     use bad_econ_economy::{
         configuration::HouseholdMembers,
+        market::hiring::Jobseekers,
         parameters::EconomyParameters,
         settlement::labor::{self, Recruitment},
     };
@@ -173,5 +177,75 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    fn crowded(crowds: u32) -> Result<Simulation> {
+        let alone = Scenario::baseline(WORKERS as u32, 42, Experiment::Baseline)?;
+        let scenario = Scenario::new(ScenarioConfig {
+            order_groups: Some(GroupTarget::at_least_one(crowds)),
+            ..alone.config().clone()
+        })?;
+        let mut simulation = Simulation::new(scenario, device(64)?)?;
+        simulation.world.configure(|config| {
+            config.household_members = HouseholdMembers::Single;
+            config.search_radius = u32::MAX;
+        });
+        Ok(simulation)
+    }
+
+    fn seeking(opening: &State, slots: u64) -> State {
+        let mut state = opening.clone();
+        (WORKERS..state.actors.len()).for_each(|firm| state.set(Field::Slots, firm, 0));
+        (WORKERS..WORKERS + FIRMS).for_each(|firm| {
+            state.set(Field::Slots, firm, slots);
+            state.set(Field::Wage, firm, WAGE);
+            state.set(Field::Cash, firm, TIME * WAGE * slots.max(1));
+        });
+        (0..WORKERS).for_each(|worker| {
+            state.set(Field::Job, worker, 0);
+            state.set(Field::EligibleWorkers, worker, 1);
+            state.set(Field::Time, worker, TIME);
+        });
+        state
+    }
+
+    #[test]
+    fn a_crowd_of_any_size_fills_every_job_and_no_more_on_gpu() -> Result<()> {
+        [WORKERS as u32, 40, 7, 1]
+            .into_iter()
+            .try_for_each(|crowds| {
+                let mut simulation = crowded(crowds)?;
+                let opening = simulation.download()?;
+                [0, 1, 20, 74, 500].into_iter().try_for_each(|slots| {
+                    simulation
+                        .world
+                        .write_state(&seeking(&opening, slots).values);
+                    let parameters = simulation
+                        .markets()
+                        .first_round_parameters(Phase::Commitment, Market::Labor)?;
+                    let seekers = Jobseekers::gather(&simulation.world);
+                    labor::hire(
+                        &simulation.world,
+                        Recruitment::Open(&seekers),
+                        parameters,
+                        Trace::Record,
+                    )?;
+                    let state = simulation.download()?;
+                    let taken = |firm: usize| {
+                        (0..WORKERS)
+                            .filter(|&worker| state.get(Field::Employer, worker) == firm as u64 + 1)
+                            .map(|worker| state.get(Field::Employed, worker))
+                            .sum::<u64>()
+                    };
+                    let hired = (WORKERS..WORKERS + FIRMS).map(taken).collect::<Vec<_>>();
+                    assert!(hired.iter().all(|&hired| hired <= slots));
+                    assert_eq!(
+                        hired.iter().sum::<u64>(),
+                        (FIRMS as u64 * slots).min(WORKERS as u64),
+                        "{crowds} crowds, {slots} slots: {hired:?}"
+                    );
+                    Ok(())
+                })
+            })
     }
 }

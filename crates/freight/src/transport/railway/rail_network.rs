@@ -8,8 +8,8 @@ use bad_econ_world::{
     tables::{Actor, Actors},
     transport::rail::{
         Carriers, Crossings, Junctions, RailRegions, RailRoute, RailRouteRow, RailRouteView,
-        RailRoutes, Segment, SegmentView, Segments, Station, Stations, Stop, Stops, TrackRight,
-        TrackRights, junction, stop,
+        RailRoutes, Segment, Segments, Station, Stations, Stop, Stops, TrackRight, TrackRights,
+        junction, stop,
     },
 };
 
@@ -102,7 +102,7 @@ pub(super) struct Survey {
     rights: TrackRights,
     segments: Segments,
     junctions: Junctions,
-    met: Partition<junction::station>,
+    met: Partition<junction::stations>,
     actors: Actors,
     pub terms: RailTerms,
 }
@@ -157,14 +157,11 @@ impl<'a> RouteTree<'a> {
                     let mut settled = self.route(nearest.node);
                     settled.set_visits(1);
                 }
-                for at in 0..survey.met.count(nearest.node) {
-                    let junction = survey.junctions.at(survey.met.nth(nearest.node, at));
-                    let edge = junction.segment();
-                    let segment = survey.segments.at(edge);
-                    let from = segment.from().row();
-                    let target = select(from == nearest.node, segment.to().row(), from);
-                    if target % group.width() == group.lane() {
-                        self.relax(survey, &nearest, edge, &segment, target);
+                for target in group.split(0u32, self.stations) {
+                    let pair = nearest.node * self.stations + target;
+                    for at in 0..survey.met.count(pair) {
+                        let edge = survey.junctions.at(survey.met.nth(pair, at)).segment();
+                        self.relax(survey, &nearest, edge, target);
                     }
                 }
             }
@@ -195,14 +192,8 @@ impl<'a> RouteTree<'a> {
         route.set_visits(0);
     }
 
-    fn relax(
-        &self,
-        survey: &Survey,
-        nearest: &RouteCandidate,
-        edge: Ref<Segment>,
-        segment: &SegmentView,
-        target: u32,
-    ) {
+    fn relax(&self, survey: &Survey, nearest: &RouteCandidate, edge: Ref<Segment>, target: u32) {
+        let segment = survey.segments.at(edge);
         let owner = segment.owner();
         let firm = survey.carriers.at(owner).firm();
         let owner = owner.row();
@@ -283,11 +274,6 @@ impl RouteCandidate {
             foreign,
         }
     }
-}
-
-#[cube]
-pub(super) fn upgrade_wanted(terms: &RailTerms, level: u32, demand: Ticks) -> bool {
-    level > 0 && level < MAX_TRACK_LEVEL && lt(times32(level, terms.units_per_level), demand)
 }
 
 #[cube]

@@ -130,7 +130,7 @@ impl RowSorter {
         }
     }
 
-    fn rank(&mut self, places: &mut Array<u32>, members: &Members) {
+    fn rank(&mut self, places: &mut Array<u32>, members: &Members) -> u32 {
         #[unroll]
         for digit in 0..DIGITS {
             self.counts[(digit * members.width + members.unit) as usize] = places[digit as usize];
@@ -142,7 +142,8 @@ impl RowSorter {
         for entry in 0..DIGITS {
             counted += self.counts[(first + entry) as usize];
         }
-        let mut next = self.tally.prefix(counted, members).inclusive - counted;
+        let prefix = self.tally.prefix(counted, members);
+        let mut next = prefix.inclusive - counted;
         #[unroll]
         for entry in 0..DIGITS {
             let count = self.counts[(first + entry) as usize];
@@ -154,6 +155,42 @@ impl RowSorter {
         for digit in 0..DIGITS {
             places[digit as usize] = self.counts[(digit * members.width + members.unit) as usize];
         }
+        prefix.total
+    }
+
+    pub fn settle(
+        &mut self,
+        bench: &mut Shared<[u32]>,
+        hand: &mut Array<u32>,
+        #[comptime] cards: u32,
+        shift: u32,
+        members: &Members,
+    ) -> u32 {
+        let mut places = no_places();
+        #[unroll]
+        for card in 0..cards {
+            let held = hand[card as usize];
+            places[digit(held, shift)] += u32::cast_from(held != 0);
+        }
+        let total = self.rank(&mut places, members);
+        #[unroll]
+        for card in 0..cards {
+            let held = hand[card as usize];
+            if held != 0 {
+                let digit = digit(held, shift);
+                let place = places[digit];
+                bench[place as usize] = held;
+                places[digit] = place + 1;
+            }
+        }
+        sync_cube();
+        #[unroll]
+        for card in 0..cards {
+            let place = members.unit * cards + card;
+            hand[card as usize] = select(place < total, bench[place as usize], 0u32);
+        }
+        sync_cube();
+        total
     }
 
     pub fn pass(

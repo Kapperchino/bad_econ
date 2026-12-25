@@ -72,10 +72,11 @@ An owner of a wheat farm on woodland gives spare time once a week to two crafts 
 
 ## Homes and rent
 
-- Homes are let each morning, cheapest first, within an hour's commute of the job. Tenants without arrears keep theirs.
+- Homes are let each morning, cheapest first, within an hour's commute of the job. Tenants who paid their rent keep theirs.
 - Landlords raise the rent when they turn people away and lower it when homes stand empty. Those who expand build when they are full.
 - Farm households with land pay no rent.
-- A household that cannot pay in full loses its home. It is housed again when it can pay what it owes. If only part of a group finds a home, the rest [leave the group](../enterprise/README.md).
+- A household that cannot pay in full loses its home. It is housed again when it can pay what it owes.
+- A group keeps homes for as many of its members as its cash pays for. `housing_available` says how many that is. The others owe what is unpaid and [leave the group](../enterprise/README.md) with that debt. A group of one follows the same rule: it can pay or it cannot.
 - Firms pay rent for every unit. Rent 30 days overdue puts a firm into liquidation. Yearly repairs take 1.5% of the work a building took.
 
 ## Public funds

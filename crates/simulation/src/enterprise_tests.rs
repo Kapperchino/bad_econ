@@ -1063,8 +1063,9 @@ pub(crate) mod tests {
             }
             let mut simulation = Simulation::from_state(scenario, initial.clone(), device.clone())?;
             let requests = propose(&mut simulation, &device, 27)?;
-            assert!(
+            assert_eq!(
                 matches!(requests[3].decode(), Request::Purchase(_)),
+                matches!(funds, Funds::Ample),
                 "{funds:?} request {:?}",
                 requests[3].decode()
             );

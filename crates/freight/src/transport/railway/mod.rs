@@ -31,9 +31,7 @@ pub mod regional;
 pub mod routing;
 
 use layout::*;
-use operations::{
-    close_railways, fuel_burned, operate_railways, railway, record_dormant_demand, record_use,
-};
+use operations::{close_railways, fuel_burned, operate_railways, railway, record_use};
 use rail_network::{RailMap, RouteTree, StopsAt, Survey};
 use regional::RegionalCapacity;
 
@@ -46,7 +44,6 @@ pub use routing::{FreightRequest, FreightRoute};
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum RailStage {
     Infrastructure,
-    DormantDemand,
     Access,
     Routes,
     Quotes,
@@ -188,7 +185,6 @@ pub fn run(world: &World, stage: RailStage) {
         (Track::Unfounded, _)
         | (Track::Planned, RailStage::Access | RailStage::Routes | RailStage::Quotes) => &day,
         (_, RailStage::Infrastructure) => day.run(operate_railways),
-        (_, RailStage::DormantDemand) => day.run(record_dormant_demand),
         (_, RailStage::Access) => day.run(locate_nearest_stations),
         (_, RailStage::Routes) => day
             .run(flag_dirty_carriers)
@@ -220,6 +216,5 @@ pub fn open_trade(world: &mut World) -> Result<NetworkActivity> {
 }
 
 pub fn close_trade(world: &mut World) {
-    run(world, RailStage::DormantDemand);
     world.announce_routes(NetworkActivity::Active);
 }

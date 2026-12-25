@@ -107,10 +107,12 @@ fn shared(profiles: &Profiles<Reading>, seller: &Trader, goods: u32, own: &Load,
     if all.stock <= room {
         own.stock
     } else if all.expected >= room {
-        room * own.expected / max(all.expected, 1u64)
+        quotient(room * own.expected, max(all.expected, 1u64))
     } else {
         own.expected
-            + (room - all.expected) * (own.stock - own.expected)
-                / max(all.stock - all.expected, 1u64)
+            + quotient(
+                (room - all.expected) * (own.stock - own.expected),
+                max(all.stock - all.expected, 1u64),
+            )
     }
 }

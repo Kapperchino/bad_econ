@@ -82,7 +82,7 @@ Scenarios of at least 4,096 rows and no finance start with spare rows for new fi
 ## Size and memory
 
 - `MemoryEstimate` is checked against the memory budget before anything is built. Budgets are described in [compute](../compute/README.md).
-- `affordable_groups` gives the number of groups when the command line does not: the budget less 850 MB, divided by 4,000 bytes a group. A GPU that shares system memory counts 4,700 bytes a group. The result is at most 120,000.
+- `affordable_groups` gives the number of groups when the command line does not: the budget less 850 MB, divided by 4,000 bytes a group. A GPU that shares system memory counts 4,700 bytes a group. The result is at most 250,000.
 - Memory is checked again as each day runs.
 
 ## Tests

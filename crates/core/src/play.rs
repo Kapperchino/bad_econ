@@ -39,6 +39,10 @@ impl<'a> Play<'a> {
         }
     }
 
+    pub(crate) fn world(&self) -> &'a World {
+        self.world
+    }
+
     pub fn together<'p>(plays: impl IntoIterator<Item = &'p Self>) -> Plays<'p, 'a> {
         Plays {
             plays: plays.into_iter().collect(),
@@ -170,6 +174,12 @@ impl<'a> Play<'a> {
 
     pub fn hand_over<L: List>(&self, rows: StreamStore) -> &Self {
         self.totals.hand_over::<L>(rows);
+        self
+    }
+
+    pub fn post_nothing<T: Tally>(&self) -> &Self {
+        self.totals
+            .clear::<T>(&self.world.device, self.world.table(T::By::NAME).rows);
         self
     }
 

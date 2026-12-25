@@ -13,7 +13,6 @@ use bad_econ_domain::{
     demography::{LivingState, Person, PopulationObservation},
 };
 use bad_econ_economy::accounting::audit::RingValidation;
-use bad_econ_enterprise::HouseholdIndex;
 use bad_econ_world::world::World;
 use std::{cell::Cell, sync::Arc};
 
@@ -88,26 +87,16 @@ pub(super) fn grow_births(simulation: &Simulation, births: &[PendingRecord]) -> 
     )
 }
 
-struct Foresight {
-    rows: ActorRows,
-    neighbors: HouseholdIndex,
-}
-
-impl Foresight {
-    const ENTRIES: usize = 4_096;
-
-    fn of(actors: &ActorRows) -> Self {
-        Self {
-            rows: actors.clone_for_growth(Self::ENTRIES),
-            neighbors: HouseholdIndex::new(actors, 0..actors.len()),
-        }
-    }
-}
+const FORESEEN_ENTRIES: usize = 4_096;
 
 pub(crate) fn commit_enterprises(simulation: &mut Simulation) -> Result<()> {
     let petitions = bad_econ_enterprise::propose(&simulation.world);
     simulation.world.device.flush()?;
-    let foresight = Foresight::of(&simulation.world.metadata.actors);
+    let rows = simulation
+        .world
+        .metadata
+        .actors
+        .clone_for_growth(FORESEEN_ENTRIES);
     let records = PendingRecord::read(&simulation.world.device, &petitions)?;
     simulation.world.check()?;
     match (request_count(&records), newborn_count(&records)) {
@@ -115,8 +104,8 @@ pub(crate) fn commit_enterprises(simulation: &mut Simulation) -> Result<()> {
             simulation.snapshot = observe_with_control(simulation, ring_validation(None, None))?;
             admit_memory(&simulation.world, Phase::Audit)
         }
-        (0, _) => commit_births(simulation, &records, foresight),
-        _ => commit_requests(simulation, &records, petitions, foresight),
+        (0, _) => commit_births(simulation, &records, rows),
+        _ => commit_requests(simulation, &records, petitions, rows),
     }
 }
 
@@ -124,12 +113,11 @@ fn commit_requests(
     simulation: &mut Simulation,
     records: &[PendingRecord],
     petitions: StreamStore,
-    foresight: Foresight,
+    rows: ActorRows,
 ) -> Result<()> {
     let scenario = &simulation.world.scenario;
     let metadata = &simulation.world.metadata;
     let migrations = &simulation.migrations;
-    let Foresight { rows, neighbors } = foresight;
     let copied = Cell::new(Some(rows));
     let rows = |additions| {
         copied
@@ -137,7 +125,7 @@ fn commit_requests(
             .unwrap_or_else(|| metadata.actors.clone_for_growth(additions))
     };
     match RegistryPlan::new(scenario, metadata, migrations, records, || rows(0))? {
-        Some(plan) => commit_registry(simulation, plan.knowing(neighbors), records, petitions),
+        Some(plan) => commit_registry(simulation, plan, records, petitions),
         None => match EntryGrowth::new(scenario, metadata, migrations, records, rows)? {
             Some(growth) => commit_entries(simulation, growth, records),
             None => rebuild_enterprises(simulation, records),
@@ -148,7 +136,7 @@ fn commit_requests(
 fn commit_births(
     simulation: &mut Simulation,
     records: &[PendingRecord],
-    foresight: Foresight,
+    rows: ActorRows,
 ) -> Result<()> {
     simulation.snapshot = observe_with_control(simulation, ring_validation(None, None))?;
     let next_identity = identity_after_births(simulation, newborn_count(records))?;
@@ -162,7 +150,7 @@ fn commit_births(
     let world = &mut simulation.world;
     world.metadata = Arc::new(State {
         next_identity,
-        ..registry::with_actors(&world.metadata, foresight.rows)
+        ..registry::with_actors(&world.metadata, rows)
     });
     simulation.snapshot.population = population;
     Ok(())

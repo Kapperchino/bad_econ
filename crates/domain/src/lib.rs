@@ -62,6 +62,7 @@ pub mod company;
 pub mod demography;
 pub mod diagnostics;
 mod employment;
+mod firms;
 pub use employment::HiringTerm;
 pub mod commerce;
 pub mod enterprise;
@@ -70,7 +71,7 @@ pub mod food;
 mod groups;
 pub mod handicrafts;
 pub use groups::{
-    AVERAGED_FIELDS, Attribute, COMMON_FIELDS, Detail, GroupTarget, Parting, SHARED_FIELDS,
+    AVERAGED_FIELDS, COMMON_FIELDS, Detail, GroupTarget, Home, Kinship, Parting, SHARED_FIELDS,
 };
 mod households;
 pub mod industry;

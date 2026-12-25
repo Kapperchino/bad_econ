@@ -7,6 +7,7 @@ pub use heating::{HeatingDemand, freezing_need};
 
 use crate::*;
 use bad_econ_compute::storage::words::*;
+use bad_econ_domain::MOVING_FARE;
 use bad_econ_world::tables::ActorView;
 use cubecl::prelude::*;
 
@@ -27,6 +28,11 @@ pub fn consumers(config: &EconomyConfig, household: &ActorView) -> u32 {
         HouseholdMembers::Multiple => household.living_members().extract(LOW_WORD),
         HouseholdMembers::Single => u32::new(1),
     }
+}
+
+#[cube]
+pub fn moving_fare(config: &EconomyConfig, household: &ActorView) -> Ticks {
+    times32(consumers(config, household), MOVING_FARE)
 }
 
 #[cube]

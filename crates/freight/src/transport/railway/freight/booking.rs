@@ -1,7 +1,7 @@
 use super::{
     super::routing::{RouteEvent, RouteWalk},
     accounts::{purse, track},
-    capacity::CapacityRequest,
+    capacity::room,
     *,
 };
 use crate::transport::Consignment;
@@ -12,6 +12,7 @@ use bad_econ_core::{
     parameters, system, table,
     table::{At, ColumnMarker, Reading, Unique},
 };
+use bad_econ_domain::measures::GRAMS_PER_KILOGRAM;
 use bad_econ_world::{
     business::lower_input_cost,
     host::Control,
@@ -36,7 +37,8 @@ pub struct Booking {
     place: u32,
     state: Code<BookingState>,
     stop: u32,
-    denied: bool,
+    refused: u32,
+    carried: Ticks,
 }
 
 pub(super) struct Consigned;
@@ -129,11 +131,11 @@ impl Shipment {
         rail: &Rail,
         buyer: &ActorView,
         booking: &BookingView,
+        quantity: Ticks,
         control: &mut [u32],
     ) -> Shipment {
         let seller = booking.seller().row();
         let good = booking.good();
-        let quantity = booking.quantity();
         let request = FreightRequest::new(
             profiles,
             config,
@@ -152,6 +154,23 @@ impl Shipment {
             road_days: request.animal_days,
             reserved: reserved_fare(config, profiles, buyer, seller, good, quantity, control),
         }
+    }
+
+    pub(super) fn offered(&self) -> Ticks {
+        minimum(self.load, ticks(u32::MAX, 0))
+    }
+
+    fn quantity_within(&self, config: &EconomyConfig, load: Ticks) -> Ticks {
+        let fitting = ratio(
+            load,
+            comptime!(GRAMS_PER_KILOGRAM),
+            cartage::wagon_grams(config, self.good),
+        );
+        select(
+            lt(load, self.load),
+            minimum(fitting.value, self.quantity),
+            self.quantity,
+        )
     }
 
     pub(super) fn due(&self, control: &mut [u32]) -> Ticks {
@@ -249,7 +268,7 @@ struct CarrierSearch<'a> {
     limits: &'a Limits,
     shipment: &'a Shipment,
     selected: FreightRoute,
-    found: bool,
+    room: Ticks,
 }
 
 #[cube]
@@ -267,50 +286,54 @@ impl<'a> CarrierSearch<'a> {
             limits,
             shipment,
             selected: road,
-            found: false,
+            room: zero(),
         }
     }
 
-    fn fits(&self, control: &mut [u32], path: &FreightRoute) -> bool {
-        CapacityRequest::new(
-            self.config,
-            &self.rail.map,
-            self.limits,
-            path,
-            self.shipment.load,
-            self.shipment.seller,
-            self.shipment.reserved,
-        )
-        .fits(control)
+    fn room(&self, control: &mut [u32], path: &FreightRoute) -> Ticks {
+        let mut found = zero();
+        if path.railed() {
+            let cash = self.limits.at(purse(self.shipment.seller)).available();
+            let cost = times(self.shipment.load, path.fee).record(control);
+            if !lt(cash, positive(cost, self.shipment.reserved)) {
+                let offered = self.shipment.offered();
+                found = room(
+                    self.config,
+                    &self.rail.map,
+                    self.limits,
+                    path,
+                    offered,
+                    self.room,
+                );
+            }
+        }
+        found
     }
 
-    fn settle_on(&mut self, control: &mut [u32], path: &FreightRoute) {
-        if self.fits(control, path) {
-            self.selected.replace(path);
-            self.found = true;
+    fn consider(&mut self, control: &mut [u32], path: &FreightRoute) {
+        let preferred = path.preferred_to(&self.selected);
+        if preferred || lt(self.room, self.shipment.offered()) {
+            let room = self.room(control, path);
+            let alike = equal(room, self.room) && !equal(room, zero());
+            if lt(self.room, room) || alike && preferred {
+                self.selected.replace(path);
+                self.room = room;
+            }
         }
     }
 
-    fn scan(
-        &mut self,
-        control: &mut [u32],
-        served: &StopsAt,
-        request: &FreightRequest,
-        tested: u32,
-    ) {
+    fn settled(&self) -> bool {
+        self.selected.railed() && equal(self.room, self.shipment.offered())
+    }
+
+    fn scan(&mut self, control: &mut [u32], served: &StopsAt, request: &FreightRequest) {
         if self.rail.timetable.terms.stations > 0 {
             let terminal = self.rail.timetable.terminal(self.shipment.seller);
             let origin = terminal.station().row();
             for at in 0..served.count(origin) {
                 let stop = served.nth(origin, at).row();
                 let path = self.rail.candidate(self.config, request, stop);
-                if stop != tested
-                    && path.railed()
-                    && path.preferred_to(&self.selected)
-                    && self.fits(control, &path)
-                {
-                    self.selected.replace(&path);
-                }
+                self.consider(control, &path);
             }
         }
     }
@@ -338,6 +361,7 @@ pub(super) fn choose_carriers(
             &rail,
             &actors.at(booking.buyer()),
             &booking.view(),
+            booking.quantity(),
             control,
         );
         let request = FreightRequest::new(
@@ -351,23 +375,16 @@ pub(super) fn choose_carriers(
         let quoted = request.quoted_stop(&rail.timetable);
         let favourite = rail.candidate(&config, &request, quoted);
         let mut search = CarrierSearch::new(&config, &rail, &limits, &shipment, request.animal());
+        let unquoted = request.animal_days > config.ring;
         if state.is(BookingState::Retrying) {
-            search.settle_on(control, &shipment.path);
+            search.consider(control, &shipment.path);
+        } else if !unquoted {
+            search.consider(control, &favourite);
         }
-        let tested = select(
-            state.is(BookingState::Waiting)
-                && shipment.load.extract(HIGH_WORD) == 0
-                && request.animal_days <= config.ring,
-            favourite.stop,
-            ROAD,
-        );
-        if tested != ROAD {
-            search.settle_on(control, &favourite);
+        if !search.settled() && (quoted != ROAD || unquoted) {
+            search.scan(control, &served, &request);
         }
-        if !search.found && (quoted != ROAD || request.animal_days > config.ring) {
-            search.scan(control, &served, &request, tested);
-        }
-        if favourite.railed() {
+        if favourite.railed() && state.is(BookingState::Waiting) {
             give_along::<limit::preferred>(
                 &mut preferred,
                 &config,
@@ -376,7 +393,7 @@ pub(super) fn choose_carriers(
                 shipment.load,
             );
         }
-        booking.set_denied(false);
+        booking.set_refused(0);
         booking.set_state(Code::<BookingState>::of(BookingState::Road));
         if search.selected.railed() {
             booking.set_state(Code::<BookingState>::of(BookingState::Ready));
@@ -388,7 +405,7 @@ pub(super) fn choose_carriers(
                 &config,
                 &rail.map,
                 &search.selected,
-                shipment.load,
+                shipment.offered(),
             );
         }
     }
@@ -397,7 +414,6 @@ pub(super) fn choose_carriers(
 #[system(over = Booking)]
 pub(super) fn commit_bookings(
     mut booking: BookingRow,
-    bookings: Bookings,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -406,20 +422,38 @@ pub(super) fn commit_bookings(
     mut taken: Give<limit::taken>,
 ) {
     if booking.state().is(BookingState::Ready) {
-        if booking.denied() {
-            booking.set_state(Code::<BookingState>::of(BookingState::Retrying));
-        } else {
-            let control = &mut control.words;
-            let shipment = Shipment::of(
-                &config,
-                &profiles,
-                &rail,
-                &actors.at(booking.buyer()),
-                &bookings.at(booking.id()),
-                control,
-            );
-            booking.set_state(Code::<BookingState>::of(BookingState::Carried));
-            taken.give(purse(shipment.seller), shipment.due(control));
+        let control = &mut control.words;
+        let buyer = actors.at(booking.buyer());
+        let view = booking.view();
+        let asked = Shipment::of(
+            &config,
+            &profiles,
+            &rail,
+            &buyer,
+            &view,
+            booking.quantity(),
+            control,
+        );
+        let space = positive(asked.offered(), ticks(booking.refused(), 0));
+        let shipment = Shipment::of(
+            &config,
+            &profiles,
+            &rail,
+            &buyer,
+            &view,
+            asked.quantity_within(&config, space),
+            control,
+        );
+        let due = shipment.due(control);
+        let boards = !equal(shipment.quantity, zero()) && !lt(asked.due(control), due);
+        booking.set_state(Code::<BookingState>::select(
+            boards,
+            Code::<BookingState>::of(BookingState::Carried),
+            Code::<BookingState>::of(BookingState::Retrying),
+        ));
+        if boards {
+            booking.set_carried(shipment.quantity);
+            taken.give(purse(shipment.seller), due);
             give_along::<limit::taken>(
                 &mut taken,
                 &config,
@@ -439,7 +473,6 @@ fn account_of(map: &RailMap, carrier: u32) -> Ref<Account> {
 #[system(over = Booking)]
 pub(super) fn bill_bookings(
     booking: BookingRow,
-    bookings: Bookings,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -459,7 +492,8 @@ pub(super) fn bill_bookings(
             &profiles,
             &rail,
             &actors.at(booking.buyer()),
-            &bookings.at(booking.id()),
+            &booking.view(),
+            booking.carried(),
             control,
         );
         let charges = shipment.charges(&config, &profiles, map, control);
@@ -533,8 +567,15 @@ pub(super) fn deliver_bookings(
             let booking = bookings.at(Ref::<Booking>::new(order));
             let good = booking.good();
             if booking.state().is(BookingState::Carried) {
-                let shipment =
-                    Shipment::of(&config, &profiles, &rail, &client.view(), &booking, control);
+                let shipment = Shipment::of(
+                    &config,
+                    &profiles,
+                    &rail,
+                    &client.view(),
+                    &booking,
+                    booking.carried(),
+                    control,
+                );
                 let refund = shipment.deliver(
                     &config,
                     &profiles,

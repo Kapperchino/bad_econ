@@ -17,7 +17,7 @@ use crate::{
     system::{Clock, Config, Constant, Draw, Group, Purpose, Res, ResMut, Resource, System},
     table,
     table::{At, ColumnMarker, Extents, Key, KeyCount, Link, Ref, Table, TableName, Unique},
-    tally::{Columns, Enter, Fill, Post, PostEach, Roll as Rolled, Shares, Sheet, Sums, Tally},
+    tally::{Columns, Enter, Fill, Post, Roll as Rolled, Shares, Sheet, Sums, Tally},
 };
 use anyhow::Result;
 use bad_econ_compute::{
@@ -1375,8 +1375,8 @@ fn sit_down(id: RowId, menu: Menu, mut diners: Listing<Diners>, mut bills: Post<
 fn eat_out(
     mut household: HouseholdRow,
     diners: Listed<Diners>,
-    mut takings: PostEach<Takings, Diners>,
-    mut served: PostEach<Served, Diners>,
+    mut takings: Post<Takings>,
+    mut served: Post<Served>,
 ) {
     let row = household.id().row();
     let neighbour = row ^ 1;
@@ -1389,8 +1389,8 @@ fn eat_out(
         firm = seat.firm.row();
     }
     household.set_staff(bill);
-    takings.post(row, firm, bill, 0u32);
-    served.post(row, firm, 0u32, u32::cast_from(seated));
+    takings.post(firm, bill, 0u32);
+    served.post(firm, 0u32, u32::cast_from(seated));
 }
 
 #[system(over = Firm)]
@@ -1503,6 +1503,31 @@ fn a_play_passes_lists_and_totals_between_its_systems_on_gpu() -> Result<()> {
         assert_eq!(firms.output(firm) as usize, guests().count());
         assert_eq!(firms.stock(firm), owed);
     });
+    Ok(())
+}
+
+#[system(over = Firm)]
+fn tip_the_first(mut bills: Post<Bills>) {
+    bills.post_amount(0u32, ticks(0x0001_ffff, 0));
+}
+
+#[system(over = Firm)]
+#[access(writes(stock))]
+fn bank_tips(mut firm: FirmRow, bills: Sums<Bills>) {
+    firm.set_stock(bills.amount(firm.id().row()));
+}
+
+#[test]
+fn any_number_of_rows_can_post_amounts_to_one_row_on_gpu() -> Result<()> {
+    let rows = 200_000;
+    let mut builder = WorldBuilder::default();
+    builder.table::<Firm>().rows::<Firm>(rows);
+    let mut world = builder.build(device(64)?, 1)?;
+    world.open()?;
+    Play::new(&world).run(tip_the_first).run(bank_tips);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    assert_eq!(firms.stock(0), rows as u64 * 0x0001_ffff);
+    assert_eq!(firms.stock(1), 0);
     Ok(())
 }
 

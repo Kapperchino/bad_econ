@@ -97,7 +97,8 @@ impl Hand {
 
     fn fund_share(&self) -> u64 {
         let members = max(self.employer.union_members().extract(LOW_WORD), self.staff);
-        native(self.employer.strike_fund()) / u64::cast_from(members) * u64::cast_from(self.staff)
+        quotient(native(self.employer.strike_fund()), u64::cast_from(members))
+            * u64::cast_from(self.staff)
     }
 
     fn strike_pay(&self) -> u64 {
@@ -113,15 +114,14 @@ impl Hand {
     fn endurance(&self) -> u32 {
         let bread = max(self.daily_bread(), 1);
         let means = native(self.household.cash()) + self.fund_share();
-        u32::cast_from(min(means / bread, u64::cast_from(LONGEST_HOLDOUT)))
+        u32::cast_from(min(quotient(means, bread), u64::cast_from(LONGEST_HOLDOUT)))
     }
 
     fn grievance(&self) -> u32 {
-        let cost = self.daily_bread() * u64::cast_from(LIVING_COST) / u64::cast_from(POLICY_SCALE);
-        let income = native(self.household.income_forecast()) / u64::cast_from(POLICY_SCALE);
-        let hardship = u32::cast_from(
-            (cost - min(cost, income)) * u64::cast_from(POLICY_SCALE) / max(cost, 1),
-        );
+        let scale = u64::cast_from(POLICY_SCALE);
+        let cost = quotient(self.daily_bread() * u64::cast_from(LIVING_COST), scale);
+        let income = quotient(native(self.household.income_forecast()), scale);
+        let hardship = u32::cast_from(quotient((cost - min(cost, income)) * scale, max(cost, 1)));
         let care = (self.employer.equipment_condition().extract(LOW_WORD)
             + self.employer.safety_provision().extract(LOW_WORD))
             / 2;
@@ -316,8 +316,10 @@ impl Hand {
     }
 
     fn dues(&self, config: &EconomyConfig, rules: &LaborRules) -> u64 {
-        let dues =
-            self.daily_wages(config) * u64::cast_from(rules.dues) / u64::cast_from(POLICY_SCALE);
+        let dues = quotient(
+            self.daily_wages(config) * u64::cast_from(rules.dues),
+            u64::cast_from(POLICY_SCALE),
+        );
         let bread = self.daily_bread();
         let spared = native(self.household.cash()) >= dues + bread * u64::cast_from(SAVINGS_DAYS);
         let wanting = self.fund_share() < bread * u64::cast_from(LONGEST_HOLDOUT);

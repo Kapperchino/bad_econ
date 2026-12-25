@@ -45,15 +45,9 @@ fn open_rentals(landlord: LandlordRow, config: EconomyConfig, actors: Actors) {
 }
 
 #[system(over = Tenant)]
-fn register_premises(tenant: TenantRow, profiles: Profiles<Reading>, actors: Actors) {
+fn register_premises(tenant: TenantRow, actors: Actors) {
     let mut occupant = actors.claim(tenant.actor());
-    if !profiles
-        .at(Ref::beside(occupant.id()))
-        .kind()
-        .is_household()
-    {
-        occupant.set_landlord(ticks(tenant.landlord().row() + 1, 0));
-    }
+    occupant.set_landlord(ticks(tenant.landlord().row() + 1, 0));
 }
 
 #[system(over = Landlord)]

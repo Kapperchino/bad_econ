@@ -52,7 +52,10 @@ fn output_per_input(client: &ActorView, good: u32) -> u32 {
     let revenue = u64::cast_from(client.price().extract(LOW_WORD))
         * u64::cast_from(client.output_ticks().extract(LOW_WORD));
     let inputs = u64::cast_from(max(input_ticks_of(client, good), 1));
-    u32::cast_from(min(revenue / inputs, comptime!(PRICE_LIMIT as u64)))
+    u32::cast_from(min(
+        quotient(revenue, inputs),
+        comptime!(PRICE_LIMIT as u64),
+    ))
 }
 
 #[cube]

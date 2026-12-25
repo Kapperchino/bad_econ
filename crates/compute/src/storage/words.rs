@@ -144,15 +144,41 @@ fn divide_nonunit(a: Ticks, b: u32) -> Ticks {
         let divisor = b << shift;
         let carried = (low >> 1) >> (WORD_TOP_BIT - shift);
         let below = low << shift;
-        let upper = LimbDivision::of(
-            ((high - head * b) << shift) | carried,
-            below >> LIMB_BITS,
-            divisor,
-        );
-        let lower = LimbDivision::of(upper.remainder, below & LIMB_MASK, divisor);
-        quotient = ticks((upper.digit << LIMB_BITS) | lower.digit, head);
+        let word = LimbDivision::word(((high - head * b) << shift) | carried, below, divisor);
+        quotient = ticks(word, head);
     }
     quotient
+}
+
+#[cube]
+pub fn quotient(value: u64, divisor: u64) -> u64 {
+    let small = narrowed(divisor);
+    if small.extract(HIGH_WORD) == 0 {
+        native(divide(narrowed(value), small.extract(LOW_WORD)))
+    } else {
+        long_quotient(value, divisor)
+    }
+}
+
+#[cube]
+pub fn quotient_up(value: u64, divisor: u64) -> u64 {
+    quotient(value + divisor - 1, divisor)
+}
+
+#[cube]
+pub fn remainder(value: u64, divisor: u64) -> u64 {
+    value - quotient(value, divisor) * divisor
+}
+
+#[cube]
+fn long_quotient(value: u64, divisor: u64) -> u64 {
+    let shift = narrowed(divisor).extract(HIGH_WORD).leading_zeros();
+    let leading = narrowed(divisor << u64::cast_from(shift)).extract(HIGH_WORD) | NORMALIZED;
+    let half = narrowed(value >> 1);
+    let estimate = LimbDivision::word(half.extract(HIGH_WORD), half.extract(LOW_WORD), leading);
+    let digit = (u64::cast_from(estimate) << u64::cast_from(shift)) >> 31;
+    let lower = digit - min(digit, 1u64);
+    lower + u64::cast_from(value - lower * divisor >= divisor)
 }
 
 #[derive(CubeType)]
@@ -180,6 +206,12 @@ impl LimbDivision {
             remainder: ((head << LIMB_BITS) | next) - digit * divisor,
         }
     }
+
+    fn word(head: u32, next: u32, divisor: u32) -> u32 {
+        let upper = LimbDivision::of(head, next >> LIMB_BITS, divisor);
+        let lower = LimbDivision::of(upper.remainder, next & LIMB_MASK, divisor);
+        (upper.digit << LIMB_BITS) | lower.digit
+    }
 }
 #[cube]
 pub fn ratio(a: Ticks, numerator: u32, denominator: u32) -> CheckedTicks {
@@ -192,6 +224,7 @@ pub fn ratio(a: Ticks, numerator: u32, denominator: u32) -> CheckedTicks {
 
 const LIMB_BITS: u32 = WORD_BITS / 2;
 const LIMB_MASK: u32 = (1 << LIMB_BITS) - 1;
+const NORMALIZED: u32 = 1 << WORD_TOP_BIT;
 
 #[derive(Clone, Copy)]
 enum DivisionMethod {
@@ -313,7 +346,7 @@ pub fn leading_zeros(value: Ticks) -> u32 {
 pub fn bounded_product_ratio(a: Ticks, b: Ticks, denominator: Ticks) -> Ticks {
     let blank = leading_zeros(b);
     if leading_zeros(a) + blank >= TICK_BITS && !equal(denominator, zero()) {
-        narrowed(native(a) * native(b) / native(denominator))
+        narrowed(quotient(native(a) * native(b), native(denominator)))
     } else {
         long_product_ratio(a, b, denominator, TICK_BITS - blank)
     }
@@ -450,6 +483,48 @@ mod tests {
     }
 
     #[derive(CubeType, CubeLaunch)]
+    struct FoldedInput {
+        output: Words,
+        #[cube(comptime)]
+        value: u64,
+        #[cube(comptime)]
+        divisor: u64,
+    }
+
+    #[system(threads)]
+    fn folded_quotient_probe(probe: Config<FoldedInput>, members: Members) {
+        let mut probe = probe.value;
+        if members.item == 0 {
+            let folded = quotient(comptime!(probe.value), comptime!(probe.divisor));
+            probe.output.set_amount(0u32, narrowed(folded));
+        }
+    }
+
+    #[test]
+    fn quotients_of_numbers_known_in_advance_compile_on_gpu() -> Result<()> {
+        let device = crate::testing::device(TEST_WORKGROUP)?;
+        [0u64, 1, 5, 1 << 40, u64::MAX]
+            .into_iter()
+            .flat_map(|value| [1u64, 5, 1000, 1_000_000_000_000].map(|divisor| (value, divisor)))
+            .try_for_each(|(value, divisor)| {
+                let output = device.empty(TICK_WORDS);
+                dispatch(
+                    &device,
+                    folded_quotient_probe,
+                    Tiling::items(1),
+                    FoldedInputLaunch {
+                        output: output.buffer_arg(),
+                        value,
+                        divisor,
+                    },
+                );
+                let words = device.read(&output)?;
+                assert_eq!(bytemuck::cast_slice::<u32, u64>(&words), [value / divisor]);
+                Ok(())
+            })
+    }
+
+    #[derive(CubeType, CubeLaunch)]
     struct DivisionInput {
         cases: Words,
         output: Words,
@@ -457,20 +532,24 @@ mod tests {
     }
 
     #[system(threads)]
-    fn native_division_probe(probe: Config<DivisionInput>, members: Members) {
+    fn quotient_probe(probe: Config<DivisionInput>, members: Members) {
         let mut probe = probe.value;
         if members.item < probe.count {
             let first = members.item * comptime!(2 * TICK_WORDS as u32);
             let second = first + comptime!(TICK_WORDS as u32);
             let value = native(probe.cases.amount(first));
             let divisor = native(probe.cases.amount(second));
-            probe.output.set_amount(first, narrowed(value / divisor));
-            probe.output.set_amount(second, narrowed(value % divisor));
+            probe
+                .output
+                .set_amount(first, narrowed(quotient(value, divisor)));
+            probe
+                .output
+                .set_amount(second, narrowed(remainder(value, divisor)));
         }
     }
 
     #[test]
-    fn native_division_matches_the_host_at_every_width_on_gpu() -> Result<()> {
+    fn quotients_match_the_host_at_every_width_on_gpu() -> Result<()> {
         let device = crate::testing::device(TEST_WORKGROUP)?;
         let operands = (0..u64::from(u64::BITS))
             .flat_map(|bits| {
@@ -491,7 +570,7 @@ mod tests {
         let output = device.empty(cases.len() * 2 * TICK_WORDS);
         dispatch(
             &device,
-            native_division_probe,
+            quotient_probe,
             Tiling::items(cases.len()),
             DivisionInputLaunch {
                 cases: device.tensor(bytemuck::cast_slice(&cases)).buffer_arg(),

@@ -262,6 +262,15 @@ pub struct ActorRows {
     #[serde(skip)]
     first_firm: usize,
 }
+
+const STRETCH: usize = 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Nearby {
+    distance: u32,
+    row: usize,
+}
+
 impl ActorRows {
     #[inline]
     pub fn len(&self) -> usize {
@@ -274,7 +283,11 @@ impl ActorRows {
         &self.identity
     }
     pub fn row_of(&self, identity: Identity) -> Option<Row> {
-        self.identity.iter().position(|&id| id == identity).map(Row)
+        self.identity
+            .binary_search(&identity)
+            .ok()
+            .or_else(|| self.identity.iter().position(|&id| id == identity))
+            .map(Row)
     }
     pub(crate) fn assigned_identity(&self, assignment: AssignedRow) -> Option<Identity> {
         self.identity.get(assignment.row()?).copied()
@@ -335,6 +348,9 @@ impl ActorRows {
     pub fn firms(&self) -> usize {
         self.firms
     }
+    pub fn first_firm(&self) -> usize {
+        self.first_firm
+    }
     pub fn establishments(&self) -> Establishments {
         self.establishments[self.first_firm..]
             .iter()
@@ -347,6 +363,30 @@ impl ActorRows {
             x: self.x[index],
             y: self.y[index],
         }
+    }
+    pub fn nearest(&self, origin: Position, admits: impl Fn(usize) -> bool) -> Option<usize> {
+        let stretches = self.x.chunks(STRETCH).zip(self.y.chunks(STRETCH));
+        (0..)
+            .step_by(STRETCH)
+            .zip(stretches)
+            .fold(None::<Nearby>, |best, (first, (x, y))| {
+                let distances = || {
+                    x.iter()
+                        .zip(y)
+                        .map(|(&x, &y)| origin.distance(Position { x, y }))
+                };
+                let reach = best.map_or(u32::MAX, |found| found.distance);
+                match distances().min() {
+                    Some(least) if least < reach => distances()
+                        .zip(first..)
+                        .map(|(distance, row)| Nearby { distance, row })
+                        .filter(|nearby| nearby.distance < reach && admits(nearby.row))
+                        .chain(best)
+                        .min(),
+                    _ => best,
+                }
+            })
+            .map(|found| found.row)
     }
     pub fn at(&self, index: usize) -> Actor {
         Actor {

@@ -515,6 +515,10 @@ fn views(
 
                 #placement
 
+                pub fn strand(&self, index: u32) -> ::bad_econ_core::table::Strand {
+                    self.cells.strand::<#name>(index)
+                }
+
                 pub fn claim(&self, id: ::bad_econ_core::table::Unique<#name>) -> #row<A> {
                     #row::<A>::of(self.cells.claimed(id.row()))
                 }

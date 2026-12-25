@@ -13,7 +13,7 @@ mod ui;
 mod verification;
 mod worker;
 use anyhow::Result;
-use bad_econ_compute::Device;
+use bad_econ_compute::{Device, threads::hurried};
 use bad_econ_domain::*;
 use bad_econ_simulation::{
     Simulation,
@@ -264,7 +264,7 @@ fn setup(mut commands: Commands, launch: Res<Launch>, event_loop: Res<EventLoopP
     let scenario = launch.scenario.clone();
     let workgroup = launch.workgroup;
     let wake = (**event_loop).clone();
-    std::thread::spawn(move || {
+    std::thread::spawn(hurried(move || {
         let worker_wake = wake.clone();
         let result = Device::headless(workgroup)
             .and_then(|device| Simulation::new(scenario, device))
@@ -280,7 +280,7 @@ fn setup(mut commands: Commands, launch: Res<Launch>, event_loop: Res<EventLoopP
             });
             let _ = wake.send_event(WinitUserEvent::WakeUp);
         }
-    });
+    }));
 }
 
 fn controls(

@@ -10,6 +10,7 @@ use crate::{
 use anyhow::Result;
 use bad_econ_compute::gpu::ledger::Scope;
 use bad_econ_domain::{Good, Market, PhaseEvidence, StoreNetwork};
+use bad_econ_world::crowds::{self, Gathering};
 
 pub(crate) fn provision(markets: &mut Markets<'_>, evidence: &mut PhaseEvidence) -> Result<()> {
     exchange::open_desks(markets.world);
@@ -34,9 +35,14 @@ fn shop(markets: &mut Markets<'_>) -> Result<()> {
         || "grain collection".to_string(),
         || joint::collect_grain(markets),
     )?;
+    let crowds = meter.within(
+        Scope::Market,
+        || "gather the shoppers".to_string(),
+        || crowds::gather(markets.world, Gathering::ByWealth),
+    );
     fairs
         .iter()
-        .try_for_each(|parties| Party::clear_all(parties, markets))?;
+        .try_for_each(|parties| Party::clear_all(parties, &crowds, markets))?;
     if markets.world.scenario.config().rent.is_some() {
         markets.world.play().run(collect_household_rent);
     }
@@ -86,7 +92,11 @@ impl ProvisionMarket {
                 Buyers::Firms => Provisioning::Standard,
             };
             let party = Party::of(side, visit, &[self.market], |_| true);
-            Party::clear_all(&[party], markets)
+            Party::clear_all(
+                &[party],
+                &crowds::gather(markets.world, Gathering::ByWealth),
+                markets,
+            )
         })
     }
 }

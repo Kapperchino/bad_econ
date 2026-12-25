@@ -1,7 +1,7 @@
 use super::{
     Lineage, ProfileChanges, RegistrySource,
     records::PendingRecord,
-    request::{Request, RequestWord},
+    request::{Request, RequestKind, RequestWord},
     rows::{RowSet, RowSlots},
     staged_state,
     staging::{Settling, StagedRows},
@@ -17,12 +17,9 @@ use bad_econ_domain::{
     Actor, ActorRows, Identity, Row, Scenario, State, company::Company, enterprise::Ownership,
 };
 use bad_econ_economy::accounting::audit::Suspect;
-use bad_econ_enterprise::{HouseholdIndex, acquisitions::CompanyFounders};
+use bad_econ_enterprise::{Neighbors, acquisitions::CompanyFounders};
 use bad_econ_world::world::World;
-use std::{
-    cell::OnceCell,
-    collections::{BTreeSet, HashMap, HashSet},
-};
+use std::collections::{BTreeSet, HashMap, HashSet};
 mod moves;
 
 pub(crate) struct SettlementBatch {
@@ -133,7 +130,13 @@ impl SettlementBatch {
             metadata,
             lineage,
             living,
-            households: OnceCell::new(),
+            neighbors: Neighbors::of(
+                &metadata.actors,
+                requests
+                    .iter()
+                    .filter(|record| record.request.is(RequestKind::Estate))
+                    .count(),
+            ),
         };
         let selection = SettlementSelection::requested(&context, requests)?
             .with_inherited_firms(metadata)
@@ -151,8 +154,8 @@ impl SettlementBatch {
             .map(|(position, ownership)| (ownership.firm, position))
             .collect::<HashMap<_, _>>();
         let issued = IssuedShares::new(metadata, &owned, &selection.firms)?;
-        let shareholders = shareholder_rows(scenario, metadata, issued.shareholders)?;
-        let thorough = selection.thorough(scenario, metadata, &owned)?;
+        let shareholders = shareholder_rows(metadata, issued.shareholders)?;
+        let thorough = selection.thorough(metadata, &owned)?;
         let selected = SelectedRows {
             rows: moves::connected(
                 requests,
@@ -295,7 +298,7 @@ struct SettlementContext<'a> {
     metadata: &'a State,
     lineage: Lineage<'a>,
     living: &'a RowMask,
-    households: OnceCell<HouseholdIndex>,
+    neighbors: Neighbors<'a>,
 }
 
 impl SettlementContext<'_> {
@@ -306,19 +309,11 @@ impl SettlementContext<'_> {
             .find(|&row| self.living.contains(row))
         {
             Some(heir) => Ok(Some(heir)),
-            None => self
-                .lineage
-                .neighbors
-                .unwrap_or_else(|| {
-                    self.households.get_or_init(|| {
-                        HouseholdIndex::new(&self.metadata.actors, self.living.rows())
-                    })
-                })
-                .nearest(
-                    self.scenario.config().property.as_ref(),
-                    self.metadata.actors.at(estate).position,
-                    |row| self.living.contains(row),
-                ),
+            None => self.neighbors.nearest(
+                self.scenario.config().property.as_ref(),
+                self.metadata.actors.position(estate),
+                |row| self.living.contains(row),
+            ),
         }
     }
 }
@@ -387,12 +382,7 @@ impl SettlementSelection {
         Ok(self)
     }
 
-    fn thorough(
-        &self,
-        scenario: &Scenario,
-        metadata: &State,
-        owned: &HashMap<Identity, usize>,
-    ) -> Result<RowSlots> {
+    fn thorough(&self, metadata: &State, owned: &HashMap<Identity, usize>) -> Result<RowSlots> {
         let holders = self
             .closing
             .iter()
@@ -406,7 +396,7 @@ impl SettlementSelection {
         };
         let nobody = RowSet::within(metadata.actors.len());
         Ok(nobody
-            .joined(shareholder_rows(scenario, metadata, holders)?)
+            .joined(shareholder_rows(metadata, holders)?)
             .joined(self.closing.iter().chain(investing).copied())
             .joined(self.bequeathing.iter().copied())
             .into())
@@ -424,12 +414,12 @@ impl SettlementSelection {
             })
             .map(|ownership| ownership.firm)
             .collect::<BTreeSet<_>>();
-        let rows = metadata
-            .actors
-            .firm_indices()
-            .filter(|&index| inherited.contains(&metadata.actors.at(index).identity))
-            .collect::<Vec<_>>();
-        self.selected.extend(rows);
+        self.selected.extend(
+            inherited
+                .into_iter()
+                .filter_map(|firm| metadata.actors.row_of(firm))
+                .map(|Row(row)| row),
+        );
         self.firms.extend(
             self.selected
                 .iter()
@@ -441,11 +431,11 @@ impl SettlementSelection {
     fn with_companies(mut self, metadata: &State) -> Self {
         let founders = CompanyFounders::of(metadata);
         let company_of = |index| founders.company(metadata.actors.at(index).identity);
-        let companies = self.firms.iter().map(company_of).collect::<HashSet<_>>();
-        let members = metadata
-            .actors
-            .firm_indices()
-            .filter(|&index| companies.contains(&company_of(index)))
+        let companies = self.firms.iter().map(company_of).collect::<BTreeSet<_>>();
+        let members = founders
+            .sites(&companies)
+            .filter_map(|site| metadata.actors.row_of(site))
+            .map(|Row(row)| row)
             .collect::<Vec<_>>();
         self.firms.extend(members.iter().copied());
         self.selected.extend(members);
@@ -497,36 +487,10 @@ impl IssuedShares {
     }
 }
 
-fn shareholder_rows(
-    scenario: &Scenario,
-    metadata: &State,
-    shareholders: BTreeSet<Identity>,
-) -> Result<Vec<usize>> {
-    let identities = metadata.actors.identities();
-    let mut rows = Vec::new();
-    let mut missing = BTreeSet::new();
-    for identity in shareholders {
-        match scenario
-            .row_of(identity)
-            .filter(|&Row(row)| identities.get(row) == Some(&identity))
-        {
-            Some(Row(row)) => rows.push(row),
-            None => {
-                missing.insert(identity);
-            }
-        }
-    }
-    if !missing.is_empty() {
-        rows.extend(
-            identities
-                .iter()
-                .enumerate()
-                .filter(|(_, identity)| missing.remove(*identity))
-                .map(|(row, _)| row),
-        );
-    }
-    missing
-        .is_empty()
-        .then_some(rows)
+fn shareholder_rows(metadata: &State, shareholders: BTreeSet<Identity>) -> Result<Vec<usize>> {
+    shareholders
+        .into_iter()
+        .map(|identity| metadata.actors.row_of(identity).map(|Row(row)| row))
+        .collect::<Option<_>>()
         .context("settlement shareholder is missing")
 }

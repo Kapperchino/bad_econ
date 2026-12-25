@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use bad_econ_analytics::AnalysisRequest;
 use bad_econ_compute::gpu::profiling::{LaunchCost, Metering};
-use bad_econ_compute::{Device, MemoryBudget};
+use bad_econ_compute::{Device, MemoryBudget, threads};
 use bad_econ_core::world::{Lens, Recording, Watch};
 use bad_econ_domain::{arithmetic, labor::LaborRelations, property::PropertySnapshot, *};
 use bad_econ_simulation::{
@@ -71,15 +71,21 @@ enum Command {
 struct GroupArgs {
     #[arg(
         long,
-        help = "Number of population groups to aim for (default: as many as this machine can hold, up to 120,000, which keeps a day near a tenth of a second)"
+        help = "Number of population groups to aim for, or \"each\" to simulate every person alone (default: as many as this machine can hold, up to 250,000, which keeps a day near a tenth of a second)"
     )]
     groups: Option<GroupTarget>,
     #[arg(
         long,
         conflicts_with_all = ["scenario", "households"],
-        help = "Number of firm groups to aim for (default: one for every 24 population groups, but at least 1,000)"
+        help = "Number of firm groups to aim for, or \"each\" to simulate every firm alone (default: one for every 24 population groups, but at least 1,000)"
     )]
     firm_groups: Option<GroupTarget>,
+    #[arg(
+        long,
+        conflicts_with_all = ["scenario", "households"],
+        help = "Number of groups to aim for when people shop or look for work, or \"each\" to let everybody go alone (default: 40,000)"
+    )]
+    order_groups: Option<GroupTarget>,
 }
 
 #[derive(Args)]
@@ -392,7 +398,7 @@ struct BenchmarkReport<'a> {
     population_rows: usize,
     people: u64,
     firms: u32,
-    firm_rows: u32,
+    firm_rows: usize,
     scenario: &'a ScenarioConfig,
     scenario_hash: String,
     device: &'a str,
@@ -420,6 +426,7 @@ struct BenchmarkReport<'a> {
 }
 
 fn main() -> Result<()> {
+    threads::hurry();
     let cli = Cli::parse();
     match cli.command.unwrap_or(Command::Run(cli.run)) {
         Command::Run(args) => args.run(),
@@ -458,6 +465,7 @@ impl GroupArgs {
         };
         Ok(Detail {
             firms: self.firm_groups.unwrap_or(usual.firms),
+            orders: self.order_groups.unwrap_or(usual.orders),
             ..usual
         })
     }
@@ -737,7 +745,7 @@ impl BenchmarkArgs {
             population_rows,
             people,
             firms: simulation.scenario().config().firms,
-            firm_rows: simulation.scenario().config().firm_rows(),
+            firm_rows: simulation.scenario().firm_rows(),
             scenario: simulation.scenario().config(),
             scenario_hash,
             device: &simulation.device().name,

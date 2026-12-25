@@ -6,9 +6,9 @@ use crate::{
         exchange::brokerage::IntroductionStand,
         feedback,
         manifest::{Shipped, consign_deals, manifest},
-        posting::{Deals, SupplierMemory, Trades, strike_deals},
+        posting::{Deals, SupplierMemory, Till, Trades, strike_deals},
         producer_bids::{self, BidMarket},
-        purses::{Budgeting, BuyerRows, Lent, PurseRule, Purses, Shopping},
+        purses::{Budgeting, BuyerRows, Lent, Need, PurseRule, Purses, Shopping},
         stall::{Booth, Stall},
         unmet::Shortfall,
     },
@@ -17,6 +17,7 @@ use crate::{
 };
 use anyhow::Result;
 use bad_econ_compute::gpu::ledger::Scope;
+use bad_econ_core::groups::Groups;
 use bad_econ_core::{
     operator::{Room, Unspent},
     play::Play,
@@ -192,23 +193,27 @@ impl Party {
         format!("{purpose}: {goods}{others}")
     }
 
-    pub(super) fn clear_all(parties: &[Self], markets: &mut Markets<'_>) -> Result<()> {
+    pub(super) fn clear_all(
+        parties: &[Self],
+        crowds: &Groups,
+        markets: &mut Markets<'_>,
+    ) -> Result<()> {
         let meter = markets.world.device.meter.clone();
         let names = || parties.iter().map(Self::name).collect::<Vec<_>>();
         meter.within(
             Scope::Market,
             || names().join(" + "),
-            || Self::clear_together(parties, markets),
+            || Self::clear_together(parties, crowds, markets),
         )
     }
 
-    fn clear_together(parties: &[Self], markets: &mut Markets<'_>) -> Result<()> {
+    fn clear_together(parties: &[Self], crowds: &Groups, markets: &mut Markets<'_>) -> Result<()> {
         let meter = markets.world.device.meter.clone();
         let step = |name: &'static str| move || name.to_string();
         let opened = meter.within(Scope::Step, step("open the stalls"), || {
             parties
                 .iter()
-                .map(|party| party.open(markets))
+                .map(|party| party.open(crowds, markets))
                 .collect::<Result<Vec<_>>>()
         })?;
         let stalls = meter.within(Scope::Step, step("fill the purses"), || {
@@ -247,17 +252,22 @@ impl Party {
         }
     }
 
-    fn open(&self, markets: &Markets<'_>) -> Result<Stalls<Shopping>> {
+    fn open(&self, crowds: &Groups, markets: &Markets<'_>) -> Result<Stalls<Shopping>> {
         let config = markets.world.config();
         let device = &markets.world.device;
         let tiers = self.tiers();
         let opening = self.parameters(markets, MatchingRound::FIRST)?;
         let firms = BuyerRows::firms(config);
         let buyers = match self.side {
-            Buyers::Shoppers => BuyerRows::homes(config),
-            Buyers::Firms => firms,
+            Buyers::Shoppers => BuyerRows::homes(crowds),
+            Buyers::Firms => firms.clone(),
         };
-        let stalls = self.stalls(config, buyers, &opening, &tiers);
+        let stalls = self.stalls(config, &buyers, &opening, &tiers);
+        let needs = tiers
+            .iter()
+            .zip(&opening)
+            .map(|(&tier, parameters)| Need::new(tier, parameters))
+            .collect::<Vec<_>>();
         let room = Room::new(
             device,
             firms.count,
@@ -274,7 +284,7 @@ impl Party {
         let stalls = Stalls {
             stalls,
             closing: self.parameters(markets, MatchingRound::LAST)?,
-            purses: Shopping::new(device, config, buyers, tiers, unspent),
+            purses: Shopping::new(device, config, buyers, &needs, unspent),
             opening,
             room,
         };
@@ -287,7 +297,7 @@ impl Party {
     fn stalls(
         &self,
         config: &Configuration,
-        buyers: BuyerRows,
+        buyers: &BuyerRows,
         opening: &[EconomyParameters],
         tiers: &[u32],
     ) -> Vec<Stall> {
@@ -307,6 +317,7 @@ impl Party {
                 purse: PurseRule::Shared,
                 errand: errand as u32,
                 tier,
+                urgent: tiers.partition_point(|&other| other < tier) as u32,
                 goods: goods(tier),
                 first_buyer: buyers.first as u32,
                 first_seller: first_seller(config, market),
@@ -460,11 +471,12 @@ impl Party {
             .take(1)
             .filter(|(_, assignment)| !traded(assignment))
             .try_for_each(|(&market, _)| record_orders(markets, market))?;
-        booths
+        let tills = booths
             .iter()
             .zip(&days)
-            .filter_map(|(booth, day)| day.as_ref().map(|day| (booth, day)))
-            .for_each(|(booth, day)| booth.settle(day, SupplierMemory::Kept));
+            .filter_map(|(booth, day)| day.as_ref().map(|day| Till { booth, day }))
+            .collect::<Vec<_>>();
+        Till::settle_all(&tills, SupplierMemory::Kept);
         Ok((sales, manifest))
     }
 

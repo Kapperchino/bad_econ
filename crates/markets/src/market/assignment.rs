@@ -1,4 +1,5 @@
 use super::{
+    crew::Crew,
     eligibility::{Stock, discoverable},
     handling,
     purses::{Budgets, Customers, Purses, Shoppers, cell_of},
@@ -518,22 +519,23 @@ fn list_buyers(
     firms: Firms,
     mut control: Control,
     towns: HomeTowns,
-    stall: Stall,
+    crew: Crew,
     pitch: Pitch,
     terms: Config<EconomyParameters>,
     mut wants: Listing<Wants>,
 ) {
-    if customers.holds(id.row) && funded(&stall, &shoppers, &budgets, &customers, id.row) {
+    if customers.holds(id.row) && funded(&crew.stall, &shoppers, &budgets, &customers, id.row) {
         let row = customers.at(id.row).row;
-        let buyer = stall.first_buyer + row;
-        let budget = budgets.at(cell_of(&stall, &shoppers, buyer).target());
+        let cell = cell_of(&crew.stall, &shoppers, crew.stall.first_buyer + row);
+        let budget = budgets.at(cell.target());
+        let buyer = crew.leader(row);
         let shopper = Trader::at(&actors, &firms, buyer);
         let buying = BuyerTerms::new(
             &config,
             &profiles,
             &shopper,
             &terms.value,
-            comptime!(stall.side),
+            comptime!(crew.stall.side),
             &mut control.words,
         );
         let shop = shopper.actor.bread_shop().extract(LOW_WORD);

@@ -85,7 +85,8 @@ pub fn offer_crew_jobs(
     let profile = profiles.at(Ref::beside(firm.id()));
     let firms = profile.firms();
     let crews = min(
-        min(carting_crews(&view, firms), fed_crews(&view, firms)) + railway::crews(networks, &view),
+        min(carting_crews(&view, firms), fed_crews(&view, firms))
+            + railway::crews(networks, &view, firms),
         most_crews(firms),
     );
     let limit = profile.capacity();

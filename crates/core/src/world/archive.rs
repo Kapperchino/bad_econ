@@ -5,7 +5,7 @@ use bad_econ_compute::{
     Device,
     gpu::{
         device::{Piece, WordRange},
-        packed::{Measured, PackedBuffer},
+        packed::{PackedBuffer, Packing},
     },
 };
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
@@ -24,9 +24,9 @@ struct AuditedStore {
     packed: PackedBuffer,
 }
 
-struct MeasuredStore {
+struct PackingStore {
     store: Store,
-    measured: Measured,
+    packing: Packing,
 }
 
 impl AuditedStore {
@@ -49,22 +49,22 @@ impl AuditedStore {
     }
 }
 
-impl MeasuredStore {
+impl PackingStore {
     fn of(device: &Device, held: Option<AuditedStore>, store: Store) -> Self {
         let held = held.map(|held| held.packed);
         Self {
-            measured: Measured::of(device, store.live(), held),
+            packing: Packing::of(device, store.live(), held),
             store,
         }
     }
 
     fn total(&self) -> WordRange<'_> {
-        self.measured.total()
+        self.packing.total()
     }
 
     fn saved(self, device: &Device, total: usize) -> AuditedStore {
         AuditedStore {
-            packed: self.measured.pack(device, self.store.live(), total),
+            packed: self.packing.settled(device, self.store.live(), total),
             store: self.store,
         }
     }
@@ -122,22 +122,22 @@ impl Archive {
 
     pub fn save(&mut self, device: &Device, boundary: Boundary) -> Result<()> {
         let mut held = std::mem::take(&mut self.kept);
-        let measured = boundary
+        let packing = boundary
             .tables
             .stores()
             .into_iter()
             .filter_map(|(owner, tables)| Some((owner, held.remove(owner)?, tables)))
             .map(|(owner, held, tables)| {
                 let store = Store::of(owner, tables.into_iter().cloned().collect());
-                MeasuredStore::of(device, held, store)
+                PackingStore::of(device, held, store)
             })
             .collect::<Vec<_>>();
-        let totals = device.read_batch(measured.iter().map(MeasuredStore::total))?;
-        self.kept = measured
+        let totals = device.read_batch(packing.iter().map(PackingStore::total))?;
+        self.kept = packing
             .into_iter()
             .zip(totals)
-            .map(|(measured, total)| {
-                let saved = measured.saved(device, total[0] as usize);
+            .map(|(packing, total)| {
+                let saved = packing.saved(device, total[0] as usize);
                 (saved.store.owner(), Some(saved))
             })
             .collect();

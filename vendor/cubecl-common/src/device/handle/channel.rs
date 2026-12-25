@@ -1233,6 +1233,7 @@ mod custom_channel {
                     runner_id.device.index_id
                 ))
                 .spawn(move || {
+                    placement::hurry_current_thread();
                     init();
                     server.start();
                 })

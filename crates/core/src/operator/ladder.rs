@@ -1818,7 +1818,7 @@ impl Laying<'_> {
             areas: order.areas.unwrap_or_else(|| areas.clone()),
             key: order.key,
             key_bits: order.bits,
-            groups: KeyGroups::over(device, word_slice(&part, self.first(device), words), count),
+            groups: KeyGroups::over(word_slice(&part, self.first(device), words), count),
         }
     }
 }

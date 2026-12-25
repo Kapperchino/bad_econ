@@ -403,11 +403,17 @@ impl FreightRoute {
     }
 
     pub fn visits(&self, map: &RailMap, target: u32) -> u32 {
+        self.visits_before(map, target, max_word())
+    }
+
+    pub(super) fn visits_before(&self, map: &RailMap, target: u32, end: u32) -> u32 {
         let mut walk = RouteWalk::new(self);
         let mut record = walk.next_region(map);
+        let mut place = 0u32;
         let mut total = 0u32;
-        while record < map.regions.count() {
+        while place < end && record < map.regions.count() {
             total += u32::cast_from(record == target);
+            place += 1;
             record = walk.next_region(map);
         }
         total

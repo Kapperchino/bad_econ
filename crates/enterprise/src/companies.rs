@@ -15,7 +15,7 @@ use bad_econ_world::{
     tables::{Actor, Actors, Profiles},
 };
 use cubecl::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub struct Company;
 
@@ -68,16 +68,10 @@ pub fn roster(
 }
 
 fn site_rows(actors: &ActorRows, companies: &[company::Company]) -> BTreeMap<Identity, u32> {
-    let sites = companies
+    companies
         .iter()
-        .flat_map(|company| company.sites.iter().copied())
-        .collect::<BTreeSet<_>>();
-    actors
-        .identities()
-        .iter()
-        .enumerate()
-        .filter(|(_, identity)| sites.contains(identity))
-        .map(|(row, &identity)| (identity, row as u32))
+        .flat_map(|company| &company.sites)
+        .filter_map(|&site| Some((site, actors.row_of(site)?.word())))
         .collect()
 }
 

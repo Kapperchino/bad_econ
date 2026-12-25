@@ -534,6 +534,38 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    #[test]
+    fn routes_kept_through_track_changes_match_routes_drawn_afresh_on_gpu() -> Result<()> {
+        for scenario in [
+            Scenario::new(railway_config()?)?,
+            Scenario::industrial(17, 42, Experiment::Baseline)?,
+        ] {
+            let mut state = scenario.initial()?;
+            open_every_line(&scenario, &mut state);
+            let operators = operators(&scenario, &state);
+            let laid = operators
+                .iter()
+                .map(|&firm| state.get(Field::RailOperating, firm))
+                .collect::<Vec<_>>();
+            let mut simulation = opened(&scenario, &state, 64)?;
+            refresh(&simulation);
+            for round in 0..24u64 {
+                let turn = round as usize % operators.len();
+                let working = (round * 7 + 3) % (laid[turn] + 1);
+                state.set(Field::RailOperating, operators[turn], working);
+                simulation.world.write_state(&state.values);
+                refresh(&simulation);
+                assert_eq!(
+                    RailTables::held(&simulation)?,
+                    RailTables::rebuilt(&mut simulation, &state)?,
+                    "round {round}: company {turn} works {working} of {}",
+                    laid[turn],
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub struct Trip;
 
     impl TableName for Trip {

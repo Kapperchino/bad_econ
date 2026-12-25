@@ -1,11 +1,11 @@
 use super::{
     assignment::Buyers,
-    demand::{ConsumerQuotes, Sources},
+    demand::Sources,
     distribution,
     manifest::{Shipped, consign_deals, manifest},
     posting::{Deals, SupplierMemory, Trades, strike_dealers_deals},
-    purses::{Budgets, BuyerRows, PurseRule, Shoppers, Shopping, spendable},
-    search::quotes::{QuoteSource, ShopQuotes, Shops},
+    purses::{Budgets, BuyerRows, Need, PurseRule, Shoppers, Shopping, spendable},
+    search::quotes::{ShopQuotes, Shops},
     stall::{Booth, Seller, Stall, whole},
 };
 use crate::market::eligibility::{Marketplace, Trader};
@@ -82,12 +82,13 @@ pub fn collect(
     network: NetworkActivity,
 ) -> Result<Option<StreamStore>> {
     world.play().run(empty_trays);
-    let buyers = BuyerRows::firms(world.config());
+    let buyers = BuyerRows::nobody(world.config());
+    let first_buyer = buyers.first as u32;
     let purses = Shopping::new(
         &world.device,
         world.config(),
-        BuyerRows { count: 0, ..buyers },
-        vec![0],
+        buyers,
+        &[Need::new(0, parameters)],
         Unspent::Kept,
     )
     .with_customers(&world.device, Vec::new());
@@ -96,8 +97,9 @@ pub fn collect(
         purse: PurseRule::Earmarked,
         errand: 0,
         tier: 0,
+        urgent: 0,
         goods: 0,
-        first_buyer: buyers.first as u32,
+        first_buyer,
         first_seller,
     };
     let market = BidMarket {
@@ -274,14 +276,11 @@ fn list_orders(
     if distributor(&purchaser.actor) && eligibility::operating(&purchaser.actor) {
         let market = Marketplace::new(&tables, &config, &profiles);
         let shops = Shops::new(&places, &quotes, &trays, &actors, &firms);
-        let order = PurchaseRequest::new(
+        let order = PurchaseRequest::of_firm(
             &Sources::new(&market, &shops, &networks),
             &terms.value,
             &purchaser,
-            comptime!(ConsumerQuotes {
-                source: QuoteSource::Posted,
-                purse: stall.purse,
-            }),
+            comptime!(stall.purse),
             &mut control.words,
         );
         if order.search {

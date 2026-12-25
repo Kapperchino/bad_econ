@@ -165,42 +165,40 @@ impl WordCopy {
     }
 }
 
-/// Synchronization gate signaled by a command buffer's completion handler once every staged
-/// GPU-to-host readback attached to that batch has been copied into its destination host slice.
+/// The staged GPU-to-host readbacks of one command buffer, copied into their destination host
+/// slices by whoever first finds that the command buffer has run: a thread waiting on its event,
+/// or its completion handler. Metal calls the handler well after the event is signaled, so a
+/// reader that left the copy to it would wait longer than the GPU needs.
 struct ReadbackGate {
-    ready: std::sync::Mutex<bool>,
-    cv: std::sync::Condvar,
+    staged: Mutex<Vec<PendingReadback>>,
 }
 
 impl ReadbackGate {
-    fn new() -> Self {
-        Self {
-            ready: std::sync::Mutex::new(false),
-            cv: std::sync::Condvar::new(),
-        }
+    fn is_finished(&self) -> bool {
+        self.staged.lock().is_empty()
     }
 
-    fn is_ready(&self) -> bool {
-        *self.ready.lock().unwrap_or_else(|err| err.into_inner())
-    }
-
-    fn signal(&self) {
-        let mut ready = self.ready.lock().unwrap_or_else(|err| err.into_inner());
-        *ready = true;
-        self.cv.notify_all();
-    }
-
-    fn wait(&self) {
-        let mut ready = self.ready.lock().unwrap_or_else(|err| err.into_inner());
-        while !*ready {
-            ready = self.cv.wait(ready).unwrap_or_else(|err| err.into_inner());
+    /// Copies whatever is still staged. The command buffer must have run, or failed; after a
+    /// failure the bytes mean nothing, and the stream's fault slot fails the read of them.
+    fn finish(&self) {
+        let mut staged = self.staged.lock();
+        for readback in staged.drain(..) {
+            // SAFETY: the GPU blit into `readback.staging` finished before the event the caller
+            // saw signaled, and the reader keeps `readback.dst_ptr` alive until it has waited on
+            // that event, which copies under this lock.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    readback.staging.contents().as_ptr() as *const u8,
+                    readback.dst_ptr as *mut u8,
+                    readback.len_bytes,
+                );
+            }
         }
     }
 }
 
 /// Staged GPU-to-host readback whose blit executes in stream order into `staging` and whose final
-/// host copy into `dst_ptr` runs inside the command buffer's completion handler before its
-/// [`ReadbackGate`] signals.
+/// host copy into `dst_ptr` runs in [`ReadbackGate::finish`].
 struct PendingReadback {
     pub staging: Retained<ProtocolObject<dyn MTLBuffer>>,
     pub dst_ptr: usize,
@@ -214,9 +212,8 @@ pub struct Batch {
     pass: Option<Pass>,
     /// Temporary buffers that must stay alive until this batch's work completes.
     temporaries: Vec<Retained<ProtocolObject<dyn MTLBuffer>>>,
-    /// Staged GPU-to-host copies completed in this batch's completion handler (Arrival Usage:
-    /// appended as staged reads are encoded, drained once in the command buffer completion
-    /// handler).
+    /// Staged GPU-to-host copies completed once this batch has run (Arrival Usage: appended as
+    /// staged reads are encoded, handed to a [`ReadbackGate`] when the batch commits).
     readbacks: Vec<PendingReadback>,
     /// `None` unless the timing log was listening when the batch opened.
     trace: Option<Trace>,
@@ -312,11 +309,14 @@ impl Batch {
         let (event, value) = &signal;
         let event: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&**event);
         self.command_buffer.encodeSignalEvent_value(event, *value);
-        let readback_gate = (!self.readbacks.is_empty()).then(|| Arc::new(ReadbackGate::new()));
+        let readback_gate = (!self.readbacks.is_empty()).then(|| {
+            Arc::new(ReadbackGate {
+                staged: Mutex::new(self.readbacks),
+            })
+        });
         install_completion_handler(
             &self.command_buffer,
             self.temporaries,
-            self.readbacks,
             readback_gate.clone(),
             signal,
             fault,
@@ -357,32 +357,6 @@ fn record_command_buffer_fault(
     event.setSignaledValue(*value);
 }
 
-/// Completes every staged GPU-to-host readback attached to a finished command buffer.
-fn copy_pending_readbacks(pending_readbacks: Option<Vec<PendingReadback>>) {
-    for readback in pending_readbacks.into_iter().flatten() {
-        // SAFETY: the GPU blit into `readback.staging` finished before this completion handler
-        // ran, and the caller keeps `readback.dst_ptr` alive until the `MetalEvent` covering
-        // `readback_gate` completes.
-        let src = readback.staging.contents().as_ptr() as *const u8;
-        unsafe {
-            std::ptr::copy_nonoverlapping(src, readback.dst_ptr as *mut u8, readback.len_bytes);
-        }
-    }
-}
-
-fn handle_command_buffer_completion(
-    cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>,
-    pending_readbacks: Option<Vec<PendingReadback>>,
-    signal_event: &(Retained<ProtocolObject<dyn MTLSharedEvent>>, u64),
-    fault: &Mutex<Option<String>>,
-) {
-    if cmd_buf.status() == MTLCommandBufferStatus::Error {
-        record_command_buffer_fault(cmd_buf, signal_event, fault);
-    } else {
-        copy_pending_readbacks(pending_readbacks);
-    }
-}
-
 /// Installs a completion handler that completes any staged host readbacks, drops
 /// `temporaries`, and, on a failed command buffer, records the fault on the stream's
 /// sticky slot. The event the buffer signals is forced on failure so dependent waiters
@@ -391,24 +365,23 @@ fn handle_command_buffer_completion(
 fn install_completion_handler(
     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
     temporaries: Vec<Retained<ProtocolObject<dyn MTLBuffer>>>,
-    readbacks: Vec<PendingReadback>,
     readback_gate: Option<Arc<ReadbackGate>>,
     signal_event: (Retained<ProtocolObject<dyn MTLSharedEvent>>, u64),
     fault: Arc<Mutex<Option<String>>>,
     trace: Option<Trace>,
 ) {
     let temporaries = Mutex::new(Some(temporaries));
-    let readbacks = Mutex::new(Some(readbacks));
     let trace = Mutex::new(trace);
     let committed = Moment::now();
     let block = block2::RcBlock::new(
         move |cmd_buf: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
             let finished = Moment::now();
             let cmd_buf = unsafe { cmd_buf.as_ref() };
-            let pending_readbacks = readbacks.lock().take();
-            handle_command_buffer_completion(cmd_buf, pending_readbacks, &signal_event, &fault);
+            if cmd_buf.status() == MTLCommandBufferStatus::Error {
+                record_command_buffer_fault(cmd_buf, &signal_event, &fault);
+            }
             if let Some(gate) = &readback_gate {
-                gate.signal();
+                gate.finish();
             }
             let _ = temporaries.lock().take();
             if let Some(trace) = trace.lock().take() {
@@ -810,7 +783,7 @@ impl MetalQueue {
 
     /// Enqueues an asynchronous GPU-to-host readback of `len` bytes from `source` into `dst_ptr`,
     /// preserving stream order via a blit into a temporary shared staging buffer and copying into
-    /// `dst_ptr` in the batch's completion handler before the fence's [`ReadbackGate`] signals.
+    /// `dst_ptr` once the batch has run ([`ReadbackGate::finish`]).
     ///
     /// # Safety
     ///
@@ -924,7 +897,7 @@ impl MetalQueue {
             popped = true;
         }
         if !self.pending_readback_gates.is_empty() {
-            self.pending_readback_gates.retain(|gate| !gate.is_ready());
+            self.pending_readback_gates.retain(|gate| !gate.is_finished());
         }
         if popped {
             std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
@@ -957,7 +930,7 @@ impl MetalQueue {
         }
         self.in_flight.clear();
         for gate in self.pending_readback_gates.drain(..) {
-            gate.wait();
+            gate.finish();
         }
         std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
         self.submitted_ops = 0;
@@ -1109,7 +1082,7 @@ pub struct MetalEvent {
 }
 
 // SAFETY: MTLSharedEvent's signaledValue is atomically updated by the GPU, and every
-// ReadbackGate synchronizes host memory writes with a Mutex + Condvar.
+// ReadbackGate synchronizes host memory writes with a Mutex.
 unsafe impl Send for MetalEvent {}
 
 impl MetalEvent {
@@ -1123,7 +1096,11 @@ impl MetalEvent {
 
     /// Check if the event has been signaled (non-blocking).
     pub fn is_complete(&self) -> bool {
-        self.is_signaled() && self.host_readbacks.iter().all(|gate| gate.is_ready())
+        let signaled = self.is_signaled();
+        if signaled {
+            self.finish_readbacks();
+        }
+        signaled
     }
 
     /// Block until the event is signaled.
@@ -1201,10 +1178,16 @@ impl MetalEvent {
                 backtrace: cubecl_common::backtrace::BackTrace::capture(),
             });
         }
-        for gate in &self.host_readbacks {
-            gate.wait();
-        }
+        self.finish_readbacks();
         Ok(())
+    }
+
+    /// Copies out what the signaled work staged, unless its completion handler already has.
+    fn finish_readbacks(&self) {
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        for gate in &self.host_readbacks {
+            gate.finish();
+        }
     }
 
     /// The stream's sticky fault slot, as the error a wait on a signaled
@@ -1464,7 +1447,10 @@ impl KeepAlive {
         if let Some(keepalive) = Self::new(device) {
             let _ = std::thread::Builder::new()
                 .name("metal-keepalive".into())
-                .spawn(move || keepalive.run());
+                .spawn(move || {
+                    cubecl_common::device_handle::hurry_current_thread();
+                    keepalive.run()
+                });
         }
     }
 }

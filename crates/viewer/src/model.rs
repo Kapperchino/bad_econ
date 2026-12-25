@@ -685,12 +685,10 @@ charts![
     ChartSpec {
         chart: Housing,
         tab: "Housing",
-        label: "Accounts with insufficient housing",
-        unit: Unit::Quantity("accounts"),
-        lines: Lines::Listed(
-            &[Line::new("Insufficient housing", |r| r.homeless_households as f64)]
-        ),
-        description: "Population accounts with fewer housing units than they need.",
+        label: "People without a home",
+        unit: Unit::Quantity("people"),
+        lines: Lines::Listed(&[Line::new("Without a home", |r| r.homeless as f64)]),
+        description: "People who could not find or pay for a home.",
     },
     ChartSpec {
         chart: Credit,

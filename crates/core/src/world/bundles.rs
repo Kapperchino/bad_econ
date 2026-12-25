@@ -137,6 +137,17 @@ fn close_shop(mut baker: BakerRow, fair: ComptimeOption<Fair>) {
     baker.set_loaves(visitors);
 }
 
+#[system(over = Baker)]
+fn count_stalls(mut baker: BakerRow, hosted: ComptimeOption<Partition<stall::host>>) {
+    let row = baker.id().row();
+    let count = #[comptime]
+    match &hosted {
+        ComptimeOption::Some(hosted) => hosted.count(row),
+        ComptimeOption::None => 100,
+    };
+    baker.set_loaves(count);
+}
+
 #[derive(CubeType)]
 struct Shelves {
     words: Words,
@@ -245,6 +256,23 @@ fn a_bundle_joins_tables_indexes_and_parameters_and_may_lack_a_part_on_gpu() -> 
     assert_eq!(baked(&busy, bake)?, expected(STALLS));
     assert_eq!(baked(&quiet, stock)?, expected(0));
     assert_eq!(baked(&busy, stock)?, expected(STALLS));
+    Ok(())
+}
+
+#[test]
+fn an_index_of_a_table_the_world_lacks_is_an_absent_part_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let quiet = town(&device, []);
+    let busy = town(&device, [stalls(&device)]);
+    let hosted = (0..BAKERS as u32)
+        .map(|baker| {
+            (0..STALLS)
+                .filter(|stall| (stall * 2 % BAKERS) as u32 == baker)
+                .count() as u32
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(baked(&quiet, count_stalls)?, [100; BAKERS]);
+    assert_eq!(baked(&busy, count_stalls)?, hosted);
     Ok(())
 }
 

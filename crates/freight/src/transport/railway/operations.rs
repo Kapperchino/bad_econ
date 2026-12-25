@@ -1,8 +1,13 @@
-use super::{rail_network::upgrade_wanted, *};
-use bad_econ_core::table::{At, narrowed};
-use bad_econ_domain::railway::{FUEL_UNITS, MAINTENANCE_TRACK_UNITS, SEGMENTS_PER_CREW};
+use super::*;
+use bad_econ_core::{
+    groups::Split,
+    table::{At, narrowed},
+};
+use bad_econ_domain::railway::{
+    FUEL_UNITS, MAINTENANCE_TRACK_UNITS, MAX_TRACK_LEVEL, SEGMENTS_PER_CREW,
+};
 use bad_econ_world::{
-    business::{Workday, expands, operating},
+    business::{Workday, expanding_firms, operating},
     stock::{each_good, use_input},
     tables::{ActorView, EachGood},
     transport::{
@@ -11,26 +16,21 @@ use bad_econ_world::{
     },
 };
 
+const DEMAND_MEMORY: u32 = 4;
+
 #[derive(CubeType)]
 struct TrackTally {
     units: u32,
     levels: u32,
-    next: u32,
 }
 
 #[cube]
 impl TrackTally {
-    fn new() -> TrackTally {
-        TrackTally {
-            units: 0u32,
-            levels: 0u32,
-            next: 0u32,
-        }
-    }
-
     fn survey(actors: &Actors, tracks: &Tracks, carrier: u32, built: u32) -> TrackTally {
-        let mut tally = TrackTally::new();
-        tally.add_tracks(tracks, carrier, built);
+        let mut tally = TrackTally {
+            units: line_units(tracks, carrier, 0, built),
+            levels: 0u32,
+        };
         for at in 0..tracks.held.count(carrier) {
             let capacity = RegionalCapacity::new(&tracks.terms, tracks.held.nth(carrier, at).row());
             tally.add_level(capacity.level(&actors.live(capacity.holder())));
@@ -38,19 +38,19 @@ impl TrackTally {
         tally
     }
 
-    fn add_tracks(&mut self, tracks: &Tracks, carrier: u32, built: u32) {
-        for at in 0..tracks.laid.count(carrier) {
-            let segment = tracks.segments.at(tracks.laid.nth(carrier, at));
-            let ordinal = segment.ordinal();
-            let length = ceildiv(segment.length(), tracks.terms.length_unit);
-            self.units += select(ordinal < built, length, 0);
-            self.next += select(ordinal == built, length, 0);
-        }
-    }
-
     fn add_level(&mut self, level: u32) {
         self.levels += max(level, 1) - 1;
     }
+}
+
+#[cube]
+fn line_units(tracks: &Tracks, carrier: u32, first: u32, past: u32) -> u32 {
+    let mut units = 0u32;
+    for ordinal in first..min(past, tracks.laid.count(carrier)) {
+        let segment = tracks.segments.at(tracks.laid.nth(carrier, ordinal));
+        units += ceildiv(segment.length(), tracks.terms.length_unit);
+    }
+    units
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -190,6 +190,31 @@ fn maintain(firm: &mut ActorRow, tracks: &Tracks, units: u32, phase: u32) {
 }
 
 #[derive(CubeType)]
+struct NewLines {
+    laid: u32,
+    units: u32,
+}
+
+#[cube]
+impl NewLines {
+    fn within(firm: &ActorView, tracks: &Tracks, carrier: u32, crews: u32) -> NewLines {
+        let built = firm.rail_built().extract(LOW_WORD);
+        let mut lines = NewLines {
+            laid: 0u32,
+            units: 0u32,
+        };
+        let mut stocked = true;
+        for line in built..min(built + crews, tracks.laid.count(carrier)) {
+            let units = lines.units + line_units(tracks, carrier, line, line + 1);
+            stocked = stocked && supplied(firm, tracks, units, MaterialPlan::Construction);
+            lines.laid += u32::cast_from(stocked);
+            lines.units = select(stocked, units, lines.units);
+        }
+        lines
+    }
+}
+
+#[derive(CubeType)]
 struct TrackWork {
     built: u32,
     upkept: u32,
@@ -201,7 +226,9 @@ impl TrackWork {
     fn carry_out(
         config: &EconomyConfig,
         firm: &mut ActorRow,
+        firms: u32,
         tracks: &Tracks,
+        carrier: u32,
         tally: &TrackTally,
         cycle: u32,
     ) -> TrackWork {
@@ -216,23 +243,22 @@ impl TrackWork {
             && supplied(&firm.view(), tracks, tally.units, MaterialPlan::Maintenance);
         let reach = upkeep_reach(&firm.view(), tracks, tally.units + tally.levels);
         let upkept = select(maintained, max(reach, tally.units) - tally.units, 0);
+        let mut rail_crews = 0u32;
+        let mut laid = 0u32;
         if maintained {
             let phase = (cycle
                 + firm.id().row() % comptime!(MaterialPlan::Maintenance.track_units()))
                 % comptime!(MaterialPlan::Maintenance.track_units());
             maintain(firm, tracks, tally.units + upkept, phase);
+            let builders = min(crew - upkeep_crew, firms);
+            let lines = NewLines::within(&firm.view(), tracks, carrier, builders);
+            construct(firm, tracks, lines.units);
+            laid = lines.laid;
+            rail_crews = upkeep_crew + laid;
         }
-        let build = maintained
-            && crew > upkeep_crew
-            && tally.next > 0
-            && supplied(&firm.view(), tracks, tally.next, MaterialPlan::Construction);
-        if build {
-            construct(firm, tracks, tally.next);
-        }
-        let rail_crews = select(maintained, upkeep_crew, 0) + u32::cast_from(build);
         firm.set_crew_minutes(ticks(workers * day.shift - rail_crews * day.batch(), 0));
         TrackWork {
-            built: built + u32::cast_from(build),
+            built: built + laid,
             upkept,
             maintained,
         }
@@ -240,8 +266,8 @@ impl TrackWork {
 }
 
 #[cube]
-fn affordable_upgrades(firm: &ActorView, tracks: &Tracks) -> u32 {
-    let mut affordable = ticks(tracks.regions.count(), 0);
+fn affordable_levels(firm: &ActorView, tracks: &Tracks) -> u32 {
+    let mut affordable = ticks(u32::MAX, 0);
     for index in 0..tracks.materials.count() {
         let material = material(tracks, index);
         affordable = minimum(
@@ -255,13 +281,65 @@ fn affordable_upgrades(firm: &ActorView, tracks: &Tracks) -> u32 {
     affordable.extract(LOW_WORD)
 }
 
+#[cube]
+fn expected_demand(track: &RegionalCapacity, holder: &ActorView) -> Ticks {
+    let remembered = track.value(holder, comptime!(RailCapacityField::Demand));
+    let offered = track.value(holder, comptime!(RailCapacityField::Offered));
+    plus(
+        ratio(
+            remembered,
+            comptime!(DEMAND_MEMORY - 1),
+            comptime!(DEMAND_MEMORY),
+        )
+        .value,
+        ratio(offered, 1, comptime!(DEMAND_MEMORY)).value,
+    )
+    .value
+}
+
+#[cube]
+fn missing_levels(terms: &RailTerms, level: u32, demand: Ticks, builders: u32) -> u32 {
+    let needed = minimum(
+        CheckedTicks::ceiling_ratio(demand, 1, terms.units_per_level).value,
+        ticks(MAX_TRACK_LEVEL, 0),
+    )
+    .extract(LOW_WORD);
+    select(level > 0, min(max(needed, level) - level, builders), 0)
+}
+
+#[cube]
+fn laid_level(tracks: &Tracks, region: Ref<RailRegion>, built: u32, standing: u32) -> u32 {
+    let laid = u32::cast_from(tracks.regions.at(region).first_segment() < built);
+    max(standing, laid)
+}
+
+#[cube]
+fn levels_missing(
+    actors: &Actors,
+    tracks: &Tracks,
+    carrier: u32,
+    built: u32,
+    builders: u32,
+) -> u32 {
+    let mut missing = 0u32;
+    for at in 0..tracks.held.count(carrier) {
+        let region = tracks.held.nth(carrier, at);
+        let track = RegionalCapacity::new(&tracks.terms, region.row());
+        let holder = actors.live(track.holder());
+        let level = laid_level(tracks, region, built, track.level(&holder));
+        let demand = expected_demand(&track, &holder);
+        missing += missing_levels(&tracks.terms, level, demand, builders);
+    }
+    missing
+}
+
 #[derive(CubeType)]
 struct TrackService {
     built: u32,
     maintained: bool,
-    expanding: bool,
+    builders: u32,
     upkeep: u32,
-    budget: u32,
+    works: Split,
     fuel: u32,
     upgrades: u32,
     capacity: u64,
@@ -281,30 +359,27 @@ impl TrackService {
         let track = RegionalCapacity::new(terms, region.row());
         let mut holder = held(actors, &track);
         let standing = track.level(&holder.view());
-        let laid = u32::cast_from(tracks.regions.at(region).first_segment() < self.built);
-        let level = max(standing, laid);
-        let demand = track.value(&holder.view(), comptime!(RailCapacityField::Demand));
+        let level = laid_level(tracks, region, self.built, standing);
+        let demand = expected_demand(&track, &holder.view());
         let extra = max(standing, 1) - 1;
         let upkept = min(extra, self.upkeep);
         self.upkeep -= upkept;
-        let wanted = u32::cast_from(self.expanding && upgrade_wanted(terms, level, demand));
-        let upgraded = min(wanted, self.budget);
-        self.budget -= upgraded;
+        let missing = missing_levels(terms, level, demand, self.builders);
+        let upgraded = self.works.next(ticks(missing, 0)).extract(LOW_WORD);
         self.upgrades += upgraded;
         let level = level + upgraded;
         let served = select(level > 0, 1 + upkept + upgraded, 0) * terms.units_per_level;
         let available = min(select(self.maintained, served, 0), self.fuel);
         self.fuel -= available;
-        track.set(
-            &mut holder,
-            comptime!(RailCapacityField::Level),
-            ticks(level, 0),
-        );
-        track.set(
-            &mut holder,
-            comptime!(RailCapacityField::Available),
-            ticks(available, 0),
-        );
+        for field in RailCapacityField::ALL {
+            let value = match comptime!(field) {
+                RailCapacityField::Level => ticks(level, 0),
+                RailCapacityField::Available => ticks(available, 0),
+                RailCapacityField::Demand => demand,
+                RailCapacityField::Offered => zero(),
+            };
+            track.set(&mut holder, field, value);
+        }
         self.capacity += u64::cast_from(level * terms.units_per_level);
         self.operating += u64::cast_from(available);
     }
@@ -325,28 +400,33 @@ pub(super) fn operate_railways(
     clock: Clock,
 ) {
     let mut firm = operator(&actors, &carrier);
+    let firms = profiles.at(Ref::beside(firm.id())).firms();
     let carrier = carrier.id().row();
     let cycle = clock.day() % comptime!(MaterialPlan::Maintenance.track_units());
     let built = firm.rail_built().extract(LOW_WORD);
     let tally = TrackTally::survey(&actors, &tracks, carrier, built);
-    let work = TrackWork::carry_out(&config, &mut firm, &tracks, &tally, cycle);
+    let work = TrackWork::carry_out(&config, &mut firm, firms, &tracks, carrier, &tally, cycle);
     let fuel = fuel_reach(
         &tracks.terms,
         firm.inventory(each_good(good_word(Good::Coal))),
     );
-    let budget = affordable_upgrades(&firm.view(), &tracks);
+    let budget = affordable_levels(&firm.view(), &tracks);
     firm.set_rail_built(ticks(work.built, 0));
     firm.set_rail_operating(ticks(select(work.maintained, work.built, 0), 0));
     let expired = firm.inventory(railway());
     record_use(&mut firm, expired);
+    let builders = select(
+        work.maintained && work.upkept == tally.levels,
+        expanding_firms(&config, &profiles, &firm.view()),
+        0,
+    );
+    let missing = levels_missing(&actors, &tracks, carrier, work.built, builders);
     let mut service = TrackService {
         built: work.built,
         maintained: work.maintained,
-        expanding: work.maintained
-            && work.upkept == tally.levels
-            && expands(&config, &profiles, &firm.view()),
+        builders,
         upkeep: work.upkept,
-        budget,
+        works: Split::new(ticks(min(budget, missing), 0), ticks(missing, 0)),
         fuel,
         upgrades: 0u32,
         capacity: 0u64,
@@ -385,22 +465,21 @@ pub fn demand(
         for carrier in 0..tracks.carriers.count() {
             if tracks.firm(carrier) == firm.id().row() {
                 let built = firm.rail_built().extract(LOW_WORD);
-                let mut tally = TrackTally::new();
-                tally.add_tracks(tracks, carrier, built);
-                let expanding = expands(config, profiles, firm);
-                let mut carried = 0u32;
+                let firms = profiles.at(Ref::beside(firm.id())).firms();
+                let builders = expanding_firms(config, profiles, firm);
+                let mut units = line_units(tracks, carrier, 0, built);
+                let mut next = line_units(tracks, carrier, built, built + firms);
+                let mut carried = zero();
                 for at in 0..tracks.held.count(carrier) {
                     let region = tracks.held.nth(carrier, at).row();
                     let capacity = RegionalCapacity::new(terms, region);
                     let holder = actors.at(capacity.holder());
                     let level = capacity.level(&holder);
-                    carried += level * terms.units_per_level;
+                    carried = plus(carried, times32(level, terms.units_per_level)).value;
                     let demand = capacity.value(&holder, comptime!(RailCapacityField::Demand));
-                    tally.add_level(level);
-                    tally.next += u32::cast_from(expanding && upgrade_wanted(terms, level, demand));
+                    units += max(level, 1) - 1;
+                    next += missing_levels(terms, level, demand, builders);
                 }
-                let units = tally.units + tally.levels;
-                let next = tally.next;
                 for index in 0..tracks.materials.count() {
                     let material = material(tracks, index);
                     if good == material.good() {
@@ -414,7 +493,8 @@ pub fn demand(
                         wanted = plus(construction, upkeep).value;
                     }
                 }
-                let running = fuel_burned(terms, times32(carried, config.coverage + config.ring));
+                let running =
+                    fuel_burned(terms, times(carried, config.coverage + config.ring).value);
                 wanted = select(
                     good == good_word(Good::Coal),
                     plus(wanted, running).value,
@@ -426,20 +506,6 @@ pub fn demand(
     wanted
 }
 
-#[system(over = RailRegion)]
-pub(super) fn record_dormant_demand(region: RowId, terms: RailTerms, actors: Actors) {
-    let capacity = RegionalCapacity::new(&terms, region.row);
-    let mut holder = held(&actors, &capacity);
-    let units = times32(capacity.level(&holder.view()), terms.units_per_level);
-    let available = capacity.value(&holder.view(), comptime!(RailCapacityField::Available));
-    let demand = capacity.value(&holder.view(), comptime!(RailCapacityField::Demand));
-    capacity.set(
-        &mut holder,
-        comptime!(RailCapacityField::Demand),
-        maximum(demand, minus(units, available)),
-    );
-}
-
 #[cube]
 pub fn record_use(actor: &mut ActorRow, units: Ticks) {
     actor.add_goods_used(each_good(good_word(Good::Railway)), units);
@@ -447,7 +513,7 @@ pub fn record_use(actor: &mut ActorRow, units: Ticks) {
 }
 
 #[cube]
-pub fn crews(networks: &Networks, firm: &ActorView) -> u32 {
+pub fn crews(networks: &Networks, firm: &ActorView, firms: u32) -> u32 {
     let built = firm.rail_built().extract(LOW_WORD);
     let mut segments = 0;
     #[comptime]
@@ -461,7 +527,7 @@ pub fn crews(networks: &Networks, firm: &ActorView) -> u32 {
         }
         ComptimeOption::None => (),
     }
-    ceildiv(built, comptime!(SEGMENTS_PER_CREW)) + u32::cast_from(segments > built)
+    ceildiv(built, comptime!(SEGMENTS_PER_CREW)) + min(max(segments, built) - built, firms)
 }
 
 #[system(over = Carrier)]

@@ -84,7 +84,7 @@ impl EconomyRuntime {
             .stage("quote_inputs", world_stage(quoting::requote_inputs))
             .within(Phase::Proposal, Slot::Main);
         schedule
-            .stage("survey_rivals", survey_rivals)
+            .stage("survey_rivals", world_stage(survey_rivals))
             .within(Phase::Proposal, Slot::Main);
         schedule
             .stage("plan_production", phases::plan_production)

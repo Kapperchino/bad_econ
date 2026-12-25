@@ -77,6 +77,7 @@ impl GiftKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Settling {
     Sum(GiftKind),
+    Most,
     Winner { claimant: &'static str },
 }
 
@@ -225,21 +226,20 @@ pub struct TallyId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TallyUse {
     Posts(TallyId),
-    PostsEach { tally: TallyId, list: &'static str },
     Reads(TallyId),
 }
 
 impl TallyUse {
     pub fn posted(self) -> Option<TallyId> {
         match self {
-            Self::Posts(id) | Self::PostsEach { tally: id, .. } => Some(id),
+            Self::Posts(id) => Some(id),
             Self::Reads(_) => None,
         }
     }
 
     pub fn read(self) -> Option<TallyId> {
         match self {
-            Self::Posts(_) | Self::PostsEach { .. } => None,
+            Self::Posts(_) => None,
             Self::Reads(id) => Some(id),
         }
     }

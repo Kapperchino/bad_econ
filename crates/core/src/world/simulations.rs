@@ -678,6 +678,7 @@ pub struct Giver {
 #[table(narrow)]
 pub struct Taker {
     count: u32,
+    most: u32,
     wide: u64,
     signed: i32,
     touched: bool,
@@ -691,6 +692,7 @@ fn hand_out(
     giver: GiverRow,
     takers: Takers,
     mut count: Give<taker::count>,
+    mut most: Raise<taker::most>,
     mut wide: Give<taker::wide>,
     mut signed: Give<taker::signed>,
     mut touched: Give<taker::touched>,
@@ -701,6 +703,7 @@ fn hand_out(
     for at in 0..giver.spread() {
         let to = Ref::<Taker>::new((row * 31 + at * 7) % takers.count());
         count.give(to, at + 1);
+        most.raise(to, row * 13 % comptime!(LEVELS));
         wide.give(to, 3_000_000_000u64 + u64::cast_from(row));
         signed.give(to, i32::cast_from(row % 5) - 3);
         touched.give(to, row.is_multiple_of(2));
@@ -721,6 +724,7 @@ fn misclaim(taker: TakerRow, mut chosen: Claim<taker::chosen>) {
 
 const GIVERS: usize = 20_000;
 const TAKERS: usize = 900;
+const LEVELS: u32 = 5_000;
 
 fn offered(row: usize) -> f32 {
     (scattered(row, 41) - 0.5) * 10f32.powi((row % 9) as i32 - 4)
@@ -740,6 +744,7 @@ fn charity() -> WorldBuilder {
         })
         .populate::<Taker>(TAKERS, |takers, row| {
             takers.set_count(row, row as u32);
+            takers.set_most(row, LEVELS / 2);
             takers.set_signed(row, -5);
             takers.set_warmth(row, 0.5);
         });
@@ -775,6 +780,14 @@ fn rows_give_to_any_number_of_other_rows_at_once_on_gpu() -> Result<()> {
         assert_eq!(
             i64::from(takers.count(taker)),
             taker as i64 + sum(|_, at| at as i64 + 1)
+        );
+        assert_eq!(
+            Some(takers.most(taker)),
+            given
+                .iter()
+                .map(|&[row, _]| row as u32 * 13 % LEVELS)
+                .chain([LEVELS / 2])
+                .max()
         );
         assert_eq!(
             takers.wide(taker) as i64,

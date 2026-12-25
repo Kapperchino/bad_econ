@@ -84,7 +84,7 @@ impl Expansion {
             1,
         );
         let spare = native(positive(firm.cash(), firm.operating_reserve()));
-        let units = u32::cast_from(min(native(missing), spare / price));
+        let units = u32::cast_from(min(native(missing), quotient(spare, price)));
         Expansion { units, work }
     }
 }
@@ -464,7 +464,7 @@ pub fn construction_budget(
         let replacement = replacement_cost(firm, output, control);
         let packet_cost = plus(labor, replacement).record(control);
         let affordable = if packet_cost.extract(HIGH_WORD) > 0 {
-            ticks(u32::cast_from(native(cash) / native(packet_cost)), 0)
+            narrowed(quotient(native(cash), native(packet_cost)))
         } else {
             divide(cash, max(packet_cost.extract(LOW_WORD), 1))
         };

@@ -63,7 +63,7 @@ pub struct ObservationSnapshot {
     pub research: research::ResearchSummary,
     pub employed: u64,
     pub households: u64,
-    pub homeless_households: u64,
+    pub homeless: u64,
     pub firms: u64,
     pub firm_groups: u64,
     pub firm_entries: u64,
@@ -188,16 +188,13 @@ impl ObservationSnapshot {
     ) -> Result<()> {
         self.households += 1;
         self.employed += state.get(Field::Employed, i);
-        self.homeless_households += u64::from(
-            state.get(Field::LivingMembers, i) > 0
-                && state.get(Field::HousingStatus, i) == HousingState::Homeless as u64,
-        );
         accumulate(&mut self.shortages, state.get(Field::Shortage, i))?;
         accumulate(&mut self.consumed, state.get(Field::Consumed, i))?;
         let members = match scenario.config().people {
             Some(_) => state.get(Field::LivingMembers, i),
             None => 1,
         };
+        self.homeless += homeless(state, i, members)?;
         let personal_cash = state.get(Field::Cash, i) / members.max(1);
         self.wealth_bins[(64 - personal_cash.leading_zeros() as usize).min(63)] += members;
         let x = actor.position.x * 16 / scenario.config().map_size;
@@ -384,4 +381,18 @@ impl FreightTally {
         .then_some(())
         .with_context(|| format!("transit ownership audit failed for {}", actor.identity))
     }
+}
+
+fn homeless(state: &State, household: usize, people: u64) -> Result<u64> {
+    let housed = state.get(Field::HousingAvailable, household).min(people);
+    Ok(
+        match (
+            state.get(Field::LivingMembers, household),
+            state.code::<HousingState>(household)?,
+            housed,
+        ) {
+            (0, _, _) | (_, HousingState::Housed, 0) => 0,
+            _ => people - housed,
+        },
+    )
 }

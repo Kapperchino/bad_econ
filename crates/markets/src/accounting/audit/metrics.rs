@@ -1,16 +1,13 @@
 use super::*;
 use bad_econ_compute::{
-    parallel::{
-        reduction::{Folded, checked_sum},
-        workgroup::Reduction,
-    },
+    parallel::{reduction::Folded, workgroup::Reduction},
     system::Group,
 };
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
     policy::{PolicyPlan, Quantity},
     table,
-    table::{At, ColumnSpan, Extents, Key, KeyCount, Table},
+    table::{At, Extents, Key, KeyCount, Strand, Table},
     world::TableStore,
 };
 use bad_econ_domain::{
@@ -38,7 +35,7 @@ word_codes! {
 
 #[derive(Clone, Copy)]
 enum MetricScope {
-    Everyone,
+    Nobody,
     Households,
     Output(u32),
     Firms,
@@ -46,10 +43,11 @@ enum MetricScope {
 
 impl MetricScope {
     const FIRMS_WORD: u32 = Good::COUNT as u32 + 1;
+    const NOBODY_WORD: u32 = Self::FIRMS_WORD + 1;
 
     fn word(self) -> u32 {
         match self {
-            Self::Everyone => NO_ACTOR,
+            Self::Nobody => Self::NOBODY_WORD,
             Self::Households => ActorKind::HOUSEHOLD_WORD,
             Self::Output(good) => good,
             Self::Firms => Self::FIRMS_WORD,
@@ -60,7 +58,7 @@ impl MetricScope {
 word_codes! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Source {
-        Field = 0,
+        Field = 0 => FIELD,
         Cash = 1 => CASH,
         Inventory = 2 => INVENTORY,
         Produced = 3 => PRODUCED,
@@ -83,6 +81,7 @@ word_codes! {
         Strikebreakers = 20 => STRIKEBREAKERS,
         Blacklisted = 21 => BLACKLISTED,
         Dispute = 22 => DISPUTE,
+        Column = 23 => COLUMN,
     }
 }
 
@@ -126,13 +125,13 @@ impl MetricDefinition {
         };
         let sum = |source, column, scope| measured(source, column, scope, Reduction::Sum);
         let field = |column, scope| sum(Source::Field, column, scope);
+        let everywhere = |column| sum(Source::Column, column, MetricScope::Nobody);
         let count = |source, subject, scope| Self {
             subject,
             ..sum(source, Field::Cash, scope)
         };
         let account = |source, account: GoodAccount, good: u32, scope| Self {
             column: account.column(Good::ALL[good as usize]).into(),
-            subject: good + 1,
             ..sum(source, Field::Cash, scope)
         };
         let wage = |operation| {
@@ -152,42 +151,42 @@ impl MetricDefinition {
             )
         };
         match metric {
-            S::CASH => sum(Source::Cash, Field::Cash, MetricScope::Everyone),
-            S::PAYROLL_RESERVES => field(Field::PayrollReserve, MetricScope::Everyone),
-            S::INCOME_TAX => field(Field::TaxTreasury, MetricScope::Everyone),
-            S::EMPLOYEE_CHARGES => field(Field::ChargeTreasury, MetricScope::Everyone),
-            S::PUBLIC_FUNDS => field(Field::PublicFunds, MetricScope::Everyone),
-            S::PUBLIC_REVENUE => field(Field::PublicRevenue, MetricScope::Everyone),
-            S::PUBLIC_BENEFITS => field(Field::PoorRelief, MetricScope::Everyone),
-            S::PUBLIC_WAGES => field(Field::PublicWages, MetricScope::Everyone),
-            S::RENT_COLLECTED => field(Field::RentTreasury, MetricScope::Everyone),
-            S::RENT_ARREARS => field(Field::RentArrears, MetricScope::Everyone),
-            S::HOMELESS_HOUSEHOLDS => count(Source::Homeless, 0, MetricScope::Households),
+            S::CASH => sum(Source::Cash, Field::Cash, MetricScope::Nobody),
+            S::PAYROLL_RESERVES => everywhere(Field::PayrollReserve),
+            S::INCOME_TAX => everywhere(Field::TaxTreasury),
+            S::EMPLOYEE_CHARGES => everywhere(Field::ChargeTreasury),
+            S::PUBLIC_FUNDS => everywhere(Field::PublicFunds),
+            S::PUBLIC_REVENUE => everywhere(Field::PublicRevenue),
+            S::PUBLIC_BENEFITS => everywhere(Field::PoorRelief),
+            S::PUBLIC_WAGES => everywhere(Field::PublicWages),
+            S::RENT_COLLECTED => everywhere(Field::RentTreasury),
+            S::RENT_ARREARS => everywhere(Field::RentArrears),
+            S::HOMELESS => count(Source::Homeless, 0, MetricScope::Households),
             S::EMPLOYED => field(Field::Employed, MetricScope::Households),
             S::SHORTAGES => field(Field::Shortage, MetricScope::Households),
             S::INVENTORIES..S::TRANSIT => account(
                 Source::Inventory,
                 GoodAccount::Inventory,
                 metric - S::INVENTORIES,
-                MetricScope::Everyone,
+                MetricScope::Output(metric - S::INVENTORIES + 1),
             ),
             S::TRANSIT..S::PRODUCED => account(
-                Source::Field,
+                Source::Column,
                 GoodAccount::Transit,
                 metric - S::TRANSIT,
-                MetricScope::Everyone,
+                MetricScope::Nobody,
             ),
             S::PRODUCED..S::USED => account(
                 Source::Produced,
                 GoodAccount::HouseholdOutput,
                 metric - S::PRODUCED,
-                MetricScope::Everyone,
+                MetricScope::Output(metric - S::PRODUCED + 1),
             ),
             S::USED..S::CONSUMED => account(
-                Source::Field,
+                Source::Column,
                 GoodAccount::Used,
                 metric - S::USED,
-                MetricScope::Everyone,
+                MetricScope::Nobody,
             ),
             S::CONSUMED => field(Field::Consumed, MetricScope::Households),
             S::HOUSEHOLD_PRODUCTION..S::DISTRIBUTORS => account(
@@ -199,10 +198,10 @@ impl MetricDefinition {
             S::DISTRIBUTORS => count(Source::Distributor, 0, MetricScope::Firms),
             S::CLOSURES => count(Source::Closure, 0, MetricScope::Firms),
             S::CONSUMPTION..S::MINIMUM_WAGE => account(
-                Source::Field,
+                Source::Column,
                 GoodAccount::Consumption,
                 metric - S::CONSUMPTION,
-                MetricScope::Everyone,
+                MetricScope::Nobody,
             ),
             S::MINIMUM_WAGE => wage(Reduction::Minimum),
             S::MAXIMUM_WAGE => wage(Reduction::Maximum),
@@ -242,9 +241,9 @@ impl MetricDefinition {
                 MetricScope::Households,
             ),
             S::MEDICAL_OFFICERS => field(Field::MedicalOfficers, MetricScope::Households),
-            S::CARTAGE_MINUTES => field(Field::CartageMinutes, MetricScope::Everyone),
-            S::CARTAGE_RECEIPTS => field(Field::CartageIncome, MetricScope::Everyone),
-            S::AWAITING_PICKUP => field(Field::RoadFreight, MetricScope::Everyone),
+            S::CARTAGE_MINUTES => everywhere(Field::CartageMinutes),
+            S::CARTAGE_RECEIPTS => everywhere(Field::CartageIncome),
+            S::AWAITING_PICKUP => everywhere(Field::RoadFreight),
             S::HOUSEHOLD_CASH => field(Field::Cash, MetricScope::Households),
             S::ACTIVE_BY_GOOD..S::BUSINESS_TYPES => count(
                 Source::ActiveFirm,
@@ -309,32 +308,40 @@ pub(super) fn metric_table(device: &Device) -> TableStore {
     )
 }
 
-fn conserved_columns<Q: Quantity>() -> Arc<[ColumnSpan]> {
+fn conserved_ordinals<Q: Quantity>() -> Arc<[u32]> {
     let schema = Actor::schema();
     let layout = schema.logical(&Extents::assumed());
     PolicyPlan::of([&schema]).conserved[Q::NAME]
         .held
         .iter()
-        .map(|&column| layout.span(column))
+        .flat_map(|&column| (0..layout.span(column).keys()).map(move |key| (column, key)))
+        .map(|(column, key)| schema.index(column, key))
         .collect()
 }
 
 #[cube]
-fn held_total(actor: &ActorView, control: &mut [u32]) -> u64 {
-    let columns = comptime!(conserved_columns::<Cash>());
-    let mut total = 0u64;
-    #[unroll]
-    for index in 0..comptime!(columns.len()) {
-        let span = comptime!(columns[index]);
-        for key in 0..comptime!(span.keys()) {
-            total = checked_sum(
-                total,
-                native(actor.column::<Ticks>(comptime!(span.column), key)),
-                control,
-            );
-        }
+fn add_column(group: &Group, part: u32, column: &Strand, lane: &mut Folded) {
+    let cells = Stretch::of(part, 0u32, column.count());
+    for cell in group.split(cells.first, cells.end) {
+        lane.add(native(column.cell(cell)));
     }
-    total
+}
+
+#[cube]
+fn add_households(group: &Group, part: u32, column: &Strand, households: u32, lane: &mut Folded) {
+    let rows = Stretch::of(part, 0u32, households);
+    for row in group.split(rows.first, rows.end) {
+        lane.add(native(column.of(row)));
+    }
+}
+
+#[cube]
+fn add_cash(group: &Group, part: u32, actors: &Actors, lane: &mut Folded) {
+    let ordinals = comptime!(conserved_ordinals::<Cash>());
+    #[unroll]
+    for at in 0..comptime!(ordinals.len()) {
+        add_column(group, part, &actors.strand(comptime!(ordinals[at])), lane);
+    }
 }
 
 #[system(over = Metric, per = Part, lanes = Workgroup)]
@@ -349,9 +356,21 @@ pub(super) fn measure_parts(
     group: Group,
 ) {
     let measure = Measure::of(&metric);
-    let actors_measured = measure.part(&config, part.index());
+    let column = actors.strand(measure.ordinal);
     let mut lane = Folded::none(measure.operation);
-    for row in group.split(actors_measured.first, actors_measured.end) {
+    match measure.source.bits() {
+        Source::COLUMN | Source::INVENTORY | Source::PRODUCED => {
+            add_column(&group, part.index(), &column, &mut lane);
+        }
+        Source::CASH => add_cash(&group, part.index(), &actors, &mut lane),
+        Source::FIELD => {
+            let households = select(measure.counts_households(), config.first_firm, 0u32);
+            add_households(&group, part.index(), &column, households, &mut lane);
+        }
+        _ => (),
+    }
+    let measured_rows = measure.rows(&config, part.index());
+    for row in group.split(measured_rows.first, measured_rows.end) {
         let at = Ref::<Actor>::new(row);
         let measured = Measured {
             actor: actors.at(at),
@@ -359,7 +378,7 @@ pub(super) fn measure_parts(
             kind: profiles.at(Ref::beside(at)).kind().bits(),
         };
         if measure.includes(&measured) {
-            lane.add(measure.value(&config, &profiles, &actors, &measured, &mut control.words));
+            lane.add(measure.value(&config, &profiles, &actors, &measured, &column));
         }
         if measure.needs_stock() && measured.kind > 0 && resells(&measured.actor) {
             measure.add_resale(&measured, &mut lane);
@@ -387,6 +406,18 @@ pub(super) fn total_metrics(mut metric: MetricRow, mut control: Control) {
 struct Stretch {
     first: u32,
     end: u32,
+}
+
+#[cube]
+impl Stretch {
+    fn of(part: u32, first: u32, end: u32) -> Stretch {
+        let length = ceildiv(end - first, PARTS);
+        let start = min(first + part * length, end);
+        Stretch {
+            first: start,
+            end: min(start + length, end),
+        }
+    }
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -424,15 +455,19 @@ impl Measure {
         }
     }
 
-    fn part(&self, config: &EconomyConfig, part: u32) -> Stretch {
-        let everyone = self.kind == NO_ACTOR || self.kind == comptime!(ActorKind::HOUSEHOLD_WORD);
-        let first = select(everyone, 0u32, config.first_firm);
-        let length = ceildiv(config.actors - first, PARTS);
-        let start = min(first + part * length, config.actors);
-        Stretch {
-            first: start,
-            end: min(start + length, config.actors),
-        }
+    fn rows(&self, config: &EconomyConfig, part: u32) -> Stretch {
+        let first = match self.kind {
+            MetricScope::NOBODY_WORD => config.actors,
+            ActorKind::HOUSEHOLD_WORD => {
+                select(self.source.is(Source::Field), config.first_firm, 0u32)
+            }
+            _ => config.first_firm,
+        };
+        Stretch::of(part, first, config.actors)
+    }
+
+    fn counts_households(&self) -> bool {
+        self.kind == comptime!(ActorKind::HOUSEHOLD_WORD)
     }
 
     fn includes(&self, measured: &Measured) -> bool {
@@ -447,9 +482,7 @@ impl Measure {
     }
 
     fn includes_kind(&self, kind: u32) -> bool {
-        self.kind == NO_ACTOR
-            || self.kind == kind
-            || (self.kind == comptime!(MetricScope::FIRMS_WORD) && kind > 0)
+        self.kind == kind || (self.kind == comptime!(MetricScope::FIRMS_WORD) && kind > 0)
     }
 
     fn needs_stock(&self) -> bool {
@@ -495,24 +528,15 @@ impl Measure {
         profiles: &Profiles<Reading>,
         actors: &Actors,
         measured: &Measured,
-        control: &mut [u32],
+        column: &Strand,
     ) -> u64 {
         let actor = &measured.actor;
         let actor_kind = measured.kind;
         let firms = u64::cast_from(profiles.at(Ref::beside(actor.id())).firms());
-        let mut amount = native(actor.by_index(self.ordinal));
+        let mut amount = native(column.of(actor.id().row()));
         match self.source.bits() {
-            Source::CASH => amount = held_total(actor, control),
-            Source::INVENTORY => {
-                if actor_kind == self.subject {
-                    amount = checked_sum(amount, native(actor.pipeline()), control);
-                }
-            }
-            Source::PRODUCED => {
-                if actor_kind == self.subject {
-                    amount = checked_sum(amount, native(actor.produced()), control);
-                }
-            }
+            Source::INVENTORY => amount = native(actor.pipeline()),
+            Source::PRODUCED => amount = native(actor.produced()),
             Source::QUOTED_FIRM | Source::PRICED_FIRM => amount = 1,
             Source::DISTRIBUTOR => {
                 amount = firms
@@ -625,13 +649,14 @@ impl Measure {
                     * u64::cast_from(actor.code::<UnionStanding>().is(UnionStanding::Blacklisted));
             }
             Source::DISPUTE => {
-                amount = u64::cast_from(actor.code::<Dispute>().bits() == self.subject);
+                amount = firms * u64::cast_from(actor.code::<Dispute>().bits() == self.subject);
             }
             Source::HOMELESS => {
-                amount = u64::cast_from(
-                    actor.living_members().extract(LOW_WORD) > 0
-                        && actor.code::<HousingState>().is(HousingState::Homeless),
-                );
+                let people = households::consumers(config, actor);
+                let housed = min(people, actor.housing_available().extract(LOW_WORD));
+                let renting = housed > 0 || actor.code::<HousingState>().is(HousingState::Homeless);
+                amount = u64::cast_from(people - housed)
+                    * u64::cast_from(renting && actor.living_members().extract(LOW_WORD) > 0);
             }
             _ => (),
         }

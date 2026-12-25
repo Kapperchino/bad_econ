@@ -23,8 +23,9 @@ impl<P: SystemParam> SystemParam for ComptimeOption<P> {
 
     fn spare() -> Spare {
         let resources = P::resources().into_iter().filter_map(|touch| touch.source);
+        let indexed = P::indexes().into_iter().map(|index| index.column.table);
         Spare {
-            tables: P::tables(),
+            tables: P::tables().into_iter().chain(indexed).collect(),
             configs: P::configs().into_iter().chain(resources).collect(),
         }
     }
@@ -62,7 +63,12 @@ impl<P: SystemParam> SystemParam for ComptimeOption<P> {
     }
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
-        match P::tables().iter().all(|table| unit.arguments.holds(table)) {
+        let tables = P::tables().into_iter().map(String::from);
+        let indexes = P::indexes().into_iter().map(|index| index.label());
+        match tables
+            .chain(indexes)
+            .all(|part| unit.arguments.holds(&part))
+        {
             true => ComptimeOptionExpand::Some(P::fetch(unit)),
             false => ComptimeOptionExpand::None,
         }

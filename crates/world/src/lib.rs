@@ -4,6 +4,7 @@ pub mod clock;
 pub mod columns;
 pub mod commerce;
 pub mod configuration;
+pub mod crowds;
 pub mod fatigue;
 pub mod flags;
 pub mod host;

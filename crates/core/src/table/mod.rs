@@ -39,7 +39,7 @@ pub use bad_econ_compute::{
 };
 pub use cells::{
     Cells, CellsExpand, Holding, PastInput, PastInputExpand, PastInputLaunch, Pick, PickExpand,
-    Storage, TableInput, TableInputExpand, TableInputLaunch,
+    Storage, Strand, StrandExpand, TableInput, TableInputExpand, TableInputLaunch,
 };
 pub use column::{Amount, Column, ColumnLoad, Measure};
 pub use flags::{Flags, FlagsExpand};

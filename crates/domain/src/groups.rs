@@ -2,20 +2,52 @@ use super::{
     Field, Position,
     codes::{StateCode, word_codes},
 };
+use bad_econ_words::attributes::attributes;
 use serde::{Deserialize, Serialize};
 use std::{
-    cmp::Reverse,
     num::{NonZeroU32, ParseIntError},
-    ops::RangeInclusive,
     str::FromStr,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(from = "Written", into = "Written")]
 pub struct GroupTarget(NonZeroU32);
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Ungrouped {
+    Each,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Written {
+    Alone(Ungrouped),
+    Groups(NonZeroU32),
+}
+
+impl From<Written> for GroupTarget {
+    fn from(written: Written) -> Self {
+        match written {
+            Written::Alone(Ungrouped::Each) => Self::EACH,
+            Written::Groups(groups) => Self(groups),
+        }
+    }
+}
+
+impl From<GroupTarget> for Written {
+    fn from(target: GroupTarget) -> Self {
+        match target {
+            GroupTarget::EACH => Self::Alone(Ungrouped::Each),
+            GroupTarget(groups) => Self::Groups(groups),
+        }
+    }
+}
+
 impl GroupTarget {
+    pub const EACH: Self = Self(NonZeroU32::MAX);
     pub const USUAL_SIZE: u32 = 10;
+    pub const USUAL_ORDERS: Self = Self(NonZeroU32::new(40_000).expect("people place orders"));
     const VACANT_SHARE: u32 = 16;
 
     pub fn usual(people: u32) -> Self {
@@ -46,6 +78,7 @@ impl GroupTarget {
 pub struct Detail {
     pub people: GroupTarget,
     pub firms: GroupTarget,
+    pub orders: GroupTarget,
 }
 
 impl Detail {
@@ -55,11 +88,20 @@ impl Detail {
 
 impl From<GroupTarget> for Detail {
     fn from(people: GroupTarget) -> Self {
-        Self {
-            people,
-            firms: GroupTarget::at_least_one(
-                (people.get() / Self::PEOPLE_GROUPS_PER_FIRM_GROUP).max(Self::FEWEST_FIRM_GROUPS),
-            ),
+        match people {
+            GroupTarget::EACH => Self {
+                people,
+                firms: GroupTarget::EACH,
+                orders: GroupTarget::EACH,
+            },
+            _ => Self {
+                people,
+                firms: GroupTarget::at_least_one(
+                    (people.get() / Self::PEOPLE_GROUPS_PER_FIRM_GROUP)
+                        .max(Self::FEWEST_FIRM_GROUPS),
+                ),
+                orders: GroupTarget::USUAL_ORDERS,
+            },
         }
     }
 }
@@ -68,7 +110,10 @@ impl FromStr for GroupTarget {
     type Err = ParseIntError;
 
     fn from_str(text: &str) -> Result<Self, ParseIntError> {
-        text.parse().map(Self)
+        match text {
+            "each" => Ok(Self::EACH),
+            _ => text.parse().map(Self),
+        }
     }
 }
 
@@ -134,51 +179,32 @@ pub const COMMON_FIELDS: [Field; 18] = [
     Field::UnionStanding,
 ];
 
-crate::enumerated! {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Attribute {
-        Status,
-        District,
-        Employer,
-        Wealth,
-        Town,
-        FineWealth,
-        Home,
-        Age,
-        Sex,
-    }
-}
-
-impl Attribute {
-    const COUNT: usize = Self::ALL.len();
-    const REQUIRED: usize = Self::Employer as usize + 1;
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Traits([u64; Attribute::COUNT]);
-
-impl Traits {
-    pub fn of(code: impl Fn(Attribute) -> u64) -> Self {
-        Self(Attribute::ALL.map(code))
-    }
-
-    fn in_common(&self, other: &Self) -> usize {
-        self.0
-            .iter()
-            .zip(&other.0)
-            .take_while(|(own, others)| own == others)
-            .count()
+attributes! {
+    pub enum Kinship {
+        Status: Strict,
+        Region: Strict,
+        District: Strict,
+        Employer: Strict,
+        Union: Strict,
+        Landlord: Loose,
+        Wealth: Loose,
+        Town: Fine,
+        FineWealth: Fine,
+        Home: Fine,
+        Age: Fine,
+        Sex: Fine,
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Home {
+pub struct Home {
     pub position: Position,
     pub map_size: u32,
 }
 
 impl Home {
-    const DISTRICTS: u32 = 4;
+    pub const DISTRICTS: u32 = 4;
+    pub const STATIONS: u32 = 8;
     const TOWNS: u32 = 32;
 
     fn tile(self, side: u32) -> u64 {
@@ -188,6 +214,10 @@ impl Home {
 
     pub fn district(self) -> u64 {
         self.tile(Self::DISTRICTS)
+    }
+
+    pub fn station(self) -> u64 {
+        self.tile(Self::STATIONS)
     }
 
     pub fn town(self) -> u64 {
@@ -215,164 +245,45 @@ impl Wealth {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Member {
-    pub traits: Traits,
-    pub order: u32,
-    pub people: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Division {
-    Alike(usize),
-    Evenly(usize),
-}
-
-impl Division {
-    fn next(members: &[Member], attributes: usize, target: usize) -> Self {
-        match attributes {
-            Attribute::COUNT => Self::Evenly(smallest_share(members, target)),
-            _ => Self::Alike(attributes + 1),
-        }
-    }
-
-    fn parts(self, group: &[Member]) -> usize {
-        match self {
-            Self::Alike(attributes) => alike(group, attributes).count(),
-            Self::Evenly(share) => group.len().div_ceil(share),
-        }
-    }
-
-    fn divide(self, group: &[Member]) -> Vec<&[Member]> {
-        match self {
-            Self::Alike(attributes) => alike(group, attributes).collect(),
-            Self::Evenly(share) => group.chunks(share).collect(),
-        }
-    }
-}
-
-fn alike(members: &[Member], attributes: usize) -> impl Iterator<Item = &[Member]> {
-    members.chunk_by(move |one, next| one.traits.in_common(&next.traits) >= attributes)
-}
-
-fn smallest_share(members: &[Member], target: usize) -> usize {
-    let sizes = alike(members, Attribute::COUNT)
-        .map(<[Member]>::len)
-        .collect::<Vec<_>>();
-    let largest = sizes.iter().copied().max().unwrap_or(1);
-    first_fitting(1..=largest, &|share| {
-        sizes.iter().map(|size| size.div_ceil(share)).sum::<usize>() <= target
-    })
-}
-
-fn first_fitting(shares: RangeInclusive<usize>, fits: &impl Fn(usize) -> bool) -> usize {
-    let (low, high) = shares.into_inner();
-    let middle = low + (high - low) / 2;
-    match (low == high, fits(middle)) {
-        (true, _) => low,
-        (false, true) => first_fitting(low..=middle, fits),
-        (false, false) => first_fitting(middle + 1..=high, fits),
-    }
-}
-
-fn finest_fit(members: &[Member], target: usize) -> usize {
-    let mut differences = [0usize; Attribute::COUNT + 1];
-    members
-        .windows(2)
-        .for_each(|pair| differences[pair[0].traits.in_common(&pair[1].traits)] += 1);
-    (Attribute::REQUIRED..=Attribute::COUNT)
-        .rev()
-        .find(|&attributes| differences[..attributes].iter().sum::<usize>() < target)
-        .unwrap_or(Attribute::REQUIRED)
-}
-
-pub(super) fn grouped(members: &mut [Member], target: usize) -> Vec<&[Member]> {
-    members.sort_unstable();
-    let members = &*members;
-    let attributes = finest_fit(members, target);
-    let division = Division::next(members, attributes, target);
-    let groups = alike(members, attributes).collect::<Vec<_>>();
-    let mut largest = groups
-        .iter()
-        .enumerate()
-        .map(|(group, members)| {
-            let people = members
-                .iter()
-                .map(|member| u64::from(member.people))
-                .sum::<u64>();
-            (Reverse(people), group)
-        })
-        .collect::<Vec<_>>();
-    largest.sort_unstable();
-    let mut divided = vec![false; groups.len()];
-    largest
-        .into_iter()
-        .fold(target.saturating_sub(groups.len()), |room, (_, group)| {
-            let added = division.parts(groups[group]) - 1;
-            divided[group] = added <= room;
-            match divided[group] {
-                true => room - added,
-                false => room,
-            }
-        });
-    groups
-        .into_iter()
-        .zip(divided)
-        .flat_map(|(group, divided)| match divided {
-            true => division.divide(group),
-            false => vec![group],
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Economy, Experiment, Scenario, ScenarioConfig};
+    use anyhow::Result;
 
-    fn people() -> Vec<Member> {
-        (0..1000u32)
-            .map(|order| Member {
-                traits: Traits::of(|attribute| match attribute {
-                    Attribute::Status => u64::from(order % 3 == 0),
-                    Attribute::Employer => u64::from(order % 7),
-                    Attribute::Wealth => u64::from(order % 5),
-                    Attribute::Home => u64::from(order % 50),
-                    _ => 0,
-                }),
-                order,
-                people: 1,
+    #[test]
+    fn each_part_is_grouped_or_not_on_its_own() -> Result<()> {
+        assert_eq!("each".parse::<GroupTarget>()?, GroupTarget::EACH);
+        assert_eq!("250".parse::<GroupTarget>()?.get(), 250);
+        assert!("none".parse::<GroupTarget>().is_err());
+        let written = |target| serde_json::to_string(&target);
+        assert_eq!(written(GroupTarget::EACH)?, "\"each\"");
+        assert_eq!(written(GroupTarget::at_least_one(250))?, "250");
+        assert_eq!(
+            serde_json::from_str::<GroupTarget>("\"each\"")?,
+            GroupTarget::EACH
+        );
+        assert_eq!(serde_json::from_str::<GroupTarget>("250")?.get(), 250);
+        let nobody = Detail::from(GroupTarget::EACH);
+        let firms_only = Detail {
+            firms: GroupTarget::at_least_one(100),
+            ..nobody
+        };
+        [(nobody, 200..=200), (firms_only, 90..=110)]
+            .into_iter()
+            .try_for_each(|(detail, firm_rows)| {
+                let scenario = Scenario::for_people(
+                    20_000,
+                    detail,
+                    Economy::Industrial,
+                    7,
+                    Experiment::Baseline,
+                )?;
+                assert_eq!(scenario.population_rows(), 20_000);
+                assert!(firm_rows.contains(&scenario.firm_rows()));
+                assert_eq!(scenario.config().orders(), GroupTarget::EACH);
+                Ok(())
             })
-            .collect()
-    }
-
-    #[test]
-    fn a_larger_target_divides_people_more_finely_and_is_never_exceeded() {
-        let counts = [14, 60, 105, 400, 999, 1000, 5000].map(|target| {
-            let mut members = people();
-            let groups = grouped(&mut members, target);
-            assert!(groups.len() <= target);
-            assert_eq!(groups.iter().map(|group| group.len()).sum::<usize>(), 1000);
-            groups.len()
-        });
-        assert!(counts.is_sorted());
-        assert_eq!(counts[0], 14);
-        assert_eq!(counts[5..], [1000, 1000]);
-        assert!(counts[3] > 380);
-    }
-
-    #[test]
-    fn people_with_different_employers_never_share_a_group() {
-        let mut members = people();
-        grouped(&mut members, 1).into_iter().for_each(|group| {
-            assert!(alike(group, Attribute::REQUIRED).count() == 1);
-        });
-    }
-
-    #[test]
-    fn the_order_people_are_listed_in_changes_nothing() {
-        let mut listed = people();
-        let mut reversed = people().into_iter().rev().collect::<Vec<_>>();
-        assert_eq!(grouped(&mut listed, 137), grouped(&mut reversed, 137));
     }
 
     #[test]
@@ -385,5 +296,25 @@ mod tests {
             [64, 71, 72, 127].map(|cash| Wealth(cash).fine()),
             [8, 8, 9, 15]
         );
+    }
+
+    #[test]
+    fn every_person_and_every_firm_can_be_a_group_of_one() -> Result<()> {
+        let grouped = |people: u32, person: u32| {
+            let detail = Detail {
+                people: GroupTarget::averaging(people, person),
+                firms: GroupTarget::averaging(people, ScenarioConfig::PEOPLE_PER_FIRM),
+                orders: GroupTarget::USUAL_ORDERS,
+            };
+            Scenario::for_people(people, detail, Economy::Industrial, 7, Experiment::Baseline)
+        };
+        let alone = grouped(10_000, 1)?;
+        assert_eq!(alone.population_rows(), 10_000);
+        let crowded = grouped(3_000_000, 1_000)?;
+        let firms = crowded.actors() - crowded.population_rows();
+        assert_eq!(firms, 30_000);
+        let rows = crowded.population_rows()..crowded.actors();
+        assert!(rows.into_iter().all(|row| crowded.opening_firms(row) == 1));
+        Ok(())
     }
 }

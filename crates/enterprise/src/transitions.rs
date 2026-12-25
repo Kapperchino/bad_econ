@@ -43,21 +43,30 @@ fn rehouse(state: &mut State, formation: &HouseholdFormation) -> Result<()> {
     Ok(())
 }
 
+fn moving_fare(state: &State, scenario: &Scenario, household: usize) -> u64 {
+    let people = match scenario.config().people {
+        Some(_) => state.get(Field::LivingMembers, household),
+        None => 1,
+    };
+    people * u64::from(MOVING_FARE)
+}
+
 fn depart(state: &mut State, scenario: &Scenario, actor: usize, destination: usize) -> Result<()> {
     let position = state
         .actors
         .get(destination)
         .context("unknown migration destination")?
         .position;
+    let fare = moving_fare(state, scenario, actor);
     let cash = state
         .get(Field::Cash, actor)
-        .checked_sub(u64::from(MOVING_FARE))
+        .checked_sub(fare)
         .context("unfunded migration")?;
     state.set(Field::Cash, actor, cash);
     state.set(
         Field::Cash,
         destination,
-        add(state.get(Field::Cash, destination), u64::from(MOVING_FARE))?,
+        add(state.get(Field::Cash, destination), fare)?,
     );
     let previous = state.actors.at(actor).position;
     state.set(Field::PreviousX, actor, previous.x.into());

@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{Simulation, World, reporting::observation};
 use anyhow::Result;
+use bad_econ_compute::threads::hurried;
 use bad_econ_core::{stream::StreamStore, table::TableName, world::TableStore};
 use bad_econ_domain::{ObservationSnapshot, State, landlords::RentalRegistry};
 use bad_econ_economy::{
@@ -104,22 +105,18 @@ impl RegistryIndexes {
             RentalSites::Unaffected => Vec::new(),
             RentalSites::Reassigned => plan.changed_rentals(settlement).collect(),
         };
-        std::thread::scope(|scope| {
-            let rentals = scope.spawn(|| config.plan_rentals(&world.scenario, actors, changed));
-            let reorganization = settlement
+        Ok(Self {
+            reorganization: settlement
                 .map(|batch| Reorganization::prepare(world, batch))
                 .transpose()?
-                .unwrap_or_default();
-            Ok(Self {
-                towns: match plan.transition {
-                    RegistryTransition::Migration => {
-                        config.towns.resurveyed(world, world.clock.day, actors)?
-                    }
-                    _ => None,
-                },
-                rentals: joined(rentals),
-                reorganization,
-            })
+                .unwrap_or_default(),
+            towns: match plan.transition {
+                RegistryTransition::Migration => {
+                    config.towns.resurveyed(world, world.clock.day, actors)?
+                }
+                _ => None,
+            },
+            rentals: config.plan_rentals(&world.scenario, actors, changed),
         })
     }
 
@@ -212,14 +209,13 @@ pub(crate) fn commit_registry(
     let held = world.table(Profile::NAME);
     let living = living_rows(source, births)?;
     let (revision, settlement) = std::thread::scope(|scope| {
-        let revision = scope.spawn(|| plan.revision(source, held));
+        let revision = scope.spawn(hurried(|| plan.revision(source, held)));
         let settlement = SettlementBatch::new(
             source,
             births,
             Lineage {
                 registry: &simulation.migrations,
                 changes: &plan.migrations,
-                neighbors: plan.neighbors.as_ref(),
             },
             &living,
         );

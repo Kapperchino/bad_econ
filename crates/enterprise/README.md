@@ -70,13 +70,13 @@ With regional property the founder must own the land.
 ## Forming households and moving
 
 - An adult splits off when the household has at least 5,000 in cash, and takes a fair share of cash, goods and land.
-- A move costs 100, takes at least one day, and ends when the household arrives. Household land is given up on arrival, except in an agrarian economy without property regions.
+- A move costs 100 for each person, takes at least one day, and ends when the household arrives. Household land is given up on arrival, except in an agrarian economy without property regions.
 
 Who wants to move, and where, is decided in [markets](../markets/README.md).
 
 ## Groups
 
-Grouping runs only when the scenario sets `groups` and has neither `finance` nor `payroll`. The attributes that define a group are in [domain](../domain/README.md).
+People change groups only when the scenario sets `groups` to fewer than there are people, and has neither `finance` nor `payroll`. Otherwise none of these steps run. The attributes that define a group are in [domain](../domain/README.md). `People` in `regrouping.rs` gives their values, and [core](../core/README.md) does the matching.
 
 A group splits when part of it does something the rest does not. The reason is a `Parting`:
 
@@ -86,9 +86,9 @@ A group splits when part of it does something the rest does not. The reason is a
 | `Migrating` | Those who leave for a job elsewhere |
 | `Joining`, `Leaving` | Those who join or leave a union |
 | `Dismissed` | Union members who lose their job |
-| `Unhoused` | Those who lose their home |
+| `Unhoused` | Those who lose their home. The unpaid rent goes with them |
 
-1. In the evening `arrange` sorts groups by the attributes the movers will have and pairs neighbours.
+1. In the evening `regroup` sorts groups by the attributes the movers will have and pairs neighbours.
 2. Movers join a matching group, or take an empty row. Migrants always take an empty row, because they travel. At least one adult stays behind.
 3. When empty rows run short, whole groups that match merge. The target is one empty row for every 16 groups. A merged group is at most four times the average size. Groups that own a firm, hold shares, employ officers, do research or wait for goods do not merge.
 4. The next morning people, cash and goods move.
@@ -97,7 +97,7 @@ A match needs the same job, union standing, property region, part of the map and
 
 ## Groups of firms
 
-With `firm_groups`, a row can hold many firms. See [domain](../domain/README.md).
+With `firm_groups`, a row can hold many firms. See [domain](../domain/README.md). With `"each"`, every founder starts a row.
 
 - Once there are as many rows as `firm_groups`, a founder joins a row instead of starting one (`Join`). A producer joins the firm it copied. A shop or warehouse joins a working one nearby that sells the same good, and starts a new row if there is none.
 - The founder puts in half its cash and receives shares in the row. The new firm has a building to put up, like any other. A household that already holds shares does not found.

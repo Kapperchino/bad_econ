@@ -14,7 +14,7 @@ use bad_econ_core::{
     system,
     system::Clock,
     table::{At, Reading, Ref},
-    tally::{Columns, Fill, PostEach, Sheet, Sums, Tally},
+    tally::{Columns, Fill, Post, Sheet, Sums, Tally},
 };
 use bad_econ_domain::arithmetic::PRICE_LIMIT;
 use bad_econ_world::{
@@ -294,8 +294,8 @@ fn load_carts(
     terms: HaulTerms,
     clock: Clock,
     trades: Listed<Trades>,
-    mut trips: PostEach<Trips, Trades>,
-    mut fares: PostEach<Fares, Trades>,
+    mut trips: Post<Trips>,
+    mut fares: Post<Fares>,
     mut crewed: Fill<Crewed>,
 ) {
     let row = client.id().row();
@@ -408,8 +408,8 @@ impl Haul {
         config: &EconomyConfig,
         client: &mut ActorRow,
         drivers: &Drivers<'_>,
-        trips: &mut PostEach<Trips, Trades>,
-        fares: &mut PostEach<Fares, Trades>,
+        trips: &mut Post<Trips>,
+        fares: &mut Post<Fares>,
         control: &mut [u32],
     ) -> u32 {
         let mut purse = FreightPurse::load(&client.view(), control);
@@ -464,13 +464,8 @@ impl Haul {
             let worked = offered - minutes;
             let trip = drivers.trip(&driver, &client.view());
             let travel = ceildiv(trip, config.commute_speed) * comptime!(COMMUTE_LEGS);
-            trips.post(
-                row,
-                trade.offer,
-                select(worked > 0, worked + travel, 0u32),
-                0u32,
-            );
-            fares.post_amount(row, trade.offer, income);
+            trips.post(trade.offer, select(worked > 0, worked + travel, 0u32), 0u32);
+            fares.post_amount(trade.offer, income);
             crewed_minutes += select(crewed, worked, 0u32);
         }
         purse.store(client);

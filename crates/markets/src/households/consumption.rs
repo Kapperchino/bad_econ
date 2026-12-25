@@ -2,9 +2,7 @@ use crate::households;
 pub use crate::households::HeatingDemand;
 use crate::{
     market::{
-        demand::ConsumerQuotes,
         eligibility::{Marketplace, Trader},
-        purses::PurseRule,
         search::quotes::{QuoteSamples, QuoteSource, Shops},
     },
     *,
@@ -14,8 +12,8 @@ use bad_econ_core::table::Reading;
 use bad_econ_domain::food::FoodIncome;
 use bad_econ_world::{
     business::household_seller,
-    stock::{each_good, stock_with_transit},
-    tables::ActorView,
+    stock::stock_with_transit,
+    tables::{ActorView, Actors},
 };
 
 #[cube]
@@ -52,6 +50,106 @@ pub(crate) fn input_coverage(config: &EconomyConfig, output: u32) -> u32 {
 }
 
 #[derive(CubeType)]
+pub(crate) struct Tip {
+    good: u32,
+    price: u32,
+}
+
+#[cube]
+impl Tip {
+    pub fn none() -> Tip {
+        Tip {
+            good: 0u32,
+            price: 0u32,
+        }
+    }
+
+    pub fn from<'a>(
+        market: &Marketplace<'a>,
+        shops: &Shops<'a>,
+        parameters: &EconomyParameters,
+        asker: &Trader,
+        #[comptime] quotes: QuoteSource,
+        control: &mut [u32],
+    ) -> Tip {
+        let good = parameters.traded_good();
+        let purchase = HouseholdPurchase::new(market, shops, parameters, asker);
+        match comptime!(parameters.market) {
+            MarketFlag::Consumer(ConsumerMarket::Fuel) => {
+                purchase.preferred_fuel(good, comptime!(quotes))
+            }
+            MarketFlag::Consumer(ConsumerMarket::Luxury) => Tip {
+                good,
+                price: purchase.luxury_price(good, comptime!(quotes), control),
+            },
+            _ => Tip::none(),
+        }
+    }
+}
+
+#[derive(CubeType)]
+pub(crate) struct Allowance {
+    pub consumers: u32,
+    pub spare: Ticks,
+}
+
+#[cube]
+impl Allowance {
+    pub fn of(
+        config: &EconomyConfig,
+        actors: &Actors,
+        parameters: &EconomyParameters,
+        household: &ActorView,
+        control: &mut [u32],
+    ) -> Allowance {
+        let consumers = households::consumers(config, household);
+        let landlord = rent::landlord_of(actors, household);
+        let mut cash = household.cash();
+        if !parameters.early_round() {
+            cash = positive(cash, rent::household_due(config, household, &landlord));
+        }
+        let reserve = ConsumerFoodReserve::calculate(config, household, parameters.day, control);
+        let mut spare = zero();
+        if reserve.food_available && lt(reserve.cash, cash) {
+            spare = minimum(
+                positive(cash, reserve.required),
+                savings(config, actors, household, control),
+            );
+        }
+        Allowance { consumers, spare }
+    }
+}
+
+#[cube]
+fn savings(
+    config: &EconomyConfig,
+    actors: &Actors,
+    household: &ActorView,
+    control: &mut [u32],
+) -> Ticks {
+    let daily = plus(
+        times32(
+            food::HouseholdRation::of(household).reserve(config),
+            household.food_price().extract(LOW_WORD),
+        ),
+        times32(
+            rent::current_quote(config, actors, household),
+            households::consumers(config, household),
+        ),
+    )
+    .record(control);
+    let reserve = times(
+        daily,
+        max(
+            comptime!(Good::LUXURY_RESERVE_DAYS),
+            food::HouseholdRation::shopping_days(config) + 1,
+        ),
+    )
+    .record(control);
+    positive(household.cash(), reserve)
+}
+
+#[derive(CubeType)]
 pub(crate) struct HouseholdPurchase<'a, 'b> {
     market: &'a Marketplace<'b>,
     shops: &'a Shops<'b>,
@@ -79,7 +177,8 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         &self,
         order: &mut PurchaseRequest,
         good: u32,
-        #[comptime] quotes: ConsumerQuotes,
+        tip: &Tip,
+        allowance: &Allowance,
         control: &mut [u32],
     ) {
         let profiles = self.market.profiles;
@@ -87,32 +186,26 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         let config = self.market.config;
         let household = &self.buyer.actor;
         let market = comptime!(parameters.market);
-        if comptime!(quotes.purse == PurseRule::Shared) && !parameters.early_round() {
-            order.purchasing_power = positive(
-                order.purchasing_power,
-                rent::household_due(
-                    config,
-                    household,
-                    &rent::landlord_of(self.shops.actors, household),
-                ),
-            );
-        }
         if comptime!(matches!(market, MarketFlag::Consumer(ConsumerMarket::Fuel))) {
+            if !parameters.early_round() {
+                order.purchasing_power = positive(
+                    order.purchasing_power,
+                    rent::household_due(
+                        config,
+                        household,
+                        &rent::landlord_of(self.shops.actors, household),
+                    ),
+                );
+            }
             order.wanted = HeatingDemand::of(config, household)
                 .purchase_target(config, parameters, household, good, control);
             let held = stock_with_transit(household, good).record(control);
             order.search = living_household(profiles, household)
-                && (comptime!(quotes.purse == PurseRule::Shared)
-                    || !lt(
-                        household.inventory(each_good(good_word(Good::Bread))),
-                        ticks(food::HouseholdRation::of(household).minimum(), 0),
-                    ))
                 && lt(held, order.wanted)
                 && !equal(order.purchasing_power, zero());
             if order.search {
-                let fuel = self.preferred_fuel(good, comptime!(quotes.source));
-                order.search = fuel.good == good;
-                order.price = fuel.price;
+                order.search = tip.good == good;
+                order.price = tip.price;
             }
         } else {
             let luxury = comptime!(matches!(
@@ -122,46 +215,26 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
             let interval = config.market.at(Ref::new(good - 1)).value();
             let until_due = (interval - (parameters.day + self.buyer.row()) % max(interval, 1))
                 % max(interval, 1);
-            let wants = ticks(households::consumers(config, household), 0);
+            let wants = ticks(allowance.consumers, 0);
             let held = stock_with_transit(household, good).record(control);
             order.search = (luxury
                 && (until_due <= food::HouseholdRation::shopping_days(config) + 1
                     || comptime!(config.food.income == FoodIncome::PurchasingPower)))
                 || (!luxury && lt(held, wants));
-            let reserve =
-                ConsumerFoodReserve::calculate(config, household, parameters.day, control);
             order.search = order.search
                 && living_household(profiles, household)
-                && reserve.food_available
-                && lt(reserve.cash, order.purchasing_power);
-            order.purchasing_power = minimum(
-                positive(order.purchasing_power, reserve.required),
-                self.budget(control),
-            );
-            order.search = order.search && !equal(order.purchasing_power, zero());
+                && !equal(allowance.spare, zero());
+            order.purchasing_power = allowance.spare;
             order.wanted = positive(wants, held);
             if luxury && order.search {
-                order.wanted = self.durable_target(
-                    good,
-                    order.purchasing_power,
-                    comptime!(quotes.source),
-                    control,
-                );
+                order.wanted = self.durable_target(good, allowance, tip, control);
             }
         }
     }
 
-    fn durable_target(
-        &self,
-        good: u32,
-        budget: Ticks,
-        #[comptime] quotes: QuoteSource,
-        control: &mut [u32],
-    ) -> Ticks {
-        let config = self.market.config;
-        let members = ticks(households::consumers(config, &self.buyer.actor), 0);
-        let mut wanted = members;
-        if scaled_luxury(config, good) {
+    fn luxury_price(&self, good: u32, #[comptime] quotes: QuoteSource, control: &mut [u32]) -> u32 {
+        let mut price = 0u32;
+        if scaled_luxury(self.market.config, good) {
             let roads = routing::Timetables::new_None();
             let market = pricing::ReplacementMarket::new(
                 self.market,
@@ -170,20 +243,35 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 self.parameters.day,
                 Group::alone(),
             );
-            let quote = market.quote(self.buyer, good, comptime!(quotes), control);
-            let price = select(quote > 0, quote, comptime!(PRICE_LIMIT));
+            price = market.quote(self.buyer, good, comptime!(quotes), control);
+        }
+        price
+    }
+
+    fn durable_target(
+        &self,
+        good: u32,
+        allowance: &Allowance,
+        tip: &Tip,
+        control: &mut [u32],
+    ) -> Ticks {
+        let config = self.market.config;
+        let members = ticks(allowance.consumers, 0);
+        let mut wanted = members;
+        if scaled_luxury(config, good) {
+            let price = select(tip.price > 0, tip.price, comptime!(PRICE_LIMIT));
             let interval = config.market.at(Ref::new(good - 1)).value();
-            let allowance = times(
-                divide_fixed(budget, 180u32),
+            let outlay = times(
+                divide_fixed(allowance.spare, 180u32),
                 interval + food::HouseholdRation::shopping_days(config) + 1,
             )
             .record(control);
-            wanted = maximum(divide(allowance, max(price, 1)), members);
+            wanted = maximum(divide(outlay, max(price, 1)), members);
         }
         wanted
     }
 
-    fn preferred_fuel(&self, good: u32, #[comptime] quotes: QuoteSource) -> PreferredFuel {
+    fn preferred_fuel(&self, good: u32, #[comptime] quotes: QuoteSource) -> Tip {
         let market = self.market;
         let shops = self.shops;
         let config = market.config;
@@ -191,7 +279,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         let samples =
             QuoteSamples::new(shops.firms.total(), self.parameters.day + self.buyer.row());
         let cash = household.cash();
-        let mut selected = PreferredFuel { good, price: 0u32 };
+        let mut selected = Tip { good, price: 0u32 };
         let mut best = u32::new(comptime!(i64::from(u32::MAX)));
         let mut sample = samples.next(shops.quotes, 0, comptime!(quotes));
         while sample < samples.count() {
@@ -233,37 +321,6 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         }
         selected
     }
-
-    fn budget(&self, control: &mut [u32]) -> Ticks {
-        let config = self.market.config;
-        let household = &self.buyer.actor;
-        let daily = plus(
-            times32(
-                food::HouseholdRation::of(household).reserve(config),
-                household.food_price().extract(LOW_WORD),
-            ),
-            times32(
-                rent::current_quote(config, self.shops.actors, household),
-                households::consumers(config, household),
-            ),
-        )
-        .record(control);
-        let reserve = times(
-            daily,
-            max(
-                comptime!(Good::LUXURY_RESERVE_DAYS),
-                food::HouseholdRation::shopping_days(config) + 1,
-            ),
-        )
-        .record(control);
-        positive(household.cash(), reserve)
-    }
-}
-
-#[derive(CubeType)]
-struct PreferredFuel {
-    good: u32,
-    price: u32,
 }
 
 #[cube]

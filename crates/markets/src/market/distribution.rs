@@ -131,7 +131,10 @@ impl RetailVolumes {
     fn discovering(&self, tables: &MarketTables, response: u32, price: u32, going: u32) -> u32 {
         let reach = PRICE_INDEX_LIMIT * response / POLICY_SCALE;
         let ratio = min(
-            u64::cast_from(going) * u64::cast_from(PRICE_SCALE) / u64::cast_from(max(price, 1)),
+            quotient(
+                u64::cast_from(going) * u64::cast_from(PRICE_SCALE),
+                u64::cast_from(max(price, 1)),
+            ),
             u64::cast_from(tables.multiplier(PRICE_INDEX_LIMIT + reach)),
         );
         let bounded = max(
@@ -213,10 +216,9 @@ impl RetailTerms {
         );
         let scaled = u64::cast_from(price) * u64::cast_from(multiplier);
         let scale = u64::cast_from(PRICE_SCALE);
-        let next = select(
-            multiplier >= PRICE_SCALE,
-            scaled.div_ceil(scale),
-            scaled / scale,
+        let next = quotient(
+            select(multiplier >= PRICE_SCALE, scaled + scale - 1, scaled),
+            scale,
         );
         let bounded = min(
             max(next, u64::cast_from(config.minimum_price)),

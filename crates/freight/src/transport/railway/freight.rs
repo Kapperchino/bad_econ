@@ -17,7 +17,7 @@ use accounts::{
     Account, Limit, Limits, account, limit, open_limits, release_limits, settle_accounts,
 };
 use booking::{
-    Booking, BookingRow, BookingState, Bookings, Consigned, Lot, bill_bookings, choose_carriers,
+    Booking, BookingRow, BookingState, Consigned, Lot, bill_bookings, choose_carriers,
     commit_bookings, deliver_bookings, open_bookings,
 };
 use claims::{Claims, Served, file_claims, serve, turn_away};

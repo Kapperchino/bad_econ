@@ -99,7 +99,7 @@ impl LaborObservation {
             Dispute::Strike => members,
             _ => 0,
         };
-        self.disputes[dispute] += 1;
+        self.disputes[dispute] += u64::from(state.actors.at(index).establishments.open);
         Ok(Self {
             union_members: add(self.union_members, members)?,
             strikers: add(self.strikers, strikers)?,

@@ -25,6 +25,19 @@ pub(crate) fn current_cpu() -> u32 {
     }
 }
 
+/// Asks the system to run the calling thread ahead of background work, as a game does for the
+/// threads a frame waits on. A thread that asks for nothing shares its cores evenly with every
+/// other program, and on a busy machine a device server woken by a launch, or a reader woken by
+/// the GPU, then waits its turn while the GPU stands idle. Does nothing on systems this is not
+/// written for.
+pub fn hurry_current_thread() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: changes the calling thread's class only, to one every thread may take.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+}
+
 /// What [`current_cpu`] answers where the system does not say.
 pub(crate) const UNKNOWN_CPU: u32 = u32::MAX;
 

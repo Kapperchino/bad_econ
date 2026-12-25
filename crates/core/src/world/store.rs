@@ -514,7 +514,7 @@ impl Derived {
         })
     }
 
-    pub(super) fn index(
+    pub(crate) fn index(
         &self,
         id: IndexId,
         domain: usize,

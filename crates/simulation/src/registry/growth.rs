@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{Simulation, World, reporting::observation::observe_with_control};
 use anyhow::Result;
+use bad_econ_compute::threads::hurried;
 use bad_econ_core::{operator::append_rows, table::TableName};
 use bad_econ_domain::ActorRows;
 use bad_econ_economy::{
@@ -67,7 +68,6 @@ pub(crate) fn commit_entries(
         Lineage {
             registry: &simulation.migrations,
             changes: &plan.migrations,
-            neighbors: None,
         },
         &living_rows(grown, &entries.transitions)?,
     )?;
@@ -95,15 +95,15 @@ pub(crate) fn commit_entries(
         .filter(|&row| row < previous.len())
         .collect();
     let (configured, holdings, revision, resurvey) = std::thread::scope(|scope| {
-        let holdings = scope.spawn(|| {
+        let holdings = scope.spawn(hurried(|| {
             super::holdings(
                 device,
                 &metadata.actors,
                 &metadata.companies,
                 &metadata.ownership,
             )
-        });
-        let revision = scope.spawn(|| {
+        }));
+        let revision = scope.spawn(hurried(|| {
             source.revision(
                 profiles,
                 ProfileChanges {
@@ -112,13 +112,13 @@ pub(crate) fn commit_entries(
                     rows: described,
                 },
             )
-        });
-        let resurvey = scope.spawn(|| {
+        }));
+        let resurvey = scope.spawn(hurried(|| {
             world
                 .config()
                 .towns
                 .resurveyed(world, world.clock.day, &metadata.actors)
-        });
+        }));
         let config = world.config().updated_for_registry(
             device,
             &world.scenario,

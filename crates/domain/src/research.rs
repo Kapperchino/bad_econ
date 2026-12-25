@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const RESEARCH_SCALE: u32 = 1000;
 pub const HAZARD_LIMIT: u32 = 16 * RESEARCH_SCALE;
 pub const RESEARCH_PROFILE: &str = "ResearchCubekV4";
-pub const MAX_RESEARCH_RECORDS: usize = 200_000;
 
 pub use super::finance::Consent;
 
@@ -237,19 +236,7 @@ impl ResearchConfig {
                 .then_some(())
                 .context("strike policy exceeds household or fraction bounds")?;
         }
-        let count = config.labs.len()
-            + config
-                .labs
-                .iter()
-                .map(|lab| lab.methods.len())
-                .sum::<usize>()
-            + projects.len()
-            + config.equipment.len()
-            + config.natural_stocks.len()
-            + config.strikes.len();
-        (count <= MAX_RESEARCH_RECORDS)
-            .then_some(config)
-            .context("research institution exceeds record capacity")
+        Ok(config)
     }
 }
 

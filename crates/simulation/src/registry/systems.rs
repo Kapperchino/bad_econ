@@ -16,7 +16,8 @@ use bad_econ_core::{
     table::{Ref, Unique},
     tally::{Post, Sums, Tally},
 };
-use bad_econ_domain::{Economy, MOVING_FARE};
+use bad_econ_domain::Economy;
+use bad_econ_economy::households::moving_fare;
 use bad_econ_world::{
     configuration::{EconomyConfig, PropertyModel},
     host::Control,
@@ -28,8 +29,6 @@ use cubecl::prelude::*;
 #[table]
 pub struct MoveAccount {
     actor: Unique<Actor>,
-    earlier: u32,
-    later: u32,
 }
 
 pub(super) struct Arrivals;
@@ -41,19 +40,15 @@ impl Tally for Arrivals {
 #[system(over = Actor)]
 pub(super) fn count_arrivals(
     id: RowId,
+    mover: ActorRow,
     config: EconomyConfig,
     petitions: Listed<Petitions>,
     mut arrivals: Post<Arrivals>,
 ) {
     let destination = requested(&petitions, id.row).destination(config.actors);
     if destination != NO_ACTOR {
-        arrivals.post(destination, 1u32, 0u32);
+        arrivals.post_amount(destination, moving_fare(&config, &mover.view()));
     }
-}
-
-#[cube]
-fn fares(count: u32) -> Ticks {
-    times32(count, MOVING_FARE)
 }
 
 #[cube]
@@ -67,7 +62,7 @@ fn pay_fare(
     let mut faults = KernelFaults::none();
     let available = plus(mover.cash(), received).accumulate(&mut faults);
     let leaves = requested(petitions, mover.id().row()).destination(config.actors) != NO_ACTOR;
-    let fare = select(leaves, ticks(MOVING_FARE, 0), zero());
+    let fare = select(leaves, moving_fare(config, &mover.view()), zero());
     faults.insert(KernelFaults::when(
         lt(available, fare),
         KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
@@ -137,7 +132,7 @@ pub(super) fn apply_petitions(
     petitions: Listed<Petitions>,
     arrivals: Sums<Arrivals>,
 ) {
-    let received = fares(arrivals.first(row.id().row()));
+    let received = arrivals.amount(row.id().row());
     pay_fare(&config, &mut row, &petitions, received, &mut control.words);
     relocate(
         &config,
@@ -161,11 +156,17 @@ pub(super) fn settle_moves(
     mut control: Control,
     clock: Clock,
     petitions: Listed<Petitions>,
+    arrivals: Sums<Arrivals>,
 ) {
     let mut mover = actors.claim(account.actor());
-    let earlier = fares(account.earlier());
-    pay_fare(&config, &mut mover, &petitions, earlier, &mut control.words);
-    mover.add_cash(fares(account.later()));
+    let received = arrivals.amount(mover.id().row());
+    pay_fare(
+        &config,
+        &mut mover,
+        &petitions,
+        received,
+        &mut control.words,
+    );
     relocate(
         &config,
         &profiles,

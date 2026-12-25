@@ -142,6 +142,57 @@ pub fn settle_firm_rent(
     }
 }
 
+#[derive(CubeType)]
+struct Lodging {
+    people: u32,
+    lodged: u32,
+    billed: u32,
+    exempt: bool,
+}
+
+#[cube]
+impl Lodging {
+    fn afforded(config: &EconomyConfig, tenant: &ActorView, quote: u32, budget: Ticks) -> Lodging {
+        let people = households::consumers(config, tenant);
+        let housed = min(rented_units(config, tenant), people);
+        let settled = tenant.code::<HousingState>().is(HousingState::Housed);
+        let owed = quotient_up(
+            native(tenant.rent_arrears()),
+            u64::cast_from(max(people, 1)),
+        );
+        let each = u64::cast_from(quote) + select(settled && housed < people, 0u64, owed);
+        let affordable = select(
+            each == 0,
+            u64::cast_from(housed),
+            quotient(native(budget), max(each, 1u64)),
+        );
+        let lodged = select(
+            assigned(config, tenant),
+            u32::cast_from(min(affordable, u64::cast_from(housed))),
+            0,
+        );
+        let exempt = config.household_rent == 0
+            || tenant.land_plots().extract(LOW_WORD) > 0
+            || tenant.living_members().extract(LOW_WORD) == 0;
+        let staying = select(settled && assigned(config, tenant), housed, lodged);
+        Lodging {
+            people,
+            lodged,
+            billed: select(exempt, 0, staying),
+            exempt,
+        }
+    }
+
+    fn turned_out(&self, workers: u32) -> u32 {
+        let leaving = u64::cast_from(self.people - self.lodged) * u64::cast_from(workers);
+        select(
+            self.exempt || self.lodged == 0,
+            0,
+            u32::cast_from(quotient(leaving, u64::cast_from(max(self.people, 1)))),
+        )
+    }
+}
+
 #[cube]
 pub fn settle_household_rent(
     config: &EconomyConfig,
@@ -156,45 +207,26 @@ pub fn settle_household_rent(
         .is_household()
     {
         let tenant = household.view();
-        let assigned = assigned(config, &tenant);
         let quote = household_quote(config, &tenant, landlord);
-        let daily = daily_rent(config, &tenant, quote);
         let budget = select(
-            assigned,
+            assigned(config, &tenant),
             rent_budget(config, &tenant, quote, control),
             zero(),
         );
-        let obligation = plus(tenant.rent_arrears(), daily).record(control);
-        let supplied =
-            config.rental_businesses == 0 || tenant.housing_available().extract(LOW_WORD) > 0;
-        let exempt = config.household_rent == 0
-            || tenant.land_plots().extract(LOW_WORD) > 0
-            || tenant.living_members().extract(LOW_WORD) == 0;
-        let settled = tenant.code::<HousingState>().is(HousingState::Housed);
-        let sheltered = exempt || (assigned && supplied && (settled || !lt(budget, obligation)));
-        let daily = select(sheltered, daily, zero());
-        let remaining = pay_rent(household, daily, budget, control);
-        let charged = !equal(daily, zero());
-        let partial = comptime!(config.household_members == HouseholdMembers::Multiple)
-            && config.rental_businesses > 0
-            && household.housing_available().extract(LOW_WORD)
-                < households::consumers(config, &household.view());
-        let evicted = charged && (partial || !equal(remaining, zero()));
-        let crowded_out = evicted && partial && equal(household.parting_workers(), zero());
-        if crowded_out {
-            let people = households::consumers(config, &household.view());
-            let housed = household.housing_available().extract(LOW_WORD);
-            let unhoused = CheckedTicks::ceiling_ratio(
-                ticks(people - housed, 0),
-                households::team(config, &household.view()),
-                max(people, 1),
-            )
-            .record(control);
-            household.set_parting_workers(unhoused);
-            household.set_code(Code::<Parting>::of(Parting::Unhoused));
+        let lodging = Lodging::afforded(config, &tenant, quote, budget);
+        pay_rent(household, times32(quote, lodging.billed), budget, control);
+        if comptime!(config.household_members == HouseholdMembers::Multiple) {
+            let leaving = lodging.turned_out(households::team(config, &household.view()));
+            if leaving > 0 && equal(household.parting_workers(), zero()) {
+                household.set_parting_workers(ticks(leaving, 0));
+                household.set_code(Code::<Parting>::of(Parting::Unhoused));
+            }
+        }
+        if config.rental_businesses > 0 && !lodging.exempt {
+            household.set_housing_available(ticks(lodging.lodged, 0));
         }
         household.set_code(Code::<HousingState>::select(
-            sheltered && !evicted,
+            lodging.exempt || lodging.lodged > 0,
             Code::<HousingState>::of(HousingState::Housed),
             Code::<HousingState>::of(HousingState::Homeless),
         ));
@@ -205,10 +237,10 @@ pub fn settle_household_rent(
 mod tests {
     use super::*;
     use crate::configuration::Configured;
-    use anyhow::Result;
+    use anyhow::{Context, Result};
     use bad_econ_compute::testing::device;
     use bad_econ_core::{system, world::Version};
-    use bad_econ_domain::{Experiment, RentPolicy, Scenario, State};
+    use bad_econ_domain::{Detail, Economy, Experiment, GroupTarget, RentPolicy, Scenario, State};
     use bad_econ_world::{
         host::Control,
         world::{Opening, World},
@@ -598,6 +630,99 @@ mod tests {
                     case.next_overdue,
                     "actor {actor}"
                 );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_group_keeps_homes_for_as_many_as_it_can_pay_for_on_gpu() -> Result<()> {
+        struct Tenants {
+            housing: HousingState,
+            cash: u64,
+            arrears: u64,
+            housed: u64,
+            owed: u64,
+            leaving: u64,
+            next_housing: HousingState,
+        }
+        const RENT: u64 = 100;
+        const PEOPLE: u64 = 10;
+        const WORKERS: u64 = 5;
+        let groups = [
+            Tenants {
+                housing: HousingState::Housed,
+                cash: 1000,
+                arrears: 0,
+                housed: 10,
+                owed: 0,
+                leaving: 0,
+                next_housing: HousingState::Housed,
+            },
+            Tenants {
+                housing: HousingState::Housed,
+                cash: 640,
+                arrears: 0,
+                housed: 6,
+                owed: 360,
+                leaving: 2,
+                next_housing: HousingState::Housed,
+            },
+            Tenants {
+                housing: HousingState::Homeless,
+                cash: 640,
+                arrears: 200,
+                housed: 5,
+                owed: 60,
+                leaving: 2,
+                next_housing: HousingState::Housed,
+            },
+            Tenants {
+                housing: HousingState::Housed,
+                cash: 99,
+                arrears: 0,
+                housed: 0,
+                owed: 901,
+                leaving: 0,
+                next_housing: HousingState::Homeless,
+            },
+        ];
+        let scenario = Scenario::for_people(
+            2_000,
+            Detail::from(GroupTarget::at_least_one(50)),
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
+        let mut initial = scenario.initial()?;
+        let landlord = (0..initial.actors.len())
+            .find(|&row| initial.actors.kind(row) == ActorKind::Firm(Good::Housing))
+            .context("a town has a landlord")?;
+        initial.set(Field::Price, landlord, RENT);
+        for (row, group) in groups.iter().enumerate() {
+            for (field, value) in [
+                (Field::LandPlots, 0),
+                (Field::LivingMembers, PEOPLE),
+                (Field::EligibleWorkers, WORKERS),
+                (Field::FoodPrice, 0),
+                (Field::Landlord, landlord as u64 + 1),
+                (Field::HousingAvailable, PEOPLE),
+                (Field::HousingStatus, group.housing as u64),
+                (Field::Cash, group.cash),
+                (Field::RentArrears, group.arrears),
+            ] {
+                initial.set(field, row, value);
+            }
+        }
+        let actual = collect_rent(64, &scenario, &initial)?;
+        for (row, group) in groups.iter().enumerate() {
+            for (field, value) in [
+                (Field::HousingAvailable, group.housed),
+                (Field::RentArrears, group.owed),
+                (Field::PartingWorkers, group.leaving),
+                (Field::HousingStatus, group.next_housing as u64),
+            ] {
+                assert_eq!(actual.get(field, row), value, "{field:?} of group {row}");
             }
         }
         Ok(())

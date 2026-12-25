@@ -59,6 +59,27 @@ fn industrial(people: u32, average: u32) -> Result<Scenario> {
     )
 }
 
+const SEEDS: [u64; 3] = [42, 7, 11];
+
+#[derive(Clone, Copy, Default)]
+struct Welfare {
+    consumed: u64,
+    homeless: u64,
+}
+
+fn shoppers(orders: u32, seed: u64) -> Result<Scenario> {
+    Scenario::for_people(
+        PEOPLE,
+        Detail {
+            orders: GroupTarget::at_least_one(orders),
+            ..Detail::from(GroupTarget::averaging(PEOPLE, 10))
+        },
+        Economy::Industrial,
+        seed,
+        Experiment::Baseline,
+    )
+}
+
 #[test]
 fn people_change_groups_without_losing_anybody_or_anything_on_gpu() -> Result<()> {
     let mut simulation = simulate(&industrial(PEOPLE, 20)?)?;
@@ -78,21 +99,23 @@ fn people_change_groups_without_losing_anybody_or_anything_on_gpu() -> Result<()
 
 #[test]
 fn grouped_firms_start_fail_and_open_without_losing_any_on_gpu() -> Result<()> {
+    let people = PEOPLE * 10;
     let scenario = Scenario::for_people(
-        PEOPLE,
+        people,
         Detail {
-            people: GroupTarget::averaging(PEOPLE, 10),
             firms: GroupTarget::at_least_one(66),
+            ..Detail::from(GroupTarget::averaging(people, 100))
         },
         Economy::Industrial,
-        1,
+        4,
         Experiment::Baseline,
     )?;
-    let firms = u64::from(PEOPLE / ScenarioConfig::PEOPLE_PER_FIRM);
+    let firms = u64::from(people / ScenarioConfig::PEOPLE_PER_FIRM);
     let mut simulation = simulate(&scenario)?;
     assert_eq!(simulation.snapshot.firms, firms);
-    assert_eq!(simulation.snapshot.firm_groups, 66);
-    for _ in 0..80 {
+    assert_eq!(simulation.snapshot.firm_groups, scenario.firm_rows() as u64);
+    assert!(simulation.snapshot.firm_groups < firms / 10);
+    for _ in 0..120 {
         let state = next_day(&mut simulation)?;
         assert_audited(&simulation, &state)?;
         assert_eq!(
@@ -113,12 +136,159 @@ fn grouped_firms_start_fail_and_open_without_losing_any_on_gpu() -> Result<()> {
 }
 
 #[test]
+fn trains_run_as_soon_and_as_often_however_firms_are_grouped_on_gpu() -> Result<()> {
+    let service = |firms: GroupTarget| -> Result<u64> {
+        let scenario = Scenario::for_people(
+            1_000_000,
+            Detail {
+                firms,
+                ..Detail::from(GroupTarget::at_least_one(10_000))
+            },
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
+        let mut simulation = simulate(&scenario)?;
+        (0..60).try_for_each(|_| simulation.advance())?;
+        Ok(simulation.snapshot.produced[Good::Railway])
+    };
+    let [alone, together] = [
+        service(GroupTarget::EACH)?,
+        service(GroupTarget::at_least_one(1_000))?,
+    ];
+    assert!(alone.min(together) > 0, "{alone} {together}");
+    assert!(
+        alone.max(together) < 4 * alone.min(together),
+        "{alone} {together}"
+    );
+    Ok(())
+}
+
+#[test]
+fn people_who_shop_together_lose_nothing_and_live_as_well_as_alone_on_gpu() -> Result<()> {
+    let month = |orders: u32| -> Result<Welfare> {
+        SEEDS
+            .into_iter()
+            .try_fold(Welfare::default(), |sum, seed| -> Result<Welfare> {
+                let mut simulation = simulate(&shoppers(orders, seed)?)?;
+                for _ in 0..30 {
+                    let state = next_day(&mut simulation)?;
+                    assert_audited(&simulation, &state)?;
+                }
+                Ok(Welfare {
+                    consumed: sum.consumed + simulation.snapshot.consumed,
+                    homeless: sum.homeless + simulation.snapshot.homeless,
+                })
+            })
+    };
+    let [alone, together] = [month(PEOPLE)?, month(100)?];
+    assert!(
+        together.consumed * 100 > alone.consumed * 98,
+        "{} fell to {}",
+        alone.consumed,
+        together.consumed
+    );
+    let everyone = u64::from(PEOPLE) * SEEDS.len() as u64;
+    assert!(
+        together.homeless < alone.homeless + everyone / 20,
+        "{} rose to {}",
+        alone.homeless,
+        together.homeless
+    );
+    Ok(())
+}
+
+#[test]
+fn people_in_groups_keep_their_homes_through_a_slump_on_gpu() -> Result<()> {
+    let people = PEOPLE * 5;
+    let homeless = |groups: GroupTarget| -> Result<u64> {
+        let scenario = Scenario::for_people(
+            people,
+            Detail {
+                firms: GroupTarget::EACH,
+                ..Detail::from(groups)
+            },
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
+        let mut simulation = simulate(&scenario)?;
+        (0..60).try_for_each(|_| simulation.advance())?;
+        Ok(simulation.snapshot.homeless)
+    };
+    let [alone, together] = [
+        homeless(GroupTarget::EACH)?,
+        homeless(GroupTarget::averaging(people, 100))?,
+    ];
+    assert!(
+        together < alone + u64::from(people / 20),
+        "{alone} rose to {together}"
+    );
+    Ok(())
+}
+
+#[test]
+fn people_who_shop_together_buy_comforts_as_they_would_alone_on_gpu() -> Result<()> {
+    let clothes = |state: &State| -> i64 {
+        households(state)
+            .map(|row| state.get(Field::LuxuryClothes, row) as i64)
+            .sum()
+    };
+    let mut simulation = simulate(&shoppers(PEOPLE, 42)?)?;
+    let mut gained = [0; 2];
+    for _ in 0..8 {
+        let opening = run_days(&mut simulation, 10)?;
+        for (gained, orders) in gained.iter_mut().zip([PEOPLE, 100]) {
+            let mut day = resume(Checkpoint::of(&shoppers(orders, 42)?, opening.clone())?)?;
+            *gained += clothes(&next_day(&mut day)?) - clothes(&opening);
+        }
+    }
+    let [alone, together] = gained;
+    assert!(together * 100 > alone * 60, "{alone} fell to {together}");
+    Ok(())
+}
+
+#[test]
 fn everybody_keeps_a_group_of_their_own_when_there_is_room_on_gpu() -> Result<()> {
     let mut simulation = simulate(&industrial(2_000, 1)?)?;
     for _ in 0..5 {
         let state = next_day(&mut simulation)?;
         assert_audited(&simulation, &state)?;
         assert_eq!(Regrouping::arranged(&state), Regrouping::default());
+    }
+    Ok(())
+}
+
+#[test]
+fn people_firms_and_orders_are_each_grouped_or_not_on_gpu() -> Result<()> {
+    let ways = |groups| [GroupTarget::EACH, GroupTarget::at_least_one(groups)];
+    let mixes = ways(1_000).into_iter().flat_map(|people| {
+        ways(66).into_iter().flat_map(move |firms| {
+            ways(100).map(|orders| Detail {
+                people,
+                firms,
+                orders,
+            })
+        })
+    });
+    for mix in mixes {
+        let scenario =
+            Scenario::for_people(PEOPLE, mix, Economy::Industrial, 4, Experiment::Baseline)?;
+        let mut simulation = simulate(&scenario)?;
+        let mut seen = Regrouping::default();
+        for _ in 0..5 {
+            let state = next_day(&mut simulation)?;
+            assert_audited(&simulation, &state)?;
+            seen = seen.plus(Regrouping::arranged(&state));
+        }
+        let ObservationSnapshot {
+            firms, firm_groups, ..
+        } = simulation.snapshot;
+        assert_eq!(
+            [seen == Regrouping::default(), firm_groups == firms],
+            [mix.people, mix.firms].map(|target| target == GroupTarget::EACH),
+            "{mix:?}"
+        );
     }
     Ok(())
 }
@@ -144,8 +314,8 @@ fn carriers_keep_pace_with_the_people_however_many_firms_share_a_row_on_gpu() ->
         let mut simulation = simulate(&Scenario::for_people(
             people,
             Detail {
-                people: GroupTarget::at_least_one(2_000),
                 firms: GroupTarget::at_least_one(100),
+                ..Detail::from(GroupTarget::at_least_one(2_000))
             },
             Economy::Industrial,
             42,

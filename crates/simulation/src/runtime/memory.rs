@@ -23,7 +23,7 @@ const RUNTIME_RESERVE_BYTES: u64 = 128 * 1024 * 1024;
 const WORLD_BYTES: u64 = 850_000_000;
 const GROUP_BYTES: u64 = 4_000;
 const HOST_GROUP_BYTES: u64 = 700;
-const TIMELY_GROUPS: u64 = 120_000;
+const TIMELY_GROUPS: u64 = 250_000;
 
 pub fn affordable_groups(budget: MemoryBudget) -> GroupTarget {
     let group_bytes = match budget {

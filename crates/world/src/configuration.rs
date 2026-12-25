@@ -36,7 +36,7 @@ use bad_econ_domain::{
     calendar::{self, DAYS_PER_YEAR, Weather},
     enterprise::{CommercialNetworks, HouseholdProduction},
     food::{FoodIncome, FoodPolicy, WheatHusbandry},
-    landlords::{RentalChanges, RentalPlan, RentalRegistry},
+    landlords::RentalRegistry,
     railway,
 };
 use cubecl::prelude::*;
@@ -341,14 +341,9 @@ impl RentalTables {
         Self {
             landlords: TableStore::written::<Landlord, LandlordMirror>(
                 device,
-                rentals.accounts.len(),
+                rentals.landlords().len(),
                 |landlords| {
-                    landlords.fill_firm(
-                        rentals
-                            .accounts
-                            .iter()
-                            .map(|account| account.landlord as u32),
-                    )
+                    landlords.fill_firm(rentals.landlords().map(|landlord| landlord as u32));
                 },
             ),
             tenants: TableStore::written::<Tenant, TenantMirror>(
@@ -400,7 +395,7 @@ impl Configured {
             scenario,
             state,
             ConfigurationTables {
-                rentals: RentalRegistry::new(scenario, state),
+                rentals: RentalRegistry::new(scenario, &state.actors),
                 railway: Network::new(device, scenario, state),
                 carting_firms: cartage.firms,
                 broker_directory: directory,
@@ -626,7 +621,7 @@ impl Configuration {
             scenario,
             previous,
             state,
-            RentalChanges::Compared,
+            &previous.rental_changes(&state.actors),
             BrokerDirectory::new(
                 state,
                 scenario.config().map_size,
@@ -649,7 +644,7 @@ impl Configuration {
             scenario,
             previous,
             state,
-            RentalChanges::Selected(changes),
+            changes,
             self.broker_directory
                 .updated(&state.actors, scenario.config().map_size, brokers),
         )
@@ -661,28 +656,19 @@ impl Configuration {
         scenario: &Scenario,
         previous: &ActorRows,
         state: &State,
-        changes: RentalChanges<'_>,
+        changes: &[usize],
         directory: BrokerDirectory,
     ) -> Configured {
-        let cartage = || match changes {
-            RentalChanges::Selected(_)
-                if state.actors.iter_from(previous.len()).all(|actor| {
-                    actor.kind.is_firm() && actor.kind != ActorKind::Firm(Good::Railway)
-                }) =>
-            {
-                None
-            }
-            _ => Some(CartageAccounts::new(device, state)),
-        };
+        let cartage = state
+            .actors
+            .iter_from(previous.len())
+            .any(|actor| !actor.kind.is_firm() || actor.kind == ActorKind::Firm(Good::Railway))
+            .then(|| CartageAccounts::new(device, state));
         let brokers = (directory != self.broker_directory).then(|| directory.table(device));
-        let (cartage, rentals) = std::thread::scope(|scope| {
-            let cartage = scope.spawn(cartage);
-            let rentals = self.rentals.updated(scenario, previous, state, changes);
-            let cartage = cartage
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            (cartage, rentals)
-        });
+        let rentals = self
+            .rentals
+            .revised(scenario, &state.actors, changes.iter().copied())
+            .unwrap_or_else(|| RentalRegistry::clone(&self.rentals));
         let Configured { config, rolls } = Self::from_tables(
             device,
             scenario,
@@ -742,18 +728,11 @@ impl Configuration {
         actors: &ActorRows,
         changes: impl IntoIterator<Item = usize>,
     ) -> Option<RentalRegistry> {
-        match self.rentals.plan(scenario, actors, changes) {
-            RentalPlan::Current => None,
-            plan => {
-                let mut rentals = RentalRegistry::clone(&self.rentals);
-                rentals.apply(plan);
-                Some(rentals)
-            }
-        }
+        self.rentals.revised(scenario, actors, changes)
     }
 
     pub fn let_by(&mut self, rentals: RentalRegistry) {
-        self.rental_businesses = rentals.accounts.len() as u32;
+        self.rental_businesses = rentals.landlords().len() as u32;
         self.rentals = Arc::new(rentals);
     }
 
@@ -806,7 +785,7 @@ impl Configuration {
             heating_per_person: Weather::on_day(state.day).heating_units_per_person,
             small_business_expansion: config.expansion.small_business_per_mille.get(),
             industrial_expansion: config.expansion.industrial_per_mille.get(),
-            rental_businesses: rentals.accounts.len() as u32,
+            rental_businesses: rentals.landlords().len() as u32,
             actors: state.actors.len() as u32,
             ring: scenario.ring() as u32,
             first_firm: scenario.population_rows() as u32,

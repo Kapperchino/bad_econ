@@ -1,10 +1,11 @@
 use super::{
     assignment::{Assignment, BuyerTerms, Buyers, Shelves},
+    crew::Crew,
     distribution,
     eligibility::{Stock, opened},
     feedback::{Refusals, StapleRequests, turn_away},
     posting::Deals,
-    purses::{Budgets, Shoppers, cell_of},
+    purses::{Basket, Baskets, Budgets, Errand, Shoppers, cell_of},
     stall::{Booth, Seller, Stall, whole},
 };
 use crate::market::eligibility::{Marketplace, Trader};
@@ -20,7 +21,7 @@ use bad_econ_core::{
     system,
     system::{Config, RowId},
     table,
-    table::{Ref, Unique},
+    table::{At, Ref, Unique},
     tally::{Pooled, Post, Sums, Tally},
     world::TableStore,
 };
@@ -47,7 +48,7 @@ pub struct Display {
 
 #[record]
 pub struct Trip {
-    buyer: u32,
+    shopper: u32,
     access: u32,
 }
 
@@ -414,7 +415,7 @@ fn name_unmet(
     actors: Actors,
     firms: Firms,
     mut control: Control,
-    stall: Stall,
+    crew: Crew,
     terms: Config<EconomyParameters>,
     lacking: Listed<Lacking>,
     displays: Packed<Displays>,
@@ -429,14 +430,14 @@ fn name_unmet(
     let wanted = lacking.amount;
     let purse = lacking.budget;
     if !equal(wanted, zero()) && !equal(purse, zero()) {
-        let buyer = stall.first_buyer + lacking.owner;
+        let buyer = crew.leader(lacking.owner);
         let trader = Trader::at(&actors, &firms, buyer);
         let buying = BuyerTerms::new(
             &config,
             &profiles,
             &trader,
             &terms.value,
-            comptime!(stall.side),
+            comptime!(crew.stall.side),
             &mut control.words,
         );
         let visitor = Visitor {
@@ -451,30 +452,39 @@ fn name_unmet(
             &buying,
             &visitor,
             terms.value.settlement_rotation,
-            comptime!(compared_shops(stall.side, terms.value.market)),
+            comptime!(compared_shops(crew.stall.side, terms.value.market)),
         );
         if comptime!(terms.value.market == MarketFlag::Household) {
             trips.list(Trip {
-                buyer,
+                shopper: lacking.owner,
                 access: named.access().bits(),
             });
         }
         let affordable = minimum(wanted, divide(purse, max(named.cost, 1)));
         let mut counted = false;
         if comptime!(
-            staples(stall.side, config.store_network, terms.value.market)
+            staples(crew.stall.side, config.store_network, terms.value.market)
                 == StapleRequests::Observed
         ) {
-            counted = visited(&deals.trades(), buyer, named.seller);
+            let shopper = crew.stall.first_buyer + lacking.owner;
+            counted = visited(&deals.trades(), shopper, named.seller);
         }
         if named.seller != NO_ACTOR && !equal(affordable, zero()) && !counted {
-            missed.post(named.seller - stall.first_seller, whole(affordable), 1u32);
+            missed.post(
+                named.seller - crew.stall.first_seller,
+                whole(affordable),
+                1u32,
+            );
         }
         if !named.stocked() {
             let price = tables.opening_price(terms.value.traded_good() - 1);
             let missing = minimum(wanted, divide(purse, max(price, 1)));
             if !equal(missing, zero()) {
-                unserved.post(towns.of(visitor.at), whole(missing), 1u32);
+                unserved.post(
+                    towns.of(visitor.at),
+                    whole(missing),
+                    crew.members(lacking.owner),
+                );
             }
         }
     }
@@ -495,11 +505,17 @@ fn note_town(
 }
 
 #[system(over = Listed<Trips>)]
-fn note_food_access(id: RowId, actors: Actors, trips: Listed<Trips>) {
+fn note_food_access(id: RowId, actors: Actors, crew: Crew, baskets: Baskets, trips: Listed<Trips>) {
     if trips.holds(id.row) {
         let trip = trips.at(id.row);
-        let mut buyer = actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(trip.buyer)));
-        buyer.set_food_access(ticks(trip.access, 0));
+        let errand = At::<Errand>::new(crew.stall.errand);
+        for seat in crew.first(trip.shopper)..crew.past(trip.shopper) {
+            if baskets.at(Ref::<Basket>::new(seat)).wanted(errand) > 0 {
+                let buyer = Ref::<Actor>::new(crew.nth(seat));
+                let mut buyer = actors.claim(Unique::<Actor>::assume(buyer));
+                buyer.set_food_access(ticks(trip.access, 0));
+            }
+        }
     }
 }
 

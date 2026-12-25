@@ -99,7 +99,7 @@ impl Census {
     pub fn going_wage(&self, config: &EconomyConfig) -> u32 {
         let hours = native(self.total(Return::Hours));
         let paid = min(
-            native(self.total(Return::Wages)).div_ceil(max(hours, 1)),
+            quotient_up(native(self.total(Return::Wages)), max(hours, 1)),
             comptime!(MAXIMUM_WAGE as u64),
         );
         max(

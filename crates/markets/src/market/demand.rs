@@ -1,7 +1,9 @@
+use crate::households::consumption::{Allowance, Tip};
 use crate::market::{
+    assignment::Buyers,
     eligibility::{Marketplace, Trader},
     purses::PurseRule,
-    search::quotes::{QuoteSource, Shops},
+    search::quotes::Shops,
 };
 
 use crate::*;
@@ -20,12 +22,6 @@ use bad_econ_world::{
 };
 
 const EXPANSION_CASH_FLOOR: u32 = 10_000;
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(crate) struct ConsumerQuotes {
-    pub(crate) source: QuoteSource,
-    pub(crate) purse: PurseRule,
-}
 
 #[derive(CubeType)]
 pub struct Sources<'a, 'b> {
@@ -49,6 +45,16 @@ impl<'a, 'b> Sources<'a, 'b> {
     }
 }
 
+#[cube]
+fn change_of_each(cash: Ticks, members: u32, price: u32) -> u64 {
+    let mean = min(
+        quotient(native(cash), u64::cast_from(members)),
+        u64::new(comptime!(i64::from(u32::MAX))),
+    );
+    let price = u64::cast_from(price);
+    quotient(mean * price, 2 * mean + price)
+}
+
 #[derive(CubeType)]
 pub struct PurchaseRequest {
     pub search: bool,
@@ -60,11 +66,168 @@ pub struct PurchaseRequest {
 
 #[cube]
 impl PurchaseRequest {
-    pub(super) fn new(
+    pub(super) fn keep_change(&mut self, market: &Marketplace<'_>, good: u32, members: u32) {
+        let known = select(
+            self.price > 0,
+            self.price,
+            market.tables.opening_price(good - 1),
+        );
+        let price = max(known, 1u32);
+        let kept = narrowed(
+            change_of_each(self.purchasing_power, members, price) * u64::cast_from(members - 1),
+        );
+        let units = divide(positive(self.purchasing_power, kept), price);
+        self.purchasing_power = times(units, price).value;
+        self.search = self.search && !equal(units, zero());
+    }
+
+    pub(super) fn of(
         sources: &Sources<'_, '_>,
         parameters: &EconomyParameters,
         buyer: &Trader,
-        #[comptime] quotes: ConsumerQuotes,
+        tip: &Tip,
+        allowance: &Allowance,
+        #[comptime] side: Buyers,
+        control: &mut [u32],
+    ) -> Self {
+        match comptime!(side) {
+            Buyers::Shoppers => {
+                Self::of_household(sources, parameters, buyer, tip, allowance, control)
+            }
+            Buyers::Firms => Self::of_firm(
+                sources,
+                parameters,
+                buyer,
+                comptime!(PurseRule::Shared),
+                control,
+            ),
+        }
+    }
+
+    fn unasked(buyer: &Trader) -> Self {
+        PurchaseRequest {
+            search: false,
+            wanted: zero(),
+            purchasing_power: buyer.actor.cash(),
+            price: 0,
+            needed: zero(),
+        }
+    }
+
+    fn of_household(
+        sources: &Sources<'_, '_>,
+        parameters: &EconomyParameters,
+        buyer: &Trader,
+        tip: &Tip,
+        allowance: &Allowance,
+        control: &mut [u32],
+    ) -> Self {
+        let market = sources.market;
+        let config = market.config;
+        let household = &buyer.actor;
+        let good = parameters.traded_good();
+        let mut order = Self::unasked(buyer);
+        match comptime!(parameters.market) {
+            MarketFlag::Consumer(_) => {
+                consumption::HouseholdPurchase::new(market, sources.shops, parameters, buyer)
+                    .prepare(&mut order, good, tip, allowance, control);
+            }
+            MarketFlag::Household => order.prepare_bread(config, parameters, household, control),
+            MarketFlag::Input(InputMarket::Construction) => {
+                order.search = true;
+                order.wanted = property::construction_due(household);
+            }
+            _ => order.prepare_kitchen(config, household, good, control),
+        }
+        let held = stock_with_transit(household, good).record(control);
+        order.wanted = positive(order.wanted, held);
+        if comptime!(
+            config.food.income == FoodIncome::PurchasingPower
+                && matches!(
+                    parameters.market,
+                    MarketFlag::Input(InputMarket::Flour) | MarketFlag::Household
+                )
+        ) {
+            let daily = food::HouseholdRation::of(household).purchase(config, parameters);
+            let cycle = times32(daily, config.coverage);
+            let reorder_gap = match comptime!(parameters.market) {
+                MarketFlag::Household => cycle,
+                _ => food::HomeKitchen::of(config, household).flour_for_bread(control, cycle),
+            };
+            order.search = order.search && (lt(reorder_gap, order.wanted) || equal(held, zero()));
+        }
+        order.search =
+            order.search && !equal(order.wanted, zero()) && !equal(order.purchasing_power, zero());
+        order
+    }
+
+    fn prepare_bread(
+        &mut self,
+        config: &EconomyConfig,
+        parameters: &EconomyParameters,
+        household: &ActorView,
+        control: &mut [u32],
+    ) {
+        self.search = true;
+        self.price = household.food_price().extract(LOW_WORD);
+        let ration = food::HouseholdRation::of(household);
+        self.needed = positive(
+            ticks(ration.minimum(), 0),
+            household.inventory(each_good(good_word(Good::Bread))),
+        );
+        let days = food::HouseholdRation::shopping_days(config);
+        self.wanted = times32(ration.purchase(config, parameters), days);
+        if food::HomeKitchen::available(config, household) {
+            let flour = stock_with_transit(household, good_word(Good::Flour)).record(control);
+            let expected = select(parameters.early_round(), self.wanted, flour);
+            let usable = minimum(
+                minimum(self.wanted, expected),
+                food::HomeKitchen::flour_capacity(config, household, days),
+            );
+            let bakeable = food::HomeKitchen::of(config, household).bread_from_flour(usable);
+            self.wanted = maximum(ticks(ration.minimum(), 0), positive(self.wanted, bakeable));
+        }
+    }
+
+    fn prepare_kitchen(
+        &mut self,
+        config: &EconomyConfig,
+        household: &ActorView,
+        good: u32,
+        control: &mut [u32],
+    ) {
+        self.purchasing_power = positive(
+            self.purchasing_power,
+            business::cost(config, business::construction_commitment(household)),
+        );
+        if food::HomeKitchen::available(config, household)
+            && household.living_members().extract(LOW_WORD) > 0
+        {
+            self.search = true;
+            self.wanted = if good == good_word(Good::Grain) {
+                home_production::seed_reserve(config, household, control)
+            } else {
+                let days = food::HouseholdRation::shopping_days(config);
+                let bread = stock_with_transit(household, good_word(Good::Bread)).record(control);
+                let needed = positive(
+                    times32(household.food_need().extract(LOW_WORD), days),
+                    bread,
+                );
+                let flour =
+                    food::HomeKitchen::of(config, household).flour_for_bread(control, needed);
+                minimum(
+                    flour,
+                    food::HomeKitchen::flour_capacity(config, household, days),
+                )
+            };
+        }
+    }
+
+    pub(super) fn of_firm(
+        sources: &Sources<'_, '_>,
+        parameters: &EconomyParameters,
+        buyer: &Trader,
+        #[comptime] purse: PurseRule,
         control: &mut [u32],
     ) -> Self {
         let market = sources.market;
@@ -73,13 +236,7 @@ impl PurchaseRequest {
         let actor = &buyer.actor;
         let kind = profiles.at(Ref::beside(actor.id())).kind();
         let good = parameters.traded_good();
-        let mut order = PurchaseRequest {
-            search: false,
-            wanted: zero(),
-            purchasing_power: actor.cash(),
-            price: 0,
-            needed: zero(),
-        };
+        let mut order = Self::unasked(buyer);
         match comptime!(parameters.market) {
             MarketFlag::Input(InputMarket::Construction) => {
                 let maintenance = select(
@@ -90,139 +247,79 @@ impl PurchaseRequest {
                 order.wanted = plus(property::construction_due(actor), maintenance).record(control);
                 order.search = !equal(order.wanted, zero());
             }
-            MarketFlag::Input(_) => {
-                order.prepare_input(sources, buyer, good, parameters.day, control);
-            }
-            MarketFlag::Consumer(_) => {
-                let purchase =
-                    consumption::HouseholdPurchase::new(market, sources.shops, parameters, buyer);
-                purchase.prepare(&mut order, good, comptime!(quotes), control);
-            }
-            MarketFlag::Household => {
-                order.search = kind.is_household();
-                order.price = actor.food_price().extract(LOW_WORD);
-                let ration = food::HouseholdRation::of(actor);
-                order.needed = positive(
-                    ticks(ration.minimum(), 0),
-                    actor.inventory(each_good(good_word(Good::Bread))),
-                );
-                let days = food::HouseholdRation::shopping_days(config);
-                order.wanted = times32(ration.purchase(config, parameters), days);
-                if food::HomeKitchen::available(config, actor) {
-                    let flour = stock_with_transit(actor, good_word(Good::Flour)).record(control);
-                    let expected = select(parameters.early_round(), order.wanted, flour);
-                    let usable = minimum(
-                        minimum(order.wanted, expected),
-                        food::HomeKitchen::flour_capacity(config, actor, days),
-                    );
-                    let bakeable = food::HomeKitchen::of(config, actor).bread_from_flour(usable);
-                    order.wanted =
-                        maximum(ticks(ration.minimum(), 0), positive(order.wanted, bakeable));
+            _ => order.prepare_input(sources, buyer, good, parameters.day, control),
+        }
+        let held = stock_with_transit(actor, good).record(control);
+        order.wanted = positive(order.wanted, held);
+        if comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain)) {
+            let dealer = business::distributor(actor);
+            let mill = comptime!(config.economy == Economy::Industrial)
+                && kind.bits() == good_word(Good::Flour)
+                && !dealer
+                && actor.first_input().extract(LOW_WORD) == good;
+            let units = select(
+                dealer,
+                actor.output_ticks().extract(LOW_WORD),
+                actor.first_input_ticks().extract(LOW_WORD),
+            );
+            let replenishment_days = select(mill, 2u32, 1u32);
+            let handled = select(
+                dealer,
+                business::batches_staffed(config, profiles, actor),
+                business::staffing(profiles, actor),
+            );
+            let capacity = times32(handled, units);
+            let replenishment = times(capacity, replenishment_days).record(control);
+            let bought = select(mill, actor.purchased(), zero());
+            let lot = positive(replenishment, bought);
+            let collected = dealer
+                && sources
+                    .shops
+                    .trays
+                    .at(Ref::<BidTray>::beside(actor.id()))
+                    .collected()
+                    > 0;
+            order.wanted = select(
+                collected,
+                zero(),
+                select(dealer || mill, minimum(order.wanted, lot), order.wanted),
+            );
+        }
+        if business::merchant(actor) && good != good_word(Good::Construction) {
+            let room = select(
+                property::premises::neglected(profiles, actor),
+                zero(),
+                positive(
+                    business::storage_capacity(profiles, actor),
+                    business::storage_used(config, actor, control),
+                ),
+            );
+            let bulk = max(business::storage_decilitres(config, good), 1);
+            order.wanted = minimum(order.wanted, divide(room, bulk));
+        }
+        order.search = order.search && !equal(order.wanted, zero());
+        if order.search {
+            order.purchasing_power = match comptime!(parameters.market) {
+                MarketFlag::Input(InputMarket::Construction) => {
+                    enterprises::construction_budget(config, profiles, actor, control)
                 }
-            }
-            _ => (),
+                _ => enterprises::purchasing_power(market.tables, config, profiles, actor, control),
+            };
         }
-        if good > 0 {
-            let held = stock_with_transit(actor, good).record(control);
-            let gap = positive(order.wanted, held);
-            if comptime!(
-                config.food.income == FoodIncome::PurchasingPower
-                    && matches!(
-                        parameters.market,
-                        MarketFlag::Input(_) | MarketFlag::Household
-                    )
-            ) && kind.is_household()
-                && (good == good_word(Good::Flour) || good == good_word(Good::Bread))
-            {
-                let daily = food::HouseholdRation::of(actor).purchase(config, parameters);
-                let cycle = times32(daily, config.coverage);
-                let reorder_gap = if good == good_word(Good::Flour) {
-                    food::HomeKitchen::of(config, actor).flour_for_bread(control, cycle)
-                } else {
-                    cycle
-                };
-                order.search = order.search && (lt(reorder_gap, gap) || equal(held, zero()));
-            }
-            order.wanted = gap;
-            if comptime!(parameters.market == MarketFlag::Input(InputMarket::Grain)) {
-                let dealer = business::distributor(actor);
-                let mill = comptime!(config.economy == Economy::Industrial)
-                    && kind.bits() == good_word(Good::Flour)
-                    && !dealer
-                    && actor.first_input().extract(LOW_WORD) == good;
-                let units = select(
-                    dealer,
-                    actor.output_ticks().extract(LOW_WORD),
-                    actor.first_input_ticks().extract(LOW_WORD),
-                );
-                let replenishment_days = select(mill, 2u32, 1u32);
-                let handled = select(
-                    dealer,
-                    business::batches_staffed(config, profiles, actor),
-                    business::staffing(profiles, actor),
-                );
-                let capacity = times32(handled, units);
-                let replenishment = times(capacity, replenishment_days).record(control);
-                let bought = select(mill, actor.purchased(), zero());
-                let lot = positive(replenishment, bought);
-                let collected = dealer
-                    && sources
-                        .shops
-                        .trays
-                        .at(Ref::<BidTray>::beside(actor.id()))
-                        .collected()
-                        > 0;
-                order.wanted = select(
-                    collected,
-                    zero(),
-                    select(dealer || mill, minimum(order.wanted, lot), order.wanted),
-                );
-            }
-            if business::merchant(actor) && good != good_word(Good::Construction) {
-                let room = select(
-                    property::premises::neglected(profiles, actor),
-                    zero(),
-                    positive(
-                        business::storage_capacity(profiles, actor),
-                        business::storage_used(config, actor, control),
-                    ),
-                );
-                let bulk = max(business::storage_decilitres(config, good), 1);
-                order.wanted = minimum(order.wanted, divide(room, bulk));
-            }
-            order.search = order.search && !equal(order.wanted, zero());
-            if comptime!(matches!(parameters.market, MarketFlag::Input(_))) && order.search {
-                order.purchasing_power = match comptime!(parameters.market) {
-                    MarketFlag::Input(InputMarket::Construction) => {
-                        enterprises::construction_budget(config, profiles, actor, control)
-                    }
-                    _ => enterprises::purchasing_power(
-                        market.tables,
-                        config,
-                        profiles,
-                        actor,
-                        control,
-                    ),
-                };
-            }
-            if !kind.is_household() {
-                order.purchasing_power =
-                    positive(order.purchasing_power, unfunded_freight(config, actor));
-            }
-            if comptime!(quotes.purse == PurseRule::Earmarked)
-                && business::merchant(actor)
-                && good != good_word(Good::Construction)
-            {
-                order.purchasing_power = market::earmarks::spendable(
-                    &buyer.retail,
-                    good,
-                    order.purchasing_power,
-                    market::earmarks::restocking_visits(parameters),
-                    control,
-                );
-            }
-            order.search = order.search && !equal(order.purchasing_power, zero());
+        order.purchasing_power = positive(order.purchasing_power, unfunded_freight(config, actor));
+        if comptime!(purse == PurseRule::Earmarked)
+            && business::merchant(actor)
+            && good != good_word(Good::Construction)
+        {
+            order.purchasing_power = market::earmarks::spendable(
+                &buyer.retail,
+                good,
+                order.purchasing_power,
+                market::earmarks::restocking_visits(parameters),
+                control,
+            );
         }
+        order.search = order.search && !equal(order.purchasing_power, zero());
         order
     }
 
@@ -238,9 +335,8 @@ impl PurchaseRequest {
         let profiles = sources.market.profiles;
         let actor = &buyer.actor;
         let k = profiles.at(Ref::beside(actor.id())).kind();
-        let mut search = !k.is_household()
-            && (actor.first_input().extract(LOW_WORD) == good
-                || actor.second_input().extract(LOW_WORD) == good);
+        let mut search = actor.first_input().extract(LOW_WORD) == good
+            || actor.second_input().extract(LOW_WORD) == good;
         let mut wanted = ticks(
             business::batches_staffed(config, profiles, actor)
                 * business::input_ticks_of(actor, good)
@@ -252,37 +348,15 @@ impl PurchaseRequest {
             search = good == k.bits() || position.stocks();
             wanted = market::earmarks::stock_target(config, profiles, buyer, good, day, control);
         }
-        if !k.is_household()
-            && actor.enterprise_model().extract(LOW_WORD) == 0
+        if actor.enterprise_model().extract(LOW_WORD) == 0
             && comptime!(config.home_production == HomeProduction::Available)
         {
             wanted = replenishment(config, profiles, actor, k.bits(), good, control);
         }
-        if k.is_household()
-            && (good == good_word(Good::Grain) || good == good_word(Good::Flour))
-            && food::HomeKitchen::available(config, actor)
-            && actor.living_members().extract(LOW_WORD) > 0
-        {
-            search = true;
-            wanted = if good == good_word(Good::Grain) {
-                home_production::seed_reserve(config, actor, control)
-            } else {
-                let days = food::HouseholdRation::shopping_days(config);
-                let bread = stock_with_transit(actor, good_word(Good::Bread)).record(control);
-                let needed = positive(times32(actor.food_need().extract(LOW_WORD), days), bread);
-                let flour = food::HomeKitchen::of(config, actor).flour_for_bread(control, needed);
-                minimum(
-                    flour,
-                    food::HomeKitchen::flour_capacity(config, actor, days),
-                )
-            };
-        }
-        if !k.is_household()
-            && comptime!(
-                config.home_production == HomeProduction::Available
-                    && config.property == PropertyModel::Implicit
-            )
-            && good == good_word(Good::Wood)
+        if comptime!(
+            config.home_production == HomeProduction::Available
+                && config.property == PropertyModel::Implicit
+        ) && good == good_word(Good::Wood)
             && actor.slots().extract(LOW_WORD) == 0
             && actor.plan().extract(LOW_WORD) > 0
             && !lt(
@@ -297,8 +371,7 @@ impl PurchaseRequest {
             wanted = select(search, maximum(wanted, wood), wood);
             search = true;
         }
-        if !k.is_household()
-            && k.bits() != good_word(Good::Railway)
+        if k.bits() != good_word(Good::Railway)
             && good == good_word(Good::Tools)
             && comptime!(config.home_production == HomeProduction::Available)
         {

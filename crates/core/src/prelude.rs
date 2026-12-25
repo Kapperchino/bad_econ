@@ -1,6 +1,6 @@
 pub use crate::{
     Ticks, filter,
-    gift::{Claim, Give},
+    gift::{Claim, Give, Raise},
     near::{Near, Neighbour},
     operator::Posting,
     overall::Overall,

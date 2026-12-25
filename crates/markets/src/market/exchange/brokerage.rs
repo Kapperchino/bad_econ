@@ -25,7 +25,7 @@ use bad_econ_core::{
     system,
     system::{Config, Group, RowId},
     table::{At, Reading, Ref, Unique},
-    tally::{Columns, Fill, PostEach, Sheet, Sums, Tally},
+    tally::{Columns, Fill, Post, Sheet, Sums, Tally},
 };
 use bad_econ_world::{
     business::{distributor, merchant},
@@ -395,9 +395,9 @@ fn pay_brokers(
     deals: Listed<Deals>,
     services: Listed<Services>,
     desks: Listed<Desks>,
-    mut fees: PostEach<Fees, Services>,
-    mut orders: PostEach<Orders, Services>,
-    mut turnover: PostEach<Turnover, Services>,
+    mut fees: Post<Fees>,
+    mut orders: Post<Orders>,
+    mut turnover: Post<Turnover>,
     group: Group,
 ) {
     let rows = services.capacity();
@@ -450,9 +450,9 @@ fn pay_brokers(
             if speaks {
                 let quantity = service.amount.extract(LOW_WORD);
                 let worth = native(times32(quantity, ask)) >> comptime!(VALUE_SHIFT as u64);
-                fees.post(row, service.offer, quantity, 0u32);
-                orders.post(row, service.offer, 1u32, u32::cast_from(repeat));
-                turnover.post(row, service.offer, u32::cast_from(worth), 0u32);
+                fees.post(service.offer, quantity, 0u32);
+                orders.post(service.offer, 1u32, u32::cast_from(repeat));
+                turnover.post(service.offer, u32::cast_from(worth), 0u32);
             }
             owed = plus(owed, times(service.amount, fee).value).record(&mut control.words);
             units = plus(units, service.amount).value;
@@ -472,7 +472,7 @@ fn pay_brokers(
                 &mut payer,
                 &firms.claim_of(seat).view(),
                 good,
-                u32::cast_from(native(owed) / max(native(units), 1u64)),
+                u32::cast_from(quotient(native(owed), max(native(units), 1u64))),
                 &mut control.words,
             );
         }

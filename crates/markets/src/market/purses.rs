@@ -1,18 +1,21 @@
 use super::{
     assignment::Buyers,
-    demand::{ConsumerQuotes, PurchaseRequest, Sources},
+    crew::Crew,
+    demand::{PurchaseRequest, Sources},
     earmarks,
     search::quotes::{
         self, QUOTE_MASK_WORDS, QuoteSource, ShopQuote, ShopQuoteRow, ShopQuotes, Shops,
     },
-    stall::{Booth, Stall},
+    stall::{Booth, Stall, whole},
 };
+use crate::households::consumption::{Allowance, Tip};
 use crate::market::eligibility::{Marketplace, Trader};
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
 use bad_econ_compute::Device;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
+    groups::Groups,
     list::{List, Listed},
     operator::{Holder, NumberedList, Numbering, Pairs, Pool, Precision, Purse, Room, Unspent},
     parameters,
@@ -21,14 +24,15 @@ use bad_econ_core::{
     system,
     system::{Config, RowId, System},
     table,
-    table::{At, ColumnMarker, Extents, Key, KeyCount, Link, Ref, Table, Unique},
+    table::{At, ColumnMarker, Extents, Key, KeyCount, Link, Reads, Ref, Table, Unique},
     world::TableStore,
 };
+use bad_econ_domain::codes::word_codes;
 use bad_econ_world::{
     business::merchant,
     columns::INPUT_SLOTS,
     host::Control,
-    tables::{Actors, BidTrays, EachGood, Firms, InputCosts, Inputs},
+    tables::{Actor, Actors, BidTrays, EachGood, Firms, InputCosts, Inputs},
 };
 use burn_wgpu::CubeTensor;
 use std::sync::Arc;
@@ -49,9 +53,47 @@ pub enum PurseRule {
     Shared,
 }
 
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keepsake {
+    Nothing = 0,
+    Meal = 1,
+    Materials = 2,
+}
+}
+
+impl Keepsake {
+    fn of(market: MarketFlag) -> Self {
+        match market {
+            MarketFlag::Household => Self::Meal,
+            MarketFlag::Input(InputMarket::Construction) => Self::Materials,
+            _ => Self::Nothing,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Need {
+    pub tier: u32,
+    good: u32,
+    keepsake: Keepsake,
+}
+
+impl Need {
+    pub fn new(tier: u32, parameters: &EconomyParameters) -> Self {
+        Self {
+            tier,
+            good: parameters.good,
+            keepsake: Keepsake::of(parameters.market),
+        }
+    }
+}
+
 #[table]
 pub struct Errand {
     tier: u32,
+    good: u32,
+    keepsake: u32,
     requested: Ticks,
 }
 
@@ -70,11 +112,54 @@ pub struct Budget {
     wanted: Ticks,
     needed: Ticks,
     power: Ticks,
+    fresh: Ticks,
     opening: Ticks,
     floor: Ticks,
     reserve: Ticks,
     share: u32,
     gate: u32,
+    bought: Ticks,
+    paid: Ticks,
+    shop: u32,
+    price: u32,
+}
+
+#[table]
+pub struct Basket {
+    wanted: Indexed<Errand, u32>,
+    bill: Ticks,
+    consumers: u32,
+    spare: Ticks,
+}
+
+#[table]
+pub struct Saver {
+    consumers: u32,
+    spare: Ticks,
+}
+
+#[cube]
+impl<A: 'static> BasketView<A> {
+    fn allowance(&self) -> Allowance
+    where
+        A: Reads<basket::consumers> + Reads<basket::spare>,
+    {
+        Allowance {
+            consumers: self.consumers(),
+            spare: self.spare(),
+        }
+    }
+
+    fn untouched(&self, order: &PurchaseRequest, urgent: u32) -> Ticks
+    where
+        A: Reads<basket::wanted>,
+    {
+        let mut sought = 0u32;
+        for errand in 0..urgent {
+            sought |= self.wanted(At::<Errand>::new(errand));
+        }
+        select(sought == 0, order.purchasing_power, zero())
+    }
 }
 
 #[cube]
@@ -105,25 +190,44 @@ pub(super) fn spendable(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct BuyerRows {
     pub first: usize,
     pub count: usize,
+    members: usize,
+    crowds: Option<Groups>,
 }
 
 impl BuyerRows {
-    pub fn homes(config: &Configuration) -> Self {
+    pub fn homes(crowds: &Groups) -> Self {
         Self {
             first: 0,
-            count: config.actors as usize,
+            count: crowds.count(),
+            members: crowds.members(),
+            crowds: Some(crowds.clone()),
         }
     }
 
     pub fn firms(config: &Configuration) -> Self {
         let first = config.first_firm as usize;
+        let count = config.actors as usize - first;
         Self {
             first,
-            count: config.actors as usize - first,
+            count,
+            members: count,
+            crowds: None,
+        }
+    }
+
+    fn savers(&self) -> usize {
+        self.crowds.as_ref().map_or(1, Groups::members)
+    }
+
+    pub fn nobody(config: &Configuration) -> Self {
+        Self {
+            count: 0,
+            members: 0,
+            ..Self::firms(config)
         }
     }
 }
@@ -154,6 +258,9 @@ pub struct Shopping {
     pairs: Pairs<shopper::cell>,
     errands: TableStore,
     quotes: TableStore,
+    baskets: TableStore,
+    savers: TableStore,
+    crowds: Option<Groups>,
     tiers: Vec<u32>,
     unspent: Unspent,
 }
@@ -165,7 +272,12 @@ impl Lent for Shopping {
             self.pairs.cells().clone(),
             self.errands.clone(),
             self.quotes.clone(),
+            self.baskets.clone(),
+            self.savers.clone(),
         ]
+        .into_iter()
+        .chain(self.crowds.iter().flat_map(Groups::tables))
+        .collect()
     }
 }
 
@@ -174,32 +286,49 @@ impl Shopping {
         device: &Device,
         config: &Configuration,
         buyers: BuyerRows,
-        tiers: Vec<u32>,
+        needs: &[Need],
         unspent: Unspent,
     ) -> Self {
         Self {
-            pairs: Pairs::new(device, buyers.count, tiers.len()),
+            pairs: Pairs::new(device, buyers.count, needs.len()),
             errands: TableStore::filled::<Errand, ErrandMirror, _>(
                 device,
-                tiers.iter().copied(),
-                |errands, row, tier| errands.set_tier(row, tier),
+                needs.iter(),
+                |errands, row, need| {
+                    errands.set_tier(row, need.tier);
+                    errands.set_good(row, need.good);
+                    errands.set_keepsake(row, need.keepsake as u32);
+                },
             ),
             quotes: shop_quotes(device, config),
-            tiers,
+            baskets: TableStore::cleared::<Basket>(device, buyers.members.max(1)),
+            savers: TableStore::cleared::<Saver>(device, buyers.savers()),
+            crowds: buyers.crowds,
+            tiers: needs.iter().map(|need| need.tier).collect(),
             unspent,
         }
     }
 
     pub fn find_customers(&self, booths: &[Booth<'_>]) {
-        let quests = booths
+        booths
+            .iter()
+            .filter(|booth| draws_on_savings(booth.parameters.market))
+            .take(1)
+            .for_each(|booth| {
+                booth.day().run(count_savings).run(set_allowances);
+            });
+        let mut quests = booths
             .iter()
             .zip(self.pairs.by_row())
             .map(|(booth, numbering)| Quest {
                 source: price_source(booth.world.config(), booth.parameters.market),
                 day: booth.day().tune(numbering),
-            })
-            .collect::<Vec<_>>();
-        Quest::run_all(quests, find_customers);
+            });
+        self.tiers
+            .chunk_by(|one, next| one == next)
+            .for_each(|tier| {
+                Quest::run_all(quests.by_ref().take(tier.len()).collect(), find_customers);
+            });
     }
 
     pub fn customers(device: &Device, shoppings: &[&Self]) -> Result<Vec<Vec<StreamStore>>> {
@@ -334,6 +463,14 @@ impl<'a> Quest<'a> {
     }
 }
 
+fn draws_on_savings(market: MarketFlag) -> bool {
+    match market {
+        MarketFlag::Consumer(ConsumerMarket::Fuel) => false,
+        MarketFlag::Consumer(_) => true,
+        _ => false,
+    }
+}
+
 fn price_source(config: &Configuration, market: MarketFlag) -> QuoteSource {
     let words = config.actors as usize / BuyerRows::firms(config).count.max(1);
     match (market, config.trading.side, words) {
@@ -389,43 +526,83 @@ fn joins(profiles: &Profiles<Reading>, buyer: u32, #[comptime] side: Buyers) -> 
 }
 
 #[cube]
-fn request<'a>(
-    market: &Marketplace<'a>,
-    shops: &Shops<'a>,
-    networks: &routing::Networks,
-    parameters: &EconomyParameters,
-    shopper: &Trader,
-    control: &mut [u32],
-    #[comptime] source: QuoteSource,
-) -> PurchaseRequest {
-    PurchaseRequest::new(
-        &Sources::new(market, shops, networks),
-        parameters,
-        shopper,
-        comptime!(ConsumerQuotes {
-            source,
-            purse: PurseRule::Shared,
-        }),
-        control,
-    )
+fn can_pay(allowance: &Allowance, #[comptime] market: MarketFlag) -> bool {
+    let mut able = true;
+    if comptime!(draws_on_savings(market)) {
+        able = !equal(allowance.spare, zero());
+    }
+    able
+}
+
+#[system(over = Saver)]
+fn count_savings(
+    mut saver: SaverRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    mut control: Control,
+    terms: Config<EconomyParameters>,
+) {
+    if profiles.at(Ref::beside(saver.id())).kind().is_household() {
+        let allowance = Allowance::of(
+            &config,
+            &actors,
+            &terms.value,
+            &actors.at(Ref::<Actor>::beside(saver.id())),
+            &mut control.words,
+        );
+        saver.set_consumers(allowance.consumers);
+        saver.set_spare(allowance.spare);
+    }
+}
+
+#[system(over = Basket)]
+fn set_allowances(mut basket: BasketRow, crew: Crew, savers: Savers) {
+    let saver = savers.at(Ref::<Saver>::new(crew.nth(basket.id().row())));
+    basket.set_consumers(saver.consumers());
+    basket.set_spare(saver.spare());
+}
+
+#[derive(CubeType)]
+struct Demand {
+    buyers: u32,
+    wanted: u64,
+    needed: u64,
+    cost: u64,
+    power: u64,
+    fresh: u64,
 }
 
 #[cube]
-fn estimate(
-    market: &Marketplace<'_>,
-    shopper: &Trader,
-    parameters: &EconomyParameters,
-    order: &PurchaseRequest,
-    budgets: &Budgets,
-    cell: Ref<Budget>,
-    control: &mut [u32],
-) {
-    let expected = expected_cost(market, shopper, parameters, order, control);
-    let mut budget = budgets.claim(Unique::<Budget>::assume(cell));
-    budget.set_wanted(order.wanted);
-    budget.set_needed(minimum(order.needed, order.wanted));
-    budget.set_cost(narrowed(max(expected, 1u64)));
-    budget.set_power(order.purchasing_power);
+impl Demand {
+    fn none() -> Demand {
+        Demand {
+            buyers: 0u32,
+            wanted: 0u64,
+            needed: 0u64,
+            cost: 0u64,
+            power: 0u64,
+            fresh: 0u64,
+        }
+    }
+
+    fn join(&mut self, order: &PurchaseRequest, expected: u64, fresh: Ticks) {
+        let wanted = ticks(whole(order.wanted), 0);
+        self.wanted += native(wanted);
+        self.needed += native(minimum(order.needed, wanted));
+        self.cost += max(expected, 1u64);
+        self.power += native(order.purchasing_power);
+        self.fresh += native(fresh);
+    }
+
+    fn settle(&self, budgets: &Budgets, cell: Ref<Budget>) {
+        let mut budget = budgets.claim(Unique::<Budget>::assume(cell));
+        budget.set_wanted(narrowed(self.wanted));
+        budget.set_needed(narrowed(self.needed));
+        budget.set_cost(narrowed(self.cost));
+        budget.set_power(narrowed(self.power));
+        budget.set_fresh(narrowed(self.fresh));
+    }
 }
 
 #[system(over = Shopper)]
@@ -442,44 +619,78 @@ fn find_customers(
     quotes: ShopQuotes,
     trays: BidTrays,
     networks: routing::Networks,
-    stall: Stall,
+    crew: Crew,
+    baskets: Baskets,
     quoting: Quoting,
     numbering: Numbering,
     terms: Config<EconomyParameters>,
 ) {
     let row = shopper.id().row();
-    let buyer = stall.first_buyer + row;
-    let mut cell = Link::<Budget>::none();
-    if joins(&profiles, buyer, comptime!(stall.side)) {
-        let market = Marketplace::new(&tables, &config, &profiles);
-        let trader = Trader::at(&actors, &firms, buyer);
-        let order = request(
-            &market,
-            &Shops::new(&places, &quotes, &trays, &actors, &firms),
-            &networks,
-            &terms.value,
-            &trader,
-            &mut control.words,
-            comptime!(quoting.source),
-        );
-        if order.search {
-            let place = Ref::<Budget>::new(numbering.first + row);
-            cell = Link::<Budget>::some(place);
-            match comptime!(numbering.precision) {
-                Precision::Flagged => estimate(
-                    &market,
-                    &trader,
-                    &terms.value,
-                    &order,
-                    &budgets,
-                    place,
-                    &mut control.words,
-                ),
-                Precision::Exact => {}
+    let market = Marketplace::new(&tables, &config, &profiles);
+    let shops = Shops::new(&places, &quotes, &trays, &actors, &firms);
+    let sources = Sources::new(&market, &shops, &networks);
+    let tip = Tip::from(
+        &market,
+        &shops,
+        &terms.value,
+        &Trader::at(&actors, &firms, crew.richest(row)),
+        comptime!(quoting.source),
+        &mut control.words,
+    );
+    let errand = At::<Errand>::new(crew.stall.errand);
+    let mut demand = Demand::none();
+    for seat in crew.first(row)..crew.past(row) {
+        let mut basket = baskets.claim(Unique::<Basket>::assume(Ref::<Basket>::new(seat)));
+        let allowance = basket.view().allowance();
+        let buyer = crew.nth(seat);
+        if can_pay(&allowance, comptime!(terms.value.market))
+            && joins(&profiles, buyer, comptime!(crew.stall.side))
+        {
+            let trader = Trader::at(&actors, &firms, buyer);
+            let mut order = PurchaseRequest::of(
+                &sources,
+                &terms.value,
+                &trader,
+                &tip,
+                &allowance,
+                comptime!(crew.stall.side),
+                &mut control.words,
+            );
+            let members = purse_holders(&config, &trader, comptime!(crew.stall.side));
+            if crew.members(row) > 1 || members > 1 {
+                order.keep_change(&market, terms.value.traded_good(), members);
+            }
+            if order.search {
+                basket.set_wanted(errand, whole(order.wanted));
+                demand.buyers += 1;
+                match comptime!(numbering.precision) {
+                    Precision::Flagged => {
+                        let expected = expected_cost(
+                            &market,
+                            &trader,
+                            &terms.value,
+                            &order,
+                            comptime!(crew.stall.side),
+                            &mut control.words,
+                        );
+                        let fresh = basket.view().untouched(&order, crew.stall.urgent);
+                        demand.join(&order, expected, fresh);
+                    }
+                    Precision::Exact => {}
+                }
             }
         }
     }
-    shopper.set_cell(At::<Errand>::new(stall.errand), cell);
+    let mut cell = Link::<Budget>::none();
+    if demand.buyers > 0 {
+        let place = Ref::<Budget>::new(numbering.first + row);
+        cell = Link::<Budget>::some(place);
+        match comptime!(numbering.precision) {
+            Precision::Flagged => demand.settle(&budgets, place),
+            Precision::Exact => {}
+        }
+    }
+    shopper.set_cell(errand, cell);
 }
 
 #[system(over = Listed<Customers>)]
@@ -498,7 +709,8 @@ fn estimate_costs(
     quotes: ShopQuotes,
     trays: BidTrays,
     networks: routing::Networks,
-    stall: Stall,
+    crew: Crew,
+    baskets: Baskets,
     quoting: Quoting,
     numbering: Numbering,
     terms: Config<EconomyParameters>,
@@ -506,28 +718,59 @@ fn estimate_costs(
     if customers.holds(id.row) {
         let row = customers.at(id.row).row;
         let market = Marketplace::new(&tables, &config, &profiles);
-        let shopper = Trader::at(&actors, &firms, stall.first_buyer + row);
-        let order = request(
+        let shops = Shops::new(&places, &quotes, &trays, &actors, &firms);
+        let sources = Sources::new(&market, &shops, &networks);
+        let tip = Tip::from(
             &market,
-            &Shops::new(&places, &quotes, &trays, &actors, &firms),
-            &networks,
+            &shops,
             &terms.value,
-            &shopper,
-            &mut control.words,
+            &Trader::at(&actors, &firms, crew.richest(row)),
             comptime!(quoting.source),
-        );
-        let cell = Ref::<Budget>::new(numbering.first + id.row);
-        estimate(
-            &market,
-            &shopper,
-            &terms.value,
-            &order,
-            &budgets,
-            cell,
             &mut control.words,
         );
+        let errand = At::<Errand>::new(crew.stall.errand);
+        let mut demand = Demand::none();
+        for seat in crew.first(row)..crew.past(row) {
+            let basket = baskets.at(Ref::<Basket>::new(seat));
+            if basket.wanted(errand) > 0 {
+                let trader = Trader::at(&actors, &firms, crew.nth(seat));
+                let mut order = PurchaseRequest::of(
+                    &sources,
+                    &terms.value,
+                    &trader,
+                    &tip,
+                    &basket.allowance(),
+                    comptime!(crew.stall.side),
+                    &mut control.words,
+                );
+                let members = purse_holders(&config, &trader, comptime!(crew.stall.side));
+                if crew.members(row) > 1 || members > 1 {
+                    order.keep_change(&market, terms.value.traded_good(), members);
+                }
+                let expected = expected_cost(
+                    &market,
+                    &trader,
+                    &terms.value,
+                    &order,
+                    comptime!(crew.stall.side),
+                    &mut control.words,
+                );
+                let fresh = basket.untouched(&order, crew.stall.urgent);
+                demand.join(&order, expected, fresh);
+            }
+        }
+        let cell = Ref::<Budget>::new(numbering.first + id.row);
+        demand.settle(&budgets, cell);
         let mut errands = shoppers.claim(Unique::<Shopper>::assume(Ref::<Shopper>::new(row)));
-        errands.set_cell(At::<Errand>::new(stall.errand), Link::<Budget>::some(cell));
+        errands.set_cell(errand, Link::<Budget>::some(cell));
+    }
+}
+
+#[cube]
+fn purse_holders(config: &EconomyConfig, buyer: &Trader, #[comptime] side: Buyers) -> u32 {
+    match comptime!(side) {
+        Buyers::Shoppers => max(households::consumers(config, &buyer.actor), 1),
+        Buyers::Firms => 1u32.runtime(),
     }
 }
 
@@ -537,10 +780,17 @@ fn expected_cost(
     buyer: &Trader,
     parameters: &EconomyParameters,
     order: &PurchaseRequest,
+    #[comptime] side: Buyers,
     control: &mut [u32],
 ) -> u64 {
     let quoted = native(times(order.wanted, order.price).record(control));
-    let booked = booked_cost(market, buyer, parameters, order.wanted, control);
+    let booked = match comptime!(side) {
+        Buyers::Shoppers => {
+            let opening = market.tables.opening_price(parameters.traded_good() - 1);
+            native(times(order.wanted, opening).record(control))
+        }
+        Buyers::Firms => booked_cost(market, buyer, parameters, order.wanted, control),
+    };
     select(order.price > 0, quoted, booked)
 }
 
@@ -582,13 +832,17 @@ fn booked_cost(
 #[cube]
 fn fraction(part: u64, whole: u64) -> u64 {
     let shift = select(whole > comptime!(PRECISE), 20u64, 0u64);
-    (part >> shift) * u64::cast_from(WHOLE) / max(whole >> shift, 1u64)
+    quotient(
+        (part >> shift) * u64::cast_from(WHOLE),
+        max(whole >> shift, 1u64),
+    )
 }
 
 #[cube]
 fn scaled(amount: u64, fraction: u64) -> u64 {
     let whole = u64::cast_from(WHOLE);
-    (amount / whole) * fraction + (amount % whole) * fraction / whole
+    let units = quotient(amount, whole);
+    units * fraction + quotient((amount - units * whole) * fraction, whole)
 }
 
 #[cube]
@@ -599,31 +853,6 @@ fn past(errands: &Errands, first: u32) -> u32 {
         past += 1;
     }
     past
-}
-
-#[derive(CubeType)]
-struct Means {
-    cash: u64,
-    first_need: u32,
-}
-
-#[cube]
-impl Means {
-    fn of(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets) -> Means {
-        let mut means = Means {
-            cash: 0u64,
-            first_need: no_actor(),
-        };
-        for errand in 0..errands.count() {
-            let cell = shopper.cell(At::<Errand>::new(errand));
-            if cell.is_some() {
-                let tier = errands.at(Ref::<Errand>::new(errand)).tier();
-                means.cash = max(means.cash, native(budgets.at(cell.target()).power()));
-                means.first_need = min(means.first_need, tier);
-            }
-        }
-        means
-    }
 }
 
 #[cube]
@@ -639,6 +868,7 @@ fn need_cost(budget: &BudgetView, #[comptime] budgeting: Budgeting) -> u64 {
 
 #[derive(CubeType)]
 struct Split {
+    fresh: u64,
     needs: u64,
     extras: u64,
     urgent: u64,
@@ -654,12 +884,14 @@ impl Split {
         past: u32,
         #[comptime] budgeting: Budgeting,
     ) -> Split {
+        let mut fresh = 0u64;
         let mut cost = 0u64;
         let mut needs = 0u64;
         for errand in first..past {
             let cell = shopper.cell(At::<Errand>::new(errand));
             if cell.is_some() {
                 let budget = budgets.at(cell.target());
+                fresh = max(fresh, native(budget.fresh()));
                 cost += native(budget.cost());
                 needs += need_cost(&budget, budgeting);
             }
@@ -668,6 +900,7 @@ impl Split {
         let covered = min(cash, needs);
         let spare = min(cash - covered, extras);
         Split {
+            fresh,
             needs,
             extras,
             urgent: fraction(covered, covered + spare),
@@ -679,50 +912,66 @@ impl Split {
         let need = need_cost(budget, budgeting);
         let extra = native(budget.cost()) - need;
         let urgent = self.urgent * fraction(need, self.needs);
-        u32::cast_from((urgent + (whole - self.urgent) * fraction(extra, self.extras)) / whole)
+        u32::cast_from(quotient(
+            urgent + (whole - self.urgent) * fraction(extra, self.extras),
+            whole,
+        ))
     }
 }
 
 #[cube]
-fn settle(budgets: &Budgets, cell: Ref<Budget>, means: &Means, tier: u32, share: u32) {
+fn settle(budgets: &Budgets, cell: Ref<Budget>, split: &Split, cash: u64, share: u32) {
     let budget = budgets.at(cell);
-    let power = budget.power();
     let reserve = native(budget.cost()) * HEADROOM;
     let spare = native(budget.wanted()) - native(budget.needed());
-    let opening = select(
-        means.first_need == tier,
-        ratio_fixed(power, share, WHOLE).value,
-        zero(),
+    let opening = minimum(
+        budget.fresh(),
+        ratio_fixed(narrowed(split.fresh), share, WHOLE).value,
     );
     let mut settled = budgets.claim(Unique::<Budget>::assume(cell));
     settled.set_share(share);
     settled.set_opening(opening);
-    settled.set_floor(narrowed(means.cash - native(power)));
+    settled.set_floor(narrowed(cash - native(budget.power())));
     settled.set_reserve(narrowed(reserve));
     settled.set_gate(u32::cast_from(min(spare, comptime!(u64::from(u32::MAX)))));
+    settled.set_bought(zero());
+    settled.set_paid(zero());
+}
+
+#[cube]
+fn largest_budget(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets) -> u64 {
+    let mut largest = 0u64;
+    for errand in 0..errands.count() {
+        let cell = shopper.cell(At::<Errand>::new(errand));
+        if cell.is_some() {
+            largest = max(largest, native(budgets.at(cell.target()).power()));
+        }
+    }
+    largest
 }
 
 #[system(over = Shopper)]
 fn share_purses(shopper: ShopperRow, errands: Errands, budgets: Budgets, splitting: Splitting) {
-    let means = Means::of(&shopper, &errands, &budgets);
+    let cash = largest_budget(&shopper, &errands, &budgets);
+    let mut pooled = 0u64;
     let mut first = 0u32;
     while first < errands.count() {
-        let tier = errands.at(Ref::<Errand>::new(first)).tier();
         let past = past(&errands, first);
         let split = Split::of(
             &shopper,
             &budgets,
-            means.cash,
+            cash,
             first,
             past,
             comptime!(splitting.budgeting),
         );
+        pooled += split.fresh;
         for errand in first..past {
             let cell = shopper.cell(At::<Errand>::new(errand));
             if cell.is_some() {
                 let budget = budgets.at(cell.target());
                 let share = split.share(&budget, comptime!(splitting.budgeting));
-                settle(&budgets, cell.target(), &means, tier, share);
+                settle(&budgets, cell.target(), &split, max(cash, pooled), share);
             }
         }
         first = past;

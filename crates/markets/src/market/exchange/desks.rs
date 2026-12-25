@@ -66,7 +66,7 @@ impl BrokerLabor {
         let total = previous + u64::cast_from(orders);
         let opening = select(previous > 0, previous + setup, 0u64);
         let closing = select(total > 0, total + setup, 0u64);
-        (closing * output).div_ceil(minutes) - (opening * output).div_ceil(minutes)
+        quotient_up(closing * output, minutes) - quotient_up(opening * output, minutes)
     }
 
     pub fn units(
@@ -93,15 +93,20 @@ pub(super) fn commission_rate(posted: u32) -> u32 {
 }
 
 #[cube]
+fn per_thousand(amount: u64, rate: u64) -> u64 {
+    quotient(amount, 1000) * rate + quotient(remainder(amount, 1000) * rate, 1000)
+}
+
+#[cube]
 fn sustainable_rate(turnover: u64, cost: u64, markup: u32) -> u32 {
     let mut low = 5u32;
     let mut high = 150u32;
     while low < high {
         let mid = (low + high) / 2;
-        let gross = (turnover / 1000) * u64::cast_from(mid)
-            + ((turnover % 1000) * u64::cast_from(mid)) / 1000;
+        let gross = per_thousand(turnover, u64::cast_from(mid));
         let factor = u64::cast_from(1000 + markup);
-        let covered = (gross / factor) * 1000 + ((gross % factor) * 1000) / factor;
+        let covered =
+            quotient(gross, factor) * 1000 + quotient(remainder(gross, factor) * 1000, factor);
         if covered >= cost {
             high = mid;
         } else {

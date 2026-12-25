@@ -267,7 +267,7 @@ impl Workday {
     pub fn shifts(&self, batches: Ticks, banked: Ticks, workers: u32) -> Ticks {
         let batch = max(self.batch(), 1);
         let crewed = self.crewed(workers);
-        let reachable = (native(banked) + self.worked(crewed)).div_ceil(u64::cast_from(batch));
+        let reachable = quotient_up(native(banked) + self.worked(crewed), u64::cast_from(batch));
         let target = minimum(
             batches,
             select(

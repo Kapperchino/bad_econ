@@ -18,6 +18,7 @@ Start with [prelude.rs](src/prelude.rs), which holds most of what a simulation i
 | `system` | `Clock` and `Draw`, and the system types of [bad_econ_compute](../compute/README.md). |
 | `near`, `overall`, `state`, `index`, `gift` | What a system can ask for besides rows. |
 | `schedule` | Stages, phases, `Series`, and the order and merging of launches. |
+| `groups` | Groups of rows, of any size down to a single row. |
 | `list`, `tally`, `play` | Lists and totals passed between rules, and `Play`. |
 | `stream`, `pipeline`, `operator` | Emitted records, chains of steps over them, and building blocks over whole lists such as the market `Ladder`. |
 | `policy`, `fault` | Conserved quantities, daily resets and faults. |
@@ -104,7 +105,7 @@ let people = world.read::<Person>()?;
 ```
 
 - Steps run as if one after another, in the order you add them. Within a step every row acts at the same moment.
-- A row sets only its own columns. To reach other rows, take a `Give` or a `Claim`, which settle once every row has acted, or see [Rows of other tables](#rows-of-other-tables).
+- A row sets only its own columns. To reach other rows, take a `Give`, a `Raise` or a `Claim`, which settle once every row has acted, or see [Rows of other tables](#rows-of-other-tables).
 - The same seed gives the same result. Decimals can differ in the last digits between GPUs.
 
 | Parameter | What it gives |
@@ -116,6 +117,7 @@ let people = world.read::<Person>()?;
 | `Census<person::health>` | How many rows are in each state. |
 | `Partition<person::employer>` | The rows that link to a given row. |
 | `Give<sheep::harm>` | Adds to a column of any rows: `harm.give(id, 3)`, as often as you like. |
+| `Raise<sheep::fright>` | Raises a `u32` column of any row to the largest level offered: `fright.raise(id, 3)`. |
 | `Claim<sheep::hunter>` | Asks for another row: `hunter.claim(id)`. One claimant wins, drawn by lot, and its link is in the column for the next step. |
 | A `#[parameters]` struct | Settings. `world.tune(..)` changes them between runs. |
 | `Draw<Exposure>`, `Clock` | Repeatable random numbers for a named purpose, and the day. |
@@ -202,7 +204,7 @@ fn bake(mut shop: ShopRow, sales: Sums<Sales>) {
 | Collect with | Read with | What it holds |
 | --- | --- | --- |
 | `Listing<L>` | `Listed<L>` | At most one record from each row. `over = Listed<L>` runs for every place in the list, so ask `holds` first. |
-| `Post<T>`, `PostEach<T, L>` | `Sums<T>` | Two sums for every row of another table. |
+| `Post<T>` | `Sums<T>` | Two sums for every row of another table. A row can post as often as it likes. |
 | `Fill<S>` | `Columns<S>` | Totals over all rows. |
 | `Enter<R>` | `Shares<R>` | Running totals, for splitting an amount in proportion. |
 
@@ -220,6 +222,86 @@ if orders.len() > 100 {
 - A list can go to an operator, and `hand_over` gives the result back to the play. [Road haulage](../cartage/src/haulage.rs) clears a market this way.
 - A system with a `ListMany<L>` lists any number of records from each row. Only `play.list_many::<L>(system)` runs it, once to count and again to write, so it must not change tables.
 - To run the same rules for several groups, give each its own play and write `Play::together(&plays).run(rule)`. That is one launch when the rule only fills lists and totals, and one after another when it changes tables. If every play changes different rows, `run_apart` allows one launch there too.
+
+## Working on groups of rows
+
+When many rows act alike, a rule can run once for a group of them instead of once for each. The rows of a group have attributes in common, which you declare with `attributes!`. See [bad_econ_words](../words/README.md) for what `Strict`, `Loose` and `Fine` mean.
+
+```rust
+attributes! {
+    pub enum Company {
+        Town: Strict,
+        Wealth: Fine,
+    }
+}
+
+pub struct Party;
+
+impl TableName for Party {
+    const NAME: &'static str = "Party";
+}
+
+#[table]
+pub struct Diner {
+    traits: Indexed<Each<Company>, u32>,
+    party: Link<Party>,
+}
+
+impl Member for Diner {
+    type Attribute = Company;
+    type Traits = diner::traits;
+    type Group = diner::party;
+
+    fn values(attribute: Company, world: &World) -> usize {
+        match attribute {
+            Company::Town => world.table(Town::NAME).rows,
+            Company::Wealth => 1 << 10,
+        }
+    }
+}
+
+let parties = Groups::gather::<Diner>(&world, people, Fineness::reaching(40_000, people), |day| {
+    day.run(describe_diners);
+});
+let evening = world.beside(parties.tables());
+```
+
+- `describe_diners` is your rule over `Diner`. It sets the traits of every row and links those that take part to any party. The engine then puts the right link there.
+- `values` says how many values an attribute can have.
+- Groups are as fine as the number you ask for allows. Only a group of more than four times the average size is cut by number.
+- `Split` divides an amount among members in proportion to their weights. The parts always add up to the amount.
+
+### Grouped or not
+
+A rule reads the members of a group through `GroupMembers`, and is written once:
+
+```rust
+#[system(over = Party)]
+fn order(id: RowId, diners: GroupMembers<Diner>, ..) {
+    for seat in diners.first(id.row)..diners.past(id.row) {
+        let person = people.at(Ref::<Person>::beside(diners.member(seat)));
+    }
+}
+```
+
+- With `Fineness::Alone` nothing is described, sorted or linked. Each row is its own group, with the same number, and `GroupMembers` compiles down to that row.
+- `Fineness::reaching` gives `Alone` when there may be as many groups as members.
+- Each `gather` has a fineness of its own, so one part of a simulation can be grouped while another is not.
+- Without groups there is a group for every row, also for rows that would have joined none. The rule has to pass over those itself.
+
+### Groups that last
+
+A row of a table can stand for a group from one day to the next. When some of its members do something the rest do not, they have to leave. Implement `Grouping` for a bundle that reads the table:
+
+- `role` says what a row does today: `Apart` takes no part, `Vacant` is empty, `Whole` stays together and may take in others, `Parting` has members who leave, and `Leaving` has members who must have a row of their own.
+- `members` is how many there are, and `value` is an attribute as the leaving members will have it.
+
+`regroup::<G>(&day, Regrouping::Daily(Room::new(groups, members, reserve)))` then finds those who leave a matching group or an empty row, and merges matching groups when fewer than `reserve` rows are empty. It posts the result by row:
+
+- `Sums<Transfers<G>>`: `first` is the row to take members from, `second` the row to join. Both count from 1, and 0 means none.
+- `Sums<Engagements<G>>`: `first` is not 0 for a row that others join or leave.
+
+Your own rules move the contents. With `Regrouping::Never` nothing runs and both sums are 0.
 
 ## Driving a day yourself
 
