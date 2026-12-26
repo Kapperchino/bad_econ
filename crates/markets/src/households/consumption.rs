@@ -290,7 +290,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 && living_household(profiles, household)
                 && !equal(allowance.spare, zero());
             order.purchasing_power = allowance.spare;
-            order.wanted = positive(wants, held);
+            order.wanted = wants;
             if luxury && order.search {
                 order.wanted = self.durable_target(good, allowance, tip, control);
             }

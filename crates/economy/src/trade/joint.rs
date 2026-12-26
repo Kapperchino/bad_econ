@@ -32,8 +32,9 @@ fn precedence(visit: Provisioning, market: Market) -> u32 {
     match (visit, market) {
         (Provisioning::Minimum, Market::Consumer(Good::Coal | Good::Wood)) => 0,
         (_, Market::Consumer(Good::Coal | Good::Wood)) => 1,
+        (_, Market::Consumer(Good::LuxuryClothes | Good::LuxuryFurniture)) => 3,
         (_, Market::Consumer(_)) => 2,
-        (_, Market::Input(Good::Construction)) => 3,
+        (_, Market::Input(Good::Construction)) => 4,
         _ => 0,
     }
 }

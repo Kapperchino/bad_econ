@@ -110,6 +110,7 @@ pub struct Plan {
     pub days: u32,
     pub averaged: u32,
     pub traced: u32,
+    pub settled: u32,
     pub economy: Economy,
     pub experiment: Experiment,
 }
@@ -227,8 +228,8 @@ impl Movement {
 }
 
 impl Contrast {
-    fn of(simulation: &mut Simulation, groups: &[GroupTarget]) -> Result<Self> {
-        let grouped = groups
+    fn grouped(simulation: &mut Simulation, plan: &Plan) -> Result<Vec<Movement>> {
+        plan.groups
             .iter()
             .map(|&groups| {
                 let mut world = match groups {
@@ -238,13 +239,10 @@ impl Contrast {
                     }
                     groups => simulation.compressed(groups),
                 }?;
+                (0..plan.settled).try_for_each(|_| world.advance())?;
                 world.follow(&TOTALS).map(Movement::from)
             })
-            .collect::<Result<_>>()?;
-        Ok(Self {
-            alone: simulation.follow(&TOTALS)?.into(),
-            grouped,
-        })
+            .collect()
     }
 }
 
@@ -262,11 +260,19 @@ impl Life {
         )?;
         let mut simulation = Simulation::new(scenario, traces.device.clone())?;
         let mut contrasts = Vec::new();
+        let mut awaiting = BTreeMap::new();
         let seen = (1..=plan.days)
             .map(|day| {
-                match traces.days.contains(&day) {
-                    true => contrasts.push(Contrast::of(&mut simulation, &plan.groups)?),
-                    false => simulation.advance()?,
+                if traces.days.contains(&day) {
+                    let grouped = Contrast::grouped(&mut simulation, plan)?;
+                    awaiting.insert(day + plan.settled, grouped);
+                }
+                match awaiting.remove(&day) {
+                    Some(grouped) => contrasts.push(Contrast {
+                        alone: simulation.follow(&TOTALS)?.into(),
+                        grouped,
+                    }),
+                    None => simulation.advance()?,
                 }
                 measures(&simulation)
             })
@@ -464,8 +470,9 @@ impl Plan {
     }
 
     fn traced_days(&self) -> BTreeSet<u32> {
-        (1..=self.traced.min(self.days))
-            .map(|turn| turn * self.days / (self.traced + 1) + 1)
+        let starts = self.days.saturating_sub(self.settled);
+        (1..=self.traced.min(starts))
+            .map(|turn| turn * starts / (self.traced + 1) + 1)
             .collect()
     }
 
@@ -615,7 +622,10 @@ impl Display for Report {
             .into_iter()
             .try_for_each(|(name, gaps)| row(f, name, gaps))?;
         let days = self.plan.traced_days().len() * seeds.len();
-        let title = format!("error one day adds, over {days} shared starts");
+        let title = format!(
+            "error in day {} after grouping, {days} starts",
+            self.plan.settled + 1
+        );
         self.heading(f, &title, "moved in a day")?;
         self.drifts.iter().try_for_each(|drift| {
             row(f, &format!("{:?}", drift.field), &drift.day)?;
@@ -739,6 +749,7 @@ mod tests {
             days: 4,
             averaged: 2,
             traced: 2,
+            settled: 1,
             economy: Economy::Industrial,
             experiment: Experiment::Baseline,
         };

@@ -103,6 +103,8 @@ The report has three parts:
 - every other number that differs by 5% or more and by more than chance explains,
 - the error one day adds. On five days of each run, the ungrouped world is put into groups and both versions live the same day. For each household total that ends up different, the report names the systems that added the error, as a share of what usually moves in a day. Look for the cause of a gap there first.
 
+Add `--settled 8` to let both versions live eight days before the day that is compared. That shows the errors that last, rather than the ones grouping causes on its first day.
+
 `!` marks a gap beyond chance, and `?` one that could be chance. More `--seeds` tell smaller gaps from chance. A few of the hundreds of numbers will pass the test by luck.
 
 ## Ask a saved world

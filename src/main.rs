@@ -292,6 +292,12 @@ struct ParityArgs {
         help = "Days, spread over the run, on which to group the ungrouped world and find the system that adds each error"
     )]
     traced: u32,
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "Days to run both worlds after grouping before the traced day; 0 shows the first error, more show the lasting one"
+    )]
+    settled: u32,
     #[arg(long, value_enum, default_value_t = Economy::Industrial)]
     economy: Economy,
     #[arg(long, value_enum, default_value_t = Experiment::Baseline)]
@@ -903,6 +909,7 @@ impl ParityArgs {
             days: self.days,
             averaged: self.averaged,
             traced: self.traced,
+            settled: self.settled,
             economy: self.economy,
             experiment: self.experiment,
         };

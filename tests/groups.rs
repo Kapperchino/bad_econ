@@ -141,7 +141,7 @@ fn grouped_firms_start_fail_and_open_without_losing_any_on_gpu() -> Result<()> {
             ..Detail::from(GroupTarget::averaging(people, 100))
         },
         Economy::Industrial,
-        2,
+        7,
         Experiment::Baseline,
     )?;
     let firms = u64::from(people / ScenarioConfig::PEOPLE_PER_FIRM);
