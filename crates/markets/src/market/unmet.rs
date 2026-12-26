@@ -416,6 +416,8 @@ fn name_unmet(
     firms: Firms,
     mut control: Control,
     crew: Crew,
+    shoppers: Shoppers,
+    budgets: Budgets,
     terms: Config<EconomyParameters>,
     lacking: Listed<Lacking>,
     displays: Packed<Displays>,
@@ -432,7 +434,7 @@ fn name_unmet(
     if !equal(wanted, zero()) && !equal(purse, zero()) {
         let buyer = crew.leader(lacking.owner);
         let trader = Trader::at(&actors, &firms, buyer);
-        let buying = BuyerTerms::new(
+        let mut buying = BuyerTerms::new(
             &config,
             &profiles,
             &trader,
@@ -440,6 +442,9 @@ fn name_unmet(
             comptime!(crew.stall.side),
             &mut control.words,
         );
+        let owner = crew.stall.first_buyer + lacking.owner;
+        let budget = budgets.at(cell_of(&crew.stall, &shoppers, owner).target());
+        buying.limit = min(buying.limit, budget.limit());
         let visitor = Visitor {
             buyer,
             at: profiles.at(Ref::beside(trader.actor.id())).location(),

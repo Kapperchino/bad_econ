@@ -965,13 +965,38 @@ fn distributor_with_a_bread_business_restocks_grain_for_a_mill_on_gpu() -> Resul
     Ok(())
 }
 
-fn grain_review_market(wage: u32) -> Result<Scenario> {
+fn grain_review_market(wage: u32, cash: u64) -> Result<Scenario> {
     let mut config = household_wheat_market(1000, 0, wage)?;
     config.behavior.wage_increment = 0;
     config.wage = 100;
     config.behavior.price_response = PerMille::WHOLE;
-    config.population.as_mut().unwrap().households[0].cash = 0;
+    config.population.as_mut().unwrap().households[0].cash = cash;
     Scenario::new(config)
+}
+
+#[test]
+fn a_farmer_who_cannot_pay_for_bread_cuts_the_grain_price_every_day_on_gpu() -> Result<()> {
+    for (cash, expected) in [(0, [19, 18, 17]), (100_000, [20; 3])] {
+        let mut config = grain_review_market(100, cash)?.config().clone();
+        config.food = Some(FoodPolicy {
+            income: food::FoodIncome::PurchasingPower,
+            ..config.food.unwrap_or_default()
+        });
+        let scenario = Scenario::new(config)?;
+        let Row(timber) = scenario.row_of(Identity(17)).unwrap();
+        let mut state = scenario.initial()?;
+        state.day = 5;
+        state.set(Field::GrainQuote, 0, 20);
+        state.set(Field::LandPlots, 0, 1);
+        employ(&mut state, 0, timber, 10);
+        state.set(Field::Demand, timber, 0);
+        let mut simulation = resume_state(&scenario, &state)?;
+        let quotes = (0..3)
+            .map(|_| Ok(next_day(&mut simulation)?.get(Field::GrainQuote, 0)))
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(quotes, expected, "cash {cash}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -982,7 +1007,7 @@ fn household_grain_markdowns_use_paid_work_and_sales_over_the_review_period_on_g
         (0, 100, 2, 0, 20),
         (0, 100, 0, 1, 20),
     ] {
-        let scenario = grain_review_market(wage)?;
+        let scenario = grain_review_market(wage, 0)?;
         let Row(timber) = scenario.row_of(Identity(17)).unwrap();
         let mut state = scenario.initial()?;
         state.day = 29;
@@ -1012,7 +1037,7 @@ fn household_grain_markdowns_use_paid_work_and_sales_over_the_review_period_on_g
 
 #[test]
 fn a_household_carries_actual_paid_work_into_its_next_grain_review_on_gpu() -> Result<()> {
-    let scenario = grain_review_market(2)?;
+    let scenario = grain_review_market(2, 0)?;
     let Row(timber) = scenario.row_of(Identity(17)).unwrap();
     let mut initial = scenario.initial()?;
     initial.day = 28;

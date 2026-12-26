@@ -84,10 +84,21 @@ fn shoppers(orders: u32, seed: u64) -> Result<Scenario> {
 fn people_change_groups_without_losing_anybody_or_anything_on_gpu() -> Result<()> {
     let mut simulation = simulate(&industrial(PEOPLE, 20)?)?;
     let mut seen = Regrouping::default();
+    let mut merging = Vec::new();
     for _ in 0..30 {
         let state = next_day(&mut simulation)?;
         assert_audited(&simulation, &state)?;
+        for &row in &merging {
+            let left = Good::ALL.map(|good| state.get(Field::inventory(good), row));
+            assert_eq!(state.get(Field::LivingMembers, row), 0);
+            assert_eq!(left, Good::ALL.map(|_| 0), "row {row}");
+        }
         seen = seen.plus(Regrouping::arranged(&state));
+        merging = households(&state)
+            .filter(|&row| {
+                state.get(Field::JoinsGroup, row) > 0 && state.get(Field::PartingWorkers, row) == 0
+            })
+            .collect();
     }
     assert!(seen.splits > 100, "{seen:?}");
     assert!(seen.adoptions > 50, "{seen:?}");
@@ -95,6 +106,29 @@ fn people_change_groups_without_losing_anybody_or_anything_on_gpu() -> Result<()
     let mut restored = replica(&mut simulation)?;
     assert_same_day(&mut simulation, &mut restored)?;
     Ok(())
+}
+
+fn assert_chapters_hold_every_member(scenario: &Scenario, state: &State) {
+    let words = scenario.config().chapters() as usize * labor::CHAPTER_WORDS;
+    let killed = total(state, Field::MarkedWorkers);
+    assert_eq!(
+        state.chapters.len(),
+        words * (state.actors.len() - scenario.population_rows())
+    );
+    let firms = state
+        .chapters
+        .chunks(words)
+        .zip(scenario.population_rows()..)
+        .filter(|&(_, row)| state.actors.kind(row).is_firm());
+    for (chapters, row) in firms {
+        let held = chapters.iter().step_by(labor::CHAPTER_WORDS);
+        let held = held.copied().map(u64::from).sum::<u64>();
+        let members = state.get(Field::UnionMembers, row);
+        assert!(
+            (members.saturating_sub(killed)..=members).contains(&held),
+            "row {row}: {held} of {members}"
+        );
+    }
 }
 
 #[test]
@@ -122,6 +156,7 @@ fn grouped_firms_start_fail_and_open_without_losing_any_on_gpu() -> Result<()> {
             simulation.snapshot.firms,
             firms + simulation.snapshot.firm_entries
         );
+        assert_chapters_hold_every_member(&scenario, &state);
     }
     let establishments = simulation.actors().establishments();
     assert!(simulation.snapshot.firm_entries > 0);
@@ -337,7 +372,12 @@ fn carriers_keep_pace_with_the_people_however_many_firms_share_a_row_on_gpu() ->
 
 #[test]
 fn unions_fight_as_hard_however_many_firms_share_a_row_on_gpu() -> Result<()> {
-    let killings = |firms: GroupTarget| -> Result<(u64, u64)> {
+    struct Unrest {
+        killed: u64,
+        strikers: u64,
+        divided: u64,
+    }
+    let unrest = |firms: GroupTarget| -> Result<Unrest> {
         let mut simulation = simulate(&Scenario::for_people(
             1_000_000,
             Detail {
@@ -348,27 +388,41 @@ fn unions_fight_as_hard_however_many_firms_share_a_row_on_gpu() -> Result<()> {
             42,
             Experiment::Baseline,
         )?)?;
-        (0..60).try_fold((0, 0), |(killed, divided), _| {
+        let calm = Unrest {
+            killed: 0,
+            strikers: 0,
+            divided: 0,
+        };
+        (0..60).try_fold(calm, |so_far, _| {
             let state = next_day(&mut simulation)?;
             let rows = (0..state.actors.len()).filter(|&row| {
                 state.get(Field::Dispute, row) == labor::Dispute::Strike as u64
-                    && state.get(Field::OrganizedFirms, row)
+                    && state.get(Field::StruckFirms, row)
                         < u64::from(state.actors.at(row).establishments.open)
             });
-            Ok((
-                killed + total(&state, Field::MarkedWorkers),
-                divided + rows.count() as u64,
-            ))
+            Ok(Unrest {
+                killed: so_far.killed + total(&state, Field::MarkedWorkers),
+                strikers: so_far.strikers + simulation.snapshot.economy.labor.strikers,
+                divided: so_far.divided + rows.count() as u64,
+            })
         })
     };
-    let (alone, never) = killings(GroupTarget::EACH)?;
-    let (together, sometimes) = killings(GroupTarget::at_least_one(1_000))?;
-    assert_eq!(never, 0);
-    assert!(sometimes > 0);
-    assert!(alone > 100, "{alone}");
+    let alone = unrest(GroupTarget::EACH)?;
+    let together = unrest(GroupTarget::at_least_one(1_000))?;
+    assert_eq!(alone.divided, 0);
+    assert!(together.divided > 0);
+    assert!(alone.killed.min(alone.strikers) > 100);
     assert!(
-        (alone / 2..alone * 2).contains(&together),
-        "{alone} {together}"
+        (alone.killed / 2..alone.killed * 2).contains(&together.killed),
+        "{} {}",
+        alone.killed,
+        together.killed
+    );
+    assert!(
+        together.strikers < 2 * alone.strikers,
+        "{} {}",
+        alone.strikers,
+        together.strikers
     );
     Ok(())
 }

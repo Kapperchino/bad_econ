@@ -229,6 +229,17 @@ impl ScenarioConfig {
         (most / self.firms.div_ceil(self.model_firms())).max(1)
     }
 
+    pub fn chapters(&self) -> u32 {
+        match self.firm_target() < self.firms {
+            true => self
+                .firms
+                .div_ceil(self.firm_target())
+                .saturating_mul(Self::MOST_CROWDED)
+                .min(Self::MOST_CHAPTERS),
+            false => 1,
+        }
+    }
+
     pub fn orders(&self) -> GroupTarget {
         self.order_groups.unwrap_or(GroupTarget::USUAL_ORDERS)
     }
@@ -249,6 +260,7 @@ impl ScenarioConfig {
     const MOST_UNGROUPED_FIRMS: u32 = 20_000;
     const FULLY_LISTED_FIRMS: u32 = 200_000;
     const MOST_CROWDED: u32 = 4;
+    const MOST_CHAPTERS: u32 = 64;
     pub(super) const MOST_FIRMS_PER_ROW: u32 = 20_000;
     pub const MOST_WORKERS: u32 = u32::MAX / 1440;
     pub(super) const HOUSEHOLDS: std::ops::RangeInclusive<u32> = 1..=1_000_000;

@@ -1,5 +1,5 @@
 use super::{
-    assignment::Buyers,
+    assignment::{Buyers, LIMITLESS},
     crew::Crew,
     demand::{PurchaseRequest, Sources},
     earmarks,
@@ -8,13 +8,14 @@ use super::{
     },
     stall::{Booth, Stall, whole},
 };
-use crate::households::consumption::{Allowance, Tip};
+use crate::households::consumption::{Allowance, HouseholdPurchase, Tip};
 use crate::market::eligibility::{Marketplace, Trader};
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
-use bad_econ_compute::Device;
+use bad_econ_compute::{Device, gpu::random::mix};
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
+    bundle,
     groups::Groups,
     list::{List, Listed},
     operator::{Holder, NumberedList, Numbering, Pairs, Pool, Precision, Purse, Room, Unspent},
@@ -22,9 +23,9 @@ use bad_econ_core::{
     play::Play,
     stream::StreamStore,
     system,
-    system::{Config, RowId, System},
+    system::{Config, Group, RowId, System},
     table,
-    table::{At, ColumnMarker, Extents, Key, KeyCount, Link, Reads, Ref, Table, Unique},
+    table::{At, ColumnMarker, Extents, Key, KeyCount, Link, Reads, Ref, Table, TableName, Unique},
     world::TableStore,
 };
 use bad_econ_domain::codes::word_codes;
@@ -32,7 +33,9 @@ use bad_econ_world::{
     business::merchant,
     columns::INPUT_SLOTS,
     host::Control,
-    tables::{Actor, Actors, BidTrays, EachGood, Firms, InputCosts, Inputs},
+    purses::Means,
+    tables::{Actor, Actors, BidTrays, EachGood, Firms, InputCosts, Inputs, Purse as Wallet},
+    world::World,
 };
 use burn_wgpu::CubeTensor;
 use std::sync::Arc;
@@ -40,6 +43,7 @@ use std::sync::Arc;
 const WHOLE: u32 = 1_000_000;
 const PRECISE: u64 = 1 << 40;
 const HEADROOM: u64 = 3;
+const HAGGLING: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Budgeting {
@@ -51,6 +55,34 @@ pub enum Budgeting {
 pub enum PurseRule {
     Earmarked,
     Shared,
+    SetAside,
+}
+
+impl PurseRule {
+    pub fn of(side: Buyers, world: &World) -> Self {
+        match (side, world.tables.get(Wallet::NAME)) {
+            (Buyers::Shoppers, Some(_)) => Self::SetAside,
+            _ => Self::Shared,
+        }
+    }
+}
+
+word_codes! {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fund {
+    Income = 0,
+    Savings = 1,
+}
+}
+
+impl Fund {
+    fn of(market: MarketFlag) -> Self {
+        match market {
+            MarketFlag::Consumer(ConsumerMarket::Fuel) => Self::Income,
+            MarketFlag::Consumer(_) => Self::Savings,
+            _ => Self::Income,
+        }
+    }
 }
 
 word_codes! {
@@ -77,6 +109,7 @@ pub struct Need {
     pub tier: u32,
     good: u32,
     keepsake: Keepsake,
+    fund: Fund,
 }
 
 impl Need {
@@ -85,6 +118,7 @@ impl Need {
             tier,
             good: parameters.good,
             keepsake: Keepsake::of(parameters.market),
+            fund: Fund::of(parameters.market),
         }
     }
 }
@@ -94,6 +128,7 @@ pub struct Errand {
     tier: u32,
     good: u32,
     keepsake: u32,
+    fund: u32,
     requested: Ticks,
 }
 
@@ -122,6 +157,7 @@ pub struct Budget {
     paid: Ticks,
     shop: u32,
     price: u32,
+    limit: u32,
 }
 
 #[table]
@@ -129,24 +165,33 @@ pub struct Basket {
     wanted: Indexed<Errand, u32>,
     bill: Ticks,
     consumers: u32,
+    savers: u32,
     spare: Ticks,
+    goal: Ticks,
 }
 
 #[table]
 pub struct Saver {
     consumers: u32,
+    savers: u32,
     spare: Ticks,
+    goal: Ticks,
 }
 
 #[cube]
 impl<A: 'static> BasketView<A> {
     fn allowance(&self) -> Allowance
     where
-        A: Reads<basket::consumers> + Reads<basket::spare>,
+        A: Reads<basket::consumers>
+            + Reads<basket::savers>
+            + Reads<basket::spare>
+            + Reads<basket::goal>,
     {
         Allowance {
             consumers: self.consumers(),
+            savers: self.savers(),
             spare: self.spare(),
+            goal: self.goal(),
         }
     }
 
@@ -179,7 +224,7 @@ pub(super) fn spendable(
 ) -> Ticks {
     match comptime!(stall.purse) {
         PurseRule::Earmarked => power,
-        PurseRule::Shared => {
+        PurseRule::Shared | PurseRule::SetAside => {
             let cell = cell_of(stall, shoppers, buyer);
             let mut share = 0u32;
             if cell.is_some() {
@@ -298,6 +343,7 @@ impl Shopping {
                     errands.set_tier(row, need.tier);
                     errands.set_good(row, need.good);
                     errands.set_keepsake(row, need.keepsake as u32);
+                    errands.set_fund(row, need.fund as u32);
                 },
             ),
             quotes: shop_quotes(device, config),
@@ -312,7 +358,7 @@ impl Shopping {
     pub fn find_customers(&self, booths: &[Booth<'_>]) {
         booths
             .iter()
-            .filter(|booth| draws_on_savings(booth.parameters.market))
+            .filter(|booth| Fund::of(booth.parameters.market) == Fund::Savings)
             .take(1)
             .for_each(|booth| {
                 booth.day().run(count_savings).run(set_allowances);
@@ -321,13 +367,17 @@ impl Shopping {
             .iter()
             .zip(self.pairs.by_row())
             .map(|(booth, numbering)| Quest {
-                source: price_source(booth.world.config(), booth.parameters.market),
+                source: price_source(booth),
                 day: booth.day().tune(numbering),
             });
         self.tiers
             .chunk_by(|one, next| one == next)
             .for_each(|tier| {
-                Quest::run_all(quests.by_ref().take(tier.len()).collect(), find_customers);
+                let quests = quests.by_ref().take(tier.len()).collect();
+                match self.crowds {
+                    Some(Groups::Together { .. }) => Quest::run_all(quests, find_crowds),
+                    Some(Groups::Apart(_)) | None => Quest::run_all(quests, find_customers),
+                }
             });
     }
 
@@ -394,7 +444,7 @@ impl Purses {
                     let day = booth.day().tune(numbering);
                     day.hand_over::<Customers>(list.clone());
                     Quest {
-                        source: price_source(booth.world.config(), booth.parameters.market),
+                        source: price_source(booth),
                         day,
                     }
                 },
@@ -463,25 +513,17 @@ impl<'a> Quest<'a> {
     }
 }
 
-fn draws_on_savings(market: MarketFlag) -> bool {
-    match market {
-        MarketFlag::Consumer(ConsumerMarket::Fuel) => false,
-        MarketFlag::Consumer(_) => true,
-        _ => false,
-    }
-}
-
-fn price_source(config: &Configuration, market: MarketFlag) -> QuoteSource {
+fn price_source(booth: &Booth<'_>) -> QuoteSource {
+    let config = booth.world.config();
     let words = config.actors as usize / BuyerRows::firms(config).count.max(1);
-    match (market, config.trading.side, words) {
-        (MarketFlag::Consumer(ConsumerMarket::Fuel | ConsumerMarket::Luxury), 1, words)
-            if words >= 2 + QUOTE_MASK_WORDS as usize =>
-        {
-            QuoteSource::Masked
-        }
-        (MarketFlag::Consumer(ConsumerMarket::Fuel | ConsumerMarket::Luxury), _, 2..) => {
-            QuoteSource::Indexed
-        }
+    let quoted = match (booth.parameters.market, booth.stall.purse) {
+        (MarketFlag::Consumer(ConsumerMarket::Fuel | ConsumerMarket::Luxury), _)
+        | (MarketFlag::Consumer(ConsumerMarket::Other), PurseRule::SetAside) => words,
+        _ => 0,
+    };
+    match (config.trading.side, quoted) {
+        (1, words) if words >= 2 + QUOTE_MASK_WORDS as usize => QuoteSource::Masked,
+        (_, 2..) => QuoteSource::Indexed,
         _ => QuoteSource::Posted,
     }
 }
@@ -528,7 +570,7 @@ fn joins(profiles: &Profiles<Reading>, buyer: u32, #[comptime] side: Buyers) -> 
 #[cube]
 fn can_pay(allowance: &Allowance, #[comptime] market: MarketFlag) -> bool {
     let mut able = true;
-    if comptime!(draws_on_savings(market)) {
+    if comptime!(Fund::of(market) == Fund::Savings) {
         able = !equal(allowance.spare, zero());
     }
     able
@@ -540,6 +582,7 @@ fn count_savings(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
+    means: Means,
     mut control: Control,
     terms: Config<EconomyParameters>,
 ) {
@@ -549,10 +592,13 @@ fn count_savings(
             &actors,
             &terms.value,
             &actors.at(Ref::<Actor>::beside(saver.id())),
+            &means.look(&actors.at(Ref::<Actor>::beside(saver.id()))),
             &mut control.words,
         );
         saver.set_consumers(allowance.consumers);
+        saver.set_savers(allowance.savers);
         saver.set_spare(allowance.spare);
+        saver.set_goal(allowance.goal);
     }
 }
 
@@ -560,7 +606,9 @@ fn count_savings(
 fn set_allowances(mut basket: BasketRow, crew: Crew, savers: Savers) {
     let saver = savers.at(Ref::<Saver>::new(crew.nth(basket.id().row())));
     basket.set_consumers(saver.consumers());
+    basket.set_savers(saver.savers());
     basket.set_spare(saver.spare());
+    basket.set_goal(saver.goal());
 }
 
 #[derive(CubeType)]
@@ -595,102 +643,272 @@ impl Demand {
         self.fresh += native(fresh);
     }
 
-    fn settle(&self, budgets: &Budgets, cell: Ref<Budget>) {
+    fn across(&self, group: &Group, #[comptime] precision: Precision) -> Demand {
+        let mut all = Demand::none();
+        all.buyers = group.sum(self.buyers);
+        match comptime!(precision) {
+            Precision::Flagged => {
+                all.wanted = group.sum64(self.wanted);
+                all.needed = group.sum64(self.needed);
+                all.cost = group.sum64(self.cost);
+                all.power = group.sum64(self.power);
+                all.fresh = group.sum64(self.fresh);
+            }
+            Precision::Exact => {}
+        }
+        all
+    }
+
+    fn settle(&self, budgets: &Budgets, cell: Ref<Budget>, limit: u32) {
         let mut budget = budgets.claim(Unique::<Budget>::assume(cell));
         budget.set_wanted(narrowed(self.wanted));
         budget.set_needed(narrowed(self.needed));
         budget.set_cost(narrowed(self.cost));
         budget.set_power(narrowed(self.power));
         budget.set_fresh(narrowed(self.fresh));
+        budget.set_limit(limit);
     }
 }
 
-#[system(over = Shopper)]
-fn find_customers(
-    mut shopper: ShopperRow,
-    budgets: Budgets,
+#[bundle]
+struct Outing {
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
     firms: Firms,
-    mut control: Control,
     tables: MarketTables,
     places: FirmsByCell,
     quotes: ShopQuotes,
     trays: BidTrays,
     networks: routing::Networks,
     crew: Crew,
+    means: Means,
     baskets: Baskets,
     quoting: Quoting,
-    numbering: Numbering,
     terms: Config<EconomyParameters>,
-) {
-    let row = shopper.id().row();
-    let market = Marketplace::new(&tables, &config, &profiles);
-    let shops = Shops::new(&places, &quotes, &trays, &actors, &firms);
-    let sources = Sources::new(&market, &shops, &networks);
-    let tip = Tip::from(
-        &market,
-        &shops,
-        &terms.value,
-        &Trader::at(&actors, &firms, crew.richest(row)),
-        comptime!(quoting.source),
-        &mut control.words,
-    );
-    let errand = At::<Errand>::new(crew.stall.errand);
-    let mut demand = Demand::none();
-    for seat in crew.first(row)..crew.past(row) {
-        let mut basket = baskets.claim(Unique::<Basket>::assume(Ref::<Basket>::new(seat)));
-        let allowance = basket.view().allowance();
-        let buyer = crew.nth(seat);
-        if can_pay(&allowance, comptime!(terms.value.market))
-            && joins(&profiles, buyer, comptime!(crew.stall.side))
-        {
-            let trader = Trader::at(&actors, &firms, buyer);
-            let mut order = PurchaseRequest::of(
-                &sources,
-                &terms.value,
-                &trader,
-                &tip,
-                &allowance,
-                comptime!(crew.stall.side),
-                &mut control.words,
+}
+
+#[cube]
+impl Outing {
+    fn errand(&self) -> At<Errand> {
+        At::<Errand>::new(self.crew.stall.errand)
+    }
+
+    fn trader(&self, seat: u32) -> Trader {
+        Trader::at(&self.actors, &self.firms, self.crew.nth(seat))
+    }
+
+    fn tip(&self, row: u32, group: &Group, control: &mut [u32]) -> Tip {
+        let market = Marketplace::new(&self.tables, &self.config, &self.profiles);
+        let shops = Shops::new(
+            &self.places,
+            &self.quotes,
+            &self.trays,
+            &self.actors,
+            &self.firms,
+        );
+        let asker = Trader::at(&self.actors, &self.firms, self.crew.richest(row));
+        Tip::from(
+            &HouseholdPurchase::new(&market, &shops, &self.terms.value, &asker),
+            comptime!(self.crew.stall.purse),
+            comptime!(self.quoting.source),
+            group,
+            control,
+        )
+    }
+
+    fn limit(&self, row: u32, tip: &Tip) -> u32 {
+        let mut limit = u32::new(comptime!(LIMITLESS as i64));
+        if comptime!(
+            self.crew.stall.purse == PurseRule::SetAside
+                && Fund::of(self.terms.value.market) == Fund::Savings
+        ) {
+            let good = self.terms.value.traded_good();
+            let lot = mix(row ^ mix(self.terms.value.day ^ mix(good)));
+            let dearest = tip.price + u32::mul_hi(lot, tip.price >> comptime!(HAGGLING));
+            limit = select(tip.good == good && tip.price > 0, dearest, limit);
+        }
+        limit
+    }
+
+    fn order(
+        &self,
+        row: u32,
+        buyer: &Trader,
+        tip: &Tip,
+        limit: u32,
+        allowance: &Allowance,
+        control: &mut [u32],
+    ) -> PurchaseRequest {
+        let market = Marketplace::new(&self.tables, &self.config, &self.profiles);
+        let shops = Shops::new(
+            &self.places,
+            &self.quotes,
+            &self.trays,
+            &self.actors,
+            &self.firms,
+        );
+        let mut order = PurchaseRequest::of(
+            &Sources::new(&market, &shops, &self.networks),
+            &self.terms.value,
+            buyer,
+            tip,
+            allowance,
+            comptime!(self.crew.stall.side),
+            control,
+        );
+        let members = purse_holders(&self.config, buyer, comptime!(self.crew.stall.side));
+        let shared = self.crew.members(row) > 1 || members > 1;
+        order.limit = limit;
+        if comptime!(self.crew.stall.side == Buyers::Shoppers) && order.search && shared {
+            order.keep_change(
+                &market,
+                &self.terms.value,
+                &self.means.look(&buyer.actor),
+                allowance,
+                members,
+                control,
             );
-            let members = purse_holders(&config, &trader, comptime!(crew.stall.side));
-            if crew.members(row) > 1 || members > 1 {
-                order.keep_change(&market, terms.value.traded_good(), members);
+        }
+        order
+    }
+
+    fn book(
+        &self,
+        demand: &mut Demand,
+        basket: &BasketView,
+        buyer: &Trader,
+        order: &PurchaseRequest,
+        control: &mut [u32],
+    ) {
+        let expected = expected_cost(
+            &Marketplace::new(&self.tables, &self.config, &self.profiles),
+            buyer,
+            &self.terms.value,
+            order,
+            comptime!(self.crew.stall.side),
+            control,
+        );
+        let fresh = match comptime!(self.crew.stall.purse) {
+            PurseRule::SetAside => order.purchasing_power,
+            PurseRule::Shared | PurseRule::Earmarked => {
+                basket.untouched(order, self.crew.stall.urgent)
             }
-            if order.search {
-                basket.set_wanted(errand, whole(order.wanted));
-                demand.buyers += 1;
-                match comptime!(numbering.precision) {
-                    Precision::Flagged => {
-                        let expected = expected_cost(
-                            &market,
-                            &trader,
-                            &terms.value,
-                            &order,
-                            comptime!(crew.stall.side),
-                            &mut control.words,
-                        );
-                        let fresh = basket.view().untouched(&order, crew.stall.urgent);
-                        demand.join(&order, expected, fresh);
+        };
+        demand.join(order, expected, fresh);
+    }
+
+    fn enlist(
+        &self,
+        row: u32,
+        tip: &Tip,
+        limit: u32,
+        group: &Group,
+        #[comptime] precision: Precision,
+        control: &mut [u32],
+    ) -> Demand {
+        let mut demand = Demand::none();
+        for seat in group.split(self.crew.first(row), self.crew.past(row)) {
+            let mut basket = self
+                .baskets
+                .claim(Unique::<Basket>::assume(Ref::<Basket>::new(seat)));
+            let allowance = basket.view().allowance();
+            if can_pay(&allowance, comptime!(self.terms.value.market))
+                && joins(
+                    &self.profiles,
+                    self.crew.nth(seat),
+                    comptime!(self.crew.stall.side),
+                )
+            {
+                let buyer = self.trader(seat);
+                let order = self.order(row, &buyer, tip, limit, &allowance, control);
+                if order.search {
+                    basket.set_wanted(self.errand(), whole(order.wanted));
+                    demand.buyers += 1;
+                    match comptime!(precision) {
+                        Precision::Flagged => {
+                            self.book(&mut demand, &basket.view(), &buyer, &order, control);
+                        }
+                        Precision::Exact => {}
                     }
-                    Precision::Exact => {}
                 }
             }
         }
+        demand
     }
-    let mut cell = Link::<Budget>::none();
-    if demand.buyers > 0 {
-        let place = Ref::<Budget>::new(numbering.first + row);
-        cell = Link::<Budget>::some(place);
-        match comptime!(numbering.precision) {
-            Precision::Flagged => demand.settle(&budgets, place),
-            Precision::Exact => {}
+}
+
+#[cube]
+fn sign_up(
+    shopper: &mut ShopperRow,
+    outing: &Outing,
+    budgets: &Budgets,
+    numbering: &Numbering,
+    group: &Group,
+    control: &mut [u32],
+) {
+    let row = shopper.id().row();
+    let tip = outing.tip(row, group, control);
+    let limit = outing.limit(row, &tip);
+    let demand = outing
+        .enlist(
+            row,
+            &tip,
+            limit,
+            group,
+            comptime!(numbering.precision),
+            control,
+        )
+        .across(group, comptime!(numbering.precision));
+    if group.leader() {
+        let mut cell = Link::<Budget>::none();
+        if demand.buyers > 0 {
+            let place = Ref::<Budget>::new(numbering.first + row);
+            cell = Link::<Budget>::some(place);
+            match comptime!(numbering.precision) {
+                Precision::Flagged => demand.settle(budgets, place, limit),
+                Precision::Exact => {}
+            }
         }
+        shopper.set_cell(outing.errand(), cell);
     }
-    shopper.set_cell(errand, cell);
+}
+
+#[system(over = Shopper)]
+fn find_customers(
+    mut shopper: ShopperRow,
+    outing: Outing,
+    budgets: Budgets,
+    numbering: Numbering,
+    mut control: Control,
+) {
+    sign_up(
+        &mut shopper,
+        &outing,
+        &budgets,
+        &numbering,
+        &Group::alone(),
+        &mut control.words,
+    );
+}
+
+#[system(over = Shopper, lanes = Search)]
+fn find_crowds(
+    mut shopper: ShopperRow,
+    outing: Outing,
+    budgets: Budgets,
+    numbering: Numbering,
+    group: Group,
+    mut control: Control,
+) {
+    sign_up(
+        &mut shopper,
+        &outing,
+        &budgets,
+        &numbering,
+        &group,
+        &mut control.words,
+    );
 }
 
 #[system(over = Listed<Customers>)]
@@ -698,71 +916,35 @@ fn estimate_costs(
     id: RowId,
     customers: Listed<Customers>,
     shoppers: Shoppers,
+    outing: Outing,
     budgets: Budgets,
-    config: EconomyConfig,
-    profiles: Profiles<Reading>,
-    actors: Actors,
-    firms: Firms,
-    mut control: Control,
-    tables: MarketTables,
-    places: FirmsByCell,
-    quotes: ShopQuotes,
-    trays: BidTrays,
-    networks: routing::Networks,
-    crew: Crew,
-    baskets: Baskets,
-    quoting: Quoting,
     numbering: Numbering,
-    terms: Config<EconomyParameters>,
+    mut control: Control,
 ) {
     if customers.holds(id.row) {
         let row = customers.at(id.row).row;
-        let market = Marketplace::new(&tables, &config, &profiles);
-        let shops = Shops::new(&places, &quotes, &trays, &actors, &firms);
-        let sources = Sources::new(&market, &shops, &networks);
-        let tip = Tip::from(
-            &market,
-            &shops,
-            &terms.value,
-            &Trader::at(&actors, &firms, crew.richest(row)),
-            comptime!(quoting.source),
-            &mut control.words,
-        );
-        let errand = At::<Errand>::new(crew.stall.errand);
+        let tip = outing.tip(row, &Group::alone(), &mut control.words);
+        let limit = outing.limit(row, &tip);
         let mut demand = Demand::none();
-        for seat in crew.first(row)..crew.past(row) {
-            let basket = baskets.at(Ref::<Basket>::new(seat));
-            if basket.wanted(errand) > 0 {
-                let trader = Trader::at(&actors, &firms, crew.nth(seat));
-                let mut order = PurchaseRequest::of(
-                    &sources,
-                    &terms.value,
-                    &trader,
+        for seat in outing.crew.first(row)..outing.crew.past(row) {
+            let basket = outing.baskets.at(Ref::<Basket>::new(seat));
+            if basket.wanted(outing.errand()) > 0 {
+                let buyer = outing.trader(seat);
+                let order = outing.order(
+                    row,
+                    &buyer,
                     &tip,
+                    limit,
                     &basket.allowance(),
-                    comptime!(crew.stall.side),
                     &mut control.words,
                 );
-                let members = purse_holders(&config, &trader, comptime!(crew.stall.side));
-                if crew.members(row) > 1 || members > 1 {
-                    order.keep_change(&market, terms.value.traded_good(), members);
-                }
-                let expected = expected_cost(
-                    &market,
-                    &trader,
-                    &terms.value,
-                    &order,
-                    comptime!(crew.stall.side),
-                    &mut control.words,
-                );
-                let fresh = basket.untouched(&order, crew.stall.urgent);
-                demand.join(&order, expected, fresh);
+                outing.book(&mut demand, &basket, &buyer, &order, &mut control.words);
             }
         }
         let cell = Ref::<Budget>::new(numbering.first + id.row);
-        demand.settle(&budgets, cell);
+        demand.settle(&budgets, cell, limit);
         let mut errands = shoppers.claim(Unique::<Shopper>::assume(Ref::<Shopper>::new(row)));
-        errands.set_cell(errand, Link::<Budget>::some(cell));
+        errands.set_cell(outing.errand(), Link::<Budget>::some(cell));
     }
 }
 
@@ -868,6 +1050,7 @@ fn need_cost(budget: &BudgetView, #[comptime] budgeting: Budgeting) -> u64 {
 
 #[derive(CubeType)]
 struct Split {
+    past: u32,
     fresh: u64,
     needs: u64,
     extras: u64,
@@ -878,20 +1061,29 @@ struct Split {
 impl Split {
     fn of(
         shopper: &ShopperRow,
+        errands: &Errands,
         budgets: &Budgets,
         cash: u64,
         first: u32,
-        past: u32,
         #[comptime] budgeting: Budgeting,
+        #[comptime] purse: PurseRule,
     ) -> Split {
-        let mut fresh = 0u64;
+        let past = past(errands, first);
+        let mut income = 0u64;
+        let mut savings = 0u64;
         let mut cost = 0u64;
         let mut needs = 0u64;
         for errand in first..past {
             let cell = shopper.cell(At::<Errand>::new(errand));
             if cell.is_some() {
                 let budget = budgets.at(cell.target());
-                fresh = max(fresh, native(budget.fresh()));
+                let fresh = native(budget.fresh());
+                let fund = Code::<Fund>::load(errands.at(Ref::<Errand>::new(errand)).fund());
+                if comptime!(purse == PurseRule::SetAside) && fund.is(Fund::Income) {
+                    income += fresh;
+                } else {
+                    savings = max(savings, fresh);
+                }
                 cost += native(budget.cost());
                 needs += need_cost(&budget, budgeting);
             }
@@ -900,7 +1092,8 @@ impl Split {
         let covered = min(cash, needs);
         let spare = min(cash - covered, extras);
         Split {
-            fresh,
+            past,
+            fresh: income + savings,
             needs,
             extras,
             urgent: fraction(covered, covered + spare),
@@ -950,30 +1143,79 @@ fn largest_budget(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets) ->
     largest
 }
 
+#[cube]
+fn least_price(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets) -> u64 {
+    let mut least = u64::new(comptime!(i64::from(u32::MAX)));
+    for errand in 0..errands.count() {
+        let cell = shopper.cell(At::<Errand>::new(errand));
+        if cell.is_some() {
+            let budget = budgets.at(cell.target());
+            let wanted = max(native(budget.wanted()), 1u64);
+            least = min(least, max(quotient(native(budget.cost()), wanted), 1u64));
+        }
+    }
+    least
+}
+
+#[cube]
+fn spendable_cash(crew: &Crew, actors: &Actors, means: &Means, row: u32, price: u64) -> u64 {
+    let mut spendable = 0u64;
+    for seat in crew.first(row)..crew.past(row) {
+        let member = actors.at(Ref::<Actor>::new(crew.nth(seat)));
+        spendable += means.look(&member).spendable(price);
+    }
+    spendable
+}
+
 #[system(over = Shopper)]
-fn share_purses(shopper: ShopperRow, errands: Errands, budgets: Budgets, splitting: Splitting) {
+fn share_purses(
+    shopper: ShopperRow,
+    errands: Errands,
+    budgets: Budgets,
+    crew: Crew,
+    actors: Actors,
+    means: Means,
+    splitting: Splitting,
+) {
     let cash = largest_budget(&shopper, &errands, &budgets);
+    let held = match comptime!(crew.stall.purse) {
+        PurseRule::SetAside => spendable_cash(
+            &crew,
+            &actors,
+            &means,
+            shopper.id().row(),
+            least_price(&shopper, &errands, &budgets),
+        ),
+        PurseRule::Shared | PurseRule::Earmarked => 0u64.runtime(),
+    };
     let mut pooled = 0u64;
     let mut first = 0u32;
     while first < errands.count() {
-        let past = past(&errands, first);
-        let split = Split::of(
+        let mut split = Split::of(
             &shopper,
+            &errands,
             &budgets,
             cash,
             first,
-            past,
             comptime!(splitting.budgeting),
+            comptime!(crew.stall.purse),
         );
+        if comptime!(crew.stall.purse == PurseRule::SetAside) {
+            split.fresh = min(split.fresh, held - min(pooled, held));
+        }
         pooled += split.fresh;
-        for errand in first..past {
+        for errand in first..split.past {
             let cell = shopper.cell(At::<Errand>::new(errand));
             if cell.is_some() {
                 let budget = budgets.at(cell.target());
                 let share = split.share(&budget, comptime!(splitting.budgeting));
-                settle(&budgets, cell.target(), &split, max(cash, pooled), share);
+                let whole = match comptime!(crew.stall.purse) {
+                    PurseRule::SetAside => native(budget.power()),
+                    PurseRule::Shared | PurseRule::Earmarked => max(cash, pooled),
+                };
+                settle(&budgets, cell.target(), &split, whole, share);
             }
         }
-        first = past;
+        first = split.past;
     }
 }

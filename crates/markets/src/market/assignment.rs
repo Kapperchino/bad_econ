@@ -31,7 +31,7 @@ use bad_econ_world::{
     world::World,
 };
 
-const LIMITLESS: u32 = u32::MAX / 2;
+pub(super) const LIMITLESS: u32 = u32::MAX / 2;
 const PRICE_BITS: u32 = 24;
 const HIGHEST_PRICE: u32 = (1 << PRICE_BITS) - 1;
 const _: () = assert!(PRICE_LIMIT <= HIGHEST_PRICE);
@@ -547,7 +547,7 @@ fn list_buyers(
             node: 0u32,
             rank: buying.keenness << comptime!(TURN_BITS) | place_in_line(buyer, &terms.value),
             access: buying.access,
-            limit: buying.limit,
+            limit: min(buying.limit, budget.limit()),
             rate: buying.rate,
             x: place.x,
             y: place.y,

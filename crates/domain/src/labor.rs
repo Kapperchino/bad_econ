@@ -59,7 +59,8 @@ pub enum LaborInspection {
         days: u64,
         tactic: EmployerTactic,
         union_members: u64,
-        organized_firms: u64,
+        struck_firms: u64,
+        agreed_firms: u64,
         workforce: u64,
         strike_fund: u64,
     },
@@ -79,7 +80,8 @@ impl LaborInspection {
                 days: value(Field::DisputeDays),
                 tactic: value(Field::EmployerTactic).try_into()?,
                 union_members: value(Field::UnionMembers),
-                organized_firms: value(Field::OrganizedFirms),
+                struck_firms: value(Field::StruckFirms),
+                agreed_firms: value(Field::AgreedFirms),
                 workforce: value(Field::Workforce),
                 strike_fund: value(Field::StrikeFund),
             },
@@ -111,7 +113,8 @@ impl fmt::Display for LaborInspection {
                 days,
                 tactic,
                 union_members,
-                organized_firms,
+                struck_firms,
+                agreed_firms,
                 workforce,
                 strike_fund,
             } => {
@@ -131,12 +134,14 @@ impl fmt::Display for LaborInspection {
                 }?;
                 write!(
                     formatter,
-                    " | owner {tactic}\nUnion {union_members} of {workforce} workers, strong at {organized_firms} firms | strike fund {strike_fund}"
+                    " | owner {tactic}\nUnion {union_members} of {workforce} workers | firms on strike {struck_firms}, under agreement {agreed_firms} | strike fund {strike_fund}"
                 )
             }
         }
     }
 }
+
+pub const CHAPTER_WORDS: usize = 4;
 
 policy_document! {
     #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

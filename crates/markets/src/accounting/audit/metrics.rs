@@ -11,10 +11,8 @@ use bad_econ_core::{
     world::TableStore,
 };
 use bad_econ_domain::{
-    ColumnIndex, Economy, HousingState,
-    codes::word_codes,
-    enterprise::EnterpriseModel,
-    labor::{Dispute, UnionStanding},
+    ColumnIndex, Economy, HousingState, codes::word_codes, enterprise::EnterpriseModel,
+    labor::UnionStanding,
 };
 use bad_econ_world::{
     stock::each_good,
@@ -77,11 +75,10 @@ word_codes! {
         PricedFirm = 16 => PRICED_FIRM,
         RuralEmployed = 17 => RURAL_EMPLOYED,
         TransportEmployment = 18 => TRANSPORT_EMPLOYMENT,
-        Strikers = 19 => STRIKERS,
-        Strikebreakers = 20 => STRIKEBREAKERS,
-        Blacklisted = 21 => BLACKLISTED,
-        Dispute = 22 => DISPUTE,
-        Column = 23 => COLUMN,
+        Strikebreakers = 19 => STRIKEBREAKERS,
+        Blacklisted = 20 => BLACKLISTED,
+        Dispute = 21 => DISPUTE,
+        Column = 22 => COLUMN,
     }
 }
 
@@ -277,11 +274,7 @@ impl MetricDefinition {
                 MetricScope::Output(metric - S::PRICE_COUNTS + 1),
             ),
             S::UNION_MEMBERS => field(Field::UnionMembers, MetricScope::Firms),
-            S::STRIKERS => sum(
-                Source::Strikers,
-                Field::OrganizedMembers,
-                MetricScope::Firms,
-            ),
+            S::STRIKERS => sum(Source::Field, Field::StruckMembers, MetricScope::Firms),
             S::STRIKEBREAKERS => sum(
                 Source::Strikebreakers,
                 Field::Employed,
@@ -634,18 +627,13 @@ impl Measure {
                 amount = firms
                     * u64::cast_from(actor.enterprise_status().extract(LOW_WORD) == self.subject);
             }
-            Source::STRIKERS => {
-                amount *= u64::cast_from(actor.code::<Dispute>().is(Dispute::Strike));
-            }
             Source::STRIKEBREAKERS => {
                 let employer = actor.employer().extract(LOW_WORD);
                 amount *= u64::cast_from(
                     employer > 0
                         && employer != actor.job().extract(LOW_WORD)
-                        && actors
-                            .at(Ref::<Actor>::new(assigned_row(employer)))
-                            .code::<Dispute>()
-                            .is(Dispute::Strike),
+                        && Workplace::of(&actors.at(Ref::<Actor>::new(assigned_row(employer))))
+                            .struck(),
                 );
             }
             Source::BLACKLISTED => {
@@ -653,11 +641,9 @@ impl Measure {
                     * u64::cast_from(actor.code::<UnionStanding>().is(UnionStanding::Blacklisted));
             }
             Source::DISPUTE => {
-                let place = Workplace::of(actor);
-                let struck = min(u64::cast_from(place.organized), firms);
-                let involved = select(place.struck(), struck, firms);
-                let quiet = select(self.subject == Dispute::PEACE_WORD, firms - involved, 0);
-                amount = involved * u64::cast_from(place.dispute.bits() == self.subject) + quiet;
+                amount = u64::cast_from(
+                    Workplace::of(actor).disputing(self.subject, u32::cast_from(firms)),
+                );
             }
             Source::HOMELESS => {
                 let people = households::consumers(config, actor);

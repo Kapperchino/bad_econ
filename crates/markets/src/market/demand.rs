@@ -1,6 +1,6 @@
 use crate::households::consumption::{Allowance, Tip};
 use crate::market::{
-    assignment::Buyers,
+    assignment::{Buyers, LIMITLESS},
     eligibility::{Marketplace, Trader},
     purses::PurseRule,
     search::quotes::Shops,
@@ -15,6 +15,7 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     business,
+    purses::{Budget, Fortune},
     service::unfunded_freight,
     sidelines::kept_back,
     stock::{each_good, stock_with_transit},
@@ -61,24 +62,78 @@ pub struct PurchaseRequest {
     pub wanted: Ticks,
     pub purchasing_power: Ticks,
     pub price: u32,
+    pub limit: u32,
     pub needed: Ticks,
 }
 
 #[cube]
 impl PurchaseRequest {
-    pub(super) fn keep_change(&mut self, market: &Marketplace<'_>, good: u32, members: u32) {
-        let known = select(
-            self.price > 0,
-            self.price,
-            market.tables.opening_price(good - 1),
+    fn keep_to(&mut self, budget: &Budget, members: u32, price: u32) {
+        let none = equal(budget.units, zero());
+        let hopeful = ticks(u32::cast_from(members == 1), 0);
+        self.wanted = minimum(self.wanted, maximum(budget.units, hopeful));
+        self.purchasing_power = select(
+            none,
+            minimum(self.purchasing_power, ticks(price - 1, 0)),
+            budget.power,
         );
-        let price = max(known, 1u32);
-        let kept = narrowed(
-            change_of_each(self.purchasing_power, members, price) * u64::cast_from(members - 1),
-        );
-        let units = divide(positive(self.purchasing_power, kept), price);
-        self.purchasing_power = times(units, price).value;
-        self.search = self.search && !equal(units, zero());
+        self.search = self.search && !equal(self.wanted, zero());
+    }
+
+    pub(super) fn keep_change(
+        &mut self,
+        market: &Marketplace<'_>,
+        parameters: &EconomyParameters,
+        fortune: &Fortune,
+        allowance: &Allowance,
+        members: u32,
+        control: &mut [u32],
+    ) {
+        let good = parameters.traded_good();
+        let opening = market.tables.opening_price(good - 1);
+        let price = max(select(self.price > 0, self.price, opening), 1u32);
+        #[comptime]
+        match &fortune.spread {
+            ComptimeOption::Some(_) => match comptime!(parameters.market) {
+                MarketFlag::Consumer(ConsumerMarket::Luxury) => {
+                    let price = select(self.limit < comptime!(LIMITLESS), self.limit, price);
+                    let savers = fortune.savers(allowance.goal, price);
+                    let outlay =
+                        consumption::durable_outlay(market.config, good, savers.spare, control);
+                    let sought = maximum(divide(outlay, price), ticks(savers.members, 0));
+                    self.keep_to(
+                        &Budget {
+                            units: minimum(sought, savers.whole_units(price)),
+                            power: savers.spare,
+                        },
+                        members,
+                        price,
+                    );
+                }
+                MarketFlag::Consumer(ConsumerMarket::Other) => {
+                    let wanted = self.wanted.extract(LOW_WORD);
+                    let price = select(self.limit < comptime!(LIMITLESS), self.limit, price);
+                    let savers = fortune.savers(allowance.goal, price);
+                    self.keep_to(
+                        &fortune.replacement_budget(wanted, &savers, price),
+                        members,
+                        price,
+                    );
+                }
+                _ => {
+                    let cost = native(times(self.wanted, price).value);
+                    self.purchasing_power =
+                        fortune.buying_power(self.purchasing_power, cost, price);
+                }
+            },
+            ComptimeOption::None => {
+                let change = change_of_each(self.purchasing_power, members, price);
+                let kept = narrowed(change * u64::cast_from(members - 1));
+                let units = divide(positive(self.purchasing_power, kept), price);
+                self.purchasing_power = times(units, price).value;
+                self.search = self.search && !equal(units, zero());
+            }
+        }
     }
 
     pub(super) fn of(
@@ -110,6 +165,7 @@ impl PurchaseRequest {
             wanted: zero(),
             purchasing_power: buyer.actor.cash(),
             price: 0,
+            limit: comptime!(LIMITLESS),
             needed: zero(),
         }
     }

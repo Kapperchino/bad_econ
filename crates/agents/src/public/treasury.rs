@@ -16,6 +16,7 @@ use bad_econ_domain::{Chapter, legislation::SETTING_SCALE};
 use bad_econ_world::{
     columns::TradeCells,
     host::Control,
+    purses::{Fortune, Wallets},
     stock::stock_with_transit,
     subsystem::{Hosted, Placed, Slot},
     tables::{Actor, ActorRow, ActorView, Actors, FirmView, Firms, LaterActor},
@@ -69,6 +70,7 @@ impl Pauper {
         &self,
         config: &EconomyConfig,
         household: &ActorView,
+        fortune: &Fortune,
         fuel_price: u32,
         control: &mut [u32],
     ) -> Ticks {
@@ -99,7 +101,7 @@ impl Pauper {
             living > 0
                 && household.land_plots().extract(LOW_WORD) == 0
                 && !on_strike(config, household),
-            positive(scale, household.cash()),
+            fortune.missing(scale, household.food_price()),
             zero(),
         )
     }
@@ -110,6 +112,7 @@ fn benefits_due(
     config: &EconomyConfig,
     actors: &Actors,
     household: &ActorView,
+    fortune: &Fortune,
     fuel_price: u32,
     salary: Ticks,
     control: &mut [u32],
@@ -118,7 +121,7 @@ fn benefits_due(
     let relief = Pauper {
         days: statutes.setting(Statute::PoorRelief),
     }
-    .need(config, household, fuel_price, control);
+    .need(config, household, fortune, fuel_price, control);
     let earnings = plus(private_wages(household), salary).record(control);
     let net = positive(earnings, income_tax(config, earnings, control));
     let living = household.living_members().extract(LOW_WORD);
@@ -202,6 +205,7 @@ fn assess_households(
     profiles: Profiles<Reading>,
     actors: Actors,
     firms: Firms,
+    wallets: Wallets,
     mut control: Control,
     tables: MarketTables,
     returns: Columns<Parish>,
@@ -220,7 +224,17 @@ fn assess_households(
         let duty = row.medical_minutes();
         let salary = times(duty, Census::of(returns).going_wage(&config)).record(control);
         let fuel_price = Grocer::of(&actors, &firms, &row.view()).fuel_price(&tables, &profiles);
-        let claim = benefits_due(&config, &actors, &row.view(), fuel_price, salary, control);
+        let fortune = wallets.open(&row.view());
+        let claim = benefits_due(
+            &config,
+            &actors,
+            &row.view(),
+            &fortune,
+            fuel_price,
+            salary,
+            control,
+        );
+        wallets.close(&fortune);
         let care = care_needed(&config, &row.view(), control);
         row.set_public_claims(claim);
         claims.enter(claim);
@@ -311,6 +325,7 @@ fn pay_households(
     mut row: ActorRow,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
+    wallets: Wallets,
     mut control: Control,
     returns: Columns<Parish>,
     claims: Shares<Claims>,
@@ -328,6 +343,9 @@ fn pay_households(
             funds: treasury.total(),
         };
         let benefit = claims.share(household, budget.benefits());
+        let mut fortune = wallets.open(&row.view());
+        fortune.receive_help(benefit, row.food_price());
+        wallets.close(&fortune);
         row.add_cash(benefit);
         row.add_poor_relief(benefit);
         let funded = budget.funded_minutes();

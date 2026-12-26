@@ -44,7 +44,7 @@ fn firm_layout(layout: StateLayout) -> TableLayout {
     Firm::schema().layout(&extents(layout))
 }
 
-const FIELDS: [Field; 226] = [
+const FIELDS: [Field; 229] = [
     Field::Cash,
     Field::Grain,
     Field::Flour,
@@ -262,8 +262,11 @@ const FIELDS: [Field; 226] = [
     Field::EmployerTactic,
     Field::Workforce,
     Field::UnionMembers,
-    Field::OrganizedFirms,
-    Field::OrganizedMembers,
+    Field::StruckFirms,
+    Field::StruckMembers,
+    Field::AgreedFirms,
+    Field::BeatenFirms,
+    Field::UnionClustering,
     Field::StrikeFund,
     Field::Intimidation,
     Field::Notoriety,
@@ -386,7 +389,7 @@ fn every_logical_column_names_its_table_column_and_key() -> Result<()> {
 }
 
 const HOUSEHOLDS: u32 = 600;
-const SIGHTS: usize = 295;
+const SIGHTS: usize = 298;
 const RUNS: [(Field, usize); 11] = [
     (Field::LaborMinutes, 7),
     (Field::FirstInputTicks, 2),

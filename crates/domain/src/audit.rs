@@ -239,8 +239,12 @@ impl<'s> ActorRow<'s> {
             && self.get(Field::Intimidation) <= 1000
             && self.get(Field::Notoriety) <= 1000
             && self.get(Field::UnionMembers) <= self.workforce()
-            && self.get(Field::OrganizedMembers) <= self.get(Field::UnionMembers)
-            && self.get(Field::OrganizedFirms) <= u64::from(self.actor.establishments.founded())
+            && self.get(Field::StruckMembers) <= self.get(Field::UnionMembers)
+            && self.get(Field::StruckFirms)
+                + self.get(Field::AgreedFirms)
+                + self.get(Field::BeatenFirms)
+                <= u64::from(self.actor.establishments.founded())
+            && self.get(Field::UnionClustering) <= 1000
     }
 
     fn workforce(&self) -> u64 {
@@ -419,7 +423,7 @@ impl<'s> ActorRow<'s> {
                 Field::Plan,
                 Field::Produced,
                 Field::Dispute,
-                Field::OrganizedMembers,
+                Field::StruckMembers,
                 Field::StrikeFund,
             ]),
             ActorKind::Firm(_) => self.all_zero([

@@ -184,21 +184,21 @@ fn worker_cohorts_settle_multiple_shifts_and_pay_negotiated_hires_on_gpu() -> Re
     let scenario = Scenario::new(config)?;
     let initial = scenario.initial()?;
     assert_eq!(initial.initial_population, 29);
-    assert_eq!(scenario.population_rows(), 4);
+    assert_eq!(scenario.population_rows(), 5);
     assert_eq!(
         initial
             .actors
             .iter()
-            .take(4)
+            .take(5)
             .map(|actor| actor.capacity)
             .collect::<Vec<_>>(),
-        [1, 1, 1, 26]
+        [1, 1, 1, 10, 16]
     );
     for firm in initial.actors.iter().filter(|actor| actor.kind.is_firm()) {
         assert_eq!(initial.actors.at(firm.owner.0).capacity, 1);
         assert_eq!(
             scenario.row_of(firm.identity),
-            Some(Row(firm.identity.0 as usize - 30 + 4))
+            Some(Row(firm.identity.0 as usize - 30 + 5))
         );
     }
     let encoded = serde_json::to_value(scenario.config())?;

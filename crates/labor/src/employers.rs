@@ -1,9 +1,10 @@
 use crate::{
+    chapters::{Local, Muster, Roster, Site, Standing, hunt, hunted},
     rules::{Chance, LaborRules, MILLION},
-    strongholds::{Quorum, Strongholds},
     workers::{Anger, Dues, Pickets, Stamina, StrikePay, Toll, UnionRoll, density, portion},
 };
 use bad_econ_core::{
+    groups::turnout,
     system,
     system::RowId,
     tally::{Post, Sums, Tally},
@@ -14,8 +15,7 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     business::shift_minutes,
-    labor::Workplace,
-    tables::{Actor, ActorRow, ActorView, LaterActor},
+    tables::{Actor, ActorRow, ActorView, Chapters, LaterActor},
     *,
 };
 
@@ -50,6 +50,9 @@ word_codes! {
 
 pub(crate) struct Verdicts;
 pub(crate) struct Compensation;
+pub(crate) struct Calls;
+pub(crate) struct Hunts;
+pub(crate) struct Watch;
 
 impl Tally for Verdicts {
     type By = LaterActor;
@@ -59,14 +62,16 @@ impl Tally for Compensation {
     type By = LaterActor;
 }
 
-#[derive(CubeType, Clone, Copy)]
-pub(crate) struct Local {
-    pub firms: u32,
-    pub workforce: u32,
-    pub members: u32,
-    pub pickets: u32,
-    pub grievance: u32,
-    pub endurance: u32,
+impl Tally for Calls {
+    type By = LaterActor;
+}
+
+impl Tally for Hunts {
+    type By = LaterActor;
+}
+
+impl Tally for Watch {
+    type By = LaterActor;
 }
 
 #[cube]
@@ -78,28 +83,22 @@ fn fraction(amount: u32, part: u32, whole: u32) -> u32 {
 }
 
 #[cube]
-impl Local {
-    fn tallied(
-        firms: u32,
-        roll: &Sums<UnionRoll>,
-        pickets: &Sums<Pickets>,
-        anger: &Sums<Anger>,
-        stamina: &Sums<Stamina>,
-        row: u32,
-    ) -> Self {
-        let members = roll.second(row);
-        Local {
-            firms,
-            workforce: roll.first(row),
-            members,
-            pickets: pickets.first(row),
-            grievance: divide(anger.amount(row), max(members, 1)).extract(LOW_WORD),
-            endurance: divide(stamina.amount(row), max(members, 1)).extract(LOW_WORD),
-        }
-    }
-
-    fn part(&self, amount: u32, strong: &Strongholds) -> u32 {
-        portion(amount, strong.firms, self.firms)
+fn tallied(
+    firms: u32,
+    roll: &Sums<UnionRoll>,
+    pickets: &Sums<Pickets>,
+    anger: &Sums<Anger>,
+    stamina: &Sums<Stamina>,
+    row: u32,
+) -> Local {
+    let members = roll.second(row);
+    Local {
+        firms,
+        workforce: roll.first(row),
+        members,
+        pickets: pickets.first(row),
+        grievance: divide(anger.amount(row), max(members, 1)).extract(LOW_WORD),
+        endurance: divide(stamina.amount(row), max(members, 1)).extract(LOW_WORD),
     }
 }
 
@@ -125,19 +124,6 @@ impl Owner {
     }
 }
 
-#[cube]
-fn demanded_wage(firm: &ActorView, rules: &LaborRules) -> u32 {
-    let wage = firm.wage().extract(LOW_WORD);
-    select(
-        Workplace::of(firm).struck(),
-        firm.agreed_wage().extract(LOW_WORD),
-        min(
-            wage + max(wage * rules.demand / POLICY_SCALE, 1),
-            MAXIMUM_WAGE,
-        ),
-    )
-}
-
 #[derive(CubeType, Clone, Copy)]
 struct Stakes {
     ask: u32,
@@ -153,31 +139,37 @@ impl Stakes {
         config: &EconomyConfig,
         firm: &ActorView,
         rules: &LaborRules,
-        local: &Local,
-        strong: &Strongholds,
+        roster: &Roster,
+        site: &Site,
+        standing: &Standing,
         owner: &Owner,
     ) -> Self {
+        let local = roster.local;
         let wage = max(firm.wage().extract(LOW_WORD), 1);
-        let ask = demanded_wage(firm, rules);
+        let ask = standing.demand(firm, rules);
         let raise = (max(ask, wage) - wage) * POLICY_SCALE / wage;
-        let struck = Workplace::of(firm).struck();
-        let elapsed = select(struck, firm.dispute_days().extract(LOW_WORD), 0);
+        let elapsed = select(standing.struck(), standing.days, 0);
         let missing = select(
-            struck,
-            firm.slots().extract(LOW_WORD),
-            local.part(firm.plan().extract(LOW_WORD), strong),
+            standing.struck(),
+            portion(
+                firm.slots().extract(LOW_WORD),
+                site.firms,
+                max(roster.struck_firms, 1),
+            ),
+            portion(firm.plan().extract(LOW_WORD), site.firms, local.firms),
         );
         let expected = select(owner.hostile, elapsed, max(elapsed, local.endurance));
-        let leverage = min(missing, strong.members);
+        let leverage = min(missing, standing.members);
         let payroll = u64::cast_from(ask)
             * u64::cast_from(shift_minutes(config, firm))
             * u64::cast_from(local.workforce);
         Stakes {
             ask,
             leverage,
-            concession: u64::cast_from(raise * rules.agreement_days)
-                * u64::cast_from(local.part(local.workforce, strong)),
-            holdout: u64::cast_from(leverage * POLICY_SCALE) * u64::cast_from(expected),
+            concession: u64::cast_from(raise * rules.agreement_days) * u64::cast_from(site.staff),
+            holdout: u64::cast_from(leverage)
+                * u64::cast_from(POLICY_SCALE)
+                * u64::cast_from(expected),
             affordable: native(firm.cash()) >= payroll,
         }
     }
@@ -193,49 +185,24 @@ impl Stakes {
         self.concession * u64::cast_from(POLICY_SCALE - exposure)
             > penalty * u64::cast_from(exposure)
     }
-}
 
-#[derive(CubeType, Clone, Copy)]
-struct Standoff {
-    local: Local,
-    quorum: Quorum,
-    strong: Strongholds,
-    stakes: Stakes,
-    owner: Owner,
-}
-
-#[cube]
-impl Standoff {
-    fn of(
-        config: &EconomyConfig,
-        firm: &ActorView,
+    fn development(
+        &self,
         rules: &LaborRules,
-        local: Local,
-        owner: Owner,
-    ) -> Self {
-        let quorum = Quorum::of(firm, &local, rules);
-        let strong = Strongholds::today(config, firm, rules, &local, &quorum);
-        let stakes = Stakes::weigh(config, firm, rules, &local, &strong, &owner);
-        Standoff {
-            local,
-            quorum,
-            strong,
-            stakes,
-            owner,
-        }
-    }
-
-    fn development(&self, firm: &ActorView, rules: &LaborRules) -> Code<Development> {
+        site: &Site,
+        standing: &Standing,
+        grievance: u32,
+    ) -> Code<Development> {
         let quiet = Code::<Development>::of(Development::Quiet);
         let expiry = Code::<Development>::of(Development::Expiry);
         let settlement = Code::<Development>::of(Development::Settlement);
-        let expired = firm.dispute_days().extract(LOW_WORD) == 0;
-        let collapsed = self.strong.firms == 0;
-        let word = match firm.code::<Dispute>().bits() {
+        let expired = standing.days == 0;
+        let collapsed = !standing.organized(rules, site);
+        let word = match standing.dispute {
             Dispute::PEACE_WORD => Code::<Development>::select(
-                !collapsed && self.local.grievance >= rules.militancy && self.stakes.leverage > 0,
+                !collapsed && grievance >= rules.militancy && self.leverage > 0,
                 Code::<Development>::select(
-                    self.stakes.concedes(),
+                    self.concedes(),
                     settlement,
                     Code::<Development>::of(Development::Walkout),
                 ),
@@ -245,7 +212,7 @@ impl Standoff {
             Dispute::STRIKE_WORD => Code::<Development>::select(
                 collapsed,
                 Code::<Development>::of(Development::Collapse),
-                Code::<Development>::select(self.stakes.concedes(), settlement, quiet),
+                Code::<Development>::select(self.concedes(), settlement, quiet),
             )
             .bits(),
             Dispute::AGREEMENT_WORD => {
@@ -256,56 +223,50 @@ impl Standoff {
         Code::<Development>::load(word)
     }
 
-    fn tactic(
+    fn outcome(
         &self,
-        config: &EconomyConfig,
-        firm: &ActorView,
         rules: &LaborRules,
-    ) -> Code<EmployerTactic> {
-        let strong = &self.strong;
-        let struck = Workplace::of(firm).struck();
-        let exposure = rules.exposure(
-            config,
-            density(
-                strong.members,
-                self.local.part(self.local.workforce, strong),
-            ),
-            firm.notoriety().extract(LOW_WORD),
+        site: &Site,
+        standing: &Standing,
+        grievance: u32,
+    ) -> Standing {
+        let mut dispute = standing.dispute;
+        let mut wage = standing.wage;
+        let mut days = select(
+            standing.struck(),
+            standing.days + 1,
+            max(standing.days, 1) - 1,
         );
-        let recognized = strong.firms > 0 && strong.members / self.quorum.gather >= strong.firms;
-        let murderous = self.owner.ruthless
-            && (struck || recognized)
-            && self.stakes.worth_killing_for(rules, exposure, strong.firms);
-        let fought = Code::<EmployerTactic>::select(
-            murderous,
-            Code::<EmployerTactic>::of(EmployerTactic::Murder),
-            Code::<EmployerTactic>::select(
-                struck,
-                Code::<EmployerTactic>::of(EmployerTactic::Strikebreak),
-                Code::<EmployerTactic>::of(EmployerTactic::Bust),
-            ),
-        );
-        Code::<EmployerTactic>::select(
-            self.owner.hostile && self.local.members > 0,
-            fought,
-            Code::<EmployerTactic>::of(EmployerTactic::Tolerate),
-        )
-    }
-}
-
-#[derive(CubeType, Clone, Copy)]
-struct Terms {
-    dispute: Code<Dispute>,
-    days: u32,
-    wage: u32,
-}
-
-#[cube]
-impl Terms {
-    fn sign(&self, firm: &mut ActorRow) {
-        firm.set_code(self.dispute);
-        firm.set_dispute_days(ticks(self.days, 0));
-        firm.set_agreed_wage(ticks(self.wage, 0));
+        match self.development(rules, site, standing, grievance).bits() {
+            Development::WALKOUT => {
+                dispute = code_word::<Dispute>(Dispute::Strike);
+                days = 0;
+                wage = self.ask;
+            }
+            Development::SETTLEMENT => {
+                dispute = code_word::<Dispute>(Dispute::Agreement);
+                days = rules.agreement_days;
+                wage = self.ask;
+            }
+            Development::COLLAPSE => {
+                dispute = code_word::<Dispute>(Dispute::Defeat);
+                days = comptime!(COOLING_DAYS);
+                wage = 0;
+            }
+            Development::EXPIRY => {
+                dispute = code_word::<Dispute>(Dispute::Peace);
+                days = 0;
+                wage = 0;
+            }
+            _ => {}
+        }
+        let open = site.firms > 0;
+        Standing {
+            members: select(open, standing.members, 0),
+            dispute: select(open, dispute, code_word::<Dispute>(Dispute::Peace)),
+            days: select(open, days, 0),
+            wage: select(open, wage, 0),
+        }
     }
 }
 
@@ -315,58 +276,70 @@ pub(crate) fn settle_disputes(
     mut firm: ActorRow,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
+    chapters: Chapters,
     rules: LaborRules,
     roll: Sums<UnionRoll>,
     pickets: Sums<Pickets>,
     anger: Sums<Anger>,
     stamina: Sums<Stamina>,
+    mut calls: Post<Calls>,
+    mut hunts: Post<Hunts>,
+    mut watch: Post<Watch>,
 ) {
+    let row = id.row;
     let profile = profiles.at(Ref::beside(firm.id()));
     if !profile.kind().is_household() {
-        let local = Local::tallied(profile.firms(), &roll, &pickets, &anger, &stamina, id.row);
+        let local = tallied(profile.firms(), &roll, &pickets, &anger, &stamina, row);
         let owner = Owner::of(&config, &rules, profile.owner().row());
-        let standoff = Standoff::of(&config, &firm.view(), &rules, local, owner);
-        let strong = &standoff.strong;
-        let local = &standoff.local;
-        let ask = standoff.stakes.ask;
-        let beaten = firm.organized_firms().extract(LOW_WORD);
+        let view = firm.view();
+        let notoriety = view.notoriety().extract(LOW_WORD);
+        let mut roster = Roster::open(&chapters, &rules, &config, &view, row, local);
+        let mut struck = 0u32;
+        let mut beaten = 0u32;
+        let mut hunted_strikers = 0u32;
+        let mut hunted_workers = 0u32;
+        let mut unwatched = 0u32;
+        for place in 0..rules.chapters {
+            let site = roster.site(&rules, place);
+            let mut standing = Standing::load(&chapters, &rules, row, place);
+            standing.members = roster.deal(&chapters, &rules, &config, place);
+            let stakes = Stakes::weigh(&config, &view, &rules, &roster, &site, &standing, &owner);
+            let recognized = standing.recognized(&rules, &site);
+            let next = stakes.outcome(&rules, &site, &standing, local.grievance);
+            let exposure = rules.exposure(&config, density(next.members, site.staff), notoriety);
+            let prey = owner.ruthless
+                && site.firms > 0
+                && (next.struck() || recognized)
+                && stakes.worth_killing_for(&rules, exposure, site.firms);
+            hunt(&chapters, &rules, row, place, select(prey, site.firms, 0));
+            next.store(&chapters, &rules, row, place);
+            let members = next.members;
+            struck += select(next.struck(), members, 0);
+            unwatched += select(next.struck() || prey, members, 0);
+            hunted_strikers += select(prey && next.struck(), site.firms, 0);
+            hunted_workers += select(prey && !next.struck(), site.firms, 0);
+            beaten += select(standing.struck() && next.is(Dispute::Defeat), members, 0);
+        }
+        let fought = Code::<EmployerTactic>::select(
+            hunted_strikers + hunted_workers > 0,
+            Code::<EmployerTactic>::of(EmployerTactic::Murder),
+            Code::<EmployerTactic>::select(
+                struck > 0,
+                Code::<EmployerTactic>::of(EmployerTactic::Strikebreak),
+                Code::<EmployerTactic>::of(EmployerTactic::Bust),
+            ),
+        );
+        let hostile = owner.hostile && local.members > 0;
         firm.set_workforce(ticks(local.workforce, 0));
         firm.set_union_members(ticks(local.members, 0));
-        firm.set_organized_firms(ticks(strong.firms, 0));
-        firm.set_organized_members(ticks(strong.members, 0));
-        match standoff.development(&firm.view(), &rules).bits() {
-            Development::WALKOUT => Terms {
-                dispute: Code::<Dispute>::of(Dispute::Strike),
-                days: 0,
-                wage: ask,
-            }
-            .sign(&mut firm),
-            Development::SETTLEMENT => Terms {
-                dispute: Code::<Dispute>::of(Dispute::Agreement),
-                days: term(rules.agreement_days, strong.firms, local.firms),
-                wage: ask,
-            }
-            .sign(&mut firm),
-            Development::COLLAPSE => Terms {
-                dispute: Code::<Dispute>::of(Dispute::Defeat),
-                days: term(comptime!(COOLING_DAYS), beaten, local.firms),
-                wage: 0,
-            }
-            .sign(&mut firm),
-            Development::EXPIRY => Terms {
-                dispute: Code::<Dispute>::of(Dispute::Peace),
-                days: 0,
-                wage: 0,
-            }
-            .sign(&mut firm),
-            _ => {
-                let days = firm.dispute_days().extract(LOW_WORD);
-                let struck = Workplace::of(&firm.view()).struck();
-                firm.set_dispute_days(ticks(select(struck, days + 1, max(days, 1) - 1), 0));
-            }
-        }
-        let tactic = standoff.tactic(&config, &firm.view(), &rules);
-        firm.set_code(tactic);
+        firm.set_code(Code::<EmployerTactic>::select(
+            hostile,
+            fought,
+            Code::<EmployerTactic>::of(EmployerTactic::Tolerate),
+        ));
+        calls.post(row, struck, beaten);
+        hunts.post(row, hunted_strikers, hunted_workers);
+        watch.post(row, select(hostile, local.members - unwatched, 0), 0u32);
     }
 }
 
@@ -382,7 +355,9 @@ pub(crate) fn hold_inquests(
     mut firm: ActorRow,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
+    chapters: Chapters,
     rules: LaborRules,
+    hunts: Sums<Hunts>,
     toll: Sums<Toll>,
     dues: Sums<Dues>,
     strike_pay: Sums<StrikePay>,
@@ -393,8 +368,7 @@ pub(crate) fn hold_inquests(
     let row = id.row;
     let profile = profiles.at(Ref::beside(firm.id()));
     if !profile.kind().is_household() {
-        let victims = toll.first(row);
-        let place = Workplace::of(&firm.view());
+        let tolerant = firm.code::<EmployerTactic>().is(EmployerTactic::Tolerate);
         let raised = plus(firm.strike_fund(), dues.amount(row)).value;
         let fund = minus(raised, strike_pay.amount(row));
         let union = firm.union_members().extract(LOW_WORD);
@@ -403,24 +377,58 @@ pub(crate) fn hold_inquests(
         firm.set_strike_fund(minus(fund, seized));
         let notoriety = firm.notoriety().extract(LOW_WORD);
         let intimidation = firm.intimidation().extract(LOW_WORD);
+        let workforce = firm.workforce().extract(LOW_WORD);
+        let wage = firm.wage().extract(LOW_WORD);
         let firms = profile.firms();
-        let organized = firm.organized_members().extract(LOW_WORD);
-        let exposure = rules.exposure(
-            &config,
-            density(
-                organized,
-                portion(firm.workforce().extract(LOW_WORD), place.organized, firms),
-            ),
-            notoriety,
-        );
-        let struck_down = min(victims, place.organized);
-        let solved = rules.turnout(
-            &config,
-            firm.id().row(),
-            struck_down,
-            exposure * (MILLION / POLICY_SCALE),
-            Chance::Inquest,
-        );
+        let view = firm.view();
+        let mut strikers = toll.first(row);
+        let mut workers = toll.second(row);
+        let victims = strikers + workers;
+        let mut struck_hunts = hunts.first(row);
+        let mut other_hunts = hunts.second(row);
+        let mut struck_down = 0u32;
+        let mut solved = 0u32;
+        let mut muster = Muster::none();
+        for place in 0..rules.chapters {
+            let site = Site::of(&rules, firm.id().row(), workforce, firms, place);
+            let mut standing = Standing::load(&chapters, &rules, row, place);
+            if hunted(&chapters, &rules, row, place) > 0 {
+                let struck = standing.struck();
+                let among = select(struck, strikers, workers);
+                let hunting = select(struck, struck_hunts, other_hunts);
+                let lost = turnout(
+                    rules.draw(&config, site.draw_key, Chance::Killing),
+                    among,
+                    site.firms,
+                    hunting,
+                );
+                strikers -= select(struck, lost, 0);
+                workers -= select(struck, 0, lost);
+                struck_hunts -= select(struck, site.firms, 0);
+                other_hunts -= select(struck, 0, site.firms);
+                let shocked = min(lost, site.firms);
+                let exposure =
+                    rules.exposure(&config, density(standing.members, site.staff), notoriety);
+                let caught = rules.turnout(
+                    &config,
+                    site.draw_key,
+                    shocked,
+                    exposure * (MILLION / POLICY_SCALE),
+                    Chance::Inquest,
+                );
+                struck_down += shocked;
+                solved += caught;
+                if caught > 0 {
+                    standing.wage = standing.demand(&view, &rules);
+                    standing.dispute = code_word::<Dispute>(Dispute::Agreement);
+                    standing.days = term(rules.agreement_days, caught, site.firms);
+                }
+                standing.members -= min(lost, standing.members);
+                standing.store(&chapters, &rules, row, place);
+                hunt(&chapters, &rules, row, place, 0u32);
+            }
+            muster.count(&site, &standing);
+        }
         let verdict = Code::<Verdict>::select(
             victims == 0,
             Code::<Verdict>::of(Verdict::Nobody),
@@ -430,14 +438,9 @@ pub(crate) fn hold_inquests(
                 Code::<Verdict>::of(Verdict::Unsolved),
             ),
         );
-        firm.set_organized_members(ticks(organized - min(victims, organized), 0));
         match verdict.bits() {
             Verdict::NOBODY => {
-                let pressure = select(
-                    place.tactic.is(EmployerTactic::Tolerate),
-                    0,
-                    comptime!(PRESSURE),
-                );
+                let pressure = select(tolerant, 0, comptime!(PRESSURE));
                 firm.set_intimidation(ticks(
                     (intimidation * (PRESSURE_MEMORY - 1) + pressure) / PRESSURE_MEMORY,
                     0,
@@ -463,20 +466,32 @@ pub(crate) fn hold_inquests(
         }
         let mut compensation = zero();
         if verdict.is(Verdict::Hanged) {
-            let pay = firm.wage().extract(LOW_WORD) * shift_minutes(&config, &firm.view());
+            let pay = wage * shift_minutes(&config, &firm.view());
             compensation = minimum(
                 times32(pay, portion(rules.compensation_days, solved, struck_down)),
                 divide(cash, max(victims, 1)),
             );
-            let terms = Terms {
-                dispute: Code::<Dispute>::of(Dispute::Agreement),
-                days: term(rules.agreement_days, solved, firms),
-                wage: demanded_wage(&firm.view(), &rules),
-            };
-            terms.sign(&mut firm);
             firm.set_code(Code::<EmployerTactic>::of(EmployerTactic::Tolerate));
             hangings.post(profile.owner().row(), 1u32, 0u32);
         }
+        let agreed = firm.agreed_firms().extract(LOW_WORD);
+        let renegotiated = muster.agreed_firms != agreed || solved > 0;
+        let held = select(
+            renegotiated,
+            muster.wage_floor(wage, firms),
+            firm.agreed_wage().extract(LOW_WORD),
+        );
+        firm.set_agreed_wage(ticks(
+            select(muster.agreed_firms > 0, held, muster.asked()),
+            0,
+        ));
+        firm.set_code(muster.dispute());
+        firm.set_dispute_days(ticks(muster.days(), 0));
+        firm.set_struck_firms(ticks(muster.struck_firms, 0));
+        firm.set_struck_members(ticks(muster.struck_members, 0));
+        firm.set_agreed_firms(ticks(muster.agreed_firms, 0));
+        firm.set_beaten_firms(ticks(muster.beaten_firms(), 0));
+        firm.set_union_clustering(ticks(muster.clustering(union, workforce), 0));
         firm.set_cash(minus(cash, times(compensation, victims).value));
         verdicts.post(
             row,

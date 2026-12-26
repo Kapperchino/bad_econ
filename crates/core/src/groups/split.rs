@@ -1,6 +1,6 @@
-use crate::Ticks;
+use crate::{Ticks, system::Group};
 use bad_econ_compute::storage::words::{
-    bounded_product_ratio, equal, maximum, minus, plus, ticks, zero,
+    bounded_product_ratio, equal, maximum, minus, narrowed, native, plus, ticks, zero,
 };
 use cubecl::prelude::*;
 
@@ -31,6 +31,23 @@ impl Split {
             part = minus(given, self.given);
             self.given = given;
         }
+        part
+    }
+
+    fn reached(&self, counted: Ticks) -> Ticks {
+        bounded_product_ratio(counted, self.amount, self.whole)
+    }
+
+    pub fn next_across(&mut self, weight: Ticks, group: &Group) -> Ticks {
+        let before = plus(self.counted, narrowed(group.before64(native(weight)))).value;
+        let mut part = zero();
+        if !equal(weight, zero()) {
+            part = minus(
+                self.reached(plus(before, weight).value),
+                self.reached(before),
+            );
+        }
+        self.counted = plus(self.counted, narrowed(group.sum64(native(weight)))).value;
         part
     }
 }

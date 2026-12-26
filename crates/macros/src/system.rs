@@ -561,11 +561,8 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                         #(<#owned as ::bad_econ_compute::system::SystemParam>::tallies()),*
                     ]
                     .concat(),
-                    configs: [
-                        vec![#(::bad_econ_compute::system::ConfigId::of::<#configs>()),*],
-                        #(<#owned as ::bad_econ_compute::system::SystemParam>::configs()),*
-                    ]
-                    .concat(),
+                    configs: [#(<#owned as ::bad_econ_compute::system::SystemParam>::configs()),*]
+                        .concat(),
                     resources: [#(<#owned as ::bad_econ_compute::system::SystemParam>::resources()),*]
                         .concat(),
                     tracing: ::bad_econ_compute::system::Tracing::Listed,

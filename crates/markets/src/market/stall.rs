@@ -7,7 +7,7 @@ use crate::{configuration::Configuration, *};
 use bad_econ_compute::Device;
 use bad_econ_core::world::World as CoreWorld;
 use bad_econ_core::{parameters, play::Play, table::TableName, world::TableStore};
-use bad_econ_world::world::World;
+use bad_econ_world::{crowds::Standing, world::World};
 
 pub struct Seller;
 
@@ -52,6 +52,12 @@ pub(super) fn whole(amount: Ticks) -> u32 {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Company {
+    Alone,
+    Crowds,
+}
+
 pub struct Booth<'a> {
     pub world: &'a World,
     stage: CoreWorld,
@@ -72,6 +78,13 @@ impl<'a> Booth<'a> {
             stage: world.beside(purses.tables().into_iter().chain([sellers])),
             stall,
             parameters,
+        }
+    }
+
+    pub fn company(&self) -> Company {
+        match self.stage.tables.get(Standing::NAME) {
+            Some(_) => Company::Crowds,
+            None => Company::Alone,
         }
     }
 

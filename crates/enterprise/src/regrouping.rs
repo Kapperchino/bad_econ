@@ -20,6 +20,7 @@ use bad_econ_world::{
     configuration::EconomyConfig,
     host::Control,
     kinds::{Kind, KindExpand},
+    purses::{Leavers, Wallets},
     stock::each_good,
     subsystem::Hosted,
     tables::{Actor, ActorRow, ActorView, Actors, Ages, FemaleAges, LedgerCell, Profiles},
@@ -104,6 +105,10 @@ impl Grouping for People {
         let group = people.actors.at(Ref::<Actor>::new(row));
         match comptime!(attribute) {
             Kinship::Status => u32::cast_from(!equal(group.land_plots(), zero())),
+            Kinship::Ability => u32::cast_from(
+                2 * group.eligible_workers().extract(LOW_WORD)
+                    >= group.living_members().extract(LOW_WORD),
+            ),
             Kinship::Region => group.property_region().extract(LOW_WORD),
             Kinship::District => {
                 let home = people.profiles.at(Ref::beside(group.id())).location();
@@ -337,6 +342,7 @@ fn transfers_people(group: ActorRow) -> bool {
 pub(crate) fn move_people(
     group: ActorRow,
     actors: Actors,
+    wallets: Wallets,
     draw: Draw<Seats>,
     mut control: Control,
 ) {
@@ -350,6 +356,18 @@ pub(crate) fn move_people(
     let movers = Movers::of(&giver.view());
     let union_members = movers.union_members(&giver.view(), draw.word(0));
     let mut faults = KernelFaults::none();
+    let mut left = wallets.open(&giver.view());
+    let taken = left.share_leaving(
+        movers.people,
+        Code::<Leavers>::select(
+            parts_with(&giver.view(), Parting::Unhoused),
+            Code::<Leavers>::of(Leavers::Poorest),
+            Code::<Leavers>::of(Leavers::Anybody),
+        ),
+        movers.share(giver.cash(), &mut faults),
+    );
+    let mut joined = wallets.open(&host.view());
+    joined.welcome(&taken);
     receive_people(&mut host, &giver.view(), &movers, &mut faults);
     host.add_union_members(ticks(
         select(
@@ -361,6 +379,10 @@ pub(crate) fn move_people(
     ));
     giver.set_union_members(minus(giver.union_members(), ticks(union_members, 0)));
     release_people(&mut giver, &movers, &mut faults);
+    host.set_cash(joined.cash());
+    giver.set_cash(left.cash());
+    wallets.close(&joined);
+    wallets.close(&left);
     faults.record(&mut control.words);
 }
 
@@ -447,7 +469,7 @@ fn receive_people(
         let total = plus(own, share).accumulate(faults);
         host.set_column::<Ticks>(comptime!(cell.column), key, total);
     }
-    for good in 0..comptime!(Good::COUNT as u32) {
+    for good in 1..comptime!(Good::COUNT as u32 + 1) {
         let at = each_good(good);
         let share = movers.share(giver.inventory(at), faults);
         let total = plus(host.inventory(at), share).accumulate(faults);
@@ -483,7 +505,7 @@ fn release_people(giver: &mut ActorRow, movers: &Movers, faults: &mut KernelFaul
         let share = movers.share_of(field, held, faults);
         giver.set_column::<Ticks>(comptime!(cell.column), key, minus(held, share));
     }
-    for good in 0..comptime!(Good::COUNT as u32) {
+    for good in 1..comptime!(Good::COUNT as u32 + 1) {
         let at = each_good(good);
         let held = giver.inventory(at);
         let share = movers.share(held, faults);

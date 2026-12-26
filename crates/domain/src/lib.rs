@@ -71,7 +71,8 @@ pub mod food;
 mod groups;
 pub mod handicrafts;
 pub use groups::{
-    AVERAGED_FIELDS, COMMON_FIELDS, Detail, GroupTarget, Home, Kinship, Parting, SHARED_FIELDS,
+    AVERAGED_FIELDS, COMMON_FIELDS, Detail, GroupTarget, Home, Kinship, PURSE_WORDS, Parting,
+    SHARED_FIELDS,
 };
 mod households;
 pub mod industry;

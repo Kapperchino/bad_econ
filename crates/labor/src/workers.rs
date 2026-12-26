@@ -1,6 +1,6 @@
 use crate::{
-    employers::{Compensation, Hangings, Verdict, Verdicts},
-    rules::{Chance, LaborRules, MILLION},
+    employers::{Calls, Compensation, Hangings, Hunts, Verdict, Verdicts, Watch},
+    rules::{Chance, LaborRules, MILLION, below},
 };
 use bad_econ_agents::{
     households::{food::HouseholdRation, team},
@@ -10,12 +10,11 @@ use bad_econ_core::{
     groups, system,
     tally::{Post, Sums, Tally},
 };
-use bad_econ_domain::labor::{Dispute, EmployerTactic, UnionStanding};
+use bad_econ_domain::labor::{EmployerTactic, UnionStanding};
 use bad_econ_domain::{Parting, codes::word_codes};
 use bad_econ_world::{
     business::shift_minutes,
     host::Control,
-    labor::Workplace,
     tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
     *,
 };
@@ -32,6 +31,7 @@ struct Hand {
     employer: ActorView,
     worker: u32,
     firm: u32,
+    heads: u32,
     crew: u32,
     members: u32,
     staff: u32,
@@ -65,6 +65,14 @@ fn members_in(household: &ActorView, crew: u32) -> u32 {
 }
 
 #[cube]
+fn heads(config: &EconomyConfig, household: &ActorView) -> u32 {
+    match comptime!(config.household_members) {
+        HouseholdMembers::Multiple => max(household.living_members().extract(LOW_WORD), 1),
+        HouseholdMembers::Single => u32::new(1),
+    }
+}
+
+#[cube]
 impl Hand {
     fn at(
         config: &EconomyConfig,
@@ -86,6 +94,7 @@ impl Hand {
         Hand {
             worker: household.id().row(),
             firm,
+            heads: heads(config, &household),
             crew,
             members: members_in(&household, crew),
             staff: min(crew, max(business.capacity(), 1)),
@@ -109,8 +118,8 @@ impl Hand {
         self.on_staff(self.members)
     }
 
-    fn members_part(&self, amount: u64) -> u64 {
-        quotient(amount, u64::cast_from(self.crew)) * u64::cast_from(self.members)
+    fn share_of(&self, amount: u64, workers: u32) -> u64 {
+        quotient(amount, u64::cast_from(self.heads)) * u64::cast_from(workers)
     }
 
     fn key(&self, config: &EconomyConfig) -> u32 {
@@ -123,11 +132,11 @@ impl Hand {
     }
 
     fn members_bread(&self) -> u64 {
-        self.members_part(self.daily_bread())
+        self.share_of(self.daily_bread(), self.members)
     }
 
     fn members_cash(&self) -> u64 {
-        self.members_part(native(self.household.cash()))
+        self.share_of(native(self.household.cash()), self.members)
     }
 
     fn fund_share(&self) -> u64 {
@@ -154,7 +163,8 @@ impl Hand {
 
     fn grievance(&self) -> u32 {
         let scale = u64::cast_from(POLICY_SCALE);
-        let cost = quotient(self.daily_bread() * u64::cast_from(LIVING_COST), scale);
+        let bread = self.share_of(self.daily_bread(), self.crew);
+        let cost = quotient(bread * u64::cast_from(LIVING_COST), scale);
         let income = quotient(native(self.household.income_forecast()), scale);
         let hardship = u32::cast_from(quotient((cost - min(cost, income)) * scale, max(cost, 1)));
         let care = (self.employer.equipment_condition().extract(LOW_WORD)
@@ -167,10 +177,11 @@ impl Hand {
     }
 
     fn canvassed(&self, config: &EconomyConfig, rules: &LaborRules, grievance: u32) -> Canvass {
-        let density = density(
+        let even = density(
             self.employer.union_members().extract(LOW_WORD),
             self.employer.workforce().extract(LOW_WORD),
         );
+        let density = even - min(self.employer.union_clustering().extract(LOW_WORD), even);
         let intimidation = self.employer.intimidation().extract(LOW_WORD);
         let on_the_job = self.hired && self.standing.is(UnionStanding::Working);
         let joining = rules.turnout(
@@ -214,41 +225,68 @@ impl Hand {
 
 #[derive(CubeType)]
 struct Front {
-    place: Workplace,
+    tactic: Code<EmployerTactic>,
+    struck: u32,
+    pickets: u32,
+    out: u32,
+    beaten: u32,
     at_work: u32,
     called: u32,
     watched: u32,
-    prey: u32,
+    hunted_strikers: u32,
+    hunted_workers: u32,
 }
 
 #[cube]
 impl Front {
-    fn at(employer: &ActorView, pickets: u32) -> Self {
-        let place = Workplace::of(employer);
-        let members = employer.union_members().extract(LOW_WORD);
-        let organized = employer.organized_members().extract(LOW_WORD);
-        let out = select(place.struck(), min(pickets, organized), 0);
-        let at_work = members - out;
+    fn at(
+        employer: &ActorView,
+        pickets: u32,
+        calls: &Sums<Calls>,
+        hunts: &Sums<Hunts>,
+        watch: &Sums<Watch>,
+        key: u32,
+    ) -> Self {
+        let struck = calls.first(key);
+        let out = min(pickets, struck);
         Front {
-            at_work,
-            called: select(place.struck(), organized - out, 0),
-            watched: match place.tactic.bits() {
-                EmployerTactic::TOLERATE_WORD => 0u32,
-                EmployerTactic::BUST_WORD => at_work,
-                _ => members - organized,
-            },
-            prey: select(place.struck(), organized, members),
-            place,
+            tactic: employer.code::<EmployerTactic>(),
+            struck,
+            pickets,
+            out,
+            beaten: calls.second(key),
+            at_work: employer.union_members().extract(LOW_WORD) - out,
+            called: struck - out,
+            watched: watch.first(key),
+            hunted_strikers: hunts.first(key),
+            hunted_workers: hunts.second(key),
         }
     }
 }
 
 #[cube]
 impl Hand {
+    fn recalled(&self, config: &EconomyConfig, rules: &LaborRules, front: &Front) -> bool {
+        self.standing.is(UnionStanding::Striking)
+            && below(
+                rules.draw(config, self.worker, Chance::Recall),
+                front.pickets,
+            ) < front.pickets - front.out
+    }
+
+    fn beaten(&self, config: &EconomyConfig, rules: &LaborRules, front: &Front) -> bool {
+        self.recalled(config, rules, front)
+            && front.tactic.is_not(EmployerTactic::Tolerate)
+            && below(
+                rules.draw(config, self.worker, Chance::Reprisal),
+                front.pickets - front.out,
+            ) < front.beaten
+    }
+
     fn walkers(&self, config: &EconomyConfig, rules: &LaborRules, front: &Front) -> u32 {
         select(
             self.standing.is(UnionStanding::Striking),
-            self.members,
+            select(self.recalled(config, rules, front), 0, self.members),
             groups::turnout(
                 rules.draw(config, self.worker, Chance::Walkout),
                 select(self.organized(), self.members, 0),
@@ -366,15 +404,12 @@ word_codes! {
 #[cube]
 impl Hand {
     fn fate(&self, config: &EconomyConfig, rules: &LaborRules, front: &Front) -> Code<Fate> {
-        let place = &front.place;
         let organized = self.organized();
         let walkers = self.walkers(config, rules, front);
-        let struck = organized && place.struck() && walkers > 0;
+        let struck = organized && walkers > 0;
         let fed = self.members_cash() + self.strike_pay() >= self.members_bread();
-        let back = organized && self.standing.is(UnionStanding::Striking) && !place.struck();
-        let beaten = back
-            && place.dispute.is(Dispute::Defeat)
-            && place.tactic.is_not(EmployerTactic::Tolerate);
+        let back = organized && self.recalled(config, rules, front);
+        let beaten = organized && self.beaten(config, rules, front);
         let informed_on = self.informed_on(config, rules, front) == self.crew;
         let resolved = Code::<Fate>::select(
             (beaten && !rules.protects(config, self.worker)) || informed_on,
@@ -411,20 +446,30 @@ impl Hand {
         select(spared && wanting, dues, 0u64)
     }
 
-    fn victims(&self, config: &EconomyConfig, rules: &LaborRules, front: &Front) -> u32 {
-        let exposed = select(
-            front.place.struck(),
-            self.walkers(config, rules, front),
-            self.members,
-        );
-        let hunted = front.place.tactic.is(EmployerTactic::Murder);
-        groups::turnout(
-            rules.draw(config, self.worker, Chance::Killing),
-            select(hunted, self.on_staff(exposed), 0),
-            front.place.organized,
-            max(front.prey, front.place.organized),
-        )
+    fn victims(&self, config: &EconomyConfig, rules: &LaborRules, front: &Front) -> Victims {
+        let draw = rules.draw(config, self.worker, Chance::Killing);
+        let strikers = self.on_staff(self.walkers(config, rules, front));
+        Victims {
+            strikers: groups::turnout(
+                draw,
+                strikers,
+                front.hunted_strikers,
+                max(front.struck, front.hunted_strikers),
+            ),
+            workers: groups::turnout(
+                draw,
+                self.organized_staff() - strikers,
+                front.hunted_workers,
+                max(front.at_work, front.hunted_workers),
+            ),
+        }
     }
+}
+
+#[derive(CubeType)]
+struct Victims {
+    strikers: u32,
+    workers: u32,
 }
 
 #[cube]
@@ -457,6 +502,9 @@ pub(crate) fn take_sides(
     actors: Actors,
     rules: LaborRules,
     pickets: Sums<Pickets>,
+    calls: Sums<Calls>,
+    hunts: Sums<Hunts>,
+    watch: Sums<Watch>,
     mut toll: Post<Toll>,
     mut dues: Post<Dues>,
     mut strike_pay: Post<StrikePay>,
@@ -464,7 +512,14 @@ pub(crate) fn take_sides(
     if profiles.at(Ref::beside(worker.id())).kind().is_household() {
         let hand = Hand::at(&config, &profiles, &actors, worker.view());
         let key = hand.key(&config);
-        let front = Front::at(&hand.employer, pickets.first(key));
+        let front = Front::at(
+            &hand.employer,
+            pickets.first(key),
+            &calls,
+            &hunts,
+            &watch,
+            key,
+        );
         let cash = native(worker.cash());
         let informed = hand.informed_on(&config, &rules, &front);
         let mut paid = 0u64;
@@ -502,9 +557,9 @@ pub(crate) fn take_sides(
         worker.set_cash(narrowed(cash + received - paid));
         let remaining = Hand::at(&config, &profiles, &actors, worker.view());
         let victims = remaining.victims(&config, &rules, &front);
-        worker.set_marked_workers(ticks(victims, 0));
+        worker.set_marked_workers(ticks(victims.strikers + victims.workers, 0));
         if hand.organized() {
-            toll.post(key, victims, 0u32);
+            toll.post(key, victims.strikers, victims.workers);
             dues.post_amount(key, narrowed(paid));
             strike_pay.post_amount(key, narrowed(received));
         }

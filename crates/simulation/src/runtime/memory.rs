@@ -7,7 +7,7 @@ use bad_econ_economy::configuration::Configuration;
 use bad_econ_economy::ledger::ledger_ticks;
 use bad_econ_economy::towns::TownIndex;
 use bad_econ_routing::railway;
-use bad_econ_world::tables::Broker;
+use bad_econ_world::tables::{Broker, Chapter, Purse};
 
 pub(crate) const STATE_COPIES: u64 = 2;
 pub(crate) const TICK_BYTES: u64 = 8;
@@ -112,8 +112,14 @@ impl<'a> MemoryEstimate<'a> {
             _ => firms.next_multiple_of(256) as u64 * commerce::PORTFOLIO_WORDS as u64,
         };
         let shard_words = TownIndex::words(config.map_size);
+        let chapters = match config.labor {
+            None => 0,
+            Some(_) => Chapter::schema().capacity(firms * config.chapters() as usize),
+        };
+        let purses = Purse::schema().capacity(self.scenario.purses(self.scenario.actors()));
         (self.market_words() as u64 + shard_words as u64) * WORD_BYTES
             + portfolio_ticks * TICK_BYTES
+            + (chapters + purses) as u64 * WORD_BYTES * STATE_COPIES
     }
 }
 

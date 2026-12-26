@@ -7,12 +7,13 @@ use bad_econ_compute::{
 use bad_econ_core::lookup::Lookup;
 use bad_econ_core::table::{At, Reading, Ref};
 use bad_econ_domain::{
-    Economy,
+    Economy, HousingState,
     demography::{ADOLESCENCE_DAYS, DAYS_PER_YEAR, PROBABILITY_SCALE, WORKFORCE_DITHER},
 };
 use bad_econ_world::{
     configuration::EconomyConfig,
     policy::POLICY_SCALE,
+    purses::Fortune,
     tables::{Actor, ActorRow, ActorView, Actors, Ages, Deaths, FemaleAges, Profiles},
 };
 use cubecl::prelude::*;
@@ -114,11 +115,37 @@ impl CohortWorkforce {
 }
 
 #[cube]
+fn secure_members(
+    config: &EconomyConfig,
+    actors: &Actors,
+    household: &ActorView,
+    fortune: &Fortune,
+    food: u32,
+) -> u32 {
+    let living = household.living_members().extract(LOW_WORD);
+    let infant = config.household_need;
+    let support = family_support(config, actors, household, food + infant);
+    #[comptime]
+    match &fortune.spread {
+        ComptimeOption::Some(_) => match comptime!(config.economy) {
+            Economy::Agrarian => living,
+            Economy::Industrial => {
+                let upkeep = Upkeep::of(config, actors, household, food + infant * living);
+                let settled = household.code::<HousingState>().is(HousingState::Housed);
+                select(settled, fortune.saving(upkeep.savings_needed()), 0u32)
+            }
+        },
+        ComptimeOption::None => select(support.is(FamilySupport::Secure), living, 0u32),
+    }
+}
+
+#[cube]
 pub(super) fn advance(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
     actors: &Actors,
     household: &mut ActorRow,
+    fortune: &Fortune,
     policy: &PolicyTables,
     samples: &Lookup<Fates>,
     control: &mut [u32],
@@ -173,14 +200,12 @@ pub(super) fn advance(
         let cartage = household.cartage_minutes().extract(LOW_WORD) / max(adults, 1);
         let domestic = native(policy.cartage_risk(cartage, fatigue))
             + native(policy.household_risk(home, fatigue));
-        let supported = family_support(
-            config,
-            actors,
-            &household.view(),
-            food + config.household_need,
-        )
-        .is(FamilySupport::Secure)
-            && (comptime!(config.economy == Economy::Agrarian) || max(hunger, cold) == 0);
+        let healthy = comptime!(config.economy == Economy::Agrarian) || max(hunger, cold) == 0;
+        let secure = select(
+            healthy,
+            secure_members(config, actors, &household.view(), fortune, food),
+            0u32,
+        );
         let mut survivors = 0u32;
         let mut births = 0u32;
         let mut incoming = 0u32;
@@ -274,11 +299,8 @@ pub(super) fn advance(
                     native(rate(policy.parameters.births)) * u64::cast_from(fertile_days),
                     u64::cast_from(middle - minimum),
                 );
-                births = select(
-                    supported,
-                    events(retained_female - waiting, fertility, seed, 11),
-                    0,
-                );
+                let able = share(retained_female - waiting, secure, living, seed, 29);
+                births = events(able, fertility, seed, 11);
                 household.set_recovering_mothers(ticks(waiting + births, 0));
             }
             let occupants = remaining - aging + incoming;

@@ -17,6 +17,7 @@ use bad_econ_world::{
     business::{self, ShiftBudget, Workday},
     columns::INPUT_SLOTS,
     host::Control,
+    purses::{Fortune, Means, Wallets},
     sidelines::sells_on_the_side,
     stock::{consume_final, each_good, return_input, use_input},
     tables::{
@@ -589,6 +590,7 @@ pub fn close_production(
     mut actor: ActorRow,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
+    means: Means,
     mut control: Control,
     clock: Clock,
 ) {
@@ -596,7 +598,10 @@ pub fn close_production(
     let control = &mut control.words;
     let kind = profiles.at(Ref::beside(actor.id())).kind();
     match kind.bits() {
-        ActorKind::HOUSEHOLD_WORD => close_household(&config, &mut actor, day, control),
+        ActorKind::HOUSEHOLD_WORD => {
+            let fortune = means.look(&actor.view());
+            close_household(&config, &mut actor, &fortune, day, control)
+        }
         self::CONSTRUCTION_KIND => close_construction(&mut actor, control),
         _ => {
             let date = farming::CropCalendar::new(&config).on(day);
@@ -615,6 +620,7 @@ pub fn close_production(
 fn close_household(
     config: &EconomyConfig,
     household: &mut ActorRow,
+    fortune: &Fortune,
     day: u32,
     control: &mut [u32],
 ) {
@@ -631,7 +637,7 @@ fn close_household(
     }
     eat(config, household);
     if comptime!(config.economy == Economy::Industrial) {
-        wear_durables(config, household, day);
+        wear_durables(config, household, fortune, day);
     }
     let previous = household.fatigue().extract(LOW_WORD);
     let work = paid.minutes;
@@ -668,18 +674,21 @@ fn eat(config: &EconomyConfig, household: &mut ActorRow) {
 }
 
 #[cube]
-fn wear_durables(config: &EconomyConfig, household: &mut ActorRow, day: u32) {
+fn wear_durables(config: &EconomyConfig, household: &mut ActorRow, fortune: &Fortune, day: u32) {
     let turn = day + household.id().row();
     let members = households::consumers(config, &household.view());
     let inhabited = household.living_members().extract(LOW_WORD) > 0;
     for good in 1..Good::COUNT as u32 + 1 {
         let interval = config.market.at(Ref::new(good - 1)).value();
-        if interval > 1
-            && (turn.is_multiple_of(max(interval, 1)) || consumption::scaled_luxury(config, good))
-            && inhabited
-        {
+        let scaled = consumption::scaled_luxury(config, good);
+        if interval > 1 && inhabited {
             let stock = household.inventory(each_good(good));
-            let used = consumption::durable_use(config, members, stock, good, turn);
+            let due = select(
+                scaled,
+                members,
+                fortune.taking_turns(members, turn, interval),
+            );
+            let used = consumption::durable_use(config, due, stock, good, turn);
             consume_final(household, good, stock, used);
         }
     }
@@ -723,6 +732,7 @@ pub fn collect_household_rent(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
+    wallets: Wallets,
     mut control: Control,
 ) {
     let landlord = rent::landlord_of(&actors, &household.view());
@@ -731,6 +741,7 @@ pub fn collect_household_rent(
         &profiles,
         &mut household,
         &landlord,
+        &wallets,
         &mut control.words,
     );
 }

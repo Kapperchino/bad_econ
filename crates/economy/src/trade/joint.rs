@@ -262,7 +262,8 @@ impl Party {
             Buyers::Shoppers => BuyerRows::homes(crowds),
             Buyers::Firms => firms.clone(),
         };
-        let stalls = self.stalls(config, &buyers, &opening, &tiers);
+        let purse = PurseRule::of(self.side, markets.world);
+        let stalls = self.stalls(config, &buyers, &opening, &tiers, purse);
         let needs = tiers
             .iter()
             .zip(&opening)
@@ -300,6 +301,7 @@ impl Party {
         buyers: &BuyerRows,
         opening: &[EconomyParameters],
         tiers: &[u32],
+        purse: PurseRule,
     ) -> Vec<Stall> {
         let goods = |tier: u32| {
             opening
@@ -314,7 +316,7 @@ impl Party {
             .enumerate()
             .map(|(errand, (&market, &tier))| Stall {
                 side: self.side,
-                purse: PurseRule::Shared,
+                purse,
                 errand: errand as u32,
                 tier,
                 urgent: tiers.partition_point(|&other| other < tier) as u32,

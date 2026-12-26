@@ -1,6 +1,6 @@
+mod chapters;
 mod employers;
 mod rules;
-mod strongholds;
 mod workers;
 
 use bad_econ_core::schedule::{Schedule, Series};
@@ -13,8 +13,12 @@ use workers::*;
 pub fn schedule<C: Hosted>(schedule: &mut Schedule<C>, policy: LaborRelations) {
     schedule
         .tune(move |context: &mut C| {
-            let day = context.economy().moment.day;
-            Ok(LaborRules::new(&policy, day))
+            let world = context.economy();
+            Ok(LaborRules::new(
+                &policy,
+                world.moment.day,
+                world.config().chapters,
+            ))
         })
         .stage(
             "labor_relations",

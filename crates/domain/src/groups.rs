@@ -133,6 +133,8 @@ impl StateCode for Parting {
     const FIELD: Field = Field::PartingReason;
 }
 
+pub const PURSE_WORDS: usize = 13;
+
 pub const SHARED_FIELDS: [Field; 15] = [
     Field::Cash,
     Field::LandPlots,
@@ -182,6 +184,7 @@ pub const COMMON_FIELDS: [Field; 18] = [
 attributes! {
     pub enum Kinship {
         Status: Strict,
+        Ability: Strict,
         Region: Strict,
         District: Strict,
         Employer: Strict,

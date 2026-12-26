@@ -11,6 +11,7 @@ use bad_econ_world::{
     tables::{ActorRow, ActorView},
 };
 
+const QUOTE_STEPS: u32 = 20;
 const SEED_RETURN: u32 = WheatHusbandry::GROSS_PARTS;
 
 #[cube]
@@ -115,6 +116,17 @@ pub struct HomeFarm {
 }
 
 #[cube]
+fn quote_step(config: &EconomyConfig, quote: u32) -> u32 {
+    max(
+        ceildiv(
+            quote * config.price_response,
+            comptime!(QUOTE_STEPS) * POLICY_SCALE,
+        ),
+        1,
+    )
+}
+
+#[cube]
 impl HomeFarm {
     pub fn on(config: &EconomyConfig, day: u32) -> Self {
         HomeFarm {
@@ -144,6 +156,43 @@ impl HomeFarm {
         CheckedTicks::ceiling_ratio(positive(cost, available), 1, quote).record(control)
     }
 
+    fn grain_to_fund_orders(
+        &self,
+        config: &EconomyConfig,
+        household: &ActorView,
+        control: &mut [u32],
+    ) -> Ticks {
+        let meals = times32(
+            household.nutrition_need().extract(LOW_WORD),
+            food::HouseholdRation::shopping_days(config) + 1,
+        );
+        let meals = times(meals, 2).record(control);
+        self.grain_to_fund_meals(config, household, meals, control)
+    }
+
+    fn distress_quote(
+        &self,
+        config: &EconomyConfig,
+        household: &ActorView,
+        quote: u32,
+        floor: u32,
+        control: &mut [u32],
+    ) -> u32 {
+        let offered = positive(
+            household.inventory(each_good(good_word(Good::Grain))),
+            household.grain_reserve(),
+        );
+        let stranded = equal(household.grain_sales(), zero())
+            && !equal(offered, zero())
+            && !equal(
+                self.grain_to_fund_orders(config, household, control),
+                zero(),
+            );
+        let cut = quote_step(config, quote);
+        let lowest = min(quote, max(floor, 1));
+        select(stranded, max(quote, cut + lowest) - cut, quote)
+    }
+
     pub fn open_grain_quote(&self, config: &EconomyConfig, household: &mut ActorRow) {
         let quote = household.grain_quote().extract(LOW_WORD);
         if quote == 0 {
@@ -163,12 +212,7 @@ impl HomeFarm {
             let daily_lot =
                 CheckedTicks::ceiling_ratio(positive(stock, seed), 1, self.date.days_to_harvest())
                     .record(control);
-            let meals = times32(
-                household.nutrition_need().extract(LOW_WORD),
-                food::HouseholdRation::shopping_days(config) + 1,
-            );
-            let meals = times(meals, 2).record(control);
-            let food_budget = self.grain_to_fund_meals(config, &household.view(), meals, control);
+            let food_budget = self.grain_to_fund_orders(config, &household.view(), control);
             maximum(seed, positive(stock, maximum(daily_lot, food_budget)))
         } else {
             seed
@@ -215,7 +259,7 @@ impl HomeFarm {
                     control,
                 ),
             );
-            let step = max(ceildiv(quote * config.price_response, 20 * POLICY_SCALE), 1);
+            let step = quote_step(config, quote);
             let offered = positive(household.inventory(grain), household.grain_reserve());
             let floor = min(quote, review.markdown_floor(config));
             let cheaper = max(quote, step + floor) - step;
@@ -226,6 +270,12 @@ impl HomeFarm {
                 cheaper,
                 select(lt(surplus, expected) && sold, dearer, quote),
             );
+            household.set_grain_quote(ticks(next, 0));
+        }
+        if comptime!(config.food.income == FoodIncome::PurchasingPower) && !scheduled && quote > 0 {
+            let quote = household.grain_quote().extract(LOW_WORD);
+            let floor = review.markdown_floor(config);
+            let next = self.distress_quote(config, &household.view(), quote, floor, control);
             household.set_grain_quote(ticks(next, 0));
         }
     }

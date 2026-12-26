@@ -32,6 +32,20 @@ impl LaneMode {
     }
 }
 
+const PIECE_BITS: u32 = u32::BITS - SIMDGROUP_WIDTH.ilog2();
+const PIECES: u32 = u64::BITS.div_ceil(PIECE_BITS);
+
+#[cube]
+fn piece_of(amount: u64, #[comptime] piece: u32) -> u32 {
+    let mask = comptime!((1u64 << PIECE_BITS) - 1);
+    u32::cast_from((amount >> comptime!((piece * PIECE_BITS) as u64)) & mask)
+}
+
+#[cube]
+fn restored(sum: u32, #[comptime] piece: u32) -> u64 {
+    u64::cast_from(sum) << comptime!((piece * PIECE_BITS) as u64)
+}
+
 #[derive(CubeType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Winner {
@@ -116,7 +130,17 @@ impl Group {
     pub fn prefix(&self, value: u32) -> u32 {
         match comptime!(self.mode) {
             LaneMode::Single => value,
-            LaneMode::Plane => plane_inclusive_sum(value),
+            LaneMode::Plane => {
+                let lane = self.lane();
+                let mut through = value;
+                #[unroll]
+                for step in 0..comptime!(SIMDGROUP_WIDTH.ilog2()) {
+                    let apart = comptime!(1u32 << step).runtime();
+                    let before = plane_shuffle(through, lane - min(apart, lane));
+                    through += select(lane >= apart, before, 0u32);
+                }
+                through
+            }
             LaneMode::Shared => prefix_sum::<u32>(value, &self.members).inclusive,
         }
     }
@@ -163,18 +187,36 @@ impl Group {
     pub fn sum64(&self, amount: u64) -> u64 {
         match comptime!(self.mode) {
             LaneMode::Single => amount,
-            LaneMode::Plane | LaneMode::Shared => {
-                reduce::<u64>(amount, comptime!(Reduction::Sum), &self.members)
+            LaneMode::Plane => {
+                let mut total = 0u64;
+                #[unroll]
+                for piece in 0..comptime!(PIECES) {
+                    total += restored(plane_sum(piece_of(amount, piece)), piece);
+                }
+                total
             }
+            LaneMode::Shared => reduce::<u64>(amount, comptime!(Reduction::Sum), &self.members),
         }
     }
 
     pub fn before64(&self, amount: u64) -> u64 {
         match comptime!(self.mode) {
             LaneMode::Single => u64::new(0),
-            LaneMode::Plane | LaneMode::Shared => {
-                prefix_sum::<u64>(amount, &self.members).inclusive - amount
+            LaneMode::Plane => {
+                let lane = self.lane();
+                let mut through = amount;
+                #[unroll]
+                for step in 0..comptime!(SIMDGROUP_WIDTH.ilog2()) {
+                    let apart = comptime!(1u32 << step).runtime();
+                    let from = lane - min(apart, lane);
+                    let low = plane_shuffle(u32::cast_from(through), from);
+                    let high = plane_shuffle(u32::cast_from(through >> 32u64), from);
+                    let before = u64::cast_from(low) | (u64::cast_from(high) << 32u64);
+                    through += select(lane >= apart, before, 0u64);
+                }
+                through - amount
             }
+            LaneMode::Shared => prefix_sum::<u64>(amount, &self.members).inclusive - amount,
         }
     }
 

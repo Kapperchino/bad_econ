@@ -44,6 +44,10 @@ pub struct Config<C: LaunchArg> {
 }
 
 impl<C: LaunchArg> SystemParam for Config<C> {
+    fn configs() -> Vec<ConfigId> {
+        vec![ConfigId::of::<C>()]
+    }
+
     fn stand_ins() -> StandIns {
         StandIns::supplied(ConfigId::of::<C>())
     }

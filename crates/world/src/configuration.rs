@@ -274,6 +274,7 @@ pub struct CommonTerms {
     rental_businesses: u32,
     small_business_expansion: u32,
     industrial_expansion: u32,
+    chapters: u32,
 }
 
 #[derive(CubeType, CubeLaunch)]
@@ -569,6 +570,10 @@ impl Configuration {
         }
     }
 
+    pub fn chapter_rows(&self) -> usize {
+        (self.actors - self.first_firm) as usize * self.chapters as usize
+    }
+
     pub fn price_table_words() -> usize {
         PricePoint::schema().capacity(PRICE_TABLE.len())
     }
@@ -785,6 +790,7 @@ impl Configuration {
             heating_per_person: Weather::on_day(state.day).heating_units_per_person,
             small_business_expansion: config.expansion.small_business_per_mille.get(),
             industrial_expansion: config.expansion.industrial_per_mille.get(),
+            chapters: config.chapters(),
             rental_businesses: rentals.landlords().len() as u32,
             actors: state.actors.len() as u32,
             ring: scenario.ring() as u32,

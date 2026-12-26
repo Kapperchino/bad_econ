@@ -182,6 +182,8 @@ impl Scenario {
             ownership: Vec::new(),
             companies: Vec::new(),
             commercial_history: Vec::new(),
+            chapters: Vec::new(),
+            purses: Vec::new(),
             news: Vec::new(),
             shop_discovery: self.basis.config.behavior.shop_discovery,
             ground: Vec::new(),
@@ -323,6 +325,12 @@ impl Scenario {
     }
     pub fn population_rows(&self) -> usize {
         self.basis.population_rows(self.cohorts())
+    }
+    pub fn purses(&self, actors: usize) -> usize {
+        match self.population_rows() < self.config().population_size() as usize {
+            true => actors,
+            false => 0,
+        }
     }
     pub fn firm_rows(&self) -> usize {
         self.basis.firms.groups().len()

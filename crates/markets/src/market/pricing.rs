@@ -558,6 +558,14 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
         quote
     }
 
+    fn next(&self, samples: &QuoteSamples, start: u32, #[comptime] quotes: QuoteSource) -> u32 {
+        let mut next = start;
+        if self.group.width() == 1 {
+            next = samples.next(self.shops.quotes, start, comptime!(quotes));
+        }
+        next
+    }
+
     pub(crate) fn quote(
         &self,
         buyer: &Trader,
@@ -585,7 +593,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                 let begin = shops.firms.first(cell);
                 let length = shops.firms.past(cell) - begin;
                 let samples = QuoteSamples::new(length, self.day + buyer.row());
-                let mut sample = samples.next(shops.quotes, self.group.lane(), comptime!(quotes));
+                let mut sample = self.next(&samples, self.group.lane(), comptime!(quotes));
                 while sample < samples.count() {
                     let place = begin + samples.member(sample);
                     let seller = shops.keeper(place);
@@ -638,8 +646,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                             }
                         }
                     }
-                    sample =
-                        samples.next(shops.quotes, sample + self.group.width(), comptime!(quotes));
+                    sample = self.next(&samples, sample + self.group.width(), comptime!(quotes));
                 }
                 visited += comptime!(HOUSEHOLD_SEARCH_SAMPLES);
                 column += 1;

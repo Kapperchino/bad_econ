@@ -10,7 +10,6 @@ use bad_econ_core::table::At;
 use bad_econ_core::table::Reading;
 use bad_econ_domain::enterprise::{BusinessScale, EnterpriseModel};
 use bad_econ_domain::industry::{Plant, ProductionMethod};
-use bad_econ_domain::labor::Dispute;
 
 #[derive(Clone, Copy)]
 enum PlantPart {
@@ -704,9 +703,5 @@ pub fn record_input_cost(
 
 #[cube]
 pub fn agreed_wage(firm: &ActorView) -> u32 {
-    select(
-        Workplace::of(firm).dispute.is(Dispute::Agreement),
-        number(firm.agreed_wage()),
-        0,
-    )
+    select(Workplace::of(firm).agrees(), number(firm.agreed_wage()), 0)
 }

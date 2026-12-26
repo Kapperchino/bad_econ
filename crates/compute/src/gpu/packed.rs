@@ -214,8 +214,9 @@ impl Bale {
 fn pack_blocks(input: Config<PackInput>, members: Members) {
     let mut input = input.value;
     let block = members.item;
-    let bale = Bale::of(&input.source, block);
-    let words = bale.words();
+    let present = block < input.blocks;
+    let bale = Bale::of(&input.source, select(present, block, 0u32));
+    let words = select(present, bale.words(), 0u32);
     let claimed = prefix_sum::<u32>(words, &members);
     let mut start = Shared::<[u32]>::new_slice(1usize);
     if members.unit == 0 {
@@ -223,7 +224,7 @@ fn pack_blocks(input: Config<PackInput>, members: Members) {
     }
     sync_cube();
     let start = start[0] + claimed.inclusive - words;
-    if block < input.blocks {
+    if present {
         input.places.set(block, select(words > 0, start + 1, 0u32));
         if words > 0 {
             bale.store(&input.source, block, &mut input.packed, start);

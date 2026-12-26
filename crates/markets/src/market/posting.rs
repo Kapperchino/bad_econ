@@ -8,7 +8,7 @@ use super::{
         Basket, Baskets, Budget, BudgetView, Budgets, Errand, ErrandView, Errands, Keepsake,
         Shopper, ShopperRow, Shoppers, cell_of,
     },
-    stall::{Booth, Seller, Stall},
+    stall::{Booth, Company, Seller, Stall, whole},
 };
 use crate::*;
 use bad_econ_core::{
@@ -27,6 +27,7 @@ use bad_econ_world::{
     business::{merchant, record_input_cost},
     columns::TradeCells,
     host::Control,
+    purses::{Wallets, settle_wallets},
     stock::each_good,
     tables::{Actor, ActorRow, Actors, Contacts, Dealer, Dealers, FirmRow, Firms, actor as ledger},
 };
@@ -106,9 +107,20 @@ impl Till<'_, '_, '_> {
             .map(|till| till.day)
             .collect::<Vec<_>>();
         Play::together(carried.iter().copied()).run(tally_purchases);
-        carried.iter().take(1).for_each(|day| {
-            day.run(take_home);
-        });
+        tills
+            .iter()
+            .filter(|till| till.booth.handover() != Handover::Shipped)
+            .take(1)
+            .for_each(|till| {
+                match till.booth.company() {
+                    Company::Alone => till.day.run(take_home),
+                    Company::Crowds => till.day.run(divide_hauls),
+                };
+                match till.booth.stall.side {
+                    Buyers::Shoppers => settle_wallets(till.booth.world, till.day),
+                    Buyers::Firms => {}
+                }
+            });
         tills
             .iter()
             .for_each(|till| till.booth.settle(till.day, memory));
@@ -257,6 +269,7 @@ struct Homes {
     sourcings: Sourcings,
     baskets: Baskets,
     crew: Crew,
+    wallets: Wallets,
 }
 
 #[cube]
@@ -283,26 +296,43 @@ impl Homes {
         )
     }
 
-    fn unpack(&self, row: u32, errand: &ErrandView, haul: &BudgetView) {
+    fn unpack(&self, row: u32, errand: &ErrandView, haul: &BudgetView, group: &Group) {
         let sought = At::<Errand>::new(errand.id().row());
         let price = max(quotient(native(haul.paid()), native(haul.bought())), 1u64);
-        let mut payable = zero();
-        for seat in self.crew.first(row)..self.crew.past(row) {
-            payable = plus(payable, self.payable(seat, sought, price)).value;
+        let past = self.crew.past(row);
+        let mut payable = 0u64;
+        for seat in group.split(self.crew.first(row), past) {
+            payable += native(self.payable(seat, sought, price));
         }
+        let payable = narrowed(group.sum64(payable));
         let covered = minimum(haul.bought(), payable);
         let mut own = Split::new(covered, payable);
         let mut lent = Split::new(minus(haul.bought(), covered), minus(haul.wanted(), payable));
         let mut bills = Split::new(haul.paid(), haul.bought());
-        for seat in self.crew.first(row)..self.crew.past(row) {
-            let payable = self.payable(seat, sought, price);
-            let unpaid = minus(self.wanted(seat, sought), payable);
-            let taken = plus(own.next(payable), lent.next(unpaid)).value;
+        for first in range_stepped(self.crew.first(row), past, group.width()) {
+            let seat = first + group.lane();
+            let seated = seat < past;
+            let mut payable = zero();
+            let mut unpaid = zero();
+            if seated {
+                payable = self.payable(seat, sought, price);
+                unpaid = minus(self.wanted(seat, sought), payable);
+            }
+            let taken = plus(
+                own.next_across(payable, group),
+                lent.next_across(unpaid, group),
+            )
+            .value;
+            let bill = bills.next_across(taken, group);
             if !equal(taken, zero()) {
                 let mut basket = self.baskets.claim(self.basket(seat));
-                let bill = min(native(bills.next(taken)), native(payable) * price);
+                let bill = min(native(bill), native(payable) * price);
                 basket.set_bill(plus(basket.bill(), narrowed(bill)).value);
                 self.stow(seat, errand, haul, taken);
+                let member = self.member(seat).view();
+                let least = consumption::means_required(&member, errand.good(), price);
+                self.wallets
+                    .sell_to_some(&member, whole(taken), price, least);
             }
         }
     }
@@ -336,26 +366,62 @@ impl Homes {
         );
     }
 
-    fn pay(&self, row: u32, owed: u64, control: &mut [u32]) {
+    fn pay(&self, row: u32, owed: u64, group: &Group, control: &mut [u32]) {
+        let past = self.crew.past(row);
         let mut covered = 0u64;
         let mut spare = 0u64;
-        for seat in self.crew.first(row)..self.crew.past(row) {
+        for seat in group.split(self.crew.first(row), past) {
             let cash = native(self.member(seat).cash());
             let own = min(native(self.baskets.claim(self.basket(seat)).bill()), cash);
             covered += own;
             spare += cash - own;
         }
-        let missing = owed - covered;
+        let missing = owed - group.sum64(covered);
+        let spare = group.sum64(spare);
         if missing > spare {
             KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
         }
         let mut chipped = Split::new(narrowed(min(missing, spare)), narrowed(spare));
-        for seat in self.crew.first(row)..self.crew.past(row) {
-            let mut member = self.member(seat);
-            let cash = member.cash();
-            let own = minimum(self.baskets.claim(self.basket(seat)).bill(), cash);
-            let left = minus(cash, own);
-            member.set_cash(minus(left, chipped.next(left)));
+        for first in range_stepped(self.crew.first(row), past, group.width()) {
+            let seat = first + group.lane();
+            let seated = seat < past;
+            let mut left = zero();
+            if seated {
+                let cash = self.member(seat).cash();
+                left = minus(
+                    cash,
+                    minimum(self.baskets.claim(self.basket(seat)).bill(), cash),
+                );
+            }
+            let chip = chipped.next_across(left, group);
+            if seated {
+                self.member(seat).set_cash(minus(left, chip));
+            }
+        }
+    }
+
+    fn receive(
+        &self,
+        shopper: &ShopperRow,
+        errands: &Errands,
+        budgets: &Budgets,
+        group: &Group,
+        control: &mut [u32],
+    ) {
+        let row = shopper.id().row();
+        let mut owed = 0u64;
+        for errand in 0..errands.count() {
+            let cell = shopper.cell(At::<Errand>::new(errand));
+            if cell.is_some() {
+                let haul = budgets.at(cell.target());
+                if !equal(haul.bought(), zero()) {
+                    self.unpack(row, &errands.at(Ref::<Errand>::new(errand)), &haul, group);
+                    owed += native(haul.paid());
+                }
+            }
+        }
+        if owed > 0u64 {
+            self.pay(row, owed, group, control);
         }
     }
 }
@@ -368,21 +434,25 @@ fn take_home(
     budgets: Budgets,
     mut control: Control,
 ) {
-    let row = shopper.id().row();
-    let mut owed = 0u64;
-    for errand in 0..errands.count() {
-        let cell = shopper.cell(At::<Errand>::new(errand));
-        if cell.is_some() {
-            let haul = budgets.at(cell.target());
-            if !equal(haul.bought(), zero()) {
-                homes.unpack(row, &errands.at(Ref::<Errand>::new(errand)), &haul);
-                owed += native(haul.paid());
-            }
-        }
-    }
-    if owed > 0u64 {
-        homes.pay(row, owed, &mut control.words);
-    }
+    homes.receive(
+        &shopper,
+        &errands,
+        &budgets,
+        &Group::alone(),
+        &mut control.words,
+    );
+}
+
+#[system(over = Shopper, lanes = Search)]
+fn divide_hauls(
+    shopper: ShopperRow,
+    homes: Homes,
+    errands: Errands,
+    budgets: Budgets,
+    group: Group,
+    mut control: Control,
+) {
+    homes.receive(&shopper, &errands, &budgets, &group, &mut control.words);
 }
 
 #[system(over = Seller)]

@@ -28,6 +28,19 @@ fn resize_values(state: &mut State, scenario: &Scenario, actors: usize) {
                 (actors - before) * bad_econ_domain::commerce::PORTFOLIO_WORDS,
             ));
         }
+        if !state.chapters.is_empty() {
+            let chapters = scenario.config().chapters() as usize;
+            state.chapters.extend(std::iter::repeat_n(
+                0,
+                (actors - before) * chapters * bad_econ_domain::labor::CHAPTER_WORDS,
+            ));
+        }
+        if !state.purses.is_empty() {
+            state.purses.extend(std::iter::repeat_n(
+                0,
+                (actors - before) * bad_econ_domain::PURSE_WORDS,
+            ));
+        }
     }
 }
 

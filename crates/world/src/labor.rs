@@ -10,27 +10,42 @@ pub enum LaborOrganization {
 
 #[derive(CubeType, Clone, Copy)]
 pub struct Workplace {
-    pub dispute: Code<Dispute>,
     pub tactic: Code<EmployerTactic>,
-    pub organized: u32,
+    pub struck: u32,
+    pub agreed: u32,
+    pub beaten: u32,
 }
 
 #[cube]
 impl Workplace {
     pub fn of(firm: &ActorView) -> Self {
         Workplace {
-            dispute: firm.code::<Dispute>(),
             tactic: firm.code::<EmployerTactic>(),
-            organized: firm.organized_firms().extract(LOW_WORD),
+            struck: firm.struck_firms().extract(LOW_WORD),
+            agreed: firm.agreed_firms().extract(LOW_WORD),
+            beaten: firm.beaten_firms().extract(LOW_WORD),
         }
     }
 
     pub fn struck(&self) -> bool {
-        self.dispute.is(Dispute::Strike)
+        self.struck > 0
     }
 
     pub fn picketed(&self, firms: u32) -> bool {
-        self.struck() && 2 * self.organized >= firms
+        self.struck() && 2 * self.struck >= firms
+    }
+
+    pub fn agrees(&self) -> bool {
+        self.agreed > 0
+    }
+
+    pub fn disputing(&self, dispute: u32, firms: u32) -> u32 {
+        match dispute {
+            Dispute::STRIKE_WORD => self.struck,
+            Dispute::AGREEMENT_WORD => self.agreed,
+            Dispute::DEFEAT_WORD => self.beaten,
+            _ => firms - min(self.struck + self.agreed + self.beaten, firms),
+        }
     }
 
     pub fn idled(&self, firms: u32) -> bool {

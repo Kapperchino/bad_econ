@@ -289,6 +289,33 @@ pub struct Contact {
     weight: Ticks,
 }
 
+pub struct Rank;
+
+impl Rank {
+    pub const ALL: u32 = 3;
+}
+
+impl Key for Rank {
+    const COUNT: KeyCount = KeyCount::Fixed(Self::ALL);
+}
+
+#[table]
+pub struct Purse {
+    broke: u32,
+    members: Indexed<Rank, u32>,
+    amount: Indexed<Rank, Ticks>,
+    height: Indexed<Rank, u32>,
+}
+
+#[table]
+pub struct Chapter {
+    members: u32,
+    dispute: u32,
+    days: u32,
+    wage: u32,
+    hunted: u32,
+}
+
 #[table(
     narrow,
     part(Deliveries, standing = Firm),
@@ -683,9 +710,15 @@ pub struct Actor {
     workforce: Ticks,
     union_members: Ticks,
     #[part(Business)]
-    organized_firms: Ticks,
+    struck_firms: Ticks,
     #[part(Business)]
-    organized_members: Ticks,
+    struck_members: Ticks,
+    #[part(Business)]
+    agreed_firms: Ticks,
+    #[part(Business)]
+    beaten_firms: Ticks,
+    #[part(Business)]
+    union_clustering: Ticks,
     #[policy(Conserved<Cash>)]
     #[part(Business)]
     strike_fund: Ticks,

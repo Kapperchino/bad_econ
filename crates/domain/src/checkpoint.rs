@@ -1,11 +1,11 @@
-use super::{ObservationSnapshot, Scenario, ScenarioConfig, State, commerce};
+use super::{ObservationSnapshot, PURSE_WORDS, Scenario, ScenarioConfig, State, commerce, labor};
 use crate::arithmetic::{PROFILE, hex, table_hash};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, BufWriter, Write};
 
-const CHECKPOINT_VERSION: u32 = 59;
+const CHECKPOINT_VERSION: u32 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
@@ -61,6 +61,8 @@ enumerated! {
         StateLength,
         ActorCount,
         CommercialHistory,
+        Chapters,
+        Purses,
         Checksum,
     }
 }
@@ -123,6 +125,16 @@ impl Checkpoint {
                 self.state.commercial_history.is_empty()
                     || (!self.scenario.commercial_networks.is_disabled()
                         && self.state.commercial_history.len() == portfolios)
+            }
+            RestoreInvariant::Chapters => {
+                let words = firms * self.scenario.chapters() as usize * labor::CHAPTER_WORDS;
+                self.state.chapters.is_empty()
+                    || (self.scenario.labor.is_some() && self.state.chapters.len() == words)
+            }
+            RestoreInvariant::Purses => {
+                self.state.purses.is_empty()
+                    || self.state.purses.len()
+                        == scenario.purses(self.state.actors.len()) * PURSE_WORDS
             }
             RestoreInvariant::Checksum => self.checksum == checksum,
         }

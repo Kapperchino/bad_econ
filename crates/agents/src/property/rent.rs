@@ -3,6 +3,7 @@ use crate::*;
 use bad_econ_domain::{FIRM_RENT_GRACE_DAYS, HousingState, Parting, food::FoodIncome};
 use bad_econ_world::{
     business::premises_rent,
+    purses::{Fortune, Wallets},
     service::unfunded_freight,
     tables::{Actor, ActorRow, ActorView, Actors},
 };
@@ -152,7 +153,13 @@ struct Lodging {
 
 #[cube]
 impl Lodging {
-    fn afforded(config: &EconomyConfig, tenant: &ActorView, quote: u32, budget: Ticks) -> Lodging {
+    fn afforded(
+        config: &EconomyConfig,
+        tenant: &ActorView,
+        fortune: &Fortune,
+        quote: u32,
+        budget: Ticks,
+    ) -> Lodging {
         let people = households::consumers(config, tenant);
         let housed = min(rented_units(config, tenant), people);
         let settled = tenant.code::<HousingState>().is(HousingState::Housed);
@@ -164,7 +171,7 @@ impl Lodging {
         let affordable = select(
             each == 0,
             u64::cast_from(housed),
-            quotient(native(budget), max(each, 1u64)),
+            fortune.able_to_pay(each, budget),
         );
         let lodged = select(
             assigned(config, tenant),
@@ -199,6 +206,7 @@ pub fn settle_household_rent(
     profiles: &Profiles<Reading>,
     household: &mut ActorRow,
     landlord: &ActorView,
+    wallets: &Wallets,
     control: &mut [u32],
 ) {
     if profiles
@@ -213,8 +221,12 @@ pub fn settle_household_rent(
             rent_budget(config, &tenant, quote, control),
             zero(),
         );
-        let lodging = Lodging::afforded(config, &tenant, quote, budget);
+        let mut fortune = wallets.open(&tenant);
+        let lodging = Lodging::afforded(config, &tenant, &fortune, quote, budget);
+        let before = household.cash();
         pay_rent(household, times32(quote, lodging.billed), budget, control);
+        fortune.pay(minus(before, household.cash()));
+        wallets.close(&fortune);
         if comptime!(config.household_members == HouseholdMembers::Multiple) {
             let leaving = lodging.turned_out(households::team(config, &household.view()));
             if leaving > 0 && equal(household.parting_workers(), zero()) {
@@ -252,11 +264,19 @@ mod tests {
         config: EconomyConfig,
         profiles: Profiles<Reading>,
         actors: Actors,
+        wallets: Wallets,
         mut control: Control,
     ) {
         let landlord = landlord_of(&actors, &row.view());
         settle_firm_rent(&config, &profiles, &mut row, &mut control.words);
-        settle_household_rent(&config, &profiles, &mut row, &landlord, &mut control.words);
+        settle_household_rent(
+            &config,
+            &profiles,
+            &mut row,
+            &landlord,
+            &wallets,
+            &mut control.words,
+        );
     }
 
     fn collect_rent(workgroup: u32, scenario: &Scenario, initial: &State) -> Result<State> {

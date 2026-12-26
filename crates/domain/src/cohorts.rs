@@ -246,6 +246,7 @@ impl<'s> CohortPlan<'s> {
             .filter(|_| run.people == 1);
         Ok(Traits::of(|attribute| match attribute {
             Kinship::Status => status as u64,
+            Kinship::Ability => Ability::of(&ages) as u64,
             Kinship::Region => region as u64,
             Kinship::District => home.district(),
             Kinship::Employer => employment
@@ -295,6 +296,21 @@ impl<'s> CohortPlan<'s> {
 enum Status {
     Worker,
     Farmer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ability {
+    Dependent,
+    Worker,
+}
+
+impl Ability {
+    fn of([infants, children, young, older, seniors]: &[u32; 5]) -> Self {
+        match young + older >= infants + children + seniors {
+            true => Self::Worker,
+            false => Self::Dependent,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

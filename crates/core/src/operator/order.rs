@@ -78,7 +78,13 @@ impl KeySource {
             OrderKey::Spot { x, y, side } => {
                 self.stored(row, self.rows.word(row, x) * side + self.rows.word(row, y))
             }
-            OrderKey::Area { home } => self.stored(row, self.areas.get(self.rows.word(row, home))),
+            OrderKey::Area { home } => {
+                let mut area = 0u32;
+                if row < self.count.get() {
+                    area = self.areas.get(self.rows.word(row, home));
+                }
+                self.stored(row, area)
+            }
             OrderKey::Lot { home, shift } => {
                 self.stored(row, self.rows.word(row, home) >> comptime!(shift))
             }

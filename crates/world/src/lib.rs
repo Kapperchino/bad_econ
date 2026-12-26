@@ -1,5 +1,6 @@
 pub mod bargaining;
 pub mod business;
+pub mod chapters;
 pub mod clock;
 pub mod columns;
 pub mod commerce;
@@ -18,6 +19,7 @@ pub mod parameters;
 pub mod policy;
 pub mod prelude;
 pub mod profiles;
+pub mod purses;
 pub mod regions;
 pub mod registry;
 pub mod service;

@@ -409,8 +409,11 @@ pub enum Field {
     EmployerTactic,
     Workforce,
     UnionMembers,
-    OrganizedFirms,
-    OrganizedMembers,
+    StruckFirms,
+    StruckMembers,
+    AgreedFirms,
+    BeatenFirms,
+    UnionClustering,
     StrikeFund,
     Intimidation,
     Notoriety,
@@ -503,6 +506,10 @@ pub struct State {
     pub companies: Vec<company::Company>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commercial_history: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub purses: Vec<u32>,
     #[serde(default, skip_serializing_if = "super::ShopDiscovery::is_complete")]
     pub shop_discovery: super::ShopDiscovery,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -702,15 +709,20 @@ impl State {
                 hash.update(place.rows.to_le_bytes());
             });
         }
-        [&self.commercial_history, &self.news]
-            .into_iter()
-            .filter(|words| !words.is_empty())
-            .for_each(|words| {
-                hash.update((words.len() as u64).to_le_bytes());
-                words
-                    .iter()
-                    .for_each(|word| hash.update(word.to_le_bytes()));
-            });
+        [
+            &self.commercial_history,
+            &self.news,
+            &self.chapters,
+            &self.purses,
+        ]
+        .into_iter()
+        .filter(|words| !words.is_empty())
+        .for_each(|words| {
+            hash.update((words.len() as u64).to_le_bytes());
+            words
+                .iter()
+                .for_each(|word| hash.update(word.to_le_bytes()));
+        });
         match &self.research {
             None => hash.update([0]),
             Some(research) => {
