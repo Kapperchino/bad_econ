@@ -199,6 +199,10 @@ pub fn settle_wallets(world: &CoreWorld, day: &Play<'_>) {
 #[cube]
 impl Means {
     pub fn look(&self, household: &ActorView) -> Fortune {
+        self.glance(household, self.draw.word(2))
+    }
+
+    pub fn glance(&self, household: &ActorView, lot: u32) -> Fortune {
         let row = household.id().row();
         let spread = #[comptime]
         match &self.purses {
@@ -212,7 +216,7 @@ impl Means {
             household: row,
             people: household.living_members().extract(LOW_WORD),
             cash: native(household.cash()),
-            lot: self.draw.word(2) ^ mix(row),
+            lot: lot ^ mix(row),
         }
     }
 }
@@ -310,6 +314,14 @@ impl Fortune {
                 u64::cast_from(spread.reaching(each + reserved, self.lot))
             }
             ComptimeOption::None => quotient(native(budget), max(each, 1u64)),
+        }
+    }
+
+    pub fn people_with(&self, least: u64) -> u32 {
+        #[comptime]
+        match &self.spread {
+            ComptimeOption::Some(spread) => spread.reaching(least, self.lot),
+            ComptimeOption::None => self.people,
         }
     }
 
@@ -503,5 +515,123 @@ pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
                 })
                 .collect())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        configuration::Configured,
+        world::{Opening, World},
+    };
+    use bad_econ_compute::{
+        storage::words::{equal, minus, ticks, zero},
+        testing::device,
+    };
+    use bad_econ_core::parameters;
+    use bad_econ_domain::{Detail, Economy, Experiment, Field, GroupTarget};
+
+    #[parameters]
+    struct Payment {
+        amount: u32,
+    }
+
+    #[system(over = Actor)]
+    fn help_groups(
+        mut group: ActorRow,
+        profiles: Profiles<Reading>,
+        wallets: Wallets,
+        payment: Payment,
+    ) {
+        let inhabited = !equal(group.living_members(), zero());
+        if inhabited && profiles.at(Ref::beside(group.id())).kind().is_household() {
+            let help = ticks(payment.amount, 0);
+            let mut fortune = wallets.open(&group.view());
+            fortune.receive_help(help, group.food_price());
+            wallets.close(&fortune);
+            group.add_cash(help);
+        }
+    }
+
+    #[system(over = Actor)]
+    fn charge_groups(
+        mut group: ActorRow,
+        profiles: Profiles<Reading>,
+        wallets: Wallets,
+        payment: Payment,
+    ) {
+        if profiles.at(Ref::beside(group.id())).kind().is_household() {
+            let cash = group.cash();
+            let bill = minimum(cash, ticks(payment.amount, 0));
+            let mut fortune = wallets.open(&group.view());
+            fortune.pay(bill);
+            wallets.close(&fortune);
+            group.set_cash(minus(cash, bill));
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Holding {
+        people: u64,
+        cash: u64,
+    }
+
+    impl Holding {
+        fn of(words: &[u32]) -> Self {
+            let layers = || words[1..].chunks_exact(Portrait::LAYER_WORDS);
+            Self {
+                people: u64::from(words[0])
+                    + layers().map(|layer| u64::from(layer[0])).sum::<u64>(),
+                cash: layers()
+                    .map(|layer| u64::from(layer[1]) | u64::from(layer[2]) << 32)
+                    .sum(),
+            }
+        }
+    }
+
+    #[test]
+    fn wallets_keep_everybody_and_all_their_cash_however_often_they_pay_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let scenario = Scenario::for_people(
+            2_000,
+            Detail::from(GroupTarget::at_least_one(50)),
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
+        let state = scenario.initial()?;
+        let groups = scenario.population_rows();
+        let living = (0..groups)
+            .map(|row| state.get(Field::LivingMembers, row))
+            .collect::<Vec<_>>();
+        let opening = Opening {
+            config: Configured::new(&device, &scenario, &state),
+            capacity: state.actors.len(),
+            balances: Vec::new(),
+            scenario,
+            state,
+        };
+        let world = World::new(&device, opening)?;
+        settle_wallets(&world, &world.play());
+        for amount in [0, 1, 700, 5_000] {
+            for visit in 0..2 {
+                world.play().tune(Payment { amount }).run(help_groups);
+                world.play().tune(Payment { amount }).run(charge_groups);
+                let ledger = world.ledger(Version::Live)?;
+                let held = history(&world, Version::Live)?
+                    .chunks_exact(PURSE_WORDS)
+                    .take(groups)
+                    .map(Holding::of)
+                    .collect::<Vec<_>>();
+                let owned = living
+                    .iter()
+                    .zip(ledger.read(0..groups).iter())
+                    .map(|(&people, &cash)| Holding { people, cash })
+                    .collect::<Vec<_>>();
+                assert_eq!(held, owned, "{amount} on visit {visit}");
+            }
+        }
+        Ok(())
     }
 }

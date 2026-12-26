@@ -101,13 +101,15 @@ impl Tip {
                 good,
                 price: purchase.luxury_price(good, comptime!(quotes), group, control),
             },
-            MarketFlag::Consumer(ConsumerMarket::Other) => match comptime!(purse) {
-                PurseRule::SetAside => Tip {
-                    good,
-                    price: purchase.quoted_price(good, comptime!(quotes), group, control),
-                },
-                PurseRule::Shared | PurseRule::Earmarked => Tip::none(),
-            },
+            MarketFlag::Household | MarketFlag::Consumer(ConsumerMarket::Other) => {
+                match comptime!(purse) {
+                    PurseRule::SetAside => Tip {
+                        good,
+                        price: purchase.quoted_price(good, comptime!(quotes), group, control),
+                    },
+                    PurseRule::Shared | PurseRule::Earmarked => Tip::none(),
+                }
+            }
             _ => Tip::none(),
         }
     }

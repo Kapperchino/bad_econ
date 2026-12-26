@@ -63,6 +63,7 @@ pub mod demography;
 pub mod diagnostics;
 mod employment;
 mod firms;
+mod savings;
 pub use employment::HiringTerm;
 pub mod commerce;
 pub mod enterprise;

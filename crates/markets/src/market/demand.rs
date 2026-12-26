@@ -188,7 +188,10 @@ impl PurchaseRequest {
                 consumption::HouseholdPurchase::new(market, sources.shops, parameters, buyer)
                     .prepare(&mut order, good, tip, allowance, control);
             }
-            MarketFlag::Household => order.prepare_bread(config, parameters, household, control),
+            MarketFlag::Household => {
+                order.prepare_bread(config, parameters, household, control);
+                order.price = select(tip.price > 0, tip.price, order.price);
+            }
             MarketFlag::Input(InputMarket::Construction) => {
                 order.search = true;
                 order.wanted = property::construction_due(household);

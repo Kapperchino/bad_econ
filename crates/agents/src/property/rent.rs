@@ -252,7 +252,9 @@ mod tests {
     use anyhow::{Context, Result};
     use bad_econ_compute::testing::device;
     use bad_econ_core::{system, world::Version};
-    use bad_econ_domain::{Detail, Economy, Experiment, GroupTarget, RentPolicy, Scenario, State};
+    use bad_econ_domain::{
+        Detail, Economy, Experiment, GroupTarget, PURSE_WORDS, RentPolicy, Scenario, State,
+    };
     use bad_econ_world::{
         host::Control,
         world::{Opening, World},
@@ -657,9 +659,13 @@ mod tests {
 
     #[test]
     fn a_group_keeps_homes_for_as_many_as_it_can_pay_for_on_gpu() -> Result<()> {
+        struct Holders {
+            people: u32,
+            each: u32,
+        }
         struct Tenants {
             housing: HousingState,
-            cash: u64,
+            holders: [Holders; 2],
             arrears: u64,
             housed: u64,
             owed: u64,
@@ -669,10 +675,11 @@ mod tests {
         const RENT: u64 = 100;
         const PEOPLE: u64 = 10;
         const WORKERS: u64 = 5;
+        let holding = |(people, each)| Holders { people, each };
         let groups = [
             Tenants {
                 housing: HousingState::Housed,
-                cash: 1000,
+                holders: [(4, 100), (6, 100)].map(holding),
                 arrears: 0,
                 housed: 10,
                 owed: 0,
@@ -681,7 +688,7 @@ mod tests {
             },
             Tenants {
                 housing: HousingState::Housed,
-                cash: 640,
+                holders: [(4, 10), (6, 100)].map(holding),
                 arrears: 0,
                 housed: 6,
                 owed: 360,
@@ -690,7 +697,7 @@ mod tests {
             },
             Tenants {
                 housing: HousingState::Homeless,
-                cash: 640,
+                holders: [(5, 8), (5, 120)].map(holding),
                 arrears: 200,
                 housed: 5,
                 owed: 60,
@@ -699,7 +706,7 @@ mod tests {
             },
             Tenants {
                 housing: HousingState::Housed,
-                cash: 99,
+                holders: [(9, 10), (1, 9)].map(holding),
                 arrears: 0,
                 housed: 0,
                 owed: 901,
@@ -720,6 +727,25 @@ mod tests {
             .context("a town has a landlord")?;
         initial.set(Field::Price, landlord, RENT);
         for (row, group) in groups.iter().enumerate() {
+            let layers = group.holders.iter().flat_map(|holders| {
+                let root = f64::from(holders.each).sqrt() * 65_536.0;
+                [
+                    holders.people,
+                    holders.people * holders.each,
+                    0,
+                    root as u32,
+                ]
+            });
+            let wallet = std::iter::once(0).chain(layers).chain(std::iter::repeat(0));
+            initial.purses[row * PURSE_WORDS..][..PURSE_WORDS]
+                .iter_mut()
+                .zip(wallet)
+                .for_each(|(word, value)| *word = value);
+            let cash = group
+                .holders
+                .iter()
+                .map(|holders| u64::from(holders.people * holders.each))
+                .sum();
             for (field, value) in [
                 (Field::LandPlots, 0),
                 (Field::LivingMembers, PEOPLE),
@@ -728,7 +754,7 @@ mod tests {
                 (Field::Landlord, landlord as u64 + 1),
                 (Field::HousingAvailable, PEOPLE),
                 (Field::HousingStatus, group.housing as u64),
-                (Field::Cash, group.cash),
+                (Field::Cash, cash),
                 (Field::RentArrears, group.arrears),
             ] {
                 initial.set(field, row, value);

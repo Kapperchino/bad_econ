@@ -3,9 +3,10 @@ use super::{
     demography::DAYS_PER_YEAR,
     employment::InitialSettlement,
     enterprise::{EstateStatus, HouseholdProduction},
-    groups::{Home, Kinship, Wealth},
+    groups::{Home, Kinship, PURSE_WORDS, Wealth},
     labor::UnionStanding,
     property::RegionIndex,
+    savings::{Layer, Savings},
     scenario::{ScenarioBasis, SourceIndex},
 };
 use crate::arithmetic::accumulate;
@@ -72,6 +73,7 @@ fn odd_woman(source: u32, band: usize) -> u32 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CohortLayout {
     pub rows: Vec<Cohort>,
+    savings: Vec<Savings>,
     assignments: Vec<u32>,
     grants: BTreeMap<u32, usize>,
     population: u32,
@@ -231,13 +233,31 @@ impl<'s> CohortPlan<'s> {
         }
     }
 
+    fn cash(&self, source: SourceIndex) -> Result<u64> {
+        match &self.basis.config.population {
+            Some(population) => Ok(population.households[source.0].cash),
+            None => self
+                .basis
+                .initial_employment
+                .cash(&self.basis.config, source),
+        }
+    }
+
+    fn savings(&self, members: &[Member<Kinship>]) -> Result<Savings> {
+        let people = members
+            .iter()
+            .map(|member| {
+                let cash = self.cash(SourceIndex(member.order as usize))?;
+                Ok(Layer::alike(member.count, cash))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Savings::of(people))
+    }
+
     fn traits(&self, run: Run, home: Home, status: Status) -> Result<Traits<Kinship>> {
         let source = SourceIndex(run.first as usize);
         let employment = &self.basis.initial_employment;
-        let wealth = Wealth(match &self.basis.config.population {
-            Some(population) => population.households[source.0].cash,
-            None => employment.cash(&self.basis.config, source)?,
-        });
+        let wealth = Wealth(self.cash(source)?);
         let ages = self.ages(run.people, run.first);
         let RegionIndex(region) = self.basis.config.region(home.position)?;
         let person = ages
@@ -412,7 +432,15 @@ impl CohortLayout {
                 },
             ),
         };
+        let savings = match groups.len() < population as usize {
+            true => groups
+                .iter()
+                .map(|group| plan.savings(group.members))
+                .collect::<Result<_>>()?,
+            false => Vec::new(),
+        };
         Ok(Self {
+            savings,
             assignments,
             grants,
             population,
@@ -509,6 +537,13 @@ impl CohortLayout {
                 },
             );
         }
+        state.purses = self
+            .savings
+            .iter()
+            .flat_map(Savings::words)
+            .chain(std::iter::repeat(0))
+            .take(scenario.purses(state.actors.len()) * PURSE_WORDS)
+            .collect();
         state.initial_population = u64::from(self.population);
         Ok(())
     }

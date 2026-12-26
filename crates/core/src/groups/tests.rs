@@ -977,6 +977,100 @@ fn a_spread_lives_through_a_month_as_its_members_would_on_gpu() -> Result<()> {
     })
 }
 
+#[system(over = Purse)]
+fn shop_every_day(id: RowId, mut purse: PurseRow) {
+    let mut spread = known_purses(&purse, comptime!(MANY_POOR));
+    let mut lot = mix(id.row);
+    for _ in 0..comptime!(DAYS) {
+        let bill = spread.spendable(comptime!(LOAF).runtime(), lot);
+        spread.spend(bill, comptime!(LOAF).runtime(), mix(lot + 1));
+        lot = mix(lot + 2);
+    }
+    purse.set_reached(spread.reaching(purse.least(), lot));
+    purse.set_left(spread.amount());
+    purse.set_members(spread.members());
+}
+
+#[test]
+fn people_too_poor_for_a_loaf_keep_their_change_on_gpu() -> Result<()> {
+    const PEOPLE: usize = 100;
+    const RENT: u64 = 10;
+    let streets = (0..CROWDS)
+        .map(|number| Street {
+            cash: (0..PEOPLE)
+                .map(|person| {
+                    let draw = dealt((number * PEOPLE + person) as u64);
+                    match person % 4 {
+                        0 => 3_000 + draw % 3_000,
+                        _ => draw % LOAF,
+                    }
+                })
+                .collect(),
+            wage: 0,
+        })
+        .collect::<Vec<_>>();
+    let table = run_cases::<Purse, _>(
+        &device(64)?,
+        streets.clone(),
+        |purse, row, street: Street| {
+            purse.set_crowd(row, PEOPLE as u32);
+            purse.set_least(row, RENT);
+            (0..PEOPLE).for_each(|person| purse.set_cash(row, person, street.cash[person]));
+        },
+        shop_every_day,
+    )?;
+    let change = |cash: &u64| cash % LOAF;
+    let everybody = || streets.iter().flat_map(|street| &street.cash);
+    let able = everybody().filter(|cash| change(cash) >= RENT).count();
+    let kept = everybody().map(change).sum::<u64>();
+    let reached = (0..CROWDS)
+        .map(|row| table.reached(row) as usize)
+        .sum::<usize>();
+    let left = (0..CROWDS).map(|row| table.left(row)).sum::<u64>();
+    (0..CROWDS).for_each(|row| assert_eq!(table.members(row) as usize, PEOPLE));
+    println!("{reached} for {able}, {left} for {kept}");
+    assert!(reached.abs_diff(able) * 20 <= able, "{reached} for {able}");
+    assert!(left.abs_diff(kept) * 10 <= kept, "{left} for {kept}");
+    Ok(())
+}
+
+#[system(over = Purse)]
+fn share_a_haul(id: RowId, mut purse: PurseRow) {
+    let mut spread = known_purses(&purse, comptime!(MANY_POOR));
+    spread.spend(purse.least(), comptime!(LOAF).runtime(), mix(id.row));
+    purse.set_reached(spread.reaching(1u64, mix(id.row)));
+    purse.set_left(spread.amount());
+    purse.set_members(spread.members());
+}
+
+#[test]
+fn a_haul_too_small_for_everybody_is_shared_in_whole_loaves_on_gpu() -> Result<()> {
+    const PEOPLE: u64 = 10;
+    const EACH: u64 = 2;
+    let hauls = (0..=PEOPLE * EACH).collect::<Vec<_>>();
+    let table = run_cases::<Purse, _>(
+        &device(64)?,
+        hauls.clone(),
+        |purse, row, loaves: u64| {
+            purse.set_crowd(row, PEOPLE as u32);
+            purse.set_least(row, loaves * LOAF);
+            (0..PEOPLE as usize).for_each(|person| purse.set_cash(row, person, EACH * LOAF));
+        },
+        share_a_haul,
+    )?;
+    hauls.iter().enumerate().for_each(|(row, loaves)| {
+        let unspent = PEOPLE * EACH - loaves;
+        assert_eq!(table.left(row), unspent * LOAF, "{loaves} loaves");
+        assert_eq!(u64::from(table.members(row)), PEOPLE, "{loaves} loaves");
+        assert_eq!(
+            u64::from(table.reached(row)),
+            unspent.min(PEOPLE),
+            "{loaves} loaves"
+        );
+    });
+    Ok(())
+}
+
 #[test]
 fn a_group_turns_out_as_its_people_would_one_by_one_on_gpu() -> Result<()> {
     [(1, 300), (5, 300), (16, 300), (100, 5), (1_000, 1)]

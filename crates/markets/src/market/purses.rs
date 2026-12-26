@@ -518,7 +518,10 @@ fn price_source(booth: &Booth<'_>) -> QuoteSource {
     let words = config.actors as usize / BuyerRows::firms(config).count.max(1);
     let quoted = match (booth.parameters.market, booth.stall.purse) {
         (MarketFlag::Consumer(ConsumerMarket::Fuel | ConsumerMarket::Luxury), _)
-        | (MarketFlag::Consumer(ConsumerMarket::Other), PurseRule::SetAside) => words,
+        | (
+            MarketFlag::Household | MarketFlag::Consumer(ConsumerMarket::Other),
+            PurseRule::SetAside,
+        ) => words,
         _ => 0,
     };
     match (config.trading.side, quoted) {
