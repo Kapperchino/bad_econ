@@ -635,7 +635,7 @@ fn close_household(
     if config.heating_per_person > 0 {
         consumption::HeatingDemand::of(config, &household.view()).serve(config, household, control);
     }
-    eat(config, household);
+    eat(config, household, fortune);
     if comptime!(config.economy == Economy::Industrial) {
         wear_durables(config, household, fortune, day);
     }
@@ -660,13 +660,12 @@ fn close_household(
 }
 
 #[cube]
-fn eat(config: &EconomyConfig, household: &mut ActorRow) {
+fn eat(config: &EconomyConfig, household: &mut ActorRow, fortune: &Fortune) {
     let bread_at = each_good(good_word(Good::Bread));
     let bread = household.inventory(bread_at);
     let need = household.food_need();
-    let reserve = food::HouseholdRation::of(&household.view()).consumption_reserve(config);
-    let available = maximum(household.nutrition_need(), positive(bread, reserve));
-    let consumed = minimum(minimum(bread, available), need);
+    let ration = food::HouseholdRation::of(&household.view());
+    let consumed = minimum(minimum(bread, ration.served(config, bread, fortune)), need);
     household.set_inventory(bread_at, minus(bread, consumed));
     household.add_consumed(consumed);
     household.add_goods_consumed(bread_at, consumed);

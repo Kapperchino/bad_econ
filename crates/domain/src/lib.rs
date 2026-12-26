@@ -59,6 +59,8 @@ pub mod bargaining;
 pub mod calendar;
 mod cohorts;
 pub mod company;
+mod compression;
+pub use compression::Compressed;
 pub mod demography;
 pub mod diagnostics;
 mod employment;

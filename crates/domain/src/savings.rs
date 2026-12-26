@@ -14,10 +14,15 @@ pub(super) struct Layer {
 
 impl Layer {
     pub fn alike(members: u32, cash: u64) -> Self {
+        Self::holding(members, cash * u64::from(members))
+    }
+
+    pub fn holding(members: u32, amount: u64) -> Self {
+        let cash = amount / u64::from(members.max(1));
         let root = (cash as f64).sqrt() * ROOT_SCALE;
         Self {
             members,
-            amount: cash * u64::from(members),
+            amount,
             roots: root as u64 * u64::from(members),
         }
     }

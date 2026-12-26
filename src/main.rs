@@ -1,4 +1,8 @@
 use anyhow::{Context, Result};
+use bad_econ::{
+    parity::{Plan, Report},
+    query::{self, Answer, Trait},
+};
 use bad_econ_analytics::AnalysisRequest;
 use bad_econ_compute::gpu::profiling::{LaunchCost, Metering};
 use bad_econ_compute::{Device, MemoryBudget, threads};
@@ -57,6 +61,12 @@ enum Command {
     Tables(ScenarioArgs),
     #[command(about = "Measure startup and daily throughput")]
     Benchmark(BenchmarkArgs),
+    #[command(about = "Compare grouped worlds with ungrouped ones and show where gaps start")]
+    Parity(ParityArgs),
+    #[command(about = "Put the people of a saved ungrouped world into groups")]
+    Compress(CompressArgs),
+    #[command(about = "Break down fields of saved worlds by wealth, job, housing and more")]
+    Query(QueryArgs),
     #[cfg(feature = "viewer")]
     #[command(about = "Open the interactive viewer")]
     View(ViewArgs),
@@ -245,6 +255,86 @@ struct BenchmarkArgs {
     )]
     meter: Meter,
     #[arg(long)]
+    output: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct ParityArgs {
+    #[arg(long, default_value_t = 100_000)]
+    people: u32,
+    #[arg(
+        long,
+        value_delimiter = ',',
+        default_value = "10000,1000,100",
+        help = "Numbers of groups to compare with the ungrouped world"
+    )]
+    groups: Vec<GroupTarget>,
+    #[arg(
+        long,
+        default_value_t = 8,
+        value_parser = clap::value_parser!(u64).range(2..),
+        help = "How many seeds to run; more seeds tell smaller gaps from chance"
+    )]
+    seeds: u64,
+    #[arg(long, default_value_t = 1)]
+    first_seed: u64,
+    #[arg(long, default_value_t = 60)]
+    days: u32,
+    #[arg(
+        long,
+        default_value_t = 31,
+        help = "Days to average at the end of each run"
+    )]
+    averaged: u32,
+    #[arg(
+        long,
+        default_value_t = 5,
+        help = "Days, spread over the run, on which to group the ungrouped world and find the system that adds each error"
+    )]
+    traced: u32,
+    #[arg(long, value_enum, default_value_t = Economy::Industrial)]
+    economy: Economy,
+    #[arg(long, value_enum, default_value_t = Experiment::Baseline)]
+    experiment: Experiment,
+    #[arg(
+        long,
+        help = "An earlier report; fails if a headline gap has grown since"
+    )]
+    against: Option<PathBuf>,
+    #[arg(long, help = "Save the report as JSON")]
+    output: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CompressArgs {
+    #[arg(help = "A checkpoint of a world run with --groups each")]
+    state: PathBuf,
+    #[arg(long, help = "Number of population groups to aim for")]
+    groups: GroupTarget,
+    #[arg(long, help = "Where to save the grouped checkpoint")]
+    output: PathBuf,
+}
+
+#[derive(Args)]
+struct QueryArgs {
+    #[arg(required = true, help = "Checkpoints to read")]
+    states: Vec<PathBuf>,
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_parser = query::field,
+        default_value = "Cash",
+        help = "Fields to break down, such as Cash,RentArrears"
+    )]
+    fields: Vec<Field>,
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = Trait::Wealth,
+        help = "What to sort people by; a group counts as one, by its average cash or main job"
+    )]
+    by: Trait,
+    #[arg(long, help = "Save the answers as JSON")]
     output: Option<PathBuf>,
 }
 
@@ -447,6 +537,9 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Benchmark(args) => args.benchmark(),
+        Command::Parity(args) => args.parity(),
+        Command::Compress(args) => args.compress(),
+        Command::Query(args) => args.query(),
         #[cfg(feature = "viewer")]
         Command::View(args) => args.open(bad_econ_viewer::ViewMode::Interactive),
         #[cfg(feature = "viewer")]
@@ -793,6 +886,67 @@ impl BenchmarkArgs {
                 })
             }
         }
+    }
+}
+
+impl ParityArgs {
+    fn parity(self) -> Result<()> {
+        let before = self
+            .against
+            .as_deref()
+            .map(read_json::<Report>)
+            .transpose()?;
+        let plan = Plan {
+            people: self.people,
+            groups: self.groups,
+            seeds: (self.first_seed..).take(self.seeds as usize).collect(),
+            days: self.days,
+            averaged: self.averaged,
+            traced: self.traced,
+            economy: self.economy,
+            experiment: self.experiment,
+        };
+        let report = plan.compare(&Device::headless(DEFAULT_WORKGROUP)?)?;
+        print!("{report}");
+        save_json(self.output.as_deref(), &report)?;
+        match before {
+            Some(before) => {
+                let progress = report.since(&before)?;
+                print!("{progress}");
+                progress.settle()
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+impl CompressArgs {
+    fn compress(&self) -> Result<()> {
+        let alone =
+            Start::restore(&self.state)?.simulation(Device::headless(DEFAULT_WORKGROUP)?)?;
+        let mut grouped = alone.compressed(self.groups)?;
+        println!(
+            "{} people in {} population rows, from {}",
+            grouped.snapshot.population.living,
+            grouped.actors().len() - grouped.actors().firms(),
+            alone.actors().len() - alone.actors().firms(),
+        );
+        save_json(Some(&self.output), &grouped.checkpoint()?)
+    }
+}
+
+impl QueryArgs {
+    fn query(&self) -> Result<()> {
+        let answers = self
+            .states
+            .iter()
+            .map(|path| {
+                let name = path.display().to_string();
+                Answer::of(name, read_json(path)?, &self.fields, self.by)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        answers.iter().for_each(|answer| println!("{answer}"));
+        save_json(self.output.as_deref(), &answers)
     }
 }
 

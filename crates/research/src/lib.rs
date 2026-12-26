@@ -176,6 +176,21 @@ pub struct Laboratories {
     rules: [TableStore; 7],
 }
 
+pub fn resettled(
+    config: &ResearchConfig,
+    scenario: &Scenario,
+    state: &State,
+    snapshot: ResearchSnapshot,
+) -> Result<ResearchSnapshot> {
+    let EncodedResearch {
+        configuration_hash, ..
+    } = EncodedResearch::new(config, scenario, state)?;
+    Ok(ResearchSnapshot {
+        configuration_hash,
+        ..snapshot
+    })
+}
+
 impl Laboratories {
     pub fn new(
         device: &Device,

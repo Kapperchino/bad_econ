@@ -39,6 +39,7 @@ use bad_econ_world::kinds::good_word;
 use bad_econ_world::{
     configuration::{EconomyConfig, HouseholdMembers},
     policy::POLICY_SCALE,
+    purses::Means,
     stock::stock_with_transit,
     tables::{Actor, ActorRow, ActorView, Actors, Ages, Profiles, Residence, ResidenceRow},
 };
@@ -401,6 +402,7 @@ pub(super) struct HouseholdDay<'a> {
     residents: &'a Residents,
     residence: ResidenceRow,
     policy: &'a PolicyTables,
+    means: &'a Means,
     day: u32,
     household: u32,
     members: MemberSpan,
@@ -420,6 +422,7 @@ impl<'a> HouseholdDay<'a> {
                     household,
                 ))),
             policy: &homes.policy,
+            means: &homes.means,
             day: homes.clock.day(),
             household,
             members: MemberSpan::of(&homes.residences, household),
@@ -589,6 +592,7 @@ impl<'a> HouseholdDay<'a> {
             minimum,
             members,
             price: household.food_price().extract(LOW_WORD),
+            fortune: self.means.look(&household),
         }
         .target(self.config);
         self.row.set_food_need(ticks(target, 0));

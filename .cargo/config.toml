@@ -15,6 +15,7 @@ gpu-fast = [
     "population::actor_rows_round_trip_on_gpu_and_reject_mismatched_lengths",
     "--cargo", "--test", "integration",
 ]
+parity = ["run", "--locked", "--release", "--", "parity"]
 gpu-tests = ["run", "--quiet", "--example", "gpu_tests", "--"]
 gpu-full = ["run", "--quiet", "--example", "gpu_tests", "--", "--shards", "1"]
 

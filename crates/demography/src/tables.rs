@@ -15,6 +15,7 @@ use bad_econ_core::{
 use bad_econ_domain::Good;
 use bad_econ_world::{
     configuration::EconomyConfig,
+    purses::Means,
     tables::{Actor, ActorView, Actors, Profiles, Residence, Residences},
 };
 use cubecl::prelude::*;
@@ -143,6 +144,7 @@ pub(super) struct Homes {
     pub residents: Residents,
     pub residences: Residences,
     pub policy: PolicyTables,
+    pub means: Means,
     pub clock: Clock,
 }
 

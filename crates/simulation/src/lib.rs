@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod compression_tests;
+#[cfg(test)]
 mod demography_tests;
 #[cfg(test)]
 mod economy_tests;
@@ -19,9 +21,9 @@ use bad_econ_core::{
 };
 use bad_econ_demography::{DemographyRuntime, Populace};
 use bad_econ_domain::{
-    ActorRows, Checkpoint, Good, Inspection, InspectionRequest, Legislation, ObservationSnapshot,
-    Phase, PhaseEvidence, Scenario, ShopDiscovery, State, StateAudit, ledger::Decision,
-    property::PropertySnapshot,
+    ActorRows, Checkpoint, Compressed, Field, Good, GroupTarget, Inspection, InspectionRequest,
+    Legislation, ObservationSnapshot, Phase, PhaseEvidence, Scenario, ShopDiscovery, State,
+    StateAudit, ledger::Decision, property::PropertySnapshot,
 };
 pub use bad_econ_economy::subsystem::Trace;
 pub(crate) use bad_econ_economy::world::World;
@@ -37,8 +39,11 @@ use bad_econ_economy::{
     world::Opening,
 };
 use bad_econ_enterprise::vacancies;
-use bad_econ_research::{Laboratories, ResearchRuntime};
-use reporting::observation::observe_rings;
+use bad_econ_research::{Laboratories, ResearchRuntime, resettled};
+use reporting::{
+    observation::observe_rings,
+    steps::{Followed, StepTotal},
+};
 use runtime::day::{self, DaySchedule, DayTurn};
 use runtime::lifecycle::{self, PhaseChecks};
 pub use runtime::memory::{MemoryEstimate, affordable_groups};
@@ -113,6 +118,18 @@ impl Simulation {
     pub fn from_checkpoint(checkpoint: Checkpoint, device: Device) -> Result<Self> {
         let restored = checkpoint.restore()?;
         Self::from_state(restored.scenario, restored.state, device)
+    }
+
+    pub fn compressed(&self, people: GroupTarget) -> Result<Self> {
+        let state = runtime::checkpoint::state(self, Version::Audited)?;
+        let Compressed { scenario, state } = Compressed::new(&self.world.scenario, &state, people)?;
+        let config = scenario.config().research.as_ref();
+        let research = config
+            .zip(state.research.clone())
+            .map(|(config, snapshot)| resettled(config, &scenario, &state, snapshot))
+            .transpose()?;
+        let state = State { research, ..state };
+        Self::from_state(scenario, state, self.world.device.clone())
     }
 
     pub(crate) fn from_state(
@@ -246,6 +263,12 @@ impl Simulation {
         Recording::of(self, lens, |simulation| {
             (0..days).try_for_each(|_| simulation.advance())
         })
+    }
+
+    pub fn follow(&mut self, fields: &[Field]) -> Result<Vec<StepTotal>> {
+        let followed = Followed::households(fields, self.actors());
+        let lens = Lens::default().tallying(followed.tallies.iter().cloned());
+        followed.totals(&self.record(lens, 1)?)
     }
 
     pub fn profile(&mut self, days: u32) -> Result<DayProfile> {

@@ -325,6 +325,34 @@ impl Fortune {
         }
     }
 
+    pub fn daily_units(&self, budget: u64, price: u32, least: u32, most: u32) -> u64 {
+        let price = u64::cast_from(max(price, 1));
+        #[comptime]
+        match &self.spread {
+            ComptimeOption::Some(spread) => {
+                let mut units = u64::cast_from(self.people) * u64::cast_from(least);
+                for unit in least + 1..most + 1 {
+                    let cost = price * u64::cast_from(unit);
+                    let wealth = quotient_up(cost * spread.amount(), max(budget, 1u64));
+                    units += u64::cast_from(spread.reaching(max(wealth, 1u64), self.lot));
+                }
+                units
+            }
+            ComptimeOption::None => min(
+                quotient(budget, price),
+                u64::cast_from(self.people) * u64::cast_from(most),
+            ),
+        }
+    }
+
+    pub fn is_alone(&self) -> bool {
+        self.people == 1
+    }
+
+    pub fn by_chance(&self, people: u32, odds: u32, of: u32) -> u32 {
+        turnout(mix(self.lot + of), people, odds, of)
+    }
+
     pub fn taking_turns(&self, members: u32, turn: u32, every: u32) -> u32 {
         let every = max(every, 1);
         #[comptime]

@@ -40,7 +40,8 @@ pub use partition::{Rewound, Shortfall};
 pub use profile::{Profile, ProfiledStep};
 pub use reading::{Readings, Version};
 pub use recording::{
-    Author, Difference, Divergence, Entry, Event, Lens, Outcome, Place, Recording, Watch, Witnesses,
+    Author, Difference, Divergence, Entry, Event, Lens, Outcome, Place, Recording, Tally, Watch,
+    Witnesses,
 };
 pub(crate) use recording::{Recorder, Scope, recorded};
 pub use runs::CellRun;

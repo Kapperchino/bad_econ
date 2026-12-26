@@ -52,6 +52,7 @@ impl Track {
             | Event::Changed { .. }
             | Event::Wrote { .. }
             | Event::Unbalanced { .. }
+            | Event::Tallied { .. }
             | Event::Failed { .. }
             | Event::Lost { .. }
             | Event::Rewound => Self::Findings,

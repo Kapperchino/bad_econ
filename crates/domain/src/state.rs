@@ -188,8 +188,9 @@ impl StateColumn {
     }
 }
 
+enumerated! {
 #[repr(u32)]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Field {
     Cash,
     Grain,
@@ -422,6 +423,8 @@ pub enum Field {
     SplitsFrom,
     JoinsGroup,
 }
+}
+
 impl Field {
     pub fn inventory(good: Good) -> Self {
         match good {

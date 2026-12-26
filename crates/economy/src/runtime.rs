@@ -12,6 +12,8 @@ use anyhow::Result;
 use bad_econ_core::schedule::{HostStage, Schedule};
 use bad_econ_domain::{Phase, Scenario, calendar::Weather};
 
+pub const RESET_DAILY: &str = "reset_daily_columns";
+
 pub struct EconomyRuntime {
     pub network_activity: NetworkActivity,
 }
@@ -68,7 +70,7 @@ impl EconomyRuntime {
             .stage("settle_arrivals", opening::settle_arrivals)
             .within(Phase::Opening, Slot::Main);
         schedule
-            .stage("reset_daily_columns", world_stage(|world| world.reset()))
+            .stage(RESET_DAILY, world_stage(|world| world.reset()))
             .within(Phase::Opening, Slot::Main);
         schedule
             .stage("land_deliveries", opening::land_deliveries)
