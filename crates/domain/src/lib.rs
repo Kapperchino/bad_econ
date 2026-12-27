@@ -59,20 +59,25 @@ pub mod bargaining;
 pub mod calendar;
 mod cohorts;
 pub mod company;
+mod compression;
+pub use compression::Compressed;
 pub mod demography;
 pub mod diagnostics;
 mod employment;
 mod firms;
+mod savings;
 pub use employment::HiringTerm;
+mod clusters;
 pub mod commerce;
+mod crews;
 pub mod enterprise;
 pub mod finance;
 pub mod food;
 mod groups;
 pub mod handicrafts;
 pub use groups::{
-    AVERAGED_FIELDS, COMMON_FIELDS, Detail, GroupTarget, Home, Kinship, PURSE_WORDS, Parting,
-    SHARED_FIELDS,
+    AVERAGED_FIELDS, COMMON_FIELDS, CREW_DUTIES, CREW_SEATS, CREW_WORDS, Detail, GroupTarget,
+    HOME_SEATS, HOME_WORDS, Home, Kinship, PURSE_WORDS, Parting, SEAT_WORDS, SHARED_FIELDS,
 };
 mod households;
 pub mod industry;

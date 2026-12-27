@@ -2,7 +2,7 @@ use super::{
     assignment::Buyers,
     crew::Crew,
     distribution, exchange,
-    feedback::Refusals,
+    feedback::serve,
     news::{Sourcings, note_supplier},
     purses::{
         Basket, Baskets, Budget, BudgetView, Budgets, Errand, ErrandView, Errands, Keepsake,
@@ -29,7 +29,10 @@ use bad_econ_world::{
     host::Control,
     purses::{Wallets, settle_wallets},
     stock::each_good,
-    tables::{Actor, ActorRow, Actors, Contacts, Dealer, Dealers, FirmRow, Firms, actor as ledger},
+    tables::{
+        Actor, ActorRow, Actors, Contacts, Dealer, Dealers, FirmRow, Firms, Refusals,
+        actor as ledger,
+    },
 };
 use eligibility::Trader;
 
@@ -48,6 +51,25 @@ struct Sold;
 
 impl Tally for Sold {
     type By = Seller;
+}
+
+struct Served;
+
+impl Tally for Served {
+    type By = Seller;
+}
+
+#[cube]
+pub(super) fn orders_in(
+    profiles: &Profiles<Reading>,
+    #[comptime] side: Buyers,
+    buyer: u32,
+    units: u32,
+) -> u32 {
+    match comptime!(side) {
+        Buyers::Shoppers => units,
+        Buyers::Firms => min(units, profiles.at(Ref::new(buyer)).firms()),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -158,12 +180,14 @@ impl Sale {
 #[cube]
 fn strike(
     actors: &Actors,
+    profiles: &Profiles<Reading>,
     stall: &Stall,
     parameters: &EconomyParameters,
     buyer: u32,
     trade: Trade,
     deals: &mut Listing<Deals>,
     sold: &mut Post<Sold>,
+    served: &mut Post<Served>,
 ) {
     let deal = Trade {
         claim: buyer,
@@ -171,7 +195,9 @@ fn strike(
         amount: trade.amount,
     };
     let sale = Sale::of(actors, stall, parameters, &deal);
+    let orders = orders_in(profiles, comptime!(stall.side), buyer, sale.units);
     sold.post(trade.offer, sale.units, sale.used);
+    served.post(trade.offer, orders, 0u32);
     deals.list(deal);
 }
 
@@ -179,22 +205,26 @@ fn strike(
 pub fn strike_deals(
     id: RowId,
     actors: Actors,
+    profiles: Profiles<Reading>,
     stall: Stall,
     terms: Config<EconomyParameters>,
     trades: Listed<Trades>,
     mut deals: Listing<Deals>,
     mut sold: Post<Sold>,
+    mut served: Post<Served>,
 ) {
     let trade = trades.at(id.row);
     let buyer = stall.first_buyer + trade.claim;
     strike(
         &actors,
+        &profiles,
         &stall,
         &terms.value,
         buyer,
         trade,
         &mut deals,
         &mut sold,
+        &mut served,
     );
 }
 
@@ -202,23 +232,27 @@ pub fn strike_deals(
 pub fn strike_dealers_deals(
     id: RowId,
     actors: Actors,
+    profiles: Profiles<Reading>,
     dealers: Dealers,
     stall: Stall,
     terms: Config<EconomyParameters>,
     trades: Listed<Trades>,
     mut deals: Listing<Deals>,
     mut sold: Post<Sold>,
+    mut served: Post<Served>,
 ) {
     let trade = trades.at(id.row);
     let buyer = dealers.at(Ref::<Dealer>::new(trade.claim)).firm().row();
     strike(
         &actors,
+        &profiles,
         &stall,
         &terms.value,
         buyer,
         trade,
         &mut deals,
         &mut sold,
+        &mut served,
     );
 }
 
@@ -466,6 +500,7 @@ fn record_sales(
     stall: Stall,
     terms: Config<EconomyParameters>,
     sold: Sums<Sold>,
+    served: Sums<Served>,
     mut refusals: Refusals,
 ) {
     let seat = Unique::<Actor>::assume(Ref::<Actor>::new(stall.first_seller + id.row));
@@ -482,6 +517,10 @@ fn record_sales(
             sold.second(id.row),
             &mut control.words,
         );
+    }
+    let kind = profiles.at(Ref::beside(seller.id())).kind();
+    if kind.bits() == terms.value.traded_good() {
+        serve(&refusals, seller.id().row(), served.first(id.row));
     }
     distribution::record(
         &config,

@@ -8,7 +8,7 @@ use bad_econ_core::{
     lookup::Lookup,
     system,
     system::Res,
-    table::{At, Ref, Unique},
+    table::{At, Reading, Ref, Unique},
 };
 use bad_econ_domain::{
     Good,
@@ -16,7 +16,7 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     business::Workday,
-    tables::{ActorRow, ActorView, Actors, EachGood},
+    tables::{ActorRow, ActorView, Actors, EachGood, Profiles},
 };
 use cubecl::prelude::*;
 
@@ -173,6 +173,20 @@ fn feasibility(
     outcome
 }
 
+#[cube]
+fn teams(brief: &ProjectRuleView, firms: u32, owner: &ActorRow, researcher: &ActorRow) -> u32 {
+    let effort = u64::cast_from(max(brief.labor_minutes(), 1));
+    let rested = quotient(native(researcher.time()), effort);
+    let mut teams = min(u64::cast_from(max(firms, 1)), rested);
+    for index in 0..comptime!(Good::COUNT as u32) {
+        let good = At::<EachGood>::new(index);
+        let needed = u64::cast_from(max(brief.inputs(good), 1));
+        let supplied = quotient(native(owner.inventory(good)), needed);
+        teams = select(brief.inputs(good) > 0, min(teams, supplied), teams);
+    }
+    max(u32::cast_from(teams), 1)
+}
+
 #[system(over = Lab)]
 pub fn attempt_discoveries(
     mut row: LabRow,
@@ -180,6 +194,7 @@ pub fn attempt_discoveries(
     projects: Projects,
     briefs: ProjectRules,
     actors: Actors,
+    profiles: Profiles<Reading>,
     pursued: Partition<project_rule::lab>,
     hazards: Hazards,
     samples: Res<Lookup<Discoveries>>,
@@ -200,15 +215,18 @@ pub fn attempt_discoveries(
         project.set_probability(probability);
         let mut outcome = feasibility(&known, rule.consent(), &brief, &owner, &researcher);
         if outcome.is(AttemptOutcome::Failed) {
+            let firms = profiles.at(Ref::beside(owner.id())).firms();
+            let teams = teams(&brief, firms, &owner, &researcher);
             for index in 0..comptime!(Good::COUNT as u32) {
                 let good = At::<EachGood>::new(index);
-                let used = ticks(brief.inputs(good), 0);
+                let used = times32(brief.inputs(good), teams);
                 owner.set_inventory(good, minus(owner.inventory(good), used));
                 row.add_consumed(good, used);
             }
-            researcher.set_time(minus(researcher.time(), ticks(effort, 0)));
-            researcher.add_research_minutes(ticks(effort, 0));
-            project.add_attempts(ticks(1, 0));
+            let minutes = times32(effort, teams);
+            researcher.set_time(minus(researcher.time(), minutes));
+            researcher.add_research_minutes(minutes);
+            project.add_attempts(ticks(teams, 0));
             if samples.get().at(held.row()) < probability as f32 / PROBABILITY_SCALE as f32 {
                 outcome.set(AttemptOutcome::Discovered);
                 project.add_discoveries(ticks(1, 0));

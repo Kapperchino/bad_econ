@@ -16,4 +16,5 @@ mod producer_bids;
 mod provision;
 mod railway;
 mod search;
+mod shopping;
 mod trade;

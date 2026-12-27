@@ -187,6 +187,31 @@ impl Trace {
     }
 
     fn of<S: System>(system: &S, declared: &SystemSpec, stand_ins: &[StandIn]) -> Self {
+        let lasting = stand_ins
+            .iter()
+            .filter(|stand_in| !declared.spare.tables.contains(&stand_in.label()))
+            .cloned()
+            .collect::<Vec<_>>();
+        let whole = Self::under(system, declared, stand_ins);
+        match lasting.len() < stand_ins.len() {
+            true => whole.joined(Self::under(system, declared, &lasting)),
+            false => whole,
+        }
+    }
+
+    fn joined(mut self, other: Self) -> Self {
+        other
+            .glimpses
+            .into_iter()
+            .for_each(|glimpse| self.saw(glimpse));
+        other
+            .faults
+            .into_iter()
+            .for_each(|fault| self.raises(fault));
+        self
+    }
+
+    fn under<S: System>(system: &S, declared: &SystemSpec, stand_ins: &[StandIn]) -> Self {
         let mut builder = KernelBuilder::new(scratch_settings());
         let arguments = Arguments::standing(stand_ins, &mut builder);
         let scope = &builder.scope;

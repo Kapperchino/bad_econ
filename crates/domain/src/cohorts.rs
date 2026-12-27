@@ -3,9 +3,9 @@ use super::{
     demography::DAYS_PER_YEAR,
     employment::InitialSettlement,
     enterprise::{EstateStatus, HouseholdProduction},
-    groups::{Home, Kinship, Wealth},
-    labor::UnionStanding,
+    groups::{Home, Kinship, PURSE_WORDS, Wealth},
     property::RegionIndex,
+    savings::{Layer, Savings},
     scenario::{ScenarioBasis, SourceIndex},
 };
 use crate::arithmetic::accumulate;
@@ -14,6 +14,8 @@ use bad_econ_words::attributes::{Member, Traits, grouped};
 use std::collections::{BTreeMap, BTreeSet};
 
 const FULLY_LISTED_PEOPLE: u32 = 1_000_000;
+const LISTED_RUNS: u32 = 250_000;
+const AGE_BANDS: usize = 5;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Cohort {
@@ -44,7 +46,7 @@ impl Cohort {
             ..
         } = *member;
         let index = SourceIndex(source as usize);
-        let ages = plan.ages(people, source);
+        let ages = ages_of(member);
         self.first = self.first.min(source);
         self.count += people;
         self.farmers += people * u32::from(plan.settlement.worker(index).is_none());
@@ -65,6 +67,11 @@ impl Cohort {
     }
 }
 
+fn ages_of(member: &Member<Kinship>) -> [u32; AGE_BANDS] {
+    let held = member.traits.value(Kinship::Age);
+    std::array::from_fn(|band| member.count * u32::from(held == band as u64 + 1))
+}
+
 fn odd_woman(source: u32, band: usize) -> u32 {
     u32::from((source + band as u32).is_multiple_of(2))
 }
@@ -72,6 +79,8 @@ fn odd_woman(source: u32, band: usize) -> u32 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CohortLayout {
     pub rows: Vec<Cohort>,
+    savings: Vec<Savings>,
+    staffs: Vec<BTreeMap<u32, u32>>,
     assignments: Vec<u32>,
     grants: BTreeMap<u32, usize>,
     population: u32,
@@ -88,6 +97,8 @@ enum MemberIndex {
 struct Run {
     first: u32,
     people: u32,
+    band: usize,
+    house: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,9 +108,29 @@ enum Standing {
     RentalSite(RegionIndex),
 }
 
+struct Household {
+    runs: Vec<Run>,
+    end: u32,
+}
+
+struct Kind<B, S> {
+    before: B,
+    source: S,
+}
+
+fn at_home(head: u32, runs: Vec<Run>) -> Vec<Run> {
+    runs.into_iter()
+        .map(|run| Run {
+            house: Some(head),
+            ..run
+        })
+        .collect()
+}
+
 struct Settler {
     member: Member<Kinship>,
     standing: Standing,
+    house: u32,
 }
 
 struct CohortPlan<'s> {
@@ -107,6 +138,7 @@ struct CohortPlan<'s> {
     run: u32,
     settlement: InitialSettlement,
     individuals: BTreeSet<Identity>,
+    partners: BTreeMap<u32, u32>,
     housing: BTreeSet<RegionIndex>,
     grants: Option<BTreeSet<Identity>>,
     grant_ids: BTreeSet<Identity>,
@@ -121,6 +153,26 @@ impl<'s> CohortPlan<'s> {
             .filter(|site| site.kind == super::ActorKind::Firm(super::Good::Housing))
             .map(|site| config.region(site.position))
             .collect::<Result<BTreeSet<_>>>()?;
+        let grouped = config
+            .groups
+            .is_some_and(|groups| groups.get() < config.population_size());
+        let sharing = sites.iter().filter(|_| grouped);
+        let partners = sharing.fold(BTreeMap::new(), |mut partners, site| {
+            *partners.entry(site.owner.0 as u32).or_insert(0) += site.establishments.open.max(1);
+            partners
+        });
+        let sizes = sites
+            .iter()
+            .filter(|_| grouped)
+            .map(|site| (site.identity, site.establishments.open.max(1)))
+            .collect::<BTreeMap<_, _>>();
+        let labs = config.research.iter().flat_map(|research| &research.labs);
+        let partners = labs
+            .filter_map(|lab| Some((lab.researcher.0.checked_sub(1)?, sizes.get(&lab.owner)?)))
+            .fold(partners, |mut partners, (researcher, &size)| {
+                *partners.entry(researcher as u32).or_insert(0) += size;
+                partners
+            });
         let individuals = sites
             .iter()
             .map(|site| basis.source_actor(site.owner).identity)
@@ -168,6 +220,7 @@ impl<'s> CohortPlan<'s> {
             run,
             settlement: InitialSettlement::new(config),
             individuals,
+            partners,
             housing,
             grants,
             grant_ids: config
@@ -186,33 +239,116 @@ impl<'s> CohortPlan<'s> {
         }
     }
 
+    fn person(&self, source: u32) -> Run {
+        let ages = self.ages(1, source);
+        Run {
+            first: source,
+            people: 1,
+            band: ages.iter().position(|&count| count > 0).unwrap_or(0),
+            house: None,
+        }
+    }
+
+    fn banded(&self, people: u32, source: impl Fn(u32) -> u32) -> Vec<Run> {
+        let ages = self.ages(people, source(0));
+        ages.into_iter()
+            .enumerate()
+            .scan(0, |before, (band, people)| {
+                let first = *before;
+                *before += people;
+                Some((first, band, people))
+            })
+            .filter(|&(_, _, people)| people > 0)
+            .map(|(first, band, people)| Run {
+                first: source(first),
+                people,
+                band,
+                house: None,
+            })
+            .collect()
+    }
+
+    fn strangers(&self, span: Span) -> Vec<Run> {
+        match self.run {
+            1 => (span.start..span.stop)
+                .map(|first| self.person(first))
+                .collect(),
+            _ => generated_runs(self, span),
+        }
+    }
+
+    fn housed(&self, head: u32, next: u32) -> Household {
+        let partners = self.partners.get(&head).copied().unwrap_or(1);
+        let mix = self.settlement.mix();
+        let farmers = Kind {
+            before: |source| mix.farmers_before(source),
+            source: |ordinal| mix.farmer_source(ordinal),
+        };
+        let workers = Kind {
+            before: |source| mix.workers_before(source),
+            source: |ordinal| mix.worker_source(ordinal),
+        };
+        let alone = SourceIndex(head as usize);
+        match (
+            self.basis.config.household_production,
+            self.settlement.worker(alone),
+        ) {
+            (HouseholdProduction::Unavailable, _) => {
+                let people = partners.min(next - head);
+                Household {
+                    runs: at_home(head, self.banded(people, |place| head + place)),
+                    end: head + people,
+                }
+            }
+            (_, None) => self.among(head, next, partners, &farmers, &workers),
+            (_, Some(_)) => self.among(head, next, partners, &workers, &farmers),
+        }
+    }
+
+    fn among(
+        &self,
+        head: u32,
+        next: u32,
+        partners: u32,
+        own: &Kind<impl Fn(u32) -> u32, impl Fn(u32) -> u32>,
+        others: &Kind<impl Fn(u32) -> u32, impl Fn(u32) -> u32>,
+    ) -> Household {
+        let first = (own.before)(head);
+        let people = partners.min((own.before)(next) - first).max(1);
+        let end = (own.source)(first + people - 1) + 1;
+        let passed = (others.before)(head);
+        let strangers = match (others.before)(end) - passed {
+            0 => Vec::new(),
+            between => self.banded(between, |place| (others.source)(passed + place)),
+        };
+        let house = self.banded(people, |place| (own.source)(first + place));
+        let mut runs = at_home(head, house);
+        runs.extend(strangers);
+        runs.sort_unstable_by_key(|run| run.first);
+        Household { runs, end }
+    }
+
     fn runs(&self) -> Vec<Run> {
         let count = self.basis.config.population_size();
-        match self.run {
-            1 => (0..count).map(|first| Run { first, people: 1 }).collect(),
-            _ => self
-                .individuals
-                .union(&self.grant_ids)
-                .filter_map(|id| u32::try_from(id.0).ok())
-                .filter(|id| (1..=count).contains(id))
-                .chain(std::iter::once(count + 1))
-                .scan(0, |start, end| {
-                    let span = Span {
-                        start: *start,
-                        stop: end - 1,
-                    };
-                    *start = end;
-                    Some(span)
-                })
-                .flat_map(|span| {
-                    let apart = (span.stop < count).then_some(Run {
-                        first: span.stop,
-                        people: 1,
-                    });
-                    generated_runs(self, span).into_iter().chain(apart)
-                })
-                .collect(),
-        }
+        let heads = self
+            .individuals
+            .union(&self.grant_ids)
+            .filter_map(|id| u32::try_from(id.0).ok())
+            .filter(|id| (1..=count).contains(id))
+            .map(|id| id - 1)
+            .collect::<Vec<_>>();
+        let ends = heads.iter().copied().skip(1).chain([count]);
+        let (mut runs, start) = heads.iter().copied().zip(ends).fold(
+            (Vec::new(), 0),
+            |(mut runs, start), (head, next)| {
+                let Household { runs: house, end } = self.housed(head, next);
+                runs.extend(self.strangers(Span { start, stop: head }));
+                runs.extend(house);
+                (runs, end)
+            },
+        );
+        runs.extend(self.strangers(Span { start, stop: count }));
+        runs
     }
 
     fn status(&self, identity: Identity, source: SourceIndex) -> Status {
@@ -231,35 +367,69 @@ impl<'s> CohortPlan<'s> {
         }
     }
 
+    fn cash(&self, source: SourceIndex) -> Result<u64> {
+        match &self.basis.config.population {
+            Some(population) => Ok(population.households[source.0].cash),
+            None => self
+                .basis
+                .initial_employment
+                .cash(&self.basis.config, source),
+        }
+    }
+
+    fn staffs(&self, members: &[Member<Kinship>]) -> BTreeMap<u32, u32> {
+        members
+            .iter()
+            .filter_map(|member| {
+                let source = SourceIndex(member.order as usize);
+                let [_, _, young, older, _] = ages_of(member);
+                let SourceIndex(employer) = self.basis.initial_employment.employer(source)?;
+                Some((employer as u32, young + older))
+            })
+            .fold(BTreeMap::new(), |mut staffs, (employer, workers)| {
+                *staffs.entry(employer).or_default() += workers;
+                staffs
+            })
+    }
+
+    fn savings(&self, members: &[Member<Kinship>]) -> Result<Savings> {
+        let people = members
+            .iter()
+            .map(|member| {
+                let cash = self.cash(SourceIndex(member.order as usize))?;
+                Ok(Layer::alike(member.count, cash))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Savings::of(people))
+    }
+
     fn traits(&self, run: Run, home: Home, status: Status) -> Result<Traits<Kinship>> {
         let source = SourceIndex(run.first as usize);
         let employment = &self.basis.initial_employment;
-        let wealth = Wealth(match &self.basis.config.population {
-            Some(population) => population.households[source.0].cash,
-            None => employment.cash(&self.basis.config, source)?,
-        });
-        let ages = self.ages(run.people, run.first);
+        let wealth = Wealth(self.cash(source)?);
         let RegionIndex(region) = self.basis.config.region(home.position)?;
-        let person = ages
-            .iter()
-            .position(|&count| count == 1)
-            .filter(|_| run.people == 1);
+        let ages = std::array::from_fn(|band| run.people * u32::from(band == run.band));
         Ok(Traits::of(|attribute| match attribute {
             Kinship::Status => status as u64,
             Kinship::Ability => Ability::of(&ages) as u64,
             Kinship::Region => region as u64,
             Kinship::District => home.district(),
-            Kinship::Employer => employment
-                .employer(source)
-                .map_or(0, |SourceIndex(employer)| employer as u64 + 1),
-            Kinship::Union => UnionStanding::Working.into(),
+            Kinship::Contract => match self.basis.config.staffs_by_crews() {
+                true => 0,
+                false => employment
+                    .employer(source)
+                    .map_or(0, |SourceIndex(employer)| employer as u64 + 1),
+            },
             Kinship::Landlord => 0,
             Kinship::Wealth => wealth.doublings(),
             Kinship::Town => home.town(),
             Kinship::FineWealth => wealth.fine(),
             Kinship::Home => home.exact(),
-            Kinship::Age => person.map_or(0, |band| band as u64 + 1),
-            Kinship::Sex => person.map_or(0, |band| odd_woman(run.first, band).into()),
+            Kinship::Age => run.band as u64 + 1,
+            Kinship::Sex => match run.people {
+                1 => odd_woman(run.first, run.band).into(),
+                _ => 0,
+            },
         }))
     }
 
@@ -283,11 +453,12 @@ impl<'s> CohortPlan<'s> {
                 order: run.first,
                 count: run.people,
             },
-            standing: match (site, self.individuals.contains(&actor.identity)) {
+            standing: match (site, run.house) {
                 (true, _) => Standing::RentalSite(region),
-                (false, true) => Standing::Alone,
-                (false, false) => Standing::Shared,
+                (false, Some(_)) => Standing::Alone,
+                (false, None) => Standing::Shared,
             },
+            house: run.house.unwrap_or(run.first),
         })
     }
 }
@@ -334,9 +505,12 @@ impl CohortLayout {
         };
         let run = match index {
             MemberIndex::Recorded => 1,
-            MemberIndex::Searched => {
-                population.div_ceil(target.saturating_mul(2).max(FULLY_LISTED_PEOPLE))
-            }
+            MemberIndex::Searched => match population {
+                0..=FULLY_LISTED_PEOPLE => 1,
+                _ => population
+                    .div_ceil(target.saturating_mul(2).max(LISTED_RUNS))
+                    .max(AGE_BANDS as u32),
+            },
         };
         let plan = CohortPlan::new(basis, run)?;
         let mut tenants = BTreeMap::new();
@@ -352,16 +526,23 @@ impl CohortLayout {
             .into_iter()
             .map(|settler| settler.member)
             .collect::<Vec<_>>();
+        let mut apart = apart;
+        apart.sort_by_key(|settler| settler.house);
+        let homes = apart
+            .chunk_by(|one, next| one.house == next.house)
+            .map(|home| {
+                home.iter()
+                    .map(|settler| settler.member)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
         let room = (target as usize)
-            .saturating_sub(apart.len() + vacancies)
+            .saturating_sub(homes.len() + vacancies)
+            .max(homes.len() / 2)
             .max(1);
         let mut groups = grouped(&mut members, room)
             .into_iter()
-            .chain(
-                apart
-                    .iter()
-                    .map(|settler| std::slice::from_ref(&settler.member)),
-            )
+            .chain(homes.iter().map(Vec::as_slice))
             .map(|members| {
                 Ok(Settled {
                     cohort: Cohort::of(&plan, members)?,
@@ -380,10 +561,7 @@ impl CohortLayout {
             BTreeMap::<RegionIndex, Vec<usize>>::new(),
             |mut sites, settler| {
                 if let Standing::RentalSite(region) = settler.standing {
-                    sites
-                        .entry(region)
-                        .or_default()
-                        .push(row_of(settler.member.order));
+                    sites.entry(region).or_default().push(row_of(settler.house));
                 }
                 sites
             },
@@ -412,13 +590,33 @@ impl CohortLayout {
                 },
             ),
         };
+        let savings = match groups.len() < population as usize {
+            true => groups
+                .iter()
+                .map(|group| plan.savings(group.members))
+                .collect::<Result<_>>()?,
+            false => Vec::new(),
+        };
+        let staffs = match config.staffs_by_crews() {
+            true => groups
+                .iter()
+                .map(|group| plan.staffs(group.members))
+                .collect(),
+            false => Vec::new(),
+        };
         Ok(Self {
+            savings,
+            staffs,
             assignments,
             grants,
             population,
             rental_sites,
             rows: groups.into_iter().map(|group| group.cohort).collect(),
         })
+    }
+
+    pub fn staffs(&self) -> &[BTreeMap<u32, u32>] {
+        &self.staffs
     }
 
     pub fn source(&self, row: Row) -> SourceIndex {
@@ -509,6 +707,13 @@ impl CohortLayout {
                 },
             );
         }
+        state.purses = self
+            .savings
+            .iter()
+            .flat_map(Savings::words)
+            .chain(std::iter::repeat(0))
+            .take(scenario.purses(state.actors.len()) * PURSE_WORDS)
+            .collect();
         state.initial_population = u64::from(self.population);
         Ok(())
     }
@@ -550,19 +755,17 @@ fn generated_runs(plan: &CohortPlan, Span { start, stop: end }: Span) -> Vec<Run
     match config.household_production {
         HouseholdProduction::Unavailable => (start..end)
             .step_by(size as usize)
-            .map(|first| Run {
-                first,
-                people: (end - first).min(size),
-            })
+            .flat_map(|first| plan.banded((end - first).min(size), |place| first + place))
             .collect(),
         HouseholdProduction::Available { .. } => {
             let farmer_start = mix.farmers_before(start);
             let farmer_end = mix.farmers_before(end);
             let farmers = (farmer_start..farmer_end)
                 .step_by(size as usize)
-                .map(|ordinal| Run {
-                    first: mix.farmer_source(ordinal),
-                    people: (farmer_end - ordinal).min(size),
+                .flat_map(|ordinal| {
+                    plan.banded((farmer_end - ordinal).min(size), |place| {
+                        mix.farmer_source(ordinal + place)
+                    })
                 });
             let workers_start = mix.workers_before(start);
             let workers_end = mix.workers_before(end);
@@ -585,10 +788,7 @@ fn generated_runs(plan: &CohortPlan, Span { start, stop: end }: Span) -> Vec<Run
                     (next < workers_end).then(|| worker_run(next))
                 },
             )
-            .map(|run| Run {
-                first: mix.worker_source(run.ordinal),
-                people: run.count,
-            });
+            .flat_map(|run| plan.banded(run.count, |place| mix.worker_source(run.ordinal + place)));
             let mut runs = farmers.chain(workers).collect::<Vec<_>>();
             runs.sort_unstable_by_key(|run| run.first);
             runs

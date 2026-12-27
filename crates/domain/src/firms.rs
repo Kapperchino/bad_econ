@@ -1,6 +1,7 @@
 use super::{
     Economy, Experiment, Good, Identity, Position, ScenarioConfig, ScenarioFeature,
     arithmetic::{DrawKey, DrawPurpose},
+    clusters::{self, Cluster, Site},
     codes::WordCode,
     employment::InitialSettlement,
     enterprise::{EnterpriseModel, MerchantSite},
@@ -112,7 +113,10 @@ impl Firms {
             firms,
         };
         match config.firm_target() < config.model_firms() {
-            true => alone.together(config, resources),
+            true => match config.version.supports(ScenarioFeature::FirmsByDistance) {
+                true => alone.near_each_other(config, resources),
+                false => alone.together(config, resources),
+            },
             false => alone,
         }
         .settled(config)
@@ -156,6 +160,48 @@ impl Firms {
                 .map(|group| FirmGroup {
                     first: first_of(group),
                     firms: group.iter().map(|member| member.count).sum(),
+                })
+                .collect(),
+            holders,
+            ..self
+        }
+    }
+
+    fn near_each_other(self, config: &ScenarioConfig, resources: &ResourceGeography) -> Self {
+        let trades = (0..self.firms.len()).fold(
+            BTreeMap::<(u32, u32), Vec<Site>>::new(),
+            |mut trades, order| {
+                let Firm { good, model } = self.firms[order];
+                trades
+                    .entry((good as u32, model.word()))
+                    .or_default()
+                    .push(Site {
+                        order: order as u32,
+                        count: config.establishments(order),
+                        position: self.position(config, resources, order),
+                    });
+                trades
+            },
+        );
+        let trades = trades.into_values().map(Cluster::new).collect();
+        let mut rows = clusters::split_to(
+            trades,
+            config.firm_target() as usize,
+            config.most_model_firms_together() as usize,
+        );
+        rows.sort_unstable_by_key(Cluster::first);
+        let mut holders = vec![0; self.firms.len()];
+        rows.iter().zip(0..).for_each(|(row, holder)| {
+            row.sites()
+                .iter()
+                .for_each(|site| holders[site.order as usize] = holder);
+        });
+        Self {
+            groups: rows
+                .iter()
+                .map(|row| FirmGroup {
+                    first: row.first() as usize,
+                    firms: row.sites().iter().map(|site| site.count).sum(),
                 })
                 .collect(),
             holders,
@@ -427,19 +473,22 @@ mod tests {
             firms.groups().iter().map(|group| group.firms).sum::<u32>(),
             30_000
         );
-        let station = |firm| {
-            Home {
-                position: firms.position(config, &resources, firm),
-                map_size: config.map_size,
-            }
-            .station()
+        let mut attributes = config.clone();
+        attributes.version = 11.try_into()?;
+        let travelled = |firms: &Firms| {
+            (0..firms.len())
+                .map(|firm| {
+                    let holder = firms.holder(firm).expect("a firm has a row");
+                    let first = firms.groups()[holder].first;
+                    assert_eq!(firms.firm(first), firms.firm(firm));
+                    let site = |firm| firms.position(config, &resources, firm);
+                    u64::from(site(first).distance(site(firm)))
+                })
+                .sum::<u64>()
         };
-        (0..firms.len()).for_each(|firm| {
-            let holder = firms.holder(firm).expect("a firm has a row");
-            let first = firms.groups()[holder].first;
-            assert_eq!(firms.firm(first), firms.firm(firm));
-            assert_eq!(station(first), station(firm));
-        });
+        let before = travelled(&Firms::generated(&attributes, &resources));
+        let now = travelled(&firms);
+        assert!(now < before, "{before} became {now}");
         Ok(())
     }
 

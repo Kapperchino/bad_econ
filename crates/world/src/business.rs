@@ -588,22 +588,30 @@ pub fn daily_handling_capacity(
 }
 
 #[cube]
+pub fn batches_apart(firms: u32, units: Ticks, batch: u32, control: &mut [u32]) -> Ticks {
+    let apiece = divide_up(divide_up(units, firms, control), batch, control);
+    times(apiece, firms).record(control)
+}
+
+#[cube]
 pub fn handling_demand(
     profiles: &Profiles<Reading>,
     firm: &ActorView,
     retail: &FirmView,
     control: &mut [u32],
 ) -> Ticks {
-    let primary = profiles.at(Ref::beside(firm.id())).kind().bits();
+    let profile = profiles.at(Ref::beside(firm.id()));
+    let primary = profile.kind().bits();
+    let least = ticks(profile.firms(), 0);
     let stock = firm.inventory(stock::each_good(primary));
-    let demand = maximum(firm.demand(), ticks(1, 0));
+    let demand = maximum(firm.demand(), least);
     let mut total = minimum(stock, demand);
     for good in 1..Good::COUNT as u32 + 1 {
         if good != primary {
             let at = stock::each_good(good);
             let forecast = retail.retail_demand(at);
             let stock = firm.inventory(at);
-            total = plus(total, minimum(stock, maximum(forecast, ticks(1, 0)))).record(control);
+            total = plus(total, minimum(stock, maximum(forecast, least))).record(control);
         }
     }
     total

@@ -3,7 +3,7 @@ use crate::{
     world::{CellRun, World},
 };
 use anyhow::{Context, Error, Result};
-use std::{fmt, str::FromStr};
+use std::{fmt, ops::Range, str::FromStr};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Looking {
@@ -188,6 +188,57 @@ impl fmt::Display for Cell {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tally {
+    pub column: ColumnId,
+    pub key: u32,
+    pub rows: Vec<Range<usize>>,
+}
+
+impl Tally {
+    pub(super) fn totals(tallies: &[&Self], world: &World) -> Result<Vec<u64>> {
+        let runs = tallies
+            .iter()
+            .flat_map(|tally| {
+                tally.rows.iter().map(|rows| CellRun {
+                    column: tally.column,
+                    key: tally.key,
+                    rows: rows.clone(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let cells = match runs.is_empty() {
+            true => Vec::new(),
+            false => world.read_cells(&runs)?,
+        };
+        let mut totals = runs
+            .iter()
+            .zip(&cells)
+            .map(|(run, words)| added_up(words, run.rows.len()));
+        Ok(tallies
+            .iter()
+            .map(|tally| totals.by_ref().take(tally.rows.len()).sum())
+            .collect())
+    }
+}
+
+fn added_up(words: &[u32], rows: usize) -> u64 {
+    words
+        .chunks_exact((words.len() / rows.max(1)).max(1))
+        .map(|cell| {
+            cell.iter()
+                .rev()
+                .fold(0, |value, &word| value << u32::BITS | u64::from(word))
+        })
+        .sum()
+}
+
+impl fmt::Display for Tally {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}[{}]", self.column, self.key)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Lens {
     pub(super) faults: Looking,
@@ -195,6 +246,7 @@ pub struct Lens {
     pub(super) balances: Looking,
     pub(super) timing: Looking,
     watches: Vec<Watch>,
+    pub(super) tallies: Vec<Tally>,
 }
 
 impl Lens {
@@ -228,6 +280,11 @@ impl Lens {
 
     pub fn watching(mut self, watch: Watch) -> Self {
         self.watches.push(watch);
+        self
+    }
+
+    pub fn tallying(mut self, tallies: impl IntoIterator<Item = Tally>) -> Self {
+        self.tallies.extend(tallies);
         self
     }
 

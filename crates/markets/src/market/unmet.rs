@@ -3,8 +3,8 @@ use super::{
     crew::Crew,
     distribution,
     eligibility::{Stock, opened},
-    feedback::{Refusals, StapleRequests, turn_away},
-    posting::Deals,
+    feedback::{StapleRequests, turn_away},
+    posting::{Deals, orders_in},
     purses::{Basket, Baskets, Budgets, Errand, Shoppers, cell_of},
     stall::{Booth, Seller, Stall, whole},
 };
@@ -29,7 +29,7 @@ use bad_econ_domain::{codes::word_codes, enterprise::FoodAccess};
 use bad_econ_world::{
     host::Control,
     sidelines::{sells_handmade, sells_on_the_side},
-    tables::{Actor, Actors, Firms, LocalMarket, LocalMarkets, Settlement},
+    tables::{Actor, Actors, Firms, LocalMarket, LocalMarkets, Refusals, Settlement},
     towns::HomeTowns,
 };
 
@@ -271,7 +271,12 @@ fn count_turned_away(
         let funded = minimum(wanted, divide(budget.opening(), max(shelf.quote, 1)));
         let missed = positive(funded, bought);
         if !equal(missed, zero()) {
-            turned_away.post(deal.offer - stall.first_seller, whole(missed), 1u32);
+            let units = whole(missed);
+            turned_away.post(
+                deal.offer - stall.first_seller,
+                units,
+                orders_in(&profiles, comptime!(stall.side), deal.claim, units),
+            );
         }
     }
 }
@@ -478,7 +483,12 @@ fn name_unmet(
             missed.post(
                 named.seller - crew.stall.first_seller,
                 whole(affordable),
-                1u32,
+                orders_in(
+                    &profiles,
+                    comptime!(crew.stall.side),
+                    buyer,
+                    whole(affordable),
+                ),
             );
         }
         if !named.stocked() {
@@ -557,9 +567,15 @@ fn report_unmet(
                 &refusals,
                 seller,
                 select(sideline, 0u32, missed.first(shortage.missed() + shelf)),
+                select(sideline, 0u32, missed.second(shortage.missed() + shelf)),
             );
             if refused != comptime!(UNOBSERVED) && !sideline {
-                turn_away(&refusals, seller, turned_away.first(refused + shelf));
+                turn_away(
+                    &refusals,
+                    seller,
+                    turned_away.first(refused + shelf),
+                    turned_away.second(refused + shelf),
+                );
             }
             distribution::record(
                 &config,

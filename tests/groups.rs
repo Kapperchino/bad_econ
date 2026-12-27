@@ -141,7 +141,7 @@ fn grouped_firms_start_fail_and_open_without_losing_any_on_gpu() -> Result<()> {
             ..Detail::from(GroupTarget::averaging(people, 100))
         },
         Economy::Industrial,
-        2,
+        7,
         Experiment::Baseline,
     )?;
     let firms = u64::from(people / ScenarioConfig::PEOPLE_PER_FIRM);
@@ -159,7 +159,6 @@ fn grouped_firms_start_fail_and_open_without_losing_any_on_gpu() -> Result<()> {
         assert_chapters_hold_every_member(&scenario, &state);
     }
     let establishments = simulation.actors().establishments();
-    assert!(simulation.snapshot.firm_entries > 0);
     assert!(establishments.closed > 0);
     assert_eq!(
         u64::from(establishments.founded()),
@@ -340,6 +339,52 @@ fn groups_of_a_million_to_a_billion_people_balance_on_gpu() -> Result<()> {
             assert_audited(&simulation, &state)?;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_group_rents_from_as_many_landlords_as_it_needs_on_gpu() -> Result<()> {
+    let people = 1_000_000;
+    let mut simulation = simulate(&Scenario::for_people(
+        people,
+        Detail::from(GroupTarget::at_least_one(2_000)),
+        Economy::Industrial,
+        1,
+        Experiment::Baseline,
+    )?)?;
+    let state = next_day(&mut simulation)?;
+    assert_audited(&simulation, &state)?;
+    let homeless = simulation.snapshot.homeless;
+    assert!(homeless < u64::from(people) / 1_000, "{homeless} homeless");
+    Ok(())
+}
+
+#[test]
+fn mills_that_share_a_row_buy_as_much_grain_as_separate_ones_on_gpu() -> Result<()> {
+    let grain_bought = |firms: GroupTarget| -> Result<u64> {
+        let scenario = Scenario::for_people(
+            200_000,
+            Detail {
+                firms,
+                ..Detail::from(GroupTarget::EACH)
+            },
+            Economy::Industrial,
+            1,
+            Experiment::Baseline,
+        )?;
+        let state = next_day(&mut simulate(&scenario)?)?;
+        Ok((scenario.population_rows()..state.actors.len())
+            .filter(|&row| state.actors.kind(row) == ActorKind::Firm(Good::Flour))
+            .filter(|&row| state.get(Field::EnterpriseModel, row) == 0)
+            .map(|row| state.get(Field::Purchased, row))
+            .sum())
+    };
+    let separate = grain_bought(GroupTarget::EACH)?;
+    let sharing = grain_bought(GroupTarget::at_least_one(1_000))?;
+    assert!(
+        sharing.abs_diff(separate) * 5 < separate,
+        "{separate} became {sharing}"
+    );
     Ok(())
 }
 

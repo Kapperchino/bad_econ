@@ -4,27 +4,32 @@ use bad_econ_compute::Device;
 use bad_econ_core::{
     system,
     system::Config,
-    table,
     table::{Ref, Unique},
     world::{TableStore, World as CoreWorld},
 };
 use bad_econ_world::{
     host::Control,
-    tables::{Actor, ActorRow, Consultation, Dealing, Firms, LaterActor, LocalMarket},
+    tables::{
+        Actor, ActorRow, Consultation, Dealing, Firms, LaterActor, LocalMarket, Refusal, Refusals,
+    },
     world::World,
 };
 
-#[table]
-pub struct Refusal {
-    units: Ticks,
-}
-
 #[cube]
-pub(super) fn turn_away(refusals: &Refusals, seller: u32, units: u32) {
+pub(super) fn turn_away(refusals: &Refusals, seller: u32, units: u32, orders: u32) {
     let row = Ref::<Refusal>::new(seller);
     let mut refusal = refusals.claim(Unique::<Refusal>::assume(row));
     let refused = plus(refusal.units(), ticks(units, 0)).value;
     refusal.set_units(refused);
+    refusal.add_orders(orders);
+}
+
+#[cube]
+pub fn serve(refusals: &Refusals, seller: u32, orders: u32) {
+    let row = Ref::<Refusal>::new(seller);
+    refusals
+        .claim(Unique::<Refusal>::assume(row))
+        .add_served(orders);
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]

@@ -17,7 +17,10 @@ use bad_econ_words::codes::word_codes;
 use cubecl::prelude::*;
 use std::marker::PhantomData;
 
-const LEVELS: u32 = 16;
+const FAMILY_ROWS: u32 = 16;
+const PLACE_BITS: u32 = 12;
+const RANK_BITS: u32 = 24;
+const HIGHEST_RANK: u32 = (1 << RANK_BITS) - 1;
 
 word_codes! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +40,10 @@ pub trait Grouping: SystemParam + 'static {
 
     fn role(groups: &Self, row: u32) -> Code<Role>;
     fn members(groups: &Self, row: u32) -> u32;
+    fn compatible(groups: &Self, row: u32, other: u32) -> bool;
+    fn place(groups: &Self, row: u32, turn: u32) -> f32;
+    fn loss(groups: &Self, row: u32, other: u32) -> f32;
+    fn strain(groups: &Self, row: u32) -> f32;
     fn value(groups: &Self, row: u32, #[comptime] attribute: Self::Attribute) -> u32;
 }
 
@@ -58,16 +65,19 @@ pub fn alike<G: Grouping>(groups: &G, row: u32, other: u32, #[comptime] tie: Tie
 }
 
 #[cube]
-fn neighbourhood<G: Grouping>(groups: &G, row: u32, families: u32) -> u32 {
+fn neighbourhood<G: Grouping>(groups: &G, row: u32, families: u32, turn: u32) -> u32 {
     let mut family = 0u32;
     for attribute in comptime!(tied::<G::Attribute>(Tie::Strict)) {
         family = mix(G::value(groups, row, attribute) ^ family);
     }
-    let mut level = 0u32;
-    for attribute in comptime!(tied::<G::Attribute>(Tie::Loose)) {
-        level = min(G::value(groups, row, attribute), comptime!(LEVELS) - 1);
-    }
-    family % families * comptime!(LEVELS) + level
+    let places = f32::cast_from(comptime!((1u32 << PLACE_BITS) - 1).runtime());
+    let place = u32::cast_from(clamp(G::place(groups, row, turn), 0.0f32, 1.0f32) * places);
+    ((family % families) << comptime!(PLACE_BITS)) | place
+}
+
+#[cube]
+fn rank(amount: f32) -> u32 {
+    u32::reinterpret(max(amount, 0.0f32)) >> comptime!(u32::BITS - 1 - RANK_BITS)
 }
 
 #[parameters]
@@ -89,7 +99,7 @@ impl Room {
 
     fn among(self, rows: usize) -> Self {
         Self {
-            families: (rows as u32 / LEVELS).max(1),
+            families: (rows as u32 / FAMILY_ROWS).max(1),
             ..self
         }
     }
@@ -118,6 +128,13 @@ pub struct Relative {
 pub struct Merger {
     host: u32,
     guest: u32,
+    loss: u32,
+}
+
+#[record]
+pub struct Strained {
+    row: u32,
+    ease: u32,
 }
 
 struct Vacancies<G>(PhantomData<G>);
@@ -125,6 +142,7 @@ struct Relatives<G>(PhantomData<G>);
 struct Unmatched<G>(PhantomData<G>);
 struct Adoptions<G>(PhantomData<G>);
 struct Mergers<G>(PhantomData<G>);
+struct Strains<G>(PhantomData<G>);
 
 impl<G: Grouping> List for Vacancies<G> {
     type Row = Seat;
@@ -146,6 +164,10 @@ impl<G: Grouping> List for Mergers<G> {
     type Row = Merger;
 }
 
+impl<G: Grouping> List for Strains<G> {
+    type Row = Strained;
+}
+
 pub struct Transfers<G>(PhantomData<G>);
 pub struct Engagements<G>(PhantomData<G>);
 
@@ -162,8 +184,10 @@ fn sort_groups<G: Grouping>(
     id: RowId,
     groups: G,
     room: Room,
+    clock: Clock,
     mut vacancies: Listing<Vacancies<G>>,
     mut relatives: Listing<Relatives<G>>,
+    mut strains: Listing<Strains<G>>,
 ) {
     let role = G::role(&groups, id.row);
     if role.is(Role::Vacant) {
@@ -171,11 +195,20 @@ fn sort_groups<G: Grouping>(
     }
     if role.is(Role::Whole) || role.is(Role::Parting) || role.is(Role::Leaving) {
         relatives.list(Relative {
-            neighbourhood: neighbourhood::<G>(&groups, id.row, room.families),
+            neighbourhood: neighbourhood::<G>(&groups, id.row, room.families, clock.day()),
             row: id.row,
             role: role.bits(),
             members: G::members(&groups, id.row),
         });
+    }
+    if role.is(Role::Whole) {
+        let strain = rank(G::strain(&groups, id.row));
+        if strain > 0 {
+            strains.list(Strained {
+                row: id.row,
+                ease: comptime!(HIGHEST_RANK) - strain,
+            });
+        }
     }
 }
 
@@ -210,7 +243,6 @@ fn match_relatives<G: Grouping>(
     groups: G,
     room: Room,
     clock: Clock,
-    vacancies: Packed<Vacancies<G>>,
     relatives: Packed<Relatives<G>>,
     mut unmatched: Listing<Unmatched<G>>,
     mut adoptions: Listing<Adoptions<G>>,
@@ -222,22 +254,24 @@ fn match_relatives<G: Grouping>(
         let paired = partner < relatives.count() && partner != id.row;
         let own = relatives.at(id.row);
         let other = relatives.at(select(paired, partner, id.row));
-        let crowded = vacancies.count() < room.reserve / 2;
-        let kin = alike::<G>(&groups, own.row, other.row, Tie::Strict)
-            && (crowded || alike::<G>(&groups, own.row, other.row, Tie::Loose));
+        let kin = alike::<G>(&groups, own.row, other.row, Tie::Strict);
         let fits = own.members <= room.largest && other.members <= room.largest - own.members;
+        let close =
+            clock.day().is_multiple_of(2) && alike::<G>(&groups, own.row, other.row, Tie::Loose);
         let found = Code::<Match>::select(
-            paired && kin && fits,
+            paired && kin && fits && G::compatible(&groups, own.row, other.row),
             suited(&own, &other),
             Code::<Match>::of(Match::Strangers),
         );
-        if found.is(Match::Adoption) {
+        if found.is(Match::Adoption) && close {
             adoptions.list(Merger {
                 host: other.row,
                 guest: own.row,
+                loss: 0u32,
             });
         }
-        if found.is(Match::Strangers) && !Code::<Role>::load(own.role).is(Role::Whole) {
+        let alone = found.is(Match::Strangers) || (found.is(Match::Adoption) && !close);
+        if alone && !Code::<Role>::load(own.role).is(Role::Whole) {
             unmatched.list(Seat { row: own.row });
         }
         if found.is(Match::Merger) && first {
@@ -245,6 +279,7 @@ fn match_relatives<G: Grouping>(
             mergers.list(Merger {
                 host: select(hosts, own.row, other.row),
                 guest: select(hosts, other.row, own.row),
+                loss: rank(G::loss(&groups, own.row, other.row)),
             });
         }
     }
@@ -257,6 +292,7 @@ word_codes! {
         Adopt = 1 => ADOPT_WORD,
         Seat = 2 => SEAT_WORD,
         Merge = 3 => MERGE_WORD,
+        Divide = 4 => DIVIDE_WORD,
     }
 }
 
@@ -269,20 +305,38 @@ fn arrange_transfers<G: Grouping>(
     unmatched: Packed<Unmatched<G>>,
     adoptions: Packed<Adoptions<G>>,
     mergers: Packed<Mergers<G>>,
+    strains: Packed<Strains<G>>,
     mut transfers: Post<Transfers<G>>,
     mut engagements: Post<Engagements<G>>,
 ) {
     let adopted = adoptions.count();
     let seated = min(vacancies.count(), unmatched.count());
     let left = vacancies.count() - seated;
-    let merging = min(mergers.count(), max(room.reserve, left) - left);
+    let merging_day = clock.day().is_multiple_of(2);
+    let merging = select(
+        merging_day,
+        min(mergers.count(), max(room.reserve, left) - left),
+        0,
+    );
+    let spare = left - min(left, room.reserve / 4);
+    let dividing = select(
+        merging_day,
+        0,
+        min(spare, min(strains.count(), mergers.count())),
+    );
     let seat = id.row - min(id.row, adopted);
     let place = seat - min(seat, seated);
-    let merge = Code::<Errand>::select(
-        place < merging,
-        Code::<Errand>::of(Errand::Merge),
+    let mut worthwhile = false;
+    if place < dividing {
+        let gain = comptime!(HIGHEST_RANK) - strains.at(place).ease;
+        worthwhile = gain > mergers.at(place).loss;
+    }
+    let divide = Code::<Errand>::select(
+        worthwhile,
+        Code::<Errand>::of(Errand::Divide),
         Code::<Errand>::of(Errand::Rest),
     );
+    let merge = Code::<Errand>::select(place < merging, Code::<Errand>::of(Errand::Merge), divide);
     let settle = Code::<Errand>::select(seat < seated, Code::<Errand>::of(Errand::Seat), merge);
     let errand =
         Code::<Errand>::select(id.row < adopted, Code::<Errand>::of(Errand::Adopt), settle);
@@ -296,6 +350,11 @@ fn arrange_transfers<G: Grouping>(
             let start = mix(clock.day()) % max(unmatched.count(), 1);
             let group = unmatched.at((start + seat) % max(unmatched.count(), 1)).row;
             transfers.post(vacancies.at(seat).row, group + 1, 0u32);
+            engagements.post(group, 1u32, 0u32);
+        }
+        Errand::DIVIDE_WORD => {
+            let group = strains.at(place).row;
+            transfers.post(vacancies.at(seated + place).row, group + 1, 0u32);
             engagements.post(group, 1u32, 0u32);
         }
         Errand::MERGE_WORD => {
@@ -327,12 +386,25 @@ fn arrange<G: Grouping>(day: &Play<'_>, room: Room) {
         &world.device,
         &day.list::<Relatives<G>>(),
         FieldSpan::of::<relative::neighbourhood>(),
-        key_bits(rows),
+        key_bits(rows) + PLACE_BITS,
     );
     day.hand_over::<Packed<Relatives<G>>>(relatives)
         .run(match_relatives::<G>::default())
         .pack::<Unmatched<G>>()
-        .pack::<Adoptions<G>>()
-        .pack::<Mergers<G>>()
+        .pack::<Adoptions<G>>();
+    let mergers = line_up::<Merger>(
+        &world.device,
+        &day.list::<Mergers<G>>(),
+        FieldSpan::of::<merger::loss>(),
+        RANK_BITS,
+    );
+    let strains = line_up::<Strained>(
+        &world.device,
+        &day.list::<Strains<G>>(),
+        FieldSpan::of::<strained::ease>(),
+        RANK_BITS,
+    );
+    day.hand_over::<Packed<Mergers<G>>>(mergers)
+        .hand_over::<Packed<Strains<G>>>(strains)
         .run(arrange_transfers::<G>::default());
 }

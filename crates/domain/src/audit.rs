@@ -2,7 +2,7 @@ use super::codes::WordCode;
 use super::{
     Actor, ActorKind, ColumnIndex, DemographicRecords, FIRM_RENT_GRACE_DAYS, Field, Good,
     HiringTerm, HousingState, LayoutColumn, MillModel, ProductionMethod, Scenario, ScenarioConfig,
-    State, StateColumn, Statute, Technique, company, demography, employment, enterprise,
+    State, StateColumn, Statute, Technique, company, crews, demography, employment, enterprise,
     food::FlourMill,
     industry,
     inputs::InputTicks,
@@ -215,6 +215,7 @@ impl<'s> ActorRow<'s> {
                     .get(Field::LivingMembers)
                     .max(u64::from(self.actor.capacity))
                     .max(1)
+            && self.homes_have_landlords()
             && self.get(Field::MaintenanceDays) <= u64::from(property::REPAIR_CYCLE_DAYS)
             && self.get(Field::Construction) == 0
             && self.get(StateColumn::Transit(Good::Construction)) == 0
@@ -229,7 +230,7 @@ impl<'s> ActorRow<'s> {
             && self.get(Field::Fatigue) <= 1000
             && self.get(Field::Time) <= self.get(Field::HouseholdBudget).max(1440)
             && self.get(Field::Hours) <= self.get(Field::HouseholdBudget).max(1440)
-            && self.get(Field::ResearchMinutes) <= 1440
+            && self.get(Field::ResearchMinutes) <= 1440 * self.get(Field::LivingMembers).max(1)
             && self.get(Field::Employed) <= self.get(Field::EligibleWorkers).max(1)
             && self.get(Field::Employer) <= actors
             && self.get(Field::UnionStanding) <= UnionStanding::Blacklisted as u64
@@ -245,6 +246,14 @@ impl<'s> ActorRow<'s> {
                 + self.get(Field::BeatenFirms)
                 <= u64::from(self.actor.establishments.founded())
             && self.get(Field::UnionClustering) <= 1000
+    }
+
+    fn homes_have_landlords(&self) -> bool {
+        match self.actor.kind {
+            ActorKind::Firm(_) => true,
+            ActorKind::Household => crews::homes_held(self.state, self.index)
+                .is_none_or(|homes| homes >= self.get(Field::HousingAvailable)),
+        }
     }
 
     fn workforce(&self) -> u64 {
@@ -285,6 +294,10 @@ impl<'s> ActorRow<'s> {
             self.get(Field::Employer),
         ) {
             (ActorKind::Household, 0, 0) => hours == 0 && other_minutes <= daily_budget,
+            (ActorKind::Household, workers, employer) if workers > 0 && !state.crews.is_empty() => {
+                state.actors.is_firm((employer - 1) as usize)
+                    && u128::from(hours) + other_minutes <= daily_budget
+            }
             (ActorKind::Household, workers, employer)
                 if workers > 0 && (1..=state.actors.len() as u64).contains(&employer) =>
             {

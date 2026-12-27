@@ -11,13 +11,14 @@ use bad_econ_core::{
     list::{List, Listed, Listing, Packed},
     record, system,
     system::RowId,
-    table::{Reading, Ref, Unique},
+    table::{At, Reading, Ref, Unique},
     tally::{Post, Sums, Tally},
 };
 use bad_econ_world::{
+    crews::{SEATS, Staffing},
     host::Control,
     subsystem::Trace,
-    tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
+    tables::{Actor, ActorRow, ActorView, Actors, Crew, CrewRow, Crews, LaterActor, Seat},
     world::World,
 };
 
@@ -44,6 +45,7 @@ impl List for Paychecks {
 pub struct Arrear {
     employer: Ref<LaterActor>,
     worker: Ref<Actor>,
+    seat: u32,
     due: Ticks,
 }
 
@@ -111,14 +113,124 @@ impl ClaimTotals {
 
 pub fn pay_wages(world: &World, start: u32, trace: Trace) -> Result<Decisions> {
     let day = world.play().tune(Rotation { start });
-    day.run(draw_paychecks)
-        .run(pay_everyone)
-        .run(cash_paychecks)
-        .line_up::<Arrears, arrear::employer>()
-        .run(pay_in_turn)
-        .run(cash_arrears)
-        .run(count_orders);
-    decisions(world, &day, trace, confirm_pay)
+    match Staffing::of(world) {
+        Staffing::Households => {
+            day.run(draw_paychecks)
+                .run(pay_everyone)
+                .run(cash_paychecks)
+                .line_up::<Arrears, arrear::employer>()
+                .run(pay_in_turn)
+                .run(cash_arrears)
+                .run(count_orders);
+            decisions(world, &day, trace, confirm_pay)
+        }
+        Staffing::Crews => {
+            day.run(claim_crew_pay)
+                .run(pay_everyone)
+                .run(pay_crews)
+                .line_up::<Arrears, arrear::employer>()
+                .run(pay_crews_in_turn)
+                .run(bank_crew_pay)
+                .run(count_orders);
+            decisions(world, &day, trace, confirm_crew_pay)
+        }
+    }
+}
+
+#[cube]
+fn paymaster(config: &EconomyConfig, crew: &CrewRow, seat: At<Seat>) -> Ref<LaterActor> {
+    Ref::<LaterActor>::new(assigned_row(crew.employer(seat)) - config.first_firm)
+}
+
+#[system(over = Crew, per = Seat)]
+fn claim_crew_pay(crew: CrewRow, seat: At<Seat>, config: EconomyConfig, mut claims: ClaimDesk) {
+    let due = crew.pay(seat);
+    if !equal(due, zero()) {
+        claims.claim(paymaster(&config, &crew, seat).row(), due);
+    }
+}
+
+#[system(over = Crew, per = Seat)]
+fn pay_crews(
+    mut crew: CrewRow,
+    seat: At<Seat>,
+    config: EconomyConfig,
+    in_turn: Sums<InTurn>,
+    mut arrears: Listing<Arrears>,
+) {
+    let due = crew.pay(seat);
+    if !equal(due, zero()) {
+        let employer = paymaster(&config, &crew, seat);
+        if in_turn.first(employer.row()) > 0 {
+            arrears.list(Arrear {
+                employer,
+                worker: Ref::<Actor>::new(crew.id().row()),
+                seat: seat.index(),
+                due,
+            });
+        } else {
+            crew.set_owed(seat, due);
+        }
+    }
+}
+
+#[system(over = LaterActor)]
+fn pay_crews_in_turn(
+    id: RowId,
+    mut employer: ActorRow,
+    crews: Crews,
+    rotation: Rotation,
+    arrears: Packed<Arrears>,
+) {
+    let staff = arrears.queue::<arrear::employer, arrear::worker>(id.row, rotation.start);
+    if staff.length() > 0 {
+        let mut escrow = employer.escrow();
+        for turn in 0..staff.length() {
+            let arrear = arrears.at(staff.place(turn));
+            if !lt(escrow, arrear.due) {
+                escrow = minus(escrow, arrear.due);
+                let row = Ref::<Crew>::new(arrear.worker.row());
+                crews
+                    .claim(Unique::<Crew>::assume(row))
+                    .set_owed(At::<Seat>::new(arrear.seat), arrear.due);
+            }
+        }
+        employer.set_escrow(escrow);
+    }
+}
+
+#[system(over = Crew)]
+fn bank_crew_pay(mut crew: CrewRow, actors: Actors, mut control: Control) {
+    let mut received = zero();
+    let mut short = zero();
+    for seat in 0..comptime!(SEATS) {
+        let at = At::<Seat>::new(seat);
+        let paid = crew.owed(at);
+        let unpaid = minus(crew.pay(at), paid);
+        received = plus(received, paid).record(&mut control.words);
+        crew.set_pay(at, paid);
+        crew.set_owed(at, zero());
+        short = plus(short, unpaid).record(&mut control.words);
+    }
+    if !equal(received, zero()) {
+        let row = Ref::<Actor>::new(crew.id().row());
+        let mut worker = actors.claim(Unique::<Actor>::assume(row));
+        worker.set_due(short);
+        worker.add_cash(received);
+        worker.add_gross_income(received);
+    }
+}
+
+#[system(over = Crew)]
+fn confirm_crew_pay(crew: CrewRow, actors: Actors, mut verdicts: Listing<Verdicts>) {
+    let worker = Ref::<Actor>::new(crew.id().row());
+    let account = actors.at(worker);
+    if account.employed().extract(LOW_WORD) > 0 {
+        verdicts.list(Verdict {
+            worker,
+            accepted: u32::cast_from(equal(account.due(), zero())),
+        });
+    }
 }
 
 #[system(over = Actor)]
@@ -247,6 +359,7 @@ fn cash_paychecks(
             arrears.list(Arrear {
                 employer: paycheck.employer,
                 worker: paycheck.worker,
+                seat: 0u32,
                 due: paycheck.due,
             });
         }

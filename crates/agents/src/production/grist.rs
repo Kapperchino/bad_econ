@@ -3,6 +3,7 @@ use bad_econ_core::{
     schedule::{Gating, Schedule, Series},
     system,
     system::RowId,
+    table::{Ref, Unique},
     tally::{Post, Sums, Tally},
 };
 use bad_econ_world::{
@@ -11,7 +12,7 @@ use bad_econ_world::{
     service::unfunded_freight,
     stock::{each_good, stock_with_transit},
     subsystem::{Hosted, Placed, Slot},
-    tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
+    tables::{Actor, ActorRow, ActorView, Actors, LaterActor, Refusal, Refusals},
 };
 
 const GRAIN_PER_FLOUR: u32 = 5;
@@ -107,6 +108,7 @@ impl GristOrder {
 struct Requested;
 struct Exchanged;
 struct Tolled;
+struct Queued;
 
 impl Tally for Requested {
     type By = LaterActor;
@@ -117,6 +119,10 @@ impl Tally for Exchanged {
 }
 
 impl Tally for Tolled {
+    type By = LaterActor;
+}
+
+impl Tally for Queued {
     type By = LaterActor;
 }
 
@@ -143,6 +149,7 @@ fn serve_grist(
     requested: Sums<Requested>,
     mut exchanged: Post<Exchanged>,
     mut tolled: Post<Tolled>,
+    mut queued: Post<Queued>,
 ) {
     let order = GristOrder::new(&config, &actors, &row.view(), &mut control.words);
     if order.flour > 0 {
@@ -166,11 +173,20 @@ fn serve_grist(
         row.add_purchased(ticks(flour, 0));
         exchanged.post(key, flour, grain);
         tolled.post(key, fee, order.flour - flour);
+        let members = max(row.living_members().extract(LOW_WORD), 1);
+        queued.post(key, min(flour, members), min(order.flour - flour, members));
     }
 }
 
 #[system(over = LaterActor)]
-fn settle_grist(id: RowId, mut row: ActorRow, exchanged: Sums<Exchanged>, tolled: Sums<Tolled>) {
+fn settle_grist(
+    id: RowId,
+    mut row: ActorRow,
+    exchanged: Sums<Exchanged>,
+    tolled: Sums<Tolled>,
+    queued: Sums<Queued>,
+    mut refusals: Refusals,
+) {
     let flour = ticks(exchanged.first(id.row), 0);
     let grain = ticks(exchanged.second(id.row), 0);
     let flour_at = each_good(good_word(Good::Flour));
@@ -180,6 +196,9 @@ fn settle_grist(id: RowId, mut row: ActorRow, exchanged: Sums<Exchanged>, tolled
     row.add_cash(ticks(tolled.first(id.row), 0));
     row.add_sales(flour);
     row.add_unfilled(ticks(tolled.second(id.row), 0));
+    let mut refusal = refusals.claim(Unique::<Refusal>::assume(Ref::<Refusal>::beside(row.id())));
+    refusal.add_served(queued.first(id.row));
+    refusal.add_orders(queued.second(id.row));
 }
 
 fn farming<C: Hosted>(context: &C) -> Gating {

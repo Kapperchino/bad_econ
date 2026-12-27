@@ -3,13 +3,14 @@ use super::{
     clock::Clock,
     commerce::portfolios,
     configuration::{Configuration, Configured, EconomyTerms},
+    crews,
     host::fault_kinds,
     ledger::{LedgerMap, ledger_plots},
     profiles::ProfileSource,
     purses,
     tables::{
-        Actor, Chapter, Contact, Firm, LedgerCell, Nation, Portfolio, Purse, RingMark, TradeCell,
-        actor, extents,
+        Actor, Chapter, Contact, Crew, Firm, LedgerCell, Nation, Portfolio, Purse, RingMark,
+        TradeCell, actor, extents,
     },
     transport::{
         NetworkActivity,
@@ -140,6 +141,8 @@ impl World {
         core.keep(ledger);
         let saved = std::mem::take(&mut state.chapters);
         let chapters = chapters::opening(device, &scenario, &state, &saved);
+        let saved = std::mem::take(&mut state.crews);
+        let crews = crews::opening(device, &scenario, &state, &saved);
         let purses = purses::opening(
             device,
             &scenario,
@@ -163,6 +166,7 @@ impl World {
             .chain(rail.map(|_| Network::terminals(device, config.actors as usize)))
             .chain(chapters)
             .chain(purses)
+            .chain(crews)
             .chain([config
                 .towns
                 .bulletins(device, &std::mem::take(&mut state.news))])
@@ -237,6 +241,7 @@ impl World {
             self.grown::<Contact>(firms.contacts),
             self.grown::<Chapter>(self.config.chapter_rows()),
             self.grown::<Purse>(self.config.actors as usize),
+            self.grown::<Crew>(self.config.actors as usize),
         ];
         self.core.grow(growths.into_iter().flatten());
     }

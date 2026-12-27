@@ -28,10 +28,12 @@ These options shape the world, in the viewer and in most of the commands below:
 | `--experiment NAME` | `baseline`, `shortage`, `transport` or `concentrated`. |
 | `--labor individual` | Keep workers out of unions. |
 | `--law NAME=SETTING` | Enact a statute at launch, such as `--law income_tax=120`. Repeat it for more. |
-| `--groups N` | How many groups the people are divided into, or `each` to simulate every person alone. More groups give more detail and slower days. |
+| `--groups N` | The most groups the people are divided into, or `each` to simulate every person alone. More groups give more detail and slower days. Every row of firms needs a row for its owners, so ask for at least twice as many groups as firm groups. |
 | `--firm-groups N` | How many groups the firms are divided into, or `each`. The default is one for every 24 groups of people, and at least 1,000. With few groups, shops are far apart. |
 | `--order-groups N` | How many groups people form when they shop or look for work, or `each` to let everybody go alone. The default is 40,000. |
 | `--scenario PATH` | Load a scenario file instead of generating one, such as one from [`scenarios/`](scenarios/). |
+
+A group holds a number of people with shared totals, and nobody in it is tracked. Its workers sit in up to ten crews, one for each group of firms they work for, and it can rent homes from up to eight landlords. Every other night the groups that would act most alike merge, and on the nights between, groups split off their poorest half or their jobless members when that changes more than the cheapest merger would. Firms share a row with the nearest firms of their trade: the row whose firms are furthest apart is split first, until every row is used.
 
 The three group options do not depend on each other: some parts can be grouped while others are not. `--groups each` alone leaves all three ungrouped.
 
@@ -49,6 +51,9 @@ Run them with `cargo run --release -- COMMAND`, and add `--help` for every optio
 | `tables` | List the tables and columns that `debug --watch` can name. |
 | `explain-schedule` | Print the order of a day's steps and the reason for it. |
 | `benchmark` | Measure startup and the time a day takes. |
+| `parity` | Compare grouped worlds with ungrouped ones and name the systems behind the gaps. |
+| `compress` | Put the people of a saved ungrouped world into groups. |
+| `query` | Break down fields of saved worlds by wealth, job, housing, union or region. |
 | `analyze` | Solve an input-output analysis. |
 
 When a day fails, `run` replays it and prints which rule raised the fault and at which row. To look closer:
@@ -84,6 +89,37 @@ It covers Metal and Vulkan. The Vulkan side has only been tested through `wgpu` 
 - On Vulkan, copies between launches are not timed and count as idle.
 
 `debug --timeline` and `benchmark --meter durations` time each launch by itself. They give each system's own cost, but not the gaps.
+
+## Check that grouping changes nothing
+
+```sh
+cargo parity --output before.json
+cargo parity --against before.json
+```
+
+The first command runs 100,000 people for 60 days on eight seeds, ungrouped and in 10,000, 1,000 and 100 groups, and saves the comparison. It takes about two minutes on an Apple M5 Pro. The second repeats it after a change to the model, lists the gaps that moved, and fails if a headline gap grew.
+
+The report has three parts:
+
+- headlines, such as homelessness, shortages and jobs,
+- every other number that differs by 5% or more and by more than chance explains,
+- the error one day adds. On five days of each run, the ungrouped world is put into groups and both versions live the same day. For each household total that ends up different, the report names the systems that added the error, as a share of what usually moves in a day. Look for the cause of a gap there first.
+
+Add `--settled 8` to let both versions live eight days before the day that is compared. That shows the errors that last, rather than the ones grouping causes on its first day.
+
+`!` marks a gap beyond chance, and `?` one that could be chance. More `--seeds` tell smaller gaps from chance. A few of the hundreds of numbers will pass the test by luck.
+
+## Ask a saved world
+
+```sh
+cargo run --release -- run --people 100000 --groups each --days 40 --checkpoint alone.json
+cargo run --release -- compress alone.json --groups 1000 --output grouped.json
+cargo run --release -- query alone.json grouped.json --fields Cash,RentArrears --by wealth
+```
+
+`compress` turns an ungrouped world into a grouped one at the start of a day. Every person, coin and good is kept, so both files can be run on from the same point with `run --restore`. It does not work with banks or payroll.
+
+`query` prints how many people fall in each class, the total and the average of each field. A group counts as one: it is placed by its average cash or its main job, so a rich and a poor person in one group both land in the middle.
 
 ## Crates
 
@@ -126,5 +162,7 @@ Tests run on the GPU.
 | `cargo gpu-10m --output target/gpu-10m.json` | 10 million people for 60 days, with the final state checked against a second run. |
 
 All but the last copy the test programs into a folder of their own first. On macOS, Metal lists the folder of the running program when it starts, and `target/debug/deps` can hold hundreds of thousands of files.
+
+Each shard writes what its tests printed to `target/gpu-tests/shard-N.log`. Add `--show-output` to also see it in the terminal, for passing tests too.
 
 After an intended change to the model, rewrite [`tests/golden/`](tests/golden/) with `BAD_ECON_BLESS=1` and [`tests/reference/`](tests/reference/) with `BAD_ECON_BLESS_REFERENCE=1`.

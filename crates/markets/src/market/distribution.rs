@@ -1,4 +1,3 @@
-use super::feedback::{Refusal, Refusals};
 use crate::*;
 use bad_econ_core::table::{ColumnMarker, Reading, Ref};
 use bad_econ_domain::{
@@ -8,7 +7,7 @@ use bad_econ_world::{
     business::{self, HandlingBatch, PriceQuote, ShiftBudget},
     columns::{TradeCells, cost_cell},
     stock::{each_good, stock_with_transit},
-    tables::{ActorRow, ActorView, FirmRow, FirmView, Portfolios, actor, firm},
+    tables::{ActorRow, ActorView, FirmRow, FirmView, Portfolios, Refusal, Refusals, actor, firm},
 };
 use eligibility::{Marketplace, Trader};
 
@@ -360,7 +359,8 @@ pub fn plan_shifts(
         demand,
         business::daily_handling_capacity(config, profiles, &firm.view()),
     );
-    let needed = CheckedTicks::ceiling_ratio(units, 1, batch.units).record(control);
+    let firms = profiles.at(Ref::beside(firm.id())).firms();
+    let needed = business::batches_apart(firms, units, batch.units, control);
     firm.set_labor_minutes(ticks(batch.minutes, 0));
     employment::post_wage(config, firm, control);
     let workers = max(profiles.at(Ref::beside(firm.id())).capacity(), 1);

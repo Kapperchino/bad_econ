@@ -82,6 +82,14 @@ impl<A: Attribute> Traits<A> {
         Self(A::values(value))
     }
 
+    pub fn value(&self, attribute: A) -> u64 {
+        A::ALL
+            .iter()
+            .zip(self.0.as_ref())
+            .find(|&(held, _)| *held == attribute)
+            .map_or(0, |(_, &value)| value)
+    }
+
     fn in_common(&self, other: &Self) -> usize {
         self.0
             .as_ref()

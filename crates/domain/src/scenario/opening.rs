@@ -1,10 +1,12 @@
 use super::{Scenario, ScenarioBasis, ScenarioConfig, SourceIndex};
 use crate::{
-    Actor, ActorKind, Economy, Field, Good, HiringTerm, LayoutColumn, NextIdentity, Position,
+    Actor, ActorKind, Economy, Field, Good, HiringTerm, Home, LayoutColumn, NextIdentity, Position,
     RetailAccount, Row, State, StoreNetwork, Technique,
     arithmetic::{accumulate, add},
     codes::WordCode,
-    company, employment, enterprise, industry, landlords,
+    company,
+    crews::{self, Household, Job},
+    employment, enterprise, industry, landlords,
     position::PositionState,
     prices, railway,
     service::Service,
@@ -531,6 +533,49 @@ impl<'a> Opening<'a> {
                 state.set(Field::FoodPrice, actor, bread_price);
             }
         }
+        self.open_crews(state)
+    }
+
+    fn open_crews(&self, mut state: State) -> Result<State> {
+        let rows = self.scenario.crews(state.actors.len());
+        let staffs = self
+            .scenario
+            .cohorts
+            .iter()
+            .filter(|_| rows > 0)
+            .flat_map(|layout| layout.staffs())
+            .collect::<Vec<_>>();
+        let households = staffs
+            .iter()
+            .enumerate()
+            .map(|(row, staffs)| {
+                let home = Home {
+                    position: state.actors.position(row),
+                    map_size: self.config.map_size,
+                };
+                let plots = state.get(Field::LandPlots, row);
+                Ok(Household {
+                    place: home.district(),
+                    jobs: staffs
+                        .iter()
+                        .map(|(&source, &workers)| {
+                            let Row(firm) = self.scenario.row(SourceIndex(source as usize));
+                            let term = HiringTerm::at_firm(&state, firm, plots)?;
+                            let employer = state.actors.at(firm).identity;
+                            Ok(Job {
+                                employer: firm as u32 + 1,
+                                workers,
+                                days: term.opening_days(self.config.seed, employer) as u32,
+                                ..Job::default()
+                            })
+                        })
+                        .collect::<Result<_>>()?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let seats = crews::seated(&households);
+        crews::report(&seats, &mut state);
+        state.crews = crews::words(&seats, &[], rows);
         Ok(state)
     }
 

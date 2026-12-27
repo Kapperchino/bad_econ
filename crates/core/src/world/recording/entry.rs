@@ -105,6 +105,11 @@ pub enum Event {
         before: i128,
         after: i128,
     },
+    Tallied {
+        writers: Vec<String>,
+        cell: String,
+        total: u64,
+    },
     Failed {
         message: String,
     },
@@ -180,6 +185,15 @@ impl fmt::Display for Event {
             } => write!(
                 formatter,
                 "{by} moved the balance of {quantity}[{key}] from {before} to {after}"
+            ),
+            Self::Tallied {
+                writers,
+                cell,
+                total,
+            } => write!(
+                formatter,
+                "{} brought the total of {cell} to {total}",
+                writers.join(" + ")
             ),
             Self::Failed { message } => write!(formatter, "failed: {}", first_line(message)),
             Self::Lost { by, message } => write!(

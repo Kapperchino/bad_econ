@@ -10,8 +10,8 @@ use bad_econ_core::{
     },
 };
 use bad_econ_domain::{
-    BASE_FIELDS, ColumnIndex, Good, HomeUse, RetailAccount, StateLayout, codes::StateCode,
-    railway::RailCapacityField,
+    BASE_FIELDS, CREW_SEATS, ColumnIndex, Good, HOME_SEATS, HomeUse, RetailAccount, StateLayout,
+    codes::StateCode, railway::RailCapacityField,
 };
 use cubecl::prelude::*;
 use std::sync::OnceLock;
@@ -189,6 +189,13 @@ pub struct Broker {
 }
 
 #[table]
+pub struct Refusal {
+    units: Ticks,
+    orders: u32,
+    served: u32,
+}
+
+#[table]
 pub struct Consultation {
     briefed: bool,
     visitors: u32,
@@ -305,6 +312,51 @@ pub struct Purse {
     members: Indexed<Rank, u32>,
     amount: Indexed<Rank, Ticks>,
     height: Indexed<Rank, u32>,
+}
+
+pub struct Lodge;
+
+impl Key for Lodge {
+    const COUNT: KeyCount = KeyCount::Fixed(HOME_SEATS as u32);
+}
+
+pub struct Seat;
+
+impl Key for Seat {
+    const COUNT: KeyCount = KeyCount::Fixed(CREW_SEATS as u32);
+}
+
+#[table]
+pub struct Crew {
+    employer: Indexed<Seat, u32>,
+    workers: Indexed<Seat, u32>,
+    days: Indexed<Seat, u32>,
+    members: Indexed<Seat, u32>,
+    standing: Indexed<Seat, u32>,
+    grievance: Indexed<Seat, u32>,
+    earnings: Indexed<Seat, u32>,
+    landlord: Indexed<Lodge, u32>,
+    homes: Indexed<Lodge, u32>,
+    #[policy(Reset<Daily>)]
+    rent: Indexed<Lodge, Ticks>,
+    #[policy(Reset<Daily>)]
+    hired: Indexed<Seat, u32>,
+    #[policy(Reset<Daily>)]
+    fresh: Indexed<Seat, u32>,
+    #[policy(Reset<Daily>)]
+    wage: Indexed<Seat, u32>,
+    #[policy(Reset<Daily>)]
+    pay: Indexed<Seat, Ticks>,
+    #[policy(Reset<Daily>)]
+    owed: Indexed<Seat, Ticks>,
+    #[policy(Reset<Daily>)]
+    marked: Indexed<Seat, u32>,
+    #[policy(Reset<Daily>)]
+    away: u32,
+    #[policy(Reset<Daily>)]
+    railway: u32,
+    #[policy(Reset<Daily>)]
+    crossing: u32,
 }
 
 #[table]

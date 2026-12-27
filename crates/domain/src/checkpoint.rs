@@ -1,4 +1,6 @@
-use super::{ObservationSnapshot, PURSE_WORDS, Scenario, ScenarioConfig, State, commerce, labor};
+use super::{
+    CREW_WORDS, ObservationSnapshot, PURSE_WORDS, Scenario, ScenarioConfig, State, commerce, labor,
+};
 use crate::arithmetic::{PROFILE, hex, table_hash};
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -63,6 +65,7 @@ enumerated! {
         CommercialHistory,
         Chapters,
         Purses,
+        Crews,
         Checksum,
     }
 }
@@ -135,6 +138,11 @@ impl Checkpoint {
                 self.state.purses.is_empty()
                     || self.state.purses.len()
                         == scenario.purses(self.state.actors.len()) * PURSE_WORDS
+            }
+            RestoreInvariant::Crews => {
+                self.state.crews.is_empty()
+                    || self.state.crews.len()
+                        == scenario.crews(self.state.actors.len()) * CREW_WORDS
             }
             RestoreInvariant::Checksum => self.checksum == checksum,
         }

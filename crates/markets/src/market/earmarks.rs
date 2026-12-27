@@ -21,7 +21,8 @@ pub fn stock_target(
     let firm = &trader.actor;
     let output = profiles.at(Ref::beside(firm.id())).kind().bits();
     if good == output {
-        let forecast = maximum(firm.demand(), ticks(1, 0));
+        let firms = profiles.at(Ref::beside(firm.id())).firms();
+        let forecast = maximum(firm.demand(), ticks(firms, 0));
         pricing::distributor_target(config, profiles, firm, output, forecast, day, control)
     } else {
         let position = market::positions::Position::of(&trader.retail, good);

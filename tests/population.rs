@@ -1,6 +1,7 @@
 use super::fixtures::*;
 use anyhow::Result;
 use bad_econ_domain::*;
+use std::collections::BTreeMap;
 
 fn scenario() -> Result<Scenario> {
     let mut config = ScenarioFixture::baseline(3, 19, Experiment::Baseline)?
@@ -280,6 +281,27 @@ fn every_level_of_detail_preserves_people_and_opening_resources() -> Result<()> 
         }
         counts
     };
+    let staff = |state: &State| {
+        let working = |row: usize| match state.crews.is_empty() {
+            true => vec![(
+                state.get(Field::Job, row) as u32,
+                state.get(Field::EligibleWorkers, row) as u32,
+            )],
+            false => state.crews[row * CREW_WORDS..][..CREW_SEATS * SEAT_WORDS]
+                .chunks_exact(SEAT_WORDS)
+                .map(|seat| (seat[0], seat[1]))
+                .collect(),
+        };
+        (0..state.actors.len())
+            .filter(|&row| state.actors.kind(row).is_household())
+            .flat_map(working)
+            .filter(|&(employer, workers)| employer > 0 && workers > 0)
+            .fold(BTreeMap::new(), |mut staff, (employer, workers)| {
+                let firm = state.actors.at(employer as usize - 1).identity;
+                *staff.entry(firm).or_insert(0u32) += workers;
+                staff
+            })
+    };
     let opening_jobs = jobs(&original);
     assert!(
         opening_jobs
@@ -297,7 +319,7 @@ fn every_level_of_detail_preserves_people_and_opening_resources() -> Result<()> 
             assert_eq!(original.initial_goods, initial.initial_goods);
             assert_eq!(initial.initial_population, u64::from(people));
             assert_eq!(original.ownership, initial.ownership);
-            assert_eq!(jobs(&initial), opening_jobs);
+            assert_eq!(staff(&initial), staff(&original));
             assert_eq!(make(groups as u32)?.initial()?, initial);
             assert!(grouped.population_rows() <= groups);
             Ok(grouped.population_rows())

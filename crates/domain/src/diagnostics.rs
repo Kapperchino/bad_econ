@@ -1,4 +1,5 @@
 use super::codes::{Counts, word_codes};
+use super::crews::Duties;
 use super::{
     ActorKind, Economy, Field, Good, PerGood, Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState},
@@ -71,6 +72,17 @@ pub struct LaborObservation {
 
 impl LaborObservation {
     fn with_household(self, state: &State, index: usize) -> Result<Self> {
+        match Duties::of(state, index) {
+            Some(duties) => Ok(Self {
+                blacklisted: add(self.blacklisted, duties.blacklisted)?,
+                strikebreakers: add(self.strikebreakers, duties.crossing)?,
+                ..self
+            }),
+            None => self.with_worker(state, index),
+        }
+    }
+
+    fn with_worker(self, state: &State, index: usize) -> Result<Self> {
         let standing = state.code::<UnionStanding>(index)?;
         let workers = match standing {
             UnionStanding::Blacklisted => state.get(Field::EligibleWorkers, index).max(1),
@@ -184,6 +196,16 @@ impl EconomyObservation {
     }
 
     fn with_transport_work(self, state: &State, index: usize) -> Result<Self> {
+        match Duties::of(state, index) {
+            Some(duties) => Ok(Self {
+                transport_workers: add(self.transport_workers, duties.railway)?,
+                ..self
+            }),
+            None => self.with_carrier(state, index),
+        }
+    }
+
+    fn with_carrier(self, state: &State, index: usize) -> Result<Self> {
         let employer = state
             .assigned(Field::Employer, index)
             .row()

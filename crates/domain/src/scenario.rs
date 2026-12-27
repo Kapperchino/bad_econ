@@ -184,6 +184,7 @@ impl Scenario {
             commercial_history: Vec::new(),
             chapters: Vec::new(),
             purses: Vec::new(),
+            crews: Vec::new(),
             news: Vec::new(),
             shop_discovery: self.basis.config.behavior.shop_discovery,
             ground: Vec::new(),
@@ -329,6 +330,12 @@ impl Scenario {
     pub fn purses(&self, actors: usize) -> usize {
         match self.population_rows() < self.config().population_size() as usize {
             true => actors,
+            false => 0,
+        }
+    }
+    pub fn crews(&self, actors: usize) -> usize {
+        match self.config().staffs_by_crews() {
+            true => self.purses(actors),
             false => 0,
         }
     }

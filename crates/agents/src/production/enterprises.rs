@@ -399,7 +399,8 @@ pub fn reserve_operating_costs(
         let output = max(firm.output_ticks().extract(LOW_WORD), 1);
         let input_cost = replacement_cost(&firm.view(), output, control);
         let demand = firm.demand();
-        let forecast_packets = maximum(divide_up(demand, output, control), ticks(1, 0));
+        let least = ticks(profiles.at(Ref::beside(firm.id())).firms(), 0);
+        let forecast_packets = maximum(divide_up(demand, output, control), least);
         let capacity = ticks(batches_staffed(config, profiles, &firm.view()), 0);
         let packets = minimum(forecast_packets, capacity);
         let coverage = select(
@@ -469,8 +470,9 @@ pub fn construction_budget(
             divide(cash, max(packet_cost.extract(LOW_WORD), 1))
         };
         let demand = firm.demand();
-        let forecast = maximum(divide_up(demand, output, control), ticks(1, 0));
-        let funded = maximum(affordable, ticks(1, 0));
+        let least = ticks(profiles.at(Ref::beside(firm.id())).firms(), 0);
+        let forecast = maximum(divide_up(demand, output, control), least);
+        let funded = maximum(affordable, least);
         let capacity = ticks(batches_staffed(config, profiles, firm), 0);
         let packets = minimum(minimum(forecast, funded), capacity);
         let mut payroll = times(labor, packets.extract(LOW_WORD)).record(control);

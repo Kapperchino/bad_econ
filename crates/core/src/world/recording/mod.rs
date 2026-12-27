@@ -8,7 +8,7 @@ mod timeline;
 
 pub use comparison::{Difference, Divergence, Place};
 pub use entry::{Author, Entry, Event, Witnesses};
-pub use lens::{Lens, Watch};
+pub use lens::{Lens, Tally, Watch};
 pub(crate) use recorder::{Recorder, Scope, recorded};
 
 use crate::schedule::Driver;

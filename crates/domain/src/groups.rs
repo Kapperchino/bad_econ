@@ -126,6 +126,9 @@ pub enum Parting {
     Dismissed = 3 => DISMISSED_WORD,
     Migrating = 4 => MIGRATING_WORD,
     Unhoused = 5 => UNHOUSED_WORD,
+    Crowded = 6 => CROWDED_WORD,
+    Poorest = 7 => POOREST_WORD,
+    Jobless = 8 => JOBLESS_WORD,
 }
 }
 
@@ -134,6 +137,12 @@ impl StateCode for Parting {
 }
 
 pub const PURSE_WORDS: usize = 13;
+pub const CREW_SEATS: usize = 10;
+pub const SEAT_WORDS: usize = 7;
+pub const CREW_DUTIES: usize = 2;
+pub const HOME_SEATS: usize = 8;
+pub const HOME_WORDS: usize = 2;
+pub const CREW_WORDS: usize = CREW_SEATS * SEAT_WORDS + CREW_DUTIES + HOME_SEATS * HOME_WORDS;
 
 pub const SHARED_FIELDS: [Field; 15] = [
     Field::Cash,
@@ -187,8 +196,7 @@ attributes! {
         Ability: Strict,
         Region: Strict,
         District: Strict,
-        Employer: Strict,
-        Union: Strict,
+        Contract: Strict,
         Landlord: Loose,
         Wealth: Loose,
         Town: Fine,

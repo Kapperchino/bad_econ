@@ -258,10 +258,12 @@ fn a_workday_limit_shortens_shifts_and_keeps_every_minute_of_batch_work_on_gpu()
         let state = audited_day(&mut simulation)?;
         assert_eq!(longest(&state), Some(480));
         for (household, firm) in employers(&state) {
-            assert_eq!(
-                state.get(Field::Hours, household),
-                state.get(Field::Employed, household) * state.shift_minutes(firm)
-            );
+            let hours = state.get(Field::Hours, household);
+            let workers = state.get(Field::Employed, household);
+            match state.crews.is_empty() {
+                true => assert_eq!(hours, workers * state.shift_minutes(firm)),
+                false => assert!(hours <= workers * 480),
+            }
         }
         for firm in works(&scenario, &state) {
             let day = Workshop::of(&state, firm);

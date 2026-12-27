@@ -1,11 +1,14 @@
 use crate::households;
 use crate::*;
+use bad_econ_core::table::Unique;
 use bad_econ_domain::{FIRM_RENT_GRACE_DAYS, HousingState, Parting, food::FoodIncome};
 use bad_econ_world::{
     business::premises_rent,
+    crews::Roster,
+    lodgings::{average_rent, owe_landlords, trim_homes},
     purses::{Fortune, Wallets},
     service::unfunded_freight,
-    tables::{Actor, ActorRow, ActorView, Actors},
+    tables::{Actor, ActorRow, ActorView, Actors, Crew},
 };
 
 #[cube]
@@ -146,6 +149,7 @@ pub fn settle_firm_rent(
 #[derive(CubeType)]
 struct Lodging {
     people: u32,
+    each: u64,
     lodged: u32,
     billed: u32,
     exempt: bool,
@@ -184,6 +188,7 @@ impl Lodging {
         let staying = select(settled && assigned(config, tenant), housed, lodged);
         Lodging {
             people,
+            each,
             lodged,
             billed: select(exempt, 0, staying),
             exempt,
@@ -201,12 +206,38 @@ impl Lodging {
 }
 
 #[cube]
+fn shared_quote(roster: &Roster, actors: &Actors, tenant: &ActorView, quote: u32) -> u32 {
+    #[comptime]
+    match &roster.crews {
+        ComptimeOption::None => quote,
+        ComptimeOption::Some(crews) => {
+            let crew = crews.at(Ref::<Crew>::new(tenant.id().row()));
+            average_rent(&crew, actors, quote)
+        }
+    }
+}
+
+#[cube]
+fn own_share(roster: &Roster, lodging: &Lodging, budget: Ticks) -> Ticks {
+    #[comptime]
+    match &roster.crews {
+        ComptimeOption::None => budget,
+        ComptimeOption::Some(_) => minimum(
+            budget,
+            narrowed(lodging.each * u64::cast_from(max(lodging.billed, 1))),
+        ),
+    }
+}
+
+#[cube]
 pub fn settle_household_rent(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
     household: &mut ActorRow,
     landlord: &ActorView,
+    actors: &Actors,
     wallets: &Wallets,
+    roster: &Roster,
     control: &mut [u32],
 ) {
     if profiles
@@ -215,7 +246,12 @@ pub fn settle_household_rent(
         .is_household()
     {
         let tenant = household.view();
-        let quote = household_quote(config, &tenant, landlord);
+        let quote = shared_quote(
+            roster,
+            actors,
+            &tenant,
+            household_quote(config, &tenant, landlord),
+        );
         let budget = select(
             assigned(config, &tenant),
             rent_budget(config, &tenant, quote, control),
@@ -224,14 +260,31 @@ pub fn settle_household_rent(
         let mut fortune = wallets.open(&tenant);
         let lodging = Lodging::afforded(config, &tenant, &fortune, quote, budget);
         let before = household.cash();
-        pay_rent(household, times32(quote, lodging.billed), budget, control);
-        fortune.pay(minus(before, household.cash()));
+        let daily = times32(quote, lodging.billed);
+        let budget = own_share(roster, &lodging, budget);
+        pay_rent(household, daily, budget, control);
+        let paid = minus(before, household.cash());
+        fortune.pay(paid);
         wallets.close(&fortune);
         if comptime!(config.household_members == HouseholdMembers::Multiple) {
-            let leaving = lodging.turned_out(households::team(config, &household.view()));
-            if leaving > 0 && equal(household.parting_workers(), zero()) {
-                household.set_parting_workers(ticks(leaving, 0));
-                household.set_code(Code::<Parting>::of(Parting::Unhoused));
+            #[comptime]
+            match &roster.crews {
+                ComptimeOption::None => {
+                    let team = households::team(config, &household.view());
+                    let leaving = lodging.turned_out(team);
+                    if leaving > 0 && equal(household.parting_workers(), zero()) {
+                        household.set_parting_workers(ticks(leaving, 0));
+                        household.set_code(Code::<Parting>::of(Parting::Unhoused));
+                    }
+                }
+                ComptimeOption::Some(crews) => {
+                    let own = Ref::<Crew>::new(household.id().row());
+                    let mut crew = crews.claim(Unique::<Crew>::assume(own));
+                    owe_landlords(&mut crew, actors, paid);
+                    if config.rental_businesses > 0 && !lodging.exempt {
+                        trim_homes(&mut crew, lodging.lodged);
+                    }
+                }
             }
         }
         if config.rental_businesses > 0 && !lodging.exempt {
@@ -252,7 +305,9 @@ mod tests {
     use anyhow::{Context, Result};
     use bad_econ_compute::testing::device;
     use bad_econ_core::{system, world::Version};
-    use bad_econ_domain::{Detail, Economy, Experiment, GroupTarget, RentPolicy, Scenario, State};
+    use bad_econ_domain::{
+        Detail, Economy, Experiment, GroupTarget, PURSE_WORDS, RentPolicy, Scenario, State,
+    };
     use bad_econ_world::{
         host::Control,
         world::{Opening, World},
@@ -265,6 +320,7 @@ mod tests {
         profiles: Profiles<Reading>,
         actors: Actors,
         wallets: Wallets,
+        roster: Roster,
         mut control: Control,
     ) {
         let landlord = landlord_of(&actors, &row.view());
@@ -274,7 +330,9 @@ mod tests {
             &profiles,
             &mut row,
             &landlord,
+            &actors,
             &wallets,
+            &roster,
             &mut control.words,
         );
     }
@@ -657,9 +715,13 @@ mod tests {
 
     #[test]
     fn a_group_keeps_homes_for_as_many_as_it_can_pay_for_on_gpu() -> Result<()> {
+        struct Holders {
+            people: u32,
+            each: u32,
+        }
         struct Tenants {
             housing: HousingState,
-            cash: u64,
+            holders: [Holders; 2],
             arrears: u64,
             housed: u64,
             owed: u64,
@@ -669,10 +731,11 @@ mod tests {
         const RENT: u64 = 100;
         const PEOPLE: u64 = 10;
         const WORKERS: u64 = 5;
+        let holding = |(people, each)| Holders { people, each };
         let groups = [
             Tenants {
                 housing: HousingState::Housed,
-                cash: 1000,
+                holders: [(4, 100), (6, 100)].map(holding),
                 arrears: 0,
                 housed: 10,
                 owed: 0,
@@ -681,25 +744,25 @@ mod tests {
             },
             Tenants {
                 housing: HousingState::Housed,
-                cash: 640,
+                holders: [(4, 10), (6, 100)].map(holding),
                 arrears: 0,
                 housed: 6,
                 owed: 360,
-                leaving: 2,
+                leaving: 0,
                 next_housing: HousingState::Housed,
             },
             Tenants {
                 housing: HousingState::Homeless,
-                cash: 640,
+                holders: [(5, 8), (5, 120)].map(holding),
                 arrears: 200,
                 housed: 5,
-                owed: 60,
-                leaving: 2,
+                owed: 100,
+                leaving: 0,
                 next_housing: HousingState::Housed,
             },
             Tenants {
                 housing: HousingState::Housed,
-                cash: 99,
+                holders: [(9, 10), (1, 9)].map(holding),
                 arrears: 0,
                 housed: 0,
                 owed: 901,
@@ -720,6 +783,25 @@ mod tests {
             .context("a town has a landlord")?;
         initial.set(Field::Price, landlord, RENT);
         for (row, group) in groups.iter().enumerate() {
+            let layers = group.holders.iter().flat_map(|holders| {
+                let root = f64::from(holders.each).sqrt() * 65_536.0;
+                [
+                    holders.people,
+                    holders.people * holders.each,
+                    0,
+                    root as u32,
+                ]
+            });
+            let wallet = std::iter::once(0).chain(layers).chain(std::iter::repeat(0));
+            initial.purses[row * PURSE_WORDS..][..PURSE_WORDS]
+                .iter_mut()
+                .zip(wallet)
+                .for_each(|(word, value)| *word = value);
+            let cash = group
+                .holders
+                .iter()
+                .map(|holders| u64::from(holders.people * holders.each))
+                .sum();
             for (field, value) in [
                 (Field::LandPlots, 0),
                 (Field::LivingMembers, PEOPLE),
@@ -728,7 +810,7 @@ mod tests {
                 (Field::Landlord, landlord as u64 + 1),
                 (Field::HousingAvailable, PEOPLE),
                 (Field::HousingStatus, group.housing as u64),
-                (Field::Cash, group.cash),
+                (Field::Cash, cash),
                 (Field::RentArrears, group.arrears),
             ] {
                 initial.set(field, row, value);

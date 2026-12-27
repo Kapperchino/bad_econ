@@ -1,5 +1,5 @@
 use crate::{
-    employment::{Seeker, working_conditions},
+    employment::{Party, Seeker, working_conditions},
     households,
     settlement::labor::{Application, Applications},
     *,
@@ -21,10 +21,11 @@ use bad_econ_core::{
 };
 use bad_econ_domain::labor::UnionStanding;
 use bad_econ_world::{
+    crews::{Berth, Roster, SEATS},
     crowds::{self, CrowdOf, Gathering, Standing},
     host::Control,
     labor::Workplace,
-    tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
+    tables::{Actor, ActorRow, ActorView, Actors, Crew, LaterActor, Seat},
     towns::HomeTowns,
     world::World,
 };
@@ -59,7 +60,21 @@ impl Key for Gate {
 }
 
 #[cube]
-fn passable(config: &EconomyConfig, worker: &ActorView, draw: &Draw<Loyalty>) -> u32 {
+fn passable(
+    config: &EconomyConfig,
+    roster: &Roster,
+    worker: &ActorView,
+    draw: &Draw<Loyalty>,
+) -> u32 {
+    #[comptime]
+    match &roster.crews {
+        ComptimeOption::Some(_) => u32::new(comptime!(i64::from(Gate::EVERY))),
+        ComptimeOption::None => crosses(config, worker, draw),
+    }
+}
+
+#[cube]
+fn crosses(config: &EconomyConfig, worker: &ActorView, draw: &Draw<Loyalty>) -> u32 {
     match comptime!(config.labor) {
         LaborOrganization::Individual => u32::new(comptime!(i64::from(Gate::OPEN))),
         LaborOrganization::Unions => {
@@ -206,6 +221,7 @@ fn seek_work(
     profiles: Profiles<Reading>,
     actors: Actors,
     crowds: CrowdOf,
+    roster: Roster,
     mut control: Control,
     terms: Config<EconomyParameters>,
     draw: Draw<Loyalty>,
@@ -219,9 +235,10 @@ fn seek_work(
     {
         let worker = actors.at(Ref::<Actor>::beside(candidate.id()));
         let seeker = Seeker::new(&config, &profiles, &actors);
-        if seeker.seeks_work(&worker, &terms.value, &mut control.words) {
-            passes = passable(&config, &worker, &draw);
-            candidate.set_hands(households::team(&config, &worker));
+        let hands = seeker.seekers(&roster, &worker, &terms.value, &mut control.words);
+        if hands > 0 {
+            passes = passable(&config, &roster, &worker, &draw);
+            candidate.set_hands(hands);
         }
     }
     candidate.set_passes(passes);
@@ -362,6 +379,7 @@ fn apply_for_jobs(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
+    roster: Roster,
     mut control: Control,
     mut applications: Listing<Applications>,
 ) {
@@ -371,6 +389,7 @@ fn apply_for_jobs(
         let seeker = Seeker::new(&config, &profiles, &actors);
         let worker = actors.at(Ref::<Actor>::beside(candidate.id()));
         let words = &mut control.words;
+        let party = seeker.party(&roster, &worker, candidate.hands());
         let beyond = config.first_firm + picketed.target().row();
         let mut firm = select(
             open.is_some(),
@@ -378,9 +397,9 @@ fn apply_for_jobs(
             beyond,
         );
         if open.is_some() && picketed.is_some() {
-            firm = preferred(&seeker, &worker, firm, beyond, words);
+            firm = preferred(&seeker, &worker, &party, firm, beyond, words);
         }
-        let employer = worker.job().extract(LOW_WORD);
+        let employer = incumbent(&roster, &worker);
         if employer > 0
             && actors
                 .at(Ref::<Actor>::new(employer - 1))
@@ -388,12 +407,39 @@ fn apply_for_jobs(
                 .extract(LOW_WORD)
                 > 0
         {
-            firm = preferred(&seeker, &worker, employer - 1, firm, words);
+            firm = preferred(&seeker, &worker, &party, employer - 1, firm, words);
         }
         let chosen = actors.at(Ref::<Actor>::new(firm));
-        let offer = seeker.offer(&worker, &chosen, words);
-        if offer.eligible {
-            applications.list(offer.application(&config, &worker, &chosen));
+        let offer = seeker.offer_to(&worker, &party, &chosen, words);
+        let seat = reserve(&roster, candidate.id().row(), firm + 1, offer.wage);
+        if offer.eligible && seat < comptime!(SEATS) {
+            applications.list(offer.application(&config, &worker, &chosen, seat));
+        }
+    }
+}
+
+#[cube]
+fn incumbent(roster: &Roster, worker: &ActorView) -> u32 {
+    #[comptime]
+    match &roster.crews {
+        ComptimeOption::Some(_) => 0u32.runtime(),
+        ComptimeOption::None => worker.job().extract(LOW_WORD),
+    }
+}
+
+#[cube]
+fn reserve(roster: &Roster, household: u32, employer: u32, wage: u32) -> u32 {
+    #[comptime]
+    match &roster.crews {
+        ComptimeOption::None => 0u32.runtime(),
+        ComptimeOption::Some(crews) => {
+            let mut crew = crews.claim(Unique::<Crew>::assume(Ref::<Crew>::new(household)));
+            let seat = Berth::newcomers(employer, 1).seat_in(&crew.view());
+            if seat < comptime!(SEATS) {
+                crew.set_employer(At::<Seat>::new(seat), employer);
+                crew.set_wage(At::<Seat>::new(seat), wage);
+            }
+            seat
         }
     }
 }
@@ -402,17 +448,20 @@ fn apply_for_jobs(
 fn preferred(
     seeker: &Seeker<'_>,
     worker: &ActorView,
+    party: &Party,
     employer: u32,
     newcomer: u32,
     control: &mut [u32],
 ) -> u32 {
-    let current = seeker.offer(
+    let current = seeker.offer_to(
         worker,
+        party,
         &seeker.actors.at(Ref::<Actor>::new(employer)),
         control,
     );
-    let rival = seeker.offer(
+    let rival = seeker.offer_to(
         worker,
+        party,
         &seeker.actors.at(Ref::<Actor>::new(newcomer)),
         control,
     );

@@ -1,4 +1,7 @@
-use crate::market::search::quotes::{QuoteSamples, QuoteSource, Shops};
+use crate::market::{
+    patronage::{Patronage, Visits},
+    search::quotes::{QuoteSamples, QuoteSource, Shops},
+};
 use bad_econ_core::{
     system::Group,
     table::{At, ColumnMarker, Pick, Reading},
@@ -47,7 +50,7 @@ word_codes! {
 
 #[derive(CubeType)]
 pub struct ProductOrders {
-    good: u32,
+    pub good: u32,
     pub requested: Ticks,
     pub unfilled: Ticks,
 }
@@ -315,6 +318,7 @@ fn price_response(
 fn finished_stock_policy(
     config: &EconomyConfig,
     firm: &ActorView,
+    firms: u32,
     orders: &ProductOrders,
 ) -> Code<FinishedStockPolicy> {
     let stock = firm.inventory(each_good(orders.good));
@@ -322,8 +326,10 @@ fn finished_stock_policy(
         && firm.first_input().extract(LOW_WORD) > 0
         && !equal(stock, zero())
         && equal(orders.requested, zero())
-        && lt(firm.demand(), firm.output_ticks())
-    {
+        && lt(
+            firm.demand(),
+            times32(firm.output_ticks().extract(LOW_WORD), firms),
+        ) {
         select(
             equal(stock, firm.finished_today()),
             code_word::<FinishedStockPolicy>(FinishedStockPolicy::FirstOffer),
@@ -335,17 +341,31 @@ fn finished_stock_policy(
     Code::<FinishedStockPolicy>::load(policy)
 }
 
+#[derive(CubeType)]
+pub struct Balance {
+    pub excess: Ticks,
+    pub shortage: Ticks,
+    pub demand: Ticks,
+}
+
 #[cube]
-pub fn reprice_output(
+fn output_response(
     tables: &MarketTables,
     config: &EconomyConfig,
-    firm: &mut ActorRow,
+    firm: &ActorView,
+    firms: u32,
     orders: &ProductOrders,
-    excess: Ticks,
-    inventory_response: u32,
+    balance: &Balance,
     control: &mut [u32],
-) {
-    let response = match finished_stock_policy(config, &firm.view(), orders).bits() {
+) -> u32 {
+    let inventory_response = pressure_multiplier(
+        tables,
+        maximum(orders.unfilled, balance.shortage),
+        balance.excess,
+        balance.demand,
+        config.price_response,
+    );
+    match finished_stock_policy(config, firm, firms, orders).bits() {
         FinishedStockPolicy::FIRST_OFFER_WORD => u32::new(comptime!(i64::from(PRICE_SCALE))),
         FinishedStockPolicy::CLEARANCE_WORD => {
             PRICE_SCALE
@@ -353,13 +373,43 @@ pub fn reprice_output(
         }
         _ => price_response(
             config,
-            &firm.view(),
+            firm,
             orders,
-            excess,
+            balance.excess,
             inventory_response,
             control,
         ),
-    };
+    }
+}
+
+#[cube]
+pub fn reprice_output(
+    tables: &MarketTables,
+    config: &EconomyConfig,
+    firm: &mut ActorRow,
+    orders: &ProductOrders,
+    balance: &Balance,
+    patronage: &Patronage,
+    control: &mut [u32],
+) {
+    let mut total = 0u64;
+    for kind in 0..comptime!(Visits::KINDS) {
+        let visits = Code::<Visits>::load(kind);
+        let firms = patronage.count(visits);
+        if firms > 0 {
+            let response = output_response(
+                tables,
+                config,
+                &firm.view(),
+                patronage.firms,
+                &patronage.orders(orders, visits, control),
+                balance,
+                control,
+            );
+            total += u64::cast_from(response) * u64::cast_from(firms);
+        }
+    }
+    let response = u32::cast_from(quotient(total, u64::cast_from(max(patronage.firms, 1))));
     let quote = PriceQuote::of(&firm.view());
     quote.adjust(config, firm, response, control);
 }
@@ -420,9 +470,10 @@ pub fn inventory_target(
                 demand,
             );
             let batch = firm.output_ticks().extract(LOW_WORD);
+            let firms = profiles.at(Ref::beside(firm.id())).firms();
             plus(
                 times(daily, config.coverage).record(control),
-                ticks(max(batch, 1) - 1, 0),
+                times32(max(batch, 1) - 1, firms),
             )
             .record(control)
         }

@@ -188,8 +188,9 @@ impl StateColumn {
     }
 }
 
+enumerated! {
 #[repr(u32)]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Field {
     Cash,
     Grain,
@@ -422,6 +423,8 @@ pub enum Field {
     SplitsFrom,
     JoinsGroup,
 }
+}
+
 impl Field {
     pub fn inventory(good: Good) -> Self {
         match good {
@@ -510,6 +513,8 @@ pub struct State {
     pub chapters: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub purses: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crews: Vec<u32>,
     #[serde(default, skip_serializing_if = "super::ShopDiscovery::is_complete")]
     pub shop_discovery: super::ShopDiscovery,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -714,6 +719,7 @@ impl State {
             &self.news,
             &self.chapters,
             &self.purses,
+            &self.crews,
         ]
         .into_iter()
         .filter(|words| !words.is_empty())

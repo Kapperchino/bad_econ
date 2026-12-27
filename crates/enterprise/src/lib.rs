@@ -1,5 +1,5 @@
 use bad_econ_core::{
-    groups::{Engagements, Transfers, regroup},
+    groups::{Engagements, Regrouping, Transfers, regroup},
     list::Listing,
     parameters,
     stream::StreamStore,
@@ -14,6 +14,7 @@ use bad_econ_markets::{
 };
 use bad_econ_world::{
     business::{batch_crew, unit_crew},
+    crews::settle_crews,
     spatial::{FirmsByCell, FirmsByPatch},
     tables::{Actor, ActorRow, ActorView, Actors, Firms, Profiles, Regions, Residence, Residences},
     world::World,
@@ -23,6 +24,7 @@ mod assets;
 pub mod companies;
 mod consulting;
 pub mod formation;
+mod habits;
 pub mod management;
 mod opportunities;
 pub mod ownership;
@@ -187,6 +189,13 @@ fn capital(config: &EconomyConfig, household: &ActorView) -> Ticks {
 }
 
 #[cube]
+fn pays_rent(household: &ActorView) -> bool {
+    let alone = household.living_members().extract(LOW_WORD) <= 1;
+    let housed = !equal(household.housing_available(), zero());
+    equal(household.rent_arrears(), zero()) || (!alone && housed)
+}
+
+#[cube]
 pub(crate) fn reviewing(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -206,7 +215,7 @@ pub(crate) fn reviewing(
         && (interest.interested() || (pooled && planning))
         && !equal(household.living_members(), zero())
         && equal(household.investment_firm(), zero())
-        && equal(household.rent_arrears(), zero())
+        && pays_rent(household)
         && !lt(capital(config, household), ticks(ENTRY_CAPITAL, 0))
         && (planning || interest.reviews(household.id().row(), day))
 }
@@ -517,6 +526,12 @@ pub fn propose(world: &World) -> StreamStore {
         .pack::<mobility::Movers>()
         .run(mobility::plan_moves)
         .run(mobility::follow_openings);
+    match regrouping::regrouping(world) {
+        Regrouping::Never => {}
+        Regrouping::Daily(_) => {
+            day.run(settle_crews).run(regrouping::weigh_divisions);
+        }
+    }
     regroup::<People>(&day, regrouping::regrouping(world));
     day.run(propose_enterprises).list::<Petitions>()
 }

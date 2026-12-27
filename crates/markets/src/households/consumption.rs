@@ -101,13 +101,15 @@ impl Tip {
                 good,
                 price: purchase.luxury_price(good, comptime!(quotes), group, control),
             },
-            MarketFlag::Consumer(ConsumerMarket::Other) => match comptime!(purse) {
-                PurseRule::SetAside => Tip {
-                    good,
-                    price: purchase.quoted_price(good, comptime!(quotes), group, control),
-                },
-                PurseRule::Shared | PurseRule::Earmarked => Tip::none(),
-            },
+            MarketFlag::Household | MarketFlag::Consumer(ConsumerMarket::Other) => {
+                match comptime!(purse) {
+                    PurseRule::SetAside => Tip {
+                        good,
+                        price: purchase.quoted_price(good, comptime!(quotes), group, control),
+                    },
+                    PurseRule::Shared | PurseRule::Earmarked => Tip::none(),
+                }
+            }
             _ => Tip::none(),
         }
     }
@@ -288,7 +290,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 && living_household(profiles, household)
                 && !equal(allowance.spare, zero());
             order.purchasing_power = allowance.spare;
-            order.wanted = positive(wants, held);
+            order.wanted = wants;
             if luxury && order.search {
                 order.wanted = self.durable_target(good, allowance, tip, control);
             }

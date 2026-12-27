@@ -2,7 +2,7 @@ use crate::Simulation;
 use anyhow::Result;
 use bad_econ_core::world::Version;
 use bad_econ_domain::State;
-use bad_econ_world::{chapters, commerce::portfolios, purses, towns};
+use bad_econ_world::{chapters, commerce::portfolios, crews, purses, towns};
 
 pub(crate) fn state(simulation: &Simulation, version: Version) -> Result<State> {
     let Simulation {
@@ -23,6 +23,7 @@ pub(crate) fn state(simulation: &Simulation, version: Version) -> Result<State> 
         commercial_history: portfolios::history(world, version)?,
         chapters: chapters::history(world, &world.scenario, version)?,
         purses: purses::history(world, version)?,
+        crews: crews::history(world, version)?,
         news: towns::news(world, version)?,
         people: demography.people(world, version)?,
         research: research

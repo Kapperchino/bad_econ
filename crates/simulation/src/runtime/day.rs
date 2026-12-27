@@ -14,6 +14,7 @@ use bad_econ_economy::{
     world::World,
 };
 use bad_econ_research::ResearchRuntime;
+use bad_econ_world::crews::Staffing;
 use bad_econ_world::host::Control;
 use std::sync::Arc;
 
@@ -130,7 +131,7 @@ pub(crate) fn stages(scenario: &Scenario) -> Schedule<Simulation> {
         ResearchRuntime::schedule(&mut schedule);
     }
     if let Some(labor) = scenario.config().labor {
-        bad_econ_labor::schedule(&mut schedule, labor);
+        bad_econ_labor::schedule(&mut schedule, labor, Staffing::planned(scenario));
     }
     if let Some(finance) = &scenario.config().finance {
         bad_econ_finance::schedule(&mut schedule, finance);

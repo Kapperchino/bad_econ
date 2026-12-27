@@ -15,8 +15,9 @@ use bad_econ_domain::{
     labor::UnionStanding,
 };
 use bad_econ_world::{
+    crews::{Berth, Roster, SEATS},
     stock::each_good,
-    tables::{ActorView, Actors, Cash, FirmView, Firms, LedgerCell},
+    tables::{ActorView, Actors, Cash, Crew, FirmView, Firms, LedgerCell},
 };
 use std::sync::Arc;
 
@@ -348,6 +349,7 @@ pub(super) fn measure_parts(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
+    roster: Roster,
     firms: Firms,
     mut control: Control,
     group: Group,
@@ -375,7 +377,7 @@ pub(super) fn measure_parts(
             kind: profiles.at(Ref::beside(at)).kind().bits(),
         };
         if measure.includes(&measured) {
-            lane.add(measure.value(&config, &profiles, &actors, &measured, &column));
+            lane.add(measure.value(&config, &profiles, &actors, &roster, &measured, &column));
         }
         if measure.needs_stock() && measured.kind > 0 && resells(&measured.actor) {
             measure.add_resale(&measured, &mut lane);
@@ -431,6 +433,77 @@ struct Measured {
     actor: ActorView,
     retail: FirmView,
     kind: u32,
+}
+
+#[cube]
+fn railway_workers(
+    roster: &Roster,
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    actor: &ActorView,
+    employed: u64,
+) -> u64 {
+    #[comptime]
+    match &roster.crews {
+        ComptimeOption::Some(crews) => {
+            let crew = crews.at(Ref::<Crew>::new(actor.id().row()));
+            u64::cast_from(crew.railway())
+        }
+        ComptimeOption::None => {
+            let employer = actor.employer().extract(LOW_WORD);
+            employed
+                * u64::cast_from(
+                    employer > 0
+                        && employer <= config.actors
+                        && profiles
+                            .at(Ref::new(min(max(employer, 1), config.actors) - 1))
+                            .kind()
+                            .produces(Good::Railway),
+                )
+        }
+    }
+}
+
+#[cube]
+fn strikebreakers(roster: &Roster, actors: &Actors, actor: &ActorView, employed: u64) -> u64 {
+    #[comptime]
+    match &roster.crews {
+        ComptimeOption::Some(crews) => {
+            let crew = crews.at(Ref::<Crew>::new(actor.id().row()));
+            u64::cast_from(crew.crossing())
+        }
+        ComptimeOption::None => {
+            let employer = actor.employer().extract(LOW_WORD);
+            employed
+                * u64::cast_from(
+                    employer > 0
+                        && employer != actor.job().extract(LOW_WORD)
+                        && Workplace::of(&actors.at(Ref::<Actor>::new(assigned_row(employer))))
+                            .struck(),
+                )
+        }
+    }
+}
+
+#[cube]
+fn blacklisted(roster: &Roster, actor: &ActorView, workers: u64) -> u64 {
+    #[comptime]
+    match &roster.crews {
+        ComptimeOption::Some(crews) => {
+            let crew = crews.at(Ref::<Crew>::new(actor.id().row()));
+            let mut barred = 0u32;
+            for seat in 0..comptime!(SEATS) {
+                let berth = Berth::at(&crew, seat);
+                let standing = Code::<UnionStanding>::load(berth.standing);
+                barred += select(standing.is(UnionStanding::Blacklisted), berth.workers, 0u32);
+            }
+            u64::cast_from(barred)
+        }
+        ComptimeOption::None => {
+            max(workers, 1)
+                * u64::cast_from(actor.code::<UnionStanding>().is(UnionStanding::Blacklisted))
+        }
+    }
 }
 
 #[cube]
@@ -524,6 +597,7 @@ impl Measure {
         config: &EconomyConfig,
         profiles: &Profiles<Reading>,
         actors: &Actors,
+        roster: &Roster,
         measured: &Measured,
         column: &Strand,
     ) -> u64 {
@@ -585,15 +659,7 @@ impl Measure {
                 }
             }
             Source::TRANSPORT_EMPLOYMENT => {
-                let employer = actor.employer().extract(LOW_WORD);
-                amount *= u64::cast_from(
-                    employer > 0
-                        && employer <= config.actors
-                        && profiles
-                            .at(Ref::new(min(max(employer, 1), config.actors) - 1))
-                            .kind()
-                            .produces(Good::Railway),
-                );
+                amount = railway_workers(roster, config, profiles, actor, amount);
             }
             Source::RURAL_EMPLOYED => {
                 amount *= u64::cast_from(
@@ -628,18 +694,9 @@ impl Measure {
                     * u64::cast_from(actor.enterprise_status().extract(LOW_WORD) == self.subject);
             }
             Source::STRIKEBREAKERS => {
-                let employer = actor.employer().extract(LOW_WORD);
-                amount *= u64::cast_from(
-                    employer > 0
-                        && employer != actor.job().extract(LOW_WORD)
-                        && Workplace::of(&actors.at(Ref::<Actor>::new(assigned_row(employer))))
-                            .struck(),
-                );
+                amount = strikebreakers(roster, actors, actor, amount);
             }
-            Source::BLACKLISTED => {
-                amount = max(amount, 1)
-                    * u64::cast_from(actor.code::<UnionStanding>().is(UnionStanding::Blacklisted));
-            }
+            Source::BLACKLISTED => amount = blacklisted(roster, actor, amount),
             Source::DISPUTE => {
                 amount = u64::cast_from(
                     Workplace::of(actor).disputing(self.subject, u32::cast_from(firms)),

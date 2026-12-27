@@ -513,16 +513,9 @@ fn set_out(household: &mut ActorRow, opening: &Opening, crew: u32) {
     let idle = Restlessness::of(&household.view()).idle;
     let together = opening.party >= crew;
     household.set_move_target(ticks(select(together, opening.site, 0), 0));
-    if !together && equal(household.parting_workers(), zero()) {
-        household.set_parting_workers(ticks(
-            select(idle, opening.party, crew - min(opening.party, crew)),
-            0,
-        ));
-        household.set_code(Code::<Parting>::select(
-            idle,
-            Code::<Parting>::of(Parting::Migrating),
-            Code::<Parting>::of(Parting::Unhired),
-        ));
+    if !together && idle && equal(household.parting_workers(), zero()) {
+        household.set_parting_workers(ticks(opening.party, 0));
+        household.set_code(Code::<Parting>::of(Parting::Migrating));
     }
 }
 

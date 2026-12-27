@@ -1,7 +1,7 @@
 use super::{
     Author, Entry, Event, Lens, Witnesses,
     entry::walked,
-    lens::{Cell, Keys, Looking},
+    lens::{Cell, Keys, Looking, Tally},
 };
 use crate::{
     fault::{FaultAudit, FaultAuditLaunch, FaultKinds, FaultMark},
@@ -148,6 +148,19 @@ struct Session {
 impl Session {
     fn author(&self) -> Author {
         Author::of(&self.system, &self.serving)
+    }
+
+    fn writers(&self, column: ColumnId) -> Vec<String> {
+        self.serving
+            .iter()
+            .map(|cast| &cast.spec)
+            .filter(|spec| {
+                let gifts = spec.gifts.iter().map(|gift| gift.column);
+                let mut written = spec.writes.iter().map(|touch| touch.column).chain(gifts);
+                spec.scope == AccessScope::Everything || written.any(|held| held == column)
+            })
+            .map(|spec| spec.name.to_string())
+            .collect()
     }
 
     fn watch(&mut self, world: &World) {
@@ -310,11 +323,14 @@ impl Recorder {
             Looking::Away => {}
             Looking::Closely => session.watch(world),
         }
-        Ok(Self {
+        let recorder = Self {
             lens,
             opened: Instant::now(),
             session: Mutex::new(session),
-        })
+        };
+        let columns = recorder.lens.tallies.iter().map(|tally| tally.column);
+        recorder.follow_tallies(&mut recorder.session(), world, &columns.collect())?;
+        Ok(recorder)
     }
 
     pub fn close(&self) -> Vec<Entry> {
@@ -428,6 +444,7 @@ impl Recorder {
                 let meter = &world.device.meter;
                 let outcome = meter.aside(|| {
                     self.follow_cells(&mut session, world, columns)?;
+                    self.follow_tallies(&mut session, world, columns)?;
                     self.follow_contents(&mut session, world, columns)?;
                     self.follow_balances(&mut session, world, columns)
                 });
@@ -482,6 +499,28 @@ impl Recorder {
                 }
                 Ok(())
             })
+    }
+
+    fn follow_tallies(
+        &self,
+        session: &mut Session,
+        world: &World,
+        columns: &BTreeSet<ColumnId>,
+    ) -> Result<()> {
+        let tallies = self.lens.tallies.iter();
+        let touched = tallies
+            .filter(|tally| columns.contains(&tally.column))
+            .collect::<Vec<_>>();
+        let totals = Tally::totals(&touched, world)?;
+        touched.into_iter().zip(totals).for_each(|(tally, total)| {
+            let event = Event::Tallied {
+                writers: session.writers(tally.column),
+                cell: tally.to_string(),
+                total,
+            };
+            session.note(event, self.now(), Duration::ZERO);
+        });
+        Ok(())
     }
 
     fn follow_contents(

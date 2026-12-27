@@ -564,6 +564,10 @@ impl StandIn {
     pub(super) fn key(&self) -> &ArgumentKey {
         &self.compiled.key
     }
+
+    pub(super) fn label(&self) -> &str {
+        &self.compiled.key.label
+    }
 }
 
 impl CompiledArgument {

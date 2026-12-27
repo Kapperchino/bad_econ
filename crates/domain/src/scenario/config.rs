@@ -201,6 +201,9 @@ impl ScenarioConfig {
         self.search_radius.div_ceil(self.shipment_speed).max(1) as usize + 1
     }
 
+    pub fn staffs_by_crews(&self) -> bool {
+        self.finance.is_none() && self.payroll.is_none()
+    }
     pub fn population_size(&self) -> u32 {
         self.people.unwrap_or(self.households)
     }

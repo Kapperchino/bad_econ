@@ -188,7 +188,10 @@ impl PurchaseRequest {
                 consumption::HouseholdPurchase::new(market, sources.shops, parameters, buyer)
                     .prepare(&mut order, good, tip, allowance, control);
             }
-            MarketFlag::Household => order.prepare_bread(config, parameters, household, control),
+            MarketFlag::Household => {
+                order.prepare_bread(config, parameters, household, control);
+                order.price = select(tip.price > 0, tip.price, order.price);
+            }
             MarketFlag::Input(InputMarket::Construction) => {
                 order.search = true;
                 order.wanted = property::construction_due(household);
@@ -502,7 +505,15 @@ fn replenishment(
     );
     times(
         minimum(
-            maximum(forecast, trial_packet(config, producer, output_good)),
+            maximum(
+                forecast,
+                trial_packet(
+                    config,
+                    producer,
+                    output_good,
+                    profiles.at(Ref::beside(producer.id())).firms(),
+                ),
+            ),
             capacity,
         ),
         business::input_ticks_of(producer, input_good),
@@ -511,14 +522,15 @@ fn replenishment(
 }
 
 #[cube]
-pub fn trial_packet(config: &EconomyConfig, firm: &ActorView, good: u32) -> Ticks {
-    let empty = comptime!(
+pub fn trial_packet(config: &EconomyConfig, firm: &ActorView, good: u32, firms: u32) -> Ticks {
+    let trying = comptime!(
         config.economy == Economy::Industrial
             && config.home_production == HomeProduction::Available
     ) && firm.code::<EnterpriseModel>().is(EnterpriseModel::Producer)
         && eligibility::operating(firm)
-        && !farming::is_farm(firm, good)
-        && equal(firm.inventory(each_good(good)), zero())
-        && equal(firm.pipeline(), zero());
-    ticks(u32::cast_from(empty), 0)
+        && !farming::is_farm(firm, good);
+    let held = plus(firm.inventory(each_good(good)), firm.pipeline()).value;
+    let batch = max(firm.output_ticks().extract(LOW_WORD), 1);
+    let stocked = CheckedTicks::ceiling_ratio(held, 1, batch).value;
+    select(trying, positive(ticks(firms, 0), stocked), zero())
 }

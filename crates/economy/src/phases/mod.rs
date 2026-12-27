@@ -4,6 +4,7 @@ use crate::market::{
     demand::trial_packet,
     eligibility::{Marketplace, Trader},
     news::Board,
+    patronage::Patronage,
 };
 use crate::*;
 use bad_econ_agents::production::handicrafts::{self, Crafts};
@@ -16,13 +17,14 @@ use bad_econ_domain::{Economy, codes::word_codes, handicrafts::Handicraft};
 use bad_econ_world::{
     business::{self, ShiftBudget, Workday},
     columns::INPUT_SLOTS,
+    crews::Roster,
     host::Control,
     purses::{Fortune, Means, Wallets},
     sidelines::sells_on_the_side,
     stock::{consume_final, each_good, return_input, use_input},
     tables::{
         Actor, ActorRow, ActorView, Actors, FirmRow, FirmView, Firms, InputTicks, Inputs,
-        Portfolios, Regions,
+        Portfolios, Refusal, RefusalView, Refusals, Regions,
     },
 };
 
@@ -159,6 +161,7 @@ fn producer_shifts(
     if kind.produces_staple() {
         demand = farming::production_target(control, demand);
     }
+    let firms = profiles.at(Ref::beside(firm.id())).firms();
     let mut desired = proposed_starts(
         KernelStarts {
             coverage: u32::cast_from(config.coverage),
@@ -176,7 +179,7 @@ fn producer_shifts(
     }
     let quotient = divide_up(desired, firm.output_ticks().extract(LOW_WORD), control);
     let mut planned = minimum(
-        maximum(quotient, trial_packet(config, &firm, good)),
+        maximum(quotient, trial_packet(config, &firm, good, firms)),
         ticks(milling::daily_batches(config, profiles, &firm, day), 0),
     );
     for slot in 0u32..INPUT_SLOTS {
@@ -238,6 +241,7 @@ pub fn finish_work(
     regions: Regions,
     board: Board,
     crafts: Crafts,
+    roster: Roster,
     mut control: Control,
     clock: Clock,
 ) {
@@ -254,7 +258,7 @@ pub fn finish_work(
         actor.set_batch_work(zero());
     }
     if kind.is_household() {
-        employment::finish_day(&config, &profiles, &actors, &mut actor, control);
+        employment::finish_day(&config, &profiles, &actors, &roster, &mut actor, control);
     }
     if kind.produces(Good::Grain) {
         farming::offer_wheat(&config, &mut actor, kind.bits(), day, control);
@@ -387,6 +391,7 @@ pub fn update_accounts(
     profiles: Profiles<Reading>,
     firms: Firms,
     tables: MarketTables,
+    refusals: Refusals,
     mut control: Control,
     clock: Clock,
 ) {
@@ -409,7 +414,8 @@ pub fn update_accounts(
         close_railway(&market, &mut actor, day, control);
     }
     if kind.is_trading_firm() {
-        close_trading_firm(&market, &mut actor, &mut retail, day, control);
+        let refusal = refusals.at(Ref::<Refusal>::beside(actor.id()));
+        close_trading_firm(&market, &mut actor, &mut retail, &refusal, day, control);
     }
 }
 
@@ -505,6 +511,7 @@ fn close_trading_firm(
     market: &Marketplace<'_>,
     firm: &mut ActorRow,
     retail: &mut FirmRow,
+    refusal: &RefusalView,
     day: u32,
     control: &mut [u32],
 ) {
@@ -538,8 +545,9 @@ fn close_trading_firm(
     let target =
         pricing::inventory_target(config, profiles, &firm.view(), good, demand, day, control);
     let stock = firm.inventory(each_good(good));
+    let firms = profiles.at(Ref::beside(firm.id())).firms();
     let mut excess = positive(stock, target);
-    let mut unfilled = orders.unfilled;
+    let mut shortage = zero();
     if comptime!(
         config.economy == Economy::Industrial
             && config.home_production == HomeProduction::Available
@@ -548,9 +556,8 @@ fn close_trading_firm(
         && farming::is_farm(&firm.view(), good)
     {
         let days = farming::CropCalendar::new(config).on(day).days_to_harvest();
-        let shortage = divide(positive(target, stock), days);
+        shortage = divide(positive(target, stock), days);
         excess = divide(excess, days);
-        unfilled = maximum(unfilled, shortage);
     }
     let setting = Code::<PriceSetting>::select(
         dealer,
@@ -571,14 +578,19 @@ fn close_trading_firm(
             book.reprice(tables, config, firm, control);
         }
         _ => {
-            let multiplier = pricing::pressure_multiplier(
+            pricing::reprice_output(
                 tables,
-                unfilled,
-                excess,
-                demand,
-                config.price_response,
+                config,
+                firm,
+                &orders,
+                &pricing::Balance {
+                    excess,
+                    shortage,
+                    demand,
+                },
+                &Patronage::of(firms, &orders, refusal),
+                control,
             );
-            pricing::reprice_output(tables, config, firm, &orders, excess, multiplier, control);
         }
     }
     enterprises::reserve_operating_costs(tables, config, profiles, firm, control);
@@ -635,7 +647,7 @@ fn close_household(
     if config.heating_per_person > 0 {
         consumption::HeatingDemand::of(config, &household.view()).serve(config, household, control);
     }
-    eat(config, household);
+    eat(config, household, fortune);
     if comptime!(config.economy == Economy::Industrial) {
         wear_durables(config, household, fortune, day);
     }
@@ -660,13 +672,12 @@ fn close_household(
 }
 
 #[cube]
-fn eat(config: &EconomyConfig, household: &mut ActorRow) {
+fn eat(config: &EconomyConfig, household: &mut ActorRow, fortune: &Fortune) {
     let bread_at = each_good(good_word(Good::Bread));
     let bread = household.inventory(bread_at);
     let need = household.food_need();
-    let reserve = food::HouseholdRation::of(&household.view()).consumption_reserve(config);
-    let available = maximum(household.nutrition_need(), positive(bread, reserve));
-    let consumed = minimum(minimum(bread, available), need);
+    let ration = food::HouseholdRation::of(&household.view());
+    let consumed = minimum(minimum(bread, ration.served(config, bread, fortune)), need);
     household.set_inventory(bread_at, minus(bread, consumed));
     household.add_consumed(consumed);
     household.add_goods_consumed(bread_at, consumed);
@@ -733,6 +744,7 @@ pub fn collect_household_rent(
     profiles: Profiles<Reading>,
     actors: Actors,
     wallets: Wallets,
+    roster: Roster,
     mut control: Control,
 ) {
     let landlord = rent::landlord_of(&actors, &household.view());
@@ -741,7 +753,9 @@ pub fn collect_household_rent(
         &profiles,
         &mut household,
         &landlord,
+        &actors,
         &wallets,
+        &roster,
         &mut control.words,
     );
 }

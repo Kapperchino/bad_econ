@@ -830,6 +830,41 @@ mod tests {
         }
     }
 
+    #[table]
+    pub struct Drawer {
+        spare: u32,
+    }
+
+    #[system(over = Glove)]
+    fn mend(mut glove: GloveRow, drawers: ComptimeOption<Drawers>) {
+        #[comptime]
+        match &drawers {
+            ComptimeOption::Some(drawers) => {
+                let spare = drawers.at(Ref::<Drawer>::new(0u32)).spare();
+                glove.set_left(spare);
+            }
+            ComptimeOption::None => glove.set_right(7u32),
+        }
+    }
+
+    #[test]
+    fn a_rule_is_traced_with_and_without_a_table_it_can_do_without_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let bare = gloves(&device);
+        Play::new(&bare).run(mend);
+        assert_eq!(fitted(&bare)?, vec![(0, 7); GLOVES]);
+        let furnished = World::holding(
+            &device,
+            [
+                TableStore::cleared::<Glove>(&device, GLOVES),
+                TableStore::cleared::<Drawer>(&device, 1),
+            ],
+        );
+        Play::new(&furnished).run(mend);
+        assert_eq!(fitted(&furnished)?, vec![(0, 0); GLOVES]);
+        Ok(())
+    }
+
     const GLOVES: usize = 300;
 
     fn fitting(hand: Hand) -> Fitting {

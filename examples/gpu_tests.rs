@@ -29,6 +29,8 @@ struct Arguments {
     cargo: Vec<String>,
     #[arg(long, num_args = 1..)]
     only: Vec<String>,
+    #[arg(long, help = "Print what each test wrote, also when it passed")]
+    show_output: bool,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +83,73 @@ impl Outcome {
             status: Status::parse(status)?,
             seconds: elapsed.as_secs_f64(),
         })
+    }
+}
+
+struct Printed {
+    name: String,
+    text: String,
+}
+
+enum Reading {
+    Results,
+    Printed,
+}
+
+struct Transcript {
+    outcomes: Vec<Outcome>,
+    printed: Vec<Printed>,
+    reading: Reading,
+    previous: Instant,
+}
+
+impl Default for Transcript {
+    fn default() -> Self {
+        Self {
+            outcomes: Vec::new(),
+            printed: Vec::new(),
+            reading: Reading::Results,
+            previous: Instant::now(),
+        }
+    }
+}
+
+impl Transcript {
+    fn heading(line: &str) -> Option<Printed> {
+        let name = line.strip_prefix("---- ")?.strip_suffix(" stdout ----")?;
+        Some(Printed {
+            name: name.to_owned(),
+            text: String::new(),
+        })
+    }
+
+    fn followed_by(mut self, line: &str) -> Self {
+        let listing = matches!(line, "successes:" | "failures:");
+        match (Self::heading(line), listing, &self.reading) {
+            (Some(printed), _, _) => {
+                self.printed.push(printed);
+                self.reading = Reading::Printed;
+            }
+            (None, true, _) => self.reading = Reading::Results,
+            (None, false, Reading::Printed) => {
+                self.printed.iter_mut().rev().take(1).for_each(|printed| {
+                    printed.text.push_str(line);
+                    printed.text.push('\n');
+                })
+            }
+            (None, false, Reading::Results) => self.record(line),
+        }
+        self
+    }
+
+    fn record(&mut self, line: &str) {
+        let now = Instant::now();
+        let outcome = Outcome::parse(line, now - self.previous);
+        self.previous = match (&outcome, line.starts_with("running ")) {
+            (Some(_), _) | (None, true) => now,
+            (None, false) => self.previous,
+        };
+        self.outcomes.extend(outcome);
     }
 }
 
@@ -278,9 +347,15 @@ fn balanced(mut cases: Vec<Case>, shards: NonZeroUsize, timings: &Timings) -> Ve
         .collect()
 }
 
-fn run_executable(executable: &Path, names: &[&str], log: &mut File) -> Result<Vec<Outcome>> {
+fn run_executable(executable: &Path, names: &[&str], log: &mut File) -> Result<Transcript> {
     let mut child = Command::new(executable)
-        .args(["--test-threads=1", "--color", "never", "--exact"])
+        .args([
+            "--test-threads=1",
+            "--color",
+            "never",
+            "--show-output",
+            "--exact",
+        ])
         .args(names)
         .stdout(Stdio::piped())
         .stderr(Stdio::from(log.try_clone()?))
@@ -289,27 +364,19 @@ fn run_executable(executable: &Path, names: &[&str], log: &mut File) -> Result<V
         .stdout
         .take()
         .context("the test output pipe is missing")?;
-    let mut previous = Instant::now();
-    let outcomes = BufReader::new(stdout)
-        .lines()
-        .map(|line| -> Result<Option<Outcome>> {
+    let transcript = BufReader::new(stdout).lines().try_fold(
+        Transcript::default(),
+        |transcript, line| -> Result<Transcript> {
             let line = line?;
             writeln!(log, "{line}")?;
-            let now = Instant::now();
-            let outcome = Outcome::parse(&line, now - previous);
-            previous = match (&outcome, line.starts_with("running ")) {
-                (Some(_), _) | (None, true) => now,
-                (None, false) => previous,
-            };
-            Ok(outcome)
-        })
-        .filter_map(Result::transpose)
-        .collect::<Result<Vec<_>>>()?;
+            Ok(transcript.followed_by(&line))
+        },
+    )?;
     child.wait()?;
-    Ok(outcomes)
+    Ok(transcript)
 }
 
-fn run_shard(index: usize, shard: &Shard, output: &Path) -> Result<Vec<Outcome>> {
+fn run_shard(index: usize, shard: &Shard, output: &Path) -> Result<Vec<Transcript>> {
     let mut log = File::create(output.join(format!("shard-{index}.log")))?;
     shard
         .cases
@@ -326,8 +393,7 @@ fn run_shard(index: usize, shard: &Shard, output: &Path) -> Result<Vec<Outcome>>
                 .collect::<Vec<_>>();
             run_executable(executable, &names, &mut log)
         })
-        .collect::<Result<Vec<_>>>()
-        .map(|outcomes| outcomes.into_iter().flatten().collect())
+        .collect()
 }
 
 fn main() -> Result<ExitCode> {
@@ -349,7 +415,7 @@ fn main() -> Result<ExitCode> {
     let timings = Timings::load(&arguments.times)?;
     let shards = balanced(cases.clone(), arguments.shards, &timings);
     let output = arguments.output.as_path();
-    let outcomes = thread::scope(|scope| {
+    let transcripts = thread::scope(|scope| {
         shards
             .iter()
             .enumerate()
@@ -366,6 +432,16 @@ fn main() -> Result<ExitCode> {
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
+    if arguments.show_output {
+        transcripts
+            .iter()
+            .flat_map(|transcript| &transcript.printed)
+            .for_each(|printed| println!("---- {}\n{}", printed.name, printed.text.trim_end()));
+    }
+    let outcomes = transcripts
+        .into_iter()
+        .flat_map(|transcript| transcript.outcomes)
+        .collect::<Vec<_>>();
     timings.updated(&outcomes).save(&arguments.times)?;
     let report = Report::of(&cases, &outcomes, shards.len(), started.elapsed());
     report.print();

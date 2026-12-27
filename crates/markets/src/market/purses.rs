@@ -518,7 +518,10 @@ fn price_source(booth: &Booth<'_>) -> QuoteSource {
     let words = config.actors as usize / BuyerRows::firms(config).count.max(1);
     let quoted = match (booth.parameters.market, booth.stall.purse) {
         (MarketFlag::Consumer(ConsumerMarket::Fuel | ConsumerMarket::Luxury), _)
-        | (MarketFlag::Consumer(ConsumerMarket::Other), PurseRule::SetAside) => words,
+        | (
+            MarketFlag::Household | MarketFlag::Consumer(ConsumerMarket::Other),
+            PurseRule::SetAside,
+        ) => words,
         _ => 0,
     };
     match (config.trading.side, quoted) {
@@ -927,7 +930,9 @@ fn estimate_costs(
         let limit = outing.limit(row, &tip);
         let mut demand = Demand::none();
         for seat in outing.crew.first(row)..outing.crew.past(row) {
-            let basket = outing.baskets.at(Ref::<Basket>::new(seat));
+            let mut basket = outing
+                .baskets
+                .claim(Unique::<Basket>::assume(Ref::<Basket>::new(seat)));
             if basket.wanted(outing.errand()) > 0 {
                 let buyer = outing.trader(seat);
                 let order = outing.order(
@@ -935,10 +940,17 @@ fn estimate_costs(
                     &buyer,
                     &tip,
                     limit,
-                    &basket.allowance(),
+                    &basket.view().allowance(),
                     &mut control.words,
                 );
-                outing.book(&mut demand, &basket, &buyer, &order, &mut control.words);
+                basket.set_wanted(outing.errand(), whole(order.wanted));
+                outing.book(
+                    &mut demand,
+                    &basket.view(),
+                    &buyer,
+                    &order,
+                    &mut control.words,
+                );
             }
         }
         let cell = Ref::<Budget>::new(numbering.first + id.row);

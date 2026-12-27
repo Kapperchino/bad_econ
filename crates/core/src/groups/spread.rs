@@ -211,7 +211,11 @@ impl Curve {
                 let end = self.mean + self.end(self.slope);
                 let mark = log2(max(least, 1u64));
                 let below = match comptime!(self.shape) {
-                    Shape::ManyPoor => self.tail(end - mark),
+                    Shape::ManyPoor => {
+                        let halvings = self.mean - mark - comptime!(UNIT).runtime();
+                        let twice_even = half_power(max(halvings, 0i32));
+                        min(self.tail(end - mark), twice_even)
+                    }
                     Shape::FewRich | Shape::Alike => {
                         comptime!(ONE).runtime() - self.tail(mark - end)
                     }
@@ -385,24 +389,26 @@ impl Layer {
     }
 
     fn change_expected(&self, unit: u32) -> u64 {
-        let highest = comptime!(u32::MAX / 4).runtime();
         let mean = share_of(self.amount, self.members);
-        let each = min(mean, u64::cast_from(highest));
-        let both = 2 * u32::cast_from(each) + min(unit, highest);
-        let kept = share_of(each * u64::cast_from(unit), both);
-        select(self.members == 1, 0u64, kept * u64::cast_from(self.members))
+        let left = mean - min(mean, u64::cast_from(unit));
+        min(left, u64::cast_from(unit / 2)) * u64::cast_from(self.members)
     }
 
-    pub fn spendable(&self, unit: u64, lot: u32, #[comptime] shape: Shape) -> u64 {
+    fn spent_by_buyers(&self, unit: u32, lot: u32) -> u64 {
+        let kept = self.change_expected(unit);
+        let extra = u64::cast_from(u32::mul_hi(lot, unit));
+        let whole = min(self.amount - kept + extra, self.amount);
+        share_of(whole, unit) * u64::cast_from(unit)
+    }
+
+    fn visit(&self, unit: u64, lot: u32, #[comptime] shape: Shape) -> Visit {
         let unit = u32::cast_from(clamp(
             unit,
             1u64,
             u64::cast_from(comptime!(u32::MAX).runtime()),
         ));
-        let kept = min(self.change_expected(unit), self.amount);
-        let extra = u64::cast_from(u32::mul_hi(lot, unit));
-        let whole = min(self.amount - kept + extra, self.amount);
-        let mixed = share_of(whole, unit) * u64::cast_from(unit);
+        let parted = self.part(u64::cast_from(unit), lot, shape);
+        let mixed = parted.richer.spent_by_buyers(unit, lot);
         let each = share_of(self.amount, self.members);
         let close = select(
             self.members == 1,
@@ -411,7 +417,28 @@ impl Layer {
         );
         let like = share_of(each + close, unit) * u64::cast_from(unit);
         let same = min(like * u64::cast_from(self.members), self.amount);
-        select(Curve::of(self, shape).slope == 0, same, mixed)
+        let together = Curve::of(self, shape).slope == 0 && same > 0;
+        let spent = select(together, same, mixed);
+        let buyers = select(together, self.members, parted.richer.members);
+        let brought = select(together, self.amount, parted.richer.amount);
+        Visit {
+            waiting: Layer {
+                members: select(together, 0u32, parted.poorer.members),
+                amount: select(together, 0u64, parted.poorer.amount),
+                height: parted.poorer.height,
+            },
+            served: Layer::curved(
+                buyers,
+                brought - spent,
+                select(together, 0u32, comptime!(shape.even_slope()).runtime()),
+                shape,
+            ),
+            spent,
+        }
+    }
+
+    pub fn spendable(&self, unit: u64, lot: u32, #[comptime] shape: Shape) -> u64 {
+        self.visit(unit, lot, shape).spent
     }
 
     pub fn join(&self, other: &Layer) -> Layer {
@@ -430,6 +457,13 @@ impl Layer {
         2i32 * log_of(apart) + log_of(self.members) + log_of(richer.members)
             - log_of(self.members + richer.members)
     }
+}
+
+#[derive(CubeType)]
+struct Visit {
+    waiting: Layer,
+    served: Layer,
+    spent: u64,
 }
 
 #[derive(CubeType)]
@@ -501,6 +535,12 @@ impl Spread {
         self.members[slot as usize] = layer.members;
         self.amount[slot as usize] = layer.amount;
         self.height[slot as usize] = layer.height;
+    }
+
+    fn blank(&self) -> Spread {
+        let mut spread = Spread::resuming(self.broke, comptime!(self.portrait));
+        spread.layers = self.layers;
+        spread
     }
 
     pub fn members(&self) -> u32 {
@@ -687,43 +727,82 @@ impl Spread {
 
     pub fn spend(&mut self, amount: u64, unit: u64, lot: u32) {
         let held = self.amount();
-        let amount = min(amount, held);
-        let each = self.bill_of_each(amount, unit);
+        let kept = held - min(amount, held);
+        let price = clamp(unit, 1u64, u64::cast_from(comptime!(u32::MAX).runtime()));
+        let units = share_of(self.bill_of_each(held - kept, unit), u32::cast_from(price));
+        self.serve(units * price, unit, lot);
+        let unpaid = self.amount() - min(self.amount(), kept);
+        let more = share_of(unpaid, u32::cast_from(price));
+        self.sell_one_more(u32::cast_from(more), price, mix(lot + 2));
+        self.balance(kept, price);
+    }
+
+    fn sell_one_more(&mut self, units: u32, price: u64, lot: u32) {
+        if units > 0 {
+            let mut able = self.richer_than(price, lot);
+            let units = min(units, able.members());
+            let buyers = able.depart(units, mix(lot + 1));
+            self.join(&able);
+            for slot in 0..buyers.layers {
+                self.admit(
+                    &buyers
+                        .layer(slot)
+                        .lose(price, comptime!(self.portrait.shape)),
+                );
+            }
+            self.broke += buyers.broke;
+        }
+    }
+
+    fn balance(&mut self, amount: u64, unit: u64) {
+        let held = self.amount();
+        let given = amount - min(held, amount);
+        let taken = held - min(held, amount);
+        let top = self.layers - min(self.layers, 1);
+        let layer = self.layer(top);
+        let parted = layer.sample(min(layer.members, 1));
+        let one = parted.poorer.members == 1 && taken <= parted.poorer.amount && given <= unit;
+        if one {
+            self.place(top, &parted.richer);
+            self.layers = select(parted.richer.members == 0, top, self.layers);
+            self.admit(&Layer::alike(1u32, parted.poorer.amount + given - taken));
+        } else {
+            self.hold(amount);
+        }
+    }
+
+    fn serve(&mut self, each: u64, unit: u64, lot: u32) {
         let mut left = Spread::empty(comptime!(self.portrait));
         left.broke = self.broke;
         for slot in 0..self.layers {
             let parted =
                 self.layer(slot)
                     .part(each, mix(lot + slot), comptime!(self.portrait.shape));
-            let kept = parted.poorer.amount
-                - parted.poorer.spendable(
-                    unit,
-                    mix(lot + slot + 1),
-                    comptime!(self.portrait.shape),
-                );
-            left.admit(&Layer::evenly_down_to_nothing(
-                parted.poorer.members,
-                kept,
-                comptime!(self.portrait.shape),
-            ));
+            let visit =
+                parted
+                    .poorer
+                    .visit(unit, mix(lot + slot + 1), comptime!(self.portrait.shape));
+            left.admit(&visit.waiting);
+            left.admit(&visit.served);
             left.admit(&parted.richer.lose(each, comptime!(self.portrait.shape)));
         }
         self.replace(&left);
-        self.hold(held - amount);
     }
 
     fn hold(&mut self, amount: u64) {
         let held = self.amount();
         self.gain(amount - min(held, amount));
         let mut shares = Split::new(narrowed(amount), narrowed(self.amount()));
+        let mut next = self.blank();
         for slot in 0..self.layers {
             let layer = self.layer(slot);
             let share = native(shares.next(narrowed(layer.amount)));
-            self.place(
+            next.place(
                 slot,
                 &layer.resized(layer.members, share, comptime!(self.portrait.shape)),
             );
         }
+        self.replace(&next);
     }
 
     pub fn gain(&mut self, amount: u64) {
@@ -731,16 +810,18 @@ impl Spread {
         let lifted = part_of(amount, self.broke, members);
         let mut served = self.broke;
         let mut given = lifted;
+        let mut next = self.blank();
         for slot in 0..self.layers {
             let layer = self.layer(slot);
             served += layer.members;
             let due = part_of(amount, served, members);
-            self.place(
+            next.place(
                 slot,
                 &layer.holding(layer.amount + due - given, comptime!(self.portrait.shape)),
             );
             given = due;
         }
+        self.replace(&next);
         if lifted > 0 {
             self.admit(&Layer::alike(self.broke, lifted));
             self.broke = 0u32;
@@ -754,15 +835,17 @@ impl Spread {
         let mut gone = drawn(members, seen, all, lot);
         leaving.broke = gone;
         self.broke -= gone;
+        let mut staying = self.blank();
         for slot in 0..self.layers {
             let layer = self.layer(slot);
             seen += layer.members;
             let due = drawn(members, seen, all, lot);
             let parted = layer.sample(due - gone);
             leaving.admit(&parted.poorer);
-            self.place(slot, &parted.richer);
+            staying.place(slot, &parted.richer);
             gone = due;
         }
+        self.replace(&staying);
         leaving
     }
 
@@ -844,7 +927,7 @@ impl Spread {
         raised.admit(&Layer::alike(helped, level * u64::cast_from(helped)));
         raised.join(&needy);
         self.replace(&raised);
-        self.hold(total);
+        self.balance(total, max(level, 1u64));
     }
 
     pub fn depart_poorest(&mut self, members: u32) -> Spread {
@@ -853,15 +936,17 @@ impl Spread {
         leaving.broke = gone;
         self.broke -= gone;
         let mut wanted = members - gone;
+        let mut staying = self.blank();
         for slot in 0..self.layers {
             let layer = self.layer(slot);
             let poor = min(wanted, layer.members);
             let parted =
                 Curve::of(&layer, comptime!(self.portrait.shape)).poorest(&layer, poor, 0u64);
             leaving.admit(&parted.poorer);
-            self.place(slot, &parted.richer);
+            staying.place(slot, &parted.richer);
             wanted -= poor;
         }
+        self.replace(&staying);
         leaving
     }
 

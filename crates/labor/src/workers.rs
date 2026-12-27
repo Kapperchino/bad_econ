@@ -6,16 +6,20 @@ use bad_econ_agents::{
     households::{food::HouseholdRation, team},
     public::earner::able_workers,
 };
+use bad_econ_compute::gpu::random::mix;
 use bad_econ_core::{
     groups, system,
+    table::{At, Unique},
     tally::{Post, Sums, Tally},
 };
 use bad_econ_domain::labor::{EmployerTactic, UnionStanding};
 use bad_econ_domain::{Parting, codes::word_codes};
 use bad_econ_world::{
     business::shift_minutes,
+    crews::{Berth, SEATS, union_members},
     host::Control,
-    tables::{Actor, ActorRow, ActorView, Actors, LaterActor},
+    purses::Means,
+    tables::{Actor, ActorRow, ActorView, Actors, Crew, CrewRow, LaterActor, Seat},
     *,
 };
 
@@ -24,6 +28,48 @@ const SAVINGS_DAYS: u32 = 7;
 const STRIKE_TERM: u32 = 2;
 const GRIEVANCE_MEMORY: u32 = 7;
 const LIVING_COST: u32 = 1600;
+
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
+struct Stint {
+    job: u32,
+    crew: u32,
+    members: u32,
+    standing: Code<UnionStanding>,
+    lot: u32,
+    grievance: u32,
+}
+
+#[cube]
+impl Stint {
+    fn whole(config: &EconomyConfig, household: &ActorView) -> Stint {
+        let crew = team(config, household);
+        Stint {
+            job: household.job().extract(LOW_WORD),
+            crew,
+            members: members_in(household, crew),
+            standing: household.code::<UnionStanding>(),
+            lot: household.id().row(),
+            grievance: household.grievance().extract(LOW_WORD),
+        }
+    }
+
+    fn of(household: u32, seat: u32, berth: &Berth) -> Stint {
+        let standing = Code::<UnionStanding>::load(berth.standing);
+        Stint {
+            job: berth.employer,
+            crew: berth.workers,
+            members: select(
+                standing.is(UnionStanding::Striking),
+                berth.workers,
+                min(berth.members, berth.workers),
+            ),
+            standing,
+            lot: mix(household ^ mix(seat + 1)),
+            grievance: berth.grievance,
+        }
+    }
+}
 
 #[derive(CubeType)]
 struct Hand {
@@ -38,6 +84,7 @@ struct Hand {
     able: bool,
     hired: bool,
     standing: Code<UnionStanding>,
+    past: u32,
 }
 
 #[derive(CubeType)]
@@ -80,27 +127,45 @@ impl Hand {
         actors: &Actors,
         household: ActorView,
     ) -> Self {
-        let job = household.job().extract(LOW_WORD);
+        let stint = Stint::whole(config, &household);
+        Hand::with(config, profiles, actors, household, &stint)
+    }
+
+    fn with(
+        config: &EconomyConfig,
+        profiles: &Profiles<Reading>,
+        actors: &Actors,
+        household: ActorView,
+        stint: &Stint,
+    ) -> Self {
+        let Stint {
+            job,
+            crew,
+            members,
+            standing,
+            lot,
+            grievance,
+        } = *stint;
         let firm = assigned_row(job);
         let able = able_workers(config, &household) > 0;
         let employer = actors.at(Ref::<Actor>::new(firm));
         let business = profiles.at(Ref::new(firm));
-        let crew = team(config, &household);
         let hired = job > 0
             && able
             && employer
                 .code::<EnterpriseState>()
                 .before(EnterpriseState::Liquidating);
         Hand {
-            worker: household.id().row(),
+            worker: lot,
             firm,
             heads: heads(config, &household),
             crew,
-            members: members_in(&household, crew),
+            members,
             staff: min(crew, max(business.capacity(), 1)),
             able,
             hired,
-            standing: household.code::<UnionStanding>(),
+            standing,
+            past: grievance,
             household,
             employer,
         }
@@ -161,19 +226,21 @@ impl Hand {
         u32::cast_from(min(quotient(means, bread), u64::cast_from(LONGEST_HOLDOUT)))
     }
 
-    fn grievance(&self) -> u32 {
-        let scale = u64::cast_from(POLICY_SCALE);
-        let bread = self.share_of(self.daily_bread(), self.crew);
-        let cost = quotient(bread * u64::cast_from(LIVING_COST), scale);
-        let income = quotient(native(self.household.income_forecast()), scale);
-        let hardship = u32::cast_from(quotient((cost - min(cost, income)) * scale, max(cost, 1)));
+    fn danger(&self) -> u32 {
         let care = (self.employer.equipment_condition().extract(LOW_WORD)
             + self.employer.safety_provision().extract(LOW_WORD))
             / 2;
-        let danger = select(self.hired, POLICY_SCALE - min(care, POLICY_SCALE), 0);
+        select(self.hired, POLICY_SCALE - min(care, POLICY_SCALE), 0)
+    }
+
+    fn grievance(&self, crew: u32, income: u64, danger: u32) -> u32 {
+        let scale = u64::cast_from(POLICY_SCALE);
+        let bread = self.share_of(self.daily_bread(), crew);
+        let cost = quotient(bread * u64::cast_from(LIVING_COST), scale);
+        let income = quotient(income, scale);
+        let hardship = u32::cast_from(quotient((cost - min(cost, income)) * scale, max(cost, 1)));
         let felt = (2 * hardship + self.household.fatigue().extract(LOW_WORD) + danger) / 4;
-        (self.household.grievance().extract(LOW_WORD) * (GRIEVANCE_MEMORY - 1) + felt)
-            / GRIEVANCE_MEMORY
+        (self.past * (GRIEVANCE_MEMORY - 1) + felt) / GRIEVANCE_MEMORY
     }
 
     fn canvassed(&self, config: &EconomyConfig, rules: &LaborRules, grievance: u32) -> Canvass {
@@ -367,7 +434,11 @@ pub(crate) fn canvass_workers(
 ) {
     if profiles.at(Ref::beside(worker.id())).kind().is_household() {
         let visited = Hand::at(&config, &profiles, &actors, worker.view());
-        let grievance = visited.grievance();
+        let grievance = visited.grievance(
+            visited.crew,
+            native(worker.income_forecast()),
+            visited.danger(),
+        );
         let canvass = visited.canvassed(&config, &rules, grievance);
         worker.set_grievance(ticks(grievance, 0));
         worker.set_code(canvass.standing);
@@ -433,6 +504,16 @@ impl Hand {
             ),
             resolved,
         )
+    }
+
+    fn starving(&self, means: &Means, walkers: u32) -> u32 {
+        let heads = u64::cast_from(self.heads);
+        let bread = quotient(self.daily_bread(), heads);
+        let help = quotient(self.strike_pay(), u64::cast_from(max(self.members, 1)));
+        let least = bread - min(help, bread);
+        let fed = means.look(&self.household).people_with(max(least, 1u64));
+        let hungry = self.heads - min(fed, self.heads);
+        select(least > 0, portion(walkers, hungry, self.heads), 0)
     }
 
     fn dues(&self, config: &EconomyConfig, rules: &LaborRules) -> u64 {
@@ -598,5 +679,268 @@ pub(crate) fn mourn(
         }
         let hanged = min(hangings.first(household.id().row()), 1);
         household.set_marked_workers(ticks(killed + hanged, 0));
+    }
+}
+
+#[cube]
+fn seated(crew: &CrewRow, seat: u32) -> Berth {
+    Berth::at(&crew.view(), seat)
+}
+
+#[cube]
+fn move_to(crew: &mut CrewRow, seat: u32, left: &Berth, moved: &Berth) {
+    let open = moved.seat_in(&crew.view()) < comptime!(SEATS);
+    if open || left.workers == 0 {
+        left.settle(crew, seat);
+        moved.join(crew);
+    }
+}
+
+#[system(over = Crew)]
+pub(crate) fn canvass_crews(
+    mut crew: CrewRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    rules: LaborRules,
+    mut roll: Post<UnionRoll>,
+    mut pickets: Post<Pickets>,
+    mut anger: Post<Anger>,
+    mut stamina: Post<Stamina>,
+) {
+    let household = crew.id().row();
+    let row = Ref::<Actor>::new(household);
+    let mut worker = actors.claim(Unique::<Actor>::assume(row));
+    if profiles.at(Ref::beside(worker.id())).kind().is_household() {
+        let team = team(&config, &worker.view());
+        let jobless = Hand::at(&config, &profiles, &actors, worker.view()).grievance(team, 0u64, 0);
+        let mut felt = 0u64;
+        let mut present = 0u32;
+        let everyone = worker.union_members().extract(LOW_WORD);
+        let unattached = everyone - min(everyone, union_members(&crew.view()));
+        let mut members = 0u32;
+        for seat in 0..comptime!(SEATS) {
+            let berth = seated(&crew, seat);
+            if berth.workers > 0 {
+                let stint = Stint::of(household, seat, &berth);
+                let hand = Hand::with(&config, &profiles, &actors, worker.view(), &stint);
+                let grievance = hand.grievance(
+                    berth.workers,
+                    u64::cast_from(berth.earnings) * u64::cast_from(berth.workers),
+                    hand.danger(),
+                );
+                let canvass = hand.canvassed(&config, &rules, grievance);
+                let freed = select(
+                    hand.standing.is(UnionStanding::Blacklisted)
+                        && canvass.standing.is(UnionStanding::Working),
+                    berth.workers,
+                    canvass.pardoned,
+                );
+                let mut settled =
+                    berth.becoming(berth.employer, canvass.members, canvass.standing.bits());
+                settled.grievance = grievance;
+                felt += u64::cast_from(grievance) * u64::cast_from(berth.workers);
+                present += berth.workers;
+                settled.departing(freed, 0).settle(&mut crew, seat);
+                let stint = Stint::of(household, seat, &seated(&crew, seat));
+                let hand = Hand::with(&config, &profiles, &actors, worker.view(), &stint);
+                members += hand.members;
+                if hand.hired && hand.crew > 0 {
+                    let key = hand.key(&config);
+                    let organized = hand.organized_staff();
+                    roll.post(key, hand.staff, organized);
+                    if hand.standing.is(UnionStanding::Striking) {
+                        pickets.post(key, organized, 0u32);
+                    }
+                    anger.post_amount(key, times32(organized, grievance));
+                    stamina.post_amount(key, times32(organized, hand.endurance()));
+                }
+            }
+        }
+        let resting = team - min(team, present);
+        let everybody = felt + u64::cast_from(jobless) * u64::cast_from(resting);
+        let average = quotient(everybody, u64::cast_from(max(present + resting, 1)));
+        worker.set_grievance(ticks(u32::cast_from(average), 0));
+        worker.set_union_members(ticks(min(members + unattached, team), 0));
+    }
+}
+
+#[system(over = Crew)]
+pub(crate) fn take_crews_sides(
+    mut crew: CrewRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    rules: LaborRules,
+    pickets: Sums<Pickets>,
+    calls: Sums<Calls>,
+    hunts: Sums<Hunts>,
+    watch: Sums<Watch>,
+    means: Means,
+    mut toll: Post<Toll>,
+    mut dues: Post<Dues>,
+    mut strike_pay: Post<StrikePay>,
+) {
+    let household = crew.id().row();
+    let row = Ref::<Actor>::new(household);
+    let mut worker = actors.claim(Unique::<Actor>::assume(row));
+    if profiles.at(Ref::beside(worker.id())).kind().is_household() {
+        let striking = code_word::<UnionStanding>(UnionStanding::Striking);
+        let working = code_word::<UnionStanding>(UnionStanding::Working);
+        let blacklisted = code_word::<UnionStanding>(UnionStanding::Blacklisted);
+        let mut cash = native(worker.cash());
+        let mut marked = 0u32;
+        let everyone = worker.union_members().extract(LOW_WORD);
+        let unattached = everyone - min(everyone, union_members(&crew.view()));
+        for seat in 0..comptime!(SEATS) {
+            let berth = seated(&crew, seat);
+            let stint = Stint::of(household, seat, &berth);
+            let hand = Hand::with(&config, &profiles, &actors, worker.view(), &stint);
+            if berth.workers > 0 && hand.hired {
+                let key = hand.key(&config);
+                let front = Front::at(
+                    &hand.employer,
+                    pickets.first(key),
+                    &calls,
+                    &hunts,
+                    &watch,
+                    key,
+                );
+                let informed = hand.informed_on(&config, &rules, &front);
+                let willing = hand.walkers(&config, &rules, &front);
+                let starving = hand.starving(&means, willing);
+                let walkers = willing - starving;
+                let berth = berth.becoming(berth.employer, hand.members, berth.standing);
+                let mut paid = 0u64;
+                let mut received = 0u64;
+                match hand.fate(&config, &rules, &front).bits() {
+                    Fate::WALKOUT => {
+                        received = hand.strike_pay();
+                        let mut struck = berth.departing(starving, starving).becoming(
+                            berth.employer,
+                            walkers,
+                            striking,
+                        );
+                        struck.days = max(berth.days, STRIKE_TERM);
+                        let mut back = berth.becoming(berth.employer, 0u32, working);
+                        back.workers = starving;
+                        struck.settle(&mut crew, seat);
+                        if starving > 0 {
+                            back.join(&mut crew);
+                        }
+                    }
+                    Fate::BREAKAWAY => {
+                        let left = berth.departing(walkers, willing);
+                        let mut struck = berth.left_by(berth.workers - walkers).becoming(
+                            berth.employer,
+                            walkers,
+                            striking,
+                        );
+                        struck.workers = walkers;
+                        struck.days = max(berth.days, STRIKE_TERM);
+                        move_to(&mut crew, seat, &left, &struck);
+                    }
+                    Fate::SURRENDER => {
+                        let members = hand.members - min(walkers, hand.members);
+                        berth
+                            .becoming(berth.employer, members, working)
+                            .settle(&mut crew, seat);
+                    }
+                    Fate::RETURN => {
+                        let back = berth.becoming(berth.employer, hand.members, working);
+                        berth
+                            .departing(berth.workers, hand.members)
+                            .settle(&mut crew, seat);
+                        back.join(&mut crew);
+                    }
+                    Fate::DISMISSAL => {
+                        let barred = berth.becoming(0u32, 0u32, blacklisted);
+                        berth
+                            .departing(berth.workers, hand.members)
+                            .settle(&mut crew, seat);
+                        barred.join(&mut crew);
+                    }
+                    _ => {
+                        let left = berth.departing(informed, informed);
+                        let mut barred = berth.becoming(0u32, 0u32, blacklisted);
+                        barred.workers = informed;
+                        paid = select(hand.organized(), hand.dues(&config, &rules), 0u64);
+                        if informed > 0 {
+                            move_to(&mut crew, seat, &left, &barred);
+                        }
+                    }
+                }
+                cash = cash + received - min(paid, cash + received);
+                if hand.organized() {
+                    dues.post_amount(key, narrowed(paid));
+                    strike_pay.post_amount(key, narrowed(received));
+                }
+            }
+        }
+        for seat in 0..comptime!(SEATS) {
+            let berth = seated(&crew, seat);
+            let stint = Stint::of(household, seat, &berth);
+            let hand = Hand::with(&config, &profiles, &actors, worker.view(), &stint);
+            let mut killed = 0u32;
+            if berth.workers > 0 && hand.organized() {
+                let key = hand.key(&config);
+                let front = Front::at(
+                    &hand.employer,
+                    pickets.first(key),
+                    &calls,
+                    &hunts,
+                    &watch,
+                    key,
+                );
+                let victims = hand.victims(&config, &rules, &front);
+                toll.post(key, victims.strikers, victims.workers);
+                killed = victims.strikers + victims.workers;
+            }
+            crew.set_marked(At::<Seat>::new(seat), killed);
+            marked += killed;
+        }
+        worker.set_union_members(ticks(union_members(&crew.view()) + unattached, 0));
+        worker.set_cash(narrowed(cash));
+        worker.set_marked_workers(ticks(marked, 0));
+    }
+}
+
+#[system(over = Crew)]
+pub(crate) fn mourn_crews(
+    crew: CrewRow,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    mut control: Control,
+    verdicts: Sums<Verdicts>,
+    compensations: Sums<Compensation>,
+    hangings: Sums<Hangings>,
+) {
+    let household = crew.id().row();
+    let row = Ref::<Actor>::new(household);
+    let mut worker = actors.claim(Unique::<Actor>::assume(row));
+    if profiles.at(Ref::beside(worker.id())).kind().is_household() {
+        let mut outrage = 0u32;
+        for seat in 0..comptime!(SEATS) {
+            let berth = seated(&crew, seat);
+            let stint = Stint::of(household, seat, &berth);
+            let hand = Hand::with(&config, &profiles, &actors, worker.view(), &stint);
+            let key = hand.key(&config);
+            if berth.workers > 0
+                && hand.hired
+                && Code::<Verdict>::load(verdicts.first(key)).is(Verdict::Hanged)
+            {
+                let awarded = ticks(compensations.first(key), compensations.second(key));
+                let killed = crew.marked(At::<Seat>::new(seat));
+                worker.add_cash(times(awarded, killed).record(&mut control.words));
+                outrage += portion(verdicts.second(key), berth.workers, hand.heads);
+            }
+        }
+        if outrage > 0 {
+            let grievance = worker.grievance().extract(LOW_WORD);
+            worker.set_grievance(ticks(min(grievance + outrage, POLICY_SCALE), 0));
+        }
+        let hanged = min(hangings.first(household), 1);
+        worker.add_marked_workers(ticks(hanged, 0));
     }
 }
