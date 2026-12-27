@@ -900,6 +900,7 @@ dependencies = [
  "bad_econ_compute",
  "bad_econ_core",
  "bad_econ_domain",
+ "bad_econ_enterprise",
  "bad_econ_markets",
  "bad_econ_world",
  "burn-wgpu",

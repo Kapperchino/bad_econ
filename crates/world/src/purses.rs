@@ -1,4 +1,5 @@
 use crate::{
+    hardship::{Ordeal, Strain},
     kinds::{Kind, KindExpand},
     tables::{
         Actor, ActorRow, ActorView, Profiles, Purse, PurseMirror, PurseRow, PurseView, Purses,
@@ -24,7 +25,7 @@ use bad_econ_core::{
     table::{At, ColumnMarker, Mirror, Reading, Reads, Ref, TableName, Unique},
     world::{TableStore, Version, World as CoreWorld},
 };
-use bad_econ_domain::{PURSE_WORDS, Scenario, codes::word_codes};
+use bad_econ_domain::{CASH_WORDS, PURSE_WORDS, Scenario, TRIAL_WORDS, TRIALS, codes::word_codes};
 use cubecl::prelude::*;
 
 pub const HOUSEHOLD_CASH: Portrait = Portrait {
@@ -32,7 +33,7 @@ pub const HOUSEHOLD_CASH: Portrait = Portrait {
     layers: Rank::ALL,
 };
 
-const _: () = assert!(HOUSEHOLD_CASH.words() == PURSE_WORDS);
+const _: () = assert!(HOUSEHOLD_CASH.words() == CASH_WORDS);
 
 const PRICE_DRIFT: u64 = 3;
 
@@ -131,6 +132,69 @@ impl Wallets {
             people,
             cash,
             lot: mix(lot + 1),
+        }
+    }
+
+    pub fn look(&self, household: &ActorView) -> Fortune {
+        let row = household.id().row();
+        let spread = #[comptime]
+        match &self.purses {
+            ComptimeOption::Some(purses) => {
+                ComptimeOption::new_Some(stored(&Self::claim(purses, row).view()))
+            }
+            ComptimeOption::None => ComptimeOption::new_None(),
+        };
+        Fortune {
+            spread,
+            household: row,
+            people: household.living_members().extract(LOW_WORD),
+            cash: native(household.cash()),
+            lot: self.draw.word(2) ^ mix(row),
+        }
+    }
+
+    pub fn endure(&self, household: u32, trial: u32, strain: &Strain, living: u32) -> Ordeal {
+        #[comptime]
+        match &self.purses {
+            ComptimeOption::Some(purses) => {
+                let mut purse = Self::claim(purses, household);
+                let ordeal = Ordeal::at(&purse.view(), trial).endured(strain, living);
+                ordeal.settle(&mut purse, trial);
+                ordeal
+            }
+            ComptimeOption::None => Ordeal::none(),
+        }
+    }
+
+    pub fn mourn(&self, household: u32, trial: u32, dead: u32, others: u32, living: u32) {
+        #[comptime]
+        match &self.purses {
+            ComptimeOption::Some(purses) => {
+                let mut purse = Self::claim(purses, household);
+                let ordeal = Ordeal::at(&purse.view(), trial);
+                let lost = ordeal.part(others, living);
+                ordeal.without(&lost).bury(dead).settle(&mut purse, trial);
+            }
+            ComptimeOption::None => (),
+        }
+    }
+
+    pub fn share_hardship(&self, giver: u32, host: u32, movers: u32, living: u32) {
+        #[comptime]
+        match &self.purses {
+            ComptimeOption::Some(purses) => {
+                let mut leaving = Self::claim(purses, giver);
+                let mut joining = Self::claim(purses, host);
+                for trial in 0..comptime!(TRIALS as u32) {
+                    let held = Ordeal::at(&leaving.view(), trial);
+                    let moving = held.part(movers, living);
+                    Ordeal::at(&joining.view(), trial)
+                        .joined(&moving)
+                        .settle(&mut joining, trial);
+                    held.without(&moving).settle(&mut leaving, trial);
+                }
+            }
+            ComptimeOption::None => (),
         }
     }
 
@@ -489,7 +553,18 @@ pub(crate) fn opening(
                 .chunks_exact(PURSE_WORDS)
                 .enumerate()
                 .for_each(|(row, words)| {
-                    let (broke, layers) = words.split_first().expect("a purse has words");
+                    let (cash, trials) = words.split_at(CASH_WORDS);
+                    let (broke, layers) = cash.split_first().expect("a purse has words");
+                    trials
+                        .chunks_exact(TRIAL_WORDS)
+                        .enumerate()
+                        .for_each(|(trial, words)| {
+                            let wide =
+                                |at: usize| u64::from(words[at]) | u64::from(words[at + 1]) << 32;
+                            table.set_sufferers(row, trial, words[0]);
+                            table.set_suffered(row, trial, wide(1));
+                            table.set_squared(row, trial, wide(3));
+                        });
                     table.set_broke(row, *broke);
                     layers
                         .chunks_exact(Portrait::LAYER_WORDS)
@@ -521,6 +596,9 @@ pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
                 purse::members::ID,
                 purse::amount::ID,
                 purse::height::ID,
+                purse::sufferers::ID,
+                purse::suffered::ID,
+                purse::squared::ID,
             ];
             let mut read = core.read_columns(version, &columns)?;
             let mirror = Mirror::from(read.table::<Purse>());
@@ -537,8 +615,20 @@ pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
                             table.height(row, rank),
                         ]
                     });
+                    let trials = (0..TRIALS).flat_map(|trial| {
+                        let [days, squares] =
+                            [table.suffered(row, trial), table.squared(row, trial)];
+                        [
+                            table.sufferers(row, trial),
+                            days as u32,
+                            (days >> 32) as u32,
+                            squares as u32,
+                            (squares >> 32) as u32,
+                        ]
+                    });
                     std::iter::once(table.broke(row))
                         .chain(layers)
+                        .chain(trials)
                         .collect::<Vec<_>>()
                 })
                 .collect())

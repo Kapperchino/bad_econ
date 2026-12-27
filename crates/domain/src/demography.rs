@@ -579,8 +579,8 @@ impl PersonRegistry {
                 && person.age_days <= 150 * DAYS_PER_YEAR
                 && person.fatigue <= 1000
                 && person.work_minutes <= MAXIMUM_WORKDAY
-                && person.famine_exposure <= 365_000
-                && person.cold_exposure <= 365_000
+                && person.famine_exposure <= LONGEST_EXPOSURE
+                && person.cold_exposure <= LONGEST_EXPOSURE
                 && person
                     .employer
                     .is_none_or(|identity| actors.get(&identity).is_some_and(|kind| kind.is_firm()))
@@ -593,6 +593,8 @@ impl PersonRegistry {
         .context("invalid person registry identity, membership, mortality, or time budget")
     }
 }
+
+pub const LONGEST_EXPOSURE: u32 = 365_000;
 
 pub const AGE_FIELDS: [Field; 5] = {
     use super::Field::*;
@@ -635,8 +637,8 @@ impl CohortPopulation {
                     .all(|(age, female)| state.get(female, row) <= state.get(age, row))
                 && state.get(RecoveringMothers, row) <= state.get(FemaleYoungAdults, row)
                 && (actor.kind.is_household() || living + deaths + born == 0)
-                && state.get(CohortColdExposure, row) <= 365_000
-                && state.get(CohortFamineExposure, row) <= 365_000;
+                && state.get(CohortColdExposure, row) <= LONGEST_EXPOSURE.into()
+                && state.get(CohortFamineExposure, row) <= LONGEST_EXPOSURE.into();
             valid.then_some(()).with_context(|| {
                 format!("invalid demographic counts in cohort {}", actor.identity)
             })?;

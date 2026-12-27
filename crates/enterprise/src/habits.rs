@@ -5,6 +5,7 @@ use cubecl::prelude::*;
 
 const HORIZONS: [u32; 3] = [0, 7, 28];
 const TURNS: u32 = 3;
+const FORTUNE_DAYS: f32 = 100.0;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Habit {
@@ -119,6 +120,11 @@ impl Living {
         max(later, 0.0f32) / max(self.food, 1.0f32)
     }
 
+    fn weight(&self) -> f32 {
+        let fortune = self.food_days(0.0f32) / comptime!(FORTUNE_DAYS).runtime();
+        self.people * (1.0f32 + fortune)
+    }
+
     fn act(&self, #[comptime] habit: Habit, #[comptime] days: u32) -> f32 {
         let people = max(self.people, 1.0f32);
         let left = self.food_days(f32::cast_from(comptime!(days).runtime()));
@@ -151,8 +157,8 @@ pub(crate) fn loss(one: &Living, other: &Living) -> f32 {
     for habit in Habit::ALL {
         for days in HORIZONS {
             let shared = both.act(habit, days);
-            let own = one.people * (one.act(habit, days) - shared);
-            let others = other.people * (other.act(habit, days) - shared);
+            let own = one.weight() * (one.act(habit, days) - shared);
+            let others = other.weight() * (other.act(habit, days) - shared);
             let nationwide = (own + others).abs();
             let local = own.abs() + others.abs();
             total += (nationwide + local) * comptime!(habit.weight()).runtime();

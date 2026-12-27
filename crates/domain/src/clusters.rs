@@ -14,17 +14,24 @@ pub(super) struct Site {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Cluster {
     sites: Vec<Site>,
+    company: u64,
     loss: u64,
 }
 
 impl Cluster {
-    pub fn new(sites: Vec<Site>) -> Self {
+    pub const COMPANY: u64 = 2_000;
+
+    pub fn new(sites: Vec<Site>, company: u64) -> Self {
         let center = Self::center(&sites);
-        let loss = sites
+        let apart = sites
             .iter()
             .map(|site| u64::from(site.count) * u64::from(center.distance(site.position)))
-            .sum();
-        Self { sites, loss }
+            .sum::<u64>();
+        Self {
+            loss: apart + sites.len().saturating_sub(1) as u64 * company,
+            sites,
+            company,
+        }
     }
 
     fn center(sites: &[Site]) -> Position {
@@ -75,7 +82,7 @@ impl Cluster {
         [self.sites, half]
             .into_iter()
             .filter(|sites| !sites.is_empty())
-            .map(Self::new)
+            .map(|sites| Self::new(sites, self.company))
             .collect()
     }
 }
@@ -123,6 +130,43 @@ impl Ord for Ranked {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Trade {
+    pub firms: Cluster,
+    pub influence: u64,
+}
+
+impl Trade {
+    fn weight(&self) -> u64 {
+        self.firms.sites.len() as u64 * self.influence
+    }
+}
+
+pub(super) fn split_by_influence(
+    mut trades: Vec<Trade>,
+    target: usize,
+    most: usize,
+) -> Vec<Cluster> {
+    trades.sort_by_key(|trade| (Reverse(trade.influence), trade.firms.first()));
+    let whole = trades.iter().map(Trade::weight).sum::<u64>();
+    let others = (0..trades.len() as u64).rev();
+    trades
+        .into_iter()
+        .zip(others)
+        .scan((target as u64, whole), |(rows, left), (trade, others)| {
+            let weight = trade.weight();
+            let fair = (*rows * weight + *left / 2) / (*left).max(1);
+            let own = fair
+                .min(rows.saturating_sub(others))
+                .clamp(1, trade.firms.sites.len().max(1) as u64);
+            *rows = rows.saturating_sub(own);
+            *left -= weight;
+            Some(split_to(vec![trade.firms], own as usize, most))
+        })
+        .flatten()
+        .collect()
+}
+
 pub(super) fn split_to(trades: Vec<Cluster>, target: usize, most: usize) -> Vec<Cluster> {
     let room = target.saturating_sub(trades.len());
     let ranked = trades
@@ -142,10 +186,10 @@ pub(super) fn split_to(trades: Vec<Cluster>, target: usize, most: usize) -> Vec<
         })
         .into_iter()
         .flat_map(|ranked| {
-            let Cluster { sites, .. } = ranked.cluster;
+            let Cluster { sites, company, .. } = ranked.cluster;
             sites
                 .chunks(most)
-                .map(|sites| Cluster::new(sites.to_vec()))
+                .map(|sites| Cluster::new(sites.to_vec(), company))
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -167,7 +211,39 @@ mod tests {
                     },
                 })
                 .collect(),
+            0,
         )
+    }
+
+    #[test]
+    fn firms_others_depend_on_get_finer_rows_within_the_limit() {
+        let shared = |target| {
+            let trades = [(600, 0, 1), (300, 600, 10), (3, 900, 1)]
+                .into_iter()
+                .map(|(sites, first, influence)| Trade {
+                    firms: trade(sites, 10_000, first),
+                    influence,
+                })
+                .collect();
+            split_by_influence(trades, target, 600)
+        };
+        let rows = |clusters: &[Cluster], firms: std::ops::Range<u32>| {
+            clusters
+                .iter()
+                .filter(|cluster| firms.contains(&cluster.first()))
+                .count()
+        };
+        let few = shared(121);
+        assert_eq!(few.len(), 121);
+        assert_eq!([rows(&few, 0..600), rows(&few, 600..900)], [19, 101]);
+        let many = shared(500);
+        assert_eq!(many.len(), 500);
+        assert_eq!(rows(&many, 600..900), 300);
+        let firms = many
+            .iter()
+            .map(|cluster| cluster.sites().len())
+            .sum::<usize>();
+        assert_eq!(firms, 903);
     }
 
     #[test]
@@ -190,6 +266,6 @@ mod tests {
             .iter()
             .filter(|cluster| (400..800).contains(&cluster.first()))
             .count();
-        assert!(far > 80, "{far}");
+        assert!(far > clusters.len() / 2, "{far}");
     }
 }

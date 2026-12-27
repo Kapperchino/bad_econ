@@ -3,17 +3,16 @@ pub mod opening;
 use crate::market::{
     demand::trial_packet,
     eligibility::{Marketplace, Trader},
-    news::Board,
     patronage::Patronage,
 };
 use crate::*;
-use bad_econ_agents::production::handicrafts::{self, Crafts};
+use bad_econ_agents::production::handicrafts;
 use bad_econ_core::{
     system,
     system::Clock,
-    table::{At, Reading, Unique},
+    table::{At, Reading},
 };
-use bad_econ_domain::{Economy, codes::word_codes, handicrafts::Handicraft};
+use bad_econ_domain::{Economy, codes::word_codes};
 use bad_econ_world::{
     business::{self, ShiftBudget, Workday},
     columns::INPUT_SLOTS,
@@ -24,7 +23,7 @@ use bad_econ_world::{
     stock::{consume_final, each_good, return_input, use_input},
     tables::{
         Actor, ActorRow, ActorView, Actors, FirmRow, FirmView, Firms, InputTicks, Inputs,
-        Portfolios, Refusal, RefusalView, Refusals, Regions,
+        Portfolios, Refusal, RefusalView, Refusals,
     },
 };
 
@@ -202,34 +201,6 @@ fn producer_shifts(
     )
 }
 
-#[derive(CubeType)]
-struct Neighbors<'a> {
-    actors: &'a Actors,
-    firms: &'a Firms,
-    regions: &'a Regions,
-    board: &'a Board,
-    crafts: &'a Crafts,
-}
-
-#[cube]
-impl<'a> Neighbors<'a> {
-    fn new(
-        actors: &'a Actors,
-        firms: &'a Firms,
-        regions: &'a Regions,
-        board: &'a Board,
-        crafts: &'a Crafts,
-    ) -> Self {
-        Neighbors::<'a> {
-            actors,
-            firms,
-            regions,
-            board,
-            crafts,
-        }
-    }
-}
-
 #[system(over = Actor)]
 pub fn finish_work(
     mut actor: ActorRow,
@@ -238,9 +209,6 @@ pub fn finish_work(
     actors: Actors,
     firms: Firms,
     tables: MarketTables,
-    regions: Regions,
-    board: Board,
-    crafts: Crafts,
     roster: Roster,
     mut control: Control,
     clock: Clock,
@@ -281,16 +249,8 @@ pub fn finish_work(
         actor.add_unscaled_produced(completed);
     }
     let settled = kind.is_household() && actor.living_members().extract(LOW_WORD) > 0;
-    let market = Marketplace::new(&tables, &config, &profiles);
-    let neighbors = Neighbors::new(&actors, &firms, &regions, &board, &crafts);
     if settled && comptime!(config.home_production == HomeProduction::Available) {
-        expand_owned_firm(&market, &neighbors, &actor.view(), control);
         run_home_farm(&config, &mut actor, day, control);
-        equip_owned_firm(&market, &neighbors, &mut actor, day);
-        practise_crafts(&market, &neighbors, &mut actor, day);
-    }
-    if settled {
-        raise_own_workshop(&market, &neighbors, &mut actor);
     }
 }
 
@@ -305,83 +265,6 @@ fn run_home_farm(config: &EconomyConfig, household: &mut ActorRow, day: u32, con
     } else {
         household.set_grain_reserve(zero());
     }
-}
-
-#[cube]
-fn expand_owned_firm(
-    market: &Marketplace<'_>,
-    neighbors: &Neighbors<'_>,
-    owner: &ActorView,
-    control: &mut [u32],
-) {
-    let owned = owner.investment_firm().extract(LOW_WORD);
-    if owned > 0 {
-        let venture = solely_owned(owned - 1);
-        let mut firm = neighbors.actors.claim(venture);
-        let growth = enterprises::Expansion::plan(
-            market.tables,
-            market.config,
-            market.profiles,
-            &firm.view(),
-            &neighbors.firms.of(venture.target()),
-            control,
-        );
-        enterprises::expand(
-            market.config,
-            market.profiles,
-            neighbors.regions,
-            owner.id().row(),
-            &mut firm,
-            &growth,
-        );
-    }
-}
-
-#[cube]
-fn equip_owned_firm(
-    market: &Marketplace<'_>,
-    neighbors: &Neighbors<'_>,
-    owner: &mut ActorRow,
-    day: u32,
-) {
-    let owned = owner.investment_firm().extract(LOW_WORD);
-    let home = market.profiles.at(Ref::beside(owner.id())).location();
-    if owned > 0 && !neighbors.board.names_seller(home, Good::Tools, day) {
-        let mut firm = neighbors.actors.claim(solely_owned(owned - 1));
-        property::bring_tools(market.config, market.profiles, &mut firm, owner);
-    }
-}
-
-#[cube]
-fn practise_crafts(
-    market: &Marketplace<'_>,
-    neighbors: &Neighbors<'_>,
-    farmer: &mut ActorRow,
-    day: u32,
-) {
-    let owned = farmer.investment_firm().extract(LOW_WORD);
-    let turn = day + farmer.id().row();
-    if owned > 0 && turn.is_multiple_of(comptime!(Handicraft::DAYS_APART)) {
-        let mut farm = neighbors.actors.claim(solely_owned(owned - 1));
-        handicrafts::practise(neighbors.crafts, market.profiles, &mut farm, farmer);
-    }
-}
-
-#[cube]
-fn raise_own_workshop(market: &Marketplace<'_>, neighbors: &Neighbors<'_>, owner: &mut ActorRow) {
-    let owned = owner.investment_firm().extract(LOW_WORD);
-    if owned > 0 {
-        let mut firm = neighbors.actors.claim(solely_owned(owned - 1));
-        let trade = market.profiles.at(Ref::beside(firm.id())).kind();
-        if trade.produces(Good::Construction) {
-            property::build_by_hand(market.config, &mut firm, owner);
-        }
-    }
-}
-
-#[cube]
-fn solely_owned(firm: u32) -> Unique<Actor> {
-    Unique::<Actor>::assume(Ref::<Actor>::new(firm))
 }
 
 #[system(over = Actor)]

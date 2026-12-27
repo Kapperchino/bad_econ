@@ -1,6 +1,9 @@
 use super::{
     Field, State,
-    groups::{CREW_DUTIES, CREW_SEATS, CREW_WORDS, HOME_SEATS, HOME_WORDS, SEAT_WORDS},
+    groups::{
+        CREW_DUTIES, CREW_SEATS, CREW_WORDS, HOME_SEATS, HOME_WORDS, MILL_SEATS, MILL_WORDS,
+        SEAT_WORDS,
+    },
     labor::UnionStanding,
 };
 use std::{
@@ -147,6 +150,78 @@ pub(super) fn seated(households: &[Household]) -> Vec<Vec<Job>> {
     seats
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Cell {
+    Crew(usize),
+    Value(Field, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Link {
+    pub cell: Cell,
+    pub firm: u32,
+    pub people: u64,
+}
+
+fn links(state: &State, start: usize, seats: usize, words: usize) -> Vec<Link> {
+    (0..state.crews.len() / CREW_WORDS)
+        .flat_map(|row| (0..seats).map(move |seat| row * CREW_WORDS + start + seat * words))
+        .map(|word| Link {
+            cell: Cell::Crew(word),
+            firm: state.crews[word],
+            people: state.crews[word + 1].into(),
+        })
+        .filter(|link| link.firm > 0)
+        .collect()
+}
+
+pub(super) fn jobs(state: &State) -> Vec<Link> {
+    links(state, 0, CREW_SEATS, SEAT_WORDS)
+}
+
+pub(super) fn rounds(state: &State) -> Vec<Link> {
+    links(
+        state,
+        CREW_WORDS - MILL_SEATS * MILL_WORDS,
+        MILL_SEATS,
+        MILL_WORDS,
+    )
+}
+
+pub(super) fn report_links(state: &mut State, households: &[usize]) {
+    let mains = households
+        .iter()
+        .filter_map(|&row| {
+            Some((
+                row,
+                state.crews.get(row * CREW_WORDS..(row + 1) * CREW_WORDS)?,
+            ))
+        })
+        .map(|(row, words)| {
+            let main = words[..CREW_SEATS * SEAT_WORDS]
+                .chunks_exact(SEAT_WORDS)
+                .filter(|seat| seat[0] > 0 && seat[1] > 0)
+                .rev()
+                .max_by_key(|seat| seat[1]);
+            let mill = words[CREW_WORDS - MILL_SEATS * MILL_WORDS..]
+                .chunks_exact(MILL_WORDS)
+                .filter(|round| round[0] > 0 && round[1] > 0)
+                .rev()
+                .max_by_key(|round| round[1]);
+            [
+                (Field::Job, main.map_or(0, |seat| seat[0])),
+                (Field::JobDaysRemaining, main.map_or(0, |seat| seat[2])),
+                (Field::Miller, mill.map_or(0, |round| round[0])),
+            ]
+            .map(|(field, word)| (field, row, word))
+        })
+        .collect::<Vec<_>>();
+    mains
+        .into_iter()
+        .flatten()
+        .for_each(|(field, row, word)| state.set(field, row, word.into()));
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Duties {
     pub railway: u64,
@@ -175,6 +250,7 @@ pub(super) fn homes_held(state: &State, row: usize) -> Option<u64> {
     Some(
         words[CREW_SEATS * SEAT_WORDS + CREW_DUTIES..]
             .chunks_exact(HOME_WORDS)
+            .take(HOME_SEATS)
             .map(|home| u64::from(home[1]))
             .sum(),
     )
@@ -197,28 +273,31 @@ pub(super) fn report(seats: &[Vec<Job>], state: &mut State) {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Homes(BTreeMap<u32, u32>);
+pub(super) struct Links<const SEATS: usize>(BTreeMap<u32, u32>);
 
-impl Homes {
-    pub fn of(tenancies: impl IntoIterator<Item = (u32, u32)>) -> Self {
-        let homes = tenancies
+pub(super) type Homes = Links<HOME_SEATS>;
+pub(super) type Rounds = Links<MILL_SEATS>;
+
+impl<const SEATS: usize> Links<SEATS> {
+    pub fn of(links: impl IntoIterator<Item = (u32, u32)>) -> Self {
+        let held = links
             .into_iter()
-            .filter(|&(landlord, homes)| landlord > 0 && homes > 0)
-            .fold(BTreeMap::new(), |mut held, (landlord, homes)| {
-                *held.entry(landlord).or_insert(0) += homes;
+            .filter(|&(firm, people)| firm > 0 && people > 0)
+            .fold(BTreeMap::new(), |mut held, (firm, people)| {
+                *held.entry(firm).or_insert(0) += people;
                 held
             });
-        let mut largest = homes.into_iter().collect::<Vec<_>>();
-        largest.sort_by_key(|&(landlord, homes)| (Reverse(homes), landlord));
-        largest.truncate(HOME_SEATS);
+        let mut largest = held.into_iter().collect::<Vec<_>>();
+        largest.sort_by_key(|&(firm, people)| (Reverse(people), firm));
+        largest.truncate(SEATS);
         Self(largest.into_iter().collect())
     }
 
     pub fn main(&self) -> u32 {
         self.0
             .iter()
-            .max_by_key(|&(&landlord, &homes)| (homes, Reverse(landlord)))
-            .map_or(0, |(&landlord, _)| landlord)
+            .max_by_key(|&(&firm, &people)| (people, Reverse(firm)))
+            .map_or(0, |(&firm, _)| firm)
     }
 
     pub fn count(&self) -> u64 {
@@ -226,13 +305,25 @@ impl Homes {
     }
 
     fn words(&self) -> impl Iterator<Item = u32> + '_ {
-        let homes = self
-            .0
+        self.0
             .iter()
-            .flat_map(|(&landlord, &homes)| [landlord, homes]);
-        homes
+            .flat_map(|(&firm, &people)| [firm, people])
             .chain(std::iter::repeat(0))
-            .take(HOME_SEATS * HOME_WORDS)
+            .take(SEATS * 2)
+    }
+}
+
+impl Rounds {
+    pub fn settle(&self, state: &mut State, row: usize) {
+        let mills = CREW_WORDS - MILL_SEATS * MILL_WORDS;
+        state
+            .crews
+            .get_mut(row * CREW_WORDS + mills..(row + 1) * CREW_WORDS)
+            .into_iter()
+            .flatten()
+            .zip(self.words())
+            .for_each(|(held, word)| *held = word);
+        state.set(Field::Miller, row, self.main().into());
     }
 }
 
@@ -257,6 +348,7 @@ pub(super) fn words(seats: &[Vec<Job>], homes: &[Homes], rows: usize) -> Vec<u32
             held.chain(std::iter::repeat(0))
                 .take(CREW_SEATS * SEAT_WORDS + CREW_DUTIES)
                 .chain(homes.words())
+                .chain(Rounds::default().words().collect::<Vec<_>>())
         })
         .collect::<Vec<_>>();
     words.resize(rows * CREW_WORDS, 0);

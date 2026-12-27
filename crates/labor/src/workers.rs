@@ -796,6 +796,27 @@ pub(crate) fn take_crews_sides(
             let berth = seated(&crew, seat);
             let stint = Stint::of(household, seat, &berth);
             let hand = Hand::with(&config, &profiles, &actors, worker.view(), &stint);
+            if berth.workers > 0 && hand.organized() {
+                let key = hand.key(&config);
+                let front = Front::at(
+                    &hand.employer,
+                    pickets.first(key),
+                    &calls,
+                    &hunts,
+                    &watch,
+                    key,
+                );
+                if hand.fate(&config, &rules, &front).is(Fate::Walkout) {
+                    let pay = hand.strike_pay();
+                    cash += pay;
+                    strike_pay.post_amount(key, narrowed(pay));
+                }
+            }
+        }
+        for seat in 0..comptime!(SEATS) {
+            let berth = seated(&crew, seat);
+            let stint = Stint::of(household, seat, &berth);
+            let hand = Hand::with(&config, &profiles, &actors, worker.view(), &stint);
             if berth.workers > 0 && hand.hired {
                 let key = hand.key(&config);
                 let front = Front::at(
@@ -812,10 +833,8 @@ pub(crate) fn take_crews_sides(
                 let walkers = willing - starving;
                 let berth = berth.becoming(berth.employer, hand.members, berth.standing);
                 let mut paid = 0u64;
-                let mut received = 0u64;
                 match hand.fate(&config, &rules, &front).bits() {
                     Fate::WALKOUT => {
-                        received = hand.strike_pay();
                         let mut struck = berth.departing(starving, starving).becoming(
                             berth.employer,
                             walkers,
@@ -870,10 +889,9 @@ pub(crate) fn take_crews_sides(
                         }
                     }
                 }
-                cash = cash + received - min(paid, cash + received);
+                cash -= min(paid, cash);
                 if hand.organized() {
                     dues.post_amount(key, narrowed(paid));
-                    strike_pay.post_amount(key, narrowed(received));
                 }
             }
         }

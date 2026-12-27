@@ -5,15 +5,19 @@ use crate::tables::{
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
+    gpu::random::mix,
     storage::{layout::LOW_WORD, words::quotient},
 };
 use bad_econ_core::{
-    bundle, system,
+    bundle,
+    groups::picked,
+    system,
     table::{At, ColumnMarker, Mirror, Reading, Ref, TableName},
     world::{TableStore, Version, World as CoreWorld},
 };
 use bad_econ_domain::{
-    CREW_DUTIES, CREW_SEATS, CREW_WORDS, Field, HOME_SEATS, HOME_WORDS, SEAT_WORDS, Scenario, State,
+    CREW_DUTIES, CREW_SEATS, CREW_WORDS, Field, HOME_SEATS, HOME_WORDS, MILL_SEATS, SEAT_WORDS,
+    Scenario, State,
 };
 use cubecl::prelude::*;
 
@@ -162,7 +166,12 @@ impl Berth {
             employer: self.employer,
             workers,
             days: self.days,
-            members: portion(self.members, workers, self.workers),
+            members: picked(
+                mix(self.employer ^ mix(self.workers ^ mix(self.members))),
+                min(workers, self.workers),
+                min(self.members, self.workers),
+                self.workers,
+            ),
             standing: self.standing,
             grievance: self.grievance,
             earnings: self.earnings,
@@ -244,6 +253,26 @@ pub fn seats_wanted(host: &CrewView, guest: &CrewView) -> u32 {
         wanted += select(arriving.workers > 0 && met == 0, 1u32, 0u32);
     }
     wanted
+}
+
+#[cube]
+pub fn workers_unseated(host: &CrewView, guest: &CrewView) -> u32 {
+    let mut free = 0u32;
+    for seat in 0..comptime!(SEATS) {
+        free += select(Berth::at(host, seat).workers == 0, 1u32, 0u32);
+    }
+    let mut unseated = 0u32;
+    for seat in 0..comptime!(SEATS) {
+        let arriving = Berth::at(guest, seat);
+        let mut met = 0u32;
+        for other in 0..comptime!(SEATS) {
+            met += select(Berth::at(host, other).matches(&arriving), 1u32, 0u32);
+        }
+        let taking = select(arriving.workers > 0 && met == 0, 1u32, 0u32);
+        unseated += select(taking > free, arriving.workers, 0u32);
+        free -= min(taking, free);
+    }
+    unseated
 }
 
 #[cube]
@@ -369,20 +398,40 @@ impl Post {
     }
 }
 
-fn open_homes(table: &mut CrewMirror, state: &State, group: usize, saved: &[u32]) {
-    let word = |field| state.get(field, group) as u32;
-    let opening = [word(Field::Landlord), word(Field::HousingAvailable)];
+fn links(state: &State, group: usize, fields: [Field; 2], saved: &[u32]) -> Vec<[u32; 2]> {
+    let [firm, people] = fields.map(|field| state.get(field, group) as u32);
     let unsaved = state.actors.kind(group).is_household() && saved.iter().all(|&word| word == 0);
-    let homes = match unsaved && opening[1] > 0 {
-        true => &opening,
-        false => saved,
-    };
-    homes
-        .chunks_exact(HOME_WORDS)
+    match unsaved && firm > 0 && people > 0 {
+        true => vec![[firm, people]],
+        false => saved
+            .chunks_exact(HOME_WORDS)
+            .map(|link| [link[0], link[1]])
+            .collect(),
+    }
+}
+
+fn open_homes(table: &mut CrewMirror, state: &State, group: usize, saved: &[u32]) {
+    links(
+        state,
+        group,
+        [Field::Landlord, Field::HousingAvailable],
+        saved,
+    )
+    .into_iter()
+    .enumerate()
+    .for_each(|(seat, [landlord, homes])| {
+        table.set_landlord(group, seat, landlord);
+        table.set_homes(group, seat, homes);
+    });
+}
+
+fn open_mills(table: &mut CrewMirror, state: &State, group: usize, saved: &[u32]) {
+    links(state, group, [Field::Miller, Field::LivingMembers], saved)
+        .into_iter()
         .enumerate()
-        .for_each(|(seat, home)| {
-            table.set_landlord(group, seat, home[0]);
-            table.set_homes(group, seat, home[1]);
+        .for_each(|(seat, [mill, farmers])| {
+            table.set_mill(group, seat, mill);
+            table.set_farmers(group, seat, farmers);
         });
 }
 
@@ -398,13 +447,15 @@ pub(crate) fn opening(
             true => (0..groups).for_each(|group| {
                 Post::opening(state, group).write(table, group, 0);
                 open_homes(table, state, group, &[]);
+                open_mills(table, state, group, &[]);
             }),
             false => saved
                 .chunks_exact(CREW_WORDS)
                 .enumerate()
                 .for_each(|(group, words)| {
                     let (seats, rest) = words.split_at(CREW_SEATS * SEAT_WORDS);
-                    let (duties, homes) = rest.split_at(CREW_DUTIES);
+                    let (duties, links) = rest.split_at(CREW_DUTIES);
+                    let (homes, mills) = links.split_at(HOME_SEATS * HOME_WORDS);
                     seats
                         .chunks_exact(SEAT_WORDS)
                         .enumerate()
@@ -412,6 +463,7 @@ pub(crate) fn opening(
                     table.set_railway(group, duties[0]);
                     table.set_crossing(group, duties[1]);
                     open_homes(table, state, group, homes);
+                    open_mills(table, state, group, mills);
                 }),
         })
     };
@@ -437,6 +489,8 @@ pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
                 crew::crossing::ID,
                 crew::landlord::ID,
                 crew::homes::ID,
+                crew::mill::ID,
+                crew::farmers::ID,
             ];
             let mut read = core.read_columns(version, &columns)?;
             let mirror = Mirror::from(read.table::<Crew>());
@@ -450,9 +504,13 @@ pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
                     let homes = (0..HOME_SEATS).flat_map(move |seat| {
                         [table.landlord(group, seat), table.homes(group, seat)]
                     });
+                    let mills = (0..MILL_SEATS).flat_map(move |seat| {
+                        [table.mill(group, seat), table.farmers(group, seat)]
+                    });
                     seats
                         .chain([table.railway(group), table.crossing(group)])
                         .chain(homes)
+                        .chain(mills)
                 })
                 .collect::<Vec<_>>();
             debug_assert_eq!(words.len(), rows * CREW_WORDS);
@@ -589,7 +647,11 @@ mod tests {
             .filter(|(group, _)| state.actors.kind(*group).is_household())
             .for_each(|(group, posts)| {
                 assert_eq!(Post::saved(posts), Post::opening(&state, group));
-                assert!(posts[SEAT_WORDS..].iter().all(|word| *word == 0));
+                let (seats, links) = posts.split_at(CREW_SEATS * SEAT_WORDS);
+                let mills = links.split_at(CREW_DUTIES + HOME_SEATS * HOME_WORDS).1;
+                let miller = state.get(Field::Miller, group) as u32;
+                assert!(seats[SEAT_WORDS..].iter().all(|word| *word == 0));
+                assert_eq!(mills[0], miller);
             });
         let numbered = (1..=crews.len() as u32).collect::<Vec<_>>();
         assert_eq!(crews_of(&device, groups, &numbered)?.1, numbered);

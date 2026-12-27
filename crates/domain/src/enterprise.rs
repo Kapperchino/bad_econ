@@ -242,6 +242,34 @@ impl Ownership {
         }
     }
 
+    pub(super) fn pooled(
+        firm: Identity,
+        owner: Identity,
+        parts: [(Vec<OwnershipShare>, u64); 2],
+    ) -> Self {
+        let firms = parts.iter().map(|(_, firms)| firms).sum::<u64>().max(1);
+        let held = parts
+            .iter()
+            .flat_map(|(shares, firms)| shares.iter().map(move |share| (share, firms)))
+            .fold(BTreeMap::new(), |mut held, (share, count)| {
+                *held.entry(share.household).or_insert(0) += u64::from(share.units) * count;
+                held
+            })
+            .into_iter()
+            .map(|(household, units)| (household, (units / firms) as u32))
+            .collect::<BTreeMap<_, _>>();
+        let rest = Self::UNITS - held.values().sum::<u32>();
+        let shares = held
+            .into_iter()
+            .map(|(household, units)| OwnershipShare {
+                household,
+                units: units + rest * u32::from(household == owner),
+            })
+            .filter(|share| share.units > 0)
+            .collect();
+        Self { firm, shares }
+    }
+
     pub fn new(ownership: Self) -> Result<Self> {
         let total = ownership
             .shares

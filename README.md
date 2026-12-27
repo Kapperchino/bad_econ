@@ -28,12 +28,14 @@ These options shape the world, in the viewer and in most of the commands below:
 | `--experiment NAME` | `baseline`, `shortage`, `transport` or `concentrated`. |
 | `--labor individual` | Keep workers out of unions. |
 | `--law NAME=SETTING` | Enact a statute at launch, such as `--law income_tax=120`. Repeat it for more. |
-| `--groups N` | The most groups the people are divided into, or `each` to simulate every person alone. More groups give more detail and slower days. Every row of firms needs a row for its owners, so ask for at least twice as many groups as firm groups. |
-| `--firm-groups N` | How many groups the firms are divided into, or `each`. The default is one for every 24 groups of people, and at least 1,000. With few groups, shops are far apart. |
+| `--groups N` | The most groups the people are divided into, or `each` to simulate every person alone. More groups give more detail and slower days. |
+| `--firm-groups N` | The most rows the firms are divided into, or `each`. It can be as high as `--groups`. The default is one for every 24 groups of people, and at least 1,000. With few rows, shops are far apart and fewer people find work. |
 | `--order-groups N` | How many groups people form when they shop or look for work, or `each` to let everybody go alone. The default is 40,000. |
 | `--scenario PATH` | Load a scenario file instead of generating one, such as one from [`scenarios/`](scenarios/). |
 
-A group holds a number of people with shared totals, and nobody in it is tracked. Its workers sit in up to ten crews, one for each group of firms they work for, and it can rent homes from up to eight landlords. Every other night the groups that would act most alike merge, and on the nights between, groups split off their poorest half or their jobless members when that changes more than the cheapest merger would. Firms share a row with the nearest firms of their trade: the row whose firms are furthest apart is split first, until every row is used.
+A group holds a number of people with shared totals, and nobody in it is tracked. Its workers sit in up to ten crews, one for each group of firms they work for, it can rent homes from up to eight landlords, and a group of farmers can use up to eight mills. Every other night the groups that would act most alike merge, and on the nights between, groups split off their poorest members or their jobless when that changes more than the cheapest merger would. The richest tenth and the owners of firms end up in much smaller groups than everybody else.
+
+Firms share a row with the nearest firms of their trade. Rows go to the trades the rest of the economy depends on: shops, builders, landlords and railways share with the fewest others, then dealers, furniture makers, cloth mills and wheat farms, while flour mills, bakeries and heavy industry share with the most. Every 90 days the rows are reviewed: rows whose firms have all closed, or that lose the least by merging, take half of the row with the biggest companies. Firms on strike, building, or running a laboratory stay where they are. Once every row is used, a new firm joins the nearest open row of its trade; only a trade with no open firm left can still add a row.
 
 The three group options do not depend on each other: some parts can be grouped while others are not. `--groups each` alone leaves all three ungrouped.
 

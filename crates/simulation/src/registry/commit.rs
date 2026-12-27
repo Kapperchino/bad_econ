@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use bad_econ_core::{stream::StreamStore, world::TableStore};
 use bad_econ_demography::Populace;
 use bad_econ_domain::{
-    ActorRows, NextIdentity, Phase, State,
+    ActorRows, Mergers, NextIdentity, Phase, Review, State,
     demography::{LivingState, Person, PopulationObservation},
 };
 use bad_econ_economy::accounting::audit::RingValidation;
@@ -201,12 +201,42 @@ fn rebuild_enterprises(simulation: &mut Simulation, records: &[PendingRecord]) -
         .config()
         .towns
         .after_moves(simulation.world.clock.day, &mut state);
-    let held = &*simulation;
+    let rebuilt = rebuilt(simulation, state)?;
+    let before = std::mem::replace(simulation, rebuilt);
+    simulation.previous = Some(Box::new(before));
+    Ok(())
+}
+
+fn rebuilt(held: &Simulation, state: State) -> Result<Simulation> {
     let device = held.world.device.clone();
     let mut rebuilt = Simulation::from_state(held.world.scenario.clone(), state, device)?;
     rebuilt.timings.clone_from(&held.timings);
     rebuilt.world.device.readbacks.carry(held.readback_bytes());
-    let before = std::mem::replace(simulation, rebuilt);
-    simulation.previous = Some(Box::new(before));
-    Ok(())
+    Ok(rebuilt)
+}
+
+pub(crate) fn review_firms(simulation: &mut Simulation) -> Result<()> {
+    let world = &simulation.world;
+    match Review::on(
+        &world.scenario,
+        world.metadata.actors.len(),
+        world.clock.day,
+    ) {
+        Review::Resting => Ok(()),
+        Review::Due => regroup_firms(simulation),
+    }
+}
+
+fn regroup_firms(simulation: &mut Simulation) -> Result<()> {
+    let state = simulation.download()?;
+    let mergers = Mergers::of(&simulation.world.scenario, &state);
+    match mergers.is_empty() {
+        true => Ok(()),
+        false => {
+            let mut regrouped = rebuilt(simulation, mergers.settled())?;
+            regrouped.status = simulation.status.clone();
+            *simulation = regrouped;
+            Ok(())
+        }
+    }
 }

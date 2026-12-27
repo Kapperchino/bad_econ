@@ -20,10 +20,12 @@ use bad_econ_world::{
     configuration::EconomyConfig,
     crews::{
         Roster, SHARED_SEATS, part_of, seated_workers, seats_wanted, share_crews, union_members,
+        workers_unseated,
     },
     host::Control,
     kinds::{Kind, KindExpand},
-    lodgings::{LODGES, lodges_wanted, report_homes, share_homes},
+    lodgings::{LODGES, homes_lost, lodges_wanted, report_homes, share_homes},
+    millers::{report_mill, share_mills},
     purses::{Leavers, Means, Wallets},
     stock::each_good,
     subsystem::Hosted,
@@ -34,6 +36,8 @@ use cubecl::prelude::*;
 
 const AGE_BANDS: u32 = 5;
 const FIRST_ADULTS: u32 = 2;
+const RICHEST_SHARE: u32 = 10;
+const UPROOTING: f32 = 12.0;
 
 pub(crate) fn regrouping(world: &World) -> Regrouping {
     let config = world.scenario.config();
@@ -41,7 +45,13 @@ pub(crate) fn regrouping(world: &World) -> Regrouping {
     match (config.groups, &config.finance, &config.payroll) {
         (Some(groups), None, None) => match groups.vacancies(people) {
             0 => Regrouping::Never,
-            reserve => Regrouping::Daily(Room::new(groups.get(), people, reserve)),
+            reserve => {
+                let actors = &world.metadata.actors;
+                let rows = actors.len() - actors.firms();
+                Regrouping::Daily(
+                    Room::new(groups.get(), people, reserve).limited(groups.get(), rows),
+                )
+            }
         },
         _ => Regrouping::Never,
     }
@@ -74,12 +84,23 @@ impl People {
         Living::of(&group, jobless(&self.roster, &group))
     }
 
-    fn strain_of(&self, row: u32, reason: Code<Parting>) -> f32 {
+    fn uprooted(&self, row: u32, other: u32) -> f32 {
+        #[comptime]
+        match &self.roster.crews {
+            ComptimeOption::None => 0.0f32.runtime(),
+            ComptimeOption::Some(crews) => {
+                let own = crews.at(Ref::<Crew>::new(row));
+                let others = crews.at(Ref::<Crew>::new(other));
+                let people = workers_unseated(&own, &others) + homes_lost(&own, &others);
+                f32::cast_from(people) * comptime!(UPROOTING).runtime()
+            }
+        }
+    }
+
+    fn strain_of(&self, row: u32, reason: Code<Parting>, movers: u32) -> f32 {
         let group = self.group(row);
         let all = self.living(row);
         let crew = max(group.eligible_workers().extract(LOW_WORD), 1);
-        let idle = jobless(&self.roster, &group);
-        let movers = select(reason.is(Parting::Jobless), idle, crew / 2);
         let share = f32::cast_from(movers) / f32::cast_from(crew);
         let mut leaving = all.part(share);
         let mut staying = all.part(1.0f32 - share);
@@ -172,14 +193,18 @@ impl Grouping for People {
     }
 
     fn loss(people: &People, row: u32, other: u32) -> f32 {
-        loss(&people.living(row), &people.living(other))
+        loss(&people.living(row), &people.living(other)) + people.uprooted(row, other)
     }
 
     fn strain(people: &People, row: u32) -> f32 {
         let group = people.group(row);
         let mut strain = 0.0f32;
         if divides(&group) {
-            strain = people.strain_of(row, group.code::<Parting>());
+            strain = people.strain_of(
+                row,
+                group.code::<Parting>(),
+                group.parting_workers().extract(LOW_WORD),
+            );
         }
         strain
     }
@@ -424,11 +449,15 @@ pub(crate) fn weigh_divisions(mut group: ActorRow, profiles: Profiles<Reading>, 
         && unencumbered(&group.view());
     let crew = group.eligible_workers().extract(LOW_WORD);
     if household && free && crew > 1 {
-        let poorest = people.strain_of(row, Code::<Parting>::of(Parting::Poorest));
-        let jobless_strain = people.strain_of(row, Code::<Parting>::of(Parting::Jobless));
         let idle = jobless(&people.roster, &group.view());
-        let apart = jobless_strain > poorest;
-        group.set_parting_workers(ticks(select(apart, idle, crew / 2), 0));
+        let poorer = Code::<Parting>::of(Parting::Poorest);
+        let half = people.strain_of(row, poorer, crew / 2);
+        let all_but_rich = crew - crew / comptime!(RICHEST_SHARE);
+        let rich = people.strain_of(row, poorer, all_but_rich);
+        let jobless_strain = people.strain_of(row, Code::<Parting>::of(Parting::Jobless), idle);
+        let apart = jobless_strain > max(half, rich);
+        let leaving = select(rich > half, all_but_rich, crew / 2);
+        group.set_parting_workers(ticks(select(apart, idle, leaving), 0));
         group.set_code(Code::<Parting>::select(
             apart,
             Code::<Parting>::of(Parting::Jobless),
@@ -479,7 +508,13 @@ pub(crate) fn move_people(
     joined.welcome(&taken);
     receive_people(&mut host, &giver.view(), &movers, &mut faults);
     release_people(&mut giver, &movers, &mut faults);
-    transfer_homes(&roster, &mut giver, &mut host, movers.homes);
+    transfer_links(&roster, &mut giver, &mut host, &movers);
+    wallets.share_hardship(
+        giver.id().row(),
+        host.id().row(),
+        movers.people,
+        movers.living,
+    );
     host.set_cash(joined.cash());
     giver.set_cash(left.cash());
     wallets.close(&joined);
@@ -512,7 +547,7 @@ fn transfer_crews(roster: &Roster, giver: &mut ActorRow, host: &mut ActorRow, mo
 }
 
 #[cube]
-fn transfer_homes(roster: &Roster, giver: &mut ActorRow, host: &mut ActorRow, homes: u32) {
+fn transfer_links(roster: &Roster, giver: &mut ActorRow, host: &mut ActorRow, movers: &Movers) {
     #[comptime]
     match &roster.crews {
         ComptimeOption::None => (),
@@ -521,9 +556,12 @@ fn transfer_homes(roster: &Roster, giver: &mut ActorRow, host: &mut ActorRow, ho
             let to = Ref::<Crew>::new(host.id().row());
             let mut leaving = crews.claim(Unique::<Crew>::assume(from));
             let mut joining = crews.claim(Unique::<Crew>::assume(to));
-            share_homes(&mut leaving, &mut joining, homes);
+            share_homes(&mut leaving, &mut joining, movers.homes);
             report_homes(giver, &leaving.view());
             report_homes(host, &joining.view());
+            share_mills(&mut leaving, &mut joining, movers.people, movers.living);
+            giver.set_miller(report_mill(&leaving.view()));
+            host.set_miller(report_mill(&joining.view()));
         }
     }
 }

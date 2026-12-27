@@ -355,12 +355,13 @@ pub fn plan_shifts(
         );
         demand = plus(demand, service).record(control);
     }
-    let units = minimum(
-        demand,
-        business::daily_handling_capacity(config, profiles, &firm.view()),
-    );
+    let capacity = business::daily_handling_capacity(config, profiles, &firm.view());
+    let units = minimum(demand, capacity);
     let firms = profiles.at(Ref::beside(firm.id())).firms();
-    let needed = business::batches_apart(firms, units, batch.units, control);
+    let needed = minimum(
+        business::batches_apart(firms, units, batch.units, control),
+        divide_up(capacity, batch.units, control),
+    );
     firm.set_labor_minutes(ticks(batch.minutes, 0));
     employment::post_wage(config, firm, control);
     let workers = max(profiles.at(Ref::beside(firm.id())).capacity(), 1);

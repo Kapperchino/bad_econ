@@ -213,6 +213,13 @@ impl ScenarioConfig {
             .map_or(self.firms, |groups| groups.get().min(self.firms))
     }
 
+    pub(crate) fn owner_groups(&self) -> Option<usize> {
+        self.groups
+            .map(GroupTarget::get)
+            .filter(|&groups| groups < self.population_size() && self.firm_target() < self.firms)
+            .map(|groups| (groups / Self::GROUPS_PER_OWNER).max(1) as usize)
+    }
+
     pub(crate) fn model_firms(&self) -> u32 {
         match self.version.supports(ScenarioFeature::FirmAttributes) {
             true => self
@@ -224,12 +231,15 @@ impl ScenarioConfig {
         }
     }
 
-    pub(crate) fn most_model_firms_together(&self) -> u32 {
+    pub(crate) fn most_firms_together(&self) -> u32 {
         let usual = self.firms.div_ceil(self.firm_target());
-        let most = usual
+        usual
             .saturating_mul(Self::MOST_CROWDED)
-            .min((Self::MOST_WORKERS / self.capacity).max(usual));
-        (most / self.firms.div_ceil(self.model_firms())).max(1)
+            .min((Self::MOST_WORKERS / self.capacity).max(usual))
+    }
+
+    pub(crate) fn most_model_firms_together(&self) -> u32 {
+        (self.most_firms_together() / self.firms.div_ceil(self.model_firms())).max(1)
     }
 
     pub fn chapters(&self) -> u32 {
@@ -263,6 +273,7 @@ impl ScenarioConfig {
     const MOST_UNGROUPED_FIRMS: u32 = 20_000;
     const FULLY_LISTED_FIRMS: u32 = 200_000;
     const MOST_CROWDED: u32 = 4;
+    const GROUPS_PER_OWNER: u32 = 8;
     const MOST_CHAPTERS: u32 = 64;
     pub(super) const MOST_FIRMS_PER_ROW: u32 = 20_000;
     pub const MOST_WORKERS: u32 = u32::MAX / 1440;

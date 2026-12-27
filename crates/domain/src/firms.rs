@@ -1,7 +1,7 @@
 use super::{
     Economy, Experiment, Good, Identity, Position, ScenarioConfig, ScenarioFeature,
     arithmetic::{DrawKey, DrawPurpose},
-    clusters::{self, Cluster, Site},
+    clusters::{self, Cluster, Site, Trade},
     codes::WordCode,
     employment::InitialSettlement,
     enterprise::{EnterpriseModel, MerchantSite},
@@ -43,6 +43,46 @@ impl Firm {
 pub(super) struct FirmGroup {
     pub first: usize,
     pub firms: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Influence {
+    Hub,
+    Middleman,
+    Maker,
+    Supplier,
+}
+
+impl Influence {
+    fn of(firm: Firm) -> Self {
+        match (firm.model, firm.good) {
+            (EnterpriseModel::Store, _)
+            | (EnterpriseModel::Producer, Good::Construction | Good::Housing | Good::Railway) => {
+                Self::Hub
+            }
+            (EnterpriseModel::Distributor, Good::Grain) => Self::Supplier,
+            (EnterpriseModel::Distributor, Good::Flour | Good::Bread)
+            | (
+                EnterpriseModel::Producer,
+                Good::Linen | Good::Clothes | Good::LuxuryClothes | Good::Wood | Good::Glass,
+            ) => Self::Maker,
+            (EnterpriseModel::Distributor, _)
+            | (
+                EnterpriseModel::Producer,
+                Good::Furniture | Good::LuxuryFurniture | Good::Grain | Good::Cloth,
+            ) => Self::Middleman,
+            (EnterpriseModel::Producer, _) => Self::Supplier,
+        }
+    }
+
+    const fn weight(self) -> u64 {
+        match self {
+            Self::Hub => 16,
+            Self::Middleman => 7,
+            Self::Maker => 2,
+            Self::Supplier => 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,12 +223,26 @@ impl Firms {
                 trades
             },
         );
-        let trades = trades.into_values().map(Cluster::new).collect();
-        let mut rows = clusters::split_to(
-            trades,
-            config.firm_target() as usize,
-            config.most_model_firms_together() as usize,
-        );
+        let target = config.firm_target() as usize;
+        let most = config.most_model_firms_together() as usize;
+        let trades = trades.into_values();
+        let mut rows = match config.version.supports(ScenarioFeature::FirmsByInfluence) {
+            true => clusters::split_by_influence(
+                trades
+                    .map(|sites| Trade {
+                        influence: Influence::of(self.firms[sites[0].order as usize]).weight(),
+                        firms: Cluster::new(sites, Cluster::COMPANY),
+                    })
+                    .collect(),
+                target,
+                2 * most,
+            ),
+            false => clusters::split_to(
+                trades.map(|sites| Cluster::new(sites, 0)).collect(),
+                target,
+                most,
+            ),
+        };
         rows.sort_unstable_by_key(Cluster::first);
         let mut holders = vec![0; self.firms.len()];
         rows.iter().zip(0..).for_each(|(row, holder)| {
@@ -207,6 +261,30 @@ impl Firms {
             holders,
             ..self
         }
+    }
+
+    pub fn leader(&self, config: &ScenarioConfig, firm: usize) -> usize {
+        let sharing = match config.owner_groups() {
+            Some(owners) if config.version.supports(ScenarioFeature::FirmsByDistance) => {
+                self.groups.len().div_ceil(owners)
+            }
+            _ => 1,
+        };
+        match (sharing, self.holder(firm)) {
+            (2.., Some(holder)) => self.groups[holder - holder % sharing].first,
+            _ => firm,
+        }
+    }
+
+    pub fn owner(&self, config: &ScenarioConfig, firm: usize) -> usize {
+        let people = config.population_size() as usize;
+        let apart = match config.owner_groups() {
+            Some(_) if config.version.supports(ScenarioFeature::FirmsByDistance) => {
+                (people / self.firms.len().max(1)).max(1)
+            }
+            _ => 1,
+        };
+        self.leader(config, firm) * apart % people
     }
 
     fn settled(self, config: &ScenarioConfig) -> Self {
@@ -461,11 +539,9 @@ mod tests {
     }
 
     #[test]
-    fn firms_that_share_a_row_share_their_trade_and_their_part_of_the_map() -> Result<()> {
+    fn big_companies_stand_alone_while_small_firms_share_rows_with_their_trade() -> Result<()> {
         let scenario = world(GroupTarget::at_least_one(4_000))?;
         let firms = placed(&scenario)?;
-        let config = scenario.config();
-        let resources = ResourceGeography::new(config)?;
         assert_eq!(firms.len(), 30_000);
         assert_eq!(scenario.firm_rows(), firms.groups().len());
         assert!((3_600..=4_400).contains(&scenario.firm_rows()));
@@ -473,22 +549,24 @@ mod tests {
             firms.groups().iter().map(|group| group.firms).sum::<u32>(),
             30_000
         );
-        let mut attributes = config.clone();
-        attributes.version = 11.try_into()?;
-        let travelled = |firms: &Firms| {
-            (0..firms.len())
-                .map(|firm| {
-                    let holder = firms.holder(firm).expect("a firm has a row");
-                    let first = firms.groups()[holder].first;
-                    assert_eq!(firms.firm(first), firms.firm(firm));
-                    let site = |firm| firms.position(config, &resources, firm);
-                    u64::from(site(first).distance(site(firm)))
-                })
-                .sum::<u64>()
+        (0..firms.len()).for_each(|firm| {
+            let holder = firms.holder(firm).expect("a firm has a row");
+            let first = firms.groups()[holder].first;
+            assert_eq!(firms.firm(first), firms.firm(firm));
+        });
+        let crowding = |good| {
+            let rows = firms
+                .groups()
+                .iter()
+                .filter(|group| firms.firm(group.first).good == good)
+                .filter(|group| !firms.firm(group.first).model.is_merchant());
+            let (rows, firms) = rows.fold((0, 0), |(rows, firms), group| {
+                (rows + 1, firms + group.firms)
+            });
+            firms / rows
         };
-        let before = travelled(&Firms::generated(&attributes, &resources));
-        let now = travelled(&firms);
-        assert!(now < before, "{before} became {now}");
+        let [large, small] = [Good::Cloth, Good::Flour].map(crowding);
+        assert!(large * 2 < small, "{large} {small}");
         Ok(())
     }
 
@@ -519,6 +597,24 @@ mod tests {
         assert!(alone.len() > 500, "{}", alone.len());
         assert_eq!(routes(GroupTarget::at_least_one(4_000))?, alone);
         assert_eq!(routes(GroupTarget::at_least_one(300))?, alone);
+        Ok(())
+    }
+
+    #[test]
+    fn stores_get_finer_rows_only_in_worlds_made_since_influence_counts() -> Result<()> {
+        let stores = |version: u32| -> Result<usize> {
+            let mut config = world(GroupTarget::at_least_one(4_000))?.config().clone();
+            config.version = version.try_into()?;
+            let firms = Firms::generated(&config, &ResourceGeography::new(&config)?);
+            assert!(firms.groups().len() <= 4_000);
+            Ok(firms
+                .groups()
+                .iter()
+                .filter(|group| firms.firm(group.first).model == EnterpriseModel::Store)
+                .count())
+        };
+        let [before, since] = [stores(12)?, stores(13)?];
+        assert!(before * 2 < since, "{before} {since}");
         Ok(())
     }
 

@@ -203,12 +203,9 @@ impl Upkeep {
         !lt(plus(self.income, savings).value, self.cost)
     }
 
-    pub(super) fn savings_needed(&self) -> Ticks {
-        times(
-            positive(self.cost, self.income),
-            comptime!(SAVED_DAYS).runtime(),
-        )
-        .value
+    pub(super) fn savings_needed(&self, income_per_mille: u32) -> Ticks {
+        let income = ratio(self.income, income_per_mille, POLICY_SCALE).value;
+        times(positive(self.cost, income), comptime!(SAVED_DAYS).runtime()).value
     }
 }
 

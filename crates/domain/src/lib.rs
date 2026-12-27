@@ -76,8 +76,9 @@ pub mod food;
 mod groups;
 pub mod handicrafts;
 pub use groups::{
-    AVERAGED_FIELDS, COMMON_FIELDS, CREW_DUTIES, CREW_SEATS, CREW_WORDS, Detail, GroupTarget,
-    HOME_SEATS, HOME_WORDS, Home, Kinship, PURSE_WORDS, Parting, SEAT_WORDS, SHARED_FIELDS,
+    AVERAGED_FIELDS, CASH_WORDS, COMMON_FIELDS, CREW_DUTIES, CREW_SEATS, CREW_WORDS, Detail,
+    GroupTarget, HOME_SEATS, HOME_WORDS, Home, Kinship, MILL_SEATS, MILL_WORDS, PURSE_WORDS,
+    Parting, SEAT_WORDS, SHARED_FIELDS, TRIAL_WORDS, TRIALS,
 };
 mod households;
 pub mod industry;
@@ -86,7 +87,9 @@ pub use inputs::InputTicks;
 pub mod labor;
 pub mod landlords;
 pub mod measures;
+mod mergers;
 pub use measures::{Bulk, Vehicle};
+pub use mergers::{Mergers, Review};
 pub mod network;
 pub mod occupations;
 mod payroll;

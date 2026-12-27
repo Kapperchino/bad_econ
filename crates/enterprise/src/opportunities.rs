@@ -8,7 +8,7 @@ use bad_econ_agents::production::{
     outlets,
 };
 use bad_econ_compute::storage::{
-    codes::Code,
+    codes::code_word,
     layout::{LOW_WORD, NO_ACTOR},
     words::*,
 };
@@ -331,6 +331,12 @@ impl Prospect {
 }
 
 #[derive(CubeType)]
+struct Line {
+    product: u32,
+    model: u32,
+}
+
+#[derive(CubeType)]
 pub(crate) struct Founder<'a, 'b> {
     pub traders: &'a Traders<'b>,
     hearsay: Hearsay<'a>,
@@ -566,24 +572,12 @@ impl<'a, 'b> Founder<'a, 'b> {
     pub fn joining(&self, nearby: &FirmsByPatch, founding: &KernelRequest) -> KernelRequest {
         let source = founding.target();
         let mut host = select(founding.is(RequestKind::ProducerEntry), source, NO_ACTOR);
-        if founding.is(RequestKind::DistributorEntry) {
-            host = self.colleague(
-                nearby,
-                Code::<EnterpriseModel>::of(EnterpriseModel::Distributor),
-                self.product(source),
-            );
-        }
-        if founding.is(RequestKind::StoreEntry) {
-            let product = self.product(source);
-            host = self.colleague(
-                nearby,
-                Code::<EnterpriseModel>::of(EnterpriseModel::Store),
-                select(
-                    product == good_word(Good::Grain),
-                    good_word(Good::Bread),
-                    product,
-                ),
-            );
+        if founding.enters_enterprise() && host == NO_ACTOR {
+            let line = self.line(founding);
+            host = self.colleague(nearby, &line);
+            if host == NO_ACTOR {
+                host = self.nearest_of(&line);
+            }
         }
         KernelRequest::load(select(
             host == NO_ACTOR,
@@ -592,11 +586,54 @@ impl<'a, 'b> Founder<'a, 'b> {
         ))
     }
 
+    fn line(&self, founding: &KernelRequest) -> Line {
+        let mut line = Line {
+            product: founding.bits(),
+            model: code_word::<EnterpriseModel>(EnterpriseModel::Producer),
+        };
+        if founding.is_sourced_entry() {
+            let product = self.product(founding.target());
+            let store = founding.is(RequestKind::StoreEntry);
+            let baked = store && product == good_word(Good::Grain);
+            line.product = select(baked, good_word(Good::Bread), product);
+            line.model = select(
+                store,
+                code_word::<EnterpriseModel>(EnterpriseModel::Store),
+                code_word::<EnterpriseModel>(EnterpriseModel::Distributor),
+            );
+        }
+        line
+    }
+
+    fn runs(&self, row: u32, line: &Line) -> bool {
+        let firm = self.traders.at(row);
+        self.product(row) == line.product
+            && firm.code::<EnterpriseModel>().bits() == line.model
+            && firm
+                .code::<EnterpriseState>()
+                .is(EnterpriseState::Operating)
+    }
+
+    fn nearest_of(&self, line: &Line) -> u32 {
+        let config = self.traders.config;
+        let mut host = u32::new(comptime!(i64::from(NO_ACTOR)));
+        let mut closest = comptime!(u32::MAX).runtime();
+        for row in config.first_firm..config.actors {
+            if self.runs(row, line) {
+                let distance = self.home.distance(&self.traders.location(row));
+                let closer = distance < closest;
+                host = select(closer, row, host);
+                closest = min(distance, closest);
+            }
+        }
+        host
+    }
+
     fn product(&self, firm: u32) -> u32 {
         self.traders.profiles.at(Ref::new(firm)).kind().bits()
     }
 
-    fn colleague(&self, nearby: &FirmsByPatch, model: Code<EnterpriseModel>, product: u32) -> u32 {
+    fn colleague(&self, nearby: &FirmsByPatch, line: &Line) -> u32 {
         let patch = self.hearsay.outing();
         let mut seen = 0u32;
         let mut host = u32::new(comptime!(i64::from(NO_ACTOR)));
@@ -606,12 +643,7 @@ impl<'a, 'b> Founder<'a, 'b> {
             let visited = min(firms, comptime!(VISITED_FIRMS) - seen);
             for index in 0..visited {
                 let row = nearby.nth(stop.patch, index).row();
-                let firm = self.traders.at(row);
-                let alike = self.product(row) == product
-                    && firm.code::<EnterpriseModel>().bits() == model.bits()
-                    && firm
-                        .code::<EnterpriseState>()
-                        .is(EnterpriseState::Operating);
+                let alike = self.runs(row, line);
                 host = select(host == NO_ACTOR && alike, row, host);
             }
             seen += visited;

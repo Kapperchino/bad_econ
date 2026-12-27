@@ -108,6 +108,8 @@ impl ObservationSnapshot {
         for (row, actor) in state.actors.iter().enumerate() {
             snapshot.include_actor(scenario, state, row, &actor)?;
         }
+        let opened = u64::from(scenario.config().firms);
+        snapshot.firm_entries = snapshot.firms.saturating_sub(opened);
         let snapshot = snapshot
             .with_observed_extremes()
             .with_finance(scenario, state)?;
@@ -219,7 +221,6 @@ impl ObservationSnapshot {
         };
         self.firms += founded;
         self.firm_groups += 1;
-        self.firm_entries += founded - u64::from(scenario.opening_firms(i));
         self.firm_closures += closed;
         self.distributors += match enterprise::EnterpriseModel::at(state, i) {
             enterprise::EnterpriseModel::Distributor => open,

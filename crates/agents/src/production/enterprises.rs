@@ -24,11 +24,33 @@ word_codes! {
     }
 }
 
+#[derive(CubeType)]
+struct Growers {
+    growing: u64,
+    firms: u64,
+}
+
 #[cube]
-fn expanding_units(wanted: u32, expanding: u32, firms: u32) -> u32 {
-    let share = u64::cast_from(wanted) * u64::cast_from(expanding);
-    let firms = u64::cast_from(firms);
-    u32::cast_from((share + firms - 1) / firms)
+impl Growers {
+    fn of(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &ActorView) -> Self {
+        Growers {
+            growing: u64::cast_from(expanding_firms(config, profiles, firm)),
+            firms: u64::cast_from(profiles.at(Ref::beside(firm.id())).firms()),
+        }
+    }
+
+    fn share(&self, whole: u64) -> u64 {
+        quotient(whole * self.growing, self.firms)
+    }
+
+    fn missing(&self, needed: u64, opening: u64, planned: u64) -> u64 {
+        let steady = self.firms - self.growing;
+        let goal = quotient(
+            needed * self.growing + opening * steady + self.firms / 2,
+            self.firms,
+        );
+        select(self.growing == 0, 0u64, goal - min(goal, planned))
+    }
 }
 
 #[derive(CubeType)]
@@ -75,7 +97,16 @@ impl Expansion {
         let cramped = merchant && lt(room, firm.storage_wanted());
         let stored = ticks(select(cramped, installed + 1, 0u32), 0);
         let needed = maximum(throughput, stored);
-        let missing = positive(needed, ticks(planned, 0));
+        let growers = Growers::of(config, profiles, firm);
+        let opening = ceildiv(
+            profiles.at(Ref::beside(firm.id())).opening_capacity(),
+            unit_crew(firm),
+        );
+        let missing = growers.missing(
+            native(needed),
+            u64::cast_from(opening),
+            u64::cast_from(planned),
+        );
         let method = firm.plant_method().extract(LOW_WORD);
         let work = unit_building(firm, method);
         let machines = machine_tools(config, profiles, firm, 1, method);
@@ -83,8 +114,8 @@ impl Expansion {
             native(plus(cost(config, work), tools_cost(tables, machines)).record(control)),
             1,
         );
-        let spare = native(positive(firm.cash(), firm.operating_reserve()));
-        let units = u32::cast_from(min(native(missing), quotient(spare, price)));
+        let spare = growers.share(native(positive(firm.cash(), firm.operating_reserve())));
+        let units = u32::cast_from(min(missing, quotient(spare, price)));
         Expansion { units, work }
     }
 }
@@ -98,13 +129,8 @@ pub fn expand(
     firm: &mut ActorRow,
     growth: &Expansion,
 ) {
-    let profile = profiles.at(Ref::beside(firm.id()));
-    let kind = profile.kind();
-    let units = expanding_units(
-        growth.units,
-        expanding_firms(config, profiles, &firm.view()),
-        profile.firms(),
-    );
+    let kind = profiles.at(Ref::beside(firm.id())).kind();
+    let units = growth.units;
     if units > 0
         && operating(&firm.view())
         && !kind.produces(Good::Housing)
@@ -494,4 +520,65 @@ pub fn construction_budget(
         available = positive(available, obligation(firm, control));
     }
     available
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+    use bad_econ_compute::testing::device;
+    use bad_econ_core::{system, table, testing::run_cases};
+
+    const OPENING: u32 = 4;
+    const MONTH: u32 = 30;
+
+    #[table]
+    pub struct Works {
+        firms: u32,
+        growing: u32,
+        needed: u32,
+        planned: u32,
+    }
+
+    #[system(over = Works)]
+    fn build_for_a_month(mut works: WorksRow) {
+        let growers = Growers {
+            growing: u64::cast_from(works.growing()),
+            firms: u64::cast_from(works.firms()),
+        };
+        let needed = u64::cast_from(works.needed());
+        let opening = works.firms() * comptime!(OPENING);
+        let mut planned = opening;
+        for _ in 0..comptime!(MONTH) {
+            let missing = growers.missing(needed, u64::cast_from(opening), u64::cast_from(planned));
+            planned += u32::cast_from(missing);
+        }
+        works.set_planned(planned);
+    }
+
+    #[test]
+    fn a_row_asked_every_day_builds_only_what_its_growing_firms_would_on_gpu() -> Result<()> {
+        let cases = [
+            ((1, 1, 12), 12),
+            ((1, 0, 12), OPENING),
+            ((10, 5, 120), 80),
+            ((10, 0, 120), 40),
+            ((10, 5, 20), 40),
+        ];
+        let works = run_cases::<Works, _>(
+            &device(64)?,
+            cases,
+            |works, row, ((firms, growing, needed), _)| {
+                works.set_firms(row, firms);
+                works.set_growing(row, growing);
+                works.set_needed(row, needed);
+            },
+            build_for_a_month,
+        )?;
+        cases
+            .into_iter()
+            .enumerate()
+            .for_each(|(row, (case, planned))| assert_eq!(works.planned(row), planned, "{case:?}"));
+        Ok(())
+    }
 }

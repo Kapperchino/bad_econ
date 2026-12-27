@@ -1,6 +1,7 @@
 use super::fixtures::*;
 use anyhow::Result;
 use bad_econ_domain::*;
+use std::collections::BTreeMap;
 
 const PEOPLE: u32 = 20_000;
 
@@ -141,7 +142,7 @@ fn grouped_firms_start_fail_and_open_without_losing_any_on_gpu() -> Result<()> {
             ..Detail::from(GroupTarget::averaging(people, 100))
         },
         Economy::Industrial,
-        7,
+        1,
         Experiment::Baseline,
     )?;
     let firms = u64::from(people / ScenarioConfig::PEOPLE_PER_FIRM);
@@ -343,6 +344,121 @@ fn groups_of_a_million_to_a_billion_people_balance_on_gpu() -> Result<()> {
 }
 
 #[test]
+fn firms_may_use_as_many_rows_as_people_without_adding_groups_of_people() -> Result<()> {
+    [1_000, 3_000, 10_000].into_iter().try_for_each(|firms| {
+        let scenario = Scenario::for_people(
+            10_000_000,
+            Detail {
+                firms: GroupTarget::at_least_one(firms),
+                ..Detail::from(GroupTarget::at_least_one(10_000))
+            },
+            Economy::Industrial,
+            1,
+            Experiment::Baseline,
+        )?;
+        let [people, rows] = [scenario.population_rows(), scenario.firm_rows()];
+        assert!(people <= 10_000, "{people} groups of people");
+        assert!(
+            rows.abs_diff(firms as usize) * 20 < rows,
+            "{rows} rows of firms"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn firms_change_rows_every_quarter_without_exceeding_their_limit_on_gpu() -> Result<()> {
+    let limit = 1_000;
+    let mut simulation = simulate(&Scenario::for_people(
+        1_000_000,
+        Detail {
+            firms: GroupTarget::at_least_one(limit),
+            ..Detail::from(GroupTarget::at_least_one(2_000))
+        },
+        Economy::Industrial,
+        1,
+        Experiment::Baseline,
+    )?)?;
+    let places = |state: &State| {
+        state
+            .actors
+            .firm_indices()
+            .map(|firm| state.actors.position(firm))
+            .collect::<Vec<_>>()
+    };
+    (0..88).try_for_each(|_| simulation.advance())?;
+    let before = next_day(&mut simulation)?;
+    let after = next_day(&mut simulation)?;
+    assert_audited(&simulation, &after)?;
+    assert_eq!(places(&before).len(), limit as usize);
+    assert_eq!(places(&after).len(), limit as usize);
+    assert_ne!(places(&after), places(&before), "no firm changed rows");
+    (0..3).try_for_each(|_| simulation.advance())?;
+    let later = next_day(&mut simulation)?;
+    assert_audited(&simulation, &later)
+}
+
+#[test]
+fn a_big_world_can_be_saved_and_firms_seldom_change_hands_on_gpu() -> Result<()> {
+    let mut simulation = simulate(&Scenario::for_people(
+        10_000_000,
+        Detail {
+            firms: GroupTarget::at_least_one(1_000),
+            ..Detail::from(GroupTarget::at_least_one(10_000))
+        },
+        Economy::Industrial,
+        1,
+        Experiment::Baseline,
+    )?)?;
+    let owners = |state: &State| {
+        state
+            .actors
+            .firm_indices()
+            .map(|firm| state.actors.at(firm))
+            .map(|firm| (firm.identity, state.actors.at(firm.owner.0).identity))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = owners(&next_day(&mut simulation)?);
+    (0..43).try_for_each(|_| simulation.advance())?;
+    let state = next_day(&mut simulation)?;
+    assert_audited(&simulation, &state)?;
+    let after = owners(&state);
+    let sold = before
+        .iter()
+        .filter(|(firm, owner)| after.get(firm) != Some(owner))
+        .count();
+    assert!(sold * 8 < before.len(), "{sold} of {}", before.len());
+    Ok(())
+}
+
+#[test]
+fn groups_have_as_many_children_as_separate_people_on_gpu() -> Result<()> {
+    let births = |people: GroupTarget| -> Result<u64> {
+        let mut simulation = simulate(&Scenario::for_people(
+            200_000,
+            Detail {
+                firms: GroupTarget::EACH,
+                ..Detail::from(people)
+            },
+            Economy::Industrial,
+            1,
+            Experiment::Baseline,
+        )?)?;
+        (0..60).try_for_each(|_| simulation.advance())?;
+        Ok(simulation.snapshot.population.births)
+    };
+    let [alone, together] = [
+        births(GroupTarget::EACH)?,
+        births(GroupTarget::at_least_one(2_000))?,
+    ];
+    assert!(
+        together.abs_diff(alone) * 5 < alone,
+        "{alone} became {together}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_group_rents_from_as_many_landlords_as_it_needs_on_gpu() -> Result<()> {
     let people = 1_000_000;
     let mut simulation = simulate(&Scenario::for_people(
@@ -469,5 +585,118 @@ fn unions_fight_as_hard_however_many_firms_share_a_row_on_gpu() -> Result<()> {
         alone.strikers,
         together.strikers
     );
+    Ok(())
+}
+
+#[test]
+fn a_strike_fund_never_pays_out_more_than_it_holds_on_gpu() -> Result<()> {
+    const EACH: u64 = 10;
+    let scenario = Scenario::for_people(
+        PEOPLE,
+        Detail {
+            firms: GroupTarget::at_least_one(60),
+            ..Detail::from(GroupTarget::at_least_one(100))
+        },
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut simulation = simulate(&scenario)?;
+    let mut state = (0..5).try_fold(scenario.initial()?, |_, _| next_day(&mut simulation))?;
+    let people = households(&state).collect::<Vec<_>>();
+    let words = scenario.config().chapters() as usize * labor::CHAPTER_WORDS;
+    let struck = (scenario.population_rows()..state.actors.len())
+        .filter(|&row| {
+            let members = state.get(Field::Workforce, row);
+            state.actors.at(row).establishments.open > 2
+                && members > 1
+                && state.get(Field::Cash, row) > EACH * members
+        })
+        .collect::<Vec<_>>();
+    people.iter().for_each(|&row| {
+        state.crews[row * CREW_WORDS..][..CREW_SEATS * SEAT_WORDS]
+            .chunks_exact_mut(SEAT_WORDS)
+            .filter(|seat| seat[0] > 0)
+            .for_each(|seat| seat[3] = seat[1]);
+        let members = state.crews[row * CREW_WORDS..][..CREW_SEATS * SEAT_WORDS]
+            .chunks_exact(SEAT_WORDS)
+            .map(|seat| u64::from(seat[3]))
+            .sum();
+        state.set(Field::UnionMembers, row, members);
+    });
+    for &row in &struck {
+        let members = state.get(Field::Workforce, row);
+        let actor = state.actors.at(row);
+        let unit = state.get(Field::WorkersPerPlot, row).max(1) as u32;
+        state.actors.set(
+            row,
+            Actor {
+                capacity: actor.capacity.min(unit * 2),
+                establishments: Establishments {
+                    open: 2,
+                    closed: actor.establishments.closed + actor.establishments.open - 2,
+                },
+                ..actor
+            },
+        );
+        [Field::Plan, Field::Slots]
+            .into_iter()
+            .for_each(|field| state.set(field, row, 0));
+        let fund = EACH * members;
+        let cash = state.get(Field::Cash, row) + state.get(Field::StrikeFund, row);
+        state.set(Field::StrikeFund, row, fund);
+        state.set(Field::Cash, row, cash - fund);
+        state.set(Field::UnionMembers, row, members);
+        let chapters = (row - scenario.population_rows()) * words;
+        let wage = state.get(Field::Wage, row) as u32 + 1;
+        state.chapters[chapters..][..labor::CHAPTER_WORDS].copy_from_slice(&[
+            members as u32,
+            labor::Dispute::Strike as u32,
+            1,
+            wage,
+        ]);
+    }
+    assert!(!struck.is_empty());
+    let mut simulation = resume_state(&scenario, &state)?;
+    let after = next_day(&mut simulation)?;
+    let paid = struck.iter().fold(0, |paid, &row| {
+        let before = state.get(Field::StrikeFund, row);
+        let left = after.get(Field::StrikeFund, row);
+        assert!(
+            left < 1 << 40,
+            "row {row}: {before} fell to {}",
+            left as i64
+        );
+        paid + before.saturating_sub(left)
+    });
+    assert!(paid > 0);
+    Ok(())
+}
+
+#[test]
+fn groups_in_use_stay_within_the_limit_however_many_people_invest_on_gpu() -> Result<()> {
+    const MOST: u32 = 500;
+    let scenario = Scenario::for_people(
+        PEOPLE * 20,
+        Detail {
+            firms: GroupTarget::at_least_one(400),
+            ..Detail::from(GroupTarget::at_least_one(MOST))
+        },
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut simulation = simulate(&scenario)?;
+    for _ in 0..90 {
+        let state = next_day(&mut simulation)?;
+        let used = households(&state)
+            .filter(|&row| state.get(Field::LivingMembers, row) > 0)
+            .count();
+        assert!(used <= MOST as usize, "day {}: {used}", state.day);
+        assert_eq!(
+            total(&state, Field::LivingMembers),
+            simulation.snapshot.population.living
+        );
+    }
     Ok(())
 }

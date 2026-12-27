@@ -2,13 +2,13 @@ use super::{
     Actor, ActorRows, AssignedRow, Field, GroupTarget, Home, Identity, Kinship, PURSE_WORDS,
     Position, Row, Scenario, ScenarioConfig, State, StateValues,
     commerce::{PORTFOLIO_HEADER, PORTFOLIO_WORDS, RELATIONSHIP_WORDS, TURNOVER},
-    crews::{self, Homes, Household, Job},
+    crews::{self, Homes, Household, Job, Links, Rounds},
     demography::{AGE_FIELDS, FEMALE_FIELDS},
     enterprise::EstateStatus,
     groups::Wealth,
     labor::CHAPTER_WORDS,
     railway::RailCapacityField,
-    savings::{Layer, Savings},
+    savings::{Layer, Ordeal, Savings},
 };
 use anyhow::{Context, Result};
 use bad_econ_words::attributes::{Member, Traits, grouped};
@@ -230,6 +230,15 @@ impl Seat {
                 .filter(|&(living, _)| living > 0)
                 .map(|(living, cash)| Layer::holding(living, cash)),
         )
+        .enduring(
+            [Field::CohortFamineExposure, Field::CohortColdExposure].map(|trial| {
+                Ordeal::of(
+                    self.sources
+                        .iter()
+                        .map(|&row| (value(Field::LivingMembers, row) as u32, value(trial, row))),
+                )
+            }),
+        )
     }
 }
 
@@ -296,23 +305,30 @@ impl Compression<'_> {
         crews::seated(&households)
     }
 
-    fn homes(&self, seats: &[Seat], moves: &Moves) -> Vec<Homes> {
+    fn links<const SEATS: usize>(
+        &self,
+        seat: &Seat,
+        moves: &Moves,
+        [firm, people]: [Field; 2],
+    ) -> Links<SEATS> {
         let value = |field, row| self.state.get(field, row);
+        let members = seat
+            .sources
+            .iter()
+            .filter(|_| seat.actor.kind.is_household());
+        Links::of(members.map(|&row| {
+            let firm = match value(firm, row) {
+                0 => 0,
+                firm => moves.to(firm as usize - 1) as u32 + 1,
+            };
+            (firm, value(people, row) as u32)
+        }))
+    }
+
+    fn homes(&self, seats: &[Seat], moves: &Moves) -> Vec<Homes> {
         seats
             .iter()
-            .map(|seat| {
-                let tenants = seat
-                    .sources
-                    .iter()
-                    .filter(|_| seat.actor.kind.is_household());
-                Homes::of(tenants.map(|&row| {
-                    let landlord = match value(Field::Landlord, row) {
-                        0 => 0,
-                        landlord => moves.to(landlord as usize - 1) as u32 + 1,
-                    };
-                    (landlord, value(Field::HousingAvailable, row) as u32)
-                }))
-            })
+            .map(|seat| self.links(seat, moves, [Field::Landlord, Field::HousingAvailable]))
             .collect()
     }
 
@@ -659,6 +675,15 @@ impl Compression<'_> {
             .for_each(|(row, landlord, homes)| {
                 state.set(Field::Landlord, row, landlord);
                 state.set(Field::HousingAvailable, row, homes);
+            });
+        seats
+            .iter()
+            .enumerate()
+            .filter(|(_, seat)| seat.actor.kind.is_household())
+            .for_each(|(row, seat)| {
+                let rounds: Rounds =
+                    self.links(seat, &moves, [Field::Miller, Field::LivingMembers]);
+                rounds.settle(&mut state, row);
             });
         let merged = |row: &usize| seats[*row].standing != Standing::Whole;
         (0..seats.len()).filter(merged).for_each(|row| {

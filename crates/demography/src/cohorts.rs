@@ -12,12 +12,16 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     configuration::EconomyConfig,
+    hardship::{COLD, HUNGER, Ordeal, Strain},
     policy::POLICY_SCALE,
-    purses::Fortune,
+    purses::{Fortune, Wallets},
     tables::{Actor, ActorRow, ActorView, Actors, Ages, Deaths, FemaleAges, Profiles},
 };
 use cubecl::prelude::*;
 
+const INCOMES: [u32; 11] = [
+    0, 85, 340, 730, 1_000, 1_000, 1_000, 1_190, 1_550, 1_810, 2_310,
+];
 const CAUSES: usize = 4;
 
 #[cube]
@@ -115,6 +119,21 @@ impl CohortWorkforce {
 }
 
 #[cube]
+fn secure_among(fortune: &Fortune, upkeep: &Upkeep, living: u32) -> u32 {
+    let mut secure = 0u64;
+    for income in INCOMES {
+        let savings = upkeep.savings_needed(comptime!(income).runtime());
+        secure += u64::cast_from(fortune.saving(savings));
+    }
+    let average = fortune.saving(upkeep.savings_needed(POLICY_SCALE));
+    select(
+        living > 1,
+        u32::cast_from(quotient(secure, comptime!(INCOMES.len() as u64).runtime())),
+        average,
+    )
+}
+
+#[cube]
 fn secure_members(
     config: &EconomyConfig,
     actors: &Actors,
@@ -132,10 +151,126 @@ fn secure_members(
             Economy::Industrial => {
                 let upkeep = Upkeep::of(config, actors, household, food + infant * living);
                 let settled = household.code::<HousingState>().is(HousingState::Housed);
-                select(settled, fortune.saving(upkeep.savings_needed()), 0u32)
+                select(settled, secure_among(fortune, &upkeep, living), 0u32)
             }
         },
         ComptimeOption::None => select(support.is(FamilySupport::Secure), living, 0u32),
+    }
+}
+
+#[derive(CubeType)]
+struct Affliction {
+    people: u32,
+    severity: u32,
+    mean: u32,
+}
+
+#[cube]
+impl Affliction {
+    fn shared(exposure: u32, living: u32) -> Affliction {
+        Affliction {
+            people: select(exposure > 0, living, 0),
+            severity: exposure,
+            mean: exposure,
+        }
+    }
+
+    fn carried(ordeal: &Ordeal, living: u32) -> Affliction {
+        Affliction {
+            people: ordeal.people,
+            severity: ordeal.severity(),
+            mean: ordeal.mean(living),
+        }
+    }
+
+    fn of_hunger(
+        household: &ActorView,
+        fortune: &Fortune,
+        wallets: &Wallets,
+        food: u32,
+        eaten: u32,
+        recovery: u32,
+    ) -> Affliction {
+        let living = household.living_members().extract(LOW_WORD);
+        #[comptime]
+        match &fortune.spread {
+            ComptimeOption::None => {
+                let before = household.cohort_famine_exposure().extract(LOW_WORD);
+                let deficit = deficit_per_mille(food, eaten);
+                Affliction::shared(famine_exposure(before, deficit, recovery), living)
+            }
+            ComptimeOption::Some(_) => {
+                let missing = Missing::among(living, food, eaten);
+                let relief = recovery * (POLICY_SCALE - missing.each) / POLICY_SCALE;
+                let strain = Strain {
+                    affected: missing.people,
+                    rise: max(missing.each, relief) - relief,
+                    relief: recovery,
+                };
+                let row = household.id().row();
+                let ordeal = wallets.endure(row, comptime!(HUNGER), &strain, living);
+                Affliction::carried(&ordeal, living)
+            }
+        }
+    }
+
+    fn of_cold(
+        household: &ActorView,
+        fortune: &Fortune,
+        wallets: &Wallets,
+        heat: u32,
+        supplied: u32,
+        recovery: u32,
+    ) -> Affliction {
+        let living = household.living_members().extract(LOW_WORD);
+        #[comptime]
+        match &fortune.spread {
+            ComptimeOption::None => {
+                let before = household.cohort_cold_exposure().extract(LOW_WORD);
+                let deficit = deficit_per_mille(heat, supplied);
+                Affliction::shared(cold_exposure(before, deficit, recovery), living)
+            }
+            ComptimeOption::Some(_) => {
+                let missing = Missing::among(living, heat, supplied);
+                let strain = Strain {
+                    affected: missing.people,
+                    rise: missing.each,
+                    relief: recovery,
+                };
+                let row = household.id().row();
+                let ordeal = wallets.endure(row, comptime!(COLD), &strain, living);
+                Affliction::carried(&ordeal, living)
+            }
+        }
+    }
+
+    fn among(&self, risk: Ticks, living: u32) -> u64 {
+        quotient(
+            native(risk) * u64::cast_from(self.people),
+            u64::cast_from(max(living, 1)),
+        )
+    }
+}
+
+#[derive(CubeType)]
+struct Missing {
+    people: u32,
+    each: u32,
+}
+
+#[cube]
+impl Missing {
+    fn among(living: u32, need: u32, received: u32) -> Missing {
+        let units = need - min(need, received);
+        let people = min(units, living);
+        let each = quotient(
+            u64::cast_from(units) * u64::cast_from(living) * u64::cast_from(POLICY_SCALE),
+            max(u64::cast_from(need) * u64::cast_from(people), 1u64),
+        );
+        Missing {
+            people,
+            each: min(u32::cast_from(each), POLICY_SCALE),
+        }
     }
 }
 
@@ -146,6 +281,7 @@ pub(super) fn advance(
     actors: &Actors,
     household: &mut ActorRow,
     fortune: &Fortune,
+    wallets: &Wallets,
     policy: &PolicyTables,
     samples: &Lookup<Fates>,
     control: &mut [u32],
@@ -156,22 +292,21 @@ pub(super) fn advance(
         let seed = u32::cast_from(samples.at(row) * DRAW_SCALE);
         let food = household.nutrition_need().extract(LOW_WORD);
         let eaten = consumed_food(&household.view(), control);
-        let deficit = deficit_per_mille(food, eaten);
         let heat = freezing_need(config, living);
         let supplied = household.heating_served().extract(LOW_WORD);
-        let freezing = deficit_per_mille(heat, supplied);
-        let hunger = famine_exposure(
-            household.cohort_famine_exposure().extract(LOW_WORD),
-            deficit,
-            policy.parameters.recovery,
+        let recovery = policy.parameters.recovery;
+        let hunger =
+            Affliction::of_hunger(&household.view(), fortune, wallets, food, eaten, recovery);
+        let cold = Affliction::of_cold(
+            &household.view(),
+            fortune,
+            wallets,
+            heat,
+            supplied,
+            recovery,
         );
-        let cold = cold_exposure(
-            household.cohort_cold_exposure().extract(LOW_WORD),
-            freezing,
-            policy.parameters.recovery,
-        );
-        household.set_cohort_famine_exposure(ticks(hunger, 0));
-        household.set_cohort_cold_exposure(ticks(cold, 0));
+        household.set_cohort_famine_exposure(ticks(hunger.mean, 0));
+        household.set_cohort_cold_exposure(ticks(cold.mean, 0));
 
         let paid = household.employed().extract(LOW_WORD);
         let employer = household.employer().extract(LOW_WORD);
@@ -200,12 +335,21 @@ pub(super) fn advance(
         let cartage = household.cartage_minutes().extract(LOW_WORD) / max(adults, 1);
         let domestic = native(policy.cartage_risk(cartage, fatigue))
             + native(policy.household_risk(home, fatigue));
-        let healthy = comptime!(config.economy == Economy::Agrarian) || max(hunger, cold) == 0;
-        let secure = select(
-            healthy,
-            secure_members(config, actors, &household.view(), fortune, food),
-            0u32,
+        let sick = select(
+            comptime!(config.economy == Economy::Agrarian),
+            0,
+            max(hunger.people, cold.people),
         );
+        let secure = u32::cast_from(quotient(
+            u64::cast_from(secure_members(
+                config,
+                actors,
+                &household.view(),
+                fortune,
+                food,
+            )) * u64::cast_from(living - min(sick, living)),
+            u64::cast_from(living),
+        ));
         let mut survivors = 0u32;
         let mut births = 0u32;
         let mut incoming = 0u32;
@@ -237,16 +381,22 @@ pub(super) fn advance(
                         spread(workplace * u64::cast_from(workforce.in_band(band)), count)
                             + select(band == young_adults || band == older_adults, domestic, 0u64)
                     }
-                    2 => native(famine_risk(
-                        hunger,
-                        policy.parameters.famine,
-                        policy.vulnerability(band),
-                    )),
-                    _ => native(cold_risk(
-                        cold,
-                        policy.parameters.cold,
-                        policy.cold_vulnerability(band),
-                    )),
+                    2 => hunger.among(
+                        famine_risk(
+                            hunger.severity,
+                            policy.parameters.famine,
+                            policy.vulnerability(band),
+                        ),
+                        living,
+                    ),
+                    _ => cold.among(
+                        cold_risk(
+                            cold.severity,
+                            policy.parameters.cold,
+                            policy.cold_vulnerability(band),
+                        ),
+                        living,
+                    ),
                 };
                 cumulative += probability;
                 let total = events(count, cumulative, seed, band);
@@ -325,6 +475,10 @@ pub(super) fn advance(
         household.set_female_infants(ticks(female_infants, 0));
         let born = plus(household.cohort_births(), ticks(births, 0)).value;
         household.set_cohort_births(born);
+        let lost = living - survivors;
+        let [starved, frozen] = [dead[2], dead[3]];
+        wallets.mourn(row, comptime!(HUNGER), starved, lost - starved, living);
+        wallets.mourn(row, comptime!(COLD), frozen, lost - frozen, living);
         household.set_living_members(ticks(survivors + births, 0));
         let workers = CohortWorkforce::of(&household.view(), &policy.parameters).total();
         household.set_cohort_delegate(ticks(u32::cast_from(workers > 0), 0));

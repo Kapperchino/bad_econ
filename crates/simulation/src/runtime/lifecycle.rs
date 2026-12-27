@@ -2,7 +2,7 @@ use crate::runtime::{
     PhaseTiming, RuntimeState, SimulationCommand,
     day::{DayTurn, admit_memory},
 };
-use crate::{Simulation, Trace};
+use crate::{Simulation, Trace, registry::commit::review_firms};
 use anyhow::{Result, anyhow};
 use bad_econ_compute::gpu::ledger::Scope;
 use bad_econ_core::world::Rewound;
@@ -141,7 +141,8 @@ pub(crate) fn advance(simulation: &mut Simulation) -> Result<()> {
             "finish the current diagnostic day before advancing"
         )),
     }?;
-    replayed(simulation, &attempt_day)
+    replayed(simulation, &attempt_day)?;
+    review_firms(simulation)
 }
 
 fn record_fault(simulation: &mut Simulation, error: &anyhow::Error) {

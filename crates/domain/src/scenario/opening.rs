@@ -5,7 +5,7 @@ use crate::{
     arithmetic::{accumulate, add},
     codes::WordCode,
     company,
-    crews::{self, Household, Job},
+    crews::{self, Household, Job, Rounds},
     employment, enterprise, industry, landlords,
     position::PositionState,
     prices, railway,
@@ -697,12 +697,16 @@ impl<'a> Opening<'a> {
             .filter(|&household| milling && state.get(Field::LandPlots, household) > 0)
             .collect::<Vec<_>>();
         for household in farms {
-            let position = state.actors.at(household).position;
-            let mill = *nearest
-                .entry(position)
-                .or_insert_with(|| mills.nearest(position));
-            mill.into_iter()
-                .for_each(|mill| state.assign(Field::Miller, household, mill));
+            let home = BTreeMap::from([(state.actors.at(household).position, 1)]);
+            let layout = self.scenario.cohorts.as_ref();
+            let farms = layout.and_then(|layout| layout.farms(household));
+            let rounds = Rounds::of(farms.unwrap_or(&home).iter().map(|(&position, &farmers)| {
+                let mill = *nearest
+                    .entry(position)
+                    .or_insert_with(|| mills.nearest(position));
+                (mill.map_or(0, |mill| mill as u32 + 1), farmers)
+            }));
+            rounds.settle(&mut state, household);
         }
         Ok(state)
     }

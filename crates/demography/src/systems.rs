@@ -12,7 +12,7 @@ use bad_econ_core::{
 use bad_econ_world::{
     configuration::EconomyConfig,
     host::Control,
-    purses::Means,
+    purses::Wallets,
     tables::{Actor, ActorRow, Actors, Profiles, Residences},
 };
 use cubecl::prelude::*;
@@ -49,18 +49,19 @@ pub(super) fn age_cohorts(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
-    means: Means,
+    wallets: Wallets,
     mut control: Control,
     policy: PolicyTables,
     samples: Res<Lookup<Fates>>,
 ) {
-    let fortune = means.look(&row.view());
+    let fortune = wallets.look(&row.view());
     cohorts::advance(
         &config,
         &profiles,
         &actors,
         &mut row,
         &fortune,
+        &wallets,
         &policy,
         samples.get(),
         &mut control.words,

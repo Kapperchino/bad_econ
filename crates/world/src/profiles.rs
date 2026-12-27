@@ -79,6 +79,7 @@ impl ProfileSource<'_> {
         profiles.fill_geographic_capacity(
             actors().map(|actor| self.scenario.geographic_capacity(actor)),
         );
+        profiles.fill_opening_capacity(actors().map(|actor| self.scenario.opening_capacity(actor)));
         profiles.fill_entrepreneurial_interest(actors().map(|actor| interest(actor) as u32));
         profiles.fill_expansion_draw(actors().map(draw));
         profiles.fill_woodland(actors().map(|actor| {

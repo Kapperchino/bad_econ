@@ -4,6 +4,7 @@ use crate::{
     *,
 };
 use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::groups::picked;
 use bad_econ_core::table::{At, Reading, Ref, Unique};
 use bad_econ_domain::{
     Economy, HiringTerm, Parting, codes::word_codes, enterprise::EnterpriseModel,
@@ -585,7 +586,12 @@ fn renew_contracts(
                 employer: berth.employer,
                 workers: select(open && remaining > 0, kept, 0),
                 days: remaining,
-                members: min(berth.members, kept),
+                members: picked(
+                    mix(worker.id().row() ^ mix(berth.employer ^ mix(berth.workers))),
+                    min(kept, berth.workers),
+                    berth.members,
+                    berth.workers,
+                ),
                 standing: berth.standing,
                 grievance: berth.grievance,
                 earnings: earned(&berth, crew.pay(At::<Seat>::new(seat)), control),

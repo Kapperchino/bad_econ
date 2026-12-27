@@ -290,6 +290,19 @@ impl Scenario {
     pub fn production_site(&self, good: Good, position: Position) -> ProductionSite {
         self.basis.resources.production_site(good, position)
     }
+    pub fn opening_capacity(&self, actor: &Actor) -> u32 {
+        match actor.kind {
+            ActorKind::Household => 0,
+            ActorKind::Firm(good) => self.basis.production.capacity(
+                self.config(),
+                crate::supply::Business {
+                    good,
+                    merchant: self.merchant(actor.identity),
+                    establishments: actor.establishments.open,
+                },
+            ),
+        }
+    }
     pub fn geographic_capacity(&self, actor: &Actor) -> u32 {
         let site = match (actor.kind, self.merchant(actor.identity)) {
             (ActorKind::Firm(good), None) => self.production_site(good, actor.position),

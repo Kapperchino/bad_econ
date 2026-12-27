@@ -10,8 +10,8 @@ use bad_econ_core::{
     },
 };
 use bad_econ_domain::{
-    BASE_FIELDS, CREW_SEATS, ColumnIndex, Good, HOME_SEATS, HomeUse, RetailAccount, StateLayout,
-    codes::StateCode, railway::RailCapacityField,
+    BASE_FIELDS, CREW_SEATS, ColumnIndex, Good, HOME_SEATS, HomeUse, MILL_SEATS, RetailAccount,
+    StateLayout, TRIALS, codes::StateCode, railway::RailCapacityField,
 };
 use cubecl::prelude::*;
 use std::sync::OnceLock;
@@ -111,6 +111,7 @@ pub struct Profile {
     capacity: u32,
     establishments: u32,
     geographic_capacity: u32,
+    opening_capacity: u32,
     entrepreneurial_interest: u32,
     expansion_draw: u32,
     woodland: bool,
@@ -306,18 +307,33 @@ impl Key for Rank {
     const COUNT: KeyCount = KeyCount::Fixed(Self::ALL);
 }
 
+pub struct Trial;
+
+impl Key for Trial {
+    const COUNT: KeyCount = KeyCount::Fixed(TRIALS as u32);
+}
+
 #[table]
 pub struct Purse {
     broke: u32,
     members: Indexed<Rank, u32>,
     amount: Indexed<Rank, Ticks>,
     height: Indexed<Rank, u32>,
+    sufferers: Indexed<Trial, u32>,
+    suffered: Indexed<Trial, Ticks>,
+    squared: Indexed<Trial, Ticks>,
 }
 
 pub struct Lodge;
 
 impl Key for Lodge {
     const COUNT: KeyCount = KeyCount::Fixed(HOME_SEATS as u32);
+}
+
+pub struct Grinder;
+
+impl Key for Grinder {
+    const COUNT: KeyCount = KeyCount::Fixed(MILL_SEATS as u32);
 }
 
 pub struct Seat;
@@ -337,6 +353,8 @@ pub struct Crew {
     earnings: Indexed<Seat, u32>,
     landlord: Indexed<Lodge, u32>,
     homes: Indexed<Lodge, u32>,
+    mill: Indexed<Grinder, u32>,
+    farmers: Indexed<Grinder, u32>,
     #[policy(Reset<Daily>)]
     rent: Indexed<Lodge, Ticks>,
     #[policy(Reset<Daily>)]

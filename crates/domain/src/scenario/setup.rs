@@ -157,7 +157,7 @@ impl ScenarioBasis {
                     identity: generated_firm_identity(&self.config, firm),
                     position: self.firms.position(&self.config, &self.resources, firm),
                     kind: ActorKind::Firm(self.firms.firm(firm).good),
-                    owner: SourceIndex(source.0 % people),
+                    owner: SourceIndex(self.firms.owner(&self.config, firm)),
                     capacity: self.production.capacity(&self.config, business),
                     establishments: Establishments::opened(group.firms),
                 }

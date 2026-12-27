@@ -80,11 +80,15 @@ fn rank(amount: f32) -> u32 {
     u32::reinterpret(max(amount, 0.0f32)) >> comptime!(u32::BITS - 1 - RANK_BITS)
 }
 
+const ENTRANTS_SHARE: u32 = 4;
+
 #[parameters]
 pub struct Room {
     reserve: u32,
     largest: u32,
     families: u32,
+    most: u32,
+    rows: u32,
 }
 
 impl Room {
@@ -94,6 +98,16 @@ impl Room {
             largest: u32::try_from(largest_group(groups as usize, members as usize))
                 .unwrap_or(u32::MAX),
             families: 1,
+            most: u32::MAX,
+            rows: 0,
+        }
+    }
+
+    pub fn limited(self, most: u32, rows: usize) -> Self {
+        Self {
+            most,
+            rows: rows as u32,
+            ..self
         }
     }
 
@@ -258,9 +272,11 @@ fn match_relatives<G: Grouping>(
         let fits = own.members <= room.largest && other.members <= room.largest - own.members;
         let close =
             clock.day().is_multiple_of(2) && alike::<G>(&groups, own.row, other.row, Tie::Loose);
+        let suitor = suited(&own, &other);
+        let roomy = suitor.is(Match::Merger) || G::compatible(&groups, own.row, other.row);
         let found = Code::<Match>::select(
-            paired && kin && fits && G::compatible(&groups, own.row, other.row),
-            suited(&own, &other),
+            paired && kin && fits && roomy,
+            suitor,
             Code::<Match>::of(Match::Strangers),
         );
         if found.is(Match::Adoption) && close {
@@ -310,15 +326,20 @@ fn arrange_transfers<G: Grouping>(
     mut engagements: Post<Engagements<G>>,
 ) {
     let adopted = adoptions.count();
-    let seated = min(vacancies.count(), unmatched.count());
+    let used = max(room.rows, vacancies.count()) - vacancies.count();
+    let ceiling = room.most - min(room.most, room.reserve / comptime!(ENTRANTS_SHARE));
+    let headroom = ceiling - min(ceiling, used);
+    let seated = min(min(vacancies.count(), unmatched.count()), headroom);
     let left = vacancies.count() - seated;
     let merging_day = clock.day().is_multiple_of(2);
+    let settled = room.most - min(room.most, room.reserve);
+    let excess = max(used, settled) - settled;
     let merging = select(
         merging_day,
-        min(mergers.count(), max(room.reserve, left) - left),
+        min(mergers.count(), max(max(room.reserve, left) - left, excess)),
         0,
     );
-    let spare = left - min(left, room.reserve / 4);
+    let spare = min(left - min(left, room.reserve / 4), headroom - seated);
     let dividing = select(
         merging_day,
         0,

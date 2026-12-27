@@ -100,6 +100,11 @@ impl EconomyRuntime {
         crate::production::grist::schedule_grist(schedule);
         schedule
             .stage("finish_work", phases::finish_work)
+            .within(Phase::WorkPayment, Slot::Main)
+            .stage(
+                "manage_firms",
+                bad_econ_enterprise::management::manage_firms,
+            )
             .within(Phase::WorkPayment, Slot::Main);
         scenario.config().rent.iter().for_each(|_| {
             schedule

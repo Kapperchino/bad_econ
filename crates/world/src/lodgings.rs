@@ -14,7 +14,7 @@ pub struct Tenancy {
 }
 
 #[cube]
-fn share(amount: u32, part: u32, whole: u32) -> u32 {
+pub(crate) fn share(amount: u32, part: u32, whole: u32) -> u32 {
     u32::cast_from(quotient(
         u64::cast_from(amount) * u64::cast_from(min(part, whole)),
         u64::cast_from(max(whole, 1)),
@@ -146,6 +146,27 @@ pub fn lodges_wanted(host: &CrewView, guest: &CrewView) -> u32 {
         wanted += u32::cast_from(arriving.homes > 0 && met == 0);
     }
     wanted
+}
+
+#[cube]
+pub fn homes_lost(host: &CrewView, guest: &CrewView) -> u32 {
+    let mut free = 0u32;
+    for seat in 0..comptime!(LODGES) {
+        free += u32::cast_from(Tenancy::at(host, seat).homes == 0);
+    }
+    let mut lost = 0u32;
+    for seat in 0..comptime!(LODGES) {
+        let arriving = Tenancy::at(guest, seat);
+        let mut met = 0u32;
+        for other in 0..comptime!(LODGES) {
+            let held = Tenancy::at(host, other);
+            met += u32::cast_from(held.homes > 0 && held.landlord == arriving.landlord);
+        }
+        let taking = u32::cast_from(arriving.homes > 0 && met == 0);
+        lost += select(taking > free, arriving.homes, 0u32);
+        free -= min(taking, free);
+    }
+    lost
 }
 
 #[cube]

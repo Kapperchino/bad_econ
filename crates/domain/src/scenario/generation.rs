@@ -137,12 +137,22 @@ impl IndustrialPopulation {
         let labs = sites(enterprise::EnterpriseModel::Producer)
             .into_iter()
             .filter(|&(firm, good)| {
-                firm < households as usize && !matches!(good, Good::Housing | Good::Railway)
+                firm < households as usize
+                    && firms.leader(&config, firm) == firm
+                    && !matches!(good, Good::Housing | Good::Railway)
             })
-            .map(|(firm, good)| (firm as u64, generated_firm_identity(&config, firm), good))
-            .map(|(firm, owner, good)| research::ResearchLab {
+            .map(|(firm, good)| {
+                let researcher = Identity(firms.owner(&config, firm) as u64 + 1);
+                (
+                    firm as u64,
+                    researcher,
+                    generated_firm_identity(&config, firm),
+                    good,
+                )
+            })
+            .map(|(firm, researcher, owner, good)| research::ResearchLab {
                 owner,
-                researcher: Identity(firm + 1),
+                researcher,
                 discovered: 0,
                 mastered: 0,
                 permitted: 31,

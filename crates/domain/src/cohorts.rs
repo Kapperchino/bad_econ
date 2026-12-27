@@ -1,5 +1,5 @@
 use super::{
-    Field, Identity, Row, Scenario, State,
+    Field, Identity, Position, Row, Scenario, State,
     demography::DAYS_PER_YEAR,
     employment::InitialSettlement,
     enterprise::{EstateStatus, HouseholdProduction},
@@ -81,6 +81,7 @@ pub(super) struct CohortLayout {
     pub rows: Vec<Cohort>,
     savings: Vec<Savings>,
     staffs: Vec<BTreeMap<u32, u32>>,
+    farms: Vec<BTreeMap<Position, u32>>,
     assignments: Vec<u32>,
     grants: BTreeMap<u32, usize>,
     population: u32,
@@ -392,6 +393,17 @@ impl<'s> CohortPlan<'s> {
             })
     }
 
+    fn farms(&self, members: &[Member<Kinship>]) -> BTreeMap<Position, u32> {
+        members
+            .iter()
+            .filter(|member| member.traits.value(Kinship::Status) == Status::Farmer as u64)
+            .fold(BTreeMap::new(), |mut farms, member| {
+                let farmer = self.basis.source_actor(SourceIndex(member.order as usize));
+                *farms.entry(farmer.position).or_default() += member.count;
+                farms
+            })
+    }
+
     fn savings(&self, members: &[Member<Kinship>]) -> Result<Savings> {
         let people = members
             .iter()
@@ -604,9 +616,17 @@ impl CohortLayout {
                 .collect(),
             false => Vec::new(),
         };
+        let farms = match config.staffs_by_crews() {
+            true => groups
+                .iter()
+                .map(|group| plan.farms(group.members))
+                .collect(),
+            false => Vec::new(),
+        };
         Ok(Self {
             savings,
             staffs,
+            farms,
             assignments,
             grants,
             population,
@@ -617,6 +637,10 @@ impl CohortLayout {
 
     pub fn staffs(&self) -> &[BTreeMap<u32, u32>] {
         &self.staffs
+    }
+
+    pub fn farms(&self, row: usize) -> Option<&BTreeMap<Position, u32>> {
+        self.farms.get(row).filter(|farms| !farms.is_empty())
     }
 
     pub fn source(&self, row: Row) -> SourceIndex {

@@ -362,6 +362,18 @@ fn seeks_business(plan: &KernelRequest) -> bool {
 }
 
 #[cube]
+fn pools_savings(buyer: &ActorView, people: u32) -> bool {
+    people > 1 && equal(buyer.investment_firm(), zero())
+}
+
+#[cube]
+fn affords_each(traders: &Traders<'_>, target: u32, funds: Ticks, buyers: u32) -> bool {
+    let ask = opportunities::lowest_ask(traders, target);
+    let firms = traders.profiles.at(Ref::new(target)).firms();
+    !lt(funds, ask) && !lt(divide(funds, buyers), divide(ask, firms))
+}
+
+#[cube]
 fn petition(
     traders: &Traders<'_>,
     companies: &Companies<'_>,
@@ -438,12 +450,13 @@ fn petition(
         action = KernelRequest::new(RequestKind::Expand, pending);
     }
     let invested = petitioner.equity_invested();
+    let turn = select(people > 1, actor, 0);
     if action.is_none()
         && household
         && living > 0
         && equal(invested, zero())
         && !lt(capital, ticks(20_000, 0))
-        && (day.is_multiple_of(REVIEW_DAYS) || pending_investment)
+        && ((day + turn).is_multiple_of(REVIEW_DAYS) || pending_investment)
     {
         let samples = select(pending_investment, 1u32, 16u32);
         for sample in 0..samples {
@@ -499,7 +512,13 @@ fn petition(
         ));
     }
     if action.is(RequestKind::Purchase)
-        && lt(funds, opportunities::lowest_ask(traders, action.target()))
+        && (pools_savings(&petitioner.view(), people)
+            || !affords_each(
+                traders,
+                action.target(),
+                funds,
+                select(household, people, firms),
+            ))
     {
         petitioner.set_investment_good(zero());
         action = KernelRequest::none();

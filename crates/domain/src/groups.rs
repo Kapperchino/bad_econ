@@ -136,13 +136,19 @@ impl StateCode for Parting {
     const FIELD: Field = Field::PartingReason;
 }
 
-pub const PURSE_WORDS: usize = 13;
+pub const CASH_WORDS: usize = 13;
+pub const TRIALS: usize = 2;
+pub const TRIAL_WORDS: usize = 5;
+pub const PURSE_WORDS: usize = CASH_WORDS + TRIALS * TRIAL_WORDS;
 pub const CREW_SEATS: usize = 10;
 pub const SEAT_WORDS: usize = 7;
 pub const CREW_DUTIES: usize = 2;
 pub const HOME_SEATS: usize = 8;
 pub const HOME_WORDS: usize = 2;
-pub const CREW_WORDS: usize = CREW_SEATS * SEAT_WORDS + CREW_DUTIES + HOME_SEATS * HOME_WORDS;
+pub const MILL_SEATS: usize = 8;
+pub const MILL_WORDS: usize = 2;
+pub const CREW_WORDS: usize =
+    CREW_SEATS * SEAT_WORDS + CREW_DUTIES + HOME_SEATS * HOME_WORDS + MILL_SEATS * MILL_WORDS;
 
 pub const SHARED_FIELDS: [Field; 15] = [
     Field::Cash,

@@ -1,8 +1,8 @@
-use super::groups::{PURSE_WORDS, Wealth};
+use super::groups::{CASH_WORDS, TRIAL_WORDS, TRIALS, Wealth};
 use std::collections::BTreeMap;
 
 const LAYER_WORDS: usize = 4;
-const LAYERS: usize = (PURSE_WORDS - 1) / LAYER_WORDS;
+const LAYERS: usize = (CASH_WORDS - 1) / LAYER_WORDS;
 const ROOT_SCALE: f64 = 65_536.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,6 +63,38 @@ impl Layer {
 pub(super) struct Savings {
     broke: u32,
     layers: Vec<Layer>,
+    trials: [Ordeal; TRIALS],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Ordeal {
+    people: u32,
+    days: u64,
+    squares: u64,
+}
+
+impl Ordeal {
+    const FINENESS: u32 = 4;
+
+    pub fn of(people: impl IntoIterator<Item = (u32, u64)>) -> Self {
+        people.into_iter().filter(|&(_, days)| days > 0).fold(
+            Self::default(),
+            |all, (people, days)| {
+                let fine = days >> Self::FINENESS;
+                Self {
+                    people: all.people + people,
+                    days: all.days + days * u64::from(people),
+                    squares: all.squares + fine * fine * u64::from(people),
+                }
+            },
+        )
+    }
+
+    fn words(self) -> [u32; TRIAL_WORDS] {
+        let halves = |amount: u64| [amount as u32, (amount >> u32::BITS) as u32];
+        let [[days, more_days], [squares, more_squares]] = [self.days, self.squares].map(halves);
+        [self.people, days, more_days, squares, more_squares]
+    }
 }
 
 impl Savings {
@@ -80,13 +112,20 @@ impl Savings {
         Self {
             broke,
             layers: condensed(bands.into_values().collect()),
+            ..Self::default()
         }
+    }
+
+    pub fn enduring(self, trials: [Ordeal; TRIALS]) -> Self {
+        Self { trials, ..self }
     }
 
     pub fn words(&self) -> impl Iterator<Item = u32> {
         let layer = |rank: usize| self.layers.get(rank).copied().unwrap_or_default();
         let layers = (0..LAYERS).flat_map(move |rank| layer(rank).words());
-        std::iter::once(self.broke).chain(layers)
+        std::iter::once(self.broke)
+            .chain(layers)
+            .chain(self.trials.into_iter().flat_map(Ordeal::words))
     }
 }
 
@@ -113,7 +152,7 @@ fn condensed(layers: Vec<Layer>) -> Vec<Layer> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Detail, Economy, Experiment, Field, GroupTarget, Scenario};
+    use crate::{Detail, Economy, Experiment, Field, GroupTarget, PURSE_WORDS, Scenario};
     use anyhow::Result;
 
     #[test]
@@ -145,7 +184,7 @@ mod tests {
         assert_eq!(state.purses.len(), state.actors.len() * PURSE_WORDS);
         (0..scenario.population_rows()).for_each(|row| {
             let words = &state.purses[row * PURSE_WORDS..][..PURSE_WORDS];
-            let layers = || words[1..].chunks_exact(LAYER_WORDS);
+            let layers = || words[1..CASH_WORDS].chunks_exact(LAYER_WORDS);
             let people = words[0] + layers().map(|layer| layer[0]).sum::<u32>();
             let cash = layers()
                 .map(|layer| u64::from(layer[1]) | u64::from(layer[2]) << u32::BITS)

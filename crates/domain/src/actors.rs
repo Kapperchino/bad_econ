@@ -201,7 +201,7 @@ impl Establishments {
         Self { open, closed: 0 }
     }
 
-    fn plus(self, other: Self) -> Self {
+    pub(super) fn plus(self, other: Self) -> Self {
         Self {
             open: self.open + other.open,
             closed: self.closed + other.closed,
