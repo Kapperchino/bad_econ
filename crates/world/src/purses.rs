@@ -294,23 +294,37 @@ impl Wallets {
         }
     }
 
-    pub fn hunger(&self, household: u32, need: u32, eaten: u32, recovery: u32) -> Ordeal {
+    pub fn hunger(
+        &self,
+        household: u32,
+        need: u32,
+        eaten: u32,
+        recovery: u32,
+        seed: u32,
+    ) -> Ordeal {
         #[comptime]
         match &self.purses {
             ComptimeOption::Some(purses) => {
                 let mut purse = Self::claim(purses, household);
-                cohorts::exposure(&mut purse, need, eaten, recovery, comptime!(HUNGER))
+                cohorts::exposure(&mut purse, need, eaten, recovery, seed, comptime!(HUNGER))
             }
             ComptimeOption::None => Ordeal::none(),
         }
     }
 
-    pub fn cold(&self, household: u32, need: u32, supplied: u32, recovery: u32) -> Ordeal {
+    pub fn cold(
+        &self,
+        household: u32,
+        need: u32,
+        supplied: u32,
+        recovery: u32,
+        seed: u32,
+    ) -> Ordeal {
         #[comptime]
         match &self.purses {
             ComptimeOption::Some(purses) => {
                 let mut purse = Self::claim(purses, household);
-                cohorts::exposure(&mut purse, need, supplied, recovery, comptime!(COLD))
+                cohorts::exposure(&mut purse, need, supplied, recovery, seed, comptime!(COLD))
             }
             ComptimeOption::None => Ordeal::none(),
         }
@@ -1202,7 +1216,7 @@ mod tests {
         }
         if row.id().row() == 3 {
             let eaten = wallets.eat(&row.view(), ticks(5, 0), &meals);
-            let hunger = wallets.hunger(3, 10, eaten.extract(LOW_WORD), 100);
+            let hunger = wallets.hunger(3, 10, eaten.extract(LOW_WORD), 100, 0);
             row.set_shortage(ticks(hunger.people, 0));
         }
         if row.id().row() < 2 {
@@ -1240,7 +1254,7 @@ mod tests {
                 days: 0u32,
             };
             let fire = wallets.heat(id, ticks(5, 0), ticks(5, 0), &plan);
-            let cold = wallets.cold(id, 10, u32::cast_from(fire.served), 100);
+            let cold = wallets.cold(id, 10, u32::cast_from(fire.served), 100, 0);
             row.set_heating_served(narrowed(fire.served));
             row.set_cohort_cold_exposure(ticks(cold.mean(10), 0));
         }

@@ -477,6 +477,7 @@ pub(super) fn exposure(
     need: u32,
     received: u32,
     recovery: u32,
+    seed: u32,
     #[comptime] kind: u32,
 ) -> Ordeal {
     let mut living = 0u32;
@@ -514,7 +515,7 @@ pub(super) fn exposure(
             strain
         };
         let at = trial(rank, comptime!(kind));
-        let ordeal = Ordeal::at(&purse.view(), at).endured(&strain, people);
+        let ordeal = Ordeal::at(&purse.view(), at).endured(&strain, people, mix(seed ^ at));
         ordeal.settle(purse, at);
         total = total.joined(&ordeal);
         due = required;

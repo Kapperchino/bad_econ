@@ -173,16 +173,23 @@ impl Ordeal {
         }
     }
 
-    pub fn endured(&self, strain: &Strain, living: u32) -> Ordeal {
+    fn repeated(&self, affected: u32, living: u32, draw: u32) -> u32 {
+        let unit = comptime!(1u64 << u32::BITS);
+        let count = u64::cast_from(affected);
+        let rate = quotient(count * unit, u64::cast_from(max(living, 1)));
+        let persistent = min(
+            unit,
+            rate * comptime!(PERSISTENCE.0 as u64) / comptime!(PERSISTENCE.1 as u64),
+        );
+        let expected = max(rate * u64::cast_from(self.people), persistent * count);
+        let overlap = (expected + u64::cast_from(draw)) >> comptime!(u32::BITS as u64);
+        let fewest = affected - min(affected, living - min(self.people, living));
+        clamp(u32::cast_from(overlap), fewest, min(affected, self.people))
+    }
+
+    pub fn endured(&self, strain: &Strain, living: u32, draw: u32) -> Ordeal {
         let worse = select(strain.rise > 0, min(strain.affected, living), 0);
-        let returning = max(
-            worse * comptime!(PERSISTENCE.0) / comptime!(PERSISTENCE.1),
-            self.people,
-        );
-        let again = min(
-            u32::cast_from(share(u64::cast_from(worse), returning, living)),
-            self.people,
-        );
+        let again = self.repeated(worse, living, draw);
         let same = self.part(again, self.people);
         let resting = self.without(&same);
         let fresh = Ordeal {
@@ -249,10 +256,40 @@ mod tests {
                 rise: 1_000u32,
                 relief: 1_000u32,
             };
-            ordeal = ordeal.endured(&strain, comptime!(LIVING));
+            ordeal = ordeal.endured(
+                &strain,
+                comptime!(LIVING),
+                bad_econ_compute::gpu::random::mix(day),
+            );
         }
         famine.set_people(ordeal.people);
         famine.set_severity(ordeal.severity());
+    }
+
+    #[system(over = Famine)]
+    fn second_day(mut famine: FamineRow) {
+        let strain = Strain::shortage(2, 2, 1, 1_000);
+        let first = Ordeal::none().endured(&strain, 2, 0);
+        let second = first.endured(&strain, 2, famine.affected());
+        famine.set_people(second.people);
+        famine.set_severity(second.severity());
+    }
+
+    #[test]
+    fn a_shortage_can_reach_the_same_person_twice_in_a_pair_on_gpu() -> Result<()> {
+        let famines = run_cases::<Famine, _>(
+            &device(64)?,
+            (0u32..8).map(|i| i << 29),
+            |famines, row, draw| famines.set_affected(row, draw),
+            second_day,
+        )?;
+        assert!((0..8).all(|row| famines.people(row) == 1));
+        assert!((0..8).all(|row| famines.severity(row) >= 960));
+        assert_eq!(
+            (0..8).filter(|&row| famines.severity(row) > 1_500).count(),
+            7
+        );
+        Ok(())
     }
 
     fn chances_of_days_owed(days: u32) -> Vec<f64> {

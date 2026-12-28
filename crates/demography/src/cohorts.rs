@@ -203,6 +203,7 @@ impl Affliction {
         food: u32,
         eaten: u32,
         recovery: u32,
+        seed: u32,
     ) -> Affliction {
         let living = household.living_members().extract(LOW_WORD);
         #[comptime]
@@ -213,7 +214,7 @@ impl Affliction {
                 Affliction::shared(famine_exposure(before, deficit, recovery), living)
             }
             ComptimeOption::Some(_) => {
-                let ordeal = wallets.hunger(household.id().row(), food, eaten, recovery);
+                let ordeal = wallets.hunger(household.id().row(), food, eaten, recovery, seed);
                 Affliction::carried(&ordeal, living)
             }
         }
@@ -226,6 +227,7 @@ impl Affliction {
         heat: u32,
         supplied: u32,
         recovery: u32,
+        seed: u32,
     ) -> Affliction {
         let living = household.living_members().extract(LOW_WORD);
         #[comptime]
@@ -236,7 +238,7 @@ impl Affliction {
                 Affliction::shared(cold_exposure(before, deficit, recovery), living)
             }
             ComptimeOption::Some(_) => {
-                let ordeal = wallets.cold(household.id().row(), heat, supplied, recovery);
+                let ordeal = wallets.cold(household.id().row(), heat, supplied, recovery, seed);
                 Affliction::carried(&ordeal, living)
             }
         }
@@ -282,8 +284,15 @@ pub(super) fn advance(
         let heat = freezing_need(config, living);
         let supplied = household.heating_served().extract(LOW_WORD);
         let recovery = policy.parameters.recovery;
-        let hunger =
-            Affliction::of_hunger(&household.view(), fortune, wallets, food, eaten, recovery);
+        let hunger = Affliction::of_hunger(
+            &household.view(),
+            fortune,
+            wallets,
+            food,
+            eaten,
+            recovery,
+            lot(seed, 60),
+        );
         let cold = Affliction::of_cold(
             &household.view(),
             fortune,
@@ -291,6 +300,7 @@ pub(super) fn advance(
             heat,
             supplied,
             recovery,
+            lot(seed, 61),
         );
         household.set_cohort_famine_exposure(ticks(hunger.mean, 0));
         household.set_cohort_cold_exposure(ticks(cold.mean, 0));
