@@ -1,10 +1,10 @@
 use crate::kinds::{Kind, KindExpand};
 use crate::tables::{
-    Actor, ActorView, Actors, Crew, CrewMirror, CrewRow, CrewView, Crews, Profiles, Seat, crew,
+    Actor, ActorView, Actors, Crew, CrewMirror, CrewRow, CrewView, Crews, INLINE_SEATS, Profiles,
+    Seat, crew,
 };
 use anyhow::Result;
 use bad_econ_compute::{
-    Device,
     gpu::random::mix,
     storage::{
         layout::LOW_WORD,
@@ -544,48 +544,68 @@ pub(crate) fn extent(actors: usize, firms: usize, groups: usize) -> usize {
     }
 }
 
-pub(crate) fn opening(
-    device: &Device,
-    scenario: &Scenario,
-    state: &State,
-    saved: &[u32],
-) -> Option<TableStore> {
+fn restore(table: &mut CrewMirror, state: &State, group: usize, words: &[u32]) {
+    let (seats, rest) = words.split_at(CREW_SEATS * SEAT_WORDS);
+    let (duties, links) = rest.split_at(CREW_DUTIES);
+    let (homes, mills) = links.split_at(HOME_SEATS * HOME_WORDS);
+    seats
+        .chunks_exact(SEAT_WORDS)
+        .enumerate()
+        .filter(|(_, words)| words.iter().any(|&word| word != 0))
+        .for_each(|(seat, words)| Post::saved(words).write(table, group, seat));
+    table.set_railway(group, duties[0]);
+    table.set_crossing(group, duties[1]);
+    open_homes(table, state, group, homes);
+    open_mills(table, state, group, mills);
+}
+
+pub(crate) fn open(core: &mut CoreWorld, scenario: &Scenario, state: &State, saved: &[u32]) {
     let groups = scenario.population_rows();
-    let occupied = saved
-        .chunks_exact(CREW_WORDS)
-        .rposition(|words| words.iter().any(|&word| word != 0))
-        .map_or(0, |last| last + 1);
     let aligned = extent(state.actors.len(), state.actors.firms(), groups);
-    let rows = occupied.max(aligned);
-    let written = || {
-        TableStore::written::<Crew, CrewMirror>(device, rows, |table| match saved.is_empty() {
-            true => (0..groups).for_each(|group| {
-                Post::opening(state, group).write(table, group, 0);
-                open_homes(table, state, group, &[]);
-                open_mills(table, state, group, &[]);
-            }),
-            false => saved
+    match (Staffing::planned(scenario), saved.is_empty()) {
+        (Staffing::Households, _) => (),
+        (Staffing::Crews, true) => {
+            let opening = TableStore::written::<Crew, CrewMirror>(&core.device, aligned, |table| {
+                (0..groups).for_each(|group| {
+                    Post::opening(state, group).write(table, group, 0);
+                    open_homes(table, state, group, &[]);
+                    open_mills(table, state, group, &[]);
+                });
+            });
+            core.keep(opening);
+        }
+        (Staffing::Crews, false) => {
+            let occupied = saved
                 .chunks_exact(CREW_WORDS)
-                .take(rows)
-                .enumerate()
-                .for_each(|(group, words)| {
-                    let (seats, rest) = words.split_at(CREW_SEATS * SEAT_WORDS);
-                    let (duties, links) = rest.split_at(CREW_DUTIES);
-                    let (homes, mills) = links.split_at(HOME_SEATS * HOME_WORDS);
-                    seats
-                        .chunks_exact(SEAT_WORDS)
-                        .enumerate()
-                        .for_each(|(seat, words)| Post::saved(words).write(table, group, seat));
-                    table.set_railway(group, duties[0]);
-                    table.set_crossing(group, duties[1]);
-                    open_homes(table, state, group, homes);
-                    open_mills(table, state, group, mills);
-                }),
-        })
-    };
-    match scenario.crews(state.actors.len()) {
-        0 => None,
-        _ => Some(written()),
+                .rposition(|words| words.iter().any(|&word| word != 0))
+                .map_or(0, |last| last + 1);
+            let rows = occupied.max(aligned);
+            let records = saved.chunks_exact(CREW_WORDS).take(rows);
+            let extra = INLINE_SEATS * SEAT_WORDS..CREW_SEATS * SEAT_WORDS;
+            let overflow = records
+                .clone()
+                .any(|words| words[extra.clone()].iter().any(|&word| word != 0));
+            match overflow {
+                false => {
+                    let opening =
+                        TableStore::written::<Crew, CrewMirror>(&core.device, rows, |table| {
+                            records
+                                .enumerate()
+                                .for_each(|(group, words)| restore(table, state, group, words));
+                        });
+                    core.keep(opening);
+                }
+                true => {
+                    core.keep(TableStore::cleared::<Crew>(&core.device, rows));
+                    core.fill::<Crew>(|table, group| {
+                        let start = group * CREW_WORDS;
+                        if let Some(words) = saved.get(start..start + CREW_WORDS) {
+                            restore(table, state, group, words);
+                        }
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -644,7 +664,7 @@ mod tests {
         configuration::Configured,
         world::{Opening, World},
     };
-    use bad_econ_compute::testing::device;
+    use bad_econ_compute::{Device, testing::device};
     use bad_econ_core::{
         parameters, system,
         system::RowId,
@@ -714,6 +734,56 @@ mod tests {
             })
     }
 
+    #[system(over = Crew)]
+    fn hire_extra(mut crew: CrewRow) {
+        let row = crew.id().row();
+        let seat = comptime!(SEATS - 1);
+        Berth::newcomers(row + 1, row + 2).settle(&mut crew, seat);
+        crew.set_pay(
+            At::<Seat>::new(seat),
+            bad_econ_compute::storage::words::ticks(row, 1),
+        );
+    }
+
+    #[test]
+    fn extra_contracts_grow_replay_and_reset_daily_pay_on_gpu() -> Result<()> {
+        use bad_econ_core::{table::Table, world::Rewound};
+        let rows = 1024;
+        let mut builder = WorldBuilder::default();
+        builder.table::<Crew>().rows::<Crew>(rows);
+        let mut world = builder.build(device(64)?, 42)?;
+        let dense = Crew::schema().logical(&Default::default()).row_words() * rows;
+        assert!(world.table_words(Crew::NAME) < dense / 2);
+        world.save()?;
+        world.play().run(hire_extra);
+        assert!(
+            world
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("SeatsExhausted")
+        );
+        assert_eq!(world.rewind()?, Rewound::Roomier);
+        world.play().run(hire_extra);
+        world.check()?;
+        let active = world.read::<Crew>()?;
+        world.save()?;
+        world.reset();
+        let reset = world.read::<Crew>()?;
+        let archived = world.read_at::<Crew>(Version::Audited)?;
+        let seat = CREW_SEATS - 1;
+        for row in 0..rows {
+            assert_eq!(active.workers(row, seat), row as u32 + 2);
+            assert_eq!(active.pay(row, seat), (1u64 << 32) + row as u64);
+            assert_eq!(archived.pay(row, seat), active.pay(row, seat));
+            assert_eq!(reset.pay(row, seat), 0);
+            assert_eq!(reset.workers(row, seat), active.workers(row, seat));
+            assert_eq!(reset.employer(row, seat), row as u32 + 1);
+            assert_eq!(reset.workers(row, 0), 0);
+        }
+        world.check()
+    }
+
     #[test]
     fn groups_split_and_merge_without_losing_a_worker_on_gpu() -> Result<()> {
         let rows = 400;
@@ -741,6 +811,7 @@ mod tests {
             .into_iter()
             .try_for_each(|movers| -> Result<()> {
                 world.play().tune(Share { movers }).run(move_some);
+                world.check()?;
                 assert_eq!(
                     staff(&world.read::<Crew>()?, rows),
                     before,
@@ -775,6 +846,7 @@ mod tests {
                 assert!(seats[SEAT_WORDS..].iter().all(|word| *word == 0));
                 assert_eq!(mills[0], miller);
             });
+        assert_eq!(crews_of(&device, groups, &crews)?.1, crews);
         let numbered = (1..=crews.len() as u32).collect::<Vec<_>>();
         assert_eq!(crews_of(&device, groups, &numbered)?.1, numbered);
         assert!(crews_of(&device, GroupTarget::EACH, &[])?.1.is_empty());

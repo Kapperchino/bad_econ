@@ -1,8 +1,8 @@
 # GPU population compression study
 
-The study starts with one million people. Each run lasts 60 days on an Apple M5 Pro using Metal. The grouped world and separate-person reference use the same seed and scenario. Each scenario covers seeds 42, 43 and 44. Each seed contributes three non-overlapping 20-day windows.
+The long study starts with one million people. Each run lasts 60 days on an Apple M5 Pro using Metal. The grouped world and separate-person reference use the same seed and scenario. Each scenario covers seeds 42, 43 and 44. Each seed contributes three non-overlapping 20-day windows.
 
-Firms and orders stay separate in the main study. The additional 40,000-order setting measures the combined effect of population and order compression against the same separate-person reference. The row count is the mean number of allocated household rows on day 1, including vacancies. A small target can be exceeded because owners need separate records and the generator reserves room for ordinary households.
+Firms and orders stay separate in the main study. The earlier 40,000-order setting measures the combined effect of population and order compression against the same separate-person reference. The row count is the mean number of allocated household rows on day 1, including vacancies. A small target can be exceeded because owners need separate records and the generator reserves room for ordinary households.
 
 ## What a row target means
 
@@ -12,6 +12,26 @@ Earlier daily matching rejected a merged population above four times the rounded
 
 The [crew storage example](crew_storage.rs) reports the minimum, median, 95th percentile, 99th percentile and maximum number of living members per occupied household. It counts vacant rows separately. These figures describe actual sizes after the requested number of simulated days.
 
+### Live GPU employment storage
+
+Each crew row has four inline slots. The GPU allocates a block of 20 more slots for a row when any of those slots is used. This applies to the eight saved employment fields and to daily hiring and pay fields. A pool that runs out of space grows before the GPU replays the day from the audited state. The limit of 24 distinct contracts per row is independent of the number of people those contracts cover. Checkpoint format 66 still serializes all 24 slots. Loading a checkpoint with overflow records temporarily builds a full logical table.
+
+The following ten-day Metal runs use seed 42, 100,000 household rows and the example’s default firm and order targets. Both storage columns include employment, other links and daily scratch space for a single live table. The live size also includes the sparse index and allocated overflow capacity. The dense size uses the same row allocation with all 24 slots for every row. Neither figure includes a copy of the audited state, checkpoint download buffers or the rest of the simulation.
+
+| Starting population | Occupied rows | Median people | Maximum people | Verified employment records | Live bytes | Dense bytes | Reduction |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000,000 | 96,875 | 5 | 520 | 48,591 | 48,232,964 | 183,658,752 | 73.74% |
+| 1,000,000,000 | 96,879 | 5,324 | 778,463 | 104,335 | 50,234,884 | 183,658,752 | 72.65% |
+
+The second run at each scale reproduced the link counts, row size percentiles and allocation sizes. There were workers in overflow slots in 88 households at one million people and 1,242 households at one billion. No household filled all 24 slots. The larger run ended with 999,922,295 living people. The example separately packed the occupied employment records into compressed sparse rows with offsets. Those records took 1,954,916 and 3,738,724 bytes respectively. This packing benchmark excludes the other relationships and daily scratch space. Neither capacity run has a separate-person reference for accuracy.
+
+```sh
+target/quick/examples/crew_storage --people 1000000 --groups 100000 --days 10
+target/quick/examples/crew_storage --people 1000000000 --groups 100000 --days 10
+```
+
+### Earlier household sizes
+
 The following Metal runs used seed 42 and ten days at `b61e50ee`. Each used the example’s defaults of one firm row per 24 targeted households, at least 1,000 firm rows and a target of 40,000 shopping and employment groups. They verify storage and settlement at different scales. They have no separate-person reference for estimating accuracy.
 
 | Starting population | Row target | Occupied | Vacant | Minimum | Median | 95th | 99th | Maximum | Crew records verified |
@@ -20,7 +40,7 @@ The following Metal runs used seed 42 and ten days at `b61e50ee`. Each used the 
 | 100,000,000 | 10,000 | 9,691 | 309 | 1 | 2,867 | 42,585 | 131,519 | 412,684 | 11,472 |
 | 1,000,000,000 | 100,000 | 96,879 | 3,121 | 1 | 5,326 | 34,303 | 82,745 | 778,463 | 104,452 |
 
-The largest run ended with 999,922,258 living people. No household filled all 24 employment seats. Packing the employment records with offsets required 3,742,468 bytes against 76,800,000 bytes for the fixed employment records. Adding one overflow slot per allocated household raised the packed total to 6,942,468 bytes. Runtime settlement still uses the fixed records.
+The largest run ended with 999,922,258 living people. No household filled all 24 employment seats. Packing the employment records with offsets required 3,742,468 bytes against 76,800,000 bytes for the fixed employment records. Adding one overflow slot per allocated household raised the packed total to 6,942,468 bytes. At that revision runtime settlement used fixed records.
 
 ```sh
 target/quick/examples/crew_storage --people 1000000 --groups 1000 --days 10
@@ -28,7 +48,81 @@ target/quick/examples/crew_storage --people 100000000 --groups 10000 --days 10
 target/quick/examples/crew_storage --people 1000000000 --groups 100000 --days 10
 ```
 
-## Variable household sizes at checkpoint format 66
+## Railway construction and wood supply
+
+Railway construction now spends one crew-day and one set of materials per track length unit. Paid work on a partially built segment survives checkpoint restoration. Crews that maintain or extend the network cannot also drive carts during those minutes. A railway forecasts service on open lines, schedules up to one wagon above expected demand per region and divides scarce fuel among the scheduled regions.
+
+Booking reserves delivery capacity. Each sale consumes service and burns coal according to the total sold so far that day. At close, the operator cancels unsold service in its inventory and production accounts and clears the corresponding regional availability. Only the amount carried counts toward the day’s physical output. The operator retains the original schedule for inspection. The same equations and units apply to the reference and grouped runs.
+
+Timber producers count sales in full. If they cannot cover missed orders with stock on hand, they add a day’s share of the unfilled orders to forecast demand. This uses the same coverage and delivery period as the merchant calculation. Independent coal and wood searches write separate heating targets.
+
+### One million people over 60 days
+
+At **500,000 household rows**, all 18 windows passed the original ten measures. The largest gap was 8.85% in production volume on days 41–60 of baseline seed 43. Peak savings error was 6.10% and peak production mix error was 5.10%. The same row budget had a 15.37% peak volume error when the simulation counted idle trains as output. Both studies use the same scoring equations. Each uses separate-person trajectories from its own simulation version.
+
+The table shows peaks over nine windows per scenario. A window passes only if every included gap is strictly below 10%. The ten primary measures use `--metric worst`. The wider check uses `--metric all-windows` to include the 13 supplementary measures in the same window. Day 60 living population is the mean percentage of the initial population, including births. The reference finished at 99.88% in the baseline and 63.07% in the shortage.
+
+| Scenario | Rows | Savings CDF | Production mix | Production volume | Consumption | Primary passed | Primary peak | All 23 passed | All 23 peak | Day 60 living |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 250,000 | 6.93% | 5.48% | 11.48% | 10.53% | 8/9 | 11.48% | 7/9 | 11.48% | 99.86% |
+| Shortage | 250,000 | 8.15% | 6.01% | 12.46% | 7.15% | 7/9 | 12.46% | 1/9 | 24.54% | 70.61% |
+| Baseline | 333,334 | 7.12% | 8.11% | 12.74% | 5.04% | 6/9 | 12.74% | 6/9 | 12.74% | 99.86% |
+| Shortage | 333,334 | 6.83% | 5.32% | 11.27% | 4.81% | 8/9 | 11.27% | 1/9 | 24.43% | 69.65% |
+| Baseline | 500,000 | 6.10% | 5.10% | 8.85% | 5.26% | 9/9 | 8.85% | 9/9 | 8.88% | 99.86% |
+| Shortage | 500,000 | 4.96% | 3.91% | 8.37% | 3.57% | 9/9 | 8.37% | 1/9 | 17.33% | 68.73% |
+| Baseline | 800,000 | 18.46% | 3.23% | 8.35% | 3.52% | 6/9 | 18.46% | 5/9 | 18.46% | 99.85% |
+| Shortage | 800,000 | 4.18% | 4.04% | 9.96% | 4.30% | 9/9 | 9.96% | 6/9 | 11.71% | 65.93% |
+
+At 250,000 rows, wood led all three primary misses, each in the last 20 days. Baseline seed 42 also missed on consumption at 10.53%. In shortage seed 43 the grouped world produced 38.78 wood units per initial person against 49.08 in the reference. That difference accounted for 11.92 percentage points of the 12.46% volume error.
+
+At 500,000 rows, every supplementary mean passed. The poorest fifth’s bread consumption gap in the shortage averaged 9.70% but reached 17.33% on days 21–40 of seed 43. Six shortage windows missed on this measure. Bread consumption in the second and fourth fifths also exceeded 10% in some windows. The final headcount in shortage seed 43 differed by 10.21% of the reference count.
+
+Increasing the budget to 800,000 rows reduced the worst shortage bread gap to 11.71%, in the second fifth on days 1–20 of seed 42. The baseline savings distribution diverged in all three seeds on days 41–60. In seed 43 the share holding at most 8,191 ticks was 18.46 percentage points above the reference. **No tested budget passed all 23 measures in every window.**
+
+### 100,000 people over 20 days
+
+Each cell gives the largest primary gap followed by the largest gap across all 23 measures for seeds 42, 43 and 44. Both row budgets passed every primary check. Including the supplementary measures, 17 of 24 windows passed.
+
+| Rows | Baseline | Shortage | Transport | Concentrated | Primary passed | All 23 passed |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 25,000 | 4.19% / 4.19% | 6.37% / 25.39% | 9.26% / 14.54% | 8.70% / 8.70% | 12/12 | 8/12 |
+| 33,334 | 4.76% / 4.76% | 8.00% / 41.91% | 7.04% / 8.99% | 9.11% / 9.11% | 12/12 | 9/12 |
+
+The poorest fifth’s bread consumption had the largest supplementary gap at both budgets in the shortage. All six shortage windows missed the wider check. The remaining miss came from net output valued at opening prices in transport seed 44 at 25,000 rows.
+
+The short and long studies cover 2,520 simulated days including the references. Railway production equaled freight used and closing railway inventory was zero every day. After fixing the display of scheduled capacity, the seed 43 baseline and shortage were rerun for the separate-person reference and 500,000 rows. All four daily trajectory files matched byte for byte. Rescoring with the previous scorer reproduced all ten-measure pass counts and peaks.
+
+### Comparison with scheduled railway capacity
+
+An intermediate version of the same model counted the entire schedule as output and charged unused service to input use the following morning. The table below records those GPU runs before the change to daily settlement. All three settings used matching separate-person runs from that version of the simulation.
+
+At 250,000 rows, **14 of 18 windows passed** the strict ten-measure check. Savings and production mix stayed below 10% in all 18 windows. Production volume exceeded the limit in four. The worst gap fell from 14.41% in the earlier study to 12.64%. The number of failing windows stayed the same. Peak savings error rose from 7.38% to 8.15% and peak mix error fell from 7.44% to 6.43%.
+
+The table gives the largest gap for each measure over three seeds and three windows per seed. Living population is the mean day 60 count as a percentage of the initial population. The separate-person reference finished at 99.87% in the baseline and 63.07% in the shortage.
+
+| Scenario | Household rows | Savings CDF | Production mix | Production volume | Consumption | Passed | Worst gap | Day 60 living |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 250,000 | 6.07% | 3.92% | 11.18% | 7.18% | 7/9 | 11.18% | 99.86% |
+| Shortage | 250,000 | 8.15% | 6.43% | 12.64% | 7.15% | 7/9 | 12.64% | 70.61% |
+| Baseline | 333,334 | 6.26% | 10.89% | 19.03% | 5.13% | 5/9 | 19.03% | 99.86% |
+| Shortage | 333,334 | 6.83% | 5.57% | 12.14% | 4.81% | 8/9 | 12.14% | 69.65% |
+| Baseline | 500,000 | 6.10% | 7.71% | 15.37% | 5.26% | 5/9 | 15.37% | 99.86% |
+| Shortage | 500,000 | 4.96% | 4.37% | 9.02% | 3.57% | 9/9 | 9.02% | 68.73% |
+
+All three settings exceeded the 10% limit in at least one window. At 500,000 rows all nine shortage windows passed, but railway service was the largest contributor to four baseline failures. In seed 42 on days 41–60, the grouped world scheduled 88.51 rail units per initial person against 65.30 in the reference. Of those, 57.15 and 40.22 went unused, respectively. In seed 44 over the same days the direction reversed, with 40.68 units scheduled against 50.78. A constant output multiplier would make one discrepancy worse.
+
+The four failures at 250,000 rows are listed below. The two output columns give units of the leading good per initial person. The contribution is that good’s share of the total absolute volume gap in percentage points.
+
+| Scenario | Seed | Days | Volume gap | Leading good | Grouped output | Reference output | Contribution |
+| --- | ---: | --- | ---: | --- | ---: | ---: | ---: |
+| Baseline | 43 | 21–40 | 10.24% | Wood | 50.5610 | 47.1376 | 3.16 pp |
+| Baseline | 44 | 41–60 | 11.18% | Railway | 62.5349 | 50.7796 | 7.08 pp |
+| Shortage | 42 | 41–60 | 12.64% | Wood | 39.9776 | 47.2603 | 8.18 pp |
+| Shortage | 43 | 41–60 | 12.09% | Wood | 38.7848 | 49.0809 | 11.45 pp |
+
+The shortage also exposed differences in who eats and survives. At 250,000 rows the mean supplementary gap for bread eaten by the poorest fifth was 14.23%. The grouped world finished with 7.54 percentage points more of its starting population alive, including births. These differences matter even when a particular window passes the ten primary checks.
+
+## Earlier variable household sizes at checkpoint format 66
 
 These measurements use the simulation at `b61e50ee`. The separate-person runs are from `6eb97c1b`. The intervening changes affect grouped hardship, regrouping and shared searches. The reference uses none of those paths. All six reference trajectories also matched the trajectories from before the family support change byte for byte.
 
@@ -213,13 +307,14 @@ V = \frac{\sum_i |p_i-q_i|}{Q}, \qquad
 M = \frac{1}{2}\sum_i \left|\frac{p_i}{P}-\frac{q_i}{Q}\right|.
 $$
 
-If the reference total is zero, a matching zero total scores zero and any positive total scores one. The mix gap is also one if only the grouped output is zero. A proportional increase in every good leaves the mix unchanged and raises the volume gap. Physical volumes include railway service capacity. The scorer identifies the three largest mean contributions to the volume gap. For every failed window it lists the components that met or exceeded the limit, the largest signed savings CDF difference in percentage points (grouped minus reference) and the leading good by absolute volume difference. The output for that good is given per initial person, grouped first.
+If the reference total is zero, a matching zero total scores zero and any positive total scores one. The mix gap is also one if only the grouped output is zero. A proportional increase in every good leaves the mix unchanged and raises the volume gap. Physical volumes include railway service as recorded at the end of each day. The current simulation records carried freight. Earlier versions recorded scheduled service. The scorer identifies the three largest mean contributions to the volume gap. For every failed window it lists the components that met or exceeded the limit, the largest signed savings CDF difference in percentage points (grouped minus reference) and the leading good by absolute volume difference. The output for that good is given per initial person, grouped first.
 
 Let $d_{stk}$ be gap $k$ for seed $s$ and window $t$. The default check requires $100\max_{s,t,k} d_{stk} < 10$. A window fails once even if several components cross the limit. The decision mean averages the first nine components, giving production volume one vote. The mix gap is checked separately. Every mean takes absolute gaps before averaging, so opposite errors in two runs cannot cancel.
 
 | `--metric` | Quantity tested against the strict limit |
 | --- | --- |
-| `worst` | Every component in every seed and window. This is the default. |
+| `worst` | Every primary component in every seed and window. This is the default. |
+| `all-windows` | All ten primary and 13 supplementary measures in every seed and window. Requires complete observations. |
 | `components` | Every component mean across seeds and windows. |
 | `distributions` | Mean savings CDF and mean production mix gaps. |
 | `distribution-windows` | Savings CDF and production mix in every seed and window. Use `worst` to cover production volume too. |
@@ -233,38 +328,47 @@ Supplementary measures include the unemployment rate, famine deaths per 100 init
 
 ## Reproduce the study
 
-Run from the repository root. The script runs the current long study and exits with a failing status if any setting reaches or exceeds the threshold. The historical study also used the 50,000, 1,000 and 100 row targets. Use a clean output directory to keep earlier trajectories out of the comparison.
+Run from the repository root in a fresh output directory. Each call to `compare_households` runs three separate-person references, reuses them for every requested row budget and scores each setting independently. The function returns a failure status if any setting reaches or exceeds 10% under either check. Use the calls with 100,000 people for the short study and those with one million for the long study.
 
 ```sh
 cargo build --locked --profile quick --bin bad_econ --example compression_error --example crew_storage
 out=target/compression
 mkdir -p "$out"
-for scenario in baseline shortage; do
-  for groups in each 500000 250000 100000 10000; do
+compare_households() (
+  people=$1
+  days=$2
+  scenario=$3
+  shift 3
+  prefix="$out/$people-$days-$scenario"
+  for groups in each "$@"; do
     for seed in 42 43 44; do
-      name="$out/$scenario-$groups-each-$seed"
-      target/quick/bad_econ run --people 1000000 --days 60 --seed "$seed" \
+      name="$prefix-$groups-$seed"
+      target/quick/bad_econ run --people "$people" --days "$days" --seed "$seed" \
         --experiment "$scenario" --groups "$groups" --firm-groups each --order-groups each \
         --trajectory "$name.jsonl" --output "$name.json" || exit 1
     done
   done
-  for seed in 42 43 44; do
-    name="$out/$scenario-100000-40000-$seed"
-    target/quick/bad_econ run --people 1000000 --days 60 --seed "$seed" \
-      --experiment "$scenario" --groups 100000 --firm-groups each --order-groups 40000 \
-      --trajectory "$name.jsonl" --output "$name.json" || exit 1
+  result_code=0
+  for groups in "$@"; do
+    for metric in worst all-windows; do
+      target/quick/examples/compression_error --comparison paired --days "$days" --window 20 \
+        --metric "$metric" --limit 10 --reference "$prefix-each-"*.jsonl \
+        --grouped "$prefix-$groups-"*.jsonl || result_code=1
+    done
   done
-done
+  exit "$result_code"
+)
 result_code=0
+for scenario in baseline shortage transport concentrated; do
+  compare_households 100000 20 "$scenario" 25000 33334 || result_code=1
+done
 for scenario in baseline shortage; do
-  for setting in 500000-each 250000-each 100000-each 10000-each 100000-40000; do
-    target/quick/examples/compression_error --comparison paired --days 60 --window 20 \
-      --metric worst --limit 10 --reference "$out/$scenario-each-each-"*.jsonl \
-      --grouped "$out/$scenario-$setting-"*.jsonl || result_code=1
-  done
+  compare_households 1000000 60 "$scenario" 250000 333334 500000 800000 || result_code=1
 done
 test "$result_code" -eq 0
 ```
+
+For the earlier million-person studies, add the other row targets under the corresponding revision. To repeat the joint order and population comparison, use `--groups 100000 --order-groups 40000` in the grouped runs, save under a distinct prefix and compare with the same separate-person references.
 
 For a shorter check using the same distribution formulas, `cargo parity` checks the final averaging period for each seed and saves the report even if the limit fails. Each seed reports the final number of allocated rows, including vacancies. The command prints the smallest tested household target below the limit for all three measures on every seed. It fails when any requested target reaches or exceeds the limit. The command below runs a smaller population. The trajectory scorer covers the full set of windows and measures.
 
@@ -302,6 +406,6 @@ With the variable household sizes at `b61e50ee`, the benchmark completed one war
 
 At `e619b761` the GPU completed one warmup day and three measured days with **1,000,000,000 people in 2,000,000 household rows**, 100,000 firm rows and an order target of 100,000. Measured times were 6,042, 7,599 and 9,342 ms per simulated day. The peak reported reservation was 29,836,196,224 bytes (29.84 GB). These are elapsed simulation times while other GPU studies were active. They exclude initial generation and warmup.
 
-The billion-person run tests capacity. It has no separate-person reference at that size. The crew example uses the usual firm and order targets for the chosen number of household rows. It verifies each occupied employment record after counting, scanning and packing on the GPU. It excludes transfers and compilation from the packing time. Runtime employment still uses fixed seats.
+The billion-person run tests capacity. It has no separate-person reference at that size. The crew example uses the usual firm and order targets for the chosen number of household rows. It verifies each occupied employment record after counting, scanning and packing on the GPU. It excludes transfers and compilation from the packing time. The earlier measurements below used fixed seats at runtime.
 
 At `e619b761` with 100,000 household rows and one million people, the [employment packing example](crew_storage.rs) verified 48,651 occupied links after ten days. No household filled all 24 seats. The fixed employment records required 76,800,000 bytes. Compressed sparse row storage with offsets required 1,956,836 bytes, or 5,156,836 bytes with one spare link per row. The full dense crew table including other relationships and scratch columns was 183,658,752 bytes. Counting, scanning and packing averaged 5.494 ms per pass over twenty repetitions while other GPU studies were active. The timing excludes insertion and lookup during actual settlement.

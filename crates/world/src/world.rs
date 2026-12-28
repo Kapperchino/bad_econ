@@ -142,7 +142,8 @@ impl World {
         let saved = std::mem::take(&mut state.chapters);
         let chapters = chapters::opening(device, &scenario, &state, &saved);
         let saved = std::mem::take(&mut state.crews);
-        let crews = crews::opening(device, &scenario, &state, &saved);
+        crews::open(&mut core, &scenario, &state, &saved);
+        drop(saved);
         let purses = purses::opening(
             device,
             &scenario,
@@ -166,7 +167,6 @@ impl World {
             .chain(rail.map(|_| Network::terminals(device, config.actors as usize)))
             .chain(chapters)
             .chain(purses)
-            .chain(crews)
             .chain([config
                 .towns
                 .bulletins(device, &std::mem::take(&mut state.news))])

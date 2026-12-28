@@ -162,7 +162,8 @@ pub struct Budget {
 
 #[table]
 pub struct Basket {
-    heating_target: Ticks,
+    coal_target: Ticks,
+    wood_target: Ticks,
     bread_target: Ticks,
     bread_cycle: Ticks,
     wanted: Indexed<Errand, u32>,
@@ -873,7 +874,11 @@ impl Outing {
                         self.terms.value.market,
                         MarketFlag::Consumer(ConsumerMarket::Fuel)
                     )) {
-                        basket.set_heating_target(order.restock.target);
+                        if self.terms.value.traded_good() == good_word(Good::Coal) {
+                            basket.set_coal_target(order.restock.target);
+                        } else {
+                            basket.set_wood_target(order.restock.target);
+                        }
                     }
                     demand.buyers += 1;
                     match comptime!(precision) {

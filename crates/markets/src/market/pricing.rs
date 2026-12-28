@@ -66,6 +66,9 @@ impl ProductOrders {
             unfilled = firm.primary_retail_unfilled();
             let stock = firm.inventory(each_good(good));
             requested = sensed_demand(config, ordered, positive(ordered, unfilled), stock, control);
+        } else if good == good_word(Good::Wood) {
+            let stock = firm.inventory(each_good(good));
+            requested = sensed_demand(config, requested, firm.sales(), stock, control);
         }
         ProductOrders {
             good,

@@ -525,10 +525,11 @@ impl Cells {
         match comptime!(Homes::of(&self.parted, column)) {
             Homes::Alone(home) => self.read::<C>(home, column, key),
             Homes::Shared { part, keys } => {
-                let mut amount = self.read::<Ticks>(comptime!(Home::Table), column, key);
-                if holds_key(keys, key) {
-                    amount = self.read::<Ticks>(comptime!(Home::Part(part)), column, key);
-                }
+                let amount = if holds_key(keys, key) {
+                    C::amount(&self.read::<C>(comptime!(Home::Part(part)), column, key))
+                } else {
+                    C::amount(&self.read::<C>(comptime!(Home::Table), column, key))
+                };
                 C::of_amount(amount)
             }
         }
@@ -567,9 +568,14 @@ impl Cells {
             Homes::Shared { part, keys } => {
                 let amount = C::amount(&value);
                 if holds_key(keys, key) {
-                    self.write::<Ticks>(comptime!(Home::Part(part)), column, key, amount);
+                    self.write::<C>(
+                        comptime!(Home::Part(part)),
+                        column,
+                        key,
+                        C::of_amount(amount),
+                    );
                 } else {
-                    self.write::<Ticks>(comptime!(Home::Table), column, key, amount);
+                    self.write::<C>(comptime!(Home::Table), column, key, C::of_amount(amount));
                 }
             }
         }

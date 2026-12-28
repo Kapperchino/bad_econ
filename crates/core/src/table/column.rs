@@ -8,6 +8,7 @@ use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Measure {
+    Count,
     Amount,
     Reading,
 }
@@ -202,6 +203,14 @@ impl Column for u64 {
 
 #[cube]
 impl ColumnLoad for u32 {
+    fn of_amount(amount: Ticks) -> u32 {
+        amount.extract(LOW_WORD)
+    }
+
+    fn amount(value: &u32) -> Ticks {
+        ticks(*value, 0u32)
+    }
+
     fn load(words: &Words, at: u32) -> u32 {
         words.get(at)
     }
@@ -216,6 +225,7 @@ impl ColumnLoad for u32 {
 }
 
 impl Column for u32 {
+    const MEASURE: Measure = Measure::Count;
     const WORDS: usize = 1;
     type Host = u32;
 

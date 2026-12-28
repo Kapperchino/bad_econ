@@ -3,13 +3,16 @@ mod packing;
 
 use anyhow::{Context, Result};
 use bad_econ_compute::Device;
-use bad_econ_core::table::{Extents, Table};
+use bad_econ_core::{
+    schedule::Driver,
+    table::{Extents, Table, TableName},
+};
 use bad_econ_domain::{
     CREW_SEATS, CREW_WORDS, Detail, Economy, Experiment, Field, GroupTarget, SEAT_WORDS, Scenario,
     State,
 };
 use bad_econ_simulation::Simulation;
-use bad_econ_world::tables::Crew;
+use bad_econ_world::tables::{Crew, INLINE_SEATS};
 use clap::Parser;
 use std::num::NonZeroU32;
 
@@ -75,7 +78,7 @@ impl HouseholdSizes {
 
 struct Occupancy {
     rows: usize,
-    allocated: usize,
+    overflow_rows: usize,
     links: usize,
     full: usize,
 }
@@ -87,51 +90,50 @@ impl Occupancy {
         (seats.len() == actors.len())
             .then_some(())
             .context("choose fewer groups than people to enable employment crews")?;
-        let counts = seats
+        let households = seats
             .enumerate()
             .filter(|(row, _)| actors.kind(*row).is_household())
-            .map(|(_, row)| {
-                row[..CREW_SEATS * SEAT_WORDS]
-                    .chunks_exact(SEAT_WORDS)
-                    .filter(|seat| seat[1] > 0)
-                    .count()
-            });
-        let rows = actors.len() - actors.firms();
-        let allocated = match rows == actors.first_firm() {
-            true => rows,
-            false => actors.len(),
-        };
+            .map(|(_, row)| &row[..CREW_SEATS * SEAT_WORDS]);
         let mut occupied = Self {
-            rows,
-            allocated,
+            rows: actors.len() - actors.firms(),
+            overflow_rows: 0,
             links: 0,
             full: 0,
         };
-        for count in counts {
+        for row in households {
+            let seats = row.chunks_exact(SEAT_WORDS).filter(|seat| seat[1] > 0);
+            let count = seats.count();
+            let mut overflow = row[INLINE_SEATS * SEAT_WORDS..].chunks_exact(SEAT_WORDS);
+            occupied.overflow_rows += usize::from(overflow.any(|seat| seat[1] > 0));
             occupied.links += count;
             occupied.full += usize::from(count == CREW_SEATS);
         }
         Ok(occupied)
     }
 
-    fn report(&self, overflow: usize) {
+    fn report(&self, overflow: usize, world: &bad_econ_core::world::World) {
         let bytes = size_of::<u32>();
         let fixed = self.rows * CREW_SEATS * SEAT_WORDS;
         let table = Crew::schema();
-        let stride = table.capacity(self.allocated);
-        let words = table.layout(&Extents::default()).row_words();
+        let stride = world.table(Crew::NAME).stride;
+        let live_words = world.table_words(Crew::NAME);
+        let words = table.logical(&Extents::default()).row_words();
         let offsets = self.rows + 1;
         let sparse = offsets + self.links * SEAT_WORDS;
         let reserved = self.rows * overflow * SEAT_WORDS;
         println!(
-            "{} household rows, {} occupied seats, {} full rows",
-            self.rows, self.links, self.full
+            "{} household rows, {} occupied seats, {} rows with workers in overflow, {} full rows",
+            self.rows, self.links, self.overflow_rows, self.full
         );
         println!("Fixed employment records       {} bytes", fixed * bytes);
         println!("CSR records with offsets       {} bytes", sparse * bytes);
         println!(
             "CSR with overflow of {overflow} per row  {} bytes",
             (sparse + reserved) * bytes
+        );
+        println!(
+            "Live crew table with {INLINE_SEATS} inline seats, overflow, daily scratch and other links  {} bytes",
+            live_words * bytes
         );
         println!(
             "Full dense crew table including daily scratch and other links  {} bytes",
@@ -154,7 +156,7 @@ fn main() -> Result<()> {
     let state = simulation.download()?;
     let occupancy = Occupancy::of(&state)?;
     HouseholdSizes::of(&state).report();
-    occupancy.report(study.overflow_per_row);
+    occupancy.report(study.overflow_per_row, simulation.world());
     packing::benchmark(
         simulation.device(),
         &state,

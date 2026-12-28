@@ -106,6 +106,18 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    fn rail_firms(
+        config: &mut ScenarioConfig,
+    ) -> Result<impl Iterator<Item = &mut bad_econ_domain::FirmSeed>> {
+        Ok(config
+            .population
+            .as_mut()
+            .context("railway population")?
+            .firms
+            .iter_mut()
+            .filter(|firm| firm.good == Good::Railway))
+    }
+
     #[test]
     fn rail_upgrades_spend_coal_before_scheduling_service_on_gpu() -> Result<()> {
         let mut config = railway_config()?;
@@ -113,16 +125,8 @@ pub(crate) mod tests {
         config.expansion.industrial_per_mille = PerMille::WHOLE;
         let coal = u64::from(config.railway.construction.coal);
         let capacity = u64::from(config.railway.units_per_level);
-        let fleet = &mut config
-            .population
-            .as_mut()
-            .context("railway population")?
-            .firms;
-        for (index, firm) in fleet
-            .iter_mut()
-            .filter(|firm| firm.good == Good::Railway)
-            .enumerate()
-        {
+        for (index, firm) in rail_firms(&mut config)?.enumerate() {
+            firm.capacity = 2;
             firm.inventories[Good::Coal] = coal + index as u64;
             firm.inventories[Good::Steel] = 100;
             firm.inventories[Good::Locomotives] = 10;
@@ -132,7 +136,7 @@ pub(crate) mod tests {
         open_every_line(&scenario, &mut state);
         let firms = operators(&scenario, &state);
         for &row in &firms {
-            state.set(Field::Plan, row, 1);
+            state.set(Field::Plan, row, 2);
             state.set(Field::Slots, row, 0);
         }
         let geography = scenario.rail_geography();
@@ -148,6 +152,172 @@ pub(crate) mod tests {
             assert_eq!(after.get(Field::RailCapacity, row), 2 * capacity);
             assert_eq!(after.get(Field::Railway, row), [0, 111][index]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn construction_keeps_paid_track_across_a_checkpoint_on_gpu() -> Result<()> {
+        let mut config = railway_config()?;
+        config.railway.length_unit = 200;
+        let materials = config.railway.construction;
+        for firm in rail_firms(&mut config)? {
+            firm.inventories[Good::Coal] = 500;
+            firm.inventories[Good::Steel] = 500;
+            firm.inventories[Good::Locomotives] = 100;
+        }
+        let scenario = Scenario::new(config)?;
+        let mut state = scenario.initial()?;
+        let firms = operators(&scenario, &state);
+        for &row in &firms {
+            state.set(Field::Plan, row, 1);
+            state.set(Field::Slots, row, 0);
+        }
+        for day in 1..=3u64 {
+            let mut simulation = opened(&scenario, &state, 64)?;
+            run(&simulation.world, RailStage::Infrastructure);
+            simulation.world.check()?;
+            state = simulation.download()?;
+            scenario.rail_geography().audit(&scenario, &state)?;
+            for (company, &row) in firms.iter().enumerate() {
+                let length = 2 + company as u64;
+                let units = day.min(length);
+                let complete = u64::from(units == length);
+                let minutes = state.get(Field::LaborMinutes, row);
+                assert_eq!(state.get(Field::BatchWork, row), (units % length) * minutes);
+                assert_eq!(state.get(Field::RailBuilt, row), complete);
+                assert_eq!(state.get(Field::RailOperating, row), complete);
+                assert_eq!(state.get(Field::CrewMinutes, row), 0);
+                assert_eq!(
+                    state.get(Field::Coal, row),
+                    500 - units * u64::from(materials.coal)
+                );
+                assert_eq!(
+                    state.get(Field::Steel, row),
+                    500 - units * u64::from(materials.steel)
+                );
+                assert_eq!(
+                    state.get(Field::Locomotives, row),
+                    100 - units * u64::from(materials.locomotives)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn regions_share_builders_and_scarce_fuel_on_gpu() -> Result<()> {
+        let mut config = railway_config()?;
+        config.railway.length_unit = 200;
+        config.expansion.small_business_per_mille = PerMille::WHOLE;
+        config.expansion.industrial_per_mille = PerMille::WHOLE;
+        let capacity = u64::from(config.railway.units_per_level);
+        let cost = u64::from(config.railway.construction.coal);
+        for firm in rail_firms(&mut config)? {
+            firm.capacity = 2;
+            firm.inventories[Good::Coal] = cost + 1;
+            firm.inventories[Good::Steel] = 500;
+            firm.inventories[Good::Locomotives] = 100;
+        }
+        let scenario = Scenario::new(config)?;
+        let mut state = scenario.initial()?;
+        open_every_line(&scenario, &mut state);
+        let firms = operators(&scenario, &state);
+        for (company, &row) in firms.iter().enumerate() {
+            state.set(Field::Plan, row, 1 + company as u64);
+            state.set(Field::Slots, row, 0);
+        }
+        let geography = scenario.rail_geography();
+        for region in 0..geography.regions.len() {
+            let at = geography.coordinate(&scenario, &state, RailCapacityField::Demand, region);
+            state.values.set(at, 4 * capacity);
+        }
+        let mut simulation = opened(&scenario, &state, 64)?;
+        run(&simulation.world, RailStage::Infrastructure);
+        let after = simulation.download()?;
+        geography.audit(&scenario, &after)?;
+        for (company, &row) in firms.iter().enumerate() {
+            let regions = geography
+                .regions
+                .iter()
+                .enumerate()
+                .filter(|(_, record)| record.company == company);
+            let count = regions.clone().count() as u64;
+            assert!(count > 1);
+            assert_eq!(
+                after.get(Field::RailCapacity, row),
+                (count + company as u64) * capacity
+            );
+            assert_eq!(after.get(Field::CrewMinutes, row), 0);
+            assert_eq!(after.get(Field::Coal, row), [cost + 1, 1][company]);
+            let supply = [count * capacity, 111][company];
+            assert_eq!(after.get(Field::Railway, row), supply);
+            for (region, _) in regions {
+                let value = |field| {
+                    after
+                        .values
+                        .at(geography.coordinate(&scenario, &after, field, region))
+                };
+                let levels = value(RailCapacityField::Level);
+                let share = levels * supply / (count + company as u64);
+                assert!(value(RailCapacityField::Available).abs_diff(share) <= 1);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn quiet_lines_schedule_a_wagon_and_pay_only_wear_due_today_on_gpu() -> Result<()> {
+        let mut config = railway_config()?;
+        let wagon = u64::from(bad_econ_domain::Vehicle::Wagon.payload_kilograms());
+        config.railway.units_per_level = 20_000;
+        for firm in rail_firms(&mut config)? {
+            firm.inventories[Good::Coal] = 1000;
+            firm.inventories[Good::Steel] = 0;
+            firm.inventories[Good::Locomotives] = 0;
+        }
+        let scenario = Scenario::new(config)?;
+        let mut state = scenario.initial()?;
+        open_every_line(&scenario, &mut state);
+        let firms = operators(&scenario, &state);
+        for &row in &firms {
+            state.set(Field::Plan, row, 1);
+            state.set(Field::Slots, row, 0);
+        }
+        let geography = scenario.rail_geography();
+        let at = geography.coordinate(&scenario, &state, RailCapacityField::Offered, 1);
+        state.values.set(at, 8_000);
+        let mut simulation = opened(&scenario, &state, 64)?;
+        run(&simulation.world, RailStage::Infrastructure);
+        let after = simulation.download()?;
+        geography.audit(&scenario, &after)?;
+        for (company, &row) in firms.iter().enumerate() {
+            assert_eq!(after.get(Field::RailCapacity, row), 20_000);
+            assert_eq!(
+                after.get(Field::Railway, row),
+                wagon + 2_000 * company as u64
+            );
+        }
+        let mut idle = after;
+        idle.values.set(at, 80_000);
+        simulation.world.write_state(&idle.values);
+        run(&simulation.world, RailStage::Close);
+        let closed = simulation.download()?;
+        geography.audit(&scenario, &closed)?;
+        for (company, &row) in firms.iter().enumerate() {
+            assert_eq!(closed.get(Field::Railway, row), 0);
+            assert_eq!(
+                closed.get(Field::FinishedToday, row),
+                wagon + 2_000 * company as u64
+            );
+            assert_eq!(closed.get(Field::Produced, row), 0);
+            assert_eq!(closed.get(Field::UnscaledProduced, row), 0);
+            assert_eq!(closed.get(Field::Coal, row), 1_000);
+        }
+        run(&simulation.world, RailStage::Infrastructure);
+        simulation.world.check()?;
+        let rescheduled = simulation.download()?;
+        geography.audit(&scenario, &rescheduled)?;
+        assert_eq!(rescheduled.get(Field::Railway, firms[1]), wagon + 1_500);
         Ok(())
     }
 

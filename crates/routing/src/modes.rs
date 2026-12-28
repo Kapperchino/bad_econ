@@ -1,6 +1,6 @@
 use bad_econ_cartage::{carting_crews, fed_crews, feed_demand, most_crews, rail_cost, road_cost};
 use bad_econ_freight::transport::railway::{self, FreightRequest};
-use bad_econ_world::business::{ShiftBudget, Workday, operating};
+use bad_econ_world::business::{ShiftBudget, Workday, expanding_firms, operating};
 use bad_econ_world::tables::{ActorRow, ActorView, Actors};
 use bad_econ_world::transport::{Delivery, Networks, Route, Timetables, travel_days};
 use bad_econ_world::*;
@@ -78,6 +78,7 @@ pub fn offer_crew_jobs(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
     networks: &Networks,
+    actors: &Actors,
     firm: &mut ActorRow,
     control: &mut [u32],
 ) {
@@ -86,7 +87,13 @@ pub fn offer_crew_jobs(
     let firms = profile.firms();
     let crews = min(
         min(carting_crews(&view, firms), fed_crews(&view, firms))
-            + railway::crews(networks, &view, firms),
+            + railway::crews(
+                networks,
+                actors,
+                &view,
+                firms,
+                expanding_firms(config, profiles, &view),
+            ),
         most_crews(firms),
     );
     let limit = profile.capacity();

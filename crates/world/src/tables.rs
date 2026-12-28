@@ -372,15 +372,31 @@ impl Key for Seat {
     const COUNT: KeyCount = KeyCount::Fixed(CREW_SEATS as u32);
 }
 
-#[table]
+pub const INLINE_SEATS: usize = 4;
+
+pub struct ExtraSeats;
+
+impl Subset<Seat> for ExtraSeats {
+    const KEYS: KeySet = KeySet::Except((1 << INLINE_SEATS) - 1);
+}
+
+#[table(part(Contracts))]
 pub struct Crew {
+    #[part(Contracts, keys = ExtraSeats)]
     employer: Indexed<Seat, u32>,
+    #[part(Contracts, keys = ExtraSeats)]
     workers: Indexed<Seat, u32>,
+    #[part(Contracts, keys = ExtraSeats)]
     days: Indexed<Seat, u32>,
+    #[part(Contracts, keys = ExtraSeats)]
     members: Indexed<Seat, u32>,
+    #[part(Contracts, keys = ExtraSeats)]
     standing: Indexed<Seat, u32>,
+    #[part(Contracts, keys = ExtraSeats)]
     grievance: Indexed<Seat, u32>,
+    #[part(Contracts, keys = ExtraSeats)]
     earnings: Indexed<Seat, u32>,
+    #[part(Contracts, keys = ExtraSeats)]
     spent: Indexed<Seat, u32>,
     landlord: Indexed<Lodge, u32>,
     homes: Indexed<Lodge, u32>,
@@ -389,18 +405,25 @@ pub struct Crew {
     #[policy(Reset<Daily>)]
     rent: Indexed<Lodge, Ticks>,
     #[policy(Reset<Daily>)]
+    #[part(Contracts, keys = ExtraSeats)]
     hired: Indexed<Seat, u32>,
     #[policy(Reset<Daily>)]
+    #[part(Contracts, keys = ExtraSeats)]
     fresh: Indexed<Seat, u32>,
     #[policy(Reset<Daily>)]
+    #[part(Contracts, keys = ExtraSeats)]
     newcomers: Indexed<Seat, u32>,
     #[policy(Reset<Daily>)]
+    #[part(Contracts, keys = ExtraSeats)]
     wage: Indexed<Seat, u32>,
     #[policy(Reset<Daily>)]
+    #[part(Contracts, keys = ExtraSeats)]
     pay: Indexed<Seat, Ticks>,
     #[policy(Reset<Daily>)]
+    #[part(Contracts, keys = ExtraSeats)]
     owed: Indexed<Seat, Ticks>,
     #[policy(Reset<Daily>)]
+    #[part(Contracts, keys = ExtraSeats)]
     marked: Indexed<Seat, u32>,
     #[policy(Reset<Daily>)]
     away: u32,

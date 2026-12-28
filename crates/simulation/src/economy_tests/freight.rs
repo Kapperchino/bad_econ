@@ -938,6 +938,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn freight_rounds_fuel_once_across_bookings_on_the_same_day_on_gpu() -> Result<()> {
+        let mut fixture =
+            FreightFixture::new(Seller::Firm(Good::Bread), FreightLoad::Available, 8, 64)?;
+        let first = fixture.buyers + 1;
+        let second = first + 1;
+        let rate = u64::from(fixture.scenario.config().railway.fuel);
+        let paid = u64::from(bad_econ_domain::railway::FUEL_UNITS) / rate;
+        fixture.state.set(Field::Sales, first, 1);
+        fixture.state.set(Field::Sales, second, paid);
+        for firm in [first, second] {
+            fixture.state.set(Field::Coal, firm, 5);
+        }
+        fixture.simulation.world.write_state(&fixture.state.values);
+        fixture.ship()?;
+        fixture.simulation.world.check()?;
+        let after = fixture.settled()?;
+        let load = fixture.accepted.len() as u64 * fixture.wagon;
+        assert!(load > 0 && load < paid);
+        assert_eq!(after.get(Field::Sales, first), 1 + load);
+        assert_eq!(after.get(Field::Sales, second), paid + load);
+        assert_eq!(after.get(Field::Coal, first), 5);
+        assert_eq!(after.get(Field::Coal, second), 4);
+        Ok(())
+    }
+
+    #[test]
     fn rail_returns_the_unused_road_fare_a_household_reserved_on_gpu() -> Result<()> {
         let mut fixture =
             FreightFixture::new(Seller::Firm(Good::Bread), FreightLoad::Available, 8, 64)?;
@@ -1069,6 +1095,8 @@ pub(crate) mod tests {
         for firm in &mut population.firms {
             firm.cash = 1_000_000;
             if firm.good == Good::Railway {
+                firm.price =
+                    bad_econ_domain::railway::Carting::of(config.shifts).nominal_fare(config.wage);
                 for good in [Good::Coal, Good::Steel, Good::Locomotives] {
                     firm.inventories[good] = 100;
                 }
@@ -1095,6 +1123,10 @@ pub(crate) mod tests {
         assert_eq!(buffered.download()?, synchronous.download()?);
         assert_eq!(buffered.snapshot, synchronous.snapshot);
         assert!(buffered.snapshot.used[Good::Railway] > 0);
+        assert_eq!(
+            buffered.snapshot.produced[Good::Railway],
+            buffered.snapshot.used[Good::Railway]
+        );
         enter_bakery(&mut buffered)?;
         enter_bakery(&mut synchronous)?;
         assert_eq!(buffered.download()?, synchronous.download()?);
@@ -1129,7 +1161,7 @@ pub(crate) mod tests {
                 capacity: 1,
                 technique: Technique::new(1, 1, 1)?,
                 wage: 1,
-                price: 20,
+                price: 40,
             });
             config.distributors.push(Distributor {
                 firm: Identity(identity),

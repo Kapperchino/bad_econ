@@ -421,7 +421,7 @@ impl SurveyStore {
                 let measure = table.schema.column(column).map(|column| column.measure);
                 let gauge = match measure {
                     Some(Measure::Reading) => Gauge::Decimal,
-                    Some(Measure::Amount) | None => Gauge::Whole,
+                    Some(Measure::Amount | Measure::Count) | None => Gauge::Whole,
                 };
                 Self::Overall(OverallStore::build(device, table, column, gauge))
             }

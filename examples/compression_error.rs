@@ -19,6 +19,7 @@ enum Metric {
     Windows,
     Components,
     All,
+    AllWindows,
     Worst,
     Distributions,
     DistributionWindows,
@@ -27,25 +28,38 @@ enum Metric {
 }
 
 impl Metric {
+    fn measures(self, score: &Score) -> impl Iterator<Item = Component> {
+        let extra = matches!(self, Self::All | Self::AllWindows);
+        score
+            .measures()
+            .chain(score.supplementary().filter(move |_| extra))
+    }
+
+    fn largest(self, score: &Score) -> Component {
+        self.measures(score)
+            .max_by(|a, b| a.gap.total_cmp(&b.gap))
+            .expect("at least one component")
+    }
+
+    fn maximum(self, score: &Score) -> f64 {
+        100.0 * self.largest(score).gap
+    }
+
     fn percent(self, score: &Score, windows: &[Score], runs: &[Run]) -> Result<f64> {
         let legacy = 100.0 * score.legacy;
         let observed = runs.iter().flat_map(|run| &run.scores);
+        if matches!(self, Self::All | Self::AllWindows) {
+            score.extra.context(
+                "all measures require complete income, bread, migration and firm observations",
+            )?;
+        }
         Ok(match self {
             Self::Decisions => score.percent(),
             Self::Windows => windows.iter().map(Score::percent).fold(0.0, f64::max),
-            Self::Components => score.maximum(),
-            Self::All => {
-                let extra = score.extra.context(
-                    "all measures require complete income, bread, migration and firm observations",
-                )?;
-                100.0
-                    * score
-                        .diagnostics
-                        .into_iter()
-                        .chain(extra)
-                        .fold(score.largest().gap, f64::max)
-            }
-            Self::Worst => observed.map(Score::maximum).fold(0.0, f64::max),
+            Self::Components | Self::All => self.maximum(score),
+            Self::Worst | Self::AllWindows => observed
+                .map(|window| self.maximum(window))
+                .fold(0.0, f64::max),
             Self::Distributions => score.distributions(),
             Self::DistributionWindows => observed.map(Score::distributions).fold(0.0, f64::max),
             Self::Legacy => legacy,
@@ -91,7 +105,7 @@ struct Study {
         long,
         value_enum,
         default_value = "worst",
-        help = "Worst checks each component including production mix for each seed and window. Components checks their means. All also checks the supplementary means"
+        help = "Worst checks all primary measures per seed and window. All-windows includes supplementary measures. Components and all check their respective means"
     )]
     metric: Metric,
     #[arg(long, default_value_t = 10.0)]
@@ -655,29 +669,36 @@ impl Score {
         }
     }
 
-    fn maximum(&self) -> f64 {
-        100.0 * self.largest().gap
+    fn supplementary(&self) -> impl Iterator<Item = Component> + use<> {
+        DIAGNOSTICS
+            .into_iter()
+            .zip(self.diagnostics)
+            .chain(EXTRA.into_iter().zip(self.extra.into_iter().flatten()))
+            .map(|(name, gap)| Component {
+                name,
+                gap,
+                suffix: "",
+            })
     }
 
     fn distributions(&self) -> f64 {
         100.0 * self.components[SAVINGS].max(self.production_mix)
     }
 
-    fn measures(&self) -> impl Iterator<Item = Component> {
+    fn measures(&self) -> impl Iterator<Item = Component> + use<> {
         COMPONENTS
             .iter()
             .zip(self.components)
-            .map(|(&name, gap)| Component { name, gap })
+            .map(|(&name, gap)| Component {
+                name,
+                gap,
+                suffix: "%",
+            })
             .chain([Component {
                 name: "production mix",
                 gap: self.production_mix,
+                suffix: "%",
             }])
-    }
-
-    fn largest(&self) -> Component {
-        self.measures()
-            .max_by(|a, b| a.gap.total_cmp(&b.gap))
-            .expect("at least one component")
     }
 
     fn percent(&self) -> f64 {
@@ -699,6 +720,7 @@ impl Score {
 struct Component {
     name: &'static str,
     gap: f64,
+    suffix: &'static str,
 }
 
 struct Peak<'a> {
@@ -715,21 +737,25 @@ struct Run {
 }
 
 impl Run {
-    fn components(runs: &[Self], total: &Score, limit: f64) {
-        println!(
-            "{:<28} {:>8} {:>9} {:>11}",
-            "Component", "Mean", "Peak", "Failures"
-        );
-        for (index, component) in total.measures().enumerate() {
+    fn table<I: Iterator<Item = Component>>(
+        runs: &[Self],
+        total: &Score,
+        limit: f64,
+        title: &str,
+        read: fn(&Score) -> I,
+    ) {
+        println!("{title:<28} {:>8} {:>9} {:>11}", "Mean", "Peak", "Failures");
+        for (index, component) in read(total).enumerate() {
             let gaps = runs
                 .iter()
                 .flat_map(|run| &run.scores)
-                .filter_map(|score| score.measures().nth(index))
+                .filter_map(|score| read(score).nth(index))
                 .map(|value| 100.0 * value.gap);
             let peak = gaps.clone().fold(0.0, f64::max);
             let failures = gaps.filter(|&gap| gap >= limit).count();
+            let unit = component.suffix;
             println!(
-                "{:<28} {:7.2}% {peak:8.2}% {failures:11}",
+                "{:<28} {:7.2}{unit} {peak:8.2}{unit} {failures:11}",
                 component.name,
                 100.0 * component.gap
             );
@@ -794,12 +820,18 @@ fn main() -> Result<()> {
                     let expected = study.comparison.references(reference, index)?;
                     let observed = run.window(start, length);
                     let score = observed.compare(expected);
-                    if score.maximum() >= study.limit {
-                        let failures = score
-                            .measures()
+                    if study.metric.maximum(&score) >= study.limit {
+                        let failures = study
+                            .metric
+                            .measures(&score)
                             .filter(|component| 100.0 * component.gap >= study.limit)
                             .map(|component| {
-                                format!("{} {:.3}%", component.name, 100.0 * component.gap)
+                                format!(
+                                    "{} {:.3}{}",
+                                    component.name,
+                                    100.0 * component.gap,
+                                    component.suffix
+                                )
                             })
                             .collect::<Vec<_>>()
                             .join(", ");
@@ -834,7 +866,7 @@ fn main() -> Result<()> {
         })
         .collect::<Vec<_>>();
     let total = Score::average(&averages);
-    Run::components(&runs, &total, study.limit);
+    Run::table(&runs, &total, study.limit, "Component", Score::measures);
     let mut goods = Good::ALL;
     let contribution = |good: Good| total.contributions[good.index()];
     goods.sort_by(|&a, &b| contribution(b).total_cmp(&contribution(a)));
@@ -844,19 +876,17 @@ fn main() -> Result<()> {
             100.0 * contribution(good)
         );
     }
-    println!("Supplementary gaps");
-    for (name, gap) in DIAGNOSTICS.iter().zip(total.diagnostics) {
-        println!("{name:<28} {:6.2}", 100.0 * gap);
-    }
-    if let Some(gaps) = total.extra {
-        for (name, gap) in EXTRA.iter().zip(gaps) {
-            println!("{name:<28} {:6.2}", 100.0 * gap);
-        }
-    }
+    Run::table(
+        &runs,
+        &total,
+        study.limit,
+        "Supplementary gaps",
+        Score::supplementary,
+    );
     let misses = runs
         .iter()
         .flat_map(|run| &run.scores)
-        .filter(|score| score.maximum() >= study.limit)
+        .filter(|score| study.metric.maximum(score) >= study.limit)
         .count();
     let comparisons = runs.len() * averages.len();
     println!(
@@ -873,14 +903,15 @@ fn main() -> Result<()> {
                 .map(move |(index, score)| Peak {
                     trajectory: path,
                     start: index * length,
-                    component: score.largest(),
+                    component: study.metric.largest(score),
                 })
         })
         .max_by(|a, b| a.component.gap.total_cmp(&b.component.gap))
         .context("no comparison windows")?;
     let worst = 100.0 * peak.component.gap;
     println!(
-        "Largest single seed-window gap {worst:.2}% in {} for {} on days {} to {}",
+        "Largest single seed-window gap {worst:.2}{} in {} for {} on days {} to {}",
+        peak.component.suffix,
         peak.component.name,
         peak.trajectory.display(),
         peak.start + 1,

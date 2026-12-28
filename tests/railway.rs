@@ -347,6 +347,8 @@ fn private_tracks_require_a_directional_sharing_agreement_on_gpu() -> Result<()>
 
 #[test]
 fn concurrent_shared_freight_preserves_capacity_payments_and_checkpoints_on_gpu() -> Result<()> {
+    use bad_econ_simulation::Trace;
+
     let shops = 261;
     for capacity in [7, 1000] {
         let mut config = restocking_network(shops)?;
@@ -356,7 +358,8 @@ fn concurrent_shared_freight_preserves_capacity_payments_and_checkpoints_on_gpu(
         }
         let scenario = Scenario::new(config)?;
         let mut simulation = simulate(&scenario)?;
-        let state = next_day(&mut simulation)?;
+        run_until(&mut simulation, Phase::Audit, Trace::Discard)?;
+        let state = simulation.download()?;
         let Row(first_shop) = scenario.row_of(Identity(20)).unwrap();
         let rail_units = (first_shop..first_shop + shops as usize)
             .map(|buyer| arriving(&state, &scenario, Good::Bread, 1, buyer))
@@ -375,6 +378,20 @@ fn concurrent_shared_freight_preserves_capacity_payments_and_checkpoints_on_gpu(
                 u64::from(capacity) - carried
             );
         }
+        simulation.phase(Phase::Audit, Trace::Discard)?;
+        let closed = simulation.download()?;
+        assert_audited(&simulation, &closed)?;
+        for company in [5, 6] {
+            assert_eq!(
+                closed.get(Field::FinishedToday, company),
+                u64::from(capacity)
+            );
+            assert_eq!(closed.get(Field::Railway, company), 0);
+            assert_eq!(closed.get(Field::Produced, company), carried);
+            assert_eq!(closed.get(Field::UnscaledProduced, company), carried);
+        }
+        assert_eq!(simulation.snapshot.used[Good::Railway], 2 * carried);
+        assert_eq!(simulation.snapshot.produced[Good::Railway], 2 * carried);
         simulation.checkpoint()?.restore()?;
     }
     Ok(())

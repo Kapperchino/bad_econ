@@ -1,5 +1,8 @@
 use bad_econ_compute::MemoryBudget;
-use bad_econ_core::table::{Extents, Table};
+use bad_econ_core::{
+    table::{Extents, Table},
+    world::Plot,
+};
 use bad_econ_domain::{
     DemographicRecords, GroupTarget, PURSE_WORDS, Scenario, commerce, enterprise, finance, research,
 };
@@ -36,10 +39,11 @@ pub fn affordable_groups(budget: MemoryBudget) -> GroupTarget {
 }
 
 fn group_words<T: Table>(rows: usize) -> usize {
-    let schema = T::schema();
+    let extents = Extents::default();
+    let plot = Plot::of::<T>(&extents, rows);
     match rows {
         0 => 0,
-        _ => schema.capacity(rows) * schema.layout(&Extents::default()).row_words(),
+        _ => plot.words() + plot.part_words(&extents, rows),
     }
 }
 

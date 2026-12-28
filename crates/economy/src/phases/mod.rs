@@ -49,8 +49,19 @@ word_codes! {
 }
 
 #[system(over = Actor)]
-pub fn produce_batches(mut firm: ActorRow, config: EconomyConfig) {
+pub fn produce_batches(mut firm: ActorRow, config: EconomyConfig, profiles: Profiles<Reading>) {
+    let kind = profiles.at(Ref::beside(firm.id())).kind();
     let day = Workday::of(&config, &firm.view());
+    if kind.produces(Good::Railway) {
+        let hired = firm.plan().extract(LOW_WORD) - firm.slots().extract(LOW_WORD);
+        firm.set_batch_work(positive(firm.batch_work(), times32(hired, day.shift)));
+    } else {
+        finish_batches(&mut firm, &day);
+    }
+}
+
+#[cube]
+fn finish_batches(firm: &mut ActorRow, day: &Workday) {
     let batch = max(day.batch(), 1);
     let banked = firm.batch_work();
     let mut batches = divide(banked, batch).extract(LOW_WORD);
@@ -74,7 +85,7 @@ pub fn produce_batches(mut firm: ActorRow, config: EconomyConfig) {
             .extract(LOW_WORD);
         if good > 0 && amount > 0 && batches > 0 {
             let stock = firm.inventory(each_good(good));
-            use_input(&mut firm, good, stock, times32(amount, batches));
+            use_input(firm, good, stock, times32(amount, batches));
         }
     }
     let output = firm.output_ticks().extract(LOW_WORD);
@@ -92,6 +103,7 @@ pub fn plan_production(
     tables: MarketTables,
     portfolios: Portfolios,
     networks: routing::Networks,
+    actors: Actors,
     mut control: Control,
     clock: Clock,
 ) {
@@ -107,7 +119,7 @@ pub fn plan_production(
     }
     if kind.produces(Good::Railway) {
         employment::post_wage(&config, &mut actor, control);
-        routing::offer_crew_jobs(&config, &profiles, &networks, &mut actor, control);
+        routing::offer_crew_jobs(&config, &profiles, &networks, &actors, &mut actor, control);
     }
     if kind.is_trading_firm() {
         if milling::historical(&config, &profiles, &actor.view()) {
@@ -223,7 +235,6 @@ pub fn finish_work(
         let shift = business::shift_minutes(&config, &actor.view());
         actor.set_crew_minutes(ticks(crew * shift, 0));
         actor.set_pipeline(zero());
-        actor.set_batch_work(zero());
     }
     if kind.is_household() {
         employment::finish_day(&config, &profiles, &actors, &roster, &mut actor, control);

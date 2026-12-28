@@ -482,6 +482,8 @@ pub struct RailwayBusiness {
     pub operating_segments: u64,
     pub daily_receipts: u64,
     pub daily_capacity: u64,
+    pub scheduled_units: u64,
+    pub carried_units: u64,
     pub available_units: u64,
 }
 

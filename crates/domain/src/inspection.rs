@@ -142,6 +142,8 @@ impl Inspection {
                     operating_segments: value(Field::RailOperating),
                     daily_receipts: value(Field::RailRevenue),
                     daily_capacity: value(Field::RailCapacity),
+                    scheduled_units: value(Field::FinishedToday),
+                    carried_units: value(Field::Sales),
                     available_units: value(Field::Railway),
                 }
             }),

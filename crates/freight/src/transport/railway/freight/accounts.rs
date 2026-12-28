@@ -116,11 +116,13 @@ pub(super) fn settle_accounts(
     record_use(&mut holder, account.used());
     let stock = holder.inventory(railway());
     holder.set_inventory(railway(), minus(stock, sold));
+    let previous = holder.sales();
     holder.add_sales(sold);
     if !equal(sold, zero()) {
         let coal = good_word(Good::Coal);
         let fuel = holder.inventory(each_good(coal));
-        let burned = minimum(fuel_burned(&terms, sold), fuel);
+        let total = fuel_burned(&terms, holder.sales());
+        let burned = minimum(minus(total, fuel_burned(&terms, previous)), fuel);
         use_input(&mut holder, coal, fuel, burned);
     }
 }

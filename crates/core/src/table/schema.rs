@@ -163,8 +163,10 @@ impl ColumnSchema {
 
     pub fn shared<K: Key, S: Subset<K>>(self, part: &'static str) -> Self {
         let fits = matches!(K::COUNT, KeyCount::Fixed(..=u32::BITS));
+        let numeric = self.measure == Measure::Count
+            || (self.measure == Measure::Amount && self.words as usize == TICK_WORDS);
         assert!(
-            fits && self.measure == Measure::Amount && self.words as usize == TICK_WORDS,
+            fits && numeric,
             "{}::{} holds no amounts whose keys could lie in two places",
             self.id.table,
             self.id.name
