@@ -528,7 +528,9 @@ fn close_household(
     );
     household.set_income_forecast(income);
     if config.heating_per_person > 0 {
-        consumption::HeatingDemand::of(config, &household.view()).serve(config, household, control);
+        consumption::HeatingDemand::of(config, &household.view())
+            .shared_by(fortune.sharing())
+            .serve(config, household, control);
     }
     eat(config, household, fortune);
     if comptime!(config.economy == Economy::Industrial) {

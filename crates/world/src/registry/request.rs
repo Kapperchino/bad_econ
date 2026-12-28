@@ -237,6 +237,10 @@ impl KernelRequest {
         self.bits == 0
     }
 
+    pub fn places(&self) -> u32 {
+        self.bits - comptime!(RequestKind::Expand.bits())
+    }
+
     pub fn produces_good(&self) -> bool {
         self.bits > 0 && self.bits <= comptime!(Good::COUNT as u32)
     }

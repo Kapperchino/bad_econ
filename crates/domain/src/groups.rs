@@ -141,7 +141,7 @@ pub const CASH_WORDS: usize = 13;
 pub const TRIALS: usize = 2;
 pub const TRIAL_WORDS: usize = 5;
 pub const PURSE_WORDS: usize = CASH_WORDS + TRIALS * TRIAL_WORDS;
-pub const CREW_SEATS: usize = 10;
+pub const CREW_SEATS: usize = 24;
 pub const SEAT_WORDS: usize = 8;
 pub const CREW_DUTIES: usize = 2;
 pub const HOME_SEATS: usize = 8;
@@ -202,8 +202,8 @@ attributes! {
         Status: Strict,
         Ability: Strict,
         Region: Strict,
-        District: Strict,
         Contract: Strict,
+        District: Loose,
         Landlord: Loose,
         Wealth: Loose,
         Town: Fine,

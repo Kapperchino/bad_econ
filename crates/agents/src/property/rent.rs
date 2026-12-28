@@ -149,6 +149,8 @@ pub fn settle_firm_rent(
 #[derive(CubeType)]
 struct Lodging {
     people: u32,
+    quote: u64,
+    arrears: u64,
     each: u64,
     lodged: u32,
     billed: u32,
@@ -188,6 +190,8 @@ impl Lodging {
         let staying = select(settled && assigned(config, tenant), housed, lodged);
         Lodging {
             people,
+            quote: u64::cast_from(quote),
+            arrears: native(tenant.rent_arrears()),
             each,
             lodged,
             billed: select(exempt, 0, staying),
@@ -218,14 +222,24 @@ fn shared_quote(roster: &Roster, actors: &Actors, tenant: &ActorView, quote: u32
 }
 
 #[cube]
-fn own_share(roster: &Roster, lodging: &Lodging, budget: Ticks) -> Ticks {
+fn own_share(roster: &Roster, lodging: &Lodging, fortune: &Fortune, budget: Ticks) -> Ticks {
     #[comptime]
     match &roster.crews {
         ComptimeOption::None => budget,
-        ComptimeOption::Some(_) => minimum(
-            budget,
-            narrowed(lodging.each * u64::cast_from(max(lodging.billed, 1))),
-        ),
+        ComptimeOption::Some(_) => {
+            let unable = lodging.billed - min(lodging.lodged, lodging.billed);
+            let paying = u64::cast_from(max(lodging.billed - unable, 1));
+            let scraped = fortune.held_below(lodging.each, unable);
+            let current = lodging.each * paying + scraped;
+            let homeless = u64::cast_from(lodging.people - min(lodging.billed, lodging.people));
+            let theirs = min(homeless * lodging.quote, lodging.arrears);
+            let old_debt = select(
+                lodging.each == lodging.quote,
+                lodging.arrears - theirs,
+                0u64,
+            );
+            minimum(budget, narrowed(current + old_debt))
+        }
     }
 }
 
@@ -261,7 +275,7 @@ pub fn settle_household_rent(
         let lodging = Lodging::afforded(config, &tenant, &fortune, quote, budget);
         let before = household.cash();
         let daily = times32(quote, lodging.billed);
-        let budget = own_share(roster, &lodging, budget);
+        let budget = own_share(roster, &lodging, &fortune, budget);
         pay_rent(household, daily, budget, control);
         let paid = minus(before, household.cash());
         fortune.pay(paid);

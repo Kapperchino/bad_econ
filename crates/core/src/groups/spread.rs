@@ -16,6 +16,7 @@ const HEIGHT_BITS: u32 = 16;
 const GUESSES: u32 = 5;
 
 const EVEN_ODDS: u32 = 1 << (u32::BITS - 1);
+const IDLE_FOR_WANT: u32 = 3;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Shape {
@@ -948,6 +949,20 @@ impl Spread {
         }
         self.replace(&staying);
         leaving
+    }
+
+    pub fn settle_earned(&mut self, members: u32, earners: u32, amount: u64, unit: u64, lot: u32) {
+        let held = self.amount();
+        if held < amount && self.members() == members && earners < members {
+            let unpaid = members - earners;
+            let poorest = unpaid / comptime!(IDLE_FOR_WANT).runtime();
+            let mut idle = self.depart(unpaid - poorest, mix(lot + 3));
+            idle.join(&self.depart_poorest(poorest));
+            self.gain(amount - held);
+            self.join(&idle);
+        } else {
+            self.settle(members, amount, unit, lot);
+        }
     }
 
     pub fn settle(&mut self, members: u32, amount: u64, unit: u64, lot: u32) {

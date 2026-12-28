@@ -66,6 +66,18 @@ struct Pauper {
 
 #[cube]
 impl Pauper {
+    fn shortfall(&self, daily: u32, held: Ticks, fortune: &Fortune) -> Ticks {
+        let missing = positive(times32(daily, self.days), held);
+        #[comptime]
+        match &fortune.spread {
+            ComptimeOption::Some(_) => {
+                let eaten = select(fortune.is_alone(), 0u32, min(self.days, 1));
+                maximum(missing, times32(daily, eaten))
+            }
+            ComptimeOption::None => missing,
+        }
+    }
+
     fn need(
         &self,
         config: &EconomyConfig,
@@ -75,9 +87,10 @@ impl Pauper {
         control: &mut [u32],
     ) -> Ticks {
         let living = household.living_members().extract(LOW_WORD);
-        let bread = positive(
-            times32(food::HouseholdRation::of(household).minimum(), self.days),
+        let bread = self.shortfall(
+            food::HouseholdRation::of(household).minimum(),
             stock_with_transit(household, good_word(Good::Bread)).record(control),
+            fortune,
         );
         let heat = plus(
             times(
@@ -88,10 +101,7 @@ impl Pauper {
             stock_with_transit(household, good_word(Good::Wood)).record(control),
         )
         .record(control);
-        let fuel = positive(
-            times32(heating::freezing_need(config, living), self.days),
-            heat,
-        );
+        let fuel = self.shortfall(heating::freezing_need(config, living), heat, fortune);
         let scale = plus(
             times(bread, household.food_price().extract(LOW_WORD)).record(control),
             times(fuel, fuel_price).record(control),

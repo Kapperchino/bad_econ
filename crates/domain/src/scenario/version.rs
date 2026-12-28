@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-pub const SCENARIO_VERSION: u32 = 14;
+pub const SCENARIO_VERSION: u32 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScenarioFeature {
@@ -17,6 +17,7 @@ pub enum ScenarioFeature {
     FirmsByDistance,
     FirmsByInfluence,
     FirmsByAmbition,
+    OwnersByTrade,
 }
 
 impl ScenarioFeature {
@@ -33,6 +34,7 @@ impl ScenarioFeature {
             Self::FirmsByDistance => 12,
             Self::FirmsByInfluence => 13,
             Self::FirmsByAmbition => 14,
+            Self::OwnersByTrade => 15,
         }
     }
 }

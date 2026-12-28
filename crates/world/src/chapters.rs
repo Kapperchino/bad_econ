@@ -14,6 +14,7 @@ struct Record {
     days: u32,
     wage: u32,
     fear: u32,
+    notoriety: u32,
 }
 
 impl Record {
@@ -25,6 +26,7 @@ impl Record {
             days: word(Field::DisputeDays),
             wage: word(Field::AgreedWage),
             fear: word(Field::Intimidation),
+            notoriety: word(Field::Notoriety),
         }
     }
 
@@ -40,6 +42,7 @@ impl Record {
             days: 0,
             wage: 0,
             fear: state.get(Field::Intimidation, firm) as u32,
+            notoriety: state.get(Field::Notoriety, firm) as u32,
         }
     }
 
@@ -57,11 +60,19 @@ impl Record {
             days: words[2],
             wage: words[3],
             fear: words[4],
+            notoriety: words[5],
         }
     }
 
     fn words(self) -> [u32; CHAPTER_WORDS] {
-        [self.members, self.dispute, self.days, self.wage, self.fear]
+        [
+            self.members,
+            self.dispute,
+            self.days,
+            self.wage,
+            self.fear,
+            self.notoriety,
+        ]
     }
 }
 
@@ -87,6 +98,7 @@ pub(crate) fn opening(
                 table.set_days(row, record.days);
                 table.set_wage(row, record.wage);
                 table.set_fear(row, record.fear);
+                table.set_notoriety(row, record.notoriety);
             });
         })
     })
@@ -101,6 +113,7 @@ pub fn history(core: &CoreWorld, scenario: &Scenario, version: Version) -> Resul
                 chapter::days::ID,
                 chapter::wage::ID,
                 chapter::fear::ID,
+                chapter::notoriety::ID,
             ];
             let mut read = core.read_columns(version, &columns)?;
             let mirror = Mirror::from(read.table::<Chapter>());
@@ -114,6 +127,7 @@ pub fn history(core: &CoreWorld, scenario: &Scenario, version: Version) -> Resul
                         days: table.days(row),
                         wage: table.wage(row),
                         fear: table.fear(row),
+                        notoriety: table.notoriety(row),
                     }
                     .words()
                 })

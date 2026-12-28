@@ -387,6 +387,7 @@ pub struct Chapter {
     days: u32,
     wage: u32,
     fear: u32,
+    notoriety: u32,
     hunted: u32,
 }
 

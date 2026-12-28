@@ -1,8 +1,9 @@
 use super::codes::WordCode;
 use super::{
     Actor, ActorKind, ColumnIndex, DemographicRecords, FIRM_RENT_GRACE_DAYS, Field, Good,
-    HiringTerm, HousingState, LayoutColumn, MillModel, ProductionMethod, Scenario, ScenarioConfig,
-    State, StateColumn, Statute, Technique, company, crews, demography, employment, enterprise,
+    HiringTerm, HousingState, LayoutColumn, MillModel, ProductionMethod, Review, Scenario,
+    ScenarioConfig, State, StateColumn, Statute, Technique, company, crews, demography, employment,
+    enterprise,
     food::FlourMill,
     industry,
     inputs::InputTicks,
@@ -41,6 +42,7 @@ impl<'a> StateAudit<'a> {
             .iter()
             .map(|entry| (entry.firm, entry))
             .collect::<std::collections::HashMap<_, _>>();
+        let reviewed = Review::begun(scenario, state.actors.len(), state.day);
         let identities = state.actors.iter().enumerate().find_map(|(index, actor)| {
             let opening = scenario.opening_actor(index);
             let original = opening.as_ref().is_none_or(|opening| {
@@ -58,6 +60,7 @@ impl<'a> StateAudit<'a> {
                 || opening
                     .as_ref()
                     .is_some_and(|opening| actor.establishments != opening.establishments)
+                || (reviewed && actor.kind.is_firm())
                 || state.get(Field::InstalledCapital, index) > 0
                 || state.get(Field::EnterpriseStatus, index)
                     == enterprise::EnterpriseState::Closed as u64;

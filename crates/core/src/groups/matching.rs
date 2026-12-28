@@ -80,7 +80,7 @@ fn rank(amount: f32) -> u32 {
     u32::reinterpret(max(amount, 0.0f32)) >> comptime!(u32::BITS - 1 - RANK_BITS)
 }
 
-const ENTRANTS_SHARE: u32 = 4;
+const ENTRANTS_SHARE: u32 = 2;
 
 #[parameters]
 pub struct Room {

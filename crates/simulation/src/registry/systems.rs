@@ -142,8 +142,10 @@ pub(super) fn apply_petitions(
         &petitions,
         clock.day(),
     );
-    if requested(&petitions, row.id().row()).is(RequestKind::Expand) {
-        row.set_pending_capacity(zero());
+    let request = requested(&petitions, row.id().row());
+    if request.is(RequestKind::Expand) {
+        let pending = row.pending_capacity();
+        row.set_pending_capacity(positive(pending, ticks(request.places(), 0)));
     }
 }
 

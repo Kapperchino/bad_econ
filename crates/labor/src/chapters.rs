@@ -95,6 +95,7 @@ pub(crate) struct Standing {
     pub days: u32,
     pub wage: u32,
     pub fear: u32,
+    pub notoriety: u32,
 }
 
 #[cube]
@@ -107,6 +108,7 @@ impl Standing {
             days: chapter.days(),
             wage: chapter.wage(),
             fear: chapter.fear(),
+            notoriety: chapter.notoriety(),
         }
     }
 
@@ -117,6 +119,7 @@ impl Standing {
         chapter.set_days(self.days);
         chapter.set_wage(self.wage);
         chapter.set_fear(self.fear);
+        chapter.set_notoriety(self.notoriety);
     }
 
     pub fn is(&self, #[comptime] dispute: Dispute) -> bool {
@@ -334,6 +337,7 @@ pub(crate) struct Muster {
     outsiders: u32,
     contacts: u64,
     fears: u64,
+    rumors: u64,
     asked: u32,
     wages: u64,
     strike_days: u32,
@@ -352,6 +356,7 @@ impl Muster {
             outsiders: 0,
             contacts: 0,
             fears: 0,
+            rumors: 0,
             asked: 0,
             wages: 0,
             strike_days: 0,
@@ -364,6 +369,7 @@ impl Muster {
         let outsiders = site.staff - min(standing.members, site.staff);
         self.outsiders += outsiders;
         self.fears += u64::cast_from(standing.fear) * u64::cast_from(site.firms);
+        self.rumors += u64::cast_from(standing.notoriety) * u64::cast_from(site.firms);
         self.contacts +=
             u64::cast_from(outsiders) * u64::cast_from(density(standing.members, site.staff));
         match standing.dispute {
@@ -396,6 +402,10 @@ impl Muster {
 
     pub fn fear(&self, firms: u32) -> u32 {
         u32::cast_from(quotient(self.fears, u64::cast_from(firms)))
+    }
+
+    pub fn notoriety(&self, firms: u32) -> u32 {
+        u32::cast_from(quotient(self.rumors, u64::cast_from(firms)))
     }
 
     pub fn asked(&self) -> u32 {

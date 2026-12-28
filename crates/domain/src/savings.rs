@@ -102,13 +102,15 @@ impl Savings {
         let mut bands =
             people
                 .into_iter()
-                .fold(BTreeMap::<u64, Layer>::new(), |mut bands, person| {
+                .fold(BTreeMap::<[u64; 2], Layer>::new(), |mut bands, person| {
                     let wealth = Wealth(person.of_each(person.amount));
-                    let band = bands.entry(wealth.doublings()).or_default();
+                    let band = bands
+                        .entry([wealth.doublings(), wealth.fine()])
+                        .or_default();
                     *band = band.joined(person);
                     bands
                 });
-        let broke = bands.remove(&0).unwrap_or_default().members;
+        let broke = bands.remove(&[0, 0]).unwrap_or_default().members;
         Self {
             broke,
             layers: condensed(bands.into_values().collect()),

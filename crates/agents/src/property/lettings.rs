@@ -202,9 +202,11 @@ impl Tenancy {
     ) -> Tenancy {
         let kept = household.housing_available().extract(LOW_WORD);
         let need = rental_units(config, profiles, household);
+        let homeless = need - min(need, kept);
+        let debtors = select(means.shared(), homeless, need);
         let owed = quotient_up(
             native(household.rent_arrears()),
-            u64::cast_from(max(need, 1)),
+            u64::cast_from(max(debtors, 1)),
         );
         let least = u64::cast_from(current_quote(config, actors, household)) + owed;
         let able = means.glance(household, lot).people_with(least);

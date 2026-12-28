@@ -654,6 +654,8 @@ fn a_strike_fund_never_pays_out_more_than_it_holds_on_gpu() -> Result<()> {
             labor::Dispute::Strike as u32,
             1,
             wage,
+            0,
+            0,
         ]);
     }
     assert!(!struck.is_empty());

@@ -33,9 +33,9 @@ These options shape the world, in the viewer and in most of the commands below:
 | `--order-groups N` | How many groups people form when they shop or look for work, or `each` to let everybody go alone. The default is 40,000. |
 | `--scenario PATH` | Load a scenario file instead of generating one, such as one from [`scenarios/`](scenarios/). |
 
-A group holds a number of people with shared totals, and nobody in it is tracked. Its workers sit in up to ten crews, one for each group of firms they work for, it can rent homes from up to eight landlords, and a group of farmers can use up to eight mills. Every other night the groups that would act most alike merge, and on the nights between, groups split off their poorest members or their jobless when that changes more than the cheapest merger would. The richest tenth and the owners of firms end up in much smaller groups than everybody else.
+A group holds a number of people with shared totals, and nobody in it is tracked. Its workers sit in up to 24 crews, one for each group of firms they work for, it can rent homes from up to eight landlords, and a group of farmers can use up to eight mills. Every other night the groups that would act most alike merge, and on the nights between, groups split off their poorest members or their jobless when that changes more than the cheapest merger would. The richest tenth and the owners of firms end up in much smaller groups than everybody else.
 
-Firms share a row with the nearest firms of their trade. Rows go to the trades the rest of the economy depends on: shops, builders, landlords and railways share with the fewest others, then dealers, furniture makers, cloth mills and wheat farms, while flour mills, bakeries and heavy industry share with the most. Every 90 days the rows are reviewed: rows whose firms have all closed, or that lose the least by merging, take half of the row with the biggest companies. Firms on strike, building, or running a laboratory stay where they are. Once every row is used, a new firm joins the nearest open row of its trade; only a trade with no open firm left can still add a row.
+Firms share a row with firms of their trade, and an owner group holds firms of one trade. Rows go to the trades the rest of the economy depends on: shops, builders, landlords and railways share with the fewest others, then dealers, furniture makers, cloth mills and wheat farms, while flour mills, bakeries and heavy industry share with the most. Every 10 days the rows are reviewed: rows whose firms have all closed, or that lose the least by merging, take half of the row with the biggest and richest companies. Only firms with similar savings that are all working or all idle can merge. Firms on strike, building, or running a laboratory stay where they are. Once every row is used, a new firm joins the nearest open row of its trade; only a trade with no open firm left can still add a row.
 
 The three group options do not depend on each other: some parts can be grouped while others are not. `--groups each` alone leaves all three ungrouped.
 
@@ -56,6 +56,7 @@ Run them with `cargo run --release -- COMMAND`, and add `--help` for every optio
 | `parity` | Compare grouped worlds with ungrouped ones and name the systems behind the gaps. |
 | `compress` | Put the people of a saved ungrouped world into groups. |
 | `query` | Break down fields of saved worlds by wealth, job, housing, union or region. |
+| `decisions` | Record what every separate person and firm decides into a DuckDB file. |
 | `analyze` | Solve an input-output analysis. |
 
 When a day fails, `run` replays it and prints which rule raised the fault and at which row. To look closer:
@@ -123,6 +124,30 @@ cargo run --release -- query alone.json grouped.json --fields Cash,RentArrears -
 
 `query` prints how many people fall in each class, the total and the average of each field. A group counts as one: it is placed by its average cash or its main job, so a rich and a poor person in one group both land in the middle.
 
+## Ask who decides alike
+
+```sh
+cargo run --release -- decisions
+duckdb target/decisions.duckdb
+```
+
+`decisions` runs worlds where everybody is separate and records every decision, with its day, its size and the employer, shop or landlord it concerns. It needs [DuckDB](https://duckdb.org). These tables are in the file:
+
+| Table | What it holds |
+| --- | --- |
+| `decisions` | One row for each time a person worked, bought, went hungry, moved, changed jobs, joined a union and so on. |
+| `person_days` | Every person on every fifth day: savings, income, home, job and employer. |
+| `firm_moves` | Every firm on every day, with the evening before beside it. |
+| `firm_decisions` | One row for each time a firm worked, hired, laid off, changed a price or closed. |
+
+Two queries tell which attributes are worth grouping by. They print how much of each decision people or firms with the same attribute share on the same day, from 0 (no more than anybody else) to 100 (all or none of them). Any expression works:
+
+```sql
+FROM shared_by(employer);
+FROM shared_by((money_band, work, housed));
+FROM firms_shared_by((trade, last_staff > 0));
+```
+
 ## Crates
 
 A crate depends only on crates listed above it.
@@ -153,6 +178,8 @@ A crate depends only on crates listed above it.
 | `viewer` | The desktop viewer. |
 
 ## Test
+
+`cargo build --profile quick` rebuilds in about 11 seconds after an edit instead of about 30, with the same results. Turn off `rustc-wrapper` for it if you use a compiler cache.
 
 Tests run on the GPU.
 

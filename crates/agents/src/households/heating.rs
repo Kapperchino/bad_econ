@@ -10,6 +10,7 @@ use bad_econ_world::{
 pub struct HeatingDemand {
     comfort: u32,
     freezing: u32,
+    people: u32,
 }
 
 #[cube]
@@ -23,6 +24,15 @@ impl HeatingDemand {
         HeatingDemand {
             comfort: household.heating_need().extract(LOW_WORD),
             freezing: freezing_need(config, household.living_members().extract(LOW_WORD)),
+            people: 1u32,
+        }
+    }
+
+    pub fn shared_by(&self, people: u32) -> Self {
+        HeatingDemand {
+            comfort: self.comfort,
+            freezing: self.freezing,
+            people,
         }
     }
 
@@ -93,7 +103,7 @@ impl HeatingDemand {
         }
         let mut served = 0u32;
         if need > 0 {
-            let coal = minimum(coal_stock, ticks(need / 2, 0));
+            let coal = minimum(coal_stock, ticks(need / self.people / 2 * self.people, 0));
             let remaining = need - coal.extract(LOW_WORD) * 2;
             let wood = minimum(wood_stock, ticks(remaining, 0));
             let unmet = remaining - wood.extract(LOW_WORD);

@@ -12,6 +12,7 @@ use super::{
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
 };
 
 const NEIGHBOURS: usize = 32;
@@ -202,6 +203,36 @@ enum Tie {
     Bound,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Pace {
+    Idle,
+    Working,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Fortune(u64);
+
+impl Fortune {
+    const ALIKE: u64 = 3;
+    const MODEST: u64 = 16;
+
+    fn of(cash: u64, firms: u64) -> Self {
+        Self(cash / firms.max(1))
+    }
+
+    fn doublings(self) -> u64 {
+        u64::from(u64::BITS - self.0.leading_zeros())
+    }
+
+    fn apart(self, other: Self) -> u64 {
+        self.doublings().abs_diff(other.doublings())
+    }
+
+    fn weight(self) -> u64 {
+        self.doublings().saturating_sub(Self::MODEST) + 1
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Standing {
     Vacant,
@@ -215,6 +246,8 @@ struct Site {
     firms: u64,
     capacity: u64,
     staff: u64,
+    fortune: Fortune,
+    pace: Pace,
     status: u64,
     position: Position,
     company: Option<Identity>,
@@ -227,24 +260,29 @@ impl Site {
     }
 
     fn gain(&self) -> u64 {
-        Cluster::COMPANY * self.each()
+        Cluster::COMPANY * self.each() * self.fortune.weight()
     }
 
     fn loss_beside(&self, other: &Self) -> u64 {
         let capacity = u128::from((self.capacity + other.capacity).max(1));
         let distance = u128::from(self.position.distance(other.position));
-        let moved = u128::from(self.capacity) * u128::from(other.capacity) * distance / capacity;
+        let mixed = u128::from(self.capacity) * u128::from(other.capacity);
+        let moved = mixed * distance / capacity;
+        let unlike = mixed * u128::from(self.fortune.apart(other.fortune)) / capacity;
         let staffed = |one: &Self, other: &Self| u128::from(one.staff) * u128::from(other.capacity);
         let uneven = staffed(self, other).abs_diff(staffed(other, self)) / capacity;
         let together = (self.capacity + other.capacity) / (self.firms + other.firms).max(1);
         let shared = u128::from((self.each() + other.each()).saturating_sub(together));
-        (moved + u128::from(Cluster::COMPANY) * (uneven + shared)) as u64
+        let weight = self.fortune.max(other.fortune).weight();
+        (moved + u128::from(Cluster::COMPANY * weight) * (uneven + shared + unlike)) as u64
     }
 
     fn joins(&self, host: &Self, most: Crowd) -> bool {
         self.tie == Tie::Loose
             && self.company == host.company
             && self.status == host.status
+            && self.pace == host.pace
+            && self.fortune.apart(host.fortune) <= Fortune::ALIKE
             && self.firms + host.firms <= most.firms
             && self.capacity + host.capacity <= most.workers
     }
@@ -285,8 +323,9 @@ struct Market {
 impl Market {
     fn rooms(&self, most: Crowd) -> Vec<Room> {
         let along = [
-            |site: &Site| (site.position.x, site.position.y),
-            |site: &Site| (site.position.y, site.position.x),
+            |site: &Site| (site.pace, site.position.x.into(), site.position.y.into()),
+            |site: &Site| (site.pace, site.position.y.into(), site.position.x.into()),
+            |site: &Site| (site.pace, site.fortune.0, site.capacity),
         ];
         let nearest = along
             .into_iter()
@@ -477,6 +516,43 @@ impl Shares {
     }
 }
 
+fn row_words(first: usize, chapters: usize, row: usize) -> Range<usize> {
+    let words = chapters * CHAPTER_WORDS;
+    let start = (row - first) * words;
+    start..start + words
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Workplace([u32; CHAPTER_WORDS]);
+
+impl Workplace {
+    const MEMBERS: usize = 0;
+
+    fn listed(state: &State, words: Range<usize>) -> Vec<Self> {
+        let chapters = words.len() / CHAPTER_WORDS;
+        let held = state.chapters.get(words).into_iter();
+        held.flat_map(|words| words.chunks_exact(CHAPTER_WORDS))
+            .map(|words| Self(std::array::from_fn(|word| words[word])))
+            .chain(std::iter::repeat(Self::default()))
+            .take(chapters)
+            .collect()
+    }
+
+    fn beside(self, other: Self) -> Self {
+        Self(std::array::from_fn(|word| match word {
+            Self::MEMBERS => self.0[word] + other.0[word],
+            _ => self.0[word].max(other.0[word]),
+        }))
+    }
+
+    fn part(self, share: Share) -> Self {
+        Self(std::array::from_fn(|word| match word {
+            Self::MEMBERS => share.of(self.0[word].into()) as u32,
+            _ => self.0[word],
+        }))
+    }
+}
+
 struct Routes {
     merged: BTreeMap<u32, u32>,
     divided: BTreeMap<u32, Branch>,
@@ -554,17 +630,21 @@ pub enum Review {
 }
 
 impl Review {
-    const DAYS: u64 = 90;
+    const DAYS: u64 = 10;
 
     pub fn on(scenario: &Scenario, actors: usize, day: u64) -> Self {
-        let config = scenario.config();
-        let grouped = config.firm_target() < config.firms
-            && config.finance.is_none()
-            && scenario.crews(actors) > 0;
-        match grouped && day > 0 && day.is_multiple_of(Self::DAYS) {
+        match Self::begun(scenario, actors, day) && day.is_multiple_of(Self::DAYS) {
             true => Self::Due,
             false => Self::Resting,
         }
+    }
+
+    pub(super) fn begun(scenario: &Scenario, actors: usize, day: u64) -> bool {
+        let config = scenario.config();
+        config.firm_target() < config.firms
+            && config.finance.is_none()
+            && scenario.crews(actors) > 0
+            && day >= Self::DAYS
     }
 }
 
@@ -604,6 +684,14 @@ impl<'s> Mergers<'s> {
                     firms: actor.establishments.open.into(),
                     capacity: actor.capacity.into(),
                     staff: state.get(Field::Workforce, row).min(actor.capacity.into()),
+                    fortune: Fortune::of(
+                        state.get(Field::Cash, row),
+                        actor.establishments.open.into(),
+                    ),
+                    pace: match state.get(Field::Workforce, row) {
+                        0 => Pace::Idle,
+                        _ => Pace::Working,
+                    },
                     status: state.get(Field::EnterpriseStatus, row),
                     position: actor.position,
                     company: founders.get(&actor.identity).copied(),
@@ -789,69 +877,52 @@ impl Swap {
     fn move_chapters(&self, state: &mut State, scenario: &Scenario, share: Share) {
         let first = scenario.population_rows();
         let chapters = scenario.config().chapters() as usize;
-        let firms = |row: usize| state.actors.at(row).establishments.open as usize;
-        let sites = |firms: usize| firms.min(chapters).max(1);
-        let members = |state: &State, row: usize| {
-            (0..chapters)
-                .map(|place| {
-                    let word = ((row - first) * chapters + place) * CHAPTER_WORDS;
-                    state.chapters.get(word).copied().unwrap_or_default()
-                })
-                .collect::<Vec<_>>()
+        let sites = |state: &State, row: usize| {
+            let firms = state.actors.at(row).establishments.open as usize;
+            firms.min(chapters).max(1)
         };
         let joined = self.host.map(|host| {
-            let together = sites(firms(host) + firms(self.guest));
-            let held = members(state, host);
-            let arriving = members(state, self.guest);
-            let all = held[..sites(firms(host))]
-                .iter()
-                .chain(&arriving[..sites(firms(self.guest))]);
-            let mut joined = vec![0; chapters];
-            all.enumerate()
-                .for_each(|(place, members)| joined[place % together] += members);
+            let held = Workplace::listed(state, row_words(first, chapters, host));
+            let arriving = Workplace::listed(state, row_words(first, chapters, self.guest));
+            let [staying, moving] = [host, self.guest].map(|row| sites(state, row));
+            let firms = [host, self.guest].map(|row| state.actors.at(row).establishments.open);
+            let together = (firms[0] + firms[1]).min(chapters as u32).max(1) as usize;
+            let all = held[..staying].iter().chain(&arriving[..moving]);
+            let joined = all.enumerate().fold(
+                vec![Workplace::default(); chapters],
+                |mut joined, (place, &workplace)| {
+                    let seat = &mut joined[place % together];
+                    *seat = seat.beside(workplace);
+                    joined
+                },
+            );
             (host, joined)
         });
-        let whole = members(state, self.crowded);
+        let whole = Workplace::listed(state, row_words(first, chapters, self.crowded));
         let staying = (share.whole - share.moved) as usize;
-        let parted = match share.whole as usize <= chapters {
+        let [stay, leave] = match share.whole as usize <= chapters {
             true => {
-                let mut stay = whole.clone();
-                let mut leave = stay.split_off(staying);
-                stay.resize(chapters, 0);
-                leave.resize(chapters, 0);
-                [stay, leave]
+                let [stay, leave] = [&whole[..staying], &whole[staying..]];
+                [stay, leave].map(|part| {
+                    let vacant = std::iter::repeat(Workplace::default());
+                    let part = part.iter().copied().chain(vacant);
+                    part.take(chapters).collect::<Vec<_>>()
+                })
             }
-            false => {
-                let leave = whole
-                    .iter()
-                    .map(|&members| share.of(members.into()) as u32)
-                    .collect::<Vec<_>>();
-                let stay = whole
-                    .iter()
-                    .zip(&leave)
-                    .map(|(members, leaving)| members - leaving)
-                    .collect();
-                [stay, leave]
-            }
+            false => [share.rest(), share]
+                .map(|share| whole.iter().map(|place| place.part(share)).collect()),
         };
-        let [stay, leave] = parted;
         joined
             .into_iter()
             .chain([(self.crowded, stay), (self.guest, leave)])
-            .for_each(|(row, members)| {
-                let fear = state.get(Field::Intimidation, row) as u32;
-                let start = (row - first) * chapters * CHAPTER_WORDS;
+            .for_each(|(row, workplaces)| {
                 state
                     .chapters
-                    .get_mut(start..start + chapters * CHAPTER_WORDS)
+                    .get_mut(row_words(first, chapters, row))
                     .into_iter()
-                    .flat_map(|chapters| chapters.chunks_exact_mut(CHAPTER_WORDS))
-                    .zip(members)
-                    .for_each(|(chapter, members)| {
-                        chapter.fill(0);
-                        chapter[0] = members;
-                        chapter[CHAPTER_WORDS - 1] = fear;
-                    });
+                    .flat_map(|words| words.chunks_exact_mut(CHAPTER_WORDS))
+                    .zip(workplaces)
+                    .for_each(|(words, Workplace(kept))| words.copy_from_slice(&kept));
             });
         let firm = |row: usize| (row - first) * PORTFOLIO_WORDS;
         if state.commercial_history.len() >= firm(self.guest) + PORTFOLIO_WORDS {
@@ -954,10 +1025,10 @@ mod tests {
     use crate::{Checkpoint, Detail, Economy, Establishments, Experiment, GroupTarget, StateAudit};
     use anyhow::{Context, Result};
 
-    fn world() -> Result<(Scenario, State)> {
+    fn world(rows: u32) -> Result<(Scenario, State)> {
         let detail = Detail {
             people: GroupTarget::at_least_one(400),
-            firms: GroupTarget::at_least_one(120),
+            firms: GroupTarget::at_least_one(rows),
             ..Detail::from(GroupTarget::at_least_one(400))
         };
         let scenario = Scenario::for_people(
@@ -1035,6 +1106,7 @@ mod tests {
         let columns = Column::all(scenario);
         let held = columns
             .iter()
+            .filter(|column| column.index != Field::InvestmentFirm as usize)
             .filter(|column| matches!(column.keeping, Keeping::Added | Keeping::Awaited))
             .map(|column| {
                 let start = column.index * rows;
@@ -1064,12 +1136,41 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_row_takes_half_of_the_row_with_the_biggest_companies() -> Result<()> {
-        let (scenario, mut state) = world()?;
-        let bakeries = bakeries(&state);
-        let &[empty, big, ..] = bakeries.as_slice() else {
-            anyhow::bail!("too few bakeries");
+    fn firms_share_a_row_only_with_firms_as_rich_and_as_busy() {
+        let most = Crowd {
+            firms: 100,
+            workers: 10_000,
         };
+        let site = |cash: u64, pace: Pace| Site {
+            row: 0,
+            firms: 10,
+            capacity: 100,
+            staff: 50,
+            fortune: Fortune::of(cash, 10),
+            pace,
+            status: EnterpriseState::Operating as u64,
+            position: Position { x: 0, y: 0 },
+            company: None,
+            tie: Tie::Loose,
+        };
+        let modest = site(1_000_000, Pace::Working);
+        assert!(modest.joins(&site(4_000_000, Pace::Working), most));
+        assert!(!modest.joins(&site(100_000_000, Pace::Working), most));
+        assert!(!modest.joins(&site(1_000_000, Pace::Idle), most));
+        assert!(site(100_000_000, Pace::Working).gain() > modest.gain());
+        assert!(modest.loss_beside(&site(4_000_000, Pace::Working)) > modest.loss_beside(&modest));
+    }
+
+    #[test]
+    fn a_closed_row_takes_half_of_the_row_with_the_biggest_companies() -> Result<()> {
+        let (scenario, mut state) = world(400)?;
+        let bakeries = bakeries(&state);
+        let trade = |row: usize| Trade::of(scenario.config(), &state, row);
+        let &empty = bakeries.first().context("no bakeries")?;
+        let mut alike = bakeries.iter().skip(1);
+        let &big = alike
+            .find(|&&row| trade(row) == trade(empty))
+            .context("too few bakeries of one trade")?;
         close(&mut state, empty);
         grown(&mut state, big, 3);
         shipping(&scenario, &mut state, big);
@@ -1095,7 +1196,7 @@ mod tests {
 
     #[test]
     fn small_firms_share_a_row_so_that_grown_companies_get_their_own() -> Result<()> {
-        let (scenario, mut state) = world()?;
+        let (scenario, mut state) = world(120)?;
         let bakeries = bakeries(&state);
         let &big = bakeries.first().context("no bakeries")?;
         grown(&mut state, big, 50);
@@ -1114,7 +1215,7 @@ mod tests {
 
     #[test]
     fn a_world_as_it_opens_needs_no_regrouping() -> Result<()> {
-        let (scenario, state) = world()?;
+        let (scenario, state) = world(120)?;
         assert!(Mergers::of(&scenario, &state).is_empty());
         Ok(())
     }

@@ -121,7 +121,9 @@ impl Wallets {
         match &self.purses {
             ComptimeOption::Some(purses) => {
                 let mut spread = stored(&Self::claim(purses, row).view());
-                spread.settle(people, cash, unit, lot);
+                let worked = min(household.employed().extract(LOW_WORD), people);
+                let earners = select(worked > 0, worked, people);
+                spread.settle_earned(people, earners, cash, unit, lot);
                 ComptimeOption::new_Some(spread)
             }
             ComptimeOption::None => ComptimeOption::new_None(),
@@ -262,6 +264,14 @@ pub fn settle_wallets(world: &CoreWorld, day: &Play<'_>) {
 
 #[cube]
 impl Means {
+    pub fn shared(&self) -> bool {
+        #[comptime]
+        match &self.purses {
+            ComptimeOption::Some(_) => true.runtime(),
+            ComptimeOption::None => false.runtime(),
+        }
+    }
+
     pub fn look(&self, household: &ActorView) -> Fortune {
         self.glance(household, self.draw.word(2))
     }
@@ -389,6 +399,22 @@ impl Fortune {
         }
     }
 
+    pub fn held_below(&self, least: u64, people: u32) -> u64 {
+        #[comptime]
+        match &self.spread {
+            ComptimeOption::Some(spread) => {
+                let poor = self.people - min(spread.reaching(least, self.lot), self.people);
+                let wanted = least * u64::cast_from(poor);
+                let held = wanted - min(spread.missing(least, self.lot), wanted);
+                quotient(
+                    held * u64::cast_from(min(people, poor)),
+                    u64::cast_from(max(poor, 1)),
+                )
+            }
+            ComptimeOption::None => 0u64.runtime(),
+        }
+    }
+
     pub fn people_with(&self, least: u64) -> u32 {
         #[comptime]
         match &self.spread {
@@ -414,6 +440,14 @@ impl Fortune {
                 quotient(budget, price),
                 u64::cast_from(self.people) * u64::cast_from(most),
             ),
+        }
+    }
+
+    pub fn sharing(&self) -> u32 {
+        #[comptime]
+        match &self.spread {
+            ComptimeOption::Some(_) => max(self.people, 1),
+            ComptimeOption::None => 1u32.runtime(),
         }
     }
 

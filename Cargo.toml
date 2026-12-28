@@ -115,6 +115,11 @@ cubecl-opt = { path = "vendor/cubecl-opt" }
 cubecl-metal = { path = "vendor/cubecl-metal" }
 cubecl-wgpu = { path = "vendor/cubecl-wgpu" }
 
+[profile.quick]
+inherits = "release"
+incremental = true
+codegen-units = 256
+
 [profile.dev]
 opt-level = 1
 

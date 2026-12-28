@@ -45,6 +45,13 @@ pub(super) struct FirmGroup {
     pub firms: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Holding {
+    ambition: Ambition,
+    business: Option<(u32, u32)>,
+    row: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Influence {
     Hub,
@@ -287,19 +294,31 @@ impl Firms {
             .iter()
             .enumerate()
             .filter(|_| sharing > 1)
-            .map(|(row, group)| (self.ambition(config, group.first), row))
+            .map(|(row, group)| Holding {
+                ambition: self.ambition(config, group.first),
+                business: self.business(config, group.first),
+                row,
+            })
             .collect::<Vec<_>>();
         rows.sort_unstable();
         let leaders = rows
-            .chunk_by(|(own, _), (other, _)| own == other)
+            .chunk_by(|own, other| own.ambition == other.ambition)
             .flat_map(|alike| alike.chunks(sharing))
             .fold(vec![0; rows.len()], |mut leaders, held| {
-                let (_, leading) = held[0];
+                let leading = self.groups[held[0].row].first;
                 held.iter()
-                    .for_each(|&(_, row)| leaders[row] = self.groups[leading].first);
+                    .for_each(|holding| leaders[holding.row] = leading);
                 leaders
             });
         Self { leaders, ..self }
+    }
+
+    fn business(&self, config: &ScenarioConfig, firm: usize) -> Option<(u32, u32)> {
+        let Firm { good, model } = self.firms[firm];
+        config
+            .version
+            .supports(ScenarioFeature::OwnersByTrade)
+            .then(|| (model.word(), good as u32))
     }
 
     fn ambition(&self, config: &ScenarioConfig, firm: usize) -> Ambition {

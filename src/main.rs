@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use bad_econ::{
+    decisions::Survey,
     parity::{Plan, Report},
     query::{self, Answer, Trait},
 };
@@ -67,6 +68,8 @@ enum Command {
     Compress(CompressArgs),
     #[command(about = "Break down fields of saved worlds by wealth, job, housing and more")]
     Query(QueryArgs),
+    #[command(about = "Record what every separate person and firm decides into a DuckDB file")]
+    Decisions(DecisionsArgs),
     #[cfg(feature = "viewer")]
     #[command(about = "Open the interactive viewer")]
     View(ViewArgs),
@@ -344,6 +347,51 @@ struct QueryArgs {
     output: Option<PathBuf>,
 }
 
+#[derive(Args)]
+struct DecisionsArgs {
+    #[arg(long, default_value_t = 200_000)]
+    people: u32,
+    #[arg(
+        long,
+        default_value = "each",
+        help = "Number of population groups; with groups, only firms are recorded"
+    )]
+    groups: GroupTarget,
+    #[arg(long, default_value = "each", help = "Number of firm groups")]
+    firm_groups: GroupTarget,
+    #[arg(long, default_value_t = 400)]
+    days: u32,
+    #[arg(
+        long,
+        value_delimiter = ',',
+        default_value = "1,2",
+        help = "Seeds to record; a pattern that holds in several is not chance"
+    )]
+    seeds: Vec<u64>,
+    #[arg(
+        long,
+        default_value = "target/decisions.duckdb",
+        help = "Where to save the database"
+    )]
+    output: PathBuf,
+}
+
+impl DecisionsArgs {
+    fn record(self) -> Result<()> {
+        Survey {
+            people: self.people,
+            detail: Detail {
+                firms: self.firm_groups,
+                ..Detail::from(self.groups)
+            },
+            days: self.days,
+            seeds: self.seeds,
+            output: self.output,
+        }
+        .record(&Device::headless(DEFAULT_WORKGROUP)?)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Meter {
     Off,
@@ -546,6 +594,7 @@ fn main() -> Result<()> {
         Command::Parity(args) => args.parity(),
         Command::Compress(args) => args.compress(),
         Command::Query(args) => args.query(),
+        Command::Decisions(args) => args.record(),
         #[cfg(feature = "viewer")]
         Command::View(args) => args.open(bad_econ_viewer::ViewMode::Interactive),
         #[cfg(feature = "viewer")]

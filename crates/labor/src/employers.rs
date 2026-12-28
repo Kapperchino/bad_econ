@@ -268,6 +268,7 @@ impl Stakes {
             days: select(open, days, 0),
             wage: select(open, wage, 0),
             fear: select(open, standing.fear, 0),
+            notoriety: select(open, standing.notoriety, 0),
         }
     }
 }
@@ -294,7 +295,6 @@ pub(crate) fn settle_disputes(
         let view = firm.view();
         let local = tallied(&profile, &view, &roll, &pickets, &anger, &stamina, row);
         let owner = Owner::of(&config, &rules, profile.owner().row());
-        let notoriety = view.notoriety().extract(LOW_WORD);
         let mut roster = Roster::open(&chapters, &rules, &config, &view, row, local);
         let mut struck = 0u32;
         let mut beaten = 0u32;
@@ -308,7 +308,8 @@ pub(crate) fn settle_disputes(
             let stakes = Stakes::weigh(&config, &view, &rules, &roster, &site, &standing, &owner);
             let recognized = standing.recognized(&rules, &site);
             let next = stakes.outcome(&rules, &site, &standing, local.grievance);
-            let exposure = rules.exposure(&config, density(next.members, site.staff), notoriety);
+            let exposure =
+                rules.exposure(&config, density(next.members, site.staff), next.notoriety);
             let prey = owner.ruthless
                 && site.firms > 0
                 && (next.struck() || recognized)
@@ -377,7 +378,6 @@ pub(crate) fn hold_inquests(
         let seized = select(union == 0, fund, zero());
         let cash = plus(firm.cash(), seized).value;
         firm.set_strike_fund(minus(fund, seized));
-        let notoriety = firm.notoriety().extract(LOW_WORD);
         let workforce = firm.workforce().extract(LOW_WORD);
         let wage = firm.wage().extract(LOW_WORD);
         let firms = profile.firms();
@@ -396,6 +396,7 @@ pub(crate) fn hold_inquests(
             let mut standing = Standing::load(&chapters, &rules, row, place);
             let pressure = select(tolerant, 0, comptime!(PRESSURE));
             let calmer = (standing.fear * (PRESSURE_MEMORY - 1) + pressure) / PRESSURE_MEMORY;
+            let faded = max(standing.notoriety, RUMOR_FADES) - RUMOR_FADES;
             if hunted(&chapters, &rules, row, place) > 0 {
                 let struck = standing.struck();
                 let among = select(struck, strikers, workers);
@@ -411,8 +412,11 @@ pub(crate) fn hold_inquests(
                 struck_hunts -= select(struck, site.firms, 0);
                 other_hunts -= select(struck, 0, site.firms);
                 let shocked = min(lost, site.firms);
-                let exposure =
-                    rules.exposure(&config, density(standing.members, site.staff), notoriety);
+                let exposure = rules.exposure(
+                    &config,
+                    density(standing.members, site.staff),
+                    standing.notoriety,
+                );
                 let caught = rules.turnout(
                     &config,
                     site.draw_key,
@@ -428,6 +432,12 @@ pub(crate) fn hold_inquests(
                 );
                 let relieved = shaken - portion(shaken, caught, site.firms);
                 standing.fear = select(shocked > 0, relieved, calmer);
+                let rumor = min(
+                    standing.notoriety + fraction(comptime!(RUMOR), shocked - caught, site.firms),
+                    POLICY_SCALE,
+                );
+                let known = rumor + portion(POLICY_SCALE - rumor, caught, site.firms);
+                standing.notoriety = select(shocked > 0, known, faded);
                 if caught > 0 {
                     standing.wage = standing.demand(&view, &rules);
                     standing.dispute = code_word::<Dispute>(Dispute::Agreement);
@@ -437,6 +447,7 @@ pub(crate) fn hold_inquests(
                 hunt(&chapters, &rules, row, place, 0u32);
             } else {
                 standing.fear = calmer;
+                standing.notoriety = faded;
             }
             standing.store(&chapters, &rules, row, place);
             muster.count(&site, &standing);
@@ -450,22 +461,6 @@ pub(crate) fn hold_inquests(
                 Code::<Verdict>::of(Verdict::Unsolved),
             ),
         );
-        match verdict.bits() {
-            Verdict::NOBODY => {
-                firm.set_notoriety(ticks(max(notoriety, RUMOR_FADES) - RUMOR_FADES, 0));
-            }
-            _ => {
-                let unsolved = struck_down - solved;
-                let rumor = min(
-                    notoriety + fraction(comptime!(RUMOR), unsolved, firms),
-                    POLICY_SCALE,
-                );
-                firm.set_notoriety(ticks(
-                    rumor + portion(POLICY_SCALE - rumor, solved, firms),
-                    0,
-                ));
-            }
-        }
         let mut compensation = zero();
         if verdict.is(Verdict::Hanged) {
             let pay = wage * shift_minutes(&config, &firm.view());
@@ -488,6 +483,7 @@ pub(crate) fn hold_inquests(
             0,
         ));
         firm.set_intimidation(ticks(muster.fear(firms), 0));
+        firm.set_notoriety(ticks(muster.notoriety(firms), 0));
         firm.set_code(muster.dispute());
         firm.set_dispute_days(ticks(muster.days(), 0));
         firm.set_struck_firms(ticks(muster.struck_firms, 0));

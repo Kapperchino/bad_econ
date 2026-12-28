@@ -21,9 +21,9 @@ use bad_econ_core::{
 };
 use bad_econ_demography::{DemographyRuntime, Populace};
 use bad_econ_domain::{
-    ActorRows, Checkpoint, Compressed, Field, Good, GroupTarget, Inspection, InspectionRequest,
-    Legislation, ObservationSnapshot, Phase, PhaseEvidence, Scenario, ShopDiscovery, State,
-    StateAudit, ledger::Decision, property::PropertySnapshot,
+    ActorRows, Checkpoint, ColumnIndex, Compressed, Field, Good, GroupTarget, Inspection,
+    InspectionRequest, Legislation, ObservationSnapshot, Phase, PhaseEvidence, Scenario,
+    ShopDiscovery, State, StateAudit, ledger::Decision, property::PropertySnapshot,
 };
 pub use bad_econ_economy::subsystem::Trace;
 pub(crate) use bad_econ_economy::world::World;
@@ -312,6 +312,10 @@ impl Simulation {
             );
         }
         result
+    }
+
+    pub fn columns(&self, columns: &[ColumnIndex]) -> Result<Vec<Vec<u64>>> {
+        self.world.read_columns(columns, 0..self.actors().len())
     }
 
     pub fn download(&mut self) -> Result<State> {

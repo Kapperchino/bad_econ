@@ -13,7 +13,7 @@ use bad_econ_markets::{
     market::news::{Hearsay, News},
 };
 use bad_econ_world::{
-    business::{batch_crew, unit_crew},
+    business::{batch_crew, unit_building, unit_crew},
     crews::settle_crews,
     spatial::{FirmsByCell, FirmsByPatch},
     tables::{Actor, ActorRow, ActorView, Actors, Firms, Profiles, Regions, Residence, Residences},
@@ -374,6 +374,23 @@ fn affords_each(traders: &Traders<'_>, target: u32, funds: Ticks, buyers: u32) -
 }
 
 #[cube]
+fn finished_places(kind: KernelActorKind, firms: u32, site: &ActorView) -> u32 {
+    let pending = site.pending_capacity().extract(LOW_WORD);
+    let left = site.construction_remaining().extract(LOW_WORD);
+    let building = max(
+        unit_building(site, site.plant_method().extract(LOW_WORD)),
+        1,
+    );
+    let unfinished = ceildiv(left, building) * unit_crew(site);
+    let finished = pending - min(unfinished, pending);
+    let open = firms > 1
+        && !kind.produces(Good::Grain)
+        && site.construction_days_remaining().extract(LOW_WORD) == 0
+        && finished * firms >= pending;
+    select(open, finished, 0)
+}
+
+#[cube]
 fn petition(
     traders: &Traders<'_>,
     companies: &Companies<'_>,
@@ -446,8 +463,13 @@ fn petition(
     let building = petitioner
         .code::<ProjectStatus>()
         .is(ProjectStatus::Building);
-    if !household && status.is(EnterpriseState::Operating) && pending > 0 && !building {
-        action = KernelRequest::new(RequestKind::Expand, pending);
+    let finished = select(
+        building,
+        finished_places(kind, firms, &petitioner.view()),
+        pending,
+    );
+    if !household && status.is(EnterpriseState::Operating) && finished > 0 {
+        action = KernelRequest::new(RequestKind::Expand, finished);
     }
     let invested = petitioner.equity_invested();
     let turn = select(people > 1, actor, 0);
