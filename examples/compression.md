@@ -1,8 +1,71 @@
 # GPU population compression study
 
-The long study starts with one million people. Each run lasts 60 days on an Apple M5 Pro using Metal. The grouped world and separate-person reference use the same seed and scenario. Each scenario covers seeds 42, 43 and 44. Each seed contributes three non-overlapping 20-day windows.
+The long study starts with one million people. Each run lasts 60 days on an Apple M5 Pro using Metal. The grouped world and separate-person reference use the same seed and scenario. The development runs use seeds 42, 43 and 44. An additional check uses seed 45. Each seed contributes three non-overlapping 20-day windows.
 
 Firms and orders stay separate in the main study. The earlier 40,000-order setting measures the combined effect of population and order compression against the same separate-person reference. The row count is the mean number of allocated household rows on day 1, including vacancies. A small target can be exceeded because owners need separate records and the generator reserves room for ordinary households.
+
+## Independent food and fuel searches
+
+With **500,000 household rows for one million people**, all ten primary measures stayed below 10% in **24 of 24 windows**. Including the 13 supplementary measures, **23 of 24 windows** passed. All eight separate-person runs matched the earlier references byte for byte. The table gives the largest gap for each measure across seeds 42–45 and three 20-day windows.
+
+| Scenario | Rows | Savings CDF | Production mix | Production volume | Consumption | Primary passed | Primary peak | All 23 passed | All 23 peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 500,000 | 6.35 pp | 5.10% | 8.85% | 5.26% | 12/12 | 8.85% | 12/12 | 8.88% |
+| Baseline | 600,000 | 11.17 pp | 5.19% | 9.14% | 3.80% | 9/12 | 11.17% | 7/12 | 15.65% |
+| Shortage | 500,000 | 4.06 pp | 3.95% | 9.22% | 5.02% | 12/12 | 9.22% | 11/12 | 11.04% |
+| Shortage | 600,000 | 4.87 pp | 8.04% | 14.88% | 5.53% | 11/12 | 14.88% | 9/12 | 14.88% |
+| Shortage | 666,667 | 3.51 pp | 6.32% | 13.89% | 6.07% | 11/12 | 13.89% | 10/12 | 14.14% |
+| Shortage | 750,000 | 3.85 pp | 5.43% | 11.62% | 6.06% | 11/12 | 11.62% | 11/12 | 11.62% |
+
+The GPU now factors the cost of sharing a fuel search into its daily decisions about which households to split and merge. At 500,000 rows, the largest shortage production volume gap fell from 16.24% to 9.22%. In seed 43 on days 41–60, people in the fourth savings fifth ate 0.4725 loaves per day in the grouped world and 0.5311 in the reference, an 11.04% shortfall. Closing population differed by 9.94% in the same window.
+
+The 600,000-row follow-up tested both scenarios after the first sweep. The fourth fifth's bread gap in shortage seed 43 fell to a peak of 6.80%. In baseline seed 43, priced net output differed by 15.65% on days 21–40. On days 41–60, the share of people with at most 8,191 ticks of savings was 11.17 percentage points higher than in the reference. In shortage seed 45, wood accounted for 14.38 percentage points of the 14.88% production volume gap.
+
+Increasing the shortage budget to 750,000 rows brought all five bread consumption gaps below the limit. Production volume then exceeded the limit in seed 44 on days 41–60. The grouped world produced 41.45 units of wood per initial person against 51.45 in the reference. Wood accounted for 11.30 percentage points of the 11.62% gap.
+
+A follow-up at 666,667 rows failed in two windows. Bread eaten by the second savings fifth differed by 14.14% in seed 42 on days 1–20. Production volume differed by 13.89% in seed 45 on days 41–60, with wood accounting for 11.37 percentage points. Two bread measures also missed in that window.
+
+Seed 45 revealed the timber discrepancy after the initial food-search study. It was included when evaluating the fuel adjustment, so it is no longer an independent check for that adjustment. The tests kept the same firm and order resolution, scoring equations and strict 10% threshold.
+
+### Earlier results with independent food searches alone
+
+With **500,000 household rows for one million people**, all 23 measures stayed strictly below 10% in **23 of 24 windows**. The first 18 windows were the development runs. At `930d3b13`, 10 of those 18 windows passed the same check. This experiment favored separate searches for households short of both bread and cash, charged for shared food searches during regrouping and kept more precision in hunger and cold histories.
+
+| Scenario | Peak savings CDF | Peak production mix | Peak production volume | Peak consumption | All 23 passed | Largest gap |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Baseline, seeds 42–44 | 6.10 pp | 5.10% | 8.85% | 5.26% | 9/9 | 8.88% in priced net output |
+| Shortage, seeds 42–44 | 3.75 pp | 4.48% | 9.54% | 4.36% | 9/9 | 9.73% in closing population |
+| Baseline, seed 45 | 6.35 pp | 2.92% | 5.95% | 3.38% | 3/3 | 6.35 pp in savings CDF |
+| Shortage, seed 45 | 3.92 pp | 8.18% | 16.24% | 5.02% | 2/3 | 16.24% in production volume |
+
+Among seeds 42–44, the shortage gap for bread eaten by the poorest fifth fell from a peak of 17.33% to 9.71%. Production volume error rose from 8.37% to 9.54%. The largest difference was in shortage seed 43 on days 41–60. The grouped world ended with 67.97% of the starting population alive, including births, compared with 61.94% in the reference.
+
+Seed 45 was tested after selecting the grouping and hardship changes. In shortage days 41–60, wood production was 31.32 units per initial person in the grouped world and 42.82 in the reference. Wood accounted for 14.29 percentage points of the 16.24% production volume gap. Bread eaten by the fourth savings fifth differed by 11.42%. Both exceeded the 10% limit.
+
+### Short runs with independent food and fuel searches
+
+Each short run covers 100,000 people for 20 days. The table gives peaks across seeds 42–44, with a separate reference for each scenario and seed. Baseline, transport and concentrated markets passed all 23 measures at 33,334 rows. The shortage is more sensitive to the budget. The simulation never changes its row budget based on the scenario.
+
+| Scenario | Rows | Savings CDF | Production mix | Production volume | Consumption | Primary passed | Primary peak | All 23 passed | All 23 peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 33,334 | 1.12 pp | 1.39% | 4.76% | 2.81% | 3/3 | 4.76% | 3/3 | 4.76% |
+| Concentrated | 33,334 | 2.06 pp | 4.31% | 9.11% | 0.99% | 3/3 | 9.11% | 3/3 | 9.11% |
+| Transport | 33,334 | 1.12 pp | 3.90% | 7.04% | 0.59% | 3/3 | 7.04% | 3/3 | 8.99% |
+| Shortage | 10,000 | 4.23 pp | 1.09% | 2.68% | 12.51% | 2/3 | 12.51% | 0/3 | 53.91% |
+| Shortage | 33,334 | 3.87 pp | 1.70% | 6.39% | 13.94% | 2/3 | 13.94% | 0/3 | 27.09% |
+| Shortage | 50,000 | 3.69 pp | 3.55% | 9.51% | 13.46% | 2/3 | 13.46% | 0/3 | 29.55% |
+| Shortage | 66,667 | 7.54 pp | 6.95% | 14.69% | 14.06% | 1/3 | 14.69% | 1/3 | 31.34% |
+| Shortage | 75,000 | 1.59 pp | 1.71% | 3.81% | 5.79% | 3/3 | 5.79% | 0/3 | 18.78% |
+| Shortage | 80,000 | 3.06 pp | 2.95% | 6.81% | 6.71% | 3/3 | 6.81% | 0/3 | 18.32% |
+| Shortage | 90,000 | 0.93 pp | 3.90% | 8.17% | 6.25% | 3/3 | 8.17% | 1/3 | 11.90% |
+| Shortage | 95,000 | 2.68 pp | 6.52% | 14.35% | 7.34% | 2/3 | 14.35% | 1/3 | 22.66% |
+| Shortage | 99,999 | 0.46 pp | 1.88% | 4.79% | 4.78% | 3/3 | 4.79% | 3/3 | 7.33% |
+
+The `cargo parity` distribution check passed at 10,000, 33,334 and 75,000 rows for all three shortage seeds. It checks savings CDF, production mix and production volume. The consumption check failed on every seed at all three budgets. At 10,000 rows in seed 44, consumption differed by 12.51%. People in the second savings fifth ate 0.2628 loaves per day in the grouped world and 0.1707 in the reference, a 53.91% excess. The passing 99,999-row run allocated almost one row per person, including vacancies, so it shows little potential for storage savings.
+
+The shortage at 75,000 rows illustrates a tradeoff. With only food in the shared search cost, all 23 measures passed across three seeds with a peak of 9.96%. Adding fuel lowered the peak production volume gap from 5.31% to 3.81%. However, the bread gaps reached 10.20% for the poorest fifth in seed 42 and 11.53% and 18.78% for the second fifth in seeds 43 and 44. Even at 90,000 rows, bread in the second fifth differed by 11.90% in seed 44.
+
+Increasing the number of rows changes which households share a location, a market search or a job. In a separate experiment, towns formed from the original household locations weighted by the people each represented. This reduced the peak short shortage gap at 33,334 rows from 27.09% to 10.98%. In the million-person shortage with 500,000 rows, production volume missed by 10.61% in seed 43 and bread eaten by the second savings fifth missed by 10.78% in seed 45. Counting people in subsequent town surveys and unmet orders left those two results unchanged. The retained implementation keeps the existing town map.
 
 ## What a row target means
 
@@ -44,13 +107,15 @@ The ten-day runs below use seed 42 and the storage example’s default firm and 
 
 At one billion people, 96,837 of the 96,879 occupied rows used the overflow slots. The index and spare capacity cost 414,468 bytes more than the dense household-only layout. Omitting firm rows still saved space overall. The largest household represented 778,463 people. The run verified 104,335 employment records and ended with 999,922,295 living people. These figures measure capacity. They do not establish accuracy at this scale.
 
+Two further ten-day GPU runs after the food, fuel and hardship changes reproduced the billion-person storage and employment counts. Occupied rows represented between 1 and 778,463 people. The median was 5,324, the 95th percentile was 34,256 and the 99th percentile was 83,015. The 100,000-row allocation included 3,121 vacancies.
+
 ```sh
 target/quick/examples/crew_storage --people 1000000 --groups 500000 --days 10
 target/quick/examples/crew_storage --people 1000000 --groups 100000 --days 10
 target/quick/examples/crew_storage --people 1000000000 --groups 100000 --days 10
 ```
 
-### Accuracy after changing household storage
+### Accuracy after changing household storage at `930d3b13`
 
 At 500,000 household rows for one million people, **all six 60-day GPU trajectories matched the dense version at `ed922874` byte for byte**. These runs used separate firms and orders. All 18 windows passed the ten primary measures. The maximum savings CDF gap was 6.10 percentage points, production mix peaked at 5.10% and production volume at 8.85%. Across all 23 measures, 10 of 18 windows passed. The largest gap was 17.33% in bread eaten by the poorest fifth during days 21–40 of shortage seed 43. The 20-day shortage run with 100,000 people, 33,334 rows and seed 43 also matched its dense trajectory. Its primary peak was 4.79%, while the poorest fifth’s bread gap reached 41.91%.
 
@@ -288,6 +353,10 @@ Cohorts short of bread or fuel contribute to the purchase budget. Coal supplies 
 
 When a shortage affects part of a cohort for two days, the model estimates how many people experience it twice. It retains fractional overlap until a seeded draw rounds it to a feasible whole number of people. This matters for small cohorts. When one of two people goes hungry each day, rounding down previously forced the two people to alternate. With the existing persistence factor of 7/4 the same person now goes hungry twice with probability 7/8. Hunger and cold have separate draws for each day, household identity and cohort.
 
+Mortality risk depends on squared exposure. The GPU keeps total exposure $D$ in thousandths of a day and the sum of squared durations in units of 256. When each of $n$ people experiences an additional $r$ thousandths of a day, the increase in the stored sum is $\lfloor r(2D+nr)/256\rfloor$. Applying the scale after multiplication avoids shortening a full day to 992 thousandths. Severity is the exact duration for one affected person. For several people the estimated root mean square cannot fall below the mean. When removing deaths, the GPU divides the stored sum before restoring its scale and accounts for the remainder separately, so large groups keep their exposure history.
+
+For a shortage of $u$ units among $n$ people who need $q$ units, the affected count is $\min(u,n)$. If anyone is affected, the deficit per affected person is $\min(1,\max(u,n)/q)$. Cancelling the affected count before multiplying avoids overflow. The GPU also scales mortality risks using the integer ratio operation and assigns demographic shares by rounding the remainder of a single division. For example, if 600 million of a billion people survive and half the population belongs to a subgroup, the subgroup retains 300 million people. GPU tests exercise these operations through the maximum 32-bit population count.
+
 For family support in the industrial economy, each cohort budgets for 90 days of food and rent, allowing for available bread, flour that can be baked, forecast earnings and savings. The model excludes cohorts with rent arrears and discounts members suffering hunger or cold. The number supported cannot exceed the housing available to tenants. The calculation previously sampled eleven assumed income levels independently of savings.
 
 The GPU sorts shopping requests by town, bread purchasing power and food reserves. It groups job seekers by contract status, available time and expected earnings. Assignments are reused within rounds. Migration shares a daily vacancy index and tests travel affordability. Union decisions use the existing workplace and chapter model. There is no separate party affiliation model or persistent cross-day cache of decision groups.
@@ -298,6 +367,8 @@ Local workplace links survive compression when the contracts fit. A district wit
 
 ## How the GPU ranks a merge or split
 
+At generation and when compressing a saved world, households with less than one shopping cycle of bread and too little cash to restock get a finer grouping key. A cycle is the daily requirement times the coverage period. The estimated bill is the price of enough loaves to bring the reserve to two cycles. The generator uses the opening price. A saved household uses its remembered price. Constrained buyers use their source identity in place of the fine savings band. This gives them more opportunities to search independently where the row budget allows. The ordinary compatibility checks and the total row budget still apply.
+
 The [GPU loss function](../crates/enterprise/src/habits.rs) projects five situations. It looks at today, day 7 and day 28 under current conditions, then day 7 with bread prices up 50% or wages down 25%. For each situation $s$ and behavior $k$, let $f_{sk}(X)$ be the projected response of group $X$ and $M$ the proposed merged state. Write $b_X$ for days of food the group can buy with its current cash and $n_X$ for its population.
 
 $$
@@ -306,9 +377,14 @@ $$
 
 $$
 L(A,B) = \frac{3}{5} \sum_{s,k} w_k \left( |d_A + d_B| + |d_A| + |d_B| \right)
++ \frac{e_A e_B + h_A h_B}{\max(1,n_A+n_B)}
 $$
 
-The first term measures the change in the aggregate response. The last two preserve differences that cancel in the aggregate. The factor $3/5$ keeps the average contribution on the scale of the previous three projections. Cash exhaustion, hunger, cold and survival carry weight 4. Poverty carries weight 3. Joblessness, homelessness and migration pressure carry weight 2. The remaining savings thresholds carry weight 1.
+Inside the sum, the first term measures the change in the aggregate response. The other two preserve differences that cancel in the aggregate. The factor $3/5$ keeps the average contribution on the scale of the previous three projections. Cash exhaustion, hunger, cold and survival carry weight 4. Poverty carries weight 3. Joblessness, homelessness and migration pressure carry weight 2. The remaining savings thresholds carry weight 1.
+
+The final term estimates the cost of losing independent searches for bread and fuel. For group $X$, $e_X = \min(\text{hungry}_X,\max(0,n_X-\text{loaves}_X))$. Two identical groups of eight hungry people with no bread would have zero projected difference. Sharing a food search adds four to their merge cost. With four loaves in each group the cost falls to one. With eight loaves each it falls to zero.
+
+For heat, let $H_X$ be the group's daily heating need and $F_X$ the heat available from its fuel. Then $h_X = \min(\text{cold}_X,n_X\max(0,H_X-F_X)/\max(1,H_X))$. If all eight people in each group are also cold, the fuel term adds four when neither has fuel, one when both can cover half a day, and zero when either can cover the full day. The same terms reward splitting exposed households.
 
 For cold risk the projection compares the heat available from coal and wood to heating demand through the projected day, including today. The fraction of heat missing is multiplied by the projected poverty score and by one plus the fraction already affected by cold. A split uses the fuel holdings and cold exposure of the departing cohorts.
 
@@ -356,12 +432,13 @@ Supplementary measures include the unemployment rate, famine deaths per 100 init
 
 ## Reproduce the study
 
-Run from the repository root in a fresh output directory. Each call to `compare_households` runs three separate-person references, reuses them for every requested row budget and scores each setting independently. The function returns a failure status if any setting reaches or exceeds 10% under either check. Use the calls with 100,000 people for the short study and those with one million for the long study.
+Run in Bash from the repository root in a fresh output directory. Each call to `compare_households` runs one separate-person reference per seed, reuses it for every requested row budget and scores each setting independently. The function returns a failure status if any setting reaches or exceeds 10% under either check. The full sweep includes known failures.
 
-```sh
+```bash
 cargo build --locked --profile quick --bin bad_econ --example compression_error --example crew_storage
 out=target/compression
 mkdir -p "$out"
+seeds=(42 43 44)
 compare_households() (
   people=$1
   days=$2
@@ -369,7 +446,7 @@ compare_households() (
   shift 3
   prefix="$out/$people-$days-$scenario"
   for groups in each "$@"; do
-    for seed in 42 43 44; do
+    for seed in "${seeds[@]}"; do
       name="$prefix-$groups-$seed"
       target/quick/bad_econ run --people "$people" --days "$days" --seed "$seed" \
         --experiment "$scenario" --groups "$groups" --firm-groups each --order-groups each \
@@ -387,23 +464,24 @@ compare_households() (
   exit "$result_code"
 )
 result_code=0
-for scenario in baseline shortage transport concentrated; do
-  compare_households 100000 20 "$scenario" 25000 33334 || result_code=1
+for scenario in baseline transport concentrated; do
+  compare_households 100000 20 "$scenario" 33334 || result_code=1
 done
-for scenario in baseline shortage; do
-  compare_households 1000000 60 "$scenario" 250000 333334 500000 800000 || result_code=1
-done
+compare_households 100000 20 shortage 10000 33334 50000 66667 75000 80000 90000 95000 99999 || result_code=1
+seeds+=(45)
+compare_households 1000000 60 baseline 500000 600000 || result_code=1
+compare_households 1000000 60 shortage 500000 600000 666667 750000 || result_code=1
 test "$result_code" -eq 0
 ```
 
-For the earlier million-person studies, add the other row targets under the corresponding revision. To repeat the joint order and population comparison, use `--groups 100000 --order-groups 40000` in the grouped runs, save under a distinct prefix and compare with the same separate-person references.
+The short runs use 100,000 people and the long runs use one million. For earlier studies, use the row targets and revision listed in each section. To repeat the joint order and population comparison, use `--groups 100000 --order-groups 40000` in the grouped runs, save under a distinct prefix and compare with the same separate-person references.
 
-For a shorter check using the same distribution formulas, `cargo parity` checks the final averaging period for each seed and saves the report even if the limit fails. Each seed reports the final number of allocated rows, including vacancies. The command prints the smallest tested household target below the limit for all three measures on every seed. It fails when any requested target reaches or exceeds the limit. The command below runs a smaller population. The trajectory scorer covers the full set of windows and measures.
+For a shorter check, `cargo parity` measures the final averaging period for each seed and saves the report even if a limit fails. Each seed reports the final number of allocated rows, including vacancies. The distribution limit covers savings and the two production measures. The consumption limit covers consumption volume and bread per person in each savings fifth, ordered from poorest to richest. The command prints the smallest target passing the distribution limit only. It fails if any requested target reaches or exceeds either specified limit. The shortage command below illustrates a passing distribution check and a failing consumption check. Use the trajectory scorer for all 23 measures over multiple windows.
 
 ```sh
-cargo parity --people 100000 --groups 10000 --order-groups each \
+cargo parity --people 100000 --groups 10000,33334,75000 --order-groups each --experiment shortage \
   --first-seed 42 --seeds 3 --days 20 --averaged 20 --traced 0 \
-  --distribution-limit 10 --output target/compression/parity.json
+  --distribution-limit 10 --consumption-limit 10 --output target/compression/parity.json
 ```
 
 ### Earlier short study at checkpoint format 65

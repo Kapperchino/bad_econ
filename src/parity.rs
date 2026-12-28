@@ -609,6 +609,21 @@ impl Report {
             .ok_or_else(|| anyhow!("expected each distribution gap below {limit}% for {worst}"))
     }
 
+    pub fn require_consumption_below(&self, limit: f64) -> Result<()> {
+        let peak = |gap: &Differences| gap.consumption_peak().unwrap_or(f64::INFINITY);
+        let worst = self
+            .distributions
+            .iter()
+            .max_by(|a, b| peak(a).total_cmp(&peak(b)))
+            .ok_or_else(|| anyhow!("no consumption data to compare"))?;
+        let actual = worst
+            .consumption_peak()
+            .ok_or_else(|| anyhow!("missing consumption data for {worst}"))?;
+        (actual < limit)
+            .then_some(())
+            .ok_or_else(|| anyhow!("expected each consumption gap below {limit}% for {worst}"))
+    }
+
     pub fn since(&self, before: &Self) -> Result<Progress> {
         (self.plan == before.plan)
             .then(|| Progress {
@@ -839,6 +854,19 @@ mod tests {
                 .all(|d| d.closing_rows == Some(200))
         );
         assert!(report.distributions[..2].iter().all(|d| d.maximum() == 0.0));
+        assert!(
+            report.distributions[..2]
+                .iter()
+                .all(|d| d.consumption_peak() == Some(0.0))
+        );
+        let consumption = report
+            .distributions
+            .iter()
+            .filter_map(Differences::consumption_peak)
+            .fold(0.0, f64::max);
+        assert!(consumption > 0.0);
+        assert!(report.require_consumption_below(consumption).is_err());
+        report.require_consumption_below(consumption + 1.0)?;
         let peak = report
             .distributions
             .iter()

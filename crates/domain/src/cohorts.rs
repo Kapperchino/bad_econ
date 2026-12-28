@@ -1,5 +1,5 @@
 use super::{
-    Field, Identity, Position, Row, Scenario, State,
+    Field, Good, Identity, PerGood, Position, Row, Scenario, State,
     demography::DAYS_PER_YEAR,
     employment::InitialSettlement,
     enterprise::{EstateStatus, HouseholdProduction},
@@ -138,6 +138,7 @@ struct CohortPlan<'s> {
     basis: &'s ScenarioBasis,
     run: u32,
     settlement: InitialSettlement,
+    reserves: PerGood<u64>,
     individuals: BTreeSet<Identity>,
     partners: BTreeMap<u32, u32>,
     housing: BTreeSet<RegionIndex>,
@@ -216,10 +217,15 @@ impl<'s> CohortPlan<'s> {
                 .map(|grant| grant.household)
                 .collect::<BTreeSet<_>>()
         });
+        let mut reserves = PerGood::default();
+        for stock in super::supply::StartingReserves::new(config).household(1) {
+            stock.add_to(&mut reserves)?;
+        }
         Ok(Self {
             basis,
             run,
             settlement: InitialSettlement::new(config),
+            reserves,
             individuals,
             partners,
             housing,
@@ -404,23 +410,26 @@ impl<'s> CohortPlan<'s> {
             })
     }
 
+    fn inventory(&self, source: SourceIndex) -> &PerGood<u64> {
+        self.basis
+            .config
+            .population
+            .as_ref()
+            .map_or(&self.reserves, |population| {
+                &population.households[source.0].inventories
+            })
+    }
+
     fn savings(&self, members: &[Member<Kinship>]) -> Result<Savings> {
-        let config = &self.basis.config;
-        let mut opening = super::PerGood::default();
-        for stock in super::supply::StartingReserves::new(config).household(1) {
-            stock.add_to(&mut opening)?;
-        }
         let people = members
             .iter()
             .map(|member| {
                 let source = SourceIndex(member.order as usize);
-                let held = config.population.as_ref().map_or(&opening, |population| {
-                    &population.households[source.0].inventories
-                });
+                let held = self.inventory(source);
                 let mut layer = Layer::alike(member.count, self.cash(source)?);
-                layer.bread = held[super::Good::Bread] * u64::from(member.count);
-                layer.coal = held[super::Good::Coal] * u64::from(member.count);
-                layer.wood = held[super::Good::Wood] * u64::from(member.count);
+                layer.bread = held[Good::Bread] * u64::from(member.count);
+                layer.coal = held[Good::Coal] * u64::from(member.count);
+                layer.wood = held[Good::Wood] * u64::from(member.count);
                 let [_, _, young, older, _] = ages_of(member);
                 layer.working = match self.basis.initial_employment.employer(source) {
                     Some(_) => young + older,
@@ -455,7 +464,12 @@ impl<'s> CohortPlan<'s> {
             Kinship::Landlord => 0,
             Kinship::Wealth => wealth.doublings(),
             Kinship::Town => home.town(),
-            Kinship::FineWealth => wealth.fine(),
+            Kinship::FineWealth => wealth.shopping_band(
+                &self.basis.config,
+                self.inventory(source)[Good::Bread],
+                u64::from(self.basis.config.prices[Good::Bread.index()]),
+                run.first,
+            ),
             Kinship::Home => home.exact(),
             Kinship::Age => run.band as u64 + 1,
             Kinship::Sex => match run.people {

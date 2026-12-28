@@ -132,11 +132,10 @@ impl Ordeal {
     const FINENESS: u32 = 4;
 
     pub fn experienced(people: u32, days: u64) -> Self {
-        let fine = days >> Self::FINENESS;
         Self {
             people: people * u32::from(days > 0),
             days: days * u64::from(people),
-            squares: fine * fine * u64::from(people),
+            squares: ((days * days) >> (2 * Self::FINENESS)) * u64::from(people),
         }
     }
 

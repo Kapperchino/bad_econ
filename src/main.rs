@@ -284,6 +284,11 @@ struct ParityArgs {
     distribution_limit: Option<f64>,
     #[arg(
         long,
+        help = "Require gaps in consumption volume and bread per person in each savings fifth to stay below this percentage for every seed"
+    )]
+    consumption_limit: Option<f64>,
+    #[arg(
+        long,
         default_value_t = 8,
         value_parser = clap::value_parser!(u64).range(2..),
         help = "How many seeds to run; more seeds tell smaller gaps from chance"
@@ -291,7 +296,7 @@ struct ParityArgs {
     seeds: u64,
     #[arg(long, default_value_t = 1)]
     first_seed: u64,
-    #[arg(long, default_value_t = 60)]
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..))]
     days: u32,
     #[arg(
         long,
@@ -956,10 +961,13 @@ impl BenchmarkArgs {
 
 impl ParityArgs {
     fn parity(self) -> Result<()> {
-        if let Some(limit) = self.distribution_limit {
+        for limit in [self.distribution_limit, self.consumption_limit]
+            .into_iter()
+            .flatten()
+        {
             (limit.is_finite() && limit > 0.0)
                 .then_some(())
-                .context("use a positive finite distribution limit")?;
+                .context("use a positive finite percentage limit")?;
         }
         let before = self
             .against
@@ -992,6 +1000,9 @@ impl ParityArgs {
                 ),
             }
             report.require_distributions_below(limit)?;
+        }
+        if let Some(limit) = self.consumption_limit {
+            report.require_consumption_below(limit)?;
         }
         match before {
             Some(before) => {

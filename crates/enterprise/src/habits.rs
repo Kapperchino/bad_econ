@@ -207,6 +207,15 @@ impl Living {
         max(later, 0.0f32) / max(self.food, 1.0f32)
     }
 
+    fn without_food(&self) -> f32 {
+        min(self.hungry, max(self.people - self.bread, 0.0f32))
+    }
+
+    fn without_heat(&self) -> f32 {
+        let missing = max(self.heating - self.fuel, 0.0f32);
+        min(self.cold, self.people * missing / max(self.heating, 1.0f32))
+    }
+
     fn weight(&self) -> f32 {
         let fortune = self.food_days(0.0f32) / comptime!(FORTUNE_DAYS).runtime();
         self.people * (1.0f32 + fortune)
@@ -272,5 +281,8 @@ pub(crate) fn loss(one: &Living, other: &Living) -> f32 {
             total += (nationwide + local) * comptime!(habit.weight()).runtime();
         }
     }
-    total * 3.0f32 / comptime!(OUTLOOKS as f32).runtime()
+    let food = one.without_food() * other.without_food();
+    let heat = one.without_heat() * other.without_heat();
+    let shared_risk = (food + heat) / max(both.people, 1.0f32);
+    total * 3.0f32 / comptime!(OUTLOOKS as f32).runtime() + shared_risk
 }

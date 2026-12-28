@@ -1,5 +1,5 @@
 use super::{
-    Field, Position,
+    Field, Position, ScenarioConfig,
     codes::{StateCode, word_codes},
 };
 use bad_econ_words::attributes::attributes;
@@ -254,6 +254,24 @@ impl Wealth {
 
     pub fn doublings(self) -> u64 {
         u64::from(u64::BITS - self.0.leading_zeros())
+    }
+
+    pub fn shopping_band(
+        self,
+        config: &ScenarioConfig,
+        bread: u64,
+        price: u64,
+        shopper: u32,
+    ) -> u64 {
+        let cycle = u64::from(config.household_need) * u64::from(config.coverage);
+        let bill = cycle
+            .saturating_mul(2)
+            .saturating_sub(bread)
+            .saturating_mul(price);
+        match bread < cycle && self.0 < bill {
+            true => u64::from(shopper),
+            false => (1u64 << u32::BITS) + self.fine(),
+        }
     }
 
     pub fn fine(self) -> u64 {

@@ -1,6 +1,7 @@
-use super::move_people;
+use super::{Actor, ActorRow, LOW_WORD, Living, loss, move_people, ticks};
 use anyhow::Result;
 use bad_econ_compute::testing::device;
+use bad_econ_core::system;
 use bad_econ_core::world::Version;
 use bad_econ_domain::{
     BAND_WORDS, CASH_WORDS, CREW_WORDS, Detail, Economy, Experiment, Field, GroupTarget,
@@ -11,6 +12,58 @@ use bad_econ_world::{
     crews, purses,
     world::{Opening, World},
 };
+use cubecl::prelude::*;
+
+#[system(over = Actor)]
+fn compare_identical_groups(mut row: ActorRow) {
+    let people = row.living_members().extract(LOW_WORD);
+    let own = Living::of(&row.view(), 0, people, people);
+    row.set_parting_workers(ticks(u32::cast_from(loss(&own, &own)), 0));
+}
+
+#[test]
+fn the_cost_of_sharing_searches_falls_as_food_and_heat_recover_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        2_000,
+        Detail::from(GroupTarget::at_least_one(50)),
+        Economy::Industrial,
+        42,
+        Experiment::Shortage,
+    )?;
+    let mut state = scenario.initial()?;
+    let supplies = [
+        (0, 0, 0),
+        (4, 0, 0),
+        (8, 0, 0),
+        (8, 0, 8),
+        (8, 4, 8),
+        (0, 8, 0),
+    ];
+    for (row, (bread, coal, wood)) in supplies.into_iter().enumerate() {
+        state.set(Field::LivingMembers, row, 8);
+        state.set(Field::Bread, row, bread);
+        state.set(Field::HeatingNeed, row, 16);
+        state.set(Field::Coal, row, coal);
+        state.set(Field::Wood, row, wood);
+    }
+    let world = World::new(
+        &device,
+        Opening {
+            config: Configured::new(&device, &scenario, &state),
+            capacity: state.actors.len(),
+            balances: Vec::new(),
+            scenario,
+            state: state.clone(),
+        },
+    )?;
+    world.play().run(compare_identical_groups);
+    world.check()?;
+    state.values = world.ledger(Version::Live)?;
+    let costs = [0, 1, 2, 3, 4, 5].map(|row| state.get(Field::PartingWorkers, row));
+    assert_eq!(costs, [8, 5, 4, 1, 0, 4]);
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 enum Hungry {

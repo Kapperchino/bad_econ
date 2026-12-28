@@ -31,13 +31,14 @@ impl Strain {
     pub fn shortage(living: u32, need: u32, received: u32, recovery: u32) -> Strain {
         let units = need - min(need, received);
         let people = min(units, living);
+        let unmet = select(people > 0, min(max(units, living), need), 0);
         let each = quotient(
-            u64::cast_from(units) * u64::cast_from(living) * u64::cast_from(POLICY_SCALE),
-            max(u64::cast_from(need) * u64::cast_from(people), 1u64),
+            u64::cast_from(unmet) * u64::cast_from(POLICY_SCALE),
+            u64::cast_from(max(need, 1)),
         );
         Strain {
             affected: people,
-            rise: min(u32::cast_from(each), POLICY_SCALE),
+            rise: u32::cast_from(each),
             relief: recovery,
         }
     }
@@ -54,8 +55,7 @@ impl Strain {
 
 #[cube]
 fn square(days: u64) -> u64 {
-    let fine = days >> comptime!(FINENESS);
-    fine * fine
+    (days * days) >> comptime!(2 * FINENESS)
 }
 
 #[cube]
@@ -130,8 +130,11 @@ impl Ordeal {
     }
 
     pub fn severity(&self) -> u32 {
-        let mean = quotient(self.squares, u64::cast_from(max(self.people, 1)));
-        u32::cast_from(f32::cast_from(mean).sqrt()) << comptime!(FINENESS as u32)
+        let mean = self.mean(self.people);
+        let square = quotient(self.squares, u64::cast_from(max(self.people, 1)));
+        let rms =
+            u32::cast_from(f32::cast_from(square).sqrt() * comptime!((1u64 << FINENESS) as f32));
+        select(self.people == 1, mean, max(mean, rms))
     }
 
     fn unevenness(&self) -> f32 {
@@ -144,13 +147,11 @@ impl Ordeal {
     fn worsened(&self, rise: u32) -> Ordeal {
         let people = u64::cast_from(self.people);
         let rise = u64::cast_from(rise);
-        let fine = rise >> comptime!(FINENESS);
+        let increase = rise * (2 * self.days + people * rise);
         Ordeal {
             people: self.people,
             days: self.days + people * rise,
-            squares: self.squares
-                + 2 * fine * (self.days >> comptime!(FINENESS))
-                + people * square(rise),
+            squares: self.squares + (increase >> comptime!(2 * FINENESS)),
         }
     }
 
@@ -215,10 +216,14 @@ impl Ordeal {
 
     pub fn bury(&self, dead: u32) -> Ordeal {
         let dead = min(dead, self.people);
-        let worst = quotient(
-            self.squares << comptime!(2 * FINENESS),
-            max(self.days, 1u64),
-        );
+        let mut worst = 0u64;
+        if dead > 0 {
+            let days = max(self.days, 1u64);
+            let whole = quotient(self.squares, days);
+            let rest = self.squares - whole * days;
+            worst = (whole << comptime!(2 * FINENESS))
+                + quotient(rest << comptime!(2 * FINENESS), days);
+        }
         let gone = u64::cast_from(dead);
         Ordeal {
             people: self.people - dead,
@@ -239,6 +244,9 @@ mod tests {
 
     #[table]
     pub struct Famine {
+        living: u32,
+        need: u32,
+        served: u32,
         affected: u32,
         hungry_days: u32,
         fed_days: u32,
@@ -258,7 +266,7 @@ mod tests {
             };
             ordeal = ordeal.endured(
                 &strain,
-                comptime!(LIVING),
+                famine.living(),
                 bad_econ_compute::gpu::random::mix(day),
             );
         }
@@ -284,11 +292,106 @@ mod tests {
             second_day,
         )?;
         assert!((0..8).all(|row| famines.people(row) == 1));
-        assert!((0..8).all(|row| famines.severity(row) >= 960));
+        assert!((0..8).all(|row| matches!(famines.severity(row), 1_000 | 2_000)));
         assert_eq!(
             (0..8).filter(|&row| famines.severity(row) > 1_500).count(),
             7
         );
+        Ok(())
+    }
+
+    #[test]
+    fn uniform_hardship_keeps_exact_days_through_recovery_on_gpu() -> Result<()> {
+        let days = [(1, 1, 0), (1, 5, 2), (1, 5, 5), (LIVING, 5, 2)];
+        let famines = run_cases::<Famine, _>(
+            &device(64)?,
+            days,
+            |famines, row, (living, hungry, fed)| {
+                famines.set_living(row, living);
+                famines.set_affected(row, living);
+                famines.set_hungry_days(row, hungry);
+                famines.set_fed_days(row, fed);
+            },
+            live_through,
+        )?;
+        for (row, (living, hungry, fed)) in days.into_iter().enumerate() {
+            assert_eq!(famines.people(row), living * u32::from(hungry > fed));
+            assert_eq!(famines.severity(row), (hungry - fed) * 1_000);
+        }
+        Ok(())
+    }
+
+    #[system(over = Famine)]
+    fn shortage(mut famine: FamineRow) {
+        let strain = Strain::shortage(famine.living(), famine.need(), famine.served(), 0);
+        famine.set_people(strain.affected);
+        famine.set_severity(strain.rise);
+    }
+
+    #[test]
+    fn exposure_per_person_handles_large_shortages_on_gpu() -> Result<()> {
+        let cases = [
+            (0, 0, 0, 0, 0),
+            (1_000_000_000, 2_000_000_000, 2_000_000_000, 0, 0),
+            (
+                1_000_000_000,
+                2_000_000_000,
+                1_500_000_000,
+                500_000_000,
+                500,
+            ),
+            (
+                1_000_000_000,
+                2_000_000_000,
+                500_000_000,
+                1_000_000_000,
+                750,
+            ),
+            (u32::MAX, u32::MAX, 0, u32::MAX, 1_000),
+        ];
+        let famines = run_cases::<Famine, _>(
+            &device(64)?,
+            cases,
+            |famines, row, (living, need, served, _, _)| {
+                famines.set_living(row, living);
+                famines.set_need(row, need);
+                famines.set_served(row, served);
+            },
+            shortage,
+        )?;
+        for (row, (_, _, _, affected, rise)) in cases.into_iter().enumerate() {
+            assert_eq!(famines.people(row), affected);
+            assert_eq!(famines.severity(row), rise);
+        }
+        Ok(())
+    }
+
+    #[system(over = Famine)]
+    fn survive_famine(mut famine: FamineRow) {
+        let people = famine.living();
+        let ordeal = Ordeal {
+            people,
+            days: 300_000u64 * u64::cast_from(people),
+            squares: square(300_000) * u64::cast_from(people),
+        };
+        let survivors = ordeal.bury(people / 2);
+        famine.set_people(survivors.people);
+        famine.set_severity(survivors.severity());
+    }
+
+    #[test]
+    fn removing_deaths_preserves_exposure_in_large_groups_on_gpu() -> Result<()> {
+        let groups = [2, 1_000_000_000, u32::MAX];
+        let famines = run_cases::<Famine, _>(
+            &device(64)?,
+            groups,
+            |famines, row, people| famines.set_living(row, people),
+            survive_famine,
+        )?;
+        for (row, people) in groups.into_iter().enumerate() {
+            assert_eq!(famines.people(row), people.div_ceil(2));
+            assert_eq!(famines.severity(row), 300_000);
+        }
         Ok(())
     }
 
@@ -314,6 +417,7 @@ mod tests {
             &device(64)?,
             cases,
             |famines, row, (affected, hungry_days, fed_days)| {
+                famines.set_living(row, LIVING);
                 famines.set_affected(row, affected);
                 famines.set_hungry_days(row, hungry_days);
                 famines.set_fed_days(row, fed_days);

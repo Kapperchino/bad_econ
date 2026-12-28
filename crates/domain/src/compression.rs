@@ -424,7 +424,12 @@ impl Compression<'_> {
                 },
                 Kinship::Wealth => wealth.doublings(),
                 Kinship::Town => home.town(),
-                Kinship::FineWealth => wealth.fine(),
+                Kinship::FineWealth => wealth.shopping_band(
+                    self.into.config(),
+                    value(Field::Bread) / living.max(1),
+                    value(Field::FoodPrice),
+                    row as u32,
+                ),
                 Kinship::Home => home.exact(),
                 Kinship::Age => person.map_or(0, |band| band as u64 + 1),
                 Kinship::Sex => person.map_or(0, |band| value(FEMALE_FIELDS[band])),

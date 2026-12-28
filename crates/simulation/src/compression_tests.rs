@@ -142,6 +142,70 @@ fn a_running_world_is_compressed_without_losing_anything_on_gpu() -> Result<()> 
     })
 }
 
+fn independent_shoppers(state: &State, bill: u64) -> usize {
+    (0..state.actors.first_firm())
+        .filter(|&row| state.get(Field::LivingMembers, row) == 1)
+        .filter(|&row| state.get(Field::Cash, row) < bill)
+        .count()
+}
+
+#[test]
+fn low_reserves_shift_rows_to_buyers_who_cannot_afford_a_full_order_on_gpu() -> Result<()> {
+    let detail = Detail {
+        people: GroupTarget::at_least_one(50_000),
+        firms: GroupTarget::EACH,
+        orders: GroupTarget::EACH,
+    };
+    let shoppers = |experiment| {
+        let scenario = Scenario::for_people(100_000, detail, Economy::Industrial, 42, experiment)?;
+        let config = scenario.config();
+        let loaves = 2 * u64::from(config.coverage) * u64::from(config.household_need);
+        let mut simulation = Simulation::new(scenario, device(64)?)?;
+        let state = simulation.download()?;
+        let rows = state.actors.first_firm();
+        assert_eq!(rows, detail.people.get() as usize);
+        check_wallets(&state);
+        let independent = independent_shoppers(&state, loaves * state.get(Field::FoodPrice, 0));
+        simulation.advance()?;
+        let advanced = simulation.download()?;
+        check_distributions(&simulation, &advanced)?;
+        anyhow::Ok(independent)
+    };
+    let stocked = shoppers(Experiment::Baseline)?;
+    let empty = shoppers(Experiment::Shortage)?;
+    assert!(empty > stocked, "{empty} vs {stocked}");
+    Ok(())
+}
+
+#[test]
+fn compression_uses_the_bread_price_remembered_by_shoppers_on_gpu() -> Result<()> {
+    let scenario = Scenario::for_people(
+        100_000,
+        GroupTarget::EACH,
+        Economy::Industrial,
+        42,
+        Experiment::Shortage,
+    )?;
+    let opening = scenario.initial()?;
+    let price = opening.get(Field::FoodPrice, 0);
+    let config = scenario.config();
+    let bill = 2 * u64::from(config.coverage) * u64::from(config.household_need) * price;
+    let shoppers = |remembered| {
+        let mut state = opening.clone();
+        for row in 0..state.actors.first_firm() {
+            state.set(Field::FoodPrice, row, remembered);
+        }
+        let alone = Simulation::from_state(scenario.clone(), state, device(64)?)?;
+        let mut grouped =
+            alone.compressed_with_orders(GroupTarget::at_least_one(50_000), GroupTarget::EACH)?;
+        let grouped = grouped.download()?;
+        check_wallets(&grouped);
+        anyhow::Ok(independent_shoppers(&grouped, bill))
+    };
+    assert!(shoppers(price)? > shoppers(1)?);
+    Ok(())
+}
+
 #[test]
 fn a_followed_day_ends_where_an_ordinary_day_does_on_gpu() -> Result<()> {
     let [mut followed, mut plain] = [ungrouped(2)?, ungrouped(2)?];

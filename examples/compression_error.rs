@@ -1,5 +1,7 @@
 use anyhow::{Context, Result, anyhow};
-use bad_econ::parity::distributions::{Production, cdf_gap};
+use bad_econ::parity::distributions::{
+    BreadBySavings, Production, cdf_gap, relative, share_between, volume_gap,
+};
 use bad_econ_domain::{
     Good,
     demography::{DeathCause, Occupation},
@@ -173,21 +175,6 @@ struct Distribution {
     concentration: f64,
 }
 
-fn share_between(counts: &[u64], amounts: &[u64], start: f64, end: f64) -> f64 {
-    let total = counts.iter().map(|&n| n as f64).sum::<f64>();
-    let mut position = 0.0;
-    counts
-        .iter()
-        .zip(amounts)
-        .map(|(&n, &amount)| {
-            let first = position;
-            position += n as f64;
-            let overlap = position.min(total * end) - first.max(total * start);
-            overlap.max(0.0) * amount as f64 / n.max(1) as f64
-        })
-        .sum()
-}
-
 impl Distribution {
     fn window(days: &[Day], population: f64) -> Option<Self> {
         let arrivals = days
@@ -207,21 +194,11 @@ impl Distribution {
                 .sum::<f64>();
             cumulative / people
         });
-        let bread = std::array::from_fn(|quintile| {
-            days.iter()
-                .map(|day| {
-                    let data = &day.details;
-                    share_between(
-                        &day.wealth_bins,
-                        &data.food_by_savings,
-                        quintile as f64 / 5.0,
-                        (quintile + 1) as f64 / 5.0,
-                    )
-                })
-                .sum::<f64>()
-                * 5.0
-                / people
-        });
+        let mut meals = BreadBySavings::default();
+        for day in days {
+            meals.observe(&day.wealth_bins, &day.details.food_by_savings);
+        }
+        let bread = meals.per_person(people);
         let concentration = mean(days.iter().map(|day| {
             let data = &day.details;
             let sales = data.revenue_by_size.iter().map(|&n| n as f64).sum::<f64>();
@@ -553,17 +530,8 @@ impl Window {
         let average = |read: &dyn Fn(&Window) -> f64| mean(references.iter().map(read));
         let gap = |read: &dyn Fn(&Window) -> f64| (read(self) - average(read)).abs();
         let volume = |read: &dyn Fn(&Window) -> [f64; Good::COUNT]| {
-            let measure = |index| average(&|window| read(window)[index]);
-            let total = (0..Good::COUNT).map(measure).sum::<f64>();
-            let difference = read(self)
-                .into_iter()
-                .enumerate()
-                .map(|(i, actual)| (actual - measure(i)).abs())
-                .sum::<f64>();
-            match total {
-                0.0 => f64::from(difference > 0.0),
-                _ => difference / total,
-            }
+            let expected = std::array::from_fn(|i| average(&|w| read(w)[i]));
+            volume_gap(&read(self), &expected)
         };
         let events = gap(&|w| w.births)
             + (0..self.deaths.len())
@@ -616,13 +584,6 @@ impl Window {
             contributions: production.by_good,
             legacy,
         }
-    }
-}
-
-fn relative(gap: f64, reference: f64) -> f64 {
-    match reference {
-        0.0 => f64::from(gap > 0.0),
-        _ => gap / reference.abs(),
     }
 }
 

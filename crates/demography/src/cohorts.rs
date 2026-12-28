@@ -59,11 +59,11 @@ fn share(amount: u32, subgroup: u32, population: u32, seed: u32, stream: u32) ->
     let most = min(amount, subgroup);
     let mut shared = fewest;
     if fewest < most {
-        let proportion = quotient(
-            u64::cast_from(subgroup) * comptime!(PROBABILITY_SCALE),
-            u64::cast_from(max(population, 1)),
-        );
-        shared = clamp(rounded(amount, proportion, seed, stream), fewest, most);
+        let whole = u64::cast_from(population);
+        let expected = u64::cast_from(amount) * u64::cast_from(subgroup);
+        let certain = quotient(expected, whole);
+        let draw = (u64::cast_from(lot(seed, stream)) * whole) >> comptime!(u32::BITS as u64);
+        shared = u32::cast_from(certain) + u32::cast_from(draw < expected - certain * whole);
     }
     shared
 }
@@ -76,8 +76,8 @@ fn dithered(people: u32, days: u32, dither: u64, span: u32) -> u32 {
 }
 
 #[cube]
-fn spread(hazard: u64, count: u32) -> u64 {
-    quotient(hazard, u64::cast_from(max(count, 1)))
+fn spread(hazard: Ticks, affected: u32, count: u32) -> u64 {
+    native(ratio(hazard, affected, max(count, 1)).value)
 }
 
 #[derive(CubeType)]
@@ -245,10 +245,7 @@ impl Affliction {
     }
 
     fn among(&self, risk: Ticks, living: u32) -> u64 {
-        quotient(
-            native(risk) * u64::cast_from(self.people),
-            u64::cast_from(max(living, 1)),
-        )
+        spread(risk, self.people, living)
     }
 }
 
@@ -317,15 +314,16 @@ pub(super) fn advance(
             let shift = household.hours().extract(LOW_WORD) / paid;
             let firm = actors.at(Ref::<Actor>::new(employer - 1));
             workplace = spread(
-                native(policy.workplace_risk(profiles, &firm, shift, fatigue))
-                    * u64::cast_from(paid),
+                policy.workplace_risk(profiles, &firm, shift, fatigue),
+                paid,
                 workforce.total(),
             );
         }
         let officers = household.medical_officers().extract(LOW_WORD);
         let practice = household.medical_minutes().extract(LOW_WORD) / max(officers, 1);
         workplace += spread(
-            native(policy.medical_risk(practice, fatigue)) * u64::cast_from(officers),
+            policy.medical_risk(practice, fatigue),
+            officers,
             workforce.total(),
         );
         let home = household.home_minutes().extract(LOW_WORD) / max(adults, 1);
@@ -374,7 +372,7 @@ pub(super) fn advance(
                         native(ratio_fixed(rate(policy.background(band)), care, POLICY_SCALE).value)
                     }
                     1 => {
-                        spread(workplace * u64::cast_from(workforce.in_band(band)), count)
+                        spread(narrowed(workplace), workforce.in_band(band), count)
                             + select(band == young_adults || band == older_adults, domestic, 0u64)
                     }
                     2 => hunger.among(
@@ -502,5 +500,60 @@ pub(super) fn advance(
             murdered: violent,
         }
         .leave_union(household, lot(seed, 26));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+    use bad_econ_compute::testing::device;
+    use bad_econ_core::{system, table, testing::run_cases};
+
+    #[table]
+    pub struct Population {
+        living: u32,
+        affected: u32,
+        chosen: u32,
+        selected: u32,
+        hazard: Ticks,
+    }
+
+    #[system(over = Population)]
+    fn assess(mut row: PopulationRow) {
+        let living = row.living();
+        let affected = row.affected();
+        let risk = narrowed(comptime!(PROBABILITY_SCALE));
+        row.set_hazard(narrowed(spread(risk, affected, living)));
+        row.set_selected(share(row.chosen(), affected, living, 42, 0));
+    }
+
+    #[test]
+    fn demographic_shares_and_risks_scale_to_large_groups_on_gpu() -> Result<()> {
+        let cases = [
+            (1_000_000_000, 500_000_000, 600_000_000),
+            (u32::MAX, u32::MAX / 3, 3_000_000_000),
+            (u32::MAX, u32::MAX, u32::MAX),
+            (3, 2, 1),
+        ];
+        let rows = run_cases::<Population, _>(
+            &device(64)?,
+            cases,
+            |rows, row, (living, affected, chosen)| {
+                rows.set_living(row, living);
+                rows.set_affected(row, affected);
+                rows.set_chosen(row, chosen);
+            },
+            assess,
+        )?;
+        for (row, (living, affected, chosen)) in cases.into_iter().enumerate() {
+            let hazard = u128::from(PROBABILITY_SCALE) * u128::from(affected) / u128::from(living);
+            assert_eq!(rows.hazard(row), hazard as u64);
+            let expected = u64::from(chosen) * u64::from(affected);
+            let total = u64::from(living);
+            let bounds = expected / total..=expected.div_ceil(total);
+            assert!(bounds.contains(&u64::from(rows.selected(row))));
+        }
+        Ok(())
     }
 }
