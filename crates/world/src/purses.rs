@@ -1230,6 +1230,18 @@ mod tests {
         assert_eq!([1, 2, 3].map(|i| saved.people(1, i)), [1, 2, 1]);
         assert_eq!([1, 2, 3].map(|i| saved.bread(1, i)), [4, 0, 4]);
         assert_eq!([1, 2, 3].map(|i| saved.working(1, i)), [1, 0, 1]);
+        world.play().run(quote_clothes).run(deliver_clothes);
+        settle_wallets(&world, &world.play());
+        world.check()?;
+        state.values = world.ledger(Version::Live)?;
+        assert_eq!(state.get(Field::Demand, 1), 1);
+        assert_eq!(state.get(Field::Due, 1), 80);
+        assert_eq!(state.get(Field::Purchased, 1), 0);
+        assert_eq!(state.get(Field::Cash, 1), 90);
+        let saved = world.read::<Purse>()?;
+        assert_eq!([0, 1, 2].map(|i| saved.amount(1, i)), [20, 20, 50]);
+        assert_eq!([1, 2, 3].map(|i| saved.bread(1, i)), [4, 4, 0]);
+        assert_eq!([1, 2, 3].map(|i| saved.working(1, i)), [1, 1, 0]);
         Ok(())
     }
 

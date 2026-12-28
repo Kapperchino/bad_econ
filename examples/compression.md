@@ -4,7 +4,87 @@ The long study starts with one million people. Each run lasts 60 days on an Appl
 
 Firms and orders stay separate in the main study. The earlier 40,000-order setting measures the combined effect of population and order compression against the same separate-person reference. The row count is the mean number of allocated household rows on day 1, including vacancies. A small target can be exceeded because owners need separate records and the generator reserves room for ordinary households.
 
-## Contract terms, joint purchases and production effects
+## Supplier discovery and the timing of railway construction
+
+The revised supplier rotation and [employment score](#production-effects-in-a-proposed-merge) passed the ten primary checks in **11 of 12** million-person windows, the same count as `55059b64`. The number passing all 23 checks rose **from seven to eight**. Both 100,000-person windows passed all 23, up from one. These are the [focused runs](#reproduce-the-study) used during development. Each number in the table is a peak over the run.
+
+| Scenario and seed | Rows | Primary at `55059b64` | Revised primary | All 23 at `55059b64` | Revised all 23 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline 43 | 500,000 | 9.27% | 12.06% | 9.27% | 12.06% |
+| Baseline 44 | 500,000 | 11.13% | 6.03% | 11.13% | 6.38% |
+| Shortage 43 | 400,000 | 8.10% | 8.51% | 22.22% | 20.13% |
+| Shortage 45 | 500,000 | 5.19% | 5.44% | 11.02% | 9.89% |
+| Transport 44, 20 days | 50,000 | 2.44% | 0.96% | 11.90% | 6.16% |
+| Shortage 44, 20 days | 50,000 | 8.41% | 7.84% | 8.41% | 8.42% |
+
+As an additional check after choosing the changes, seed 42 ran with one million people and 500,000 rows. All six windows passed all 23 checks. The baseline peaked at 6.88% in bread eaten by the richest fifth. The shortage peaked at 6.83% in closing population. A fresh 60-day separate-person trajectory for baseline seed 43 matched the saved reference byte for byte.
+
+**Railways.** The primary failure moved from baseline seed 44 to seed 43. On days 41–60 in seed 44, freight carried moved from 24.60 million units to 17.95 million against 17.09 million in the reference. In seed 43, it rose from 22.58 million to 24.39 million against 14.98 million. Rail accounted for 6.97 percentage points of that window’s 12.06% production volume gap. Wood output also rose, from 60.29 million to 64.37 million against 60.56 million.
+
+**Shortages.** On days 41–60 of shortage seed 43, wood output rose from 44.48 million units to 47.80 million against 49.08 million. The production volume gap fell from 5.99% to 2.73%. All three windows still failed supplementary checks. On days 21–40 the poorest fifth’s bread gap fell from 22.22% to 20.13%. The closing population error on day 60 rose from 12.79% to 13.04%. The grouped run retained 70.01% of the opening population against 61.94% in the reference.
+
+**Clothing.** In the short transport run, cloth output rose from 73,080 units to 80,010 against 90,412. In baseline seed 44 on days 21–40, cloth and luxury clothes moved closer to reference output. Linen and ordinary clothes moved further away.
+
+| Baseline 44, days 21–40 | Separate people | `55059b64` | Revised |
+| --- | ---: | ---: | ---: |
+| Linen | 459,520 | 294,720 | 260,160 |
+| Cloth | 964,110 | 943,929 | 967,834 |
+| Clothes | 110,975 | 84,530 | 80,930 |
+| Luxury clothes | 314,970 | 260,765 | 275,690 |
+
+### How a sale triggered a production batch
+
+The baseline seed 43 comparison at `55059b64` matched daily firm records by persistent identity. Both runs started with the same observed steel mills and railway operators. On day 2, 96 of the 176 steel producers sold different quantities. On day 3, five mills differed in output. All five filled every planned shift. Four planned eight shifts only in the grouped world and one planned eight only in the separate-person world.
+
+For example, mill 1,001,698 held 12 iron and 1,789 coal in both runs at the close of day 2. In the grouped world it had sold its last two steel units. In the reference it still had both. An empty shelf and pipeline trigger a [trial batch](../crates/markets/src/market/demand.rs) even when forecast demand is zero. The mill produced eight steel units the next day in the grouped world and none in the reference.
+
+The 211 railway operators had plans for 465 segments. Each unit of track work required four coal, eight steel and one locomotive. The following totals are through day 40. The stock counts show how many operators held enough of each input for one unit at the daily close.
+
+| Measure | Separate people | 500,000 rows at `55059b64` | Revised 500,000 rows |
+| --- | ---: | ---: | ---: |
+| Day the first segment opened | 19 | 16 | 17 |
+| Steel produced | 10,528 | 12,560 | 13,792 |
+| Steel used by railway operators | 3,994 | 5,013 | 5,060 |
+| Operators with enough coal | 198 | 195 | 201 |
+| Operators with enough steel | 4 | 7 | 9 |
+| Operators with a locomotive | 203 | 202 | 205 |
+| Operating segments | 39 | 72 | 57 |
+
+Steel was the least widely stocked input. The counts include companies that had already finished building. They cannot establish how many projects would have gone ahead with another delivery. To repeat this check, sample `Plan`, `Slots`, `Sales`, `Produced`, `RailOperating` and the inventory and use accounts after each day. Select producers by `EnterpriseModel`, match firms by identity, and use changes in cumulative production for daily output.
+
+### Keeping merchant discovery independent of storage
+
+Suppliers without stock or recorded demand can still enter a buyer’s search on a rotating schedule. The schedule used the merchant’s storage row, which shifts when households are compressed. It now uses the merchant’s persistent sequence, as the position review already does. In this run the rotation lasted 23 days.
+
+Changing only this schedule moved day 2 steel inventory from 27,576 to 27,650 units against 27,648 in the reference. Cumulative steel output matched the reference on days 3 and 4 at 8 and 112 units. On day 5 it reached 160 against 152. By day 40 it reached 13,560 against 10,528. Fixing the schedule removed one source of early disagreement, but the later rail gap grew.
+
+With both supplier and employment changes, 41 mills differed in sales on day 2, down from 96. Producers sold 171 steel units against 173 in the reference and 247 at `55059b64`. Mill 1,001,698 retained both units. All 176 mills matched reference production on day 3.
+
+The revised network was closer to the reference on day 40, then grew faster. During days 41–60 it carried 63% more freight than the reference while using a smaller share of scheduled service. That overproduction coincided with fewer staffed shifts. Utilization below is the ratio of total freight carried to total scheduled service over the window.
+
+| Baseline 43, days 41–60 | Separate people | 500,000 rows at `55059b64` | Revised 500,000 rows |
+| --- | ---: | ---: | ---: |
+| Staffed railway shifts | 653,348 | 653,593 | 610,000 |
+| Operating segments on day 60 | 160 | 212 | 233 |
+| Scheduled service | 48,629,826 | 72,211,076 | 84,679,002 |
+| Freight carried | 14,979,993 | 22,584,154 | 24,389,718 |
+| Utilization | 30.80% | 31.28% | 28.80% |
+
+### Capacity with the revised merge score
+
+The ten-day Metal run with one billion initial people and 100,000 household rows verified all 136,848 packed employment records. Of 96,514 occupied rows, 4,879 used more than four crew slots. One row filled all 24 slots, up from zero at `55059b64`. The median occupied row represented 5,237 people and the largest represented 778,463. This measures storage and packing. There is no separate-person comparison at this scale.
+
+```bash
+target/quick/examples/crew_storage --people 1000000000 --groups 100000 --days 10 --seed 42
+```
+
+### Experiments left out of this revision
+
+An additional rail booking test used persistent seller identities and based both the rotation and seller priority range on the uncompressed number of participants. The first change in the baseline seed 43 trajectory appeared on day 28. Late rail freight rose from 24.39 million to 25.63 million units and the production volume gap rose from 12.06% to 15.47%. The existing rail booking rule remains in place.
+
+A separate test split a savings bill with a fractional mean price into two purchases. For a bill of 161 ticks for two items, it first looked for someone who could pay 81, then checked the updated balances for a buyer who could pay 80. Both steps passed the individual affordability test. Restarting the allocation could give the same buyer a second item while another eligible buyer still waited for a first one. The change also raised the baseline seed 43 peak volume gap from 12.06% to 14.29%. In seed 44, output of luxury clothes on days 21–40 fell from 275,690 to 231,705 against 314,970 in the reference. The experiment was removed. The [existing checkout](#what-a-household-row-preserves) still shares any rounding remainder across a pooled bill.
+
+## Contract terms, joint purchases and production effects at `55059b64`
 
 The focused comparison revisits the failures at `a0633669`. In four million-person runs, **11 of 12 windows passed all ten primary checks**, up from 10. **Seven of 12 passed all 23 checks**, up from six. These cases guided development. They do not establish a generally reliable row budget.
 
@@ -529,9 +609,9 @@ $$
 
 For purchases the additional cost is $\sum_g s_g D(q_g)$. The [regrouping code](../crates/enterprise/src/regrouping.rs) estimates daily bread and wood orders from the restocking rules and affordable units. Wood demand allows for heat already available from coal. Ordinary clothing uses the replacement budget for missing items. Luxury clothing uses the durable spending allowance. Both deduct stock on hand and in transit and apply the food and cash tests above. The calculation uses the remembered bread price and opening prices for other goods. It estimates demand before a store search, so a household may still encounter a different price or an empty shelf. Each recipe contributes one stage to $s_g$, plus the stages of each input. For example, ordinary clothes have six stages across clothes, cloth, cotton, dye, linen and flax. Luxury clothes also require another use of dye.
 
-Employment contributes $\sum_j D(x_j)$, with separate categories $j$ for producing and selling each good. For each contract, $x_j$ includes the worker count times $16 + \ln(1+v) + c$. Here $c$ counts recipes that use the good directly. For producers $v$ is batch output per worker. For merchants it is the greater of sales and foreign orders per staffed shift. For railways it is capacity per staffed shift times the fraction of scheduled freight actually carried. The logarithm tempers differences in physical units across industries.
+Employment contributes $\sum_j D(x_j)$, with separate categories $j$ for producing and selling each good. For each contract, $x_j$ includes the worker count times $16 + \ln(1+v) + c$. Here $c$ counts recipes that use the good directly, including railway construction for coal, steel and locomotives. This counts potential uses regardless of orders at a particular plant. For producers $v$ is batch output per worker. For merchants it is the greater of sales and foreign orders per staffed shift. For railways it is freight carried per staffed shift. Unused capacity contributes nothing. The logarithm tempers differences in physical units across industries.
 
-The larger household hosts the smaller one. The GPU evaluates each contract’s shift and round trip from both the original and proposed home, using the same fatigue blend as the transfer. Every worker whose shift fits before the merge and no longer fits afterward adds the contract weight once more. The production terms apply to merge candidates. Splits still use the existing cohort preview and union calculation. The score changes which households share decisions. The production rules, matching budgets and independent accuracy checks stay the same.
+The larger household hosts the smaller one. The GPU evaluates each contract’s shift and round trip from both the original and proposed home, using the same fatigue blend as the transfer. The job must be within hiring range and the round trip plus the shift must fit the worker’s available minutes. Each worker who passes both tests before the merge and fails either afterward adds the contract weight once more. The production terms apply to merge candidates. Splits still use the existing cohort preview and union calculation. The score changes which households share decisions. The production rules, matching budgets and independent accuracy checks stay the same.
 
 ## How to score a run
 
@@ -637,6 +717,9 @@ compare_households 1000000 60 shortage 500000
 seeds=(44)
 compare_households 100000 20 transport 50000
 compare_households 100000 20 shortage 50000
+seeds=(42)
+compare_households 1000000 60 baseline 500000
+compare_households 1000000 60 shortage 500000
 ```
 
 To repeat the joint order and population comparison, use `--groups 100000 --order-groups 40000` in the grouped runs, save under a distinct prefix and compare with the same separate-person references.

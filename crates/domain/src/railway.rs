@@ -71,6 +71,8 @@ pub struct RailMaterials {
 }
 
 impl RailMaterials {
+    pub const GOODS: [Good; 3] = [Good::Coal, Good::Steel, Good::Locomotives];
+
     pub fn quantities(self) -> [u32; 3] {
         [self.coal, self.steel, self.locomotives]
     }

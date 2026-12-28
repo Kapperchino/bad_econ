@@ -5,10 +5,11 @@ use bad_econ_core::system;
 use bad_econ_core::world::Version;
 use bad_econ_domain::{
     ActorKind, BAND_WORDS, CASH_WORDS, CREW_WORDS, Detail, Economy, Experiment, Field, Good,
-    GroupTarget, HOUSEHOLD_BANDS, PURSE_WORDS, Parting, Scenario, State,
+    GroupTarget, HOUSEHOLD_BANDS, PURSE_WORDS, Parting, Position, Scenario, State,
     enterprise::EnterpriseModel,
 };
 use bad_econ_world::{
+    Location,
     configuration::Configured,
     crews, purses,
     world::{Opening, World},
@@ -69,7 +70,7 @@ fn the_cost_of_sharing_searches_falls_as_food_and_heat_recover_on_gpu() -> Resul
 #[system(over = Actor)]
 fn compare_production(mut row: ActorRow, people: People) {
     let id = row.id().row();
-    if id < 6 {
+    if id < 9 {
         let living = Living::of(&row.view(), 0, 0, 0);
         let mut own = Work::none();
         let mut other = Work::none();
@@ -77,11 +78,12 @@ fn compare_production(mut row: ActorRow, people: People) {
         let cotton = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Cotton)));
         let railway = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Railway)));
         let wood = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Wood)));
-        let industry = Code::<ActorKind>::select(
-            id < 2,
-            cloth,
-            Code::<ActorKind>::select(id < 4, wood, railway),
-        );
+        let engine = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Locomotives)));
+        let luxury = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::LuxuryClothes)));
+        let product = Code::<ActorKind>::select(id == 7, engine, luxury);
+        let transport = Code::<ActorKind>::select(id < 7, railway, product);
+        let goods = Code::<ActorKind>::select(id < 2, cloth, wood);
+        let industry = Code::<ActorKind>::select(id < 4, goods, transport);
         own.employ(&industry, &row.view(), 1, u32::cast_from(id == 3));
         if id < 4 {
             let rival = Code::<ActorKind>::select(id == 1, cotton, industry);
@@ -109,7 +111,7 @@ fn regrouping_prices_distinct_industries_lost_shifts_and_joint_purchasing_power_
         Experiment::Baseline,
     )?;
     let mut state = scenario.initial()?;
-    for row in 0..6 {
+    for row in 0..9 {
         state.set_code(row, EnterpriseModel::Producer);
         for (field, value) in [
             (Field::LivingMembers, 2),
@@ -124,9 +126,9 @@ fn regrouping_prices_distinct_industries_lost_shifts_and_joint_purchasing_power_
             (Field::BatchCrew, 1),
             (Field::Plan, 10),
             (Field::Slots, 0),
-            (Field::RailCapacity, 1000),
+            (Field::RailCapacity, if row == 6 { 4000 } else { 1000 }),
             (Field::FinishedToday, 1000),
-            (Field::Sales, u64::from(row == 5) * 1000),
+            (Field::Sales, u64::from(row >= 5) * 500),
         ] {
             state.set(field, row, value);
         }
@@ -156,12 +158,75 @@ fn regrouping_prices_distinct_industries_lost_shifts_and_joint_purchasing_power_
     assert_eq!(jobs(2), 0);
     assert!(jobs(3) > jobs(2));
     assert!(jobs(5) > jobs(4));
+    assert_eq!(jobs(5), jobs(6));
+    assert!(jobs(7) > jobs(8));
     assert_eq!(state.get(Field::Shortage, 0), 0);
     assert!(state.get(Field::Shortage, 1) > 0);
     assert_eq!(
         [0, 1, 3].map(|row| state.get(Field::Demand, row)),
         [0, 1, 0]
     );
+    Ok(())
+}
+
+#[system(over = Actor)]
+fn compare_commutes(mut row: ActorRow, people: People) {
+    let id = row.id().row();
+    if id < 3 {
+        let living = Living::of(&row.view(), 0, 0, 0);
+        let home = Location::new(0, 0);
+        let destination = Location::new(people.config.search_radius, u32::cast_from(id == 1));
+        let capacity = select(id == 2, 1u32, 1000u32);
+        let stay = people.work(id, &home, 1000);
+        let moved = people.work(id, &destination, capacity);
+        let penalty = stay.loss(&living, &moved, &living);
+        row.set_demand(ticks(u32::cast_from(penalty * 100.0f32), 0));
+    }
+}
+
+#[test]
+fn a_move_beyond_hiring_range_costs_the_same_shift_as_running_out_of_time_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        2_000,
+        Detail::from(GroupTarget::at_least_one(50)),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut state = scenario.initial()?;
+    let firm = state.actors.first_firm();
+    for row in [0, 1, 2, firm] {
+        let mut actor = state.actors.at(row);
+        actor.position = Position { x: 0, y: 0 };
+        state.actors.set(row, actor);
+    }
+    for row in 0..3 {
+        state.set(Field::LivingMembers, row, 1);
+        state.set(Field::Fatigue, row, 0);
+        let crew = &mut state.crews[row * CREW_WORDS..][..CREW_WORDS];
+        crew.fill(0);
+        crew[..3].copy_from_slice(&[firm as u32 + 1, 1, 10]);
+    }
+    let mut config = Configured::new(&device, &scenario, &state);
+    config.config.search_radius = 10;
+    let world = World::new(
+        &device,
+        Opening {
+            config,
+            capacity: state.actors.len(),
+            balances: Vec::new(),
+            scenario,
+            state: state.clone(),
+        },
+    )?;
+    world.play().run(compare_commutes);
+    world.check()?;
+    state.values = world.ledger(Version::Live)?;
+    let cost = |row| state.get(Field::Demand, row);
+    assert_eq!(cost(0), 0);
+    assert!(cost(1) > 0);
+    assert_eq!(cost(1), cost(2));
     Ok(())
 }
 

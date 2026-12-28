@@ -246,23 +246,112 @@ pub(super) fn discoverable(
     trader: &Trader,
 ) -> bool {
     let config = market.config;
-    let firm = trader.row();
     let actor = &trader.actor;
     let good = parameters.traded_good();
     let distributor = merchant(actor);
-    let k = market.kind(actor);
+    let profile = market.profiles.at(Ref::beside(actor.id()));
+    let k = profile.kind();
     let trading = trading(actor);
     let producer = !k.is_household() && k.bits() == good && trading;
     match comptime!(Listing::of(parameters.market, config.store_network)) {
         Listing::Shops => shop(actor) && trading,
         Listing::Producers => producer && !distributor,
         Listing::Suppliers => {
+            let turn = profile.sequence() + parameters.day + good;
             producer
                 || offers(market, trader, good)
                 || (distributor
-                    && ((firm + parameters.day + good).is_multiple_of(config.retail_rotation)
+                    && (turn.is_multiple_of(config.retail_rotation)
                         || !equal(trader.retail.retail_demand(each_good(good)), zero()))
                     && trading)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+    use bad_econ_compute::testing::device;
+    use bad_econ_core::{system, system::Config, world::Version};
+    use bad_econ_domain::{
+        Economy, Experiment, GroupTarget, LayoutColumn, RetailAccount, Scenario,
+    };
+    use bad_econ_world::{
+        configuration::Configured,
+        tables::ActorRow,
+        world::{Opening, World},
+    };
+
+    #[system(over = Actor)]
+    fn list_suppliers(
+        mut actor: ActorRow,
+        config: EconomyConfig,
+        tables: MarketTables,
+        profiles: Profiles<Reading>,
+        firms: Firms,
+        terms: Config<EconomyParameters>,
+    ) {
+        if actor.id().row() >= config.first_firm {
+            let market = Marketplace::new(&tables, &config, &profiles);
+            let trader = Trader::new(actor.view(), firms.beside(&actor).view());
+            let listed = discoverable(&market, &terms.value, &trader);
+            actor.set_demand(ticks(u32::cast_from(listed), 0));
+        }
+    }
+
+    #[test]
+    fn idle_suppliers_keep_their_turn_after_household_compression_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let scenario = Scenario::for_people(
+            2_000,
+            GroupTarget::at_least_one(50),
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
+        let mut state = scenario.initial()?;
+        let demand = scenario.layout().column(LayoutColumn::Retail {
+            account: RetailAccount::Demand,
+            good: Good::Steel,
+        });
+        let first = state.actors.first_firm();
+        for row in first..first + 3 {
+            state.set_code(row, EnterpriseModel::Distributor);
+            state.set_code(row, EnterpriseState::Operating);
+            state.set(Field::inventory(Good::Steel), row, 0);
+            state.set(demand, row, u64::from(row == first + 2));
+        }
+        let mut config = Configured::new(&device, &scenario, &state);
+        config.config.retail_rotation = 7;
+        let seller = state.actors.at(first).identity.0 as u32 - 1;
+        let good = Good::Steel as u32;
+        let day = 7 - (seller + good) % 7;
+        assert_ne!((first as u32 + day + good) % 7, 0);
+        let world = World::new(
+            &device,
+            Opening {
+                config,
+                capacity: state.actors.len(),
+                balances: Vec::new(),
+                scenario,
+                state: state.clone(),
+            },
+        )?;
+        world
+            .play()
+            .tune(EconomyParameters {
+                good,
+                day,
+                ..EconomyParameters::new(MarketFlag::Input(InputMarket::Other))
+            })
+            .run(list_suppliers);
+        world.check()?;
+        state.values = world.ledger(Version::Live)?;
+        assert_eq!(
+            [0, 1, 2].map(|i| state.get(Field::Demand, first + i)),
+            [1, 0, 1]
+        );
+        Ok(())
     }
 }

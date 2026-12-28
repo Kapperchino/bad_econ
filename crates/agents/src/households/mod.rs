@@ -50,13 +50,31 @@ pub fn working_capacity(capacity: u32) -> u32 {
 
 #[derive(CubeType)]
 pub struct WorkerDay {
-    pub capacity: u32,
+    capacity: u32,
     pub shift: u32,
-    pub commute: u32,
+    commute: u32,
+    in_range: bool,
 }
 
 #[cube]
 impl WorkerDay {
+    pub fn commute_minutes(config: &EconomyConfig, trip: u32) -> u32 {
+        ceildiv(trip, config.commute_speed) * COMMUTE_LEGS
+    }
+
+    pub fn at(config: &EconomyConfig, capacity: u32, shift: u32, trip: u32) -> Self {
+        WorkerDay {
+            capacity,
+            shift,
+            commute: Self::commute_minutes(config, trip),
+            in_range: trip <= config.search_radius,
+        }
+    }
+
+    pub fn feasible(&self) -> bool {
+        self.in_range && self.duration() <= self.capacity
+    }
+
     pub fn duration(&self) -> u32 {
         self.shift + self.commute
     }

@@ -158,9 +158,10 @@ impl LaborOffer {
         worker: &ActorView,
         party: &Party,
         firm: &ActorView,
+        day: &WorkerDay,
         control: &mut [u32],
     ) {
-        let shift = shift_minutes(config, firm);
+        let shift = day.shift;
         let mut eligible = true;
         let mut wage = firm.wage().extract(LOW_WORD);
         if comptime!(config.bargaining.wages == WageSetting::Bargained) {
@@ -182,13 +183,8 @@ impl LaborOffer {
         let crew = party.team;
         let slots = firm.slots().extract(LOW_WORD);
         let shifts = min(slots, party.hands);
-        let day = WorkerDay {
-            capacity: party.capacity,
-            shift,
-            commute: ceildiv(self.trip, config.commute_speed) * COMMUTE_LEGS,
-        };
         let duration = day.duration();
-        eligible = eligible && slots > 0 && day.capacity >= duration;
+        eligible = eligible && slots > 0;
         let mut score = divide(times32(wage * shift, POLICY_SCALE), duration);
         if comptime!(config.home_production == HomeProduction::Available) {
             score = ratio(score, working_conditions(firm), 1000).record(control);
@@ -362,8 +358,9 @@ impl<'a> Seeker<'a> {
             score: zero(),
             trip,
         };
-        if trip <= config.search_radius {
-            offer.evaluate(config, worker, party, firm, control);
+        let day = WorkerDay::at(config, party.capacity, shift_minutes(config, firm), trip);
+        if day.feasible() {
+            offer.evaluate(config, worker, party, firm, &day, control);
         }
         offer
     }
@@ -430,12 +427,9 @@ fn rest_workers(
     let workplace_at = profiles.at(Ref::new(max(employer, 1) - 1)).location();
     let trip = worker_at.distance(&workplace_at);
     let shift = worker.hours().extract(LOW_WORD) / max(hired, 1);
-    let commute = ceildiv(trip, config.commute_speed) * COMMUTE_LEGS;
-    let day = WorkerDay {
-        capacity: (worker.time().extract(LOW_WORD) + hired * (shift + commute)) / crew,
-        shift,
-        commute,
-    };
+    let commute = WorkerDay::commute_minutes(config, trip);
+    let capacity = (worker.time().extract(LOW_WORD) + hired * (shift + commute)) / crew;
+    let day = WorkerDay::at(config, capacity, shift, trip);
     let left = day.left_for(hired, crew - hired);
     worker.set_time(ticks(left, 0));
 }
@@ -529,20 +523,13 @@ fn rest_crews(
         if working > 0 {
             let site = assigned_row(Berth::at(crew, seat).employer);
             let trip = home.distance(&profiles.at(Ref::new(site)).location());
-            let day = WorkerDay {
-                capacity,
-                shift: shift_minutes(config, &actors.at(Ref::<Actor>::new(site))),
-                commute: ceildiv(trip, config.commute_speed) * COMMUTE_LEGS,
-            };
+            let shift = shift_minutes(config, &actors.at(Ref::<Actor>::new(site)));
+            let day = WorkerDay::at(config, capacity, shift, trip);
             left += day.left_for(working, 0);
             hired += working;
         }
     }
-    let idle = WorkerDay {
-        capacity,
-        shift: 0,
-        commute: 0,
-    };
+    let idle = WorkerDay::at(config, capacity, 0, 0);
     left += idle.left_for(0, team - min(team, hired));
     worker.set_time(ticks(left, 0));
 }

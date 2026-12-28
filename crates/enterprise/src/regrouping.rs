@@ -1,5 +1,5 @@
 use crate::habits::{Living, Purchases, Work, loss, union_loss};
-use bad_econ_agents::households::{daily_capacity, food::HouseholdRation};
+use bad_econ_agents::households::{WorkerDay, daily_capacity, food::HouseholdRation};
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::{
     codes::{Code, code_word},
@@ -21,7 +21,7 @@ use bad_econ_domain::{
 };
 use bad_econ_markets::households::consumption;
 use bad_econ_world::{
-    COMMUTE_LEGS, Location, MarketTables,
+    Location, MarketTables,
     business::shift_minutes,
     configuration::EconomyConfig,
     crews::{
@@ -197,12 +197,16 @@ impl People {
                     let employer = self.group(berth.employer - 1);
                     let site = self.profiles.at(Ref::beside(employer.id()));
                     let shift = shift_minutes(&self.config, &employer);
-                    let speed = self.config.commute_speed;
-                    let trip = ceildiv(home.distance(&site.location()), speed) * COMMUTE_LEGS;
-                    let after =
-                        ceildiv(destination.distance(&site.location()), speed) * COMMUTE_LEGS;
+                    let original =
+                        WorkerDay::at(&self.config, before, shift, home.distance(&site.location()));
+                    let proposed = WorkerDay::at(
+                        &self.config,
+                        capacity,
+                        shift,
+                        destination.distance(&site.location()),
+                    );
                     let lost = select(
-                        shift + trip <= before && shift + after > capacity,
+                        original.feasible() && !proposed.feasible(),
                         berth.workers,
                         0,
                     );

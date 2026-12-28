@@ -217,7 +217,7 @@ impl Scenario {
         }
         inputs.extend(config.merchants().map(|store| store.good));
         if !config.railway.companies.is_empty() {
-            inputs.extend([Good::Coal, Good::Steel, Good::Locomotives]);
+            inputs.extend(railway::RailMaterials::GOODS);
         }
         if config.property.is_some() || config.rent.is_some() || home_production {
             inputs.insert(Good::Construction);

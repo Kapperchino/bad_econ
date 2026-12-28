@@ -1,5 +1,5 @@
 use bad_econ_compute::storage::{layout::LOW_WORD, words::*};
-use bad_econ_domain::{Good, codes::WordCode};
+use bad_econ_domain::{Good, codes::WordCode, railway::RailMaterials};
 use bad_econ_world::{
     POLICY_SCALE,
     business::{batch_crew, merchant},
@@ -21,10 +21,11 @@ fn stages(good: Good) -> u32 {
 }
 
 fn customers(input: Good) -> u32 {
-    Good::ALL
+    let recipes = Good::ALL
         .iter()
         .filter(|good| good.inputs().contains(&Some(input)))
-        .count() as u32
+        .count() as u32;
+    recipes + u32::from(RailMaterials::GOODS.contains(&input))
 }
 
 #[cube]
@@ -40,10 +41,9 @@ fn exposure(kind: &KernelActorKind, firm: &ActorView) -> f32 {
     }
     let crew = f32::cast_from(batch_crew(firm));
     let batch = number(firm.output_ticks()) / crew;
-    let carried = number(firm.sales()) / max(number(firm.finished_today()), 1.0f32);
-    let workers = number(positive(firm.plan(), firm.slots()));
-    let service = min(carried, 1.0f32) * number(firm.rail_capacity()) / max(workers, 1.0f32);
-    let sales = max(number(firm.sales()), number(firm.foreign_orders())) / max(workers, 1.0f32);
+    let workers = max(number(positive(firm.plan(), firm.slots())), 1.0f32);
+    let service = number(firm.sales()) / workers;
+    let sales = max(number(firm.sales()), number(firm.foreign_orders())) / workers;
     let volume = select(
         merchant(firm),
         sales,

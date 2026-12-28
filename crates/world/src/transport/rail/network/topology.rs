@@ -6,9 +6,9 @@ use crate::transport::rail::{
 use bad_econ_compute::Device;
 use bad_econ_core::world::{Store, TableStore};
 use bad_econ_domain::{
-    Good, Position,
+    Position,
     codes::WordCode,
-    railway::{RailGeography, RailwayConfig},
+    railway::{RailGeography, RailMaterials, RailwayConfig},
 };
 use std::collections::BTreeSet;
 
@@ -206,12 +206,11 @@ fn stands(device: &Device, stations: &[Position]) -> TableStore {
 }
 
 fn materials(device: &Device, config: &RailwayConfig) -> TableStore {
-    let goods = [Good::Coal, Good::Steel, Good::Locomotives];
     let construction = config.construction.quantities();
     let maintenance = config.maintenance.quantities();
     TableStore::filled::<TrackMaterial, TrackMaterialMirror, _>(
         device,
-        goods,
+        RailMaterials::GOODS,
         |materials, row, good| {
             materials.set_good(row, good.word());
             materials.set_construction(row, construction[row]);
