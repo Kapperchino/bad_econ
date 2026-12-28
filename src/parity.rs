@@ -575,6 +575,29 @@ fn label(groups: GroupTarget) -> String {
 }
 
 impl Report {
+    pub fn smallest_distribution_target(&self, limit: f64) -> Option<GroupTarget> {
+        self.plan
+            .groups
+            .iter()
+            .copied()
+            .filter(|groups| groups.get() < self.plan.people)
+            .filter(|&groups| {
+                let gaps = self
+                    .distributions
+                    .iter()
+                    .filter(|gap| gap.groups == groups)
+                    .collect::<Vec<_>>();
+                !gaps.is_empty()
+                    && gaps.iter().all(|gap| gap.maximum() < limit)
+                    && self
+                        .plan
+                        .seeds
+                        .iter()
+                        .all(|seed| gaps.iter().any(|gap| gap.seed == *seed))
+            })
+            .min_by_key(|groups| groups.get())
+    }
+
     pub fn require_distributions_below(&self, limit: f64) -> Result<()> {
         let worst = self
             .distributions
@@ -812,6 +835,11 @@ mod tests {
             .map(Differences::maximum)
             .fold(0.0, f64::max);
         assert!(peak > 0.0);
+        assert_eq!(report.smallest_distribution_target(peak), None);
+        assert_eq!(
+            report.smallest_distribution_target(peak + 1.0),
+            Some(plan.groups[1])
+        );
         assert!(report.require_distributions_below(peak).is_err());
         report.require_distributions_below(peak + 1.0)?;
         let shares = |place: usize| {

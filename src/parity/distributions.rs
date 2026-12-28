@@ -99,8 +99,8 @@ impl Distribution {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Differences {
-    groups: GroupTarget,
-    seed: u64,
+    pub(super) groups: GroupTarget,
+    pub(super) seed: u64,
     savings: f64,
     production_mix: f64,
     production_volume: f64,

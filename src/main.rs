@@ -982,6 +982,15 @@ impl ParityArgs {
         print!("{report}");
         save_json(self.output.as_deref(), &report)?;
         if let Some(limit) = self.distribution_limit {
+            match report.smallest_distribution_target(limit) {
+                Some(groups) => println!(
+                    "Smallest tested household target below {limit}% for savings, production mix and volume on every seed was {}.",
+                    groups.get()
+                ),
+                None => println!(
+                    "No smaller household target passed all three distribution checks below {limit}% on every seed."
+                ),
+            }
             report.require_distributions_below(limit)?;
         }
         match before {
