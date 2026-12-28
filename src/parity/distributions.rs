@@ -45,6 +45,7 @@ pub fn cdf_gap(actual: &[f64; 64], expected: &[f64; 64]) -> f64 {
 }
 
 pub(super) struct Distribution {
+    closing_rows: Option<u64>,
     savings: [u64; 64],
     opening: [u64; Good::COUNT],
     output: [f64; Good::COUNT],
@@ -53,6 +54,7 @@ pub(super) struct Distribution {
 impl Distribution {
     pub(super) fn new() -> Self {
         Self {
+            closing_rows: None,
             savings: [0; 64],
             opening: [0; Good::COUNT],
             output: [0.0; Good::COUNT],
@@ -60,6 +62,7 @@ impl Distribution {
     }
 
     pub(super) fn observe(&mut self, snapshot: &ObservationSnapshot, day: u32, before: u32) {
+        self.closing_rows = Some(snapshot.households);
         match day.cmp(&before) {
             std::cmp::Ordering::Less => (),
             std::cmp::Ordering::Equal => {
@@ -90,6 +93,7 @@ impl Distribution {
         Differences {
             groups,
             seed,
+            closing_rows: self.closing_rows,
             savings: cdf_gap(&self.cumulative(), &reference.cumulative()),
             production_mix: production.mix,
             production_volume: production.volume,
@@ -101,6 +105,8 @@ impl Distribution {
 pub(super) struct Differences {
     pub(super) groups: GroupTarget,
     pub(super) seed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) closing_rows: Option<u64>,
     savings: f64,
     production_mix: f64,
     production_volume: f64,
@@ -120,9 +126,16 @@ impl Display for Differences {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{:>18}  seed {:>5}   savings {:6.2}%   production mix {:6.2}%   volume {:6.2}%",
+            "{:>18}  seed {:>5}",
             super::label(self.groups),
-            self.seed,
+            self.seed
+        )?;
+        if let Some(rows) = self.closing_rows {
+            write!(f, "   final rows {rows:>9}")?;
+        }
+        write!(
+            f,
+            "   savings {:6.2}%   production mix {:6.2}%   volume {:6.2}%",
             self.savings * 100.0,
             self.production_mix * 100.0,
             self.production_volume * 100.0

@@ -828,6 +828,16 @@ mod tests {
         };
         let report = plan.compare(&device(64)?)?;
         assert_eq!(report.distributions.len(), 4);
+        assert!(
+            report.distributions[..2]
+                .iter()
+                .all(|d| d.closing_rows == Some(2_000))
+        );
+        assert!(
+            report.distributions[2..]
+                .iter()
+                .all(|d| d.closing_rows == Some(200))
+        );
         assert!(report.distributions[..2].iter().all(|d| d.maximum() == 0.0));
         let peak = report
             .distributions
