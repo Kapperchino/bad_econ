@@ -130,6 +130,7 @@ pub enum Parting {
     Poorest = 7 => POOREST_WORD,
     Jobless = 8 => JOBLESS_WORD,
     Organized = 9 => ORGANIZED_WORD,
+    Founder = 10 => FOUNDER_WORD,
 }
 }
 
@@ -137,10 +138,12 @@ impl StateCode for Parting {
     const FIELD: Field = Field::PartingReason;
 }
 
-pub const CASH_WORDS: usize = 13;
+pub const CASH_WORDS: usize = 1 + 4 * (HOUSEHOLD_BANDS - 1);
 pub const TRIALS: usize = 2;
 pub const TRIAL_WORDS: usize = 5;
-pub const PURSE_WORDS: usize = CASH_WORDS + TRIALS * TRIAL_WORDS;
+pub const HOUSEHOLD_BANDS: usize = 8;
+pub const BAND_WORDS: usize = 9 + TRIALS * TRIAL_WORDS;
+pub const PURSE_WORDS: usize = CASH_WORDS + HOUSEHOLD_BANDS * BAND_WORDS;
 pub const CREW_SEATS: usize = 24;
 pub const SEAT_WORDS: usize = 8;
 pub const CREW_DUTIES: usize = 2;
@@ -169,12 +172,7 @@ pub const SHARED_FIELDS: [Field; 15] = [
     Field::RentPending,
 ];
 
-pub const AVERAGED_FIELDS: [Field; 4] = [
-    Field::Fatigue,
-    Field::Grievance,
-    Field::CohortFamineExposure,
-    Field::CohortColdExposure,
-];
+pub const AVERAGED_FIELDS: [Field; 2] = [Field::Fatigue, Field::Grievance];
 
 pub const COMMON_FIELDS: [Field; 18] = [
     Field::Wage,
@@ -204,6 +202,7 @@ attributes! {
         Region: Strict,
         Contract: Strict,
         District: Loose,
+        Workplace: Loose,
         Landlord: Loose,
         Wealth: Loose,
         Town: Fine,

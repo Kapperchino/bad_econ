@@ -38,7 +38,7 @@ fn shop(markets: &mut Markets<'_>) -> Result<()> {
     let crowds = meter.within(
         Scope::Market,
         || "gather the shoppers".to_string(),
-        || crowds::gather(markets.world, Gathering::ByWealth),
+        || crowds::gather(markets.world, Gathering::Shopping),
     );
     fairs
         .iter()
@@ -94,7 +94,7 @@ impl ProvisionMarket {
             let party = Party::of(side, visit, &[self.market], |_| true);
             Party::clear_all(
                 &[party],
-                &crowds::gather(markets.world, Gathering::ByWealth),
+                &crowds::gather(markets.world, Gathering::Shopping),
                 markets,
             )
         })

@@ -273,24 +273,26 @@ fn match_relatives<G: Grouping>(
         let close =
             clock.day().is_multiple_of(2) && alike::<G>(&groups, own.row, other.row, Tie::Loose);
         let suitor = suited(&own, &other);
-        let roomy = suitor.is(Match::Merger) || G::compatible(&groups, own.row, other.row);
-        let found = Code::<Match>::select(
-            paired && kin && fits && roomy,
-            suitor,
-            Code::<Match>::of(Match::Strangers),
-        );
-        if found.is(Match::Adoption) && close {
+        let candidate =
+            (first && suitor.is(Match::Merger)) || (close && suitor.is(Match::Adoption));
+        let mut compatible = false;
+        if candidate && paired && kin && fits {
+            let hosts = suitor.is(Match::Merger) && own.members >= other.members;
+            let host = select(hosts, own.row, other.row);
+            let guest = select(hosts, other.row, own.row);
+            compatible = G::compatible(&groups, host, guest);
+        }
+        if compatible && suitor.is(Match::Adoption) {
             adoptions.list(Merger {
                 host: other.row,
                 guest: own.row,
                 loss: 0u32,
             });
         }
-        let alone = found.is(Match::Strangers) || (found.is(Match::Adoption) && !close);
-        if alone && !Code::<Role>::load(own.role).is(Role::Whole) {
+        if !compatible && !Code::<Role>::load(own.role).is(Role::Whole) {
             unmatched.list(Seat { row: own.row });
         }
-        if found.is(Match::Merger) && first {
+        if compatible && suitor.is(Match::Merger) {
             let hosts = own.members >= other.members;
             mergers.list(Merger {
                 host: select(hosts, own.row, other.row),
@@ -340,17 +342,15 @@ fn arrange_transfers<G: Grouping>(
         0,
     );
     let spare = min(left - min(left, room.reserve / 4), headroom - seated);
-    let dividing = select(
-        merging_day,
-        0,
-        min(spare, min(strains.count(), mergers.count())),
-    );
+    let dividing = select(merging_day, 0, min(spare, strains.count()));
+    let unused = left - min(room.reserve, left);
     let seat = id.row - min(id.row, adopted);
     let place = seat - min(seat, seated);
-    let mut worthwhile = false;
-    if place < dividing {
+    let mut worthwhile = place < min(dividing, unused);
+    let purchase = place - min(place, unused);
+    if place >= unused && place < dividing && purchase < mergers.count() {
         let gain = comptime!(HIGHEST_RANK) - strains.at(place).ease;
-        worthwhile = gain > mergers.at(place).loss;
+        worthwhile = gain > mergers.at(purchase).loss;
     }
     let divide = Code::<Errand>::select(
         worthwhile,

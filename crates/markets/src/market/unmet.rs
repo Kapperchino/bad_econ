@@ -390,7 +390,8 @@ fn browse(
 ) -> NamedSeller {
     let mut named = NamedSeller::unseen();
     let length = displays.count();
-    let start = mix(visitor.buyer ^ mix(rotation)) % max(length, 1);
+    let start =
+        mix(profiles.at(Ref::new(visitor.buyer)).sequence() ^ mix(rotation)) % max(length, 1);
     let window = min(length, comptime!(SHELF_WINDOW));
     let mut step = 0u32;
     while step < window && named.compared < compared {
@@ -461,7 +462,7 @@ fn name_unmet(
             &profiles,
             &buying,
             &visitor,
-            terms.value.settlement_rotation,
+            terms.value.market_lot,
             comptime!(compared_shops(crew.stall.side, terms.value.market)),
         );
         if comptime!(terms.value.market == MarketFlag::Household) {

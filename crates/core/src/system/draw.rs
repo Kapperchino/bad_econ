@@ -83,8 +83,12 @@ impl<P: Purpose> Draw<P> {
     }
 
     pub fn word(&self, index: u32) -> u32 {
+        self.for_subject(self.subject, index)
+    }
+
+    pub fn for_subject(&self, subject: u32, index: u32) -> u32 {
         let mixed = Mixed {
-            x: self.subject,
+            x: subject,
             y: self.day,
             z: self.system,
             w: self.purpose + index * 0x9e37_79b9u32,

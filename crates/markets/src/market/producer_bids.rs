@@ -240,7 +240,10 @@ fn list_surplus(
             let stock = min(whole(ask.stock), comptime!(VALUE_LIMIT) / ask.price);
             let pressing = min(whole(need), stock);
             let home = towns.of(profiles.at(Ref::new(seller)).location());
-            let rank = dearest_first(ask.price, seller ^ terms.value.settlement_rotation);
+            let rank = dearest_first(
+                ask.price,
+                profiles.at(Ref::new(seller)).sequence() ^ terms.value.market_lot,
+            );
             if pressing > 0 {
                 urgent.list(ask.offer(&profiles, id.row, home, rank, pressing));
             }
@@ -302,7 +305,7 @@ fn list_orders(
                     owner: dealer.id().row(),
                     home: towns.of(place),
                     node: 0u32,
-                    rank: dearest_first(limit, buyer),
+                    rank: dearest_first(limit, profiles.at(Ref::new(buyer)).sequence()),
                     access: 1u32,
                     limit,
                     rate: cartage::rate(&config, good, 1),

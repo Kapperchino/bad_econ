@@ -56,6 +56,19 @@ impl Staff {
         }
     }
 
+    fn job(self, employer: u32, standing: u32) -> Job {
+        Job {
+            employer,
+            workers: self.workers as u32,
+            days: (self.days / self.workers) as u32,
+            members: self.members as u32,
+            standing,
+            grievance: (self.grievance / self.workers) as u32,
+            earnings: (self.earnings / self.workers) as u32,
+            spent: 0,
+        }
+    }
+
     fn share(self, amount: u64, before: u64, workers: u64) -> u32 {
         let whole = self.workers.max(1);
         ((before + workers) * amount / whole - before * amount / whole) as u32
@@ -89,14 +102,9 @@ impl Exchange {
                             homes.push((Reverse(seats + 1), room - workers, Reverse(row)));
                         });
                         let job = Job {
-                            employer,
                             workers: workers as u32,
-                            days: (staff.days / staff.workers) as u32,
                             members: staff.share(staff.members, placed, workers),
-                            standing,
-                            grievance: (staff.grievance / staff.workers) as u32,
-                            earnings: (staff.earnings / staff.workers) as u32,
-                            spent: 0,
+                            ..staff.job(employer, standing)
                         };
                         (placed + workers, Some((row, job)))
                     })
@@ -107,29 +115,68 @@ impl Exchange {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Contract {
+    employer: u32,
+    standing: u32,
+}
+
+impl Household {
+    fn contracts(&self) -> Vec<Job> {
+        self.jobs
+            .iter()
+            .filter(|job| job.workers > 0)
+            .fold(BTreeMap::<Contract, Staff>::new(), |mut staff, job| {
+                let key = Contract {
+                    employer: job.employer,
+                    standing: job.standing,
+                };
+                let held = staff.entry(key).or_default();
+                *held = held.joined(job);
+                staff
+            })
+            .into_iter()
+            .map(|(contract, staff)| staff.job(contract.employer, contract.standing))
+            .collect()
+    }
+}
+
 pub(super) fn seated(households: &[Household]) -> Vec<Vec<Job>> {
-    let exchanges = households.iter().enumerate().fold(
-        BTreeMap::<Pool, Exchange>::new(),
-        |mut exchanges, (row, household)| {
-            household
-                .jobs
-                .iter()
-                .filter(|job| job.workers > 0)
-                .for_each(|job| {
-                    let exchange = exchanges
-                        .entry(Pool {
-                            place: household.place,
-                            standing: job.standing,
-                        })
-                        .or_default();
-                    let staff = exchange.staffs.entry(job.employer).or_default();
-                    *staff = staff.joined(job);
-                    *exchange.households.entry(row).or_default() += u64::from(job.workers);
-                });
-            exchanges
-        },
-    );
-    let mut seats = vec![Vec::<Job>::new(); households.len()];
+    let mut seats = households
+        .iter()
+        .map(Household::contracts)
+        .collect::<Vec<_>>();
+    let crowded = seats
+        .iter()
+        .zip(households)
+        .filter_map(|(jobs, home)| (jobs.len() > CREW_SEATS).then_some(home.place))
+        .collect::<std::collections::BTreeSet<_>>();
+    let exchanges = households
+        .iter()
+        .enumerate()
+        .filter(|(_, home)| crowded.contains(&home.place))
+        .fold(
+            BTreeMap::<Pool, Exchange>::new(),
+            |mut exchanges, (row, household)| {
+                seats[row].clear();
+                household
+                    .jobs
+                    .iter()
+                    .filter(|job| job.workers > 0)
+                    .for_each(|job| {
+                        let exchange = exchanges
+                            .entry(Pool {
+                                place: household.place,
+                                standing: job.standing,
+                            })
+                            .or_default();
+                        let staff = exchange.staffs.entry(job.employer).or_default();
+                        *staff = staff.joined(job);
+                        *exchange.households.entry(row).or_default() += u64::from(job.workers);
+                    });
+                exchanges
+            },
+        );
     exchanges
         .into_iter()
         .flat_map(|(pool, exchange)| exchange.placed(pool.standing))

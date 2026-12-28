@@ -246,10 +246,7 @@ impl TrackWork {
         let mut rail_crews = 0u32;
         let mut laid = 0u32;
         if maintained {
-            let phase = (cycle
-                + firm.id().row() % comptime!(MaterialPlan::Maintenance.track_units()))
-                % comptime!(MaterialPlan::Maintenance.track_units());
-            maintain(firm, tracks, tally.units + upkept, phase);
+            maintain(firm, tracks, tally.units + upkept, cycle);
             let builders = min(crew - upkeep_crew, firms);
             let lines = NewLines::within(&firm.view(), tracks, carrier, builders);
             construct(firm, tracks, lines.units);
@@ -400,9 +397,11 @@ pub(super) fn operate_railways(
     clock: Clock,
 ) {
     let mut firm = operator(&actors, &carrier);
-    let firms = profiles.at(Ref::beside(firm.id())).firms();
+    let profile = profiles.at(Ref::beside(firm.id()));
+    let firms = profile.firms();
     let carrier = carrier.id().row();
-    let cycle = clock.day() % comptime!(MaterialPlan::Maintenance.track_units());
+    let period = comptime!(MaterialPlan::Maintenance.track_units());
+    let cycle = (clock.day() % period + profile.sequence() % period) % period;
     let built = firm.rail_built().extract(LOW_WORD);
     let tally = TrackTally::survey(&actors, &tracks, carrier, built);
     let work = TrackWork::carry_out(&config, &mut firm, firms, &tracks, carrier, &tally, cycle);

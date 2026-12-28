@@ -91,6 +91,7 @@ const FORESEEN_ENTRIES: usize = 4_096;
 
 pub(crate) fn commit_enterprises(simulation: &mut Simulation) -> Result<()> {
     let petitions = bad_econ_enterprise::propose(&simulation.world);
+    let petitions = bad_econ_enterprise::allocate_households(&simulation.world, petitions);
     simulation.world.device.flush()?;
     let rows = simulation
         .world
@@ -195,13 +196,22 @@ fn rebuild_enterprises(simulation: &mut Simulation, records: &[PendingRecord]) -
         requests[record.actor as usize] = record.request;
     }
     bad_econ_enterprise::enter(&mut state, &simulation.world.scenario, &requests)?;
-    bad_econ_enterprise::transitions(&mut state, &simulation.world.scenario, &requests)?;
+    let formations = bad_econ_enterprise::transitions::settle_households(
+        &mut state,
+        &simulation.world.scenario,
+        &requests,
+        |row| row,
+    )?;
     simulation
         .world
         .config()
         .towns
         .after_moves(simulation.world.clock.day, &mut state);
-    let rebuilt = rebuilt(simulation, state)?;
+    let mut rebuilt = rebuilt(simulation, state)?;
+    if !formations.is_empty() {
+        bad_econ_enterprise::regrouping::form_wallets(&rebuilt.world, &formations);
+        rebuilt.snapshot = observe_with_control(&rebuilt, RingValidation::All)?;
+    }
     let before = std::mem::replace(simulation, rebuilt);
     simulation.previous = Some(Box::new(before));
     Ok(())

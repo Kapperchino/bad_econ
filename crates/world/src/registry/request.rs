@@ -23,6 +23,7 @@ enumerated! {
         Part = 13,
         Shrink = 14,
         Join = 15,
+        Rehouse = 16,
     }
 }
 
@@ -145,7 +146,7 @@ impl RequestWord {
             ) => Request::SourcedEntry(row),
             (Some(RequestKind::WageDependency), _) => Request::WageDependency,
             (Some(RequestKind::Purchase), Some(row)) => Request::Purchase(row),
-            (Some(RequestKind::Part), Some(row)) => Request::Part(row),
+            (Some(RequestKind::Part | RequestKind::Rehouse), Some(row)) => Request::Part(row),
             (Some(RequestKind::Shrink), _) => Request::Shrink(self.payload()),
             (Some(RequestKind::Join), Some(row)) => Request::Join(row),
             (
@@ -154,6 +155,7 @@ impl RequestWord {
                     | RequestKind::Invest
                     | RequestKind::Purchase
                     | RequestKind::Part
+                    | RequestKind::Rehouse
                     | RequestKind::Join
                     | RequestKind::ProducerEntry
                     | RequestKind::DistributorEntry
@@ -314,8 +316,8 @@ mod tests {
             }
             assert_eq!(RequestWord::bare(kind), RequestWord::new(kind, 0));
         }
-        assert_eq!(RequestKind::from_code(16), None);
-        assert_eq!(RequestWord::from_bits(16 << 24).kind(), None);
+        assert_eq!(RequestKind::from_code(17), None);
+        assert_eq!(RequestWord::from_bits(17 << 24).kind(), None);
         assert_eq!(
             RequestWord::household(HouseholdSplit::Form).bits(),
             0x0100_0001
@@ -372,7 +374,7 @@ mod tests {
             Request::Malformed
         );
         assert_eq!(
-            RequestWord::from_bits(16 << 24).decode(),
+            RequestWord::from_bits(17 << 24).decode(),
             Request::Malformed
         );
     }

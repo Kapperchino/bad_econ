@@ -18,7 +18,7 @@ use bad_econ_world::{
     columns::INPUT_SLOTS,
     crews::Roster,
     host::Control,
-    purses::{Fortune, Means, Wallets},
+    purses::{Fortune, Wallets},
     sidelines::sells_on_the_side,
     stock::{consume_final, each_good, return_input, use_input},
     tables::{
@@ -376,7 +376,7 @@ fn close_railway(market: &Marketplace<'_>, railway: &mut ActorRow, day: u32, con
     );
     railway.set_demand(forecast);
     enterprises::reserve_operating_costs(market.tables, config, market.profiles, railway, control);
-    employment::adjust_wage(config, railway, day, control);
+    employment::adjust_wage(config, market.profiles, railway, day, control);
     if comptime!(config.home_production == HomeProduction::Available) {
         enterprises::advance_lifecycle(
             market.tables,
@@ -477,7 +477,7 @@ fn close_trading_firm(
         }
     }
     enterprises::reserve_operating_costs(tables, config, profiles, firm, control);
-    employment::adjust_wage(config, firm, day, control);
+    employment::adjust_wage(config, profiles, firm, day, control);
 }
 
 #[system(over = Actor)]
@@ -485,7 +485,7 @@ pub fn close_production(
     mut actor: ActorRow,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
-    means: Means,
+    wallets: Wallets,
     mut control: Control,
     clock: Clock,
 ) {
@@ -494,8 +494,8 @@ pub fn close_production(
     let kind = profiles.at(Ref::beside(actor.id())).kind();
     match kind.bits() {
         ActorKind::HOUSEHOLD_WORD => {
-            let fortune = means.look(&actor.view());
-            close_household(&config, &mut actor, &fortune, day, control)
+            let fortune = wallets.look(&actor.view());
+            close_household(&config, &mut actor, &fortune, &wallets, day, control)
         }
         self::CONSTRUCTION_KIND => close_construction(&mut actor, control),
         _ => {
@@ -516,6 +516,7 @@ fn close_household(
     config: &EconomyConfig,
     household: &mut ActorRow,
     fortune: &Fortune,
+    wallets: &Wallets,
     day: u32,
     control: &mut [u32],
 ) {
@@ -532,7 +533,7 @@ fn close_household(
             .shared_by(fortune.sharing())
             .serve(config, household, control);
     }
-    eat(config, household, fortune);
+    eat(config, household, fortune, wallets);
     if comptime!(config.economy == Economy::Industrial) {
         wear_durables(config, household, fortune, day);
     }
@@ -557,12 +558,13 @@ fn close_household(
 }
 
 #[cube]
-fn eat(config: &EconomyConfig, household: &mut ActorRow, fortune: &Fortune) {
+fn eat(config: &EconomyConfig, household: &mut ActorRow, fortune: &Fortune, wallets: &Wallets) {
     let bread_at = each_good(good_word(Good::Bread));
     let bread = household.inventory(bread_at);
     let need = household.food_need();
     let ration = food::HouseholdRation::of(&household.view());
-    let consumed = minimum(minimum(bread, ration.served(config, bread, fortune)), need);
+    let wanted = minimum(ration.served(config, bread, fortune), need);
+    let consumed = wallets.eat(&household.view(), bread, wanted);
     household.set_inventory(bread_at, minus(bread, consumed));
     household.add_consumed(consumed);
     household.add_goods_consumed(bread_at, consumed);

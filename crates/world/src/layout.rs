@@ -81,6 +81,11 @@ tick_layout!(
     pub struct HistogramLayout {
         wealth: [TickLayout; u64::BITS as usize] => WEALTH_BINS,
         regions: [TickLayout; regions::REGIONS] => REGION_BINS,
+        income: [TickLayout; u64::BITS as usize] => INCOME_BINS,
+        meals: [TickLayout; u64::BITS as usize] => MEAL_BINS,
+        businesses: [TickLayout; u64::BITS as usize] => BUSINESS_BINS,
+        revenue: [TickLayout; u64::BITS as usize] => REVENUE_BINS,
+        arrivals: TickLayout => ARRIVALS,
     }
 );
 impl HistogramLayout {

@@ -8,6 +8,7 @@ pub struct EconomyParameters {
     day: u32,
     matching_round: u32,
     settlement_rotation: u32,
+    market_lot: u32,
     #[cube(comptime)]
     market: MarketFlag,
     good: u32,
@@ -19,6 +20,7 @@ impl EconomyParameters {
             day: 0,
             matching_round: 0,
             settlement_rotation: 0,
+            market_lot: 0,
             market,
             good: 0,
         }

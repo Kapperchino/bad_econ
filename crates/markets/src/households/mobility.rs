@@ -1,7 +1,7 @@
 use crate::households;
 use crate::market::{
     eligibility::{Marketplace, Trader},
-    search::quotes::QuoteSamples,
+    search::quotes::{MaskWord, QUOTE_MASK_WORDS, QuoteSamples},
 };
 use crate::*;
 use bad_econ_compute::{
@@ -9,15 +9,18 @@ use bad_econ_compute::{
     storage::codes::{Code, code_word},
 };
 use bad_econ_core::{
+    groups::binomial,
     list::{List, Listed, Listing, Packed},
     record, system,
     system::{Clock, RowId},
-    table::{Reading, Ref, Unique},
+    table,
+    table::{At, Reading, Ref, Unique},
     tally::{Post, Sums, Tally},
 };
 use bad_econ_domain::{Economy, MOVING_FARE, Parting, codes::word_codes, enterprise::FoodAccess};
 use bad_econ_world::{
     business::{household_seller, merchant, shift_minutes},
+    purses::Means,
     tables::{Actor, ActorRow, ActorView, Actors, Firms, LaterActor},
 };
 
@@ -126,7 +129,7 @@ impl LocalNeeds {
     fn around(traders: &Traders<'_>, site: &ActorView, day: u32) -> LocalNeeds {
         let config = traders.config;
         let profiles = traders.profiles;
-        let destination = site.id().row();
+        let destination = profiles.at(Ref::beside(site.id())).sequence();
         let destination_at = profiles.at(Ref::beside(site.id())).location();
         let market = traders.market();
         let samples = QuoteSamples::new(traders.listed.total(), day + destination);
@@ -237,6 +240,67 @@ pub fn describe_workplaces(
     }
 }
 
+#[table]
+pub struct Survey {
+    hiring: Indexed<MaskWord, u32>,
+}
+
+#[system(over = Survey)]
+pub fn survey_openings(
+    mut survey: SurveyRow,
+    workplaces: Listed<Workplaces>,
+    firms: FirmsByCell,
+    config: EconomyConfig,
+) {
+    let rotation = survey.id().row();
+    if comptime!(
+        config.home_production == HomeProduction::Available
+            && config.economy == Economy::Industrial
+    ) && rotation < firms.total()
+    {
+        let samples = QuoteSamples::new(firms.total(), rotation);
+        for word in 0..comptime!(QUOTE_MASK_WORDS) {
+            let mut hiring = 0u32;
+            for index in word * 32..min(samples.count(), word * 32 + 32) {
+                let firm = firms.listed(samples.member(index)).row();
+                let site = workplaces.at(firm - config.first_firm);
+                let open = site.staffing == code_word::<Staffing>(Staffing::Short);
+                hiring |= u32::cast_from(open) << (index % 32);
+            }
+            survey.set_hiring(At::<MaskWord>::new(word), hiring);
+        }
+    }
+}
+
+#[cube]
+fn next_opening(
+    surveys: &Surveys<Reading>,
+    samples: &QuoteSamples,
+    start: u32,
+    employer: u32,
+) -> u32 {
+    let mut next = start;
+    let rotation = samples.rotation();
+    if employer == 0 && rotation < surveys.count() {
+        let survey = surveys.at(Ref::<Survey>::new(rotation));
+        let mut word = start / 32;
+        let mut bits = 0u32;
+        while bits == 0 && word * 32 < samples.count() {
+            bits = survey.hiring(At::<MaskWord>::new(word));
+            if word == start / 32 {
+                bits &= u32::MAX << (start % 32);
+            }
+            word += 1;
+        }
+        next = select(
+            bits == 0,
+            samples.count(),
+            (max(word, 1) - 1) * 32 + bits.trailing_zeros(),
+        );
+    }
+    next
+}
+
 #[derive(CubeType)]
 struct Mover {
     nutrition: u32,
@@ -315,7 +379,7 @@ impl WorkPlan {
         let config = traders.config;
         let profiles = traders.profiles;
         let actors = traders.actors;
-        let row = household.id().row();
+        let row = profiles.at(Ref::beside(household.id())).sequence();
         let consumers = households::consumers(config, household);
         let employer = household.employer().extract(LOW_WORD);
         let plots = household.land_plots().extract(LOW_WORD);
@@ -376,12 +440,14 @@ impl WorkPlan {
 fn work_opening(
     traders: &Traders<'_>,
     workplaces: &Listed<Workplaces>,
+    surveys: &Surveys<Reading>,
+    means: &Means,
     household: &ActorView,
     day: u32,
 ) -> Opening {
     let config = traders.config;
     let profiles = traders.profiles;
-    let row = household.id().row();
+    let row = profiles.at(Ref::beside(household.id())).sequence();
     let samples = QuoteSamples::new(traders.listed.total(), day + row);
     let household_at = profiles.at(Ref::beside(household.id())).location();
     let WorkPlan {
@@ -397,10 +463,12 @@ fn work_opening(
         _ => samples.count(),
     };
     let crew = households::team(config, household);
+    let fortune = means.look(household);
     let mut opening = Opening::nowhere(crew);
     let mut earnings = zero();
     let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
-    for sample in 0..reviews {
+    let mut sample = next_opening(surveys, &samples, 0, employer);
+    while sample < reviews {
         let site = select(
             employer > 0,
             assigned_row(employer),
@@ -426,13 +494,16 @@ fn work_opening(
             let earned = ratio(paid, crew, max(shifts, 1)).value;
             let income = select(rural, minimum(paid, expected), earned);
             let relocation = mover.relocation(config, &workplace, trip);
-            if mover.affords(&relocation, income) {
+            let funded = fortune.saving(relocation.budget);
+            let party = min(shifts, funded);
+            if party > 0 && mover.affords(&relocation, income) {
                 opening.site = site + 1;
-                opening.party = shifts;
+                opening.party = party;
                 earnings = paid;
                 nearest = trip;
             }
         }
+        sample = next_opening(surveys, &samples, sample + 1, employer);
     }
     opening
 }
@@ -446,8 +517,9 @@ fn food_opening(traders: &Traders<'_>, household: &ActorView, day: u32) -> u32 {
     let household_at = profiles.at(Ref::beside(household.id())).location();
     let mut target = 0u32;
     let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
+    let subject = profiles.at(Ref::beside(household.id())).sequence();
     for sample in 0..16u32 {
-        let candidate = (row + day * 17 + sample * 31) % config.actors;
+        let candidate = (subject + day * 17 + sample * 31) % config.actors;
         let seller = traders.quoting(traders.live(candidate));
         let receiving = !profiles.at(Ref::new(candidate)).kind().is_household()
             || seller.actor.living_members().extract(LOW_WORD) > 0;
@@ -586,6 +658,8 @@ pub fn plan_moves(
     tables: MarketTables,
     firms: FirmsByCell,
     workplaces: Listed<Workplaces>,
+    surveys: Surveys<Reading>,
+    means: Means,
     clock: Clock,
     mut ventures: Listing<Ventures>,
     mut callers: Post<Callers>,
@@ -599,7 +673,14 @@ pub fn plan_moves(
         let Restlessness { hungry, idle, .. } = Restlessness::of(&household.view());
         let mut opening = Opening::nowhere(crew);
         if comptime!(config.economy == Economy::Industrial) {
-            let found = work_opening(&traders, &workplaces, &household.view(), day);
+            let found = work_opening(
+                &traders,
+                &workplaces,
+                &surveys,
+                &means,
+                &household.view(),
+                day,
+            );
             opening.site = found.site;
             opening.party = found.party;
         }
@@ -626,6 +707,7 @@ pub fn follow_openings(
     id: RowId,
     ventures: Listed<Ventures>,
     callers: Sums<Callers>,
+    profiles: Profiles<Reading>,
     config: EconomyConfig,
     actors: Actors,
     clock: Clock,
@@ -638,12 +720,30 @@ pub fn follow_openings(
         } = ventures.at(id.row);
         let firm = assigned_row(site);
         let slots = actors.at(Ref::<Actor>::new(firm)).slots();
-        let draw = mix(household ^ mix(clock.day()));
-        if called(slots.extract(LOW_WORD), callers.amount(firm), draw) {
+        let subject = profiles.at(Ref::new(household)).sequence();
+        let destination = profiles.at(Ref::new(firm)).sequence();
+        let draw = mix(subject ^ mix(clock.day() ^ config.checkout_seed) ^ mix(destination));
+        let accepted = if party > 1 {
+            binomial::sample(party, native(slots), native(callers.amount(firm)), draw)
+        } else {
+            select(
+                called(slots.extract(LOW_WORD), callers.amount(firm), draw),
+                party,
+                0u32,
+            )
+        };
+        if accepted > 0 {
             let row = Ref::<Actor>::new(household);
             let mut household = actors.claim(Unique::<Actor>::assume(row));
             let crew = households::team(&config, &household.view());
-            set_out(&mut household, &Opening { site, party }, crew);
+            set_out(
+                &mut household,
+                &Opening {
+                    site,
+                    party: accepted,
+                },
+                crew,
+            );
         }
     }
 }

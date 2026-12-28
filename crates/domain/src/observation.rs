@@ -1,8 +1,8 @@
 use super::codes::WordCode;
 use super::{
-    Actor, ActorKind, Field, Good, HousingState, LayoutColumn, PerGood, Scenario, State,
-    StateAudit, StateColumn, calendar, demography, diagnostics, enterprise, finance, railway,
-    research,
+    Actor, ActorKind, BAND_WORDS, CASH_WORDS, Field, Good, HousingState, LayoutColumn, PURSE_WORDS,
+    PerGood, Scenario, State, StateAudit, StateColumn, calendar, demography, diagnostics,
+    enterprise, finance, railway, research,
 };
 use crate::arithmetic::{accumulate, add, mul};
 use anyhow::{Context, Result};
@@ -84,8 +84,18 @@ pub struct ObservationSnapshot {
     pub maximum_price: u64,
     pub markets: PerGood<MarketObservation>,
     pub wealth_bins: Vec<u64>,
+    pub income_bins: Vec<u64>,
+    pub food_by_savings: Vec<u64>,
+    pub firms_by_revenue: Vec<u64>,
+    pub revenue_by_size: Vec<u64>,
+    pub arrivals_due: u64,
     pub regions: Vec<u64>,
 }
+fn amount_bin(amount: u64, people: u64) -> usize {
+    let each = amount / people.max(1);
+    (64 - each.leading_zeros() as usize).min(63)
+}
+
 impl ObservationSnapshot {
     pub fn from_state(scenario: &Scenario, state: &State) -> Result<Self> {
         let state = StateAudit::new(scenario, state)?.state;
@@ -102,6 +112,10 @@ impl ObservationSnapshot {
             minimum_wage: u64::MAX,
             minimum_price: u64::MAX,
             wealth_bins: vec![0; 64],
+            income_bins: vec![0; 64],
+            food_by_savings: vec![0; 64],
+            firms_by_revenue: vec![0; 64],
+            revenue_by_size: vec![0; 64],
             regions: vec![0; 256],
             ..Self::default()
         };
@@ -197,8 +211,50 @@ impl ObservationSnapshot {
             None => 1,
         };
         self.homeless += homeless(state, i, members)?;
-        let personal_cash = state.get(Field::Cash, i) / members.max(1);
-        self.wealth_bins[(64 - personal_cash.leading_zeros() as usize).min(63)] += members;
+        let cash = state.get(Field::Cash, i);
+        let meals = state
+            .get(Field::FoodNeed, i)
+            .saturating_sub(state.get(Field::Shortage, i));
+        self.arrivals_due += members * u64::from(state.get(Field::MoveDue, i) == state.day + 1);
+        let mut count = |members: u64, amount: u64, income: u64, eaten: u64| {
+            let savings = amount_bin(amount, members);
+            self.wealth_bins[savings] += members;
+            self.income_bins[amount_bin(income, members)] += members;
+            self.food_by_savings[savings] += eaten * u64::from(members > 0);
+        };
+        let saved = state
+            .purses
+            .get(i * PURSE_WORDS..i * PURSE_WORDS + PURSE_WORDS);
+        match saved {
+            None => count(members, cash, state.get(Field::IncomeForecast, i), meals),
+            Some(words) => {
+                let layers = || words[1..CASH_WORDS].chunks_exact(4);
+                let served =
+                    |rank: usize| u64::from(words[CASH_WORDS + (rank + 1) * BAND_WORDS - 1]);
+                let earnings = |rank: usize| {
+                    let at = CASH_WORDS + rank * BAND_WORDS + 4;
+                    u64::from(words[at]) | u64::from(words[at + 1]) << 32
+                };
+                let amount = |layer: &[u32]| u64::from(layer[1]) | u64::from(layer[2]) << 32;
+                let broke = u64::from(words[0]);
+                let people = broke + layers().map(|l| u64::from(l[0])).sum::<u64>();
+                let held = layers().map(amount).sum::<u64>();
+                match (people, held) {
+                    totals if totals == (members, cash) => {
+                        count(broke, 0, earnings(0), served(0));
+                        layers().enumerate().for_each(|(rank, l)| {
+                            count(
+                                u64::from(l[0]),
+                                amount(l),
+                                earnings(rank + 1),
+                                served(rank + 1),
+                            )
+                        });
+                    }
+                    _ => count(members, cash, state.get(Field::IncomeForecast, i), meals),
+                }
+            }
+        }
         let x = actor.position.x * 16 / scenario.config().map_size;
         let y = actor.position.y * 16 / scenario.config().map_size;
         self.regions[(y * 16 + x) as usize] += state.get(Field::Shortage, i);
@@ -215,12 +271,19 @@ impl ObservationSnapshot {
         let status = state.code::<enterprise::EnterpriseState>(i)?;
         let establishments = state.actors.at(i).establishments;
         let founded = u64::from(establishments.founded());
-        let (open, closed) = match status {
+        let (open, closed): (u64, u64) = match status {
             enterprise::EnterpriseState::Closed => (0, founded),
             _ => (establishments.open.into(), establishments.closed.into()),
         };
         self.firms += founded;
         self.firm_groups += 1;
+        if status != enterprise::EnterpriseState::Closed {
+            let firms = open.max(1);
+            let revenue = state.get(Field::BusinessRevenue, i);
+            let size = amount_bin(revenue, firms);
+            self.firms_by_revenue[size] += firms;
+            accumulate(&mut self.revenue_by_size[size], revenue)?;
+        }
         self.firm_closures += closed;
         self.distributors += match enterprise::EnterpriseModel::at(state, i) {
             enterprise::EnterpriseModel::Distributor => open,

@@ -241,7 +241,11 @@ impl World {
             self.grown::<Contact>(firms.contacts),
             self.grown::<Chapter>(self.config.chapter_rows()),
             self.grown::<Purse>(self.config.actors as usize),
-            self.grown::<Crew>(self.config.actors as usize),
+            self.grown::<Crew>(crews::extent(
+                self.config.actors as usize,
+                self.config.shops as usize,
+                self.config.first_firm as usize,
+            )),
         ];
         self.core.grow(growths.into_iter().flatten());
     }

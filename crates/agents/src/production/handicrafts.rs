@@ -108,7 +108,8 @@ pub fn reprice(
     retail: &mut FirmRow,
     day: u32,
 ) {
-    let review = (day + farm.id().row()).is_multiple_of(comptime!(Handicraft::DAYS_APART));
+    let review = (day + profiles.at(Ref::beside(farm.id())).sequence())
+        .is_multiple_of(comptime!(Handicraft::DAYS_APART));
     if practises_crafts(profiles, farm) {
         for good in [Good::Wood as u32, Good::Tools as u32] {
             let at = each_good(good);

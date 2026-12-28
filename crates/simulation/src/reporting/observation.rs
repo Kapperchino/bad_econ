@@ -178,6 +178,11 @@ pub(crate) fn collect(
         })
         .into(),
         wealth_bins: histograms.wealth.map(u64::from).to_vec(),
+        income_bins: histograms.income.map(u64::from).to_vec(),
+        food_by_savings: histograms.meals.map(u64::from).to_vec(),
+        firms_by_revenue: histograms.businesses.map(u64::from).to_vec(),
+        revenue_by_size: histograms.revenue.map(u64::from).to_vec(),
+        arrivals_due: histograms.arrivals.into(),
         regions: histograms.regions.map(u64::from).to_vec(),
     };
     snapshot.audit(world.metadata.initial_cash, world.metadata.initial_goods)?;

@@ -202,14 +202,8 @@ impl Tenancy {
     ) -> Tenancy {
         let kept = household.housing_available().extract(LOW_WORD);
         let need = rental_units(config, profiles, household);
-        let homeless = need - min(need, kept);
-        let debtors = select(means.shared(), homeless, need);
-        let owed = quotient_up(
-            native(household.rent_arrears()),
-            u64::cast_from(max(debtors, 1)),
-        );
-        let least = u64::cast_from(current_quote(config, actors, household)) + owed;
-        let able = means.glance(household, lot).people_with(least);
+        let rent = current_quote(config, actors, household);
+        let able = means.renters(household, rent, lot);
         Tenancy {
             landlord: household.landlord().extract(LOW_WORD),
             kept,
@@ -325,7 +319,11 @@ fn list_seekers(
             owner: row.id().row(),
             home: towns.of(place),
             node: 0u32,
-            rank: turn(row.id().row(), terms.seed, clock.day()),
+            rank: turn(
+                profiles.at(Ref::beside(row.id())).sequence(),
+                terms.seed,
+                clock.day(),
+            ),
             access: 1u32,
             limit: comptime!(HIGHEST_RENT),
             rate: 0u32,
@@ -371,7 +369,11 @@ fn list_vacancies(
             kind: 0u32,
             home: towns.of(place),
             node: 0u32,
-            rank: turn(firm.id().row(), terms.seed, clock.day()),
+            rank: turn(
+                profiles.at(Ref::beside(firm.id())).sequence(),
+                terms.seed,
+                clock.day(),
+            ),
             price: firm.price().extract(LOW_WORD),
             x: place.x,
             y: place.y,
@@ -614,25 +616,24 @@ pub(super) fn gather_rents(
     if profiles.at(Ref::beside(row.id())).kind().is_household() {
         let housed = row.housing_available().extract(LOW_WORD);
         row.set_housing_available(ticks(min(housed, occupants), 0));
-    }
-    #[comptime]
-    match &roster.crews {
-        ComptimeOption::None => (),
-        ComptimeOption::Some(crews) => {
-            let mut crew = crews.claim(Unique::<Crew>::assume(Ref::<Crew>::new(row.id().row())));
-            let mut pending = row.rent_pending();
-            for seat in 0..comptime!(LODGES) {
-                let home = lodgings::Tenancy::at(&crew.view(), seat);
-                let at = At::<Lodge>::new(seat);
-                let due = crew.rent(at);
-                if !equal(due, zero()) {
-                    rents.post_amount(landlord_key(&config, home.landlord - 1), due);
-                    pending = minus(pending, due);
-                    crew.set_rent(at, zero());
+        #[comptime]
+        match &roster.crews {
+            ComptimeOption::None => (),
+            ComptimeOption::Some(crews) => {
+                let mut crew =
+                    crews.claim(Unique::<Crew>::assume(Ref::<Crew>::new(row.id().row())));
+                let mut pending = row.rent_pending();
+                for seat in 0..comptime!(LODGES) {
+                    let home = lodgings::Tenancy::at(&crew.view(), seat);
+                    let at = At::<Lodge>::new(seat);
+                    let due = crew.rent(at);
+                    if !equal(due, zero()) {
+                        rents.post_amount(landlord_key(&config, home.landlord - 1), due);
+                        pending = minus(pending, due);
+                        crew.set_rent(at, zero());
+                    }
                 }
-            }
-            row.set_rent_pending(pending);
-            if profiles.at(Ref::beside(row.id())).kind().is_household() {
+                row.set_rent_pending(pending);
                 trim_homes(&mut crew, row.housing_available().extract(LOW_WORD));
             }
         }

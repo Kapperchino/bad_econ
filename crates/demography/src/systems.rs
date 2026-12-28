@@ -5,7 +5,7 @@ use bad_econ_core::{
     list::{List, Listed, Listing},
     lookup::Lookup,
     record, system,
-    system::Res,
+    system::{Draw, Purpose, Res},
     table::{Reading, Ref},
     tally::{Fill, Sheet},
 };
@@ -43,8 +43,15 @@ pub(super) fn age_residents(
     HouseholdDay::new(&homes, row).age_people(&mut control.words, &profiles, samples.get());
 }
 
+pub(super) struct Life;
+
+impl Purpose for Life {
+    const NAME: &'static str = "cohort life events";
+}
+
 #[system(over = Actor)]
 pub(super) fn age_cohorts(
+    life: Draw<Life>,
     mut row: ActorRow,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
@@ -61,6 +68,7 @@ pub(super) fn age_cohorts(
         &actors,
         &mut row,
         &fortune,
+        &life,
         &wallets,
         &policy,
         samples.get(),

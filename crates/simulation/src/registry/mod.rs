@@ -122,6 +122,7 @@ struct ChildHousehold {
 
 #[derive(Default)]
 pub(crate) struct MigrationChanges {
+    reused: Vec<usize>,
     departures: Vec<Departure>,
     arrivals: Vec<usize>,
     households: Vec<ChildHousehold>,
@@ -202,6 +203,16 @@ impl MigrationRegistry {
         for Departure { actor, destination } in changes.departures {
             self.destinations[actor] = Some(destination);
         }
+        if !changes.reused.is_empty() {
+            let reused = changes
+                .reused
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>();
+            self.children.retain(|_, rows| {
+                rows.retain(|row| !reused.contains(row));
+                !rows.is_empty()
+            });
+        }
         for ChildHousehold { parent, household } in changes.households {
             self.children.entry(parent).or_default().push(household);
         }
@@ -252,7 +263,9 @@ impl RegistryPlan {
         rows: impl FnOnce() -> ActorRows,
     ) -> Result<Option<Self>> {
         let requested = |kind: RequestKind| requests.iter().any(|record| record.request.is(kind));
-        let arriving = requested(RequestKind::Arrive) || requested(RequestKind::Part);
+        let arriving = requested(RequestKind::Arrive)
+            || requested(RequestKind::Part)
+            || requested(RequestKind::Rehouse);
         let resizing = [RequestKind::Expand, RequestKind::Shrink, RequestKind::Join]
             .into_iter()
             .any(requested);
@@ -313,9 +326,7 @@ impl RegistryPlan {
     fn arrivals(&self) -> impl Iterator<Item = usize> + '_ {
         self.changes
             .iter()
-            .filter(|record| {
-                record.request.is(RequestKind::Arrive) || record.request.is(RequestKind::Part)
-            })
+            .filter(|record| matches!(record.request.decode(), Request::Arrive | Request::Part(_)))
             .map(|record| record.actor as usize)
     }
 
@@ -438,6 +449,13 @@ impl PlannedRegistry {
             Request::Part(group) => {
                 let rows = self.actors.as_mut().context("missing group registry")?;
                 let mut actor = rows.at(index);
+                self.migrations.reused.push(index);
+                if record.request.is(RequestKind::Rehouse) {
+                    self.migrations.households.push(ChildHousehold {
+                        parent: rows.at(group).identity,
+                        household: index,
+                    });
+                }
                 actor.position = rows.position(group);
                 rows.set(index, actor);
             }

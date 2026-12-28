@@ -177,6 +177,7 @@ pub(crate) fn commit_entries(
     world.clear_progress();
     apply_requests(world, settlement.as_ref(), petitions)?;
     world.adopt([described]);
+    bad_econ_enterprise::regrouping::form_wallets(world, &batch.formations);
     simulation.demography = populace.clone().settle(world);
     populace.remap_workers_from(world, &held);
     world.metadata = Arc::new(metadata);

@@ -1,0 +1,402 @@
+use super::move_people;
+use anyhow::Result;
+use bad_econ_compute::testing::device;
+use bad_econ_core::world::Version;
+use bad_econ_domain::{
+    BAND_WORDS, CASH_WORDS, CREW_WORDS, Detail, Economy, Experiment, Field, GroupTarget,
+    HOUSEHOLD_BANDS, PURSE_WORDS, Parting, Scenario, State,
+};
+use bad_econ_world::{
+    configuration::Configured,
+    crews, purses,
+    world::{Opening, World},
+};
+
+#[derive(Clone, Copy)]
+enum Hungry {
+    Broke,
+    Paid,
+}
+
+fn prepare(state: &mut State, row: usize, hungry: Hungry, reason: Parting, employer: u32) {
+    for group in row..=row + 1 {
+        for field in [
+            Field::LivingMembers,
+            Field::EligibleWorkers,
+            Field::YoungAdults,
+            Field::OlderAdults,
+            Field::Infants,
+            Field::Children,
+            Field::Seniors,
+            Field::Cash,
+            Field::Bread,
+            Field::IncomeForecast,
+            Field::RentArrears,
+            Field::CohortFamineExposure,
+            Field::HousingAvailable,
+            Field::UnionMembers,
+        ] {
+            state.set(field, group, 0);
+        }
+        state.purses[group * PURSE_WORDS..][..PURSE_WORDS].fill(0);
+        state.crews[group * CREW_WORDS..][..CREW_WORDS].fill(0);
+    }
+    for field in [
+        Field::LivingMembers,
+        Field::EligibleWorkers,
+        Field::YoungAdults,
+    ] {
+        state.set(field, row, 10);
+    }
+    state.set(Field::Cash, row, 500);
+    state.set(Field::Bread, row, 5_000_000_000);
+    state.set(Field::RentArrears, row, 35);
+    state.set(Field::IncomeForecast, row, 6_000_000_000);
+    state.set(Field::CohortFamineExposure, row, 800);
+    state.set(Field::PartingWorkers, row, 5);
+    state.set_code(row, reason);
+    state.set(Field::SplitsFrom, row + 1, row as u64 + 1);
+    let wallet = &mut state.purses[row * PURSE_WORDS..][..PURSE_WORDS];
+    wallet[..5].copy_from_slice(&[5, 5, 500, 0, 10 << 16]);
+    let poor = CASH_WORDS;
+    let rich = poor + BAND_WORDS;
+    let (hungry, working) = match hungry {
+        Hungry::Broke => (poor, rich),
+        Hungry::Paid => (rich, poor),
+    };
+    wallet[poor] = 5;
+    wallet[rich] = 5;
+    wallet[working + 1] = 5;
+    wallet[working + 2..working + 6].copy_from_slice(&[
+        5_000_000_000u64 as u32,
+        1,
+        6_000_000_000u64 as u32,
+        1,
+    ]);
+    wallet[hungry + 6] = 35;
+    wallet[hungry + 8..hungry + 13].copy_from_slice(&[5, 8_000, 0, 50_000, 0]);
+    state.crews[row * CREW_WORDS..][..2].copy_from_slice(&[employer, 5]);
+}
+
+#[test]
+fn same_totals_different_households_part_with_their_own_food_pay_and_hardship_on_gpu() -> Result<()>
+{
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        2_000,
+        Detail::from(GroupTarget::at_least_one(50)),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut state = scenario.initial()?;
+    let employer = scenario.population_rows() as u32 + 1;
+    prepare(&mut state, 0, Hungry::Broke, Parting::Poorest, employer);
+    prepare(&mut state, 2, Hungry::Paid, Parting::Poorest, employer);
+    prepare(&mut state, 4, Hungry::Paid, Parting::Jobless, employer);
+    let opening = Opening {
+        config: Configured::new(&device, &scenario, &state),
+        capacity: state.actors.len(),
+        balances: Vec::new(),
+        scenario,
+        state: state.clone(),
+    };
+    let world = World::new(&device, opening)?;
+    world.play().run(move_people);
+    state.values = world.ledger(Version::Live)?;
+    let wallets = purses::history(&world, Version::Live)?;
+    let jobs = crews::history(&world, Version::Live)?;
+    for row in 0..6 {
+        let working = [0, 3, 4].contains(&row);
+        let employed = u64::from(working);
+        let broke = [1, 3, 4].contains(&row);
+        let wanted = [
+            (Field::LivingMembers, 5),
+            (Field::Cash, if broke { 0 } else { 500 }),
+            (Field::Bread, employed * 5_000_000_000),
+            (Field::IncomeForecast, employed * 6_000_000_000),
+            (Field::RentArrears, (1 - employed) * 35),
+            (Field::CohortFamineExposure, (1 - employed) * 1_600),
+        ];
+        for (field, expected) in wanted {
+            assert_eq!(state.get(field, row), expected, "{field:?}, group {row}");
+        }
+        let band = row * PURSE_WORDS + CASH_WORDS + usize::from(!broke) * BAND_WORDS;
+        assert_eq!(wallets[band], 5);
+        assert_eq!(wallets[band + 1], 5 * u32::from(working));
+        assert_eq!(wallets[band + 8], 5 * u32::from(!working));
+        assert_eq!(wallets[band + 11], 50_000 * u32::from(!working));
+        assert_eq!(jobs[row * CREW_WORDS + 1], 5 * u32::from(working));
+    }
+    Ok(())
+}
+
+#[test]
+fn merging_full_wallets_keeps_each_cohorts_assets_together_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        2_000,
+        Detail::from(GroupTarget::at_least_one(50)),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut state = scenario.initial()?;
+    let employer = scenario.population_rows() as u32 + 1;
+    prepare(&mut state, 0, Hungry::Broke, Parting::Poorest, employer);
+    state.set(Field::SplitsFrom, 1, 0);
+    state.set(Field::JoinsGroup, 0, 2);
+    for row in 0..2 {
+        let roots: [u32; HOUSEHOLD_BANDS - 1] = std::array::from_fn(|i| (4 * i + row + 1) as u32);
+        let people = roots.len() as u64 * 3;
+        let total = u64::from(roots.map(|n| n * n).into_iter().sum::<u32>()) * 3;
+        for (field, amount) in [
+            (Field::LivingMembers, people),
+            (Field::YoungAdults, people),
+            (Field::EligibleWorkers, people),
+            (Field::PartingWorkers, 0),
+            (Field::Cash, total),
+            (Field::Bread, 2 * total),
+            (Field::IncomeForecast, 3 * total),
+            (Field::RentArrears, 4 * total),
+        ] {
+            state.set(field, row, amount);
+        }
+        let words = &mut state.purses[row * PURSE_WORDS..][..PURSE_WORDS];
+        words.fill(0);
+        for (index, root) in roots.into_iter().enumerate() {
+            let cash = root * root * 3;
+            words[1 + index * 4..][..4].copy_from_slice(&[3, cash, 0, root << 16]);
+            let start = CASH_WORDS + (index + 1) * BAND_WORDS;
+            words[start..][..8].copy_from_slice(&[3, 0, 2 * cash, 0, 3 * cash, 0, 4 * cash, 0]);
+        }
+        state.crews[row * CREW_WORDS..][..CREW_WORDS].fill(0);
+    }
+    let total = state.get(Field::Cash, 0) + state.get(Field::Cash, 1);
+    let opening = Opening {
+        config: Configured::new(&device, &scenario, &state),
+        capacity: state.actors.len(),
+        balances: Vec::new(),
+        scenario,
+        state,
+    };
+    let world = World::new(&device, opening)?;
+    world.play().run(move_people);
+    let saved = purses::history(&world, Version::Live)?;
+    let joined = &saved[PURSE_WORDS..2 * PURSE_WORDS];
+    assert!(saved[..PURSE_WORDS].iter().all(|word| *word == 0));
+    let mut counted = 0;
+    let mut cash = 0u64;
+    for (index, layer) in joined[1..CASH_WORDS].chunks_exact(4).enumerate() {
+        let at = CASH_WORDS + (index + 1) * BAND_WORDS;
+        let band = &joined[at..][..BAND_WORDS];
+        assert_eq!(band[0], layer[0]);
+        assert_eq!([band[2], band[4], band[6]], [2, 3, 4].map(|n| n * layer[1]));
+        counted += band[0];
+        cash += u64::from(layer[1]);
+    }
+    assert_eq!(counted, 6 * (HOUSEHOLD_BANDS as u32 - 1));
+    assert_eq!(cash, total);
+    Ok(())
+}
+
+#[test]
+fn an_owner_forms_a_household_with_its_own_pay_savings_and_food_on_gpu() -> Result<()> {
+    use bad_econ_domain::demography::PersonIdentity;
+    use bad_econ_world::registry::HouseholdFormation;
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        2_000,
+        Detail::from(GroupTarget::at_least_one(50)),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut state = scenario.initial()?;
+    let employer = scenario.population_rows() as u32 + 1;
+    prepare(&mut state, 0, Hungry::Broke, Parting::Poorest, employer);
+    for (field, amount) in [
+        (Field::Cash, 50),
+        (Field::Bread, 500_000_000),
+        (Field::LivingMembers, 1),
+    ] {
+        state.set(field, 0, state.get(field, 0) - amount);
+        state.set(field, 1, amount);
+    }
+    state.set(Field::InvestmentGood, 1, 1);
+    let world = World::new(
+        &device,
+        Opening {
+            config: Configured::new(&device, &scenario, &state),
+            capacity: state.actors.len(),
+            balances: Vec::new(),
+            scenario,
+            state: state.clone(),
+        },
+    )?;
+    super::form_wallets(
+        &world,
+        &[HouseholdFormation {
+            parent: 0,
+            household: 1,
+            person: PersonIdentity(1),
+        }],
+    );
+    state.values = world.ledger(Version::Live)?;
+    for (field, amounts) in [
+        (Field::Cash, [400, 100]),
+        (Field::Bread, [4_000_000_000, 1_000_000_000]),
+        (Field::IncomeForecast, [4_800_000_000, 1_200_000_000]),
+        (Field::RentArrears, [35, 0]),
+        (Field::LivingMembers, [9, 1]),
+    ] {
+        assert_eq!(
+            [0, 1].map(|row| state.get(field, row)),
+            amounts,
+            "{field:?}"
+        );
+    }
+    let wallets = purses::history(&world, Version::Live)?;
+    assert_eq!(wallets[PURSE_WORDS + CASH_WORDS + BAND_WORDS + 1], 1);
+    let employment = crews::history(&world, Version::Live)?;
+    assert_eq!(&employment[CREW_WORDS..][..2], &[employer, 1]);
+    Ok(())
+}
+
+#[test]
+fn a_founder_uses_a_vacancy_and_keeps_the_household_budget_fixed_on_gpu() -> Result<()> {
+    use bad_econ_domain::enterprise::EstateStatus;
+    use bad_econ_world::registry::{
+        records::{BirthCode, PendingRecord, Petitions},
+        request::{HouseholdSplit, Request, RequestKind, RequestWord},
+    };
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        2_000,
+        Detail::from(GroupTarget::at_least_one(50)),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut state = scenario.initial()?;
+    let employer = scenario.population_rows() as u32 + 1;
+    prepare(&mut state, 0, Hungry::Broke, Parting::Poorest, employer);
+    state.set(Field::InvestmentGood, 0, 1);
+    state.set(Field::InvestmentFirm, 1, 0);
+    state.set(Field::SplitsFrom, 1, 0);
+    state.set(Field::EstateSettled, 1, EstateStatus::Transferred as u64);
+    state.set(Field::FemaleYoungAdults, 0, 5);
+    state.set(Field::FemaleYoungAdults, 1, 0);
+    let rows = state.actors.len();
+    let world = World::new(
+        &device,
+        Opening {
+            config: Configured::new(&device, &scenario, &state),
+            capacity: rows,
+            balances: Vec::new(),
+            scenario,
+            state: state.clone(),
+        },
+    )?;
+    let owner = PendingRecord {
+        actor: 0,
+        request: RequestWord::household(HouseholdSplit::SeparateOwner),
+        birth: BirthCode::default(),
+    };
+    let day = world.play();
+    day.hand_over::<Petitions>(PendingRecord::listed(&device, &[owner], rows));
+    let assigned = super::owners::rehouse(&day);
+    let changes = PendingRecord::read(&device, &assigned)?;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].actor, 1);
+    assert!(changes[0].request.is(RequestKind::Rehouse));
+    assert_eq!(changes[0].request.decode(), Request::Part(0));
+    day.run(move_people);
+    world.check()?;
+    state.values = world.ledger(Version::Live)?;
+    for (field, amounts) in [
+        (Field::Cash, [400, 100]),
+        (Field::Bread, [4_000_000_000, 1_000_000_000]),
+        (Field::IncomeForecast, [4_800_000_000, 1_200_000_000]),
+        (Field::LivingMembers, [9, 1]),
+        (Field::YoungAdults, [9, 1]),
+        (Field::FemaleYoungAdults, [4, 1]),
+        (Field::InvestmentGood, [0, 1]),
+    ] {
+        assert_eq!(
+            [0, 1].map(|row| state.get(field, row)),
+            amounts,
+            "{field:?}"
+        );
+    }
+    assert_eq!(
+        state.get(Field::ParentHousehold, 1),
+        state.actors.at(0).identity.0
+    );
+    assert_eq!(world.metadata.actors.len(), rows);
+    let employment = crews::history(&world, Version::Live)?;
+    assert_eq!(&employment[CREW_WORDS..][..2], &[employer, 1]);
+    Ok(())
+}
+
+#[test]
+fn full_wallets_preserve_different_food_stocks_at_the_same_savings_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        2_000,
+        Detail::from(GroupTarget::at_least_one(50)),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut state = scenario.initial()?;
+    prepare(&mut state, 0, Hungry::Broke, Parting::Poorest, 1);
+    state.set(Field::SplitsFrom, 1, 0);
+    state.set(Field::JoinsGroup, 0, 2);
+    for (row, roots) in [[10u32, 20, 30, 50], [10, 21, 40, 60]]
+        .into_iter()
+        .enumerate()
+    {
+        let total = roots.into_iter().map(|n| u64::from(n * n)).sum();
+        for (field, amount) in [
+            (Field::LivingMembers, 4),
+            (Field::YoungAdults, 4),
+            (Field::EligibleWorkers, 4),
+            (Field::PartingWorkers, 0),
+            (Field::Cash, total),
+            (Field::Bread, row as u64 * 10),
+            (Field::IncomeForecast, 0),
+            (Field::RentArrears, 0),
+        ] {
+            state.set(field, row, amount);
+        }
+        state.crews[row * CREW_WORDS..][..CREW_WORDS].fill(0);
+        let words = &mut state.purses[row * PURSE_WORDS..][..PURSE_WORDS];
+        words.fill(0);
+        for (index, root) in roots.into_iter().enumerate() {
+            words[1 + index * 4..][..4].copy_from_slice(&[1, root * root, 0, root << 16]);
+            words[CASH_WORDS + (index + 1) * BAND_WORDS] = 1;
+        }
+        words[CASH_WORDS + BAND_WORDS + 2] = row as u32 * 10;
+    }
+    let world = World::new(
+        &device,
+        Opening {
+            config: Configured::new(&device, &scenario, &state),
+            capacity: state.actors.len(),
+            balances: Vec::new(),
+            scenario,
+            state,
+        },
+    )?;
+    world.play().run(move_people);
+    world.check()?;
+    let saved = purses::history(&world, Version::Live)?;
+    let joined = &saved[PURSE_WORDS..2 * PURSE_WORDS];
+    assert_eq!([joined[1], joined[5], joined[9]], [1, 1, 2]);
+    assert_eq!([joined[2], joined[6], joined[10]], [100, 100, 841]);
+    let mut reserves = [1, 2].map(|rank| joined[CASH_WORDS + rank * BAND_WORDS + 2]);
+    reserves.sort();
+    assert_eq!(reserves, [0, 10]);
+    Ok(())
+}

@@ -301,17 +301,6 @@ impl<'a> Seeker<'a> {
         }
     }
 
-    pub fn party(&self, roster: &Roster, worker: &ActorView, hands: u32) -> Party {
-        #[comptime]
-        match &roster.crews {
-            ComptimeOption::None => Party::everyone(self.config, worker),
-            ComptimeOption::Some(crews) => {
-                let crew = crews.at(Ref::<Crew>::new(worker.id().row()));
-                Party::some(self.config, worker, &crew, hands)
-            }
-        }
-    }
-
     fn idle(&self, crew: &CrewView, worker: &ActorView, control: &mut [u32]) -> u32 {
         let mut busy = 0u32;
         let mut free = 0u32;
@@ -809,8 +798,14 @@ pub fn bid_for_vacancies(
 }
 
 #[cube]
-fn organised(config: &EconomyConfig, firm: &ActorView, day: u32) -> bool {
-    let draw = mix(firm.id().row() ^ mix(day ^ UNION_DRAW)) % SETTING_SCALE;
+fn organised(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &ActorView,
+    day: u32,
+) -> bool {
+    let subject = profiles.at(Ref::beside(firm.id())).sequence();
+    let draw = mix(subject ^ mix(day ^ UNION_DRAW)) % SETTING_SCALE;
     draw < config.statutes.setting(Statute::UnionProtection) && unionized(config, firm)
 }
 
@@ -824,12 +819,18 @@ fn affords_premium(config: &EconomyConfig, firm: &ActorView, increment: u32) -> 
 }
 
 #[cube]
-pub fn adjust_wage(config: &EconomyConfig, firm: &mut ActorRow, day: u32, control: &mut [u32]) {
+pub fn adjust_wage(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    firm: &mut ActorRow,
+    day: u32,
+    control: &mut [u32],
+) {
     let increment = config.wage_increment;
     if increment > 0 {
         let plan = firm.plan().extract(LOW_WORD);
         let industrial = comptime!(config.economy == Economy::Industrial);
-        let organised = organised(config, &firm.view(), day);
+        let organised = organised(config, profiles, &firm.view(), day);
         let premium = organised && affords_premium(config, &firm.view(), increment);
         let mut cash = firm.cash();
         let mut cut = !organised;

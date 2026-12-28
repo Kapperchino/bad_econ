@@ -1,6 +1,6 @@
 use crate::households::consumption::{Allowance, Tip};
 use crate::market::{
-    assignment::{Buyers, LIMITLESS},
+    assignment::LIMITLESS,
     eligibility::{Marketplace, Trader},
     purses::PurseRule,
     search::quotes::Shops,
@@ -15,7 +15,7 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     business,
-    purses::{Budget, Fortune},
+    purses::{Budget, Fortune, Means, Restock},
     service::unfunded_freight,
     sidelines::kept_back,
     stock::{each_good, stock_with_transit},
@@ -64,6 +64,7 @@ pub struct PurchaseRequest {
     pub price: u32,
     pub limit: u32,
     pub needed: Ticks,
+    pub restock: Restock,
     held: Ticks,
     cycle: Ticks,
 }
@@ -152,29 +153,6 @@ impl PurchaseRequest {
         }
     }
 
-    pub(super) fn of(
-        sources: &Sources<'_, '_>,
-        parameters: &EconomyParameters,
-        buyer: &Trader,
-        tip: &Tip,
-        allowance: &Allowance,
-        #[comptime] side: Buyers,
-        control: &mut [u32],
-    ) -> Self {
-        match comptime!(side) {
-            Buyers::Shoppers => {
-                Self::of_household(sources, parameters, buyer, tip, allowance, control)
-            }
-            Buyers::Firms => Self::of_firm(
-                sources,
-                parameters,
-                buyer,
-                comptime!(PurseRule::Shared),
-                control,
-            ),
-        }
-    }
-
     fn unasked(buyer: &Trader) -> Self {
         PurchaseRequest {
             search: false,
@@ -183,15 +161,20 @@ impl PurchaseRequest {
             price: 0,
             limit: comptime!(LIMITLESS),
             needed: zero(),
+            restock: Restock {
+                target: zero(),
+                cycle: zero(),
+            },
             held: zero(),
             cycle: zero(),
         }
     }
 
-    fn of_household(
+    pub(super) fn of_household(
         sources: &Sources<'_, '_>,
         parameters: &EconomyParameters,
         buyer: &Trader,
+        means: &Means,
         tip: &Tip,
         allowance: &Allowance,
         control: &mut [u32],
@@ -207,7 +190,7 @@ impl PurchaseRequest {
                     .prepare(&mut order, good, tip, allowance, control);
             }
             MarketFlag::Household => {
-                order.prepare_bread(config, parameters, household, control);
+                order.prepare_bread(config, parameters, household, means, control);
                 order.price = select(tip.price > 0, tip.price, order.price);
             }
             MarketFlag::Input(InputMarket::Construction) => {
@@ -217,7 +200,6 @@ impl PurchaseRequest {
             _ => order.prepare_kitchen(config, household, good, control),
         }
         let held = stock_with_transit(household, good).record(control);
-        order.wanted = positive(order.wanted, held);
         if comptime!(
             config.food.income == FoodIncome::PurchasingPower
                 && matches!(
@@ -233,6 +215,18 @@ impl PurchaseRequest {
                 _ => food::HomeKitchen::of(config, household).flour_for_bread(control, cycle),
             };
         }
+        order.wanted = match comptime!(parameters.market) {
+            MarketFlag::Household => {
+                order.restock.target = order.wanted;
+                order.restock.cycle = order.cycle;
+                let budget =
+                    means.bread_order(household.id().row(), &order.restock, held, order.price);
+                order.cycle = select(means.shared(), zero(), order.cycle);
+                order.purchasing_power = minimum(order.purchasing_power, budget.power);
+                budget.units
+            }
+            _ => positive(order.wanted, held),
+        };
         order.search =
             order.search && !equal(order.wanted, zero()) && !equal(order.purchasing_power, zero());
         order
@@ -243,12 +237,14 @@ impl PurchaseRequest {
         config: &EconomyConfig,
         parameters: &EconomyParameters,
         household: &ActorView,
+        means: &Means,
         control: &mut [u32],
     ) {
         self.search = true;
         self.price = household.food_price().extract(LOW_WORD);
         let ration = food::HouseholdRation::of(household);
-        self.needed = positive(
+        self.needed = means.bread_needed(
+            household.id().row(),
             ticks(ration.minimum(), 0),
             household.inventory(each_good(good_word(Good::Bread))),
         );

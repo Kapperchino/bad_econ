@@ -643,7 +643,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                 let cell = row * grid.side + column;
                 let begin = shops.firms.first(cell);
                 let length = shops.firms.past(cell) - begin;
-                let samples = QuoteSamples::new(length, self.day + buyer.row());
+                let samples = QuoteSamples::new(length, self.day + profile.sequence());
                 let mut sample = self.next(&samples, self.group.lane(), comptime!(quotes));
                 while sample < samples.count() {
                     let place = begin + samples.member(sample);

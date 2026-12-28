@@ -1,3 +1,4 @@
+pub mod binomial;
 mod chance;
 mod forming;
 mod logarithm;

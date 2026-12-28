@@ -28,12 +28,18 @@ These options shape the world, in the viewer and in most of the commands below:
 | `--experiment NAME` | `baseline`, `shortage`, `transport` or `concentrated`. |
 | `--labor individual` | Keep workers out of unions. |
 | `--law NAME=SETTING` | Enact a statute at launch, such as `--law income_tax=120`. Repeat it for more. |
-| `--groups N` | The most groups the people are divided into, or `each` to simulate every person alone. More groups give more detail and slower days. |
-| `--firm-groups N` | The most rows the firms are divided into, or `each`. It can be as high as `--groups`. The default is one for every 24 groups of people, and at least 1,000. With few rows, shops are far apart and fewer people find work. |
+| `--groups N` | Target number of household rows, or `each` to simulate every person alone. Separate owners and other required households can raise the count. |
+| `--firm-groups N` | Target number of firm rows, or `each`. The default is one for every 24 groups of people, and at least 1,000. With few rows, shops are far apart and fewer people find work. |
 | `--order-groups N` | How many groups people form when they shop or look for work, or `each` to let everybody go alone. The default is 40,000. |
 | `--scenario PATH` | Load a scenario file instead of generating one, such as one from [`scenarios/`](scenarios/). |
 
-A group holds a number of people with shared totals, and nobody in it is tracked. Its workers sit in up to 24 crews, one for each group of firms they work for, it can rent homes from up to eight landlords, and a group of farmers can use up to eight mills. Every other night the groups that would act most alike merge, and on the nights between, groups split off their poorest members or their jobless when that changes more than the cheapest merger would. The richest tenth and the owners of firms end up in much smaller groups than everybody else.
+A persistent group can hold up to eight weighted household cohorts. One holds people with no cash. Up to seven hold people with savings. Each cohort tracks members, workers, cash, bread held and eaten, expected income, rent arrears and separate hunger and cold histories. Crew pay affects the cash and expected earnings of the workers who receive it. Bread orders use the cash of cohorts that need to restock. A partial delivery separates buyers who received an extra loaf from those who received less. Hunger depends on meals actually eaten. When the poorest, unemployed or wealthiest members leave, the group transfers the corresponding holdings. Other goods still move in proportion to population. Within a cohort, individual holdings are estimates. Some cash changes rematch the old and new bands in savings order.
+
+Workers in one group can hold contracts with up to 24 crews, rent homes from eight landlords and use eight mills. At generation and when compressing a checkpoint, workers keep their employers unless a household in their district needs more than 24 crew slots. The GPU omits trailing firms from the crew table when households are contiguous. Run `cargo run --release --example crew_storage` to pack the employment records into a compressed sparse row layout on the GPU, verify every record and measure space and packing time. Active employment still uses fixed seats. Checkpoints use format 65. Older formats cannot be loaded.
+
+The GPU considers pairs with enough room for the combined crews, landlords and mills. It estimates the cost of merging and the benefit of splitting under current conditions, after 7 and 28 days, and after seven days with bread prices 50% higher or wages 25% lower. It prefers nearby households and weighs food access, work, housing, migration pressure and survival alongside savings, occupations and unions. The cost of a merge includes how far the smaller group would move, measured in days of travel for goods. In daily regrouping, new owner households use spare rows after ordinary transfers. When all rows are occupied, an owner must wait for space. The generator may exceed a small target to keep required owners separate. Finance and payroll configurations that disable daily regrouping retain the registry formation path.
+
+Within each town, shoppers group by bread purchasing power and food reserves. Job searches use contract status, available time, expected earnings and a daily tie breaker. A group can accept shifts from multiple employers. Migration searches share a daily index of vacancies and check travel costs and affordability for each household. Independent demographic events, business interest, union decisions and competition for jobs by migrating parties use deterministic binomial draws in grouped worlds.
 
 Firms share a row with firms of their trade, and an owner group holds firms of one trade. Rows go to the trades the rest of the economy depends on: shops, builders, landlords and railways share with the fewest others, then dealers, furniture makers, cloth mills and wheat farms, while flour mills, bakeries and heavy industry share with the most. Every 10 days the rows are reviewed: rows whose firms have all closed, or that lose the least by merging, take half of the row with the biggest and richest companies. Only firms with similar savings that are all working or all idle can merge. Firms on strike, building, or running a laboratory stay where they are. Once every row is used, a new firm joins the nearest open row of its trade; only a trade with no open firm left can still add a row.
 
@@ -93,7 +99,7 @@ It covers Metal and Vulkan. The Vulkan side has only been tested through `wgpu` 
 
 `debug --timeline` and `benchmark --meter durations` time each launch by itself. They give each system's own cost, but not the gaps.
 
-## Check that grouping changes nothing
+## Measure the effects of grouping
 
 ```sh
 cargo parity --output before.json
@@ -111,6 +117,12 @@ The report has three parts:
 Add `--settled 8` to let both versions live eight days before the day that is compared. That shows the errors that last, rather than the ones grouping causes on its first day.
 
 `!` marks a gap beyond chance, and `?` one that could be chance. More `--seeds` tell smaller gaps from chance. A few of the hundreds of numbers will pass the test by luck.
+
+### Measure population compression error
+
+Use `cargo parity --order-groups each --groups 10000,1000,100` to keep orders separate both in ordinary runs and when tracing days from a saved world. Parity keeps firms separate. Add `--distribution-limit 10` to require savings CDF, production mix and production volume gaps to be strictly below 10% for every seed over the final `--averaged` days. The JSON report records those three gaps as fractions for each seed and group setting.
+
+The [GPU compression study](examples/compression.md) gives the equations, results and reproduction commands. The [scorer](examples/compression_error.rs) defaults to `--comparison paired --metric worst --limit 10`. Pair runs by seed in argument order. Each of nine components and the production mix gap must be strictly below 10% in every window of every seed. Each component has a mean, peak and failure count. Use `--metric components` to test the ten means, `--metric distributions` for the savings CDF and production mix means, `--metric distribution-windows` to check both distributions in every seed and window, and `--metric all` to include all supplementary means. The report also identifies which goods account for the largest differences in production volume.
 
 ## Ask a saved world
 

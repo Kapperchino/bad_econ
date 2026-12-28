@@ -61,8 +61,14 @@ enum Influence {
 }
 
 impl Influence {
-    fn of(firm: Firm) -> Self {
+    fn of(firm: Firm, config: &ScenarioConfig) -> Self {
         match (firm.model, firm.good) {
+            (EnterpriseModel::Producer, good)
+                if good.is_crop()
+                    && config.version.supports(ScenarioFeature::SeasonalProducers) =>
+            {
+                Self::Middleman
+            }
             (EnterpriseModel::Store, _)
             | (EnterpriseModel::Producer, Good::Construction | Good::Housing | Good::Railway) => {
                 Self::Hub
@@ -244,7 +250,8 @@ impl Firms {
             true => clusters::split_by_influence(
                 trades
                     .map(|classes| Trade {
-                        influence: Influence::of(self.firms[classes[0][0].order as usize]).weight(),
+                        influence: Influence::of(self.firms[classes[0][0].order as usize], config)
+                            .weight(),
                         classes: classes
                             .into_iter()
                             .map(|sites| Cluster::new(sites, Cluster::COMPANY))

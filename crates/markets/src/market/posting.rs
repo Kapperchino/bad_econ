@@ -27,7 +27,7 @@ use bad_econ_world::{
     business::{merchant, record_input_cost},
     columns::TradeCells,
     host::Control,
-    purses::{Wallets, settle_wallets},
+    purses::{Restock, Wallets, settle_wallets},
     stock::each_good,
     tables::{
         Actor, ActorRow, Actors, Contacts, Dealer, Dealers, FirmRow, Firms, Refusals,
@@ -365,8 +365,18 @@ impl Homes {
                 self.stow(seat, errand, haul, taken);
                 let member = self.member(seat).view();
                 let least = consumption::means_required(&member, errand.good(), price);
-                self.wallets
-                    .sell_to_some(&member, whole(taken), price, least);
+                let restock = Restock {
+                    target: basket.bread_target(),
+                    cycle: basket.bread_cycle(),
+                };
+                self.wallets.sell_to_some(
+                    &member,
+                    errand.good(),
+                    &restock,
+                    whole(taken),
+                    price,
+                    least,
+                );
             }
         }
     }

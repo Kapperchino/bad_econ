@@ -1,5 +1,9 @@
 use crate::{host::TransitUnderflow, kinds::KernelActorKind, location::Location};
-use bad_econ_compute::storage::{codes::Code, layout::LOW_WORD, words::ticks};
+use bad_econ_compute::storage::{
+    codes::Code,
+    layout::{HIGH_WORD, LOW_WORD},
+    words::ticks,
+};
 use bad_econ_core::{
     Ticks,
     policy::{Conserved, Daily, Quantity, Reset},
@@ -10,8 +14,8 @@ use bad_econ_core::{
     },
 };
 use bad_econ_domain::{
-    BASE_FIELDS, CREW_SEATS, ColumnIndex, Good, HOME_SEATS, HomeUse, MILL_SEATS, RetailAccount,
-    StateLayout, TRIALS, codes::StateCode, railway::RailCapacityField,
+    BASE_FIELDS, CREW_SEATS, ColumnIndex, Good, HOME_SEATS, HOUSEHOLD_BANDS, HomeUse, MILL_SEATS,
+    RetailAccount, StateLayout, TRIALS, codes::StateCode, railway::RailCapacityField,
 };
 use cubecl::prelude::*;
 use std::sync::OnceLock;
@@ -104,6 +108,7 @@ impl TableName for Nation {
 
 #[table]
 pub struct Profile {
+    identity: Ticks,
     x: u32,
     y: u32,
     kind: KernelActorKind,
@@ -121,6 +126,16 @@ pub struct Profile {
 
 #[cube]
 impl<A: 'static> ProfileView<A> {
+    pub fn sequence(&self) -> u32
+    where
+        A: Reads<profile::identity>,
+    {
+        let identity = self.identity();
+        let low = identity.extract(LOW_WORD);
+        let high = identity.extract(HIGH_WORD);
+        (low - min(low, 1)) ^ high
+    }
+
     pub fn location(&self) -> Location
     where
         A: Reads<profile::x> + Reads<profile::y>,
@@ -300,17 +315,23 @@ pub struct Contact {
 pub struct Rank;
 
 impl Rank {
-    pub const ALL: u32 = 3;
+    pub const ALL: u32 = HOUSEHOLD_BANDS as u32 - 1;
 }
 
 impl Key for Rank {
     const COUNT: KeyCount = KeyCount::Fixed(Self::ALL);
 }
 
+pub struct Band;
+
+impl Key for Band {
+    const COUNT: KeyCount = KeyCount::Fixed(HOUSEHOLD_BANDS as u32);
+}
+
 pub struct Trial;
 
 impl Key for Trial {
-    const COUNT: KeyCount = KeyCount::Fixed(TRIALS as u32);
+    const COUNT: KeyCount = KeyCount::Fixed((TRIALS * HOUSEHOLD_BANDS) as u32);
 }
 
 #[table]
@@ -319,9 +340,15 @@ pub struct Purse {
     members: Indexed<Rank, u32>,
     amount: Indexed<Rank, Ticks>,
     height: Indexed<Rank, u32>,
+    people: Indexed<Band, u32>,
+    working: Indexed<Band, u32>,
+    bread: Indexed<Band, Ticks>,
+    income: Indexed<Band, Ticks>,
+    arrears: Indexed<Band, Ticks>,
     sufferers: Indexed<Trial, u32>,
     suffered: Indexed<Trial, Ticks>,
     squared: Indexed<Trial, Ticks>,
+    eaten: Indexed<Band, u32>,
 }
 
 pub struct Lodge;

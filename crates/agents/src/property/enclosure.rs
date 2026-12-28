@@ -1,4 +1,4 @@
-use super::{ConsolidationState, consolidation_status, discard_grain, landholder};
+use super::{ConsolidationState, consolidation_status, landholder};
 use crate::*;
 use anyhow::Result;
 use bad_econ_core::{
@@ -12,6 +12,8 @@ use bad_econ_core::{
 use bad_econ_domain::{Economy, Scenario, enterprise::HouseholdProduction};
 use bad_econ_world::{
     host::Control,
+    purses::Means,
+    stock::{each_good, use_input},
     subsystem::{Hosted, Placed, Slot},
     tables::{Actor, ActorRow, Actors, GrainFarm, GrainFarmRow, Nation},
     world::World,
@@ -119,6 +121,7 @@ struct Survey {
     holdings: Packed<Holdings>,
     first: u32,
     past: u32,
+    means: Means,
 }
 
 #[cube]
@@ -173,20 +176,27 @@ impl Survey {
             let nearer = offer.trip < radius;
             let last = offer.trip == radius && reached < required;
             if offer.plots > u64::new(0) && (nearer || last) {
-                self.vacate(offer.household);
-                taken += offer.plots;
+                let needed = select(nearer, offer.plots, min(offer.plots, required - reached));
+                taken += self.acquire(offer.household, u32::cast_from(needed));
                 reached += select(last, offer.plots, u64::new(0));
             }
         }
         group.sum64(taken)
     }
 
-    fn vacate(&self, household: u32) {
+    fn acquire(&self, household: u32, needed: u32) -> u64 {
         let mut holder = landholder(&self.actors, household);
-        holder.add_displaced_plots(holder.land_plots());
-        holder.set_land_plots(zero());
-        holder.set_crop_work(zero());
-        discard_grain(&mut holder);
+        let plots = holder.land_plots().extract(LOW_WORD);
+        let members = holder.living_members().extract(LOW_WORD);
+        let taken = select(self.means.shared() && members > 1, needed, plots);
+        let work = ratio(holder.crop_work(), plots - taken, max(plots, 1)).value;
+        let grain = holder.inventory(each_good(good_word(Good::Grain)));
+        let removed = ratio(grain, taken, max(plots, 1)).value;
+        holder.add_displaced_plots(ticks(taken, 0));
+        holder.set_land_plots(ticks(plots - taken, 0));
+        holder.set_crop_work(work);
+        use_input(&mut holder, good_word(Good::Grain), grain, removed);
+        u64::cast_from(taken)
     }
 }
 
@@ -197,6 +207,7 @@ fn consolidate_farms(
     actors: Actors,
     expansions: Packed<Expansions>,
     holdings: Packed<Holdings>,
+    means: Means,
     group: Group,
 ) {
     let share = ceildiv(holdings.count(), group.width());
@@ -206,6 +217,7 @@ fn consolidate_farms(
         actors,
         holdings,
         first,
+        means,
     };
     for turn in 0..expansions.count() {
         let expansion = expansions.at(turn);

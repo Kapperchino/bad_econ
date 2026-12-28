@@ -141,6 +141,10 @@ impl QuoteSamples {
         }
     }
 
+    pub fn rotation(&self) -> u32 {
+        select(self.offset_fits, self.rotation, u32::MAX)
+    }
+
     pub fn count(&self) -> u32 {
         min(self.length, HOUSEHOLD_SEARCH_SAMPLES)
     }

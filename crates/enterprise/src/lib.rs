@@ -1,5 +1,5 @@
 use bad_econ_core::{
-    groups::{Engagements, Regrouping, Transfers, regroup},
+    groups::{Engagements, Regrouping, Transfers, binomial, regroup},
     list::Listing,
     parameters,
     stream::StreamStore,
@@ -115,7 +115,7 @@ impl FoundingInterest {
         day: u32,
         per_mille: u32,
     ) -> Self {
-        let row = household.id().row();
+        let row = profiles.at(Ref::beside(household.id())).sequence();
         let pooled = pooled(config, household);
         let adults = select(
             pooled,
@@ -124,11 +124,12 @@ impl FoundingInterest {
         );
         let cycle = (day + row) / comptime!(REVIEW_DAYS);
         let salt = mix(row ^ mix(cycle ^ mix(config.checkout_seed ^ comptime!(FOUNDING_STREAM))));
-        let expected = u64::cast_from(adults) * u64::cast_from(per_mille);
-        let scale = comptime!(POLICY_SCALE as u64);
-        let draw = (u64::cast_from(mix(salt)) * scale) >> 32u64;
-        let certain = quotient(expected, scale);
-        let drawn = u32::cast_from(certain) + u32::cast_from(draw < expected - certain * scale);
+        let drawn = binomial::sample(
+            adults,
+            u64::cast_from(per_mille),
+            comptime!(POLICY_SCALE as u64).runtime(),
+            mix(salt),
+        );
         let individual = u32::cast_from(
             profiles
                 .at(Ref::beside(household.id()))
@@ -217,7 +218,7 @@ pub(crate) fn reviewing(
         && equal(household.investment_firm(), zero())
         && pays_rent(household)
         && !lt(capital(config, household), ticks(ENTRY_CAPITAL, 0))
-        && (planning || interest.reviews(household.id().row(), day))
+        && (planning || interest.reviews(profiles.at(Ref::beside(household.id())).sequence(), day))
 }
 
 #[system(over = Actor)]
@@ -560,19 +561,43 @@ fn petition(
 
 pub fn propose(world: &World) -> StreamStore {
     bad_econ_markets::market::services::refresh(world);
-    let day = world.play().tune(FoundingTerms::of(world));
+    let config = world.config();
+    let surveys = bad_econ_core::world::TableStore::cleared::<mobility::Survey>(
+        &world.device,
+        (config.actors - config.first_firm) as usize,
+    );
+    let stage = world.beside([surveys]);
+    let day = stage.play().tune(FoundingTerms::of(world));
     day.run(mobility::describe_workplaces)
+        .run(mobility::survey_openings)
         .run(seek_openings)
         .run(mobility::list_movers)
         .pack::<mobility::Movers>()
         .run(mobility::plan_moves)
         .run(mobility::follow_openings);
     match regrouping::regrouping(world) {
-        Regrouping::Never => {}
+        Regrouping::Never => {
+            if world.scenario.purses(world.scenario.actors()) > 0 {
+                day.run(regrouping::settle_households);
+            }
+        }
         Regrouping::Daily(_) => {
-            day.run(settle_crews).run(regrouping::weigh_divisions);
+            day.run(settle_crews)
+                .run(regrouping::settle_households)
+                .run(regrouping::weigh_divisions);
         }
     }
     regroup::<People>(&day, regrouping::regrouping(world));
     day.run(propose_enterprises).list::<Petitions>()
+}
+
+pub fn allocate_households(world: &World, petitions: StreamStore) -> StreamStore {
+    match regrouping::regrouping(world) {
+        Regrouping::Never => petitions,
+        Regrouping::Daily(_) => {
+            let day = world.play();
+            day.hand_over::<Petitions>(petitions);
+            regrouping::owners::rehouse(&day)
+        }
+    }
 }

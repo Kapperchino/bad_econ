@@ -16,7 +16,6 @@ const HEIGHT_BITS: u32 = 16;
 const GUESSES: u32 = 5;
 
 const EVEN_ODDS: u32 = 1 << (u32::BITS - 1);
-const IDLE_FOR_WANT: u32 = 3;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Shape {
@@ -120,7 +119,7 @@ fn stretched(depth: i32, slope: u32) -> i32 {
     i32::cast_from(u32::cast_from(min(extra, u64::new(deepest))))
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(CubeType, CubeTypeMut, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Layer {
     pub members: u32,
@@ -355,7 +354,11 @@ impl Layer {
         self.part(least, lot, shape).richer.members
     }
 
-    fn sample(&self, members: u32) -> Parted {
+    pub fn poorest(&self, members: u32, #[comptime] shape: Shape) -> Parted {
+        Curve::of(self, shape).poorest(self, min(members, self.members), 0u64)
+    }
+
+    pub fn sample(&self, members: u32) -> Parted {
         let some = part_of(self.amount, members, self.members);
         Parted {
             poorer: Layer {
@@ -371,7 +374,7 @@ impl Layer {
         }
     }
 
-    fn holding(&self, amount: u64, #[comptime] shape: Shape) -> Layer {
+    pub fn holding(&self, amount: u64, #[comptime] shape: Shape) -> Layer {
         let curve = Curve::of(self, shape).moved(self.members, amount);
         Layer {
             members: self.members,
@@ -520,8 +523,36 @@ impl Spread {
         }
     }
 
+    pub fn compact(&mut self) {
+        let mut at = 0u32;
+        for slot in 0..self.layers {
+            let mut layer = self.layer(slot);
+            if layer.amount < u64::cast_from(layer.members) {
+                let savers = u32::cast_from(layer.amount);
+                self.broke += layer.members - savers;
+                layer.members = savers;
+                layer.height = comptime!(1u32 << HEIGHT_BITS).runtime();
+            }
+            if layer.members > 0 {
+                self.place(at, &layer);
+                at += 1;
+            }
+        }
+        self.layers = at;
+    }
+
     pub fn broke(&self) -> u32 {
         self.broke
+    }
+
+    pub fn band(&self, rank: u32) -> Layer {
+        let held = self.layer(rank - min(rank, 1));
+        let active = rank > 0 && rank <= self.layers;
+        Layer {
+            members: select(rank == 0, self.broke, select(active, held.members, 0)),
+            amount: select(active, held.amount, 0u64),
+            height: select(active, held.height, 0),
+        }
     }
 
     pub fn layer(&self, slot: u32) -> Layer {
@@ -561,6 +592,18 @@ impl Spread {
     }
 
     pub fn admit(&mut self, layer: &Layer) {
+        self.insert(layer);
+        if self.overfull() {
+            self.merge_closest();
+        }
+    }
+
+    pub fn overfull(&self) -> bool {
+        self.layers > comptime!(self.portrait.layers)
+    }
+
+    pub fn insert(&mut self, layer: &Layer) -> u32 {
+        let mut inserted = 0u32;
         if layer.amount == 0 {
             self.broke += layer.members;
         } else {
@@ -571,11 +614,10 @@ impl Spread {
                 slot -= 1;
             }
             self.place(slot, layer);
+            inserted = slot + 1;
             self.layers += 1;
-            if self.layers > comptime!(self.portrait.layers) {
-                self.merge_closest();
-            }
         }
+        inserted
     }
 
     fn merge_closest(&mut self) {
@@ -586,6 +628,10 @@ impl Spread {
             closest = select(apart < least, slot, closest);
             least = min(apart, least);
         }
+        self.combine(closest);
+    }
+
+    pub fn combine(&mut self, closest: u32) {
         let merged = self.layer(closest).join(&self.layer(closest + 1));
         self.place(closest, &merged);
         for slot in closest + 1..comptime!(self.portrait.layers) {
@@ -941,28 +987,13 @@ impl Spread {
         for slot in 0..self.layers {
             let layer = self.layer(slot);
             let poor = min(wanted, layer.members);
-            let parted =
-                Curve::of(&layer, comptime!(self.portrait.shape)).poorest(&layer, poor, 0u64);
+            let parted = layer.poorest(poor, comptime!(self.portrait.shape));
             leaving.admit(&parted.poorer);
             staying.place(slot, &parted.richer);
             wanted -= poor;
         }
         self.replace(&staying);
         leaving
-    }
-
-    pub fn settle_earned(&mut self, members: u32, earners: u32, amount: u64, unit: u64, lot: u32) {
-        let held = self.amount();
-        if held < amount && self.members() == members && earners < members {
-            let unpaid = members - earners;
-            let poorest = unpaid / comptime!(IDLE_FOR_WANT).runtime();
-            let mut idle = self.depart(unpaid - poorest, mix(lot + 3));
-            idle.join(&self.depart_poorest(poorest));
-            self.gain(amount - held);
-            self.join(&idle);
-        } else {
-            self.settle(members, amount, unit, lot);
-        }
     }
 
     pub fn settle(&mut self, members: u32, amount: u64, unit: u64, lot: u32) {
@@ -991,7 +1022,13 @@ impl Spread {
             let layer = self.layer(slot);
             seen += layer.members;
             let due = drawn(members, seen, all, lot);
-            next.admit(&layer.resized(due - seated, layer.amount, comptime!(self.portrait.shape)));
+            if due > seated {
+                next.admit(&layer.resized(
+                    due - seated,
+                    layer.amount,
+                    comptime!(self.portrait.shape),
+                ));
+            }
             seated = due;
         }
         self.replace(&next);

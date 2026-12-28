@@ -3,8 +3,8 @@ mod tests {
     use anyhow::Result;
     use bad_econ_compute::testing::device;
     use bad_econ_domain::{
-        Experiment, Field, GroupTarget, Market, Phase, Scenario, ScenarioConfig, State,
-        ledger::Decision,
+        Detail, Economy, Experiment, Field, GroupTarget, Market, Phase, Scenario, ScenarioConfig,
+        State, ledger::Decision,
     };
     use bad_econ_economy::{
         configuration::HouseholdMembers,
@@ -207,6 +207,63 @@ mod tests {
             state.set(Field::Time, worker, TIME);
         });
         state
+    }
+
+    #[test]
+    fn a_single_group_accepts_shifts_at_multiple_employers_on_gpu() -> Result<()> {
+        let scenario = Scenario::for_people(
+            2_000,
+            Detail::from(GroupTarget::at_least_one(50)),
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
+        let mut state = scenario.initial()?;
+        let first = state.actors.first_firm();
+        for row in 0..first {
+            state.set(Field::Time, row, 0);
+            state.set(Field::Job, row, 0);
+        }
+        for row in first..state.actors.len() {
+            state.set(Field::Slots, row, 0);
+        }
+        state.set(Field::Time, 0, TIME);
+        state.set(Field::EligibleWorkers, 0, 5);
+        state.set(Field::LivingMembers, 0, 5);
+        state.set(Field::LandPlots, 0, 0);
+        state.set(Field::UnionMembers, 0, 0);
+        for row in first..first + 2 {
+            state.set(Field::Slots, row, 2);
+            state.set(Field::Wage, row, WAGE);
+            state.set(Field::Cash, row, TIME * WAGE);
+        }
+        let mut simulation = Simulation::new(scenario, device(64)?)?;
+        simulation.world.configure(|config| {
+            config.search_radius = u32::MAX;
+        });
+        simulation.world.write_state(&state.values);
+        simulation
+            .world
+            .fill::<bad_econ_world::tables::Crew>(|_, _| {});
+        let parameters = simulation
+            .markets()
+            .first_round_parameters(Phase::Commitment, Market::Labor)?;
+        let seekers = Jobseekers::gather(&simulation.world);
+        labor::hire(
+            &simulation.world,
+            Recruitment::Open(&seekers),
+            parameters,
+            Trace::Record,
+        )?;
+        let mut hired = state;
+        hired.values = simulation
+            .world
+            .ledger(bad_econ_core::world::Version::Live)?;
+        assert_eq!(hired.get(Field::Employed, 0), 4);
+        for firm in first..first + 2 {
+            assert_eq!(hired.get(Field::Slots, firm), 0);
+        }
+        Ok(())
     }
 
     #[test]

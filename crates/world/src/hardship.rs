@@ -1,3 +1,4 @@
+use crate::policy::POLICY_SCALE;
 use crate::tables::{PurseRow, PurseView, Trial, purse};
 use bad_econ_compute::storage::words::{narrowed, native, quotient};
 use bad_econ_core::table::{At, Reads};
@@ -10,10 +11,11 @@ const FINENESS: u64 = 4;
 const PERSISTENCE: (u32, u32) = (7, 4);
 
 #[derive(CubeType, CubeTypeMut, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
 pub struct Ordeal {
     pub people: u32,
-    days: u64,
-    squares: u64,
+    pub(crate) days: u64,
+    pub(crate) squares: u64,
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -22,6 +24,32 @@ pub struct Strain {
     pub affected: u32,
     pub rise: u32,
     pub relief: u32,
+}
+
+#[cube]
+impl Strain {
+    pub fn shortage(living: u32, need: u32, received: u32, recovery: u32) -> Strain {
+        let units = need - min(need, received);
+        let people = min(units, living);
+        let each = quotient(
+            u64::cast_from(units) * u64::cast_from(living) * u64::cast_from(POLICY_SCALE),
+            max(u64::cast_from(need) * u64::cast_from(people), 1u64),
+        );
+        Strain {
+            affected: people,
+            rise: min(u32::cast_from(each), POLICY_SCALE),
+            relief: recovery,
+        }
+    }
+
+    pub fn hunger(&self) -> Strain {
+        let relief = self.relief * (POLICY_SCALE - self.rise) / POLICY_SCALE;
+        Strain {
+            affected: self.affected,
+            rise: self.rise - min(self.rise, relief),
+            relief: self.relief,
+        }
+    }
 }
 
 #[cube]
@@ -81,10 +109,11 @@ impl Ordeal {
     }
 
     pub fn part(&self, people: u32, of: u32) -> Ordeal {
+        let affected = u32::cast_from(share(u64::cast_from(self.people), people, of));
         Ordeal {
-            people: u32::cast_from(share(u64::cast_from(self.people), people, of)),
-            days: share(self.days, people, of),
-            squares: share(self.squares, people, of),
+            people: affected,
+            days: share(self.days, affected, self.people),
+            squares: share(self.squares, affected, self.people),
         }
     }
 

@@ -1,7 +1,8 @@
 use crate::habits::{Living, Work, loss, union_loss};
+use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::{
     codes::{Code, code_word},
-    flags::KernelFaults,
+    flags::{FaultFlags, KernelFaults},
     layout::{HIGH_WORD, LOW_WORD},
     words::*,
 };
@@ -10,6 +11,7 @@ use bad_econ_core::{
     groups::{Grouping, Regrouping, Role, Room},
     schedule::Gating,
     system,
+    system::Clock,
     table::{At, Reading, Ref, Unique},
 };
 use bad_econ_domain::{
@@ -22,13 +24,12 @@ use bad_econ_world::{
     crews::{
         Berth, Roster, SEATS, SHARED_SEATS, mostly_organized, organized_workers, part_of,
         seated_workers, seats_wanted, share_crews, share_organized, union_members,
-        workers_unseated,
     },
     host::Control,
-    kinds::{Kind, KindExpand},
-    lodgings::{LODGES, homes_lost, lodges_wanted, report_homes, share_homes},
-    millers::{report_mill, share_mills},
-    purses::{Leavers, Means, Wallets},
+    kinds::{Kind, KindExpand, good_word},
+    lodgings::{LODGES, lodges_wanted, report_homes, share_homes},
+    millers::{ROUNDS, mills_wanted, report_mill, share_mills},
+    purses::{Departure, Leavers, Means, Wallets},
     stock::each_good,
     subsystem::Hosted,
     tables::{Actor, ActorRow, ActorView, Actors, Ages, Crew, FemaleAges, LedgerCell, Profiles},
@@ -39,7 +40,6 @@ use cubecl::prelude::*;
 const AGE_BANDS: u32 = 5;
 const FIRST_ADULTS: u32 = 2;
 const RICHEST_SHARE: u32 = 10;
-const UPROOTING: f32 = 12.0;
 
 pub(crate) fn regrouping(world: &World) -> Regrouping {
     let config = world.scenario.config();
@@ -73,6 +73,14 @@ pub(crate) struct People {
     actors: Actors,
     roster: Roster,
     means: Means,
+    clock: Clock,
+}
+
+#[cube]
+fn selection(config: &EconomyConfig, clock: &Clock, profiles: &Profiles<Reading>, row: u32) -> u32 {
+    let id = profiles.at(Ref::new(row)).identity();
+    let subject = mix(id.extract(LOW_WORD)) ^ id.extract(HIGH_WORD);
+    mix(subject ^ mix(clock.day() ^ mix(config.checkout_seed)))
 }
 
 #[cube]
@@ -83,7 +91,11 @@ impl People {
 
     fn living(&self, row: u32) -> Living {
         let group = self.group(row);
-        Living::of(&group, jobless(&self.roster, &group))
+        Living::of(
+            &group,
+            jobless(&self.roster, &group),
+            self.means.hungry(row),
+        )
     }
 
     fn work(&self, row: u32) -> Work {
@@ -103,19 +115,6 @@ impl People {
         work
     }
 
-    fn uprooted(&self, row: u32, other: u32) -> f32 {
-        #[comptime]
-        match &self.roster.crews {
-            ComptimeOption::None => 0.0f32.runtime(),
-            ComptimeOption::Some(crews) => {
-                let own = crews.at(Ref::<Crew>::new(row));
-                let others = crews.at(Ref::<Crew>::new(other));
-                let people = workers_unseated(&own, &others) + homes_lost(&own, &others);
-                f32::cast_from(people) * comptime!(UPROOTING).runtime()
-            }
-        }
-    }
-
     fn strain_of(&self, row: u32, reason: Code<Parting>, movers: u32) -> f32 {
         let group = self.group(row);
         let all = self.living(row);
@@ -123,21 +122,28 @@ impl People {
         let share = f32::cast_from(movers) / f32::cast_from(crew);
         let mut leaving = all.part(share);
         let mut staying = all.part(1.0f32 - share);
-        if reason.is(Parting::Jobless) {
-            leaving.income = 0.0f32;
-            staying.income = all.income;
-            leaving.jobless = all.jobless;
-            staying.jobless = 0.0f32;
-        } else if reason.is(Parting::Poorest) {
+        if reason.is(Parting::Jobless) || reason.is(Parting::Poorest) {
             let people = group.living_members().extract(LOW_WORD);
-            let mut fortune = self.means.look(&group);
-            let poorest = fortune.share_leaving(
+            let moved = self.means.departure(
+                row,
                 portion(people, movers, crew),
-                Code::<Leavers>::of(Leavers::Poorest),
-                ratio(group.cash(), movers, crew).value,
+                leavers(reason),
+                selection(&self.config, &self.clock, &self.profiles, row),
             );
-            leaving.cash = f32::cast_from(native(poorest.cash()));
-            staying.cash = f32::cast_from(native(fortune.cash()));
+            leaving.cash = f32::cast_from(moved.cash);
+            leaving.bread = f32::cast_from(moved.bread);
+            leaving.income = f32::cast_from(moved.income)
+                / comptime!(bad_econ_world::POLICY_SCALE as f32).runtime();
+            leaving.hungry = f32::cast_from(moved.hungry);
+            leaving.jobless = min(
+                all.jobless,
+                f32::cast_from(movers - min(movers, moved.working)),
+            );
+            staying.cash = max(all.cash - leaving.cash, 0.0f32);
+            staying.bread = max(all.bread - leaving.bread, 0.0f32);
+            staying.income = max(all.income - leaving.income, 0.0f32);
+            staying.hungry = max(all.hungry - leaving.hungry, 0.0f32);
+            staying.jobless = all.jobless - leaving.jobless;
         }
         let split = select(
             reason.is(Parting::Organized),
@@ -196,7 +202,7 @@ fn jobless(roster: &Roster, group: &ActorView) -> u32 {
     let able = group.eligible_workers().extract(LOW_WORD);
     #[comptime]
     match &roster.crews {
-        ComptimeOption::None => 0u32.runtime(),
+        ComptimeOption::None => able - min(able, group.employed().extract(LOW_WORD)),
         ComptimeOption::Some(crews) => {
             let crew = crews.at(Ref::<Crew>::new(group.id().row()));
             able - min(able, seated_workers(&crew))
@@ -248,20 +254,28 @@ impl Grouping for People {
                 mostly_organized(&own) == mostly_organized(&others)
                     && seats_wanted(&own, &others) <= comptime!(SHARED_SEATS)
                     && lodges_wanted(&own, &others) <= comptime!(LODGES)
+                    && mills_wanted(&own, &others) <= comptime!(ROUNDS)
             }
         }
     }
 
     fn place(people: &People, row: u32, turn: u32) -> f32 {
-        people.living(row).place(turn)
+        let district = Self::value(people, row, Kinship::District);
+        let districts = comptime!((Home::DISTRICTS * Home::DISTRICTS) as f32);
+        (f32::cast_from(district) + people.living(row).place(turn)) / districts
     }
 
     fn loss(people: &People, row: u32, other: u32) -> f32 {
         let own = people.living(row);
         let others = people.living(other);
+        let home = people.profiles.at(Ref::new(row)).location();
+        let destination = people.profiles.at(Ref::new(other)).location();
+        let distance = home.distance(&destination);
+        let days = f32::cast_from(distance) / f32::cast_from(max(people.config.shipment_speed, 1));
+        let displaced = min(own.people, others.people);
         loss(&own, &others)
             + people.work(row).loss(&own, &people.work(other), &others)
-            + people.uprooted(row, other)
+            + displaced * days
     }
 
     fn strain(people: &People, row: u32) -> f32 {
@@ -296,6 +310,7 @@ impl Grouping for People {
                 district(&people.config, home.y) * comptime!(Home::DISTRICTS)
                     + district(&people.config, home.x)
             }
+            Kinship::Workplace => group.job().extract(LOW_WORD),
             Kinship::Landlord => select(
                 parts_with(&group, Parting::Unhoused),
                 0,
@@ -343,7 +358,7 @@ struct Movers {
     crew: u32,
     people: u32,
     living: u32,
-    debtors: u32,
+    taken: Departure,
     homes: u32,
 }
 
@@ -368,7 +383,8 @@ impl Movers {
         let crew = max(group.eligible_workers().extract(LOW_WORD), 1);
         let living = group.living_members().extract(LOW_WORD);
         let workers = select(parting > 0, min(parting, crew), crew);
-        let people = portion(living, workers, crew);
+        let founder = parts_with(group, Parting::Founder);
+        let people = select(founder, 1, portion(living, workers, crew));
         let unhoused = parting > 0 && group.code::<Parting>().is(Parting::Unhoused);
         let housed = min(group.housing_available().extract(LOW_WORD), living);
         let homes = portion(housed, people, living);
@@ -378,7 +394,7 @@ impl Movers {
             crew,
             people,
             living,
-            debtors: select(unhoused, living - housed, living),
+            taken: Departure::empty(),
             homes: select(unhoused, 0, homes),
         }
     }
@@ -396,16 +412,24 @@ impl Movers {
             .extract(LOW_WORD);
         let people = portion(before + ages, self.workers, self.crew)
             - portion(before, self.workers, self.crew);
-        let leaving = portion(women, people, ages);
         let mothers = group.recovering_mothers().extract(LOW_WORD);
+        let founder = parts_with(group, Parting::Founder);
+        let first = u32::cast_from(before == 0 && ages > 0);
+        let people = select(founder, first, people);
+        let leaving = select(
+            founder,
+            min(first, u32::cast_from(women >= ages - min(ages, women))),
+            portion(women, people, ages),
+        );
+        let recovering = select(
+            founder,
+            u32::cast_from(mothers > women - leaving),
+            portion(mothers, leaving, women),
+        );
         Band {
             people,
             women: leaving,
-            mothers: select(
-                band == comptime!(FIRST_ADULTS),
-                portion(mothers, leaving, women),
-                0,
-            ),
+            mothers: select(band == comptime!(FIRST_ADULTS), recovering, 0),
         }
     }
 
@@ -420,17 +444,19 @@ impl Movers {
         faults: &mut KernelFaults,
     ) -> Ticks {
         match comptime!(field) {
-            Field::RentArrears => {
-                ratio(amount, min(self.people, self.debtors), max(self.debtors, 1))
-                    .accumulate(faults)
-            }
-            Field::IncomeForecast => select(
-                self.seated == 0 && self.workers < self.crew,
-                zero(),
-                self.share(amount, faults),
-            ),
+            Field::Cash => narrowed(self.taken.cash),
+            Field::RentArrears => narrowed(self.taken.arrears),
+            Field::IncomeForecast => narrowed(self.taken.income),
             _ => self.share(amount, faults),
         }
+    }
+
+    fn goods(&self, good: u32, amount: Ticks, faults: &mut KernelFaults) -> Ticks {
+        select(
+            good == good_word(Good::Bread),
+            narrowed(self.taken.bread),
+            self.share(amount, faults),
+        )
     }
 }
 
@@ -508,6 +534,42 @@ fn divides(group: &ActorView) -> bool {
     optional(group) && !equal(group.parting_workers(), zero()) && leaving > 0 && leaving < adults
 }
 
+#[cube]
+fn leavers(reason: Code<Parting>) -> Code<Leavers> {
+    Code::<Leavers>::select(
+        reason.is(Parting::Unhoused) || reason.is(Parting::Poorest),
+        Code::<Leavers>::of(Leavers::Poorest),
+        Code::<Leavers>::select(
+            reason.is(Parting::Jobless),
+            Code::<Leavers>::of(Leavers::Jobless),
+            Code::<Leavers>::select(
+                reason.is(Parting::Founder),
+                Code::<Leavers>::of(Leavers::Wealthiest),
+                Code::<Leavers>::of(Leavers::Anybody),
+            ),
+        ),
+    )
+}
+
+#[cube]
+fn jobs(roster: &Roster, group: &ActorView) -> u32 {
+    group.eligible_workers().extract(LOW_WORD) - jobless(roster, group)
+}
+
+#[system(over = Actor)]
+pub(crate) fn settle_households(
+    group: ActorRow,
+    profiles: Profiles<Reading>,
+    roster: Roster,
+    wallets: Wallets,
+) {
+    if profiles.at(Ref::beside(group.id())).kind().is_household()
+        && !equal(group.living_members(), zero())
+    {
+        wallets.observe(&group.view(), jobs(&roster, &group.view()));
+    }
+}
+
 #[system(over = Actor)]
 pub(crate) fn weigh_divisions(mut group: ActorRow, profiles: Profiles<Reading>, people: People) {
     let row = group.id().row();
@@ -539,6 +601,9 @@ fn transfers_people(group: ActorRow) -> bool {
 #[system(over = Actor, filter = transfers_people)]
 pub(crate) fn move_people(
     group: ActorRow,
+    config: EconomyConfig,
+    clock: Clock,
+    profiles: Profiles<Reading>,
     actors: Actors,
     wallets: Wallets,
     roster: Roster,
@@ -552,38 +617,45 @@ pub(crate) fn move_people(
     let mut host = actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(host)));
     let mut giver = actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(giver)));
     let parting = giver.parting_workers().extract(LOW_WORD);
-    let movers = Movers::of(
+    let mut movers = Movers::of(
         &giver.view(),
         select(source > 0, parting, forced(&giver.view())),
     );
+    let reason = leavers(giver.code::<Parting>());
+    let staffing = jobs(&roster, &giver.view());
+    wallets.observe(&giver.view(), staffing);
+    wallets.observe(&host.view(), jobs(&roster, &host.view()));
+    let lot = selection(&config, &clock, &profiles, giver.id().row());
+    let moved = wallets.transfer(&mut giver, &mut host, movers.people, reason, lot);
+    let exceeds = moved.cash > native(giver.cash())
+        || moved.bread > native(giver.inventory(each_good(good_word(Good::Bread))))
+        || moved.income > native(giver.income_forecast())
+        || moved.arrears > native(giver.rent_arrears());
+    movers.taken = moved;
+    let founder = source > 0 && parts_with(&giver.view(), Parting::Founder);
+    if (reason.is(Leavers::Poorest) || founder) && movers.workers < movers.crew {
+        let staying = movers.crew - movers.workers;
+        movers.seated = clamp(
+            moved.working,
+            staffing - min(staying, staffing),
+            min(movers.workers, staffing),
+        );
+    }
     transfer_crews(&roster, &mut giver, &mut host, &movers);
-    let mut faults = KernelFaults::none();
-    let mut left = wallets.open(&giver.view());
-    let taken = left.share_leaving(
-        movers.people,
-        Code::<Leavers>::select(
-            parts_with(&giver.view(), Parting::Unhoused)
-                || parts_with(&giver.view(), Parting::Poorest),
-            Code::<Leavers>::of(Leavers::Poorest),
-            Code::<Leavers>::of(Leavers::Anybody),
-        ),
-        movers.share(giver.cash(), &mut faults),
+    let mut faults = KernelFaults::when(
+        exceeds,
+        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
     );
-    let mut joined = wallets.open(&host.view());
-    joined.welcome(&taken);
     receive_people(&mut host, &giver.view(), &movers, &mut faults);
     release_people(&mut giver, &movers, &mut faults);
     transfer_links(&roster, &mut giver, &mut host, &movers);
-    wallets.share_hardship(
-        giver.id().row(),
-        host.id().row(),
-        movers.people,
-        movers.living,
-    );
-    host.set_cash(joined.cash());
-    giver.set_cash(left.cash());
-    wallets.close(&joined);
-    wallets.close(&left);
+    if founder {
+        host.set_investment_good(giver.investment_good());
+        giver.set_investment_good(zero());
+        giver.set_parting_workers(zero());
+        host.set_eligible_workers(ticks(1, 0));
+        giver.set_eligible_workers(positive(giver.eligible_workers(), ticks(1, 0)));
+    }
     faults.record(&mut control.words);
 }
 
@@ -605,7 +677,12 @@ fn transfer_crews(roster: &Roster, giver: &mut ActorRow, host: &mut ActorRow, mo
             if movers.workers < movers.crew && parts_with(&giver.view(), Parting::Organized) {
                 share_organized(&mut leaving, &mut joining);
             } else {
-                share_crews(&mut leaving, &mut joining, movers.seated, movers.crew);
+                let staff = seated_workers(&leaving.view());
+                let aligned = (parts_with(&giver.view(), Parting::Poorest)
+                    || parts_with(&giver.view(), Parting::Founder))
+                    && movers.workers < movers.crew;
+                let team = select(aligned, max(staff, 1), movers.crew);
+                share_crews(&mut leaving, &mut joining, movers.seated, team);
             }
             let remaining = union_members(&leaving.view()) + unattached - moving;
             let arrived = union_members(&joining.view()) - before + moving;
@@ -701,7 +778,7 @@ fn receive_people(
     }
     for good in 1..comptime!(Good::COUNT as u32 + 1) {
         let at = each_good(good);
-        let share = movers.share(giver.inventory(at), faults);
+        let share = movers.goods(good, giver.inventory(at), faults);
         let total = plus(host.inventory(at), share).accumulate(faults);
         host.set_inventory(at, total);
     }
@@ -738,7 +815,7 @@ fn release_people(giver: &mut ActorRow, movers: &Movers, faults: &mut KernelFaul
     for good in 1..comptime!(Good::COUNT as u32 + 1) {
         let at = each_good(good);
         let held = giver.inventory(at);
-        let share = movers.share(held, faults);
+        let share = movers.goods(good, held, faults);
         giver.set_inventory(at, minus(held, share));
     }
     let mut before = 0u32;
@@ -775,3 +852,10 @@ fn release_people(giver: &mut ActorRow, movers: &Movers, faults: &mut KernelFaul
         ));
     }
 }
+
+mod formation;
+pub(crate) mod owners;
+pub use formation::form_wallets;
+
+#[cfg(test)]
+mod tests;

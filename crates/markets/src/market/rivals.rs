@@ -74,7 +74,7 @@ fn compare_rivals(
 ) {
     let site = row.view();
     let profile = profiles.at(Ref::beside(site.id()));
-    let turn = clock.day() + site.id().row();
+    let turn = clock.day() + profile.sequence();
     if !profile.kind().is_household()
         && merchant(&site)
         && turn.is_multiple_of(comptime!(MerchantSite::MARGIN_REVIEW_DAYS))

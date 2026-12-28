@@ -240,12 +240,64 @@ enum Standing {
     Unsettled,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Production {
+    demand: u64,
+    available: u64,
+    work: u64,
+    vacancies: u64,
+}
+
+impl Production {
+    fn of(state: &State, row: usize) -> Self {
+        let stock = state
+            .actors
+            .kind(row)
+            .good()
+            .map_or(0, |good| state.get(StateColumn::Inventory(good), row));
+        Self {
+            demand: state.get(Field::Demand, row),
+            available: stock.saturating_add(state.get(Field::Pipeline, row)),
+            work: state.get(Field::CropWork, row),
+            vacancies: state.get(Field::Slots, row),
+        }
+    }
+
+    fn shortage(self) -> u64 {
+        self.demand.saturating_sub(self.available)
+    }
+
+    fn loss(self, other: Self, capacity: u64, other_capacity: u64) -> u128 {
+        let total = u128::from(capacity) + u128::from(other_capacity);
+        let divergence = |a: u64, b: u64| {
+            let left = u128::from(a) * u128::from(other_capacity);
+            let right = u128::from(b) * u128::from(capacity);
+            total * left.abs_diff(right) / left.max(right).max(1)
+        };
+        let combined = Self {
+            demand: self.demand.saturating_add(other.demand),
+            available: self.available.saturating_add(other.available),
+            ..Self::default()
+        };
+        let separate = self.shortage().saturating_add(other.shortage());
+        let concealed = separate.saturating_sub(combined.shortage());
+        let pressure = total * u128::from(concealed) / u128::from(combined.demand.max(1));
+        let scale = total.max(1);
+        let weighted = u128::from(capacity) * u128::from(other_capacity);
+        (pressure + divergence(self.work, other.work) + divergence(self.vacancies, other.vacancies))
+            * weighted
+            / scale
+            / scale
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Site {
     row: usize,
     firms: u64,
     capacity: u64,
     staff: u64,
+    production: Production,
     fortune: Fortune,
     pace: Pace,
     status: u64,
@@ -274,7 +326,12 @@ impl Site {
         let together = (self.capacity + other.capacity) / (self.firms + other.firms).max(1);
         let shared = u128::from((self.each() + other.each()).saturating_sub(together));
         let weight = self.fortune.max(other.fortune).weight();
-        (moved + u128::from(Cluster::COMPANY * weight) * (uneven + shared + unlike)) as u64
+        let production = self
+            .production
+            .loss(other.production, self.capacity, other.capacity);
+        let loss =
+            moved + u128::from(Cluster::COMPANY * weight) * (uneven + shared + unlike + production);
+        u64::try_from(loss).unwrap_or(u64::MAX)
     }
 
     fn joins(&self, host: &Self, most: Crowd) -> bool {
@@ -684,6 +741,7 @@ impl<'s> Mergers<'s> {
                     firms: actor.establishments.open.into(),
                     capacity: actor.capacity.into(),
                     staff: state.get(Field::Workforce, row).min(actor.capacity.into()),
+                    production: Production::of(state, row),
                     fortune: Fortune::of(
                         state.get(Field::Cash, row),
                         actor.establishments.open.into(),
@@ -1146,6 +1204,7 @@ mod tests {
             firms: 10,
             capacity: 100,
             staff: 50,
+            production: Production::default(),
             fortune: Fortune::of(cash, 10),
             pace,
             status: EnterpriseState::Operating as u64,

@@ -83,15 +83,13 @@ impl Pauper {
         config: &EconomyConfig,
         household: &ActorView,
         fortune: &Fortune,
+        wallets: &Wallets,
         fuel_price: u32,
         control: &mut [u32],
     ) -> Ticks {
         let living = household.living_members().extract(LOW_WORD);
-        let bread = self.shortfall(
-            food::HouseholdRation::of(household).minimum(),
-            stock_with_transit(household, good_word(Good::Bread)).record(control),
-            fortune,
-        );
+        let target = times32(food::HouseholdRation::of(household).minimum(), self.days);
+        let bread = stock_with_transit(household, good_word(Good::Bread)).record(control);
         let heat = plus(
             times(
                 stock_with_transit(household, good_word(Good::Coal)).record(control),
@@ -102,16 +100,19 @@ impl Pauper {
         )
         .record(control);
         let fuel = self.shortfall(heating::freezing_need(config, living), heat, fortune);
-        let scale = plus(
-            times(bread, household.food_price().extract(LOW_WORD)).record(control),
-            times(fuel, fuel_price).record(control),
-        )
-        .record(control);
+        let heating = times(fuel, fuel_price).record(control);
         select(
             living > 0
                 && household.land_plots().extract(LOW_WORD) == 0
                 && !on_strike(config, household),
-            fortune.missing(scale, household.food_price()),
+            wallets.relief(
+                fortune,
+                target,
+                bread,
+                household.food_price(),
+                heating,
+                control,
+            ),
             zero(),
         )
     }
@@ -123,6 +124,7 @@ fn benefits_due(
     actors: &Actors,
     household: &ActorView,
     fortune: &Fortune,
+    wallets: &Wallets,
     fuel_price: u32,
     salary: Ticks,
     control: &mut [u32],
@@ -131,7 +133,7 @@ fn benefits_due(
     let relief = Pauper {
         days: statutes.setting(Statute::PoorRelief),
     }
-    .need(config, household, fortune, fuel_price, control);
+    .need(config, household, fortune, wallets, fuel_price, control);
     let earnings = plus(private_wages(household), salary).record(control);
     let net = positive(earnings, income_tax(config, earnings, control));
     let living = household.living_members().extract(LOW_WORD);
@@ -240,6 +242,7 @@ fn assess_households(
             &actors,
             &row.view(),
             &fortune,
+            &wallets,
             fuel_price,
             salary,
             control,

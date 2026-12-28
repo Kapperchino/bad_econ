@@ -226,7 +226,8 @@ fn find_strangers(
             owner: id.row,
             home,
             node: 0u32,
-            rank: mix(buyer ^ terms.value.settlement_rotation) >> comptime!(u32::BITS - LOT_BITS),
+            rank: mix(buyer_profile.sequence() ^ terms.value.market_lot)
+                >> comptime!(u32::BITS - LOT_BITS),
             access: 1u32,
             limit: comptime!(FEE_LIMIT),
             rate: 0u32,
@@ -333,7 +334,8 @@ fn list_desks(
             home: 0u32,
             node: 0u32,
             rank: min(fee, comptime!((1u32 << FEE_BITS) - 1)) << comptime!(LOT_BITS)
-                | mix(broker ^ terms.value.settlement_rotation) >> comptime!(u32::BITS - LOT_BITS),
+                | mix(profiles.at(Ref::new(broker)).sequence() ^ terms.value.market_lot)
+                    >> comptime!(u32::BITS - LOT_BITS),
             price: fee,
             x: place.x,
             y: place.y,

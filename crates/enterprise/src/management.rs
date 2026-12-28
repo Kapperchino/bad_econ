@@ -222,7 +222,7 @@ fn practise_crafts(
     venture: Unique<Actor>,
     day: u32,
 ) {
-    let turn = day + farmer.id().row();
+    let turn = day + market.profiles.at(Ref::beside(farmer.id())).sequence();
     if turn.is_multiple_of(comptime!(Handicraft::DAYS_APART)) {
         let mut farm = neighbors.actors.claim(venture);
         handicrafts::practise(neighbors.crafts, market.profiles, &mut farm, farmer);

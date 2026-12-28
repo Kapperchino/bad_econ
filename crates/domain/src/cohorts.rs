@@ -405,11 +405,23 @@ impl<'s> CohortPlan<'s> {
     }
 
     fn savings(&self, members: &[Member<Kinship>]) -> Result<Savings> {
+        let config = &self.basis.config;
+        let opening = super::supply::StartingReserves::new(config).bread();
         let people = members
             .iter()
             .map(|member| {
-                let cash = self.cash(SourceIndex(member.order as usize))?;
-                Ok(Layer::alike(member.count, cash))
+                let source = SourceIndex(member.order as usize);
+                let bread = config.population.as_ref().map_or(opening, |population| {
+                    population.households[source.0].inventories[super::Good::Bread]
+                });
+                let mut layer = Layer::alike(member.count, self.cash(source)?);
+                layer.bread = bread * u64::from(member.count);
+                let [_, _, young, older, _] = ages_of(member);
+                layer.working = match self.basis.initial_employment.employer(source) {
+                    Some(_) => young + older,
+                    None => 0,
+                };
+                Ok(layer)
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Savings::of(people))
@@ -432,6 +444,9 @@ impl<'s> CohortPlan<'s> {
                     .employer(source)
                     .map_or(0, |SourceIndex(employer)| employer as u64 + 1),
             },
+            Kinship::Workplace => employment
+                .employer(source)
+                .map_or(0, |SourceIndex(employer)| employer as u64 + 1),
             Kinship::Landlord => 0,
             Kinship::Wealth => wealth.doublings(),
             Kinship::Town => home.town(),

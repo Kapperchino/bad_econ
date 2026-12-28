@@ -51,7 +51,10 @@ impl<'a> Markets<'a> {
                 + turn.round.index() as u64,
         }
         .draw();
+        let config = self.world.scenario.config();
+        let participants = u64::from(config.population_size()) + u64::from(config.firms);
         Ok(EconomyParameters {
+            market_lot: (rotation % participants.max(1)) as u32,
             day,
             matching_round: turn.round.parameter(turn.provisioning),
             settlement_rotation: (rotation % self.world.metadata.actors.len().max(1) as u64) as u32,

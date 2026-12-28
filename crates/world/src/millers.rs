@@ -101,11 +101,13 @@ fn main_mill(crew: &CrewView) -> u32 {
 }
 
 #[cube]
-pub fn rounds(roster: &Roster) -> u32 {
+pub fn rounds(roster: &Roster, row: u32) -> u32 {
     #[comptime]
     match &roster.crews {
         ComptimeOption::None => 1u32.runtime(),
-        ComptimeOption::Some(_) => comptime!(ROUNDS).runtime(),
+        ComptimeOption::Some(crews) => {
+            select(row < crews.count(), comptime!(ROUNDS).runtime(), 0u32)
+        }
     }
 }
 
@@ -139,6 +141,22 @@ pub fn portion_of(roster: &Roster, household: &ActorView, seat: u32) -> Portion 
             }
         }
     }
+}
+
+#[cube]
+pub fn mills_wanted(host: &CrewView, guest: &CrewView) -> u32 {
+    let mut wanted = 0u32;
+    for seat in 0..comptime!(ROUNDS) {
+        let arriving = Milling::at(guest, seat);
+        let mut shared = false;
+        for other in 0..comptime!(ROUNDS) {
+            let held = Milling::at(host, other);
+            shared = shared || (held.farmers > 0 && held.mill == arriving.mill);
+        }
+        wanted += u32::cast_from(Milling::at(host, seat).farmers > 0);
+        wanted += u32::cast_from(arriving.farmers > 0 && !shared);
+    }
+    wanted
 }
 
 #[cube]

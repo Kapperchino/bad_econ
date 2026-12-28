@@ -72,6 +72,7 @@ impl ProfileSource<'_> {
             ExpansionPolicy::draw(config.seed, self.actors.at(actor.owner.0).identity)
         };
         self.settle(profiles, &described);
+        profiles.fill_identity(actors().map(|actor| actor.identity.0));
         profiles.fill_kind(actors().map(|actor| actor.kind.into()));
         profiles.fill_owner(actors().map(|actor| actor.owner.word()));
         profiles.fill_capacity(actors().map(|actor| actor.capacity));

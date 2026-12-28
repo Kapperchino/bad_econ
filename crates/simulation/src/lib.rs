@@ -121,8 +121,13 @@ impl Simulation {
     }
 
     pub fn compressed(&self, people: GroupTarget) -> Result<Self> {
+        self.compressed_with_orders(people, GroupTarget::USUAL_ORDERS)
+    }
+
+    pub fn compressed_with_orders(&self, people: GroupTarget, orders: GroupTarget) -> Result<Self> {
         let state = runtime::checkpoint::state(self, Version::Audited)?;
-        let Compressed { scenario, state } = Compressed::new(&self.world.scenario, &state, people)?;
+        let Compressed { scenario, state } =
+            Compressed::with_orders(&self.world.scenario, &state, people, orders)?;
         let config = scenario.config().research.as_ref();
         let research = config
             .zip(state.research.clone())

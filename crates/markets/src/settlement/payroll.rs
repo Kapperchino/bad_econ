@@ -17,6 +17,7 @@ use bad_econ_core::{
 use bad_econ_world::{
     crews::{SEATS, Staffing},
     host::Control,
+    purses::Wallets,
     subsystem::Trace,
     tables::{Actor, ActorRow, ActorView, Actors, Crew, CrewRow, Crews, LaterActor, Seat},
     world::World,
@@ -200,7 +201,7 @@ fn pay_crews_in_turn(
 }
 
 #[system(over = Crew)]
-fn bank_crew_pay(mut crew: CrewRow, actors: Actors, mut control: Control) {
+fn bank_crew_pay(mut crew: CrewRow, actors: Actors, wallets: Wallets, mut control: Control) {
     let mut received = zero();
     let mut short = zero();
     for seat in 0..comptime!(SEATS) {
@@ -215,6 +216,7 @@ fn bank_crew_pay(mut crew: CrewRow, actors: Actors, mut control: Control) {
     if !equal(received, zero()) {
         let row = Ref::<Actor>::new(crew.id().row());
         let mut worker = actors.claim(Unique::<Actor>::assume(row));
+        wallets.wages(&worker.view(), &crew.view(), received);
         worker.set_due(short);
         worker.add_cash(received);
         worker.add_gross_income(received);

@@ -274,6 +274,16 @@ struct ParityArgs {
     groups: Vec<GroupTarget>,
     #[arg(
         long,
+        help = "Use one order limit for every world, including traced days"
+    )]
+    order_groups: Option<GroupTarget>,
+    #[arg(
+        long,
+        help = "Require savings CDF, production mix and production volume gaps below this percentage for every seed"
+    )]
+    distribution_limit: Option<f64>,
+    #[arg(
+        long,
         default_value_t = 8,
         value_parser = clap::value_parser!(u64).range(2..),
         help = "How many seeds to run; more seeds tell smaller gaps from chance"
@@ -946,6 +956,11 @@ impl BenchmarkArgs {
 
 impl ParityArgs {
     fn parity(self) -> Result<()> {
+        if let Some(limit) = self.distribution_limit {
+            (limit.is_finite() && limit > 0.0)
+                .then_some(())
+                .context("use a positive finite distribution limit")?;
+        }
         let before = self
             .against
             .as_deref()
@@ -954,6 +969,7 @@ impl ParityArgs {
         let plan = Plan {
             people: self.people,
             groups: self.groups,
+            order_groups: self.order_groups,
             seeds: (self.first_seed..).take(self.seeds as usize).collect(),
             days: self.days,
             averaged: self.averaged,
@@ -965,6 +981,9 @@ impl ParityArgs {
         let report = plan.compare(&Device::headless(DEFAULT_WORKGROUP)?)?;
         print!("{report}");
         save_json(self.output.as_deref(), &report)?;
+        if let Some(limit) = self.distribution_limit {
+            report.require_distributions_below(limit)?;
+        }
         match before {
             Some(before) => {
                 let progress = report.since(&before)?;

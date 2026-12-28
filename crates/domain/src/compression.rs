@@ -217,33 +217,38 @@ impl Seat {
     }
 
     fn savings(&self, state: &State) -> Savings {
-        let value = |field, row| state.get(field, row);
-        Savings::of(
-            self.sources
-                .iter()
-                .map(|&row| {
-                    (
-                        value(Field::LivingMembers, row) as u32,
-                        value(Field::Cash, row),
-                    )
-                })
-                .filter(|&(living, _)| living > 0)
-                .map(|(living, cash)| Layer::holding(living, cash)),
-        )
-        .enduring(
-            [Field::CohortFamineExposure, Field::CohortColdExposure].map(|trial| {
-                Ordeal::of(
-                    self.sources
-                        .iter()
-                        .map(|&row| (value(Field::LivingMembers, row) as u32, value(trial, row))),
-                )
-            }),
-        )
+        Savings::of(self.sources.iter().filter_map(|&row| {
+            let value = |field| state.get(field, row);
+            let people = value(Field::LivingMembers) as u32;
+            (people > 0).then(|| {
+                let mut layer = Layer::holding(people, value(Field::Cash));
+                layer.bread = value(Field::Bread);
+                layer.eaten = value(Field::FoodNeed).saturating_sub(value(Field::Shortage)) as u32;
+                layer.income = value(Field::IncomeForecast);
+                layer.arrears = value(Field::RentArrears);
+                layer.working = match value(Field::Job) {
+                    0 => 0,
+                    _ => people.min(value(Field::EligibleWorkers) as u32),
+                };
+                layer.trials = [Field::CohortFamineExposure, Field::CohortColdExposure]
+                    .map(|trial| Ordeal::experienced(people, value(trial)));
+                layer
+            })
+        }))
     }
 }
 
 impl Compressed {
     pub fn new(scenario: &Scenario, state: &State, people: GroupTarget) -> Result<Self> {
+        Self::with_orders(scenario, state, people, GroupTarget::USUAL_ORDERS)
+    }
+
+    pub fn with_orders(
+        scenario: &Scenario,
+        state: &State,
+        people: GroupTarget,
+        orders: GroupTarget,
+    ) -> Result<Self> {
         let config = scenario.config();
         let alone = config.people.is_some()
             && scenario.population_rows() == config.population_size() as usize
@@ -254,7 +259,7 @@ impl Compressed {
         )?;
         let into = Scenario::new(ScenarioConfig {
             groups: Some(people),
-            order_groups: Some(GroupTarget::USUAL_ORDERS),
+            order_groups: Some(orders),
             ..config.clone()
         })?;
         let state = Compression {
@@ -409,6 +414,7 @@ impl Compression<'_> {
                 Kinship::Region => value(Field::PropertyRegion),
                 Kinship::District => home.district(),
                 Kinship::Contract => 0,
+                Kinship::Workplace => value(Field::Job),
                 Kinship::Landlord => match self.into.config().staffs_by_crews() {
                     true => 0,
                     false => value(Field::Landlord),

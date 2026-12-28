@@ -290,7 +290,9 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 MarketFlag::Consumer(ConsumerMarket::Luxury)
             ));
             let interval = config.market.at(Ref::new(good - 1)).value();
-            let until_due = (interval - (parameters.day + self.buyer.row()) % max(interval, 1))
+            let until_due = (interval
+                - (parameters.day + profiles.at(Ref::beside(household.id())).sequence())
+                    % max(interval, 1))
                 % max(interval, 1);
             let wants = ticks(allowance.consumers, 0);
             let held = stock_with_transit(household, good).record(control);
@@ -358,8 +360,10 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         let shops = self.shops;
         let config = market.config;
         let household = &self.buyer.actor;
-        let samples =
-            QuoteSamples::new(shops.firms.total(), self.parameters.day + self.buyer.row());
+        let samples = QuoteSamples::new(
+            shops.firms.total(),
+            self.parameters.day + market.profiles.at(Ref::beside(household.id())).sequence(),
+        );
         let cash = household.cash();
         let mut selected = Tip { good, price: 0u32 };
         let mut best = u32::new(comptime!(i64::from(u32::MAX)));

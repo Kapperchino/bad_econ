@@ -21,11 +21,11 @@ use bad_econ_core::{
 };
 use bad_econ_domain::labor::UnionStanding;
 use bad_econ_world::{
-    crews::{Berth, Jobless, Roster, SEATS},
+    crews::{Berth, Jobless, Roster, SEATS, Staffing},
     crowds::{self, CrowdOf, Gathering, Standing},
     host::Control,
     labor::Workplace,
-    tables::{Actor, ActorRow, ActorView, Actors, Crew, LaterActor, Seat},
+    tables::{Actor, ActorRow, ActorView, Actors, Crew, CrewRow, LaterActor, Seat},
     towns::HomeTowns,
     world::World,
 };
@@ -152,6 +152,8 @@ pub struct Candidate {
     passes: u32,
     hands: u32,
     offered: Indexed<Gate, Link<LaterActor>>,
+    first: Indexed<Gate, u32>,
+    available: Indexed<Gate, u32>,
 }
 
 pub struct Jobseekers {
@@ -160,7 +162,7 @@ pub struct Jobseekers {
 
 impl Jobseekers {
     pub fn gather(world: &World) -> Self {
-        let crowds = crowds::gather(world, Gathering::ByLot);
+        let crowds = crowds::gather(world, Gathering::Employment);
         let device = &world.device;
         let candidates = TableStore::cleared::<Candidate>(device, crowds.members());
         let teams = TableStore::numbered::<Team>(device, crowds.count() * Gate::COUNT);
@@ -214,10 +216,13 @@ pub fn offer_jobs(world: &World, day: &Play<'_>) -> Result<()> {
     let hires = TradeBook::listed(device, &hired.trades, seekers.capacity);
     match hires.capacity {
         0 => day.hand_over::<Applications>(StreamStore::vacant::<Application>(device)),
-        _ => day
-            .hand_over::<Hires>(hires)
-            .run(share_jobs)
-            .run(apply_for_jobs),
+        _ => {
+            day.hand_over::<Hires>(hires).run(share_jobs);
+            match Staffing::of(world) {
+                Staffing::Households => day.run(apply_for_jobs),
+                Staffing::Crews => day.run(allocate_shifts).run(apply_for_shifts),
+            }
+        }
     };
     Ok(())
 }
@@ -283,7 +288,7 @@ fn list_seekers(
             owner: id.row,
             home: towns.of(place),
             node: 0u32,
-            rank: mix(lane.crowd ^ mix(terms.value.settlement_rotation))
+            rank: mix(profiles.at(Ref::beside(leader)).sequence() ^ mix(terms.value.market_lot))
                 >> comptime!(u32::BITS - LOTTERY_BITS),
             access: 1 << lane.gate,
             limit: comptime!(u32::MAX / 2),
@@ -332,7 +337,7 @@ fn list_vacancies(
             home: towns.of(place),
             node: 0u32,
             rank: asked << comptime!(TURN_BITS)
-                | mix(firm.id().row() ^ mix(terms.value.settlement_rotation))
+                | mix(profiles.at(Ref::beside(firm.id())).sequence() ^ mix(terms.value.market_lot))
                     >> comptime!(u32::BITS - TURN_BITS),
             price: asked,
             x: place.x,
@@ -368,16 +373,94 @@ fn share_jobs(
                 }
                 if hires.holds(row, team) {
                     let employer = Ref::<LaterActor>::new(hires.trade(row).offer);
-                    candidates
-                        .claim(Unique::<Candidate>::assume(seat))
-                        .set_offered(
-                            At::<Gate>::new(lane.gate),
-                            Link::<LaterActor>::some(employer),
-                        );
+                    let mut chosen = candidates.claim(Unique::<Candidate>::assume(seat));
+                    let gate = At::<Gate>::new(lane.gate);
+                    chosen.set_offered(gate, Link::<LaterActor>::some(employer));
+                    chosen.set_first(gate, row);
+                    chosen.set_available(gate, room - placed);
                 }
                 placed += candidate.hands();
             }
         }
+    }
+}
+
+#[system(over = Crew)]
+fn allocate_shifts(
+    mut crew: CrewRow,
+    candidates: Candidates,
+    config: EconomyConfig,
+    profiles: Profiles<Reading>,
+    actors: Actors,
+    hires: Listed<Hires>,
+    mut control: Control,
+) {
+    let candidate = candidates.at(Ref::beside(crew.id()));
+    let open = candidate.offered(At::<Gate>::new(comptime!(Gate::Open as u32)));
+    let picketed = candidate.offered(At::<Gate>::new(comptime!(Gate::Picketed as u32)));
+    if open.is_some() || picketed.is_some() {
+        let worker = actors.at(Ref::<Actor>::beside(crew.id()));
+        let seeker = Seeker::new(&config, &profiles, &actors);
+        let mut party = Party::some(&config, &worker, &crew.view(), candidate.hands());
+        let mut choose_open = open.is_some();
+        if open.is_some() && picketed.is_some() {
+            let first = config.first_firm + open.target().row();
+            let rival = config.first_firm + picketed.target().row();
+            choose_open =
+                preferred(&seeker, &worker, &party, first, rival, &mut control.words) == first;
+        }
+        let gate = At::<Gate>::new(select(
+            choose_open,
+            comptime!(Gate::Open as u32),
+            comptime!(Gate::Picketed as u32),
+        ));
+        let trades = hires.trades();
+        let mut row = candidate.first(gate);
+        let team = trades.trade(row).claim;
+        let mut room = candidate.available(gate);
+        let mut left = candidate.hands();
+        while left > 0 && trades.holds(row, team) {
+            let trade = trades.trade(row);
+            let employer = config.first_firm + trade.offer;
+            let firm = actors.at(Ref::<Actor>::new(employer));
+            party.hands = min(left, room);
+            left -= party.hands;
+            let offer = seeker.offer_to(&worker, &party, &firm, &mut control.words);
+            if offer.eligible {
+                let seat = Berth::newcomers(employer + 1, 1).seat_in(&crew.view());
+                if seat < comptime!(SEATS) {
+                    let at = At::<Seat>::new(seat);
+                    crew.set_employer(at, employer + 1);
+                    crew.set_wage(at, offer.wage);
+                    crew.set_fresh(at, crew.fresh(at) + offer.shifts);
+                }
+            }
+            row += 1;
+            if trades.holds(row, team) {
+                room = trades.trade(row).amount.extract(LOW_WORD);
+            }
+        }
+    }
+}
+
+#[system(over = Crew, per = Seat)]
+fn apply_for_shifts(
+    mut crew: CrewRow,
+    seat: At<Seat>,
+    config: EconomyConfig,
+    mut applications: Listing<Applications>,
+) {
+    let shifts = crew.fresh(seat);
+    if shifts > 0 {
+        applications.list(Application {
+            employer: Ref::<LaterActor>::new(crew.employer(seat) - 1 - config.first_firm),
+            worker: Ref::<Actor>::beside(crew.id()),
+            seat: seat.index(),
+            wage: crew.wage(seat),
+            shifts,
+            trip: 0u32,
+        });
+        crew.set_fresh(seat, 0);
     }
 }
 
@@ -387,7 +470,6 @@ fn apply_for_jobs(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
-    roster: Roster,
     mut control: Control,
     mut applications: Listing<Applications>,
 ) {
@@ -397,7 +479,7 @@ fn apply_for_jobs(
         let seeker = Seeker::new(&config, &profiles, &actors);
         let worker = actors.at(Ref::<Actor>::beside(candidate.id()));
         let words = &mut control.words;
-        let party = seeker.party(&roster, &worker, candidate.hands());
+        let party = Party::everyone(&config, &worker);
         let beyond = config.first_firm + picketed.target().row();
         let mut firm = select(
             open.is_some(),
@@ -407,7 +489,7 @@ fn apply_for_jobs(
         if open.is_some() && picketed.is_some() {
             firm = preferred(&seeker, &worker, &party, firm, beyond, words);
         }
-        let employer = incumbent(&roster, &worker);
+        let employer = worker.job().extract(LOW_WORD);
         if employer > 0
             && actors
                 .at(Ref::<Actor>::new(employer - 1))
@@ -419,35 +501,8 @@ fn apply_for_jobs(
         }
         let chosen = actors.at(Ref::<Actor>::new(firm));
         let offer = seeker.offer_to(&worker, &party, &chosen, words);
-        let seat = reserve(&roster, candidate.id().row(), firm + 1, offer.wage);
-        if offer.eligible && seat < comptime!(SEATS) {
-            applications.list(offer.application(&config, &worker, &chosen, seat));
-        }
-    }
-}
-
-#[cube]
-fn incumbent(roster: &Roster, worker: &ActorView) -> u32 {
-    #[comptime]
-    match &roster.crews {
-        ComptimeOption::Some(_) => 0u32.runtime(),
-        ComptimeOption::None => worker.job().extract(LOW_WORD),
-    }
-}
-
-#[cube]
-fn reserve(roster: &Roster, household: u32, employer: u32, wage: u32) -> u32 {
-    #[comptime]
-    match &roster.crews {
-        ComptimeOption::None => 0u32.runtime(),
-        ComptimeOption::Some(crews) => {
-            let mut crew = crews.claim(Unique::<Crew>::assume(Ref::<Crew>::new(household)));
-            let seat = Berth::newcomers(employer, 1).seat_in(&crew.view());
-            if seat < comptime!(SEATS) {
-                crew.set_employer(At::<Seat>::new(seat), employer);
-                crew.set_wage(At::<Seat>::new(seat), wage);
-            }
-            seat
+        if offer.eligible {
+            applications.list(offer.application(&config, &worker, &chosen, 0));
         }
     }
 }

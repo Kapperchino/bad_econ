@@ -160,7 +160,7 @@ fn request_grist(
 ) {
     let household = row.view();
     let harvest = Harvest::of(&config, &household, &mut control.words);
-    for seat in 0..rounds(&roster) {
+    for seat in 0..rounds(&roster, row.id().row()) {
         let order = GristOrder::new(
             &config,
             &actors,
@@ -192,7 +192,7 @@ fn serve_grist(
     let mut ground = 0u64;
     let mut brought = 0u64;
     let mut paid = 0u64;
-    for seat in 0..rounds(&roster) {
+    for seat in 0..rounds(&roster, row.id().row()) {
         let order = GristOrder::new(
             &config,
             &actors,

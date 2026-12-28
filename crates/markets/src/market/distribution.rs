@@ -413,7 +413,11 @@ pub fn close_trading(
                 cost: retail.retail_cost(at).extract(LOW_WORD),
                 handling: minimum(terms.handling, ticks(comptime!(PRICE_LIMIT), 0))
                     .extract(LOW_WORD),
-                review: market::positions::reviewing(firm.id().row(), good, day),
+                review: market::positions::reviewing(
+                    profiles.at(Ref::beside(firm.id())).sequence(),
+                    good,
+                    day,
+                ),
                 dormant: market::positions::dormant(config, good),
                 day,
             };

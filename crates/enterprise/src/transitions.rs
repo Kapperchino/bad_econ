@@ -142,6 +142,15 @@ pub fn transitions_in_rows(
     requests: &[RequestWord],
     global_row: impl Fn(usize) -> usize,
 ) -> Result<()> {
+    settle_households(state, scenario, requests, global_row).map(drop)
+}
+
+pub fn settle_households(
+    state: &mut State,
+    scenario: &Scenario,
+    requests: &[RequestWord],
+    global_row: impl Fn(usize) -> usize,
+) -> Result<Vec<HouseholdFormation>> {
     let formations = form_households(state, scenario, requests)?;
     if !state.people.is_empty() {
         formations
@@ -176,5 +185,6 @@ pub fn transitions_in_rows(
             | Request::Purchase(_)
             | Request::Part(_) => Ok(()),
         })?;
-    acquisitions::settle(state, scenario, requests, global_row)
+    acquisitions::settle(state, scenario, requests, global_row)?;
+    Ok(formations)
 }

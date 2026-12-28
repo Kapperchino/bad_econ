@@ -269,7 +269,7 @@ pub(super) fn purchase(
     let model = buyer.enterprise_model().extract(LOW_WORD);
     let mut related = 0u32;
     let mut fallback = 0u32;
-    let start = buyer.id().row() + draw + (day / REVIEW_DAYS) * 17;
+    let start = profile.sequence() + draw + (day / REVIEW_DAYS) * 17;
     for sample in 0..min(32u32, firms.total()) {
         let row = firm_at(firms, start + sample);
         let site = traders.at(row);

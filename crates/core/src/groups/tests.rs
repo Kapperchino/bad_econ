@@ -297,8 +297,8 @@ impl Grouping for Herds {
         Code::<Role>::load(groups.flocks.at(Ref::<Flock>::new(row)).role())
     }
 
-    fn compatible(_herds: &Herds, _row: u32, _other: u32) -> bool {
-        true.runtime()
+    fn compatible(_herds: &Herds, row: u32, other: u32) -> bool {
+        row % 2 == other % 2
     }
 
     fn place(groups: &Herds, row: u32, _turn: u32) -> f32 {
@@ -407,6 +407,7 @@ fn moves(device: &Device, regrouping: Regrouping) -> Result<Moves> {
         assert_eq!(role(host), Role::Whole);
         assert!(matches!(role(guest), Role::Whole | Role::Parting));
         assert!(same(Tie::Strict, guest, host));
+        assert_eq!(guest % 2, host % 2);
         assert!(sheep(guest) + sheep(host) <= LARGEST);
     });
     seated.iter().for_each(|&(seat, source)| {

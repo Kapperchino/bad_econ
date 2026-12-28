@@ -1,8 +1,9 @@
-use super::groups::{CASH_WORDS, TRIAL_WORDS, TRIALS, Wealth};
+use super::groups::{CASH_WORDS, HOUSEHOLD_BANDS, TRIAL_WORDS, TRIALS, Wealth};
 use std::collections::BTreeMap;
 
 const LAYER_WORDS: usize = 4;
 const LAYERS: usize = (CASH_WORDS - 1) / LAYER_WORDS;
+const _: () = assert!(HOUSEHOLD_BANDS == LAYERS + 1);
 const ROOT_SCALE: f64 = 65_536.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -10,6 +11,12 @@ pub(super) struct Layer {
     members: u32,
     amount: u64,
     roots: u64,
+    pub bread: u64,
+    pub income: u64,
+    pub arrears: u64,
+    pub working: u32,
+    pub eaten: u32,
+    pub trials: [Ordeal; TRIALS],
 }
 
 impl Layer {
@@ -24,6 +31,7 @@ impl Layer {
             members,
             amount,
             roots: root as u64 * u64::from(members),
+            ..Self::default()
         }
     }
 
@@ -32,6 +40,12 @@ impl Layer {
             members: self.members + other.members,
             amount: self.amount + other.amount,
             roots: self.roots + other.roots,
+            bread: self.bread + other.bread,
+            income: self.income + other.income,
+            arrears: self.arrears + other.arrears,
+            working: self.working + other.working,
+            eaten: self.eaten + other.eaten,
+            trials: std::array::from_fn(|i| self.trials[i].joined(other.trials[i])),
         }
     }
 
@@ -44,9 +58,38 @@ impl Layer {
     }
 
     fn distance(self, richer: Self) -> f64 {
-        let apart = f64::from(richer.height().abs_diff(self.height()));
+        let level = |layer: Self| {
+            let people = f64::from(layer.members.max(1));
+            [
+                (layer.amount as f64 / people).ln_1p(),
+                f64::from(layer.working) / people,
+                (layer.bread as f64 / people).ln_1p(),
+                (layer.income as f64 / people).ln_1p(),
+                (layer.arrears as f64 / people).ln_1p(),
+                f64::from(layer.trials[0].people) / people,
+                f64::from(layer.trials[1].people) / people,
+            ]
+        };
+        let loss = level(self)
+            .into_iter()
+            .zip(level(richer))
+            .map(|(left, right)| (left - right).powi(2))
+            .sum::<f64>();
         let [poor, rich] = [self.members, richer.members].map(f64::from);
-        apart * apart * poor * rich / (poor + rich)
+        loss * poor * rich / (poor + rich)
+    }
+
+    fn holdings(self) -> impl Iterator<Item = u32> {
+        let amounts = [self.bread, self.income, self.arrears];
+        [self.members, self.working]
+            .into_iter()
+            .chain(
+                amounts
+                    .into_iter()
+                    .flat_map(|v| [v as u32, (v >> 32) as u32]),
+            )
+            .chain(self.trials.into_iter().flat_map(Ordeal::words))
+            .chain([self.eaten])
     }
 
     fn words(self) -> [u32; LAYER_WORDS] {
@@ -61,9 +104,8 @@ impl Layer {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Savings {
-    broke: u32,
+    broke: Layer,
     layers: Vec<Layer>,
-    trials: [Ordeal; TRIALS],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,18 +118,21 @@ pub(super) struct Ordeal {
 impl Ordeal {
     const FINENESS: u32 = 4;
 
-    pub fn of(people: impl IntoIterator<Item = (u32, u64)>) -> Self {
-        people.into_iter().filter(|&(_, days)| days > 0).fold(
-            Self::default(),
-            |all, (people, days)| {
-                let fine = days >> Self::FINENESS;
-                Self {
-                    people: all.people + people,
-                    days: all.days + days * u64::from(people),
-                    squares: all.squares + fine * fine * u64::from(people),
-                }
-            },
-        )
+    pub fn experienced(people: u32, days: u64) -> Self {
+        let fine = days >> Self::FINENESS;
+        Self {
+            people: people * u32::from(days > 0),
+            days: days * u64::from(people),
+            squares: fine * fine * u64::from(people),
+        }
+    }
+
+    fn joined(self, other: Self) -> Self {
+        Self {
+            people: self.people + other.people,
+            days: self.days + other.days,
+            squares: self.squares + other.squares,
+        }
     }
 
     fn words(self) -> [u32; TRIAL_WORDS] {
@@ -102,32 +147,43 @@ impl Savings {
         let mut bands =
             people
                 .into_iter()
-                .fold(BTreeMap::<[u64; 2], Layer>::new(), |mut bands, person| {
-                    let wealth = Wealth(person.of_each(person.amount));
-                    let band = bands
-                        .entry([wealth.doublings(), wealth.fine()])
-                        .or_default();
+                .fold(BTreeMap::<[u64; 7], Layer>::new(), |mut bands, person| {
+                    let wealth = Wealth(
+                        person
+                            .of_each(person.amount)
+                            .max(u64::from(person.amount > 0)),
+                    );
+                    let key = match person.amount {
+                        0 => [0; 7],
+                        _ => [
+                            wealth.doublings(),
+                            wealth.fine(),
+                            u64::from(person.working > 0),
+                            person.of_each(person.bread).min(14),
+                            Wealth(person.of_each(person.income)).doublings(),
+                            u64::from(person.arrears > 0),
+                            u64::from(person.trials[0].people > 0)
+                                + 2 * u64::from(person.trials[1].people > 0),
+                        ],
+                    };
+                    let band = bands.entry(key).or_default();
                     *band = band.joined(person);
                     bands
                 });
-        let broke = bands.remove(&[0, 0]).unwrap_or_default().members;
+        let broke = bands.remove(&[0; 7]).unwrap_or_default();
         Self {
             broke,
             layers: condensed(bands.into_values().collect()),
-            ..Self::default()
         }
-    }
-
-    pub fn enduring(self, trials: [Ordeal; TRIALS]) -> Self {
-        Self { trials, ..self }
     }
 
     pub fn words(&self) -> impl Iterator<Item = u32> {
         let layer = |rank: usize| self.layers.get(rank).copied().unwrap_or_default();
         let layers = (0..LAYERS).flat_map(move |rank| layer(rank).words());
-        std::iter::once(self.broke)
+        let bands = std::iter::once(self.broke).chain((0..LAYERS).map(layer));
+        std::iter::once(self.broke.members)
             .chain(layers)
-            .chain(self.trials.into_iter().flat_map(Ordeal::words))
+            .chain(bands.flat_map(Layer::holdings))
     }
 }
 
@@ -169,7 +225,7 @@ mod tests {
         let words = savings.words().collect::<Vec<_>>();
         assert_eq!(words.len(), PURSE_WORDS);
         assert_eq!(words[..3], [5, 20, 10_000]);
-        assert_eq!([words[5], words[9]], [70, 5]);
+        assert_eq!([words[5], words[9], words[13]], [60, 10, 5]);
     }
 
     #[test]

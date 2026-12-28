@@ -6,7 +6,7 @@ use bad_econ_core::groups::{picked, turnout};
 use bad_econ_core::table::Unique;
 use bad_econ_domain::labor::{Dispute, EmployerTactic};
 use bad_econ_world::{
-    business::merchant,
+    business::{distributor, shop, unit_crew},
     tables::{ActorView, Chapter, ChapterRow, Chapters},
     *,
 };
@@ -19,21 +19,29 @@ const STEP: u32 = 0x9e37_79b9;
 #[expand(derive(Clone, Copy))]
 pub(crate) struct Staff {
     pub workers: u32,
+    counters: u32,
     crew: u32,
 }
 
 #[cube]
 impl Staff {
     pub fn of(profile: &ProfileView<Reading>, firm: &ActorView, workers: u32) -> Self {
+        let capacity = profile.typical_capacity();
+        let dealer = max(1, (capacity * 3 + 2) / 5);
+        let store = min(unit_crew(firm), max(capacity, 1));
+        let per_site = select(distributor(firm), dealer, capacity);
         Staff {
             workers,
-            crew: select(merchant(firm), 0, profile.typical_capacity()),
+            counters: select(shop(firm), min(profile.firms(), workers), 0),
+            crew: select(shop(firm), store - 1, per_site),
         }
     }
 
     fn within(&self, first_firms: u32, firms: u32) -> u32 {
-        let crewed = min(self.workers, first_firms * self.crew);
-        max(portion(self.workers, first_firms, firms), crewed)
+        let counters = min(self.counters, first_firms);
+        let remaining = self.workers - self.counters;
+        let crewed = min(remaining, first_firms * self.crew);
+        counters + max(portion(remaining, first_firms, firms), crewed)
     }
 }
 

@@ -8,7 +8,7 @@ use bad_econ_world::{
 };
 use cubecl::prelude::*;
 
-const HORIZONS: [u32; 3] = [0, 7, 28];
+const OUTLOOKS: u32 = 5;
 const TURNS: u32 = 3;
 const FORTUNE_DAYS: f32 = 100.0;
 const WORK: f32 = 16.0;
@@ -81,10 +81,12 @@ enum Habit {
     Hungry,
     Jobless,
     Homeless,
+    Migration,
+    Survival,
 }
 
 impl Habit {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Penniless,
         Self::Poor,
         Self::Careful,
@@ -93,13 +95,15 @@ impl Habit {
         Self::Hungry,
         Self::Jobless,
         Self::Homeless,
+        Self::Migration,
+        Self::Survival,
     ];
 
     const fn weight(self) -> f32 {
         match self {
-            Self::Penniless | Self::Hungry => 4.0,
+            Self::Penniless | Self::Hungry | Self::Survival => 4.0,
             Self::Poor => 3.0,
-            Self::Jobless | Self::Homeless => 2.0,
+            Self::Jobless | Self::Homeless | Self::Migration => 2.0,
             Self::Careful | Self::Comfortable | Self::Rich => 1.0,
         }
     }
@@ -122,6 +126,7 @@ pub(crate) struct Living {
     pub cash: f32,
     pub income: f32,
     pub bread: f32,
+    pub hungry: f32,
     pub food: f32,
     pub jobless: f32,
     pub homeless: f32,
@@ -140,7 +145,7 @@ fn reaching(amount: f32, level: f32) -> f32 {
 
 #[cube]
 impl Living {
-    pub fn of(group: &ActorView, jobless: u32) -> Living {
+    pub fn of(group: &ActorView, jobless: u32, hungry: u32) -> Living {
         let people = group.living_members().extract(LOW_WORD);
         let housed = min(group.housing_available().extract(LOW_WORD), people);
         let price = max(group.food_price().extract(LOW_WORD), 1);
@@ -149,6 +154,7 @@ impl Living {
             cash: number(group.cash()),
             income: number(group.income_forecast()) / comptime!(POLICY_SCALE as f32).runtime(),
             bread: number(group.inventory(each_good(good_word(Good::Bread)))),
+            hungry: f32::cast_from(hungry),
             food: f32::cast_from(people) * f32::cast_from(price),
             jobless: f32::cast_from(jobless),
             homeless: f32::cast_from(people - housed),
@@ -161,6 +167,7 @@ impl Living {
             cash: self.cash * share,
             income: self.income * share,
             bread: self.bread * share,
+            hungry: self.hungry * share,
             food: self.food * share,
             jobless: self.jobless * share,
             homeless: self.homeless * share,
@@ -173,6 +180,7 @@ impl Living {
             cash: self.cash + other.cash,
             income: self.income + other.income,
             bread: self.bread + other.bread,
+            hungry: self.hungry + other.hungry,
             food: self.food + other.food,
             jobless: self.jobless + other.jobless,
             homeless: self.homeless + other.homeless,
@@ -189,13 +197,19 @@ impl Living {
         self.people * (1.0f32 + fortune)
     }
 
-    fn act(&self, #[comptime] habit: Habit, #[comptime] days: u32) -> f32 {
+    fn act(&self, #[comptime] habit: Habit, days: f32, price: f32, wage: f32) -> f32 {
         let people = max(self.people, 1.0f32);
-        let left = self.food_days(f32::cast_from(comptime!(days).runtime()));
+        let cost = max(self.food * price, 1.0f32);
+        let left = max(self.cash + (self.income * wage - cost) * days, 0.0f32) / cost;
+        let meals = self.bread / people;
+        let exposed = min(self.hungry / people, 1.0f32);
+        let idle = min(self.jobless / people, 1.0f32);
         let poor = 1.0f32 - reaching(left, 6.0f32);
         match comptime!(habit) {
-            Habit::Hungry => poor * (1.0f32 - reaching(self.bread / people, 3.0f32)),
-            Habit::Jobless => poor * min(self.jobless / people, 1.0f32),
+            Habit::Hungry => poor * (1.0f32 - reaching(meals, 3.0f32)),
+            Habit::Survival => (1.0f32 + exposed) * max(1.0f32 - meals - left, 0.0f32),
+            Habit::Migration => idle * poor * (1.0f32 + min(self.homeless / people, 1.0f32)),
+            Habit::Jobless => poor * idle,
             Habit::Homeless => min(self.homeless / people, 1.0f32),
             _ => 1.0f32 - reaching(left, comptime!(habit.days_of_food()).runtime()),
         }
@@ -225,15 +239,18 @@ pub(crate) fn union_loss(organized: &Living, others: &Living) -> f32 {
 pub(crate) fn loss(one: &Living, other: &Living) -> f32 {
     let both = one.joined(other);
     let mut total = 0.0f32;
-    for habit in Habit::ALL {
-        for days in HORIZONS {
-            let shared = both.act(habit, days);
-            let own = one.weight() * (one.act(habit, days) - shared);
-            let others = other.weight() * (other.act(habit, days) - shared);
+    for outlook in 0..comptime!(OUTLOOKS) {
+        let days = select(outlook == 0, 0.0f32, select(outlook == 2, 28.0f32, 7.0f32));
+        let price = select(outlook == 3, 1.5f32, 1.0f32);
+        let wage = select(outlook == 4, 0.75f32, 1.0f32);
+        for habit in Habit::ALL {
+            let shared = both.act(habit, days, price, wage);
+            let own = one.weight() * (one.act(habit, days, price, wage) - shared);
+            let others = other.weight() * (other.act(habit, days, price, wage) - shared);
             let nationwide = (own + others).abs();
             let local = own.abs() + others.abs();
             total += (nationwide + local) * comptime!(habit.weight()).runtime();
         }
     }
-    total
+    total * 3.0f32 / comptime!(OUTLOOKS as f32).runtime()
 }

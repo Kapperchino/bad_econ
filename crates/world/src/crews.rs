@@ -225,7 +225,12 @@ impl Berth {
         for seat in 0..comptime!(SEATS) {
             let held = Berth::at(crew, seat);
             own = select(own == none && held.matches(self), seat, own);
-            free = select(free == none && held.workers == 0, seat, free);
+            let pending = crew.fresh(At::<Seat>::new(seat));
+            free = select(
+                free == none && held.workers == 0 && pending == 0,
+                seat,
+                free,
+            );
         }
         select(own == none, free, own)
     }
@@ -354,26 +359,6 @@ pub fn seats_wanted(host: &CrewView, guest: &CrewView) -> u32 {
         wanted += select(arriving.workers > 0 && met == 0, 1u32, 0u32);
     }
     wanted
-}
-
-#[cube]
-pub fn workers_unseated(host: &CrewView, guest: &CrewView) -> u32 {
-    let mut free = 0u32;
-    for seat in 0..comptime!(SEATS) {
-        free += select(Berth::at(host, seat).workers == 0, 1u32, 0u32);
-    }
-    let mut unseated = 0u32;
-    for seat in 0..comptime!(SEATS) {
-        let arriving = Berth::at(guest, seat);
-        let mut met = 0u32;
-        for other in 0..comptime!(SEATS) {
-            met += select(Berth::at(host, other).matches(&arriving), 1u32, 0u32);
-        }
-        let taking = select(arriving.workers > 0 && met == 0, 1u32, 0u32);
-        unseated += select(taking > free, arriving.workers, 0u32);
-        free -= min(taking, free);
-    }
-    unseated
 }
 
 #[cube]
@@ -552,6 +537,13 @@ fn open_mills(table: &mut CrewMirror, state: &State, group: usize, saved: &[u32]
         });
 }
 
+pub(crate) fn extent(actors: usize, firms: usize, groups: usize) -> usize {
+    match actors - firms {
+        households if households == groups => groups,
+        _ => actors,
+    }
+}
+
 pub(crate) fn opening(
     device: &Device,
     scenario: &Scenario,
@@ -559,7 +551,13 @@ pub(crate) fn opening(
     saved: &[u32],
 ) -> Option<TableStore> {
     let groups = scenario.population_rows();
-    let written = |rows| {
+    let occupied = saved
+        .chunks_exact(CREW_WORDS)
+        .rposition(|words| words.iter().any(|&word| word != 0))
+        .map_or(0, |last| last + 1);
+    let aligned = extent(state.actors.len(), state.actors.firms(), groups);
+    let rows = occupied.max(aligned);
+    let written = || {
         TableStore::written::<Crew, CrewMirror>(device, rows, |table| match saved.is_empty() {
             true => (0..groups).for_each(|group| {
                 Post::opening(state, group).write(table, group, 0);
@@ -568,6 +566,7 @@ pub(crate) fn opening(
             }),
             false => saved
                 .chunks_exact(CREW_WORDS)
+                .take(rows)
                 .enumerate()
                 .for_each(|(group, words)| {
                     let (seats, rest) = words.split_at(CREW_SEATS * SEAT_WORDS);
@@ -586,7 +585,7 @@ pub(crate) fn opening(
     };
     match scenario.crews(state.actors.len()) {
         0 => None,
-        rows => Some(written(rows)),
+        _ => Some(written()),
     }
 }
 
@@ -614,7 +613,7 @@ pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
             let mirror = Mirror::from(read.table::<Crew>());
             let rows = mirror.rows;
             let table = CrewMirror::from(mirror);
-            let words = (0..rows)
+            let mut words = (0..rows)
                 .flat_map(|group| {
                     let table = &table;
                     let seats = (0..CREW_SEATS)
@@ -632,6 +631,7 @@ pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
                 })
                 .collect::<Vec<_>>();
             debug_assert_eq!(words.len(), rows * CREW_WORDS);
+            words.resize(core.table(Actor::NAME).rows * CREW_WORDS, 0);
             Ok(words)
         }
     }
@@ -673,6 +673,9 @@ mod tests {
             state,
         };
         let world = World::new(device, opening)?;
+        if saved.is_empty() && people != GroupTarget::EACH {
+            assert_eq!(world.rows::<Crew>(), world.scenario.population_rows());
+        }
         Ok((kept, history(&world, Version::Live)?))
     }
 

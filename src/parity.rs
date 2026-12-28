@@ -1,3 +1,4 @@
+pub mod distributions;
 use anyhow::{Result, anyhow};
 use bad_econ_compute::Device;
 use bad_econ_domain::{Detail, Economy, Experiment, Field, Good, GroupTarget, Scenario};
@@ -5,6 +6,7 @@ use bad_econ_simulation::{
     Simulation,
     reporting::steps::{Step, StepTotal},
 };
+use distributions::{Differences, Distribution};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -34,12 +36,16 @@ const HEADLINES: [&str; 14] = [
     "produced.Cloth",
 ];
 
-const INCOMPARABLE: [&str; 7] = [
+const INCOMPARABLE: [&str; 11] = [
     "day",
     "firm_groups",
     "households",
     "regions",
     "wealth_bins",
+    "income_bins",
+    "food_by_savings",
+    "firms_by_revenue",
+    "revenue_by_size",
     "weather",
     "cash",
 ];
@@ -106,6 +112,8 @@ const TOTALS: [Field; 44] = [
 pub struct Plan {
     pub people: u32,
     pub groups: Vec<GroupTarget>,
+    #[serde(default)]
+    pub order_groups: Option<GroupTarget>,
     pub seeds: Vec<u64>,
     pub days: u32,
     pub averaged: u32,
@@ -117,6 +125,7 @@ pub struct Plan {
 
 struct Life {
     averages: BTreeMap<String, f64>,
+    distribution: Distribution,
     contrasts: Vec<Contrast>,
 }
 
@@ -169,6 +178,8 @@ struct Drift {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
     plan: Plan,
+    #[serde(default)]
+    distributions: Vec<Differences>,
     measures: BTreeMap<String, Vec<Gap>>,
     drifts: Vec<Drift>,
 }
@@ -237,7 +248,7 @@ impl Contrast {
                         let device = simulation.device().clone();
                         Simulation::from_checkpoint(simulation.checkpoint()?, device)
                     }
-                    groups => simulation.compressed(groups),
+                    groups => simulation.compressed_with_orders(groups, plan.orders(groups)),
                 }?;
                 (0..plan.settled).try_for_each(|_| world.advance())?;
                 world.follow(&TOTALS).map(Movement::from)
@@ -252,7 +263,8 @@ impl Life {
             plan.people,
             Detail {
                 firms: GroupTarget::EACH,
-                ..Detail::from(groups)
+                people: groups,
+                orders: plan.orders(groups),
             },
             plan.economy,
             seed,
@@ -261,6 +273,8 @@ impl Life {
         let mut simulation = Simulation::new(scenario, traces.device.clone())?;
         let mut contrasts = Vec::new();
         let mut awaiting = BTreeMap::new();
+        let mut distribution = Distribution::new();
+        let before = plan.days.saturating_sub(plan.averaged.max(1));
         let seen = (1..=plan.days)
             .map(|day| {
                 if traces.days.contains(&day) {
@@ -274,6 +288,7 @@ impl Life {
                     }),
                     None => simulation.advance()?,
                 }
+                distribution.observe(&simulation.snapshot, day, before);
                 measures(&simulation)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -287,6 +302,7 @@ impl Life {
         );
         Ok(Self {
             averages,
+            distribution,
             contrasts,
         })
     }
@@ -428,6 +444,11 @@ impl Display for Gap {
 }
 
 impl Plan {
+    fn orders(&self, groups: GroupTarget) -> GroupTarget {
+        self.order_groups
+            .unwrap_or_else(|| Detail::from(groups).orders)
+    }
+
     pub fn compare(&self, device: &Device) -> Result<Report> {
         let traces = |days| Traces { device, days };
         let alone = self.lives(GroupTarget::EACH, &traces(self.traced_days()))?;
@@ -458,8 +479,22 @@ impl Plan {
             .iter()
             .flat_map(|life| &life.contrasts)
             .collect::<Vec<_>>();
+        let distributions =
+            self.groups
+                .iter()
+                .zip(&grouped)
+                .flat_map(|(&groups, lives)| {
+                    self.seeds.iter().zip(&alone).zip(lives).map(
+                        move |((&seed, reference), run)| {
+                            run.distribution
+                                .compare(&reference.distribution, groups, seed)
+                        },
+                    )
+                })
+                .collect();
         Ok(Report {
             plan: self.clone(),
+            distributions,
             measures,
             drifts: TOTALS
                 .into_iter()
@@ -540,6 +575,17 @@ fn label(groups: GroupTarget) -> String {
 }
 
 impl Report {
+    pub fn require_distributions_below(&self, limit: f64) -> Result<()> {
+        let worst = self
+            .distributions
+            .iter()
+            .max_by(|a, b| a.maximum().total_cmp(&b.maximum()))
+            .ok_or_else(|| anyhow!("no distributions to compare"))?;
+        (worst.maximum() < limit)
+            .then_some(())
+            .ok_or_else(|| anyhow!("expected each distribution gap below {limit}% for {worst}"))
+    }
+
     pub fn since(&self, before: &Self) -> Result<Progress> {
         (self.plan == before.plan)
             .then(|| Progress {
@@ -611,6 +657,9 @@ impl Display for Report {
             seeds.len(),
             averaged.min(days),
         )?;
+        for distribution in &self.distributions {
+            writeln!(f, "{distribution}")?;
+        }
         writeln!(f, "! beyond chance    ? could be chance")?;
         self.heading(f, "headlines", "ungrouped")?;
         HEADLINES
@@ -745,6 +794,7 @@ mod tests {
         let plan = Plan {
             people: 2_000,
             groups: vec![GroupTarget::EACH, GroupTarget::at_least_one(200)],
+            order_groups: Some(GroupTarget::EACH),
             seeds: vec![1, 2],
             days: 4,
             averaged: 2,
@@ -754,6 +804,16 @@ mod tests {
             experiment: Experiment::Baseline,
         };
         let report = plan.compare(&device(64)?)?;
+        assert_eq!(report.distributions.len(), 4);
+        assert!(report.distributions[..2].iter().all(|d| d.maximum() == 0.0));
+        let peak = report
+            .distributions
+            .iter()
+            .map(Differences::maximum)
+            .fold(0.0, f64::max);
+        assert!(peak > 0.0);
+        assert!(report.require_distributions_below(peak).is_err());
+        report.require_distributions_below(peak + 1.0)?;
         let shares = |place: usize| {
             report
                 .measures

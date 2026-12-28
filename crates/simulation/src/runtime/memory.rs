@@ -1,7 +1,7 @@
 use bad_econ_compute::MemoryBudget;
-use bad_econ_core::table::Table;
+use bad_econ_core::table::{Extents, Table};
 use bad_econ_domain::{
-    DemographicRecords, GroupTarget, Scenario, commerce, enterprise, finance, research,
+    DemographicRecords, GroupTarget, PURSE_WORDS, Scenario, commerce, enterprise, finance, research,
 };
 use bad_econ_economy::configuration::Configuration;
 use bad_econ_economy::ledger::ledger_ticks;
@@ -21,8 +21,9 @@ const CONTROL_BYTES: u64 = 12;
 const RUNTIME_RESERVE_BYTES: u64 = 128 * 1024 * 1024;
 
 const WORLD_BYTES: u64 = 850_000_000;
-const GROUP_BYTES: u64 = 4_000;
-const HOST_GROUP_BYTES: u64 = 700;
+const PURSE_BYTES: u64 = PURSE_WORDS as u64 * WORD_BYTES;
+const GROUP_BYTES: u64 = 4_000 + STATE_COPIES * PURSE_BYTES;
+const HOST_GROUP_BYTES: u64 = 700 + PURSE_BYTES;
 const TIMELY_GROUPS: u64 = 250_000;
 
 pub fn affordable_groups(budget: MemoryBudget) -> GroupTarget {
@@ -32,6 +33,14 @@ pub fn affordable_groups(budget: MemoryBudget) -> GroupTarget {
     };
     let held = budget.bytes().saturating_sub(WORLD_BYTES) / group_bytes;
     GroupTarget::at_least_one(held.min(TIMELY_GROUPS) as u32)
+}
+
+fn group_words<T: Table>(rows: usize) -> usize {
+    let schema = T::schema();
+    match rows {
+        0 => 0,
+        _ => schema.capacity(rows) * schema.layout(&Extents::default()).row_words(),
+    }
 }
 
 pub struct MemoryEstimate<'a> {
@@ -114,10 +123,10 @@ impl<'a> MemoryEstimate<'a> {
         let shard_words = TownIndex::words(config.map_size);
         let chapters = match config.labor {
             None => 0,
-            Some(_) => Chapter::schema().capacity(firms * config.chapters() as usize),
+            Some(_) => group_words::<Chapter>(firms * config.chapters() as usize),
         };
-        let purses = Purse::schema().capacity(self.scenario.purses(self.scenario.actors()));
-        let crews = Crew::schema().capacity(self.scenario.crews(self.scenario.actors()));
+        let purses = group_words::<Purse>(self.scenario.purses(self.scenario.actors()));
+        let crews = group_words::<Crew>(self.scenario.crews(self.scenario.population_rows()));
         (self.market_words() as u64 + shard_words as u64) * WORD_BYTES
             + portfolio_ticks * TICK_BYTES
             + (chapters + purses + crews) as u64 * WORD_BYTES * STATE_COPIES
@@ -131,7 +140,7 @@ mod tests {
     use bad_econ_compute::testing::device;
     use bad_econ_core::table::TableName;
     use bad_econ_domain::{Economy, Experiment, GroupTarget, Scenario};
-    use bad_econ_world::tables::{Actor, Broker, Firm, MarketTerm, PricePoint};
+    use bad_econ_world::tables::{Actor, Broker, Crew, Firm, MarketTerm, PricePoint, Purse};
 
     fn industrial_simulation() -> Result<Simulation> {
         let scenario = Scenario::for_people(
@@ -142,6 +151,32 @@ mod tests {
             Experiment::Baseline,
         )?;
         Simulation::new(scenario, device(64)?)
+    }
+
+    #[test]
+    fn allocation_includes_every_crew_and_purse_column_on_gpu() -> Result<()> {
+        let scenario = Scenario::for_people(
+            20_000,
+            GroupTarget::at_least_one(1_000),
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
+        let groups = scenario.population_rows();
+        let actors = scenario.actors();
+        let simulation = Simulation::new(scenario, device(64)?)?;
+        let world = &simulation.world;
+        assert!(groups < actors);
+        assert_eq!(world.rows::<Crew>(), groups);
+        assert_eq!(
+            super::group_words::<Crew>(groups),
+            world.table_words(Crew::NAME)
+        );
+        assert_eq!(
+            super::group_words::<Purse>(actors),
+            world.table_words(Purse::NAME)
+        );
+        Ok(())
     }
 
     #[test]

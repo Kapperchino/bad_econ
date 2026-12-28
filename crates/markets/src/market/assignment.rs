@@ -483,7 +483,7 @@ impl Assignment {
 
 #[cube]
 fn place_in_line(actor: u32, parameters: &EconomyParameters) -> u32 {
-    mix(actor ^ mix(parameters.settlement_rotation)) >> comptime!(u32::BITS - TURN_BITS)
+    mix(actor ^ mix(parameters.market_lot)) >> comptime!(u32::BITS - TURN_BITS)
 }
 
 #[cube]
@@ -503,7 +503,7 @@ fn home(
 ) -> u32 {
     match comptime!(pitch.homes) {
         Homes::Towns => towns.of(profiles.at(Ref::new(actor)).location()),
-        Homes::Circles => circle(regular, parameters),
+        Homes::Circles => circle(profiles.at(Ref::new(regular)).sequence(), parameters),
     }
 }
 
@@ -545,7 +545,8 @@ fn list_buyers(
             owner: row,
             home: home(&pitch, &towns, &profiles, &terms.value, buyer, regular),
             node: 0u32,
-            rank: buying.keenness << comptime!(TURN_BITS) | place_in_line(buyer, &terms.value),
+            rank: buying.keenness << comptime!(TURN_BITS)
+                | place_in_line(profiles.at(Ref::new(buyer)).sequence(), &terms.value),
             access: buying.access,
             limit: min(buying.limit, budget.limit()),
             rate: buying.rate,
@@ -595,7 +596,8 @@ impl Shop {
             node: 0u32,
             rank: min(self.quote, comptime!(HIGHEST_PRICE)) << comptime!(TURN_BITS)
                 | self.kind << comptime!(TURN_BITS - KIND_BITS)
-                | place_in_line(self.seller, parameters) >> comptime!(KIND_BITS),
+                | place_in_line(profiles.at(Ref::new(self.seller)).sequence(), parameters)
+                    >> comptime!(KIND_BITS),
             price: self.quote,
             x: place.x,
             y: place.y,

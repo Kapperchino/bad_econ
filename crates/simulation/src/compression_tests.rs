@@ -5,7 +5,8 @@ use crate::{
 use anyhow::Result;
 use bad_econ_compute::testing::device;
 use bad_econ_domain::{
-    Detail, Economy, Experiment, Field, GroupTarget, PURSE_WORDS, Scenario, State,
+    BAND_WORDS, CASH_WORDS, Detail, Economy, Experiment, Field, GroupTarget, ObservationSnapshot,
+    PURSE_WORDS, Scenario, State,
 };
 use std::collections::BTreeMap;
 
@@ -47,13 +48,31 @@ fn check_wallets(state: &State) {
         .enumerate()
         .filter(|(row, _)| state.get(Field::LivingMembers, *row) > 0)
         .for_each(|(row, purse)| {
-            let layers = || purse[1..].chunks_exact(4);
+            let layers = || purse[1..CASH_WORDS].chunks_exact(4);
             let people = purse[0] + layers().map(|layer| layer[0]).sum::<u32>();
             let cash = layers()
                 .map(|layer| u64::from(layer[1]) | u64::from(layer[2]) << u32::BITS)
                 .sum::<u64>();
             assert_eq!(u64::from(people), state.get(Field::LivingMembers, row));
             assert_eq!(cash, state.get(Field::Cash, row));
+            let bands = || purse[CASH_WORDS..].chunks_exact(BAND_WORDS);
+            let ranks = std::iter::once(purse[0]).chain(layers().map(|layer| layer[0]));
+            for (band, members) in bands().zip(ranks) {
+                assert_eq!(band[0], members);
+                assert!(band[1] <= members);
+                assert!(band[8] <= members);
+                assert!(band[13] <= members);
+            }
+            for (field, word) in [
+                (Field::Bread, 2),
+                (Field::IncomeForecast, 4),
+                (Field::RentArrears, 6),
+            ] {
+                let amount = bands()
+                    .map(|band| u64::from(band[word]) | u64::from(band[word + 1]) << 32)
+                    .sum::<u64>();
+                assert_eq!(amount, state.get(field, row), "{field:?} in group {row}");
+            }
         });
 }
 
@@ -74,10 +93,26 @@ fn check_counts(grouped: &Simulation, alone: &Simulation) {
     assert_eq!(counts(grouped), counts(alone));
 }
 
+fn check_distributions(simulation: &Simulation, state: &State) -> Result<()> {
+    let recorded = &simulation.snapshot;
+    let expected = ObservationSnapshot::from_state(simulation.scenario(), state)?;
+    assert_eq!(recorded.wealth_bins, expected.wealth_bins);
+    assert_eq!(recorded.income_bins, expected.income_bins);
+    assert_eq!(recorded.food_by_savings, expected.food_by_savings);
+    assert_eq!(recorded.firms_by_revenue, expected.firms_by_revenue);
+    assert_eq!(recorded.revenue_by_size, expected.revenue_by_size);
+    assert_eq!(recorded.arrivals_due, expected.arrivals_due);
+    for counts in [&recorded.wealth_bins, &recorded.income_bins] {
+        assert_eq!(counts.iter().sum::<u64>(), recorded.population.living);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_running_world_is_compressed_without_losing_anything_on_gpu() -> Result<()> {
     let mut alone = ungrouped(8)?;
     let before = alone.download()?;
+    check_distributions(&alone, &before)?;
     [1_000, 100].into_iter().try_for_each(|groups| {
         let mut grouped = alone.compressed(GroupTarget::at_least_one(groups))?;
         check_counts(&grouped, &alone);
@@ -98,7 +133,9 @@ fn a_running_world_is_compressed_without_losing_anything_on_gpu() -> Result<()> 
         let mut restored = Simulation::from_checkpoint(grouped.checkpoint()?, device(64)?)?;
         restored.advance()?;
         grouped.advance()?;
-        assert!(restored.download()? == grouped.download()?);
+        let state = grouped.download()?;
+        check_distributions(&grouped, &state)?;
+        assert!(restored.download()? == state);
         Ok(())
     })
 }
@@ -141,4 +178,37 @@ fn more_groups_than_one_pass_can_number_still_receive_every_good_they_buy_on_gpu
         Experiment::Baseline,
     )?;
     Simulation::new(scenario, device(64)?)?.advance()
+}
+
+#[test]
+fn compression_preserves_local_workplaces_on_gpu() -> Result<()> {
+    let movers = |people| {
+        let detail = Detail {
+            people,
+            firms: GroupTarget::EACH,
+            orders: GroupTarget::EACH,
+        };
+        let scenario = Scenario::for_people(
+            100_000,
+            detail,
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
+        let mut simulation = Simulation::new(scenario, device(64)?)?;
+        simulation.advance()?;
+        let state = simulation.download()?;
+        let leaving = (0..state.actors.first_firm())
+            .filter(|&row| state.get(Field::MoveDue, row) > 0)
+            .map(|row| state.get(Field::LivingMembers, row))
+            .sum::<u64>();
+        anyhow::Ok(leaving)
+    };
+    let reference = movers(GroupTarget::EACH)?;
+    let compressed = movers(GroupTarget::usual(100_000))?;
+    assert!(
+        compressed.abs_diff(reference) < 1_000,
+        "{reference} vs {compressed}"
+    );
+    Ok(())
 }
