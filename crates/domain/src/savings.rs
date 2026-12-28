@@ -156,6 +156,10 @@ impl Ordeal {
 }
 
 impl Savings {
+    pub fn required_bands(&self) -> usize {
+        self.layers.len() + 1
+    }
+
     pub fn of(people: impl IntoIterator<Item = Layer>) -> Self {
         let mut bands =
             people

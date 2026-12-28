@@ -10,7 +10,7 @@ use bad_econ_economy::configuration::Configuration;
 use bad_econ_economy::ledger::ledger_ticks;
 use bad_econ_economy::towns::TownIndex;
 use bad_econ_routing::railway;
-use bad_econ_world::tables::{Broker, Chapter, Crew, Purse};
+use bad_econ_world::tables::{Broker, Chapter, Crew, INLINE_BANDS, Purse};
 
 pub(crate) const STATE_COPIES: u64 = 2;
 pub(crate) const TICK_BYTES: u64 = 8;
@@ -38,12 +38,12 @@ pub fn affordable_groups(budget: MemoryBudget) -> GroupTarget {
     GroupTarget::at_least_one(held.min(TIMELY_GROUPS) as u32)
 }
 
-fn group_words<T: Table>(rows: usize) -> usize {
+fn group_words<T: Table>(rows: usize, occupied: usize) -> usize {
     let extents = Extents::default();
     let plot = Plot::of::<T>(&extents, rows);
     match rows {
         0 => 0,
-        _ => plot.words() + plot.part_words(&extents, rows),
+        _ => plot.words() + plot.occupied_part_words(&extents, rows, occupied),
     }
 }
 
@@ -127,10 +127,13 @@ impl<'a> MemoryEstimate<'a> {
         let shard_words = TownIndex::words(config.map_size);
         let chapters = match config.labor {
             None => 0,
-            Some(_) => group_words::<Chapter>(firms * config.chapters() as usize),
+            Some(_) => group_words::<Chapter>(firms * config.chapters() as usize, 0),
         };
-        let purses = group_words::<Purse>(self.scenario.purses(self.scenario.actors()));
-        let crews = group_words::<Crew>(self.scenario.crews(self.scenario.population_rows()));
+        let purses = group_words::<Purse>(
+            self.scenario.purses(self.scenario.population_rows()),
+            self.scenario.overflow_purses(INLINE_BANDS),
+        );
+        let crews = group_words::<Crew>(self.scenario.crews(self.scenario.population_rows()), 0);
         (self.market_words() as u64 + shard_words as u64) * WORD_BYTES
             + portfolio_ticks * TICK_BYTES
             + (chapters + purses + crews) as u64 * WORD_BYTES * STATE_COPIES
@@ -172,12 +175,16 @@ mod tests {
         let world = &simulation.world;
         assert!(groups < actors);
         assert_eq!(world.rows::<Crew>(), groups);
+        assert_eq!(world.rows::<Purse>(), groups);
         assert_eq!(
-            super::group_words::<Crew>(groups),
+            super::group_words::<Crew>(groups, 0),
             world.table_words(Crew::NAME)
         );
         assert_eq!(
-            super::group_words::<Purse>(actors),
+            super::group_words::<Purse>(
+                groups,
+                simulation.scenario().overflow_purses(super::INLINE_BANDS)
+            ),
             world.table_words(Purse::NAME)
         );
         Ok(())

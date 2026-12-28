@@ -17,7 +17,6 @@ use crate::{
 };
 use anyhow::Result;
 use bad_econ_compute::{
-    Device,
     gpu::random::mix,
     storage::{
         codes::Code,
@@ -38,7 +37,7 @@ use bad_econ_core::{
     world::{TableStore, Version, World as CoreWorld},
 };
 use bad_econ_domain::{
-    BAND_WORDS, CASH_WORDS, HOUSEHOLD_BANDS, PURSE_WORDS, Scenario, TRIAL_WORDS, TRIALS,
+    BAND_WORDS, CASH_WORDS, HOUSEHOLD_BANDS, PURSE_WORDS, Scenario, State, TRIAL_WORDS, TRIALS,
     codes::word_codes,
 };
 use cubecl::prelude::*;
@@ -882,59 +881,55 @@ impl Fortune {
     }
 }
 
-pub(crate) fn opening(
-    device: &Device,
-    scenario: &Scenario,
-    actors: usize,
-    saved: &[u32],
-) -> Option<TableStore> {
-    let written = |rows| {
-        TableStore::written::<Purse, PurseMirror>(device, rows, |table| {
-            saved
-                .chunks_exact(PURSE_WORDS)
-                .enumerate()
-                .for_each(|(row, words)| {
-                    let (cash, holdings) = words.split_at(CASH_WORDS);
-                    let (broke, layers) = cash.split_first().expect("a purse has words");
-                    for (band, held) in holdings.chunks_exact(BAND_WORDS).enumerate() {
-                        let wide = |at: usize| u64::from(held[at]) | u64::from(held[at + 1]) << 32;
-                        table.set_people(row, band, held[0]);
-                        table.set_working(row, band, held[1]);
-                        table.set_coal(row, band, wide(BAND_WORDS - 6));
-                        table.set_wood(row, band, wide(BAND_WORDS - 4));
-                        table.set_warmed(row, band, held[BAND_WORDS - 2]);
-                        table.set_eaten(row, band, held[BAND_WORDS - 1]);
-                        table.set_bread(row, band, wide(2));
-                        table.set_income(row, band, wide(4));
-                        table.set_arrears(row, band, wide(6));
-                        for trial in 0..TRIALS {
-                            let at = band * TRIALS + trial;
-                            let word = 8 + trial * TRIAL_WORDS;
-                            table.set_sufferers(row, at, held[word]);
-                            table.set_suffered(row, at, wide(word + 1));
-                            table.set_squared(row, at, wide(word + 3));
-                        }
-                    }
-                    table.set_broke(row, *broke);
-                    layers
-                        .chunks_exact(Portrait::LAYER_WORDS)
-                        .enumerate()
-                        .for_each(|(rank, layer)| {
-                            table.set_members(row, rank, layer[0]);
-                            table.set_amount(
-                                row,
-                                rank,
-                                u64::from(layer[1]) | u64::from(layer[2]) << 32,
-                            );
-                            table.set_height(row, rank, layer[3]);
-                        });
-                });
-        })
-    };
-    match scenario.purses(actors) {
-        0 => None,
-        rows => Some(written(rows)),
+pub(crate) fn open(core: &mut CoreWorld, scenario: &Scenario, state: &State, saved: &[u32]) {
+    let households = crate::world::household_rows(
+        state.actors.len(),
+        state.actors.firms(),
+        scenario.population_rows(),
+    );
+    let rows = scenario.purses(households);
+    if rows > 0 {
+        core.keep(TableStore::cleared::<Purse>(&core.device, rows));
+        core.fill::<Purse>(|table, row| {
+            let start = row * PURSE_WORDS;
+            if let Some(words) = saved.get(start..start + PURSE_WORDS) {
+                restore(table, row, words);
+            }
+        });
     }
+}
+
+fn restore(table: &mut PurseMirror, row: usize, words: &[u32]) {
+    let (cash, holdings) = words.split_at(CASH_WORDS);
+    let (broke, layers) = cash.split_first().expect("a purse has words");
+    for (band, held) in holdings.chunks_exact(BAND_WORDS).enumerate() {
+        let wide = |at: usize| u64::from(held[at]) | u64::from(held[at + 1]) << 32;
+        table.set_people(row, band, held[0]);
+        table.set_working(row, band, held[1]);
+        table.set_coal(row, band, wide(BAND_WORDS - 6));
+        table.set_wood(row, band, wide(BAND_WORDS - 4));
+        table.set_warmed(row, band, held[BAND_WORDS - 2]);
+        table.set_eaten(row, band, held[BAND_WORDS - 1]);
+        table.set_bread(row, band, wide(2));
+        table.set_income(row, band, wide(4));
+        table.set_arrears(row, band, wide(6));
+        for trial in 0..TRIALS {
+            let at = band * TRIALS + trial;
+            let word = 8 + trial * TRIAL_WORDS;
+            table.set_sufferers(row, at, held[word]);
+            table.set_suffered(row, at, wide(word + 1));
+            table.set_squared(row, at, wide(word + 3));
+        }
+    }
+    table.set_broke(row, *broke);
+    layers
+        .chunks_exact(Portrait::LAYER_WORDS)
+        .enumerate()
+        .for_each(|(rank, layer)| {
+            table.set_members(row, rank, layer[0]);
+            table.set_amount(row, rank, u64::from(layer[1]) | u64::from(layer[2]) << 32);
+            table.set_height(row, rank, layer[3]);
+        });
 }
 
 pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
@@ -963,7 +958,7 @@ pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
             let mirror = Mirror::from(read.table::<Purse>());
             let rows = mirror.rows;
             let table = PurseMirror::from(mirror);
-            Ok((0..rows)
+            let mut words = (0..rows)
                 .flat_map(|row| {
                     let layers = (0..Rank::ALL as usize).flat_map(|rank| {
                         let amount = table.amount(row, rank);
@@ -1001,7 +996,9 @@ pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
                         .chain(holdings)
                         .collect::<Vec<_>>()
                 })
-                .collect())
+                .collect::<Vec<_>>();
+            words.resize(core.rows::<Actor>() * PURSE_WORDS, 0);
+            Ok(words)
         }
     }
 }

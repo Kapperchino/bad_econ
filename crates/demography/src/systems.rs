@@ -61,13 +61,11 @@ pub(super) fn age_cohorts(
     policy: PolicyTables,
     samples: Res<Lookup<Fates>>,
 ) {
-    let fortune = wallets.look(&row.view());
     cohorts::advance(
         &config,
         &profiles,
         &actors,
         &mut row,
-        &fortune,
         &life,
         &wallets,
         &policy,

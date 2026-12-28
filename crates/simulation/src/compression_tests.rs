@@ -54,7 +54,7 @@ fn check_wallets(state: &State) {
                 .map(|layer| u64::from(layer[1]) | u64::from(layer[2]) << u32::BITS)
                 .sum::<u64>();
             assert_eq!(u64::from(people), state.get(Field::LivingMembers, row));
-            assert_eq!(cash, state.get(Field::Cash, row));
+            assert_eq!(cash, state.get(Field::Cash, row), "cash in group {row}");
             let bands = || purse[CASH_WORDS..].chunks_exact(BAND_WORDS);
             let ranks = std::iter::once(purse[0]).chain(layers().map(|layer| layer[0]));
             for (band, members) in bands().zip(ranks) {
@@ -162,6 +162,35 @@ fn a_followed_day_ends_where_an_ordinary_day_does_on_gpu() -> Result<()> {
         .map(|step| step.step.to_string())
         .collect::<Vec<_>>();
     assert_eq!(eaters, ["physical_close: close_production"]);
+    Ok(())
+}
+
+#[test]
+fn shared_shopping_restores_and_settles_sparse_household_accounts_on_gpu() -> Result<()> {
+    let scenario = Scenario::for_people(
+        20_000,
+        Detail {
+            people: GroupTarget::at_least_one(1_000),
+            firms: GroupTarget::EACH,
+            orders: GroupTarget::at_least_one(100),
+        },
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut simulation = Simulation::new(scenario, device(64)?)?;
+    (0..3).try_for_each(|_| simulation.advance())?;
+    let mut restored = Simulation::from_checkpoint(simulation.checkpoint()?, device(64)?)?;
+    simulation.advance()?;
+    restored.advance()?;
+    let state = simulation.download()?;
+    assert_eq!(state.purses.len(), state.actors.len() * PURSE_WORDS);
+    assert!(state == restored.download()?);
+    check_distributions(&simulation, &state)?;
+    let world = &restored.world;
+    bad_econ_world::purses::settle_wallets(world, &world.play());
+    world.check()?;
+    check_wallets(&restored.download()?);
     Ok(())
 }
 

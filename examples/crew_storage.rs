@@ -8,16 +8,16 @@ use bad_econ_core::{
     table::{Extents, Table, TableName},
 };
 use bad_econ_domain::{
-    CREW_SEATS, CREW_WORDS, Detail, Economy, Experiment, Field, GroupTarget, SEAT_WORDS, Scenario,
-    State,
+    BAND_WORDS, CASH_WORDS, CREW_SEATS, CREW_WORDS, Detail, Economy, Experiment, Field,
+    GroupTarget, HOUSEHOLD_BANDS, PURSE_WORDS, SEAT_WORDS, Scenario, State,
 };
 use bad_econ_simulation::Simulation;
-use bad_econ_world::tables::{Crew, INLINE_SEATS};
+use bad_econ_world::tables::{Crew, INLINE_BANDS, INLINE_SEATS, Purse};
 use clap::Parser;
 use std::num::NonZeroU32;
 
 #[derive(Parser)]
-#[command(about = "Pack and verify employment links from an audited GPU world")]
+#[command(about = "Measure household storage and verify employment links in an audited GPU world")]
 struct Study {
     #[arg(long, default_value_t = 1_000_000)]
     people: u32,
@@ -142,6 +142,29 @@ impl Occupancy {
     }
 }
 
+fn report_cohorts(state: &State, world: &bad_econ_core::world::World) {
+    let mut counts = [0usize; HOUSEHOLD_BANDS + 1];
+    let mut overflow = 0;
+    for purse in state.purses.chunks_exact(PURSE_WORDS) {
+        let bands = purse[CASH_WORDS..].chunks_exact(BAND_WORDS);
+        let occupied = bands.clone().filter(|band| band[0] > 0).count();
+        counts[occupied] += 1;
+        overflow += usize::from(bands.skip(INLINE_BANDS).any(|band| band[0] > 0));
+    }
+    let live = world.table_words(Purse::NAME) * size_of::<u32>();
+    let row_bytes = PURSE_WORDS * size_of::<u32>();
+    let dense = world.table(Purse::NAME).stride * row_bytes;
+    let previous = Purse::schema().capacity(state.actors.len()) * row_bytes;
+    println!(
+        "Rows with 1 through {HOUSEHOLD_BANDS} occupied cohorts    {:?}",
+        &counts[1..]
+    );
+    println!("{overflow} rows with cohorts in overflow");
+    println!("Live purse table with {INLINE_BANDS} inline bands and overflow    {live} bytes");
+    println!("Dense purse table for the same rows    {dense} bytes");
+    println!("Dense purse table including firms    {previous} bytes");
+}
+
 fn main() -> Result<()> {
     let study = Study::parse();
     let scenario = Scenario::for_people(
@@ -157,6 +180,7 @@ fn main() -> Result<()> {
     let occupancy = Occupancy::of(&state)?;
     HouseholdSizes::of(&state).report();
     occupancy.report(study.overflow_per_row, simulation.world());
+    report_cohorts(&state, simulation.world());
     packing::benchmark(
         simulation.device(),
         &state,

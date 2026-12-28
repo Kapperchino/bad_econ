@@ -113,6 +113,13 @@ fn foresee_large_amounts(core: &mut CoreWorld) {
     }
 }
 
+pub(crate) fn household_rows(actors: usize, firms: usize, groups: usize) -> usize {
+    match actors - firms {
+        households if households == groups => groups,
+        _ => actors,
+    }
+}
+
 fn kernel_day(day: u64) -> Result<u32> {
     u32::try_from(day).context("day identity capacity exhausted")
 }
@@ -144,12 +151,9 @@ impl World {
         let saved = std::mem::take(&mut state.crews);
         crews::open(&mut core, &scenario, &state, &saved);
         drop(saved);
-        let purses = purses::opening(
-            device,
-            &scenario,
-            state.actors.len(),
-            &std::mem::take(&mut state.purses),
-        );
+        let saved = std::mem::take(&mut state.purses);
+        purses::open(&mut core, &scenario, &state, &saved);
+        drop(saved);
         let values = std::mem::take(&mut state.values);
         LedgerMap::record(&mut core, &values)?;
         drop(values);
@@ -166,7 +170,6 @@ impl World {
             .chain(rail.into_iter().flat_map(Network::service).cloned())
             .chain(rail.map(|_| Network::terminals(device, config.actors as usize)))
             .chain(chapters)
-            .chain(purses)
             .chain([config
                 .towns
                 .bulletins(device, &std::mem::take(&mut state.news))])
@@ -234,18 +237,19 @@ impl World {
 
     fn fit(&mut self) {
         let firms = portfolios::Rows::of(self.config.trading_firms());
+        let households = household_rows(
+            self.config.actors as usize,
+            self.config.shops as usize,
+            self.config.first_firm as usize,
+        );
         let growths = [
             self.grown::<Terminal>(self.config.actors as usize),
             self.grown::<RingMark>(self.core.table(Actor::NAME).stride),
             self.grown::<Portfolio>(firms.accounts),
             self.grown::<Contact>(firms.contacts),
             self.grown::<Chapter>(self.config.chapter_rows()),
-            self.grown::<Purse>(self.config.actors as usize),
-            self.grown::<Crew>(crews::extent(
-                self.config.actors as usize,
-                self.config.shops as usize,
-                self.config.first_firm as usize,
-            )),
+            self.grown::<Purse>(households),
+            self.grown::<Crew>(households),
         ];
         self.core.grow(growths.into_iter().flatten());
     }

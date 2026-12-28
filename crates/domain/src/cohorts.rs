@@ -523,6 +523,13 @@ struct Span {
 }
 
 impl CohortLayout {
+    pub fn overflow(&self, inline: usize) -> usize {
+        self.savings
+            .iter()
+            .filter(|purse| purse.required_bands() > inline)
+            .count()
+    }
+
     pub fn new(basis: &ScenarioBasis) -> Result<Self> {
         let config = &basis.config;
         let population = config.population_size();

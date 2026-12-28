@@ -558,17 +558,20 @@ impl<'a> HouseholdDay<'a> {
     }
 
     fn plan_food(&mut self, members: u32, minimum: u32) {
-        let household = self.row.view();
-        let target = BreadDemand {
-            gross_income: wages_earned(&household),
-            days: HomeKitchen::budget_days(self.config, &household, self.day),
-            expected_income: household.income_forecast(),
-            minimum,
-            members,
-            price: household.food_price().extract(LOW_WORD),
-            fortune: self.means.look(&household),
+        let mut target = 0u32;
+        if members > 0 {
+            let household = self.row.view();
+            target = BreadDemand {
+                gross_income: wages_earned(&household),
+                days: HomeKitchen::budget_days(self.config, &household, self.day),
+                expected_income: household.income_forecast(),
+                minimum,
+                members,
+                price: household.food_price().extract(LOW_WORD),
+                fortune: self.means.look(&household),
+            }
+            .target(self.config, self.means);
         }
-        .target(self.config, self.means);
         self.row.set_food_need(ticks(target, 0));
     }
 

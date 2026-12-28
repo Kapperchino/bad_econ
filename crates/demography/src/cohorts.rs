@@ -258,7 +258,6 @@ pub(super) fn advance(
     profiles: &Profiles<Reading>,
     actors: &Actors,
     household: &mut ActorRow,
-    fortune: &Fortune,
     life: &Draw<Life>,
     wallets: &Wallets,
     policy: &PolicyTables,
@@ -268,6 +267,7 @@ pub(super) fn advance(
     let row = household.id().row();
     let living = household.living_members().extract(LOW_WORD);
     if living > 0 {
+        let fortune = wallets.look(&household.view());
         let seed = #[comptime]
         match &fortune.spread {
             ComptimeOption::None => u32::cast_from(samples.at(row) * DRAW_SCALE),
@@ -286,7 +286,7 @@ pub(super) fn advance(
         let recovery = policy.parameters.recovery;
         let hunger = Affliction::of_hunger(
             &household.view(),
-            fortune,
+            &fortune,
             wallets,
             food,
             eaten,
@@ -295,7 +295,7 @@ pub(super) fn advance(
         );
         let cold = Affliction::of_cold(
             &household.view(),
-            fortune,
+            &fortune,
             wallets,
             heat,
             supplied,
@@ -341,7 +341,7 @@ pub(super) fn advance(
             config,
             actors,
             &household.view(),
-            fortune,
+            &fortune,
             wallets,
             food,
             sick,
@@ -433,7 +433,7 @@ pub(super) fn advance(
             let aging = select(
                 band < elders,
                 events(
-                    fortune,
+                    &fortune,
                     remaining,
                     quotient(comptime!(PROBABILITY_SCALE), u64::cast_from(duration)),
                     seed,
@@ -448,7 +448,7 @@ pub(super) fn advance(
                 let recovering = household.recovering_mothers().extract(LOW_WORD);
                 let retained = share(retained_female, recovering, female, seed, 22);
                 let recovered = events(
-                    fortune,
+                    &fortune,
                     retained,
                     quotient(
                         comptime!(PROBABILITY_SCALE),
@@ -464,7 +464,7 @@ pub(super) fn advance(
                     u64::cast_from(middle - minimum),
                 );
                 let able = share(retained_female - waiting, secure, living, seed, 29);
-                births = events(fortune, able, fertility, seed, 11);
+                births = events(&fortune, able, fertility, seed, 11);
                 household.set_recovering_mothers(ticks(waiting + births, 0));
             }
             let occupants = remaining - aging + incoming;
@@ -485,7 +485,7 @@ pub(super) fn advance(
         let infants = household.infants().extract(LOW_WORD) + births;
         household.set_infants(ticks(infants, 0));
         let female_infants = household.female_infants().extract(LOW_WORD)
-            + events(fortune, births, comptime!(PROBABILITY_SCALE / 2), seed, 24);
+            + events(&fortune, births, comptime!(PROBABILITY_SCALE / 2), seed, 24);
         household.set_female_infants(ticks(female_infants, 0));
         let born = plus(household.cohort_births(), ticks(births, 0)).value;
         household.set_cohort_births(born);

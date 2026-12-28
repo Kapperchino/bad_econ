@@ -853,3 +853,95 @@ pub(super) fn pay(
     store(purse, &settled);
     after.store(purse);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        purses::{history, restore},
+        tables::{Actor, Purse},
+    };
+    use anyhow::Result;
+    use bad_econ_compute::testing::device;
+    use bad_econ_core::{
+        system,
+        table::TableName,
+        world::{Rewound, Version, World, WorldBuilder},
+    };
+    use bad_econ_domain::PURSE_WORDS;
+
+    #[system(over = Purse)]
+    fn crowd(mut purse: PurseRow) {
+        let mut cash = Spread::empty(comptime!(HOUSEHOLD_CASH));
+        let mut bands = Cohorts::empty();
+        for rank in 0..comptime!(BANDS) {
+            let mut band = Cohort::empty();
+            band.people = 1;
+            let days = min(rank, comptime!(BANDS - 2)) + 1;
+            band.hunger.people = 1;
+            band.hunger.days = u64::cast_from(days * POLICY_SCALE);
+            band.income = (1u64 << 33u64) + u64::cast_from(purse.id().row());
+            band.bread = u64::cast_from(days);
+            let layer = Layer::alike(1, 100u64);
+            bands.admit(&mut cash, &layer, &band);
+        }
+        store(&mut purse, &cash);
+        bands.store(&mut purse);
+    }
+
+    fn households(rows: usize) -> Result<World> {
+        let mut builder = WorldBuilder::default();
+        builder
+            .extent("ring", 1)
+            .extent("rail blocks", 0)
+            .extent("brokerages", 0)
+            .table::<Actor>()
+            .rows::<Actor>(rows + 1);
+        builder.table::<Purse>().rows::<Purse>(rows);
+        builder.build(device(64)?, 42)
+    }
+
+    #[test]
+    fn sparse_cohorts_keep_holdings_and_hunger_after_replay_and_restore_on_gpu() -> Result<()> {
+        let rows = 512;
+        let mut world = households(rows)?;
+        assert!(world.table_words(Purse::NAME) < rows * PURSE_WORDS);
+        world.save()?;
+        world.play().run(crowd);
+        assert!(
+            world
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("SeatsExhausted")
+        );
+        assert_eq!(world.rewind()?, Rewound::Roomier);
+        world.play().run(crowd);
+        world.check()?;
+        let table = world.read::<Purse>()?;
+        let last = HOUSEHOLD_BANDS - 1;
+        for row in 0..rows {
+            assert_eq!(table.people(row, 1), 1);
+            assert_eq!(table.people(row, last), 2);
+            assert_eq!(table.amount(row, last - 1), 200);
+            assert_eq!(table.bread(row, last), 2 * last as u64);
+            assert_eq!(table.income(row, last), 2 * ((1u64 << 33) + row as u64));
+            assert_eq!(table.sufferers(row, last * TRIALS), 2);
+            assert_eq!(
+                table.suffered(row, last * TRIALS),
+                2 * last as u64 * u64::from(POLICY_SCALE)
+            );
+        }
+        world.save()?;
+        let saved = history(&world, Version::Audited)?;
+        assert_eq!(saved.len(), (rows + 1) * PURSE_WORDS);
+        assert!(saved[rows * PURSE_WORDS..].iter().all(|&word| word == 0));
+        let mut restored = households(rows)?;
+        restored.fill::<Purse>(|table, row| {
+            restore(table, row, &saved[row * PURSE_WORDS..][..PURSE_WORDS])
+        });
+        assert!(restored.table("Purse::ExtraCohorts").rows <= rows + 64);
+        assert_eq!(history(&restored, Version::Live)?, saved);
+        restored.check()
+    }
+}

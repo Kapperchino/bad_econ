@@ -537,13 +537,6 @@ fn open_mills(table: &mut CrewMirror, state: &State, group: usize, saved: &[u32]
         });
 }
 
-pub(crate) fn extent(actors: usize, firms: usize, groups: usize) -> usize {
-    match actors - firms {
-        households if households == groups => groups,
-        _ => actors,
-    }
-}
-
 fn restore(table: &mut CrewMirror, state: &State, group: usize, words: &[u32]) {
     let (seats, rest) = words.split_at(CREW_SEATS * SEAT_WORDS);
     let (duties, links) = rest.split_at(CREW_DUTIES);
@@ -561,7 +554,7 @@ fn restore(table: &mut CrewMirror, state: &State, group: usize, words: &[u32]) {
 
 pub(crate) fn open(core: &mut CoreWorld, scenario: &Scenario, state: &State, saved: &[u32]) {
     let groups = scenario.population_rows();
-    let aligned = extent(state.actors.len(), state.actors.firms(), groups);
+    let aligned = crate::world::household_rows(state.actors.len(), state.actors.firms(), groups);
     match (Staffing::planned(scenario), saved.is_empty()) {
         (Staffing::Households, _) => (),
         (Staffing::Crews, true) => {

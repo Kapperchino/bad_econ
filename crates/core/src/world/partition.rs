@@ -38,8 +38,9 @@ const SPRAWL: usize = 2;
 const FADING_PART: usize = 64;
 const PATCH_WORDS: usize = 5;
 
-pub(super) fn room_for(seated: usize) -> usize {
-    (1 + seated + seated / SPARE_PART).next_multiple_of(ROOM_STEP)
+pub(super) fn room_for(seated: usize, rows: usize) -> usize {
+    let spare = (seated / SPARE_PART).min(rows.saturating_sub(seated));
+    (1 + seated + spare).next_multiple_of(ROOM_STEP)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,8 +207,8 @@ impl Partition {
         let wanted = (called + expected).min(first);
         match (first, room) {
             (0, _) => None,
-            (_, room) if room < (called + spare).min(room_for(first)) => Some(spare),
-            (_, room) if room > SPRAWL * room_for(wanted) => Some(expected),
+            (_, room) if room < (called + spare).min(room_for(first, first)) => Some(spare),
+            (_, room) if room > SPRAWL * room_for(wanted, first) => Some(expected),
             _ => None,
         }
     }
@@ -308,8 +309,9 @@ impl Partition {
     fn reseated(&self, device: &Device, arriving: usize, called: usize) -> Result<[Store; 2]> {
         let held = self.held(device)?;
         let missed = self.called(device)?.saturating_sub(self.seating.room);
+        let wanted = (held.rows + arriving).min(self.seating.first).max(called);
         let next = Seating {
-            room: room_for((held.rows + arriving).min(self.seating.first).max(called)),
+            room: room_for(wanted, self.seating.first),
             ..self.seating
         };
         let stores = next.laid(device, self.shape(), self.part);
@@ -370,7 +372,7 @@ impl Partition {
             .map(|((row, _), seat)| Seated { row, seat })
             .collect::<Vec<_>>();
         let next = Seating {
-            room: room_for(seated.len()).max(self.seating.room),
+            room: room_for(seated.len(), first).max(self.seating.room),
             ..self.seating
         };
         let stores = next.laid(device, self.shape(), self.part);
@@ -621,11 +623,12 @@ impl World {
 
     fn opened(&self, table: &TableStore, part: PartSchema) -> [Store; 2] {
         let shape = TableShape::over(table.schema.part(&part), &self.extents);
+        let first = first_standing(&self.tables, part, table.rows);
         let seating = Seating {
             rows: table.rows,
             capacity: table.stride,
-            first: first_standing(&self.tables, part, table.rows),
-            room: room_for(0),
+            first,
+            room: room_for(0, first),
         };
         let stores = seating.laid(&self.device, shape, part);
         count_from(&self.device, &stores[1].tables()[1], 1);

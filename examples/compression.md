@@ -16,7 +16,7 @@ The [crew storage example](crew_storage.rs) reports the minimum, median, 95th pe
 
 Each crew row has four inline slots. The GPU allocates a block of 20 more slots for a row when any of those slots is used. This applies to the eight saved employment fields and to daily hiring and pay fields. A pool that runs out of space grows before the GPU replays the day from the audited state. The limit of 24 distinct contracts per row is independent of the number of people those contracts cover. Checkpoint format 66 still serializes all 24 slots. Loading a checkpoint with overflow records temporarily builds a full logical table.
 
-The following ten-day Metal runs use seed 42, 100,000 household rows and the example’s default firm and order targets. Both storage columns include employment, other links and daily scratch space for a single live table. The live size also includes the sparse index and allocated overflow capacity. The dense size uses the same row allocation with all 24 slots for every row. Neither figure includes a copy of the audited state, checkpoint download buffers or the rest of the simulation.
+The following ten-day Metal runs at `ed922874` use seed 42, 100,000 household rows and the example’s default firm and order targets. Both storage columns include employment, other links and daily scratch space for a single live table. The live size also includes the sparse index and allocated overflow capacity. The dense size uses the same row allocation with all 24 slots for every row. Neither figure includes a copy of the audited state, checkpoint download buffers or the rest of the simulation.
 
 | Starting population | Occupied rows | Median people | Maximum people | Verified employment records | Live bytes | Dense bytes | Reduction |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -29,6 +29,34 @@ The second run at each scale reproduced the link counts, row size percentiles an
 target/quick/examples/crew_storage --people 1000000 --groups 100000 --days 10
 target/quick/examples/crew_storage --people 1000000000 --groups 100000 --days 10
 ```
+
+### Live GPU household storage
+
+The GPU keeps four slots in every household row, including the slot for people with no savings. A row that needs another slot draws a block of four from the same kind of pool used for employment records. A single block holds the extra savings bands together with their inventories, income, employment, arrears, meals and hardship histories. The pool reserves up to 25% spare capacity, capped by the available rows before alignment. Checkpoint format 66 still stores all eight slots. Restoring a checkpoint temporarily builds the full table.
+
+The ten-day runs below use seed 42 and the storage example’s default firm and order targets. Each size covers one live table. It excludes the audited copy and temporary buffers. The first dense column isolates the cost of keeping eight slots per household. The second also includes the trailing firms that the previous layout allocated. The reduction uses the second column.
+
+| People | Household rows | Rows using overflow | Live bytes | Dense household bytes | Dense bytes including firms | Reduction |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000,000 | 500,000 | 57,779 | 270,634,500 | 442,028,288 | 450,854,144 | 39.97% |
+| 1,000,000 | 100,000 | 58,198 | 76,628,484 | 88,428,288 | 92,105,728 | 16.80% |
+| 1,000,000,000 | 100,000 | 96,837 | 88,842,756 | 88,428,288 | 92,784,640 | 4.25% |
+
+At one billion people, 96,837 of the 96,879 occupied rows used the overflow slots. The index and spare capacity cost 414,468 bytes more than the dense household-only layout. Omitting firm rows still saved space overall. The largest household represented 778,463 people. The run verified 104,335 employment records and ended with 999,922,295 living people. These figures measure capacity. They do not establish accuracy at this scale.
+
+```sh
+target/quick/examples/crew_storage --people 1000000 --groups 500000 --days 10
+target/quick/examples/crew_storage --people 1000000 --groups 100000 --days 10
+target/quick/examples/crew_storage --people 1000000000 --groups 100000 --days 10
+```
+
+### Accuracy after changing household storage
+
+At 500,000 household rows for one million people, **all six 60-day GPU trajectories matched the dense version at `ed922874` byte for byte**. These runs used separate firms and orders. All 18 windows passed the ten primary measures. The maximum savings CDF gap was 6.10 percentage points, production mix peaked at 5.10% and production volume at 8.85%. Across all 23 measures, 10 of 18 windows passed. The largest gap was 17.33% in bread eaten by the poorest fifth during days 21–40 of shortage seed 43. The 20-day shortage run with 100,000 people, 33,334 rows and seed 43 also matched its dense trajectory. Its primary peak was 4.79%, while the poorest fifth’s bread gap reached 41.91%.
+
+There is a timing difference between the household ledger and savings bands. Moving fares can post after the daily household settlement. In a shared-shopping run with 20,000 people, 1,000 household rows, 100 order groups and seed 42, 12 households still showed the fare in their savings on day one. The ledger had already deducted 100 ticks per mover. The audit uses the household average if the savings bands disagree with the ledger. The next wallet settlement reconciles the totals.
+
+An experiment charged registry payments directly to cohorts before the audit. This reconciled the 12 households, but only 16 of 18 primary windows passed at 500,000 rows. Production volume missed by 10.34% in the baseline and 11.42% in the shortage. The storage change keeps the existing settlement timing and scoring equations.
 
 ### Earlier household sizes
 
@@ -48,7 +76,7 @@ target/quick/examples/crew_storage --people 100000000 --groups 10000 --days 10
 target/quick/examples/crew_storage --people 1000000000 --groups 100000 --days 10
 ```
 
-## Railway construction and wood supply
+## Railway construction and wood supply at `ed922874`
 
 Railway construction now spends one crew-day and one set of materials per track length unit. Paid work on a partially built segment survives checkpoint restoration. Crews that maintain or extend the network cannot also drive carts during those minutes. A railway forecasts service on open lines, schedules up to one wagon above expected demand per region and divides scarce fuel among the scheduled regions.
 

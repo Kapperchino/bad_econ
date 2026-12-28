@@ -334,23 +334,54 @@ impl Key for Trial {
     const COUNT: KeyCount = KeyCount::Fixed((TRIALS * HOUSEHOLD_BANDS) as u32);
 }
 
-#[table]
+pub const INLINE_BANDS: usize = 4;
+
+pub struct ExtraBands;
+
+impl Subset<Rank> for ExtraBands {
+    const KEYS: KeySet = KeySet::Except((1 << (INLINE_BANDS - 1)) - 1);
+}
+
+impl Subset<Band> for ExtraBands {
+    const KEYS: KeySet = KeySet::Except((1 << INLINE_BANDS) - 1);
+}
+
+impl Subset<Trial> for ExtraBands {
+    const KEYS: KeySet = KeySet::Except((1 << (INLINE_BANDS * TRIALS)) - 1);
+}
+
+#[table(part(ExtraCohorts))]
 pub struct Purse {
     broke: u32,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     members: Indexed<Rank, u32>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     amount: Indexed<Rank, Ticks>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     height: Indexed<Rank, u32>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     people: Indexed<Band, u32>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     working: Indexed<Band, u32>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     bread: Indexed<Band, Ticks>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     income: Indexed<Band, Ticks>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     arrears: Indexed<Band, Ticks>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     sufferers: Indexed<Trial, u32>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     suffered: Indexed<Trial, Ticks>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     squared: Indexed<Trial, Ticks>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     coal: Indexed<Band, Ticks>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     wood: Indexed<Band, Ticks>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     warmed: Indexed<Band, u32>,
+    #[part(ExtraCohorts, keys = ExtraBands)]
     eaten: Indexed<Band, u32>,
 }
 

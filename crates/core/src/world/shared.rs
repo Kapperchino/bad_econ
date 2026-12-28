@@ -52,15 +52,20 @@ impl Plot {
     }
 
     pub fn part_words(&self, extents: &Extents, first: usize) -> usize {
+        self.occupied_part_words(extents, first, 0)
+    }
+
+    pub fn occupied_part_words(&self, extents: &Extents, first: usize, occupied: usize) -> usize {
         let schema = &self.shape.schema;
         let parts = schema.parts.iter();
         parts
             .map(|part| {
+                let first = part.standing.map_or(self.rows, |_| first.min(self.rows));
                 Seating {
                     rows: self.rows,
                     capacity: self.capacity,
-                    first: part.standing.map_or(self.rows, |_| first.min(self.rows)),
-                    room: room_for(0),
+                    first,
+                    room: room_for(occupied, first),
                 }
                 .words(schema.part(part).layout(extents).row_words())
             })

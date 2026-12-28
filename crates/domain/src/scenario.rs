@@ -340,6 +340,9 @@ impl Scenario {
     pub fn population_rows(&self) -> usize {
         self.basis.population_rows(self.cohorts())
     }
+    pub fn overflow_purses(&self, inline: usize) -> usize {
+        self.cohorts().map_or(0, |layout| layout.overflow(inline))
+    }
     pub fn purses(&self, actors: usize) -> usize {
         match self.population_rows() < self.config().population_size() as usize {
             true => actors,

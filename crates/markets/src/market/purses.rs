@@ -26,7 +26,7 @@ use bad_econ_core::{
     system::{Config, Group, RowId, System},
     table,
     table::{At, ColumnMarker, Extents, Key, KeyCount, Link, Reads, Ref, Table, TableName, Unique},
-    world::TableStore,
+    world::{Plot, Store, TableStore},
 };
 use bad_econ_domain::codes::word_codes;
 use bad_econ_world::{
@@ -306,9 +306,7 @@ pub trait Lent {
 pub struct Shopping {
     pairs: Pairs<shopper::cell>,
     errands: TableStore,
-    quotes: TableStore,
-    baskets: TableStore,
-    savers: TableStore,
+    supplies: Store,
     crowds: Option<Groups>,
     tiers: Vec<u32>,
     unspent: Unspent,
@@ -320,11 +318,9 @@ impl Lent for Shopping {
             self.pairs.links().clone(),
             self.pairs.cells().clone(),
             self.errands.clone(),
-            self.quotes.clone(),
-            self.baskets.clone(),
-            self.savers.clone(),
         ]
         .into_iter()
+        .chain(self.supplies.tables().iter().cloned())
         .chain(self.crowds.iter().flat_map(Groups::tables))
         .collect()
     }
@@ -350,9 +346,15 @@ impl Shopping {
                     errands.set_fund(row, need.fund as u32);
                 },
             ),
-            quotes: shop_quotes(device, config),
-            baskets: TableStore::cleared::<Basket>(device, buyers.members.max(1)),
-            savers: TableStore::cleared::<Saver>(device, buyers.savers()),
+            supplies: Store::laid(
+                device,
+                Basket::NAME,
+                [
+                    Plot::of::<Basket>(&Extents::default(), buyers.members.max(1)),
+                    Plot::of::<ShopQuote>(&Extents::default(), config.shops as usize),
+                    Plot::of::<Saver>(&Extents::default(), buyers.savers()),
+                ],
+            ),
             crowds: buyers.crowds,
             tiers: needs.iter().map(|need| need.tier).collect(),
             unspent,
