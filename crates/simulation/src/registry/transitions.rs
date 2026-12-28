@@ -111,9 +111,7 @@ impl RegistryIndexes {
                 .transpose()?
                 .unwrap_or_default(),
             towns: match plan.transition {
-                RegistryTransition::Migration => {
-                    config.towns.resurveyed(world, world.clock.day, actors)?
-                }
+                RegistryTransition::Migration => config.towns.resurveyed(world, actors)?,
                 _ => None,
             },
             rentals: config.plan_rentals(&world.scenario, actors, changed),

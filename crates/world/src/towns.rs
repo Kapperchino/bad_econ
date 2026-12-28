@@ -4,6 +4,7 @@ use crate::{
     tables::{
         Bulletin, Dealing, Ground, GroundMirror, Grounds, LocalMarket, Settlement, SettlementMirror,
     },
+    world::World,
 };
 use anyhow::Result;
 use bad_econ_compute::{
@@ -17,7 +18,9 @@ use bad_econ_core::{
     table::{Flags, Mirror, Ref},
     world::{TableStore, Version, World as CoreWorld},
 };
-use bad_econ_domain::{ActorRows, Good, OccupiedGround, Position, State};
+use bad_econ_domain::{
+    ActorRows, DemographicRecords, Field, Good, GroundSurvey, OccupiedGround, Position, State,
+};
 use cubecl::prelude::*;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
@@ -189,7 +192,7 @@ impl Clusters {
             .filter(|&(index, other)| {
                 let gap = ground[index].rows.min(ground[other].rows);
                 let peak = peaks[self.homes[index]].min(peaks[self.homes[other]]);
-                2 * gap >= peak
+                gap >= peak.div_ceil(2)
             })
             .fold(
                 (0..self.places.len()).collect::<Vec<_>>(),
@@ -234,10 +237,10 @@ impl Clusters {
                 (ranks, places)
             },
         );
-        heads
-            .iter()
-            .zip(&self.places)
-            .for_each(|(&head, place)| places[ranks[head]].rows += place.rows);
+        heads.iter().zip(&self.places).for_each(|(&head, place)| {
+            let town = &mut places[ranks[head]];
+            town.rows = town.rows.saturating_add(place.rows);
+        });
         Self {
             side: self.side,
             homes: self.homes.iter().map(|&home| ranks[heads[home]]).collect(),
@@ -273,32 +276,36 @@ pub struct TownMap {
 }
 
 impl TownMap {
-    fn occupied(grid: SpatialGrid, actors: &ActorRows) -> Vec<OccupiedGround> {
-        actors
-            .iter()
-            .fold(vec![0u32; grid.cells() as usize], |mut rows, actor| {
-                rows[grid.cell(actor.position) as usize] += 1;
-                rows
-            })
-            .into_iter()
-            .zip(0..)
-            .filter(|&(rows, _)| rows > 0)
-            .map(|(rows, cell)| OccupiedGround { cell, rows })
-            .collect()
+    fn surveyed(map_size: u32, actors: &ActorRows, living: impl Fn(usize) -> u64) -> Self {
+        let mut survey = GroundSurvey::new(map_size);
+        for row in 0..actors.len() {
+            let weight = match actors.is_firm(row) {
+                true => 1,
+                false => living(row) as u32,
+            };
+            survey.record(actors.position(row), weight);
+        }
+        Self::over(map_size, survey.occupied())
+    }
+
+    fn current(map_size: u32, state: &State) -> Self {
+        match state.people.is_empty() {
+            true => Self::surveyed(map_size, &state.actors, |row| {
+                state.get(Field::LivingMembers, row)
+            }),
+            false => Self::new(map_size, &state.actors),
+        }
     }
 
     pub fn of(map_size: u32, state: &State) -> Self {
         match state.ground.is_empty() {
-            true => Self::new(map_size, &state.actors),
+            true => Self::current(map_size, state),
             false => Self::over(map_size, state.ground.clone()),
         }
     }
 
     pub fn new(map_size: u32, actors: &ActorRows) -> Self {
-        Self::over(
-            map_size,
-            Self::occupied(SpatialGrid::patches(map_size), actors),
-        )
+        Self::surveyed(map_size, actors, |_| 1)
     }
 
     fn over(map_size: u32, occupied: Vec<OccupiedGround>) -> Self {
@@ -605,19 +612,21 @@ impl TownIndex {
         }
     }
 
-    pub fn resurveyed(
-        &self,
-        core: &CoreWorld,
-        day: u64,
-        rows: &ActorRows,
-    ) -> Result<Option<Resurvey>> {
-        match Survey::on(day) {
+    pub fn resurveyed(&self, world: &World, rows: &ActorRows) -> Result<Option<Resurvey>> {
+        match Survey::on(world.clock.day) {
             Survey::Remapped => {
-                let device = &core.device;
-                let towns = Self::new(device, TownMap::new(self.map.map_size, rows));
+                let device = &world.device;
+                let map = match world.scenario.demographic_records() {
+                    DemographicRecords::Registry => TownMap::new(self.map.map_size, rows),
+                    DemographicRecords::Cohorts => {
+                        let residents = world.read_column(Field::LivingMembers, 0..rows.len())?;
+                        TownMap::surveyed(self.map.map_size, rows, |row| residents[row])
+                    }
+                };
+                let towns = Self::new(device, map);
                 let news = towns
                     .map
-                    .readdressed(&self.map, &news(core, Version::Live)?);
+                    .readdressed(&self.map, &news(world, Version::Live)?);
                 Ok(Some(Resurvey {
                     bulletins: towns.bulletins(device, &news),
                     towns,
@@ -630,7 +639,7 @@ impl TownIndex {
     pub fn after_moves(&self, day: u64, state: &mut State) {
         match Survey::on(day) {
             Survey::Remapped => {
-                let map = TownMap::new(self.map.map_size, &state.actors);
+                let map = TownMap::current(self.map.map_size, state);
                 state.news = map.readdressed(&self.map, &state.news);
                 state.ground = map.occupied;
             }

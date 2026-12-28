@@ -142,6 +142,64 @@ fn a_running_world_is_compressed_without_losing_anything_on_gpu() -> Result<()> 
     })
 }
 
+#[test]
+fn compressing_households_preserves_the_opening_towns_on_gpu() -> Result<()> {
+    use bad_econ_world::tables::Settlement;
+    let open = |people| {
+        let scenario = Scenario::for_people(
+            5_000,
+            Detail {
+                people,
+                firms: GroupTarget::EACH,
+                orders: GroupTarget::EACH,
+            },
+            Economy::Industrial,
+            42,
+            Experiment::Shortage,
+        )?;
+        Simulation::new(scenario, device(64)?)
+    };
+    let alone = open(GroupTarget::EACH)?;
+    let expected = &alone.world.config().towns.map;
+    let mut grouped = open(GroupTarget::at_least_one(1_000))?;
+    assert!(grouped.world.config().towns.map == *expected);
+    let towns = grouped.world.read::<Settlement>()?;
+    for (row, population) in expected.populations.iter().enumerate() {
+        assert_eq!(towns.residents(row), *population);
+    }
+    let restored = Simulation::from_checkpoint(grouped.checkpoint()?, device(64)?)?;
+    assert!(restored.world.config().towns.map == *expected);
+    Ok(())
+}
+
+#[test]
+fn a_new_town_survey_counts_living_residents_and_skips_vacancies_on_gpu() -> Result<()> {
+    use anyhow::Context;
+    let mut simulation = ungrouped(0)?.compressed(GroupTarget::at_least_one(500))?;
+    simulation.advance()?;
+    let mut state = simulation.download()?;
+    let expected = households(&state, Field::LivingMembers) + state.actors.firms() as u64;
+    assert!(expected > state.actors.len() as u64);
+    assert!((0..state.actors.first_firm()).any(|row| state.get(Field::LivingMembers, row) == 0));
+    simulation.world.clock.day = 30;
+    let world = &simulation.world;
+    let towns = &world.config().towns;
+    let survey = towns
+        .resurveyed(world, &state.actors)?
+        .context("scheduled survey")?;
+    towns.after_moves(world.clock.day, &mut state);
+    assert_eq!(survey.towns.map.occupied, state.ground);
+    assert_eq!(
+        state
+            .ground
+            .iter()
+            .map(|place| u64::from(place.rows))
+            .sum::<u64>(),
+        expected
+    );
+    Ok(())
+}
+
 fn independent_shoppers(state: &State, bill: u64) -> usize {
     (0..state.actors.first_firm())
         .filter(|&row| state.get(Field::LivingMembers, row) == 1)

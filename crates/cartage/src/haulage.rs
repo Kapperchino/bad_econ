@@ -146,12 +146,13 @@ fn list_loads(
         &mut control.words,
     );
     if consignment.minutes > 0 {
-        let place = profiles.at(Ref::beside(client.id())).location();
+        let profile = profiles.at(Ref::beside(client.id()));
+        let place = profile.location();
         loads.list(Want {
             owner: row,
             home: towns.of(place),
             node: 0u32,
-            rank: consignment.rank(turn(row, terms.seed, clock.day())),
+            rank: consignment.rank(turn(profile.sequence(), terms.seed, clock.day())),
             access: 1u32,
             limit: consignment.bid,
             rate: 0u32,
@@ -262,13 +263,14 @@ fn list_carts(
     let crewed = row < terms.firms;
     let minutes = min(free_minutes(&driver, crewed), fed_minutes(&config, &driver));
     if minutes > 0 {
-        let place = profiles.at(Ref::beside(driver.id())).location();
+        let profile = profiles.at(Ref::beside(driver.id()));
+        let place = profile.location();
         let cart = Supply {
             owner: row,
             kind: 0u32,
             home: towns.of(place),
             node: 0u32,
-            rank: turn(driver.id().row(), terms.seed, clock.day()),
+            rank: turn(profile.sequence(), terms.seed, clock.day()),
             price: carter_price(&config, &driver, crewed),
             x: place.x,
             y: place.y,

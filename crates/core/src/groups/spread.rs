@@ -1,5 +1,6 @@
 use super::{
     logarithm::{ONE, SHARE_BITS, UNIT, half_power, log2, power, scaled},
+    picked,
     split::Split,
 };
 use bad_econ_compute::{
@@ -414,13 +415,8 @@ impl Layer {
         let parted = self.part(u64::cast_from(unit), lot, shape);
         let mixed = parted.richer.spent_by_buyers(unit, lot);
         let each = share_of(self.amount, self.members);
-        let close = select(
-            self.members == 1,
-            0u64,
-            each >> comptime!(SLOPE_BITS as u64 / 2),
-        );
-        let like = share_of(each + close, unit) * u64::cast_from(unit);
-        let same = min(like * u64::cast_from(self.members), self.amount);
+        let like = share_of(each, unit) * u64::cast_from(unit);
+        let same = like * u64::cast_from(self.members);
         let together = Curve::of(self, shape).slope == 0 && same > 0;
         let spent = select(together, same, mixed);
         let buyers = select(together, self.members, parted.richer.members);
@@ -782,7 +778,9 @@ impl Spread {
         let unpaid = self.amount() - min(self.amount(), kept);
         let more = share_of(unpaid, u32::cast_from(price));
         self.sell_one_more(u32::cast_from(more), price, mix(lot + 2));
-        self.balance(kept, price);
+        if self.amount() != kept {
+            self.balance(kept, price);
+        }
     }
 
     fn sell_one_more(&mut self, units: u32, price: u64, lot: u32) {
@@ -880,18 +878,18 @@ impl Spread {
         let all = self.members();
         let mut leaving = Spread::empty(comptime!(self.portrait));
         let mut seen = self.broke;
-        let mut gone = drawn(members, seen, all, lot);
+        let mut gone = picked(lot, members, seen, all);
         leaving.broke = gone;
         self.broke -= gone;
-        let mut staying = self.blank();
+        let mut staying = Spread::resuming(self.broke, comptime!(self.portrait));
         for slot in 0..self.layers {
             let layer = self.layer(slot);
-            seen += layer.members;
-            let due = drawn(members, seen, all, lot);
-            let parted = layer.sample(due - gone);
+            let chosen = picked(mix(lot + slot), members - gone, layer.members, all - seen);
+            let parted = layer.sample(chosen);
             leaving.admit(&parted.poorer);
-            staying.place(slot, &parted.richer);
-            gone = due;
+            staying.restore(&parted.richer);
+            seen += layer.members;
+            gone += chosen;
         }
         self.replace(&staying);
         leaving
@@ -984,13 +982,13 @@ impl Spread {
         leaving.broke = gone;
         self.broke -= gone;
         let mut wanted = members - gone;
-        let mut staying = self.blank();
+        let mut staying = Spread::resuming(self.broke, comptime!(self.portrait));
         for slot in 0..self.layers {
             let layer = self.layer(slot);
             let poor = min(wanted, layer.members);
             let parted = layer.poorest(poor, comptime!(self.portrait.shape));
             leaving.admit(&parted.poorer);
-            staying.place(slot, &parted.richer);
+            staying.restore(&parted.richer);
             wanted -= poor;
         }
         self.replace(&staying);

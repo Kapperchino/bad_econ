@@ -1,10 +1,7 @@
 use crate::{configuration::EconomyConfig, tables::profile};
 use bad_econ_core::index::Partition;
-use bad_econ_domain::{Position, ScenarioConfig};
+use bad_econ_domain::{OccupiedGround, Position, ScenarioConfig};
 use cubecl::prelude::*;
-
-const PATCH: u32 = 16;
-const GROUND_SIDE: u32 = 1024;
 
 pub type FirmsByCell = Partition<profile::trade_cell>;
 pub type FirmsByPatch = Partition<profile::patch>;
@@ -24,7 +21,7 @@ impl SpatialGrid {
     }
 
     pub fn patches(map_size: u32) -> Self {
-        let tile = map_size.div_ceil(GROUND_SIDE).max(PATCH);
+        let tile = OccupiedGround::tile(map_size);
         Self {
             side: map_size.div_ceil(tile),
             tile,

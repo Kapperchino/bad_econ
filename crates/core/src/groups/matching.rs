@@ -110,7 +110,7 @@ impl Room {
 
     fn among(self, rows: usize) -> Self {
         Self {
-            families: (rows as u32 / FAMILY_ROWS).max(1),
+            families: (rows as u32 / FAMILY_ROWS).clamp(1, 1 << (u32::BITS - PLACE_BITS)),
             ..self
         }
     }
@@ -395,15 +395,15 @@ pub fn regroup<G: Grouping>(day: &Play<'_>, regrouping: Regrouping) {
 
 fn arrange<G: Grouping>(day: &Play<'_>, room: Room) {
     let world = day.world();
-    let rows = world.table(G::Row::NAME).rows;
-    day.lend::<Room>(move || room.among(rows).launch())
+    let room = room.among(world.table(G::Row::NAME).rows);
+    day.lend::<Room>(move || room.launch())
         .run(sort_groups::<G>::default())
         .pack::<Vacancies<G>>();
     let relatives = line_up::<Relative>(
         &world.device,
         &day.list::<Relatives<G>>(),
         FieldSpan::of::<relative::neighbourhood>(),
-        key_bits(rows) + PLACE_BITS,
+        key_bits(room.families as usize - 1) + PLACE_BITS,
     );
     day.hand_over::<Packed<Relatives<G>>>(relatives)
         .run(match_relatives::<G>::default())

@@ -492,6 +492,45 @@ pub struct OccupiedGround {
     pub rows: u32,
 }
 
+impl OccupiedGround {
+    pub fn tile(map_size: u32) -> u32 {
+        map_size.div_ceil(1024).max(16)
+    }
+}
+
+pub struct GroundSurvey {
+    tile: u32,
+    side: u32,
+    counts: Vec<u32>,
+}
+
+impl GroundSurvey {
+    pub fn new(map_size: u32) -> Self {
+        let tile = OccupiedGround::tile(map_size);
+        let side = map_size.div_ceil(tile);
+        Self {
+            tile,
+            side,
+            counts: vec![0; (side * side) as usize],
+        }
+    }
+
+    pub fn record(&mut self, position: crate::Position, weight: u32) {
+        let cell = position.y / self.tile * self.side + position.x / self.tile;
+        let count = &mut self.counts[cell as usize];
+        *count = count.saturating_add(weight);
+    }
+
+    pub fn occupied(self) -> Vec<OccupiedGround> {
+        self.counts
+            .into_iter()
+            .zip(0..)
+            .filter(|&(rows, _)| rows > 0)
+            .map(|(rows, cell)| OccupiedGround { cell, rows })
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct State {
     pub day: u64,

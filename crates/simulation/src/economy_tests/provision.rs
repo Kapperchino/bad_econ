@@ -356,6 +356,30 @@ mod seller_feedback_canary {
     }
 
     #[test]
+    fn a_shared_search_counts_only_shoppers_with_an_order_on_gpu() -> Result<()> {
+        let mut simulation = BreadStores {
+            shelves: [10, 11, 12].map(|price| Shelf { price, stock: 0 }),
+            funded: 300,
+            rationed: 300,
+            ration: 1,
+        }
+        .open(
+            &Device::headless(64)?,
+            |config| {
+                config.prices[2] = 20;
+                config.order_groups = Some(bad_econ_domain::GroupTarget::at_least_one(1));
+            },
+            |_| (),
+        )?;
+        provision(&mut simulation, Market::Household, Provisioning::Choice)?;
+        let markets = simulation.world.read::<LocalMarket>()?;
+        let bread = Good::Bread.index();
+        assert_eq!(markets.unserved(bread), 600);
+        assert_eq!(markets.seekers(bread), 300);
+        Ok(())
+    }
+
+    #[test]
     fn a_shop_takes_orders_only_once_it_opens_on_gpu() -> Result<()> {
         let Shortage { asked, .. } = Shortage::at([
             Business::store(EnterpriseState::Operating),

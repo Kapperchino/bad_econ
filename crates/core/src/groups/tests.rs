@@ -1044,6 +1044,36 @@ fn a_spread_lives_through_a_month_as_its_members_would_on_gpu() -> Result<()> {
 }
 
 #[system(over = Purse)]
+fn price_whole_loaves(mut purse: PurseRow) {
+    let money = Layer::alike(purse.crowd(), purse.least() * u64::cast_from(purse.crowd()));
+    let price = comptime!(LOAF).runtime();
+    purse.set_left(money.spendable(price, 0u32, comptime!(Shape::Alike)));
+    purse.set_missing(money.affordable(2u64 * price, price, 0u32, comptime!(Shape::Alike)));
+}
+
+#[test]
+fn identical_shoppers_pay_only_for_whole_loaves_on_gpu() -> Result<()> {
+    let balances = [LOAF - 1, LOAF, 2 * LOAF - 1, 2 * LOAF];
+    for people in [2, 100, 1_000_000_000] {
+        let table = run_cases::<Purse, _>(
+            &device(64)?,
+            balances,
+            |purse, row, balance| {
+                purse.set_crowd(row, people);
+                purse.set_least(row, balance);
+            },
+            price_whole_loaves,
+        )?;
+        for (row, balance) in balances.into_iter().enumerate() {
+            let bill = balance / LOAF * LOAF * u64::from(people);
+            assert_eq!(table.left(row), bill);
+            assert_eq!(table.missing(row), bill);
+        }
+    }
+    Ok(())
+}
+
+#[system(over = Purse)]
 fn shop_every_day(id: RowId, mut purse: PurseRow) {
     let mut spread = known_purses(&purse, comptime!(MANY_POOR));
     let mut lot = mix(id.row);

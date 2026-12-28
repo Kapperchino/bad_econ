@@ -114,10 +114,7 @@ pub(crate) fn commit_entries(
             )
         }));
         let resurvey = scope.spawn(hurried(|| {
-            world
-                .config()
-                .towns
-                .resurveyed(world, world.clock.day, &metadata.actors)
+            world.config().towns.resurveyed(world, &metadata.actors)
         }));
         let config = world.config().updated_for_registry(
             device,

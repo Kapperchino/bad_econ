@@ -1,5 +1,5 @@
 use super::{
-    Field, Good, Identity, PerGood, Position, Row, Scenario, State,
+    Field, Good, GroundSurvey, Identity, OccupiedGround, PerGood, Position, Row, Scenario, State,
     demography::DAYS_PER_YEAR,
     employment::InitialSettlement,
     enterprise::{EstateStatus, HouseholdProduction},
@@ -80,6 +80,7 @@ fn odd_woman(source: u32, band: usize) -> u32 {
 pub(super) struct CohortLayout {
     pub rows: Vec<Cohort>,
     savings: Vec<Savings>,
+    ground: Vec<OccupiedGround>,
     staffs: Vec<BTreeMap<u32, u32>>,
     farms: Vec<BTreeMap<Position, u32>>,
     assignments: Vec<u32>,
@@ -139,6 +140,7 @@ struct CohortPlan<'s> {
     run: u32,
     settlement: InitialSettlement,
     reserves: PerGood<u64>,
+    survey: Option<GroundSurvey>,
     individuals: BTreeSet<Identity>,
     partners: BTreeMap<u32, u32>,
     housing: BTreeSet<RegionIndex>,
@@ -158,6 +160,13 @@ impl<'s> CohortPlan<'s> {
         let grouped = config
             .groups
             .is_some_and(|groups| groups.get() < config.population_size());
+        let survey = grouped.then(|| {
+            let mut survey = GroundSurvey::new(config.map_size);
+            for site in &sites {
+                survey.record(site.position, 1);
+            }
+            survey
+        });
         let sharing = sites.iter().filter(|_| grouped);
         let partners = sharing.fold(BTreeMap::new(), |mut partners, site| {
             *partners.entry(site.owner.0 as u32).or_insert(0) += site.establishments.open.max(1);
@@ -226,6 +235,7 @@ impl<'s> CohortPlan<'s> {
             run,
             settlement: InitialSettlement::new(config),
             reserves,
+            survey,
             individuals,
             partners,
             housing,
@@ -479,10 +489,13 @@ impl<'s> CohortPlan<'s> {
         }))
     }
 
-    fn settler(&self, tenants: &mut BTreeMap<RegionIndex, usize>, run: Run) -> Result<Settler> {
+    fn settler(&mut self, tenants: &mut BTreeMap<RegionIndex, usize>, run: Run) -> Result<Settler> {
         let config = &self.basis.config;
         let source = SourceIndex(run.first as usize);
         let actor = self.basis.source_actor(source);
+        if let Some(survey) = &mut self.survey {
+            survey.record(actor.position, run.people);
+        }
         let region = config.region(actor.position)?;
         let tenant = tenants.entry(region).or_default();
         let site = config.rent.is_some()
@@ -565,7 +578,7 @@ impl CohortLayout {
                     .max(AGE_BANDS as u32),
             },
         };
-        let plan = CohortPlan::new(basis, run)?;
+        let mut plan = CohortPlan::new(basis, run)?;
         let mut tenants = BTreeMap::new();
         let settlers = plan
             .runs()
@@ -665,6 +678,7 @@ impl CohortLayout {
             false => Vec::new(),
         };
         Ok(Self {
+            ground: plan.survey.map(GroundSurvey::occupied).unwrap_or_default(),
             savings,
             staffs,
             farms,
@@ -779,6 +793,7 @@ impl CohortLayout {
             .chain(std::iter::repeat(0))
             .take(scenario.purses(state.actors.len()) * PURSE_WORDS)
             .collect();
+        state.ground.clone_from(&self.ground);
         state.initial_population = u64::from(self.population);
         Ok(())
     }

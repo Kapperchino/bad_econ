@@ -33,7 +33,11 @@ use bad_econ_world::{
     purses::{Departure, Leavers, Means, Wallets},
     stock::each_good,
     subsystem::Hosted,
-    tables::{Actor, ActorRow, ActorView, Actors, Ages, Crew, FemaleAges, LedgerCell, Profiles},
+    tables::{
+        Actor, ActorRow, ActorView, Actors, Ages, Crew, FemaleAges, LedgerCell, Profiles,
+        Settlements,
+    },
+    towns::HomeTowns,
     world::World,
 };
 use cubecl::prelude::*;
@@ -72,6 +76,8 @@ pub(crate) struct People {
     actors: Actors,
     roster: Roster,
     means: Means,
+    homes: HomeTowns,
+    towns: Settlements,
     clock: Clock,
 }
 
@@ -265,9 +271,9 @@ impl Grouping for People {
     }
 
     fn place(people: &People, row: u32, turn: u32) -> f32 {
-        let district = Self::value(people, row, Kinship::District);
-        let districts = comptime!((Home::DISTRICTS * Home::DISTRICTS) as f32);
-        (f32::cast_from(district) + people.living(row).place(turn)) / districts
+        let town = Self::value(people, row, Kinship::Town);
+        let towns = f32::cast_from(max(people.towns.count(), 1));
+        (f32::cast_from(town) + people.living(row).place(turn)) / towns
     }
 
     fn loss(people: &People, row: u32, other: u32) -> f32 {
@@ -325,8 +331,10 @@ impl Grouping for People {
                 group.cash(),
                 max(group.living_members().extract(LOW_WORD), 1),
             )),
+            Kinship::Town => people
+                .homes
+                .of(people.profiles.at(Ref::beside(group.id())).location()),
             Kinship::Contract
-            | Kinship::Town
             | Kinship::FineWealth
             | Kinship::Home
             | Kinship::Age

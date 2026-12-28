@@ -413,6 +413,29 @@ fn visited(deals: &TradeRows, buyer: u32, seller: u32) -> bool {
     visited
 }
 
+#[cube]
+fn seekers(
+    config: &EconomyConfig,
+    crew: &Crew,
+    actors: &Actors,
+    baskets: &Baskets,
+    row: u32,
+) -> u32 {
+    match comptime!(crew.stall.side) {
+        Buyers::Firms => crew.members(row),
+        Buyers::Shoppers => {
+            let errand = At::<Errand>::new(crew.stall.errand);
+            let mut seeking = 0u32;
+            for seat in crew.first(row)..crew.past(row) {
+                let shopper = actors.at(Ref::new(crew.nth(seat)));
+                let wanted = baskets.at(Ref::<Basket>::new(seat)).wanted(errand);
+                seeking += min(wanted, households::consumers(config, &shopper));
+            }
+            seeking
+        }
+    }
+}
+
 #[system(over = Listed<Lacking>)]
 fn name_unmet(
     id: RowId,
@@ -423,6 +446,7 @@ fn name_unmet(
     mut control: Control,
     crew: Crew,
     shoppers: Shoppers,
+    baskets: Baskets,
     budgets: Budgets,
     terms: Config<EconomyParameters>,
     lacking: Listed<Lacking>,
@@ -496,10 +520,11 @@ fn name_unmet(
             let price = tables.opening_price(terms.value.traded_good() - 1);
             let missing = minimum(wanted, divide(purse, max(price, 1)));
             if !equal(missing, zero()) {
+                let seeking = seekers(&config, &crew, &actors, &baskets, lacking.owner);
                 unserved.post(
                     towns.of(visitor.at),
                     whole(missing),
-                    crew.members(lacking.owner),
+                    min(seeking, whole(missing)),
                 );
             }
         }
