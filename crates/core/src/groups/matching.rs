@@ -1,4 +1,4 @@
-use super::{Attribute, Tie, forming::largest_group};
+use super::{Attribute, Tie};
 use crate::{
     list::{List, Listing, Packed},
     operator::line_up,
@@ -85,18 +85,15 @@ const ENTRANTS_SHARE: u32 = 2;
 #[parameters]
 pub struct Room {
     reserve: u32,
-    largest: u32,
     families: u32,
     most: u32,
     rows: u32,
 }
 
 impl Room {
-    pub fn new(groups: u32, members: u32, reserve: u32) -> Self {
+    pub fn new(reserve: u32) -> Self {
         Self {
             reserve,
-            largest: u32::try_from(largest_group(groups as usize, members as usize))
-                .unwrap_or(u32::MAX),
             families: 1,
             most: u32::MAX,
             rows: 0,
@@ -255,7 +252,6 @@ fn suited(one: &Relative, other: &Relative) -> Code<Match> {
 fn match_relatives<G: Grouping>(
     id: RowId,
     groups: G,
-    room: Room,
     clock: Clock,
     relatives: Packed<Relatives<G>>,
     mut unmatched: Listing<Unmatched<G>>,
@@ -269,7 +265,7 @@ fn match_relatives<G: Grouping>(
         let own = relatives.at(id.row);
         let other = relatives.at(select(paired, partner, id.row));
         let kin = alike::<G>(&groups, own.row, other.row, Tie::Strict);
-        let fits = own.members <= room.largest && other.members <= room.largest - own.members;
+        let fits = other.members <= u32::MAX - own.members;
         let close =
             clock.day().is_multiple_of(2) && alike::<G>(&groups, own.row, other.row, Tie::Loose);
         let suitor = suited(&own, &other);

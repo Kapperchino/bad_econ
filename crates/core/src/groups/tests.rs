@@ -129,24 +129,18 @@ fn expected(rows: usize, fineness: Fineness) -> Vec<Vec<u32>> {
     let mut seats = (0..rows).filter(|&row| joins(row)).collect::<Vec<_>>();
     match fineness {
         Fineness::Alone => seats.into_iter().map(|row| vec![row as u32]).collect(),
-        Fineness::Shared(GroupSize { groups, largest }) => {
+        Fineness::Shared(GroupSize { groups }) => {
             seats.sort_unstable_by_key(|&row| (key(row), row));
-            let room = groups.saturating_sub(rows.div_ceil(largest));
             let alike =
                 |one: usize, next: usize, bits: u32| shared_bits(key(one), key(next)) >= bits;
             let parts = |bits: u32| seats.chunk_by(|&one, &next| alike(one, next, bits)).count();
             let bits = (3..=BITS)
                 .rev()
-                .find(|&bits| parts(bits) <= room)
+                .find(|&bits| parts(bits) <= groups)
                 .unwrap_or(3);
             seats
-                .iter()
-                .enumerate()
-                .collect::<Vec<_>>()
-                .chunk_by(|&(_, &one), &(seat, &next)| {
-                    alike(one, next, bits) && !seat.is_multiple_of(largest)
-                })
-                .map(|band| band.iter().map(|&(_, &row)| row as u32).collect())
+                .chunk_by(|&one, &next| alike(one, next, bits))
+                .map(|band| band.iter().map(|&row| row as u32).collect())
                 .collect()
         }
     }
@@ -177,6 +171,29 @@ fn cases() -> impl Iterator<Item = (usize, Fineness)> {
             [rows, rows.div_ceil(3), rows.div_ceil(20), 20, 1]
                 .map(|groups| (rows, Fineness::reaching(groups, rows)))
         })
+}
+
+#[test]
+fn one_decision_can_be_shared_by_all_identical_rows_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let rows = 10_000;
+    let towns = TableStore::numbered::<Town>(&device, TOWNS);
+    let people =
+        TableStore::filled::<Person, PersonMirror, _>(&device, 0..rows, |people, row, _| {
+            people.set_joins(row, 1);
+            people.set_wanted(row, 1);
+        });
+    let world = World::holding(&device, [towns, people]);
+    let groups = gathered(&world, rows, Fineness::reaching(1_000, rows));
+    let world = world.beside(groups.tables());
+    world.play().run(share_wants);
+    let people = world.read::<Person>()?;
+    assert!((0..rows).all(|row| people.band_wanted(row) == rows as u64));
+    assert_eq!(
+        (0..rows).map(|row| people.received(row)).sum::<u64>(),
+        rows as u64 / 2
+    );
+    Ok(())
 }
 
 #[test]
@@ -341,7 +358,6 @@ fn note_moves(
 }
 
 const FLOCKS: usize = 5_000;
-const LARGEST: u32 = 60;
 
 fn role(row: usize) -> Role {
     match row % 16 {
@@ -408,7 +424,9 @@ fn moves(device: &Device, regrouping: Regrouping) -> Result<Moves> {
         assert!(matches!(role(guest), Role::Whole | Role::Parting));
         assert!(same(Tie::Strict, guest, host));
         assert_eq!(guest % 2, host % 2);
-        assert!(sheep(guest) + sheep(host) <= LARGEST);
+        if role(guest) == Role::Whole {
+            assert!(sheep(host) >= sheep(guest));
+        }
     });
     seated.iter().for_each(|&(seat, source)| {
         assert_eq!(role(seat), Role::Vacant);
@@ -437,10 +455,38 @@ fn moves(device: &Device, regrouping: Regrouping) -> Result<Moves> {
 }
 
 #[test]
+fn uneven_groups_merge_until_the_member_count_would_overflow_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    for size in [1u32, 50_000, 1_000_000_000, u32::MAX - 1, u32::MAX] {
+        let flocks = TableStore::filled::<Flock, FlockMirror, _>(
+            &device,
+            [size, 0, 1],
+            |flocks, row, count| {
+                let role = match row {
+                    1 => Role::Apart,
+                    _ => Role::Whole,
+                };
+                flocks.set_role(row, role as u32);
+                flocks.set_sheep(row, count);
+            },
+        );
+        let world = World::holding(&device, [flocks]);
+        let day = world.play();
+        regroup::<Herds>(&day, Regrouping::Daily(Room::new(1).limited(3, 3)));
+        day.run(note_moves);
+        let flocks = world.read::<Flock>()?;
+        let merged = u32::from(size < u32::MAX);
+        assert_eq!(flocks.goes_to(2), merged, "group of {size}");
+        assert_eq!(flocks.engaged(0), merged);
+    }
+    Ok(())
+}
+
+#[test]
 fn groups_that_match_merge_and_the_rest_take_empty_rows_on_gpu() -> Result<()> {
     let device = device(64)?;
     let vacant = (0..FLOCKS).filter(|&row| role(row) == Role::Vacant).count() as u32;
-    let daily = |reserve| Regrouping::Daily(Room::new(1, LARGEST / 4, reserve));
+    let daily = |reserve| Regrouping::Daily(Room::new(reserve));
     let roomy = moves(&device, daily(vacant))?;
     assert!(roomy.adopted > 0 && roomy.seated > 0 && roomy.merged > 0);
     assert_eq!(roomy.unlike, 0);

@@ -5,7 +5,8 @@ use anyhow::{Context, Result};
 use bad_econ_compute::Device;
 use bad_econ_core::table::{Extents, Table};
 use bad_econ_domain::{
-    CREW_SEATS, CREW_WORDS, Detail, Economy, Experiment, GroupTarget, SEAT_WORDS, Scenario, State,
+    CREW_SEATS, CREW_WORDS, Detail, Economy, Experiment, Field, GroupTarget, SEAT_WORDS, Scenario,
+    State,
 };
 use bad_econ_simulation::Simulation;
 use bad_econ_world::tables::Crew;
@@ -25,6 +26,51 @@ struct Study {
     days: u32,
     #[arg(long, default_value_t = 1)]
     overflow_per_row: usize,
+}
+
+struct HouseholdSizes {
+    occupied: Vec<u64>,
+    vacancies: usize,
+}
+
+impl HouseholdSizes {
+    fn of(state: &State) -> Self {
+        let households = state.actors.len() - state.actors.firms();
+        let mut occupied = (0..state.actors.len())
+            .filter(|&row| state.actors.kind(row).is_household())
+            .map(|row| state.get(Field::LivingMembers, row))
+            .filter(|&count| count > 0)
+            .collect::<Vec<_>>();
+        occupied.sort_unstable();
+        Self {
+            vacancies: households - occupied.len(),
+            occupied,
+        }
+    }
+
+    fn percentile(&self, percent: usize) -> u64 {
+        let rank = (percent * self.occupied.len())
+            .div_ceil(100)
+            .saturating_sub(1);
+        self.occupied.get(rank).copied().unwrap_or_default()
+    }
+
+    fn report(&self) {
+        println!(
+            "{} living people, {} occupied household rows, {} vacancies",
+            self.occupied.iter().sum::<u64>(),
+            self.occupied.len(),
+            self.vacancies,
+        );
+        println!(
+            "People per occupied row     minimum {}    median {}    p95 {}    p99 {}    maximum {}",
+            self.percentile(0),
+            self.percentile(50),
+            self.percentile(95),
+            self.percentile(99),
+            self.percentile(100),
+        );
+    }
 }
 
 struct Occupancy {
@@ -107,6 +153,7 @@ fn main() -> Result<()> {
     (0..study.days).try_for_each(|_| simulation.advance())?;
     let state = simulation.download()?;
     let occupancy = Occupancy::of(&state)?;
+    HouseholdSizes::of(&state).report();
     occupancy.report(study.overflow_per_row);
     packing::benchmark(
         simulation.device(),

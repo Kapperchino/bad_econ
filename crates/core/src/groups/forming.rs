@@ -37,12 +37,6 @@ pub trait Member: Table {
 
 type GroupOf<M> = <<<M as Member>::Group as ColumnMarker>::Value as LinksTo>::Target;
 
-const MOST_CROWDED: usize = 4;
-
-pub(super) fn largest_group(groups: usize, members: usize) -> usize {
-    members.div_ceil(groups.max(1)).saturating_mul(MOST_CROWDED)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fineness {
     Alone,
@@ -53,10 +47,7 @@ impl Fineness {
     pub fn reaching(groups: usize, members: usize) -> Self {
         match groups >= members {
             true => Self::Alone,
-            false => Self::Shared(GroupSize {
-                groups,
-                largest: largest_group(groups, members),
-            }),
+            false => Self::Shared(GroupSize { groups }),
         }
     }
 }
@@ -64,17 +55,11 @@ impl Fineness {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GroupSize {
     pub(super) groups: usize,
-    pub(super) largest: usize,
 }
 
 impl GroupSize {
     fn most_groups(self, members: usize, kinds: usize) -> usize {
-        let needed = kinds.saturating_add(members.div_ceil(self.largest));
-        members.min(self.groups.max(needed)).max(1)
-    }
-
-    fn room(self, members: usize) -> usize {
-        self.groups.saturating_sub(members.div_ceil(self.largest))
+        members.min(self.groups.max(kinds)).max(1)
     }
 }
 
@@ -248,7 +233,6 @@ struct GroupInput {
     rows: u32,
     region: u32,
     room: u32,
-    largest: u32,
     domain: u32,
     #[cube(comptime)]
     spans: Vec<TraitSpan>,
@@ -341,7 +325,7 @@ impl GroupInput {
         let mut leads = false;
         if position < grouped.count(&self.order) {
             let shared = self.counts[comptime!(Likeness::bits(&self.spans)) as usize].load();
-            leads = position.is_multiple_of(self.largest) || self.places.get(position) < shared;
+            leads = position == 0 || self.places.get(position) < shared;
         }
         self.places.set(position, u32::cast_from(leads));
     }
@@ -446,8 +430,7 @@ fn seated<M: Member>(
                 stride: members.stride as u32,
                 rows: members.rows as u32,
                 region,
-                room: size.room(rows) as u32,
-                largest: size.largest as u32,
+                room: size.groups as u32,
                 domain: domain as u32,
                 spans: spans.to_vec(),
                 strict: likeness.strict(),

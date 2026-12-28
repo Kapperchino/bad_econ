@@ -140,6 +140,72 @@ fn same_totals_different_households_part_with_their_own_food_pay_and_hardship_on
 }
 
 #[test]
+fn uneven_splits_keep_large_cohorts_and_their_assets_intact_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        2_000,
+        Detail::from(GroupTarget::at_least_one(50)),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut state = scenario.initial()?;
+    let employer = scenario.population_rows() as u32 + 1;
+    let departing = [7u32, 213, 50_003, 1_000_000_007];
+    for (pair, count) in departing.into_iter().enumerate() {
+        let row = pair * 2;
+        prepare(&mut state, row, Hungry::Broke, Parting::Poorest, employer);
+        for field in [
+            Field::LivingMembers,
+            Field::YoungAdults,
+            Field::EligibleWorkers,
+        ] {
+            state.set(field, row, u64::from(count) + 5);
+        }
+        state.set(Field::PartingWorkers, row, count.into());
+        let wallet = &mut state.purses[row * PURSE_WORDS..][..PURSE_WORDS];
+        wallet[0] = count;
+        wallet[CASH_WORDS] = count;
+    }
+    let opening = Opening {
+        config: Configured::new(&device, &scenario, &state),
+        capacity: state.actors.len(),
+        balances: Vec::new(),
+        scenario,
+        state: state.clone(),
+    };
+    let world = World::new(&device, opening)?;
+    world.play().run(move_people);
+    state.values = world.ledger(Version::Live)?;
+    let wallets = purses::history(&world, Version::Live)?;
+    for (pair, count) in departing.into_iter().enumerate() {
+        let row = pair * 2;
+        for (field, kept, moved) in [
+            (Field::LivingMembers, 5, count.into()),
+            (Field::YoungAdults, 5, count.into()),
+            (Field::Cash, 500, 0),
+            (Field::Bread, 5_000_000_000, 0),
+            (Field::IncomeForecast, 6_000_000_000, 0),
+            (Field::RentArrears, 0, 35),
+            (Field::Wood, 0, 15),
+            (Field::Coal, 75, 0),
+        ] {
+            assert_eq!(state.get(field, row), kept, "{field:?} kept for {count}");
+            assert_eq!(
+                state.get(field, row + 1),
+                moved,
+                "{field:?} moved for {count}"
+            );
+        }
+        let wallet = (row + 1) * PURSE_WORDS;
+        assert_eq!(wallets[wallet], count);
+        assert_eq!(wallets[wallet + CASH_WORDS], count);
+        assert_eq!(wallets[wallet + CASH_WORDS + 8], 5);
+    }
+    Ok(())
+}
+
+#[test]
 fn merging_full_wallets_keeps_each_cohorts_assets_together_on_gpu() -> Result<()> {
     let device = device(64)?;
     let scenario = Scenario::for_people(

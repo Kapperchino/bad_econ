@@ -51,9 +51,7 @@ pub(crate) fn regrouping(world: &World) -> Regrouping {
             reserve => {
                 let actors = &world.metadata.actors;
                 let rows = actors.len() - actors.firms();
-                Regrouping::Daily(
-                    Room::new(groups.get(), people, reserve).limited(groups.get(), rows),
-                )
+                Regrouping::Daily(Room::new(reserve).limited(groups.get(), rows))
             }
         },
         _ => Regrouping::Never,
@@ -308,8 +306,8 @@ impl Grouping for People {
         match comptime!(attribute) {
             Kinship::Status => u32::cast_from(!equal(group.land_plots(), zero())),
             Kinship::Ability => u32::cast_from(
-                2 * group.eligible_workers().extract(LOW_WORD)
-                    >= group.living_members().extract(LOW_WORD),
+                group.eligible_workers().extract(LOW_WORD)
+                    >= ceildiv(group.living_members().extract(LOW_WORD), 2),
             ),
             Kinship::Region => group.property_region().extract(LOW_WORD),
             Kinship::District => {
