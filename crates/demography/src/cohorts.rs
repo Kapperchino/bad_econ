@@ -19,9 +19,6 @@ use bad_econ_world::{
 };
 use cubecl::prelude::*;
 
-const INCOMES: [u32; 11] = [
-    0, 85, 340, 730, 1_000, 1_000, 1_000, 1_190, 1_550, 1_810, 2_310,
-];
 const CAUSES: usize = 4;
 
 #[cube]
@@ -133,42 +130,44 @@ impl CohortWorkforce {
 }
 
 #[cube]
-fn secure_among(fortune: &Fortune, upkeep: &Upkeep, living: u32) -> u32 {
-    let mut secure = 0u64;
-    for income in INCOMES {
-        let savings = upkeep.savings_needed(comptime!(income).runtime());
-        secure += u64::cast_from(fortune.saving(savings));
-    }
-    let average = fortune.saving(upkeep.savings_needed(POLICY_SCALE));
-    select(
-        living > 1,
-        u32::cast_from(quotient(secure, comptime!(INCOMES.len() as u64).runtime())),
-        average,
-    )
-}
-
-#[cube]
 fn secure_members(
     config: &EconomyConfig,
     actors: &Actors,
     household: &ActorView,
     fortune: &Fortune,
+    wallets: &Wallets,
     food: u32,
+    sick: u32,
 ) -> u32 {
     let living = household.living_members().extract(LOW_WORD);
     let infant = config.household_need;
-    let support = family_support(config, actors, household, food + infant);
     #[comptime]
     match &fortune.spread {
         ComptimeOption::Some(_) => match comptime!(config.economy) {
             Economy::Agrarian => living,
             Economy::Industrial => {
-                let upkeep = Upkeep::of(config, actors, household, food + infant * living);
-                let settled = household.code::<HousingState>().is(HousingState::Housed);
-                select(settled, secure_among(fortune, &upkeep, living), 0u32)
+                let upkeep = family_budget(config, actors, household, food + infant * living);
+                let housed = household.code::<HousingState>().is(HousingState::Housed);
+                let homes = select(
+                    config.rental_businesses > 0 && native(household.land_plots()) == 0,
+                    household.housing_available().extract(LOW_WORD),
+                    living,
+                );
+                select(
+                    housed,
+                    min(homes, wallets.supported(fortune, &upkeep)),
+                    0u32,
+                )
             }
         },
-        ComptimeOption::None => select(support.is(FamilySupport::Secure), living, 0u32),
+        ComptimeOption::None => {
+            let support = family_support(config, actors, household, food + infant);
+            select(
+                support.is(FamilySupport::Secure),
+                living - min(sick, living),
+                0u32,
+            )
+        }
     }
 }
 
@@ -328,16 +327,15 @@ pub(super) fn advance(
             0,
             max(hunger.people, cold.people),
         );
-        let secure = u32::cast_from(quotient(
-            u64::cast_from(secure_members(
-                config,
-                actors,
-                &household.view(),
-                fortune,
-                food,
-            )) * u64::cast_from(living - min(sick, living)),
-            u64::cast_from(living),
-        ));
+        let secure = secure_members(
+            config,
+            actors,
+            &household.view(),
+            fortune,
+            wallets,
+            food,
+            sick,
+        );
         let mut survivors = 0u32;
         let mut births = 0u32;
         let mut incoming = 0u32;

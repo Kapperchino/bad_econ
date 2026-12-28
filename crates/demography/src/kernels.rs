@@ -39,7 +39,7 @@ use bad_econ_world::kinds::good_word;
 use bad_econ_world::{
     configuration::{EconomyConfig, HouseholdMembers},
     policy::POLICY_SCALE,
-    purses::Means,
+    purses::{FamilyBudget, Means},
     stock::stock_with_transit,
     tables::{Actor, ActorRow, ActorView, Actors, Ages, Profiles, Residence, ResidenceRow},
 };
@@ -156,56 +156,36 @@ pub(super) enum FamilySupport {
 
 const SAVED_DAYS: u32 = 90;
 
-#[derive(CubeType)]
-pub(super) struct Upkeep {
-    cost: Ticks,
-    income: Ticks,
-}
-
 #[cube]
-impl Upkeep {
-    pub(super) fn of(
-        config: &EconomyConfig,
-        actors: &Actors,
-        household: &ActorView,
-        food: u32,
-    ) -> Upkeep {
-        let days = comptime!(SAVED_DAYS);
-        let plots = household.land_plots().extract(LOW_WORD);
-        let bread = stock_with_transit(household, good_word(Good::Bread)).value;
-        let flour = minimum(
-            times32(food, days),
-            stock_with_transit(household, good_word(Good::Flour)).value,
-        );
-        let baked = select(
-            HomeKitchen::available(config, household),
-            HomeKitchen::of(config, household).bread_from_flour(flour),
-            zero(),
-        );
-        let reserves = divide_fixed(plus(minimum(bread, times32(food, days)), baked).value, days);
-        let purchased = positive(ticks(food, 0), reserves);
-        let food_cost = times(purchased, max(household.food_price().extract(LOW_WORD), 1)).value;
-        Upkeep {
-            cost: plus(
-                food_cost,
-                times32(
-                    select(plots > 0, 0, rent::current_quote(config, actors, household)),
-                    consumers(config, household),
-                ),
-            )
-            .value,
-            income: divide_fixed(household.income_forecast(), POLICY_SCALE),
-        }
-    }
-
-    fn covered(&self, cash: Ticks) -> bool {
-        let savings = divide_fixed(cash, comptime!(SAVED_DAYS));
-        !lt(plus(self.income, savings).value, self.cost)
-    }
-
-    pub(super) fn savings_needed(&self, income_per_mille: u32) -> Ticks {
-        let income = ratio(self.income, income_per_mille, POLICY_SCALE).value;
-        times(positive(self.cost, income), comptime!(SAVED_DAYS).runtime()).value
+pub(super) fn family_budget(
+    config: &EconomyConfig,
+    actors: &Actors,
+    household: &ActorView,
+    food: u32,
+) -> FamilyBudget {
+    let days = comptime!(SAVED_DAYS);
+    let plots = household.land_plots().extract(LOW_WORD);
+    let bread = stock_with_transit(household, good_word(Good::Bread)).value;
+    let flour = minimum(
+        times32(food, days),
+        stock_with_transit(household, good_word(Good::Flour)).value,
+    );
+    let baked = select(
+        HomeKitchen::available(config, household),
+        HomeKitchen::of(config, household).bread_from_flour(flour),
+        zero(),
+    );
+    FamilyBudget {
+        food,
+        price: max(household.food_price().extract(LOW_WORD), 1),
+        rent: times32(
+            select(plots > 0, 0, rent::current_quote(config, actors, household)),
+            consumers(config, household),
+        ),
+        bread: plus(minimum(bread, times32(food, days)), baked).value,
+        income: household.income_forecast(),
+        arrears: household.rent_arrears(),
+        days: comptime!(SAVED_DAYS).runtime(),
     }
 }
 
@@ -219,7 +199,7 @@ pub(super) fn family_support(
     let mut support = code_word::<FamilySupport>(FamilySupport::Secure);
     if comptime!(config.economy == Economy::Industrial) {
         support = select(
-            Upkeep::of(config, actors, household, food).covered(household.cash()),
+            family_budget(config, actors, household, food).covered(household.cash()),
             support,
             code_word::<FamilySupport>(FamilySupport::Unfunded),
         );

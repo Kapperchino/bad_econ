@@ -1,8 +1,10 @@
 mod cohorts;
+mod family;
 mod heating;
-pub use heating::{Fire, Heating};
 mod partition;
 pub use cohorts::{Meals, Restock};
+pub use family::FamilyBudget;
+pub use heating::{Fire, Heating};
 pub use partition::Departure;
 
 use crate::{
@@ -197,6 +199,23 @@ impl Wallets {
                 }
             }
             ComptimeOption::None => (),
+        }
+    }
+
+    pub fn supported(&self, fortune: &Fortune, budget: &FamilyBudget) -> u32 {
+        #[comptime]
+        match &self.purses {
+            ComptimeOption::Some(purses) => {
+                let purse = Self::claim(purses, fortune.household);
+                #[comptime]
+                match &fortune.spread {
+                    ComptimeOption::Some(cash) => budget.supported(&purse.view(), fortune, cash),
+                    ComptimeOption::None => 0u32.runtime(),
+                }
+            }
+            ComptimeOption::None => {
+                select(budget.covered(narrowed(fortune.cash)), fortune.people, 0)
+            }
         }
     }
 
@@ -1044,6 +1063,81 @@ mod tests {
                     .sum(),
             }
         }
+    }
+
+    #[system(over = Actor)]
+    fn plan_for_dependents(mut group: ActorRow, wallets: Wallets) {
+        if group.id().row() < 6 {
+            let budget = FamilyBudget {
+                food: 10u32,
+                price: 10u32,
+                days: 10u32,
+                rent: zero(),
+                bread: group.inventory(crate::stock::each_good(crate::kinds::good_word(
+                    bad_econ_domain::Good::Bread,
+                ))),
+                income: group.income_forecast(),
+                arrears: group.rent_arrears(),
+            };
+            let fortune = wallets.look(&group.view());
+            group.set_demand(ticks(wallets.supported(&fortune, &budget), 0));
+        }
+    }
+
+    #[test]
+    fn family_support_depends_on_who_earns_owns_and_has_gone_hungry_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let scenario = Scenario::for_people(
+            2_000,
+            Detail::from(GroupTarget::at_least_one(50)),
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
+        let mut state = scenario.initial()?;
+        for row in 0..6 {
+            let income = [1, 1, 0, 0, 1, 1][row] * 50 * crate::policy::POLICY_SCALE;
+            let bread = [0, 0, 50, 50, 0, 0][row];
+            let arrears = [0, 0, 0, 0, 10, 10][row];
+            for (field, value) in [
+                (Field::LivingMembers, 10),
+                (Field::Cash, 500),
+                (Field::RentArrears, u64::from(arrears)),
+                (Field::IncomeForecast, u64::from(income)),
+                (Field::Bread, u64::from(bread)),
+            ] {
+                state.set(field, row, value);
+            }
+            let purse = &mut state.purses[row * PURSE_WORDS..][..PURSE_WORDS];
+            purse.fill(0);
+            purse[..5].copy_from_slice(&[5, 5, 500, 0, 10 << 16]);
+            purse[CASH_WORDS] = 5;
+            purse[CASH_WORDS + BAND_WORDS] = 5;
+            let at = CASH_WORDS + (row % 2) * BAND_WORDS;
+            purse[at + 2] = bread;
+            purse[at + 4] = income;
+            purse[at + 6] = arrears;
+            if row >= 4 {
+                purse[CASH_WORDS + 8] = 5;
+                purse[CASH_WORDS + 9] = 5_000;
+            }
+        }
+        let opening = Opening {
+            config: Configured::new(&device, &scenario, &state),
+            capacity: state.actors.len(),
+            balances: Vec::new(),
+            scenario,
+            state: state.clone(),
+        };
+        let world = World::new(&device, opening)?;
+        world.play().run(plan_for_dependents);
+        world.check()?;
+        state.values = world.ledger(Version::Live)?;
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5].map(|row| state.get(Field::Demand, row)),
+            [10, 5, 10, 5, 5, 0]
+        );
+        Ok(())
     }
 
     #[system(over = Actor)]
