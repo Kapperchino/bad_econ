@@ -297,6 +297,7 @@ impl Compression<'_> {
                         standing: value(Field::UnionStanding, row) as u32,
                         grievance: value(Field::Grievance, row) as u32,
                         earnings: value(Field::IncomeForecast, row) as u32,
+                        spent: 0,
                     })
                     .filter(|job| job.employer > 0 || job.standing > 0)
                     .collect(),

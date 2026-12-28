@@ -6,6 +6,7 @@ use bad_econ_core::groups::{picked, turnout};
 use bad_econ_core::table::Unique;
 use bad_econ_domain::labor::{Dispute, EmployerTactic};
 use bad_econ_world::{
+    business::merchant,
     tables::{ActorView, Chapter, ChapterRow, Chapters},
     *,
 };
@@ -16,9 +17,31 @@ const STEP: u32 = 0x9e37_79b9;
 
 #[derive(CubeType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
+pub(crate) struct Staff {
+    pub workers: u32,
+    crew: u32,
+}
+
+#[cube]
+impl Staff {
+    pub fn of(profile: &ProfileView<Reading>, firm: &ActorView, workers: u32) -> Self {
+        Staff {
+            workers,
+            crew: select(merchant(firm), 0, profile.typical_capacity()),
+        }
+    }
+
+    fn within(&self, first_firms: u32, firms: u32) -> u32 {
+        let crewed = min(self.workers, first_firms * self.crew);
+        max(portion(self.workers, first_firms, firms), crewed)
+    }
+}
+
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
 pub(crate) struct Local {
     pub firms: u32,
-    pub workforce: u32,
+    pub staff: Staff,
     pub members: u32,
     pub pickets: u32,
     pub grievance: u32,
@@ -39,7 +62,7 @@ fn row_of(rules: &LaborRules, firm: u32, place: u32) -> Unique<Chapter> {
 
 #[cube]
 impl Site {
-    pub fn of(rules: &LaborRules, actor: u32, workforce: u32, firms: u32, place: u32) -> Self {
+    pub fn of(rules: &LaborRules, actor: u32, staff: &Staff, firms: u32, place: u32) -> Self {
         let sites = min(firms, rules.chapters);
         let larger = firms % sites;
         let before = place * (firms / sites) + min(place, larger);
@@ -52,7 +75,7 @@ impl Site {
         Site {
             draw_key: actor + place * comptime!(STEP),
             firms: own,
-            staff: portion(workforce, first + own, firms) - portion(workforce, first, firms),
+            staff: staff.within(first + own, firms) - staff.within(first, firms),
         }
     }
 
@@ -71,6 +94,7 @@ pub(crate) struct Standing {
     pub dispute: u32,
     pub days: u32,
     pub wage: u32,
+    pub fear: u32,
 }
 
 #[cube]
@@ -82,6 +106,7 @@ impl Standing {
             dispute: chapter.dispute(),
             days: chapter.days(),
             wage: chapter.wage(),
+            fear: chapter.fear(),
         }
     }
 
@@ -91,6 +116,7 @@ impl Standing {
         chapter.set_dispute(self.dispute);
         chapter.set_days(self.days);
         chapter.set_wage(self.wage);
+        chapter.set_fear(self.fear);
     }
 
     pub fn is(&self, #[comptime] dispute: Dispute) -> bool {
@@ -151,7 +177,6 @@ pub(crate) struct Roster {
     seat: u32,
     actor: u32,
     pub local: Local,
-    intimidation: u32,
     leaving: u32,
     pub struck_firms: u32,
     striking: u32,
@@ -173,16 +198,13 @@ impl Roster {
         seat: u32,
         local: Local,
     ) -> Self {
-        let intimidation = firm.intimidation().extract(LOW_WORD);
         let busting = firm.code::<EmployerTactic>().is(EmployerTactic::Bust);
         let mut roster = Roster {
             seat,
             actor: firm.id().row(),
             local,
-            intimidation,
             leaving: comptime!(TURNOVER * (MILLION / POLICY_SCALE))
-                + select(busting, rules.informers, 0) * (MILLION / POLICY_SCALE)
-                + rules.leaving(local.grievance, intimidation),
+                + select(busting, rules.informers, 0) * (MILLION / POLICY_SCALE),
             struck_firms: 0u32,
             striking: 0u32,
             losses: 0u32,
@@ -220,7 +242,7 @@ impl Roster {
         Site::of(
             rules,
             self.actor,
-            self.local.workforce,
+            &self.local.staff,
             self.local.firms,
             place,
         )
@@ -236,11 +258,12 @@ impl Roster {
         let site = self.site(rules, place);
         let standing = Standing::load(chapters, rules, self.seat, place);
         let held = min(standing.members, site.staff);
+        let leaving = self.leaving + rules.leaving(self.local.grievance, standing.fear);
         let mut gone = rules.turnout(
             config,
             site.draw_key,
             held,
-            min(self.leaving, MILLION),
+            min(leaving, MILLION),
             Chance::Drifting,
         );
         if standing.struck() {
@@ -258,12 +281,12 @@ impl Roster {
         let hired = select(
             standing.struck(),
             0,
-            comptime!(TURNOVER) * density(self.local.members, self.local.workforce),
+            comptime!(TURNOVER) * density(self.local.members, self.local.staff.workers),
         );
         let joining = rules.joining(
             self.local.grievance,
             density(stay, site.staff),
-            self.intimidation,
+            standing.fear,
         );
         Pull {
             stay,
@@ -310,6 +333,7 @@ pub(crate) struct Muster {
     beaten_firms: u32,
     outsiders: u32,
     contacts: u64,
+    fears: u64,
     asked: u32,
     wages: u64,
     strike_days: u32,
@@ -327,6 +351,7 @@ impl Muster {
             beaten_firms: 0,
             outsiders: 0,
             contacts: 0,
+            fears: 0,
             asked: 0,
             wages: 0,
             strike_days: 0,
@@ -338,6 +363,7 @@ impl Muster {
     pub fn count(&mut self, site: &Site, standing: &Standing) {
         let outsiders = site.staff - min(standing.members, site.staff);
         self.outsiders += outsiders;
+        self.fears += u64::cast_from(standing.fear) * u64::cast_from(site.firms);
         self.contacts +=
             u64::cast_from(outsiders) * u64::cast_from(density(standing.members, site.staff));
         match standing.dispute {
@@ -366,6 +392,10 @@ impl Muster {
             self.wages + u64::cast_from(wage) * others,
             u64::cast_from(firms),
         ))
+    }
+
+    pub fn fear(&self, firms: u32) -> u32 {
+        u32::cast_from(quotient(self.fears, u64::cast_from(firms)))
     }
 
     pub fn asked(&self) -> u32 {

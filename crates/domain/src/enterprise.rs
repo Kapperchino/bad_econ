@@ -94,6 +94,21 @@ impl ExpansionPolicy {
     pub fn draw(seed: u64, owner: Identity) -> u32 {
         (DrawKey::opening(seed, owner, DrawPurpose::ExpansionDisposition).draw() % 1000) as u32
     }
+
+    pub(crate) fn ambition(self, seed: u64, owner: Identity) -> Ambition {
+        match Self::draw(seed, owner) {
+            draw if draw < u32::from(self.small_business_per_mille) => Ambition::Expanding,
+            draw if draw < u32::from(self.industrial_per_mille) => Ambition::ExpandingOnceBig,
+            _ => Ambition::Settled,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Ambition {
+    Expanding,
+    ExpandingOnceBig,
+    Settled,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

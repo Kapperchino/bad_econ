@@ -21,7 +21,7 @@ use bad_econ_core::{
 };
 use bad_econ_domain::labor::UnionStanding;
 use bad_econ_world::{
-    crews::{Berth, Roster, SEATS},
+    crews::{Berth, Jobless, Roster, SEATS},
     crowds::{self, CrowdOf, Gathering, Standing},
     host::Control,
     labor::Workplace,
@@ -68,7 +68,15 @@ fn passable(
 ) -> u32 {
     #[comptime]
     match &roster.crews {
-        ComptimeOption::Some(_) => u32::new(comptime!(i64::from(Gate::EVERY))),
+        ComptimeOption::Some(crews) => {
+            let crew = crews.at(Ref::<Crew>::new(worker.id().row()));
+            let jobless = Jobless::of(worker, &crew, households::team(config, worker));
+            select(
+                jobless.members_among(draw.word(0)),
+                comptime!(Gate::OPEN),
+                comptime!(Gate::EVERY),
+            )
+        }
         ComptimeOption::None => crosses(config, worker, draw),
     }
 }

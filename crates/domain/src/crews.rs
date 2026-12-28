@@ -20,6 +20,7 @@ pub(super) struct Job {
     pub standing: u32,
     pub grievance: u32,
     pub earnings: u32,
+    pub spent: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,6 +96,7 @@ impl Exchange {
                             standing,
                             grievance: (staff.grievance / staff.workers) as u32,
                             earnings: (staff.earnings / staff.workers) as u32,
+                            spent: 0,
                         };
                         (placed + workers, Some((row, job)))
                     })
@@ -343,6 +345,7 @@ pub(super) fn words(seats: &[Vec<Job>], homes: &[Homes], rows: usize) -> Vec<u32
                     job.standing,
                     job.grievance,
                     job.earnings,
+                    job.spent,
                 ]
             });
             held.chain(std::iter::repeat(0))

@@ -78,6 +78,23 @@ impl HouseholdRation {
         }
     }
 
+    pub fn stocked_members(
+        &self,
+        config: &EconomyConfig,
+        bread: Ticks,
+        fortune: &Fortune,
+        people: u32,
+    ) -> u32 {
+        let hearty = min(self.desired - min(self.desired, self.nutrition), people);
+        let restocked = fortune.by_chance(people - hearty, 1, config.coverage + 1);
+        let usual = u64::cast_from(self.desired)
+            * u64::cast_from(2 * Self::shopping_days(config) - config.coverage);
+        u32::cast_from(quotient(
+            u64::cast_from(hearty + restocked) * min(2 * native(bread), usual),
+            max(usual, 1u64),
+        ))
+    }
+
     fn well_stocked(&self, days: u32, bread: Ticks, fortune: &Fortune) -> u32 {
         let wanted = self.desired - min(self.desired, self.nutrition);
         let fullest = 8 * native(bread);

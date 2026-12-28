@@ -351,6 +351,7 @@ pub struct Crew {
     standing: Indexed<Seat, u32>,
     grievance: Indexed<Seat, u32>,
     earnings: Indexed<Seat, u32>,
+    spent: Indexed<Seat, u32>,
     landlord: Indexed<Lodge, u32>,
     homes: Indexed<Lodge, u32>,
     mill: Indexed<Grinder, u32>,
@@ -361,6 +362,8 @@ pub struct Crew {
     hired: Indexed<Seat, u32>,
     #[policy(Reset<Daily>)]
     fresh: Indexed<Seat, u32>,
+    #[policy(Reset<Daily>)]
+    newcomers: Indexed<Seat, u32>,
     #[policy(Reset<Daily>)]
     wage: Indexed<Seat, u32>,
     #[policy(Reset<Daily>)]
@@ -383,6 +386,7 @@ pub struct Chapter {
     dispute: u32,
     days: u32,
     wage: u32,
+    fear: u32,
     hunted: u32,
 }
 

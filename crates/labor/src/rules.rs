@@ -23,6 +23,7 @@ pub(crate) enum Chance {
     Walkout = 0x5741_4c4b,
     Recall = 0x5245_434c,
     Reprisal = 0x5245_5052,
+    Hunger = 0x4855_4e47,
 }
 
 #[parameters]

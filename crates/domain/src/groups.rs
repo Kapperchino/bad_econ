@@ -129,6 +129,7 @@ pub enum Parting {
     Crowded = 6 => CROWDED_WORD,
     Poorest = 7 => POOREST_WORD,
     Jobless = 8 => JOBLESS_WORD,
+    Organized = 9 => ORGANIZED_WORD,
 }
 }
 
@@ -141,7 +142,7 @@ pub const TRIALS: usize = 2;
 pub const TRIAL_WORDS: usize = 5;
 pub const PURSE_WORDS: usize = CASH_WORDS + TRIALS * TRIAL_WORDS;
 pub const CREW_SEATS: usize = 10;
-pub const SEAT_WORDS: usize = 7;
+pub const SEAT_WORDS: usize = 8;
 pub const CREW_DUTIES: usize = 2;
 pub const HOME_SEATS: usize = 8;
 pub const HOME_WORDS: usize = 2;
@@ -313,6 +314,21 @@ mod tests {
             [64, 71, 72, 127].map(|cash| Wealth(cash).fine()),
             [8, 8, 9, 15]
         );
+    }
+
+    #[test]
+    fn everybody_asked_to_live_alone_has_a_row_above_a_million_people() -> Result<()> {
+        let people = 1_200_000;
+        let alone = Scenario::for_people(
+            people,
+            Detail::from(GroupTarget::EACH),
+            Economy::Industrial,
+            7,
+            Experiment::Baseline,
+        )?;
+        assert_eq!(alone.population_rows(), people as usize);
+        assert_eq!(alone.purses(alone.actors()), 0);
+        Ok(())
     }
 
     #[test]

@@ -132,13 +132,39 @@ impl Ord for Ranked {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Trade {
-    pub firms: Cluster,
+    pub classes: Vec<Cluster>,
     pub influence: u64,
 }
 
 impl Trade {
+    fn firms(&self) -> u64 {
+        self.classes
+            .iter()
+            .map(|class| class.sites.len() as u64)
+            .sum()
+    }
+
     fn weight(&self) -> u64 {
-        self.firms.sites.len() as u64 * self.influence
+        self.firms() * self.influence
+    }
+
+    fn first(&self) -> u32 {
+        self.classes
+            .iter()
+            .map(Cluster::first)
+            .min()
+            .unwrap_or_default()
+    }
+
+    fn fitting(self, rows: usize) -> Vec<Cluster> {
+        match self.classes.len() <= rows {
+            true => self.classes,
+            false => {
+                let company = self.classes.iter().map(|class| class.company).max();
+                let sites = self.classes.into_iter().flat_map(|class| class.sites);
+                vec![Cluster::new(sites.collect(), company.unwrap_or_default())]
+            }
+        }
     }
 }
 
@@ -147,7 +173,7 @@ pub(super) fn split_by_influence(
     target: usize,
     most: usize,
 ) -> Vec<Cluster> {
-    trades.sort_by_key(|trade| (Reverse(trade.influence), trade.firms.first()));
+    trades.sort_by_key(|trade| (Reverse(trade.influence), trade.first()));
     let whole = trades.iter().map(Trade::weight).sum::<u64>();
     let others = (0..trades.len() as u64).rev();
     trades
@@ -158,10 +184,10 @@ pub(super) fn split_by_influence(
             let fair = (*rows * weight + *left / 2) / (*left).max(1);
             let own = fair
                 .min(rows.saturating_sub(others))
-                .clamp(1, trade.firms.sites.len().max(1) as u64);
+                .clamp(1, trade.firms().max(1));
             *rows = rows.saturating_sub(own);
             *left -= weight;
-            Some(split_to(vec![trade.firms], own as usize, most))
+            Some(split_to(trade.fitting(own as usize), own as usize, most))
         })
         .flatten()
         .collect()
@@ -221,7 +247,7 @@ mod tests {
             let trades = [(600, 0, 1), (300, 600, 10), (3, 900, 1)]
                 .into_iter()
                 .map(|(sites, first, influence)| Trade {
-                    firms: trade(sites, 10_000, first),
+                    classes: vec![trade(sites, 10_000, first)],
                     influence,
                 })
                 .collect();

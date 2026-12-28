@@ -763,6 +763,9 @@ impl Outing {
         let members = purse_holders(&self.config, buyer, comptime!(self.crew.stall.side));
         let shared = self.crew.members(row) > 1 || members > 1;
         order.limit = limit;
+        if comptime!(self.crew.stall.side == Buyers::Shoppers) {
+            order.wait_to_restock(&self.means.look(&buyer.actor));
+        }
         if comptime!(self.crew.stall.side == Buyers::Shoppers) && order.search && shared {
             order.keep_change(
                 &market,

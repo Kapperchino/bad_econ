@@ -13,7 +13,7 @@ use bad_econ_compute::{
     storage::{
         codes::Code,
         layout::LOW_WORD,
-        words::{Ticks, minimum, narrowed, native, positive, quotient, quotient_up},
+        words::{Ticks, minimum, narrowed, native, positive, quotient, quotient_up, ratio},
     },
 };
 use bad_econ_core::{
@@ -293,6 +293,14 @@ pub struct Savers {
 
 #[cube]
 impl Savers {
+    pub fn only(&self, members: u32) -> Savers {
+        let kept = min(members, self.members);
+        Savers {
+            members: kept,
+            spare: ratio(self.spare, kept, max(self.members, 1)).value,
+        }
+    }
+
     pub fn whole_units(&self, price: u32) -> Ticks {
         let half = u64::cast_from(self.members / 2);
         let money = quotient(native(self.spare), u64::cast_from(max(price, 1)));

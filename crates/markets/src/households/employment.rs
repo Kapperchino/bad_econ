@@ -497,7 +497,16 @@ pub fn finish_day(
                 worker.eligible_workers().extract(LOW_WORD),
                 0,
             );
-            renew_contracts(config, profiles, actors, &worker.view(), &mut crew, control);
+            let visitors = visitors(config, profiles, actors, &crew.view(), team, control);
+            renew_contracts(
+                config,
+                profiles,
+                actors,
+                &worker.view(),
+                &mut crew,
+                visitors,
+                control,
+            );
             trim_crews(&mut crew, team, worker.union_members().extract(LOW_WORD));
             report_crews(worker, &crew.view());
             let idle = team - min(team, seated_workers(&crew.view()));
@@ -558,14 +567,44 @@ fn earned(berth: &Berth, pay: Ticks, control: &mut [u32]) -> u32 {
 }
 
 #[cube]
+fn visitors(
+    config: &EconomyConfig,
+    profiles: &Profiles<Reading>,
+    actors: &Actors,
+    crew: &CrewView,
+    team: u32,
+    control: &mut [u32],
+) -> u32 {
+    let present = seated_workers(crew);
+    let mut returning = 0u32;
+    let mut leaving = 0u32;
+    for seat in 0..comptime!(SEATS) {
+        let berth = Berth::at(crew, seat);
+        let idle = berth.workers - min(crew.hired(At::<Seat>::new(seat)), berth.workers);
+        if idle > 0 {
+            let site = actors.at(Ref::<Actor>::new(assigned_row(berth.employer)));
+            let work = StandingJob::of(berth.employer, berth.days, &site)
+                .outside_work(config, profiles, &site, control);
+            returning += select(work.is(OutsideWork::Temporary), idle, 0);
+            leaving += select(work.is(OutsideWork::NewContract), idle, 0);
+        }
+    }
+    let surplus = min(present - min(present, team), returning + leaving);
+    let lot = mix(crew.id().row() ^ mix(present ^ mix(returning)));
+    picked(lot, surplus, returning, max(returning + leaving, 1))
+}
+
+#[cube]
 fn renew_contracts(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
     actors: &Actors,
     worker: &ActorView,
     crew: &mut CrewRow,
+    visitors: u32,
     control: &mut [u32],
 ) {
+    let mut visitors = visitors;
     for seat in 0..comptime!(SEATS) {
         let berth = Berth::at(&crew.view(), seat);
         if berth.workers > 0 && berth.employer > 0 {
@@ -581,7 +620,9 @@ fn renew_contracts(
                 berth.days,
             );
             let remaining = max(signed, 1) - 1;
-            let kept = select(ending, hired, berth.workers);
+            let visiting = min(visitors, crew.newcomers(At::<Seat>::new(seat)));
+            visitors -= visiting;
+            let kept = select(ending, hired, berth.workers) - visiting;
             Berth {
                 employer: berth.employer,
                 workers: select(open && remaining > 0, kept, 0),
@@ -595,6 +636,7 @@ fn renew_contracts(
                 standing: berth.standing,
                 grievance: berth.grievance,
                 earnings: earned(&berth, crew.pay(At::<Seat>::new(seat)), control),
+                spent: berth.spent,
             }
             .settle(crew, seat);
         }

@@ -1,12 +1,15 @@
 use crate::kinds::{Kind, KindExpand};
 use crate::tables::{
-    Actor, Actors, Crew, CrewMirror, CrewRow, CrewView, Crews, Profiles, Seat, crew,
+    Actor, ActorView, Actors, Crew, CrewMirror, CrewRow, CrewView, Crews, Profiles, Seat, crew,
 };
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
     gpu::random::mix,
-    storage::{layout::LOW_WORD, words::quotient},
+    storage::{
+        layout::LOW_WORD,
+        words::{narrowed, native, quotient},
+    },
 };
 use bad_econ_core::{
     bundle,
@@ -61,6 +64,7 @@ pub struct Berth {
     pub standing: u32,
     pub grievance: u32,
     pub earnings: u32,
+    pub spent: u32,
 }
 
 #[cube]
@@ -78,6 +82,53 @@ fn averaged(one: u32, workers: u32, other: u32, others: u32) -> u32 {
     u32::cast_from(quotient(total, u64::cast_from(max(workers + others, 1))))
 }
 
+#[derive(CubeType)]
+pub struct Jobless {
+    people: u32,
+    members: u32,
+    grievance: u32,
+    earnings: u32,
+}
+
+#[cube]
+impl Jobless {
+    pub fn of(group: &ActorView, crew: &CrewView, team: u32) -> Jobless {
+        let mut earned = 0u64;
+        for seat in 0..comptime!(SEATS) {
+            let berth = Berth::at(crew, seat);
+            earned += u64::cast_from(berth.earnings) * u64::cast_from(berth.workers);
+        }
+        let people = team - min(team, seated_workers(crew));
+        let everyone = group.union_members().extract(LOW_WORD);
+        let income = native(group.income_forecast());
+        Jobless {
+            people,
+            members: min(everyone - min(everyone, union_members(crew)), people),
+            grievance: group.grievance().extract(LOW_WORD),
+            earnings: narrowed(quotient(
+                income - min(income, earned),
+                u64::cast_from(max(people, 1)),
+            ))
+            .extract(LOW_WORD),
+        }
+    }
+
+    pub fn hire(&mut self, newcomers: u32, draw: u32) -> u32 {
+        let hired = min(newcomers, self.people);
+        let members = picked(draw, hired, self.members, self.people);
+        self.people -= hired;
+        self.members -= members;
+        members
+    }
+
+    pub fn members_among(&self, draw: u32) -> bool {
+        u32::cast_from(
+            (u64::cast_from(draw) * u64::cast_from(max(self.people, 1)))
+                >> comptime!(u32::BITS as u64),
+        ) < self.members
+    }
+}
+
 #[cube]
 impl Berth {
     pub fn at(crew: &CrewView, seat: u32) -> Berth {
@@ -90,6 +141,7 @@ impl Berth {
             standing: crew.standing(seat),
             grievance: crew.grievance(seat),
             earnings: crew.earnings(seat),
+            spent: crew.spent(seat),
         }
     }
 
@@ -102,6 +154,7 @@ impl Berth {
             standing,
             grievance: self.grievance,
             earnings: self.earnings,
+            spent: select(standing == self.standing, self.spent, 0),
         }
     }
 
@@ -114,6 +167,7 @@ impl Berth {
             standing: self.standing,
             grievance: self.grievance,
             earnings: self.earnings,
+            spent: self.spent,
         }
     }
 
@@ -130,6 +184,20 @@ impl Berth {
             standing: 0u32,
             grievance: 0u32,
             earnings: 0u32,
+            spent: 0u32,
+        }
+    }
+
+    pub fn joined_by(&self, jobless: &Jobless, newcomers: u32, members: u32) -> Berth {
+        Berth {
+            employer: self.employer,
+            workers: self.workers + newcomers,
+            days: self.days,
+            members: self.members + members,
+            standing: self.standing,
+            grievance: averaged(self.grievance, self.workers, jobless.grievance, newcomers),
+            earnings: averaged(self.earnings, self.workers, jobless.earnings, newcomers),
+            spent: self.spent,
         }
     }
 
@@ -143,6 +211,7 @@ impl Berth {
         crew.set_standing(seat, self.standing * kept);
         crew.set_grievance(seat, self.grievance * kept);
         crew.set_earnings(seat, self.earnings * kept);
+        crew.set_spent(seat, self.spent * kept);
     }
 
     fn matches(&self, other: &Berth) -> bool {
@@ -175,6 +244,21 @@ impl Berth {
             standing: self.standing,
             grievance: self.grievance,
             earnings: self.earnings,
+            spent: self.spent,
+        }
+    }
+
+    fn organized(&self) -> Berth {
+        let members = min(self.members, self.workers);
+        Berth {
+            employer: self.employer,
+            workers: members,
+            days: self.days,
+            members,
+            standing: self.standing,
+            grievance: self.grievance,
+            earnings: self.earnings,
+            spent: self.spent,
         }
     }
 
@@ -187,6 +271,7 @@ impl Berth {
             standing: self.standing,
             grievance: self.grievance,
             earnings: self.earnings,
+            spent: self.spent,
         }
     }
 
@@ -202,6 +287,7 @@ impl Berth {
                 standing: self.standing,
                 grievance: averaged(held.grievance, held.workers, self.grievance, self.workers),
                 earnings: averaged(held.earnings, held.workers, self.earnings, self.workers),
+                spent: averaged(held.spent, held.workers, self.spent, self.workers),
             }
             .settle(crew, seat);
         }
@@ -215,6 +301,21 @@ pub fn union_members(crew: &CrewView) -> u32 {
         members += Berth::at(crew, seat).members;
     }
     members
+}
+
+#[cube]
+pub fn organized_workers(crew: &CrewView) -> u32 {
+    let mut workers = 0u32;
+    for seat in 0..comptime!(SEATS) {
+        workers += Berth::at(crew, seat).organized().workers;
+    }
+    workers
+}
+
+#[cube]
+pub fn mostly_organized(crew: &CrewView) -> bool {
+    let organized = organized_workers(crew);
+    organized > seated_workers(crew) - organized
 }
 
 #[cube]
@@ -323,6 +424,16 @@ pub fn share_crews(giver: &mut CrewRow, host: &mut CrewRow, movers: u32, team: u
     }
 }
 
+#[cube]
+pub fn share_organized(giver: &mut CrewRow, host: &mut CrewRow) {
+    for seat in 0..comptime!(SEATS) {
+        let held = Berth::at(&giver.view(), seat);
+        let moving = held.organized();
+        moving.join(host);
+        held.without(&moving).settle(giver, seat);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Post {
     employer: u32,
@@ -332,6 +443,7 @@ struct Post {
     standing: u32,
     grievance: u32,
     earnings: u32,
+    spent: u32,
 }
 
 impl Post {
@@ -347,6 +459,7 @@ impl Post {
                 standing: word(Field::UnionStanding),
                 grievance: word(Field::Grievance),
                 earnings: word(Field::IncomeForecast) / word(Field::EligibleWorkers).max(1),
+                spent: 0,
             },
         }
     }
@@ -360,6 +473,7 @@ impl Post {
             standing: words[4],
             grievance: words[5],
             earnings: words[6],
+            spent: words[7],
         }
     }
 
@@ -372,6 +486,7 @@ impl Post {
             self.standing,
             self.grievance,
             self.earnings,
+            self.spent,
         ]
     }
 
@@ -383,6 +498,7 @@ impl Post {
         table.set_standing(group, seat, self.standing);
         table.set_grievance(group, seat, self.grievance);
         table.set_earnings(group, seat, self.earnings);
+        table.set_spent(group, seat, self.spent);
     }
 
     fn read(table: &CrewMirror, group: usize, seat: usize) -> Self {
@@ -394,6 +510,7 @@ impl Post {
             standing: table.standing(group, seat),
             grievance: table.grievance(group, seat),
             earnings: table.earnings(group, seat),
+            spent: table.spent(group, seat),
         }
     }
 }
@@ -485,6 +602,7 @@ pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
                 crew::standing::ID,
                 crew::grievance::ID,
                 crew::earnings::ID,
+                crew::spent::ID,
                 crew::railway::ID,
                 crew::crossing::ID,
                 crew::landlord::ID,
@@ -610,6 +728,7 @@ mod tests {
                     standing: (seat % 2) as u32,
                     grievance: seat as u32 * 100,
                     earnings: seat as u32 * 1_000,
+                    spent: seat as u32 * 10,
                 }
                 .write(table, group, seat);
             });

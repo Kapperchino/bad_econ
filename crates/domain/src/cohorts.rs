@@ -517,9 +517,9 @@ impl CohortLayout {
         };
         let run = match index {
             MemberIndex::Recorded => 1,
-            MemberIndex::Searched => match population {
-                0..=FULLY_LISTED_PEOPLE => 1,
-                _ => population
+            MemberIndex::Searched => match population <= target.max(FULLY_LISTED_PEOPLE) {
+                true => 1,
+                false => population
                     .div_ceil(target.saturating_mul(2).max(LISTED_RUNS))
                     .max(AGE_BANDS as u32),
             },

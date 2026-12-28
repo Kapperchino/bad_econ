@@ -64,6 +64,8 @@ pub struct PurchaseRequest {
     pub price: u32,
     pub limit: u32,
     pub needed: Ticks,
+    held: Ticks,
+    cycle: Ticks,
 }
 
 #[cube]
@@ -78,6 +80,20 @@ impl PurchaseRequest {
             budget.power,
         );
         self.search = self.search && !equal(self.wanted, zero());
+    }
+
+    pub(super) fn wait_to_restock(&mut self, fortune: &Fortune) {
+        let due = lt(self.cycle, self.wanted) || equal(self.held, zero());
+        #[comptime]
+        match &fortune.spread {
+            ComptimeOption::Some(_) => {
+                let waiting = select(fortune.is_alone(), zero(), divide(self.cycle, 2));
+                self.wanted = positive(self.wanted, waiting);
+                self.search =
+                    self.search && (!fortune.is_alone() || due) && !equal(self.wanted, zero());
+            }
+            ComptimeOption::None => self.search = self.search && due,
+        }
     }
 
     pub(super) fn keep_change(
@@ -97,7 +113,7 @@ impl PurchaseRequest {
             ComptimeOption::Some(_) => match comptime!(parameters.market) {
                 MarketFlag::Consumer(ConsumerMarket::Luxury) => {
                     let price = select(self.limit < comptime!(LIMITLESS), self.limit, price);
-                    let savers = fortune.savers(allowance.goal, price);
+                    let savers = fortune.savers(allowance.goal, price).only(allowance.savers);
                     let outlay =
                         consumption::durable_outlay(market.config, good, savers.spare, control);
                     let sought = maximum(divide(outlay, price), ticks(savers.members, 0));
@@ -113,7 +129,7 @@ impl PurchaseRequest {
                 MarketFlag::Consumer(ConsumerMarket::Other) => {
                     let wanted = self.wanted.extract(LOW_WORD);
                     let price = select(self.limit < comptime!(LIMITLESS), self.limit, price);
-                    let savers = fortune.savers(allowance.goal, price);
+                    let savers = fortune.savers(allowance.goal, price).only(allowance.savers);
                     self.keep_to(
                         &fortune.replacement_budget(wanted, &savers, price),
                         members,
@@ -167,6 +183,8 @@ impl PurchaseRequest {
             price: 0,
             limit: comptime!(LIMITLESS),
             needed: zero(),
+            held: zero(),
+            cycle: zero(),
         }
     }
 
@@ -209,11 +227,11 @@ impl PurchaseRequest {
         ) {
             let daily = food::HouseholdRation::of(household).purchase(config, parameters);
             let cycle = times32(daily, config.coverage);
-            let reorder_gap = match comptime!(parameters.market) {
+            order.held = held;
+            order.cycle = match comptime!(parameters.market) {
                 MarketFlag::Household => cycle,
                 _ => food::HomeKitchen::of(config, household).flour_for_bread(control, cycle),
             };
-            order.search = order.search && (lt(reorder_gap, order.wanted) || equal(held, zero()));
         }
         order.search =
             order.search && !equal(order.wanted, zero()) && !equal(order.purchasing_power, zero());

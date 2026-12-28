@@ -7,6 +7,7 @@ use crate::{
     *,
 };
 use anyhow::Result;
+use bad_econ_compute::gpu::random::mix;
 use bad_econ_core::{
     list::{List, Listed, Listing, Packed},
     record, system,
@@ -16,7 +17,7 @@ use bad_econ_core::{
 };
 use bad_econ_world::{
     business::shift_minutes,
-    crews::{Berth, SEATS, Staffing, part_of, seated_workers, union_members},
+    crews::{Berth, Jobless, SEATS, Staffing},
     host::Control,
     labor::Workplace,
     subsystem::Trace,
@@ -292,11 +293,7 @@ fn start_crews(
     let mut railway = 0u32;
     let mut crossing = 0u32;
     let account = actors.at(Ref::<Actor>::new(crew.id().row()));
-    let seated = seated_workers(&crew.view());
-    let team = households::team(&config, &account);
-    let mut jobless = team - min(team, seated);
-    let everyone = account.union_members().extract(LOW_WORD);
-    let mut unattached = everyone - min(everyone, union_members(&crew.view()));
+    let mut jobless = Jobless::of(&account, &crew.view(), households::team(&config, &account));
     for seat in 0..comptime!(SEATS) {
         let at = At::<Seat>::new(seat);
         let fresh = crew.fresh(at);
@@ -310,15 +307,14 @@ fn start_crews(
             let wages = times32(crew.wage(at), work);
             let hired = crew.hired(at) + fresh;
             let newcomers = max(berth.workers, hired) - berth.workers;
-            let joined = part_of(unattached, newcomers, jobless);
-            unattached -= joined;
-            jobless -= min(jobless, newcomers);
+            let income = account.income_forecast().extract(LOW_WORD);
+            let lot = mix(crew.id().row() ^ mix(berth.employer ^ mix(income)));
+            let members = jobless.hire(newcomers, lot);
+            berth
+                .joined_by(&jobless, newcomers, members)
+                .settle(&mut crew, seat);
             crew.set_hired(at, hired);
-            crew.set_workers(at, berth.workers + newcomers);
-            crew.set_members(at, min(berth.members + joined, berth.workers + newcomers));
-            if berth.workers == 0 {
-                crew.set_grievance(at, account.grievance().extract(LOW_WORD));
-            }
+            crew.set_newcomers(at, crew.newcomers(at) + newcomers);
             crew.set_pay(at, plus(crew.pay(at), wages).value);
             crew.set_fresh(at, 0u32);
             let site = actors.at(Ref::<Actor>::new(firm));

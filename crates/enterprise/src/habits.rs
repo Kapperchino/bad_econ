@@ -1,11 +1,75 @@
 use bad_econ_compute::storage::{layout::LOW_WORD, words::*};
-use bad_econ_domain::Good;
-use bad_econ_world::{POLICY_SCALE, kinds::good_word, stock::each_good, tables::ActorView};
+use bad_econ_domain::{Good, codes::WordCode, occupations::Occupation};
+use bad_econ_world::{
+    POLICY_SCALE,
+    kinds::{KernelActorKind, good_word},
+    stock::each_good,
+    tables::ActorView,
+};
 use cubecl::prelude::*;
 
 const HORIZONS: [u32; 3] = [0, 7, 28];
 const TURNS: u32 = 3;
 const FORTUNE_DAYS: f32 = 100.0;
+const WORK: f32 = 16.0;
+const UNION: f32 = 16.0;
+const FOOD_WORK: u32 = Occupation::ALL.len() as u32;
+const DEALING: u32 = FOOD_WORK + 1;
+const KINDS_OF_WORK: u32 = DEALING + 1;
+
+const fn work_for(good: Good) -> u32 {
+    match Occupation::supplied_by(good) {
+        Some(occupation) => occupation as u32,
+        None => FOOD_WORK,
+    }
+}
+
+#[cube]
+fn kind_of_work(employer: &KernelActorKind, dealer: bool) -> u32 {
+    let mut kind = comptime!(FOOD_WORK).runtime();
+    #[unroll]
+    for index in 0..comptime!(Good::ALL.len()) {
+        kind = select(
+            employer.bits() == comptime!(Good::ALL[index].word()),
+            comptime!(work_for(Good::ALL[index])),
+            kind,
+        );
+    }
+    select(dealer, comptime!(DEALING), kind)
+}
+
+#[derive(CubeType)]
+pub(crate) struct Work {
+    workers: Array<f32>,
+}
+
+#[cube]
+impl Work {
+    pub fn none() -> Work {
+        let mut workers = Array::<f32>::new(comptime!(KINDS_OF_WORK as usize));
+        for kind in 0..comptime!(KINDS_OF_WORK) {
+            workers[kind as usize] = 0.0f32;
+        }
+        Work { workers }
+    }
+
+    pub fn employ(&mut self, employer: &KernelActorKind, dealer: bool, workers: u32) {
+        let kind = kind_of_work(employer, dealer) as usize;
+        self.workers[kind] += f32::cast_from(workers);
+    }
+
+    pub fn loss(&self, own: &Living, others: &Work, other: &Living) -> f32 {
+        let mut total = 0.0f32;
+        for kind in 0..comptime!(KINDS_OF_WORK) {
+            let here = self.workers[kind as usize];
+            let there = others.workers[kind as usize];
+            let shared = (here + there) / max(own.people + other.people, 1.0f32);
+            total += own.weight() * (here / max(own.people, 1.0f32) - shared).abs()
+                + other.weight() * (there / max(other.people, 1.0f32) - shared).abs();
+        }
+        total * comptime!(WORK).runtime()
+    }
+}
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Habit {
@@ -148,6 +212,13 @@ impl Living {
             _ => mixed,
         }
     }
+}
+
+#[cube]
+pub(crate) fn union_loss(organized: &Living, others: &Living) -> f32 {
+    let people = max(organized.people + others.people, 1.0f32);
+    let apart = organized.weight() * others.people + others.weight() * organized.people;
+    apart / people * comptime!(UNION).runtime()
 }
 
 #[cube]

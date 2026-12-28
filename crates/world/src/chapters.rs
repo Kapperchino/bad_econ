@@ -13,6 +13,7 @@ struct Record {
     dispute: u32,
     days: u32,
     wage: u32,
+    fear: u32,
 }
 
 impl Record {
@@ -23,6 +24,7 @@ impl Record {
             dispute: word(Field::Dispute),
             days: word(Field::DisputeDays),
             wage: word(Field::AgreedWage),
+            fear: word(Field::Intimidation),
         }
     }
 
@@ -37,6 +39,7 @@ impl Record {
             dispute: 0,
             days: 0,
             wage: 0,
+            fear: state.get(Field::Intimidation, firm) as u32,
         }
     }
 
@@ -53,11 +56,12 @@ impl Record {
             dispute: words[1],
             days: words[2],
             wage: words[3],
+            fear: words[4],
         }
     }
 
     fn words(self) -> [u32; CHAPTER_WORDS] {
-        [self.members, self.dispute, self.days, self.wage]
+        [self.members, self.dispute, self.days, self.wage, self.fear]
     }
 }
 
@@ -82,6 +86,7 @@ pub(crate) fn opening(
                 table.set_dispute(row, record.dispute);
                 table.set_days(row, record.days);
                 table.set_wage(row, record.wage);
+                table.set_fear(row, record.fear);
             });
         })
     })
@@ -95,6 +100,7 @@ pub fn history(core: &CoreWorld, scenario: &Scenario, version: Version) -> Resul
                 chapter::dispute::ID,
                 chapter::days::ID,
                 chapter::wage::ID,
+                chapter::fear::ID,
             ];
             let mut read = core.read_columns(version, &columns)?;
             let mirror = Mirror::from(read.table::<Chapter>());
@@ -107,6 +113,7 @@ pub fn history(core: &CoreWorld, scenario: &Scenario, version: Version) -> Resul
                         dispute: table.dispute(row),
                         days: table.days(row),
                         wage: table.wage(row),
+                        fear: table.fear(row),
                     }
                     .words()
                 })

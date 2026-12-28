@@ -141,7 +141,7 @@ impl fmt::Display for LaborInspection {
     }
 }
 
-pub const CHAPTER_WORDS: usize = 4;
+pub const CHAPTER_WORDS: usize = 5;
 
 policy_document! {
     #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

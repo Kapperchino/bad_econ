@@ -138,7 +138,7 @@ impl IndustrialPopulation {
             .into_iter()
             .filter(|&(firm, good)| {
                 firm < households as usize
-                    && firms.leader(&config, firm) == firm
+                    && firms.leader(firm) == firm
                     && !matches!(good, Good::Housing | Good::Railway)
             })
             .map(|(firm, good)| {

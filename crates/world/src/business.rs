@@ -514,7 +514,7 @@ pub fn expanding_firms(
         config.industrial_expansion,
         config.small_business_expansion,
     );
-    (profile.firms() * rate + POLICY_SCALE - 1 - profile.expansion_draw()) / POLICY_SCALE
+    select(profile.expansion_draw() < rate, profile.firms(), 0u32)
 }
 
 #[cube]

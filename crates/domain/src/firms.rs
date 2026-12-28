@@ -4,7 +4,7 @@ use super::{
     clusters::{self, Cluster, Site, Trade},
     codes::WordCode,
     employment::InitialSettlement,
-    enterprise::{EnterpriseModel, MerchantSite},
+    enterprise::{Ambition, EnterpriseModel, MerchantSite},
     groups::Home,
     resources::ResourceGeography,
     scenario::{generated_firm_identity, generated_good},
@@ -97,6 +97,7 @@ pub(super) struct Firms {
     beside: BTreeMap<usize, usize>,
     groups: Vec<FirmGroup>,
     holders: Vec<u32>,
+    leaders: Vec<usize>,
     villages: Vec<Village>,
 }
 
@@ -149,6 +150,7 @@ impl Firms {
                 })
                 .collect(),
             holders: (0..firms.len() as u32).collect(),
+            leaders: Vec::new(),
             villages: Vec::new(),
             firms,
         };
@@ -159,6 +161,7 @@ impl Firms {
             },
             false => alone,
         }
+        .led(config)
         .settled(config)
     }
 
@@ -209,11 +212,13 @@ impl Firms {
 
     fn near_each_other(self, config: &ScenarioConfig, resources: &ResourceGeography) -> Self {
         let trades = (0..self.firms.len()).fold(
-            BTreeMap::<(u32, u32), Vec<Site>>::new(),
+            BTreeMap::<(u32, u32), BTreeMap<Ambition, Vec<Site>>>::new(),
             |mut trades, order| {
                 let Firm { good, model } = self.firms[order];
                 trades
                     .entry((good as u32, model.word()))
+                    .or_default()
+                    .entry(self.ambition(config, order))
                     .or_default()
                     .push(Site {
                         order: order as u32,
@@ -225,20 +230,27 @@ impl Firms {
         );
         let target = config.firm_target() as usize;
         let most = config.most_model_firms_together() as usize;
-        let trades = trades.into_values();
+        let trades = trades
+            .into_values()
+            .map(|classes| classes.into_values().collect::<Vec<_>>());
         let mut rows = match config.version.supports(ScenarioFeature::FirmsByInfluence) {
             true => clusters::split_by_influence(
                 trades
-                    .map(|sites| Trade {
-                        influence: Influence::of(self.firms[sites[0].order as usize]).weight(),
-                        firms: Cluster::new(sites, Cluster::COMPANY),
+                    .map(|classes| Trade {
+                        influence: Influence::of(self.firms[classes[0][0].order as usize]).weight(),
+                        classes: classes
+                            .into_iter()
+                            .map(|sites| Cluster::new(sites, Cluster::COMPANY))
+                            .collect(),
                     })
                     .collect(),
                 target,
                 2 * most,
             ),
             false => clusters::split_to(
-                trades.map(|sites| Cluster::new(sites, 0)).collect(),
+                trades
+                    .map(|classes| Cluster::new(classes.concat(), 0))
+                    .collect(),
                 target,
                 most,
             ),
@@ -263,20 +275,51 @@ impl Firms {
         }
     }
 
-    pub fn leader(&self, config: &ScenarioConfig, firm: usize) -> usize {
+    fn led(self, config: &ScenarioConfig) -> Self {
         let sharing = match config.owner_groups() {
             Some(owners) if config.version.supports(ScenarioFeature::FirmsByDistance) => {
                 self.groups.len().div_ceil(owners)
             }
             _ => 1,
         };
-        match (sharing, self.holder(firm)) {
-            (2.., Some(holder)) => self.groups[holder - holder % sharing].first,
-            _ => firm,
+        let mut rows = self
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|_| sharing > 1)
+            .map(|(row, group)| (self.ambition(config, group.first), row))
+            .collect::<Vec<_>>();
+        rows.sort_unstable();
+        let leaders = rows
+            .chunk_by(|(own, _), (other, _)| own == other)
+            .flat_map(|alike| alike.chunks(sharing))
+            .fold(vec![0; rows.len()], |mut leaders, held| {
+                let (_, leading) = held[0];
+                held.iter()
+                    .for_each(|&(_, row)| leaders[row] = self.groups[leading].first);
+                leaders
+            });
+        Self { leaders, ..self }
+    }
+
+    fn ambition(&self, config: &ScenarioConfig, firm: usize) -> Ambition {
+        match config.version.supports(ScenarioFeature::FirmsByAmbition) {
+            true => config.expansion.ambition(
+                config.seed,
+                Identity(self.owner_alone(config, firm) as u64 + 1),
+            ),
+            false => Ambition::Settled,
         }
     }
 
-    pub fn owner(&self, config: &ScenarioConfig, firm: usize) -> usize {
+    pub fn leader(&self, firm: usize) -> usize {
+        self.holder(firm)
+            .and_then(|holder| self.leaders.get(holder))
+            .copied()
+            .unwrap_or(firm)
+    }
+
+    fn owner_alone(&self, config: &ScenarioConfig, firm: usize) -> usize {
         let people = config.population_size() as usize;
         let apart = match config.owner_groups() {
             Some(_) if config.version.supports(ScenarioFeature::FirmsByDistance) => {
@@ -284,7 +327,11 @@ impl Firms {
             }
             _ => 1,
         };
-        self.leader(config, firm) * apart % people
+        firm * apart % people
+    }
+
+    pub fn owner(&self, config: &ScenarioConfig, firm: usize) -> usize {
+        self.owner_alone(config, self.leader(firm))
     }
 
     fn settled(self, config: &ScenarioConfig) -> Self {

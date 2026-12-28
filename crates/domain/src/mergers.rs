@@ -4,7 +4,7 @@ use super::{
     clusters::Cluster,
     commerce::{PORTFOLIO_HEADER, PORTFOLIO_WORDS, RELATIONSHIP_WORDS, TURNOVER},
     crews::{self, Cell, Link},
-    enterprise::{EnterpriseState, Ownership},
+    enterprise::{Ambition, EnterpriseState, Ownership},
     labor::CHAPTER_WORDS,
     property::ProjectStatus,
     state::CommercialAccount,
@@ -177,12 +177,17 @@ struct Trade {
     kind: ActorKind,
     model: u64,
     region: u64,
+    ambition: Ambition,
     recipe: [u64; RECIPE.len()],
 }
 
 impl Trade {
-    fn of(state: &State, row: usize) -> Self {
+    fn of(config: &ScenarioConfig, state: &State, row: usize) -> Self {
+        let Row(owner) = state.actors.at(row).owner;
         Self {
+            ambition: config
+                .expansion
+                .ambition(config.seed, state.actors.at(owner).identity),
             kind: state.actors.kind(row),
             model: state.get(Field::EnterpriseModel, row),
             region: state.get(Field::PropertyRegion, row),
@@ -607,7 +612,7 @@ impl<'s> Mergers<'s> {
                         false => Tie::Loose,
                     },
                 };
-                let market = trades.entry(Trade::of(state, row)).or_default();
+                let market = trades.entry(Trade::of(config, state, row)).or_default();
                 match Self::standing(scenario, state, &actor, row) {
                     Standing::Vacant => market.vacant.push(site),
                     Standing::Trading => market.trading.push(site),
@@ -834,6 +839,7 @@ impl Swap {
             .into_iter()
             .chain([(self.crowded, stay), (self.guest, leave)])
             .for_each(|(row, members)| {
+                let fear = state.get(Field::Intimidation, row) as u32;
                 let start = (row - first) * chapters * CHAPTER_WORDS;
                 state
                     .chapters
@@ -844,6 +850,7 @@ impl Swap {
                     .for_each(|(chapter, members)| {
                         chapter.fill(0);
                         chapter[0] = members;
+                        chapter[CHAPTER_WORDS - 1] = fear;
                     });
             });
         let firm = |row: usize| (row - first) * PORTFOLIO_WORDS;

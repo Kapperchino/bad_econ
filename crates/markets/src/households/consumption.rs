@@ -13,7 +13,7 @@ use bad_econ_core::table::Reading;
 use bad_econ_domain::food::FoodIncome;
 use bad_econ_world::{
     business::household_seller,
-    purses::Fortune,
+    purses::{Fortune, Savers},
     stock::stock_with_transit,
     tables::{ActorView, Actors},
 };
@@ -155,16 +155,28 @@ impl Allowance {
         #[comptime]
         match &fortune.spread {
             ComptimeOption::Some(_) => {
-                savers = 0u32;
-                if reserve.food_available {
-                    let due = positive(household.cash(), cash);
-                    goal = maximum(
-                        plus(maximum(reserve.required, reserve.cash), due).record(control),
-                        savings_goal(config, actors, household, control),
-                    );
-                    spare = fortune.spare(goal);
-                    savers = fortune.saving(plus(goal, ticks(1, 0)).value);
+                let due = positive(household.cash(), cash);
+                goal = maximum(
+                    plus(maximum(reserve.required, reserve.cash), due).record(control),
+                    savings_goal(config, actors, household, control),
+                );
+                let provided = select(
+                    fortune.is_alone(),
+                    u32::cast_from(reserve.food_available),
+                    food::HouseholdRation::of(household).stocked_members(
+                        config,
+                        stock_with_transit(household, good_word(Good::Bread)).record(control),
+                        fortune,
+                        consumers,
+                    ),
+                );
+                let able = Savers {
+                    members: fortune.saving(plus(goal, ticks(1, 0)).value),
+                    spare: fortune.spare(goal),
                 }
+                .only(provided);
+                savers = able.members;
+                spare = able.spare;
             }
             ComptimeOption::None => (),
         }
