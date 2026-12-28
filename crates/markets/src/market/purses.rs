@@ -162,6 +162,7 @@ pub struct Budget {
 
 #[table]
 pub struct Basket {
+    heating_target: Ticks,
     bread_target: Ticks,
     bread_cycle: Ticks,
     wanted: Indexed<Errand, u32>,
@@ -597,7 +598,7 @@ fn count_savings(
             &actors,
             &terms.value,
             &actors.at(Ref::<Actor>::beside(saver.id())),
-            &means.look(&actors.at(Ref::<Actor>::beside(saver.id()))),
+            &means,
             &mut control.words,
         );
         saver.set_consumers(allowance.consumers);
@@ -867,6 +868,12 @@ impl Outing {
                     if comptime!(self.terms.value.market == MarketFlag::Household) {
                         basket.set_bread_target(order.restock.target);
                         basket.set_bread_cycle(order.restock.cycle);
+                    }
+                    if comptime!(matches!(
+                        self.terms.value.market,
+                        MarketFlag::Consumer(ConsumerMarket::Fuel)
+                    )) {
+                        basket.set_heating_target(order.restock.target);
                     }
                     demand.buyers += 1;
                     match comptime!(precision) {

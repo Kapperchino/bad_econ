@@ -65,6 +65,8 @@ fn check_wallets(state: &State) {
             }
             for (field, word) in [
                 (Field::Bread, 2),
+                (Field::Coal, BAND_WORDS - 6),
+                (Field::Wood, BAND_WORDS - 4),
                 (Field::IncomeForecast, 4),
                 (Field::RentArrears, 6),
             ] {

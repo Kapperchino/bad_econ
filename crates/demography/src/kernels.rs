@@ -581,17 +581,14 @@ impl<'a> HouseholdDay<'a> {
         let household = self.row.view();
         let target = BreadDemand {
             gross_income: wages_earned(&household),
-            daily_savings: divide(
-                household.cash(),
-                HomeKitchen::budget_days(self.config, &household, self.day),
-            ),
+            days: HomeKitchen::budget_days(self.config, &household, self.day),
             expected_income: household.income_forecast(),
             minimum,
             members,
             price: household.food_price().extract(LOW_WORD),
             fortune: self.means.look(&household),
         }
-        .target(self.config);
+        .target(self.config, self.means);
         self.row.set_food_need(ticks(target, 0));
     }
 

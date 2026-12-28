@@ -78,7 +78,7 @@ impl PurchaseRequest {
         self.purchasing_power = select(
             none,
             minimum(self.purchasing_power, ticks(price - 1, 0)),
-            budget.power,
+            minimum(self.purchasing_power, budget.power),
         );
         self.search = self.search && !equal(self.wanted, zero());
     }
@@ -112,6 +112,7 @@ impl PurchaseRequest {
         #[comptime]
         match &fortune.spread {
             ComptimeOption::Some(_) => match comptime!(parameters.market) {
+                MarketFlag::Household | MarketFlag::Consumer(ConsumerMarket::Fuel) => (),
                 MarketFlag::Consumer(ConsumerMarket::Luxury) => {
                     let price = select(self.limit < comptime!(LIMITLESS), self.limit, price);
                     let savers = fortune.savers(allowance.goal, price).only(allowance.savers);
@@ -219,9 +220,33 @@ impl PurchaseRequest {
             MarketFlag::Household => {
                 order.restock.target = order.wanted;
                 order.restock.cycle = order.cycle;
-                let budget =
-                    means.bread_order(household.id().row(), &order.restock, held, order.price);
+                let budget = means.order(
+                    household.id().row(),
+                    good,
+                    &order.restock,
+                    held,
+                    order.price,
+                );
                 order.cycle = select(means.shared(), zero(), order.cycle);
+                order.purchasing_power = minimum(order.purchasing_power, budget.power);
+                budget.units
+            }
+            MarketFlag::Consumer(ConsumerMarket::Fuel) => {
+                let coal = stock_with_transit(household, good_word(Good::Coal)).record(control);
+                let wood = stock_with_transit(household, good_word(Good::Wood)).record(control);
+                let target = order.restock.target;
+                let heat = plus(
+                    times(minimum(coal, target), 2).record(control),
+                    minimum(wood, target),
+                )
+                .record(control);
+                let budget = means.order(
+                    household.id().row(),
+                    good,
+                    &order.restock,
+                    heat,
+                    order.price,
+                );
                 order.purchasing_power = minimum(order.purchasing_power, budget.power);
                 budget.units
             }

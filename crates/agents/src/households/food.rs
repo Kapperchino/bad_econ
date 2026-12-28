@@ -1,6 +1,9 @@
 use crate::*;
 use bad_econ_domain::food::{FoodIncome, FoodPolicy};
-use bad_econ_world::{purses::Fortune, tables::ActorView};
+use bad_econ_world::{
+    purses::{FoodBudget, Fortune, Meals, Means},
+    tables::ActorView,
+};
 
 const BAKING_FLOUR_UNITS: u32 = 25;
 const BAKING_BREAD_UNITS: u32 = 64;
@@ -15,7 +18,7 @@ pub(crate) struct ConvertedFood {
 pub struct BreadDemand {
     pub gross_income: Ticks,
     pub expected_income: Ticks,
-    pub daily_savings: Ticks,
+    pub days: u32,
     pub minimum: u32,
     pub members: u32,
     pub price: u32,
@@ -61,51 +64,12 @@ impl HouseholdRation {
         )
     }
 
-    pub fn served(&self, config: &EconomyConfig, bread: Ticks, fortune: &Fortune) -> Ticks {
-        let days = Self::shopping_days(config);
-        let alone = maximum(
-            ticks(self.nutrition, 0),
-            positive(bread, times32(self.nutrition, days - 1)),
-        );
-        #[comptime]
-        match &fortune.spread {
-            ComptimeOption::Some(_) => select(
-                fortune.is_alone(),
-                alone,
-                ticks(self.nutrition + self.well_stocked(days, bread, fortune), 0),
-            ),
-            ComptimeOption::None => alone,
+    pub fn meals(&self, config: &EconomyConfig) -> Meals {
+        Meals {
+            desired: u64::cast_from(self.desired),
+            nutrition: u64::cast_from(self.nutrition),
+            days: Self::shopping_days(config),
         }
-    }
-
-    pub fn stocked_members(
-        &self,
-        config: &EconomyConfig,
-        bread: Ticks,
-        fortune: &Fortune,
-        people: u32,
-    ) -> u32 {
-        let hearty = min(self.desired - min(self.desired, self.nutrition), people);
-        let restocked = fortune.by_chance(people - hearty, 1, config.coverage + 1);
-        let usual = u64::cast_from(self.desired)
-            * u64::cast_from(2 * Self::shopping_days(config) - config.coverage);
-        u32::cast_from(quotient(
-            u64::cast_from(hearty + restocked) * min(2 * native(bread), usual),
-            max(usual, 1u64),
-        ))
-    }
-
-    fn well_stocked(&self, days: u32, bread: Ticks, fortune: &Fortune) -> u32 {
-        let wanted = self.desired - min(self.desired, self.nutrition);
-        let fullest = 8 * native(bread);
-        let emptiest = 4 * native(bread);
-        let enough = u64::cast_from(3 * (days + 1)) * u64::cast_from(self.desired);
-        let above = min(fullest - min(fullest, enough), fullest - emptiest);
-        let odds = quotient(
-            above * u64::cast_from(POLICY_SCALE),
-            max(fullest - emptiest, 1u64),
-        );
-        fortune.by_chance(wanted, u32::cast_from(odds), POLICY_SCALE)
     }
 }
 
@@ -185,29 +149,24 @@ impl HomeKitchen {
 
 #[cube]
 impl BreadDemand {
-    pub fn target(&self, config: &EconomyConfig) -> u32 {
+    pub fn target(&self, config: &EconomyConfig, means: &Means) -> u32 {
         let portion = self.members * config.household_need;
         let desired = match comptime!(config.food.income) {
-            FoodIncome::PurchasingPower => max(portion, self.affordable(config)),
+            FoodIncome::PurchasingPower => max(portion, self.affordable(config, means)),
             FoodIncome::Nominal => portion * self.portions(config),
         };
         config.food.rationed(desired, self.minimum)
     }
 
-    fn affordable(&self, config: &EconomyConfig) -> u32 {
-        let income = native(
-            plus(
-                divide(self.expected_income, POLICY_SCALE),
-                self.daily_savings,
-            )
-            .value,
-        );
-        let loaves = self.fortune.daily_units(
-            quotient(income, 5) * 4,
-            self.price,
-            config.household_need,
-            config.household_need * comptime!(FoodPolicy::MAXIMUM_PORTIONS),
-        );
+    fn affordable(&self, config: &EconomyConfig, means: &Means) -> u32 {
+        let budget = FoodBudget {
+            forecast: self.expected_income,
+            days: self.days,
+            price: self.price,
+            least: config.household_need,
+            most: config.household_need * comptime!(FoodPolicy::MAXIMUM_PORTIONS),
+        };
+        let loaves = self.fortune.daily_units(means, &budget);
         max(self.minimum, u32::cast_from(loaves))
     }
 
@@ -236,11 +195,12 @@ mod tests {
     use bad_econ_compute::testing::device;
     use bad_econ_core::{system, world::Version};
     use bad_econ_domain::{
-        Detail, Economy, Experiment, Field, GroupTarget, PURSE_WORDS, Scenario, State,
+        BAND_WORDS, CASH_WORDS, Detail, Economy, Experiment, Field, GroupTarget, PURSE_WORDS,
+        Scenario, State,
     };
     use bad_econ_world::{
         configuration::Configured,
-        purses::Means,
+        purses::Wallets,
         stock::each_good,
         tables::{Actor, ActorRow},
         world::{Opening, World},
@@ -254,6 +214,7 @@ mod tests {
         broke: u32,
         savings: u32,
         income: u64,
+        broke_income: u32,
         wanted: u64,
         bread: u64,
     }
@@ -264,6 +225,7 @@ mod tests {
             broke: 0,
             savings: 0,
             income: 0,
+            broke_income: 0,
             wanted: 0,
             bread: 0,
         };
@@ -272,14 +234,15 @@ mod tests {
             let savers = self.people - self.broke;
             let cash = savers * self.savings;
             let height = (f64::from(self.savings).sqrt() * 65_536.0) as u32;
-            state.purses[row * PURSE_WORDS..][..PURSE_WORDS]
-                .iter_mut()
-                .zip(
-                    [self.broke, savers, cash, 0, height]
-                        .into_iter()
-                        .chain(std::iter::repeat(0)),
-                )
-                .for_each(|(word, value)| *word = value);
+            let purse = &mut state.purses[row * PURSE_WORDS..][..PURSE_WORDS];
+            purse.fill(0);
+            purse[..5].copy_from_slice(&[self.broke, savers, cash, 0, height]);
+            purse[CASH_WORDS] = self.broke;
+            let saved = CASH_WORDS + BAND_WORDS;
+            purse[saved] = savers;
+            purse[saved + 2] = self.bread as u32;
+            purse[CASH_WORDS + 4] = self.broke_income * POLICY_SCALE;
+            purse[saved + 4] = (self.income as u32 - self.broke_income) * POLICY_SCALE;
             [
                 (Field::LandPlots, 0),
                 (Field::LivingMembers, u64::from(self.people)),
@@ -301,23 +264,23 @@ mod tests {
         let members = household.living_members().extract(LOW_WORD);
         let target = BreadDemand {
             gross_income: zero(),
-            daily_savings: divide(household.cash(), 90),
+            days: 90u32,
             expected_income: household.income_forecast(),
             minimum: members,
             members,
             price: household.food_price().extract(LOW_WORD),
             fortune: means.look(&household),
         }
-        .target(&config);
+        .target(&config, &means);
         group.set_food_need(ticks(target, 0));
     }
 
     #[system(over = Actor)]
-    fn serve_meals(mut group: ActorRow, config: EconomyConfig, means: Means) {
+    fn serve_meals(mut group: ActorRow, config: EconomyConfig, wallets: Wallets) {
         let household = group.view();
         let bread = household.inventory(each_good(good_word(Good::Bread)));
-        let served =
-            HouseholdRation::of(&household).served(&config, bread, &means.look(&household));
+        let meals = HouseholdRation::of(&household).meals(&config);
+        let served = wallets.eat(&household, bread, &meals);
         group.set_consumed(served);
     }
 
@@ -368,6 +331,21 @@ mod tests {
                 15,
             ),
             (savers(10, 0), 10),
+            (
+                Diners {
+                    income: 3_500,
+                    ..savers(5, 9_000)
+                },
+                15,
+            ),
+            (
+                Diners {
+                    income: 3_500,
+                    broke_income: 3_500,
+                    ..savers(5, 9_000)
+                },
+                10,
+            ),
             (alone(67_500), 2),
             (alone(67_000), 1),
         ];
@@ -383,7 +361,6 @@ mod tests {
     fn second_loaves_come_from_the_bread_of_those_who_want_them_on_gpu() -> Result<()> {
         const PEOPLE: u32 = 10_000;
         const WANTED: u64 = 12_000;
-        const ROUNDING: u64 = 20;
         let crowd = |bread| Diners {
             people: PEOPLE,
             savings: 100,
@@ -399,26 +376,19 @@ mod tests {
             ..Diners::TEN
         };
         let groups = [
-            (crowd(12 * WANTED), 12_000, 0),
-            (crowd(9 * WANTED), 11_833, ROUNDING),
-            (crowd(6 * WANTED), 10_750, ROUNDING),
-            (crowd(4 * WANTED), 10_000, 0),
-            (alone(12), 1, 0),
-            (alone(13), 2, 0),
+            (crowd(12 * WANTED), 12_000),
+            (crowd(121_000), 11_000),
+            (crowd(9 * WANTED), 10_000),
+            (crowd(6 * WANTED), 10_000),
+            (crowd(4 * WANTED), 10_000),
+            (alone(12), 1),
+            (alone(13), 2),
         ];
-        let (world, mut state) = dining(&groups.map(|(group, _, _)| group))?;
+        let (world, mut state) = dining(&groups.map(|(group, _)| group))?;
         world.play().run(serve_meals);
         state.values = world.ledger(Version::Live)?;
-        groups
-            .iter()
-            .enumerate()
-            .for_each(|(row, &(_, expected, rounding))| {
-                let served = state.get(Field::Consumed, row);
-                assert!(
-                    served.abs_diff(expected) <= rounding,
-                    "group {row}: {served} against {expected}"
-                );
-            });
+        let served = std::array::from_fn(|row| state.get(Field::Consumed, row));
+        assert_eq!(served, groups.map(|(_, expected)| expected));
         Ok(())
     }
 }

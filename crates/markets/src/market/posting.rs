@@ -365,9 +365,11 @@ impl Homes {
                 self.stow(seat, errand, haul, taken);
                 let member = self.member(seat).view();
                 let least = consumption::means_required(&member, errand.good(), price);
+                let fuel = errand.good() == good_word(Good::Coal)
+                    || errand.good() == good_word(Good::Wood);
                 let restock = Restock {
-                    target: basket.bread_target(),
-                    cycle: basket.bread_cycle(),
+                    target: select(fuel, basket.heating_target(), basket.bread_target()),
+                    cycle: select(fuel, zero(), basket.bread_cycle()),
                 };
                 self.wallets.sell_to_some(
                     &member,

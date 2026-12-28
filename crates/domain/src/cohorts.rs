@@ -406,16 +406,21 @@ impl<'s> CohortPlan<'s> {
 
     fn savings(&self, members: &[Member<Kinship>]) -> Result<Savings> {
         let config = &self.basis.config;
-        let opening = super::supply::StartingReserves::new(config).bread();
+        let mut opening = super::PerGood::default();
+        for stock in super::supply::StartingReserves::new(config).household(1) {
+            stock.add_to(&mut opening)?;
+        }
         let people = members
             .iter()
             .map(|member| {
                 let source = SourceIndex(member.order as usize);
-                let bread = config.population.as_ref().map_or(opening, |population| {
-                    population.households[source.0].inventories[super::Good::Bread]
+                let held = config.population.as_ref().map_or(&opening, |population| {
+                    &population.households[source.0].inventories
                 });
                 let mut layer = Layer::alike(member.count, self.cash(source)?);
-                layer.bread = bread * u64::from(member.count);
+                layer.bread = held[super::Good::Bread] * u64::from(member.count);
+                layer.coal = held[super::Good::Coal] * u64::from(member.count);
+                layer.wood = held[super::Good::Wood] * u64::from(member.count);
                 let [_, _, young, older, _] = ages_of(member);
                 layer.working = match self.basis.initial_employment.employer(source) {
                     Some(_) => young + older,

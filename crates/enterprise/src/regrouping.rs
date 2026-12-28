@@ -25,6 +25,7 @@ use bad_econ_world::{
         Berth, Roster, SEATS, SHARED_SEATS, mostly_organized, organized_workers, part_of,
         seated_workers, seats_wanted, share_crews, share_organized, union_members,
     },
+    hardship::{COLD, HUNGER},
     host::Control,
     kinds::{Kind, KindExpand, good_word},
     lodgings::{LODGES, lodges_wanted, report_homes, share_homes},
@@ -94,7 +95,8 @@ impl People {
         Living::of(
             &group,
             jobless(&self.roster, &group),
-            self.means.hungry(row),
+            self.means.affected(row, comptime!(HUNGER)),
+            self.means.affected(row, comptime!(COLD)),
         )
     }
 
@@ -119,14 +121,15 @@ impl People {
         let group = self.group(row);
         let all = self.living(row);
         let crew = max(group.eligible_workers().extract(LOW_WORD), 1);
-        let share = f32::cast_from(movers) / f32::cast_from(crew);
+        let people = group.living_members().extract(LOW_WORD);
+        let count = portion(people, movers, crew);
+        let share = f32::cast_from(count) / max(all.people, 1.0f32);
         let mut leaving = all.part(share);
         let mut staying = all.part(1.0f32 - share);
         if reason.is(Parting::Jobless) || reason.is(Parting::Poorest) {
-            let people = group.living_members().extract(LOW_WORD);
             let moved = self.means.departure(
                 row,
-                portion(people, movers, crew),
+                count,
                 leavers(reason),
                 selection(&self.config, &self.clock, &self.profiles, row),
             );
@@ -135,6 +138,8 @@ impl People {
             leaving.income = f32::cast_from(moved.income)
                 / comptime!(bad_econ_world::POLICY_SCALE as f32).runtime();
             leaving.hungry = f32::cast_from(moved.hungry);
+            leaving.cold = f32::cast_from(moved.cold);
+            leaving.fuel = 2.0f32 * f32::cast_from(moved.coal) + f32::cast_from(moved.wood);
             leaving.jobless = min(
                 all.jobless,
                 f32::cast_from(movers - min(movers, moved.working)),
@@ -143,6 +148,8 @@ impl People {
             staying.bread = max(all.bread - leaving.bread, 0.0f32);
             staying.income = max(all.income - leaving.income, 0.0f32);
             staying.hungry = max(all.hungry - leaving.hungry, 0.0f32);
+            staying.cold = max(all.cold - leaving.cold, 0.0f32);
+            staying.fuel = max(all.fuel - leaving.fuel, 0.0f32);
             staying.jobless = all.jobless - leaving.jobless;
         }
         let split = select(
@@ -452,10 +459,21 @@ impl Movers {
     }
 
     fn goods(&self, good: u32, amount: Ticks, faults: &mut KernelFaults) -> Ticks {
-        select(
+        let shared = self.share(amount, faults);
+        let stock = select(
             good == good_word(Good::Bread),
             narrowed(self.taken.bread),
-            self.share(amount, faults),
+            shared,
+        );
+        let stock = select(
+            good == good_word(Good::Coal),
+            narrowed(self.taken.coal),
+            stock,
+        );
+        select(
+            good == good_word(Good::Wood),
+            narrowed(self.taken.wood),
+            stock,
         )
     }
 }
@@ -629,6 +647,8 @@ pub(crate) fn move_people(
     let moved = wallets.transfer(&mut giver, &mut host, movers.people, reason, lot);
     let exceeds = moved.cash > native(giver.cash())
         || moved.bread > native(giver.inventory(each_good(good_word(Good::Bread))))
+        || moved.coal > native(giver.inventory(each_good(good_word(Good::Coal))))
+        || moved.wood > native(giver.inventory(each_good(good_word(Good::Wood))))
         || moved.income > native(giver.income_forecast())
         || moved.arrears > native(giver.rent_arrears());
     movers.taken = moved;

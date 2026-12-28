@@ -445,6 +445,12 @@ impl Layer {
         self.visit(unit, lot, shape).spent
     }
 
+    pub fn affordable(&self, each: u64, unit: u64, lot: u32, #[comptime] shape: Shape) -> u64 {
+        let parted = self.part(each, mix(lot), shape);
+        parted.poorer.spendable(unit, mix(lot + 1), shape)
+            + each * u64::cast_from(parted.richer.members)
+    }
+
     pub fn join(&self, other: &Layer) -> Layer {
         let members = self.members + other.members;
         let roots = u64::cast_from(self.height) * u64::cast_from(self.members)
@@ -694,14 +700,9 @@ impl Spread {
     pub fn affordable(&self, each: u64, unit: u64, lot: u32) -> u64 {
         let mut spent = 0u64;
         for slot in 0..self.layers {
-            let parted =
-                self.layer(slot)
-                    .part(each, mix(lot + slot), comptime!(self.portrait.shape));
             spent +=
-                parted
-                    .poorer
-                    .spendable(unit, mix(lot + slot + 1), comptime!(self.portrait.shape))
-                    + each * u64::cast_from(parted.richer.members);
+                self.layer(slot)
+                    .affordable(each, unit, lot + slot, comptime!(self.portrait.shape));
         }
         spent
     }

@@ -12,7 +12,7 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     configuration::EconomyConfig,
-    hardship::{COLD, HUNGER, Ordeal, Strain},
+    hardship::{COLD, HUNGER, Ordeal},
     policy::POLICY_SCALE,
     purses::{Fortune, Wallets},
     tables::{Actor, ActorRow, ActorView, Actors, Ages, Deaths, FemaleAges, Profiles},
@@ -237,8 +237,7 @@ impl Affliction {
                 Affliction::shared(cold_exposure(before, deficit, recovery), living)
             }
             ComptimeOption::Some(_) => {
-                let strain = Strain::shortage(living, heat, supplied, recovery);
-                let ordeal = wallets.cold(household.id().row(), &strain, living);
+                let ordeal = wallets.cold(household.id().row(), heat, supplied, recovery);
                 Affliction::carried(&ordeal, living)
             }
         }

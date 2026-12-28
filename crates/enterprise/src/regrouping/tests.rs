@@ -30,6 +30,8 @@ fn prepare(state: &mut State, row: usize, hungry: Hungry, reason: Parting, emplo
             Field::Seniors,
             Field::Cash,
             Field::Bread,
+            Field::Wood,
+            Field::Coal,
             Field::IncomeForecast,
             Field::RentArrears,
             Field::CohortFamineExposure,
@@ -50,6 +52,8 @@ fn prepare(state: &mut State, row: usize, hungry: Hungry, reason: Parting, emplo
     }
     state.set(Field::Cash, row, 500);
     state.set(Field::Bread, row, 5_000_000_000);
+    state.set(Field::Coal, row, 75);
+    state.set(Field::Wood, row, 15);
     state.set(Field::RentArrears, row, 35);
     state.set(Field::IncomeForecast, row, 6_000_000_000);
     state.set(Field::CohortFamineExposure, row, 800);
@@ -73,6 +77,8 @@ fn prepare(state: &mut State, row: usize, hungry: Hungry, reason: Parting, emplo
         6_000_000_000u64 as u32,
         1,
     ]);
+    wallet[working + BAND_WORDS - 6] = 75;
+    wallet[hungry + BAND_WORDS - 4] = 15;
     wallet[hungry + 6] = 35;
     wallet[hungry + 8..hungry + 13].copy_from_slice(&[5, 8_000, 0, 50_000, 0]);
     state.crews[row * CREW_WORDS..][..2].copy_from_slice(&[employer, 5]);
@@ -114,6 +120,8 @@ fn same_totals_different_households_part_with_their_own_food_pay_and_hardship_on
             (Field::LivingMembers, 5),
             (Field::Cash, if broke { 0 } else { 500 }),
             (Field::Bread, employed * 5_000_000_000),
+            (Field::Coal, employed * 75),
+            (Field::Wood, (1 - employed) * 15),
             (Field::IncomeForecast, employed * 6_000_000_000),
             (Field::RentArrears, (1 - employed) * 35),
             (Field::CohortFamineExposure, (1 - employed) * 1_600),
@@ -157,6 +165,8 @@ fn merging_full_wallets_keeps_each_cohorts_assets_together_on_gpu() -> Result<()
             (Field::PartingWorkers, 0),
             (Field::Cash, total),
             (Field::Bread, 2 * total),
+            (Field::Coal, 0),
+            (Field::Wood, 0),
             (Field::IncomeForecast, 3 * total),
             (Field::RentArrears, 4 * total),
         ] {
@@ -365,6 +375,8 @@ fn full_wallets_preserve_different_food_stocks_at_the_same_savings_on_gpu() -> R
             (Field::PartingWorkers, 0),
             (Field::Cash, total),
             (Field::Bread, row as u64 * 10),
+            (Field::Coal, 0),
+            (Field::Wood, 0),
             (Field::IncomeForecast, 0),
             (Field::RentArrears, 0),
         ] {

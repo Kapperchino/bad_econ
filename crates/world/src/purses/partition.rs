@@ -19,10 +19,13 @@ use cubecl::prelude::*;
 pub struct Departure {
     pub cash: u64,
     pub bread: u64,
+    pub coal: u64,
+    pub wood: u64,
     pub income: u64,
     pub arrears: u64,
     pub working: u32,
     pub hungry: u32,
+    pub cold: u32,
 }
 
 #[cube]
@@ -31,20 +34,26 @@ impl Departure {
         Departure {
             cash: 0u64,
             bread: 0u64,
+            coal: 0u64,
+            wood: 0u64,
             income: 0u64,
             arrears: 0u64,
             working: 0u32,
             hungry: 0u32,
+            cold: 0u32,
         }
     }
 
     fn add(&mut self, money: &Layer, band: &Cohort) {
         self.cash += money.amount;
         self.bread += band.bread;
+        self.coal += band.coal;
+        self.wood += band.wood;
         self.income += band.income;
         self.arrears += band.arrears;
         self.working += band.working;
         self.hungry += band.hunger.people;
+        self.cold += band.cold.people;
     }
 }
 

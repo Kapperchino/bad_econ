@@ -13,7 +13,7 @@ use bad_econ_core::table::Reading;
 use bad_econ_domain::food::FoodIncome;
 use bad_econ_world::{
     business::household_seller,
-    purses::{Fortune, Savers},
+    purses::Means,
     stock::stock_with_transit,
     tables::{ActorView, Actors},
 };
@@ -130,10 +130,11 @@ impl Allowance {
         actors: &Actors,
         parameters: &EconomyParameters,
         household: &ActorView,
-        fortune: &Fortune,
+        means: &Means,
         control: &mut [u32],
     ) -> Allowance {
         let consumers = households::consumers(config, household);
+        let fortune = means.look(household);
         let landlord = rent::landlord_of(actors, household);
         let mut cash = household.cash();
         if !parameters.early_round() {
@@ -143,7 +144,7 @@ impl Allowance {
         let mut spare = zero();
         let mut goal = zero();
         let mut savers = consumers;
-        if reserve.food_available && lt(reserve.cash, cash) {
+        if !lt(reserve.stock, reserve.target) && lt(reserve.cash, cash) {
             spare = minimum(
                 positive(cash, reserve.required),
                 positive(
@@ -160,21 +161,7 @@ impl Allowance {
                     plus(maximum(reserve.required, reserve.cash), due).record(control),
                     savings_goal(config, actors, household, control),
                 );
-                let provided = select(
-                    fortune.is_alone(),
-                    u32::cast_from(reserve.food_available),
-                    food::HouseholdRation::of(household).stocked_members(
-                        config,
-                        stock_with_transit(household, good_word(Good::Bread)).record(control),
-                        fortune,
-                        consumers,
-                    ),
-                );
-                let able = Savers {
-                    members: fortune.saving(plus(goal, ticks(1, 0)).value),
-                    spare: fortune.spare(goal),
-                }
-                .only(provided);
+                let able = means.stocked_savers(&fortune, reserve.stock, reserve.target, goal);
                 savers = able.members;
                 spare = able.spare;
             }
@@ -274,16 +261,11 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                     ),
                 );
             }
-            order.wanted = HeatingDemand::of(config, household)
-                .purchase_target(config, parameters, household, good, control);
-            let held = stock_with_transit(household, good).record(control);
-            order.search = living_household(profiles, household)
-                && lt(held, order.wanted)
-                && !equal(order.purchasing_power, zero());
-            if order.search {
-                order.search = tip.good == good;
-                order.price = tip.price;
-            }
+            let heating = HeatingDemand::of(config, household);
+            let need = heating.purchase_need(config, parameters);
+            order.restock.target = times32(need, food::HouseholdRation::shopping_days(config));
+            order.search = living_household(profiles, household) && tip.good == good;
+            order.price = tip.price;
         } else {
             let luxury = comptime!(matches!(
                 market,
@@ -417,7 +399,8 @@ fn living_household(profiles: &Profiles<Reading>, actor: &ActorView) -> bool {
 
 #[derive(CubeType)]
 pub(crate) struct ConsumerFoodReserve {
-    food_available: bool,
+    stock: Ticks,
+    target: Ticks,
     cash: Ticks,
     required: Ticks,
 }
@@ -451,7 +434,8 @@ impl ConsumerFoodReserve {
             required = maximum(cash, seasonal);
         }
         ConsumerFoodReserve {
-            food_available: !lt(food, reserve),
+            stock: food,
+            target: reserve,
             cash,
             required,
         }

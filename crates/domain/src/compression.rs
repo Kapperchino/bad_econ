@@ -223,6 +223,9 @@ impl Seat {
             (people > 0).then(|| {
                 let mut layer = Layer::holding(people, value(Field::Cash));
                 layer.bread = value(Field::Bread);
+                layer.coal = value(Field::Coal);
+                layer.wood = value(Field::Wood);
+                layer.warmed = value(Field::HeatingServed) as u32;
                 layer.eaten = value(Field::FoodNeed).saturating_sub(value(Field::Shortage)) as u32;
                 layer.income = value(Field::IncomeForecast);
                 layer.arrears = value(Field::RentArrears);

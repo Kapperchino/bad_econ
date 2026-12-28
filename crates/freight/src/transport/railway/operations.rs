@@ -267,13 +267,13 @@ fn affordable_levels(firm: &ActorView, tracks: &Tracks) -> u32 {
     let mut affordable = ticks(u32::MAX, 0);
     for index in 0..tracks.materials.count() {
         let material = material(tracks, index);
-        affordable = minimum(
-            affordable,
-            divide(
-                firm.inventory(each_good(material.good())),
-                material.construction(),
-            ),
-        );
+        let cost = material.construction();
+        if cost > 0 {
+            affordable = minimum(
+                affordable,
+                divide(firm.inventory(each_good(material.good())), cost),
+            );
+        }
     }
     affordable.extract(LOW_WORD)
 }
@@ -338,7 +338,6 @@ struct TrackService {
     upkeep: u32,
     works: Split,
     fuel: u32,
-    upgrades: u32,
     capacity: u64,
     operating: u64,
 }
@@ -363,7 +362,6 @@ impl TrackService {
         self.upkeep -= upkept;
         let missing = missing_levels(terms, level, demand, self.builders);
         let upgraded = self.works.next(ticks(missing, 0)).extract(LOW_WORD);
-        self.upgrades += upgraded;
         let level = level + upgraded;
         let served = select(level > 0, 1 + upkept + upgraded, 0) * terms.units_per_level;
         let available = min(select(self.maintained, served, 0), self.fuel);
@@ -405,10 +403,6 @@ pub(super) fn operate_railways(
     let built = firm.rail_built().extract(LOW_WORD);
     let tally = TrackTally::survey(&actors, &tracks, carrier, built);
     let work = TrackWork::carry_out(&config, &mut firm, firms, &tracks, carrier, &tally, cycle);
-    let fuel = fuel_reach(
-        &tracks.terms,
-        firm.inventory(each_good(good_word(Good::Coal))),
-    );
     let budget = affordable_levels(&firm.view(), &tracks);
     firm.set_rail_built(ticks(work.built, 0));
     firm.set_rail_operating(ticks(select(work.maintained, work.built, 0), 0));
@@ -420,19 +414,23 @@ pub(super) fn operate_railways(
         0,
     );
     let missing = levels_missing(&actors, &tracks, carrier, work.built, builders);
+    let upgrades = min(budget, missing);
+    construct(&mut firm, &tracks, upgrades);
+    let fuel = fuel_reach(
+        &tracks.terms,
+        firm.inventory(each_good(good_word(Good::Coal))),
+    );
     let mut service = TrackService {
         built: work.built,
         maintained: work.maintained,
         builders,
         upkeep: work.upkept,
-        works: Split::new(ticks(min(budget, missing), 0), ticks(missing, 0)),
+        works: Split::new(ticks(upgrades, 0), ticks(missing, 0)),
         fuel,
-        upgrades: 0u32,
         capacity: 0u64,
         operating: 0u64,
     };
     service.run(&actors, &tracks, carrier);
-    construct(&mut firm, &tracks, service.upgrades);
     let production = narrowed(service.operating);
     firm.set_rail_capacity(narrowed(service.capacity));
     firm.set_inventory(railway(), production);

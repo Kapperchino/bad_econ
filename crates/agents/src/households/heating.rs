@@ -2,6 +2,7 @@ use crate::households::food;
 use crate::*;
 use bad_econ_domain::food::FoodIncome;
 use bad_econ_world::{
+    purses::{Heating, Wallets},
     stock::{consume_final, each_good, stock_with_transit},
     tables::{ActorRow, ActorView},
 };
@@ -10,7 +11,6 @@ use bad_econ_world::{
 pub struct HeatingDemand {
     comfort: u32,
     freezing: u32,
-    people: u32,
 }
 
 #[cube]
@@ -24,15 +24,6 @@ impl HeatingDemand {
         HeatingDemand {
             comfort: household.heating_need().extract(LOW_WORD),
             freezing: freezing_need(config, household.living_members().extract(LOW_WORD)),
-            people: 1u32,
-        }
-    }
-
-    pub fn shared_by(&self, people: u32) -> Self {
-        HeatingDemand {
-            comfort: self.comfort,
-            freezing: self.freezing,
-            people,
         }
     }
 
@@ -46,21 +37,13 @@ impl HeatingDemand {
         self.stock_target(config, household, good, self.comfort, control)
     }
 
-    pub fn purchase_target(
-        &self,
-        config: &EconomyConfig,
-        parameters: &EconomyParameters,
-        household: &ActorView,
-        good: u32,
-        control: &mut [u32],
-    ) -> Ticks {
-        let need = select(
+    pub fn purchase_need(&self, config: &EconomyConfig, parameters: &EconomyParameters) -> u32 {
+        select(
             comptime!(config.food.income == FoodIncome::PurchasingPower)
                 && parameters.early_round(),
             self.freezing,
             self.comfort,
-        );
-        self.stock_target(config, household, good, need, control)
+        )
     }
 
     fn stock_target(
@@ -84,38 +67,23 @@ impl HeatingDemand {
         divide_up(remaining, units, control)
     }
 
-    pub fn serve(&self, config: &EconomyConfig, household: &mut ActorRow, control: &mut [u32]) {
-        let coal_stock = household.inventory(each_good(good_word(Good::Coal)));
-        let wood_stock = household.inventory(each_good(good_word(Good::Wood)));
-        let mut need = self.comfort;
-        if comptime!(config.food.income == FoodIncome::PurchasingPower) {
-            let freezing = self.freezing;
-            let reserve = times32(freezing, food::HouseholdRation::shopping_days(config) - 1);
-            let limit = plus(reserve, ticks(need, 0)).record(control);
-            let coal = minimum(coal_stock, limit);
-            let wood = minimum(wood_stock, limit);
-            let available = plus(times(coal, 2).record(control), wood).record(control);
-            need = minimum(
-                ticks(need, 0),
-                maximum(ticks(freezing, 0), positive(available, reserve)),
-            )
-            .extract(LOW_WORD);
-        }
-        let mut served = 0u32;
-        if need > 0 {
-            let coal = minimum(coal_stock, ticks(need / self.people / 2 * self.people, 0));
-            let remaining = need - coal.extract(LOW_WORD) * 2;
-            let wood = minimum(wood_stock, ticks(remaining, 0));
-            let unmet = remaining - wood.extract(LOW_WORD);
-            let additional = minimum(minus(coal_stock, coal), ticks(unmet.div_ceil(2), 0));
-            let burned_coal = plus(coal, additional).record(control);
-            consume_final(household, good_word(Good::Coal), coal_stock, burned_coal);
-            consume_final(household, good_word(Good::Wood), wood_stock, wood);
-            served = min(
-                need,
-                burned_coal.extract(LOW_WORD) * 2 + wood.extract(LOW_WORD),
-            );
-        }
-        household.set_heating_served(ticks(served, 0));
+    pub fn serve(&self, config: &EconomyConfig, household: &mut ActorRow, wallets: &Wallets) {
+        let coal = good_word(Good::Coal);
+        let wood = good_word(Good::Wood);
+        let coal_stock = household.inventory(each_good(coal));
+        let wood_stock = household.inventory(each_good(wood));
+        let heating = Heating {
+            comfort: u64::cast_from(self.comfort),
+            minimum: u64::cast_from(select(
+                comptime!(config.food.income == FoodIncome::PurchasingPower),
+                self.freezing,
+                self.comfort,
+            )),
+            days: food::HouseholdRation::shopping_days(config) - 1,
+        };
+        let used = wallets.heat(household.id().row(), coal_stock, wood_stock, &heating);
+        consume_final(household, coal, coal_stock, narrowed(used.coal));
+        consume_final(household, wood, wood_stock, narrowed(used.wood));
+        household.set_heating_served(narrowed(used.served));
     }
 }

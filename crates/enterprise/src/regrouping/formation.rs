@@ -37,11 +37,19 @@ fn divide_wallet(
     let mut household = actors.claim(Unique::<Actor>::assume(Ref::new(formation.household())));
     let residents = parent.living_members();
     let bread = each_good(good_word(Good::Bread));
+    let coal = each_good(good_word(Good::Coal));
+    let wood = each_good(good_word(Good::Wood));
     let total_cash = plus(parent.cash(), household.cash()).record(&mut control.words);
     let total_bread =
         plus(parent.inventory(bread), household.inventory(bread)).record(&mut control.words);
+    let total_coal =
+        plus(parent.inventory(coal), household.inventory(coal)).record(&mut control.words);
+    let total_wood =
+        plus(parent.inventory(wood), household.inventory(wood)).record(&mut control.words);
     parent.set_living_members(plus(residents, ticks(1, 0)).record(&mut control.words));
     parent.set_inventory(bread, total_bread);
+    parent.set_inventory(coal, total_coal);
+    parent.set_inventory(wood, total_wood);
     parent.set_cash(total_cash);
     wallets.observe(&parent.view(), jobs(&roster, &parent.view()));
     let reason = Code::<Leavers>::select(
@@ -69,10 +77,14 @@ fn divide_wallet(
     parent.set_living_members(residents);
     parent.set_cash(minus(total_cash, narrowed(moved.cash)));
     parent.set_inventory(bread, minus(total_bread, narrowed(moved.bread)));
+    parent.set_inventory(coal, minus(total_coal, narrowed(moved.coal)));
+    parent.set_inventory(wood, minus(total_wood, narrowed(moved.wood)));
     parent.set_income_forecast(minus(parent.income_forecast(), narrowed(moved.income)));
     parent.set_rent_arrears(minus(parent.rent_arrears(), narrowed(moved.arrears)));
     household.set_cash(narrowed(moved.cash));
     household.set_inventory(bread, narrowed(moved.bread));
+    household.set_inventory(coal, narrowed(moved.coal));
+    household.set_inventory(wood, narrowed(moved.wood));
     household.set_income_forecast(narrowed(moved.income));
     household.set_rent_arrears(narrowed(moved.arrears));
 }

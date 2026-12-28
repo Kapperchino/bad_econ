@@ -26,7 +26,8 @@ pub(crate) mod tests {
     use anyhow::{Context, Result};
     use bad_econ_compute::testing::device;
     use bad_econ_domain::{
-        Checkpoint, Experiment, Identity, Row, Scenario, ScenarioConfig, State, company::Company,
+        Checkpoint, Experiment, Identity, PerMille, Row, Scenario, ScenarioConfig, State,
+        company::Company, railway::RailCapacityField,
     };
 
     pub(crate) fn railway_config() -> Result<ScenarioConfig> {
@@ -102,6 +103,51 @@ pub(crate) mod tests {
             }
         }
         config.companies.push(company);
+        Ok(())
+    }
+
+    #[test]
+    fn rail_upgrades_spend_coal_before_scheduling_service_on_gpu() -> Result<()> {
+        let mut config = railway_config()?;
+        config.expansion.small_business_per_mille = PerMille::WHOLE;
+        config.expansion.industrial_per_mille = PerMille::WHOLE;
+        let coal = u64::from(config.railway.construction.coal);
+        let capacity = u64::from(config.railway.units_per_level);
+        let fleet = &mut config
+            .population
+            .as_mut()
+            .context("railway population")?
+            .firms;
+        for (index, firm) in fleet
+            .iter_mut()
+            .filter(|firm| firm.good == Good::Railway)
+            .enumerate()
+        {
+            firm.inventories[Good::Coal] = coal + index as u64;
+            firm.inventories[Good::Steel] = 100;
+            firm.inventories[Good::Locomotives] = 10;
+        }
+        let scenario = Scenario::new(config)?;
+        let mut state = scenario.initial()?;
+        open_every_line(&scenario, &mut state);
+        let firms = operators(&scenario, &state);
+        for &row in &firms {
+            state.set(Field::Plan, row, 1);
+            state.set(Field::Slots, row, 0);
+        }
+        let geography = scenario.rail_geography();
+        for region in 0..geography.regions.len() {
+            let at = geography.coordinate(&scenario, &state, RailCapacityField::Demand, region);
+            state.values.set(at, 4 * capacity);
+        }
+        let mut simulation = opened(&scenario, &state, 64)?;
+        run(&simulation.world, RailStage::Infrastructure);
+        let after = simulation.download()?;
+        for (index, &row) in firms.iter().enumerate() {
+            assert_eq!(after.get(Field::Coal, row), index as u64);
+            assert_eq!(after.get(Field::RailCapacity, row), 2 * capacity);
+            assert_eq!(after.get(Field::Railway, row), [0, 111][index]);
+        }
         Ok(())
     }
 

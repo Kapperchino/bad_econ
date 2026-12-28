@@ -348,6 +348,9 @@ pub struct Purse {
     sufferers: Indexed<Trial, u32>,
     suffered: Indexed<Trial, Ticks>,
     squared: Indexed<Trial, Ticks>,
+    coal: Indexed<Band, Ticks>,
+    wood: Indexed<Band, Ticks>,
+    warmed: Indexed<Band, u32>,
     eaten: Indexed<Band, u32>,
 }
 

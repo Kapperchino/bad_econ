@@ -1,10 +1,12 @@
 mod cohorts;
+mod heating;
+pub use heating::{Fire, Heating};
 mod partition;
-pub use cohorts::Restock;
+pub use cohorts::{Meals, Restock};
 pub use partition::Departure;
 
 use crate::{
-    hardship::{Ordeal, Strain},
+    hardship::{COLD, HUNGER, Ordeal},
     kinds::{Kind, KindExpand},
     tables::{
         Actor, ActorRow, ActorView, CrewView, Profiles, Purse, PurseMirror, PurseRow, PurseView,
@@ -26,7 +28,7 @@ use bad_econ_compute::{
 };
 use bad_econ_core::{
     bundle,
-    groups::{Layer, Portrait, Shape, Spread, picked, turnout},
+    groups::{Layer, Portrait, Shape, Split, Spread, picked, turnout},
     play::Play,
     system,
     system::{Draw, Purpose},
@@ -251,20 +253,25 @@ impl Wallets {
         claim
     }
 
-    pub fn eat(&self, household: &ActorView, stock: Ticks, wanted: Ticks) -> Ticks {
+    pub fn eat(&self, household: &ActorView, stock: Ticks, meals: &Meals) -> Ticks {
         #[comptime]
         match &self.purses {
             ComptimeOption::Some(purses) => {
                 let mut purse = Self::claim(purses, household.id().row());
-                let living = household.living_members().extract(LOW_WORD);
-                narrowed(cohorts::eat(
-                    &mut purse,
-                    living,
-                    native(stock),
-                    native(wanted),
-                ))
+                narrowed(meals.eat(&mut purse, native(stock)))
             }
-            ComptimeOption::None => minimum(stock, wanted),
+            ComptimeOption::None => narrowed(meals.served(native(stock))),
+        }
+    }
+
+    pub fn heat(&self, household: u32, coal: Ticks, wood: Ticks, heating: &Heating) -> Fire {
+        #[comptime]
+        match &self.purses {
+            ComptimeOption::Some(purses) => {
+                let mut purse = Self::claim(purses, household);
+                heating.serve(&mut purse, native(coal), native(wood))
+            }
+            ComptimeOption::None => heating.burn(native(coal), native(wood), 1),
         }
     }
 
@@ -273,18 +280,18 @@ impl Wallets {
         match &self.purses {
             ComptimeOption::Some(purses) => {
                 let mut purse = Self::claim(purses, household);
-                cohorts::hunger(&mut purse, need, eaten, recovery)
+                cohorts::exposure(&mut purse, need, eaten, recovery, comptime!(HUNGER))
             }
             ComptimeOption::None => Ordeal::none(),
         }
     }
 
-    pub fn cold(&self, household: u32, strain: &Strain, living: u32) -> Ordeal {
+    pub fn cold(&self, household: u32, need: u32, supplied: u32, recovery: u32) -> Ordeal {
         #[comptime]
         match &self.purses {
             ComptimeOption::Some(purses) => {
                 let mut purse = Self::claim(purses, household);
-                cohorts::cold(&mut purse, strain, living)
+                cohorts::exposure(&mut purse, need, supplied, recovery, comptime!(COLD))
             }
             ComptimeOption::None => Ordeal::none(),
         }
@@ -355,13 +362,15 @@ impl Wallets {
                 let row = household.id().row();
                 let people = household.living_members().extract(LOW_WORD);
                 let apart = units < people || least > price;
-                let bread = good == crate::kinds::good_word(bad_econ_domain::Good::Bread);
-                if row < purses.count() && people > 0 && (apart || bread) {
+                let basic = good == crate::kinds::good_word(bad_econ_domain::Good::Bread)
+                    || good == crate::kinds::good_word(bad_econ_domain::Good::Coal)
+                    || good == crate::kinds::good_word(bad_econ_domain::Good::Wood);
+                if row < purses.count() && people > 0 && (apart || basic) {
                     let mut purse = Self::claim(purses, row);
                     let mut spread = stored(&purse.view());
                     let lot = mix(self.draw.word(3) ^ mix(row) ^ u32::cast_from(price));
-                    if bread {
-                        restock.deliver(&mut purse, &spread, units, price);
+                    if basic {
+                        restock.deliver(&mut purse, &spread, good, units, price);
                     } else {
                         spread.sell(units, price, least, lot);
                         cohorts::realign(&mut purse, &spread);
@@ -412,8 +421,9 @@ impl Means {
     }
 
     pub fn bread_needed(&self, row: u32, target: Ticks, held: Ticks) -> Ticks {
-        self.bread_order(
+        self.order(
             row,
+            crate::kinds::good_word(bad_econ_domain::Good::Bread),
             &Restock {
                 target,
                 cycle: zero(),
@@ -424,17 +434,54 @@ impl Means {
         .units
     }
 
-    pub fn bread_order(&self, row: u32, order: &Restock, held: Ticks, price: u32) -> Budget {
+    pub fn order(&self, row: u32, good: u32, order: &Restock, held: Ticks, price: u32) -> Budget {
         #[comptime]
         match &self.purses {
             ComptimeOption::None => Budget {
-                units: positive(order.target, held),
+                units: narrowed(Restock::units(
+                    good,
+                    native(positive(order.target, held)),
+                    1,
+                )),
                 power: narrowed(u64::MAX),
             },
             ComptimeOption::Some(purses) => {
                 let purse = purses.at(Ref::<Purse>::new(row));
-                order.order(&purse, native(held), price)
+                order.order(
+                    &purse,
+                    good,
+                    native(held),
+                    price,
+                    self.draw.word(2) ^ mix(row),
+                )
             }
+        }
+    }
+
+    pub fn stocked_savers(
+        &self,
+        fortune: &Fortune,
+        stock: Ticks,
+        target: Ticks,
+        goal: Ticks,
+    ) -> Savers {
+        #[comptime]
+        match &self.purses {
+            ComptimeOption::Some(purses) => {
+                let purse = purses.at(Ref::<Purse>::new(fortune.household));
+                cohorts::stocked_savers(
+                    &purse,
+                    stock,
+                    target,
+                    fortune.each(native(goal)),
+                    fortune.lot,
+                )
+            }
+            ComptimeOption::None => fortune.savers(goal, 1).only(select(
+                native(stock) >= native(target),
+                fortune.people,
+                0,
+            )),
         }
     }
 
@@ -509,7 +556,7 @@ impl Means {
         }
     }
 
-    pub fn hungry(&self, row: u32) -> u32 {
+    pub fn affected(&self, row: u32, #[comptime] kind: u32) -> u32 {
         #[comptime]
         match &self.purses {
             ComptimeOption::Some(purses) => {
@@ -517,7 +564,7 @@ impl Means {
                 let mut total = 0u32;
                 for rank in 0..comptime!(cohorts::BANDS) {
                     total += purse.sufferers(At::<crate::tables::Trial>::new(
-                        rank * comptime!(TRIALS as u32),
+                        rank * comptime!(TRIALS as u32) + comptime!(kind),
                     ));
                 }
                 total
@@ -586,6 +633,15 @@ pub struct Budget {
     pub power: Ticks,
 }
 
+#[derive(CubeType)]
+pub struct FoodBudget {
+    pub forecast: Ticks,
+    pub days: u32,
+    pub price: u32,
+    pub least: u32,
+    pub most: u32,
+}
+
 #[cube]
 impl Fortune {
     fn each(&self, amount: u64) -> u64 {
@@ -627,40 +683,56 @@ impl Fortune {
         }
     }
 
-    pub fn daily_units(&self, budget: u64, price: u32, least: u32, most: u32) -> u64 {
-        let price = u64::cast_from(max(price, 1));
+    pub fn daily_units(&self, means: &Means, food: &FoodBudget) -> u64 {
+        let price = u64::cast_from(max(food.price, 1));
+        let days = u64::cast_from(max(food.days, 1));
+        let per_person = u64::cast_from(crate::policy::POLICY_SCALE);
+        let income = quotient(native(food.forecast), per_person) + quotient(self.cash, days);
+        let budget = quotient(income, 5) * 4;
+        let shared = min(
+            quotient(budget, price),
+            u64::cast_from(self.people) * u64::cast_from(food.most),
+        );
+        let mut units = shared;
         #[comptime]
-        match &self.spread {
-            ComptimeOption::Some(spread) => {
-                let mut units = u64::cast_from(self.people) * u64::cast_from(least);
-                for unit in least + 1..most + 1 {
-                    let cost = price * u64::cast_from(unit);
-                    let wealth = quotient_up(cost * spread.amount(), max(budget, 1u64));
-                    units += u64::cast_from(spread.reaching(max(wealth, 1u64), self.lot));
+        if let ComptimeOption::Some(spread) = &self.spread {
+            if self.people > 1 {
+                units = u64::cast_from(self.people) * u64::cast_from(food.least);
+                let mut wages = 0u64;
+                for rank in 0..comptime!(cohorts::BANDS) {
+                    wages += native(means.forecast(self.household, rank));
                 }
-                units
+                let weights = select(wages > 0, wages, u64::cast_from(self.people));
+                let mut forecast = Split::new(food.forecast, narrowed(weights));
+                for rank in 0..comptime!(cohorts::BANDS) {
+                    let cash = spread.band(rank);
+                    if cash.members > 0 {
+                        let share = select(
+                            wages > 0,
+                            means.forecast(self.household, rank),
+                            narrowed(u64::cast_from(cash.members)),
+                        );
+                        let earned = native(forecast.next(share));
+                        let wage = quotient(earned, per_person * u64::cast_from(cash.members));
+                        for unit in food.least + 1..food.most + 1 {
+                            let bill = quotient_up(price * u64::cast_from(unit), 4) * 5;
+                            let required = (bill - min(wage, bill)) * days;
+                            let buyers = cash.reaching(
+                                required,
+                                mix(self.lot + rank),
+                                comptime!(HOUSEHOLD_CASH.shape),
+                            );
+                            units += u64::cast_from(buyers);
+                        }
+                    }
+                }
             }
-            ComptimeOption::None => min(
-                quotient(budget, price),
-                u64::cast_from(self.people) * u64::cast_from(most),
-            ),
         }
-    }
-
-    pub fn sharing(&self) -> u32 {
-        #[comptime]
-        match &self.spread {
-            ComptimeOption::Some(_) => max(self.people, 1),
-            ComptimeOption::None => 1u32.runtime(),
-        }
+        units
     }
 
     pub fn is_alone(&self) -> bool {
         self.people == 1
-    }
-
-    pub fn by_chance(&self, people: u32, odds: u32, of: u32) -> u32 {
-        turnout(mix(self.lot + of), people, odds, of)
     }
 
     pub fn taking_turns(&self, members: u32, turn: u32, every: u32) -> u32 {
@@ -739,16 +811,6 @@ impl Fortune {
         }
     }
 
-    pub fn spare(&self, reserve: Ticks) -> Ticks {
-        #[comptime]
-        match &self.spread {
-            ComptimeOption::Some(spread) => {
-                narrowed(spread.above(self.each(native(reserve)), self.lot))
-            }
-            ComptimeOption::None => positive(narrowed(self.cash), reserve),
-        }
-    }
-
     fn whole(&self, price: Ticks) -> u64 {
         select(
             self.people == 1,
@@ -805,6 +867,9 @@ pub(crate) fn opening(
                         let wide = |at: usize| u64::from(held[at]) | u64::from(held[at + 1]) << 32;
                         table.set_people(row, band, held[0]);
                         table.set_working(row, band, held[1]);
+                        table.set_coal(row, band, wide(BAND_WORDS - 6));
+                        table.set_wood(row, band, wide(BAND_WORDS - 4));
+                        table.set_warmed(row, band, held[BAND_WORDS - 2]);
                         table.set_eaten(row, band, held[BAND_WORDS - 1]);
                         table.set_bread(row, band, wide(2));
                         table.set_income(row, band, wide(4));
@@ -856,6 +921,9 @@ pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
                 purse::sufferers::ID,
                 purse::suffered::ID,
                 purse::squared::ID,
+                purse::coal::ID,
+                purse::wood::ID,
+                purse::warmed::ID,
                 purse::eaten::ID,
             ];
             let mut read = core.read_columns(version, &columns)?;
@@ -891,7 +959,9 @@ pub fn history(core: &CoreWorld, version: Version) -> Result<Vec<u32>> {
                             .into_iter()
                             .chain(amounts.into_iter().flat_map(halves))
                             .chain(trials)
-                            .chain([table.eaten(row, band)])
+                            .chain(halves(table.coal(row, band)))
+                            .chain(halves(table.wood(row, band)))
+                            .chain([table.warmed(row, band), table.eaten(row, band)])
                     });
                     std::iter::once(table.broke(row))
                         .chain(layers)
@@ -979,21 +1049,49 @@ mod tests {
     #[system(over = Actor)]
     fn request_necessities(mut row: ActorRow, means: Means) {
         let id = row.id().row();
+        let order = Restock {
+            target: ticks(10, 0),
+            cycle: zero(),
+        };
         if id < 3 {
-            let order = Restock {
-                target: ticks(10, 0),
-                cycle: zero(),
-            };
-            let requested = means.bread_order(id, &order, ticks(10, 0), 10);
+            let requested = means.order(
+                id,
+                crate::kinds::good_word(bad_econ_domain::Good::Bread),
+                &order,
+                ticks(10, 0),
+                10,
+            );
             row.set_due(requested.power);
+            let savers = means.stocked_savers(
+                &means.look(&row.view()),
+                ticks(10, 0),
+                ticks(10, 0),
+                ticks(200, 0),
+            );
+            row.set_demand(savers.spare);
             let able = means.renters(&row.view(), 100, 0);
             row.set_shortage(requested.units);
             row.set_housing_available(ticks(able, 0));
+        }
+        if id >= 5 && id < 8 {
+            let fuel = select(
+                id == 6,
+                crate::kinds::good_word(bad_econ_domain::Good::Wood),
+                crate::kinds::good_word(bad_econ_domain::Good::Coal),
+            );
+            let requested = means.order(id, fuel, &order, ticks(10, 0), 10);
+            row.set_due(requested.power);
+            row.set_demand(requested.units);
         }
     }
 
     #[system(over = Actor)]
     fn serve_bread(mut row: ActorRow, wallets: Wallets) {
+        let meals = Meals {
+            desired: 10u64,
+            nutrition: 10u64,
+            days: 12u32,
+        };
         if row.id().row() == 2 || row.id().row() == 4 {
             let order = Restock {
                 target: ticks(10, 0),
@@ -1009,13 +1107,48 @@ mod tests {
             );
         }
         if row.id().row() == 3 {
-            let eaten = wallets.eat(&row.view(), ticks(5, 0), ticks(10, 0));
+            let eaten = wallets.eat(&row.view(), ticks(5, 0), &meals);
             let hunger = wallets.hunger(3, 10, eaten.extract(LOW_WORD), 100);
             row.set_shortage(ticks(hunger.people, 0));
         }
         if row.id().row() < 2 {
-            let eaten = wallets.eat(&row.view(), ticks(10, 0), ticks(10, 0));
+            let eaten = wallets.eat(&row.view(), ticks(10, 0), &meals);
             row.set_consumed(eaten);
+        }
+    }
+
+    #[system(over = Actor)]
+    fn heat_homes(mut row: ActorRow, wallets: Wallets) {
+        let id = row.id().row();
+        if id == 5 || id == 6 {
+            let fuel = select(
+                id == 6,
+                crate::kinds::good_word(bad_econ_domain::Good::Wood),
+                crate::kinds::good_word(bad_econ_domain::Good::Coal),
+            );
+            let order = Restock {
+                target: ticks(10, 0),
+                cycle: zero(),
+            };
+            wallets.sell_to_some(
+                &row.view(),
+                fuel,
+                &order,
+                min(row.demand().extract(LOW_WORD), select(id == 5, 3u32, 5u32)),
+                10,
+                10,
+            );
+        }
+        if id < 2 {
+            let plan = Heating {
+                comfort: 10u64,
+                minimum: 10u64,
+                days: 0u32,
+            };
+            let fire = wallets.heat(id, ticks(5, 0), ticks(5, 0), &plan);
+            let cold = wallets.cold(id, 10, u32::cast_from(fire.served), 100);
+            row.set_heating_served(narrowed(fire.served));
+            row.set_cohort_cold_exposure(ticks(cold.mean(10), 0));
         }
     }
 
@@ -1030,7 +1163,7 @@ mod tests {
             Experiment::Baseline,
         )?;
         let mut state = scenario.initial()?;
-        for row in 0..5 {
+        for row in 0..8 {
             for (field, value) in [
                 (Field::LivingMembers, 10),
                 (Field::Cash, 500),
@@ -1046,9 +1179,17 @@ mod tests {
             let rich = poor + BAND_WORDS;
             purse[poor] = 5;
             purse[rich] = 5;
-            purse[poor + 2] = [0, 5, 10, 0, 10][row];
-            purse[rich + 2] = [10, 5, 0, 5, 0][row];
+            purse[poor + 2] = [0, 5, 10, 0, 10, 0, 0, 0][row];
+            purse[rich + 2] = [10, 5, 0, 5, 0, 10, 10, 10][row];
             purse[poor + (row % 2) * BAND_WORDS + 6] = 50;
+            match row {
+                5 | 6 => purse[poor + BAND_WORDS - 4] = 10,
+                7 => purse[rich + BAND_WORDS - 4] = 10,
+                _ => {
+                    purse[rich + BAND_WORDS - 6] = 5;
+                    purse[poor + (row % 2) * BAND_WORDS + BAND_WORDS - 4] = 5;
+                }
+            }
         }
         let opening = Opening {
             config: Configured::new(&device, &scenario, &state),
@@ -1058,15 +1199,31 @@ mod tests {
             state: state.clone(),
         };
         let world = World::new(&device, opening)?;
-        world.play().run(request_necessities).run(serve_bread);
+        world
+            .play()
+            .run(request_necessities)
+            .run(serve_bread)
+            .run(heat_homes);
         state.values = world.ledger(Version::Live)?;
         let both = |field| [0, 1].map(|row| state.get(field, row));
         assert_eq!(both(Field::Shortage), [5, 0]);
+        assert_eq!(
+            [0, 1, 2].map(|row| state.get(Field::Demand, row)),
+            [400, 400, 0]
+        );
+        assert_eq!(both(Field::HeatingServed), [10, 5]);
+        assert_eq!(both(Field::CohortColdExposure), [0, 500]);
         assert_eq!(both(Field::Consumed), [5, 10]);
         assert_eq!(both(Field::HousingAvailable), [5, 0]);
         assert_eq!([0, 1, 2].map(|row| state.get(Field::Due, row)), [0, 0, 56]);
         assert_eq!(state.get(Field::Shortage, 2), 5);
         let table = world.read::<Purse>()?;
+        assert_eq!([0, 1].map(|row| table.coal(row, 1)), [0, 5]);
+        assert_eq!([0, 1].map(|rank| table.warmed(1, rank)), [0, 5]);
+        assert_eq!(
+            [1, TRIALS + 1].map(|trial| table.sufferers(1, trial)),
+            [5, 0]
+        );
         assert_eq!(table.bread(2, 0), 10);
         assert_eq!(table.bread(2, 1), 5);
         assert_eq!(table.amount(2, 0), 450);
@@ -1077,6 +1234,16 @@ mod tests {
         assert_eq!([0, 1, 2].map(|i| table.people(4, i)), [5, 2, 3]);
         assert_eq!([0, 1, 2].map(|i| table.bread(4, i)), [10, 2, 0]);
         assert_eq!([0, 1].map(|i| table.amount(4, i)), [180, 300]);
+        assert_eq!(
+            [5, 6, 7].map(|row| state.get(Field::Demand, row)),
+            [5, 5, 5]
+        );
+        assert_eq!([5, 6, 7].map(|row| state.get(Field::Due, row)), [56, 56, 0]);
+        assert_eq!([5, 6, 7].map(|row| table.wood(row, 0)), [10, 10, 0]);
+        assert_eq!([5, 6, 7].map(|row| table.wood(row, 1)), [0, 5, 10]);
+        assert_eq!([0, 1, 2].map(|rank| table.coal(5, rank)), [0, 3, 0]);
+        assert_eq!([0, 1].map(|rank| table.amount(5, rank)), [270, 200]);
+        assert_eq!(table.amount(6, 0), 450);
         Ok(())
     }
 

@@ -508,6 +508,33 @@ impl Window {
         values
     }
 
+    fn explain(&self, references: &[Window], score: &Score) {
+        let largest = |gaps: &[f64]| {
+            gaps.iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+                .map(|(i, _)| i)
+                .unwrap_or_default()
+        };
+        let savings: [f64; 64] =
+            std::array::from_fn(|i| self.wealth[i] - mean(references.iter().map(|w| w.wealth[i])));
+        let bin = largest(&savings);
+        let threshold = match bin {
+            63 => u64::MAX,
+            _ => (1u64 << bin) - 1,
+        };
+        let index = largest(&score.contributions);
+        let reference = mean(references.iter().map(|w| w.produced[index]));
+        println!(
+            "  Savings through {threshold} ticks {:+.2} pp, {:?} output {:.4} vs {:.4} per initial person ({:.2} pp of volume error)",
+            100.0 * savings[bin],
+            Good::ALL[index],
+            self.produced[index],
+            reference,
+            100.0 * score.contributions[index]
+        );
+    }
+
     fn compare(&self, references: &[Window]) -> Score {
         let average = |read: &dyn Fn(&Window) -> f64| mean(references.iter().map(read));
         let gap = |read: &dyn Fn(&Window) -> f64| (read(self) - average(read)).abs();
@@ -765,7 +792,26 @@ fn main() -> Result<()> {
                 .zip(&windows)
                 .map(|(start, reference)| {
                     let expected = study.comparison.references(reference, index)?;
-                    Ok(run.window(start, length).compare(expected))
+                    let observed = run.window(start, length);
+                    let score = observed.compare(expected);
+                    if score.maximum() >= study.limit {
+                        let failures = score
+                            .measures()
+                            .filter(|component| 100.0 * component.gap >= study.limit)
+                            .map(|component| {
+                                format!("{} {:.3}%", component.name, 100.0 * component.gap)
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        println!(
+                            "{} days {} to {} exceeded or met the limit in {failures}",
+                            path.display(),
+                            start + 1,
+                            start + length
+                        );
+                        observed.explain(expected, &score);
+                    }
+                    Ok(score)
                 })
                 .collect::<Result<Vec<_>>>()?;
             Score::average(&scores).report(&path.display().to_string());

@@ -12,6 +12,9 @@ pub(super) struct Layer {
     amount: u64,
     roots: u64,
     pub bread: u64,
+    pub coal: u64,
+    pub wood: u64,
+    pub warmed: u32,
     pub income: u64,
     pub arrears: u64,
     pub working: u32,
@@ -41,6 +44,9 @@ impl Layer {
             amount: self.amount + other.amount,
             roots: self.roots + other.roots,
             bread: self.bread + other.bread,
+            coal: self.coal + other.coal,
+            wood: self.wood + other.wood,
+            warmed: self.warmed + other.warmed,
             income: self.income + other.income,
             arrears: self.arrears + other.arrears,
             working: self.working + other.working,
@@ -64,6 +70,8 @@ impl Layer {
                 (layer.amount as f64 / people).ln_1p(),
                 f64::from(layer.working) / people,
                 (layer.bread as f64 / people).ln_1p(),
+                (layer.coal as f64 / people).ln_1p(),
+                (layer.wood as f64 / people).ln_1p(),
                 (layer.income as f64 / people).ln_1p(),
                 (layer.arrears as f64 / people).ln_1p(),
                 f64::from(layer.trials[0].people) / people,
@@ -89,7 +97,12 @@ impl Layer {
                     .flat_map(|v| [v as u32, (v >> 32) as u32]),
             )
             .chain(self.trials.into_iter().flat_map(Ordeal::words))
-            .chain([self.eaten])
+            .chain(
+                [self.coal, self.wood]
+                    .into_iter()
+                    .flat_map(|v| [v as u32, (v >> 32) as u32]),
+            )
+            .chain([self.warmed, self.eaten])
     }
 
     fn words(self) -> [u32; LAYER_WORDS] {
@@ -147,19 +160,21 @@ impl Savings {
         let mut bands =
             people
                 .into_iter()
-                .fold(BTreeMap::<[u64; 7], Layer>::new(), |mut bands, person| {
+                .fold(BTreeMap::<[u64; 9], Layer>::new(), |mut bands, person| {
                     let wealth = Wealth(
                         person
                             .of_each(person.amount)
                             .max(u64::from(person.amount > 0)),
                     );
                     let key = match person.amount {
-                        0 => [0; 7],
+                        0 => [0; 9],
                         _ => [
                             wealth.doublings(),
                             wealth.fine(),
                             u64::from(person.working > 0),
                             person.of_each(person.bread).min(14),
+                            person.of_each(person.coal).min(14),
+                            person.of_each(person.wood).min(14),
                             Wealth(person.of_each(person.income)).doublings(),
                             u64::from(person.arrears > 0),
                             u64::from(person.trials[0].people > 0)
@@ -170,7 +185,7 @@ impl Savings {
                     *band = band.joined(person);
                     bands
                 });
-        let broke = bands.remove(&[0; 7]).unwrap_or_default();
+        let broke = bands.remove(&[0; 9]).unwrap_or_default();
         Self {
             broke,
             layers: condensed(bands.into_values().collect()),

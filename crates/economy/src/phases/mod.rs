@@ -529,11 +529,9 @@ fn close_household(
     );
     household.set_income_forecast(income);
     if config.heating_per_person > 0 {
-        consumption::HeatingDemand::of(config, &household.view())
-            .shared_by(fortune.sharing())
-            .serve(config, household, control);
+        consumption::HeatingDemand::of(config, &household.view()).serve(config, household, wallets);
     }
-    eat(config, household, fortune, wallets);
+    eat(config, household, wallets);
     if comptime!(config.economy == Economy::Industrial) {
         wear_durables(config, household, fortune, day);
     }
@@ -558,13 +556,12 @@ fn close_household(
 }
 
 #[cube]
-fn eat(config: &EconomyConfig, household: &mut ActorRow, fortune: &Fortune, wallets: &Wallets) {
+fn eat(config: &EconomyConfig, household: &mut ActorRow, wallets: &Wallets) {
     let bread_at = each_good(good_word(Good::Bread));
     let bread = household.inventory(bread_at);
     let need = household.food_need();
     let ration = food::HouseholdRation::of(&household.view());
-    let wanted = minimum(ration.served(config, bread, fortune), need);
-    let consumed = wallets.eat(&household.view(), bread, wanted);
+    let consumed = wallets.eat(&household.view(), bread, &ration.meals(config));
     household.set_inventory(bread_at, minus(bread, consumed));
     household.add_consumed(consumed);
     household.add_goods_consumed(bread_at, consumed);

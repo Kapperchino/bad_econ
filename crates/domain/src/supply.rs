@@ -47,10 +47,6 @@ impl StartingReserves {
         }
     }
 
-    pub fn bread(&self) -> u64 {
-        self.household_stock
-    }
-
     pub fn household(&self, members: u64) -> impl Iterator<Item = StartingStock> + use<> {
         let wants = match self.economy {
             Economy::Industrial => members,

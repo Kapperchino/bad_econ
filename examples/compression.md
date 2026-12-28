@@ -4,7 +4,9 @@ The study starts with one million people. Each run lasts 60 days on an Apple M5 
 
 Firms and orders stay separate in the main study. The additional 40,000-order setting measures the combined effect of population and order compression against the same separate-person reference. The row count is the mean number of allocated household rows on day 1, including vacancies. A small target can be exceeded because owners need separate records and the generator reserves room for ordinary households.
 
-## One million people
+## Earlier study at checkpoint format 65
+
+The tables and analysis in this section describe commit `e619b761`. They predate the addition of fuel to the household cohorts.
 
 **No tested compressed setting stayed below 10% on every component in every seed and window.** The smallest row budget that kept both the savings CDF and the production mix below 10% in every window of both scenarios was 500,000 rows, or 2× compression. The peak distribution gap was 7.72%. That setting still failed on production volume in three baseline windows and on consumption in one shortage window.
 
@@ -68,9 +70,11 @@ The measured scenarios exercise baseline growth and a shortage caused by removin
 
 ## What a household row preserves
 
-The GPU stores up to eight weighted cohorts per household row. The first contains people with no savings. The others record cash, number employed, expected income, bread on hand, bread eaten, rent arrears, and hunger and cold histories together. Extra cohorts are combined by the smallest weighted squared difference between neighboring cohorts in savings order. The distance uses log per-person amounts together with employed, hungry and cold shares. Cash and quantities settle as integers.
+The GPU stores up to eight weighted cohorts per household row. The first contains people with no savings. Every cohort records cash, workers, expected income, bread, coal, wood, meals served, heat received, rent arrears and hunger and cold histories together. Checkpoint format 66 uses 221 32-bit words per grouped household for this table. Format 65 lacks the fuel and heat columns and cannot be loaded. Extra cohorts are combined by the smallest weighted squared difference between neighboring cohorts in savings order. The distance uses log per-person amounts together with employed, hungry and cold shares. Cash and quantities settle as integers.
 
-Crews pay workers in the corresponding cohorts. People who get an extra loaf in a partial delivery keep both the extra food and the cost of buying it. Hunger uses meals served. A household with no bread left may have eaten every meal. Poorest, wealthiest, jobless and representative departures move their share of the joint holdings. Other goods still move proportionally, and some cash changes rematch cohorts by rank. The zero-cash cohort and the eight-cohort cap can still mask differences between people.
+Crews pay workers in the corresponding cohorts. Food planning apportions the opening income forecast according to the earnings of each cohort. When there is no earnings history, the weights are the number of people. Each additional loaf has a savings threshold after allowing for wages. A household needs both a food reserve and spare cash to budget for nonessential purchases.
+
+Cohorts short of bread or fuel contribute to the purchase budget. Coal supplies two units of heat and wood supplies one. A home that needs just one unit and has no wood burns a whole unit of coal. People who get an extra unit in a partial delivery keep both the goods and the cost of buying them. Hunger and cold use the meals and heat served. A household with no bread left may have eaten every meal. Poorest, wealthiest, jobless and representative departures move their share of the joint holdings. Other goods still move proportionally, and some cash changes rematch cohorts by rank. The zero-cash cohort and the eight-cohort cap can still mask differences between people.
 
 The GPU sorts shopping requests by town, bread purchasing power and food reserves. It groups job seekers by contract status, available time and expected earnings. Assignments are reused within rounds. Migration shares a daily vacancy index and tests travel affordability. Union decisions use the existing workplace and chapter model. There is no separate party affiliation model or persistent cross-day cache of decision groups.
 
@@ -90,7 +94,9 @@ $$
 L(A,B) = \frac{3}{5} \sum_{s,k} w_k \left( |d_A + d_B| + |d_A| + |d_B| \right)
 $$
 
-The first term measures the change in the aggregate response. The last two preserve differences that cancel in the aggregate. The factor $3/5$ keeps the average contribution on the scale of the previous three projections. Cash exhaustion, hunger and survival carry weight 4. Poverty carries weight 3. Joblessness, homelessness and migration pressure carry weight 2. The remaining savings thresholds carry weight 1.
+The first term measures the change in the aggregate response. The last two preserve differences that cancel in the aggregate. The factor $3/5$ keeps the average contribution on the scale of the previous three projections. Cash exhaustion, hunger, cold and survival carry weight 4. Poverty carries weight 3. Joblessness, homelessness and migration pressure carry weight 2. The remaining savings thresholds carry weight 1.
+
+For cold risk the projection compares the heat available from coal and wood to heating demand through day $s$, including today. The fraction of heat missing is multiplied by the projected poverty score and by one plus the fraction already affected by cold. A split uses the fuel holdings and cold exposure of the departing cohorts.
 
 [Regrouping](../crates/enterprise/src/regrouping.rs) prefers pairs in the same district. It adds a penalty for changing the mix of occupations and a relocation cost of $\min(n_A,n_B)$ times the distance between homes divided by the shipment speed. Union membership adds to the benefit of a split. The split calculation previews which cohorts would depart. These projections help allocate rows. The benchmark below compares realized outcomes against a reference world independently of the projections.
 
@@ -115,7 +121,7 @@ V = \frac{\sum_i |p_i-q_i|}{Q}, \qquad
 M = \frac{1}{2}\sum_i \left|\frac{p_i}{P}-\frac{q_i}{Q}\right|.
 $$
 
-If the reference total is zero, a matching zero total scores zero and any positive total scores one. The mix gap is also one if only the grouped output is zero. A proportional increase in every good leaves the mix unchanged and raises the volume gap. Physical volumes include railway service capacity. The scorer identifies the three largest contributions to the volume gap so a large change in a single good stays visible.
+If the reference total is zero, a matching zero total scores zero and any positive total scores one. The mix gap is also one if only the grouped output is zero. A proportional increase in every good leaves the mix unchanged and raises the volume gap. Physical volumes include railway service capacity. The scorer identifies the three largest mean contributions to the volume gap. For every failed window it lists the components that met or exceeded the limit, the largest signed savings CDF difference in percentage points (grouped minus reference) and the leading good by absolute volume difference. The output for that good is given per initial person, grouped first.
 
 Let $d_{stk}$ be gap $k$ for seed $s$ and window $t$. The default check requires $100\max_{s,t,k} d_{stk} < 10$. A window fails once even if several components cross the limit. The decision mean averages the first nine components, giving production volume one vote. The mix gap is checked separately. Every mean takes absolute gaps before averaging, so opposite errors in two runs cannot cancel.
 
@@ -176,7 +182,7 @@ cargo parity --people 100000 --groups 10000 --order-groups each \
   --distribution-limit 10 --output target/compression/parity.json
 ```
 
-### Short study
+### Earlier short study at checkpoint format 65
 
 The numbers below are the maximum of the three distribution checks over all three seeds for 100,000 people over 20 days. Use the previous command with each experiment and `--groups 10000,20000,25000,33334,40000,50000`, saving a separate output file for each scenario. These checks cover one window and three measures. They cannot certify the longer runs.
 
@@ -200,8 +206,8 @@ target/quick/bad_econ benchmark --sizes 1000000000 --groups 2000000 \
 target/quick/examples/crew_storage --people 1000000 --groups 100000 --days 10
 ```
 
-The GPU completed one warmup day and three measured days with **1,000,000,000 people in 2,000,000 household rows**, 100,000 firm rows and an order target of 100,000. Measured times were 6,042, 7,599 and 9,342 ms per simulated day. The peak reported reservation was 29,836,196,224 bytes (29.84 GB). These are elapsed simulation times while other GPU studies were active. They exclude initial generation and warmup.
+At `e619b761` the GPU completed one warmup day and three measured days with **1,000,000,000 people in 2,000,000 household rows**, 100,000 firm rows and an order target of 100,000. Measured times were 6,042, 7,599 and 9,342 ms per simulated day. The peak reported reservation was 29,836,196,224 bytes (29.84 GB). These are elapsed simulation times while other GPU studies were active. They exclude initial generation and warmup.
 
 The billion-person run tests capacity. It has no separate-person reference at that size. The crew example uses the usual firm and order targets for the chosen number of household rows. It verifies each occupied employment record after counting, scanning and packing on the GPU. It excludes transfers and compilation from the packing time. Runtime employment still uses fixed seats.
 
-With 100,000 household rows and one million people, the [employment packing example](crew_storage.rs) verified 48,651 occupied links after ten days. No household filled all 24 seats. The fixed employment records required 76,800,000 bytes. Compressed sparse row storage with offsets required 1,956,836 bytes, or 5,156,836 bytes with one spare link per row. The full dense crew table including other relationships and scratch columns was 183,658,752 bytes. Counting, scanning and packing averaged 5.494 ms per pass over twenty repetitions while other GPU studies were active. The timing excludes insertion and lookup during actual settlement.
+At `e619b761` with 100,000 household rows and one million people, the [employment packing example](crew_storage.rs) verified 48,651 occupied links after ten days. No household filled all 24 seats. The fixed employment records required 76,800,000 bytes. Compressed sparse row storage with offsets required 1,956,836 bytes, or 5,156,836 bytes with one spare link per row. The full dense crew table including other relationships and scratch columns was 183,658,752 bytes. Counting, scanning and packing averaged 5.494 ms per pass over twenty repetitions while other GPU studies were active. The timing excludes insertion and lookup during actual settlement.
