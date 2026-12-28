@@ -4,6 +4,94 @@ The study starts with one million people. Each run lasts 60 days on an Apple M5 
 
 Firms and orders stay separate in the main study. The additional 40,000-order setting measures the combined effect of population and order compression against the same separate-person reference. The row count is the mean number of allocated household rows on day 1, including vacancies. A small target can be exceeded because owners need separate records and the generator reserves room for ordinary households.
 
+## What a row target means
+
+A target of 100,000 rows for a million people gives an average of ten people per allocated row when the target is met. The distribution of occupied row sizes can be very uneven. Vacancies contain nobody, and a single row may represent thousands of people. The eight cohorts within a row bound the number of joint economic profiles. Each profile carries a member count.
+
+Earlier daily matching rejected a merged population above four times the rounded-up initial mean. The matcher now checks that the sum fits in a 32-bit unsigned integer, applies compatibility checks and ranks eligible merges by behavioral loss. The larger group hosts the smaller one. The number of available rows still limits splits, and relationships must fit in the available seats. The GPU also used to cut a shopping or employment group every four times the average number of rows per search. It now chooses the finest common grouping key that fits the search budget and keeps matching keys together. Town boundaries remain mandatory.
+
+The [crew storage example](crew_storage.rs) reports the minimum, median, 95th percentile, 99th percentile and maximum number of living members per occupied household. It counts vacant rows separately. These figures describe actual sizes after the requested number of simulated days.
+
+The following Metal runs used seed 42 and ten days at `b61e50ee`. Each used the example’s defaults of one firm row per 24 targeted households, at least 1,000 firm rows and a target of 40,000 shopping and employment groups. They verify storage and settlement at different scales. They have no separate-person reference for estimating accuracy.
+
+| Starting population | Row target | Occupied | Vacant | Minimum | Median | 95th | 99th | Maximum | Crew records verified |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000,000 | 1,000 | 975 | 8 | 1 | 318 | 3,680 | 9,038 | 27,250 | 2,254 |
+| 100,000,000 | 10,000 | 9,691 | 309 | 1 | 2,867 | 42,585 | 131,519 | 412,684 | 11,472 |
+| 1,000,000,000 | 100,000 | 96,879 | 3,121 | 1 | 5,326 | 34,303 | 82,745 | 778,463 | 104,452 |
+
+The largest run ended with 999,922,258 living people. No household filled all 24 employment seats. Packing the employment records with offsets required 3,742,468 bytes against 76,800,000 bytes for the fixed employment records. Adding one overflow slot per allocated household raised the packed total to 6,942,468 bytes. Runtime settlement still uses the fixed records.
+
+```sh
+target/quick/examples/crew_storage --people 1000000 --groups 1000 --days 10
+target/quick/examples/crew_storage --people 100000000 --groups 10000 --days 10
+target/quick/examples/crew_storage --people 1000000000 --groups 100000 --days 10
+```
+
+## Variable household sizes at checkpoint format 66
+
+These measurements use the simulation at `b61e50ee`. The separate-person runs are from `6eb97c1b`. The intervening changes affect grouped hardship, regrouping and shared searches. The reference uses none of those paths. All six reference trajectories also matched the trajectories from before the family support change byte for byte.
+
+### One million people over 60 days
+
+**None of the five tested settings stayed below 10% on all ten measures in all 18 windows.** At 250,000 rows with separate orders, the savings CDF gap peaked at 7.38% and the production mix gap at 7.44%. This was the smallest target to pass both distribution measures in both scenarios and the setting with the lowest worst-case error. Production volume exceeded the limit in four windows. Increasing the target to 500,000 rows left six failing windows and a worst gap of 14.55%.
+
+The savings, mix and volume columns give **mean / peak** over nine windows. A window fails when any of the ten gaps reaches 10%. The reference ended at 99.87% of the starting population in the baseline and 62.93% in the shortage. The living column reports the grouped percentage including births.
+
+| Scenario | Target rows | Day 1 rows | Order target | Savings CDF | Production mix | Production volume | Failed windows | Worst gap | Day 60 living |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 10,000 | 15,543 | each | 9.06% / 10.86% | 12.04% / 20.61% | 27.09% / 48.97% | 8/9 | 48.97% | 99.73% |
+| Shortage | 10,000 | 15,543 | each | 10.49% / 12.77% | 12.40% / 40.36% | 19.30% / 47.86% | 9/9 | 47.86% | 72.36% |
+| Baseline | 100,000 | 100,000 | each | 3.58% / 8.85% | 5.38% / 16.59% | 11.92% / 33.72% | 4/9 | 33.72% | 99.86% |
+| Shortage | 100,000 | 100,000 | each | 7.33% / 8.90% | 2.91% / 5.41% | 5.71% / 13.43% | 1/9 | 13.43% | 72.70% |
+| Baseline | 250,000 | 250,000 | each | 2.31% / 6.72% | 3.16% / 7.44% | 6.72% / 14.16% | 3/9 | 14.16% | 99.86% |
+| Shortage | 250,000 | 250,000 | each | 6.06% / 7.38% | 2.86% / 7.28% | 5.94% / 14.41% | 1/9 | 14.41% | 70.34% |
+| Baseline | 500,000 | 500,000 | each | 2.81% / 6.10% | 2.09% / 3.99% | 6.06% / 13.85% | 3/9 | 13.85% | 99.86% |
+| Shortage | 500,000 | 500,000 | each | 3.69% / 4.99% | 3.19% / 9.29% | 6.05% / 14.55% | 3/9 | 14.55% | 68.59% |
+| Baseline | 100,000 | 100,000 | 40,000 | 3.95% / 8.50% | 4.42% / 10.43% | 9.24% / 29.54% | 3/9 | 29.54% | 99.86% |
+| Shortage | 100,000 | 100,000 | 40,000 | 7.09% / 8.36% | 3.21% / 6.61% | 6.81% / 12.82% | 4/9 | 13.30% | 72.78% |
+
+The four failed windows at 250,000 rows all missed on production volume alone. The leading good is the largest contributor to the sum of absolute volume differences.
+
+| Scenario | Seed | Days | Volume gap | Leading good | Contribution |
+| --- | ---: | --- | ---: | --- | ---: |
+| Baseline | 42 | 21–40 | 12.34% | Railway | 9.79 pp |
+| Baseline | 43 | 21–40 | 10.49% | Railway | 3.48 pp |
+| Baseline | 44 | 41–60 | 14.16% | Railway | 10.51 pp |
+| Shortage | 44 | 41–60 | 14.41% | Wood | 7.90 pp |
+
+At 100,000 rows with separate orders, savings passed all 18 windows. Production volume failed four baseline windows. Rail service accounted for 29.37 percentage points of the 33.72% volume error on days 41–60 of seed 43. The grouped economy produced 180.7438 rail units per initial person against 113.3945 in the reference. In the same period of seed 42 the direction reversed, with 73.8900 against 139.3653. A single multiplier for railway output would move one of those cases further from the reference.
+
+The one failing shortage window at that target was days 21–40 of seed 43. Wood accounted for 11.66 percentage points of the 13.43% volume gap. The shortage also exposed differences outside the ten-component check. Final living population differed by 9.76 percentage points of the starting population. The mean gap in bread consumption in the poorest fifth was 20.68%, and the mean gap in net output valued at opening prices was 16.03%.
+
+For comparison, after adding joint fuel ownership at `168935c5`, the corresponding 100,000-row baseline peaked at 8.71% for savings and 8.15% for production mix. Its peak volume gap was 31.28%. After changing family support at `6eb97c1b` those peaks were 8.51%, 10.50% and 35.81%. The later changes allow larger groups and preserve repeated shortages. The new results include regressions in baseline mix and volume relative to `168935c5`.
+
+### 100,000 people over 20 days
+
+Each cell is the largest of the savings CDF, production mix and production volume gaps over seeds 42, 43 and 44. These runs keep firms and orders separate and use one 20-day window.
+
+| Household target | Baseline | Shortage | Transport | Concentrated |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 6.69% | 15.52% | 14.05% | 81.54% |
+| 5,000 | 4.05% | 12.02% | 7.21% | 11.10% |
+| 10,000 | 5.36% | 3.95% | 5.69% | 12.50% |
+| 25,000 | 4.07% | 5.78% | 9.26% | 8.70% |
+| 33,334 | 5.50% | 4.92% | 7.04% | 9.17% |
+| 50,000 | 6.01% | 4.88% | 5.83% | 12.24% |
+
+Use the short command under **Reproduce the study** with `--groups 1000,5000,10000,25000,33334,50000` and each experiment. The smallest requested target can result in more allocated rows because the experiment keeps all firms separate.
+
+The targets of 25,000 and 33,334 passed all three distribution checks in all four scenarios. The other four targets failed at least one check. Larger targets sometimes produced larger gaps. In the concentrated scenario the largest gap at 50,000 rows was 12.24%, compared with 8.70% at 25,000.
+
+For those two passing targets, a second set of runs recorded daily trajectories and checked all ten measures. Both targets stayed below 10% in all 12 seed and scenario combinations, with the largest gaps of 9.26% and 9.17% respectively. Each cell gives the worst of the ten gaps over three seeds and the component responsible. The longer study uses a different population and horizon, so these results only establish accuracy for the tested 20 days.
+
+| Household target | Baseline | Shortage | Transport | Concentrated |
+| ---: | ---: | ---: | ---: | ---: |
+| 25,000 | 4.07% (production volume) | 6.40% (consumption) | 9.26% (production volume) | 8.70% (production volume) |
+| 33,334 | 5.50% (production volume) | 8.09% (consumption) | 7.04% (production volume) | 9.17% (production volume) |
+
+To repeat the ten-measure check, use the long study script with 100,000 people, 20 days, the four scenarios and three row settings of `each`, `25000` and `33334`. Use separate firms and orders, omit the shared-order run, and score with `--days 20 --window 20 --metric worst --limit 10`.
+
 ## Earlier study at checkpoint format 65
 
 The tables and analysis in this section describe commit `e619b761`. They predate the addition of fuel to the household cohorts.
@@ -76,6 +164,10 @@ Crews pay workers in the corresponding cohorts. Food planning apportions the ope
 
 Cohorts short of bread or fuel contribute to the purchase budget. Coal supplies two units of heat and wood supplies one. A home that needs just one unit and has no wood burns a whole unit of coal. People who get an extra unit in a partial delivery keep both the goods and the cost of buying them. Hunger and cold use the meals and heat served. A household with no bread left may have eaten every meal. Poorest, wealthiest, jobless and representative departures move their share of the joint holdings. Other goods still move proportionally, and some cash changes rematch cohorts by rank. The zero-cash cohort and the eight-cohort cap can still mask differences between people.
 
+When a shortage affects part of a cohort for two days, the model estimates how many people experience it twice. It retains fractional overlap until a seeded draw rounds it to a feasible whole number of people. This matters for small cohorts. When one of two people goes hungry each day, rounding down previously forced the two people to alternate. With the existing persistence factor of 7/4 the same person now goes hungry twice with probability 7/8. Hunger and cold have separate draws for each day, household identity and cohort.
+
+For family support in the industrial economy, each cohort budgets for 90 days of food and rent, allowing for available bread, flour that can be baked, forecast earnings and savings. The model excludes cohorts with rent arrears and discounts members suffering hunger or cold. The number supported cannot exceed the housing available to tenants. The calculation previously sampled eleven assumed income levels independently of savings.
+
 The GPU sorts shopping requests by town, bread purchasing power and food reserves. It groups job seekers by contract status, available time and expected earnings. Assignments are reused within rounds. Migration shares a daily vacancy index and tests travel affordability. Union decisions use the existing workplace and chapter model. There is no separate party affiliation model or persistent cross-day cache of decision groups.
 
 Grouped demographic events, business interest and selected labor and migration decisions use binomial draws. Grouping retains common exposures such as prices and shortages. Event streams use the simulation seed, day and event purpose, with stable identities in the grouped demographic draws. Individual outcomes can change after a split or merge.
@@ -96,7 +188,7 @@ $$
 
 The first term measures the change in the aggregate response. The last two preserve differences that cancel in the aggregate. The factor $3/5$ keeps the average contribution on the scale of the previous three projections. Cash exhaustion, hunger, cold and survival carry weight 4. Poverty carries weight 3. Joblessness, homelessness and migration pressure carry weight 2. The remaining savings thresholds carry weight 1.
 
-For cold risk the projection compares the heat available from coal and wood to heating demand through day $s$, including today. The fraction of heat missing is multiplied by the projected poverty score and by one plus the fraction already affected by cold. A split uses the fuel holdings and cold exposure of the departing cohorts.
+For cold risk the projection compares the heat available from coal and wood to heating demand through the projected day, including today. The fraction of heat missing is multiplied by the projected poverty score and by one plus the fraction already affected by cold. A split uses the fuel holdings and cold exposure of the departing cohorts.
 
 [Regrouping](../crates/enterprise/src/regrouping.rs) prefers pairs in the same district. It adds a penalty for changing the mix of occupations and a relocation cost of $\min(n_A,n_B)$ times the distance between homes divided by the shipment speed. Union membership adds to the benefit of a split. The split calculation previews which cohorts would depart. These projections help allocate rows. The benchmark below compares realized outcomes against a reference world independently of the projections.
 
@@ -141,14 +233,14 @@ Supplementary measures include the unemployment rate, famine deaths per 100 init
 
 ## Reproduce the study
 
-Run from the repository root. The example prints the failures for every setting before exiting with a failing status if any exceed or equal the threshold. Use a clean output directory to keep earlier trajectories out of the comparison.
+Run from the repository root. The script runs the current long study and exits with a failing status if any setting reaches or exceeds the threshold. The historical study also used the 50,000, 1,000 and 100 row targets. Use a clean output directory to keep earlier trajectories out of the comparison.
 
 ```sh
 cargo build --locked --profile quick --bin bad_econ --example compression_error --example crew_storage
 out=target/compression
 mkdir -p "$out"
 for scenario in baseline shortage; do
-  for groups in each 500000 250000 100000 50000 10000 1000 100; do
+  for groups in each 500000 250000 100000 10000; do
     for seed in 42 43 44; do
       name="$out/$scenario-$groups-each-$seed"
       target/quick/bad_econ run --people 1000000 --days 60 --seed "$seed" \
@@ -163,18 +255,18 @@ for scenario in baseline shortage; do
       --trajectory "$name.jsonl" --output "$name.json" || exit 1
   done
 done
-status=0
+result_code=0
 for scenario in baseline shortage; do
-  for setting in 500000-each 250000-each 100000-each 50000-each 10000-each 1000-each 100-each 100000-40000; do
+  for setting in 500000-each 250000-each 100000-each 10000-each 100000-40000; do
     target/quick/examples/compression_error --comparison paired --days 60 --window 20 \
       --metric worst --limit 10 --reference "$out/$scenario-each-each-"*.jsonl \
-      --grouped "$out/$scenario-$setting-"*.jsonl || status=1
+      --grouped "$out/$scenario-$setting-"*.jsonl || result_code=1
   done
 done
-test "$status" -eq 0
+test "$result_code" -eq 0
 ```
 
-For a shorter check using the same distribution formulas, `cargo parity` checks the final averaging period for each seed and saves the report even if the limit fails. The command below runs a smaller population. The trajectory scorer covers the full set of windows and measures.
+For a shorter check using the same distribution formulas, `cargo parity` checks the final averaging period for each seed and saves the report even if the limit fails. Each seed reports the final number of allocated rows, including vacancies. The command prints the smallest tested household target below the limit for all three measures on every seed. It fails when any requested target reaches or exceeds the limit. The command below runs a smaller population. The trajectory scorer covers the full set of windows and measures.
 
 ```sh
 cargo parity --people 100000 --groups 10000 --order-groups each \
@@ -205,6 +297,8 @@ target/quick/bad_econ benchmark --sizes 1000000000 --groups 2000000 \
   --seed 42 --output target/compression/billion.json
 target/quick/examples/crew_storage --people 1000000 --groups 100000 --days 10
 ```
+
+With the variable household sizes at `b61e50ee`, the benchmark completed one warmup day and three measured days with **1,000,000,000 people in 2,000,000 household rows**, 100,000 firm rows and an order target of 100,000. The three elapsed times were 10,880, 8,995 and 9,696 ms per simulated day. Peak reported reservation was 30,675,361,664 bytes (30.68 GB). Other studies shared the GPU. These timings exclude initialization, warmup and the final state download.
 
 At `e619b761` the GPU completed one warmup day and three measured days with **1,000,000,000 people in 2,000,000 household rows**, 100,000 firm rows and an order target of 100,000. Measured times were 6,042, 7,599 and 9,342 ms per simulated day. The peak reported reservation was 29,836,196,224 bytes (29.84 GB). These are elapsed simulation times while other GPU studies were active. They exclude initial generation and warmup.
 
