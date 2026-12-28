@@ -67,6 +67,8 @@ fn divide_wallet(
         let mut joining = crews.claim(Unique::<Crew>::assume(to));
         let staff = seated_workers(&leaving.view());
         share_crews(&mut leaving, &mut joining, moved.working, staff);
+        report_job(&mut parent, &leaving.view());
+        report_job(&mut household, &joining.view());
         let members = minimum(
             parent.union_members(),
             ticks(union_members(&joining.view()), 0),

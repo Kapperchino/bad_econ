@@ -4,7 +4,47 @@ The long study starts with one million people. Each run lasts 60 days on an Appl
 
 Firms and orders stay separate in the main study. The earlier 40,000-order setting measures the combined effect of population and order compression against the same separate-person reference. The row count is the mean number of allocated household rows on day 1, including vacancies. A small target can be exceeded because owners need separate records and the generator reserves room for ordinary households.
 
-## Population-weighted towns and whole-unit purchases
+## Contract terms, joint purchases and production effects
+
+The focused comparison revisits the failures at `a0633669`. In four million-person runs, **11 of 12 windows passed all ten primary checks**, up from 10. **Seven of 12 passed all 23 checks**, up from six. These cases guided development. They do not establish a generally reliable row budget.
+
+Each number below is the largest gap across three 20-day windows. Both versions use the same separate-person trajectories, firm and order resolution, and strict 10% limit. During development, fresh Metal runs of both baseline and both shortage references matched the saved trajectories byte for byte.
+
+| Scenario and seed | Rows | Earlier primary peak | Revised primary peak | Earlier peak across 23 | Revised peak across 23 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline 43 | 500,000 | 10.69% | 9.27% | 10.69% | 9.27% |
+| Baseline 44 | 500,000 | 5.75% | 11.13% | 11.81% | 11.13% |
+| Shortage 43 | 400,000 | 13.44% | 8.10% | 23.22% | 22.22% |
+| Shortage 45 | 500,000 | 5.39% | 5.19% | 10.80% | 11.02% |
+
+### Where the production gaps came from
+
+The table shows physical output during each selected window. The employment-only run kept contract terms distinct and refreshed each household’s main job after transfers. The combined run also changed purchasing and the [merge score](#production-effects-in-a-proposed-merge). Differences between runs include subsequent changes in prices, employment and firm decisions.
+
+| Scenario, seed and days | Good | Separate people | Earlier grouping | Employment changes alone | Combined |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Shortage 43, 41–60 | Wood | 49,080,870 | 38,237,645 | 45,181,151 | 44,481,390 |
+| Baseline 43, 41–60 | Rail freight | 14,979,993 | 20,367,810 | 15,620,451 | 22,584,154 |
+| Baseline 44, 21–40 | Linen | 459,520 | 257,600 | 349,440 | 294,720 |
+| Baseline 44, 21–40 | Cloth | 964,110 | 888,426 | 961,632 | 943,929 |
+| Baseline 44, 21–40 | Clothes | 110,975 | 82,045 | 88,175 | 84,530 |
+| Baseline 44, 21–40 | Luxury clothes | 314,970 | 269,065 | 277,300 | 260,765 |
+
+In shortage seed 43 the final production volume gap fell from 13.44% to 5.99%. Wood’s contribution fell from 12.55 to 5.32 percentage points. All three windows still failed supplementary checks. On days 21–40 the poorest fifth’s bread gap fell from 23.22% to 22.22%, while the second fifth’s rose from 15.55% to 17.44%. In shortage seed 45 the second fifth’s gap rose from 10.80% to 11.02% in that window.
+
+In baseline seed 43 the final production volume gap fell from 10.69% to 8.86%. Wood came within 0.5% of the reference, but rail freight overshot by 50.76%. The railways filled 653,593 shifts against 653,348 in the reference. At the close of day 41 they operated 79 segments against 45, rising to 212 against 160 on day 60. They scheduled 72,211,076 units of service against 48,629,826. Freight carried as a share of scheduled service was **31.28% against 30.80%**. The larger schedule accounts for most of the freight gap. For this check, sum `Sales` and `FinishedToday` over railway operators and days before dividing the two totals. Count staffed shifts as `Plan` less `Slots` and read `RailOperating` at the two daily closes.
+
+In baseline seed 44, cloth and linen output moved closer to the reference but luxury clothing fell further behind. Making ordinary clothes requires both cloth and linen. Making luxury clothes requires ordinary clothes and dye. Priced net output stayed within 8.59% across the run. On days 41–60 the production volume gap reached 11.13%, with rail freight contributing 5.47 percentage points.
+
+### Two 100,000-person checks
+
+With 50,000 rows and seed 44, both 20-day runs passed the ten primary checks. Transport produced 73,080 units of cloth, up from 65,828 against 90,412 in the separate-person run. The priced net output gap fell from 15.52% to 11.90%, still over the limit. Cloth consumption includes export shipments. The aggregate series cannot attribute that change to domestic buyers alone. The shortage passed all 23 measures, although its largest gap rose from 5.50% to 8.41%.
+
+### Employment capacity after preserving contract terms
+
+The [crew storage example](crew_storage.rs) completed ten days with one billion initial people, 100,000 allocated rows, seed 42 and the default firm and order budgets. It verified 138,192 employment records, up from 106,268 at `a0633669`. Of 96,511 occupied rows, 5,016 used more than four employment slots and none filled all 24. The median occupied row represented 5,237 people and the largest represented 778,463. This checks capacity and employment packing only. There is no separate-person reference at this size.
+
+## Population-weighted towns and whole-unit purchases at `a0633669`
 
 **No single tested budget passed every scenario and seed.** With 100,000 people in 50,000 rows, all 16 windows passed the ten primary checks and 15 passed all 23. With one million people in 500,000 rows, 23 of 24 windows passed the primary checks and 21 passed all 23.
 
@@ -139,7 +179,7 @@ Earlier daily matching rejected a merged population above four times the rounded
 
 The [crew storage example](crew_storage.rs) reports the minimum, median, 95th percentile, 99th percentile and maximum number of living members per occupied household. It counts vacant rows separately. These figures describe actual sizes after the requested number of simulated days.
 
-### One billion people with population-weighted towns
+### One billion people with population-weighted towns at `a0633669`
 
 Both Metal runs used seed 42 and the example's default firm and order budgets for ten days. The larger run crosses the old sort key's 32-bit boundary. The example checked every employment record after packing it on the GPU. A separate-person reference at this scale was unavailable, so the runs establish capacity only.
 
@@ -429,6 +469,10 @@ The GPU stores up to eight weighted cohorts per household row. The first contain
 
 Crews pay workers in the corresponding cohorts. Food planning apportions the opening income forecast according to the earnings of each cohort. When there is no earnings history, the weights are the number of people. Each additional loaf has a savings threshold after allowing for wages. A household needs both a food reserve and spare cash to budget for nonessential purchases.
 
+For clothing and other durables, the [savings calculation](../crates/world/src/purses/savings.rs) apportions the bread target across cohorts and includes goods in transit. Within a cohort meeting its target, the buyer must be able to keep the per-person savings goal after paying for one unit. The goal includes food and rent. Only those buyers contribute spare cash. Each eligible band can buy as many whole units per buyer as its mean spare cash allows. Checkout repeats the test with the remaining balances and the average unit price of the delivery. It shares the first units by eligible headcount, then any extras by remaining purchasing power. When a charge changes a buyer's savings rank, food, employment and hardship records move with that buyer.
+
+The model estimates holdings within each band. Shared searches still settle pooled bills. When several shops charge different prices, checkout uses the integer part of the mean price and reconciles the remaining ticks against the pooled bill. A funded order can also exceed current eligibility after another delivery. These cases can redistribute some of the cost.
+
 For a savings band of $n$ identical shoppers, each with $c$ ticks, the maximum bill at price $p$ is $np\lfloor c/p\rfloor$. At 339 ticks per person and 340 per loaf, the entire band keeps its money. The GPU used to round some balances up to the next unit and cap the bill at the cash held, which could charge for a fraction of a loaf. When only some shoppers participate, the wallet samples the number in each band from the people still available, bounded by the remaining places. It drops empty bands and skips a final adjustment when the bill already balances.
 
 Cohorts short of bread or fuel contribute to the purchase budget. Coal supplies two units of heat and wood supplies one. A home that needs just one unit and has no wood burns a whole unit of coal. People who get an extra unit in a partial delivery keep both the goods and the cost of buying them. Hunger and cold use the meals and heat served. A household with no bread left may have eaten every meal. Poorest, wealthiest, jobless and representative departures move their share of the joint holdings. Other goods still move proportionally, and some cash changes rematch cohorts by rank. The zero-cash cohort and the eight-cohort cap can still mask differences between people.
@@ -445,7 +489,7 @@ The GPU sorts shopping requests by town, bread purchasing power and food reserve
 
 Grouped demographic events, business interest and selected labor and migration decisions use binomial draws. Grouping retains common exposures such as prices and shortages. Event streams use the simulation seed, day and event purpose, with stable identities in the grouped demographic draws. Individual outcomes can change after a split or merge.
 
-Local workplace links survive compression when the contracts fit. A district with an overflowing household can still redistribute jobs among its households. Daily regrouping alternates merge and split days. Candidate matching, ranking and use of freed rows for ordinary transfers and owners happen on the GPU. Registry updates still include host work. Configurations with finance or payroll that disable daily regrouping retain the registry path for household formation.
+Local workplace links survive compression when the contracts fit. Daily transfers combine jobs only when employer, union standing and remaining term agree. Both households refresh their main job, its term and union standing from the largest surviving crew. A district with an overflowing household can still redistribute jobs among its households. Daily regrouping alternates merge and split days. Candidate matching, ranking and use of freed rows for ordinary transfers and owners happen on the GPU. Registry updates still include host work. Configurations with finance or payroll that disable daily regrouping retain the registry path for household formation.
 
 ## How the GPU ranks a merge or split
 
@@ -472,7 +516,22 @@ For cold risk the projection compares the heat available from coal and wood to h
 
 The [town map](../crates/world/src/towns.rs) starts from the locations used by the population generator. Each run contributes the number of people it represents before grouping. With separate firms and fully enumerated households, changing the household row budget leaves the opening towns identical. At larger scales the generator can use weighted samples of locations. Every firm row contributes one site. During a scheduled resurvey after moves, the host reads the living population column from the GPU and uses current positions. Empty rows contribute zero. Checkpoints retain the most recent survey.
 
-[Regrouping](../crates/enterprise/src/regrouping.rs) sorts compatible households by market town and then by a rotating economic score. The sort key uses 12 bits for this combined value, so nearby ranks can tie and pairs can cross town boundaries. Up to 20 more bits identify candidate families. The GPU checks the full compatibility rules even when two families hash to the same value. It adds a penalty for changing the mix of occupations and a relocation cost of $\min(n_A,n_B)$ times the distance between homes divided by the shipment speed. Union membership adds to the benefit of a split. The split calculation previews which cohorts would depart. These projections help allocate rows. The benchmark below compares realized outcomes against a reference world independently of the projections.
+[Regrouping](../crates/enterprise/src/regrouping.rs) sorts compatible households by market town and then by a rotating economic score. The sort key uses 12 bits for this combined value, so nearby ranks can tie and pairs can cross town boundaries. Up to 20 more bits identify candidate families. The GPU checks the full compatibility rules even when two families hash to the same value. It adds a production penalty and a relocation cost of $\min(n_A,n_B)$ times the distance between homes divided by the shipment speed. Union membership adds to the benefit of a split. The split calculation previews which cohorts would depart. These projections help allocate rows. The benchmark below compares realized outcomes against a reference world independently of the projections.
+
+### Production effects in a proposed merge
+
+The GPU estimates the cost of sharing a search by comparing the two groups’ rates with the combined rate. For any quantity $x$, define
+
+$$
+D(x) = \sum_{X\in\{A,B\}} n_X(1+b_X/100)
+\left|\frac{x_X}{n_X}-\frac{x_A+x_B}{n_A+n_B}\right|.
+$$
+
+For purchases the additional cost is $\sum_g s_g D(q_g)$. The [regrouping code](../crates/enterprise/src/regrouping.rs) estimates daily bread and wood orders from the restocking rules and affordable units. Wood demand allows for heat already available from coal. Ordinary clothing uses the replacement budget for missing items. Luxury clothing uses the durable spending allowance. Both deduct stock on hand and in transit and apply the food and cash tests above. The calculation uses the remembered bread price and opening prices for other goods. It estimates demand before a store search, so a household may still encounter a different price or an empty shelf. Each recipe contributes one stage to $s_g$, plus the stages of each input. For example, ordinary clothes have six stages across clothes, cloth, cotton, dye, linen and flax. Luxury clothes also require another use of dye.
+
+Employment contributes $\sum_j D(x_j)$, with separate categories $j$ for producing and selling each good. For each contract, $x_j$ includes the worker count times $16 + \ln(1+v) + c$. Here $c$ counts recipes that use the good directly. For producers $v$ is batch output per worker. For merchants it is the greater of sales and foreign orders per staffed shift. For railways it is capacity per staffed shift times the fraction of scheduled freight actually carried. The logarithm tempers differences in physical units across industries.
+
+The larger household hosts the smaller one. The GPU evaluates each contract’s shift and round trip from both the original and proposed home, using the same fatigue blend as the transfer. Every worker whose shift fits before the merge and no longer fits afterward adds the contract weight once more. The production terms apply to merge candidates. Splits still use the existing cohort preview and union calculation. The score changes which households share decisions. The production rules, matching budgets and independent accuracy checks stay the same.
 
 ## How to score a run
 
@@ -566,9 +625,23 @@ compare_households 1000000 60 baseline 666667 750000 || result_code=1
 test "$result_code" -eq 0
 ```
 
-The short runs use 100,000 people and the long runs use one million. For earlier studies, use the row targets and revision listed in each section. To repeat the joint order and population comparison, use `--groups 100000 --order-groups 40000` in the grouped runs, save under a distinct prefix and compare with the same separate-person references.
+The short runs use 100,000 people and the long runs use one million. For earlier studies, use the row targets and revision listed in each section. To reproduce only the focused comparison, use the same function with the following settings in a fresh output directory.
 
-For a shorter check, `cargo parity` measures the final averaging period for each seed and saves the report even if a limit fails. Each seed reports the final number of allocated rows, including vacancies. The distribution limit covers savings and the two production measures. The consumption limit covers consumption volume and bread per person in each savings fifth, ordered from poorest to richest. The command prints the smallest target passing the distribution limit only. It fails if any requested target reaches or exceeds either specified limit. The shortage command below passes both limits at 50,000 rows. At 40,000 rows it passes the distribution check but fails the consumption check in seed 43 at 11.24%. Use the trajectory scorer for all 23 measures over multiple windows.
+```bash
+seeds=(43 44)
+compare_households 1000000 60 baseline 500000
+seeds=(43)
+compare_households 1000000 60 shortage 400000
+seeds=(45)
+compare_households 1000000 60 shortage 500000
+seeds=(44)
+compare_households 100000 20 transport 50000
+compare_households 100000 20 shortage 50000
+```
+
+To repeat the joint order and population comparison, use `--groups 100000 --order-groups 40000` in the grouped runs, save under a distinct prefix and compare with the same separate-person references.
+
+For a shorter check, `cargo parity` measures the final averaging period for each seed and saves the report even if a limit fails. Each seed reports the final number of allocated rows, including vacancies. The distribution limit covers savings and the two production measures. The consumption limit covers consumption volume and bread per person in each savings fifth, ordered from poorest to richest. The command prints the smallest target passing the distribution limit only. It fails if any requested target reaches or exceeds either specified limit. At `a0633669`, the shortage command below passed both limits at 50,000 rows. At 40,000 rows it passed the distribution check but failed the consumption check in seed 43 at 11.24%. Use the trajectory scorer for all 23 measures over multiple windows.
 
 ```sh
 cargo parity --people 100000 --groups 40000,50000 --order-groups each --experiment shortage \

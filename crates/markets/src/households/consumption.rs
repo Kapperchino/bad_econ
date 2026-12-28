@@ -13,7 +13,7 @@ use bad_econ_core::table::Reading;
 use bad_econ_domain::food::FoodIncome;
 use bad_econ_world::{
     business::household_seller,
-    purses::Means,
+    purses::{Means, SavingsPlan},
     stock::stock_with_transit,
     tables::{ActorView, Actors},
 };
@@ -43,22 +43,13 @@ pub fn durable_use(
 }
 
 #[cube]
-pub(crate) fn durable_outlay(
-    config: &EconomyConfig,
-    good: u32,
-    spare: Ticks,
-    control: &mut [u32],
-) -> Ticks {
-    let mut outlay = zero();
-    if scaled_luxury(config, good) {
-        let interval = config.market.at(Ref::new(good - 1)).value();
-        outlay = times(
-            divide_fixed(spare, 180u32),
-            interval + food::HouseholdRation::shopping_days(config) + 1,
-        )
-        .record(control);
-    }
-    outlay
+pub fn durable_outlay(config: &EconomyConfig, good: u32, spare: Ticks) -> CheckedTicks {
+    let interval = config.market.at(Ref::new(good - 1)).value();
+    let days = interval + food::HouseholdRation::shopping_days(config) + 1;
+    times(
+        divide_fixed(spare, 180u32),
+        select(scaled_luxury(config, good), days, 0),
+    )
 }
 
 #[cube]
@@ -149,7 +140,7 @@ impl Allowance {
                 positive(cash, reserve.required),
                 positive(
                     household.cash(),
-                    savings_goal(config, actors, household, control),
+                    savings_goal(config, actors, household).record(control),
                 ),
             );
         }
@@ -159,9 +150,14 @@ impl Allowance {
                 let due = positive(household.cash(), cash);
                 goal = maximum(
                     plus(maximum(reserve.required, reserve.cash), due).record(control),
-                    savings_goal(config, actors, household, control),
+                    savings_goal(config, actors, household).record(control),
                 );
-                let able = means.stocked_savers(&fortune, reserve.stock, reserve.target, goal);
+                let plan = SavingsPlan {
+                    stock: reserve.stock,
+                    target: reserve.target,
+                    goal,
+                };
+                let able = means.stocked_savers(&fortune, &plan, 1);
                 savers = able.members;
                 spare = able.spare;
             }
@@ -177,21 +173,26 @@ impl Allowance {
 }
 
 #[cube]
-pub fn means_required(household: &ActorView, good: u32, price: u64) -> u64 {
-    let saved_for =
-        (comptime!(Good::CONSUMER_MASK & !(1 << Good::Bread as u32)).runtime() >> good) & 1 > 0;
-    let reserve = u64::cast_from(household.food_price().extract(LOW_WORD))
-        * u64::cast_from(comptime!(Good::LUXURY_RESERVE_DAYS).runtime());
-    price + select(saved_for, reserve, 0u64)
+fn food_target(config: &EconomyConfig, household: &ActorView) -> Ticks {
+    let daily = food::HouseholdRation::of(household).reserve(config);
+    times32(daily, food::HouseholdRation::shopping_days(config))
 }
 
 #[cube]
-fn savings_goal(
+pub fn savings_plan(config: &EconomyConfig, household: &ActorView, goal: Ticks) -> SavingsPlan {
+    SavingsPlan {
+        stock: stock_with_transit(household, good_word(Good::Bread)).value,
+        target: food_target(config, household),
+        goal,
+    }
+}
+
+#[cube]
+pub fn savings_goal(
     config: &EconomyConfig,
     actors: &Actors,
     household: &ActorView,
-    control: &mut [u32],
-) -> Ticks {
+) -> CheckedTicks {
     let daily = plus(
         times32(
             food::HouseholdRation::of(household).reserve(config),
@@ -201,16 +202,18 @@ fn savings_goal(
             rent::current_quote(config, actors, household),
             households::consumers(config, household),
         ),
-    )
-    .record(control);
-    times(
-        daily,
+    );
+    let goal = times(
+        daily.value,
         max(
             comptime!(Good::LUXURY_RESERVE_DAYS),
             food::HouseholdRation::shopping_days(config) + 1,
         ),
-    )
-    .record(control)
+    );
+    CheckedTicks {
+        value: goal.value,
+        faults: daily.faults.union(goal.faults),
+    }
 }
 
 #[derive(CubeType)]
@@ -333,7 +336,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         control: &mut [u32],
     ) -> Ticks {
         let price = select(tip.price > 0, tip.price, comptime!(PRICE_LIMIT));
-        let outlay = durable_outlay(self.market.config, good, allowance.spare, control);
+        let outlay = durable_outlay(self.market.config, good, allowance.spare).record(control);
         maximum(divide(outlay, max(price, 1)), ticks(allowance.savers, 0))
     }
 
@@ -414,13 +417,10 @@ impl ConsumerFoodReserve {
         control: &mut [u32],
     ) -> Self {
         let ration = food::HouseholdRation::of(household);
-        let reserve = ticks(
-            ration.reserve(config) * food::HouseholdRation::shopping_days(config),
-            0,
-        );
-        let food = stock_with_transit(household, good_word(Good::Bread)).record(control);
+        let target = food_target(config, household);
+        let stock = stock_with_transit(household, good_word(Good::Bread)).record(control);
         let price = household.food_price().extract(LOW_WORD);
-        let cash = times(reserve, price).record(control);
+        let cash = times(target, price).record(control);
         let mut required = zero();
         if comptime!(config.food.income == FoodIncome::PurchasingPower) {
             let days = food::HomeKitchen::budget_days(config, household, day);
@@ -434,8 +434,8 @@ impl ConsumerFoodReserve {
             required = maximum(cash, seasonal);
         }
         ConsumerFoodReserve {
-            stock: food,
-            target: reserve,
+            stock,
+            target,
             cash,
             required,
         }

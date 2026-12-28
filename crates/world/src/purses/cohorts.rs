@@ -1,4 +1,4 @@
-use super::{Budget, HOUSEHOLD_CASH, Savers, mix, store, stored};
+use super::{Budget, HOUSEHOLD_CASH, mix, store, stored};
 use crate::{
     crews::SEATS,
     hardship::{COLD, HUNGER, Ordeal, Strain},
@@ -418,48 +418,6 @@ impl Adjustment {
 }
 
 #[cube]
-pub(super) fn stocked_savers(
-    purse: &PurseView<Reading>,
-    stock: Ticks,
-    target: Ticks,
-    savings: u64,
-    lot: u32,
-) -> Savers {
-    let cash = stored(purse);
-    let people = cash.members();
-    let mut held = 0u64;
-    for rank in 0..comptime!(BANDS) {
-        held += native(purse.bread(At::<Band>::new(rank)));
-    }
-    let mut meals = Adjustment::new(held, native(stock), people);
-    let mut seen = 0u32;
-    let mut members = 0u32;
-    let mut spare = 0u64;
-    for rank in 0..comptime!(BANDS) {
-        let money = cash.band(rank);
-        let bread = meals.next(native(purse.bread(At::<Band>::new(rank))), money.members);
-        let due = portion(native(target), seen + money.members, people)
-            - portion(native(target), seen, people);
-        seen += money.members;
-        if bread >= due && money.amount > 0 {
-            let able = money
-                .part(
-                    savings + 1,
-                    mix(lot + rank),
-                    comptime!(HOUSEHOLD_CASH.shape),
-                )
-                .richer;
-            members += able.members;
-            spare += able.amount - min(able.amount, u64::cast_from(able.members) * savings);
-        }
-    }
-    Savers {
-        members,
-        spare: narrowed(spare),
-    }
-}
-
-#[cube]
 pub(super) fn realign(purse: &mut PurseRow, cash: &Spread) {
     let mut changed = false;
     for rank in 0..comptime!(BANDS) {
@@ -613,8 +571,12 @@ impl Restock {
                 let margin = min(bill >> comptime!(super::PRICE_DRIFT), u64::MAX - bill);
                 let cap = bill + margin;
                 let each = quotient_up(cap, u64::cast_from(max(money.members, 1)));
-                let able =
-                    money.affordable(each, unit, lot + rank, comptime!(HOUSEHOLD_CASH.shape));
+                let able = money.affordable(
+                    max(each, unit),
+                    unit,
+                    lot + rank,
+                    comptime!(HOUSEHOLD_CASH.shape),
+                );
                 power += select(price > 0, min(cap, able), money.amount);
             }
         }
@@ -635,6 +597,7 @@ impl Restock {
         good: u32,
         units: u32,
         price: u64,
+        lot: u32,
     ) {
         let people = cash.members();
         let mut claims = Array::<u64>::new(comptime!(HOUSEHOLD_BANDS));
@@ -650,7 +613,12 @@ impl Restock {
                 money.members,
             );
             seen += money.members;
-            let willing = min(wanted, quotient(money.amount, max(price, 1u64)));
+            let mut willing = 0u64;
+            if wanted > 0 && money.amount >= price {
+                let spendable =
+                    money.spendable(price, mix(lot + rank), comptime!(HOUSEHOLD_CASH.shape));
+                willing = min(wanted, quotient(spendable, max(price, 1u64)));
+            }
             claims[rank as usize] = willing;
             payable += willing;
         }
@@ -668,7 +636,18 @@ impl Restock {
                     u64::cast_from(money.members),
                 );
                 let bought = native(shares.next(narrowed(weight)));
-                buyers.restock(&mut settled, &money, &band, good, bought, price);
+                let threshold = select(payable > 0 && bought > 0, price, 0u64);
+                let split = money.part(threshold, mix(lot + rank), comptime!(HOUSEHOLD_CASH.shape));
+                let waiting = band.part(split.poorer.members);
+                buyers.admit(&mut settled, &split.poorer, &waiting);
+                buyers.restock(
+                    &mut settled,
+                    &split.richer,
+                    &band.without(&waiting),
+                    good,
+                    bought,
+                    price,
+                );
             }
         }
         store(purse, &settled);
@@ -678,7 +657,7 @@ impl Restock {
 
 #[cube]
 impl Cohorts {
-    fn restock(
+    pub(super) fn restock(
         &mut self,
         cash: &mut Spread,
         money: &Layer,

@@ -101,11 +101,13 @@ impl PurchaseRequest {
         &mut self,
         market: &Marketplace<'_>,
         parameters: &EconomyParameters,
-        fortune: &Fortune,
+        means: &Means,
+        household: &ActorView,
         allowance: &Allowance,
         members: u32,
         control: &mut [u32],
     ) {
+        let fortune = means.look(household);
         let good = parameters.traded_good();
         let opening = market.tables.opening_price(good - 1);
         let price = max(select(self.price > 0, self.price, opening), 1u32);
@@ -115,13 +117,14 @@ impl PurchaseRequest {
                 MarketFlag::Household | MarketFlag::Consumer(ConsumerMarket::Fuel) => (),
                 MarketFlag::Consumer(ConsumerMarket::Luxury) => {
                     let price = select(self.limit < comptime!(LIMITLESS), self.limit, price);
-                    let savers = fortune.savers(allowance.goal, price).only(allowance.savers);
-                    let outlay =
-                        consumption::durable_outlay(market.config, good, savers.spare, control);
+                    let plan = consumption::savings_plan(market.config, household, allowance.goal);
+                    let savers = means.stocked_savers(&fortune, &plan, u64::cast_from(price));
+                    let outlay = consumption::durable_outlay(market.config, good, savers.spare)
+                        .record(control);
                     let sought = maximum(divide(outlay, price), ticks(savers.members, 0));
                     self.keep_to(
                         &Budget {
-                            units: minimum(sought, savers.whole_units(price)),
+                            units: minimum(sought, savers.units),
                             power: savers.spare,
                         },
                         members,
@@ -131,7 +134,8 @@ impl PurchaseRequest {
                 MarketFlag::Consumer(ConsumerMarket::Other) => {
                     let wanted = self.wanted.extract(LOW_WORD);
                     let price = select(self.limit < comptime!(LIMITLESS), self.limit, price);
-                    let savers = fortune.savers(allowance.goal, price).only(allowance.savers);
+                    let plan = consumption::savings_plan(market.config, household, allowance.goal);
+                    let savers = means.stocked_savers(&fortune, &plan, u64::cast_from(price));
                     self.keep_to(
                         &fortune.replacement_budget(wanted, &savers, price),
                         members,

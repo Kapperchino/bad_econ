@@ -5,7 +5,7 @@ use super::{
     feedback::serve,
     news::{Sourcings, note_supplier},
     purses::{
-        Basket, Baskets, Budget, BudgetView, Budgets, Errand, ErrandView, Errands, Keepsake,
+        Basket, Baskets, Budget, BudgetView, Budgets, Errand, ErrandView, Errands, Fund, Keepsake,
         Shopper, ShopperRow, Shoppers, cell_of,
     },
     stall::{Booth, Company, Seller, Stall, whole},
@@ -321,13 +321,23 @@ impl Homes {
         ticks(self.baskets.claim(self.basket(seat)).wanted(sought), 0)
     }
 
-    fn payable(&self, seat: u32, sought: At<Errand>, price: u64) -> Ticks {
-        let bill = self.baskets.claim(self.basket(seat)).bill();
-        let left = positive(self.member(seat).cash(), bill);
-        minimum(
+    fn payable(&self, seat: u32, errand: &ErrandView, price: u64) -> Ticks {
+        let basket = self.baskets.claim(self.basket(seat));
+        let member = self.member(seat).view();
+        let left = positive(member.cash(), basket.bill());
+        let sought = At::<Errand>::new(errand.id().row());
+        let mut units = minimum(
             self.wanted(seat, sought),
             narrowed(quotient(native(left), price)),
-        )
+        );
+        if Code::<Fund>::load(errand.fund()).is(Fund::Savings) && !equal(units, zero()) {
+            let plan = consumption::savings_plan(&self.config, &member, basket.goal());
+            units = minimum(
+                units,
+                self.wallets.savings_units(member.id().row(), &plan, price),
+            );
+        }
+        units
     }
 
     fn unpack(&self, row: u32, errand: &ErrandView, haul: &BudgetView, group: &Group) {
@@ -336,7 +346,7 @@ impl Homes {
         let past = self.crew.past(row);
         let mut payable = 0u64;
         for seat in group.split(self.crew.first(row), past) {
-            payable += native(self.payable(seat, sought, price));
+            payable += native(self.payable(seat, errand, price));
         }
         let payable = narrowed(group.sum64(payable));
         let covered = minimum(haul.bought(), payable);
@@ -349,7 +359,7 @@ impl Homes {
             let mut payable = zero();
             let mut unpaid = zero();
             if seated {
-                payable = self.payable(seat, sought, price);
+                payable = self.payable(seat, errand, price);
                 unpaid = minus(self.wanted(seat, sought), payable);
             }
             let taken = plus(
@@ -364,22 +374,31 @@ impl Homes {
                 basket.set_bill(plus(basket.bill(), narrowed(bill)).value);
                 self.stow(seat, errand, haul, taken);
                 let member = self.member(seat).view();
-                let least = consumption::means_required(&member, errand.good(), price);
-                let coal = errand.good() == good_word(Good::Coal);
-                let fuel = coal || errand.good() == good_word(Good::Wood);
-                let heating = select(coal, basket.coal_target(), basket.wood_target());
-                let restock = Restock {
-                    target: select(fuel, heating, basket.bread_target()),
-                    cycle: select(fuel, zero(), basket.bread_cycle()),
-                };
-                self.wallets.sell_to_some(
-                    &member,
-                    errand.good(),
-                    &restock,
-                    whole(taken),
-                    price,
-                    least,
-                );
+                if Code::<Fund>::load(errand.fund()).is(Fund::Savings) {
+                    let plan = consumption::savings_plan(&self.config, &member, basket.goal());
+                    self.wallets.spend_savings(
+                        member.id().row(),
+                        &plan,
+                        errand.good(),
+                        whole(taken),
+                        price,
+                    );
+                } else {
+                    let coal = errand.good() == good_word(Good::Coal);
+                    let fuel = coal || errand.good() == good_word(Good::Wood);
+                    let heating = select(coal, basket.coal_target(), basket.wood_target());
+                    let restock = Restock {
+                        target: select(fuel, heating, basket.bread_target()),
+                        cycle: select(fuel, zero(), basket.bread_cycle()),
+                    };
+                    self.wallets.sell_to_some(
+                        &member,
+                        errand.good(),
+                        &restock,
+                        whole(taken),
+                        price,
+                    );
+                }
             }
         }
     }

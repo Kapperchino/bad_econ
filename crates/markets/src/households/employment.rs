@@ -12,7 +12,9 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     business::{ShiftBudget, agreed_wage, obligation, shift_minutes},
-    crews::{Berth, Roster, SEATS, seated_workers, seats_taken, trim_crews},
+    crews::{
+        Berth, Roster, SEATS, report_job, seated_workers, seats_taken, trim_crews, union_members,
+    },
     labor::Workplace,
     legislation::wage_floor,
     stock::each_good,
@@ -497,7 +499,9 @@ pub fn finish_day(
                 control,
             );
             trim_crews(&mut crew, team, worker.union_members().extract(LOW_WORD));
-            report_crews(worker, &crew.view());
+            report_job(worker, &crew.view());
+            let everyone = min(worker.union_members().extract(LOW_WORD), team);
+            worker.set_union_members(ticks(max(everyone, union_members(&crew.view())), 0));
             let idle = team - min(team, seated_workers(&crew.view()));
             if seats_taken(&crew.view()) == comptime!(SEATS) && idle > 0 {
                 worker.set_parting_workers(ticks(idle, 0));
@@ -630,27 +634,6 @@ fn renew_contracts(
             .settle(crew, seat);
         }
     }
-}
-
-#[cube]
-fn report_crews(worker: &mut ActorRow, crew: &CrewView) {
-    let mut main = Berth::newcomers(0, 0);
-    let mut members = 0u32;
-    for seat in 0..comptime!(SEATS) {
-        let berth = Berth::at(crew, seat);
-        members += berth.members;
-        let larger = berth.employer > 0 && berth.workers > main.workers;
-        main.employer = select(larger, berth.employer, main.employer);
-        main.days = select(larger, berth.days, main.days);
-        main.standing = select(larger, berth.standing, main.standing);
-        main.workers = select(larger, berth.workers, main.workers);
-    }
-    worker.set_job(ticks(main.employer, 0));
-    worker.set_job_days_remaining(ticks(main.days, 0));
-    let able = worker.eligible_workers().extract(LOW_WORD);
-    let everyone = min(worker.union_members().extract(LOW_WORD), able);
-    worker.set_union_members(ticks(max(everyone, members), 0));
-    worker.set_code(Code::<UnionStanding>::load(main.standing));
 }
 
 #[cube]

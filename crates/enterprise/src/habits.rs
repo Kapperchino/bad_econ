@@ -1,7 +1,8 @@
 use bad_econ_compute::storage::{layout::LOW_WORD, words::*};
-use bad_econ_domain::{Good, codes::WordCode, occupations::Occupation};
+use bad_econ_domain::{Good, codes::WordCode};
 use bad_econ_world::{
     POLICY_SCALE,
+    business::{batch_crew, merchant},
     kinds::{KernelActorKind, good_word},
     stock::each_good,
     tables::ActorView,
@@ -13,61 +14,117 @@ const TURNS: u32 = 3;
 const FORTUNE_DAYS: f32 = 100.0;
 const WORK: f32 = 16.0;
 const UNION: f32 = 16.0;
-const FOOD_WORK: u32 = Occupation::ALL.len() as u32;
-const DEALING: u32 = FOOD_WORK + 1;
-const KINDS_OF_WORK: u32 = DEALING + 1;
+const KINDS_OF_WORK: usize = 2 * Good::COUNT + 1;
 
-const fn work_for(good: Good) -> u32 {
-    match Occupation::supplied_by(good) {
-        Some(occupation) => occupation as u32,
-        None => FOOD_WORK,
-    }
+fn stages(good: Good) -> u32 {
+    1 + good.inputs().into_iter().flatten().map(stages).sum::<u32>()
+}
+
+fn customers(input: Good) -> u32 {
+    Good::ALL
+        .iter()
+        .filter(|good| good.inputs().contains(&Some(input)))
+        .count() as u32
 }
 
 #[cube]
-fn kind_of_work(employer: &KernelActorKind, dealer: bool) -> u32 {
-    let mut kind = comptime!(FOOD_WORK).runtime();
+fn exposure(kind: &KernelActorKind, firm: &ActorView) -> f32 {
+    let mut linked = 0u32;
     #[unroll]
     for index in 0..comptime!(Good::ALL.len()) {
-        kind = select(
-            employer.bits() == comptime!(Good::ALL[index].word()),
-            comptime!(work_for(Good::ALL[index])),
-            kind,
+        linked = select(
+            kind.bits() == comptime!(Good::ALL[index].word()),
+            comptime!(customers(Good::ALL[index])),
+            linked,
         );
     }
-    select(dealer, comptime!(DEALING), kind)
+    let crew = f32::cast_from(batch_crew(firm));
+    let batch = number(firm.output_ticks()) / crew;
+    let carried = number(firm.sales()) / max(number(firm.finished_today()), 1.0f32);
+    let workers = number(positive(firm.plan(), firm.slots()));
+    let service = min(carried, 1.0f32) * number(firm.rail_capacity()) / max(workers, 1.0f32);
+    let sales = max(number(firm.sales()), number(firm.foreign_orders())) / max(workers, 1.0f32);
+    let volume = select(
+        merchant(firm),
+        sales,
+        select(kind.bits() == good_word(Good::Railway), service, batch),
+    );
+    (1.0f32 + volume).ln() + f32::cast_from(linked)
+}
+
+#[cube]
+fn difference(here: f32, own: &Living, there: f32, other: &Living) -> f32 {
+    let shared = (here + there) / max(own.people + other.people, 1.0f32);
+    own.weight() * (here / max(own.people, 1.0f32) - shared).abs()
+        + other.weight() * (there / max(other.people, 1.0f32) - shared).abs()
 }
 
 #[derive(CubeType)]
 pub(crate) struct Work {
     workers: Array<f32>,
+    disrupted: f32,
 }
 
 #[cube]
 impl Work {
     pub fn none() -> Work {
-        let mut workers = Array::<f32>::new(comptime!(KINDS_OF_WORK as usize));
-        for kind in 0..comptime!(KINDS_OF_WORK) {
+        let mut workers = Array::<f32>::new(comptime!(KINDS_OF_WORK));
+        for kind in 0..comptime!(KINDS_OF_WORK as u32) {
             workers[kind as usize] = 0.0f32;
         }
-        Work { workers }
+        Work {
+            workers,
+            disrupted: 0.0f32,
+        }
     }
 
-    pub fn employ(&mut self, employer: &KernelActorKind, dealer: bool, workers: u32) {
-        let kind = kind_of_work(employer, dealer) as usize;
-        self.workers[kind] += f32::cast_from(workers);
+    pub fn employ(
+        &mut self,
+        employer: &KernelActorKind,
+        firm: &ActorView,
+        workers: u32,
+        lost: u32,
+    ) {
+        let trade = select(merchant(firm), comptime!(Good::COUNT as u32), 0u32);
+        let kind = (trade + employer.bits()) as usize;
+        let weight = comptime!(WORK).runtime() + exposure(employer, firm);
+        self.workers[kind] += weight * f32::cast_from(workers);
+        self.disrupted += weight * f32::cast_from(lost);
     }
 
     pub fn loss(&self, own: &Living, others: &Work, other: &Living) -> f32 {
-        let mut total = 0.0f32;
-        for kind in 0..comptime!(KINDS_OF_WORK) {
-            let here = self.workers[kind as usize];
-            let there = others.workers[kind as usize];
-            let shared = (here + there) / max(own.people + other.people, 1.0f32);
-            total += own.weight() * (here / max(own.people, 1.0f32) - shared).abs()
-                + other.weight() * (there / max(other.people, 1.0f32) - shared).abs();
+        let mut total = self.disrupted + others.disrupted;
+        for kind in 0..comptime!(KINDS_OF_WORK as u32) {
+            total += difference(
+                self.workers[kind as usize],
+                own,
+                others.workers[kind as usize],
+                other,
+            );
         }
-        total * comptime!(WORK).runtime()
+        total
+    }
+}
+
+#[derive(CubeType)]
+pub(crate) struct Purchases {
+    pub bread: f32,
+    pub wood: f32,
+    pub clothes: f32,
+    pub luxury: f32,
+}
+
+#[cube]
+impl Purchases {
+    pub fn loss(&self, own: &Living, others: &Purchases, other: &Living) -> f32 {
+        difference(self.bread, own, others.bread, other)
+            * comptime!(stages(Good::Bread) as f32).runtime()
+            + difference(self.wood, own, others.wood, other)
+                * comptime!(stages(Good::Wood) as f32).runtime()
+            + difference(self.clothes, own, others.clothes, other)
+                * comptime!(stages(Good::Clothes) as f32).runtime()
+            + difference(self.luxury, own, others.luxury, other)
+                * comptime!(stages(Good::LuxuryClothes) as f32).runtime()
     }
 }
 

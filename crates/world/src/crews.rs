@@ -1,14 +1,15 @@
 use crate::kinds::{Kind, KindExpand};
 use crate::tables::{
-    Actor, ActorView, Actors, Crew, CrewMirror, CrewRow, CrewView, Crews, INLINE_SEATS, Profiles,
-    Seat, crew,
+    Actor, ActorRow, ActorView, Actors, Crew, CrewMirror, CrewRow, CrewView, Crews, INLINE_SEATS,
+    Profiles, Seat, crew,
 };
 use anyhow::Result;
 use bad_econ_compute::{
     gpu::random::mix,
     storage::{
+        codes::Code,
         layout::LOW_WORD,
-        words::{narrowed, native, quotient},
+        words::{narrowed, native, quotient, ticks},
     },
 };
 use bad_econ_core::{
@@ -20,7 +21,7 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{
     CREW_DUTIES, CREW_SEATS, CREW_WORDS, Field, HOME_SEATS, HOME_WORDS, MILL_SEATS, SEAT_WORDS,
-    Scenario, State,
+    Scenario, State, labor::UnionStanding,
 };
 use cubecl::prelude::*;
 
@@ -215,7 +216,10 @@ impl Berth {
     }
 
     fn matches(&self, other: &Berth) -> bool {
-        self.workers > 0 && self.employer == other.employer && self.standing == other.standing
+        self.workers > 0
+            && self.employer == other.employer
+            && self.standing == other.standing
+            && self.days == other.days
     }
 
     pub fn seat_in(&self, crew: &CrewView) -> u32 {
@@ -287,7 +291,7 @@ impl Berth {
             Berth {
                 employer: self.employer,
                 workers: held.workers + self.workers,
-                days: max(held.days, self.days),
+                days: self.days,
                 members: held.members + self.members,
                 standing: self.standing,
                 grievance: averaged(held.grievance, held.workers, self.grievance, self.workers),
@@ -297,6 +301,22 @@ impl Berth {
             .settle(crew, seat);
         }
     }
+}
+
+#[cube]
+pub fn report_job(worker: &mut ActorRow, crew: &CrewView) {
+    let mut main = Berth::newcomers(0, 0);
+    for seat in 0..comptime!(SEATS) {
+        let berth = Berth::at(crew, seat);
+        let larger = berth.employer > 0 && berth.workers > main.workers;
+        main.employer = select(larger, berth.employer, main.employer);
+        main.days = select(larger, berth.days, main.days);
+        main.standing = select(larger, berth.standing, main.standing);
+        main.workers = select(larger, berth.workers, main.workers);
+    }
+    worker.set_job(ticks(main.employer, 0));
+    worker.set_job_days_remaining(ticks(main.days, 0));
+    worker.set_code(Code::<UnionStanding>::load(main.standing));
 }
 
 #[cube]
@@ -710,7 +730,7 @@ mod tests {
         movers: u32,
     }
 
-    type Staff = BTreeMap<(usize, u32, u32), (u32, u32)>;
+    type Staff = BTreeMap<(usize, u32, u32, u32), (u32, u32)>;
 
     fn staff(table: &CrewMirror, rows: usize) -> Staff {
         (0..rows)
@@ -719,7 +739,7 @@ mod tests {
             .filter(|(_, post)| post.workers > 0)
             .fold(Staff::new(), |mut staff, (pair, post)| {
                 let held = staff
-                    .entry((pair, post.employer, post.standing))
+                    .entry((pair, post.employer, post.standing, post.days))
                     .or_default();
                 held.0 += post.workers;
                 held.1 += post.members;

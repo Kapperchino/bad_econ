@@ -1,11 +1,12 @@
-use super::{Actor, ActorRow, LOW_WORD, Living, loss, move_people, ticks};
+use super::{Actor, ActorRow, Code, LOW_WORD, Living, People, Work, loss, move_people, ticks};
 use anyhow::Result;
 use bad_econ_compute::testing::device;
 use bad_econ_core::system;
 use bad_econ_core::world::Version;
 use bad_econ_domain::{
-    BAND_WORDS, CASH_WORDS, CREW_WORDS, Detail, Economy, Experiment, Field, GroupTarget,
-    HOUSEHOLD_BANDS, PURSE_WORDS, Parting, Scenario, State,
+    ActorKind, BAND_WORDS, CASH_WORDS, CREW_WORDS, Detail, Economy, Experiment, Field, Good,
+    GroupTarget, HOUSEHOLD_BANDS, PURSE_WORDS, Parting, Scenario, State,
+    enterprise::EnterpriseModel,
 };
 use bad_econ_world::{
     configuration::Configured,
@@ -62,6 +63,105 @@ fn the_cost_of_sharing_searches_falls_as_food_and_heat_recover_on_gpu() -> Resul
     state.values = world.ledger(Version::Live)?;
     let costs = [0, 1, 2, 3, 4, 5].map(|row| state.get(Field::PartingWorkers, row));
     assert_eq!(costs, [8, 5, 4, 1, 0, 4]);
+    Ok(())
+}
+
+#[system(over = Actor)]
+fn compare_production(mut row: ActorRow, people: People) {
+    let id = row.id().row();
+    if id < 6 {
+        let living = Living::of(&row.view(), 0, 0, 0);
+        let mut own = Work::none();
+        let mut other = Work::none();
+        let cloth = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Cloth)));
+        let cotton = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Cotton)));
+        let railway = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Railway)));
+        let wood = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Wood)));
+        let industry = Code::<ActorKind>::select(
+            id < 2,
+            cloth,
+            Code::<ActorKind>::select(id < 4, wood, railway),
+        );
+        own.employ(&industry, &row.view(), 1, u32::cast_from(id == 3));
+        if id < 4 {
+            let rival = Code::<ActorKind>::select(id == 1, cotton, industry);
+            other.employ(&rival, &row.view(), 1, 0);
+        }
+        let jobs = own.loss(&living, &other, &living);
+        let orders = people.purchases(id);
+        let same = people.purchases(0);
+        let demand = orders.loss(&living, &same, &living);
+        row.set_parting_workers(ticks(u32::cast_from(jobs * 100.0f32), 0));
+        row.set_shortage(ticks(u32::cast_from(demand * 100.0f32), 0));
+        row.set_demand(ticks(u32::cast_from(orders.clothes), 0));
+    }
+}
+
+#[test]
+fn regrouping_prices_distinct_industries_lost_shifts_and_joint_purchasing_power_on_gpu()
+-> Result<()> {
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        2_000,
+        Detail::from(GroupTarget::at_least_one(50)),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut state = scenario.initial()?;
+    for row in 0..6 {
+        state.set_code(row, EnterpriseModel::Producer);
+        for (field, value) in [
+            (Field::LivingMembers, 2),
+            (Field::FoodPrice, 10),
+            (Field::FoodNeed, 2),
+            (Field::NutritionNeed, 2),
+            (Field::Bread, 100),
+            (Field::Cash, 1_000_000),
+            (Field::inventory(Good::Clothes), u64::from(row == 3) * 2),
+            (Field::HeatingNeed, 0),
+            (Field::OutputTicks, 100),
+            (Field::BatchCrew, 1),
+            (Field::Plan, 10),
+            (Field::Slots, 0),
+            (Field::RailCapacity, 1000),
+            (Field::FinishedToday, 1000),
+            (Field::Sales, u64::from(row == 5) * 1000),
+        ] {
+            state.set(field, row, value);
+        }
+        let wallet = &mut state.purses[row * PURSE_WORDS..][..PURSE_WORDS];
+        wallet.fill(0);
+        wallet[..5].copy_from_slice(&[1, 1, 1_000_000, 0, 1000 << 16]);
+        wallet[CASH_WORDS] = 1;
+        wallet[CASH_WORDS + BAND_WORDS] = 1;
+        wallet[CASH_WORDS + (row % 2) * BAND_WORDS + 2] = 100;
+    }
+    let world = World::new(
+        &device,
+        Opening {
+            config: Configured::new(&device, &scenario, &state),
+            capacity: state.actors.len(),
+            balances: Vec::new(),
+            scenario,
+            state: state.clone(),
+        },
+    )?;
+    world.play().run(compare_production);
+    world.check()?;
+    state.values = world.ledger(Version::Live)?;
+    let jobs = |row| state.get(Field::PartingWorkers, row);
+    assert_eq!(jobs(0), 0);
+    assert!(jobs(1) > jobs(0));
+    assert_eq!(jobs(2), 0);
+    assert!(jobs(3) > jobs(2));
+    assert!(jobs(5) > jobs(4));
+    assert_eq!(state.get(Field::Shortage, 0), 0);
+    assert!(state.get(Field::Shortage, 1) > 0);
+    assert_eq!(
+        [0, 1, 3].map(|row| state.get(Field::Demand, row)),
+        [0, 1, 0]
+    );
     Ok(())
 }
 
@@ -182,6 +282,7 @@ fn same_totals_different_households_part_with_their_own_food_pay_and_hardship_on
         for (field, expected) in wanted {
             assert_eq!(state.get(field, row), expected, "{field:?}, group {row}");
         }
+        assert_eq!(state.get(Field::Job, row), employed * u64::from(employer));
         let band = row * PURSE_WORDS + CASH_WORDS + usize::from(!broke) * BAND_WORDS;
         assert_eq!(wallets[band], 5);
         assert_eq!(wallets[band + 1], 5 * u32::from(working));

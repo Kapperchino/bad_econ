@@ -787,7 +787,8 @@ impl Outing {
             order.keep_change(
                 &market,
                 &self.terms.value,
-                &self.means.look(&buyer.actor),
+                &self.means,
+                &buyer.actor,
                 allowance,
                 members,
                 control,
