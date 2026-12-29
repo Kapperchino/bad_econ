@@ -18,7 +18,7 @@ use bad_econ_core::{
 };
 use bad_econ_domain::arithmetic::PRICE_LIMIT;
 use bad_econ_world::{
-    clearing::{Fares, collect_fares, pay_carter},
+    clearing::{Fares, Incoming, Outgoing, pay_carter},
     posting,
 };
 use bad_econ_world::{
@@ -93,8 +93,7 @@ pub fn haul(world: &World) -> Result<()> {
         let neighbours = assign(world, &loads, &day.list::<Neighbours>())?;
         let booked = crews.trades.iter().chain(&neighbours.trades);
         day.hand_over::<Trades>(TradeBook::listed(device, booked, loads.capacity))
-            .run(load_carts)
-            .run(pay_carters);
+            .settle(load_carts(), pay_carters());
     }
     Ok(())
 }
@@ -296,7 +295,7 @@ fn load_carts(
     clock: Clock,
     trades: Listed<Trades>,
     mut trips: Post<Trips>,
-    mut fares: Post<Fares>,
+    mut fares: Outgoing<Fares<Listed<Trades>>>,
     mut crewed: Fill<Crewed>,
 ) {
     let trades = trades.trades();
@@ -405,11 +404,10 @@ impl Haul {
         client: &mut ActorRow,
         drivers: &Drivers<'_>,
         trips: &mut Post<Trips>,
-        fares: &mut Post<Fares>,
+        fares: &mut Outgoing<Fares<Listed<Trades>>>,
         control: &mut [u32],
     ) -> u32 {
         let mut purse = FreightPurse::load(&client.view(), control);
-        let mut waiting = client.road_freight();
         let mut crewed_minutes = 0u32;
         let mut row = self.first;
         let mut first_day = 1u32;
@@ -447,9 +445,7 @@ impl Haul {
                         );
                         pending = select(equal(load, order), pending, min(pending, days));
                         let slot = At::<RingSlot>::new((self.day + days) % config.ring);
-                        client.add_shipments(good_at, slot, load);
-                        client.set_awaiting_cartage(good_at, waited, minus(order, load));
-                        waiting = minus(waiting, load);
+                        bad_econ_world::trade::carry(client, good_at, waited, slot, load);
                         let carried =
                             freight_load(config, good, times(load, days).record(control), control);
                         let fee = freight_charge(carried, price, control);
@@ -476,7 +472,6 @@ impl Haul {
             row += 1;
         }
         purse.store(client);
-        client.set_road_freight(waiting);
         crewed_minutes
     }
 }
@@ -488,7 +483,7 @@ fn pay_carters(
     actors: Actors,
     terms: HaulTerms,
     trips: Sums<Trips>,
-    fares: Sums<Fares>,
+    fares: Incoming<Fares<Listed<Trades>>>,
     crewed_minutes: Columns<Crewed>,
     needed: Columns<Needed>,
 ) {
@@ -517,5 +512,5 @@ fn pay_carters(
         driver.set_time(ticks(time - worked, 0));
     }
     driver.add_cartage_minutes(ticks(worked, 0));
-    collect_fares(&mut driver, &fares, row);
+    fares.collect(&mut driver, row);
 }

@@ -3,6 +3,7 @@ use crate::{
     operator::{line_up, pack},
     parameters::Parameters,
     schedule::{StageLaunch, StageTiling},
+    settlement::{Credit, Debit, Route},
     stream::{FieldMarker, FieldSpan, StreamStore},
     system::{ConfigId, Echoing, Extent, Lanes, Sharing, StreamBindings, System, SystemSpec, Walk},
     table::{LinksTo, TableName},
@@ -108,6 +109,14 @@ impl<'a> Play<'a> {
             .filter_map(|config| sources.get(&config))
             .map(|source| source())
             .collect()
+    }
+
+    pub fn settle<R: Route>(
+        &self,
+        debit: Debit<R, impl System>,
+        credit: Credit<R, impl System>,
+    ) -> &Self {
+        self.run(debit.system).run(credit.system)
     }
 
     pub fn run<S: System>(&self, system: S) -> &Self {

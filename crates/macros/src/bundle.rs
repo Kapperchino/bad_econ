@@ -3,12 +3,35 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{ItemStruct, Result, parse2};
 
-pub fn expand(item: TokenStream) -> Result<TokenStream> {
+pub fn expand(options: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let item: ItemStruct = parse2(item)?;
     let fields = named_fields(&item, "a bundle needs named parts")?;
     let name = &item.ident;
     let expanded = format_ident!("{name}Expand");
     let (parameters, arguments, bounds) = item.generics.split_for_impl();
+    let (binding, port) = match parse2::<Option<syn::Ident>>(options)? {
+        None => (name.clone(), quote!()),
+        Some(mode) if mode == "port" => {
+            let binding = format_ident!("{name}Binding");
+            let visibility = &item.vis;
+            let port = quote! {
+                #[doc(hidden)]
+                #visibility struct #binding #parameters (
+                    ::std::marker::PhantomData<#name #arguments>
+                ) #bounds;
+
+                impl #parameters ::cubecl::prelude::CubeType for #binding #arguments #bounds {
+                    type ExpandType = <#name #arguments as ::cubecl::prelude::CubeType>::ExpandType;
+                }
+
+                impl #parameters ::bad_econ_core::settlement::Port for #name #arguments #bounds {
+                    type Binding = #binding #arguments;
+                }
+            };
+            (binding, port)
+        }
+        Some(mode) => Err(syn::Error::new_spanned(mode, "expected port"))?,
+    };
     let names = fields.iter().map(|field| &field.ident);
     let parts = fields.iter().map(|field| &field.ty).collect::<Vec<_>>();
     let lists = [
@@ -36,8 +59,9 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
     Ok(quote! {
         #[derive(::cubecl::prelude::CubeType)]
         #item
+        #port
 
-        impl #parameters ::bad_econ_compute::system::SystemParam for #name #arguments #bounds {
+        impl #parameters ::bad_econ_compute::system::SystemParam for #binding #arguments #bounds {
             fn scope(
                 scope: &dyn Fn(::bad_econ_compute::system::View) -> ::bad_econ_compute::system::AccessScope,
             ) -> ::bad_econ_compute::system::AccessScope {

@@ -261,6 +261,13 @@ struct Parameter {
 }
 
 impl Parameter {
+    fn binding(ty: &Type) -> Type {
+        match argument(ty, "Outgoing").or_else(|| argument(ty, "Incoming")) {
+            Some(_) => parse_quote!(<#ty as ::bad_econ_core::settlement::Port>::Binding),
+            None => ty.clone(),
+        }
+    }
+
     fn grasp(&self) -> TokenStream {
         match &self.pattern {
             Pat::Ident(PatIdent {
@@ -272,15 +279,139 @@ impl Parameter {
     }
 }
 
+struct Collection<'a> {
+    name: &'a Ident,
+}
+
+impl Collection<'_> {
+    fn uses(&self, tokens: TokenStream) -> Result<usize> {
+        tokens
+            .into_iter()
+            .map(|token| match token {
+                proc_macro2::TokenTree::Ident(name) if name == "return" || name == "terminate" => {
+                    Err(syn::Error::new(
+                        name.span(),
+                        "an incoming payment pass must run to completion",
+                    ))
+                }
+                proc_macro2::TokenTree::Ident(name) if name == *self.name => Ok(1),
+                proc_macro2::TokenTree::Group(group) => self.uses(group.stream()),
+                _ => Ok(0),
+            })
+            .sum()
+    }
+
+    fn checked<'a>(
+        input: &'a syn::PatType,
+        item: &ItemFn,
+        route: &'a Type,
+    ) -> Result<Endpoint<'a>> {
+        let collection = match &*input.pat {
+            Pat::Ident(binding) if binding.subpat.is_none() => Ok(Collection {
+                name: &binding.ident,
+            }),
+            _ => Err(syn::Error::new_spanned(input, "name the incoming route")),
+        }?;
+        let block = &item.block;
+        let collects = block.stmts.iter().any(|statement| matches!(statement,
+            syn::Stmt::Expr(Expr::MethodCall(call), Some(_)) if call.attrs.is_empty()
+                && call.method == "collect"
+                && matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident(collection.name))
+        ));
+        match (collects, collection.uses(quote!(#block))?) {
+            (true, 1) => Ok(Endpoint::Credit(route)),
+            _ => Err(syn::Error::new_spanned(
+                block,
+                "collect the incoming payment exactly once in an unconditional statement",
+            )),
+        }
+    }
+}
+
+enum Endpoint<'a> {
+    Debit(&'a Type),
+    Credit(&'a Type),
+}
+
+impl<'a> Endpoint<'a> {
+    fn of(item: &'a ItemFn, arguments: &SystemArguments) -> Result<Option<Self>> {
+        let endpoints = item
+            .sig
+            .inputs
+            .iter()
+            .filter_map(|input| match input {
+                FnArg::Typed(input) => argument(&input.ty, "Outgoing")
+                    .map(|route| Ok(Self::Debit(route)))
+                    .or_else(|| {
+                        argument(&input.ty, "Incoming")
+                            .map(|route| Collection::checked(input, item, route))
+                    }),
+                FnArg::Receiver(_) => None,
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut endpoints = endpoints.into_iter();
+        match (endpoints.next(), endpoints.next()) {
+            (None, _) => Ok(None),
+            (Some(endpoint), None)
+                if matches!(
+                    arguments,
+                    SystemArguments {
+                        form: Form::Rows,
+                        over: Over::Table(_) | Over::Listed(_),
+                        per: None,
+                        lanes: None,
+                        filter: None,
+                    }
+                ) && item.sig.generics.params.is_empty() =>
+            {
+                Ok(Some(endpoint))
+            }
+            _ => Err(syn::Error::new_spanned(
+                &item.sig,
+                "a payment system needs one route and one unfiltered pass over a table or list",
+            )),
+        }
+    }
+
+    fn wrap(self, item: &ItemFn, over: &Over, kernel: TokenStream) -> Result<TokenStream> {
+        let visibility = &item.vis;
+        let name = &item.sig.ident;
+        let (route, side, role) = match self {
+            Self::Debit(route) => (route, quote!(Debit), quote!(Sends)),
+            Self::Credit(route) => (route, quote!(Credit), quote!(Receives)),
+        };
+        let rows = match over {
+            Over::Table(table) => quote!(#table),
+            Over::Listed(list) => quote!(::bad_econ_core::list::Listed<#list>),
+            _ => Err(syn::Error::new_spanned(name, "expected payment rows"))?,
+        };
+        Ok(quote! {
+            #visibility fn #name() -> ::bad_econ_core::settlement::#side<#route, impl ::bad_econ_compute::system::System> {
+                mod kernel {
+                    use super::*;
+                    #kernel
+
+                    impl ::bad_econ_core::settlement::#role<#route> for #name {
+                        type Rows = #rows;
+                    }
+                }
+                ::bad_econ_core::settlement::#side::<#route, _>::new(kernel::#name)
+            }
+        })
+    }
+}
+
 pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
+    let arguments = parse2(arguments)?;
+    let item: ItemFn = parse2(item)?;
+    let endpoint = Endpoint::of(&item, &arguments)?;
     let SystemArguments {
         form,
         over,
         per,
         lanes,
         filter,
-    } = parse2(arguments)?;
-    let item: ItemFn = parse2(item)?;
+    } = arguments;
     let kinds = Kinds {
         generics: &item.sig.generics,
     };
@@ -298,7 +429,10 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let writes = touched(&access.writes)?;
     let name = &item.sig.ident;
     let visibility = &item.vis;
-    let declared = kinds.declared(visibility, name);
+    let declared = match endpoint {
+        Some(_) => kinds.declared(&parse_quote!(pub), name),
+        None => kinds.declared(visibility, name),
+    };
     let label = kinds.label(name);
     let (parameters_of, arguments_of, bounds_of) = item.sig.generics.split_for_impl();
     let exactly = arguments_of.as_turbofish();
@@ -359,9 +493,10 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .iter()
         .map(|parameter| &parameter.inner)
         .collect::<Vec<_>>();
+    let bindings = types.iter().map(|ty| Parameter::binding(ty));
     let owned = parameters
         .iter()
-        .map(|parameter| &parameter.outer)
+        .map(|parameter| Parameter::binding(&parameter.outer))
         .collect::<Vec<_>>();
     let walked: Option<Type> = match &over {
         Over::Listed(list) => Some(parse_quote!(::bad_econ_core::list::Listed<#list>)),
@@ -464,7 +599,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             },
         ),
     };
-    Ok(quote! {
+    let kernel = quote! {
         #declared
 
         #(impl ::bad_econ_core::table::Reads<#only_reads> for #name {})*
@@ -486,7 +621,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             ) #bounds_of {
                 body::expand #exactly (
                     unit.scope,
-                    #(<#types as ::bad_econ_compute::system::SystemParam>::fetch(unit)),*
+                    #(<#bindings as ::bad_econ_compute::system::SystemParam>::fetch(unit)),*
                 );
             }
         }
@@ -577,5 +712,9 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
 
         #launched
         #emitting
-    })
+    };
+    match endpoint {
+        Some(endpoint) => endpoint.wrap(&item, &over, kernel),
+        None => Ok(kernel),
+    }
 }

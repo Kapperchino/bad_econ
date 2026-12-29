@@ -1507,8 +1507,16 @@ fn a_play_passes_lists_and_totals_between_its_systems_on_gpu() -> Result<()> {
 }
 
 #[system(over = Firm)]
-fn tip_the_first(mut bills: Post<Bills>) {
+fn post_tips(id: RowId, mut bills: Post<Bills>) {
     bills.post_amount(0u32, ticks(0x0001_ffff, 0));
+    bills.post_amount(1u32, ticks(u32::MAX, 0));
+    if id.row == 0 {
+        bills.post_amount(2u32, ticks(u32::MAX, u32::MAX - 1));
+        bills.post_amount(3u32, ticks(u32::MAX, u32::MAX));
+    }
+    if id.row == 1 {
+        bills.post_amount(2u32, ticks(1, 0));
+    }
 }
 
 #[system(over = Firm)]
@@ -1524,10 +1532,13 @@ fn any_number_of_rows_can_post_amounts_to_one_row_on_gpu() -> Result<()> {
     builder.table::<Firm>().rows::<Firm>(rows);
     let mut world = builder.build(device(64)?, 1)?;
     world.open()?;
-    Play::new(&world).run(tip_the_first).run(bank_tips);
+    Play::new(&world).run(post_tips).run(bank_tips);
     let firms = world.download::<Firm, FirmMirror>()?;
     assert_eq!(firms.stock(0), rows as u64 * 0x0001_ffff);
-    assert_eq!(firms.stock(1), 0);
+    assert_eq!(firms.stock(1), rows as u64 * u64::from(u32::MAX));
+    assert_eq!(firms.stock(2), u64::from(u32::MAX) << u32::BITS);
+    assert_eq!(firms.stock(3), u64::MAX);
+    assert_eq!(firms.stock(4), 0);
     Ok(())
 }
 

@@ -1,5 +1,5 @@
 use crate::sidelines::sells_on_the_side;
-use crate::tables::{ActorRow, ActorView, FirmView, actor, firm};
+use crate::tables::{ActorView, FirmView, actor, firm};
 use crate::*;
 use bad_econ_core::table::{ColumnMarker, Pick, Reading};
 use bad_econ_domain::food::WheatHusbandry;
@@ -42,22 +42,6 @@ pub fn quote_cell(seller: &ActorView, retail: &FirmView, output: u32, good: u32)
     retail
         .pick(firm::retail_quote::ID, good - 1)
         .or(good == output, &seller.pick(actor::price::ID, 0u32))
-}
-
-#[cube]
-pub fn book_delivery(
-    buyer: &mut ActorRow,
-    shelf: u32,
-    days: u32,
-    slot: u32,
-    quantity: Ticks,
-    control: &mut [u32],
-) {
-    let mut booked = buyer
-        .pick(actor::awaiting_cartage::ID, shelf + max(days, 1))
-        .or(days == 0, &buyer.pick(actor::shipments::ID, shelf + slot));
-    let total = plus(booked.get::<Ticks>(), quantity).record(control);
-    booked.set::<Ticks>(total);
 }
 
 #[derive(CubeType)]

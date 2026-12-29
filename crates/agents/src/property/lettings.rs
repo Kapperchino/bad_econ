@@ -13,6 +13,7 @@ use bad_econ_core::{
 use bad_econ_domain::{codes::word_codes, landlords::COMMUTE_LIMIT_MINUTES};
 use bad_econ_world::{
     business::operating,
+    clearing::{Outgoing, Rents},
     crews::Roster,
     host::Control,
     lodgings::{self, LODGES, homes_held, report_homes, trim_homes},
@@ -597,15 +598,13 @@ fn close_lettings(
     use_input(&mut firm, housing, let_units);
 }
 
-pub(super) use bad_econ_world::clearing::Rents;
-
 #[system(over = Actor)]
 pub(super) fn gather_rents(
     mut row: ActorRow,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     roster: Roster,
-    mut rents: Post<Rents>,
+    mut rents: Outgoing<Rents>,
 ) {
     let occupants = rental_units(&config, &profiles, &row.view());
     let landlord = row.landlord().extract(LOW_WORD);

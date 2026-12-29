@@ -513,6 +513,7 @@ pub struct Actor {
     employed: Ticks,
     #[part(Business)]
     #[wide]
+    #[ledger]
     transit: Ticks,
     #[policy(Reset<Daily>)]
     sales: Ticks,
@@ -779,6 +780,7 @@ pub struct Actor {
     expected_grain_sales: Ticks,
     #[part(Business)]
     #[wide]
+    #[ledger]
     road_freight: Ticks,
     #[part(Occasional)]
     cartage_minutes: Ticks,
@@ -932,8 +934,10 @@ pub struct Actor {
     #[ledger]
     household_output: Indexed<EachGood, Ticks>,
     #[part(Deliveries)]
+    #[ledger]
     shipments: Indexed<(EachGood, RingSlot), Ticks>,
     #[part(Deliveries)]
+    #[ledger]
     awaiting_cartage: Indexed<(EachGood, RingSlot), Ticks>,
     #[part(Occasional)]
     rail_ledger: Indexed<(RailLedger, RailBlock), Ticks>,

@@ -9,26 +9,119 @@ struct Term {
     amount: String,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Equation {
     coefficients: BTreeMap<Term, i32>,
     implicit: Option<syn::Ident>,
+    role: String,
 }
 
 impl Equation {
-    fn block(&mut self, block: &mut Block, scope: Scope) -> Result<()> {
-        block
-            .stmts
+    fn collection(&mut self, block: &mut Block) -> Result<()> {
+        let entries = match block.stmts.split_first_mut() {
+            Some((Stmt::Local(local), entries)) if local.attrs.is_empty() => {
+                self.collect(local)?;
+                entries
+            }
+            _ => Err(Error::new_spanned(
+                block,
+                "collect the incoming payment before crediting the row",
+            ))?,
+        };
+        self.entries(entries, Scope::Parameter)
+    }
+
+    fn entries(&mut self, statements: &mut [Stmt], scope: Scope) -> Result<()> {
+        statements
             .iter_mut()
             .try_for_each(|statement| match statement {
                 Stmt::Expr(Expr::MethodCall(call), Some(_)) if call.attrs.is_empty() => {
                     self.post(call, scope)
+                }
+                Stmt::Expr(Expr::If(branch), _)
+                    if branch.attrs.is_empty() && branch.else_branch.is_some() =>
+                {
+                    self.alternatives(branch, scope)
                 }
                 _ => Err(Error::new_spanned(
                     statement,
                     "a settlement must contain only unconditional ledger entries",
                 )),
             })
+    }
+
+    fn collect(&mut self, local: &mut syn::Local) -> Result<()> {
+        let init = local
+            .init
+            .as_mut()
+            .filter(|init| init.diverge.is_none())
+            .ok_or_else(|| {
+                Error::new_spanned(&local.pat, "expected a payment from the incoming tally")
+            })?;
+        match (&local.pat, &mut *init.expr) {
+            (syn::Pat::Ident(binding), Expr::MethodCall(call))
+                if binding.attrs.is_empty()
+                    && binding.mutability.is_none()
+                    && binding.by_ref.is_none()
+                    && binding.subpat.is_none()
+                    && call.attrs.is_empty()
+                    && call.method == "payment"
+                    && call.args.len() == 1 =>
+            {
+                match Scope::Parameter.symbol(&call.receiver)?.as_str() {
+                    "self" => Ok(()),
+                    _ => Err(Error::new_spanned(
+                        &call.receiver,
+                        "read the payment from this route",
+                    )),
+                }?;
+                Scope::Parameter.symbol(&call.args[0])?;
+                call.method = format_ident!("post_payment");
+                self.add("cash", &binding.ident.to_string(), -1);
+                Ok(())
+            }
+            _ => Err(Error::new_spanned(
+                local,
+                "only immutable incoming payments can be bound in a settlement",
+            )),
+        }
+    }
+
+    fn alternatives(&mut self, branch: &mut syn::ExprIf, scope: Scope) -> Result<()> {
+        let (_, otherwise) = branch
+            .else_branch
+            .as_mut()
+            .ok_or_else(|| Error::new_spanned(&branch.cond, "missing settlement alternative"))?;
+        match (&*branch.cond, &mut **otherwise) {
+            (Expr::Binary(test), Expr::Block(other))
+                if matches!(test.op, syn::BinOp::Eq(_))
+                    && matches!(&*test.left, Expr::Path(path) if path.path.get_ident().is_some())
+                    && matches!(&*test.right, Expr::Lit(_))
+                    && other.attrs.is_empty()
+                    && other.label.is_none() =>
+            {
+                let mut alternative = self.clone();
+                self.entries(&mut branch.then_branch.stmts, scope)?;
+                alternative.entries(&mut other.block.stmts, scope)?;
+                match self.residuals().eq(alternative.residuals()) {
+                    true => Ok(()),
+                    false => Err(Error::new_spanned(
+                        branch,
+                        "settlement alternatives must balance identically",
+                    )),
+                }
+            }
+            _ => Err(Error::new_spanned(
+                branch,
+                "expected a parameter compared to a literal and two settlement blocks",
+            )),
+        }
+    }
+
+    fn residuals(&self) -> impl Iterator<Item = (&Term, &i32)> {
+        self.coefficients
+            .iter()
+            .filter(|(_, coefficient)| **coefficient != 0)
     }
 
     fn post(&mut self, call: &mut ExprMethodCall, scope: Scope) -> Result<()> {
@@ -45,7 +138,11 @@ impl Equation {
             .next_back()
             .ok_or_else(|| Error::new_spanned(name, "missing transaction amount"))?;
         let keys = args
-            .map(|arg| scope.symbol(arg))
+            .enumerate()
+            .map(|(index, arg)| match (column, index) {
+                ("shipments" | "awaiting_cartage", 1) => Scope::Parameter.symbol(arg),
+                _ => scope.symbol(arg),
+            })
             .collect::<Result<Vec<_>>>()?;
         let mut terms = Vec::new();
         scope.amount(quantity, sign, &mut terms)?;
@@ -53,7 +150,7 @@ impl Equation {
             self.entry(column, &keys, &amount, coefficient, &receiver, call)?;
         }
         match column {
-            "used" | "rental_income" | "business_revenue" | "purchased" | "transit"
+            "used" | "rental_income" | "cartage_income" | "business_revenue" | "purchased"
             | "unscaled_produced" | "pipeline" => (),
             _ => call.method = format_ident!("post_{name}"),
         }
@@ -69,6 +166,7 @@ impl Equation {
         receiver: &str,
         call: &ExprMethodCall,
     ) -> Result<()> {
+        let row = format!("{}.{receiver}", self.role);
         match (column, keys) {
             (
                 "cash" | "escrow" | "delivery_escrow" | "strike_fund" | "rent_pending"
@@ -81,13 +179,25 @@ impl Equation {
                     self.add("public accounts", amount, sign);
                 }
             }
+            ("payment", [_]) if sign == 1 => self.add("cash", amount, sign),
             ("public_revenue", []) => self.add("public accounts", amount, -sign),
             ("poor_relief" | "public_wages", []) => self.add("public accounts", amount, sign),
-            (
-                "stock" | "inventory" | "goods_used" | "goods_transit" | "goods_consumed"
-                | "consumed",
-                [good],
-            ) => self.add(&format!("goods[{good}]"), amount, sign),
+            ("stock" | "inventory" | "goods_used" | "goods_consumed" | "consumed", [good]) => {
+                self.add(&format!("goods[{good}]"), amount, sign)
+            }
+            ("transit", []) => self.add(&format!("{row}.transit"), amount, sign),
+            ("goods_transit", [good]) => {
+                self.add(&format!("goods[{good}]"), amount, sign);
+                self.add(&format!("{row}.transit"), amount, -sign);
+                self.add(&format!("{row}.slots[{good}]"), amount, sign);
+            }
+            ("shipments" | "awaiting_cartage", [good, _]) => {
+                self.add(&format!("{row}.slots[{good}]"), amount, -sign);
+                if column == "awaiting_cartage" {
+                    self.add(&format!("{row}.road_freight"), amount, -sign);
+                }
+            }
+            ("road_freight", []) => self.add(&format!("{row}.road_freight"), amount, sign),
             ("consumed" | "produced" | "pipeline", []) => {
                 let good = self.implicit.as_ref().ok_or_else(|| {
                     Error::new_spanned(call, "name the implicit good on the settlement")
@@ -101,8 +211,8 @@ impl Equation {
             ("share", [field]) => self.add(&format!("shared[{field}]"), amount, sign),
             ("household_output", [good]) => self.add(&format!("goods[{good}]"), amount, -sign),
             (
-                "used" | "rent_treasury" | "rental_income" | "business_revenue" | "purchased"
-                | "transit" | "unscaled_produced",
+                "used" | "rent_treasury" | "rental_income" | "cartage_income" | "business_revenue"
+                | "purchased" | "unscaled_produced",
                 [],
             ) => (),
             _ => Err(Error::new_spanned(
@@ -175,17 +285,26 @@ pub fn expand(arguments: TokenStream, input: TokenStream) -> Result<TokenStream>
         ..Equation::default()
     };
     match &mut item {
-        Item::Fn(function) => equation.block(&mut function.block, Scope::Parameter),
+        Item::Fn(function) => equation.entries(&mut function.block.stmts, Scope::Parameter),
+        Item::Impl(record) if crate::columns::argument(&record.self_ty, "Incoming").is_some() => {
+            match record.items.as_mut_slice() {
+                [ImplItem::Fn(method)] if method.sig.ident == "collect" && method.attrs.is_empty() => {
+                    equation.collection(&mut method.block)
+                }
+                _ => Err(Error::new_spanned(record, "an incoming route has one collection method")),
+            }
+        }
         Item::Impl(record) => record.items.iter_mut().try_for_each(|part| match part {
-            ImplItem::Fn(method) if method.attrs.is_empty() && matches!(method.sig.receiver(), Some(receiver) if receiver.reference.is_some() && receiver.mutability.is_none()) => equation.block(&mut method.block, Scope::Record),
+            ImplItem::Fn(method) if method.attrs.is_empty() && matches!(method.sig.receiver(), Some(receiver) if receiver.reference.is_some() && receiver.mutability.is_none()) => {
+                equation.role = method.sig.ident.to_string();
+                equation.entries(&mut method.block.stmts, Scope::Record)
+            },
             _ => Err(Error::new_spanned(part, "expected an unconditional settlement role")),
         }),
         _ => Err(Error::new_spanned(&item, "expected a settlement function or a transaction implementation")),
     }?;
     let residuals = equation
-        .coefficients
-        .iter()
-        .filter(|(_, coefficient)| **coefficient != 0)
+        .residuals()
         .map(|(term, coefficient)| format!("{} {coefficient:+} * {}", term.asset, term.amount))
         .collect::<Vec<_>>();
     match (equation.coefficients.is_empty(), residuals.is_empty()) {

@@ -25,12 +25,13 @@ use bad_econ_core::{
 use bad_econ_domain::enterprise::FoodAccess;
 use bad_econ_world::{
     business::{merchant, record_input_cost},
-    columns::{TradeCells, book_delivery},
+    columns::TradeCells,
     host::Control,
     purses::{PurchaseDraw, Restock, Wallets, settle_wallets},
     stock::each_good,
     tables::{
         Actor, ActorRow, ActorView, Actors, Contacts, Dealer, Dealers, FirmRow, Firms, Refusals,
+        RingSlot,
     },
 };
 use bad_econ_world::{
@@ -780,7 +781,6 @@ struct Receipt {
     paid: Ticks,
     escrow: Ticks,
     owed: Ticks,
-    road: Ticks,
 }
 
 #[cube]
@@ -791,7 +791,6 @@ impl Receipt {
             paid: zero(),
             escrow: zero(),
             owed: zero(),
-            road: zero(),
         }
     }
 
@@ -809,17 +808,19 @@ impl Receipt {
             let quantity = ticks(units, 0);
             let days = ceildiv(lot.trip, config.shipment_speed);
             let price = lot.price;
-            let carried = max(days, 1);
-            let shelf = (good - 1) * config.ring;
-            let slot = (parameters.day + carried) % config.ring;
-            book_delivery(buyer, shelf, days, slot, quantity, control);
+            let slot =
+                At::<RingSlot>::new(select(days == 0, (parameters.day + 1) % config.ring, days));
+            let consignment = Consignment {
+                good: each_good(good),
+                units: quantity,
+            };
+            consignment.book(buyer, slot, days);
             self.units = plus(self.units, quantity).record(control);
             self.paid = plus(self.paid, times32(units, price)).record(control);
             let prepaid = cartage::prepaid(config, good, days);
             let unfunded = cartage::deposit(config, good, days) - prepaid;
             self.escrow = plus(self.escrow, times32(units, prepaid)).record(control);
             self.owed = plus(self.owed, times32(units, unfunded)).record(control);
-            self.road = plus(self.road, select(days > 0, quantity, zero())).record(control);
         }
     }
 
@@ -840,12 +841,6 @@ impl Receipt {
         payment.pay(buyer);
         reserve_delivery(buyer, self.escrow);
         buyer.add_cartage_payable(self.owed);
-        buyer.add_road_freight(self.road);
-        let consignment = Consignment {
-            good: each_good(good),
-            units: self.units,
-        };
-        consignment.book(buyer);
         let delivered = CheckedTicks::ceiling_ratio(cost, 1, max(self.units.extract(LOW_WORD), 1))
             .record(control);
         record_input_cost(buyer, retail, profiles, good, delivered);

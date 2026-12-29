@@ -49,8 +49,8 @@ pub fn parameters(_arguments: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 #[proc_macro_attribute]
-pub fn bundle(_arguments: TokenStream, item: TokenStream) -> TokenStream {
-    expanded(bundle::expand(item.into()))
+pub fn bundle(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(bundle::expand(arguments.into(), item.into()))
 }
 
 #[proc_macro_attribute]

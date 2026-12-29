@@ -1,17 +1,16 @@
 use super::{
-    lettings::{Rents, gather_rents, let_homes},
+    lettings::{gather_rents, let_homes},
     premises,
 };
 use crate::*;
 use bad_econ_core::{
     schedule::{Gating, HostStage, Schedule, Series},
     system,
-    tally::Sums,
 };
 use bad_econ_domain::property::CONSTRUCTION_WORK_PER_PLOT;
-use bad_econ_world::clearing::collect_rent;
 use bad_econ_world::{
     business::{construction_commitment, construction_price, cost, expands, operating},
+    clearing::{Incoming, Rents},
     host::Control,
     service::ServiceBook,
     stock::{each_good, use_input},
@@ -58,12 +57,12 @@ fn settle_rentals(
     mut control: Control,
     tables: MarketTables,
     regions: Regions,
-    rents: Sums<Rents>,
+    rents: Incoming<Rents>,
 ) {
     let mut firm = actors.claim(landlord.firm());
     let control = &mut control.words;
     let key = firm.id().row() - config.first_firm;
-    collect_rent(&mut firm, &rents, key);
+    rents.collect(&mut firm, key);
     let cash = firm.cash();
     let revenue = minus(firm.rental_income(), firm.business_opening_rent());
     firm.set_business_closing_cash(cash);
@@ -106,7 +105,7 @@ pub fn schedule_settlement<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .stage(
             "settle_rentals",
-            Series::of(gather_rents).then(settle_rentals),
+            Series::settlement(gather_rents(), settle_rentals()),
         )
         .within(Phase::AccountsDecisions, Slot::Main)
         .when(letting);

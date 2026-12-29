@@ -67,9 +67,6 @@ impl EconomyRuntime {
             )
             .within(Phase::Opening, Slot::Main);
         schedule
-            .stage("settle_arrivals", opening::settle_arrivals)
-            .within(Phase::Opening, Slot::Main);
-        schedule
             .stage(RESET_DAILY, world_stage(|world| world.reset()))
             .within(Phase::Opening, Slot::Main);
         schedule

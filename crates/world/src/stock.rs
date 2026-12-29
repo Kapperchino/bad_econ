@@ -1,5 +1,5 @@
-use crate::tables::{ActorRow, ActorView, EachGood};
-use bad_econ_compute::storage::words::{CheckedTicks, Ticks, plus};
+use crate::tables::{ActorRow, ActorView, EachGood, RingSlot};
+use bad_econ_compute::storage::words::{CheckedTicks, Ticks, equal, plus, zero};
 use bad_econ_core::{balanced, table::At};
 use cubecl::prelude::*;
 
@@ -25,10 +25,18 @@ impl Shipment {
 }
 
 #[balanced]
-impl Shipment {
-    pub fn arrive(&self, buyer: &mut ActorRow) {
-        buyer.sub_goods_transit(self.good, self.amount);
-        buyer.add_inventory(self.good, self.amount);
+fn land(buyer: &mut ActorRow, good: At<EachGood>, slot: At<RingSlot>, amount: Ticks) {
+    buyer.sub_shipments(good, slot, amount);
+    buyer.sub_goods_transit(good, amount);
+    buyer.sub_transit(amount);
+    buyer.add_inventory(good, amount);
+}
+
+#[cube]
+pub fn land_delivery(buyer: &mut ActorRow, good: At<EachGood>, slot: At<RingSlot>) {
+    let amount = buyer.shipments(good, slot);
+    if !equal(amount, zero()) {
+        land(buyer, good, slot, amount);
     }
 }
 

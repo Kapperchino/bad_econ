@@ -1,4 +1,4 @@
-use crate::tables::{ActorRow, EachGood};
+use crate::tables::{ActorRow, EachGood, RingSlot};
 use bad_econ_core::{Ticks, balanced, table::At};
 use cubecl::prelude::*;
 
@@ -86,9 +86,28 @@ impl Consignment {
         seller.sub_inventory(self.good, self.units);
     }
 
-    pub fn book(&self, buyer: &mut ActorRow) {
+    pub fn book(&self, buyer: &mut ActorRow, slot: At<RingSlot>, days: u32) {
         buyer.add_goods_transit(self.good, self.units);
         buyer.add_transit(self.units);
         buyer.add_purchased(self.units);
+        if days == 0 {
+            buyer.add_shipments(self.good, slot, self.units);
+        } else {
+            buyer.add_awaiting_cartage(self.good, slot, self.units);
+            buyer.add_road_freight(self.units);
+        }
     }
+}
+
+#[balanced]
+pub fn carry(
+    buyer: &mut ActorRow,
+    good: At<EachGood>,
+    waiting: At<RingSlot>,
+    delivery: At<RingSlot>,
+    units: Ticks,
+) {
+    buyer.sub_awaiting_cartage(good, waiting, units);
+    buyer.sub_road_freight(units);
+    buyer.add_shipments(good, delivery, units);
 }

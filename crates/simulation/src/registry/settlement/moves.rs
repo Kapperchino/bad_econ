@@ -80,8 +80,7 @@ impl IndependentMoves {
                     .beside([accounts])
                     .play()
                     .hand_over::<Petitions>(petitions)
-                    .run(pay_independent_fares)
-                    .run(settle_moves);
+                    .settle(pay_independent_fares(), settle_moves());
             }
         }
     }

@@ -13,11 +13,10 @@ use bad_econ_core::{
     system::Clock,
     table,
     table::{Ref, Unique},
-    tally::{Post, Sums},
 };
 use bad_econ_domain::Economy;
 use bad_econ_economy::households::moving_fare;
-use bad_econ_world::clearing::{Arrivals, collect_moves, pay_move};
+use bad_econ_world::clearing::{Arrivals, Incoming, Outgoing, pay_move};
 use bad_econ_world::{
     configuration::{EconomyConfig, PropertyModel},
     location::Location,
@@ -31,11 +30,11 @@ pub struct MoveAccount {
 }
 
 #[cube]
-fn remit_fare(
+fn remit_fare<T: 'static>(
     mover: &mut ActorRow,
     config: &EconomyConfig,
     petitions: &Listed<Petitions>,
-    arrivals: &mut Post<Arrivals>,
+    arrivals: &mut Outgoing<Arrivals<T>>,
 ) {
     let destination = requested(petitions, mover.id().row()).destination(config.actors);
     if destination != NO_ACTOR {
@@ -49,7 +48,7 @@ pub(super) fn pay_fares(
     mut mover: ActorRow,
     config: EconomyConfig,
     petitions: Listed<Petitions>,
-    mut arrivals: Post<Arrivals>,
+    mut arrivals: Outgoing<Arrivals<Actor>>,
 ) {
     remit_fare(&mut mover, &config, &petitions, &mut arrivals);
 }
@@ -60,7 +59,7 @@ pub(super) fn pay_independent_fares(
     actors: Actors,
     config: EconomyConfig,
     petitions: Listed<Petitions>,
-    mut arrivals: Post<Arrivals>,
+    mut arrivals: Outgoing<Arrivals<MoveAccount>>,
 ) {
     let mut mover = actors.claim(account.actor());
     remit_fare(&mut mover, &config, &petitions, &mut arrivals);
@@ -124,9 +123,10 @@ pub(super) fn apply_petitions(
     actors: Actors,
     clock: Clock,
     petitions: Listed<Petitions>,
-    arrivals: Sums<Arrivals>,
+    arrivals: Incoming<Arrivals<Actor>>,
 ) {
-    collect_moves(&mut row, &arrivals);
+    let key = row.id().row();
+    arrivals.collect(&mut row, key);
     relocate(
         &config,
         &profiles,
@@ -150,10 +150,11 @@ pub(super) fn settle_moves(
     actors: Actors,
     clock: Clock,
     petitions: Listed<Petitions>,
-    arrivals: Sums<Arrivals>,
+    arrivals: Incoming<Arrivals<MoveAccount>>,
 ) {
     let mut mover = actors.claim(account.actor());
-    collect_moves(&mut mover, &arrivals);
+    let key = mover.id().row();
+    arrivals.collect(&mut mover, key);
     relocate(
         &config,
         &profiles,

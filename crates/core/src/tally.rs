@@ -26,8 +26,9 @@ use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::{any::type_name, cell::RefCell, collections::BTreeMap, marker::PhantomData, rc::Rc};
 
-const HALF_BITS: u32 = u32::BITS / 2;
 const SUM_WORDS: usize = 2;
+const _: () = assert!(TICK_WORDS == SUM_WORDS);
+const _: () = assert!(LOW_WORD == 0 && HIGH_WORD == 1);
 
 pub trait Tally: 'static {
     type By: TableName;
@@ -115,24 +116,6 @@ impl GatheredInput {
 }
 
 #[derive(CubeType)]
-struct Halves {
-    low: u32,
-    high: u32,
-}
-
-#[cube]
-impl Halves {
-    fn of(amount: Ticks) -> Halves {
-        let low = amount.extract(LOW_WORD);
-        let high = amount.extract(HIGH_WORD);
-        Halves {
-            low: low & comptime!((1u32 << HALF_BITS) - 1),
-            high: (low >> comptime!(HALF_BITS)) | (high << comptime!(HALF_BITS)),
-        }
-    }
-}
-
-#[derive(CubeType)]
 pub struct Post<T: 'static> {
     sums: AtomicWords,
     keys: u32,
@@ -162,7 +145,7 @@ impl<T: Tally> Post<T> {
             let before = self.sums[word as usize].fetch_add(value);
             carried = before > comptime!(u32::MAX) - value;
         }
-        select(carried, comptime!(1u32 << HALF_BITS), 0u32)
+        u32::cast_from(carried)
     }
 
     pub fn post(&mut self, key: u32, first: u32, second: u32) {
@@ -174,9 +157,8 @@ impl<T: Tally> Post<T> {
 
     pub fn post_amount(&mut self, key: u32, amount: Ticks) {
         if key < self.keys {
-            let halves = Halves::of(amount);
-            let carry = self.add_carrying(2 * key, halves.low);
-            self.add(2 * key + 1, halves.high + carry);
+            let carry = self.add_carrying(2 * key, amount.extract(LOW_WORD));
+            self.add(2 * key + 1, amount.extract(HIGH_WORD) + carry);
         }
     }
 }
@@ -223,12 +205,7 @@ impl<T: Tally> Sums<T> {
     }
 
     pub fn amount(&self, key: u32) -> Ticks {
-        let low = u64::cast_from(self.first(key));
-        let whole = low + (u64::cast_from(self.second(key)) << comptime!(u64::from(HALF_BITS)));
-        ticks(
-            u32::cast_from(whole),
-            u32::cast_from(whole >> comptime!(u64::from(u32::BITS))),
-        )
+        ticks(self.first(key), self.second(key))
     }
 }
 

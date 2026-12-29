@@ -1,12 +1,30 @@
-use crate::tables::{Actor, ActorRow, Carter, LaterActor};
+use crate::tables::{Actor, ActorRow, Carter, Landlord, LaterActor};
 use bad_econ_core::{
-    Ticks, balanced,
+    Ticks, balanced, bundle,
     index::Partition,
+    settlement::Route,
     system, table,
     table::Ref,
     tally::{Post, Sums, Tally},
 };
 use cubecl::prelude::*;
+use std::marker::PhantomData;
+
+struct Account<R>(PhantomData<R>);
+
+impl<R: Route> Tally for Account<R> {
+    type By = R::By;
+}
+
+#[bundle(port)]
+pub struct Outgoing<R: Route> {
+    amounts: Post<Account<R>>,
+}
+
+#[bundle(port)]
+pub struct Incoming<R: Route> {
+    amounts: Sums<Account<R>>,
+}
 
 #[derive(CubeType)]
 struct Remittance {
@@ -25,95 +43,94 @@ impl Remittance {
 }
 
 #[cube]
-fn send<T: Tally>(payer: &mut ActorRow, amounts: &mut Post<T>, key: u32, amount: Ticks) {
-    let transfer = Remittance { amount };
-    transfer.charge(payer);
-    amounts.post_amount(key, transfer.amount);
+impl<R: Route> Outgoing<R> {
+    fn post_add_payment(&mut self, key: u32, amount: Ticks) {
+        self.amounts.post_amount(key, amount);
+    }
 }
 
 #[cube]
-fn receive<T: Tally>(recipient: &mut ActorRow, amounts: &Sums<T>, key: u32) -> Ticks {
-    let transfer = Remittance {
-        amount: amounts.amount(key),
-    };
-    transfer.pay(recipient);
-    transfer.amount
+impl<R: Route> Incoming<R> {
+    fn post_payment(&self, key: u32) -> Ticks {
+        self.amounts.amount(key)
+    }
 }
 
-pub struct Arrivals;
-pub struct Fares;
+pub struct Arrivals<T>(PhantomData<T>);
+pub struct Fares<T>(PhantomData<T>);
 
-impl Tally for Arrivals {
+impl<T: 'static> Route for Arrivals<T> {
+    type Source = T;
+    type Destination = T;
     type By = Actor;
 }
 
-impl Tally for Fares {
+impl<T: 'static> Route for Fares<T> {
+    type Source = T;
+    type Destination = Carter;
     type By = Carter;
 }
 
-#[cube]
-pub fn pay_move(
+#[balanced]
+pub fn pay_move<T: 'static>(
     mover: &mut ActorRow,
-    arrivals: &mut Post<Arrivals>,
+    arrivals: &mut Outgoing<Arrivals<T>>,
     destination: u32,
     fare: Ticks,
 ) {
-    send(mover, arrivals, destination, fare);
+    mover.sub_cash(fare);
+    arrivals.add_payment(destination, fare);
 }
 
-#[cube]
-pub fn collect_moves(mover: &mut ActorRow, arrivals: &Sums<Arrivals>) {
-    let key = mover.id().row();
-    receive(mover, arrivals, key);
+#[balanced]
+impl<T: 'static> Incoming<Arrivals<T>> {
+    pub fn collect(&self, mover: &mut ActorRow, key: u32) {
+        let fare = self.payment(key);
+        mover.add_cash(fare);
+    }
 }
 
-#[cube]
-pub fn pay_carter(client: &mut ActorRow, fares: &mut Post<Fares>, offer: u32, amount: Ticks) {
-    send(client, fares, offer, amount);
+#[balanced]
+pub fn pay_carter<T: 'static>(
+    client: &mut ActorRow,
+    fares: &mut Outgoing<Fares<T>>,
+    offer: u32,
+    amount: Ticks,
+) {
+    client.sub_cash(amount);
+    fares.add_payment(offer, amount);
 }
 
-#[cube]
-pub fn collect_fares(driver: &mut ActorRow, fares: &Sums<Fares>, key: u32) {
-    let income = receive(driver, fares, key);
-    driver.set_cartage_income(income);
+#[balanced]
+impl<T: 'static> Incoming<Fares<T>> {
+    pub fn collect(&self, driver: &mut ActorRow, key: u32) {
+        let income = self.payment(key);
+        driver.add_cash(income);
+        driver.add_cartage_income(income);
+    }
 }
 
 pub struct Rents;
 
-impl Tally for Rents {
+impl Route for Rents {
+    type Source = Actor;
+    type Destination = Landlord;
     type By = LaterActor;
 }
 
-#[derive(CubeType)]
-struct Rent {
-    amount: Ticks,
+#[balanced]
+pub fn assign_rent(tenant: &mut ActorRow, rents: &mut Outgoing<Rents>, key: u32, amount: Ticks) {
+    tenant.sub_rent_pending(amount);
+    rents.add_payment(key, amount);
 }
 
 #[balanced]
-impl Rent {
-    fn assign(&self, tenant: &mut ActorRow) {
-        tenant.sub_rent_pending(self.amount);
+impl Incoming<Rents> {
+    pub fn collect(&self, firm: &mut ActorRow, key: u32) {
+        let amount = self.payment(key);
+        firm.add_cash(amount);
+        firm.add_rental_income(amount);
     }
-
-    fn collect(&self, firm: &mut ActorRow) {
-        firm.add_cash(self.amount);
-        firm.add_rental_income(self.amount);
-    }
-}
-
-#[cube]
-pub fn assign_rent(tenant: &mut ActorRow, rents: &mut Post<Rents>, key: u32, amount: Ticks) {
-    let rent = Rent { amount };
-    rent.assign(tenant);
-    rents.post_amount(key, rent.amount);
-}
-
-#[cube]
-pub fn collect_rent(firm: &mut ActorRow, rents: &Sums<Rents>, key: u32) {
-    let rent = Rent {
-        amount: rents.amount(key),
-    };
-    rent.collect(firm);
 }
 
 #[table]

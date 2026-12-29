@@ -237,15 +237,8 @@ impl Shipment {
     fn schedule(&self, config: &EconomyConfig, buyer: &mut ActorRow, day: u32) {
         let good = each_good(self.good);
         let by_road = At::<RingSlot>::new(self.road_days);
-        let waiting = buyer.road_freight();
-        buyer.set_road_freight(minus(waiting, self.quantity));
-        let old = buyer.awaiting_cartage(good, by_road);
-        buyer.set_awaiting_cartage(good, by_road, minus(old, self.quantity));
-        buyer.add_shipments(
-            good,
-            At::<RingSlot>::new((day + self.path.days) % config.ring),
-            self.quantity,
-        );
+        let slot = At::<RingSlot>::new((day + self.path.days) % config.ring);
+        bad_econ_world::trade::carry(buyer, good, by_road, slot, self.quantity);
     }
 }
 

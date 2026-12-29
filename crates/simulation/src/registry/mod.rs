@@ -495,6 +495,5 @@ pub(super) fn apply(world: &World, petitions: StreamStore) {
     world
         .play()
         .hand_over::<Petitions>(petitions)
-        .run(pay_fares)
-        .run(apply_petitions);
+        .settle(pay_fares(), apply_petitions());
 }

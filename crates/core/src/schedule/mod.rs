@@ -9,6 +9,7 @@ pub use graph::{ConflictRule, Edge, EdgeReason, Shared, StageAccess};
 use crate::{
     parameters::Parameters,
     pipeline::{CompiledPipeline, Pipeline},
+    settlement::{Credit, Debit, Route},
     stream::Record,
     system::{
         ConfigId, Extent, Form, Lanes, StreamBindings, System, SystemInstance, SystemSpec, Walk,
@@ -165,6 +166,13 @@ pub struct Series<C> {
 }
 
 impl<C> Series<C> {
+    pub fn settlement<R: Route>(
+        debit: Debit<R, impl System>,
+        credit: Credit<R, impl System>,
+    ) -> Self {
+        Self::of(debit.system).then(credit.system)
+    }
+
     pub fn of(first: impl IntoPass<C>) -> Self {
         Self {
             passes: vec![first.into_pass()],
