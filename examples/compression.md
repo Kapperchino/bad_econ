@@ -4,7 +4,115 @@ The long study starts with one million people. Each run lasts 60 days on an Appl
 
 Firms and orders stay separate in the main study. The earlier 40,000-order setting measures the combined effect of population and order compression against the same separate-person reference. The row count is the mean number of allocated household rows on day 1, including vacancies. A small target can be exceeded because owners need separate records and the generator reserves room for ordinary households.
 
+## Grain deliveries and the locations of household farms
+
+The main [paired comparisons](#reproduce-the-study) kept all 20 windows below the strict 10% limit on the ten primary measures. **17 of 20 passed all 23 measures**, up from 15 at `72657ec1`. Four additional runs contributed eight windows. All eight passed all 23 checks, up from seven. Firms and orders stayed separate. The main runs informed development, and the additional runs check other scenario and seed combinations. Replaying the separate-person shortage run for seed 43 reproduced all 60 days of the reference output byte for byte.
+
+| Windows | Primary before | Primary now | All 23 before | All 23 now |
+| --- | ---: | ---: | ---: | ---: |
+| Main study, one million people | 18/18 | 18/18 | 14/18 | 16/18 |
+| Main study, 100,000 people | 2/2 | 2/2 | 1/2 | 1/2 |
+| Additional runs | 7/8 | 8/8 | 7/8 | 8/8 |
+| Combined | 27/28 | 28/28 | 22/28 | 25/28 |
+
+The three misses were the fourth savings fifth’s bread consumption in shortage 43 on days 41–60 (10.080%), priced net output in baseline 44 on days 21–40 (10.010%) and priced net output in the 100,000-person transport run (15.338%). The transport gap rose from 7.89%. The other 100,000-person run, shortage 44, improved from a peak of 11.19% to 7.12%.
+
+The additional million-person runs used 500,000 rows and 60 days. In shortage 44, the largest primary gap fell from 10.74% to 8.35%. In baseline 45 it fell from 7.92% to 6.14%. The two additional 100,000-person runs used seed 46, a target of 50,000 rows and 20 days. The peak across all 23 measures rose from 3.28% to 3.67% for transport and stayed at 8.66% for the concentrated scenario.
+
+### The first collection
+
+In shortage 43 at `72657ec1`, compression put the 33,000 farming households into 6,625 rows, each selling from one location. The farms originally supplied grain from 1,797 sites. After grouping, 1,658 sites remained. On day 1 total grain sales fell by only 2.89%, but the most grain due to one dealer grew from 392 units to 1,121. The distribution of those deliveries matters because each mill needs 500 units of grain at its own site to start a batch.
+
+### Separating stocks from deliveries
+
+At `72657ec1`, the 1,665 mills had no grain in transit after day 1. [Households exchanged grain for flour](../crates/agents/src/production/grist.rs) at their mills, and [dealers collected grain](../crates/markets/src/market/producer_bids.rs) for sale. By day 2 the mills had accumulated 156,152 units from the exchanges in the reference and 129,274 in the grouped run. The next morning, commercial deliveries added 260,728 units in the reference and 256,232 in the grouped run.
+
+To isolate the effect of the deliveries, match mills by identity. Subtract each mill’s grain at the close of day 2 from its stock at `Proposal` on day 3. Add that delivery to each version of the same mill’s closing stock and count sites with at least 500 units.
+
+| Mills with enough grain for a batch | Reference deliveries | Deliveries at `72657ec1` | Revised deliveries |
+| --- | ---: | ---: | ---: |
+| Reference stocks | 23 | 106 | 21 |
+| Grouped stocks at `72657ec1` | 13 | 87 | 12 |
+| Revised grouped stocks | 9 | 86 | 9 |
+
+The diagonal entries match the observed shift plans. The other entries are arithmetic comparisons that hold one input fixed. With the reference stocks, the revised deliveries would enable 21 mills to start, close to the observed 23. With the revised stocks, even the reference deliveries would enable only nine.
+
+The remaining shortfall is concentrated in the earlier exchanges of grain for flour. By `WorkPayment` on day 2 the revised mills held 130,442 units of grain, 25,710 below the reference. That accounts for 85.8% of the 29,967-unit gap at planning on day 3. No mill’s grain inventory changed between `WorkPayment` and `ProvisionPurchase` on day 2 in any of the three runs.
+
+### Changes along the supply chain
+
+When a farming household has no paid employer, grouping uses its exact location as its workplace. This applies at [generation](../crates/domain/src/cohorts.rs) and when [compressing a checkpoint](../crates/domain/src/compression.rs). Paid workers keep their employer as their workplace. In shortage 43, the new grouping assigned 15,815 rows to farms, up from 6,625, within the same 400,000 total rows. All 1,797 farm locations were represented.
+
+| Shortage 43 | Separate people | 400,000 rows at `72657ec1` | Revised 400,000 rows |
+| --- | ---: | ---: | ---: |
+| Grain sold by households on day 1 | 357,114 | 346,805 | 350,965 |
+| Most grain due to one dealer on day 1 | 392 | 1,121 | 385 |
+| Sum of absolute differences in grain due to dealers on day 1 | 0 | 236,843 | 6,149 |
+| Sum of absolute differences in grain held by mills at planning on day 3 | 0 | 156,496 | 30,163 |
+| Mills planning a batch on day 3 | 23 | 87 | 9 |
+| Mills with a different shift plan on day 3 | 0 | 94 | 14 |
+| Flour produced on days 6–10 | 628,800 | 997,200 | 614,800 |
+| Loaves produced by bakeries on days 11–15 | 1,351,680 | 2,524,160 | 1,332,480 |
+| Total loaves produced on days 1–20 | 8,241,881 | 10,169,968 | 8,198,703 |
+| Loaves per person per day in the poorest fifth on days 21–40 | 0.72272 | 0.87408 | 0.77625 |
+| People alive on day 60 | 619,404 | 701,053 | 669,617 |
+
+Match distributors by identity after `ProvisionPurchase` and compare their grain in transit. For each distributor, take the absolute difference from the same distributor in the reference and add across firms. Repeat with grain in stock at the mills after `Proposal`. The sum of absolute differences at the first collection fell by 97.4%. The revised mills still started too few batches on day 3. By days 11–15 the gap in bakery output had fallen from 1,172,480 excess loaves to a shortfall of 19,200.
+
+### Daily regrouping
+
+When considering a merge across market towns, the [GPU](../crates/enterprise/src/regrouping.rs) now counts the grain supply that would move with the smaller household. The estimate is grain sold that day plus any remaining grain above its reserve. A farm that sold three units and still holds twelve with eight reserved adds seven to the loss of a cross-town merge. A merge within its own town adds zero for this term. The estimate affects which groups share a row. Actual prices, delivery quantities, milling recipes and shift planning keep their existing rules. The estimate cannot predict the next dealer’s order or whether the next delivery will complete a mill’s batch.
+
+Preserving farm locations alone brought the poorest fifth’s peak bread gap in shortage 43 down from 20.94% to 5.84%. Adding the daily cost raised that gap to 7.41% but lowered the mean production volume gap from 5.48% to 2.88%. The closing population gap fell from 13.18% at `72657ec1` to 8.11% with both changes. In shortage 45, adding the daily cost reduced peak production volume error from 10.20% to 5.85%.
+
+Giving farm locations priority only at the town grouping step left a 13.65% production volume gap in shortage 43. Giving them workplace priority only when bread fell below one shopping cycle restored the previous transport result, but production volume differed by 11.15% in baseline 43. Both experiments missed a primary check.
+
+### Production and distribution
+
+The revised grouping improved agreement on food shortfalls, consumption and survival. Across the 20 main windows, the peak food shortfall gap fell from 4.74% to 1.89%, consumption from 7.85% to 5.75% and famine deaths from 4.23 to 3.31 per 100 initial people. Peak production volume error rose from 7.12% to 9.24%.
+
+The mean production volume gap across the 18 million-person windows rose from 3.42% to 3.85%. Using the [same weighting by reference output](#production-by-good), bread and finished clothing moved closer to the reference. Freight moved further away.
+
+| Good | `72657ec1` | Revised |
+| --- | ---: | ---: |
+| Bread | 2.59% | 1.82% |
+| Wood | 3.74% | 4.00% |
+| Steel | 10.38% | 10.31% |
+| Freight carried | 15.99% | 27.97% |
+| Linen | 8.13% | 9.29% |
+| Cloth | 4.35% | 4.40% |
+| Clothes | 9.74% | 8.75% |
+| Luxury clothes | 7.46% | 4.35% |
+
+On days 41–60 of baseline 42, operators carried 18.60 million freight units against 24.19 million in the reference. In baseline 44 they carried 22.87 million against 17.09 million. The errors have opposite signs and both contribute to the volume-weighted gap.
+
+Baseline 43 moved closer on railway construction and utilization, although the gap in staffing grew. Operators used 3,883 units of steel through day 40 against 3,994 in the reference and 4,922 previously. The first segment still opened on day 18, a day early. For utilization, divide freight carried by scheduled service over the full window.
+
+| Baseline 43 | Separate people | 500,000 rows at `72657ec1` | Revised 500,000 rows |
+| --- | ---: | ---: | ---: |
+| Operating segments on day 60 | 160 | 233 | 176 |
+| Staffed railway shifts, days 41–60 | 653,348 | 623,424 | 601,325 |
+| Scheduled service, days 41–60 | 48,629,826 | 67,462,038 | 55,677,861 |
+| Freight carried, days 41–60 | 14,979,993 | 19,630,013 | 16,856,107 |
+| Utilization, days 41–60 | 30.80% | 29.10% | 30.27% |
+
+### Shortages with 10,000 rows
+
+Three separate stress runs started 100,000 people in 10,000 household rows for 20 days. The peak primary gap fell in each seed. Two of three runs passed all ten primary checks, unchanged from `72657ec1`. None passed all 23, down from one. The main regression was in seed 42, where the poorest fifth’s bread gap rose from 7.87% to 17.27%. These three windows are separate from the 28 above.
+
+| Shortage seed | Primary before | Primary now | All 23 before | All 23 now | Largest gap now |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 42 | 8.61% | 7.69% | 9.02% | 17.27% | Bread, poorest fifth |
+| 43 | 11.17% | 10.15% | 11.17% | 10.15% | Consumption |
+| 44 | 9.88% | 7.04% | 17.24% | 16.43% | Bread, middle fifth |
+
+### Capacity with farm locations
+
+The [ten-day capacity run](#capacity-with-the-revised-merge-score) started with one billion people in 100,000 allocated rows. The GPU verified 136,592 employment records. Of 96,586 occupied rows, 5,093 used overflow seats and none filled all 24. The median occupied row represented 5,216 people and the largest represented 778,463. There is no separate-person comparison at that size.
+
 ## Bread orders and meals
+
+These results describe `72657ec1`, before the farm location and grain supply changes.
 
 Previously, a cohort too poor to buy bread could still increase the quantity requested by other shoppers in its row. The [restock calculation](../crates/world/src/purses/cohorts.rs) now adds a cohort’s shortfall to a priced bread or fuel order only if its own budget covers at least one unit. The spending limit still allows for a price change. Counting the whole shortfall of an eligible cohort leaves room to buy more units if a supplier offers a lower price. A request with no quote still measures physical need. With no spending power, the need remains visible and the row does not search.
 
@@ -778,6 +886,8 @@ The [town map](../crates/world/src/towns.rs) starts from the locations used by t
 [Regrouping](../crates/enterprise/src/regrouping.rs) sorts compatible households by market town and then by a rotating economic score. The sort key uses 12 bits for this combined value, so nearby ranks can tie and pairs can cross town boundaries. Up to 20 more bits identify candidate families. The GPU checks the full compatibility rules even when two families hash to the same value. It adds a production penalty and a relocation cost of $\min(n_A,n_B)$ times the distance between homes divided by the shipment speed. Union membership adds to the benefit of a split. The split calculation previews which cohorts would depart. These projections help allocate rows. The benchmark below compares realized outcomes against a reference world independently of the projections.
 
 ### Production effects in a proposed merge
+
+For a farm that changes market towns, the GPU adds $s + \max(0,g-r)$ to the merge cost, where $s$ is the day’s grain sales, $g$ is grain still on hand and $r$ is the household’s grain reserve. It uses the household that would move, choosing the second household in a tie. This term is zero for households without land and for moves within the same town. The [grain delivery comparison](#grain-deliveries-and-the-locations-of-household-farms) measures how these choices affect the supply reaching mills.
 
 The GPU estimates the cost of sharing a search by comparing the two groups’ rates with the combined rate. For any quantity $x$, define
 

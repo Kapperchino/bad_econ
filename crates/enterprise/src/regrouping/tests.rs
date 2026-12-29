@@ -177,6 +177,53 @@ fn regrouping_prices_distinct_industries_lost_shifts_and_joint_purchasing_power_
 }
 
 #[system(over = Actor)]
+fn compare_grain_markets(mut row: ActorRow, people: People) {
+    let id = row.id().row();
+    if id < 4 {
+        let nearby = people.displaced_grain(id, 1, 1);
+        let elsewhere = people.displaced_grain(id, 1, 2);
+        row.set_demand(ticks(u32::cast_from(nearby), 0));
+        row.set_shortage(ticks(u32::cast_from(elsewhere), 0));
+    }
+}
+
+#[test]
+fn moving_a_farm_between_markets_counts_sales_and_unreserved_grain_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        2_000,
+        GroupTarget::at_least_one(50),
+        Economy::Industrial,
+        42,
+        Experiment::Shortage,
+    )?;
+    let mut state = scenario.initial()?;
+    for (row, reserve) in [8, 12, 15, 0].into_iter().enumerate() {
+        state.set(Field::LandPlots, row, u64::from(row < 3));
+        state.set(Field::Grain, row, 12);
+        state.set(Field::GrainReserve, row, reserve);
+        state.set(Field::GrainSales, row, 3);
+    }
+    let world = World::new(
+        &device,
+        Opening {
+            config: Configured::new(&device, &scenario, &state),
+            capacity: state.actors.len(),
+            balances: Vec::new(),
+            scenario,
+            state: state.clone(),
+        },
+    )?;
+    world.play().run(compare_grain_markets);
+    world.check()?;
+    state.values = world.ledger(Version::Live)?;
+    let costs = |field| [0, 1, 2, 3].map(|row| state.get(field, row));
+    assert_eq!(costs(Field::Demand), [0, 0, 0, 0]);
+    assert_eq!(costs(Field::Shortage), [7, 3, 3, 0]);
+    Ok(())
+}
+
+#[system(over = Actor)]
 fn compare_mills(mut row: ActorRow, people: People) {
     if row.id().row() < 6 {
         let steel = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Steel)));

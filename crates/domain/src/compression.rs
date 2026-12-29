@@ -417,6 +417,9 @@ impl Compression<'_> {
                 Kinship::Region => value(Field::PropertyRegion),
                 Kinship::District => home.district(),
                 Kinship::Contract => 0,
+                Kinship::Workplace if value(Field::LandPlots) > 0 => {
+                    home.farm_workplace(value(Field::Job))
+                }
                 Kinship::Workplace => value(Field::Job),
                 Kinship::Landlord => match self.into.config().staffs_by_crews() {
                     true => 0,

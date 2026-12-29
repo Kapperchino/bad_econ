@@ -6,7 +6,7 @@ use anyhow::Result;
 use bad_econ_compute::testing::device;
 use bad_econ_domain::{
     BAND_WORDS, CASH_WORDS, Detail, Economy, Experiment, Field, GroupTarget, ObservationSnapshot,
-    PURSE_WORDS, Scenario, State,
+    PURSE_WORDS, Position, Scenario, State,
 };
 use std::collections::BTreeMap;
 
@@ -169,6 +169,48 @@ fn compressing_households_preserves_the_opening_towns_on_gpu() -> Result<()> {
     }
     let restored = Simulation::from_checkpoint(grouped.checkpoint()?, device(64)?)?;
     assert!(restored.world.config().towns.map == *expected);
+    Ok(())
+}
+
+#[test]
+fn farm_communities_keep_their_land_and_grain_when_compressed_on_gpu() -> Result<()> {
+    let open = |people| {
+        let scenario = Scenario::for_people(
+            100_000,
+            Detail {
+                people,
+                firms: GroupTarget::EACH,
+                orders: GroupTarget::EACH,
+            },
+            Economy::Industrial,
+            43,
+            Experiment::Shortage,
+        )?;
+        Simulation::new(scenario, device(64)?)
+    };
+    let farms = |state: &State, field| {
+        (0..state.actors.first_firm())
+            .filter(|&row| state.get(Field::LandPlots, row) > 0)
+            .fold(BTreeMap::<Position, u64>::new(), |mut sites, row| {
+                *sites.entry(state.actors.position(row)).or_default() += state.get(field, row);
+                sites
+            })
+    };
+    let target = GroupTarget::at_least_one(40_000);
+    let mut reference = open(GroupTarget::EACH)?;
+    let before = reference.download()?;
+    let mut compressed = reference.compressed_with_orders(target, GroupTarget::EACH)?;
+    let mut generated = open(target)?;
+    for after in [generated.download()?, compressed.download()?] {
+        assert_eq!(after.actors.first_firm(), target.get() as usize);
+        for field in [Field::LandPlots, Field::Grain] {
+            let expected = farms(&before, field);
+            let actual = farms(&after, field);
+            assert!(expected.len() > 1);
+            assert_eq!(actual.len(), expected.len());
+            assert!(actual == expected, "{field:?} moved between farms");
+        }
+    }
     Ok(())
 }
 

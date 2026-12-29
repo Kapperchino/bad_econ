@@ -453,7 +453,11 @@ impl<'s> CohortPlan<'s> {
 
     fn traits(&self, run: Run, home: Home, status: Status) -> Result<Traits<Kinship>> {
         let source = SourceIndex(run.first as usize);
-        let employment = &self.basis.initial_employment;
+        let employer = self
+            .basis
+            .initial_employment
+            .employer(source)
+            .map_or(0, |SourceIndex(firm)| firm as u64 + 1);
         let wealth = Wealth(self.cash(source)?);
         let RegionIndex(region) = self.basis.config.region(home.position)?;
         let ages = std::array::from_fn(|band| run.people * u32::from(band == run.band));
@@ -464,13 +468,10 @@ impl<'s> CohortPlan<'s> {
             Kinship::District => home.district(),
             Kinship::Contract => match self.basis.config.staffs_by_crews() {
                 true => 0,
-                false => employment
-                    .employer(source)
-                    .map_or(0, |SourceIndex(employer)| employer as u64 + 1),
+                false => employer,
             },
-            Kinship::Workplace => employment
-                .employer(source)
-                .map_or(0, |SourceIndex(employer)| employer as u64 + 1),
+            Kinship::Workplace if status == Status::Farmer => home.farm_workplace(employer),
+            Kinship::Workplace => employer,
             Kinship::Landlord => 0,
             Kinship::Wealth => wealth.doublings(),
             Kinship::Town => home.town(),

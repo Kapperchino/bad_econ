@@ -108,6 +108,18 @@ impl People {
         )
     }
 
+    fn displaced_grain(&self, row: u32, first_town: u32, second_town: u32) -> f32 {
+        let household = self.group(row);
+        let mut displaced = 0.0f32;
+        if first_town != second_town && !equal(household.land_plots(), zero()) {
+            let stock = household.inventory(each_good(good_word(Good::Grain)));
+            let unsold = positive(stock, household.grain_reserve());
+            displaced =
+                f32::cast_from(native(household.grain_sales())) + f32::cast_from(native(unsold));
+        }
+        displaced
+    }
+
     fn orders(
         &self,
         group: &ActorView,
@@ -405,10 +417,12 @@ impl Grouping for People {
         let rivals = people.work(other, &host, capacity);
         let orders = people.purchases(row);
         let other_orders = people.purchases(other);
+        let moving = select(residents >= arrivals, other, row);
         loss(&own, &others)
             + jobs.loss(&own, &rivals, &others)
             + orders.loss(&own, &other_orders, &others)
             + min(own.people, others.people) * days
+            + people.displaced_grain(moving, people.homes.of(home), people.homes.of(destination))
     }
 
     fn strain(people: &People, row: u32) -> f32 {

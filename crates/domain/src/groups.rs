@@ -244,6 +244,13 @@ impl Home {
     pub fn exact(self) -> u64 {
         self.tile(self.map_size)
     }
+
+    pub(super) fn farm_workplace(self, employer: u64) -> u64 {
+        match employer {
+            0 => (1u64 << u32::BITS) + self.exact(),
+            _ => employer,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
