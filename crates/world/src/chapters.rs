@@ -76,7 +76,7 @@ impl Record {
     }
 }
 
-pub(crate) fn opening(
+pub fn opening(
     device: &Device,
     scenario: &Scenario,
     state: &State,

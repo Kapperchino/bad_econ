@@ -53,7 +53,7 @@ impl SavingsPlan {
         let mut claims = Array::<u64>::new(comptime!(HOUSEHOLD_BANDS));
         let mut seen = 0u32;
         let mut savers = Savers::empty();
-        for rank in 0..comptime!(BANDS) {
+        for rank in 0..cash.bands() {
             let money = cash.band(rank);
             let bread = meals.next(native(purse.bread(At::<Band>::new(rank))), money.members);
             let due = portion(native(self.target), seen + money.members, people)
@@ -92,7 +92,7 @@ impl Orders {
         let mut extra = Split::new(narrowed(supplied - first), narrowed(total - members));
         let mut settled = Spread::empty(comptime!(HOUSEHOLD_CASH));
         let mut buyers = Cohorts::empty();
-        for rank in 0..comptime!(BANDS) {
+        for rank in 0..cash.bands() {
             let money = cash.band(rank);
             if money.members > 0 {
                 let band = Cohort::at(&purse.view(), rank);

@@ -182,6 +182,19 @@ impl Cohort {
     }
 
     pub fn part(&self, people: u32) -> Cohort {
+        match people {
+            0 => Cohort::empty(),
+            _ => {
+                if people == self.people {
+                    self.clone()
+                } else {
+                    self.proportional(people)
+                }
+            }
+        }
+    }
+
+    fn proportional(&self, people: u32) -> Cohort {
         Cohort {
             people,
             working: u32::cast_from(portion(u64::cast_from(self.working), people, self.people)),
@@ -287,7 +300,7 @@ impl Cohorts {
             let both = self.get(0u32).joined(cohort);
             self.set(0u32, &both);
         } else {
-            let mut dest = comptime!(BANDS).runtime();
+            let mut dest = cash.bands() - 1;
             while dest > at {
                 let previous = self.get(dest - 1);
                 self.set(dest, &previous);
@@ -397,23 +410,26 @@ impl Cohorts {
 
 #[derive(CubeType)]
 pub(super) struct Adjustment {
-    added: Split,
-    removed: Split,
+    change: Split,
+    adding: bool,
 }
 
 #[cube]
 impl Adjustment {
     pub(super) fn new(before: u64, after: u64, weights: u32) -> Adjustment {
-        let kept = min(before, after);
+        let adding = after >= before;
+        let change = max(before, after) - min(before, after);
+        let whole = select(adding, u64::cast_from(weights), before);
         Adjustment {
-            added: Split::new(narrowed(after - kept), narrowed(u64::cast_from(weights))),
-            removed: Split::new(narrowed(before - kept), narrowed(before)),
+            change: Split::new(narrowed(change), narrowed(whole)),
+            adding,
         }
     }
 
     pub(super) fn next(&mut self, amount: u64, weight: u32) -> u64 {
-        amount - native(self.removed.next(narrowed(amount)))
-            + native(self.added.next(narrowed(u64::cast_from(weight))))
+        let share = select(self.adding, u64::cast_from(weight), amount);
+        let part = native(self.change.next(narrowed(share)));
+        select(self.adding, amount + part, amount - part)
     }
 }
 
@@ -607,7 +623,7 @@ impl Restock {
         let mut claims = Array::<u64>::new(comptime!(HOUSEHOLD_BANDS));
         let mut payable = 0u64;
         let mut seen = 0u32;
-        for rank in 0..comptime!(BANDS) {
+        for rank in 0..cash.bands() {
             let money = cash.band(rank);
             let at = At::<Band>::new(rank);
             let held = Self::held(&purse.view(), at, good);
@@ -630,7 +646,7 @@ impl Restock {
         let mut shares = Split::new(narrowed(u64::cast_from(units)), narrowed(whole));
         let mut settled = Spread::empty(comptime!(HOUSEHOLD_CASH));
         let mut buyers = Cohorts::empty();
-        for rank in 0..comptime!(BANDS) {
+        for rank in 0..cash.bands() {
             let money = cash.band(rank);
             if money.members > 0 {
                 let band = Cohort::at(&purse.view(), rank);
@@ -640,18 +656,16 @@ impl Restock {
                     u64::cast_from(money.members),
                 );
                 let bought = native(shares.next(narrowed(weight)));
-                let threshold = select(payable > 0 && bought > 0, price, 0u64);
-                let split = money.part(threshold, mix(lot + rank), comptime!(HOUSEHOLD_CASH.shape));
-                let waiting = band.part(split.poorer.members);
-                buyers.admit(&mut settled, &split.poorer, &waiting);
-                buyers.restock(
-                    &mut settled,
-                    &split.richer,
-                    &band.without(&waiting),
-                    good,
-                    bought,
-                    price,
-                );
+                let mut paying = money;
+                let mut receiving = band;
+                if payable > 0 && bought > 0 {
+                    let split = money.part(price, mix(lot + rank), comptime!(HOUSEHOLD_CASH.shape));
+                    let waiting = band.part(split.poorer.members);
+                    buyers.admit(&mut settled, &split.poorer, &waiting);
+                    paying = split.richer;
+                    receiving = band.without(&waiting);
+                }
+                buyers.restock(&mut settled, &paying, &receiving, good, bought, price);
             }
         }
         store(purse, &settled);

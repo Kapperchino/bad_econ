@@ -1046,7 +1046,11 @@ impl<'a> Bazaar<'a> {
         let listed = Ordering::emitted(device, stands().flat_map(Stand::streams));
         let rooms = SavedRoom::all(device, bazaars);
         let restore = || rooms.iter().for_each(|saved| saved.restore(device));
-        let trial = match Forecast::of(&device.sightings.recent(site), &listings) {
+        let forecast = match bazaars {
+            [_, _, ..] => Forecast::Unknown,
+            _ => Forecast::of(&device.sightings.recent(site), &listings),
+        };
+        let trial = match forecast {
             Forecast::Unknown => Trial::counted(
                 device,
                 bazaars,
@@ -3225,6 +3229,8 @@ mod tests {
             (20_000, 40),
             (20_000, 9_000),
             (2_000, 300),
+            (65_536, 300),
+            (65_537, 300),
         ]
         .map(|(buyers, sellers)| market(buyers, sellers));
         let listed = || {

@@ -200,41 +200,54 @@ pub(super) fn seated(households: &[Household]) -> Vec<Vec<Job>> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Cell {
-    Crew(usize),
+pub enum Cell {
+    Job { row: usize, seat: usize },
+    Mill { row: usize, seat: usize },
     Value(Field, usize),
 }
 
+impl Cell {
+    fn word(self) -> usize {
+        match self {
+            Self::Job { row, seat } => row * CREW_WORDS + seat * SEAT_WORDS,
+            Self::Mill { row, seat } => (row + 1) * CREW_WORDS - (MILL_SEATS - seat) * MILL_WORDS,
+            Self::Value(..) => unreachable!(),
+        }
+    }
+
+    pub(super) fn assign(self, state: &mut State, firm: u32) {
+        match self {
+            Self::Value(field, row) => state.set(field, row, firm.into()),
+            _ => state.crews[self.word()] = firm,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Link {
+pub struct Link {
     pub cell: Cell,
     pub firm: u32,
     pub people: u64,
 }
 
-fn links(state: &State, start: usize, seats: usize, words: usize) -> Vec<Link> {
+fn links(state: &State, seats: usize, cell: fn(usize, usize) -> Cell) -> Vec<Link> {
     (0..state.crews.len() / CREW_WORDS)
-        .flat_map(|row| (0..seats).map(move |seat| row * CREW_WORDS + start + seat * words))
-        .map(|word| Link {
-            cell: Cell::Crew(word),
-            firm: state.crews[word],
-            people: state.crews[word + 1].into(),
+        .flat_map(|row| (0..seats).map(move |seat| cell(row, seat)))
+        .map(|cell| Link {
+            cell,
+            firm: state.crews[cell.word()],
+            people: state.crews[cell.word() + 1].into(),
         })
         .filter(|link| link.firm > 0)
         .collect()
 }
 
 pub(super) fn jobs(state: &State) -> Vec<Link> {
-    links(state, 0, CREW_SEATS, SEAT_WORDS)
+    links(state, CREW_SEATS, |row, seat| Cell::Job { row, seat })
 }
 
 pub(super) fn rounds(state: &State) -> Vec<Link> {
-    links(
-        state,
-        CREW_WORDS - MILL_SEATS * MILL_WORDS,
-        MILL_SEATS,
-        MILL_WORDS,
-    )
+    links(state, MILL_SEATS, |row, seat| Cell::Mill { row, seat })
 }
 
 pub(super) fn report_links(state: &mut State, households: &[usize]) {

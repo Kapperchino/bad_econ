@@ -25,9 +25,9 @@ impl Split {
 
     pub fn next(&mut self, weight: Ticks) -> Ticks {
         let mut part = zero();
-        if !equal(weight, zero()) {
+        if !equal(weight, zero()) && !equal(self.amount, zero()) {
             self.counted = plus(self.counted, weight).value;
-            let given = bounded_product_ratio(self.counted, self.amount, self.whole);
+            let given = self.reached(self.counted);
             part = minus(given, self.given);
             self.given = given;
         }
@@ -35,7 +35,11 @@ impl Split {
     }
 
     fn reached(&self, counted: Ticks) -> Ticks {
-        bounded_product_ratio(counted, self.amount, self.whole)
+        if equal(counted, self.whole) {
+            self.amount
+        } else {
+            bounded_product_ratio(counted, self.amount, self.whole)
+        }
     }
 
     pub fn next_across(&mut self, weight: Ticks, group: &Group) -> Ticks {

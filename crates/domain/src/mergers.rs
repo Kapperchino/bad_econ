@@ -384,29 +384,23 @@ impl Market {
             |site: &Site| (site.pace, site.position.y.into(), site.position.x.into()),
             |site: &Site| (site.pace, site.fortune.0, site.capacity),
         ];
-        let nearest = along
-            .into_iter()
-            .flat_map(|along| {
-                let mut sites = self.trading.clone();
-                sites.sort_unstable_by_key(|site| (along(site), site.row));
-                (0..sites.len())
-                    .flat_map(|at| {
-                        let one = sites[at];
-                        sites[at + 1..]
-                            .iter()
-                            .take(NEIGHBOURS)
-                            .filter_map(|other| Self::room(&one, other, most))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .fold(BTreeMap::<usize, Room>::new(), |mut nearest, room| {
+        let mut nearest = BTreeMap::<usize, Room>::new();
+        let mut sites = self.trading.clone();
+        for order in along {
+            sites.sort_unstable_by_key(|site| (order(site), site.row));
+            let pairs = sites.iter().enumerate().flat_map(|(at, one)| {
+                sites[at + 1..]
+                    .iter()
+                    .take(NEIGHBOURS)
+                    .filter_map(move |other| Self::room(one, other, most))
+            });
+            pairs.for_each(|room| {
                 nearest
                     .entry(room.guest)
                     .and_modify(|held| *held = room.min(*held))
                     .or_insert(room);
-                nearest
             });
+        }
         let mut rooms = self
             .vacant
             .iter()
@@ -448,7 +442,7 @@ impl Market {
             .into_iter()
             .fold(
                 Draft {
-                    crowded,
+                    crowded: &crowded,
                     taken: BTreeSet::new(),
                     swaps: Vec::new(),
                 },
@@ -458,20 +452,26 @@ impl Market {
     }
 }
 
-struct Draft {
-    crowded: Vec<Site>,
+struct Draft<'a> {
+    crowded: &'a [Site],
     taken: BTreeSet<usize>,
     swaps: Vec<Swap>,
 }
 
-impl Draft {
+impl Draft<'_> {
     fn offered(mut self, room: Room) -> Self {
+        let used = self
+            .crowded
+            .iter()
+            .take_while(|site| self.taken.contains(&site.row))
+            .count();
+        self.crowded = &self.crowded[used..];
         let free = room.rows().all(|row| !self.taken.contains(&row));
         let next = self
             .crowded
             .iter()
+            .take_while(|site| free && site.gain() > room.loss)
             .find(|site| !self.taken.contains(&site.row) && room.rows().all(|row| row != site.row))
-            .filter(|site| free && site.gain() > room.loss)
             .map(|site| site.row);
         if let Some(crowded) = next {
             self.taken.extend(room.rows().chain([crowded]));
@@ -711,6 +711,14 @@ pub struct Mergers<'s> {
     swaps: Vec<Swap>,
 }
 
+#[derive(Default)]
+pub struct FirmLinks {
+    pub jobs: Vec<Link>,
+    pub mills: Vec<Link>,
+    pub shops: Vec<Link>,
+    pub fixed: Vec<Link>,
+}
+
 impl<'s> Mergers<'s> {
     pub fn of(scenario: &'s Scenario, state: &'s State) -> Self {
         let config = scenario.config();
@@ -814,16 +822,35 @@ impl<'s> Mergers<'s> {
     }
 
     pub fn settled(&self) -> State {
+        let mut state = self.settled_firms();
+        self.redirect(&mut state);
+        state
+    }
+
+    pub fn sites(&self) -> Vec<usize> {
+        self.swaps
+            .iter()
+            .flat_map(|swap| swap.host.into_iter().chain([swap.guest, swap.crowded]))
+            .collect()
+    }
+
+    pub fn settled_firms(&self) -> State {
         let mut state = self.state.clone();
         let columns = Column::all(self.scenario);
+        let owners = state
+            .ownership
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.firm, index))
+            .collect::<BTreeMap<_, _>>();
         self.swaps.iter().for_each(|swap| {
             let shares = Shares::halving(&state.actors.at(swap.crowded));
             swap.move_values(&mut state, &columns, shares);
             swap.move_chapters(&mut state, self.scenario, shares.firms);
-            swap.move_owners(&mut state);
+            swap.move_owners(&mut state, &owners);
             swap.move_firms(&mut state, shares);
         });
-        self.redirect(&mut state);
+        self.redirect_contacts(&mut state);
         state
     }
 
@@ -850,7 +877,6 @@ impl<'s> Mergers<'s> {
     }
 
     fn redirect(&self, state: &mut State) {
-        let routes = self.routes();
         let households = (0..state.actors.len())
             .filter(|&row| state.actors.kind(row).is_household())
             .collect::<Vec<_>>();
@@ -865,28 +891,34 @@ impl<'s> Mergers<'s> {
                 .filter(|link| link.firm > 0)
                 .collect::<Vec<_>>()
         };
-        let books = [
-            crews::jobs(state),
-            crews::rounds(state),
-            named(state, Field::BreadShop),
-        ];
+        let links = FirmLinks {
+            jobs: crews::jobs(state),
+            mills: crews::rounds(state),
+            shops: named(state, Field::BreadShop),
+            fixed: [Field::Employer, Field::InvestmentFirm]
+                .into_iter()
+                .flat_map(|field| named(state, field))
+                .collect(),
+        };
+        self.redirected(links)
+            .for_each(|link| link.cell.assign(state, link.firm));
+        crews::report_links(state, &households);
+    }
+
+    pub fn redirected(&self, links: FirmLinks) -> impl Iterator<Item = Link> {
+        let routes = self.routes();
         let staying = Routes {
             merged: routes.merged.clone(),
             divided: BTreeMap::new(),
         };
-        let fixed = [Field::Employer, Field::InvestmentFirm]
+        [links.jobs, links.mills, links.shops]
             .into_iter()
-            .flat_map(|field| staying.followed(named(state, field)))
-            .collect::<Vec<_>>();
-        books
-            .into_iter()
-            .flat_map(|links| routes.followed(links))
-            .chain(fixed)
-            .for_each(|Link { cell, firm, .. }| match cell {
-                Cell::Crew(word) => state.crews[word] = firm,
-                Cell::Value(field, row) => state.set(field, row, firm.into()),
-            });
-        crews::report_links(state, &households);
+            .flat_map(move |book| routes.followed(book))
+            .chain(staying.followed(links.fixed))
+    }
+
+    fn redirect_contacts(&self, state: &mut State) {
+        let routes = self.routes();
         state
             .commercial_history
             .chunks_exact_mut(PORTFOLIO_WORDS)
@@ -991,11 +1023,10 @@ impl Swap {
         }
     }
 
-    fn move_owners(&self, state: &mut State) {
+    fn move_owners(&self, state: &mut State, owners: &BTreeMap<Identity, usize>) {
         let shares = |state: &State, row: usize| {
             let firm = state.actors.at(row).identity;
-            let issued = state.ownership.iter().find(|entry| entry.firm == firm);
-            issued.expect("every firm has owners").shares.clone()
+            state.ownership[owners[&firm]].shares.clone()
         };
         let owned = self.host.map(|host| {
             let owner = state.actors.at(state.actors.at(host).owner.0).identity;
@@ -1015,11 +1046,8 @@ impl Swap {
             shares: shares(state, self.crowded),
         };
         owned.into_iter().chain([branch]).for_each(|owned| {
-            state
-                .ownership
-                .iter_mut()
-                .filter(|entry| entry.firm == owned.firm)
-                .for_each(|entry| entry.shares.clone_from(&owned.shares));
+            let index = owners[&owned.firm];
+            state.ownership[index] = owned;
         });
         let crowded = state.actors.at(self.crowded).identity;
         state.companies.iter_mut().for_each(|company| {

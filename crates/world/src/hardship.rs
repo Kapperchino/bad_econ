@@ -62,7 +62,8 @@ fn square(days: u64) -> u64 {
 fn share(amount: u64, part: u32, whole: u32) -> u64 {
     let whole = u64::cast_from(max(whole, 1));
     let part = min(u64::cast_from(part), whole);
-    quotient(amount, whole) * part + quotient((amount % whole) * part, whole)
+    let each = quotient(amount, whole);
+    each * part + quotient((amount - each * whole) * part, whole)
 }
 
 #[cube]

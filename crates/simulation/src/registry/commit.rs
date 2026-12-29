@@ -227,12 +227,12 @@ fn rebuilt(held: &Simulation, state: State) -> Result<Simulation> {
 
 pub(crate) fn review_firms(simulation: &mut Simulation) -> Result<()> {
     let world = &simulation.world;
-    match Review::on(
-        &world.scenario,
-        world.metadata.actors.len(),
-        world.clock.day,
-    ) {
+    let actors = &world.metadata.actors;
+    let grouped = actors.first_firm() == world.scenario.population_rows()
+        && actors.len() == actors.first_firm() + actors.firms();
+    match Review::on(&world.scenario, actors.len(), world.clock.day) {
         Review::Resting => Ok(()),
+        Review::Due if grouped => registry::review::apply(simulation),
         Review::Due => regroup_firms(simulation),
     }
 }

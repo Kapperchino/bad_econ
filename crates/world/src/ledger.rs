@@ -2,6 +2,7 @@ use crate::tables::{Actor, Firm, LedgerCell, extents, logical_cells};
 use anyhow::{Result, anyhow};
 use bad_econ_compute::storage::layout::{TICK_WORDS, decode};
 use bad_econ_core::{
+    operator::{Excerpt, TickPatch},
     table::{ColumnId, Table, TableName},
     world::{Plot, Strip, TableStore, Version, World},
 };
@@ -99,6 +100,58 @@ impl<'a> LedgerMap<'a> {
 
     pub fn cell(&self, column: ColumnIndex) -> LedgerCell {
         self.cells[column.get()]
+    }
+
+    pub fn firm_values(&self, world: &World, first: usize) -> Result<StateValues> {
+        const BATCH: usize = 1 << 16;
+        let places = LedgerPlaces::of(self);
+        let mut values = StateValues::zeroed(places.end());
+        for table in [self.actors, self.firms] {
+            for start in (first..self.actors.rows).step_by(BATCH) {
+                let count = BATCH.min(self.actors.rows - start);
+                let rows = (start..start + count)
+                    .map(|row| (row - table.origin) as u32)
+                    .collect();
+                let excerpt = world.excerpt(table.schema.name, rows, |_| true);
+                let held = Excerpt::read(&world.device, [&excerpt])?.values();
+                let strips = excerpt.written(&held).step_by(count);
+                strips
+                    .zip(held.chunks_exact(count))
+                    .for_each(|(strip, amounts)| {
+                        let offset = places.starts[&(strip.column, strip.key)] + start;
+                        values.write(offset, amounts);
+                    });
+            }
+        }
+        Ok(values)
+    }
+
+    pub fn firm_changes(
+        &self,
+        rows: &[usize],
+        before: &StateValues,
+        after: &StateValues,
+    ) -> Vec<TickPatch> {
+        self.cells
+            .iter()
+            .enumerate()
+            .flat_map(|(index, &LedgerCell { column, key })| {
+                let origin = match column.table {
+                    Firm::NAME => self.firms.origin,
+                    _ => self.actors.origin,
+                };
+                let start = index * self.actors.rows;
+                rows.iter().filter_map(move |&row| {
+                    let value = after.at(start + row);
+                    (value != before.at(start + row)).then_some(TickPatch {
+                        column,
+                        key,
+                        row: (row - origin) as u32,
+                        value,
+                    })
+                })
+            })
+            .collect()
     }
 
     pub fn record(world: &mut World, values: &StateValues) -> Result<()> {

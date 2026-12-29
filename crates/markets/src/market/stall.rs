@@ -1,7 +1,7 @@
 use super::{
     assignment::{Buyers, Homes},
     handling::Start,
-    purses::{Lent, PurseRule},
+    purses::{Fund, Lent, PurseRule},
 };
 use crate::{configuration::Configuration, *};
 use bad_econ_compute::Device;
@@ -36,6 +36,12 @@ pub struct Stall {
 }
 
 #[parameters]
+pub struct Payment {
+    #[cube(comptime)]
+    fund: Fund,
+}
+
+#[parameters]
 pub struct Pitch {
     #[cube(comptime)]
     homes: Homes,
@@ -52,7 +58,7 @@ pub(super) fn whole(amount: Ticks) -> u32 {
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Company {
     Alone,
     Crowds,
@@ -110,6 +116,9 @@ impl<'a> Booth<'a> {
             .play()
             .tune(*parameters)
             .tune(*stall)
+            .tune(Payment {
+                fund: Fund::of(parameters.market),
+            })
             .tune(self.pitch())
     }
 }

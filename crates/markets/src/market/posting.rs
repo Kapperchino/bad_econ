@@ -5,10 +5,10 @@ use super::{
     feedback::serve,
     news::{Sourcings, note_supplier},
     purses::{
-        Basket, Baskets, Budget, BudgetView, Budgets, Errand, ErrandView, Errands, Fund, Keepsake,
-        Shopper, ShopperRow, Shoppers, cell_of,
+        Basket, BasketRow, Baskets, Budget, BudgetView, Budgets, Errand, ErrandView, Errands, Fund,
+        Keepsake, Parcel, Parcels, Shopper, ShopperRow, Shoppers, cell_of,
     },
-    stall::{Booth, Company, Seller, Stall, whole},
+    stall::{Booth, Company, Payment, Seller, Stall, whole},
 };
 use crate::*;
 use bad_econ_core::{
@@ -27,10 +27,10 @@ use bad_econ_world::{
     business::{merchant, record_input_cost},
     columns::TradeCells,
     host::Control,
-    purses::{Restock, Wallets, settle_wallets},
+    purses::{PurchaseDraw, Restock, Wallets, settle_wallets},
     stock::each_good,
     tables::{
-        Actor, ActorRow, Actors, Contacts, Dealer, Dealers, FirmRow, Firms, Refusals,
+        Actor, ActorRow, ActorView, Actors, Contacts, Dealer, Dealers, FirmRow, Firms, Refusals,
         actor as ledger,
     },
 };
@@ -136,7 +136,12 @@ impl Till<'_, '_, '_> {
             .for_each(|till| {
                 match till.booth.company() {
                     Company::Alone => till.day.run(take_home),
-                    Company::Crowds => till.day.run(divide_hauls),
+                    Company::Crowds => {
+                        carried.iter().for_each(|day| {
+                            day.run(divide_hauls).run(deliver_baskets);
+                        });
+                        till.day.run(pay_for_hauls)
+                    }
                 };
                 match till.booth.stall.side {
                     Buyers::Shoppers => settle_wallets(till.booth.world, till.day),
@@ -302,6 +307,7 @@ struct Homes {
     actors: Actors,
     sourcings: Sourcings,
     baskets: Baskets,
+    parcels: Parcels,
     crew: Crew,
     wallets: Wallets,
 }
@@ -340,13 +346,24 @@ impl Homes {
         units
     }
 
-    fn unpack(&self, row: u32, errand: &ErrandView, haul: &BudgetView, group: &Group) {
+    fn unpack(
+        &self,
+        row: u32,
+        errand: &ErrandView,
+        haul: &BudgetView,
+        group: &Group,
+        #[comptime] company: Company,
+    ) {
         let sought = At::<Errand>::new(errand.id().row());
         let price = max(quotient(native(haul.paid()), native(haul.bought())), 1u64);
         let past = self.crew.past(row);
         let mut payable = 0u64;
         for seat in group.split(self.crew.first(row), past) {
-            payable += native(self.payable(seat, errand, price));
+            let units = self.payable(seat, errand, price);
+            self.baskets
+                .claim(self.basket(seat))
+                .set_payable(whole(units));
+            payable += native(units);
         }
         let payable = narrowed(group.sum64(payable));
         let covered = minimum(haul.bought(), payable);
@@ -359,7 +376,7 @@ impl Homes {
             let mut payable = zero();
             let mut unpaid = zero();
             if seated {
-                payable = self.payable(seat, errand, price);
+                payable = ticks(self.baskets.claim(self.basket(seat)).payable(), 0);
                 unpaid = minus(self.wanted(seat, sought), payable);
             }
             let taken = plus(
@@ -373,33 +390,59 @@ impl Homes {
                 let bill = min(native(bill), native(payable) * price);
                 basket.set_bill(plus(basket.bill(), narrowed(bill)).value);
                 self.stow(seat, errand, haul, taken);
-                let member = self.member(seat).view();
-                if Code::<Fund>::load(errand.fund()).is(Fund::Savings) {
-                    let plan = consumption::savings_plan(&self.config, &member, basket.goal());
-                    self.wallets.spend_savings(
-                        member.id().row(),
-                        &plan,
-                        errand.good(),
+                let draw = self.wallets.purchase_draw();
+                match comptime!(company) {
+                    Company::Alone => self.deliver(
+                        &self.member(seat).view(),
+                        &basket,
+                        errand,
                         whole(taken),
                         price,
-                    );
-                } else {
-                    let coal = errand.good() == good_word(Good::Coal);
-                    let fuel = coal || errand.good() == good_word(Good::Wood);
-                    let heating = select(coal, basket.coal_target(), basket.wood_target());
-                    let restock = Restock {
-                        target: select(fuel, heating, basket.bread_target()),
-                        cycle: select(fuel, zero(), basket.bread_cycle()),
-                    };
-                    self.wallets.sell_to_some(
-                        &member,
-                        errand.good(),
-                        &restock,
-                        whole(taken),
-                        price,
-                    );
+                        draw,
+                        comptime!(None),
+                    ),
+                    Company::Crowds => {
+                        let home = Ref::<Parcel>::new(self.crew.nth(seat));
+                        let mut parcel = self.parcels.claim(Unique::<Parcel>::assume(home));
+                        parcel.set_basket(self.basket(seat));
+                        parcel.set_units(whole(taken));
+                        parcel.set_unit_price(narrowed(price));
+                        parcel.set_savings_draw(draw.savings);
+                        parcel.set_spending_draw(draw.spending);
+                    }
                 }
             }
+        }
+    }
+
+    fn deliver(
+        &self,
+        member: &ActorView,
+        basket: &BasketRow,
+        errand: &ErrandView,
+        units: u32,
+        price: u64,
+        draw: PurchaseDraw,
+        #[comptime] fund: Option<Fund>,
+    ) {
+        let savings = match comptime!(fund) {
+            Some(fund) => comptime!(fund == Fund::Savings).runtime(),
+            None => Code::<Fund>::load(errand.fund()).is(Fund::Savings),
+        };
+        if savings {
+            let plan = consumption::savings_plan(&self.config, member, basket.goal());
+            self.wallets
+                .spend_drawn(member.id().row(), &plan, errand.good(), units, price, draw);
+        } else {
+            let coal = errand.good() == good_word(Good::Coal);
+            let fuel = coal || errand.good() == good_word(Good::Wood);
+            let heating = select(coal, basket.coal_target(), basket.wood_target());
+            let restock = Restock {
+                target: select(fuel, heating, basket.bread_target()),
+                cycle: select(fuel, zero(), basket.bread_cycle()),
+            };
+            self.wallets
+                .sell_drawn(member, errand.good(), &restock, units, price, draw);
         }
     }
 
@@ -472,6 +515,7 @@ impl Homes {
         errands: &Errands,
         budgets: &Budgets,
         group: &Group,
+        #[comptime] company: Company,
         control: &mut [u32],
     ) {
         let row = shopper.id().row();
@@ -481,7 +525,15 @@ impl Homes {
             if cell.is_some() {
                 let haul = budgets.at(cell.target());
                 if !equal(haul.bought(), zero()) {
-                    self.unpack(row, &errands.at(Ref::<Errand>::new(errand)), &haul, group);
+                    if comptime!(company == Company::Alone) {
+                        self.unpack(
+                            row,
+                            &errands.at(Ref::<Errand>::new(errand)),
+                            &haul,
+                            group,
+                            company,
+                        );
+                    }
                     owed += native(haul.paid());
                 }
             }
@@ -505,6 +557,7 @@ fn take_home(
         &errands,
         &budgets,
         &Group::alone(),
+        comptime!(Company::Alone),
         &mut control.words,
     );
 }
@@ -516,9 +569,66 @@ fn divide_hauls(
     errands: Errands,
     budgets: Budgets,
     group: Group,
+) {
+    let errand = homes.crew.stall.errand;
+    let cell = shopper.cell(At::<Errand>::new(errand));
+    if cell.is_some() {
+        let haul = budgets.at(cell.target());
+        if !equal(haul.bought(), zero()) {
+            homes.unpack(
+                shopper.id().row(),
+                &errands.at(Ref::<Errand>::new(errand)),
+                &haul,
+                &group,
+                comptime!(Company::Crowds),
+            );
+        }
+    }
+}
+
+#[system(over = Parcel)]
+fn deliver_baskets(id: RowId, homes: Homes, errands: Errands, payment: Payment) {
+    let mut parcel = homes
+        .parcels
+        .claim(Unique::<Parcel>::assume(Ref::<Parcel>::new(id.row)));
+    let units = parcel.units();
+    if units > 0 {
+        let basket = homes.baskets.claim(parcel.basket());
+        let errand = errands.at(Ref::<Errand>::new(homes.crew.stall.errand));
+        let draw = PurchaseDraw {
+            savings: parcel.savings_draw(),
+            spending: parcel.spending_draw(),
+        };
+        homes.deliver(
+            &homes.actors.at(Ref::<Actor>::new(id.row)),
+            &basket,
+            &errand,
+            units,
+            native(parcel.unit_price()),
+            draw,
+            comptime!(Some(payment.fund)),
+        );
+        parcel.set_units(0);
+    }
+}
+
+#[system(over = Shopper, lanes = Search)]
+fn pay_for_hauls(
+    shopper: ShopperRow,
+    homes: Homes,
+    errands: Errands,
+    budgets: Budgets,
+    group: Group,
     mut control: Control,
 ) {
-    homes.receive(&shopper, &errands, &budgets, &group, &mut control.words);
+    homes.receive(
+        &shopper,
+        &errands,
+        &budgets,
+        &group,
+        comptime!(Company::Crowds),
+        &mut control.words,
+    );
 }
 
 #[system(over = Seller)]

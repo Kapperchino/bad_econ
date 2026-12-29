@@ -15,7 +15,7 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     business,
-    purses::{Budget, Fortune, Means, Restock},
+    purses::{Budget, Means, Restock},
     service::unfunded_freight,
     sidelines::kept_back,
     stock::{each_good, stock_with_transit},
@@ -83,17 +83,15 @@ impl PurchaseRequest {
         self.search = self.search && !equal(self.wanted, zero());
     }
 
-    pub(super) fn wait_to_restock(&mut self, fortune: &Fortune) {
+    pub(super) fn wait_to_restock(&mut self, means: &Means, household: &ActorView) {
         let due = lt(self.cycle, self.wanted) || equal(self.held, zero());
-        #[comptime]
-        match &fortune.spread {
-            ComptimeOption::Some(_) => {
-                let waiting = select(fortune.is_alone(), zero(), divide(self.cycle, 2));
-                self.wanted = positive(self.wanted, waiting);
-                self.search =
-                    self.search && (!fortune.is_alone() || due) && !equal(self.wanted, zero());
-            }
-            ComptimeOption::None => self.search = self.search && due,
+        if means.shared() {
+            let alone = household.living_members().extract(LOW_WORD) == 1;
+            let waiting = select(alone, zero(), divide(self.cycle, 2));
+            self.wanted = positive(self.wanted, waiting);
+            self.search = self.search && (!alone || due) && !equal(self.wanted, zero());
+        } else {
+            self.search = self.search && due;
         }
     }
 

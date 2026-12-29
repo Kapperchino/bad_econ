@@ -131,6 +131,71 @@ fn advance_together(gpu: &mut Simulation, reference: &mut Simulation, case: &str
     Ok(())
 }
 
+#[test]
+fn gpu_firm_review_matches_a_full_rebuild() -> Result<()> {
+    let scenario = Scenario::for_people(
+        100_000,
+        Detail {
+            firms: GroupTarget::at_least_one(400),
+            ..Detail::from(GroupTarget::at_least_one(400))
+        },
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut initial = scenario.initial()?;
+    let mut bakeries = initial.actors.firm_indices().filter(|&row| {
+        initial.actors.kind(row) == ActorKind::Firm(Good::Bread)
+            && initial.get(Field::EnterpriseModel, row) == 0
+    });
+    let empty = bakeries.next().context("bakery")?;
+    let bakery = bakeries
+        .find(|&row| {
+            initial.get(Field::PropertyRegion, row) == initial.get(Field::PropertyRegion, empty)
+        })
+        .context("second bakery")?;
+    drop(bakeries);
+    let closed = initial.actors.at(empty);
+    initial.set(
+        Field::EnterpriseStatus,
+        empty,
+        enterprise::EnterpriseState::Closed as u64,
+    );
+    initial.actors.set(
+        empty,
+        Actor {
+            establishments: Establishments {
+                open: 1,
+                closed: closed.establishments.open - 1,
+            },
+            ..closed
+        },
+    );
+    let firm = initial.actors.at(bakery);
+    initial.set(Field::InstalledCapital, bakery, 1);
+    initial.actors.set(
+        bakery,
+        Actor {
+            capacity: firm.capacity * 3,
+            ..firm
+        },
+    );
+    for row in 0..scenario.population_rows() {
+        initial.set(Field::BreadShop, row, bakery as u64 + 1);
+    }
+    let device = device(64)?;
+    let mut gpu = Simulation::from_state(scenario.clone(), initial, device.clone())?;
+    let before = gpu.download()?;
+    let mergers = Mergers::of(&scenario, &before);
+    assert!(!mergers.is_empty());
+    let settled = mergers.settled();
+    let mut reference = Simulation::from_state(scenario, settled, device)?;
+    registry::review::apply(&mut gpu)?;
+    assert!(gpu.download()? == reference.download()?);
+    assert_eq!(gpu.snapshot, reference.snapshot);
+    advance_together(&mut gpu, &mut reference, "after firm review")
+}
+
 fn supply_materials(
     state: &mut State,
     receiver: usize,

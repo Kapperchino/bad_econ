@@ -67,6 +67,13 @@ pub struct Wallets {
     draw: Draw<Fortunes>,
 }
 
+#[derive(CubeType, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
+pub struct PurchaseDraw {
+    pub savings: u32,
+    pub spending: u32,
+}
+
 #[bundle]
 pub struct Means {
     purses: ComptimeOption<Purses<Reading>>,
@@ -410,12 +417,31 @@ impl Wallets {
         }
     }
 
+    pub fn purchase_draw(&self) -> PurchaseDraw {
+        PurchaseDraw {
+            savings: self.draw.word(2),
+            spending: self.draw.word(3),
+        }
+    }
+
     pub fn spend_savings(&self, row: u32, plan: &SavingsPlan, good: u32, units: u32, price: u64) {
+        self.spend_drawn(row, plan, good, units, price, self.purchase_draw());
+    }
+
+    pub fn spend_drawn(
+        &self,
+        row: u32,
+        plan: &SavingsPlan,
+        good: u32,
+        units: u32,
+        price: u64,
+        draw: PurchaseDraw,
+    ) {
         #[comptime]
         if let ComptimeOption::Some(purses) = &self.purses {
             let mut purse = Self::claim(purses, row);
             let cash = stored(&purse.view());
-            let lot = self.draw.word(2) ^ mix(row);
+            let lot = draw.savings ^ mix(row);
             let orders = plan.orders(&purse.view(), &cash, price, lot);
             orders.settle(&mut purse, &cash, good, units, price, lot);
         }
@@ -429,6 +455,18 @@ impl Wallets {
         units: u32,
         price: u64,
     ) {
+        self.sell_drawn(household, good, restock, units, price, self.purchase_draw());
+    }
+
+    pub fn sell_drawn(
+        &self,
+        household: &ActorView,
+        good: u32,
+        restock: &Restock,
+        units: u32,
+        price: u64,
+        draw: PurchaseDraw,
+    ) {
         #[comptime]
         match &self.purses {
             ComptimeOption::Some(purses) => {
@@ -441,7 +479,7 @@ impl Wallets {
                 if row < purses.count() && people > 0 && (apart || basic) {
                     let mut purse = Self::claim(purses, row);
                     let mut spread = stored(&purse.view());
-                    let lot = mix(self.draw.word(3) ^ mix(row) ^ u32::cast_from(price));
+                    let lot = mix(draw.spending ^ mix(row) ^ u32::cast_from(price));
                     if basic {
                         restock.deliver(
                             &mut purse,
@@ -449,7 +487,7 @@ impl Wallets {
                             good,
                             units,
                             price,
-                            self.draw.word(2) ^ mix(row),
+                            draw.savings ^ mix(row),
                         );
                     } else {
                         spread.sell(units, price, price, lot);
@@ -561,8 +599,16 @@ impl Means {
         match &self.purses {
             ComptimeOption::Some(purses) => {
                 let purse = purses.at(Ref::<Purse>::new(fortune.household));
-                plan.orders(&purse, &stored(&purse), price, fortune.lot)
-                    .savers
+                #[comptime]
+                match &fortune.spread {
+                    ComptimeOption::Some(cash) => {
+                        plan.orders(&purse, cash, price, fortune.lot).savers
+                    }
+                    ComptimeOption::None => {
+                        plan.orders(&purse, &stored(&purse), price, fortune.lot)
+                            .savers
+                    }
+                }
             }
             ComptimeOption::None => {
                 let spare = positive(narrowed(fortune.cash), plan.goal);

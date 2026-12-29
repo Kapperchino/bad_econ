@@ -264,15 +264,18 @@ fn match_relatives<G: Grouping>(
         let paired = partner < relatives.count() && partner != id.row;
         let own = relatives.at(id.row);
         let other = relatives.at(select(paired, partner, id.row));
-        let kin = alike::<G>(&groups, own.row, other.row, Tie::Strict);
         let fits = other.members <= u32::MAX - own.members;
-        let close =
-            clock.day().is_multiple_of(2) && alike::<G>(&groups, own.row, other.row, Tie::Loose);
         let suitor = suited(&own, &other);
-        let candidate =
-            (first && suitor.is(Match::Merger)) || (close && suitor.is(Match::Adoption));
+        let mut candidate = first && suitor.is(Match::Merger);
+        if suitor.is(Match::Adoption) && clock.day().is_multiple_of(2) {
+            candidate = alike::<G>(&groups, own.row, other.row, Tie::Loose);
+        }
+        let mut kin = false;
+        if candidate && paired && fits {
+            kin = alike::<G>(&groups, own.row, other.row, Tie::Strict);
+        }
         let mut compatible = false;
-        if candidate && paired && kin && fits {
+        if kin {
             let hosts = suitor.is(Match::Merger) && own.members >= other.members;
             let host = select(hosts, own.row, other.row);
             let guest = select(hosts, other.row, own.row);

@@ -124,7 +124,7 @@ const BROWSED_STALLS: u32 = 128;
 const SCANNED_STALLS: u32 = 16;
 pub(super) const AISLE_STALLS: u32 = 16;
 const SHARED_STALLS: usize = 128;
-const SHARED_BUYERS: usize = 1 << 14;
+const SHARED_BUYERS: usize = 1 << 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Choosing {

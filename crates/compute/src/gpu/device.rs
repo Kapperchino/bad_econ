@@ -321,6 +321,7 @@ impl Device {
                 .is_none()
                 .then_some(match setup.backend {
                     wgpu::Backend::Metal => 512,
+                    wgpu::Backend::Vulkan => 32,
                     _ => 128,
                 }),
         )

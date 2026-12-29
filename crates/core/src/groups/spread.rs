@@ -547,6 +547,10 @@ impl Spread {
         self.broke
     }
 
+    pub fn bands(&self) -> u32 {
+        self.layers + 1
+    }
+
     pub fn band(&self, rank: u32) -> Layer {
         let held = self.layer(rank - min(rank, 1));
         let active = rank > 0 && rank <= self.layers;

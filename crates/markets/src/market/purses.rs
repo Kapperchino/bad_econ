@@ -68,7 +68,7 @@ impl PurseRule {
 }
 
 word_codes! {
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fund {
     Income = 0,
     Savings = 1,
@@ -76,7 +76,7 @@ pub enum Fund {
 }
 
 impl Fund {
-    fn of(market: MarketFlag) -> Self {
+    pub(super) fn of(market: MarketFlag) -> Self {
         match market {
             MarketFlag::Consumer(ConsumerMarket::Fuel) => Self::Income,
             MarketFlag::Consumer(_) => Self::Savings,
@@ -167,11 +167,21 @@ pub struct Basket {
     bread_target: Ticks,
     bread_cycle: Ticks,
     wanted: Indexed<Errand, u32>,
+    payable: u32,
     bill: Ticks,
     consumers: u32,
     savers: u32,
     spare: Ticks,
     goal: Ticks,
+}
+
+#[table]
+pub struct Parcel {
+    basket: Unique<Basket>,
+    units: u32,
+    unit_price: Ticks,
+    savings_draw: u32,
+    spending_draw: u32,
 }
 
 #[table]
@@ -272,6 +282,13 @@ impl BuyerRows {
         self.crowds.as_ref().map_or(1, Groups::members)
     }
 
+    fn parcels(&self) -> usize {
+        match &self.crowds {
+            Some(Groups::Together { .. }) => self.members,
+            Some(Groups::Apart(_)) | None => 1,
+        }
+    }
+
     pub fn nobody(config: &Configuration) -> Self {
         Self {
             count: 0,
@@ -351,6 +368,7 @@ impl Shopping {
                 Basket::NAME,
                 [
                     Plot::of::<Basket>(&Extents::default(), buyers.members.max(1)),
+                    Plot::of::<Parcel>(&Extents::default(), buyers.parcels()),
                     Plot::of::<ShopQuote>(&Extents::default(), config.shops as usize),
                     Plot::of::<Saver>(&Extents::default(), buyers.savers()),
                 ],
@@ -781,7 +799,7 @@ impl Outing {
         let shared = self.crew.members(row) > 1 || members > 1;
         order.limit = limit;
         if comptime!(self.crew.stall.side == Buyers::Shoppers) {
-            order.wait_to_restock(&self.means.look(&buyer.actor));
+            order.wait_to_restock(&self.means, &buyer.actor);
         }
         if comptime!(self.crew.stall.side == Buyers::Shoppers) && order.search && shared {
             order.keep_change(

@@ -304,7 +304,7 @@ impl Berth {
 }
 
 #[cube]
-pub fn report_job(worker: &mut ActorRow, crew: &CrewView) {
+pub fn main_job(crew: &CrewView) -> Berth {
     let mut main = Berth::newcomers(0, 0);
     for seat in 0..comptime!(SEATS) {
         let berth = Berth::at(crew, seat);
@@ -314,6 +314,12 @@ pub fn report_job(worker: &mut ActorRow, crew: &CrewView) {
         main.standing = select(larger, berth.standing, main.standing);
         main.workers = select(larger, berth.workers, main.workers);
     }
+    main
+}
+
+#[cube]
+pub fn report_job(worker: &mut ActorRow, crew: &CrewView) {
+    let main = main_job(crew);
     worker.set_job(ticks(main.employer, 0));
     worker.set_job_days_remaining(ticks(main.days, 0));
     worker.set_code(Code::<UnionStanding>::load(main.standing));
@@ -371,12 +377,14 @@ pub fn seats_wanted(host: &CrewView, guest: &CrewView) -> u32 {
     let mut wanted = 0u32;
     for seat in 0..comptime!(SEATS) {
         let arriving = Berth::at(guest, seat);
-        let mut met = 0u32;
-        for other in 0..comptime!(SEATS) {
-            met += select(Berth::at(host, other).matches(&arriving), 1u32, 0u32);
-        }
         wanted += select(Berth::at(host, seat).workers > 0, 1u32, 0u32);
-        wanted += select(arriving.workers > 0 && met == 0, 1u32, 0u32);
+        if arriving.workers > 0 {
+            let mut met = 0u32;
+            for other in 0..comptime!(SEATS) {
+                met += select(Berth::at(host, other).matches(&arriving), 1u32, 0u32);
+            }
+            wanted += select(met == 0, 1u32, 0u32);
+        }
     }
     wanted
 }
