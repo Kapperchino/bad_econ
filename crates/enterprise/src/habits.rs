@@ -1,9 +1,11 @@
 use bad_econ_compute::storage::{layout::LOW_WORD, words::*};
 use bad_econ_domain::{Good, codes::WordCode, railway::RailMaterials};
+use bad_econ_markets::market::demand::trial_packet;
 use bad_econ_world::{
     POLICY_SCALE,
     business::{batch_crew, merchant},
-    kinds::{KernelActorKind, good_word},
+    configuration::EconomyConfig,
+    kinds::{KernelActorKind, Kind, KindExpand, good_word},
     stock::each_good,
     tables::ActorView,
 };
@@ -29,7 +31,7 @@ fn customers(input: Good) -> u32 {
 }
 
 #[cube]
-fn exposure(kind: &KernelActorKind, firm: &ActorView) -> f32 {
+fn exposure(config: &EconomyConfig, kind: &KernelActorKind, firm: &ActorView, firms: u32) -> f32 {
     let mut linked = 0u32;
     #[unroll]
     for index in 0..comptime!(Good::ALL.len()) {
@@ -49,7 +51,12 @@ fn exposure(kind: &KernelActorKind, firm: &ActorView) -> f32 {
         sales,
         select(kind.bits() == good_word(Good::Railway), service, batch),
     );
-    (1.0f32 + volume).ln() + f32::cast_from(linked)
+    let mut depleted = 0.0f32;
+    if linked > 0 && kind.is_trading_firm() {
+        let trials = trial_packet(config, firm, kind.bits(), firms);
+        depleted = number(trials) / f32::cast_from(max(firms, 1));
+    }
+    (1.0f32 + volume).ln() + f32::cast_from(linked) * (1.0f32 + depleted)
 }
 
 #[cube]
@@ -80,14 +87,16 @@ impl Work {
 
     pub fn employ(
         &mut self,
+        config: &EconomyConfig,
         employer: &KernelActorKind,
         firm: &ActorView,
+        firms: u32,
         workers: u32,
         lost: u32,
     ) {
         let trade = select(merchant(firm), comptime!(Good::COUNT as u32), 0u32);
         let kind = (trade + employer.bits()) as usize;
-        let weight = comptime!(WORK).runtime() + exposure(employer, firm);
+        let weight = comptime!(WORK).runtime() + exposure(config, employer, firm, firms);
         self.workers[kind] += weight * f32::cast_from(workers);
         self.disrupted += weight * f32::cast_from(lost);
     }

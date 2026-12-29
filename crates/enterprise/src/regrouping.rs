@@ -210,7 +210,14 @@ impl People {
                         berth.workers,
                         0,
                     );
-                    work.employ(&site.kind(), &employer, berth.workers, lost);
+                    work.employ(
+                        &self.config,
+                        &site.kind(),
+                        &employer,
+                        site.firms(),
+                        berth.workers,
+                        lost,
+                    );
                 }
             }
         }

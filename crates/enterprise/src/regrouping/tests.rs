@@ -6,7 +6,7 @@ use bad_econ_core::world::Version;
 use bad_econ_domain::{
     ActorKind, BAND_WORDS, CASH_WORDS, CREW_WORDS, Detail, Economy, Experiment, Field, Good,
     GroupTarget, HOUSEHOLD_BANDS, PURSE_WORDS, Parting, Position, Scenario, State,
-    enterprise::EnterpriseModel,
+    enterprise::{EnterpriseModel, EnterpriseState},
 };
 use bad_econ_world::{
     Location,
@@ -84,10 +84,17 @@ fn compare_production(mut row: ActorRow, people: People) {
         let transport = Code::<ActorKind>::select(id < 7, railway, product);
         let goods = Code::<ActorKind>::select(id < 2, cloth, wood);
         let industry = Code::<ActorKind>::select(id < 4, goods, transport);
-        own.employ(&industry, &row.view(), 1, u32::cast_from(id == 3));
+        own.employ(
+            &people.config,
+            &industry,
+            &row.view(),
+            1,
+            1,
+            u32::cast_from(id == 3),
+        );
         if id < 4 {
             let rival = Code::<ActorKind>::select(id == 1, cotton, industry);
-            other.employ(&rival, &row.view(), 1, 0);
+            other.employ(&people.config, &rival, &row.view(), 1, 1, 0);
         }
         let jobs = own.loss(&living, &other, &living);
         let orders = people.purchases(id);
@@ -166,6 +173,63 @@ fn regrouping_prices_distinct_industries_lost_shifts_and_joint_purchasing_power_
         [0, 1, 3].map(|row| state.get(Field::Demand, row)),
         [0, 1, 0]
     );
+    Ok(())
+}
+
+#[system(over = Actor)]
+fn compare_mills(mut row: ActorRow, people: People) {
+    if row.id().row() < 6 {
+        let steel = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Steel)));
+        let living = Living::of(&row.view(), 0, 0, 0);
+        let mut mill = Work::none();
+        mill.employ(&people.config, &steel, &row.view(), 2, 1, 0);
+        let jobs = mill.loss(&living, &Work::none(), &living);
+        row.set_parting_workers(ticks(u32::cast_from(jobs * 100.0f32), 0));
+    }
+}
+
+#[test]
+fn steel_jobs_reflect_trial_batches_after_stock_and_pipeline_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        2_000,
+        GroupTarget::at_least_one(50),
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut state = scenario.initial()?;
+    let stocks = [[0, 0], [1, 0], [0, 8], [8, 1], [16, 0], [0, 0]];
+    for (row, [finished, pipeline]) in stocks.into_iter().enumerate() {
+        state.set_code(row, EnterpriseModel::Producer);
+        state.set_code(row, EnterpriseState::Operating);
+        state.set(Field::LivingMembers, row, 1);
+        state.set(Field::Cash, row, 0);
+        state.set(Field::OutputTicks, row, 8);
+        state.set(Field::BatchCrew, row, 1);
+        state.set(Field::Steel, row, finished);
+        state.set(Field::Pipeline, row, pipeline);
+    }
+    state.set_code(5, EnterpriseState::Dormant);
+    let world = World::new(
+        &device,
+        Opening {
+            config: Configured::new(&device, &scenario, &state),
+            capacity: state.actors.len(),
+            balances: Vec::new(),
+            scenario,
+            state: state.clone(),
+        },
+    )?;
+    world.play().run(compare_mills);
+    world.check()?;
+    state.values = world.ledger(Version::Live)?;
+    let jobs = |row| state.get(Field::PartingWorkers, row);
+    assert!(jobs(0) > jobs(1));
+    assert_eq!(jobs(1), jobs(2));
+    assert!(jobs(2) > jobs(3));
+    assert_eq!(jobs(3), jobs(4));
+    assert_eq!(jobs(4), jobs(5));
     Ok(())
 }
 
