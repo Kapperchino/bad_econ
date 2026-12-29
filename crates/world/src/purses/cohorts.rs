@@ -552,6 +552,7 @@ impl Restock {
         let mut stock = Adjustment::new(stock, held, people);
         let mut seen = 0u32;
         let mut missing = 0u64;
+        let mut eligible = 0u64;
         let mut power = 0u64;
         for rank in 0..comptime!(BANDS) {
             let at = At::<Band>::new(rank);
@@ -577,13 +578,16 @@ impl Restock {
                     lot + rank,
                     comptime!(HOUSEHOLD_CASH.shape),
                 );
-                power += select(price > 0, min(cap, able), money.amount);
+                let available = select(price > 0, min(cap, able), money.amount);
+                eligible += select(available >= unit, short, 0u64);
+                power += available;
             }
         }
+        let requested = select(price > 0 && power > 0, eligible, missing);
         Budget {
             units: narrowed(select(
                 people > 1,
-                missing,
+                requested,
                 Self::units(good, self.wanted(held, 0, 1, 1), 1),
             )),
             power: narrowed(select(people > 1, power, u64::MAX)),
@@ -671,6 +675,12 @@ impl Cohorts {
         let regular = money.members - extra;
         let split = money.sample(regular);
         let mut ordinary = band.part(regular);
+        if good == good_word(Good::Bread) && extra > 0 {
+            let per_person = quotient(band.bread, u64::cast_from(money.members));
+            let remainder = band.bread - per_person * u64::cast_from(money.members);
+            let fewer = u64::cast_from(regular);
+            ordinary.bread = per_person * fewer + min(remainder, fewer);
+        }
         let mut more = band.without(&ordinary);
         let left = money.amount - min(money.amount, bought * price);
         let units = each * u64::cast_from(regular);

@@ -1252,7 +1252,7 @@ mod tests {
             target: ticks(10, 0),
             cycle: zero(),
         };
-        if id < 3 || id == 8 {
+        if id < 3 {
             let requested = means.order(
                 id,
                 crate::kinds::good_word(bad_econ_domain::Good::Bread),
@@ -1296,7 +1296,7 @@ mod tests {
             nutrition: 10u64,
             days: 12u32,
         };
-        if row.id().row() == 2 || row.id().row() == 4 || row.id().row() == 8 {
+        if row.id().row() == 2 || row.id().row() == 4 {
             let order = Restock {
                 target: ticks(10, 0),
                 cycle: zero(),
@@ -1393,15 +1393,6 @@ mod tests {
                 }
             }
         }
-        state.set(Field::LivingMembers, 8, 10);
-        state.set(Field::Cash, 8, 545);
-        state.set(Field::Bread, 8, 4);
-        let wallet = &mut state.purses[8 * PURSE_WORDS..][..PURSE_WORDS];
-        wallet.fill(0);
-        wallet[1..9].copy_from_slice(&[5, 45, 0, 3 << 16, 5, 500, 0, 10 << 16]);
-        wallet[CASH_WORDS + BAND_WORDS] = 5;
-        wallet[CASH_WORDS + BAND_WORDS + 2] = 4;
-        wallet[CASH_WORDS + 2 * BAND_WORDS] = 5;
         let opening = Opening {
             config: Configured::new(&device, &scenario, &state),
             capacity: state.actors.len(),
@@ -1455,9 +1446,119 @@ mod tests {
         assert_eq!([0, 1, 2].map(|rank| table.coal(5, rank)), [0, 3, 0]);
         assert_eq!([0, 1].map(|rank| table.amount(5, rank)), [270, 200]);
         assert_eq!(table.amount(6, 0), 450);
-        assert_eq!(state.get(Field::Due, 8), 56);
-        assert_eq!([0, 1].map(|rank| table.amount(8, rank)), [45, 450]);
-        assert_eq!([1, 2].map(|rank| table.bread(8, rank)), [4, 5]);
+        Ok(())
+    }
+
+    #[system(over = Actor)]
+    fn quote_bread(mut row: ActorRow, means: Means) {
+        let id = row.id().row();
+        if id < 3 {
+            let order = Restock {
+                target: ticks(10, 0),
+                cycle: zero(),
+            };
+            let bread = crate::kinds::good_word(bad_econ_domain::Good::Bread);
+            let held = row.inventory(crate::stock::each_good(bread));
+            let requested = means.order(id, bread, &order, held, 10);
+            row.set_shortage(means.bread_needed(id, order.target, held));
+            row.set_demand(requested.units);
+            row.set_due(requested.power);
+        }
+    }
+
+    #[system(over = Actor)]
+    fn buy_quoted_bread(mut row: ActorRow, wallets: Wallets) {
+        let id = row.id().row();
+        if id < 3 {
+            let order = Restock {
+                target: ticks(10, 0),
+                cycle: zero(),
+            };
+            let bread = crate::kinds::good_word(bad_econ_domain::Good::Bread);
+            let offered = select(id == 2, 2u32, 5u32);
+            let bought = min(row.demand().extract(LOW_WORD), offered);
+            row.add_inventory(crate::stock::each_good(bread), ticks(bought, 0));
+            wallets.sell_to_some(&row.view(), bread, &order, bought, 10);
+            row.set_cash(minus(row.cash(), ticks(bought * 10, 0)));
+        }
+    }
+
+    #[system(over = Actor)]
+    fn eat_after_checkout(mut row: ActorRow, wallets: Wallets) {
+        let id = row.id().row();
+        if id < 3 {
+            let meals = Meals {
+                desired: 10u64,
+                nutrition: 10u64,
+                days: 1u32,
+            };
+            let bread =
+                crate::stock::each_good(crate::kinds::good_word(bad_econ_domain::Good::Bread));
+            let eaten = wallets.eat(&row.view(), row.inventory(bread), &meals);
+            let hunger = wallets.hunger(id, 10, eaten.extract(LOW_WORD), 100, 0);
+            row.set_consumed(eaten);
+            row.set_shortage(ticks(hunger.people, 0));
+        }
+    }
+
+    #[test]
+    fn bread_orders_charges_and_meals_follow_the_buyers_reserves_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let scenario = Scenario::for_people(
+            2_000,
+            Detail::from(GroupTarget::at_least_one(50)),
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
+        let mut state = scenario.initial()?;
+        for (row, poor_stock) in [4, 0, 2].into_iter().enumerate() {
+            state.set(Field::LivingMembers, row, 10);
+            state.set(Field::Cash, row, 545);
+            state.set(Field::Bread, row, 4);
+            let wallet = &mut state.purses[row * PURSE_WORDS..][..PURSE_WORDS];
+            wallet.fill(0);
+            wallet[1..9].copy_from_slice(&[5, 45, 0, 3 << 16, 5, 500, 0, 10 << 16]);
+            let poor = CASH_WORDS + BAND_WORDS;
+            let rich = poor + BAND_WORDS;
+            wallet[poor] = 5;
+            wallet[rich] = 5;
+            wallet[poor + 2] = poor_stock;
+            wallet[rich + 2] = 4 - poor_stock;
+        }
+        let opening = Opening {
+            config: Configured::new(&device, &scenario, &state),
+            capacity: state.actors.len(),
+            balances: Vec::new(),
+            scenario,
+            state: state.clone(),
+        };
+        let world = World::new(&device, opening)?;
+        world.play().run(quote_bread).run(buy_quoted_bread);
+        settle_wallets(&world, &world.play());
+        world.check()?;
+        state.values = world.ledger(Version::Live)?;
+        let orders = |field| [0, 1, 2].map(|row| state.get(field, row));
+        assert_eq!(orders(Field::Shortage), [6, 6, 6]);
+        assert_eq!(orders(Field::Due), [56, 11, 33]);
+        assert_eq!(orders(Field::Demand), [5, 1, 3]);
+        assert_eq!(orders(Field::Cash), [495, 535, 525]);
+        assert_eq!(orders(Field::Bread), [9, 5, 6]);
+        let table = world.read::<Purse>()?;
+        let savings = |row| [0, 1, 2].map(|rank| table.amount(row, rank));
+        let bread = |row| [1, 2, 3].map(|rank| table.bread(row, rank));
+        assert_eq!(savings(0), [45, 450, 0]);
+        assert_eq!(savings(1), [45, 90, 400]);
+        assert_eq!(savings(2), [45, 180, 300]);
+        assert_eq!(bread(0), [4, 5, 0]);
+        assert_eq!(bread(1), [0, 1, 4]);
+        assert_eq!(bread(2), [2, 2, 2]);
+        world.play().run(eat_after_checkout);
+        world.check()?;
+        state.values = world.ledger(Version::Live)?;
+        let meals = |field| [0, 1, 2].map(|row| state.get(field, row));
+        assert_eq!(meals(Field::Consumed), [9, 5, 6]);
+        assert_eq!(meals(Field::Shortage), [1, 5, 4]);
         Ok(())
     }
 

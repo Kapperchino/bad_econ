@@ -4,7 +4,104 @@ The long study starts with one million people. Each run lasts 60 days on an Appl
 
 Firms and orders stay separate in the main study. The earlier 40,000-order setting measures the combined effect of population and order compression against the same separate-person reference. The row count is the mean number of allocated household rows on day 1, including vacancies. A small target can be exceeded because owners need separate records and the generator reserves room for ordinary households.
 
-## Inventory and the cost of merging households
+## Bread orders and meals
+
+Previously, a cohort too poor to buy bread could still increase the quantity requested by other shoppers in its row. The [restock calculation](../crates/world/src/purses/cohorts.rs) now adds a cohort’s shortfall to a priced bread or fuel order only if its own budget covers at least one unit. The spending limit still allows for a price change. Counting the whole shortfall of an eligible cohort leaves room to buy more units if a supplier offers a lower price. A request with no quote still measures physical need. With no spending power, the need remains visible and the row does not search.
+
+The [GPU test](../crates/world/src/purses.rs) starts three groups with the same totals. Each has ten people, 545 ticks and four loaves. Five people have nine ticks each and five have 100 each. A loaf costs ten ticks. All three groups need six more loaves for everyone to eat.
+
+| Loaves held by the poorer five | Loaves held by the richer five | Ordered | Delivered | Charged to poorer five | Charged to richer five | Fed | Hungry |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 0 | 5 | 5 | 0 | 50 | 9 | 1 |
+| 0 | 4 | 1 | 1 | 0 | 10 | 5 | 5 |
+| 2 | 2 | 3 | 2 | 0 | 20 | 6 | 4 |
+
+The second case exposed a rounding error. When five eligible buyers already had four loaves, the buyer receiving the new loaf also kept one of the old loaves. Only four ate. Now each eligible buyer keeps an equal whole share of the old stock. The remainder goes first to buyers getting fewer new loaves. No bread moves between the two savings cohorts. The third case checks a partial delivery, including the balances and food stocks after settlement.
+
+These are cohort estimates. At checkout the simulation weighs claims at the integer mean price paid. A changed price, an earlier purchase or a shared bill can still change which people cover the cost. The [market settlement](../crates/markets/src/market/posting.rs) uses the row’s remaining cash when dividing a shared delivery of staples.
+
+### Results against `38235afb`
+
+Across the [paired comparisons](#reproduce-the-study), **20 of 20 windows passed all ten primary checks and 15 of 20 passed all 23 checks**. Both counts were unchanged. The peak primary gap fell from 8.61% to 7.85%. The comparisons use the same strict 10% limit and separate firms and orders. These cases guided development. A fresh 60-day Metal run with separate people in shortage 43 matched the saved reference byte for byte.
+
+All 18 windows from the million-person runs passed the ten primary checks. The peak fell from 8.61% to 7.43%. The number passing all 23 checks rose from 13 to 14. The second-poorest fifth’s peak bread gap in shortage 45 fell from 10.83% to 9.23%. The remaining misses were all three windows of shortage 43 and days 21–40 of baseline 44, where the priced net output gap rose from 10.66% to 12.52%.
+
+Both 100,000-person runs used 50,000 rows and seed 44. Transport passed all 23 checks. Shortage missed one check, as the second-poorest fifth’s bread gap rose from 8.45% to 11.19%.
+
+In shortage 43, the poorest fifth ate 0.87408 loaves per person per day on days 21–40, up from 0.86630 against 0.72272 with separate people. The gap widened from 19.87% to 20.94%. On day 60 the grouped world had 701,053 people alive, up from 698,807 against 619,404 in the reference. The closing population gap rose from 12.82% to 13.18%.
+
+### Where the bread gap appears
+
+In shortage 43 the grouped world already held 700,121 more loaves before shopping on day 21. By the end of shopping that gap had grown to 836,222. The extra stock accumulated over earlier days. On day 5 the two worlds entered shopping with nearly the same stock, 1,064,588 loaves grouped against 1,069,505 separate. On day 15 the sum of positive household inventory changes during shopping reached 585,820 loaves grouped against 437,687 separate.
+
+| Day 21 | Separate people | 400,000 rows at `38235afb` | Revised 400,000 rows |
+| --- | ---: | ---: | ---: |
+| Household loaves before shopping | 2,230,238 | 2,905,213 | 2,930,359 |
+| Positive changes in household loaves during shopping | 367,670 | 544,546 | 503,357 |
+| Household loaves after shopping | 2,597,414 | 3,449,690 | 3,433,636 |
+| People in rows reporting missing supply after shopping | 706,980 | 638,292 | 623,569 |
+| Loaves eaten by surviving cohorts | 420,043 | 570,881 | 562,773 |
+| Household loaves at close | 2,176,767 | 2,877,998 | 2,870,093 |
+
+To trace these flows, read the household ledger after `WorkPayment`, `ProvisionPurchase` and `PhysicalClose`. Sum positive changes in `Bread` per row to see where stocks rose. Other rows can lose stock, so this sum differs from the net change. Sum the daily trajectory’s `food_by_savings` for meals. The [food access flag](../crates/markets/src/market/unmet.rs) describes the row and can persist across days. It cannot identify each person’s shop visits.
+
+Before shopping on day 21, 485,248 people in the revised run belonged to cohorts with no recorded bread. Only 143 of those people belonged to cohorts with less cash than one loaf per member at the remembered price. This comparison uses cohort totals. Individual balances can differ, and home production can appear in the household ledger before the cohort records catch up. The stock gap and the different supply reports warrant tracing earlier deliveries and production alongside eligibility.
+
+### Flour and bakery output in shortage 43
+
+**The grouped economy had less grain at its mills on day 3, yet more mills could start a batch.** At shift planning, the 1,665 flour mills held 385,506 units of grain against 416,880 in the reference. Each batch takes 500 units at one mill. Eight mills had enough in both runs, 79 only in the grouped run and 15 only in the reference. All 87 eligible mills in the grouped run and all 23 in the reference completed one batch each.
+
+On days 6–10 the mills filled every planned shift in both runs, 2,493 shifts grouped against 1,572 separate. At the start of planning on day 11, 288 of 998 bakeries held the 500 units of flour needed for a batch, against 110 in the reference. On days 11–15, bakeries filled every planned shift as well, 5,916 against 3,168. In these windows the difference was already present when employers set their plans. Tracking how the first grain deliveries split across mills should help explain why so many more sites crossed the batch threshold.
+
+To check these counts, match producers by identity, keeping `EnterpriseModel` equal to zero. Read input inventory, `FirstInputTicks` and `Plan` after `Proposal`. At the daily close, subtract `Slots` from `Plan` for staffed shifts and sum `FinishedToday` by good. The [shift calculation](../crates/economy/src/phases/mod.rs) limits production to whole batches at each site. The daily totals for mills and bakeries matched the trajectories on all 15 days in both runs.
+
+The divergence in flour output came before the large gap in bread production. On days 6–10, mills in the grouped economy made 368,400 more units of flour than the reference. Bakeries made only 3,840 more loaves over those days. On days 11–15, bakeries made **1,172,480 more loaves** while households made 6,303 more. To separate the two sources, calculate the change in the cumulative `produced` and `household_production` series over the same days, then subtract household output from total output.
+
+| Flow | Days | Separate people | 400,000 rows at `38235afb` | Revised 400,000 rows |
+| --- | --- | ---: | ---: | ---: |
+| Grain used | 6–10 | 786,000 | 1,247,000 | 1,246,500 |
+| Flour produced | 6–10 | 628,800 | 997,600 | 997,200 |
+| Bakery loaves | 6–10 | 2,668,800 | 2,648,320 | 2,672,640 |
+| Flour used | 11–15 | 596,158 | 1,073,435 | 1,057,766 |
+| Bakery loaves | 11–15 | 1,351,680 | 2,565,120 | 2,524,160 |
+| Household loaves produced | 11–15 | 177,267 | 182,716 | 183,570 |
+
+### Effects on production
+
+Mean production volume error rose from 3.16% to 3.42% over the 18 windows. Using the [same weighting by reference output](#production-by-good), the gaps fell for steel, linen and cloth and grew for freight, timber and finished clothing.
+
+| Good | `38235afb` | Revised |
+| --- | ---: | ---: |
+| Steel | 12.75% | 10.38% |
+| Freight carried | 12.68% | 15.99% |
+| Wood | 3.18% | 3.74% |
+| Linen | 8.83% | 8.13% |
+| Cloth | 4.45% | 4.35% |
+| Clothes | 7.51% | 9.74% |
+| Luxury clothes | 5.36% | 7.46% |
+
+Baseline 43 illustrates the difference between total output and individual goods. On days 41–60, timber production moved from 67.22 million units to 59.93 million against 60.56 million in the reference. The production volume gap fell from 8.61% to 6.58%. Over the same days the grouped world produced 335,475 clothes, down from 352,285 against 355,895 in the reference.
+
+Railways in that run opened their first segment on day 18, a day earlier than the reference and the previous grouped run. By day 60, 233 segments operated against 160 in the reference and 193 previously. The revised operators staffed more shifts and scheduled more service. The share of scheduled service used fell further below the reference.
+
+| Baseline 43, days 41–60 | Separate people | 500,000 rows at `38235afb` | Revised 500,000 rows |
+| --- | ---: | ---: | ---: |
+| Staffed railway shifts | 653,348 | 596,231 | 623,424 |
+| Scheduled service | 48,629,826 | 55,517,103 | 67,462,038 |
+| Freight carried | 14,979,993 | 16,924,523 | 19,630,013 |
+| Utilization | 30.80% | 30.49% | 29.10% |
+
+### Alternative order limits
+
+One experiment capped every cohort’s quantity at the number of whole units its budget covered at the quoted price. With the same correction to bread allocation, only 17 of 20 windows passed the ten primary checks and 13 passed all 23. Production volume error reached 11.07% in shortage 43 and 14.44% in baseline 42. This version was left out.
+
+A second experiment restricted the eligibility rule to bread and adjusted old stocks only when there were too few new loaves to give each buyer one. In shortage 45 the second-poorest fifth’s bread gap fell to 8.13%. On days 41–60 the fourth fifth’s gap rose to 14.48% and production volume error reached 11.02%.
+
+### Storage at one billion people
+
+The [ten-day capacity run](#capacity-with-the-revised-merge-score) verified 137,073 employment records in 100,000 allocated rows. Of 96,499 occupied rows, 4,979 used more than four crew slots and one used all 24. The median occupied row represented 5,227 people and the largest represented 778,463. This checks packing at scale. There is no separate-person comparison at that size.
+
+## Inventory and the cost of merging households at `38235afb`
 
 Two workers can have the same occupation and produce the same good, yet a missed shift has different consequences if one employer has run out of stock. The [employment score](#production-effects-in-a-proposed-merge) now uses the existing [trial batch calculation](../crates/markets/src/market/demand.rs) to distinguish these jobs. The change affects which households share a row. Supplier discovery, allocation of sales, material orders and shift planning retain their existing rules.
 
