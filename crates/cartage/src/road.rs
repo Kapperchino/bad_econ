@@ -121,13 +121,13 @@ pub fn freight_load(
     quantity: Ticks,
     control: &mut [u32],
 ) -> Ticks {
-    CheckedTicks::ceiling_ratio(quantity, cart_grams(config, good), comptime!(GRAMS))
+    CheckedTicks::ceiling_ratio_fixed(quantity, cart_grams(config, good), comptime!(GRAMS))
         .record(control)
 }
 
 #[cube]
 pub fn rail_load(config: &EconomyConfig, good: u32, quantity: Ticks, control: &mut [u32]) -> Ticks {
-    CheckedTicks::ceiling_ratio(quantity, wagon_grams(config, good), comptime!(GRAMS))
+    CheckedTicks::ceiling_ratio_fixed(quantity, wagon_grams(config, good), comptime!(GRAMS))
         .record(control)
 }
 
@@ -142,9 +142,9 @@ pub fn kilogram_rate(config: &EconomyConfig, days: u32) -> u32 {
 }
 
 #[cube]
-fn per_unit(value: u32, grams: u32, divisor: u32) -> u32 {
+fn per_unit(value: u32, grams: u32, #[comptime] divisor: u32) -> u32 {
     minimum(
-        CheckedTicks::ceiling_ratio(ticks(value, 0), grams, divisor).value,
+        CheckedTicks::ceiling_ratio_fixed(ticks(value, 0), grams, divisor).value,
         ticks(u32::MAX, 0),
     )
     .extract(LOW_WORD)
@@ -201,7 +201,13 @@ pub fn charge(
     control: &mut [u32],
 ) -> Ticks {
     let carried = freight_load(config, good, times(load, days).record(control), control);
-    CheckedTicks::ceiling_ratio(carried, price, comptime!(CART_LOAD_KILOGRAMS)).record(control)
+    freight_charge(carried, price, control)
+}
+
+#[cube]
+pub(crate) fn freight_charge(carried: Ticks, price: u32, control: &mut [u32]) -> Ticks {
+    CheckedTicks::ceiling_ratio_fixed(carried, price, comptime!(CART_LOAD_KILOGRAMS))
+        .record(control)
 }
 
 #[cube]
@@ -220,7 +226,7 @@ pub fn affordable(
 
 #[cube]
 pub fn haul_minutes(config: &EconomyConfig, kilogram_days: Ticks, control: &mut [u32]) -> Ticks {
-    CheckedTicks::ceiling_ratio(
+    CheckedTicks::ceiling_ratio_fixed(
         kilogram_days,
         config.cart_minutes,
         comptime!(CART_LOAD_KILOGRAMS),

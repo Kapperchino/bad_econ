@@ -30,7 +30,7 @@ pub enum SortRoute {
 }
 
 impl SortRoute {
-    fn new(items: usize, key_bits: u32) -> Self {
+    pub fn new(items: usize, key_bits: u32) -> Self {
         match (items, key_bits) {
             (..=CREW_ITEMS, _) | (..=CREW_LISTINGS, 0) => Self::Crew,
             _ => Self::Groups,

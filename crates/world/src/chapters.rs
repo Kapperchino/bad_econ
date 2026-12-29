@@ -1,11 +1,20 @@
-use crate::tables::{Chapter, ChapterMirror, chapter};
+use crate::tables::{Chapter, chapter};
 use anyhow::Result;
 use bad_econ_compute::Device;
 use bad_econ_core::{
-    table::{ColumnMarker, Mirror, TableName},
+    table::{ColumnId, ColumnMarker, Mirror, TableName},
     world::{TableStore, Version, World as CoreWorld},
 };
 use bad_econ_domain::{Field, Scenario, State, labor::CHAPTER_WORDS};
+
+const COLUMNS: [ColumnId; CHAPTER_WORDS] = [
+    chapter::members::ID,
+    chapter::dispute::ID,
+    chapter::days::ID,
+    chapter::wage::ID,
+    chapter::fear::ID,
+    chapter::notoriety::ID,
+];
 
 #[derive(Clone, Copy)]
 struct Record {
@@ -53,17 +62,6 @@ impl Record {
         }
     }
 
-    fn saved(words: &[u32]) -> Self {
-        Self {
-            members: words[0],
-            dispute: words[1],
-            days: words[2],
-            wage: words[3],
-            fear: words[4],
-            notoriety: words[5],
-        }
-    }
-
     fn words(self) -> [u32; CHAPTER_WORDS] {
         [
             self.members,
@@ -87,18 +85,18 @@ pub fn opening(
     let chapters = config.chapters() as usize;
     config.labor.map(|_| {
         let rows = (state.actors.len() - first) * chapters;
-        TableStore::written::<Chapter, ChapterMirror>(device, rows, |table| {
+        TableStore::written::<Chapter, Mirror>(device, rows, |table| {
+            let starts =
+                COLUMNS.map(|column| table.layout.span(column).word(table.stride, 0, [0, 0]));
+            let records = saved.as_chunks::<CHAPTER_WORDS>().0;
             (0..rows).for_each(|row| {
-                let record = match saved.is_empty() {
-                    true => Record::opening(state, first + row / chapters, row % chapters),
-                    false => Record::saved(&saved[row * CHAPTER_WORDS..][..CHAPTER_WORDS]),
+                let words = match saved.is_empty() {
+                    true => Record::opening(state, first + row / chapters, row % chapters).words(),
+                    false => records[row],
                 };
-                table.set_members(row, record.members);
-                table.set_dispute(row, record.dispute);
-                table.set_days(row, record.days);
-                table.set_wage(row, record.wage);
-                table.set_fear(row, record.fear);
-                table.set_notoriety(row, record.notoriety);
+                starts.into_iter().zip(words).for_each(|(start, word)| {
+                    table.words[start + row] = word;
+                });
             });
         })
     })
@@ -107,30 +105,11 @@ pub fn opening(
 pub fn history(core: &CoreWorld, scenario: &Scenario, version: Version) -> Result<Vec<u32>> {
     match (scenario.config().chapters(), core.tables.get(Chapter::NAME)) {
         (2.., Some(_)) => {
-            let columns = [
-                chapter::members::ID,
-                chapter::dispute::ID,
-                chapter::days::ID,
-                chapter::wage::ID,
-                chapter::fear::ID,
-                chapter::notoriety::ID,
-            ];
-            let mut read = core.read_columns(version, &columns)?;
+            let mut read = core.read_columns(version, &COLUMNS)?;
             let mirror = Mirror::from(read.table::<Chapter>());
-            let rows = mirror.rows;
-            let table = ChapterMirror::from(mirror);
-            Ok((0..rows)
-                .flat_map(|row| {
-                    Record {
-                        members: table.members(row),
-                        dispute: table.dispute(row),
-                        days: table.days(row),
-                        wage: table.wage(row),
-                        fear: table.fear(row),
-                        notoriety: table.notoriety(row),
-                    }
-                    .words()
-                })
+            let columns = COLUMNS.map(|column| mirror.strip(column, 0));
+            Ok((0..mirror.rows)
+                .flat_map(|row| columns.map(|column| column[row]))
                 .collect())
         }
         _ => Ok(Vec::new()),

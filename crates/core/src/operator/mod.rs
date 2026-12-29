@@ -169,6 +169,37 @@ mod tests {
     }
 
     #[test]
+    fn large_compactions_preserve_order_across_blocks_and_clip_to_capacity_on_gpu() -> Result<()> {
+        let rows = 1_000_003;
+        let proposals = (0..rows)
+            .map(|buyer| ProposalHost {
+                buyer: buyer as u32,
+                seller: (buyer % SELLERS) as u32,
+                quantity: u64::MAX - buyer as u64,
+                priority: buyer as u32,
+                referrer: (buyer % 3 == 0).then_some(buyer as u32 / 3),
+            })
+            .collect::<Vec<_>>();
+        for width in [32, 64, 256] {
+            let device = device(width)?;
+            let counts = Counts::new(&device, 2);
+            for (stride, capacity) in [(1, 257), (257, rows), (rows + 1, rows)] {
+                let selected = |row: usize| (row + 1).is_multiple_of(stride);
+                let source = raw_stream::<Proposal>(&device, &proposals, selected, 0);
+                let target = StreamStore::new::<Proposal>(&device, "packed", capacity, 1);
+                compact::<Proposal>(&device, &counts, &source, &target);
+                let actual = target.download::<Proposal>(&device, &counts)?;
+                let expected = proposals
+                    .iter()
+                    .filter(|proposal| selected(proposal.buyer as usize))
+                    .take(capacity);
+                assert!(actual.iter().eq(expected), "width {width}, stride {stride}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn listed_rows_line_up_stably_by_a_field_on_gpu() -> Result<()> {
         let device = device(64)?;
         for rows in [1, 300, 20_000] {

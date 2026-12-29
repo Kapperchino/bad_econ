@@ -1,6 +1,6 @@
 use crate::road::{
-    affordable, charge, deposit, eaten, fed_minutes, freight_load, haul_capacity, haul_minutes,
-    kilogram_rate, load_day_value, worth,
+    affordable, deposit, eaten, fed_minutes, freight_charge, freight_load, haul_capacity,
+    haul_minutes, kilogram_rate, load_day_value, worth,
 };
 use anyhow::Result;
 use bad_econ_compute::gpu::random::mix;
@@ -415,6 +415,7 @@ impl Haul {
         let mut waiting = client.road_freight();
         let mut crewed_minutes = 0u32;
         let mut row = self.first;
+        let mut first_day = 1u32;
         while self.trades.holds(row, client.id().row()) {
             let trade = self.trades.trade(row);
             let crewed = trade.offer < self.firms;
@@ -423,7 +424,9 @@ impl Haul {
             let offered = trade.amount.extract(LOW_WORD);
             let mut minutes = offered;
             let mut income = zero();
-            for days in 1..config.ring {
+            let mut days = first_day;
+            let mut pending = config.ring;
+            while days < config.ring && minutes > 0 {
                 let mut goods = self.goods;
                 while goods != 0 && minutes > 0 {
                     let good = goods.trailing_zeros() + 1;
@@ -445,13 +448,14 @@ impl Haul {
                                 ),
                             ),
                         );
-                        let fee = charge(config, good, load, days, price, control);
+                        pending = select(equal(load, order), pending, min(pending, days));
                         let slot = At::<RingSlot>::new((self.day + days) % config.ring);
                         client.add_shipments(good_at, slot, load);
                         client.set_awaiting_cartage(good_at, waited, minus(order, load));
                         waiting = minus(waiting, load);
                         let carried =
                             freight_load(config, good, times(load, days).record(control), control);
+                        let fee = freight_charge(carried, price, control);
                         let used = haul_minutes(config, carried, control);
                         minutes -= min(minutes, used.extract(LOW_WORD));
                         let reserved = times(load, deposit(config, good, days)).record(control);
@@ -460,7 +464,10 @@ impl Haul {
                     }
                     goods &= goods - 1;
                 }
+                pending = select(goods == 0, pending, min(pending, days));
+                days += 1;
             }
+            first_day = min(pending, days);
             let worked = offered - minutes;
             let trip = drivers.trip(&driver, &client.view());
             let travel = ceildiv(trip, config.commute_speed) * comptime!(COMMUTE_LEGS);

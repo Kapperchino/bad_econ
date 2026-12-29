@@ -1,7 +1,7 @@
 use super::*;
 use crate::{ledger::FIRM_ALIGNMENT, tables::LaterActor};
 use bad_econ_compute::testing::device;
-use bad_econ_domain::{Economy, Experiment, GroupTarget};
+use bad_econ_domain::{Detail, Economy, Experiment, GroupTarget, labor::CHAPTER_WORDS};
 
 #[derive(Debug, PartialEq)]
 struct Origins {
@@ -53,6 +53,55 @@ fn ledger_overlays_keep_their_origins_through_growth_and_rewind_on_gpu() -> Resu
     assert_eq!(world.table(Firm::NAME).rows, rows - expected.firms);
     world.reconfigure(Configured::new(&device, &scenario, &state));
     assert_eq!(Origins::of(&world), expected);
+    Ok(())
+}
+
+#[test]
+fn grouped_chapters_restore_each_saved_field_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        100_000,
+        Detail {
+            firms: GroupTarget::at_least_one(400),
+            ..Detail::from(GroupTarget::at_least_one(400))
+        },
+        Economy::Industrial,
+        42,
+        Experiment::Baseline,
+    )?;
+    let mut state = scenario.initial()?;
+    let rows = scenario.firm_rows() * scenario.config().chapters() as usize;
+    let saved = (1..=(rows * CHAPTER_WORDS) as u32).collect::<Vec<_>>();
+    state.chapters = saved.clone();
+    let world = World::new(
+        &device,
+        Opening {
+            config: Configured::new(&device, &scenario, &state),
+            scenario,
+            capacity: state.actors.len(),
+            state,
+            balances: Vec::new(),
+        },
+    )?;
+    let table = world.core.read::<Chapter>()?;
+    for (row, record) in saved.chunks_exact(CHAPTER_WORDS).enumerate() {
+        assert_eq!(
+            record,
+            [
+                table.members(row),
+                table.dispute(row),
+                table.days(row),
+                table.wage(row),
+                table.fear(row),
+                table.notoriety(row),
+            ]
+        );
+        assert_eq!(table.hunted(row), 0);
+    }
+    assert_eq!(
+        chapters::history(&world, &world.scenario, Version::Live)?,
+        saved
+    );
     Ok(())
 }
 

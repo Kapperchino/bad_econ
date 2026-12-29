@@ -9,6 +9,7 @@ use bad_econ_compute::{
     parallel::group::{
         CrewKeys, CrewKeysExpand, Grouped, GroupedOrder, KeyGroups, SortRoute, sort_in_crew,
     },
+    parallel::{ScanHierarchy, ScanMode, crew::CREW, scan, scan_prefix},
     storage::tiles::Words,
     system::{AsBufferArg, Chain, Config, Instance, Members, Rows, Tiling, dispatch},
 };
@@ -344,10 +345,22 @@ impl Arranging<'_> {
     }
 
     pub fn all<R: Record>(device: &Device, arrangings: &[Self]) {
+        let (listings, arrangings) = arrangings.iter().partition::<Vec<_>, _>(|arranging| {
+            matches!(
+                (
+                    arranging.key,
+                    SortRoute::new(arranging.items, arranging.key_bits)
+                ),
+                (OrderKey::Emitted, SortRoute::Groups)
+            )
+        });
+        listings
+            .into_iter()
+            .for_each(|listing| listing.pack::<R>(device));
         let areas = device.blank();
         let groups = KeyGroups::strip(device, arrangings.iter().map(|arranging| arranging.items));
         let (crewed, grouped) = arrangings
-            .iter()
+            .into_iter()
             .zip(groups)
             .map(|(arranging, groups)| Arranged {
                 arranging,
@@ -367,6 +380,38 @@ impl Arranging<'_> {
             .for_each(|arranged| arranged.in_turn::<R>(device));
     }
 
+    fn pack<R: Record>(&self, device: &Device) {
+        let blocks = self.items.div_ceil(CREW as usize);
+        let places =
+            device.empty(ScanHierarchy::new(self.items, blocks, device.workgroup(), 1).end);
+        dispatch(
+            device,
+            rank_listings,
+            Tiling::whole(self.items, CREW),
+            ListingInputLaunch {
+                flags: self.source.flags().buffer_arg(),
+                places: places.buffer_arg(),
+                rows: self.items as u32,
+                mode: ScanMode::new(device),
+            },
+        );
+        scan(device, &places, self.items, blocks);
+        dispatch(
+            device,
+            pack_listings,
+            Tiling::items(self.items),
+            PackingInputLaunch {
+                places: places.buffer_arg(),
+                source: RecordsLaunch::of(self.source),
+                target: RecordsLaunch::of(self.target),
+                count: RowCountLaunch::of(self.counts, self.target),
+                total: (self.items + blocks - 1) as u32,
+                span: device.workgroup(),
+                fields: R::fields().into(),
+            },
+        );
+    }
+
     fn keying(&self, areas: &CubeTensor, groups: KeyGroups) -> Keying {
         Keying {
             counts: self.read.clone(),
@@ -376,6 +421,67 @@ impl Arranging<'_> {
             key_bits: self.key_bits,
             groups,
         }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct ListingInput {
+    flags: Words,
+    places: Words,
+    rows: u32,
+    #[cube(comptime)]
+    mode: ScanMode,
+}
+
+#[system(threads)]
+fn rank_listings(input: Config<ListingInput>, members: Members) {
+    let mut input = input.value;
+    let row = members.item;
+    let mut listed = 0u32;
+    if row < input.rows {
+        listed = u32::cast_from(input.flags.get(row) != 0);
+    }
+    let prefix = scan_prefix(listed, comptime!(input.mode), &members);
+    if row < input.rows {
+        input.places.set(row, listed * prefix.inclusive);
+    }
+    if members.unit == 0 && row < input.rows {
+        input.places.set(input.rows + members.group, prefix.total);
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct PackingInput {
+    places: Words,
+    source: Records,
+    target: Records,
+    count: RowCount,
+    total: u32,
+    span: u32,
+    #[cube(comptime)]
+    fields: Arc<[FieldSpan]>,
+}
+
+#[system(threads)]
+fn pack_listings(input: Config<PackingInput>, members: Members) {
+    let mut input = input.value;
+    let row = members.item;
+    let rows = input.source.capacity();
+    let mut rank = 0u32;
+    if row < rows {
+        rank = input.places.get(row);
+    }
+    let block = min(row, rows - 1) / comptime!(CREW);
+    let before = select(block == 0, 0u32, input.places.get(rows + block - 1));
+    let place = before + max(rank, 1) - 1;
+    if rank > 0 && place < input.target.capacity() {
+        input
+            .target
+            .copy(place, &input.source, row, comptime!(input.fields.clone()));
+    }
+    if row == 0 {
+        let total = min(input.places.get(input.total), input.target.capacity());
+        input.count.publish(total, input.span);
     }
 }
 

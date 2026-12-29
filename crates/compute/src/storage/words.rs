@@ -23,6 +23,10 @@ impl CheckedTicks {
         .scaled(value, numerator, comptime!(Rounding::Ceiling))
     }
 
+    pub fn ceiling_ratio_fixed(value: Ticks, numerator: u32, #[comptime] denominator: u32) -> Self {
+        TickDivisor::fixed(denominator).scaled(value, numerator, comptime!(Rounding::Ceiling))
+    }
+
     pub fn accumulate(self, faults: &mut KernelFaults) -> Ticks {
         faults.insert(self.faults);
         self.value
@@ -425,6 +429,8 @@ mod tests {
             quotient: TickLayout => QUOTIENT,
             ratio: TickLayout => RATIO,
             ratio_faults: u32 => RATIO_FAULTS,
+            ceiling: TickLayout => CEILING,
+            ceiling_faults: u32 => CEILING_FAULTS,
             fraction: u32 => FRACTION,
             difference: TickLayout => DIFFERENCE,
         }
@@ -464,6 +470,10 @@ mod tests {
             };
             let quotient = divisor.quotient(a);
             let scaled = divisor.ratio(a, numerator);
+            let ceiling = match comptime!(fixed_divisor) {
+                Some(value) => CheckedTicks::ceiling_ratio_fixed(a, numerator, comptime!(value)),
+                None => CheckedTicks::ceiling_ratio(a, numerator, denominator),
+            };
             let difference = minus(a, b);
             let mut result = Row::of(
                 &probe.output,
@@ -477,6 +487,8 @@ mod tests {
             result.set_amount(ProbeOutput::QUOTIENT, quotient);
             result.set_amount(ProbeOutput::RATIO, scaled.value);
             result.set_number(ProbeOutput::RATIO_FAULTS, scaled.faults.bits());
+            result.set_amount(ProbeOutput::CEILING, ceiling.value);
+            result.set_number(ProbeOutput::CEILING_FAULTS, ceiling.faults.bits());
             result.set_number(ProbeOutput::FRACTION, fraction_index(a, b));
             result.set_amount(ProbeOutput::DIFFERENCE, difference);
         }
@@ -687,6 +699,13 @@ mod tests {
             );
             assert_eq!(u64::from(output.ratio), wide_ratio as u64, "ratio {case:?}");
             assert_eq!(FaultFlags::new(output.ratio_faults)?, faults(wide_ratio));
+            let ceiling = wide_product.div_ceil(u128::from(d));
+            assert_eq!(
+                u64::from(output.ceiling),
+                ceiling as u64,
+                "ceiling {case:?}"
+            );
+            assert_eq!(FaultFlags::new(output.ceiling_faults)?, faults(ceiling));
             assert_eq!(
                 output.fraction,
                 (u128::from(a.min(b)) * u128::from(PRICE_INDEX_LIMIT) / u128::from(b)) as u32,
