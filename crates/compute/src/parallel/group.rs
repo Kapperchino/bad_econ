@@ -20,7 +20,7 @@ const TILE_DIGIT_BITS: u32 = 2 * DIGIT_BITS;
 const MAX_BINS: usize = 1 << TILE_DIGIT_BITS;
 const _: () = assert!(MAX_BINS <= CREW as usize);
 const CREW_ITEMS: usize = 1 << 13;
-const CREW_LISTINGS: usize = 1 << 14;
+const CREW_LISTINGS: usize = 1 << 16;
 const LISTED: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -623,6 +623,9 @@ mod tests {
                 (33, 0),
                 (300, 5),
                 (5000, 12),
+                (40_000, 0),
+                (CREW_LISTINGS, 0),
+                (CREW_LISTINGS + 1, 0),
                 (70_000, 0),
                 (70_000, 17),
                 (300_000, 20),

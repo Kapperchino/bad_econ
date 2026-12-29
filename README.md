@@ -106,6 +106,16 @@ The first prints every change to one cell and the system that made it. The secon
 
 ## Find out why a day is slow
 
+To measure one billion people in a million household groups, run this command twice with the same build and GPU.
+
+```sh
+cargo run --release --locked -- benchmark --sizes 1000000000 --groups 1000000 --warmup 4 --days 20 --output target/billion.json
+```
+
+Save the second report under a different name. Compare the daily times for days 5 through 24, including the firm reviews on days 10 and 20. On Vulkan, CubeCL saves compiled shaders on disk according to [cubecl.toml](cubecl.toml). A day that uses a shader for the first time after a rebuild can include compilation time even after warmup.
+
+To inspect a single day, run the profiler.
+
 ```sh
 cargo run --release -- profile --people 1000000 --skip 6 --timeline day.json
 ```
@@ -120,7 +130,7 @@ This runs six days, profiles the seventh and prints:
 
 Open `day.json` in [Perfetto](https://ui.perfetto.dev) to see the same day as one timeline, with the CPU above the GPU. Click a launch to see its rows and thread groups.
 
-It covers Metal and Vulkan. The Vulkan side has only been tested through `wgpu` on a Mac so far. Keep in mind:
+The profiler covers Metal and Vulkan. Vulkan has been tested through `wgpu` on macOS and Windows. Keep in mind:
 
 - A profiled day is slower, by about a tenth for a million people on an Apple M5 Pro. The results stay the same.
 - Launches that ran side by side share their time. `alone ms` counts only the time a system had the GPU to itself.

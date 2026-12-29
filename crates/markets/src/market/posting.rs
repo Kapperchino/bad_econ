@@ -14,10 +14,10 @@ use crate::*;
 use bad_econ_core::{
     bundle,
     groups::Split,
-    list::{List, Listed, Listing},
+    list::{List, Listed, Listing, Packed},
     operator::Trade,
     play::Play,
-    system,
+    record, system,
     system::{Config, Group, RowId},
     table::{At, ColumnMarker, Reading, Ref, Unique},
     tally::{Post, Sums, Tally},
@@ -38,6 +38,17 @@ use eligibility::Trader;
 
 pub struct Trades;
 pub struct Deals;
+
+#[record]
+pub struct Recipient {
+    household: u32,
+}
+
+struct Deliveries;
+
+impl List for Deliveries {
+    type Row = Recipient;
+}
 
 impl List for Trades {
     type Row = Trade;
@@ -126,28 +137,29 @@ impl Till<'_, '_, '_> {
         let carried = tills
             .iter()
             .filter(|till| till.booth.handover() != Handover::Shipped)
-            .map(|till| till.day)
             .collect::<Vec<_>>();
-        Play::together(carried.iter().copied()).run(tally_purchases);
-        tills
-            .iter()
-            .filter(|till| till.booth.handover() != Handover::Shipped)
-            .take(1)
-            .for_each(|till| {
-                match till.booth.company() {
-                    Company::Alone => till.day.run(take_home),
-                    Company::Crowds => {
-                        carried.iter().for_each(|day| {
-                            day.run(divide_hauls).run(deliver_baskets);
-                        });
-                        till.day.run(pay_for_hauls)
-                    }
-                };
-                match till.booth.stall.side {
-                    Buyers::Shoppers => settle_wallets(till.booth.world, till.day),
-                    Buyers::Firms => {}
+        Play::together(carried.iter().map(|till| till.day)).run(tally_purchases);
+        if let Some(till) = carried.first() {
+            match till.booth.company() {
+                Company::Alone => till.day.run(take_home),
+                Company::Crowds => {
+                    carried.iter().for_each(|counter| {
+                        counter
+                            .booth
+                            .day()
+                            .run(divide_hauls)
+                            .run(list_deliveries)
+                            .pack::<Deliveries>()
+                            .run(deliver_baskets);
+                    });
+                    till.day.run(pay_for_hauls)
                 }
-            });
+            };
+            match till.booth.stall.side {
+                Buyers::Shoppers => settle_wallets(till.booth.world, till.day),
+                Buyers::Firms => {}
+            }
+        }
         tills
             .iter()
             .for_each(|till| till.booth.settle(till.day, memory));
@@ -587,12 +599,26 @@ fn divide_hauls(
 }
 
 #[system(over = Parcel)]
-fn deliver_baskets(id: RowId, homes: Homes, errands: Errands, payment: Payment) {
-    let mut parcel = homes
-        .parcels
-        .claim(Unique::<Parcel>::assume(Ref::<Parcel>::new(id.row)));
-    let units = parcel.units();
-    if units > 0 {
+fn list_deliveries(id: RowId, parcels: Parcels, mut recipients: Listing<Deliveries>) {
+    if parcels.at(Ref::<Parcel>::new(id.row)).units() > 0 {
+        recipients.list(Recipient { household: id.row });
+    }
+}
+
+#[system(over = Listed<Packed<Deliveries>>)]
+fn deliver_baskets(
+    id: RowId,
+    recipients: Packed<Deliveries>,
+    homes: Homes,
+    errands: Errands,
+    payment: Payment,
+) {
+    if id.row < recipients.count() {
+        let row = recipients.at(id.row).household;
+        let mut parcel = homes
+            .parcels
+            .claim(Unique::<Parcel>::assume(Ref::<Parcel>::new(row)));
+        let units = parcel.units();
         let basket = homes.baskets.claim(parcel.basket());
         let errand = errands.at(Ref::<Errand>::new(homes.crew.stall.errand));
         let draw = PurchaseDraw {
@@ -600,7 +626,7 @@ fn deliver_baskets(id: RowId, homes: Homes, errands: Errands, payment: Payment) 
             spending: parcel.spending_draw(),
         };
         homes.deliver(
-            &homes.actors.at(Ref::<Actor>::new(id.row)),
+            &homes.actors.at(Ref::<Actor>::new(row)),
             &basket,
             &errand,
             units,

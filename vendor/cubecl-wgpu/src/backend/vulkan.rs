@@ -26,9 +26,10 @@ use cubecl_spirv::{SpirvCompiler, SpirvKernel};
 use division::{LongDivision, emulate_long_division};
 use features::ExtendedFeatures;
 use rspirv::{
-    binary::Assemble,
-    dr::{Builder, Module, Operand, load_words},
-    spirv::{Capability, ExecutionMode},
+    binary::{Assemble, Consumer, ParseAction, ParseResult, parse_words},
+    dr::{Builder, Instruction, Loader, Module, ModuleHeader, Operand},
+    grammar::reflect::is_annotation,
+    spirv::{Capability, ExecutionMode, Op},
 };
 use tracel_ash::{
     khr::cooperative_matrix,
@@ -260,6 +261,46 @@ fn index_widely(module: Module) -> Module {
     builder.module()
 }
 
+#[derive(Default)]
+struct CachedShader {
+    loader: Loader,
+    annotations: Vec<Instruction>,
+}
+
+impl CachedShader {
+    fn decode(words: &[u32]) -> ParseResult<Module> {
+        let mut shader = Self::default();
+        parse_words(words, &mut shader)?;
+        let mut module = shader.loader.module();
+        module.annotations = shader.annotations;
+        Ok(module)
+    }
+}
+
+impl Consumer for CachedShader {
+    fn initialize(&mut self) -> ParseAction {
+        self.loader.initialize()
+    }
+
+    fn finalize(&mut self) -> ParseAction {
+        self.loader.finalize()
+    }
+
+    fn consume_header(&mut self, header: ModuleHeader) -> ParseAction {
+        self.loader.consume_header(header)
+    }
+
+    fn consume_instruction(&mut self, instruction: Instruction) -> ParseAction {
+        match instruction.class.opcode {
+            opcode if opcode == Op::DecorateId || is_annotation(opcode) => {
+                self.annotations.push(instruction);
+                ParseAction::Continue
+            }
+            _ => self.loader.consume_instruction(instruction),
+        }
+    }
+}
+
 pub(crate) fn shader_words<'a>(
     repr: &'a SpirvKernel,
     device: &wgpu::Device,
@@ -271,7 +312,7 @@ pub(crate) fn shader_words<'a>(
     let decoded = || {
         repr.module.as_deref().cloned().map_or_else(
             || {
-                load_words(&repr.assembled_module)
+                CachedShader::decode(&repr.assembled_module)
                     .map_err(|error| refused(format!("could not decode SPIR-V: {error}")))
             },
             Ok,
