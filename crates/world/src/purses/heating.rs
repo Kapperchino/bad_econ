@@ -1,8 +1,38 @@
 use super::cohorts::{Adjustment, BANDS, portion};
-use crate::tables::{Band, PurseRow};
+use crate::tables::{Band, PurseRow, PurseView};
 use bad_econ_compute::storage::words::{narrowed, native, quotient};
 use bad_econ_core::table::At;
 use cubecl::prelude::*;
+
+#[cube]
+fn missing(purse: &PurseView, rank: u32, target: u64) -> u64 {
+    let at = At::<Band>::new(rank);
+    let wanted = target * u64::cast_from(purse.people(at));
+    let heat = native(purse.wood(at)) + 2 * native(purse.coal(at));
+    wanted - min(wanted, heat)
+}
+
+#[cube]
+pub(super) fn gather(purse: &mut PurseRow, gathered: u64, target: u64, people: u64) {
+    let each = quotient(gathered, people);
+    let mut covered = 0u64;
+    let mut equal_shares = true;
+    for rank in 0..comptime!(BANDS) {
+        let members = u64::cast_from(purse.people(At::<Band>::new(rank)));
+        let due = missing(&purse.view(), rank, target);
+        let base = each * members;
+        equal_shares = equal_shares && due >= base && due <= base + members;
+        covered += due;
+    }
+    if equal_shares && gathered == covered {
+        for rank in 0..comptime!(BANDS) {
+            let at = At::<Band>::new(rank);
+            let held = native(purse.wood(at));
+            let share = missing(&purse.view(), rank, target);
+            purse.set_wood(at, narrowed(held + share));
+        }
+    }
+}
 
 #[derive(CubeType)]
 pub struct Heating {

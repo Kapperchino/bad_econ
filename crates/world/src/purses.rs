@@ -283,6 +283,21 @@ impl Wallets {
         }
     }
 
+    pub fn gather_firewood(&self, household: &ActorView, gathered: Ticks, days: u32) {
+        #[comptime]
+        if let ComptimeOption::Some(purses) = &self.purses {
+            if native(gathered) > 0 {
+                let mut purse = Self::claim(purses, household.id().row());
+                let people = max(native(household.living_members()), 1);
+                let target = quotient(
+                    native(household.heating_need()) * u64::cast_from(days),
+                    people,
+                );
+                heating::gather(&mut purse, native(gathered), target, people);
+            }
+        }
+    }
+
     pub fn heat(&self, household: u32, coal: Ticks, wood: Ticks, heating: &Heating) -> Fire {
         #[comptime]
         match &self.purses {
@@ -1318,6 +1333,85 @@ mod tests {
             let eaten = wallets.eat(&row.view(), ticks(10, 0), &meals);
             row.set_consumed(eaten);
         }
+    }
+
+    #[system(over = Actor)]
+    fn finish_gathering(row: ActorRow, wallets: Wallets) {
+        let id = row.id().row();
+        if id < 4 {
+            let units = select(id == 2, 3u32, 5u32);
+            wallets.gather_firewood(&row.view(), ticks(units, 0), 2);
+        }
+    }
+
+    #[system(over = Actor)]
+    fn shop_for_wood(mut row: ActorRow, means: Means) {
+        let id = row.id().row();
+        if id < 4 {
+            let order = Restock {
+                target: ticks(12, 0),
+                cycle: zero(),
+            };
+            let fuel = select(id == 2, 10u32, 12u32);
+            let wanted = means.order(
+                id,
+                crate::kinds::good_word(bad_econ_domain::Good::Wood),
+                &order,
+                ticks(fuel, 0),
+                1,
+            );
+            row.set_demand(wanted.units);
+        }
+    }
+
+    #[test]
+    fn firewood_remainders_complete_reserves_without_spending_another_farms_fuel_on_gpu()
+    -> Result<()> {
+        let device = device(64)?;
+        let scenario = Scenario::for_people(
+            2_000,
+            Detail::from(GroupTarget::at_least_one(50)),
+            Economy::Industrial,
+            42,
+            Experiment::Shortage,
+        )?;
+        let mut state = scenario.initial()?;
+        for row in 0..4 {
+            state.set(Field::LivingMembers, row, 2);
+            state.set(Field::HeatingNeed, row, 6);
+            state.set(Field::Cash, row, 125);
+            let purse = &mut state.purses[row * PURSE_WORDS..][..PURSE_WORDS];
+            purse.fill(0);
+            purse[..9].copy_from_slice(&[0, 1, 25, 0, 5 << 16, 1, 100, 0, 10 << 16]);
+            let poor = CASH_WORDS + BAND_WORDS;
+            let rich = poor + BAND_WORDS;
+            purse[poor] = 1;
+            purse[rich] = 1;
+            purse[poor + BAND_WORDS - 6] = [0, 2, 0, 0][row];
+            purse[poor + BAND_WORDS - 4] = [3, 0, 3, 1][row];
+            purse[rich + BAND_WORDS - 4] = [4, 3, 4, 6][row];
+        }
+        let world = World::new(
+            &device,
+            Opening {
+                config: Configured::new(&device, &scenario, &state),
+                capacity: state.actors.len(),
+                balances: Vec::new(),
+                scenario,
+                state: state.clone(),
+            },
+        )?;
+        world.play().run(finish_gathering).run(shop_for_wood);
+        world.check()?;
+        state.values = world.ledger(Version::Live)?;
+        let saved = world.read::<Purse>()?;
+        assert_eq!([0, 1, 2, 3].map(|row| saved.wood(row, 1)), [6, 2, 3, 1]);
+        assert_eq!([0, 1, 2, 3].map(|row| saved.wood(row, 2)), [6, 6, 4, 6]);
+        assert_eq!(
+            [0, 1, 2, 3].map(|row| state.get(Field::Demand, row)),
+            [0, 0, 2, 3]
+        );
+        Ok(())
     }
 
     #[system(over = Actor)]

@@ -222,6 +222,7 @@ pub fn finish_work(
     firms: Firms,
     tables: MarketTables,
     roster: Roster,
+    wallets: Wallets,
     mut control: Control,
     clock: Clock,
 ) {
@@ -261,17 +262,31 @@ pub fn finish_work(
     }
     let settled = kind.is_household() && actor.living_members().extract(LOW_WORD) > 0;
     if settled && comptime!(config.home_production == HomeProduction::Available) {
-        run_home_farm(&config, &mut actor, day, control);
+        run_home_farm(&config, &mut actor, &wallets, day, control);
     }
 }
 
 #[cube]
-fn run_home_farm(config: &EconomyConfig, household: &mut ActorRow, day: u32, control: &mut [u32]) {
+fn run_home_farm(
+    config: &EconomyConfig,
+    household: &mut ActorRow,
+    wallets: &Wallets,
+    day: u32,
+    control: &mut [u32],
+) {
     let has_kitchen = food::HomeKitchen::available(config, &household.view());
     let farm = home_production::HomeFarm::on(config, day);
     farm.open_grain_quote(config, household);
     if has_kitchen {
+        let wood = each_good(good_word(Good::Wood));
+        let held = household.inventory(wood);
         farm.produce(config, household, control);
+        let gathered = positive(household.inventory(wood), held);
+        wallets.gather_firewood(
+            &household.view(),
+            gathered,
+            food::HouseholdRation::shopping_days(config),
+        );
         farm.reserve_grain(config, household, control);
     } else {
         household.set_grain_reserve(zero());

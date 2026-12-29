@@ -4,7 +4,92 @@ The long study starts with one million people. Each run lasts 60 days on an Appl
 
 Firms and orders stay separate in the main study. The earlier 40,000-order setting measures the combined effect of population and order compression against the same separate-person reference. The row count is the mean number of allocated household rows on day 1, including vacancies. A small target can be exceeded because owners need separate records and the generator reserves room for ordinary households.
 
+## Firewood reserves and timber orders
+
+Immediately after farms [gather wood](../crates/economy/src/phases/mod.rs), the GPU checks whether the new logs can fill every savings group’s remaining heat reserve [with an even split](../crates/world/src/purses/heating.rs). If there are $g$ logs and $n$ people, each person can receive $\lfloor g/n\rfloor$ logs or one more. When all groups can reach their targets within those bounds and the shortfalls add up to exactly $g$, the simulation credits the logs to those groups before shopping. Otherwise the existing proportional allocation still applies. The calculation leaves earlier holdings, pricing rules, production recipes and row budgets unchanged.
+
+### The first unnecessary order
+
+During shortage 44 at `9b9e35b2`, a farm row representing four people had a twelve-day reserve target of 144 heat units. Its three savings groups held 20, 40 and 21 logs after day one. The farm gathered another 63 logs on day two, enough to reach the target.
+
+Dividing the new logs in proportion to the population put 15, 32 and 16 more logs in the three groups. That left the first group one short and the last group one above its target. The first group could afford to buy another log. That small order mattered because [a shop can begin stocking a product when it observes demand](../crates/markets/src/market/positions.rs).
+
+| Savings group | People | Logs held | Reserve target | With proportional allocation | With the extra log going to the first group |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 1 | 20 | 36 | 35 | 36 |
+| Second | 2 | 40 | 72 | 72 | 72 |
+| Third | 1 | 21 | 36 | 37 | 36 |
+
+This example comes from household row 10,047 in the million-person run with 500,000 rows. To measure the discrepancy after `WorkPayment` on day two, compare the fuel attributed to each savings group by [the restocking calculation](../crates/world/src/purses/cohorts.rs) with its share of the heating target. Count two heat units per unit of coal. Of 8,640 farm rows with multiple people, 4,704 held enough fuel for the entire row. Within those 4,704 rows, 1,366 still showed a shortfall somewhere in the row, totaling 1,380 heat units. The revised allocation eliminated all 1,380 in this run. These are calculated shortages before checking cash, quoted prices or actual settlement.
+
+### From shelves to shifts
+
+We matched the 176 specialist timber producers by firm identity for ten days. Every planned shift was staffed in the reference and the grouped runs. For all 1,760 firm-days per run, the following calculation reproduced the actual [shift plans](../crates/economy/src/phases/mod.rs) from the previous close. Take six times the demand forecast, subtract finished stock and pipeline output, and set negative values to zero. Round up to batches of 2,550 units, allow four shifts per batch and cap each site at 52 shifts. These values describe the observed firms in this experiment.
+
+The shop counts include establishments with the retail store model. Orders are positive entries in the wood order ledger, including unmet demand. A store with wood on the way has a positive quantity in transit at the daily close. The producer rows below exclude secondary wood output at other firms, which accounted for 5,040 units on days 6–10 in every run.
+
+| Shortage 44 | Separate people | `9b9e35b2` | Time per worker | Remainder allocation |
+| --- | ---: | ---: | ---: | ---: |
+| Household wood gathered on day 1 | 414,000 | 415,478 | 414,000 | 415,478 |
+| Stores with wood orders on day 2 | 6 | 584 | 7 | 8 |
+| Stores with wood on the way on day 4 | 29 | 264 | 54 | 59 |
+| Wood on the way to those stores on day 4 | 11,669 | 269,867 | 35,686 | 36,219 |
+| Wood sold by stores on day 5 | 11,669 | 269,382 | 35,562 | 36,141 |
+| Timber producers’ sales on day 6 | 1,274,161 | 1,964,651 | 1,469,438 | 1,343,354 |
+| Timber producers’ unfilled orders on day 6 | 64,624 | 167,799 | 81,796 | 93,114 |
+| Planned timber shifts on day 7 | 1,068 | 1,752 | 1,340 | 1,252 |
+| Planned timber shifts on days 6–10 | 11,992 | 14,044 | 11,304 | 11,356 |
+| Specialist timber output on days 6–10 | 7,644,900 | 8,953,050 | 7,206,300 | 7,239,450 |
+| Household wood consumption through day 10 | 2,360,707 | 2,936,985 | 2,341,621 | 2,352,504 |
+
+The last column shows the remainder allocation described above. The time experiment divided spare minutes as evenly as possible across eligible workers before counting complete 30-minute gathering periods. It matched the total gathered on day one, but in shortage 43 on days 41–60 the production volume gap reached 17.00% and the fourth savings fifth’s bread gap reached 21.18%.
+
+A third experiment divided all newly gathered wood in proportion to each savings group’s outstanding heat need. It reduced the number of stores with orders on day two to eight. In baseline 42, however, the consumption gap on days 41–60 rose to 17.71%. Households burned 8.16 million units of coal against 3.99 million in the reference, while wood consumption fell to 26.40 million against 32.99 million.
+
+### Production across seeds
+
+In all four million-person shortages, timber firms went from overproducing on days 6–10 to a smaller shortfall. The table shows the [signed difference in firm output](#when-timber-production-diverges) relative to separate people. Later results varied. In seed 44, the excess on days 36–40 fell from 128.91% to 89.25%, followed by a shortfall of 28.32% on days 41–50.
+
+| Shortage seed | Days 6–10 at `9b9e35b2` | Days 6–10 revised | Days 16–25 at `9b9e35b2` | Days 16–25 revised |
+| --- | ---: | ---: | ---: | ---: |
+| 42 | +22.06% | −9.89% | −2.38% | −3.20% |
+| 43 | +17.42% | −2.13% | −11.35% | −3.73% |
+| 44 | +17.10% | −5.30% | −12.70% | −9.09% |
+| 45 | +21.65% | −2.24% | −7.79% | −7.19% |
+
+Across the 18 main million-person windows, mean production volume error fell from **3.85% to 3.11%**. All eight goods tracked in the farm location study moved closer to the reference. For each good, [sum the absolute output differences](#production-by-good) over windows and divide by total reference output.
+
+| Good | `9b9e35b2` | Remainder allocation |
+| --- | ---: | ---: |
+| Bread | 1.82% | 1.46% |
+| Wood | 4.00% | 3.55% |
+| Steel | 10.31% | 8.64% |
+| Freight carried | 27.97% | 14.72% |
+| Linen | 9.29% | 9.23% |
+| Cloth | 4.40% | 2.43% |
+| Clothes | 8.75% | 6.39% |
+| Luxury clothes | 4.35% | 3.73% |
+
+In baseline 43, railway utilization on days 41–60 moved from 30.27% to 31.08% against 30.80% in the reference. Operators carried 16,648,605 freight units over 53,569,977 scheduled units. The day-60 segment count moved from 176 to 165 against 160. Staffing diverged further, falling from 601,325 to 582,850 shifts against 653,348. The first segment opened on day 21, two days late.
+
+### Accuracy during shortages
+
+Across the 20 main windows, the peak production volume gap fell from 9.24% to 6.88%, the peak food shortfall gap from 1.89% to 1.64% and the poorest fifth’s peak bread gap from 7.41% to 5.50%. **Mean consumption error rose from 2.62% to 3.46%.** The following [paired comparisons](#reproduce-the-study) keep the strict 10% limit, household row budgets and separate firms and orders. These runs informed development. Replaying shortage 43 with separate people reproduced the reference trajectory byte for byte over 60 days.
+
+| Windows | Primary before | Primary revised | All 23 before | All 23 revised |
+| --- | ---: | ---: | ---: | ---: |
+| Main study | 20/20 | 19/20 | 17/20 | 17/20 |
+| Additional runs | 8/8 | 8/8 | 8/8 | 8/8 |
+| Combined | 28/28 | 27/28 | 25/28 | 25/28 |
+| Separate 10:1 shortage stress runs | 2/3 | 3/3 | 0/3 | 1/3 |
+
+The primary miss came from shortage 45 on days 41–60. Consumption error rose from 2.82% to 12.30%. Households used 1,279,654 units of coal and 23,824,212 of wood, against 425,464 and 27,513,731 respectively. A stricter experiment assigned remainders only when the previous fuel holdings matched a proportional split across every savings group. It reduced that error to 6.76% but raised the same period’s production volume gap in shortage 44 from 6.88% to 11.93%. Wood accounted for 11.45 percentage points.
+
+Both other misses in the regular comparisons came from the 100,000-person runs with 50,000 rows and seed 44. Priced net output differed by 15.34% in transport and bread consumption in the second savings fifth differed by 12.08% in shortage. At 10,000 rows, shortage 43 passed all 23 checks. Bread consumption by savings fifth still exceeded the limit in seeds 42 and 44.
+
 ## Grain deliveries and the locations of household farms
+
+These results describe `f63bdf2f`, before the change to firewood reserves.
 
 The main [paired comparisons](#reproduce-the-study) kept all 20 windows below the strict 10% limit on the ten primary measures. **17 of 20 passed all 23 measures**, up from 15 at `72657ec1`. Four additional runs contributed eight windows. All eight passed all 23 checks, up from seven. Firms and orders stayed separate. The main runs informed development, and the additional runs check other scenario and seed combinations. Replaying the separate-person shortage run for seed 43 reproduced all 60 days of the reference output byte for byte.
 
