@@ -37,7 +37,7 @@ To isolate the effect of the deliveries, match mills by identity. Subtract each 
 
 The diagonal entries match the observed shift plans. The other entries are arithmetic comparisons that hold one input fixed. With the reference stocks, the revised deliveries would enable 21 mills to start, close to the observed 23. With the revised stocks, even the reference deliveries would enable only nine.
 
-The remaining shortfall is concentrated in the earlier exchanges of grain for flour. By `WorkPayment` on day 2 the revised mills held 130,442 units of grain, 25,710 below the reference. That accounts for 85.8% of the 29,967-unit gap at planning on day 3. No mill’s grain inventory changed between `WorkPayment` and `ProvisionPurchase` on day 2 in any of the three runs.
+The remaining shortfall is concentrated in the earlier exchanges of grain for flour. By `WorkPayment` on day 2 the revised mills held 130,442 units of grain, 25,710 below the reference. That accounts for 85.8% of the 29,967-unit gap at planning on day 3. A [rounding experiment](#experiment-with-whole-units-at-the-mill) isolated most of the exchange gap but worsened timber production in another shortage. No mill’s grain inventory changed between `WorkPayment` and `ProvisionPurchase` on day 2 in any of the three runs.
 
 ### Changes along the supply chain
 
@@ -96,6 +96,19 @@ Baseline 43 moved closer on railway construction and utilization, although the g
 | Freight carried, days 41–60 | 14,979,993 | 19,630,013 | 16,856,107 |
 | Utilization, days 41–60 | 30.80% | 29.10% | 30.27% |
 
+### When timber production diverges
+
+Across the four million-person shortage runs, firms produced too much wood on days 6–10 and too little on days 16–25. The same pattern was present at `72657ec1`. These shorter intervals show the reversal within and across the scored windows. They are diagnostic comparisons and do not change the pass counts.
+
+| Seed | Rows | Days 1–5 | Days 6–10 | Days 16–25 | Days 36–40 | Days 41–50 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 42 | 500,000 | +1.07% | +22.06% | −2.38% | −28.98% | +0.82% |
+| 43 | 400,000 | +1.31% | +17.42% | −11.35% | −3.83% | −18.46% |
+| 44 | 500,000 | −0.02% | +17.10% | −12.70% | +128.91% | −34.72% |
+| 45 | 500,000 | +0.03% | +21.65% | −7.79% | −13.60% | −22.48% |
+
+For each daily observation, subtract cumulative `household_production` from `produced` for wood. The change over an interval gives firm output. Each entry is grouped firm output minus reference firm output, divided by reference firm output. The large positive gap on days 36–40 in seed 44 reflects 13.32 million units in the grouped run against 5.82 million in the reference. The other three seeds all fell short over those days.
+
 ### Shortages with 10,000 rows
 
 Three separate stress runs started 100,000 people in 10,000 household rows for 20 days. The peak primary gap fell in each seed. Two of three runs passed all ten primary checks, unchanged from `72657ec1`. None passed all 23, down from one. The main regression was in seed 42, where the poorest fifth’s bread gap rose from 7.87% to 17.27%. These three windows are separate from the 28 above.
@@ -109,6 +122,78 @@ Three separate stress runs started 100,000 people in 10,000 household rows for 2
 ### Capacity with farm locations
 
 The [ten-day capacity run](#capacity-with-the-revised-merge-score) started with one billion people in 100,000 allocated rows. The GPU verified 136,592 employment records. Of 96,586 occupied rows, 5,093 used overflow seats and none filled all 24. The median occupied row represented 5,216 people and the largest represented 778,463. There is no separate-person comparison at that size.
+
+## Experiment with whole units at the mill
+
+**The simulation retains the exchange rules from `f63bdf2f`.** Rounding only the grain payment and its corresponding flour limit brought the day-three mill count closer to the reference in shortage 43. It also pushed the production volume gap to 10.22% in baseline 43. Rounding the flour request as well almost eliminated the initial mill stock differences, but production volume error in shortage 44 rose from 8.35% to 15.91%.
+
+Consider four farms that each need twelve loaves, with no flour or baking remainder on hand. At `f63bdf2f` the group requests 19 units of flour. Separate farms request five units each, or 20 in total. At the mill, five units of flour cost seven units of grain. Charging for 20 units of flour in one transaction uses only 25 units of grain, three fewer than the four separate payments. Both differences reduced grain stocks at the mills.
+
+The second experiment used the number of farmers with [mill assignments](../crates/world/src/millers.rs) to round the [flour request](../crates/agents/src/households/food.rs). Both experiments used each mill’s farmer count when [checking available grain and settling the exchange](../crates/agents/src/production/grist.rs). They assumed equal shares, with any residual units distributed one apiece. For a total of $a$ units shared by $n$ farms and a divisor $d$, the sum of the individually rounded-up quantities is
+
+$$
+n\left\lfloor\frac{a}{nd}\right\rfloor + \min(a\bmod(nd), n).
+$$
+
+The calculation avoids a loop over farmers. It deducted one rounded fifth of the grain to find the available flour and added one rounded quarter of the flour actually delivered to find the grain payment. Stock, the cash available for tolls and the time available for baking still limited the exchange. The estimate could not recover unequal stocks or cash balances within a group of farmers at the same mill. Baking still carried one fractional remainder per row.
+
+### Where the experiments helped
+
+Rounding grain alone reduced the mean production volume error across the 18 main million-person windows, but fewer windows passed the strict 10% checks. The individual goods below use the [same weighting by reference output](#production-by-good) as the farm location study.
+
+| Measure | `f63bdf2f` | Rounding grain only | Rounding both |
+| --- | ---: | ---: | ---: |
+| Main and additional windows passing the ten primary checks | 28/28 | 27/28 | 25/28 |
+| Main and additional windows passing all 23 checks | 25/28 | 23/28 | 23/28 |
+| Mean production volume gap | 3.85% | 2.94% | 3.91% |
+| Bread | 1.82% | 2.34% | 1.95% |
+| Wood | 4.00% | 3.25% | 4.93% |
+| Freight carried | 27.97% | 9.44% | 12.48% |
+| Clothes | 8.75% | 9.87% | 6.64% |
+| Luxury clothes | 4.35% | 5.97% | 4.36% |
+
+The lower overall freight gap hid differences in railway utilization. In baseline 43, rounding both quantities brought the day-60 operating segment count from 176 to 158 against 160 in the reference. Operators carried 13,154,970 freight units over 50,108,035 scheduled units on days 41–60. Utilization fell from 30.27% to 26.25% against 30.80% in the reference.
+
+### Grain stocks and planned shifts
+
+In the million-person shortage run for seed 43 with 400,000 rows, rounding both quantities matched day-one grain stock at every mill. By the close of day two, 11 of the 1,665 mills differed. The sum of their absolute differences was 73 units. The first three rows of the table use the [same observation times](#separating-stocks-from-deliveries) as the earlier study.
+
+| Shortage 43 | Separate people | `f63bdf2f` | Rounding grain only | Rounding both |
+| --- | ---: | ---: | ---: | ---: |
+| Grain in mills after day 1 exchanges | 126,000 | 115,082 | 123,058 | 126,000 |
+| Grain in mills after day 2 exchanges | 156,152 | 130,442 | 139,800 | 156,183 |
+| Grain in mills at planning on day 3 | 416,880 | 386,913 | 396,271 | 412,284 |
+| Mills planning a batch on day 3 | 23 | 9 | 11 | 21 |
+| Mills with a different shift plan on day 3 | 0 | 14 | 12 | 2 |
+| Total loaves produced on days 1–20 | 8,241,881 | 8,198,703 | 8,290,664 | 8,360,589 |
+| People alive on day 60 | 619,404 | 669,617 | 676,290 | 669,163 |
+
+With both quantities rounded, the closer match at the mills persisted for only part of the run. The sum of absolute grain stock differences at planning fell from 30,163 to 4,782 units on day 3, but it still reached 223,224 on day 10. Total bread output over the first 20 days moved further from the reference. The peak gap in bread consumed by the poorest fifth fell from 7.41% to 7.25% and the second fifth’s gap fell from 9.21% to 6.20%. All three windows passed all 23 measures.
+
+### Timber output in shortage 44
+
+In the million-person shortage run with 500,000 rows, rounding both quantities raised the production volume gap from 6.71% to 10.19% on days 21–40 and from 8.35% to 15.91% on days 41–60. Timber accounted for 15.42 percentage points of the last gap. The timing matters. In all three grouped runs below, timber firms produced too much on days 36–40 and too little on days 41–50. Aggregating over longer intervals hides part of the difference.
+
+| Wood produced by firms | Separate people | `72657ec1` | `f63bdf2f` | Rounding both |
+| --- | ---: | ---: | ---: | ---: |
+| Days 36–40 | 5,819,910 | 12,309,420 | 13,322,250 | 13,538,520 |
+| Days 41–45 | 12,215,790 | 9,453,900 | 9,616,620 | 8,686,110 |
+| Days 46–50 | 17,400,660 | 12,427,920 | 9,716,310 | 12,379,230 |
+| Days 41–60 | 50,722,980 | 42,772,080 | 43,672,380 | 37,058,880 |
+
+On days 41–60, households gathered 730,503 units in the experiment against 724,591 in the reference. Firm output fell short by 13,664,100 units while household wood consumption was 26,432,831 against 25,677,737. The measurements locate the discrepancy in firms’ output. They do not establish which changes in orders, available workers or supplies caused it.
+
+### Shortages with ten people per row
+
+With both quantities rounded, all three 100,000-person shortage runs with 10,000 rows passed the ten primary checks, up from two. Only seed 43 passed all 23 measures. The figures below show the largest gap in each set of measures for the 20-day run.
+
+| Seed | Primary at `f63bdf2f` | Primary in experiment | All 23 at `f63bdf2f` | All 23 in experiment | Largest gap in experiment |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 42 | 7.69% | 8.18% | 17.27% | 13.49% | Bread, poorest fifth |
+| 43 | 10.15% | 5.62% | 10.15% | 5.62% | Savings CDF |
+| 44 | 7.04% | 9.91% | 16.43% | 14.56% | Bread, middle fifth |
+
+Wood accounted for 9.71 percentage points of the 9.91% production volume gap in seed 44. Households gathered 167,889 units against 167,838 in the reference. Firms produced 3,731,370 against 4,549,920. Days 11–20 accounted for 752,250 of the 818,550 missing units at firms. Household wood consumption over the full run was 469,722 against 466,162.
 
 ## Bread orders and meals
 
