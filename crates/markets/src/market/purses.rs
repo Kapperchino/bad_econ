@@ -451,7 +451,11 @@ impl Purses {
             Precision::Exact => self.estimate(booths),
         }
         booths.iter().take(1).for_each(|booth| {
-            booth.day().tune(Splitting { budgeting }).run(share_purses);
+            let day = booth.day().tune(Splitting { budgeting });
+            match booth.stall.purse {
+                PurseRule::SetAside => day.run(share_purses),
+                PurseRule::Shared | PurseRule::Earmarked => day.run(share_budgets),
+            };
         });
     }
 
@@ -1243,9 +1247,9 @@ fn largest_budget(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets) ->
 }
 
 #[cube]
-fn least_price(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets) -> u64 {
+fn least_price(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets, group: &Group) -> u64 {
     let mut least = u64::new(comptime!(i64::from(u32::MAX)));
-    for errand in 0..errands.count() {
+    for errand in group.split(0u32, errands.count()) {
         let cell = shopper.cell(At::<Errand>::new(errand));
         if cell.is_some() {
             let budget = budgets.at(cell.target());
@@ -1253,20 +1257,45 @@ fn least_price(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets) -> u6
             least = min(least, max(quotient(native(budget.cost()), wanted), 1u64));
         }
     }
-    least
+    u64::cast_from(group.minimum(u32::cast_from(least)))
 }
 
 #[cube]
-fn spendable_cash(crew: &Crew, actors: &Actors, means: &Means, row: u32, price: u64) -> u64 {
+fn spendable_cash(
+    crew: &Crew,
+    actors: &Actors,
+    means: &Means,
+    row: u32,
+    price: u64,
+    group: &Group,
+) -> u64 {
     let mut spendable = 0u64;
-    for seat in crew.first(row)..crew.past(row) {
+    for seat in group.split(crew.first(row), crew.past(row)) {
         let member = actors.at(Ref::<Actor>::new(crew.nth(seat)));
         spendable += means.look(&member).spendable(price);
     }
-    spendable
+    group.sum64(spendable)
 }
 
 #[system(over = Shopper)]
+fn share_budgets(
+    shopper: ShopperRow,
+    errands: Errands,
+    budgets: Budgets,
+    stall: Stall,
+    splitting: Splitting,
+) {
+    distribute_budget(
+        &shopper,
+        &errands,
+        &budgets,
+        0u64,
+        comptime!(splitting.budgeting),
+        comptime!(stall.purse),
+    );
+}
+
+#[system(over = Shopper, lanes = Search)]
 fn share_purses(
     shopper: ShopperRow,
     errands: Errands,
@@ -1275,31 +1304,37 @@ fn share_purses(
     actors: Actors,
     means: Means,
     splitting: Splitting,
+    group: Group,
 ) {
-    let cash = largest_budget(&shopper, &errands, &budgets);
-    let held = match comptime!(crew.stall.purse) {
-        PurseRule::SetAside => spendable_cash(
-            &crew,
-            &actors,
-            &means,
-            shopper.id().row(),
-            least_price(&shopper, &errands, &budgets),
-        ),
-        PurseRule::Shared | PurseRule::Earmarked => 0u64.runtime(),
-    };
-    let mut pooled = 0u64;
-    let mut first = 0u32;
-    while first < errands.count() {
-        let mut split = Split::of(
+    let price = least_price(&shopper, &errands, &budgets, &group);
+    let held = spendable_cash(&crew, &actors, &means, shopper.id().row(), price, &group);
+    if group.leader() {
+        distribute_budget(
             &shopper,
             &errands,
             &budgets,
-            cash,
-            first,
+            held,
             comptime!(splitting.budgeting),
             comptime!(crew.stall.purse),
         );
-        if comptime!(crew.stall.purse == PurseRule::SetAside) {
+    }
+}
+
+#[cube]
+fn distribute_budget(
+    shopper: &ShopperRow,
+    errands: &Errands,
+    budgets: &Budgets,
+    held: u64,
+    #[comptime] budgeting: Budgeting,
+    #[comptime] purse: PurseRule,
+) {
+    let cash = largest_budget(shopper, errands, budgets);
+    let mut pooled = 0u64;
+    let mut first = 0u32;
+    while first < errands.count() {
+        let mut split = Split::of(shopper, errands, budgets, cash, first, budgeting, purse);
+        if comptime!(purse == PurseRule::SetAside) {
             split.fresh = min(split.fresh, held - min(pooled, held));
         }
         pooled += split.fresh;
@@ -1307,12 +1342,12 @@ fn share_purses(
             let cell = shopper.cell(At::<Errand>::new(errand));
             if cell.is_some() {
                 let budget = budgets.at(cell.target());
-                let share = split.share(&budget, comptime!(splitting.budgeting));
-                let whole = match comptime!(crew.stall.purse) {
+                let share = split.share(&budget, budgeting);
+                let whole = match comptime!(purse) {
                     PurseRule::SetAside => native(budget.power()),
                     PurseRule::Shared | PurseRule::Earmarked => max(cash, pooled),
                 };
-                settle(&budgets, cell.target(), &split, whole, share);
+                settle(budgets, cell.target(), &split, whole, share);
             }
         }
         first = split.past;

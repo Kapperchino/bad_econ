@@ -138,14 +138,14 @@ fn report_connections(mut home: ActorRow, crews: Crews, config: EconomyConfig) {
     }
 }
 
-fn connections(world: &World, sites: &[usize]) -> Result<FirmLinks> {
+fn connections(world: &World, mergers: &Mergers<'_>) -> Result<FirmLinks> {
     let marks = TableStore::written::<ReviewedSite, ReviewedSiteMirror>(
         &world.device,
         world.metadata.actors.len() + 1,
         |table| {
-            sites
-                .iter()
-                .for_each(|&site| table.set_changed(site + 1, 1))
+            mergers
+                .link_sources()
+                .for_each(|site| table.set_changed(site + 1, 1))
         },
     );
     let view = world.beside([marks]);
@@ -179,9 +179,6 @@ fn connections(world: &World, sites: &[usize]) -> Result<FirmLinks> {
                 seat: (slot - SEATS) as usize,
             })),
         }
-    }
-    for book in [&mut links.jobs, &mut links.mills, &mut links.shops] {
-        book.sort_unstable_by_key(|link| link.cell);
     }
     Ok(links)
 }
@@ -229,11 +226,11 @@ pub(super) fn apply(simulation: &mut Simulation) -> Result<()> {
         true => Ok(()),
         false => {
             let sites = mergers.sites();
-            let links = connections(world, &sites)?;
+            let links = connections(world, &mergers)?;
             let next = mergers.settled_firms();
             let mut patches = ledger.firm_changes(&sites, &state.values, &next.values);
             let first_link = patches.len();
-            patches.extend(mergers.redirected(links).map(amendment));
+            patches.extend(mergers.changed_links(links).map(amendment));
             patches[first_link..].sort_unstable_by_key(|patch| patch.column);
             commit(simulation, next, sites, &patches).or_else(|error| {
                 simulation.rewind()?;

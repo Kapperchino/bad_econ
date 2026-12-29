@@ -384,22 +384,18 @@ impl Market {
             |site: &Site| (site.pace, site.position.y.into(), site.position.x.into()),
             |site: &Site| (site.pace, site.fortune.0, site.capacity),
         ];
-        let mut nearest = BTreeMap::<usize, Room>::new();
-        let mut sites = self.trading.clone();
+        let mut nearest = vec![None::<Room>; self.trading.len()];
+        let mut sites = (0..self.trading.len()).collect::<Vec<_>>();
         for order in along {
-            sites.sort_unstable_by_key(|site| (order(site), site.row));
-            let pairs = sites.iter().enumerate().flat_map(|(at, one)| {
-                sites[at + 1..]
-                    .iter()
-                    .take(NEIGHBOURS)
-                    .filter_map(move |other| Self::room(one, other, most))
+            sites.sort_unstable_by_key(|&index| {
+                let site = &self.trading[index];
+                (order(site), site.row)
             });
-            pairs.for_each(|room| {
-                nearest
-                    .entry(room.guest)
-                    .and_modify(|held| *held = room.min(*held))
-                    .or_insert(room);
-            });
+            for (at, &one) in sites.iter().enumerate() {
+                for &other in sites[at + 1..].iter().take(NEIGHBOURS) {
+                    self.offer_room(one, other, most, &mut nearest);
+                }
+            }
         }
         let mut rooms = self
             .vacant
@@ -410,24 +406,30 @@ impl Market {
                 guest: site.row,
                 host: None,
             })
-            .chain(nearest.into_values())
+            .chain(nearest.into_iter().flatten())
             .collect::<Vec<_>>();
         rooms.sort_unstable();
         rooms
     }
 
-    fn room(one: &Site, other: &Site, most: Crowd) -> Option<Room> {
+    fn offer_room(&self, one: usize, other: usize, most: Crowd, nearest: &mut [Option<Room>]) {
         let mut pair = [one, other];
-        pair.sort_unstable_by_key(|site| (site.capacity, Reverse(site.row)));
+        pair.sort_unstable_by_key(|&index| {
+            let site = &self.trading[index];
+            (site.capacity, Reverse(site.row))
+        });
         let [smaller, larger] = pair;
-        [(smaller, larger), (larger, smaller)]
+        let offered = [(smaller, larger), (larger, smaller)]
             .into_iter()
-            .find(|(guest, host)| guest.joins(host, most))
-            .map(|(guest, host)| Room {
-                loss: guest.loss_beside(host),
-                guest: guest.row,
-                host: Some(host.row),
-            })
+            .find(|&(guest, host)| self.trading[guest].joins(&self.trading[host], most));
+        if let Some((guest, host)) = offered {
+            let room = Room {
+                loss: self.trading[guest].loss_beside(&self.trading[host]),
+                guest: self.trading[guest].row,
+                host: Some(self.trading[host].row),
+            };
+            nearest[guest] = Some(nearest[guest].map_or(room, |held| room.min(held)));
+        }
     }
 
     fn swaps(&self, most: Crowd) -> Vec<Swap> {
@@ -621,62 +623,53 @@ struct Branch {
     share: Share,
 }
 
-struct Division {
-    left: u64,
-    moved: Vec<Cell>,
+#[derive(Clone, Copy)]
+enum Redirections {
+    All,
+    Changes,
 }
 
 impl Routes {
-    fn followed(&self, links: Vec<Link>) -> Vec<Link> {
-        let arrived = links.into_iter().map(|link| Link {
-            firm: self.merged.get(&link.firm).copied().unwrap_or(link.firm),
-            ..link
-        });
-        let (parting, settled) =
-            arrived.partition::<Vec<_>, _>(|link| self.divided.contains_key(&link.firm));
-        let parting =
-            parting
-                .into_iter()
-                .fold(BTreeMap::<u32, Vec<Link>>::new(), |mut parting, link| {
+    fn followed(&self, links: Vec<Link>, output: Redirections) -> Vec<Link> {
+        let mut parting = BTreeMap::<u32, Vec<Link>>::new();
+        let mut settled = Vec::new();
+        for link in links {
+            match self.merged.get(&link.firm) {
+                Some(&firm) => settled.push(Link { firm, ..link }),
+                None if self.divided.contains_key(&link.firm) => {
                     parting.entry(link.firm).or_default().push(link);
-                    parting
-                });
+                }
+                None if matches!(output, Redirections::All) => settled.push(link),
+                None => (),
+            }
+        }
         parting
             .into_iter()
-            .flat_map(|(firm, links)| self.divided[&firm].parted(links))
+            .flat_map(|(firm, links)| self.divided[&firm].parted(links, output))
             .chain(settled)
             .collect()
     }
 }
 
 impl Branch {
-    fn parted(&self, mut links: Vec<Link>) -> Vec<Link> {
-        links.sort_by_key(|link| Reverse(link.people));
+    fn parted(&self, mut links: Vec<Link>, output: Redirections) -> Vec<Link> {
+        match output {
+            Redirections::All => links.sort_by_key(|link| Reverse(link.people)),
+            Redirections::Changes => {
+                links.sort_unstable_by_key(|link| (Reverse(link.people), link.cell));
+            }
+        }
         let people = links.iter().map(|link| link.people).sum();
-        let division = links.iter().fold(
-            Division {
-                left: self.share.of(people),
-                moved: Vec::new(),
-            },
-            |mut division, link| {
-                if link.people < 2 * division.left {
-                    division.left = division.left.saturating_sub(link.people);
-                    division.moved.push(link.cell);
-                }
-                division
-            },
-        );
-        let moved = division.moved.into_iter().collect::<BTreeSet<_>>();
+        let mut left = self.share.of(people);
+        links.retain_mut(|link| {
+            let moved = link.people < 2 * left;
+            if moved {
+                left = left.saturating_sub(link.people);
+                link.firm = self.to;
+            }
+            moved || matches!(output, Redirections::All)
+        });
         links
-            .into_iter()
-            .map(|link| match moved.contains(&link.cell) {
-                true => Link {
-                    firm: self.to,
-                    ..link
-                },
-                false => link,
-            })
-            .collect()
     }
 }
 
@@ -834,6 +827,15 @@ impl<'s> Mergers<'s> {
             .collect()
     }
 
+    pub fn link_sources(&self) -> impl Iterator<Item = usize> {
+        self.swaps.iter().flat_map(|swap| {
+            swap.host
+                .map(|_| swap.guest)
+                .into_iter()
+                .chain([swap.crowded])
+        })
+    }
+
     pub fn settled_firms(&self) -> State {
         let mut state = self.state.clone();
         let columns = Column::all(self.scenario);
@@ -906,6 +908,14 @@ impl<'s> Mergers<'s> {
     }
 
     pub fn redirected(&self, links: FirmLinks) -> impl Iterator<Item = Link> {
+        self.routed(links, Redirections::All)
+    }
+
+    pub fn changed_links(&self, links: FirmLinks) -> impl Iterator<Item = Link> {
+        self.routed(links, Redirections::Changes)
+    }
+
+    fn routed(&self, links: FirmLinks, output: Redirections) -> impl Iterator<Item = Link> {
         let routes = self.routes();
         let staying = Routes {
             merged: routes.merged.clone(),
@@ -913,8 +923,8 @@ impl<'s> Mergers<'s> {
         };
         [links.jobs, links.mills, links.shops]
             .into_iter()
-            .flat_map(move |book| routes.followed(book))
-            .chain(staying.followed(links.fixed))
+            .flat_map(move |book| routes.followed(book, output))
+            .chain(staying.followed(links.fixed, output))
     }
 
     fn redirect_contacts(&self, state: &mut State) {

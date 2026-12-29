@@ -12,8 +12,8 @@ use bad_econ_core::{
     parameters,
     stream::StreamStore,
     system,
-    system::Clock,
-    table::{At, Reading, Ref},
+    system::{Clock, RowId},
+    table::{At, Reading, Ref, Unique},
     tally::{Columns, Fill, Post, Sheet, Sums, Tally},
 };
 use bad_econ_domain::arithmetic::PRICE_LIMIT;
@@ -284,9 +284,9 @@ fn list_carts(
     }
 }
 
-#[system(over = Actor)]
+#[system(over = Listed<Trades>)]
 fn load_carts(
-    mut client: ActorRow,
+    id: RowId,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -300,19 +300,17 @@ fn load_carts(
     mut fares: Post<Fares>,
     mut crewed: Fill<Crewed>,
 ) {
-    let row = client.id().row();
     let trades = trades.trades();
-    let first = trades.first(row);
-    let last = trades.first(row + 1);
-    let haul = Haul {
-        goods: rings.of(row),
-        firms: terms.firms,
-        day: clock.day(),
-        first,
-        last,
-        trades,
-    };
-    if haul.first < haul.last {
+    if trades.leads(id.row) {
+        let row = trades.trade(id.row).claim;
+        let mut client = actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(row)));
+        let haul = Haul {
+            goods: rings.of(row),
+            firms: terms.firms,
+            day: clock.day(),
+            first: id.row,
+            trades,
+        };
         let drivers = Drivers::new(&actors, &carters, &profiles);
         let minutes = haul.carry(
             &config,
@@ -332,7 +330,6 @@ struct Haul {
     firms: u32,
     day: u32,
     first: u32,
-    last: u32,
     trades: TradeRows,
 }
 
@@ -417,7 +414,8 @@ impl Haul {
         let mut purse = FreightPurse::load(&client.view(), control);
         let mut waiting = client.road_freight();
         let mut crewed_minutes = 0u32;
-        for row in self.first..self.last {
+        let mut row = self.first;
+        while self.trades.holds(row, client.id().row()) {
             let trade = self.trades.trade(row);
             let crewed = trade.offer < self.firms;
             let driver = drivers.of(trade.offer);
@@ -469,6 +467,7 @@ impl Haul {
             trips.post(trade.offer, select(worked > 0, worked + travel, 0u32), 0u32);
             fares.post_amount(trade.offer, income);
             crewed_minutes += select(crewed, worked, 0u32);
+            row += 1;
         }
         purse.store(client);
         client.set_road_freight(waiting);

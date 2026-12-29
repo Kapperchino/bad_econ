@@ -33,10 +33,7 @@ pub fn histograms(world: &World) -> CubeTensor {
 pub fn summarize(world: &World, rings: &RingValidation<'_>) {
     world.clear::<HistogramBin>();
     rings.check(world);
-    world
-        .play()
-        .run(ledgers::audit_ledgers)
-        .run(metrics::measure_parts)
-        .run(metrics::total_metrics)
-        .run(histograms::count_households);
+    world.play().run(ledgers::audit_ledgers);
+    metrics::measure(world);
+    world.play().run(histograms::count_households);
 }

@@ -718,29 +718,51 @@ impl<'a> Trial<'a> {
         device: &'a Device,
         bazaars: &[Bazaar<'a>],
         listed: &[Ordering],
-        counts: &[usize],
+        counts: Vec<usize>,
         allowance: Allowance,
     ) -> Result<Self> {
-        let lists = counts.iter().copied().map(Listed::exactly).collect();
-        Self::run(device, bazaars, listed, lists, allowance)
+        let lists = counts
+            .iter()
+            .copied()
+            .map(Listed::exactly)
+            .collect::<Vec<_>>();
+        let opened = Self::open(device, bazaars, listed, &lists, allowance);
+        let states = device.read_batch(Opened::tracked(&opened))?;
+        Ok(Self {
+            marks: Opened::marked(&opened, states),
+            counts,
+            opened,
+            lists,
+        })
     }
 
-    fn run(
+    fn open(
+        device: &'a Device,
+        bazaars: &[Bazaar<'a>],
+        listed: &[Ordering],
+        lists: &[Listed],
+        allowance: Allowance,
+    ) -> Vec<Opened<'a>> {
+        let opened = bazaars
+            .iter()
+            .scan(0, |next, bazaar| {
+                let first = *next;
+                *next += bazaar.lists();
+                Some(bazaar.open(device, first, listed, lists, allowance))
+            })
+            .collect::<Vec<_>>();
+        Opened::visit_all(device, &opened, Opened::trial);
+        opened
+    }
+
+    fn forecast(
         device: &'a Device,
         bazaars: &[Bazaar<'a>],
         listed: &[Ordering],
         lists: Vec<Listed>,
         allowance: Allowance,
     ) -> Result<Self> {
-        let opened = bazaars
-            .iter()
-            .scan(0, |next, bazaar| {
-                let first = *next;
-                *next += bazaar.lists();
-                Some(bazaar.open(device, first, listed, &lists, allowance))
-            })
-            .collect::<Vec<_>>();
-        Opened::visit_all(device, &opened, Opened::trial);
+        let opened = Self::open(device, bazaars, listed, &lists, allowance);
         let counted = listed.iter().map(Ordering::counted);
         let mut counts = device.read_batch(counted.chain(Opened::tracked(&opened)))?;
         let states = counts.split_off(listed.len());
@@ -1055,16 +1077,16 @@ impl<'a> Bazaar<'a> {
                 device,
                 bazaars,
                 &listed,
-                &Ordering::counts(device, &listed)?,
+                Ordering::counts(device, &listed)?,
                 allowance,
             )?,
             Forecast::Expected(lists) => {
-                let trial = Trial::run(device, bazaars, &listed, lists, allowance)?;
+                let trial = Trial::forecast(device, bazaars, &listed, lists, allowance)?;
                 match trial.fit() {
                     Fit::Held => trial,
                     Fit::Crowded => {
                         restore();
-                        Trial::counted(device, bazaars, &listed, &trial.counts, allowance)?
+                        Trial::counted(device, bazaars, &listed, trial.counts, allowance)?
                     }
                 }
             }
@@ -1076,7 +1098,7 @@ impl<'a> Bazaar<'a> {
             Fit::Crowded => {
                 let Finished { counts, .. } = finished;
                 restore();
-                Trial::counted(device, bazaars, &listed, &counts, Allowance::EVERY)?
+                Trial::counted(device, bazaars, &listed, counts, Allowance::EVERY)?
                     .finish(device)?
             }
         };

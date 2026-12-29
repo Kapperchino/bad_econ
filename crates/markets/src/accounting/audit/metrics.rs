@@ -83,12 +83,12 @@ word_codes! {
     }
 }
 
-const PARTS: u32 = 16;
+const MAX_PARTS: u32 = 256;
 
-pub struct Part;
+pub struct Part<const COUNT: u32 = MAX_PARTS>;
 
-impl Key for Part {
-    const COUNT: KeyCount = KeyCount::Fixed(PARTS);
+impl<const COUNT: u32> Key for Part<COUNT> {
+    const COUNT: KeyCount = KeyCount::Fixed(COUNT);
 }
 
 #[table]
@@ -318,23 +318,29 @@ fn conserved_ordinals<Q: Quantity>() -> Arc<[u32]> {
 }
 
 #[cube]
-fn add_column(group: &Group, part: u32, column: &Strand, lane: &mut Folded) {
-    let cells = Stretch::of(part, 0u32, column.count());
+fn add_column(group: &Group, part: &Section, column: &Strand, lane: &mut Folded) {
+    let cells = part.within(0u32, column.count());
     for cell in group.split(cells.first, cells.end) {
         lane.add(native(column.cell(cell)));
     }
 }
 
 #[cube]
-fn add_households(group: &Group, part: u32, column: &Strand, households: u32, lane: &mut Folded) {
-    let rows = Stretch::of(part, 0u32, households);
+fn add_households(
+    group: &Group,
+    part: &Section,
+    column: &Strand,
+    households: u32,
+    lane: &mut Folded,
+) {
+    let rows = part.within(0u32, households);
     for row in group.split(rows.first, rows.end) {
         lane.add(native(column.of(row)));
     }
 }
 
 #[cube]
-fn add_cash(group: &Group, part: u32, actors: &Actors, lane: &mut Folded) {
+fn add_cash(group: &Group, part: &Section, actors: &Actors, lane: &mut Folded) {
     let ordinals = comptime!(conserved_ordinals::<Cash>());
     #[unroll]
     for at in 0..comptime!(ordinals.len()) {
@@ -342,10 +348,23 @@ fn add_cash(group: &Group, part: u32, actors: &Actors, lane: &mut Folded) {
     }
 }
 
-#[system(over = Metric, per = Part, lanes = Workgroup)]
-pub(super) fn measure_parts(
+pub(super) fn measure(world: &World) {
+    match world.config().actors {
+        0..=65_536 => world
+            .play()
+            .run(measure_parts::<16>::default())
+            .run(total_metrics::<16>::default()),
+        _ => world
+            .play()
+            .run(measure_parts::<MAX_PARTS>::default())
+            .run(total_metrics::<MAX_PARTS>::default()),
+    };
+}
+
+#[system(over = Metric, per = Part<N>, lanes = Workgroup)]
+fn measure_parts<const N: u32>(
     mut metric: MetricRow,
-    part: At<Part>,
+    part: At<Part<N>>,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -354,21 +373,25 @@ pub(super) fn measure_parts(
     mut control: Control,
     group: Group,
 ) {
+    let section = Section {
+        index: part.index(),
+        count: comptime!(N),
+    };
     let measure = Measure::of(&metric);
     let column = actors.strand(measure.ordinal);
     let mut lane = Folded::none(measure.operation);
     match measure.source.bits() {
         Source::COLUMN | Source::INVENTORY | Source::PRODUCED => {
-            add_column(&group, part.index(), &column, &mut lane);
+            add_column(&group, &section, &column, &mut lane);
         }
-        Source::CASH => add_cash(&group, part.index(), &actors, &mut lane),
+        Source::CASH => add_cash(&group, &section, &actors, &mut lane),
         Source::FIELD => {
             let households = select(measure.counts_households(), config.first_firm, 0u32);
-            add_households(&group, part.index(), &column, households, &mut lane);
+            add_households(&group, &section, &column, households, &mut lane);
         }
         _ => (),
     }
-    let measured_rows = measure.rows(&config, part.index());
+    let measured_rows = measure.rows(&config, &section);
     for row in group.split(measured_rows.first, measured_rows.end) {
         let at = Ref::<Actor>::new(row);
         let measured = Measured {
@@ -385,20 +408,22 @@ pub(super) fn measure_parts(
     }
     let measured = group.folded(&lane).record(&mut control.words);
     if group.leader() {
-        metric.set_parts(part, measured);
+        metric.set_parts(At::<Part>::new(part.index()), measured);
     }
 }
 
-#[system(over = Metric)]
-pub(super) fn total_metrics(mut metric: MetricRow, mut control: Control) {
+#[system(over = Metric, lanes = Workgroup)]
+fn total_metrics<const N: u32>(mut metric: MetricRow, mut control: Control, group: Group) {
     let operation = metric.operation();
     let mut parts = Folded::none(operation);
-    for part in 0..PARTS {
+    for part in group.split(0u32, comptime!(N).runtime()) {
         parts.add(native(metric.parts(At::<Part>::new(part))));
     }
-    let total = parts.checked().record(&mut control.words);
+    let total = group.folded(&parts).record(&mut control.words);
     let unmeasured = operation.is(Reduction::Minimum) && native(total) == u64::MAX;
-    metric.set_total(select(unmeasured, zero(), total));
+    if group.leader() {
+        metric.set_total(select(unmeasured, zero(), total));
+    }
 }
 
 #[derive(CubeType, Clone, Copy)]
@@ -407,11 +432,18 @@ struct Stretch {
     end: u32,
 }
 
+#[derive(CubeType)]
+struct Section {
+    index: u32,
+    #[cube(comptime)]
+    count: u32,
+}
+
 #[cube]
-impl Stretch {
-    fn of(part: u32, first: u32, end: u32) -> Stretch {
-        let length = ceildiv(end - first, PARTS);
-        let start = min(first + part * length, end);
+impl Section {
+    fn within(&self, first: u32, end: u32) -> Stretch {
+        let length = ceildiv(end - first, comptime!(self.count));
+        let start = min(first + self.index * length, end);
         Stretch {
             first: start,
             end: min(start + length, end),
@@ -525,7 +557,7 @@ impl Measure {
         }
     }
 
-    fn rows(&self, config: &EconomyConfig, part: u32) -> Stretch {
+    fn rows(&self, config: &EconomyConfig, part: &Section) -> Stretch {
         let first = match self.kind {
             MetricScope::NOBODY_WORD => config.actors,
             ActorKind::HOUSEHOLD_WORD => {
@@ -533,7 +565,7 @@ impl Measure {
             }
             _ => config.first_firm,
         };
-        Stretch::of(part, first, config.actors)
+        part.within(first, config.actors)
     }
 
     fn counts_households(&self) -> bool {
