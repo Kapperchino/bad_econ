@@ -1,3 +1,4 @@
+use bad_econ_agents::households::food::HouseholdRation;
 use bad_econ_compute::storage::{layout::LOW_WORD, words::*};
 use bad_econ_domain::{Good, codes::WordCode, railway::RailMaterials};
 use bad_econ_markets::market::demand::trial_packet;
@@ -117,23 +118,81 @@ impl Work {
 
 #[derive(CubeType)]
 pub(crate) struct Purchases {
-    pub bread: f32,
-    pub wood: f32,
-    pub clothes: f32,
-    pub luxury: f32,
+    pub bread: u64,
+    pub wood: u64,
+    pub coal: u64,
+    pub clothes: u64,
+    pub luxury: u64,
+    pub burned_coal: f32,
+    pub burned_wood: f32,
+    pub unmet: f32,
+}
+
+#[cube]
+pub(crate) fn order_loss(
+    config: &EconomyConfig,
+    #[comptime] good: Good,
+    here: u64,
+    own: &Living,
+    there: u64,
+    other: &Living,
+    days: f32,
+) -> f32 {
+    let batch = u64::cast_from(config.batch_output(good_word(good)));
+    let local = difference(f32::cast_from(here), own, f32::cast_from(there), other);
+    let first = f32::cast_from((here == 0) != (there == 0));
+    let batches = difference(
+        f32::cast_from(quotient_up(here, batch)),
+        own,
+        f32::cast_from(quotient_up(there, batch)),
+        other,
+    );
+    let steps = comptime!(stages(good) as f32).runtime();
+    steps * (local / days + first + select(local > 0.0f32, batches, 0.0f32))
 }
 
 #[cube]
 impl Purchases {
-    pub fn loss(&self, own: &Living, others: &Purchases, other: &Living) -> f32 {
-        difference(self.bread, own, others.bread, other)
-            * comptime!(stages(Good::Bread) as f32).runtime()
-            + difference(self.wood, own, others.wood, other)
-                * comptime!(stages(Good::Wood) as f32).runtime()
-            + difference(self.clothes, own, others.clothes, other)
-                * comptime!(stages(Good::Clothes) as f32).runtime()
-            + difference(self.luxury, own, others.luxury, other)
-                * comptime!(stages(Good::LuxuryClothes) as f32).runtime()
+    pub fn loss(
+        &self,
+        config: &EconomyConfig,
+        own: &Living,
+        others: &Purchases,
+        other: &Living,
+    ) -> f32 {
+        let days = f32::cast_from(max(HouseholdRation::shopping_days(config), 1));
+        order_loss(
+            config,
+            Good::Bread,
+            self.bread,
+            own,
+            others.bread,
+            other,
+            days,
+        ) + order_loss(config, Good::Wood, self.wood, own, others.wood, other, days)
+            + order_loss(config, Good::Coal, self.coal, own, others.coal, other, days)
+            + order_loss(
+                config,
+                Good::Clothes,
+                self.clothes,
+                own,
+                others.clothes,
+                other,
+                1.0f32,
+            )
+            + order_loss(
+                config,
+                Good::LuxuryClothes,
+                self.luxury,
+                own,
+                others.luxury,
+                other,
+                1.0f32,
+            )
+            + difference(self.burned_coal, own, others.burned_coal, other)
+            + difference(self.burned_wood, own, others.burned_wood, other)
+            + difference(self.unmet, own, others.unmet, other)
+                * comptime!(Habit::Cold.weight()).runtime()
     }
 }
 

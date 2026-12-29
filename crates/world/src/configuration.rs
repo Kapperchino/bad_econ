@@ -203,6 +203,14 @@ pub struct EconomyConfig {
     terms: Res<EconomyTerms>,
 }
 
+#[cube]
+impl EconomyConfig {
+    pub fn batch_output(&self, good: u32) -> u32 {
+        let row = comptime!(FREIGHT_TABLE_END as u32) + good - 1;
+        max(self.market.at(Ref::<MarketTerm>::new(row)).value(), 1)
+    }
+}
+
 impl Deref for EconomyConfig {
     type Target = EconomyTerms;
 
@@ -494,6 +502,7 @@ fn market_terms(
     }));
     terms.extend(Good::ALL.map(|good| Vehicle::Cart.freight_grams(good)));
     terms.extend(Good::ALL.map(|good| Vehicle::Wagon.freight_grams(good)));
+    terms.extend(Good::ALL.map(|good| bad_econ_domain::food::technique(config, good).output_ticks));
     TableStore::filled::<MarketTerm, MarketTermMirror, _>(device, terms, |terms, row, term| {
         terms.set_value(row, term);
     })
@@ -579,7 +588,7 @@ impl Configuration {
     }
 
     pub fn market_table_words() -> usize {
-        MarketTerm::schema().capacity(FREIGHT_TABLE_END)
+        MarketTerm::schema().capacity(FREIGHT_TABLE_END + Good::COUNT)
     }
 
     pub fn quotes(&self, device: &Device, scenario: &Scenario) -> [TableStore; 2] {

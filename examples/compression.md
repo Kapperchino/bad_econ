@@ -4,6 +4,116 @@ The long study starts with one million people. Each run lasts 60 days on an Appl
 
 Firms and orders stay separate in the main study. The earlier 40,000-order setting measures the combined effect of population and order compression against the same separate-person reference. The row count is the mean number of allocated household rows on day 1, including vacancies. A small target can be exceeded because owners need separate records and the generator reserves room for ordinary households.
 
+## Local fuel offers in daily household matching
+
+The [matcher](../crates/enterprise/src/regrouping.rs) looks up the last shop where the household bought bread. If the household has no shop history, it estimates fuel purchases at opening prices without a stock limit. For a remembered shop, it checks distance, seller eligibility, quotes, inventory and remaining sales capacity. A shop outside the search radius or without an offer contributes no fuel. Actual buyers can sample other shops, so a missed sale in the forecast can still succeed during shopping.
+
+The [forecast](../crates/world/src/purses/forecast.rs) deducts estimated bread spending in each savings band. It uses the distribution of remaining cash to estimate which buyers can afford a whole lump or log. The cheaper affordable fuel per unit of heat wins, with coal first on ties. Bands draw against the same stock and sales capacity within one row, in savings order. The forecast uses only the quantity supplied to estimate heat and money left for clothes. It does not reserve inventory across rows or change actual trades. This adds one shop lookup per candidate row and no new household rows, orders or firms.
+
+The [GPU cases](../crates/enterprise/src/regrouping/tests.rs) cover single-fuel offers, expensive coal, distance, missing shop history, exhausted capacity and a last log or sale. Two buyers with four each can buy two logs at four each. They cannot pool their money to buy a lump at six.
+
+### Local offers compared with opening prices
+
+The Vulkan runs use the same seeds, windows and budgets as the opening-price study below. All eight separate-person trajectories matched the earlier references byte for byte. The table reports absolute consumption errors summed over all 12 shortage windows at each budget and divided by total reference consumption. The pass counts use the strict 10% limit.
+
+| Household rows | Forecast | Coal error | Wood error | Primary | All 23 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 400,000 | Opening | 17.07% | 4.86% | 12/12 | 11/12 |
+| 400,000 | Local | 16.95% | 4.76% | 12/12 | 11/12 |
+| 500,000 | Opening | 37.57% | 5.46% | 10/12 | 10/12 |
+| 500,000 | Local | 8.77% | 4.90% | 12/12 | 12/12 |
+
+For shortage seed 45 at 500,000 rows on days 41–60, the local estimate led to 431,252 coal units consumed against 425,464 in the reference, and 26,850,306 logs against 27,513,731. The production volume gap fell from 14.17% to 2.04%, the consumption gap from 8.92% to 3.17% and the bread gap in the fourth savings fifth from 10.86% to 0.19%. Across all 12 windows at this budget, mean production volume error rose from 4.17% to 4.38% and mean consumption error fell from 4.74% to 4.16%.
+
+The [short check](#shortage-comparison-at-50000-rows) still fails for the local forecast. At 100,000 people and 50,000 rows, seed 44's second savings fifth had a 13.11% bread gap, up from 4.37% with opening prices. The largest gaps across seeds for savings, production mix, production volume and consumption volume were 1.47%, 1.90%, 4.82% and 8.59%. These runs informed the choice of forecast, so they do not measure performance on unseen seeds.
+
+Across the full 60-window sweep, the local forecast passed 57 primary checks and 52 full checks, up from 53 and 49. Mean consumption error fell from 3.12% to 2.88%, while mean production volume error rose from 4.09% to 4.17%. The only full-check miss in the 24 shortage windows was bread in the second savings fifth for seed 43 at 400,000 rows on days 1–20 (11.02%). The three primary misses were all in the baseline scenario on days 41–60, for seed 43 at 500,000 rows and seeds 43 and 44 at 750,000 rows.
+
+## Earlier opening-price forecast
+
+In the following two comparisons, “revised score” refers to the earlier version with opening prices for fuel.
+
+The [merge score](../crates/enterprise/src/habits.rs) compares the orders, fuel burned and unmet heat of the two candidate rows. The [forecast](../crates/world/src/purses/forecast.rs) works within each savings band. It allows for bread restocking at the household’s remembered price, then chooses the cheaper affordable fuel per unit of heat at opening prices. Coal wins ties. It uses the simulation’s coal rounding and heating rules and assumes immediate delivery. A band needs its bread reserve before its members can qualify for clothing. The forecast adds fuel expenditure per person, rounded up, to the savings threshold for ordinary and luxury clothing.
+
+In the [GPU regression case](../crates/enterprise/src/regrouping/tests.rs), two people have three logs and need two heat units each. One has no money. The other has 15, needs to save 10 and can buy clothing for 5. With two logs, the saver qualifies for clothing and the other person lacks one unit of heat. Moving one log to the person without money makes the saver order coal for 3. Both stay warm, the saver keeps a log and neither qualifies for clothing.
+
+For each good, the score retains the weighted difference in orders per person. It adds one when only one row orders the good, plus the weighted difference in batches per person when order rates differ. The batch count rounds the full order up to a multiple of the configured recipe output and counts those batches. All three terms use the existing supply chain weight. Only the volume term for bread and fuel is divided by the shopping interval.
+
+These are estimates of stocking and production decisions. Actual shops can quote different prices, run out or fill orders from existing stock. The matcher does not scan suppliers or change settlement. It makes a fixed number of passes over the existing savings bands and stores one additional batch size per good.
+
+### Shortage comparison at 50,000 rows
+
+Both GPU builds ran 100,000 people for 20 days with separate orders, seeds 42–44 and exactly 50,000 closing household rows. The separate-person means matched across builds. The table gives the largest absolute gap across seeds, including all five savings fifths for bread.
+
+| Measure | `6f6fa868` | Revised score |
+| --- | ---: | ---: |
+| Savings distribution | 1.84% | 1.80% |
+| Production mix | 1.52% | 1.30% |
+| Production volume | 4.87% | 3.59% |
+| Consumption volume | 6.55% | 5.99% |
+| Bread per person by savings fifth | 13.84% | 5.38% |
+
+Seed 44’s second fifth went from 13.84% to 4.37%. Its third fifth went from 2.85% to 5.38%. The revised score passed both strict 10% checks. These checks cover one short window.
+
+Across the three seeds, the signed gap in mean coal consumption fell from +2.33% to +1.12% and wood consumption from +7.29% to +6.42%. Ordinary clothing moved from −1.11% to +0.20%. Luxury clothing still fell short by 37.01%, down from a 40.59% shortfall. Wood production moved from +0.12% to −1.24%. These product gaps fall outside the two pass criteria.
+
+Run the following command on each revision with distinct output paths. The earlier revision writes the report before failing the consumption check.
+
+```sh
+cargo run --locked --bin bad_econ -- parity --people 100000 --groups 50000 --order-groups each \
+  --experiment shortage --first-seed 42 --seeds 3 --days 20 --averaged 20 --traced 0 \
+  --distribution-limit 10 --consumption-limit 10 --output target/shortage-score.json
+```
+
+### Million-person validation on Vulkan
+
+The local comparison used an NVIDIA GeForce RTX 5090, the optimized development profile and a workgroup size of 64. Both `6f6fa868` and the revised score ran the [long sweep](#reproduce-the-study) for 60 days. Each build used four baseline and four shortage seeds (42–45), separate firms and orders, and three non-overlapping 20-day windows. All eight pairs of separate-person trajectories matched byte for byte between builds. The older Metal results below come from a different machine.
+
+The revised score passed two more windows across the sweep. Mean production volume error fell from 4.36% to 4.09%, while mean consumption error rose from 2.71% to 3.12%. Each window counts once. The larger baseline targets cover only seeds 43 and 44. Many comparisons reuse a reference trajectory, so the 60 windows are not independent samples.
+
+| Scenario and household rows | Primary at `6f6fa868` | Primary revised | All 23 at `6f6fa868` | All 23 revised |
+| --- | ---: | ---: | ---: | ---: |
+| Shortage 400,000 | 11/12 | 12/12 | 11/12 | 11/12 |
+| Shortage 500,000 | 9/12 | 10/12 | 9/12 | 10/12 |
+| Baseline 400,000 | 12/12 | 11/12 | 10/12 | 10/12 |
+| Baseline 500,000 | 11/12 | 11/12 | 10/12 | 10/12 |
+| Baseline 666,667 | 4/6 | 5/6 | 4/6 | 4/6 |
+| Baseline 750,000 | 4/6 | 4/6 | 3/6 | 4/6 |
+| Full sweep | 51/60 | 53/60 | 47/60 | 49/60 |
+
+Both builds passed 16 of the 18 primary windows and 15 of the 18 full checks in the earlier main million-person selection. That selection uses baseline seeds 42–44 and shortage seeds 42 and 45 at 500,000 rows, plus shortage 43 at 400,000. The two additional pairs, baseline 45 and shortage 44 at 500,000, went from four to six windows passing all 23 checks.
+
+#### Shortages at 500,000 rows
+
+Mean production volume error fell from 5.86% to 4.17%, mostly during days 21–40. Mean consumption error rose from 3.88% to 4.74%. On days 41–60, production improved for two seeds and deteriorated for two. Consumption error increased for all four.
+
+| Seed, days 41–60 | Production volume before | Production volume revised | Consumption before | Consumption revised |
+| --- | ---: | ---: | ---: | ---: |
+| 42 | 14.05% | 2.78% | 3.85% | 4.70% |
+| 43 | 2.00% | 14.83% | 1.71% | 3.28% |
+| 44 | 14.97% | 1.88% | 1.61% | 2.56% |
+| 45 | 1.75% | 14.17% | 2.41% | 8.92% |
+
+#### Similar heat totals can hide different fuel choices
+
+In shortage 45 at 500,000 rows, the revised score came within 1.03% of the reference for the heat content of fuel burned on days 41–60. Yet coal supplied 10.24% of that heat content compared with 3.00% in the reference. The calculation counts two units per lump of coal and one per log. It measures the fuel burned before accounting for heat wasted when a lump supplies more than a household needs.
+
+| Days 41–60 | Separate people | `6f6fa868` | Revised score |
+| --- | ---: | ---: | ---: |
+| Coal consumed | 425,464 | 541,459 | 1,437,026 |
+| Wood consumed | 27,513,731 | 27,039,211 | 25,199,548 |
+| Heat content | 28,364,659 | 28,122,129 | 28,073,600 |
+| Wood produced | 42,822,794 | 42,256,166 | 33,163,622 |
+| Consumption volume gap | — | 2.41% | 8.92% |
+| Production volume gap | — | 1.75% | 14.17% |
+| Bread gap in the fourth savings fifth | — | 6.72% | 10.86% |
+
+Wood contributed 12.00 percentage points to the revised production volume gap. The revised run produced less wood than the reference in each of the last four five-day intervals. Replaying this grouped case on both builds reproduced each build’s daily trajectory byte for byte. These observations do not establish which purchase or supplier decision caused the divergence.
+
+Across all 12 shortage windows at 500,000 rows, coal consumption error rose from 10.22% to 37.57% and wood consumption error rose from 4.44% to 5.46%. For each good, divide the sum of absolute window differences by total reference consumption. The final window of seed 45 contributed 1,011,562 of the 1,447,916 units of absolute coal error. These per-good errors are outside the standard 23 checks.
+
+At 400,000 shortage rows the coal gap fell from 20.24% to 17.07%, while the wood gap rose from 4.55% to 4.86%. The evidence for preserving fuel choices therefore depends on the row target. A useful next comparison would hold the other terms fixed and measure how often the predicted fuel matches the fuel actually bought at local prices, including households that buy neither.
+
 ## Firewood reserves and timber orders
 
 Immediately after farms [gather wood](../crates/economy/src/phases/mod.rs), the GPU checks whether the new logs can fill every savings group’s remaining heat reserve [with an even split](../crates/world/src/purses/heating.rs). If there are $g$ logs and $n$ people, each person can receive $\lfloor g/n\rfloor$ logs or one more. When all groups can reach their targets within those bounds and the shortfalls add up to exactly $g$, the simulation credits the logs to those groups before shopping. Otherwise the existing proportional allocation still applies. The calculation leaves earlier holdings, pricing rules, production recipes and row budgets unchanged.

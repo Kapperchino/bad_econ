@@ -269,7 +269,7 @@ impl FoodPolicy {
     }
 }
 
-pub(super) fn technique(config: &ScenarioConfig, good: Good) -> Technique {
+pub fn technique(config: &ScenarioConfig, good: Good) -> Technique {
     building_technique(config, good)
         .unwrap_or_else(|| config.shifts.producer(good, packet_technique(config, good)))
 }

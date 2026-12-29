@@ -1,5 +1,5 @@
 use crate::habits::{Living, Purchases, Work, loss, union_loss};
-use bad_econ_agents::households::{WorkerDay, daily_capacity, food::HouseholdRation};
+use bad_econ_agents::households::{WorkerDay, daily_capacity};
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_compute::storage::{
     codes::{Code, code_word},
@@ -19,10 +19,17 @@ use bad_econ_domain::{
     AVERAGED_FIELDS, COMMON_FIELDS, Field, Good, Home, HousingState, Kinship, Parting,
     SHARED_FIELDS, enterprise::EstateStatus,
 };
-use bad_econ_markets::households::consumption;
+use bad_econ_markets::{
+    households::consumption,
+    market::{
+        eligibility::{Marketplace, Trader},
+        exchange::desks::capacity,
+        pricing::offered_price,
+    },
+};
 use bad_econ_world::{
     Location, MarketTables,
-    business::shift_minutes,
+    business::{household_seller, merchant, shift_minutes},
     configuration::EconomyConfig,
     crews::{
         Berth, Roster, SEATS, SHARED_SEATS, mostly_organized, organized_workers, part_of,
@@ -33,11 +40,11 @@ use bad_econ_world::{
     kinds::{Kind, KindExpand, good_word},
     lodgings::{LODGES, lodges_wanted, report_homes, share_homes},
     millers::{ROUNDS, mills_wanted, report_mill, share_mills},
-    purses::{Departure, Leavers, Means, Restock, Wallets},
+    purses::{Departure, FuelPrices, Leavers, Means, Restock, Wallets},
     stock::{each_good, stock_with_transit},
     subsystem::Hosted,
     tables::{
-        Actor, ActorRow, ActorView, Actors, Ages, Crew, FemaleAges, LedgerCell, Profiles,
+        Actor, ActorRow, ActorView, Actors, Ages, Crew, FemaleAges, Firms, LedgerCell, Profiles,
         Settlements,
     },
     towns::HomeTowns,
@@ -77,6 +84,7 @@ pub(crate) struct People {
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
+    firms: Firms,
     roster: Roster,
     means: Means,
     tables: MarketTables,
@@ -120,19 +128,48 @@ impl People {
         displaced
     }
 
-    fn orders(
-        &self,
-        group: &ActorView,
-        good: u32,
-        order: &Restock,
-        held: Ticks,
-        price: u32,
-    ) -> f32 {
-        let budget = self.means.order(group.id().row(), good, order, held, price);
-        let money = minimum(group.cash(), budget.power);
-        let units = minimum(budget.units, divide(money, max(price, 1)));
-        f32::cast_from(native(units))
-            / f32::cast_from(max(HouseholdRation::shopping_days(&self.config), 1))
+    fn prices(&self, group: &ActorView, price: u32, premium: u32) -> FuelPrices {
+        let row = group.id().row();
+        let shop = group.bread_shop().extract(LOW_WORD);
+        let mut coal = self.tables.opening_price(good_word(Good::Coal) - 1);
+        let mut wood = self.tables.opening_price(good_word(Good::Wood) - 1);
+        let mut lumps = u64::cast_from(u64::MAX);
+        let mut logs = u64::cast_from(u64::MAX);
+        let mut room = u64::cast_from(u64::MAX);
+        if shop > 0 {
+            let seller = Trader::at(&self.actors, &self.firms, shop - 1);
+            let home = self.profiles.at(Ref::new(row)).location();
+            let site = self.profiles.at(Ref::new(shop - 1)).location();
+            let market = Marketplace::new(&self.tables, &self.config, &self.profiles);
+            let nearby = home.distance(&site) <= self.config.search_radius;
+            let open = nearby && household_seller(&self.config, &seller.actor);
+            lumps = native(seller.actor.inventory(each_good(good_word(Good::Coal))));
+            logs = native(seller.actor.inventory(each_good(good_word(Good::Wood))));
+            room = select(
+                merchant(&seller.actor),
+                native(capacity(&self.config, &seller.actor, &seller.retail)),
+                u64::MAX,
+            );
+            coal = select(
+                open,
+                offered_price(&market, &seller, good_word(Good::Coal)),
+                0,
+            );
+            wood = select(
+                open,
+                offered_price(&market, &seller, good_word(Good::Wood)),
+                0,
+            );
+        }
+        FuelPrices {
+            coal: u64::cast_from(coal),
+            wood: u64::cast_from(wood),
+            lumps,
+            logs,
+            capacity: room,
+            clothes: u64::cast_from(price),
+            luxury: u64::cast_from(premium),
+        }
     }
 
     fn purchases(&self, row: u32) -> Purchases {
@@ -143,18 +180,19 @@ impl People {
         let clothes = good_word(Good::Clothes);
         let luxury = good_word(Good::LuxuryClothes);
         let price = max(self.tables.opening_price(clothes - 1), 1);
-        let buyers = self
+        let premium = max(self.tables.opening_price(luxury - 1), 1);
+        let prices = self.prices(&group, price, premium);
+        let heating = consumption::HeatingDemand::of(&self.config, &group).schedule(&self.config);
+        let forecast = self
             .means
-            .stocked_savers(&fortune, &plan, u64::cast_from(price));
+            .outlook(&group, &fortune, &plan, &heating, &prices);
         let replacements = positive(
             group.living_members(),
             stock_with_transit(&group, clothes).value,
         );
-        let clothing = fortune.replacement_budget(replacements.extract(LOW_WORD), &buyers, price);
-        let premium = max(self.tables.opening_price(luxury - 1), 1);
-        let savers = self
-            .means
-            .stocked_savers(&fortune, &plan, u64::cast_from(premium));
+        let clothing =
+            fortune.replacement_budget(replacements.extract(LOW_WORD), &forecast.buyers, price);
+        let savers = forecast.luxury;
         let outlay = consumption::durable_outlay(&self.config, luxury, savers.spare).value;
         let desired = maximum(divide(outlay, premium), ticks(savers.members, 0));
         let wanted = positive(desired, stock_with_transit(&group, luxury).value);
@@ -162,37 +200,20 @@ impl People {
             target: plan.target,
             cycle: divide(plan.target, 2),
         };
-        let wood = Restock {
-            target: times(
-                group.heating_need(),
-                HouseholdRation::shopping_days(&self.config),
-            )
-            .value,
-            cycle: zero(),
-        };
-        let coal = group.inventory(each_good(good_word(Good::Coal)));
-        let fuel = plus(
-            times(coal, 2).value,
-            group.inventory(each_good(good_word(Good::Wood))),
-        )
-        .value;
+        let loaf = max(group.food_price().extract(LOW_WORD), 1);
+        let budget = self
+            .means
+            .order(row, good_word(Good::Bread), &bread, plan.stock, loaf);
+        let money = minimum(group.cash(), budget.power);
         Purchases {
-            bread: self.orders(
-                &group,
-                good_word(Good::Bread),
-                &bread,
-                plan.stock,
-                group.food_price().extract(LOW_WORD),
-            ),
-            wood: self.orders(
-                &group,
-                good_word(Good::Wood),
-                &wood,
-                fuel,
-                self.tables.opening_price(good_word(Good::Wood) - 1),
-            ),
-            clothes: f32::cast_from(native(clothing.units)),
-            luxury: f32::cast_from(native(minimum(wanted, savers.units))),
+            bread: native(minimum(budget.units, divide(money, loaf))),
+            wood: forecast.wood,
+            coal: forecast.coal,
+            burned_coal: f32::cast_from(forecast.burned_coal),
+            burned_wood: f32::cast_from(forecast.burned_wood),
+            unmet: f32::cast_from(forecast.unmet),
+            clothes: native(clothing.units),
+            luxury: native(minimum(wanted, savers.units)),
         }
     }
 
@@ -420,7 +441,7 @@ impl Grouping for People {
         let moving = select(residents >= arrivals, other, row);
         loss(&own, &others)
             + jobs.loss(&own, &rivals, &others)
-            + orders.loss(&own, &other_orders, &others)
+            + orders.loss(&people.config, &own, &other_orders, &others)
             + min(own.people, others.people) * days
             + people.displaced_grain(moving, people.homes.of(home), people.homes.of(destination))
     }

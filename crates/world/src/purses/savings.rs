@@ -6,7 +6,7 @@ use super::{
 use crate::tables::{Band, PurseRow, PurseView, purse};
 use bad_econ_compute::{
     gpu::random::mix,
-    storage::words::{Ticks, narrowed, native, quotient, quotient_up},
+    storage::words::{Ticks, narrowed, native, quotient_up},
 };
 use bad_econ_core::{
     groups::{Split, Spread},
@@ -52,9 +52,7 @@ impl SavingsPlan {
         let mut meals = Adjustment::new(held, native(self.stock), people);
         let mut claims = Array::<u64>::new(comptime!(HOUSEHOLD_BANDS));
         let mut seen = 0u32;
-        let mut members = 0u32;
-        let mut spare = 0u64;
-        let mut units = 0u64;
+        let mut savers = Savers::empty();
         for rank in 0..comptime!(BANDS) {
             let money = cash.band(rank);
             let bread = meals.next(native(purse.bread(At::<Band>::new(rank))), money.members);
@@ -63,24 +61,12 @@ impl SavingsPlan {
             seen += money.members;
             let mut claim = 0u64;
             if bread >= due && money.amount >= threshold {
-                let able = money
-                    .part(threshold, mix(lot + rank), comptime!(HOUSEHOLD_CASH.shape))
-                    .richer;
-                let available = able.amount - goal * u64::cast_from(able.members);
-                members += able.members;
-                spare += available;
-                let buyers = u64::cast_from(max(able.members, 1));
-                claim = quotient(quotient(available, buyers), unit) * buyers;
-                units += claim;
+                claim = savers.include(&money, goal, unit, mix(lot + rank));
             }
             claims[rank as usize] = claim;
         }
         Orders {
-            savers: Savers {
-                members,
-                spare: narrowed(spare),
-                units: narrowed(units),
-            },
+            savers,
             claims,
             threshold,
         }

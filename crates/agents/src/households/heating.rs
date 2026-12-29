@@ -67,12 +67,8 @@ impl HeatingDemand {
         divide_up(remaining, units, control)
     }
 
-    pub fn serve(&self, config: &EconomyConfig, household: &mut ActorRow, wallets: &Wallets) {
-        let coal = good_word(Good::Coal);
-        let wood = good_word(Good::Wood);
-        let coal_stock = household.inventory(each_good(coal));
-        let wood_stock = household.inventory(each_good(wood));
-        let heating = Heating {
+    pub fn schedule(&self, config: &EconomyConfig) -> Heating {
+        Heating {
             comfort: u64::cast_from(self.comfort),
             minimum: u64::cast_from(select(
                 comptime!(config.food.income == FoodIncome::PurchasingPower),
@@ -80,7 +76,15 @@ impl HeatingDemand {
                 self.comfort,
             )),
             days: food::HouseholdRation::shopping_days(config) - 1,
-        };
+        }
+    }
+
+    pub fn serve(&self, config: &EconomyConfig, household: &mut ActorRow, wallets: &Wallets) {
+        let coal = good_word(Good::Coal);
+        let wood = good_word(Good::Wood);
+        let coal_stock = household.inventory(each_good(coal));
+        let wood_stock = household.inventory(each_good(wood));
+        let heating = self.schedule(config);
         let used = wallets.heat(household.id().row(), coal_stock, wood_stock, &heating);
         consume_final(household, coal, coal_stock, narrowed(used.coal));
         consume_final(household, wood, wood_stock, narrowed(used.wood));

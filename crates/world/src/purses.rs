@@ -1,10 +1,12 @@
 mod cohorts;
 mod family;
+mod forecast;
 mod heating;
 mod partition;
 mod savings;
 pub use cohorts::{Meals, Restock};
 pub use family::FamilyBudget;
+pub use forecast::{FuelPrices, Outlook};
 pub use heating::{Fire, Heating};
 pub use partition::Departure;
 pub use savings::SavingsPlan;
@@ -536,6 +538,24 @@ impl Means {
         }
     }
 
+    pub fn outlook(
+        &self,
+        household: &ActorView,
+        fortune: &Fortune,
+        plan: &SavingsPlan,
+        heating: &Heating,
+        prices: &FuelPrices,
+    ) -> Outlook {
+        #[comptime]
+        match &self.purses {
+            ComptimeOption::Some(purses) => {
+                let purse = purses.at(Ref::<Purse>::new(fortune.household));
+                forecast::forecast(household, &purse, fortune, plan, heating, prices)
+            }
+            ComptimeOption::None => forecast::single(household, fortune, plan, heating, prices),
+        }
+    }
+
     pub fn stocked_savers(&self, fortune: &Fortune, plan: &SavingsPlan, price: u64) -> Savers {
         #[comptime]
         match &self.purses {
@@ -679,11 +699,35 @@ impl Means {
     }
 }
 
-#[derive(CubeType)]
+#[derive(CubeType, CubeTypeMut)]
 pub struct Savers {
     pub members: u32,
     pub spare: Ticks,
     pub units: Ticks,
+}
+
+#[cube]
+impl Savers {
+    fn empty() -> Savers {
+        Savers {
+            members: 0u32,
+            spare: zero(),
+            units: zero(),
+        }
+    }
+
+    fn include(&mut self, money: &Layer, goal: u64, unit: u64, lot: u32) -> u64 {
+        let able = money
+            .part(goal + unit, lot, comptime!(HOUSEHOLD_CASH.shape))
+            .richer;
+        let available = able.amount - goal * u64::cast_from(able.members);
+        let buyers = u64::cast_from(max(able.members, 1));
+        let claim = quotient(quotient(available, buyers), unit) * buyers;
+        self.members += able.members;
+        self.spare = narrowed(native(self.spare) + available);
+        self.units = narrowed(native(self.units) + claim);
+        claim
+    }
 }
 
 #[derive(CubeType)]

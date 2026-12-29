@@ -1,20 +1,222 @@
 use super::{Actor, ActorRow, Code, LOW_WORD, Living, People, Work, loss, move_people, ticks};
+use crate::habits::order_loss;
 use anyhow::Result;
 use bad_econ_compute::testing::device;
 use bad_econ_core::system;
 use bad_econ_core::world::Version;
 use bad_econ_domain::{
     ActorKind, BAND_WORDS, CASH_WORDS, CREW_WORDS, Detail, Economy, Experiment, Field, Good,
-    GroupTarget, HOUSEHOLD_BANDS, PURSE_WORDS, Parting, Position, Scenario, State,
+    GroupTarget, HOUSEHOLD_BANDS, LayoutColumn, PURSE_WORDS, Parting, Position, RetailAccount,
+    Scenario, State,
     enterprise::{EnterpriseModel, EnterpriseState},
 };
+use bad_econ_world::purses::{Heating, SavingsPlan};
 use bad_econ_world::{
     Location,
     configuration::Configured,
-    crews, purses,
+    crews,
+    kinds::good_word,
+    purses,
+    stock::each_good,
     world::{Opening, World},
 };
 use cubecl::prelude::*;
+
+#[system(over = Actor)]
+fn forecast_shortages(mut row: ActorRow, people: People) {
+    let id = row.id().row();
+    if id < 16 {
+        let group = row.view();
+        let fortune = people.means.look(&group);
+        let plan = SavingsPlan {
+            stock: group.inventory(each_good(good_word(Good::Bread))),
+            target: ticks(2, 0),
+            goal: ticks(20, 0),
+        };
+        let prices = people.prices(&group, 5, 5);
+        let heating = Heating {
+            comfort: 4u64,
+            minimum: 4u64,
+            days: 0u32,
+        };
+        let orders = people
+            .means
+            .outlook(&group, &fortune, &plan, &heating, &prices);
+        let living = Living::of(&group, 0, 0, 0);
+        let batch = u64::cast_from(people.config.batch_output(good_word(Good::Wood)));
+        let units = select(id == 0, 0u64, select(id == 1, 1u64, batch));
+        let score = order_loss(
+            &people.config,
+            Good::Wood,
+            units,
+            &living,
+            units + 1,
+            &living,
+            1.0f32,
+        );
+        row.set_demand(ticks(orders.buyers.members, 0));
+        row.set_sales(ticks(orders.luxury.members, 0));
+        row.set_due(ticks(u32::cast_from(orders.coal), 0));
+        row.set_purchased(ticks(u32::cast_from(orders.wood), 0));
+        row.set_shortage(ticks(u32::cast_from(orders.unmet), 0));
+        row.set_plan(ticks(u32::cast_from(orders.burned_coal), 0));
+        row.set_slots(ticks(u32::cast_from(orders.burned_wood), 0));
+        row.set_parting_workers(ticks(u32::cast_from(score * 100.0f32), 0));
+    }
+}
+
+#[test]
+fn shortages_preserve_fuel_choices_joint_savings_and_batch_boundaries_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let scenario = Scenario::for_people(
+        2000,
+        Detail::from(GroupTarget::at_least_one(50)),
+        Economy::Industrial,
+        42,
+        Experiment::Shortage,
+    )?;
+    let mut state = scenario.initial()?;
+    enum Shop {
+        Both,
+        WoodOnly,
+        CoalOnly,
+        DearCoal,
+        Busy,
+        Unknown,
+        Far,
+        LastLog,
+        LastSale,
+        FourPerBuyer,
+    }
+    let cases = [
+        (1, 2, 15, 1, Shop::Both),
+        (2, 1, 15, 1, Shop::Both),
+        (2, 0, 2, 1, Shop::Both),
+        (2, 0, 1, 1, Shop::Both),
+        (2, 0, 3, 1, Shop::Both),
+        (1, 2, 15, 0, Shop::Both),
+        (2, 0, 15, 1, Shop::WoodOnly),
+        (2, 0, 15, 1, Shop::CoalOnly),
+        (2, 0, 15, 1, Shop::DearCoal),
+        (2, 0, 15, 1, Shop::Busy),
+        (2, 0, 1, 1, Shop::Unknown),
+        (2, 0, 15, 1, Shop::Far),
+        (2, 0, 17, 1, Shop::LastLog),
+        (2, 0, 17, 1, Shop::LastSale),
+        (0, 0, 8, 2, Shop::FourPerBuyer),
+        (2, 0, 10_000, 1, Shop::Unknown),
+    ];
+    let quote = |good| {
+        scenario.layout().column(LayoutColumn::Retail {
+            account: RetailAccount::Quote,
+            good,
+        })
+    };
+    for (row, (poor, rich, cash, food, shop)) in cases.into_iter().enumerate() {
+        let seller = state.actors.first_firm() + row;
+        let mut actor = state.actors.at(seller);
+        actor.kind = ActorKind::Firm(Good::Bread);
+        actor.position = state.actors.at(row).position;
+        if matches!(shop, Shop::Far) {
+            actor.position.x += 11;
+        }
+        state.actors.set(seller, actor);
+        state.set_code(seller, EnterpriseModel::Store);
+        state.set_code(seller, EnterpriseState::Operating);
+        state.set(Field::RetailOpen, seller, 100);
+        state.set(Field::Sales, seller, 0);
+        state.set(Field::Coal, seller, 20);
+        state.set(Field::Wood, seller, 20);
+        state.set(quote(Good::Coal), seller, 3);
+        state.set(quote(Good::Wood), seller, 2);
+        state.set(Field::BreadShop, row, seller as u64 + 1);
+        match shop {
+            Shop::WoodOnly => state.set(Field::Coal, seller, 0),
+            Shop::CoalOnly => state.set(Field::Wood, seller, 0),
+            Shop::DearCoal => state.set(quote(Good::Coal), seller, 5),
+            Shop::Busy => state.set(Field::RetailOpen, seller, 0),
+            Shop::Unknown => state.set(Field::BreadShop, row, 0),
+            Shop::LastLog | Shop::LastSale => {
+                state.set(Field::Coal, seller, 0);
+                let limit = match shop {
+                    Shop::LastLog => Field::Wood,
+                    _ => Field::RetailOpen,
+                };
+                state.set(limit, seller, 1);
+            }
+            Shop::FourPerBuyer => {
+                state.set(quote(Good::Coal), seller, 6);
+                state.set(quote(Good::Wood), seller, 4);
+            }
+            Shop::Both | Shop::Far => (),
+        }
+        for (field, value) in [
+            (Field::LivingMembers, 2),
+            (Field::Cash, cash),
+            (Field::Bread, 2),
+            (Field::FoodPrice, 1),
+            (Field::Wood, poor + rich),
+            (Field::Coal, 0),
+        ] {
+            state.set(field, row, value);
+        }
+        let wallet = &mut state.purses[row * PURSE_WORDS..][..PURSE_WORDS];
+        wallet.fill(0);
+        let broke = u32::from(!matches!(shop, Shop::FourPerBuyer));
+        wallet[..5].copy_from_slice(&[broke, 2 - broke, cash as u32, 0, (2 - broke) << 16]);
+        for (rank, logs, bread) in [(0, poor, 2 - food), (1, rich, food)] {
+            let at = CASH_WORDS + rank * BAND_WORDS;
+            wallet[at] = [broke, 2 - broke][rank];
+            wallet[at + 2] = bread;
+            wallet[at + BAND_WORDS - 4] = logs as u32;
+        }
+    }
+    let mut config = Configured::new(&device, &scenario, &state);
+    config.config.search_radius = 10;
+    let world = World::new(
+        &device,
+        Opening {
+            config,
+            capacity: state.actors.len(),
+            balances: Vec::new(),
+            scenario,
+            state: state.clone(),
+        },
+    )?;
+    world.play().run(forecast_shortages);
+    world.check()?;
+    state.values = world.ledger(Version::Live)?;
+    let values = |field| [0, 1, 2, 3, 4, 5].map(|row| state.get(field, row));
+    let local = |field| [6, 7, 8, 9, 10, 11].map(|row| state.get(field, row));
+    assert_eq!(local(Field::Due), [0, 1, 0, 0, 0, 0]);
+    assert_eq!(local(Field::Purchased), [2, 0, 2, 0, 0, 0]);
+    assert_eq!(local(Field::Shortage), [0, 0, 0, 2, 2, 2]);
+    assert_eq!(local(Field::Demand), [0, 0, 0, 1, 0, 1]);
+    assert_eq!(values(Field::Demand), [1, 0, 0, 0, 0, 0]);
+    assert_eq!(values(Field::Sales), [1, 0, 0, 0, 0, 0]);
+    assert_eq!(values(Field::Due), [0, 1, 0, 0, 1, 0]);
+    assert_eq!(values(Field::Purchased), [0, 0, 1, 0, 0, 0]);
+    assert_eq!(values(Field::Shortage), [1, 0, 1, 2, 0, 1]);
+    assert_eq!(values(Field::Plan), [0, 1, 0, 0, 1, 0]);
+    assert_eq!(values(Field::Slots), [3, 2, 3, 2, 2, 3]);
+    for row in [12, 13] {
+        assert_eq!(state.get(Field::Purchased, row), 1);
+        assert_eq!(state.get(Field::Shortage, row), 1);
+        assert_eq!(state.get(Field::Demand, row), 1);
+    }
+    assert_eq!(state.get(Field::Due, 14), 0);
+    assert_eq!(state.get(Field::Purchased, 14), 2);
+    assert_eq!(state.get(Field::Shortage, 14), 2);
+    assert_eq!(state.get(Field::Shortage, 15), 0);
+    assert_eq!(
+        state.get(Field::Due, 15) * 2 + state.get(Field::Purchased, 15),
+        2
+    );
+    let scores = values(Field::PartingWorkers);
+    assert!(scores[0] > scores[1]);
+    assert!(scores[2] > scores[1]);
+    Ok(())
+}
 
 #[system(over = Actor)]
 fn compare_identical_groups(mut row: ActorRow) {
@@ -99,7 +301,7 @@ fn compare_production(mut row: ActorRow, people: People) {
         let jobs = own.loss(&living, &other, &living);
         let orders = people.purchases(id);
         let same = people.purchases(0);
-        let demand = orders.loss(&living, &same, &living);
+        let demand = orders.loss(&people.config, &living, &same, &living);
         row.set_parting_workers(ticks(u32::cast_from(jobs * 100.0f32), 0));
         row.set_shortage(ticks(u32::cast_from(demand * 100.0f32), 0));
         row.set_demand(ticks(u32::cast_from(orders.clothes), 0));
