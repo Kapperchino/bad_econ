@@ -1,0 +1,183 @@
+use super::{Opening, Priming, Series, Session, Window};
+use crate::DEFAULT_WORKGROUP;
+use anyhow::{Context, Result};
+use clap::Args;
+use serde::Serialize;
+use std::{
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+#[derive(Args)]
+pub(crate) struct ComparisonArgs {
+    #[command(flatten)]
+    opening: Opening,
+    #[arg(long, default_value = "3")]
+    days: NonZeroU32,
+    #[arg(long, default_value = "2")]
+    repeat: NonZeroU32,
+    #[arg(long, default_value_t = DEFAULT_WORKGROUP)]
+    baseline_workgroup: u32,
+    #[arg(
+        long,
+        help = "Candidate width (default 128, or the baseline width for separate builds)"
+    )]
+    candidate_workgroup: Option<u32>,
+    #[arg(long, requires = "restore", conflicts_with_all = ["warmup", "save_start"])]
+    baseline_bin: Option<PathBuf>,
+    #[arg(long, requires = "restore", conflicts_with_all = ["warmup", "save_start"])]
+    candidate_bin: Option<PathBuf>,
+    #[arg(long)]
+    output: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
+struct Comparison {
+    median_speedup: f64,
+    mean_speedup: f64,
+    reserved_bytes_delta: i128,
+    in_use_bytes_delta: i128,
+    baseline_bin: PathBuf,
+    candidate_bin: PathBuf,
+    baseline: Series,
+    candidate: Series,
+}
+
+impl ComparisonArgs {
+    fn external(&self, executable: &Path, window: Window) -> Result<Series> {
+        let checkpoint = self
+            .opening
+            .restore
+            .as_ref()
+            .context("separate builds require --restore")?;
+        let output = Command::new(executable)
+            .arg("replay")
+            .arg("--restore")
+            .arg(checkpoint)
+            .arg("--prime")
+            .arg("--days")
+            .arg(window.days.to_string())
+            .arg("--workgroup")
+            .arg(window.workgroup.to_string())
+            .arg("--repeat")
+            .arg(window.repeat.to_string())
+            .stderr(Stdio::inherit())
+            .output()
+            .with_context(|| format!("starting {}", executable.display()))?;
+        output
+            .status
+            .success()
+            .then_some(())
+            .with_context(|| format!("{} failed with {}", executable.display(), output.status))?;
+        let series: Series = serde_json::from_slice(&output.stdout)
+            .with_context(|| format!("reading replay output from {}", executable.display()))?;
+        (series.workgroup == window.workgroup
+            && series.primed == Priming::Primed
+            && series.trials.len() == window.repeat.get() as usize
+            && series
+                .trials
+                .iter()
+                .all(|trial| trial.daily.len() == window.days.get() as usize))
+        .then_some(())
+        .context("executable returned a different benchmark window")?;
+        Ok(Series::new(
+            series.start,
+            series.workgroup,
+            series.primed,
+            series.trials,
+        ))
+    }
+
+    fn local(&self, baseline: Window, candidate: Window) -> Result<Comparison> {
+        let session = Session::open(&self.opening, baseline.workgroup)?;
+        let before = session.trial(baseline)?;
+        let after = session.trial(candidate)?;
+        before.matches(&after)?;
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        for round in 0..self.repeat.get() {
+            match round % 2 {
+                0 => {
+                    a.push(session.trial(baseline)?);
+                    b.push(session.trial(candidate)?);
+                }
+                _ => {
+                    b.push(session.trial(candidate)?);
+                    a.push(session.trial(baseline)?);
+                }
+            }
+        }
+        before.matches(a.first().context("no baseline measurements")?)?;
+        self.compare(
+            Series::new(
+                session.start.clone(),
+                baseline.workgroup,
+                Priming::Primed,
+                a,
+            ),
+            Series::new(session.start, candidate.workgroup, Priming::Primed, b),
+        )
+    }
+
+    fn compare(&self, baseline: Series, candidate: Series) -> Result<Comparison> {
+        (baseline.start == candidate.start)
+            .then_some(())
+            .context("device, scenario, arithmetic or starting state differs")?;
+        let first = baseline
+            .trials
+            .first()
+            .context("no baseline measurements")?;
+        baseline
+            .trials
+            .iter()
+            .chain(&candidate.trials)
+            .try_for_each(|trial| trial.matches(first))?;
+        let current = std::env::current_exe()?;
+        Ok(Comparison {
+            median_speedup: baseline.median_day_ms / candidate.median_day_ms,
+            mean_speedup: baseline.mean_day_ms / candidate.mean_day_ms,
+            reserved_bytes_delta: i128::from(candidate.peak_reserved_bytes)
+                - i128::from(baseline.peak_reserved_bytes),
+            in_use_bytes_delta: i128::from(candidate.peak_in_use_bytes)
+                - i128::from(baseline.peak_in_use_bytes),
+            baseline_bin: self.baseline_bin.as_ref().unwrap_or(&current).clone(),
+            candidate_bin: self.candidate_bin.as_ref().unwrap_or(&current).clone(),
+            baseline,
+            candidate,
+        })
+    }
+
+    pub(crate) fn run(self) -> Result<()> {
+        let baseline = Window {
+            days: self.days,
+            repeat: self.repeat,
+            workgroup: self.baseline_workgroup,
+        };
+        let report = match (&self.baseline_bin, &self.candidate_bin) {
+            (None, None) => self.local(
+                baseline,
+                Window {
+                    workgroup: self.candidate_workgroup.unwrap_or(128),
+                    ..baseline
+                },
+            )?,
+            (a, b) => {
+                let current = std::env::current_exe()?;
+                let candidate = Window {
+                    workgroup: self.candidate_workgroup.unwrap_or(baseline.workgroup),
+                    ..baseline
+                };
+                self.compare(
+                    self.external(a.as_ref().unwrap_or(&current), baseline)?,
+                    self.external(b.as_ref().unwrap_or(&current), candidate)?,
+                )?
+            }
+        };
+        eprintln!(
+            "Matching states and phase counts. Median {:.2} ms to {:.2} ms ({:.3}x).",
+            report.baseline.median_day_ms, report.candidate.median_day_ms, report.median_speedup
+        );
+        self.opening.report(self.output.as_deref(), &report)
+    }
+}

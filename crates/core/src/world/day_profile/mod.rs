@@ -4,6 +4,7 @@ mod figures;
 mod gaps;
 mod launched;
 mod location;
+mod submissions;
 #[cfg(test)]
 mod tests;
 mod tracks;
@@ -13,6 +14,7 @@ pub use costs::{LocationCost, SystemLoad};
 pub use gaps::{Blame, Cause, Gap};
 pub use launched::{Launched, Spread};
 pub use location::{Label, Location};
+pub use submissions::SubmissionReport;
 
 use super::Timeline;
 use crate::schedule::Driver;
@@ -103,6 +105,10 @@ impl DayProfile {
 
     pub fn timeline(&self) -> Timeline {
         tracks::timeline(self)
+    }
+
+    pub fn submissions(&self, device: &bad_econ_compute::Device) -> SubmissionReport {
+        SubmissionReport::of(self, device)
     }
 
     pub fn idle(&self) -> i64 {

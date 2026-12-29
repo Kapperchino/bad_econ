@@ -43,12 +43,13 @@ enum Track {
     Rounds,
     Passes,
     Idle,
+    Queue,
 }
 
 impl Track {
     fn process(self) -> Process {
         match self {
-            Self::Places | Self::Calls | Self::Compiling => Process::Cpu,
+            Self::Places | Self::Calls | Self::Compiling | Self::Queue => Process::Cpu,
             Self::Phases | Self::Markets | Self::Rounds | Self::Passes | Self::Idle => Process::Gpu,
         }
     }
@@ -63,6 +64,7 @@ impl Track {
             Self::Rounds => "round",
             Self::Passes => "running",
             Self::Idle => "idle",
+            Self::Queue => "queue submissions and barriers",
         }
     }
 
@@ -252,7 +254,14 @@ pub(super) fn timeline(profile: &DayProfile) -> Timeline {
         .trace
         .passes()
         .map(|pass| Slice::running(&profile.trace, pass, &launched));
+    let queue = profile.trace.traced.queue.iter().map(|call| Slice {
+        track: Track::Queue,
+        name: call.operation.name().to_string(),
+        span: call.span,
+        details: details(&Location::of(&profile.trace, call.tag)),
+    });
     let slices = calls
+        .chain(queue)
         .chain(profile.compiled.iter().map(Slice::compiling))
         .chain(covered(profile))
         .chain(running)

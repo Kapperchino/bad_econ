@@ -4,7 +4,7 @@ use crate::compute::pipelines::MetalCompiledKernel;
 use crate::compute::trace::{Sheets, Trace};
 use crate::memory::{MetalResource, MetalStorage};
 use bad_econ_schedule::{Level, Levels, Touch};
-use bad_econ_timing::{Moment, Tag};
+use bad_econ_timing::{Log, Moment, QueueOperation, Tag};
 use cubecl_common::sync::Mutex;
 use cubecl_core::{
     MemoryConfiguration,
@@ -257,7 +257,9 @@ impl Batch {
         }
         match &self.pass {
             Some(Pass::Compute(encoder)) => {
-                encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers);
+                Log::queue(QueueOperation::Barrier, || {
+                    encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers);
+                });
                 encoder
             }
             _ => unreachable!("the compute pass was opened above"),
@@ -322,7 +324,7 @@ impl Batch {
             fault,
             self.trace,
         );
-        self.command_buffer.commit();
+        Log::queue(QueueOperation::Submit, || self.command_buffer.commit());
         (self.command_buffer, readback_gate)
     }
 }

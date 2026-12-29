@@ -6,6 +6,7 @@ use super::{
 use crate::reporting::observation::observe_with_control;
 use crate::{Simulation, runtime::day::admit_memory};
 use anyhow::{Context, Result};
+use bad_econ_compute::gpu::ledger::Scope;
 use bad_econ_core::{stream::StreamStore, world::TableStore};
 use bad_econ_demography::Populace;
 use bad_econ_domain::{
@@ -232,8 +233,14 @@ pub(crate) fn review_firms(simulation: &mut Simulation) -> Result<()> {
         && actors.len() == actors.first_firm() + actors.firms();
     match Review::on(&world.scenario, actors.len(), world.clock.day) {
         Review::Resting => Ok(()),
-        Review::Due if grouped => registry::review::apply(simulation),
-        Review::Due => regroup_firms(simulation),
+        Review::Due => world.device.meter.clone().within(
+            Scope::Stage,
+            || "firm_review".into(),
+            || match grouped {
+                true => registry::review::apply(simulation),
+                false => regroup_firms(simulation),
+            },
+        ),
     }
 }
 

@@ -2,6 +2,7 @@ use super::graph::{ReplayDispatch, ReplayTask};
 use super::trace::Trace;
 use crate::WgpuResource;
 use bad_econ_schedule::{Level, Levels, Touch};
+use bad_econ_timing::{Log, QueueOperation};
 use core::iter;
 use std::collections::HashSet;
 use wgpu::{BufferTransition, BufferUses, CommandEncoder, ComputePass, ComputePassDescriptor};
@@ -93,6 +94,8 @@ fn await_writes<'a>(pass: &mut ComputePass<'_>, resources: impl Iterator<Item = 
         })
         .peekable();
     if transitions.peek().is_some() {
-        pass.transition_resources(transitions, iter::empty());
+        Log::queue(QueueOperation::Barrier, || {
+            pass.transition_resources(transitions, iter::empty());
+        });
     }
 }

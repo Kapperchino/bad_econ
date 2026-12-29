@@ -85,10 +85,13 @@ Run them with `cargo run --release -- COMMAND`, and add `--help` for every optio
 | `scenario` | Print the full configuration of a scenario as JSON. |
 | `debug` | Record chosen days closely: faults, changes to a cell, timings. |
 | `profile` | Show where a day goes on the GPU and the CPU, and what the GPU waits for. |
+| `capture` | Collect portable GPU timings, optionally inside a native profiler. |
 | `compare` | Find the first stage where two recordings differ. |
 | `tables` | List the tables and columns that `debug --watch` can name. |
 | `explain-schedule` | Print the order of a day's steps and the reason for it. |
 | `benchmark` | Measure startup and the time a day takes. |
+| `replay` | Keep one GPU device open and replay the same measured window from memory. |
+| `bench-ab` | Compare two GPU workgroup sizes or builds from the same start. |
 | `parity` | Compare grouped worlds with ungrouped ones and name the systems behind the gaps. |
 | `compress` | Put the people of a saved ungrouped world into groups. |
 | `query` | Break down fields of saved worlds by wealth, job, housing, union or region. |
@@ -113,6 +116,8 @@ cargo run --release --locked -- benchmark --sizes 1000000000 --groups 1000000 --
 ```
 
 Save the second report under a different name. Compare the daily times for days 5 through 24, including the firm reviews on days 10 and 20. On Vulkan, CubeCL saves compiled shaders on disk according to [cubecl.toml](cubecl.toml). A day that uses a shader for the first time after a rebuild can include compilation time even after warmup.
+
+For repeated experiments, see [GPU performance experiments](examples/performance.md). The guide covers in-memory replay, A/B comparisons, submission reports and capture with external profilers.
 
 To inspect a single day, run the profiler.
 

@@ -212,6 +212,14 @@ impl Device {
         self.workgroup.0
     }
 
+    pub fn for_replay(&self, width: u32) -> Result<Self> {
+        Ok(Self {
+            workgroup: WorkgroupSize::new(width)?,
+            sightings: Sightings::default(),
+            ..self.clone()
+        })
+    }
+
     #[cfg(any(test, feature = "testing"))]
     pub fn set_workgroup(&mut self, size: u32) -> Result<()> {
         self.workgroup = WorkgroupSize::new(size)?;
@@ -377,12 +385,19 @@ impl Device {
     }
     fn upload(&self, words: &[u32], allocation: TensorAllocation) -> CubeTensor {
         let bytes: &[u8] = bytemuck::cast_slice(words);
-        let handle = match allocation {
-            TensorAllocation::Dedicated => self
-                .client
-                .memory_dedicated_allocation(bytes, |bytes| self.client.create_from_slice(bytes)),
-            TensorAllocation::Pooled => self.client.create_from_slice(bytes),
-        };
+        let handle = self.meter.transfer(
+            |_| Transfer::Write {
+                bytes: bytes.len() as u64,
+            },
+            || match allocation {
+                TensorAllocation::Dedicated => {
+                    self.client.memory_dedicated_allocation(bytes, |bytes| {
+                        self.client.create_from_slice(bytes)
+                    })
+                }
+                TensorAllocation::Pooled => self.client.create_from_slice(bytes),
+            },
+        );
         self.contiguous([words.len()], handle, DType::U32)
     }
 
@@ -579,7 +594,9 @@ impl Device {
     }
 
     pub fn flush(&self) -> Result<()> {
-        self.client.flush().map_err(Into::into)
+        bad_econ_timing::Log::queue(bad_econ_timing::QueueOperation::Flush, || {
+            self.client.flush().map_err(Into::into)
+        })
     }
     pub fn sync(&self) -> Result<()> {
         self.meter

@@ -29,7 +29,7 @@ pub use checkpoint::{Checkpoint, TableRecord};
 pub use day::{DayReport, QuantityTotal};
 pub use day_profile::{
     Blame, Cause, Compiled, DayProfile, Gap, Label, Launched, Location, LocationCost, Spread,
-    SystemLoad,
+    SubmissionReport, SystemLoad,
 };
 pub use growth::Growth;
 pub use inventory::{ColumnInventory, Inventory, TableInventory};

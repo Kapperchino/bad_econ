@@ -116,7 +116,7 @@ mod tests {
         system::{AsBufferArg, Config, Members, Tiling, dispatch},
         testing,
     };
-    use bad_econ_timing::{Effort, Work};
+    use bad_econ_timing::{Effort, QueueOperation, Work};
     use burn_wgpu::CubeTensor;
     use cubecl::prelude::*;
 
@@ -194,6 +194,13 @@ mod tests {
         let launches = launches(&trace);
         println!("{}: {:#?}", device.name, trace);
         assert_eq!(trace.traced.lost, 0);
+        assert!(
+            trace
+                .traced
+                .queue
+                .iter()
+                .any(|call| call.operation == QueueOperation::Submit)
+        );
         assert_eq!(
             launches
                 .iter()

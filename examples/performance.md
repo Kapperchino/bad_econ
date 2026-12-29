@@ -1,0 +1,82 @@
+# GPU performance experiments
+
+Build once with `cargo build --release --locked`. Run the examples from the repository root. On Windows the executable is `target/release/bad_econ.exe`.
+
+## Replay days 5 through 24
+
+```sh
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --prime --repeat 2 --save-start target/day4.json --output target/replay.json
+```
+
+This generates one billion people in one million population groups and saves the end of day 4. Choose a new filename for the checkpoint. Large JSON checkpoints can take several gigabytes. Omit `--save-start` to keep the start in memory only.
+
+The runner keeps the GPU device, shader cache and starting state alive. Every trial rebuilds mutable simulation tables from that state. `reset_seconds` includes the copy, audit, upload and synchronization. Each daily time covers the benchmark step through GPU synchronization. Reset, warmup, final download and hashing are outside those times. The memory peaks are the largest end-of-day samples of the GPU allocator. Reserved memory can include cached allocations from earlier trials.
+
+Generated scenarios default to two warmup days. With `--restore`, warmup defaults to zero. `--prime` runs the entire requested window once before measuring so a periodic event like a firm review also has a chance to compile its shaders. The runner checks the final state hash, day numbers, phase order, event counts and frontier depths across trials including the prime.
+
+### Keep the process open
+
+```sh
+target/release/bad_econ replay --restore target/day4.json --interactive
+```
+
+Wait for the JSON line containing `ready`. Send a JSON object per line on standard input. For example, these requests measure day 5 and then repeat days 5 through 24 twice from the same start.
+
+```jsonl
+{"days":1}
+{"days":20,"workgroup":128,"repeat":2}
+```
+
+Each response is one JSON line. An empty object uses the command defaults. A malformed request produces an `error` response and the next request can still run. With `--prime` each request gets its own priming run. Close standard input to finish.
+
+## Compare two configurations or builds
+
+```sh
+target/release/bad_econ bench-ab --restore target/day4.json --days 20 --repeat 2 --baseline-workgroup 64 --candidate-workgroup 128 --output target/widths.json
+```
+
+Both sides get an untimed full window. Measured rounds alternate A then B and B then A on the same device. For separate builds, save the baseline executable before rebuilding and pass its path.
+
+```sh
+target/release/bad_econ bench-ab --restore target/day4.json --days 20 --repeat 2 --baseline-bin target/baseline --candidate-bin target/release/bad_econ --output target/builds.json
+```
+
+Both builds must support `replay` and the saved checkpoint format. The two processes run sequentially with the same workgroup size by default. Omit either binary to use the running executable for that side. Comparisons fail if the device, scenario, arithmetic, starting state or replay checks differ.
+
+The report includes both sets of samples. Speedups divide baseline time by candidate time, so 1.2 means the candidate runs 1.2 times as fast. Positive byte deltas mean the candidate used more memory. Keep other GPU workloads and builds idle for timing decisions.
+
+## Inspect submissions and kernel execution
+
+```sh
+target/release/bad_econ capture --directory target/day5 -- --restore target/day4.json --skip 0 --days 1
+```
+
+Use a new directory. Arguments after `--` go to `profile`. It normally skips two days before recording. The example records the first day after the checkpoint. Every successful capture includes three files.
+
+| File | Contents |
+| --- | --- |
+| `launch.json` | Executable and exact argument list |
+| `submissions.json` | Device, clock quality, CPU calls, transfers, GPU batches, passes and per-system costs |
+| `timeline.json` | [Perfetto](https://ui.perfetto.dev/) timeline with CPU, queue and GPU tracks |
+
+For a direct run, use `profile --restore target/day4.json --skip 0 --submissions target/queue.json --timeline target/trace.json`.
+
+- `calls` measures host intervals for submit, barrier encoding, flush, read, write and sync. These can overlap. Barrier counts cover explicit buffer transitions or memory barriers issued by the backend. Their host times measure encoding. GPU stalls require a native trace.
+- Transfer bytes count logical operations through the simulation device. Hardware memory traffic can differ, especially on unified memory.
+- `places` groups host time, GPU time and idle time by simulation scope. For the periodic firm review, look under `firm_review` to separate reading firms, finding mergers, collecting connections, settlement, patch preparation and commit. Parent scopes include their children.
+- `batches` covers timed work with at least one tagged operation. A stream submission can contain only writes. The profiler's own timestamp collection is excluded from the stream submission count. Completion observation can lag GPU completion.
+- Check `lost_batches`, `host_timed_batches` and `clock_uncertainty_ns` first. A batch clock of `host_estimate` means device timestamps were unavailable. The overall busy time joins gaps up to 5 microseconds. Multiple kernels can share a pass, so adding per-system busy times can double count it. `exclusive_ns` isolates time spent running alone.
+- Profiling changes command encoding and adds measurement overhead. Use replay or A/B results to judge throughput.
+
+## Add a native profiler
+
+Portable capture works without external software. The optional adapters wrap the same child process, including setup and skipped days. Use `--dry-run` before the separator to print the invocation without creating files.
+
+```sh
+target/release/bad_econ capture --tool nsight --directory target/vulkan -- --restore target/day4.json --skip 0
+target/release/bad_econ capture --tool instruments --directory target/metal -- --restore target/day4.json --skip 0
+```
+
+The Vulkan adapter uses [Nsight Systems](https://docs.nvidia.com/nsight-systems/UserGuide/index.html) with `nsys profile --trace=vulkan`. On supported systems, add `--tool-arg=--gpu-metrics-devices=0` to sample GPU 0. The Metal adapter uses [xcrun xctrace](https://keith.github.io/xcode-man-pages/xctrace.1.html) with Metal System Trace. Use `--template` to supply a different Instruments template name or file. Hardware metrics such as occupancy, register usage and bandwidth depend on the device and profiler. The portable report leaves those to native tools.
+
+For another profiler, use `--tool custom --program PATH` and repeat `--tool-arg` for each argument. For example, `'--tool-arg=--output={dir}/native'` expands the capture directory. The runner appends the simulation executable and its arguments directly without invoking a shell. The profiler must wait for the simulation to finish and propagate failures.

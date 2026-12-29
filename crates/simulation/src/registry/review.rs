@@ -1,6 +1,7 @@
 use super::{ProfileChanges, RegistrySource, holdings};
 use crate::{Simulation, World};
 use anyhow::Result;
+use bad_econ_compute::gpu::ledger::Scope;
 use bad_econ_compute::storage::{layout::LOW_WORD, words::ticks};
 use bad_econ_core::{
     list::{List, ListMany},
@@ -210,32 +211,66 @@ fn amendment(link: FirmLink) -> TickPatch {
     }
 }
 
-pub(super) fn apply(simulation: &mut Simulation) -> Result<()> {
-    let world = &simulation.world;
-    let ledger = LedgerMap::of(world, Version::Live)?;
-    let state = State {
+fn read_firms(world: &World, ledger: &LedgerMap<'_>) -> Result<State> {
+    Ok(State {
         day: world.clock.day,
         legislation: world.config().legislation,
         values: ledger.firm_values(world, world.scenario.population_rows())?,
         chapters: chapters::history(world, &world.scenario, Version::Live)?,
         commercial_history: portfolios::history(world, Version::Live)?,
         ..State::clone(&world.metadata)
-    };
-    let mergers = Mergers::of(&world.scenario, &state);
+    })
+}
+
+pub(super) fn apply(simulation: &mut Simulation) -> Result<()> {
+    let world = &simulation.world;
+    let meter = world.device.meter.clone();
+    let ledger = LedgerMap::of(world, Version::Live)?;
+    let state = meter.within(
+        Scope::Step,
+        || "read_firms".into(),
+        || read_firms(world, &ledger),
+    )?;
+    let mergers = meter.within(
+        Scope::Step,
+        || "find_mergers".into(),
+        || Mergers::of(&world.scenario, &state),
+    );
     match mergers.is_empty() {
         true => Ok(()),
         false => {
             let sites = mergers.sites();
-            let links = connections(world, &mergers)?;
-            let next = mergers.settled_firms();
-            let mut patches = ledger.firm_changes(&sites, &state.values, &next.values);
-            let first_link = patches.len();
-            patches.extend(mergers.changed_links(links).map(amendment));
-            patches[first_link..].sort_unstable_by_key(|patch| patch.column);
-            commit(simulation, next, sites, &patches).or_else(|error| {
-                simulation.rewind()?;
-                Err(error)
-            })
+            let links = meter.within(
+                Scope::Step,
+                || "read_connections".into(),
+                || connections(world, &mergers),
+            )?;
+            let next = meter.within(
+                Scope::Step,
+                || "settle_firms".into(),
+                || mergers.settled_firms(),
+            );
+            let patches = meter.within(
+                Scope::Step,
+                || "prepare_firm_changes".into(),
+                || {
+                    let mut patches = ledger.firm_changes(&sites, &state.values, &next.values);
+                    let first_link = patches.len();
+                    patches.extend(mergers.changed_links(links).map(amendment));
+                    patches[first_link..].sort_unstable_by_key(|patch| patch.column);
+                    patches
+                },
+            );
+            meter
+                .within(
+                    Scope::Step,
+                    || "commit_firm_changes".into(),
+                    || commit(simulation, next, sites, &patches),
+                )
+                .or_else(|error| {
+                    simulation.rewind()?;
+                    Err(error)
+                })
         }
     }
 }

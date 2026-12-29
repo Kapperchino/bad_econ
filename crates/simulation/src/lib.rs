@@ -120,6 +120,10 @@ impl Simulation {
         Self::from_state(restored.scenario, restored.state, device)
     }
 
+    pub fn replay(start: &bad_econ_domain::Restored, device: Device) -> Result<Self> {
+        Self::from_state(start.scenario.clone(), start.state.clone(), device)
+    }
+
     pub fn compressed(&self, people: GroupTarget) -> Result<Self> {
         self.compressed_with_orders(people, GroupTarget::USUAL_ORDERS)
     }

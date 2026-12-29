@@ -73,8 +73,33 @@ pub struct Compilation {
     pub span: Span,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueOperation {
+    Submit,
+    Barrier,
+    Flush,
+}
+
+impl QueueOperation {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Submit => "submit",
+            Self::Barrier => "barrier",
+            Self::Flush => "flush",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueCall {
+    pub operation: QueueOperation,
+    pub tag: Tag,
+    pub span: Span,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Traced {
+    pub queue: Vec<QueueCall>,
     pub batches: Vec<Batch>,
     pub compilations: Vec<Compilation>,
     pub lost: usize,
@@ -100,6 +125,24 @@ fn current() -> MutexGuard<'static, Option<Arc<Log>>> {
 }
 
 impl Log {
+    pub fn queue<T>(operation: QueueOperation, work: impl FnOnce() -> T) -> T {
+        match Self::current() {
+            None => work(),
+            Some(log) => {
+                let tag = Tag::current();
+                let began = Moment::now();
+                let result = work();
+                let ended = Moment::now();
+                log.state().traced.queue.push(QueueCall {
+                    operation,
+                    tag,
+                    span: Span { began, ended },
+                });
+                result
+            }
+        }
+    }
+
     pub fn current() -> Option<Arc<Self>> {
         match LISTENING.load(Ordering::Relaxed) {
             true => current().clone(),
@@ -160,6 +203,7 @@ impl Log {
         let mut traced = std::mem::take(&mut state.traced);
         traced.lost += state.awaited;
         traced.batches.sort_by_key(|batch| batch.committed);
+        traced.queue.sort_by_key(|call| call.span);
         traced.compilations.sort_by_key(|made| made.span);
         traced
     }

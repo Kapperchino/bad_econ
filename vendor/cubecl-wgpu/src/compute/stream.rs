@@ -14,7 +14,7 @@ use crate::{
     staging::MappingStaging,
 };
 use bad_econ_schedule::Touch;
-use bad_econ_timing::{Moment, Tag};
+use bad_econ_timing::{Log, Moment, QueueOperation, Tag};
 use core::iter;
 use core::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(renderdoc)]
@@ -884,7 +884,8 @@ impl WgpuStream {
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                         label: Some("CubeCL Write Flush Encoder"),
                     });
-            let index = self.queue.submit([write_flush_encoder.finish()]);
+            let commands = write_flush_encoder.finish();
+            let index = Log::queue(QueueOperation::Submit, || self.queue.submit([commands]));
 
             // Wait for the GPU to finish processing these writes before continuing.
             #[cfg(not(target_family = "wasm"))]
@@ -952,8 +953,9 @@ impl WgpuStream {
         };
 
         // This will _first_ fire off all pending write_buffer work.
+        let commands = tasks_encoder.finish();
         let committed = Moment::now();
-        let index = self.queue.submit([tasks_encoder.finish()]);
+        let index = Log::queue(QueueOperation::Submit, || self.queue.submit([commands]));
 
         if let Some(trace) = self.trace.take() {
             trace.submitted(committed, self.poll.start_polling());
@@ -1151,7 +1153,9 @@ impl WgpuStream {
                             buffer: &resource.buffer,
                             state: wgpu::BufferUses::STORAGE_READ_WRITE,
                         });
-                pass.transition_resources(buffer_transitions, iter::empty());
+                Log::queue(QueueOperation::Barrier, || {
+                    pass.transition_resources(buffer_transitions, iter::empty());
+                });
             }
             match &task.dispatch {
                 ReplayDispatch::Static(x, y, z) => pass.dispatch_workgroups(*x, *y, *z),

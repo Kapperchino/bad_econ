@@ -1,3 +1,6 @@
+mod capture;
+mod replay;
+
 use anyhow::{Context, Result};
 use bad_econ::{
     decisions::Survey,
@@ -56,12 +59,22 @@ enum Command {
     Debug(DebugArgs),
     #[command(about = "Show where a day goes on the GPU and the CPU, and what the GPU waits for")]
     Profile(ProfileArgs),
+    #[command(about = "Collect a portable profile, optionally under a native GPU profiler")]
+    Capture(capture::CaptureArgs),
     #[command(about = "Find the first stage where two recordings made with --contents differ")]
     Compare(CompareArgs),
     #[command(about = "List the tables and columns that --watch can name")]
     Tables(ScenarioArgs),
     #[command(about = "Measure startup and daily throughput")]
     Benchmark(BenchmarkArgs),
+    #[command(
+        about = "Repeat a measured window from one in-memory checkpoint on a persistent GPU device"
+    )]
+    Replay(replay::ReplayArgs),
+    #[command(
+        about = "Compare two workgroup sizes or builds, checking state and daily phase counts"
+    )]
+    BenchAb(replay::ComparisonArgs),
     #[command(about = "Compare grouped worlds with ungrouped ones and show where gaps start")]
     Parity(ParityArgs),
     #[command(about = "Put the people of a saved ungrouped world into groups")]
@@ -216,6 +229,11 @@ struct ProfileArgs {
     workgroup: u32,
     #[arg(long, help = "Save the days as a timeline for ui.perfetto.dev")]
     timeline: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Save GPU batches, host queue calls, transfers and per-system timings as JSON"
+    )]
+    submissions: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -599,6 +617,7 @@ fn main() -> Result<()> {
         }
         Command::Debug(args) => args.debug(),
         Command::Profile(args) => args.profile(),
+        Command::Capture(args) => args.run(),
         Command::Compare(args) => args.compare(),
         Command::Tables(args) => {
             let simulation = Simulation::new(args.scenario()?, Device::headless(64)?)?;
@@ -606,6 +625,8 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Benchmark(args) => args.benchmark(),
+        Command::Replay(args) => args.run(),
+        Command::BenchAb(args) => args.run(),
         Command::Parity(args) => args.parity(),
         Command::Compress(args) => args.compress(),
         Command::Query(args) => args.query(),
@@ -748,6 +769,9 @@ impl ProfileArgs {
         let mut simulation = start.simulation(Device::headless(self.workgroup)?)?;
         (0..self.skip).try_for_each(|_| simulation.advance())?;
         let profile = simulation.profile(self.days.get())?;
+        if let Some(path) = &self.submissions {
+            write_output(Some(path), &profile.submissions(simulation.device()))?;
+        }
         print!("{profile}");
         save_json(self.timeline.as_deref(), &profile.timeline())
     }
