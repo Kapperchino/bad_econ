@@ -334,7 +334,7 @@ impl Ask {
             seller: seller.row(),
             price: cells.price(),
             stock: positive(
-                cells.stock.get::<Ticks>(),
+                cells.available(),
                 eligibility::reserve(market, seller, good),
             ),
         }

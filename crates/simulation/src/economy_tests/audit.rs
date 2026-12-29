@@ -10,16 +10,98 @@ pub(crate) mod tests {
             request::{RequestKind, RequestWord},
             tests::Filed,
         },
-        reporting::observation::{launch, observe_rings},
+        reporting::observation::{DayAudit, launch, observe_rings},
+        runtime::Audit,
     };
     use bad_econ_compute::testing::device;
-    use bad_econ_core::world::Version;
+    use bad_econ_core::{operator::TickPatch, table::ColumnMarker, world::Version};
     use bad_econ_domain::{Experiment, Scenario};
     use bad_econ_economy::accounting::audit;
+    use bad_econ_world::tables::actor;
 
     fn summary(simulation: &Simulation) -> Result<Vec<u32>> {
         let world = &simulation.world;
         world.device.read(&audit::summary(world))
+    }
+
+    #[test]
+    fn incremental_audit_invalidates_changed_balances_on_gpu() -> Result<()> {
+        let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
+        let mut simulation = Simulation::new(scenario, device(64)?)?;
+        simulation.audit = Audit::Incremental;
+        let check = |simulation: &Simulation| {
+            DayAudit::start(
+                simulation,
+                RingValidation::Occupied {
+                    changed: Vec::new(),
+                },
+            )
+            .finish(simulation)
+        };
+        assert!(check(&simulation)?.is_none());
+        for (column, expected) in [
+            (actor::public_revenue::ID, "public accounts"),
+            (actor::goods_consumed::ID, "goods conservation"),
+            (actor::cash::ID, "cash conservation"),
+        ] {
+            simulation.world.amend(&[TickPatch {
+                column,
+                row: 0,
+                key: 0,
+                value: 777,
+            }])?;
+            let error = check(&simulation).expect_err("the changed balance must be counted");
+            assert!(error.to_string().contains(expected), "{error:#}");
+            simulation.rewind()?;
+            assert!(check(&simulation)?.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_failure_rewinds_to_the_last_checked_day_on_gpu() -> Result<()> {
+        let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
+        let mut simulation = Simulation::new(scenario, device(64)?)?;
+        simulation.advance_with(Audit::Incremental)?;
+        let previous = simulation.checkpoint()?;
+        simulation.world.amend(&[TickPatch {
+            column: actor::public_revenue::ID,
+            row: 0,
+            key: 0,
+            value: 777,
+        }])?;
+        let error = simulation
+            .advance_with(Audit::Incremental)
+            .expect_err("a public account mismatch must undo the day");
+        assert!(
+            format!("{error:#}").contains("public accounts"),
+            "{error:#}"
+        );
+        assert_eq!(simulation.day(), 1);
+        assert_eq!(simulation.checkpoint()?, previous);
+        assert!(simulation.current_snapshot().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_days_match_strict_reports_and_checkpoints_on_gpu() -> Result<()> {
+        let scenario = Scenario::baseline(257, 42, Experiment::Transport)?;
+        let gpu = device(64)?;
+        let mut strict = Simulation::new(scenario.clone(), gpu.clone())?;
+        let mut periodic = Simulation::new(scenario, gpu)?;
+        for day in 1..=4 {
+            strict.advance_with(Audit::Full)?;
+            let audit = match day {
+                4 => Audit::Full,
+                _ => Audit::Incremental,
+            };
+            periodic.advance_with(audit)?;
+            assert_eq!(periodic.day(), day);
+            assert_eq!(periodic.checkpoint()?, strict.checkpoint()?);
+            assert_eq!(periodic.current_snapshot().is_some(), day == 4);
+        }
+        assert_eq!(periodic.snapshot, strict.snapshot);
+        Ok(())
     }
 
     #[test]

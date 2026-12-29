@@ -19,21 +19,21 @@ use bad_econ_core::{
     play::Play,
     record, system,
     system::{Config, Group, RowId},
-    table::{At, ColumnMarker, Reading, Ref, Unique},
+    table::{At, Reading, Ref, Unique},
     tally::{Post, Sums, Tally},
 };
 use bad_econ_domain::enterprise::FoodAccess;
 use bad_econ_world::{
     business::{merchant, record_input_cost},
-    columns::TradeCells,
+    columns::{TradeCells, book_delivery},
     host::Control,
     purses::{PurchaseDraw, Restock, Wallets, settle_wallets},
     stock::each_good,
     tables::{
         Actor, ActorRow, ActorView, Actors, Contacts, Dealer, Dealers, FirmRow, Firms, Refusals,
-        actor as ledger,
     },
 };
+use bad_econ_world::{posting::Payment as CashPayment, stock::Shipment};
 use eligibility::Trader;
 
 pub struct Trades;
@@ -461,8 +461,7 @@ impl Homes {
     fn stow(&self, seat: u32, errand: &ErrandView, haul: &BudgetView, taken: Ticks) {
         let mut member = self.member(seat);
         let good = errand.good();
-        member.add_inventory(each_good(good), taken);
-        member.add_purchased(taken);
+        Shipment::of(each_good(good), taken).purchase(&mut member);
         let keepsake = Code::<Keepsake>::load(errand.keepsake());
         if keepsake.is(Keepsake::Meal) {
             member.set_food_price(ticks(haul.price(), 0));
@@ -507,16 +506,15 @@ impl Homes {
             let seat = first + group.lane();
             let seated = seat < past;
             let mut left = zero();
+            let mut own = zero();
             if seated {
                 let cash = self.member(seat).cash();
-                left = minus(
-                    cash,
-                    minimum(self.baskets.claim(self.basket(seat)).bill(), cash),
-                );
+                own = minimum(self.baskets.claim(self.basket(seat)).bill(), cash);
+                left = minus(cash, own);
             }
             let chip = chipped.next_across(left, group);
             if seated {
-                self.member(seat).set_cash(minus(left, chip));
+                CashPayment::of(plus(own, chip).record(control)).debit(&mut self.member(seat));
             }
         }
     }
@@ -714,7 +712,7 @@ fn sell(
     let good = parameters.traded_good();
     let mut cells = TradeCells::of(profiles, &seller.view(), &retail.view(), good);
     let proceeds = times32(sold, cells.price());
-    seller.add_cash(proceeds);
+    CashPayment::of(proceeds).credit(seller);
     cells.sell(ticks(sold, 0), control);
     if used > 0 && !profiles.at(Ref::beside(seller.id())).kind().is_household() {
         seller.add_retail_sold_final(each_good(good), ticks(used, 0));
@@ -783,17 +781,8 @@ impl Receipt {
             let price = lot.price;
             let carried = max(days, 1);
             let shelf = (good - 1) * config.ring;
-            let mut booked = buyer
-                .pick(ledger::awaiting_cartage::ID, shelf + carried)
-                .or(
-                    days == 0,
-                    &buyer.pick(
-                        ledger::shipments::ID,
-                        shelf + (parameters.day + carried) % config.ring,
-                    ),
-                );
-            let total = plus(booked.get::<Ticks>(), quantity).record(control);
-            booked.set::<Ticks>(total);
+            let slot = (parameters.day + carried) % config.ring;
+            book_delivery(buyer, shelf, days, slot, quantity, control);
             self.units = plus(self.units, quantity).record(control);
             self.paid = plus(self.paid, times32(units, price)).record(control);
             let prepaid = cartage::prepaid(config, good, days);
@@ -817,13 +806,11 @@ impl Receipt {
         if lt(cash, cost) {
             KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
         }
-        buyer.set_cash(positive(cash, cost));
-        buyer.add_delivery_escrow(self.escrow);
+        CashPayment::of(self.paid).debit(buyer);
+        CashPayment::of(self.escrow).reserve_delivery(buyer);
         buyer.add_cartage_payable(self.owed);
         buyer.add_road_freight(self.road);
-        buyer.add_goods_transit(each_good(good), self.units);
-        buyer.add_transit(self.units);
-        buyer.add_purchased(self.units);
+        Shipment::of(each_good(good), self.units).book(buyer);
         let delivered = CheckedTicks::ceiling_ratio(cost, 1, max(self.units.extract(LOW_WORD), 1))
             .record(control);
         record_input_cost(buyer, retail, profiles, good, delivered);

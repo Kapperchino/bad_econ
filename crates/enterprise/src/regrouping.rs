@@ -16,8 +16,8 @@ use bad_econ_core::{
     table::{At, Reading, Ref, Unique},
 };
 use bad_econ_domain::{
-    AVERAGED_FIELDS, COMMON_FIELDS, Field, Good, Home, HousingState, Kinship, Parting,
-    SHARED_FIELDS, enterprise::EstateStatus,
+    AVERAGED_FIELDS, Field, Good, Home, HousingState, Kinship, Parting, SHARED_FIELDS,
+    enterprise::EstateStatus,
 };
 use bad_econ_markets::{
     households::consumption,
@@ -27,6 +27,7 @@ use bad_econ_markets::{
         pricing::offered_price,
     },
 };
+use bad_econ_world::stock::Shipment;
 use bad_econ_world::{
     Location, MarketTables,
     business::{household_seller, merchant, shift_minutes},
@@ -899,12 +900,7 @@ fn transfer_links(roster: &Roster, giver: &mut ActorRow, host: &mut ActorRow, mo
 
 #[cube]
 fn settle_in(host: &mut ActorRow, giver: &ActorView) {
-    for field in COMMON_FIELDS {
-        let cell = comptime!(LedgerCell::of(field));
-        let key = comptime!(cell.key).runtime();
-        let value = giver.column::<Ticks>(comptime!(cell.column), key);
-        host.set_column::<Ticks>(comptime!(cell.column), key, value);
-    }
+    host.inherit(giver);
     host.set_move_target(zero());
     host.set_split_person(zero());
     host.set_investment_good(zero());
@@ -947,7 +943,7 @@ fn receive_people(
             others.extract(LOW_WORD),
             max(movers.people, 1),
         );
-        host.set_column::<Ticks>(comptime!(cell.column), key, ticks(blended, 0));
+        host.set_average(comptime!(field), blended);
     }
     for field in SHARED_FIELDS {
         let cell = comptime!(LedgerCell::of(field));
@@ -957,15 +953,12 @@ fn receive_people(
             giver.column::<Ticks>(comptime!(cell.column), key),
             faults,
         );
-        let own = host.column::<Ticks>(comptime!(cell.column), key);
-        let total = plus(own, share).accumulate(faults);
-        host.set_column::<Ticks>(comptime!(cell.column), key, total);
+        host.receive_share(comptime!(field), share);
     }
     for good in 1..comptime!(Good::COUNT as u32 + 1) {
         let at = each_good(good);
         let share = movers.goods(good, giver.inventory(at), faults);
-        let total = plus(host.inventory(at), share).accumulate(faults);
-        host.set_inventory(at, total);
+        Shipment::of(at, share).deliver(host);
     }
     let mut before = 0u32;
     for turn in 0..comptime!(AGE_BANDS) {
@@ -995,13 +988,13 @@ fn release_people(giver: &mut ActorRow, movers: &Movers, faults: &mut KernelFaul
         let key = comptime!(cell.key).runtime();
         let held = giver.column::<Ticks>(comptime!(cell.column), key);
         let share = movers.share_of(field, held, faults);
-        giver.set_column::<Ticks>(comptime!(cell.column), key, minus(held, share));
+        giver.release_share(comptime!(field), share);
     }
     for good in 1..comptime!(Good::COUNT as u32 + 1) {
         let at = each_good(good);
         let held = giver.inventory(at);
         let share = movers.goods(good, held, faults);
-        giver.set_inventory(at, minus(held, share));
+        Shipment::of(at, share).dispatch(giver);
     }
     let mut before = 0u32;
     for turn in 0..comptime!(AGE_BANDS) {

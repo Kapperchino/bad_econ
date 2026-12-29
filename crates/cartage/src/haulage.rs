@@ -17,6 +17,7 @@ use bad_econ_core::{
     tally::{Columns, Fill, Post, Sheet, Sums, Tally},
 };
 use bad_econ_domain::arithmetic::PRICE_LIMIT;
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{
     host::Control,
     policy::COMMUTE_LEGS,
@@ -394,8 +395,10 @@ impl FreightPurse {
     }
 
     fn store(&self, client: &mut ActorRow) {
-        client.set_cash(self.cash);
-        client.set_delivery_escrow(self.escrow);
+        let opening = client.cash();
+        CashPayment::of(positive(opening, self.cash)).debit(client);
+        CashPayment::of(positive(self.cash, opening)).credit(client);
+        CashPayment::of(minus(client.delivery_escrow(), self.escrow)).release_delivery(client);
         client.set_cartage_payable(minus(self.obligation, self.escrow));
     }
 }
@@ -502,9 +505,8 @@ fn pay_carters(
     let income = fares.amount(row);
     if worked > 0 {
         let fodder = good_word(Good::Fodder);
-        let stock = driver.inventory(each_good(fodder));
         let fed = eaten(&config, &driver.view(), worked);
-        use_input(&mut driver, fodder, stock, fed);
+        use_input(&mut driver, fodder, fed);
     }
     if crewed {
         let carried = crewed_minutes.total(0u32);
@@ -520,6 +522,6 @@ fn pay_carters(
         driver.set_time(ticks(time - worked, 0));
     }
     driver.add_cartage_minutes(ticks(worked, 0));
-    driver.add_cash(income);
+    CashPayment::of(income).credit(&mut driver);
     driver.set_cartage_income(income);
 }

@@ -6,7 +6,7 @@ use super::{
     Lineage, RegistryPlan, RegistrySource, RegistryTransition, growth::joined,
     records::PendingRecord, settlement::SettlementBatch, staging::living_rows, with_actors,
 };
-use crate::{Simulation, World, reporting::observation};
+use crate::{Simulation, World, reporting::observation::DayAudit};
 use anyhow::Result;
 use bad_econ_compute::threads::hurried;
 use bad_econ_core::{stream::StreamStore, table::TableName, world::TableStore};
@@ -171,7 +171,7 @@ impl TradeSites {
 }
 
 struct AuditedRegistry {
-    snapshot: ObservationSnapshot,
+    snapshot: Option<ObservationSnapshot>,
     indexes: RegistryIndexes,
 }
 
@@ -182,11 +182,11 @@ impl AuditedRegistry {
         settlement: Option<&SettlementBatch>,
     ) -> Result<Self> {
         let world = &simulation.world;
-        let launched = observation::launch(simulation, ring_validation(None, settlement));
+        let launched = DayAudit::start(simulation, ring_validation(None, settlement));
         world.device.flush()?;
         let indexes = RegistryIndexes::prepare(world, plan, settlement)?;
         let audited = Self {
-            snapshot: observation::collect(simulation, launched)?,
+            snapshot: launched.finish(simulation)?,
             indexes,
         };
         world
@@ -263,9 +263,11 @@ pub(crate) fn commit_registry(
     });
     let actors = world.metadata.actors.len();
     simulation.migrations.update(actors, plan.migrations);
-    simulation.snapshot = snapshot;
-    if let Some(population) = population {
-        simulation.snapshot.population = population;
+    if let Some(snapshot) = snapshot {
+        simulation.snapshot = ObservationSnapshot {
+            population: population.unwrap_or(snapshot.population),
+            ..snapshot
+        };
     }
     Ok(())
 }

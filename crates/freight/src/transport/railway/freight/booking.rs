@@ -13,6 +13,7 @@ use bad_econ_core::{
     table::{At, ColumnMarker, Reading, Unique},
 };
 use bad_econ_domain::measures::GRAMS_PER_KILOGRAM;
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{
     business::lower_input_cost,
     host::Control,
@@ -212,7 +213,7 @@ impl Shipment {
         self.release_fare(config, buyer, control);
         self.schedule(config, buyer, day);
         if charges.fare_reserved {
-            buyer.add_cash(charges.refund);
+            CashPayment::of(charges.refund).credit(buyer);
             record_use(buyer, charges.used);
         }
         charges.refund
@@ -226,8 +227,7 @@ impl Shipment {
         )
         .record(control);
         buyer.set_cartage_payable(minus(payable, minus(waived, self.reserved)));
-        let escrow = buyer.delivery_escrow();
-        buyer.set_delivery_escrow(minus(escrow, self.reserved));
+        CashPayment::of(self.reserved).release_delivery(buyer);
     }
 
     fn schedule(&self, config: &EconomyConfig, buyer: &mut ActorRow, day: u32) {

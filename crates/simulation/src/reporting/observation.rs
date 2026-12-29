@@ -1,4 +1,4 @@
-use crate::Simulation;
+use crate::{Simulation, runtime::Audit};
 use anyhow::Result;
 use bad_econ_compute::{gpu::device::WordRange, storage::flags::CONTROL_WORDS};
 use bad_econ_demography::tables::Resident;
@@ -55,25 +55,50 @@ pub(crate) fn launch(simulation: &Simulation, rings: RingValidation<'_>) -> Cube
     demography.observation_totals(world)
 }
 
-pub(crate) fn collect(
+pub(crate) enum DayAudit {
+    Balances(CubeTensor),
+    Report(CubeTensor),
+}
+
+impl DayAudit {
+    pub(crate) fn start(simulation: &Simulation, rings: RingValidation<'_>) -> Self {
+        match simulation.audit {
+            Audit::Daily => Self::Report(launch(simulation, rings)),
+            Audit::Full => Self::Report(launch(simulation, RingValidation::All)),
+            Audit::Incremental => {
+                audit::balances(&simulation.world, &rings);
+                Self::Balances(simulation.demography.observation_totals(&simulation.world))
+            }
+        }
+    }
+
+    pub(crate) fn finish(self, simulation: &Simulation) -> Result<Option<ObservationSnapshot>> {
+        match self {
+            Self::Report(population) => collect(simulation, population).map(Some),
+            Self::Balances(population) => {
+                let world = &simulation.world;
+                let summary = audit::summary(world);
+                let [totals, faults, people] = world.device.read_ranges([
+                    WordRange::prefix(&summary, SummaryLayout::WORDS),
+                    WordRange::prefix(&world.faults, CONTROL_WORDS),
+                    WordRange::prefix(&population, population.meta.num_elements()),
+                ])?;
+                world.check_words(&faults)?;
+                balances(simulation, SummaryLayout::new(&totals)?, &people)?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn balances(
     simulation: &Simulation,
-    population: CubeTensor,
+    totals: &SummaryLayout,
+    population: &[u32],
 ) -> Result<ObservationSnapshot> {
     let Simulation {
         world, demography, ..
     } = simulation;
-    let actors = &world.metadata.actors;
-    let [summary, histograms] = [audit::summary(world), audit::histograms(world)];
-    let ranges = [
-        WordRange::prefix(&summary, SummaryLayout::WORDS),
-        WordRange::prefix(&histograms, HistogramLayout::WORDS),
-        WordRange::prefix(&world.faults, CONTROL_WORDS),
-        WordRange::prefix(&population, population.meta.num_elements()),
-    ];
-    let [totals, histograms, control, population] = world.device.read_ranges(ranges)?;
-    let totals = SummaryLayout::new(&totals)?;
-    let histograms = HistogramLayout::new(&histograms)?;
-    world.check_words(&control)?;
     let config = world.scenario.config();
     let financial = config
         .finance
@@ -87,8 +112,54 @@ pub(crate) fn collect(
         .map(|_| bad_econ_research::observe(world))
         .transpose()?
         .unwrap_or_default();
-    let establishments = actors.establishments();
+    let financial_cash = financial.cash()?;
     let snapshot = ObservationSnapshot {
+        day: world.clock.day,
+        weather: world.scenario.weather(world.clock.day),
+        cash: add(totals.cash.into(), financial_cash)?,
+        public_funds: totals.public_funds.into(),
+        public_revenue: totals.public_revenue.into(),
+        public_benefits: totals.public_benefits.into(),
+        public_wages: totals.public_wages.into(),
+        financial_cash,
+        loan_principal: financial.principal,
+        loan_interest: financial.interest_due,
+        active_loans: financial.active_loans,
+        overdue_loans: financial.overdue_loans,
+        research,
+        population: demography.observation(world.rows::<Resident>(), population)?,
+        inventories: totals.inventories.map(u64::from).into(),
+        transit: totals.transit.map(u64::from).into(),
+        produced: totals.produced.map(u64::from).into(),
+        used: totals.used.map(u64::from).into(),
+        consumption: totals.consumption.map(u64::from).into(),
+        ..ObservationSnapshot::default()
+    };
+    snapshot.audit(world.metadata.initial_cash, world.metadata.initial_goods)?;
+    Ok(snapshot)
+}
+
+pub(crate) fn collect(
+    simulation: &Simulation,
+    population: CubeTensor,
+) -> Result<ObservationSnapshot> {
+    let world = &simulation.world;
+    let actors = &world.metadata.actors;
+    let [summary, histograms] = [audit::summary(world), audit::histograms(world)];
+    let ranges = [
+        WordRange::prefix(&summary, SummaryLayout::WORDS),
+        WordRange::prefix(&histograms, HistogramLayout::WORDS),
+        WordRange::prefix(&world.faults, CONTROL_WORDS),
+        WordRange::prefix(&population, population.meta.num_elements()),
+    ];
+    let [totals, histograms, control, population] = world.device.read_ranges(ranges)?;
+    let totals = SummaryLayout::new(&totals)?;
+    let histograms = HistogramLayout::new(&histograms)?;
+    world.check_words(&control)?;
+    let balances = balances(simulation, totals, &population)?;
+    let config = world.scenario.config();
+    let establishments = actors.establishments();
+    Ok(ObservationSnapshot {
         economy: diagnostics::EconomyObservation {
             workforce: totals.workforce.into(),
             subsistence: totals.subsistence.into(),
@@ -119,24 +190,11 @@ pub(crate) fn collect(
                 disputes: totals.disputes.map(u64::from).into(),
             },
         },
-        day: world.clock.day,
-        weather: world.scenario.weather(world.clock.day),
-        cash: add(totals.cash.into(), financial.cash()?)?,
         payroll_reserves: totals.payroll_reserves.into(),
         income_tax: totals.income_tax.into(),
         employee_charges: totals.employee_charges.into(),
-        public_funds: totals.public_funds.into(),
-        public_revenue: totals.public_revenue.into(),
-        public_benefits: totals.public_benefits.into(),
-        public_wages: totals.public_wages.into(),
         rent_collected: totals.rent_collected.into(),
         rent_arrears: totals.rent_arrears.into(),
-        financial_cash: financial.cash()?,
-        loan_principal: financial.principal,
-        loan_interest: financial.interest_due,
-        active_loans: financial.active_loans,
-        overdue_loans: financial.overdue_loans,
-        research,
         employed: totals.employed.into(),
         homeless: totals.homeless.into(),
         households: (actors.len() - actors.firms()) as u64,
@@ -147,13 +205,7 @@ pub(crate) fn collect(
         firm_closures: u64::from(totals.closures) + u64::from(establishments.closed),
         distributors: totals.distributors.into(),
         household_production: totals.household_production.map(u64::from).into(),
-        population: demography.observation(world.rows::<Resident>(), &population)?,
-        inventories: totals.inventories.map(u64::from).into(),
-        transit: totals.transit.map(u64::from).into(),
-        produced: totals.produced.map(u64::from).into(),
-        used: totals.used.map(u64::from).into(),
         consumed: totals.consumed.into(),
-        consumption: totals.consumption.map(u64::from).into(),
         minimum_wage: totals.minimum_wage.into(),
         maximum_wage: totals.maximum_wage.into(),
         minimum_price: totals.minimum_price.into(),
@@ -184,7 +236,6 @@ pub(crate) fn collect(
         revenue_by_size: histograms.revenue.map(u64::from).to_vec(),
         arrivals_due: histograms.arrivals.into(),
         regions: histograms.regions.map(u64::from).to_vec(),
-    };
-    snapshot.audit(world.metadata.initial_cash, world.metadata.initial_goods)?;
-    Ok(snapshot)
+        ..balances
+    })
 }

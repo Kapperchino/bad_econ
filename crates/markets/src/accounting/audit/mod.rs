@@ -4,7 +4,7 @@ mod metrics;
 mod rings;
 
 use crate::*;
-use bad_econ_compute::Device;
+use bad_econ_compute::{Device, gpu::ledger::Scope};
 use bad_econ_core::{
     system,
     table::{ColumnMarker, TableName},
@@ -31,9 +31,38 @@ pub fn histograms(world: &World) -> CubeTensor {
 }
 
 pub fn summarize(world: &World, rings: &RingValidation<'_>) {
-    world.clear::<HistogramBin>();
-    rings.check(world);
-    world.play().run(ledgers::audit_ledgers);
-    metrics::measure(world);
-    world.play().run(histograms::count_households);
+    check(world, rings, Measurement::Report);
+    world.device.within(
+        Scope::Step,
+        || "report_histograms".into(),
+        || {
+            world.clear::<HistogramBin>();
+            world.play().run(histograms::count_households);
+        },
+    );
+}
+
+enum Measurement {
+    Report,
+    Balances,
+}
+
+pub fn balances(world: &World, rings: &RingValidation<'_>) {
+    check(world, rings, Measurement::Balances);
+}
+
+fn check(world: &World, rings: &RingValidation<'_>, measurement: Measurement) {
+    world.device.within(
+        Scope::Step,
+        || "check_ledgers".into(),
+        || {
+            rings.check(world);
+            world.play().run(ledgers::audit_ledgers);
+        },
+    );
+    world.device.within(
+        Scope::Step,
+        || "sum_accounts".into(),
+        || metrics::measure(world, measurement),
+    );
 }

@@ -8,6 +8,7 @@ use bad_econ_core::{
     tally::{Enter, Roll, Shares},
 };
 use bad_econ_domain::finance::Consent;
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::tables::Actors;
 use cubecl::prelude::*;
 
@@ -39,7 +40,7 @@ pub fn pay_support(
     let treasury = treasuries.at(Ref::<Treasury>::new(0u32)).balance();
     let amount = needs.share(id.row, offered(treasury, &needs));
     claimant.set_granted(amount);
-    actors.claim(claimant.household()).add_cash(amount);
+    CashPayment::of(amount).credit(&mut actors.claim(claimant.household()));
 }
 
 #[system(over = Treasury)]

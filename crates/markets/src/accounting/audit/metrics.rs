@@ -7,7 +7,7 @@ use bad_econ_core::table::Reading;
 use bad_econ_core::{
     policy::{PolicyPlan, Quantity},
     table,
-    table::{At, Extents, Key, KeyCount, Strand, Table},
+    table::{At, Extents, Key, KeyCount, Strand, Table, TableName},
     world::TableStore,
 };
 use bad_econ_domain::{
@@ -93,6 +93,7 @@ impl<const COUNT: u32> Key for Part<COUNT> {
 
 #[table]
 pub struct Metric {
+    refresh: u32,
     ordinal: u32,
     subject: u32,
     kind: u32,
@@ -297,6 +298,7 @@ pub(super) fn metric_table(device: &Device) -> TableStore {
         device,
         (0..SummaryLayout::METRICS).map(|row| MetricDefinition::of(row as u32)),
         |metrics, row, definition| {
+            metrics.set_refresh(row, 1);
             metrics.set_ordinal(row, LedgerCell::of(definition.column).ordinal());
             metrics.set_subject(row, definition.subject);
             metrics.set_kind(row, definition.scope.word());
@@ -348,7 +350,32 @@ fn add_cash(group: &Group, part: &Section, actors: &Actors, lane: &mut Folded) {
     }
 }
 
-pub(super) fn measure(world: &World) {
+pub(super) fn measure(world: &World, measurement: Measurement) {
+    use SummaryLayout as S;
+    let column = |row| LedgerCell::of(MetricDefinition::of(row).column).column;
+    let reusable = (S::PUBLIC_FUNDS..=S::PUBLIC_WAGES)
+        .chain(S::TRANSIT..S::PRODUCED)
+        .chain(S::USED..S::CONSUMED)
+        .chain(S::CONSUMPTION..S::MINIMUM_WAGE);
+    let previous = world
+        .table(Actor::NAME)
+        .derived
+        .replace_sums(reusable.clone().map(column).collect());
+    let refresh = match measurement {
+        Measurement::Report => vec![1u32; S::METRICS],
+        Measurement::Balances => {
+            let mut needed = vec![0u32; S::METRICS];
+            needed[S::CASH as usize] = 1;
+            needed[S::INVENTORIES as usize..S::TRANSIT as usize].fill(1);
+            needed[S::PRODUCED as usize..S::USED as usize].fill(1);
+            for row in reusable {
+                needed[row as usize] = u32::from(!previous.contains(&column(row)));
+            }
+            needed
+        }
+    };
+    let flags = world.table(Metric::NAME).column(metric::refresh::ID);
+    world.device.write(&flags, &refresh);
     match world.config().actors {
         0..=65_536 => world
             .play()
@@ -380,34 +407,37 @@ fn measure_parts<const N: u32>(
     let measure = Measure::of(&metric);
     let column = actors.strand(measure.ordinal);
     let mut lane = Folded::none(measure.operation);
-    match measure.source.bits() {
-        Source::COLUMN | Source::INVENTORY | Source::PRODUCED => {
-            add_column(&group, &section, &column, &mut lane);
+    let refresh = metric.refresh() != 0;
+    if refresh {
+        match measure.source.bits() {
+            Source::COLUMN | Source::INVENTORY | Source::PRODUCED => {
+                add_column(&group, &section, &column, &mut lane);
+            }
+            Source::CASH => add_cash(&group, &section, &actors, &mut lane),
+            Source::FIELD => {
+                let households = select(measure.counts_households(), config.first_firm, 0u32);
+                add_households(&group, &section, &column, households, &mut lane);
+            }
+            _ => (),
         }
-        Source::CASH => add_cash(&group, &section, &actors, &mut lane),
-        Source::FIELD => {
-            let households = select(measure.counts_households(), config.first_firm, 0u32);
-            add_households(&group, &section, &column, households, &mut lane);
-        }
-        _ => (),
-    }
-    let measured_rows = measure.rows(&config, &section);
-    for row in group.split(measured_rows.first, measured_rows.end) {
-        let at = Ref::<Actor>::new(row);
-        let measured = Measured {
-            actor: actors.at(at),
-            retail: firms.of(at),
-            kind: profiles.at(Ref::beside(at)).kind().bits(),
-        };
-        if measure.includes(&measured) {
-            lane.add(measure.value(&config, &profiles, &actors, &roster, &measured, &column));
-        }
-        if measure.needs_stock() && measured.kind > 0 && resells(&measured.actor) {
-            measure.add_resale(&measured, &mut lane);
+        let measured_rows = measure.rows(&config, &section);
+        for row in group.split(measured_rows.first, measured_rows.end) {
+            let at = Ref::<Actor>::new(row);
+            let measured = Measured {
+                actor: actors.at(at),
+                retail: firms.of(at),
+                kind: profiles.at(Ref::beside(at)).kind().bits(),
+            };
+            if measure.includes(&measured) {
+                lane.add(measure.value(&config, &profiles, &actors, &roster, &measured, &column));
+            }
+            if measure.needs_stock() && measured.kind > 0 && resells(&measured.actor) {
+                measure.add_resale(&measured, &mut lane);
+            }
         }
     }
     let measured = group.folded(&lane).record(&mut control.words);
-    if group.leader() {
+    if group.leader() && refresh {
         metric.set_parts(At::<Part>::new(part.index()), measured);
     }
 }

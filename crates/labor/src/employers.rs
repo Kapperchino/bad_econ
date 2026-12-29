@@ -13,6 +13,7 @@ use bad_econ_domain::{
     codes::word_codes,
     labor::{Dispute, EmployerTactic},
 };
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{
     business::shift_minutes,
     tables::{Actor, ActorRow, ActorView, Chapters, LaterActor},
@@ -372,12 +373,12 @@ pub(crate) fn hold_inquests(
     let profile = profiles.at(Ref::beside(firm.id()));
     if !profile.kind().is_household() {
         let tolerant = firm.code::<EmployerTactic>().is(EmployerTactic::Tolerate);
-        let raised = plus(firm.strike_fund(), dues.amount(row)).value;
-        let fund = minus(raised, strike_pay.amount(row));
         let union = firm.union_members().extract(LOW_WORD);
-        let seized = select(union == 0, fund, zero());
-        let cash = plus(firm.cash(), seized).value;
-        firm.set_strike_fund(minus(fund, seized));
+        bad_econ_world::posting::settle_strike_fund(
+            &mut firm,
+            dues.amount(row),
+            strike_pay.amount(row),
+        );
         let workforce = firm.workforce().extract(LOW_WORD);
         let wage = firm.wage().extract(LOW_WORD);
         let firms = profile.firms();
@@ -466,7 +467,7 @@ pub(crate) fn hold_inquests(
             let pay = wage * shift_minutes(&config, &firm.view());
             compensation = minimum(
                 times32(pay, portion(rules.compensation_days, solved, struck_down)),
-                divide(cash, max(victims, 1)),
+                divide(firm.cash(), max(victims, 1)),
             );
             firm.set_code(Code::<EmployerTactic>::of(EmployerTactic::Tolerate));
             hangings.post(profile.owner().row(), 1u32, 0u32);
@@ -491,7 +492,7 @@ pub(crate) fn hold_inquests(
         firm.set_agreed_firms(ticks(muster.agreed_firms, 0));
         firm.set_beaten_firms(ticks(muster.beaten_firms(), 0));
         firm.set_union_clustering(ticks(muster.clustering(union, workforce), 0));
-        firm.set_cash(minus(cash, times(compensation, victims).value));
+        CashPayment::of(times(compensation, victims).value).debit(&mut firm);
         verdicts.post(
             row,
             verdict.bits(),

@@ -13,8 +13,9 @@ use bad_econ_compute::{Device, MemoryBudget, threads};
 use bad_econ_core::world::{Lens, Recording, Watch};
 use bad_econ_domain::{arithmetic, labor::LaborRelations, property::PropertySnapshot, *};
 use bad_econ_simulation::{
-    MemoryEstimate, Simulation, affordable_groups, reporting::network::NetworkReport,
-    runtime::PhaseTiming,
+    MemoryEstimate, Simulation, affordable_groups,
+    reporting::network::NetworkReport,
+    runtime::{Audit, PhaseTiming},
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use cubecl::MemoryUsage;
@@ -157,6 +158,8 @@ struct ScenarioArgs {
 
 #[derive(Args)]
 struct RunArgs {
+    #[command(flatten)]
+    audits: Audits,
     #[arg(long, conflicts_with = "scenario")]
     restore: Option<PathBuf>,
     #[command(flatten)]
@@ -213,6 +216,8 @@ struct DebugArgs {
 
 #[derive(Args)]
 struct ProfileArgs {
+    #[command(flatten)]
+    audits: Audits,
     #[arg(long, conflicts_with = "scenario")]
     restore: Option<PathBuf>,
     #[command(flatten)]
@@ -252,6 +257,8 @@ struct ExportArgs {
 
 #[derive(Args)]
 struct BenchmarkArgs {
+    #[command(flatten)]
+    audits: Audits,
     #[arg(long, conflicts_with_all = ["scenario", "sizes"])]
     restore: Option<PathBuf>,
     #[arg(long, conflicts_with = "sizes")]
@@ -277,6 +284,32 @@ struct BenchmarkArgs {
     meter: Meter,
     #[arg(long)]
     output: Option<PathBuf>,
+}
+
+#[derive(Args, Clone, Copy, Default)]
+struct Audits {
+    #[arg(
+        long,
+        help = "Fully reconcile every N days, checking balances incrementally in between. Use 1 for strict daily reconciliation. Omit for normal daily reporting"
+    )]
+    audit_every: Option<NonZeroU32>,
+}
+
+impl Audits {
+    fn on(self, day: u64) -> Audit {
+        match self.audit_every {
+            None => Audit::Daily,
+            Some(period) if day.is_multiple_of(u64::from(period.get())) => Audit::Full,
+            Some(_) => Audit::Incremental,
+        }
+    }
+
+    fn window(self, day: u64, remaining: u32) -> Audit {
+        match (self.on(day), remaining) {
+            (Audit::Incremental, 1) => Audit::Full,
+            (audit, _) => audit,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -559,6 +592,7 @@ struct Startup {
 #[derive(Serialize)]
 struct DayRecord {
     day: u64,
+    audit: Audit,
     seconds: f64,
     phases: Vec<PhaseTiming>,
     memory: MemoryUsage,
@@ -767,8 +801,9 @@ impl ProfileArgs {
     fn profile(self) -> Result<()> {
         let start = Start::of(self.restore.as_deref(), &self.scenario)?;
         let mut simulation = start.simulation(Device::headless(self.workgroup)?)?;
-        (0..self.skip).try_for_each(|_| simulation.advance())?;
-        let profile = simulation.profile(self.days.get())?;
+        (0..self.skip)
+            .try_for_each(|_| simulation.advance_with(self.audits.on(simulation.day() + 1)))?;
+        let profile = simulation.profile_with(self.days.get(), |day| self.audits.on(day))?;
         if let Some(path) = &self.submissions {
             write_output(Some(path), &profile.submissions(simulation.device()))?;
         }
@@ -799,7 +834,7 @@ fn explain_failure(simulation: &mut Simulation, finished: u32) {
         Err(_) => eprintln!(
             "the GPU stopped answering on day {}; run `debug --skip {finished}` with the same \
              scenario options to find the launch responsible",
-            simulation.snapshot.day + 1
+            simulation.day() + 1
         ),
     }
 }
@@ -818,31 +853,40 @@ impl RunArgs {
             .transpose()?;
         let start = Instant::now();
         (0..self.days).try_for_each(|finished| -> Result<()> {
-            let advanced = simulation.advance();
+            let day = simulation.day() + 1;
+            let checkpoint = day.checked_rem(u64::from(self.checkpoint_every)) == Some(0);
+            let audit = match self.audits.window(day, self.days - finished) {
+                Audit::Incremental if checkpoint && self.checkpoint.is_some() => Audit::Full,
+                Audit::Incremental if trajectory.is_some() => Audit::Daily,
+                mode => mode,
+            };
+            let advanced = simulation.advance_with(audit);
             if advanced.is_err() {
                 explain_failure(&mut simulation, finished);
             }
             advanced?;
-            eprintln!(
+            match simulation.current_snapshot() {
+                None => eprintln!("day {day} elapsed={:.3}s", start.elapsed().as_secs_f64()),
+                Some(snapshot) => eprintln!(
                 "day {}: living={} births={} deaths={:?} employed={} shortage={} elapsed={:.3}s",
-                simulation.snapshot.day,
-                simulation.snapshot.population.living,
-                simulation.snapshot.population.births,
-                simulation.snapshot.population.deaths,
-                simulation.snapshot.employed,
-                simulation.snapshot.shortages,
+                snapshot.day,
+                snapshot.population.living,
+                snapshot.population.births,
+                snapshot.population.deaths,
+                snapshot.employed,
+                snapshot.shortages,
                 start.elapsed().as_secs_f64()
-            );
+                ),
+            }
             if let Some(trajectory) = &mut trajectory {
                 write_line(trajectory, &simulation.snapshot)?;
             }
             if let Some((writer, report)) = &mut network {
                 write_line(writer, &report.sample(&simulation)?)?;
             }
-            let interval = u64::from(self.checkpoint_every);
-            match simulation.snapshot.day.checked_rem(interval) {
-                Some(0) => self.save_checkpoint(&mut simulation),
-                _ => Ok(()),
+            match checkpoint {
+                true => self.save_checkpoint(&mut simulation),
+                false => Ok(()),
             }
         })?;
         let property = simulation.property_snapshot()?;
@@ -910,14 +954,15 @@ impl BenchmarkArgs {
         let people = simulation.snapshot.population.living;
         let scenario_hash = simulation.scenario().fingerprint()?;
         let estimated_bytes = MemoryEstimate::of(simulation.scenario()).bytes();
-        let warmup_seconds = warm_up(&mut simulation, self.warmup)?;
+        let warmup_seconds = warm_up(&mut simulation, self.warmup, self.audits)?;
         let starting_day = simulation.snapshot.day;
         let readback_before = simulation.readback_bytes();
         simulation.device().meter.start(self.meter.into());
         let start = Instant::now();
         let daily = (0..self.days.get())
-            .map(|_| {
-                let record = DayRecord::measure(&mut simulation)?;
+            .map(|index| {
+                let audit = self.audits.window(simulation.day() + 1, self.days.get() - index);
+                let record = DayRecord::measure(&mut simulation, audit)?;
                 eprintln!(
                     "{people} people in {population_rows} population accounts day {}: {:.3}s, reserved={} bytes",
                     record.day, record.seconds, record.memory.reserved_bytes
@@ -1070,13 +1115,14 @@ impl QueryArgs {
 }
 
 impl DayRecord {
-    fn measure(simulation: &mut Simulation) -> Result<Self> {
+    fn measure(simulation: &mut Simulation, audit: Audit) -> Result<Self> {
         let start = Instant::now();
-        simulation.benchmark_day()?;
+        let audit = simulation.benchmark_with(audit)?;
         simulation.device().sync()?;
         let seconds = start.elapsed().as_secs_f64();
         Ok(Self {
-            day: simulation.snapshot.day,
+            day: simulation.day(),
+            audit,
             seconds,
             phases: simulation.timings.clone(),
             memory: simulation.memory_usage(),
@@ -1117,11 +1163,11 @@ impl AnalyzeArgs {
     }
 }
 
-fn warm_up(simulation: &mut Simulation, days: u32) -> Result<Option<f64>> {
+fn warm_up(simulation: &mut Simulation, days: u32, audits: Audits) -> Result<Option<f64>> {
     let synchronized = [0, days.saturating_sub(1)];
     (0..days).try_fold(None, |first, day| {
         let start = Instant::now();
-        simulation.advance()?;
+        simulation.advance_with(audits.window(simulation.day() + 1, days - day))?;
         if synchronized.contains(&day) {
             simulation.device().sync()?;
         }

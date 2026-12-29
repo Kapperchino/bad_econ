@@ -594,7 +594,7 @@ fn close_lettings(
     );
     firm.set_sales(let_units);
     firm.set_demand(plus(let_units, turned_away).record(&mut control.words));
-    use_input(&mut firm, housing, supply, let_units);
+    use_input(&mut firm, housing, let_units);
 }
 
 pub(super) struct Rents;
@@ -622,25 +622,23 @@ pub(super) fn gather_rents(
             ComptimeOption::Some(crews) => {
                 let mut crew =
                     crews.claim(Unique::<Crew>::assume(Ref::<Crew>::new(row.id().row())));
-                let mut pending = row.rent_pending();
                 for seat in 0..comptime!(LODGES) {
                     let home = lodgings::Tenancy::at(&crew.view(), seat);
                     let at = At::<Lodge>::new(seat);
                     let due = crew.rent(at);
                     if !equal(due, zero()) {
                         rents.post_amount(landlord_key(&config, home.landlord - 1), due);
-                        pending = minus(pending, due);
+                        bad_econ_world::posting::assign_rent(&mut row, due);
                         crew.set_rent(at, zero());
                     }
                 }
-                row.set_rent_pending(pending);
                 trim_homes(&mut crew, row.housing_available().extract(LOW_WORD));
             }
         }
     }
     if landlord > 0 {
-        rents.post_amount(landlord_key(&config, landlord - 1), row.rent_pending());
-        row.set_rent_pending(zero());
+        let pending = bad_econ_world::posting::take_rent(&mut row);
+        rents.post_amount(landlord_key(&config, landlord - 1), pending);
     }
 }
 

@@ -118,11 +118,9 @@ impl ForeignOrder {
         let stock = merchant.inventory(good);
         let sold = self.filled(stock);
         let paid = times(sold, self.price).record(control);
-        consume_final(merchant, self.good, stock, sold);
-        merchant.add_cash(paid);
-        merchant.set_foreign_credit(minus(self.credit, paid));
+        consume_final(merchant, self.good, sold);
+        bad_econ_world::posting::export_receipt(merchant, paid);
         merchant.add_sales(sold);
-        merchant.add_business_revenue(paid);
         merchant.add_primary_retail_unfilled(minus(placed, sold));
         retail.add_prior_sales(sold);
         retail.add_retail_orders(good, placed);

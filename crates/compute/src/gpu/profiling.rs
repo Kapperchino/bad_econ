@@ -29,10 +29,14 @@ impl DeviceTimer {
     }
 
     pub fn day_span(device: &Device, day: u64) -> Result<Self> {
-        match span_days().contains(&day) {
+        match Self::measures_day(day) {
             true => Self::device(device),
             false => Ok(Self::Silent),
         }
+    }
+
+    pub fn measures_day(day: u64) -> bool {
+        span_days().contains(&day)
     }
 
     pub fn stop(self, device: &Device) -> Result<Option<DeviceSpan>> {

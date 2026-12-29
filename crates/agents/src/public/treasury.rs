@@ -230,9 +230,7 @@ fn assess_households(
         let cash = row.cash();
         let wages = private_wages(&row.view());
         let tax = minimum(income_tax(&config, wages, control), cash);
-        row.set_cash(minus(cash, tax));
-        row.add_public_funds(tax);
-        row.add_public_revenue(tax);
+        bad_econ_world::posting::tax(&mut row, tax);
         let duty = row.medical_minutes();
         let salary = times(duty, Census::of(returns).going_wage(&config)).record(control);
         let fuel_price = Grocer::of(&actors, &firms, &row.view()).fuel_price(&tables, &profiles);
@@ -299,11 +297,8 @@ fn levy_poor_rate(
             means.share(id.row, budget.shortfall(control)),
             rateable(&config, &row.view(), control),
         );
-        let cash = row.cash();
-        row.set_cash(minus(cash, paid));
+        bad_econ_world::posting::tax(&mut row, paid);
         row.add_poor_rate(paid);
-        row.add_public_funds(paid);
-        row.add_public_revenue(paid);
     }
 }
 
@@ -329,8 +324,7 @@ fn draw_treasury(
     };
     let spent = plus(budget.payroll(), budget.benefits()).value;
     let drawn = treasury.share(row.id().row(), spent);
-    let funds = row.public_funds();
-    row.set_public_funds(minus(funds, drawn));
+    bad_econ_world::posting::withdraw_public_funds(&mut row, drawn);
 }
 
 #[system(over = Actor)]
@@ -359,18 +353,13 @@ fn pay_households(
         let mut fortune = wallets.open(&row.view());
         fortune.receive_help(benefit, row.food_price());
         wallets.close(&fortune);
-        row.add_cash(benefit);
-        row.add_poor_relief(benefit);
+        bad_econ_world::posting::benefit(&mut row, benefit);
         let funded = budget.funded_minutes();
         let minutes = duty.share(household, funded);
         let salary = times(minutes, budget.wage).record(control);
         let tax = income_tax(&config, salary, control);
         row.set_medical_minutes(minutes);
-        row.set_public_pay(salary);
-        row.add_public_wages(salary);
-        row.add_cash(minus(salary, tax));
-        row.add_public_funds(tax);
-        row.add_public_revenue(tax);
+        bad_econ_world::posting::public_wage(&mut row, salary, tax);
         let care = patients.share(household, minimum(funded, patients.total()));
         row.set_medical_care(care);
     }

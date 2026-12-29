@@ -274,7 +274,7 @@ impl CropDay {
             let first_day = farm.harvest_year().extract(LOW_WORD) != self.year;
             let stored = farm.inventory(each_good(fodder));
             let carried = select(first_day, stored, zero());
-            use_input(farm, fodder, stored, carried);
+            use_input(farm, fodder, carried);
             let maximum = if self.rotates_wheat(good) {
                 rotation_yield(config, &farm.view(), control)
             } else {

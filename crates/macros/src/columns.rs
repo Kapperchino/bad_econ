@@ -39,6 +39,7 @@ impl Arithmetic {
 
 pub struct ColumnField {
     pub name: Ident,
+    pub mutations: Visibility,
     pub value: Type,
     pub keys: Keys,
     pub policies: Vec<Type>,
@@ -179,6 +180,10 @@ impl ColumnField {
             None => Ok((Keys::Single, value_type(&field.ty))),
         }?;
         let policies = every_attribute(&field.attrs, "policy")?;
+        let mutations = match marked(&field.attrs, "ledger") {
+            true => parse_quote!(pub(crate)),
+            false => parse_quote!(pub),
+        };
         let underflow = attribute::<Type>(&field.attrs, "underflow")?
             .unwrap_or_else(|| parse_quote!(::bad_econ_core::fault::ArithmeticUnderflow));
         let removal = attribute::<Expr>(&field.attrs, "removed")?;
@@ -224,6 +229,7 @@ impl ColumnField {
         };
         Ok(Self {
             runs,
+            mutations,
             part,
             width,
             sight,
@@ -436,6 +442,7 @@ impl ColumnField {
     }
 
     fn changes(&self, module: &Ident) -> TokenStream {
+        let visibility = &self.mutations;
         let name = &self.name;
         let value = &self.value;
         let marker = quote!(#module::#name);
@@ -449,7 +456,7 @@ impl ColumnField {
         let ticks = |narrow: TokenStream, native: TokenStream| {
             let underflow = &self.underflow;
             quote! {
-                pub fn #adder(&mut self, #parameters amount: #value)
+                #visibility fn #adder(&mut self, #parameters amount: #value)
                 where
                     A: ::bad_econ_core::table::Writes<#marker>,
                 {
@@ -457,7 +464,7 @@ impl ColumnField {
                     self.cells.add(#id, key, #narrow);
                 }
 
-                pub fn #subtracter(&mut self, #parameters amount: #value)
+                #visibility fn #subtracter(&mut self, #parameters amount: #value)
                 where
                     A: ::bad_econ_core::table::Writes<#marker>,
                 {
@@ -470,7 +477,7 @@ impl ColumnField {
                     );
                 }
 
-                pub fn #taker(&mut self, #parameters) -> #value
+                #visibility fn #taker(&mut self, #parameters) -> #value
                 where
                     A: ::bad_econ_core::table::Writes<#marker>,
                 {
@@ -487,7 +494,7 @@ impl ColumnField {
                 quote!(::bad_econ_core::table::native(self.cells.take(#id, key))),
             ),
             Arithmetic::Plain => quote! {
-                pub fn #adder(&mut self, #parameters amount: #value)
+                #visibility fn #adder(&mut self, #parameters amount: #value)
                 where
                     A: ::bad_econ_core::table::Writes<#marker>,
                 {
@@ -496,7 +503,7 @@ impl ColumnField {
                     self.cells.set::<#value>(#id, key, held + amount);
                 }
 
-                pub fn #subtracter(&mut self, #parameters amount: #value)
+                #visibility fn #subtracter(&mut self, #parameters amount: #value)
                 where
                     A: ::bad_econ_core::table::Writes<#marker>,
                 {
@@ -507,7 +514,7 @@ impl ColumnField {
             },
         };
         quote! {
-            pub fn #setter(&mut self, #parameters value: #value)
+            #visibility fn #setter(&mut self, #parameters value: #value)
             where
                 A: ::bad_econ_core::table::Writes<#marker>,
             {

@@ -439,6 +439,7 @@ impl SurveyStore {
 
 #[derive(Default)]
 struct DerivedStores {
+    summed: BTreeSet<ColumnId>,
     indexes: BTreeMap<IndexId, Arc<IndexStore>>,
     surveys: BTreeMap<Survey, Arc<SurveyStore>>,
     active: BTreeMap<&'static str, Arc<ActiveSet>>,
@@ -483,6 +484,10 @@ pub struct Derived {
 }
 
 impl Derived {
+    pub fn replace_sums(&self, columns: BTreeSet<ColumnId>) -> BTreeSet<ColumnId> {
+        std::mem::replace(&mut self.keeping().summed, columns)
+    }
+
     fn stores(&self) -> MutexGuard<'_, DerivedStores> {
         self.stores.lock().expect("derived stores")
     }
@@ -613,6 +618,7 @@ impl Derived {
     fn wrote(&self, columns: &BTreeSet<ColumnId>) {
         if self.used.load(Ordering::Acquire) {
             let mut stores = self.stores();
+            stores.summed.retain(|column| !columns.contains(column));
             stores
                 .pasts
                 .iter_mut()

@@ -14,6 +14,7 @@ use bad_econ_core::{
 };
 use bad_econ_domain::labor::{EmployerTactic, UnionStanding};
 use bad_econ_domain::{Parting, codes::word_codes};
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{
     business::shift_minutes,
     crews::{Berth, SEATS, union_members},
@@ -620,7 +621,6 @@ pub(crate) fn take_sides(
             &watch,
             key,
         );
-        let cash = native(worker.cash());
         let informed = hand.informed_on(&config, &rules, &front);
         let mut paid = 0u64;
         let mut received = 0u64;
@@ -654,7 +654,8 @@ pub(crate) fn take_sides(
                 paid = select(hand.organized(), hand.dues(&config, &rules), 0u64);
             }
         }
-        worker.set_cash(narrowed(cash + received - paid));
+        CashPayment::of(narrowed(received)).credit(&mut worker);
+        CashPayment::of(narrowed(paid)).debit(&mut worker);
         let remaining = Hand::at(&config, &profiles, &actors, worker.view());
         let victims = remaining.victims(&config, &rules, &front);
         worker.set_marked_workers(ticks(victims.strikers + victims.workers, 0));
@@ -689,7 +690,7 @@ pub(crate) fn mourn(
         if outraged {
             let awarded = ticks(compensations.first(key), compensations.second(key));
             let compensation = times(awarded, killed).record(&mut control.words);
-            household.add_cash(compensation);
+            CashPayment::of(compensation).credit(&mut household);
             let grievance = household.grievance().extract(LOW_WORD);
             household.set_grievance(ticks(
                 min(grievance + verdicts.second(key), POLICY_SCALE),
@@ -807,7 +808,8 @@ pub(crate) fn take_crews_sides(
         let striking = code_word::<UnionStanding>(UnionStanding::Striking);
         let working = code_word::<UnionStanding>(UnionStanding::Working);
         let blacklisted = code_word::<UnionStanding>(UnionStanding::Blacklisted);
-        let mut cash = native(worker.cash());
+        let mut received = 0u64;
+        let mut deductions = 0u64;
         let mut marked = 0u32;
         let everyone = worker.union_members().extract(LOW_WORD);
         let unattached = everyone - min(everyone, union_members(&crew.view()));
@@ -827,7 +829,7 @@ pub(crate) fn take_crews_sides(
                 );
                 let pay = hand.paid_out(&config, &rules, &front);
                 if pay > 0u64 {
-                    cash += pay;
+                    received += pay;
                     strike_pay.post_amount(key, narrowed(pay));
                 }
             }
@@ -912,7 +914,7 @@ pub(crate) fn take_crews_sides(
                         }
                     }
                 }
-                cash -= min(paid, cash);
+                deductions += paid;
                 if hand.organized() {
                     dues.post_amount(key, narrowed(paid));
                 }
@@ -941,7 +943,8 @@ pub(crate) fn take_crews_sides(
             marked += killed;
         }
         worker.set_union_members(ticks(union_members(&crew.view()) + unattached, 0));
-        worker.set_cash(narrowed(cash));
+        CashPayment::of(narrowed(received)).credit(&mut worker);
+        CashPayment::of(narrowed(deductions)).debit(&mut worker);
         worker.set_marked_workers(ticks(marked, 0));
     }
 }
@@ -973,7 +976,8 @@ pub(crate) fn mourn_crews(
             {
                 let awarded = ticks(compensations.first(key), compensations.second(key));
                 let killed = crew.marked(At::<Seat>::new(seat));
-                worker.add_cash(times(awarded, killed).record(&mut control.words));
+                CashPayment::of(times(awarded, killed).record(&mut control.words))
+                    .credit(&mut worker);
                 outrage += portion(verdicts.second(key), berth.workers, hand.heads);
             }
         }

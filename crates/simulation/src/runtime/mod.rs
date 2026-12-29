@@ -10,6 +10,15 @@ mod tests;
 use bad_econ_domain::{Checkpoint, Legislation, Phase, Scenario};
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Audit {
+    #[default]
+    Daily,
+    Incremental,
+    Full,
+}
+
 #[derive(Clone, Debug)]
 pub enum SimulationCommand {
     Pause,

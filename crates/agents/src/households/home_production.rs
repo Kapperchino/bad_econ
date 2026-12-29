@@ -345,7 +345,7 @@ impl HomeFarm {
         let planted = plus(standing, work).record(control);
         let spent = minus(seed_required(control, planted, minutes), sown_seed);
         household.set_crop_work(planted);
-        use_input(household, good_word(Good::Grain), grain, spent);
+        use_input(household, good_word(Good::Grain), spent);
         work.extract(LOW_WORD)
     }
 
@@ -363,7 +363,7 @@ impl HomeFarm {
         );
         produce_at_home(household, good_word(Good::Grain), yield_ticks);
         let carried = household.inventory(each_good(good_word(Good::Fodder)));
-        use_input(household, good_word(Good::Fodder), carried, carried);
+        use_input(household, good_word(Good::Fodder), carried);
         let fodder =
             times(yield_ticks, comptime!(WheatHusbandry::FODDER_PER_WHEAT)).record(control);
         produce_at_home(household, good_word(Good::Fodder), fodder);
@@ -406,8 +406,7 @@ impl HomeFarm {
         let bread_output = kitchen.bake(control, baked);
         household.set_baking_remainder(ticks(bread_output.remainder, 0));
         let left = time - baked.extract(LOW_WORD) * config.home.baking_minutes;
-        let flour = household.inventory(flour_at);
-        use_input(household, good_word(Good::Flour), flour, baked);
+        use_input(household, good_word(Good::Flour), baked);
         produce_at_home(household, good_word(Good::Bread), bread_output.quantity);
         left
     }

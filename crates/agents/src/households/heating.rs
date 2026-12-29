@@ -86,8 +86,8 @@ impl HeatingDemand {
         let wood_stock = household.inventory(each_good(wood));
         let heating = self.schedule(config);
         let used = wallets.heat(household.id().row(), coal_stock, wood_stock, &heating);
-        consume_final(household, coal, coal_stock, narrowed(used.coal));
-        consume_final(household, wood, wood_stock, narrowed(used.wood));
+        consume_final(household, coal, narrowed(used.coal));
+        consume_final(household, wood, narrowed(used.wood));
         household.set_heating_served(narrowed(used.served));
     }
 }

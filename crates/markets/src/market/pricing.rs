@@ -4,7 +4,7 @@ use crate::market::{
 };
 use bad_econ_core::{
     system::Group,
-    table::{At, ColumnMarker, Pick, Reading},
+    table::{At, Reading},
 };
 
 use crate::*;
@@ -16,7 +16,7 @@ use bad_econ_world::{
     business::{self, PriceQuote},
     columns::{INPUT_SLOTS, TradeCells},
     stock::{each_good, stock_with_transit},
-    tables::{ActorRow, ActorView, InputCosts, InputTicks, Inputs, actor},
+    tables::{ActorRow, ActorView, InputCosts, InputTicks, Inputs},
 };
 use eligibility::{Marketplace, Trader};
 
@@ -522,13 +522,7 @@ pub(crate) fn posted_price(profiles: &Profiles<Reading>, seller: &Trader, good: 
 
 pub const REPLACEMENT_QUOTES: usize = 3;
 
-#[cube]
-pub fn replacement_cell(buyer: &ActorView, input: u32) -> Pick {
-    buyer
-        .pick(actor::replacement_cost::ID, 0u32)
-        .or(input == 0, &buyer.pick(actor::first_input_cost::ID, 0u32))
-        .or(input == 1, &buyer.pick(actor::second_input_cost::ID, 0u32))
-}
+pub use bad_econ_world::columns::replacement_cell;
 
 #[derive(CubeType)]
 struct NearbyCells {

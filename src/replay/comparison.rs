@@ -1,5 +1,5 @@
 use super::{Opening, Priming, Series, Session, Window};
-use crate::DEFAULT_WORKGROUP;
+use crate::{Audits, DEFAULT_WORKGROUP};
 use anyhow::{Context, Result};
 use clap::Args;
 use serde::Serialize;
@@ -21,9 +21,16 @@ pub(crate) struct ComparisonArgs {
     baseline_workgroup: u32,
     #[arg(
         long,
-        help = "Candidate width (default 128, or the baseline width for separate builds)"
+        help = "Candidate width (default 128, or the baseline width for separate builds or audit comparisons)"
     )]
     candidate_workgroup: Option<u32>,
+    #[arg(long)]
+    baseline_audit_every: Option<NonZeroU32>,
+    #[arg(
+        long,
+        help = "Compare audit cadences at the baseline width unless overridden"
+    )]
+    candidate_audit_every: Option<NonZeroU32>,
     #[arg(long, requires = "restore", conflicts_with_all = ["warmup", "save_start"])]
     baseline_bin: Option<PathBuf>,
     #[arg(long, requires = "restore", conflicts_with_all = ["warmup", "save_start"])]
@@ -62,6 +69,13 @@ impl ComparisonArgs {
             .arg(window.workgroup.to_string())
             .arg("--repeat")
             .arg(window.repeat.to_string())
+            .args(
+                window
+                    .audits
+                    .audit_every
+                    .into_iter()
+                    .flat_map(|every| ["--audit-every".to_owned(), every.to_string()]),
+            )
             .stderr(Stdio::inherit())
             .output()
             .with_context(|| format!("starting {}", executable.display()))?;
@@ -90,7 +104,7 @@ impl ComparisonArgs {
     }
 
     fn local(&self, baseline: Window, candidate: Window) -> Result<Comparison> {
-        let session = Session::open(&self.opening, baseline.workgroup)?;
+        let session = Session::open(&self.opening, baseline.workgroup, baseline.audits)?;
         let before = session.trial(baseline)?;
         let after = session.trial(candidate)?;
         before.matches(&after)?;
@@ -150,24 +164,33 @@ impl ComparisonArgs {
 
     pub(crate) fn run(self) -> Result<()> {
         let baseline = Window {
+            audits: Audits {
+                audit_every: self.baseline_audit_every,
+            },
             days: self.days,
             repeat: self.repeat,
             workgroup: self.baseline_workgroup,
         };
+        let width = match (
+            &self.baseline_bin,
+            &self.candidate_bin,
+            self.candidate_audit_every,
+            self.baseline_audit_every,
+        ) {
+            (None, None, None, None) => 128,
+            _ => baseline.workgroup,
+        };
+        let candidate = Window {
+            audits: Audits {
+                audit_every: self.candidate_audit_every,
+            },
+            workgroup: self.candidate_workgroup.unwrap_or(width),
+            ..baseline
+        };
         let report = match (&self.baseline_bin, &self.candidate_bin) {
-            (None, None) => self.local(
-                baseline,
-                Window {
-                    workgroup: self.candidate_workgroup.unwrap_or(128),
-                    ..baseline
-                },
-            )?,
+            (None, None) => self.local(baseline, candidate)?,
             (a, b) => {
                 let current = std::env::current_exe()?;
-                let candidate = Window {
-                    workgroup: self.candidate_workgroup.unwrap_or(baseline.workgroup),
-                    ..baseline
-                };
                 self.compare(
                     self.external(a.as_ref().unwrap_or(&current), baseline)?,
                     self.external(b.as_ref().unwrap_or(&current), candidate)?,

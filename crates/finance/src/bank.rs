@@ -16,6 +16,7 @@ use bad_econ_core::{
     table::{Ref, Unique},
 };
 use bad_econ_domain::finance::{Consent, FINANCE_SCALE, LoanStatus};
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{host::raise, tables::Actors};
 use cubecl::prelude::*;
 
@@ -108,7 +109,7 @@ pub fn issue_loans(
             let risk = CheckedTicks::ceiling_ratio(amount, capacity.risk_weight, FINANCE_SCALE)
                 .accumulate(&mut lending);
             let next_risk = plus(capacity.risk_assets, risk).accumulate(&mut lending);
-            let next_cash = plus(cash, amount).accumulate(&mut lending);
+            plus(cash, amount).accumulate(&mut lending);
             let due = day + credit.term;
             if due < day {
                 lending.insert(KernelFaults::new(comptime!(
@@ -118,7 +119,7 @@ pub fn issue_loans(
             if lending.is_empty() && !equal(amount, zero()) {
                 decision.set(LoanDecision::Accepted);
                 book.lend(amount, next_risk);
-                borrower.set_cash(next_cash);
+                CashPayment::of(amount).credit(&mut borrower);
                 loan.set_principal(amount);
                 loan.set_due(ticks(due, 0));
                 loan.set_status(ticks(code_word::<LoanStatus>(LoanStatus::Active), 0));
@@ -197,7 +198,7 @@ pub fn collect_loans(
                 }
                 if repayment {
                     decision.set(LoanDecision::Accepted);
-                    borrower.set_cash(minus(cash, total));
+                    CashPayment::of(total).debit(&mut borrower);
                     book.settle(reserve, equity, risk);
                     loan.set_principal(zero());
                     loan.set_interest(zero());

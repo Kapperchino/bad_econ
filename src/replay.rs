@@ -2,12 +2,16 @@ mod comparison;
 pub(super) use comparison::ComparisonArgs;
 
 use super::{
-    DEFAULT_WORKGROUP, DayRecord, ScenarioArgs, read_json, warm_up, write_line, write_output,
+    Audits, DEFAULT_WORKGROUP, DayRecord, ScenarioArgs, read_json, warm_up, write_line,
+    write_output,
 };
 use anyhow::{Context, Result};
 use bad_econ_compute::Device;
 use bad_econ_domain::{Checkpoint, Restored, STATE_HASH_VERSION, arithmetic};
-use bad_econ_simulation::{Simulation, runtime::PhaseTiming};
+use bad_econ_simulation::{
+    Simulation,
+    runtime::{Audit, PhaseTiming},
+};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -53,6 +57,8 @@ impl Opening {
 #[derive(Args)]
 pub(super) struct ReplayArgs {
     #[command(flatten)]
+    audits: Audits,
+    #[command(flatten)]
     opening: Opening,
     #[arg(long, default_value_t = DEFAULT_WORKGROUP)]
     workgroup: u32,
@@ -78,6 +84,7 @@ pub(super) struct ReplayArgs {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    audit_every: Option<NonZeroU32>,
     days: Option<NonZeroU32>,
     workgroup: Option<u32>,
     repeat: Option<NonZeroU32>,
@@ -85,6 +92,7 @@ struct Request {
 
 #[derive(Clone, Copy)]
 struct Window {
+    audits: Audits,
     workgroup: u32,
     days: NonZeroU32,
     repeat: NonZeroU32,
@@ -110,7 +118,7 @@ struct Session {
 }
 
 impl Session {
-    fn open(opening: &Opening, workgroup: u32) -> Result<Self> {
+    fn open(opening: &Opening, workgroup: u32, audits: Audits) -> Result<Self> {
         let device = Device::headless(workgroup)?;
         let days = opening
             .warmup
@@ -120,7 +128,7 @@ impl Session {
             _ => {
                 let start = crate::Start::of(opening.restore.as_deref(), &opening.scenario)?;
                 let mut simulation = start.simulation(device.for_replay(workgroup)?)?;
-                warm_up(&mut simulation, days)?;
+                warm_up(&mut simulation, days, audits)?;
                 Restored {
                     scenario: simulation.scenario().clone(),
                     state: simulation.download()?,
@@ -164,10 +172,14 @@ impl Session {
         );
         let before = simulation.readback_bytes();
         let daily = (0..window.days.get())
-            .map(|_| {
-                let record = DayRecord::measure(&mut simulation)?;
+            .map(|index| {
+                let audit = window
+                    .audits
+                    .window(simulation.day() + 1, window.days.get() - index);
+                let record = DayRecord::measure(&mut simulation, audit)?;
                 Ok(Day {
                     day: record.day,
+                    audit: record.audit,
                     milliseconds: record.seconds * 1000.0,
                     phases: record.phases,
                     reserved_bytes: record.memory.reserved_bytes,
@@ -206,6 +218,9 @@ impl Session {
 impl ReplayArgs {
     fn measure(&self, session: &Session, request: Request) -> Result<Series> {
         let window = Window {
+            audits: Audits {
+                audit_every: request.audit_every.or(self.audits.audit_every),
+            },
             days: request.days.unwrap_or(self.days),
             repeat: request.repeat.unwrap_or(self.repeat),
             workgroup: request.workgroup.unwrap_or(self.workgroup),
@@ -215,7 +230,7 @@ impl ReplayArgs {
     }
 
     pub(super) fn run(self) -> Result<()> {
-        let session = Session::open(&self.opening, self.workgroup)?;
+        let session = Session::open(&self.opening, self.workgroup, self.audits)?;
         match self.interactive {
             false => self.opening.report(
                 self.output.as_deref(),
@@ -246,6 +261,8 @@ impl ReplayArgs {
 #[derive(Serialize, Deserialize)]
 struct Day {
     day: u64,
+    #[serde(default)]
+    audit: Audit,
     milliseconds: f64,
     phases: Vec<PhaseTiming>,
     reserved_bytes: u64,

@@ -10,7 +10,7 @@ mod registry;
 pub mod reporting;
 pub mod runtime;
 
-use crate::runtime::{PhaseTiming, RuntimeState, SimulationCommand};
+use crate::runtime::{Audit, PhaseTiming, RuntimeState, SimulationCommand};
 use anyhow::{Context, Result};
 use bad_econ_compute::gpu::profiling::DeviceTimer;
 use bad_econ_compute::{Device, MemoryBudget};
@@ -50,6 +50,7 @@ pub use runtime::memory::{MemoryEstimate, affordable_groups};
 use runtime::memory::{STATE_COPIES, TICK_BYTES};
 
 pub struct Simulation {
+    audit: Audit,
     pub status: RuntimeState,
     pub snapshot: ObservationSnapshot,
     pub timings: Vec<PhaseTiming>,
@@ -218,6 +219,7 @@ impl Simulation {
             .map(|laboratories| laboratories.settle(&mut world, researched.as_ref()))
             .transpose()?;
         let mut simulation = Self {
+            audit: Audit::Daily,
             status: RuntimeState::Paused,
             snapshot: ObservationSnapshot::default(),
             timings: Vec::new(),
@@ -267,6 +269,21 @@ impl Simulation {
         lifecycle::advance(self)
     }
 
+    pub fn advance_with(&mut self, audit: Audit) -> Result<()> {
+        self.audit = audit;
+        let advanced = lifecycle::advance(self);
+        self.audit = Audit::Daily;
+        advanced
+    }
+
+    pub fn day(&self) -> u64 {
+        self.world.clock.day
+    }
+
+    pub fn current_snapshot(&self) -> Option<&ObservationSnapshot> {
+        Some(&self.snapshot).filter(|snapshot| snapshot.day == self.day())
+    }
+
     pub fn record(&mut self, lens: Lens, days: u32) -> Result<Recording> {
         self.status = RuntimeState::Paused;
         Recording::of(self, lens, |simulation| {
@@ -281,8 +298,12 @@ impl Simulation {
     }
 
     pub fn profile(&mut self, days: u32) -> Result<DayProfile> {
+        self.profile_with(days, |_| Audit::Daily)
+    }
+
+    pub fn profile_with(&mut self, days: u32, audit: impl Fn(u64) -> Audit) -> Result<DayProfile> {
         DayProfile::of(self, |simulation| {
-            (0..days).try_for_each(|_| simulation.advance())
+            (0..days).try_for_each(|_| simulation.advance_with(audit(simulation.day() + 1)))
         })
     }
 
@@ -299,9 +320,21 @@ impl Simulation {
     }
 
     pub fn benchmark_day(&mut self) -> Result<()> {
-        let previous = self.snapshot.produced;
+        self.benchmark_with(Audit::Daily).map(drop)
+    }
+
+    pub fn benchmark_with(&mut self, audit: Audit) -> Result<Audit> {
+        let timed = DeviceTimer::measures_day(self.day() + 1);
+        let audit = match (audit, timed) {
+            (Audit::Incremental, true) => Audit::Daily,
+            (mode, _) => mode,
+        };
+        let previous = match (timed, self.current_snapshot()) {
+            (true, None) => self.observe()?.produced,
+            _ => self.snapshot.produced,
+        };
         let timer = DeviceTimer::day_span(&self.world.device, self.world.clock.day + 1)?;
-        let result = self.advance();
+        let result = self.advance_with(audit);
         if let Some(span) = timer.stop(&self.world.device)? {
             let method = span.method();
             let elapsed = span
@@ -316,11 +349,11 @@ impl Simulation {
                 .sum::<u128>();
             eprintln!(
                 "DAY_SPAN day={} timing={method} ns={} output={output}",
-                self.snapshot.day,
+                self.day(),
                 elapsed.as_nanos()
             );
         }
-        result
+        result.map(|_| audit)
     }
 
     pub fn columns(&self, columns: &[ColumnIndex]) -> Result<Vec<Vec<u64>>> {

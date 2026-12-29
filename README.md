@@ -91,7 +91,7 @@ Run them with `cargo run --release -- COMMAND`, and add `--help` for every optio
 | `explain-schedule` | Print the order of a day's steps and the reason for it. |
 | `benchmark` | Measure startup and the time a day takes. |
 | `replay` | Keep one GPU device open and replay the same measured window from memory. |
-| `bench-ab` | Compare two GPU workgroup sizes or builds from the same start. |
+| `bench-ab` | Compare GPU workgroup sizes, audit intervals or builds from the same start. |
 | `parity` | Compare grouped worlds with ungrouped ones and name the systems behind the gaps. |
 | `compress` | Put the people of a saved ungrouped world into groups. |
 | `query` | Break down fields of saved worlds by wealth, job, housing, union or region. |
@@ -117,7 +117,9 @@ cargo run --release --locked -- benchmark --sizes 1000000000 --groups 1000000 --
 
 Save the second report under a different name. Compare the daily times for days 5 through 24, including the firm reviews on days 10 and 20. On Vulkan, CubeCL saves compiled shaders on disk according to [cubecl.toml](cubecl.toml). A day that uses a shader for the first time after a rebuild can include compilation time even after warmup.
 
-For repeated experiments, see [GPU performance experiments](examples/performance.md). The guide covers in-memory replay, A/B comparisons, submission reports and capture with external profilers.
+The default checks balances and produces a report every day. Add `--audit-every 10` to keep daily conservation checks while collecting detailed statistics and checking every shipment slot on days 10, 20 and so on. Runs, benchmarks and replays also reconcile on the final day. Use `--audit-every 1` for the strictest daily checks.
+
+For repeated experiments, see [GPU performance experiments](examples/performance.md). The guide covers in-memory replay, [audit intervals](examples/performance.md#compare-audit-intervals), A/B comparisons, submission reports and capture with external profilers.
 
 To inspect a single day, run the profiler.
 

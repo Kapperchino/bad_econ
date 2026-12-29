@@ -15,6 +15,7 @@ use bad_econ_core::{
     table::{At, Ref, Unique},
     world::World as CoreWorld,
 };
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{
     business::shift_minutes,
     crews::{Berth, Jobless, SEATS, Staffing},
@@ -157,7 +158,6 @@ fn return_crews(
 struct Vacancies {
     minutes: u32,
     cash: Ticks,
-    escrow: Ticks,
     slots: Ticks,
     batch_work: Ticks,
 }
@@ -168,7 +168,6 @@ impl Vacancies {
         Vacancies {
             minutes: shift_minutes(config, firm),
             cash: firm.cash(),
-            escrow: firm.escrow(),
             slots: firm.slots(),
             batch_work: firm.batch_work(),
         }
@@ -183,7 +182,6 @@ impl Vacancies {
         if shifts > 0 {
             let wage = times32(application.wage, self.minutes * shifts);
             self.cash = minus(self.cash, wage);
-            self.escrow = plus(self.escrow, wage).record(control);
             self.slots = minus(self.slots, ticks(shifts, 0));
             self.batch_work = plus(self.batch_work, times32(self.minutes, shifts)).record(control);
         }
@@ -191,8 +189,7 @@ impl Vacancies {
     }
 
     fn close(&self, firm: &mut ActorRow) {
-        firm.set_cash(self.cash);
-        firm.set_escrow(self.escrow);
+        CashPayment::of(minus(firm.cash(), self.cash)).reserve_wages(firm);
         firm.set_slots(self.slots);
         firm.set_batch_work(self.batch_work);
     }

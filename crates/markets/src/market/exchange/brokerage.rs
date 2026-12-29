@@ -27,6 +27,7 @@ use bad_econ_core::{
     table::{At, Reading, Ref, Unique},
     tally::{Columns, Fill, Post, Sheet, Sums, Tally},
 };
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{
     business::{distributor, merchant},
     columns::{INPUT_SLOTS, cost_cell},
@@ -468,7 +469,7 @@ fn pay_brokers(
                 KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS))
                     .record(&mut control.words);
             }
-            payer.set_cash(positive(cash, owed));
+            CashPayment::of(owed).debit(&mut payer);
             charge_inputs(
                 &profiles,
                 &mut payer,
@@ -543,8 +544,7 @@ fn post_desks(
         let labor = BrokerLabor::of(&config, &portfolios, &trader);
         let admin = labor.administration(settled) as u32;
         broker.set_retail_open(positive(broker.retail_open(), ticks(admin, 0)));
-        broker.add_cash(earned);
-        broker.add_business_revenue(earned);
+        CashPayment::of(earned).earn(&mut broker);
         retail.add_brokerage(
             At::<Brokerage>::new(comptime!(CommercialAccount::BrokerageUnits as u32)),
             ticks(units, 0),

@@ -211,7 +211,7 @@ pub fn maintain_equipment(
     let tools = firm.inventory(tools_at);
     let maintenance = worn < 700 && !lt(tools, needed) && status.is(EnterpriseState::Operating);
     if maintenance {
-        use_input(firm, good_word(Good::Tools), tools, needed);
+        use_input(firm, good_word(Good::Tools), needed);
     }
     firm.set_equipment_condition(ticks(select(maintenance, POLICY_SCALE, worn), 0));
     let safety = firm.safety_provision().extract(LOW_WORD);
@@ -228,7 +228,7 @@ pub fn maintain_equipment(
         ),
     );
     if duty.is_not(SafetyDuty::Met) && !lt(spare, needed) {
-        use_input(firm, good_word(Good::Tools), spare, needed);
+        use_input(firm, good_word(Good::Tools), needed);
         firm.set_safety_provision(ticks(
             select(
                 duty.is(SafetyDuty::Mandated),

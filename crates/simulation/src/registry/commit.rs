@@ -3,14 +3,14 @@ use super::{
     records::PendingRecord, request::RequestWord, settlement::SettlementBatch,
     transitions::commit_registry,
 };
-use crate::reporting::observation::observe_with_control;
+use crate::reporting::observation::{DayAudit, observe_with_control};
 use crate::{Simulation, runtime::day::admit_memory};
 use anyhow::{Context, Result};
 use bad_econ_compute::gpu::ledger::Scope;
 use bad_econ_core::{stream::StreamStore, world::TableStore};
 use bad_econ_demography::Populace;
 use bad_econ_domain::{
-    ActorRows, Mergers, NextIdentity, Phase, Review, State,
+    ActorRows, Mergers, NextIdentity, ObservationSnapshot, Phase, Review, State,
     demography::{LivingState, Person, PopulationObservation},
 };
 use bad_econ_economy::accounting::audit::RingValidation;
@@ -103,7 +103,10 @@ pub(crate) fn commit_enterprises(simulation: &mut Simulation) -> Result<()> {
     simulation.world.check()?;
     match (request_count(&records), newborn_count(&records)) {
         (0, 0) => {
-            simulation.snapshot = observe_with_control(simulation, ring_validation(None, None))?;
+            let audit = DayAudit::start(simulation, ring_validation(None, None));
+            if let Some(snapshot) = audit.finish(simulation)? {
+                simulation.snapshot = snapshot;
+            }
             admit_memory(&simulation.world, Phase::Audit)
         }
         (0, _) => commit_births(simulation, &records, rows),
@@ -140,7 +143,8 @@ fn commit_births(
     records: &[PendingRecord],
     rows: ActorRows,
 ) -> Result<()> {
-    simulation.snapshot = observe_with_control(simulation, ring_validation(None, None))?;
+    let audit = DayAudit::start(simulation, ring_validation(None, None));
+    let snapshot = audit.finish(simulation)?;
     let next_identity = identity_after_births(simulation, newborn_count(records))?;
     let grown = grow_births(simulation, records)?;
     let population = observe_grown_population(simulation, &grown)?;
@@ -154,7 +158,12 @@ fn commit_births(
         next_identity,
         ..registry::with_actors(&world.metadata, rows)
     });
-    simulation.snapshot.population = population;
+    if let Some(snapshot) = snapshot {
+        simulation.snapshot = ObservationSnapshot {
+            population,
+            ..snapshot
+        };
+    }
     Ok(())
 }
 

@@ -6,7 +6,7 @@ use super::{
     Lineage, ProfileChanges, RegistrySource, records::PendingRecord, settlement::SettlementBatch,
     staging::living_rows,
 };
-use crate::{Simulation, World, reporting::observation::observe_with_control};
+use crate::{Simulation, World, reporting::observation::DayAudit};
 use anyhow::Result;
 use bad_econ_compute::threads::hurried;
 use bad_econ_core::{operator::append_rows, table::TableName};
@@ -179,7 +179,9 @@ pub(crate) fn commit_entries(
     populace.remap_workers_from(world, &held);
     world.metadata = Arc::new(metadata);
     let rings = ring_validation(Some(&batch.changed), settlement.as_ref());
-    simulation.snapshot = observe_with_control(simulation, rings)?;
+    if let Some(snapshot) = DayAudit::start(simulation, rings).finish(simulation)? {
+        simulation.snapshot = snapshot;
+    }
     simulation.world.device.admit("registry allocation", 0)?;
     simulation.research = research;
     simulation.migrations.update(count, plan.migrations);

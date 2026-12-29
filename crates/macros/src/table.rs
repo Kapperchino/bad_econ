@@ -176,7 +176,7 @@ pub fn snake(name: &Ident) -> Ident {
     format_ident!("{words}")
 }
 
-fn by_id(table: &Type) -> TokenStream {
+fn by_id(table: &Type, visibility: Visibility) -> TokenStream {
     quote! {
         pub fn column<C: ::bad_econ_core::table::Column>(
             &self,
@@ -187,7 +187,7 @@ fn by_id(table: &Type) -> TokenStream {
                 .get::<C>(comptime!(::bad_econ_core::table::column_of::<#table>(id)), key)
         }
 
-        pub fn pick(
+        #visibility fn pick(
             &self,
             #[comptime] id: ::bad_econ_core::table::ColumnId,
             key: u32,
@@ -201,9 +201,9 @@ fn by_id(table: &Type) -> TokenStream {
     }
 }
 
-fn set_by_id(table: &Type) -> TokenStream {
+fn set_by_id(table: &Type, visibility: Visibility) -> TokenStream {
     quote! {
-        pub fn set_column<C: ::bad_econ_core::table::Column>(
+        #visibility fn set_column<C: ::bad_econ_core::table::Column>(
             &mut self,
             #[comptime] id: ::bad_econ_core::table::ColumnId,
             key: u32,
@@ -224,10 +224,20 @@ struct Declared<'a> {
 }
 
 impl Declared<'_> {
+    fn raw_access(&self) -> Visibility {
+        self.columns
+            .iter()
+            .find_map(|column| match &column.mutations {
+                Visibility::Public(_) => None,
+                restricted => Some(restricted.clone()),
+            })
+            .unwrap_or_else(|| parse_quote!(pub))
+    }
+
     fn getters(&self, module: &Ident, table: &Type) -> TokenStream {
         let columns = self.columns.iter().map(|column| column.getter(module));
         let runs = self.runs.iter().map(|run| run.getter(module));
-        let by_id = by_id(table);
+        let by_id = by_id(table, self.raw_access());
         quote! {
             #(#columns)*
             #(#runs)*
@@ -238,7 +248,7 @@ impl Declared<'_> {
     fn setters(&self, module: &Ident, table: &Type) -> TokenStream {
         let columns = self.columns.iter().map(|column| column.setters(module));
         let runs = self.runs.iter().map(|run| run.setters(module));
-        let by_id = set_by_id(table);
+        let by_id = set_by_id(table, self.raw_access());
         quote! {
             #(#columns)*
             #(#runs)*

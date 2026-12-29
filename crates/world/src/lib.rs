@@ -21,6 +21,7 @@ pub mod lodgings;
 pub mod millers;
 pub mod parameters;
 pub mod policy;
+pub mod posting;
 pub mod prelude;
 pub mod profiles;
 pub mod purses;

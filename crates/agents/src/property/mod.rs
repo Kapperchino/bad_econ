@@ -20,6 +20,7 @@ use bad_econ_domain::{
     industry::ProductionScale,
     property::{ProjectStatus, PropertyUse},
 };
+use bad_econ_world::stock::Shipment;
 use bad_econ_world::{
     business::{machine_shortfall, merchant, operating},
     host::Control,
@@ -133,7 +134,7 @@ pub fn build_property(
     };
     let unused = minus(stock, work);
     if !equal(unused, zero()) {
-        consume_final(&mut site, good_word(Good::Construction), unused, unused);
+        consume_final(&mut site, good_word(Good::Construction), unused);
     }
 }
 
@@ -193,7 +194,7 @@ fn contains(region: &RegionView, profiles: &Profiles<Reading>, actor: u32) -> bo
 #[cube]
 fn discard_grain(site: &mut ActorRow) {
     let grain = site.inventory(each_good(good_word(Good::Grain)));
-    use_input(site, good_word(Good::Grain), grain, grain);
+    use_input(site, good_word(Good::Grain), grain);
 }
 
 #[cube]
@@ -388,8 +389,7 @@ pub fn bring_tools(
     let missing = ticks(machine_shortfall(config, profiles, &site.view()), 0);
     let wanted = positive(missing, site.inventory(tools));
     let brought = minimum(wanted, owned);
-    owner.set_inventory(tools, minus(owned, brought));
-    site.add_inventory(tools, brought);
+    Shipment::of(tools, brought).transfer(owner, site);
 }
 
 #[cube]
@@ -414,7 +414,7 @@ fn install_machines(config: &EconomyConfig, profiles: &Profiles<Reading>, site: 
     let stock = site.inventory(each_good(good_word(Good::Tools)));
     let installed = minimum(stock, ticks(shortfall, 0));
     if !equal(installed, zero()) {
-        use_input(site, good_word(Good::Tools), stock, installed);
+        use_input(site, good_word(Good::Tools), installed);
         let fitted = site.installed_tools().extract(LOW_WORD);
         site.set_installed_tools(ticks(fitted + installed.extract(LOW_WORD), 0));
     }
@@ -432,7 +432,7 @@ fn advance_construction(
     let remaining = site.construction_remaining();
     let work = minimum(stock, remaining);
     if !equal(work, zero()) {
-        use_input(site, good_word(Good::Construction), stock, work);
+        use_input(site, good_word(Good::Construction), work);
         site.set_construction_remaining(minus(remaining, work));
         site.add_installed_capital(work);
     }

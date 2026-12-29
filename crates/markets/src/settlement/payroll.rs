@@ -14,6 +14,7 @@ use bad_econ_core::{
     table::{At, Reading, Ref, Unique},
     tally::{Post, Sums, Tally},
 };
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{
     crews::{SEATS, Staffing},
     host::Control,
@@ -29,7 +30,7 @@ pub struct Paycheck {
     worker: Ref<Actor>,
     sound: u32,
     due: Ticks,
-    cash: Ticks,
+    net: Ticks,
     gross_income: Ticks,
     reserve: Ticks,
     tax: Ticks,
@@ -196,7 +197,7 @@ fn pay_crews_in_turn(
                     .set_owed(At::<Seat>::new(arrear.seat), arrear.due);
             }
         }
-        employer.set_escrow(escrow);
+        CashPayment::of(minus(employer.escrow(), escrow)).pay_wages(&mut employer);
     }
 }
 
@@ -218,7 +219,7 @@ fn bank_crew_pay(mut crew: CrewRow, actors: Actors, wallets: Wallets, mut contro
         let mut worker = actors.claim(Unique::<Actor>::assume(row));
         wallets.wages(&worker.view(), &crew.view(), received);
         worker.set_due(short);
-        worker.add_cash(received);
+        CashPayment::of(received).credit(&mut worker);
         worker.add_gross_income(received);
     }
 }
@@ -273,7 +274,6 @@ impl Paycheck {
         let worker = payee.id();
         let due = payee.due();
         let earned = payee.gross_income();
-        let cash = payee.cash();
         let gross_income = plus(earned, due).record(control);
         match comptime!(config.payroll) {
             PayrollTax::Untaxed => Paycheck {
@@ -281,7 +281,7 @@ impl Paycheck {
                 worker,
                 sound: 1u32,
                 due,
-                cash: plus(cash, due).record(control),
+                net: due,
                 gross_income,
                 reserve: zero(),
                 tax: zero(),
@@ -297,12 +297,11 @@ impl Paycheck {
                     worker,
                     sound: u32::cast_from(equal(reserve, before.reserve)),
                     due,
-                    cash: plus(cash, minus(after.net, before.net)).record(control),
+                    net: minus(after.net, before.net),
                     gross_income,
                     reserve: after.reserve,
-                    tax: plus(payee.tax_treasury(), minus(after.tax, before.tax)).record(control),
-                    charge: plus(payee.charge_treasury(), minus(after.charge, before.charge))
-                        .record(control),
+                    tax: minus(after.tax, before.tax),
+                    charge: minus(after.charge, before.charge),
                 }
             }
         }
@@ -314,12 +313,13 @@ impl Paycheck {
 
     fn cash_in(&self, config: &EconomyConfig, worker: &mut ActorRow) {
         worker.set_due(zero());
-        worker.set_cash(self.cash);
         worker.set_gross_income(self.gross_income);
-        if comptime!(config.payroll == PayrollTax::Withheld) {
-            worker.set_payroll_reserve(self.reserve);
-            worker.set_tax_treasury(self.tax);
-            worker.set_charge_treasury(self.charge);
+        let net = CashPayment::of(self.net);
+        match comptime!(config.payroll) {
+            PayrollTax::Untaxed => net.credit(worker),
+            PayrollTax::Withheld => {
+                net.after_withholding(worker, self.reserve, self.tax, self.charge)
+            }
         }
     }
 }
@@ -340,7 +340,7 @@ fn pay_everyone(
         turnouts.list(Turnout { orders });
     }
     if met {
-        employer.set_escrow(minus(escrow, claims.amount(id.row)));
+        CashPayment::of(claims.amount(id.row)).pay_wages(&mut employer);
     }
 }
 
@@ -391,7 +391,7 @@ fn pay_in_turn(
                     .set_due(zero());
             }
         }
-        employer.set_escrow(escrow);
+        CashPayment::of(minus(employer.escrow(), escrow)).pay_wages(&mut employer);
     }
 }
 

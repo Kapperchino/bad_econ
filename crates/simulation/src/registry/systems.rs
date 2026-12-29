@@ -3,7 +3,6 @@ use super::{
     request::RequestKind,
 };
 use bad_econ_compute::storage::{
-    flags::{FaultFlags, KernelFaults},
     layout::{LOW_WORD, NO_ACTOR},
     words::*,
 };
@@ -18,9 +17,9 @@ use bad_econ_core::{
 };
 use bad_econ_domain::Economy;
 use bad_econ_economy::households::moving_fare;
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{
     configuration::{EconomyConfig, PropertyModel},
-    host::Control,
     location::Location,
     tables::{Actor, ActorRow, Actors, Profiles},
 };
@@ -57,18 +56,11 @@ fn pay_fare(
     mover: &mut ActorRow,
     petitions: &Listed<Petitions>,
     received: Ticks,
-    control: &mut [u32],
 ) {
-    let mut faults = KernelFaults::none();
-    let available = plus(mover.cash(), received).accumulate(&mut faults);
     let leaves = requested(petitions, mover.id().row()).destination(config.actors) != NO_ACTOR;
     let fare = select(leaves, moving_fare(config, &mover.view()), zero());
-    faults.insert(KernelFaults::when(
-        lt(available, fare),
-        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
-    ));
-    mover.set_cash(minus(available, fare));
-    faults.record(control);
+    CashPayment::of(received).credit(mover);
+    CashPayment::of(fare).debit(mover);
 }
 
 #[cube]
@@ -127,13 +119,12 @@ pub(super) fn apply_petitions(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
-    mut control: Control,
     clock: Clock,
     petitions: Listed<Petitions>,
     arrivals: Sums<Arrivals>,
 ) {
     let received = arrivals.amount(row.id().row());
-    pay_fare(&config, &mut row, &petitions, received, &mut control.words);
+    pay_fare(&config, &mut row, &petitions, received);
     relocate(
         &config,
         &profiles,
@@ -155,20 +146,13 @@ pub(super) fn settle_moves(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
-    mut control: Control,
     clock: Clock,
     petitions: Listed<Petitions>,
     arrivals: Sums<Arrivals>,
 ) {
     let mut mover = actors.claim(account.actor());
     let received = arrivals.amount(mover.id().row());
-    pay_fare(
-        &config,
-        &mut mover,
-        &petitions,
-        received,
-        &mut control.words,
-    );
+    pay_fare(&config, &mut mover, &petitions, received);
     relocate(
         &config,
         &profiles,

@@ -26,6 +26,7 @@ use bad_econ_enterprise::{
     companies::Site,
     management::{OwnedFirm, Owner},
 };
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{
     host::InvalidCoordinate,
     tables::{
@@ -49,7 +50,7 @@ fn raise_alarm(nation: RowId, mut faults: Faults) {
 #[system(over = Actor)]
 fn spoil_books(mut row: ActorRow) {
     let actor = row.id().row();
-    row.set_cash(ticks(actor, 7));
+    CashPayment::of(ticks(actor, 7)).credit(&mut row);
     row.set_wage(ticks(3, actor));
 }
 

@@ -124,8 +124,7 @@ fn upkeep_reach(firm: &ActorView, tracks: &Tracks, units: u32) -> u32 {
 
 #[cube]
 fn draw(firm: &mut ActorRow, good: u32, amount: Ticks) {
-    let stock = firm.inventory(each_good(good));
-    use_input(firm, good, stock, amount);
+    use_input(firm, good, amount);
 }
 
 #[cube]
@@ -447,8 +446,6 @@ pub(super) fn operate_railways(
     let budget = affordable_levels(&firm.view(), &tracks);
     firm.set_rail_built(ticks(work.built, 0));
     firm.set_rail_operating(ticks(select(work.maintained, work.built, 0), 0));
-    let expired = firm.inventory(railway());
-    record_use(&mut firm, expired);
     let builders = select(
         work.maintained && work.upkept == tally.levels,
         min(
@@ -479,9 +476,7 @@ pub(super) fn operate_railways(
         firm.inventory(each_good(good_word(Good::Coal))),
     );
     firm.set_rail_capacity(narrowed(service.capacity));
-    firm.set_inventory(railway(), scheduled);
-    firm.add_produced(scheduled);
-    firm.add_unscaled_produced(scheduled);
+    bad_econ_world::stock::open_service(&mut firm, railway(), scheduled);
     firm.set_rail_revenue(ticks(0, 0));
 }
 
@@ -546,8 +541,7 @@ pub fn demand(
 
 #[cube]
 pub fn record_use(actor: &mut ActorRow, units: Ticks) {
-    actor.add_goods_used(each_good(good_word(Good::Railway)), units);
-    actor.add_used(units);
+    bad_econ_world::stock::record_use(actor, railway(), units);
 }
 
 #[cube]
@@ -584,9 +578,7 @@ pub(super) fn close_railways(carrier: CarrierRow, tracks: Tracks, actors: Actors
     let carrier = carrier.id().row();
     let idle = firm.inventory(railway());
     firm.set_finished_today(plus(firm.sales(), idle).value);
-    firm.set_produced(minus(firm.produced(), idle));
-    firm.set_unscaled_produced(minus(firm.unscaled_produced(), idle));
-    firm.set_inventory(railway(), zero());
+    bad_econ_world::stock::cancel_service(&mut firm, railway());
     for at in 0..tracks.held.count(carrier) {
         let track = RegionalCapacity::new(&tracks.terms, tracks.held.nth(carrier, at).row());
         let mut holder = held(&actors, &track);

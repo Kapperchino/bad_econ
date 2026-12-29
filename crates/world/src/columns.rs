@@ -1,5 +1,5 @@
 use crate::sidelines::sells_on_the_side;
-use crate::tables::{ActorView, FirmView, actor, firm};
+use crate::tables::{ActorRow, ActorView, FirmView, actor, firm};
 use crate::*;
 use bad_econ_core::table::{ColumnMarker, Pick, Reading};
 use bad_econ_domain::food::WheatHusbandry;
@@ -29,9 +29,40 @@ pub fn cost_cell(buyer: &ActorView, retail: &FirmView, output: u32, good: u32) -
     )
 }
 
+#[cube]
+pub fn replacement_cell(buyer: &ActorView, input: u32) -> Pick {
+    buyer
+        .pick(actor::replacement_cost::ID, 0u32)
+        .or(input == 0, &buyer.pick(actor::first_input_cost::ID, 0u32))
+        .or(input == 1, &buyer.pick(actor::second_input_cost::ID, 0u32))
+}
+
+#[cube]
+pub fn quote_cell(seller: &ActorView, retail: &FirmView, output: u32, good: u32) -> Pick {
+    retail
+        .pick(firm::retail_quote::ID, good - 1)
+        .or(good == output, &seller.pick(actor::price::ID, 0u32))
+}
+
+#[cube]
+pub fn book_delivery(
+    buyer: &mut ActorRow,
+    shelf: u32,
+    days: u32,
+    slot: u32,
+    quantity: Ticks,
+    control: &mut [u32],
+) {
+    let mut booked = buyer
+        .pick(actor::awaiting_cartage::ID, shelf + max(days, 1))
+        .or(days == 0, &buyer.pick(actor::shipments::ID, shelf + slot));
+    let total = plus(booked.get::<Ticks>(), quantity).record(control);
+    booked.set::<Ticks>(total);
+}
+
 #[derive(CubeType)]
 pub struct TradeCells {
-    pub stock: Pick,
+    stock: Pick,
     quote: Pick,
     sales: Pick,
     home_fodder: bool,
@@ -71,6 +102,10 @@ impl TradeCells {
         }
     }
 
+    pub fn available(&self) -> Ticks {
+        self.stock.get::<Ticks>()
+    }
+
     pub fn price(&self) -> u32 {
         let quote = self.quote.get::<Ticks>().extract(LOW_WORD);
         select(self.home_fodder, fodder_price(quote), quote)
@@ -86,7 +121,12 @@ impl TradeCells {
 }
 
 #[cube]
-pub fn stock_cell(seller: &ActorView, good: u32) -> Pick {
+pub fn stock_on_hand(seller: &ActorView, good: u32) -> Ticks {
+    stock_cell(seller, good).get::<Ticks>()
+}
+
+#[cube]
+fn stock_cell(seller: &ActorView, good: u32) -> Pick {
     seller.pick(actor::inventory::ID, good - 1).or(
         good == good_word(Good::Construction),
         &seller.pick(actor::pipeline::ID, 0u32),

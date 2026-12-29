@@ -31,7 +31,7 @@ pub(super) fn repair(firm: &mut ActorRow, due: Ticks) -> bool {
     let work = minimum(due, stock);
     let complete = lapsed(&firm.view()) && equal(work, due);
     if !equal(work, zero()) {
-        use_input(firm, construction, stock, work);
+        use_input(firm, construction, work);
         firm.add_maintenance_work(work);
     }
     if complete {

@@ -1,13 +1,13 @@
 use crate::*;
-use bad_econ_core::table::{ColumnMarker, Reading, Ref};
+use bad_econ_core::table::{Reading, Ref};
 use bad_econ_domain::{
     Economy, codes::word_codes, enterprise::CommercialNetworks, position::PositionState,
 };
 use bad_econ_world::{
     business::{self, HandlingBatch, PriceQuote, ShiftBudget},
-    columns::{TradeCells, cost_cell},
+    columns::{TradeCells, cost_cell, quote_cell},
     stock::{each_good, stock_with_transit},
-    tables::{ActorRow, ActorView, FirmRow, FirmView, Portfolios, Refusal, Refusals, actor, firm},
+    tables::{ActorRow, ActorView, FirmRow, FirmView, Portfolios, Refusal, Refusals},
 };
 use eligibility::{Marketplace, Trader};
 
@@ -260,9 +260,7 @@ pub fn open_trading(
     firm.set_primary_retail_unfilled(zero());
     for good in 1..Good::COUNT as u32 + 1 {
         retail.set_retail_orders(each_good(good), zero());
-        let mut quote = retail
-            .pick(firm::retail_quote::ID, good - 1)
-            .or(good == terms.output, &firm.pick(actor::price::ID, 0u32));
+        let mut quote = quote_cell(&firm.view(), &retail.view(), terms.output, good);
         let posted = quote.get::<Ticks>().extract(LOW_WORD);
         let going = terms.going(tables, &firm.view(), &retail.view(), good);
         quote.set::<Ticks>(ticks(select(posted == 0, going, posted), 0));

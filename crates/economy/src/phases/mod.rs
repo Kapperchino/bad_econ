@@ -84,8 +84,7 @@ fn finish_batches(firm: &mut ActorRow, day: &Workday) {
             .input_ticks(At::<InputTicks>::new(slot))
             .extract(LOW_WORD);
         if good > 0 && amount > 0 && batches > 0 {
-            let stock = firm.inventory(each_good(good));
-            use_input(firm, good, stock, times32(amount, batches));
+            use_input(firm, good, times32(amount, batches));
         }
     }
     let output = firm.output_ticks().extract(LOW_WORD);
@@ -255,9 +254,7 @@ pub fn finish_work(
     if kind.produces(Good::Construction) {
         let completed = actor.pipeline();
         let available = property::scale_output(&mut actor, completed, control);
-        actor.set_pipeline(available);
-        actor.set_finished_today(available);
-        actor.add_produced(available);
+        bad_econ_world::stock::offer_construction(&mut actor, available);
         actor.add_unscaled_produced(completed);
     }
     let settled = kind.is_household() && actor.living_members().extract(LOW_WORD) > 0;
@@ -530,8 +527,7 @@ pub fn close_production(
             let output = date.finish(&config, &mut actor, kind.bits(), completed, control);
             actor.set_finished_today(output.finished);
             actor.add_unscaled_produced(output.unscaled);
-            actor.add_inventory(each_good(kind.bits()), output.finished);
-            actor.add_produced(output.finished);
+            bad_econ_world::stock::finish(&mut actor, each_good(kind.bits()), output.finished);
             actor.set_pipeline(zero());
         }
     }
@@ -588,9 +584,8 @@ fn eat(config: &EconomyConfig, household: &mut ActorRow, wallets: &Wallets) {
     let need = household.food_need();
     let ration = food::HouseholdRation::of(&household.view());
     let consumed = wallets.eat(&household.view(), bread, &ration.meals(config));
-    household.set_inventory(bread_at, minus(bread, consumed));
+    consume_final(household, good_word(Good::Bread), consumed);
     household.add_consumed(consumed);
-    household.add_goods_consumed(bread_at, consumed);
     household.set_shortage(minus(need, consumed));
 }
 
@@ -610,7 +605,7 @@ fn wear_durables(config: &EconomyConfig, household: &mut ActorRow, fortune: &For
                 fortune.taking_turns(members, turn, interval),
             );
             let used = consumption::durable_use(config, due, stock, good, turn);
-            consume_final(household, good, stock, used);
+            consume_final(household, good, used);
         }
     }
 }
@@ -632,9 +627,8 @@ fn close_construction(builder: &mut ActorRow, control: &mut [u32]) {
                 return_input(builder, good, refund);
             }
         }
-        builder.add_goods_consumed(each_good(good_word(Good::Construction)), unused);
     }
-    builder.set_pipeline(zero());
+    bad_econ_world::stock::close_construction(builder, each_good(good_word(Good::Construction)));
 }
 
 #[system(over = Actor)]

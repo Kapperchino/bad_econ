@@ -29,6 +29,26 @@ Wait for the JSON line containing `ready`. Send a JSON object per line on standa
 
 Each response is one JSON line. An empty object uses the command defaults. A malformed request produces an `error` response and the next request can still run. With `--prime` each request gets its own priming run. Close standard input to finish.
 
+## Compare audit intervals
+
+```sh
+target/release/bad_econ bench-ab --people 1000000000 --groups 1000000 --warmup 4 --days 20 --repeat 2 --candidate-audit-every 10 --output target/audits.json
+```
+
+Both sides start from the same day and use the same workgroup size by default when comparing intervals. The baseline uses normal daily reports. Add `--baseline-audit-every 1` to compare against strict daily checks. Each measured day records the audit mode in the JSON output.
+
+| Mode | Work at the end of the day |
+|---|---|
+| `daily` | Recompute all totals and histograms. Check shipment slots for occupied and changed accounts. This is the default. |
+| `incremental` | Check cash, public accounts, every good, population, ledger faults and occupied shipments. Reuse sums for unchanged columns and skip report statistics. |
+| `full` | Recompute every total and histogram and check every shipment slot. |
+
+Use `--audit-every N` with `run`, `benchmark`, `replay` or `profile`. An interval of 10 selects full checks on absolute days divisible by 10, including after a restore. Runs, benchmarks and replays also finish with a full check. For days 5 through 24 that means days 10, 20 and 24. A profile follows the interval even on its last day so you can measure one incremental day. Pass the option after `--` with `capture`. Interactive replay accepts `{"days":20,"audit_every":10}`.
+
+With an interval set, `run` also reconciles on requested checkpoint days. Saving a checkpoint independently checks the downloaded state. `--trajectory` requests a report every day. Registry rebuilds and firm mergers can trigger additional observations. The Audit phase includes settlement and recovery work even when the report is skipped. Look for `check_ledgers`, `sum_accounts` and `report_histograms` in a capture to see the cost of each part.
+
+In Rust, `Simulation::advance()` keeps the default behavior. With `advance_with(Audit::Incremental)`, `snapshot` holds the last complete report. Use `day()` for the simulation clock and `current_snapshot()` for a report from this day. The latter returns `None` when no report was collected. Use `observe()` to request a fresh report.
+
 ## Compare two configurations or builds
 
 ```sh

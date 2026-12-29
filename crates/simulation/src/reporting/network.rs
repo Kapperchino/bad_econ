@@ -26,7 +26,7 @@ impl NetworkReport {
     }
 
     pub fn observation(&self, simulation: &Simulation) -> Result<Observation> {
-        let day = u32::try_from(simulation.snapshot.day)?;
+        let day = u32::try_from(simulation.day())?;
         Observation::read(
             &simulation.world,
             &simulation.world.metadata.actors,

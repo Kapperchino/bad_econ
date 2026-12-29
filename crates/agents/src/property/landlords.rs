@@ -9,6 +9,7 @@ use bad_econ_core::{
     tally::Sums,
 };
 use bad_econ_domain::property::CONSTRUCTION_WORK_PER_PLOT;
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{
     business::{construction_commitment, construction_price, cost, expands, operating},
     host::Control,
@@ -33,15 +34,13 @@ fn open_rentals(landlord: LandlordRow, config: EconomyConfig, actors: Actors) {
     let mut firm = actors.claim(landlord.firm());
     let housing = good_word(Good::Housing);
     let expired = firm.inventory(each_good(housing));
-    use_input(&mut firm, housing, expired, expired);
+    use_input(&mut firm, housing, expired);
     let days = firm.maintenance_days().extract(LOW_WORD);
     let operating = operating(&firm.view());
     let open = operating && (days > 0 || config.household_rent > 0);
     let supply = select(open, homes(&firm.view()), zero());
     firm.set_maintenance_days(ticks(select(operating, max(days, 1) - 1, days), 0));
-    firm.set_inventory(each_good(housing), supply);
-    firm.add_produced(supply);
-    firm.add_unscaled_produced(supply);
+    bad_econ_world::stock::open_service(&mut firm, each_good(housing), supply);
 }
 
 #[system(over = Tenant)]
@@ -64,8 +63,7 @@ fn settle_rentals(
     let mut firm = actors.claim(landlord.firm());
     let control = &mut control.words;
     let collected = rents.amount(firm.id().row() - config.first_firm);
-    firm.add_cash(collected);
-    firm.add_rental_income(collected);
+    CashPayment::of(collected).collect_rent(&mut firm);
     let cash = firm.cash();
     let revenue = minus(firm.rental_income(), firm.business_opening_rent());
     firm.set_business_closing_cash(cash);

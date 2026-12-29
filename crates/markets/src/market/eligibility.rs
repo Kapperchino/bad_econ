@@ -3,7 +3,7 @@ use bad_econ_domain::enterprise::{EnterpriseModel, EnterpriseState};
 pub use bad_econ_world::columns::by_product;
 use bad_econ_world::{
     business::{distributor, merchant, shop},
-    columns::{TradeCells, stock_cell},
+    columns::{TradeCells, stock_on_hand},
     sidelines::{kept_back, sells_handmade},
     stock::each_good,
     tables::{Actor, ActorView, Actors, FirmView, Firms},
@@ -120,7 +120,7 @@ pub(crate) struct Stock {
 impl Stock {
     pub fn new(market: &Marketplace<'_>, trader: &Trader, good: u32) -> Self {
         let cells = TradeCells::of(market.profiles, &trader.actor, &trader.retail, good);
-        let available = positive(cells.stock.get::<Ticks>(), reserve(market, trader, good));
+        let available = positive(cells.available(), reserve(market, trader, good));
         Stock {
             quote: cells.price(),
             available,
@@ -134,7 +134,7 @@ pub(crate) fn offers(market: &Marketplace<'_>, trader: &Trader, good: u32) -> bo
     supplier(market, trader, good)
         && lt(
             reserve(market, trader, good),
-            stock_cell(&trader.actor, good).get::<Ticks>(),
+            stock_on_hand(&trader.actor, good),
         )
 }
 

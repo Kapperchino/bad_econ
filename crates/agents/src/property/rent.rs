@@ -97,14 +97,11 @@ fn rent_budget(
 
 #[cube]
 fn pay_rent(tenant: &mut ActorRow, daily: Ticks, budget: Ticks, control: &mut [u32]) -> Ticks {
-    let cash = tenant.cash();
     let due = plus(tenant.rent_arrears(), daily).record(control);
     let paid = minimum(budget, due);
     let remaining = minus(due, paid);
-    tenant.set_cash(minus(cash, paid));
+    bad_econ_world::posting::rent(tenant, paid);
     tenant.set_rent_arrears(remaining);
-    tenant.add_rent_pending(paid);
-    tenant.add_rent_treasury(paid);
     remaining
 }
 

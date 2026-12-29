@@ -195,7 +195,7 @@ impl Survey {
         holder.add_displaced_plots(ticks(taken, 0));
         holder.set_land_plots(ticks(plots - taken, 0));
         holder.set_crop_work(work);
-        use_input(&mut holder, good_word(Good::Grain), grain, removed);
+        use_input(&mut holder, good_word(Good::Grain), removed);
         u64::cast_from(taken)
     }
 }

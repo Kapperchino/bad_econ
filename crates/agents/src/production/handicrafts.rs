@@ -43,13 +43,7 @@ fn supplied(craft: &CraftView, farm: &ActorView) -> bool {
 #[cube]
 fn spend_material(craft: &CraftView, farm: &mut ActorRow) {
     if craft.material() > 0 {
-        let stock = farm.inventory(each_good(craft.material()));
-        use_input(
-            farm,
-            craft.material(),
-            stock,
-            ticks(craft.material_units(), 0),
-        );
+        use_input(farm, craft.material(), ticks(craft.material_units(), 0));
     }
 }
 

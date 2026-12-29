@@ -6,6 +6,7 @@ use bad_econ_compute::storage::{
 };
 use bad_econ_core::{
     Ticks,
+    fault::{ArithmeticUnderflow, FaultId},
     policy::{Conserved, Daily, Quantity, Reset},
     table,
     table::{
@@ -14,8 +15,9 @@ use bad_econ_core::{
     },
 };
 use bad_econ_domain::{
-    BASE_FIELDS, CREW_SEATS, ColumnIndex, Good, HOME_SEATS, HOUSEHOLD_BANDS, HomeUse, MILL_SEATS,
-    RetailAccount, StateLayout, TRIALS, codes::StateCode, railway::RailCapacityField,
+    AVERAGED_FIELDS, BASE_FIELDS, COMMON_FIELDS, CREW_SEATS, ColumnIndex, Field, Good, HOME_SEATS,
+    HOUSEHOLD_BANDS, HomeUse, MILL_SEATS, RetailAccount, SHARED_FIELDS, StateLayout, TRIALS,
+    codes::StateCode, railway::RailCapacityField,
 };
 use cubecl::prelude::*;
 use std::sync::OnceLock;
@@ -485,11 +487,14 @@ pub struct Chapter {
 pub struct Actor {
     #[policy(Conserved<Cash>)]
     #[wide]
+    #[ledger]
     cash: Ticks,
     #[part(Business, keys = NeverStockedAtHome)]
+    #[ledger]
     inventory: Indexed<EachGood, Ticks>,
     #[policy(Conserved<Cash>)]
     #[part(Business)]
+    #[ledger]
     escrow: Ticks,
     #[part(Business)]
     slots: Ticks,
@@ -517,6 +522,7 @@ pub struct Actor {
     unfilled: Ticks,
     #[part(Business)]
     #[wide]
+    #[ledger]
     produced: Ticks,
     #[part(Farming)]
     #[wide]
@@ -535,12 +541,15 @@ pub struct Actor {
     gross_income: Ticks,
     #[policy(Conserved<Cash>)]
     #[part(Occasional)]
+    #[ledger]
     payroll_reserve: Ticks,
     #[policy(Conserved<Cash>)]
     #[part(Occasional)]
+    #[ledger]
     tax_treasury: Ticks,
     #[policy(Conserved<Cash>)]
     #[part(Occasional)]
+    #[ledger]
     charge_treasury: Ticks,
     #[policy(Reset<Daily>)]
     #[part(Occasional)]
@@ -653,6 +662,7 @@ pub struct Actor {
     pending_capacity: Ticks,
     job: Ticks,
     #[wide]
+    #[ledger]
     rent_treasury: Ticks,
     rent_arrears: Ticks,
     #[part(Business)]
@@ -682,6 +692,7 @@ pub struct Actor {
     #[part(Business)]
     scale_remainder: Ticks,
     #[policy(Conserved<Cash>)]
+    #[ledger]
     rent_pending: Ticks,
     landlord: Ticks,
     #[part(Business)]
@@ -800,6 +811,7 @@ pub struct Actor {
     #[policy(Conserved<Cash>)]
     #[part(Business)]
     #[wide]
+    #[ledger]
     delivery_escrow: Ticks,
     #[policy(Reset<Daily>)]
     #[part(Business)]
@@ -817,6 +829,7 @@ pub struct Actor {
     #[policy(Conserved<Cash>)]
     #[part(Business)]
     #[wide]
+    #[ledger]
     foreign_credit: Ticks,
     #[part(Business)]
     foreign_orders: Ticks,
@@ -826,11 +839,14 @@ pub struct Actor {
     #[wide]
     poor_rate: Ticks,
     #[wide]
+    #[ledger]
     poor_relief: Ticks,
     #[policy(Conserved<Cash>)]
     #[wide]
+    #[ledger]
     public_funds: Ticks,
     #[wide]
+    #[ledger]
     public_revenue: Ticks,
     #[policy(Reset<Daily>)]
     medical_care: Ticks,
@@ -843,6 +859,7 @@ pub struct Actor {
     #[part(Occasional)]
     public_pay: Ticks,
     #[part(Occasional)]
+    #[ledger]
     public_wages: Ticks,
     #[policy(Reset<Daily>)]
     #[wide]
@@ -880,6 +897,7 @@ pub struct Actor {
     union_clustering: Ticks,
     #[policy(Conserved<Cash>)]
     #[part(Business)]
+    #[ledger]
     strike_fund: Ticks,
     #[part(Business)]
     intimidation: Ticks,
@@ -899,15 +917,19 @@ pub struct Actor {
     joins_group: Ticks,
     #[part(Farming)]
     #[wide]
+    #[ledger]
     goods_used: Indexed<EachGood, Ticks>,
     #[underflow(TransitUnderflow)]
     #[part(Business)]
     #[wide]
+    #[ledger]
     goods_transit: Indexed<EachGood, Ticks>,
     #[part(Business, keys = NeverConsumedAtHome)]
     #[wide]
+    #[ledger]
     goods_consumed: Indexed<EachGood, Ticks>,
     #[part(Farming)]
+    #[ledger]
     household_output: Indexed<EachGood, Ticks>,
     #[part(Deliveries)]
     shipments: Indexed<(EachGood, RingSlot), Ticks>,
@@ -964,6 +986,46 @@ impl<A: 'static> ActorRow<A> {
     }
 }
 
+#[cube]
+impl ActorRow {
+    pub fn inherit(&mut self, giver: &ActorView) {
+        for field in COMMON_FIELDS {
+            let cell = comptime!(LedgerCell::of(field));
+            let key = comptime!(cell.key).runtime();
+            let value = giver.column::<Ticks>(comptime!(cell.column), key);
+            self.set_column::<Ticks>(comptime!(cell.column), key, value);
+        }
+    }
+
+    pub fn set_average(&mut self, #[comptime] field: Field, value: u32) {
+        let cell = comptime!(LedgerCell::averaged(field));
+        self.set_column::<Ticks>(
+            comptime!(cell.column),
+            comptime!(cell.key).runtime(),
+            ticks(value, 0),
+        );
+    }
+
+    pub fn receive_share(&mut self, #[comptime] field: Field, amount: Ticks) {
+        let cell = comptime!(LedgerCell::shared(field));
+        self.cells.add(
+            comptime!(cell.column),
+            comptime!(cell.key).runtime(),
+            amount,
+        );
+    }
+
+    pub fn release_share(&mut self, #[comptime] field: Field, amount: Ticks) {
+        let cell = comptime!(LedgerCell::shared(field));
+        self.cells.subtract(
+            comptime!(cell.column),
+            comptime!(cell.key).runtime(),
+            amount,
+            comptime!(FaultId::of::<ArithmeticUnderflow>()),
+        );
+    }
+}
+
 pub fn extents(layout: StateLayout) -> Extents {
     let tail = layout.fields() - layout.ring_end() - RetailAccount::FIELDS;
     let brokerages = tail % RailCapacityField::COUNT;
@@ -983,6 +1045,16 @@ pub struct LedgerCell {
 }
 
 impl LedgerCell {
+    fn shared(field: Field) -> Self {
+        assert!(SHARED_FIELDS.contains(&field));
+        Self::of(field)
+    }
+
+    fn averaged(field: Field) -> Self {
+        assert!(AVERAGED_FIELDS.contains(&field));
+        Self::of(field)
+    }
+
     pub fn of(field: impl Into<ColumnIndex>) -> Self {
         base_cells()[field.into().get()]
     }

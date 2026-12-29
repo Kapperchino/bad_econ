@@ -18,6 +18,7 @@ use bad_econ_domain::{
     legislation::SETTING_SCALE,
 };
 use bad_econ_world::kinds::{Kind, KindExpand};
+use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{
     configuration::EconomyConfig,
     host::{InvalidCoordinate, raise},
@@ -164,10 +165,10 @@ pub fn distribute_dividends(
 ) {
     let actor = row.id().row();
     for at in 0..received.count(actor) {
-        row.add_cash(shares.at(received.nth(actor, at)).payment());
+        CashPayment::of(shares.at(received.nth(actor, at)).payment()).credit(&mut row);
     }
     for at in 0..issued.count(actor) {
-        row.sub_cash(shares.at(issued.nth(actor, at)).payment());
+        CashPayment::of(shares.at(issued.nth(actor, at)).payment()).debit(&mut row);
     }
 }
 
@@ -197,9 +198,7 @@ pub fn levy_corporate_tax(
         zero(),
         minimum(due, row.cash()),
     );
-    row.sub_cash(tax);
-    row.add_public_funds(tax);
-    row.add_public_revenue(tax);
+    bad_econ_world::posting::tax(&mut row, tax);
     row.set_business_closing_cash(minus(closing, tax));
     raise(&mut faults, raised);
 }
