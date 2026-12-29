@@ -34,7 +34,7 @@ use records::{PendingRecord, Petitions};
 use request::{Request, RequestKind};
 use settlement::SettlementBatch;
 use std::collections::BTreeMap;
-use systems::{apply_petitions, count_arrivals};
+use systems::{apply_petitions, pay_fares};
 
 #[derive(Clone, Copy)]
 pub(crate) struct RegistrySource<'a> {
@@ -495,6 +495,6 @@ pub(super) fn apply(world: &World, petitions: StreamStore) {
     world
         .play()
         .hand_over::<Petitions>(petitions)
-        .run(count_arrivals)
+        .run(pay_fares)
         .run(apply_petitions);
 }

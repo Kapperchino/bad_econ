@@ -3,7 +3,7 @@ use crate::{
     registry::MigrationRegistry,
     runtime::{RuntimeState, day},
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use bad_econ_compute::testing::device;
 use bad_econ_core::{
     fault::{FaultId, Faults},
@@ -26,7 +26,7 @@ use bad_econ_enterprise::{
     companies::Site,
     management::{OwnedFirm, Owner},
 };
-use bad_econ_world::posting::Payment as CashPayment;
+use bad_econ_world::posting::tax;
 use bad_econ_world::{
     host::InvalidCoordinate,
     tables::{
@@ -50,7 +50,8 @@ fn raise_alarm(nation: RowId, mut faults: Faults) {
 #[system(over = Actor)]
 fn spoil_books(mut row: ActorRow) {
     let actor = row.id().row();
-    CashPayment::of(ticks(actor, 7)).credit(&mut row);
+    let amount = minimum(row.cash(), ticks(actor, 7));
+    tax(&mut row, amount);
     row.set_wage(ticks(3, actor));
 }
 
@@ -305,13 +306,13 @@ fn no_fault_goes_unnoticed_while_households_move_and_found_firms_on_gpu() -> Res
 #[test]
 fn a_failed_day_is_replayed_to_find_what_raised_its_fault_on_gpu() -> Result<()> {
     let mut simulation = Simulation::new(people(None)?, device(64)?)?;
-    simulation.advance()?;
+    simulation.advance().context("initial day")?;
     let due = expecting(&mut simulation)?;
     *due.lock().expect("trouble") = Some(Trouble::Fault(Phase::Commitment));
     assert!(simulation.advance().is_err());
-    let before = Boundary::of(&mut simulation)?;
-    let recording = simulation.investigate()?;
-    assert!(Boundary::of(&mut simulation)? == before);
+    let before = Boundary::of(&mut simulation).context("after rollback")?;
+    let recording = simulation.investigate().context("fault investigation")?;
+    assert!(Boundary::of(&mut simulation).context("after investigation")? == before);
     assert!(matches!(simulation.status, RuntimeState::Fault { .. }));
     let culprit = recording.culprit().expect("a culprit");
     assert_eq!(culprit.stage.as_deref(), Some("spoil_day"));

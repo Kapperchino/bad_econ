@@ -597,11 +597,7 @@ fn close_lettings(
     use_input(&mut firm, housing, let_units);
 }
 
-pub(super) struct Rents;
-
-impl Tally for Rents {
-    type By = LaterActor;
-}
+pub(super) use bad_econ_world::clearing::Rents;
 
 #[system(over = Actor)]
 pub(super) fn gather_rents(
@@ -627,8 +623,12 @@ pub(super) fn gather_rents(
                     let at = At::<Lodge>::new(seat);
                     let due = crew.rent(at);
                     if !equal(due, zero()) {
-                        rents.post_amount(landlord_key(&config, home.landlord - 1), due);
-                        bad_econ_world::posting::assign_rent(&mut row, due);
+                        bad_econ_world::clearing::assign_rent(
+                            &mut row,
+                            &mut rents,
+                            landlord_key(&config, home.landlord - 1),
+                            due,
+                        );
                         crew.set_rent(at, zero());
                     }
                 }
@@ -637,8 +637,13 @@ pub(super) fn gather_rents(
         }
     }
     if landlord > 0 {
-        let pending = bad_econ_world::posting::take_rent(&mut row);
-        rents.post_amount(landlord_key(&config, landlord - 1), pending);
+        let pending = row.rent_pending();
+        bad_econ_world::clearing::assign_rent(
+            &mut row,
+            &mut rents,
+            landlord_key(&config, landlord - 1),
+            pending,
+        );
     }
 }
 

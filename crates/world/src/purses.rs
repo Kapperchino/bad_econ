@@ -1110,7 +1110,7 @@ mod tests {
         world::{Opening, World},
     };
     use bad_econ_compute::{
-        storage::words::{equal, minus, ticks, zero},
+        storage::words::{equal, ticks, zero},
         testing::device,
     };
     use bad_econ_core::parameters;
@@ -1134,7 +1134,7 @@ mod tests {
             let mut fortune = wallets.open(&group.view());
             fortune.receive_help(help, group.food_price());
             wallets.close(&fortune);
-            group.add_cash(help);
+            crate::institutions::Support { amount: help }.grant(&mut group);
         }
     }
 
@@ -1151,7 +1151,7 @@ mod tests {
             let mut fortune = wallets.open(&group.view());
             fortune.pay(bill);
             wallets.close(&fortune);
-            group.set_cash(minus(cash, bill));
+            crate::trade::MarketPayment { amount: bill }.pay(&mut group);
         }
     }
 
@@ -1277,7 +1277,10 @@ mod tests {
             let bought = min(units.extract(LOW_WORD), 1);
             let clothes = crate::kinds::good_word(bad_econ_domain::Good::Clothes);
             wallets.spend_savings(id, &plan, clothes, bought, 80);
-            row.set_cash(minus(row.cash(), ticks(bought * 80, 0)));
+            crate::trade::MarketPayment {
+                amount: ticks(bought * 80, 0),
+            }
+            .pay(&mut row);
             row.set_purchased(wallets.savings_units(id, &plan, 80));
         }
     }
@@ -1661,9 +1664,16 @@ mod tests {
             let bread = crate::kinds::good_word(bad_econ_domain::Good::Bread);
             let offered = select(id == 2, 2u32, 5u32);
             let bought = min(row.demand().extract(LOW_WORD), offered);
-            row.add_inventory(crate::stock::each_good(bread), ticks(bought, 0));
+            crate::trade::Purchase {
+                good: crate::stock::each_good(bread),
+                units: ticks(bought, 0),
+            }
+            .collect(&mut row);
             wallets.sell_to_some(&row.view(), bread, &order, bought, 10);
-            row.set_cash(minus(row.cash(), ticks(bought * 10, 0)));
+            crate::trade::MarketPayment {
+                amount: ticks(bought * 10, 0),
+            }
+            .pay(&mut row);
         }
     }
 
@@ -1757,7 +1767,7 @@ mod tests {
             let mut household = actors.claim(Unique::<Actor>::assume(Ref::new(row)));
             let received = ticks(900, 0);
             wallets.wages(&household.view(), &crew.view(), received);
-            household.add_cash(received);
+            crate::posting::Wages { gross: received }.receive(&mut household);
         }
     }
 

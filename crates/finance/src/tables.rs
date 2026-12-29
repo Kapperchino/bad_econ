@@ -26,12 +26,7 @@ impl LoanDecision {
     }
 }
 
-#[table]
-pub struct Bank {
-    reserve: Ticks,
-    equity: Ticks,
-    risk_assets: Ticks,
-}
+pub use bad_econ_world::institutions::{Bank, BankRow, Treasury, TreasuryRow, Treasurys, treasury};
 
 #[table]
 pub struct BankRule {
@@ -76,11 +71,6 @@ pub struct LoanTerm {
     secured: Ticks,
     consent: Code<Consent>,
     decision: Code<LoanDecision>,
-}
-
-#[table]
-pub struct Treasury {
-    balance: Ticks,
 }
 
 #[table]

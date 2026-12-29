@@ -3,7 +3,7 @@ use super::super::{
     records::Petitions,
     request::Request,
     rows::{RowSet, RowSlots},
-    systems::{MoveAccount, MoveAccountMirror, count_arrivals, settle_moves},
+    systems::{MoveAccount, MoveAccountMirror, pay_independent_fares, settle_moves},
 };
 use bad_econ_core::{stream::StreamStore, world::TableStore};
 use bad_econ_world::world::World;
@@ -80,7 +80,7 @@ impl IndependentMoves {
                     .beside([accounts])
                     .play()
                     .hand_over::<Petitions>(petitions)
-                    .run(count_arrivals)
+                    .run(pay_independent_fares)
                     .run(settle_moves);
             }
         }

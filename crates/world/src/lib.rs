@@ -1,6 +1,7 @@
 pub mod bargaining;
 pub mod business;
 pub mod chapters;
+pub mod clearing;
 pub mod clock;
 pub mod columns;
 pub mod commerce;
@@ -11,6 +12,7 @@ pub mod fatigue;
 pub mod flags;
 pub mod hardship;
 pub mod host;
+pub mod institutions;
 pub mod kinds;
 pub mod labor;
 pub mod layout;
@@ -21,6 +23,7 @@ pub mod lodgings;
 pub mod millers;
 pub mod parameters;
 pub mod policy;
+#[doc = include_str!("../conservation.md")]
 pub mod posting;
 pub mod prelude;
 pub mod profiles;
@@ -34,6 +37,7 @@ pub mod stock;
 pub mod subsystem;
 pub mod tables;
 pub mod towns;
+pub mod trade;
 pub mod transport;
 pub mod world;
 

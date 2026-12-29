@@ -541,7 +541,11 @@ pub fn demand(
 
 #[cube]
 pub fn record_use(actor: &mut ActorRow, units: Ticks) {
-    bad_econ_world::stock::record_use(actor, railway(), units);
+    let service = bad_econ_world::stock::RailService {
+        good: railway(),
+        units,
+    };
+    service.use_service(actor);
 }
 
 #[cube]

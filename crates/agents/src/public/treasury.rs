@@ -324,7 +324,11 @@ fn draw_treasury(
     };
     let spent = plus(budget.payroll(), budget.benefits()).value;
     let drawn = treasury.share(row.id().row(), spent);
-    bad_econ_world::posting::withdraw_public_funds(&mut row, drawn);
+    let outlay = bad_econ_world::posting::Spending {
+        total: drawn,
+        wages: zero(),
+    };
+    outlay.draw(&mut row);
 }
 
 #[system(over = Actor)]
@@ -353,13 +357,18 @@ fn pay_households(
         let mut fortune = wallets.open(&row.view());
         fortune.receive_help(benefit, row.food_price());
         wallets.close(&fortune);
-        bad_econ_world::posting::benefit(&mut row, benefit);
         let funded = budget.funded_minutes();
         let minutes = duty.share(household, funded);
         let salary = times(minutes, budget.wage).record(control);
         let tax = income_tax(&config, salary, control);
         row.set_medical_minutes(minutes);
-        bad_econ_world::posting::public_wage(&mut row, salary, tax);
+        row.set_public_pay(salary);
+        let spending = bad_econ_world::posting::Spending {
+            total: plus(benefit, salary).record(control),
+            wages: salary,
+        };
+        spending.disburse(&mut row);
+        bad_econ_world::posting::tax(&mut row, tax);
         let care = patients.share(household, minimum(funded, patients.total()));
         row.set_medical_care(care);
     }

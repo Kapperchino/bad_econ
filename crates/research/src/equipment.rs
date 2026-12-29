@@ -9,7 +9,7 @@ use bad_econ_core::{
     table::{At, Ref, Unique},
 };
 use bad_econ_domain::{Good, research::RESEARCH_SCALE};
-use bad_econ_world::stock::Shipment;
+use bad_econ_world::institutions::maintain;
 use bad_econ_world::{
     host::{ResearchMismatch, raise},
     kinds::good_word_at,
@@ -61,8 +61,7 @@ pub fn maintain_machines(mut row: MachineRow, rules: MachineRules, actors: Actor
     let mut firm = actors.claim(rule.firm());
     let available = firm.inventory(good);
     if !lt(available, required) {
-        Shipment::of(good, required).dispatch(&mut firm);
-        row.add_consumed(required);
+        maintain(&mut firm, &mut row, good, required);
         row.set_maintenance_restoration(rule.maintenance_ticks() * rule.restoration());
     }
 }

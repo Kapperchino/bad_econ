@@ -7,7 +7,7 @@ A simulation of an economy on a map, written in Rust.
 - There are 23 goods and services, from grain and bread to steel, housing, rail transport and horse fodder.
 - Each day is computed on the GPU, so the same model runs with a few households or with millions of people.
 - Money and goods are whole numbers. The same scenario and seed always give the same result.
-- An audit at the end of every day checks that no money or goods appeared or vanished. If it fails, the day is undone.
+- The compiler checks [cash and inventory equations](crates/world/conservation.md) for declared settlements. A daily GPU audit checks the actual balances and undoes a day that fails.
 
 ## Run it
 

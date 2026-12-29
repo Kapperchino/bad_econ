@@ -4,6 +4,7 @@ mod filter;
 mod frame;
 mod parameters;
 mod record;
+mod settlement;
 mod states;
 mod syntax;
 mod system;
@@ -15,6 +16,11 @@ fn expanded(result: syn::Result<proc_macro2::TokenStream>) -> TokenStream {
     result
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
+}
+
+#[proc_macro_attribute]
+pub fn balanced(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(settlement::expand(arguments.into(), item.into()))
 }
 
 #[proc_macro_attribute]

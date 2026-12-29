@@ -830,8 +830,9 @@ pub(crate) fn move_people(
         exceeds,
         KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
     );
-    receive_people(&mut host, &giver.view(), &movers, &mut faults);
-    release_people(&mut giver, &movers, &mut faults);
+    receive_people(&mut host, &giver.view(), &movers);
+    transfer_holdings(&mut giver, &mut host, &movers, &mut faults);
+    release_people(&mut giver, &movers);
     transfer_links(&roster, &mut giver, &mut host, &movers);
     if founder {
         host.set_investment_good(giver.investment_good());
@@ -922,12 +923,7 @@ fn blend(own: u32, people: u32, others: u32, newcomers: u32) -> u32 {
 }
 
 #[cube]
-fn receive_people(
-    host: &mut ActorRow,
-    giver: &ActorView,
-    movers: &Movers,
-    faults: &mut KernelFaults,
-) {
+fn receive_people(host: &mut ActorRow, giver: &ActorView, movers: &Movers) {
     let residents = host.living_members().extract(LOW_WORD);
     if residents == 0 {
         settle_in(host, giver);
@@ -944,21 +940,6 @@ fn receive_people(
             max(movers.people, 1),
         );
         host.set_average(comptime!(field), blended);
-    }
-    for field in SHARED_FIELDS {
-        let cell = comptime!(LedgerCell::of(field));
-        let key = comptime!(cell.key).runtime();
-        let share = movers.share_of(
-            field,
-            giver.column::<Ticks>(comptime!(cell.column), key),
-            faults,
-        );
-        host.receive_share(comptime!(field), share);
-    }
-    for good in 1..comptime!(Good::COUNT as u32 + 1) {
-        let at = each_good(good);
-        let share = movers.goods(good, giver.inventory(at), faults);
-        Shipment::of(at, share).deliver(host);
     }
     let mut before = 0u32;
     for turn in 0..comptime!(AGE_BANDS) {
@@ -982,20 +963,29 @@ fn receive_people(
 }
 
 #[cube]
-fn release_people(giver: &mut ActorRow, movers: &Movers, faults: &mut KernelFaults) {
+fn transfer_holdings(
+    giver: &mut ActorRow,
+    host: &mut ActorRow,
+    movers: &Movers,
+    faults: &mut KernelFaults,
+) {
     for field in SHARED_FIELDS {
         let cell = comptime!(LedgerCell::of(field));
         let key = comptime!(cell.key).runtime();
         let held = giver.column::<Ticks>(comptime!(cell.column), key);
         let share = movers.share_of(field, held, faults);
-        giver.release_share(comptime!(field), share);
+        bad_econ_world::tables::transfer_share(giver, host, comptime!(field), share);
     }
     for good in 1..comptime!(Good::COUNT as u32 + 1) {
         let at = each_good(good);
         let held = giver.inventory(at);
         let share = movers.goods(good, held, faults);
-        Shipment::of(at, share).dispatch(giver);
+        Shipment::of(at, share).transfer(giver, host);
     }
+}
+
+#[cube]
+fn release_people(giver: &mut ActorRow, movers: &Movers) {
     let mut before = 0u32;
     for turn in 0..comptime!(AGE_BANDS) {
         let band = adults_first(turn);

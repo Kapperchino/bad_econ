@@ -33,14 +33,7 @@ pub enum StrikeParticipation {
 }
 }
 
-#[table]
-pub struct Lab {
-    discovered: u32,
-    mastered: u32,
-    permitted: u32,
-    adopted: u32,
-    consumed: Indexed<EachGood, Ticks>,
-}
+pub use bad_econ_world::institutions::{Lab, LabRow, Machine, MachineRow, lab, machine};
 
 #[table]
 pub struct LabRule {
@@ -90,15 +83,6 @@ pub struct ProjectRule {
     relatedness: u32,
     shape: u32,
     signal: u32,
-}
-
-#[table]
-pub struct Machine {
-    remaining: Ticks,
-    condition: u32,
-    produced_before: Ticks,
-    consumed: Ticks,
-    maintenance_restoration: u32,
 }
 
 #[table]

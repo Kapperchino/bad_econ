@@ -6,6 +6,7 @@ use bad_econ_core::{
     table::{Ref, Unique},
     tally::{Post, Sums, Tally},
 };
+use bad_econ_world::trade::Grist;
 use bad_econ_world::{
     business::{batch_payroll, operating},
     crews::Roster,
@@ -16,7 +17,6 @@ use bad_econ_world::{
     subsystem::{Hosted, Placed, Slot},
     tables::{Actor, ActorRow, ActorView, Actors, LaterActor, Refusal, Refusals},
 };
-use bad_econ_world::{posting::Payment as CashPayment, stock::Shipment};
 
 const GRAIN_PER_FLOUR: u32 = 5;
 const FLOUR_PER_GRAIN: u32 = 4;
@@ -225,10 +225,8 @@ fn serve_grist(
             queued.post(key, min(flour, members), min(order.flour - flour, members));
         }
     }
-    let grain_at = each_good(good_word(Good::Grain));
-    CashPayment::of(narrowed(paid)).debit(&mut row);
-    Shipment::of(grain_at, narrowed(brought)).dispatch(&mut row);
-    Shipment::of(each_good(good_word(Good::Flour)), narrowed(ground)).purchase(&mut row);
+    let grist = Grist::new(narrowed(brought), narrowed(ground), narrowed(paid));
+    grist.exchange(&mut row);
 }
 
 #[system(over = LaterActor)]
@@ -242,10 +240,8 @@ fn settle_grist(
 ) {
     let flour = ticks(exchanged.first(id.row), 0);
     let grain = ticks(exchanged.second(id.row), 0);
-    let flour_at = each_good(good_word(Good::Flour));
-    Shipment::of(flour_at, flour).dispatch(&mut row);
-    Shipment::of(each_good(good_word(Good::Grain)), grain).deliver(&mut row);
-    CashPayment::of(ticks(tolled.first(id.row), 0)).credit(&mut row);
+    let grist = Grist::new(grain, flour, ticks(tolled.first(id.row), 0));
+    grist.mill(&mut row);
     row.add_sales(flour);
     row.add_unfilled(ticks(tolled.second(id.row), 0));
     let mut refusal = refusals.claim(Unique::<Refusal>::assume(Ref::<Refusal>::beside(row.id())));

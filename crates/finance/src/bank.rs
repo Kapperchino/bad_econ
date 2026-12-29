@@ -16,13 +16,12 @@ use bad_econ_core::{
     table::{Ref, Unique},
 };
 use bad_econ_domain::finance::{Consent, FINANCE_SCALE, LoanStatus};
-use bad_econ_world::posting::Payment as CashPayment;
+use bad_econ_world::institutions::{lend, repay};
 use bad_econ_world::{host::raise, tables::Actors};
 use cubecl::prelude::*;
 
 #[derive(CubeType)]
 struct BankBook {
-    reserve: Ticks,
     equity: Ticks,
     risk_assets: Ticks,
 }
@@ -31,25 +30,17 @@ struct BankBook {
 impl BankBook {
     fn of(row: &BankRow) -> BankBook {
         BankBook {
-            reserve: row.reserve(),
             equity: row.equity(),
             risk_assets: row.risk_assets(),
         }
     }
 
     fn post(&self, row: &mut BankRow) {
-        row.set_reserve(self.reserve);
         row.set_equity(self.equity);
         row.set_risk_assets(self.risk_assets);
     }
 
-    fn lend(&mut self, amount: Ticks, risk_assets: Ticks) {
-        self.reserve = minus(self.reserve, amount);
-        self.risk_assets = risk_assets;
-    }
-
-    fn settle(&mut self, reserve: Ticks, equity: Ticks, released: Ticks) {
-        self.reserve = reserve;
+    fn settle(&mut self, equity: Ticks, released: Ticks) {
         self.equity = equity;
         self.risk_assets = minus(self.risk_assets, released);
     }
@@ -92,7 +83,7 @@ pub fn issue_loans(
                 minimum_capital: rule.minimum_capital(),
                 risk_assets: book.risk_assets,
                 risk_weight: rule.risk_weight(),
-                liquidity: book.reserve,
+                liquidity: row.reserve(),
             };
             let credit = CreditTerms {
                 requested,
@@ -118,8 +109,8 @@ pub fn issue_loans(
             }
             if lending.is_empty() && !equal(amount, zero()) {
                 decision.set(LoanDecision::Accepted);
-                book.lend(amount, next_risk);
-                CashPayment::of(amount).credit(&mut borrower);
+                lend(&mut row, &mut borrower, amount);
+                book.risk_assets = next_risk;
                 loan.set_principal(amount);
                 loan.set_due(ticks(due, 0));
                 loan.set_status(ticks(code_word::<LoanStatus>(LoanStatus::Active), 0));
@@ -180,8 +171,7 @@ pub fn collect_loans(
             let cash = borrower.cash();
             let due = loan.due().extract(LOW_WORD);
             let repayment = day >= due && !lt(cash, total);
-            let reserve =
-                plus(book.reserve, select(repayment, total, zero())).accumulate(&mut accrual);
+            plus(row.reserve(), select(repayment, total, zero())).accumulate(&mut accrual);
             let equity =
                 plus(book.equity, select(repayment, interest, zero())).accumulate(&mut accrual);
             let risk = loan.risk_assets();
@@ -198,8 +188,8 @@ pub fn collect_loans(
                 }
                 if repayment {
                     decision.set(LoanDecision::Accepted);
-                    CashPayment::of(total).debit(&mut borrower);
-                    book.settle(reserve, equity, risk);
+                    repay(&mut row, &mut borrower, total);
+                    book.settle(equity, risk);
                     loan.set_principal(zero());
                     loan.set_interest(zero());
                     loan.set_risk_assets(zero());

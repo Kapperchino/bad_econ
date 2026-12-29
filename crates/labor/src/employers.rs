@@ -13,7 +13,7 @@ use bad_econ_domain::{
     codes::word_codes,
     labor::{Dispute, EmployerTactic},
 };
-use bad_econ_world::posting::Payment as CashPayment;
+use bad_econ_world::posting::Damages;
 use bad_econ_world::{
     business::shift_minutes,
     tables::{Actor, ActorRow, ActorView, Chapters, LaterActor},
@@ -492,7 +492,10 @@ pub(crate) fn hold_inquests(
         firm.set_agreed_firms(ticks(muster.agreed_firms, 0));
         firm.set_beaten_firms(ticks(muster.beaten_firms(), 0));
         firm.set_union_clustering(ticks(muster.clustering(union, workforce), 0));
-        CashPayment::of(times(compensation, victims).value).debit(&mut firm);
+        Damages {
+            award: times(compensation, victims).value,
+        }
+        .charge(&mut firm);
         verdicts.post(
             row,
             verdict.bits(),

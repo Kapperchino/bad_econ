@@ -5,10 +5,8 @@ use bad_econ_compute::{
     storage::{codes::code_word, flags::KernelFaults, layout::LOW_WORD, words::*},
 };
 use bad_econ_core::{
-    Ticks,
     fault::{ArithmeticOverflow, ArithmeticUnderflow, Faults},
-    index::Partition,
-    system, table,
+    system,
     table::Ref,
     world::TableStore,
 };
@@ -17,8 +15,9 @@ use bad_econ_domain::{
     enterprise::{EstateStatus, Ownership},
     legislation::SETTING_SCALE,
 };
+pub use bad_econ_world::clearing::{Share, ShareMirror, distribute_dividends};
+use bad_econ_world::clearing::{ShareRow, share};
 use bad_econ_world::kinds::{Kind, KindExpand};
-use bad_econ_world::posting::Payment as CashPayment;
 use bad_econ_world::{
     configuration::EconomyConfig,
     host::{InvalidCoordinate, raise},
@@ -27,14 +26,6 @@ use bad_econ_world::{
 };
 use cubecl::prelude::*;
 use std::collections::HashMap;
-
-#[table]
-pub struct Share {
-    firm: Ref<Actor>,
-    holder: Ref<Actor>,
-    units: u32,
-    payment: Ticks,
-}
 
 enum IdentityIndex<'a> {
     Ordered(&'a [Identity]),
@@ -154,22 +145,6 @@ pub fn declare_dividends(
         payment,
     ));
     raise(&mut faults, raised);
-}
-
-#[system(over = Actor)]
-pub fn distribute_dividends(
-    mut row: ActorRow,
-    shares: Shares,
-    received: Partition<share::holder>,
-    issued: Partition<share::firm>,
-) {
-    let actor = row.id().row();
-    for at in 0..received.count(actor) {
-        CashPayment::of(shares.at(received.nth(actor, at)).payment()).credit(&mut row);
-    }
-    for at in 0..issued.count(actor) {
-        CashPayment::of(shares.at(issued.nth(actor, at)).payment()).debit(&mut row);
-    }
 }
 
 #[system(over = Actor)]

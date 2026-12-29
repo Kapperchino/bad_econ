@@ -17,7 +17,10 @@ use bad_econ_core::{
     tally::{Columns, Fill, Post, Sheet, Sums, Tally},
 };
 use bad_econ_domain::arithmetic::PRICE_LIMIT;
-use bad_econ_world::posting::Payment as CashPayment;
+use bad_econ_world::{
+    clearing::{Fares, collect_fares, pay_carter},
+    posting,
+};
 use bad_econ_world::{
     host::Control,
     policy::COMMUTE_LEGS,
@@ -58,13 +61,8 @@ impl List for Trades {
 }
 
 struct Trips;
-struct Fares;
 
 impl Tally for Trips {
-    type By = Carter;
-}
-
-impl Tally for Fares {
     type By = Carter;
 }
 
@@ -395,10 +393,6 @@ impl FreightPurse {
     }
 
     fn store(&self, client: &mut ActorRow) {
-        let opening = client.cash();
-        CashPayment::of(positive(opening, self.cash)).debit(client);
-        CashPayment::of(positive(self.cash, opening)).credit(client);
-        CashPayment::of(minus(client.delivery_escrow(), self.escrow)).release_delivery(client);
         client.set_cartage_payable(minus(self.obligation, self.escrow));
     }
 }
@@ -475,7 +469,9 @@ impl Haul {
             let trip = drivers.trip(&driver, &client.view());
             let travel = ceildiv(trip, config.commute_speed) * comptime!(COMMUTE_LEGS);
             trips.post(trade.offer, select(worked > 0, worked + travel, 0u32), 0u32);
-            fares.post_amount(trade.offer, income);
+            let released = minus(client.delivery_escrow(), purse.escrow);
+            posting::release_delivery(client, released);
+            pay_carter(client, fares, trade.offer, income);
             crewed_minutes += select(crewed, worked, 0u32);
             row += 1;
         }
@@ -502,7 +498,6 @@ fn pay_carters(
     let free = free_minutes(&driver.view(), crewed);
     let offered = min(free, fed_minutes(&config, &driver.view()));
     let worked = min(trips.first(row), free);
-    let income = fares.amount(row);
     if worked > 0 {
         let fodder = good_word(Good::Fodder);
         let fed = eaten(&config, &driver.view(), worked);
@@ -522,6 +517,5 @@ fn pay_carters(
         driver.set_time(ticks(time - worked, 0));
     }
     driver.add_cartage_minutes(ticks(worked, 0));
-    CashPayment::of(income).credit(&mut driver);
-    driver.set_cartage_income(income);
+    collect_fares(&mut driver, &fares, row);
 }

@@ -15,7 +15,7 @@ use bad_econ_core::{
     table::{At, Ref, Unique},
     world::World as CoreWorld,
 };
-use bad_econ_world::posting::Payment as CashPayment;
+use bad_econ_world::posting::reserve_wages;
 use bad_econ_world::{
     business::shift_minutes,
     crews::{Berth, Jobless, SEATS, Staffing},
@@ -189,7 +189,8 @@ impl Vacancies {
     }
 
     fn close(&self, firm: &mut ActorRow) {
-        CashPayment::of(minus(firm.cash(), self.cash)).reserve_wages(firm);
+        let reserved = minus(firm.cash(), self.cash);
+        reserve_wages(firm, reserved);
         firm.set_slots(self.slots);
         firm.set_batch_work(self.batch_work);
     }

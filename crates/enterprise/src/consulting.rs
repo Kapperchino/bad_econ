@@ -10,7 +10,7 @@ use bad_econ_markets::market::{
     exchange::visits::{receives_visitors, visit_fee},
     news::hears_customers,
 };
-use bad_econ_world::posting::Payment as CashPayment;
+use bad_econ_world::posting::Commission;
 use bad_econ_world::{
     configuration::EconomyConfig,
     spatial::FirmsByPatch,
@@ -93,7 +93,10 @@ pub(crate) fn consult_brokers(
         let client = person.id().row();
         let desk = Desk::cheapest(&config, &profiles, &actors, &homes, &nearby, client);
         if desk.found() {
-            CashPayment::of(ticks(desk.fee, 0)).debit(&mut founder);
+            Commission {
+                fee: ticks(desk.fee, 0),
+            }
+            .charge(&mut founder);
             visitors.give(Ref::<Consultation>::new(desk.broker), 1u32);
             consultations
                 .claim(Unique::<Consultation>::assume(Ref::beside(founder.id())))

@@ -450,11 +450,28 @@ impl ColumnField {
         let index = self.key_index(&marker);
         let id = quote!(comptime!(<#marker as ::bad_econ_core::table::ColumnMarker>::ID));
         let setter = format_ident!("set_{name}");
-        let adder = format_ident!("add_{name}");
-        let subtracter = format_ident!("sub_{name}");
+        let prefix = match visibility {
+            Visibility::Public(_) => "",
+            _ => "post_",
+        };
+        let adder = format_ident!("{prefix}add_{name}");
+        let subtracter = format_ident!("{prefix}sub_{name}");
         let taker = format_ident!("take_{name}");
+        let writable = |method: TokenStream| match visibility {
+            Visibility::Public(_) => method,
+            _ => TokenStream::new(),
+        };
         let ticks = |narrow: TokenStream, native: TokenStream| {
             let underflow = &self.underflow;
+            let take = writable(quote! {
+                #visibility fn #taker(&mut self, #parameters) -> #value
+                where
+                    A: ::bad_econ_core::table::Writes<#marker>,
+                {
+                    let key = #index;
+                    #native
+                }
+            });
             quote! {
                 #visibility fn #adder(&mut self, #parameters amount: #value)
                 where
@@ -477,13 +494,7 @@ impl ColumnField {
                     );
                 }
 
-                #visibility fn #taker(&mut self, #parameters) -> #value
-                where
-                    A: ::bad_econ_core::table::Writes<#marker>,
-                {
-                    let key = #index;
-                    #native
-                }
+                #take
             }
         };
         let checked = match self.arithmetic {
@@ -513,7 +524,7 @@ impl ColumnField {
                 }
             },
         };
-        quote! {
+        let set = writable(quote! {
             #visibility fn #setter(&mut self, #parameters value: #value)
             where
                 A: ::bad_econ_core::table::Writes<#marker>,
@@ -521,7 +532,9 @@ impl ColumnField {
                 let key = #index;
                 self.cells.set::<#value>(#id, key, value);
             }
-
+        });
+        quote! {
+            #set
             #checked
         }
     }

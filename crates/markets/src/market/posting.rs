@@ -33,7 +33,10 @@ use bad_econ_world::{
         Actor, ActorRow, ActorView, Actors, Contacts, Dealer, Dealers, FirmRow, Firms, Refusals,
     },
 };
-use bad_econ_world::{posting::Payment as CashPayment, stock::Shipment};
+use bad_econ_world::{
+    posting::reserve_delivery,
+    trade::{Consignment, MarketPayment, Purchase},
+};
 use eligibility::Trader;
 
 pub struct Trades;
@@ -461,7 +464,11 @@ impl Homes {
     fn stow(&self, seat: u32, errand: &ErrandView, haul: &BudgetView, taken: Ticks) {
         let mut member = self.member(seat);
         let good = errand.good();
-        Shipment::of(each_good(good), taken).purchase(&mut member);
+        let purchase = Purchase {
+            good: each_good(good),
+            units: taken,
+        };
+        purchase.collect(&mut member);
         let keepsake = Code::<Keepsake>::load(errand.keepsake());
         if keepsake.is(Keepsake::Meal) {
             member.set_food_price(ticks(haul.price(), 0));
@@ -514,7 +521,10 @@ impl Homes {
             }
             let chip = chipped.next_across(left, group);
             if seated {
-                CashPayment::of(plus(own, chip).record(control)).debit(&mut self.member(seat));
+                let payment = MarketPayment {
+                    amount: plus(own, chip).record(control),
+                };
+                payment.pay(&mut self.member(seat));
             }
         }
     }
@@ -679,6 +689,7 @@ fn record_sales(
             &mut seller,
             &retail,
             &terms.value,
+            comptime!(Handover::of(stall.side, terms.value.market)),
             units,
             sold.second(id.row),
             &mut control.words,
@@ -705,6 +716,7 @@ fn sell(
     seller: &mut ActorRow,
     retail: &FirmRow,
     parameters: &EconomyParameters,
+    #[comptime] handover: Handover,
     sold: u32,
     used: u32,
     control: &mut [u32],
@@ -712,8 +724,26 @@ fn sell(
     let good = parameters.traded_good();
     let mut cells = TradeCells::of(profiles, &seller.view(), &retail.view(), good);
     let proceeds = times32(sold, cells.price());
-    CashPayment::of(proceeds).credit(seller);
-    cells.sell(ticks(sold, 0), control);
+    let payment = MarketPayment { amount: proceeds };
+    payment.collect(seller);
+    let units = ticks(sold, 0);
+    match comptime!(handover) {
+        Handover::AtTheCounter | Handover::OnSite => {
+            let purchase = Purchase {
+                good: each_good(good),
+                units,
+            };
+            purchase.sell(seller);
+        }
+        Handover::Shipped => {
+            let consignment = Consignment {
+                good: each_good(good),
+                units,
+            };
+            consignment.ship(seller);
+        }
+    }
+    cells.record_sale(units, control);
     if used > 0 && !profiles.at(Ref::beside(seller.id())).kind().is_household() {
         seller.add_retail_sold_final(each_good(good), ticks(used, 0));
     }
@@ -806,11 +836,16 @@ impl Receipt {
         if lt(cash, cost) {
             KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
         }
-        CashPayment::of(self.paid).debit(buyer);
-        CashPayment::of(self.escrow).reserve_delivery(buyer);
+        let payment = MarketPayment { amount: self.paid };
+        payment.pay(buyer);
+        reserve_delivery(buyer, self.escrow);
         buyer.add_cartage_payable(self.owed);
         buyer.add_road_freight(self.road);
-        Shipment::of(each_good(good), self.units).book(buyer);
+        let consignment = Consignment {
+            good: each_good(good),
+            units: self.units,
+        };
+        consignment.book(buyer);
         let delivered = CheckedTicks::ceiling_ratio(cost, 1, max(self.units.extract(LOW_WORD), 1))
             .record(control);
         record_input_cost(buyer, retail, profiles, good, delivered);

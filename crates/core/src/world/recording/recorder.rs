@@ -166,7 +166,8 @@ impl Session {
     fn watch(&mut self, world: &World) {
         let known = |watch: &FaultWatch| same_buffer(&watch.faults, &world.faults);
         if !self.watched.iter().any(known) {
-            self.watched.push(FaultWatch::over(world));
+            let watch = world.device.meter.aside(|| FaultWatch::over(world));
+            self.watched.push(watch);
         }
     }
 

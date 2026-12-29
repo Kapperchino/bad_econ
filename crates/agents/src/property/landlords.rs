@@ -9,7 +9,7 @@ use bad_econ_core::{
     tally::Sums,
 };
 use bad_econ_domain::property::CONSTRUCTION_WORK_PER_PLOT;
-use bad_econ_world::posting::Payment as CashPayment;
+use bad_econ_world::clearing::collect_rent;
 use bad_econ_world::{
     business::{construction_commitment, construction_price, cost, expands, operating},
     host::Control,
@@ -62,8 +62,8 @@ fn settle_rentals(
 ) {
     let mut firm = actors.claim(landlord.firm());
     let control = &mut control.words;
-    let collected = rents.amount(firm.id().row() - config.first_firm);
-    CashPayment::of(collected).collect_rent(&mut firm);
+    let key = firm.id().row() - config.first_firm;
+    collect_rent(&mut firm, &rents, key);
     let cash = firm.cash();
     let revenue = minus(firm.rental_income(), firm.business_opening_rent());
     firm.set_business_closing_cash(cash);

@@ -14,7 +14,7 @@ use bad_econ_domain::{
     Good,
     research::{AdoptionPolicy, Consent, HAZARD_LIMIT, RESEARCH_SCALE},
 };
-use bad_econ_world::stock::Shipment;
+use bad_econ_world::institutions::experiment;
 use bad_econ_world::{
     business::Workday,
     tables::{ActorRow, ActorView, Actors, EachGood, Profiles},
@@ -221,8 +221,7 @@ pub fn attempt_discoveries(
             for index in 0..comptime!(Good::COUNT as u32) {
                 let good = At::<EachGood>::new(index);
                 let used = times32(brief.inputs(good), teams);
-                Shipment::of(good, used).dispatch(&mut owner);
-                row.add_consumed(good, used);
+                experiment(&mut owner, &mut row, good, used);
             }
             let minutes = times32(effort, teams);
             researcher.set_time(minus(researcher.time(), minutes));

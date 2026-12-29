@@ -111,9 +111,7 @@ impl TradeCells {
         select(self.home_fodder, fodder_price(quote), quote)
     }
 
-    pub fn sell(&mut self, units: Ticks, control: &mut [u32]) {
-        let held = self.stock.get::<Ticks>();
-        self.stock.set::<Ticks>(minus(held, units));
+    pub fn record_sale(&mut self, units: Ticks, control: &mut [u32]) {
         let counted = select(self.home_fodder, zero(), units);
         let total = plus(self.sales.get::<Ticks>(), counted).record(control);
         self.sales.set::<Ticks>(total);

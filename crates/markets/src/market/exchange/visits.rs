@@ -5,7 +5,7 @@ use bad_econ_core::{
     table::{At, Ref, Unique},
 };
 use bad_econ_domain::{CommercialAccount, enterprise::CommercialNetworks};
-use bad_econ_world::posting::Payment as CashPayment;
+use bad_econ_world::posting::Commission;
 use bad_econ_world::{
     business::{HandlingBatch, distributor},
     commerce::portfolios::portfolio_of,
@@ -70,7 +70,7 @@ pub fn receive_visitors(
         let time = visit_time(&config, &broker.view(), visitors);
         let earned = times32(visitors, visit_fee(&broker.view()));
         broker.set_retail_open(positive(broker.retail_open(), time));
-        CashPayment::of(earned).earn(&mut broker);
+        Commission { fee: earned }.earn(&mut broker);
         retail.add_brokerage(
             At::<Brokerage>::new(comptime!(CommercialAccount::Commission as u32)),
             earned,

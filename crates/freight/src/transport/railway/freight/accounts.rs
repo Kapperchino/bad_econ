@@ -5,7 +5,7 @@ use bad_econ_world::{
     stock::{each_good, use_input},
     tables::Actor,
 };
-use bad_econ_world::{posting::Payment as CashPayment, stock::Shipment};
+use bad_econ_world::{posting::RailPayment, stock::RailService};
 
 #[table]
 pub struct Limit {
@@ -105,13 +105,21 @@ pub(super) fn settle_accounts(
     let revenue = account.revenue();
     let refund = account.refund();
     let sold = account.sold();
-    CashPayment::of(cost).debit(&mut holder);
-    CashPayment::of(plus(revenue, refund).record(control)).credit(&mut holder);
+    let bill = RailPayment { amount: cost };
+    let payment = RailPayment {
+        amount: plus(revenue, refund).record(control),
+    };
+    bill.pay(&mut holder);
+    payment.collect(&mut holder);
     let freight = plus(holder.outbound_freight(), cost).record(control);
     holder.set_outbound_freight(minus(freight, refund));
     holder.add_rail_revenue(revenue);
     record_use(&mut holder, account.used());
-    Shipment::of(railway(), sold).dispatch(&mut holder);
+    let service = RailService {
+        good: railway(),
+        units: sold,
+    };
+    service.provide(&mut holder);
     let previous = holder.sales();
     holder.add_sales(sold);
     if !equal(sold, zero()) {

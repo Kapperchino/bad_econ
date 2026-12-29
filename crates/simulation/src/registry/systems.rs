@@ -10,14 +10,14 @@ use bad_econ_core::table::Reading;
 use bad_econ_core::{
     list::Listed,
     system,
-    system::{Clock, RowId},
+    system::Clock,
     table,
     table::{Ref, Unique},
-    tally::{Post, Sums, Tally},
+    tally::{Post, Sums},
 };
 use bad_econ_domain::Economy;
 use bad_econ_economy::households::moving_fare;
-use bad_econ_world::posting::Payment as CashPayment;
+use bad_econ_world::clearing::{Arrivals, collect_moves, pay_move};
 use bad_econ_world::{
     configuration::{EconomyConfig, PropertyModel},
     location::Location,
@@ -30,37 +30,40 @@ pub struct MoveAccount {
     actor: Unique<Actor>,
 }
 
-pub(super) struct Arrivals;
-
-impl Tally for Arrivals {
-    type By = Actor;
+#[cube]
+fn remit_fare(
+    mover: &mut ActorRow,
+    config: &EconomyConfig,
+    petitions: &Listed<Petitions>,
+    arrivals: &mut Post<Arrivals>,
+) {
+    let destination = requested(petitions, mover.id().row()).destination(config.actors);
+    if destination != NO_ACTOR {
+        let fare = moving_fare(config, &mover.view());
+        pay_move(mover, arrivals, destination, fare);
+    }
 }
 
 #[system(over = Actor)]
-pub(super) fn count_arrivals(
-    id: RowId,
-    mover: ActorRow,
+pub(super) fn pay_fares(
+    mut mover: ActorRow,
     config: EconomyConfig,
     petitions: Listed<Petitions>,
     mut arrivals: Post<Arrivals>,
 ) {
-    let destination = requested(&petitions, id.row).destination(config.actors);
-    if destination != NO_ACTOR {
-        arrivals.post_amount(destination, moving_fare(&config, &mover.view()));
-    }
+    remit_fare(&mut mover, &config, &petitions, &mut arrivals);
 }
 
-#[cube]
-fn pay_fare(
-    config: &EconomyConfig,
-    mover: &mut ActorRow,
-    petitions: &Listed<Petitions>,
-    received: Ticks,
+#[system(over = MoveAccount)]
+pub(super) fn pay_independent_fares(
+    account: MoveAccountRow,
+    actors: Actors,
+    config: EconomyConfig,
+    petitions: Listed<Petitions>,
+    mut arrivals: Post<Arrivals>,
 ) {
-    let leaves = requested(petitions, mover.id().row()).destination(config.actors) != NO_ACTOR;
-    let fare = select(leaves, moving_fare(config, &mover.view()), zero());
-    CashPayment::of(received).credit(mover);
-    CashPayment::of(fare).debit(mover);
+    let mut mover = actors.claim(account.actor());
+    remit_fare(&mut mover, &config, &petitions, &mut arrivals);
 }
 
 #[cube]
@@ -123,8 +126,7 @@ pub(super) fn apply_petitions(
     petitions: Listed<Petitions>,
     arrivals: Sums<Arrivals>,
 ) {
-    let received = arrivals.amount(row.id().row());
-    pay_fare(&config, &mut row, &petitions, received);
+    collect_moves(&mut row, &arrivals);
     relocate(
         &config,
         &profiles,
@@ -151,8 +153,7 @@ pub(super) fn settle_moves(
     arrivals: Sums<Arrivals>,
 ) {
     let mut mover = actors.claim(account.actor());
-    let received = arrivals.amount(mover.id().row());
-    pay_fare(&config, &mut mover, &petitions, received);
+    collect_moves(&mut mover, &arrivals);
     relocate(
         &config,
         &profiles,

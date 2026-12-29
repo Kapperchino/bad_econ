@@ -268,6 +268,7 @@ fn row_view(
     let row = format_ident!("{name}Row");
     let getters = declared.getters(&module, table);
     let setters = declared.setters(&module, table);
+    let raw = declared.raw_access();
     quote! {
         #[derive(::cubecl::prelude::CubeType)]
         #visibility struct #row<A: 'static = ::bad_econ_core::table::Traced> {
@@ -290,7 +291,7 @@ fn row_view(
                     }
                 }
 
-                pub fn cells(&self) -> ::bad_econ_core::table::Cells {
+                #raw fn cells(&self) -> ::bad_econ_core::table::Cells {
                     self.cells.clone()
                 }
 

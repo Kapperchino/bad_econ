@@ -5,13 +5,13 @@ use bad_econ_compute::storage::{
     words::ticks,
 };
 use bad_econ_core::{
-    Ticks,
+    Ticks, balanced,
     fault::{ArithmeticUnderflow, FaultId},
     policy::{Conserved, Daily, Quantity, Reset},
     table,
     table::{
-        ColumnId, ColumnMarker, Extents, Flags, Key, KeyCount, KeySet, Reads, Ref, Subset, Table,
-        TableLayout, TableName, Unique,
+        At, ColumnId, ColumnMarker, Extents, Flags, Key, KeyCount, KeySet, Reads, Ref, Subset,
+        Table, TableLayout, TableName, Unique,
     },
 };
 use bad_econ_domain::{
@@ -988,6 +988,14 @@ impl<A: 'static> ActorRow<A> {
 
 #[cube]
 impl ActorRow {
+    pub(crate) fn post_sub_stock(&mut self, good: At<EachGood>, units: Ticks) {
+        if good.index() + 1 == crate::good_word(Good::Construction) {
+            self.sub_pipeline(units);
+        } else {
+            self.post_sub_inventory(good, units);
+        }
+    }
+
     pub fn inherit(&mut self, giver: &ActorView) {
         for field in COMMON_FIELDS {
             let cell = comptime!(LedgerCell::of(field));
@@ -1006,16 +1014,7 @@ impl ActorRow {
         );
     }
 
-    pub fn receive_share(&mut self, #[comptime] field: Field, amount: Ticks) {
-        let cell = comptime!(LedgerCell::shared(field));
-        self.cells.add(
-            comptime!(cell.column),
-            comptime!(cell.key).runtime(),
-            amount,
-        );
-    }
-
-    pub fn release_share(&mut self, #[comptime] field: Field, amount: Ticks) {
+    fn post_sub_share(&mut self, #[comptime] field: Field, amount: Ticks) {
         let cell = comptime!(LedgerCell::shared(field));
         self.cells.subtract(
             comptime!(cell.column),
@@ -1024,6 +1023,26 @@ impl ActorRow {
             comptime!(FaultId::of::<ArithmeticUnderflow>()),
         );
     }
+
+    fn post_add_share(&mut self, #[comptime] field: Field, amount: Ticks) {
+        let cell = comptime!(LedgerCell::shared(field));
+        self.cells.add(
+            comptime!(cell.column),
+            comptime!(cell.key).runtime(),
+            amount,
+        );
+    }
+}
+
+#[balanced]
+pub fn transfer_share(
+    giver: &mut ActorRow,
+    recipient: &mut ActorRow,
+    #[comptime] field: Field,
+    amount: Ticks,
+) {
+    giver.sub_share(field, amount);
+    recipient.add_share(field, amount);
 }
 
 pub fn extents(layout: StateLayout) -> Extents {
