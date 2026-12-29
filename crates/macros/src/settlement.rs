@@ -9,14 +9,54 @@ struct Term {
     amount: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Cash,
+    Goods,
+    People,
+    Homes,
+}
+
+impl Unit {
+    fn for_column(column: &str) -> Option<Self> {
+        match column {
+            "living_members" | "ages" | "female_ages" | "recovering_mothers" => Some(Self::People),
+            "housing_available" => Some(Self::Homes),
+            "stock" | "inventory" | "goods_used" | "goods_consumed" | "consumed" | "transit"
+            | "goods_transit" | "shipments" | "awaiting_cartage" | "road_freight" | "produced"
+            | "pipeline" | "household_output" | "used" | "purchased" | "unscaled_produced" => {
+                Some(Self::Goods)
+            }
+            "share" => None,
+            _ => Some(Self::Cash),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct Equation {
     coefficients: BTreeMap<Term, i32>,
+    units: BTreeMap<String, Unit>,
     implicit: Option<syn::Ident>,
     role: String,
 }
 
 impl Equation {
+    fn record_unit(
+        &mut self,
+        amount: String,
+        unit: Unit,
+        site: impl quote::ToTokens,
+    ) -> Result<()> {
+        match self.units.insert(amount.clone(), unit) {
+            Some(previous) if previous != unit => Err(Error::new_spanned(
+                site,
+                format!("incompatible units for settlement amount {amount}"),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn collection(&mut self, block: &mut Block) -> Result<()> {
         let entries = match block.stmts.split_first_mut() {
             Some((Stmt::Local(local), entries)) if local.attrs.is_empty() => {
@@ -77,6 +117,7 @@ impl Equation {
                 }?;
                 Scope::Parameter.symbol(&call.args[0])?;
                 call.method = format_ident!("post_payment");
+                self.record_unit(binding.ident.to_string(), Unit::Cash, &binding.ident)?;
                 self.add("cash", &binding.ident.to_string(), -1);
                 Ok(())
             }
@@ -104,7 +145,10 @@ impl Equation {
                 self.entries(&mut branch.then_branch.stmts, scope)?;
                 alternative.entries(&mut other.block.stmts, scope)?;
                 match self.residuals().eq(alternative.residuals()) {
-                    true => Ok(()),
+                    true => alternative
+                        .units
+                        .into_iter()
+                        .try_for_each(|(amount, unit)| self.record_unit(amount, unit, &*branch)),
                     false => Err(Error::new_spanned(
                         branch,
                         "settlement alternatives must balance identically",
@@ -148,10 +192,14 @@ impl Equation {
         scope.amount(quantity, sign, &mut terms)?;
         for (amount, coefficient) in terms {
             self.entry(column, &keys, &amount, coefficient, &receiver, call)?;
+            if let Some(unit) = Unit::for_column(column) {
+                self.record_unit(amount, unit, name)?;
+            }
         }
         match column {
             "used" | "rental_income" | "cartage_income" | "business_revenue" | "purchased"
-            | "unscaled_produced" | "pipeline" => (),
+            | "unscaled_produced" | "pipeline" | "living_members" | "ages" | "female_ages"
+            | "recovering_mothers" | "housing_available" => (),
             _ => call.method = format_ident!("post_{name}"),
         }
         Ok(())
@@ -184,6 +232,12 @@ impl Equation {
             ("poor_relief" | "public_wages", []) => self.add("public accounts", amount, sign),
             ("stock" | "inventory" | "goods_used" | "goods_consumed" | "consumed", [good]) => {
                 self.add(&format!("goods[{good}]"), amount, sign)
+            }
+            ("living_members" | "recovering_mothers" | "housing_available", []) => {
+                self.add(column, amount, sign)
+            }
+            ("ages" | "female_ages", [band]) => {
+                self.add(&format!("{column}[{band}]"), amount, sign)
             }
             ("transit", []) => self.add(&format!("{row}.transit"), amount, sign),
             ("goods_transit", [good]) => {

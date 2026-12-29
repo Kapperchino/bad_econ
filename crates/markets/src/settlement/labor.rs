@@ -129,6 +129,7 @@ fn return_to_work(
 }
 
 #[system(over = Crew, per = Seat)]
+#[partitioned(crew, seat)]
 fn return_crews(
     mut crew: CrewRow,
     seat: At<Seat>,

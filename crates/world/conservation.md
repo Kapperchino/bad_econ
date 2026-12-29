@@ -1,4 +1,4 @@
-# Compile-time checks for cash and goods
+# Compile-time checks for settlements
 
 The `#[balanced]` attribute checks the entries in a settlement before CubeCL builds GPU code. Use it on one function when the kernel holds both rows. For a transfer split across kernels, put the roles in one annotated implementation and refer to immutable fields of the transaction. A separate implementation can construct the transaction. Compute rounded quantities before entering the checked settlement.
 
@@ -294,6 +294,226 @@ fn unpaired(fares: Fares) {}
 Each payment occupies two 32-bit words. Compile-time assertions pin the size and word order to the tick layout. Let `B = 2^32`. A payment with words `low` and `high` represents `low + B × high`.
 
 An atomic addition to the low word returns its previous value. If the sum crosses `B`, the posting adds one carry to the high word. Each wrap subtracts exactly `B` from the low sum and contributes exactly `B` through the high word. Atomic operations on the low word are ordered, so each wrap is counted once. The high additions commute. After all writers finish, the two words encode the exact total whenever it fits in 64 bits. The receiving kernel must run after the posting kernel finishes.
+
+## Amounts and rounding
+
+`#[proven]` normalizes sums of immutable tick amounts and matches the result fields actually returned. It accepts equalities and upper or lower bounds. Each input is nonnegative. A minimum or funded payment is bounded by both operands. For the same budget and denominator, a larger bounded prefix cannot receive less. Subtracting successive prefixes therefore yields nonnegative shares. Adjacent shares telescope to the full budget when the intervals cover a positive total exactly once.
+
+```no_run
+# fn main() {}
+use bad_econ_core::{Ticks, proof::Funding, proven};
+use cubecl::prelude::*;
+
+#[proven(available == result.paid + result.remaining, result.paid <= claim)]
+fn settle(available: Ticks, claim: Ticks) -> Funding {
+    let paid = funded(available, claim);
+    let remaining = minus(available, paid);
+    Funding { paid, remaining }
+}
+```
+
+Returning a different amount from the one that was subtracted breaks the equation.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, proof::Funding, proven};
+# use cubecl::prelude::*;
+#[proven(available == result.paid + result.remaining)]
+fn misdirect(available: Ticks, claim: Ticks) -> Funding {
+    let paid = funded(available, claim);
+    let remaining = minus(available, paid);
+    Funding { paid: claim, remaining }
+}
+```
+
+Even a balanced equation must show a plain subtraction is safe.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, proof::Funding, proven};
+# use cubecl::prelude::*;
+#[proven(available == result.paid + result.remaining)]
+fn overdraw(available: Ticks, claim: Ticks) -> Funding {
+    let remaining = minus(available, claim);
+    Funding { paid: claim, remaining }
+}
+```
+
+A prefix needs a bound on its weight.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, proof::Funding, proven};
+# use cubecl::prelude::*;
+#[proven(available == result.paid + result.remaining)]
+fn split(available: Ticks, weight: Ticks, total: Ticks) -> Funding {
+    let paid = prefix(weight, available, total);
+    let remaining = minus(available, paid);
+    Funding { paid, remaining }
+}
+```
+
+The checker trusts the engine implementations of the tick primitives. `checked_add` and `checked_sub` establish their arithmetic identities on executions where no fault is raised. Payroll uses them to prove that gross pay equals net pay plus tax, employee charge and rounding reserve. Dynamic rates, thresholds and sums are still checked at execution. Unsupported operations or bounds stop compilation.
+
+The checker compares the budget, denominator and order of the weights before accepting a difference of prefixes. Reversing the intervals can make a payment negative.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, proof::Allocation, proven};
+# use cubecl::prelude::*;
+#[proven(result.before + result.share == result.through)]
+fn reversed(first: Ticks, last: Ticks, amount: Ticks, total: Ticks) -> Allocation {
+    let end = minimum(last, total);
+    let start = minimum(first, end);
+    let before = prefix(end, amount, total);
+    let through = prefix(start, amount, total);
+    let share = minus(through, before);
+    Allocation { before, share, through }
+}
+```
+
+## Household transfers and units
+
+Regrouping balances each age band, female age band, recovering mother count, resident count and available home count separately. Births and deaths remain separate demographic operations.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, balanced};
+# use bad_econ_world::tables::ActorRow;
+# use cubecl::prelude::*;
+#[balanced]
+fn duplicate(host: &mut ActorRow, people: Ticks) {
+    host.add_living_members(people);
+}
+```
+
+One amount cannot serve as money and as a count of people, goods or homes in the same settlement, even when each side balances.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, balanced};
+# use bad_econ_world::tables::ActorRow;
+# use cubecl::prelude::*;
+#[balanced]
+fn confused(giver: &mut ActorRow, host: &mut ActorRow, amount: Ticks) {
+    giver.sub_cash(amount);
+    host.add_cash(amount);
+    giver.sub_living_members(amount);
+    host.add_living_members(amount);
+}
+```
+
+## Ledger coverage
+
+On a `#[table(ledger)]` table, a conserved column requires ledger write protection and cannot have a reset policy. The compiler checks the policies even through type aliases.
+
+```compile_fail,E0080
+# fn main() {}
+# use bad_econ_core::{Ticks, table, policy::Conserved};
+# use bad_econ_world::tables::Cash;
+# use cubecl::prelude::*;
+type Held = Conserved<Cash>;
+
+#[table(ledger)]
+pub struct Wallet {
+    #[policy(Held)]
+    cash: Ticks,
+}
+```
+
+```compile_fail,E0080
+# fn main() {}
+# use bad_econ_core::{Ticks, table, policy::{Conserved, Daily, Reset}};
+# use bad_econ_world::tables::Cash;
+# use cubecl::prelude::*;
+#[table(ledger)]
+pub struct Wallet {
+    #[policy(Conserved<Cash>)]
+    #[policy(Reset<Daily>)]
+    #[ledger]
+    cash: Ticks,
+}
+```
+
+A writable run of adjacent columns cannot include a ledger column.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, table};
+# use cubecl::prelude::*;
+#[table]
+pub struct Wallet {
+    #[run(Funds, 2)]
+    available: Ticks,
+    #[ledger]
+    escrow: Ticks,
+}
+```
+
+## Pass order and crew writes
+
+Both payroll paths use `#[transition]` systems. Each step requires the state produced by its predecessor. Only a complete plan can run. The pending arrears list becomes ordered through `line_up`, which schedules the sort for the list and key carried by the type.
+
+```compile_fail,E0599
+# fn main() {}
+# use bad_econ_core::{play::Play, settlement::{Open, Pending, Plan}};
+fn unfinished<M, L, K, F: FnOnce(&Play<'_>)>(
+    day: &Play<'_>, plan: Plan<Open, Pending<M, L, K>, F>
+) {
+    plan.run(day);
+}
+```
+
+```compile_fail,E0308
+# fn main() {}
+# use bad_econ_core::{play::Play, settlement::{Open, Closed, Pending, Ordered, Plan}};
+fn skip_sort<M, L, K, F: FnOnce(&Play<'_>), G: FnOnce(&Play<'_>)>(
+    first: Plan<Open, Pending<M, L, K>, F>, last: Plan<Ordered<M, L, K>, Closed, G>
+) {
+    first.then(last);
+}
+```
+
+In a `#[partitioned]` system, direct writes to the named row must use the current per-key parameter. This check covers the annotated row. Indirect accesses through other tables or references still depend on the engine's ownership rules.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{system, table::At};
+# use bad_econ_world::tables::{Crew, CrewRow, Seat};
+#[system(over = Crew, per = Seat)]
+#[partitioned(crew, seat)]
+fn overwrite(mut crew: CrewRow, seat: At<Seat>) {
+    crew.set_owed(At::<Seat>::new(0), crew.view().pay(seat));
+}
+```
+
+Rebinding the key would let different threads overwrite the same seat.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{system, table::At};
+# use bad_econ_world::tables::{Crew, CrewRow, Seat};
+#[system(over = Crew, per = Seat)]
+#[partitioned(crew, seat)]
+fn redirect(mut crew: CrewRow, seat: At<Seat>) {
+    let seat = At::<Seat>::new(0);
+    crew.set_owed(seat, crew.view().pay(seat));
+}
+```
+
+An ordinary system cannot be relabeled as a complete settlement. A transition declares its two states when the system is defined.
+
+```compile_fail,E0277
+# fn main() {}
+# use bad_econ_core::{settlement::{Closed, Open, step}, system::System};
+fn relabel(unrelated: impl System) {
+    let _ = step::<Open, Closed>(unrelated);
+}
+```
+
+## Static data
+
+The build checks the material slots, output and retained value of built-in building recipes. It also pins the actor field count, inventory offsets and serialized record widths for checkpoint version 66. Restoring an external checkpoint still checks its version, lengths, profile and checksum.
 
 ## What still depends on execution
 

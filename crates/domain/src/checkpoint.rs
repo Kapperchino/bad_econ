@@ -9,6 +9,29 @@ use std::io::{self, BufWriter, Write};
 
 const CHECKPOINT_VERSION: u32 = 66;
 
+const _: () = {
+    use super::{BASE_FIELDS, Field, Good};
+
+    assert!(
+        CHECKPOINT_VERSION == 66,
+        "review the checkpoint layout for the new version"
+    );
+    assert!(Good::COUNT == 23);
+    assert!(Field::ALL.len() == 229);
+    assert!(BASE_FIELDS == 321);
+    assert!(commerce::PORTFOLIO_WORDS == 241);
+    assert!(labor::CHAPTER_WORDS == 6);
+    assert!(PURSE_WORDS == 221);
+    assert!(CREW_WORDS == 226);
+    let mut slot = 0;
+    while slot < Good::COUNT {
+        let good = Good::ALL[slot];
+        assert!(good.index() == slot);
+        assert!(Field::inventory(good) as usize == Field::Grain as usize + slot);
+        slot += 1;
+    }
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
 struct CheckpointVersion;

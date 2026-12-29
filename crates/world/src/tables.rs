@@ -26,6 +26,18 @@ const RING: &str = "ring";
 const RAIL_BLOCKS: &str = "rail blocks";
 const BROKERAGES: &str = "brokerages";
 
+const _: () = {
+    let slots = crate::columns::INPUT_SLOTS as usize;
+    assert!(slots == Good::Grain.inputs().len());
+    assert!(Inputs::RUN.columns.len() == slots);
+    assert!(InputTicks::RUN.columns.len() == slots);
+    assert!(Recipe::RUN.columns.len() == 3 + 2 * slots);
+    assert!(BasicInputs::RUN.columns.len() == slots);
+    assert!(BasicInputTicks::RUN.columns.len() == slots);
+    assert!(InputCosts::RUN.columns.len() == slots);
+    assert!(BasicRecipe::RUN.columns.len() == Recipe::RUN.columns.len());
+};
+
 pub struct Cash;
 
 impl Quantity for Cash {
@@ -478,6 +490,7 @@ pub struct Chapter {
 }
 
 #[table(
+    ledger,
     narrow,
     part(Deliveries, standing = Firm),
     part(Business, standing = Firm),

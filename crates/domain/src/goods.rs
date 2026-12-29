@@ -103,7 +103,7 @@ impl Good {
             | Self::LuxuryFurniture => GoodKind::Manufactured,
         }
     }
-    pub fn inputs(self) -> [Option<Self>; 2] {
+    pub const fn inputs(self) -> [Option<Self>; 2] {
         match self {
             Self::Flour => [Some(Self::Grain), None],
             Self::Bread => [Some(Self::Flour), None],

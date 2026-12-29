@@ -1,4 +1,4 @@
-use crate::{Ticks, system::Group};
+use crate::{Ticks, proof::allocate, system::Group};
 use bad_econ_compute::storage::words::{
     bounded_product_ratio, equal, maximum, minus, narrowed, native, plus, ticks, zero,
 };
@@ -46,10 +46,8 @@ impl Split {
         let before = plus(self.counted, narrowed(group.before64(native(weight)))).value;
         let mut part = zero();
         if !equal(weight, zero()) {
-            part = minus(
-                self.reached(plus(before, weight).value),
-                self.reached(before),
-            );
+            let through = plus(before, weight).value;
+            part = allocate(before, through, self.amount, self.whole).share;
         }
         self.counted = plus(self.counted, narrowed(group.sum64(native(weight)))).value;
         part

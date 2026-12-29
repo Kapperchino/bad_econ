@@ -1,11 +1,16 @@
 use crate::configuration::EconomyConfig;
-use bad_econ_compute::storage::{
-    flags::{FaultFlags, KernelFaults},
-    layout::*,
-    words::*,
-};
+use bad_econ_compute::storage::{layout::*, words::*};
+use bad_econ_core::proven;
 use bad_econ_domain::PAYROLL_SCALE;
 use cubecl::prelude::*;
+
+const _: () = {
+    assert!(PAYROLL_SCALE > 0);
+    let largest_remainder = PAYROLL_SCALE as u64 - 1;
+    assert!(largest_remainder * largest_remainder <= u32::MAX as u64);
+    assert!(2 * largest_remainder <= u32::MAX as u64);
+    assert!((2 * largest_remainder).div_ceil(PAYROLL_SCALE as u64) <= 2);
+};
 
 #[derive(CubeType, Clone, Copy)]
 struct ScaledAmount {
@@ -44,6 +49,31 @@ pub struct PayrollAccrual {
     pub reserve: Ticks,
 }
 
+#[proven(
+    gross == result.net + result.tax + result.charge + result.reserve,
+    result.net <= gross,
+    result.tax == tax,
+    result.charge == charge,
+    result.reserve == reserve
+)]
+fn distribute(
+    gross: Ticks,
+    tax: Ticks,
+    charge: Ticks,
+    reserve: Ticks,
+    control: &mut [u32],
+) -> PayrollAccrual {
+    let retained = checked_add(tax, charge, control);
+    let withheld = checked_add(retained, reserve, control);
+    let net = checked_sub(gross, withheld, control, PAYROLL_MISMATCH);
+    PayrollAccrual {
+        net,
+        tax,
+        charge,
+        reserve,
+    }
+}
+
 #[cube]
 impl PayrollAccrual {
     pub fn new(gross: Ticks, members: u32, config: &EconomyConfig, control: &mut [u32]) -> Self {
@@ -74,18 +104,7 @@ impl PayrollAccrual {
         let charge = ScaledAmount::new(gross, config.employee_charge, control);
         let fractional = tax.remainder + charge.remainder;
         let reserve = ticks(ceildiv(fractional, PAYROLL_SCALE), 0);
-        let retained = plus(tax.whole, charge.whole);
-        let withheld = plus(retained.value, reserve);
-        retained.faults.union(withheld.faults).record(control);
-        if lt(gross, withheld.value) {
-            KernelFaults::new(comptime!(FaultFlags::PAYROLL_MISMATCH)).record(control);
-        }
-        PayrollAccrual {
-            net: minus(gross, withheld.value),
-            tax: tax.whole,
-            charge: charge.whole,
-            reserve,
-        }
+        distribute(gross, tax.whole, charge.whole, reserve, control)
     }
 }
 

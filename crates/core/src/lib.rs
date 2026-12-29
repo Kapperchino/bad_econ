@@ -16,6 +16,7 @@ pub mod pipeline;
 pub mod play;
 pub mod policy;
 pub mod prelude;
+pub mod proof;
 mod rekey;
 pub mod schedule;
 pub mod settlement;
@@ -30,5 +31,6 @@ pub mod world;
 
 pub use bad_econ_compute::storage::words::Ticks;
 pub use bad_econ_macros::{
-    balanced, bundle, extension, filter, parameters, record, relation, states, system, table,
+    balanced, bundle, extension, filter, parameters, proven, record, relation, states, system,
+    table,
 };

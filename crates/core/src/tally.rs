@@ -3,6 +3,7 @@ use crate::{
     gift::AtomicWords,
     list::{List, ManyInput},
     operator::{prefix_words, tick_prefix},
+    proof::allocate,
     stream::{StreamStore, Strip},
     system::{StandIn, StandIns, SystemInstance, SystemParam, SystemSpec, Unit},
     table::TableName,
@@ -15,7 +16,7 @@ use bad_econ_compute::{
     storage::{
         layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
         tiles::Words,
-        words::{Ticks, bounded_product_ratio, equal, lt, maximum, minus, ticks, zero},
+        words::{Ticks, equal, lt, maximum, ticks, zero},
     },
     system::{
         AsBufferArg, BoundArgument, Extent, FrameArg, Gathering, InstanceArgument, TallyId,
@@ -309,14 +310,11 @@ impl<T: Roll> Shares<T> {
         let mut faults = self.faults.clone();
         faults.raise(
             comptime!(FaultId::of::<ArithmeticOverflow>()),
-            lt(through, before),
+            lt(through, before) || lt(total, through),
         );
         let mut share = zero();
         if !equal(through, before) {
-            share = minus(
-                bounded_product_ratio(through, amount, total),
-                bounded_product_ratio(before, amount, total),
-            );
+            share = allocate(before, through, amount, total).share;
         }
         share
     }

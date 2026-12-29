@@ -7,7 +7,7 @@ use super::{
     part::{HOME_STRIPS, Home, Homes},
     span_word,
 };
-use crate::fault::{ArithmeticOverflow, Claims, FaultId, Faults, column_mark};
+use crate::fault::{ArithmeticOverflow, ArithmeticUnderflow, Claims, FaultId, Faults, column_mark};
 use bad_econ_compute::{
     parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
     storage::{
@@ -669,6 +669,15 @@ impl Cells {
         let held = self.run_get::<Ticks>(run, index);
         let sum = self.raised(held, amount);
         self.run_set::<Ticks>(run, index, sum);
+    }
+
+    pub fn run_subtract(&mut self, #[comptime] run: Run, index: u32, amount: Ticks) {
+        let held = self.run_get::<Ticks>(run, index);
+        self.faults.raise(
+            comptime!(FaultId::of::<ArithmeticUnderflow>()),
+            lt(held, amount),
+        );
+        self.run_set::<Ticks>(run, index, minus(held, amount));
     }
 
     pub fn pick(&self, #[comptime] column: ColumnId, key: u32) -> Pick {

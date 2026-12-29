@@ -8,7 +8,7 @@ use bad_econ_compute::storage::{
     words::*,
 };
 use bad_econ_core::{
-    bundle, filter,
+    balanced, bundle, filter,
     groups::{Grouping, Regrouping, Role, Room},
     schedule::Gating,
     system,
@@ -55,6 +55,9 @@ use cubecl::prelude::*;
 
 const AGE_BANDS: u32 = 5;
 const FIRST_ADULTS: u32 = 2;
+const _: () = assert!(Ages::RUN.columns.len() == AGE_BANDS as usize);
+const _: () = assert!(FemaleAges::RUN.columns.len() == AGE_BANDS as usize);
+const _: () = assert!(FIRST_ADULTS < AGE_BANDS);
 const RICHEST_SHARE: u32 = 10;
 
 pub(crate) fn regrouping(world: &World) -> Regrouping {
@@ -830,9 +833,9 @@ pub(crate) fn move_people(
         exceeds,
         KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
     );
-    receive_people(&mut host, &giver.view(), &movers);
+    transfer_people(&mut giver, &mut host, &movers);
     transfer_holdings(&mut giver, &mut host, &movers, &mut faults);
-    release_people(&mut giver, &movers);
+    finish_departure(&mut giver);
     transfer_links(&roster, &mut giver, &mut host, &movers);
     if founder {
         host.set_investment_good(giver.investment_good());
@@ -923,10 +926,10 @@ fn blend(own: u32, people: u32, others: u32, newcomers: u32) -> u32 {
 }
 
 #[cube]
-fn receive_people(host: &mut ActorRow, giver: &ActorView, movers: &Movers) {
+fn transfer_people(giver: &mut ActorRow, host: &mut ActorRow, movers: &Movers) {
     let residents = host.living_members().extract(LOW_WORD);
     if residents == 0 {
-        settle_in(host, giver);
+        settle_in(host, &giver.view());
     }
     for field in AVERAGED_FIELDS {
         let cell = comptime!(LedgerCell::of(field));
@@ -944,22 +947,46 @@ fn receive_people(host: &mut ActorRow, giver: &ActorView, movers: &Movers) {
     let mut before = 0u32;
     for turn in 0..comptime!(AGE_BANDS) {
         let band = adults_first(turn);
-        let movement = movers.band(giver, band, before);
-        before += giver.ages(At::<Ages>::new(band)).extract(LOW_WORD);
-        let people = host.ages(At::<Ages>::new(band)).extract(LOW_WORD);
-        let women = host
-            .female_ages(At::<FemaleAges>::new(band))
-            .extract(LOW_WORD);
-        let mothers = host.recovering_mothers().extract(LOW_WORD);
-        host.set_ages(At::<Ages>::new(band), ticks(people + movement.people, 0));
-        host.set_female_ages(
+        let age = At::<Ages>::new(band);
+        let movement = movers.band(&giver.view(), band, before);
+        before += giver.ages(age).extract(LOW_WORD);
+        transfer_band(
+            giver,
+            host,
+            age,
             At::<FemaleAges>::new(band),
-            ticks(women + movement.women, 0),
+            ticks(movement.people, 0),
+            ticks(movement.women, 0),
+            ticks(movement.mothers, 0),
         );
-        host.set_recovering_mothers(ticks(mothers + movement.mothers, 0));
     }
-    host.add_housing_available(ticks(movers.homes, 0));
-    host.set_living_members(ticks(residents + movers.people, 0));
+    transfer_residents(giver, host, ticks(movers.people, 0), ticks(movers.homes, 0));
+}
+
+#[balanced]
+fn transfer_band(
+    giver: &mut ActorRow,
+    host: &mut ActorRow,
+    age: At<Ages>,
+    female_age: At<FemaleAges>,
+    people: Ticks,
+    women: Ticks,
+    mothers: Ticks,
+) {
+    giver.sub_ages(age, people);
+    host.add_ages(age, people);
+    giver.sub_female_ages(female_age, women);
+    host.add_female_ages(female_age, women);
+    giver.sub_recovering_mothers(mothers);
+    host.add_recovering_mothers(mothers);
+}
+
+#[balanced]
+fn transfer_residents(giver: &mut ActorRow, host: &mut ActorRow, people: Ticks, homes: Ticks) {
+    giver.sub_living_members(people);
+    host.add_living_members(people);
+    giver.sub_housing_available(homes);
+    host.add_housing_available(homes);
 }
 
 #[cube]
@@ -985,30 +1012,9 @@ fn transfer_holdings(
 }
 
 #[cube]
-fn release_people(giver: &mut ActorRow, movers: &Movers) {
-    let mut before = 0u32;
-    for turn in 0..comptime!(AGE_BANDS) {
-        let band = adults_first(turn);
-        let movement = movers.band(&giver.view(), band, before);
-        let people = giver.ages(At::<Ages>::new(band)).extract(LOW_WORD);
-        let women = giver
-            .female_ages(At::<FemaleAges>::new(band))
-            .extract(LOW_WORD);
-        let mothers = giver.recovering_mothers().extract(LOW_WORD);
-        before += people;
-        giver.set_ages(At::<Ages>::new(band), ticks(people - movement.people, 0));
-        giver.set_female_ages(
-            At::<FemaleAges>::new(band),
-            ticks(women - movement.women, 0),
-        );
-        giver.set_recovering_mothers(ticks(mothers - movement.mothers, 0));
-    }
-    let staying = movers.living - movers.people;
-    let homes = giver.housing_available();
-    giver.set_housing_available(minus(homes, ticks(movers.homes, 0)));
-    giver.set_living_members(ticks(staying, 0));
+fn finish_departure(giver: &mut ActorRow) {
     giver.set_move_target(zero());
-    if staying == 0 {
+    if equal(giver.living_members(), zero()) {
         let owner = !equal(giver.investment_firm(), zero());
         giver.set_estate_settled(ticks(
             select(

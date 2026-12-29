@@ -1,3 +1,5 @@
+mod partition;
+
 use crate::{
     columns::{argument, path_name, type_name},
     syntax::{assigned, attribute},
@@ -328,6 +330,49 @@ impl Collection<'_> {
     }
 }
 
+struct Transition {
+    mode: Generics,
+    from: Type,
+    to: Type,
+}
+
+impl Parse for Transition {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let mode = match input.peek(Token![for]) {
+            true => {
+                input.parse::<Token![for]>()?;
+                input.parse()?
+            }
+            false => Generics::default(),
+        };
+        let from = input.parse()?;
+        input.parse::<Token![->]>()?;
+        let to = input.parse()?;
+        Ok(Self { mode, from, to })
+    }
+}
+
+impl Transition {
+    fn wrap(&self, item: &ItemFn, kernel: TokenStream) -> TokenStream {
+        let Self { mode, from, to } = self;
+        let visibility = &item.vis;
+        let name = &item.sig.ident;
+        quote! {
+            #visibility fn #name #mode () -> ::bad_econ_core::settlement::Plan<
+                #from, #to, impl FnOnce(&::bad_econ_core::play::Play<'_>)
+            > {
+                mod kernel {
+                    use super::*;
+                    #kernel
+
+                    impl #mode ::bad_econ_core::settlement::Transition<#from, #to> for #name {}
+                }
+                ::bad_econ_core::settlement::step::<#from, #to>(kernel::#name)
+            }
+        }
+    }
+}
+
 enum Endpoint<'a> {
     Debit(&'a Type),
     Credit(&'a Type),
@@ -405,6 +450,10 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let arguments = parse2(arguments)?;
     let item: ItemFn = parse2(item)?;
     let endpoint = Endpoint::of(&item, &arguments)?;
+    let transition = attribute::<Transition>(&item.attrs, "transition")?;
+    if let Some(partition) = attribute::<partition::Partition>(&item.attrs, "partitioned")? {
+        partition.checked(&arguments, &item)?;
+    }
     let SystemArguments {
         form,
         over,
@@ -429,9 +478,15 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let writes = touched(&access.writes)?;
     let name = &item.sig.ident;
     let visibility = &item.vis;
-    let declared = match endpoint {
-        Some(_) => kinds.declared(&parse_quote!(pub), name),
-        None => kinds.declared(visibility, name),
+    let declared = match (&endpoint, &transition) {
+        (None, None) => kinds.declared(visibility, name),
+        (Some(_), None) | (None, Some(_)) if item.sig.generics.params.is_empty() => {
+            kinds.declared(&parse_quote!(pub), name)
+        }
+        _ => Err(syn::Error::new_spanned(
+            &item.sig,
+            "a transition needs a single concrete system without a payment endpoint",
+        ))?,
     };
     let label = kinds.label(name);
     let (parameters_of, arguments_of, bounds_of) = item.sig.generics.split_for_impl();
@@ -713,8 +768,9 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         #launched
         #emitting
     };
-    match endpoint {
-        Some(endpoint) => endpoint.wrap(&item, &over, kernel),
-        None => Ok(kernel),
+    match (endpoint, transition) {
+        (Some(endpoint), _) => endpoint.wrap(&item, &over, kernel),
+        (None, Some(transition)) => Ok(transition.wrap(&item, kernel)),
+        (None, None) => Ok(kernel),
     }
 }

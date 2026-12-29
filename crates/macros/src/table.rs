@@ -57,6 +57,7 @@ impl Parse for PartSetting {
 }
 
 enum Setting {
+    Ledger,
     Narrow,
     SparePercent(u32),
     Within(Path),
@@ -67,6 +68,7 @@ impl Parse for Setting {
     fn parse(input: ParseStream) -> Result<Self> {
         let name: Ident = input.parse()?;
         match name.to_string().as_str() {
+            "ledger" => Ok(Self::Ledger),
             "narrow" => Ok(Self::Narrow),
             "within" => assigned(input).map(Self::Within),
             "part" => {
@@ -79,7 +81,7 @@ impl Parse for Setting {
                 .map(Self::SparePercent),
             _ => Err(syn::Error::new(
                 name.span(),
-                "expected narrow, within, part or spare_percent",
+                "expected ledger, narrow, within, part or spare_percent",
             )),
         }
     }
@@ -87,6 +89,7 @@ impl Parse for Setting {
 
 #[derive(Default)]
 struct TableArguments {
+    ledger: bool,
     amounts: Width,
     percent: u32,
     within: Option<Path>,
@@ -118,6 +121,7 @@ impl Parse for TableArguments {
             .into_iter()
             .fold(Self::default(), |mut arguments, setting| {
                 match setting {
+                    Setting::Ledger => arguments.ledger = true,
                     Setting::Narrow => arguments.amounts = Width::Narrow,
                     Setting::SparePercent(percent) => arguments.percent = percent,
                     Setting::Within(base) => arguments.within = Some(base),
@@ -605,6 +609,10 @@ fn expand_table(
 ) -> Result<TokenStream> {
     let columns = columns(item)?;
     let runs = RunField::all(&columns)?;
+    let ledger_checks = columns
+        .iter()
+        .filter(|column| arguments.ledger && !column.policies.is_empty())
+        .map(ColumnField::ledger_check);
     let visibility = &item.vis;
     let name = &item.ident;
     let label = name.to_string();
@@ -638,6 +646,7 @@ fn expand_table(
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #visibility struct #name;
 
+        #(#ledger_checks)*
         #markers
 
         #(#keys)*

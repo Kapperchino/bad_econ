@@ -9,7 +9,10 @@ use anyhow::Result;
 use bad_econ_core::{
     bundle,
     list::{List, Listed, Listing, Packed},
-    record, system,
+    proof::cover,
+    record,
+    settlement::{Closed, Open, Ordered, Pending},
+    system,
     system::RowId,
     table::{At, Reading, Ref, Unique},
     tally::{Post, Sums, Tally},
@@ -20,7 +23,9 @@ use bad_econ_world::{
     host::Control,
     purses::Wallets,
     subsystem::Trace,
-    tables::{Actor, ActorRow, ActorView, Actors, Crew, CrewRow, Crews, LaterActor, Seat},
+    tables::{
+        Actor, ActorRow, ActorView, Actors, Crew, CrewRow, CrewView, Crews, LaterActor, Seat,
+    },
     world::World,
 };
 
@@ -112,46 +117,55 @@ impl ClaimTotals {
     }
 }
 
+struct Claims<M>(std::marker::PhantomData<M>);
+struct Approved<M>(std::marker::PhantomData<M>);
+struct Disbursed<M>(std::marker::PhantomData<M>);
+
 pub fn pay_wages(world: &World, start: u32, trace: Trace) -> Result<Decisions> {
     let day = world.play().tune(Rotation { start });
     match Staffing::of(world) {
         Staffing::Households => {
-            day.run(draw_paychecks)
-                .run(pay_everyone)
-                .run(cash_paychecks)
-                .line_up::<Arrears, arrear::employer>()
-                .run(pay_in_turn)
-                .run(cash_arrears)
-                .run(count_orders);
+            draw_paychecks()
+                .then(pay_everyone())
+                .then(cash_paychecks())
+                .line_up()
+                .then(pay_in_turn())
+                .then(cash_arrears())
+                .run(&day);
+            day.run(count_orders);
             decisions(world, &day, trace, confirm_pay)
         }
         Staffing::Crews => {
-            day.run(claim_crew_pay)
-                .run(pay_everyone)
-                .run(pay_crews)
-                .line_up::<Arrears, arrear::employer>()
-                .run(pay_crews_in_turn)
-                .run(bank_crew_pay)
-                .run(count_orders);
+            claim_crew_pay()
+                .then(pay_everyone())
+                .then(pay_crews())
+                .line_up()
+                .then(pay_crews_in_turn())
+                .then(bank_crew_pay())
+                .run(&day);
+            day.run(count_orders);
             decisions(world, &day, trace, confirm_crew_pay)
         }
     }
 }
 
 #[cube]
-fn paymaster(config: &EconomyConfig, crew: &CrewRow, seat: At<Seat>) -> Ref<LaterActor> {
+fn paymaster(config: &EconomyConfig, crew: &CrewView, seat: At<Seat>) -> Ref<LaterActor> {
     Ref::<LaterActor>::new(assigned_row(crew.employer(seat)) - config.first_firm)
 }
 
 #[system(over = Crew, per = Seat)]
+#[transition(Open -> Claims<Crew>)]
 fn claim_crew_pay(crew: CrewRow, seat: At<Seat>, config: EconomyConfig, mut claims: ClaimDesk) {
     let due = crew.pay(seat);
     if !equal(due, zero()) {
-        claims.claim(paymaster(&config, &crew, seat).row(), due);
+        claims.claim(paymaster(&config, &crew.view(), seat).row(), due);
     }
 }
 
 #[system(over = Crew, per = Seat)]
+#[transition(Approved<Crew> -> Pending<Crew, Arrears, arrear::employer>)]
+#[partitioned(crew, seat)]
 fn pay_crews(
     mut crew: CrewRow,
     seat: At<Seat>,
@@ -159,9 +173,9 @@ fn pay_crews(
     in_turn: Sums<InTurn>,
     mut arrears: Listing<Arrears>,
 ) {
-    let due = crew.pay(seat);
+    let due = crew.view().pay(seat);
     if !equal(due, zero()) {
-        let employer = paymaster(&config, &crew, seat);
+        let employer = paymaster(&config, &crew.view(), seat);
         if in_turn.first(employer.row()) > 0 {
             arrears.list(Arrear {
                 employer,
@@ -176,6 +190,7 @@ fn pay_crews(
 }
 
 #[system(over = LaterActor)]
+#[transition(Ordered<Crew, Arrears, arrear::employer> -> Disbursed<Crew>)]
 fn pay_crews_in_turn(
     id: RowId,
     mut employer: ActorRow,
@@ -188,12 +203,13 @@ fn pay_crews_in_turn(
         let mut escrow = employer.escrow();
         for turn in 0..staff.length() {
             let arrear = arrears.at(staff.place(turn));
-            if !lt(escrow, arrear.due) {
-                escrow = minus(escrow, arrear.due);
+            let payment = cover(escrow, arrear.due);
+            escrow = payment.remaining;
+            if equal(payment.paid, arrear.due) {
                 let row = Ref::<Crew>::new(arrear.worker.row());
                 crews
                     .claim(Unique::<Crew>::assume(row))
-                    .set_owed(At::<Seat>::new(arrear.seat), arrear.due);
+                    .set_owed(At::<Seat>::new(arrear.seat), payment.paid);
             }
         }
         Wages {
@@ -204,6 +220,7 @@ fn pay_crews_in_turn(
 }
 
 #[system(over = Crew)]
+#[transition(Disbursed<Crew> -> Closed)]
 fn bank_crew_pay(mut crew: CrewRow, actors: Actors, wallets: Wallets, mut control: Control) {
     let mut received = zero();
     let mut short = zero();
@@ -239,6 +256,7 @@ fn confirm_crew_pay(crew: CrewRow, actors: Actors, mut verdicts: Listing<Verdict
 }
 
 #[system(over = Actor)]
+#[transition(Open -> Claims<Paychecks>)]
 fn draw_paychecks(
     worker: ActorRow,
     config: EconomyConfig,
@@ -323,6 +341,7 @@ impl Paycheck {
 }
 
 #[system(over = LaterActor)]
+#[transition(for<M> Claims<M> -> Approved<M>)]
 fn pay_everyone(
     id: RowId,
     mut employer: ActorRow,
@@ -346,6 +365,7 @@ fn pay_everyone(
 }
 
 #[system(over = Listed<Paychecks>)]
+#[transition(Approved<Paychecks> -> Pending<Paychecks, Arrears, arrear::employer>)]
 fn cash_paychecks(
     id: RowId,
     config: EconomyConfig,
@@ -373,6 +393,7 @@ fn cash_paychecks(
 }
 
 #[system(over = LaterActor)]
+#[transition(Ordered<Paychecks, Arrears, arrear::employer> -> Disbursed<Paychecks>)]
 fn pay_in_turn(
     id: RowId,
     mut employer: ActorRow,
@@ -385,8 +406,9 @@ fn pay_in_turn(
         let mut escrow = employer.escrow();
         for turn in 0..staff.length() {
             let arrear = arrears.at(staff.place(turn));
-            if !lt(escrow, arrear.due) {
-                escrow = minus(escrow, arrear.due);
+            let payment = cover(escrow, arrear.due);
+            escrow = payment.remaining;
+            if equal(payment.paid, arrear.due) {
                 actors
                     .claim(Unique::<Actor>::assume(arrear.worker))
                     .set_due(zero());
@@ -400,6 +422,7 @@ fn pay_in_turn(
 }
 
 #[system(over = Listed<Arrears>)]
+#[transition(Disbursed<Paychecks> -> Closed)]
 fn cash_arrears(
     id: RowId,
     config: EconomyConfig,

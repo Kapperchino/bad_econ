@@ -3,6 +3,7 @@ mod columns;
 mod filter;
 mod frame;
 mod parameters;
+mod proof;
 mod record;
 mod settlement;
 mod states;
@@ -16,6 +17,11 @@ fn expanded(result: syn::Result<proc_macro2::TokenStream>) -> TokenStream {
     result
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
+}
+
+#[proc_macro_attribute]
+pub fn proven(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(proof::expand(arguments.into(), item.into()))
 }
 
 #[proc_macro_attribute]

@@ -426,7 +426,7 @@ pub enum Field {
 }
 
 impl Field {
-    pub fn inventory(good: Good) -> Self {
+    pub const fn inventory(good: Good) -> Self {
         match good {
             Good::Grain => Self::Grain,
             Good::Flour => Self::Flour,

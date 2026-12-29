@@ -22,6 +22,9 @@ pub trait Metric: 'static {
 }
 
 pub trait Policy: 'static {
+    const CONSERVED: bool = false;
+    const RESETS: bool = false;
+
     fn register(column: ColumnId, plan: &mut PolicyPlan);
 }
 
@@ -99,6 +102,8 @@ impl PolicyPlan {
 }
 
 impl<P: Period> Policy for Reset<P> {
+    const RESETS: bool = true;
+
     fn register(column: ColumnId, plan: &mut PolicyPlan) {
         plan.resets.push(ScheduledReset {
             column,
@@ -108,6 +113,8 @@ impl<P: Period> Policy for Reset<P> {
 }
 
 impl<Q: Quantity> Policy for Conserved<Q> {
+    const CONSERVED: bool = true;
+
     fn register(column: ColumnId, plan: &mut PolicyPlan) {
         plan.conserved.entry(Q::NAME).or_default().held.push(column);
     }

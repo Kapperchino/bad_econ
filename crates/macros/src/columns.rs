@@ -245,6 +245,20 @@ impl ColumnField {
         })
     }
 
+    pub fn ledger_check(&self) -> TokenStream {
+        let name = &self.name;
+        let policies = &self.policies;
+        let protected = !matches!(self.mutations, Visibility::Public(_));
+        quote! {
+            const _: () = {
+                let held = false #(|| <#policies as ::bad_econ_core::policy::Policy>::CONSERVED)*;
+                let reset = false #(|| <#policies as ::bad_econ_core::policy::Policy>::RESETS)*;
+                assert!(!held || #protected, concat!("conserved column needs #[ledger]: ", stringify!(#name)));
+                assert!(!held || !reset, concat!("cannot reset conserved column: ", stringify!(#name)));
+            };
+        }
+    }
+
     fn runs_along(&self, first: &Self) -> bool {
         let value = &self.value;
         let leading = &first.value;
@@ -607,11 +621,12 @@ impl RunField {
             .get(..mark.count)
             .filter(|block| !block.is_empty())
             .filter(|block| block.iter().all(|column| column.runs_along(first)))
+            .filter(|block| block.iter().all(|column| matches!(column.mutations, Visibility::Public(_))))
             .ok_or_else(|| {
                 syn::Error::new(
                     mark.name.span(),
                     format!(
-                        "a run of {} needs that many single columns of one type side by side in one part",
+                        "a run of {} needs that many writable single columns of one type side by side in one part",
                         mark.count
                     ),
                 )
@@ -680,6 +695,7 @@ impl RunField {
         let name = snake(key);
         let setter = format_ident!("set_{name}");
         let adder = format_ident!("add_{name}");
+        let subtracter = format_ident!("sub_{name}");
         let markers = self.markers(module);
         let bounds = quote!(#(A: ::bad_econ_core::table::Writes<#markers>,)*);
         let added = |amount: TokenStream| {
@@ -689,6 +705,13 @@ impl RunField {
                     #bounds
                 {
                     self.cells.run_add(comptime!(#key::RUN), key.index(), #amount);
+                }
+
+                pub fn #subtracter(&mut self, key: ::bad_econ_core::table::At<#key>, amount: #value)
+                where
+                    #bounds
+                {
+                    self.cells.run_subtract(comptime!(#key::RUN), key.index(), #amount);
                 }
             }
         };

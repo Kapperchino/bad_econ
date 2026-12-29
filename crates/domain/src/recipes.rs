@@ -17,6 +17,37 @@ pub struct BuildingRecipe {
     pub inputs: BatchInputs,
 }
 
+const _: () = {
+    let mut index = 0;
+    while index < Good::COUNT {
+        let good = Good::ALL[index];
+        if let Some(recipe) = BuildingRecipe::of(good) {
+            assert!(recipe.output > 0, "a batch must produce output");
+            let inputs = good.inputs();
+            let required = match recipe.inputs {
+                BatchInputs::Amounts(amounts) => amounts,
+                BatchInputs::Shares(shares) => {
+                    let total = shares[0] as u64 + shares[1] as u64;
+                    assert!(
+                        MARKUP_QUARTERS * total < 4 * SHARE_SCALE,
+                        "a batch must retain positive value"
+                    );
+                    shares
+                }
+            };
+            let mut slot = 0;
+            while slot < inputs.len() {
+                assert!(
+                    inputs[slot].is_some() == (required[slot] > 0),
+                    "recipe and material slots disagree"
+                );
+                slot += 1;
+            }
+        }
+        index += 1;
+    }
+};
+
 impl BuildingRecipe {
     pub const fn of(good: Good) -> Option<Self> {
         match good {

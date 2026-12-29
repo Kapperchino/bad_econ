@@ -10,6 +10,7 @@ use crate::{
     pipeline::{Allocating, KeyWidth, Pipeline},
     play::Play,
     policy::{Conserved, Consumes, Daily, Metric, Observed, Produces, Quantity, Reset},
+    proof::{allocate, cover},
     record, relation,
     schedule::{Cadence, ConflictRule, HostStage, Schedule, Series, StageAccess, tiled},
     stream::{Counts, Emit, FieldSpan, Granted, Records, StreamStore},
@@ -1539,6 +1540,42 @@ fn any_number_of_rows_can_post_amounts_to_one_row_on_gpu() -> Result<()> {
     assert_eq!(firms.stock(2), u64::from(u32::MAX) << u32::BITS);
     assert_eq!(firms.stock(3), u64::MAX);
     assert_eq!(firms.stock(4), 0);
+    Ok(())
+}
+
+const RECIPIENTS: u32 = 251;
+
+#[system(over = Firm)]
+fn split_budget(mut firm: FirmRow) {
+    let row = firm.id().row();
+    let budget = ticks(u32::MAX, u32::MAX);
+    let entire = ticks(comptime!(RECIPIENTS), 0);
+    let allocation = allocate(ticks(row, 0), ticks(row + 1, 0), budget, entire);
+    let claim = select(row.is_multiple_of(2), allocation.share, budget);
+    let payment = cover(allocation.share, claim);
+    firm.set_cash(payment.remaining);
+    firm.set_stock(payment.paid);
+}
+
+#[test]
+fn rounded_allocations_and_unfunded_claims_preserve_a_full_budget_on_gpu() -> Result<()> {
+    let mut builder = WorldBuilder::default();
+    builder.table::<Firm>().rows::<Firm>(RECIPIENTS as usize);
+    let mut world = builder.build(device(64)?, 1)?;
+    world.open()?;
+    world.play().run(split_budget);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    let prefix = |at: u32| u128::from(at) * u128::from(u64::MAX) / u128::from(RECIPIENTS);
+    let mut total = 0u128;
+    for row in 0..RECIPIENTS {
+        let expected = (prefix(row + 1) - prefix(row)) as u64;
+        let paid = firms.stock(row as usize);
+        let retained = firms.cash(row as usize);
+        assert_eq!(paid, if row.is_multiple_of(2) { expected } else { 0 });
+        assert_eq!(retained, expected - paid);
+        total += u128::from(paid) + u128::from(retained);
+    }
+    assert_eq!(total, u128::from(u64::MAX));
     Ok(())
 }
 

@@ -1,0 +1,338 @@
+use proc_macro2::TokenStream;
+use quote::quote;
+use std::collections::BTreeMap;
+use syn::{
+    BinOp, Error, Expr, FnArg, Ident, ItemFn, Member, Pat, Result, Stmt, Token, Type,
+    ext::IdentExt, parse::Parser, parse_quote, punctuated::Punctuated,
+};
+
+#[derive(Clone, Default, Eq, PartialEq)]
+struct Sum(BTreeMap<String, i64>);
+
+impl Sum {
+    fn variable(name: &Ident) -> Self {
+        Self(BTreeMap::from([(name.unraw().to_string(), 1)]))
+    }
+
+    fn combine(&self, other: &Self, sign: i64) -> Result<Self> {
+        let mut terms = self.0.clone();
+        for (name, value) in &other.0 {
+            let coefficient = terms.entry(name.clone()).or_default();
+            *coefficient = sign
+                .checked_mul(*value)
+                .and_then(|term| coefficient.checked_add(term))
+                .ok_or_else(|| {
+                    Error::new(
+                        proc_macro2::Span::call_site(),
+                        "proof coefficient exceeds i64",
+                    )
+                })?;
+        }
+        terms.retain(|_, term| *term != 0);
+        Ok(Self(terms))
+    }
+
+    fn nonnegative(&self) -> bool {
+        self.0.values().all(|value| *value >= 0)
+    }
+}
+
+struct Prefix {
+    weight: Sum,
+    amount: Sum,
+    total: Sum,
+    reached: Sum,
+}
+
+#[derive(Default)]
+struct Proof {
+    values: BTreeMap<String, Sum>,
+    bounds: Vec<Sum>,
+    prefixes: Vec<Prefix>,
+    control: Option<Ident>,
+}
+
+fn name(expr: &Expr) -> Result<&Ident> {
+    match expr {
+        Expr::Path(path) if path.attrs.is_empty() && path.path.get_ident().is_some() => {
+            Ok(&path.path.segments[0].ident)
+        }
+        _ => Err(Error::new_spanned(
+            expr,
+            "expected a single immutable value",
+        )),
+    }
+}
+
+fn binding(pattern: &Pat) -> Result<&Ident> {
+    match pattern {
+        Pat::Ident(binding)
+            if binding.attrs.is_empty()
+                && binding.by_ref.is_none()
+                && binding.mutability.is_none()
+                && binding.subpat.is_none() =>
+        {
+            Ok(&binding.ident)
+        }
+        _ => Err(Error::new_spanned(pattern, "expected an immutable name")),
+    }
+}
+
+impl Proof {
+    fn parameter(&mut self, arg: &mut FnArg) -> Result<()> {
+        match arg {
+            FnArg::Typed(input) if input.attrs.is_empty() => {
+                let id = binding(&input.pat)?;
+                match &*input.ty {
+                    Type::Path(ty) if ty.path.is_ident("Ticks") => {
+                        *input.ty = parse_quote!(::bad_econ_core::Ticks);
+                        self.bind(id, Sum::variable(id))
+                    }
+                    ty if *ty == parse_quote!(&mut [u32]) && self.control.is_none() => {
+                        self.control = Some(id.clone());
+                        Ok(())
+                    }
+                    _ => Err(Error::new_spanned(
+                        input,
+                        "expected Ticks or a single fault buffer",
+                    )),
+                }
+            }
+            _ => Err(Error::new_spanned(arg, "expected a proof parameter")),
+        }
+    }
+
+    fn bind(&mut self, id: &Ident, value: Sum) -> Result<()> {
+        match self.values.insert(id.unraw().to_string(), value.clone()) {
+            None if self
+                .control
+                .as_ref()
+                .is_none_or(|control| control.unraw() != id.unraw()) =>
+            {
+                self.bounds.push(value);
+                Ok(())
+            }
+            _ => Err(Error::new_spanned(
+                id,
+                "a proof binding cannot shadow another value",
+            )),
+        }
+    }
+
+    fn lookup(&self, expr: &Expr) -> Result<Sum> {
+        let id = name(expr)?;
+        self.values
+            .get(&id.unraw().to_string())
+            .cloned()
+            .ok_or_else(|| Error::new_spanned(id, "unknown tick value in proof"))
+    }
+
+    fn holds(&self, lower: &Sum, upper: &Sum) -> Result<bool> {
+        let difference = upper.combine(lower, -1)?;
+        let direct = difference.nonnegative() || self.bounds.contains(&difference);
+        match direct {
+            true => Ok(true),
+            false => self.bounds.iter().try_fold(false, |found, bound| {
+                let rest = difference.combine(bound, -1)?;
+                Ok(found || rest.nonnegative() || self.bounds.contains(&rest))
+            }),
+        }
+    }
+
+    fn operation(&mut self, id: &Ident, expr: &mut Expr) -> Result<Sum> {
+        let call = match expr {
+            Expr::Call(call) if call.attrs.is_empty() => Ok(call),
+            _ => Err(Error::new_spanned(
+                &*expr,
+                "expected a checked arithmetic operation",
+            )),
+        }?;
+        let op = name(&call.func)?.to_string();
+        let args = call.args.iter().collect::<Vec<_>>();
+        let result = Sum::variable(id);
+        match (op.as_str(), args.as_slice()) {
+            ("minimum" | "funded", [a, b]) => {
+                for limit in [a, b] {
+                    self.bounds.push(self.lookup(limit)?.combine(&result, -1)?);
+                }
+                *call.func = match op.as_str() {
+                    "minimum" => {
+                        parse_quote!(::bad_econ_compute::storage::words::minimum)
+                    }
+                    _ => parse_quote!(::bad_econ_core::proof::funded),
+                };
+                Ok(result)
+            }
+            ("prefix", [weight, amount, total]) => {
+                let weight = self.lookup(weight)?;
+                let amount = self.lookup(amount)?;
+                let total = self.lookup(total)?;
+                if !self.holds(&weight, &total)? {
+                    Err(Error::new_spanned(
+                        &*call,
+                        "prefix weight can exceed the total",
+                    ))?;
+                }
+                for earlier in &self.prefixes {
+                    if earlier.amount == amount
+                        && earlier.total == total
+                        && self.holds(&earlier.weight, &weight)?
+                    {
+                        self.bounds.push(result.combine(&earlier.reached, -1)?);
+                    }
+                }
+                self.bounds.push(amount.combine(&result, -1)?);
+                self.prefixes.push(Prefix {
+                    weight,
+                    amount,
+                    total,
+                    reached: result.clone(),
+                });
+                *call.func = parse_quote!(::bad_econ_core::proof::prefix);
+                Ok(result)
+            }
+            ("minus", [a, b]) => {
+                let from = self.lookup(a)?;
+                let taken = self.lookup(b)?;
+                if !self.holds(&taken, &from)? {
+                    Err(Error::new_spanned(
+                        &*call,
+                        "unproved subtraction: amount can exceed balance",
+                    ))?;
+                }
+                *call.func = parse_quote!(::bad_econ_compute::storage::words::minus);
+                from.combine(&taken, -1)
+            }
+            ("checked_add", [a, b, buffer]) if self.control.as_ref() == Some(name(buffer)?) => {
+                let sum = self.lookup(a)?.combine(&self.lookup(b)?, 1)?;
+                *call.func = parse_quote!(::bad_econ_core::proof::checked_add);
+                Ok(sum)
+            }
+            ("checked_sub", [a, b, buffer, fault])
+                if self.control.as_ref() == Some(name(buffer)?) =>
+            {
+                let difference = self.lookup(a)?.combine(&self.lookup(b)?, -1)?;
+                let flag = name(fault)?;
+                *expr = parse_quote!(::bad_econ_core::proof::checked_sub(#a, #b, #buffer,
+                    comptime!(::bad_econ_compute::storage::flags::FaultFlags::#flag)));
+                Ok(difference)
+            }
+            _ => Err(Error::new_spanned(
+                call,
+                "unsupported proof operation or arguments",
+            )),
+        }
+    }
+
+    fn statement(&mut self, statement: &mut Stmt) -> Result<()> {
+        match statement {
+            Stmt::Local(local) if local.attrs.is_empty() => {
+                let id = binding(&local.pat)?;
+                let init = local
+                    .init
+                    .as_mut()
+                    .filter(|init| init.diverge.is_none())
+                    .ok_or_else(|| Error::new_spanned(id, "missing proof expression"))?;
+                let value = self.operation(id, &mut init.expr)?;
+                self.bind(id, value)
+            }
+            _ => Err(Error::new_spanned(
+                statement,
+                "proofs require straight-line immutable bindings",
+            )),
+        }
+    }
+
+    fn output(&mut self, statement: &Stmt) -> Result<()> {
+        match statement {
+            Stmt::Expr(Expr::Struct(result), None)
+                if result.attrs.is_empty() && result.rest.is_none() =>
+            {
+                for field in &result.fields {
+                    match &field.member {
+                        Member::Named(id) if field.attrs.is_empty() => {
+                            let value = self.lookup(&field.expr)?;
+                            self.values.insert(format!("result.{id}"), value);
+                        }
+                        _ => Err(Error::new_spanned(
+                            field,
+                            "expected an unconditional named result",
+                        ))?,
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(Error::new_spanned(
+                statement,
+                "a proven function must return a named record",
+            )),
+        }
+    }
+
+    fn sum(&self, expr: &Expr) -> Result<Sum> {
+        match expr {
+            Expr::Binary(add) if matches!(add.op, BinOp::Add(_)) => {
+                self.sum(&add.left)?.combine(&self.sum(&add.right)?, 1)
+            }
+            Expr::Field(field) if name(&field.base)? == "result" => {
+                let key = &field.member;
+                self.values
+                    .get(&format!("result.{}", quote!(#key)))
+                    .cloned()
+                    .ok_or_else(|| Error::new_spanned(field, "unknown result field"))
+            }
+            _ => self.lookup(expr),
+        }
+    }
+
+    fn prove(&self, claim: &Expr) -> Result<()> {
+        let holds = match claim {
+            Expr::Binary(test) => {
+                let left = self.sum(&test.left)?;
+                let right = self.sum(&test.right)?;
+                match test.op {
+                    BinOp::Eq(_) => left == right,
+                    BinOp::Le(_) => self.holds(&left, &right)?,
+                    BinOp::Ge(_) => self.holds(&right, &left)?,
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        match holds {
+            true => Ok(()),
+            false => Err(Error::new_spanned(
+                claim,
+                "cannot prove this settlement invariant",
+            )),
+        }
+    }
+}
+
+pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
+    let claims = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(arguments)?;
+    let mut function = syn::parse2::<ItemFn>(item)?;
+    let mut proof = Proof::default();
+    if claims.is_empty() {
+        Err(Error::new_spanned(
+            &function.sig,
+            "a proof needs at least one invariant",
+        ))?;
+    }
+    function
+        .sig
+        .inputs
+        .iter_mut()
+        .try_for_each(|arg| proof.parameter(arg))?;
+    let (output, steps) = function
+        .block
+        .stmts
+        .split_last_mut()
+        .ok_or_else(|| Error::new_spanned(&function.sig, "missing calculation"))?;
+    steps
+        .iter_mut()
+        .try_for_each(|step| proof.statement(step))?;
+    proof.output(output)?;
+    claims.iter().try_for_each(|claim| proof.prove(claim))?;
+    Ok(quote!(#[cube] #function))
+}
