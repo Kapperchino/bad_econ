@@ -2,6 +2,36 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded two measured trials of days 5–24. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Household relief assessment
+
+The assessment kernel took **15.93 ms/day**, down **1.69 ms/day (9.6%)** from 17.62 in the warm profile. Day 16 went from 17.75 to 16.06 ms and day 17 from 17.49 to 15.80 ms. Both measurements cover the assessment kernel running alone.
+
+Assessment now settles the wallet once and uses the resulting membership and bread balances to calculate relief. The shader compiler selects the grouped or ungrouped code from the available tables. Households with several members use the band calculation and skip a second estimate for the whole household. Empty bands contribute no bread. The payment pass still reconciles the current wallet and uses its own random draw.
+
+| Measured replay | Previous | With relief change |
+| --- | ---: | ---: |
+| Trial 1 median (ms/day) | 819.51 | 817.21 |
+| Trial 2 median (ms/day) | 819.40 | 818.39 |
+| Overall median (ms/day) | 819.40 | 818.39 |
+| Overall mean (ms/day) | 795.13 | 793.79 |
+| WorkPayment mean (ms/day) | 101.58 | 100.00 |
+| Peak memory in use (GB) | 7.468 | 7.468 |
+
+33 of the 40 paired daily measurements were faster. Both trials matched the original Metal run in starting state, event counts, frontier depths, audit schedule and final hash. All 80 selected GPU library tests and 10 GPU integration tests passed.
+
+The separate profile averaged 852.23 ms/day on days 16 and 17. GPU work took 826.92 ms/day and idle time took 25.31 ms/day. The corresponding previous times were 827.86 and 26.68 ms/day. Other kernels and overlapping passes vary between runs.
+
+### Reproduce the relief comparison
+
+Use the primed replay from `b7dca074` as `target/metal-scans.json`.
+
+```sh
+cargo build --release --locked --bin bad_econ
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-transitions.json
+target/release/bad_econ compare-replays target/baseline.json target/metal-scans.json target/metal-transitions.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/bands-profile.json
+```
+
 ## Compile-time GPU specialization
 
 The median fell from **825.51 to 819.40 ms/day** and the mean from **800.29 to 795.13 ms/day**. All 40 measured days ran faster than the corresponding day in the previous build. The median is still 319.40 ms above the 500 ms milestone.

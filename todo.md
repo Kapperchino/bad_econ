@@ -13,7 +13,7 @@ The [invoice reduction](crates/world/conservation.md#coverage-of-invoice-runs) c
 
 ## Performance at one billion people
 
-- [ ] Reach **under 100 ms per simulated day** at 1,000,000 population groups. The latest Metal second-trial medians are 462.04 ms for `ProvisionPurchase`, 140.34 ms for `Audit` and 104.73 ms for `WorkPayment`. The earlier Vulkan reference measured 268, 73 and 62 ms respectively.
+- [ ] Reach **under 100 ms per simulated day** at 1,000,000 population groups. The latest Metal second-trial medians are 462.50 ms for `ProvisionPurchase`, 140.51 ms for `Audit` and 103.20 ms for `WorkPayment`. The earlier Vulkan reference measured 268, 73 and 62 ms respectively.
 - [x] Measure the cost of ownership checks against commit `78d3f82a` on the same idle GPU with the same shader cache conditions. The earlier baseline measured 387 ms per day and 7.60 GB peak in use. Compact marks reduced the guarded build from 11.25 GB to 9.25 GB. Investigate the remaining memory overhead and time spent on atomic operations.
 - [x] Compare both trials' daily event counts, frontier depths and final state hashes before accepting an optimization. Keep the review days and full audits in the measured window.
 
@@ -25,7 +25,9 @@ The firm review release averaged **826.99 ms/day** with a **854.10 ms/day median
 
 The wallet initialization release measured **825.51 ms/day median** and **800.29 ms/day mean** with **7.468 GB** peak memory in use. Removing redundant clears of household arrays reduced basket delivery from 177.34 to 158.24 ms/day in the separate two-day profile.
 
-Shader specialization for prefix sums and household writes measured **819.40 ms/day median** and **795.13 ms/day mean** with **7.468 GB** peak memory in use. Both 20-day trials matched the Metal baseline in events, frontier depths, audits and final state hash. The interim 500 ms/day milestone remains open. See the [Metal comparison](examples/metal-replay.md#compile-time-gpu-specialization) for the complete timing breakdown.
+Shader specialization for prefix sums and household writes measured **819.40 ms/day median** and **795.13 ms/day mean** with **7.468 GB** peak memory in use.
+
+Reusing settled household balances for relief reduced assessment from 17.62 to 15.93 ms/day in the warm profile. The full replay measured **818.39 ms/day median** and **793.79 ms/day mean** with **7.468 GB** peak memory in use. Both trials matched the original Metal run in events, frontier depths, audits and final state hash. The [Metal comparison](examples/metal-replay.md#household-relief-assessment) shows the results. The interim milestone of 500 ms/day remains open.
 
 ### Reproduce the reference run
 
@@ -40,5 +42,5 @@ On an RTX 5090 using Vulkan, days 5 through 24 measured **482.33 ms median** acr
 
 - [x] Run the same replay on Apple hardware. Record the device, backend, workgroup size, daily times and peak memory in [the Metal report](examples/metal-replay.md).
 - [x] Compare the day-24 hash with Vulkan. Metal already differs at `78d3f82a`.
-- [ ] Compare the day-4 starting hash with Vulkan and locate the first recorded difference. The Vulkan reference above contains only the day-24 hash. With the full Vulkan replay report, run `target/release/bad_econ compare-replays target/vulkan.json target/metal-scans.json`.
+- [ ] Compare the day-4 starting hash with Vulkan and locate the first recorded difference. The Vulkan reference above contains only the day-24 hash. With the full Vulkan replay report, run `target/release/bad_econ compare-replays target/vulkan.json target/metal-transitions.json`.
 - [x] Run GPU tests for competing claims, shared buffers, packed columns, invoice overflow, rollback, returning workers and the 63-day woodland farm scenario on Metal. Check that competing writes raise `DoubleClaim` and independent fields can still be updated concurrently.

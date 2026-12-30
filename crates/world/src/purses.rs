@@ -3,12 +3,14 @@ mod family;
 mod forecast;
 mod heating;
 mod partition;
+mod relief;
 mod savings;
 pub use cohorts::{Meals, Restock};
 pub use family::FamilyBudget;
 pub use forecast::{FuelPrices, Outlook};
 pub use heating::{Fire, Heating};
 pub use partition::Departure;
+pub use relief::Relief;
 pub use savings::SavingsPlan;
 
 use crate::{
@@ -25,9 +27,7 @@ use bad_econ_compute::{
     storage::{
         codes::Code,
         layout::LOW_WORD,
-        words::{
-            Ticks, minimum, narrowed, native, plus, positive, quotient, quotient_up, times, zero,
-        },
+        words::{Ticks, minimum, narrowed, native, positive, quotient, quotient_up, zero},
     },
 };
 use bad_econ_core::{
@@ -233,59 +233,6 @@ impl Wallets {
         }
     }
 
-    pub fn relief(
-        &self,
-        fortune: &Fortune,
-        target: Ticks,
-        stock: Ticks,
-        price: Ticks,
-        heating: Ticks,
-        control: &mut [u32],
-    ) -> Ticks {
-        let food = positive(target, stock);
-        let cost = times(food, price.extract(LOW_WORD)).record(control);
-        let bill = plus(cost, heating).record(control);
-        let mut claim = fortune.missing(bill, price);
-        #[comptime]
-        if let ComptimeOption::Some(purses) = &self.purses {
-            #[comptime]
-            if let ComptimeOption::Some(cash) = &fortune.spread {
-                let purse = Self::claim(purses, fortune.household);
-                let bands = cohorts::Cohorts::aligned(&purse.view(), cash);
-                let held = bands.total().bread;
-                let mut missing = zero();
-                for rank in 0..comptime!(cohorts::BANDS) {
-                    let band = bands.get(rank);
-                    let wanted = cohorts::portion(native(target), band.people, fortune.people);
-                    let incoming = cohorts::portion(
-                        native(stock) - min(held, native(stock)),
-                        band.people,
-                        fortune.people,
-                    );
-                    let bread = wanted - min(wanted, band.bread + incoming);
-                    let fuel = cohorts::portion(native(heating), band.people, fortune.people);
-                    let cost = times(narrowed(bread), price.extract(LOW_WORD)).record(control);
-                    let each = quotient_up(
-                        native(plus(cost, narrowed(fuel)).record(control)),
-                        u64::cast_from(max(band.people, 1)),
-                    );
-                    let poor = cash
-                        .band(rank)
-                        .part(
-                            each,
-                            mix(fortune.lot + rank),
-                            comptime!(HOUSEHOLD_CASH.shape),
-                        )
-                        .poorer;
-                    let due = each * u64::cast_from(poor.members);
-                    missing = plus(missing, narrowed(due - min(poor.amount, due))).record(control);
-                }
-                claim = select(fortune.people > 1, missing, claim);
-            }
-        }
-        claim
-    }
-
     pub fn eat(&self, household: &ActorView, stock: Ticks, meals: &Meals) -> Ticks {
         #[comptime]
         match &self.purses {
@@ -399,8 +346,7 @@ impl Wallets {
                 match &fortune.spread {
                     ComptimeOption::Some(spread) => {
                         let mut purse = Self::claim(purses, fortune.household);
-                        cohorts::realign(&mut purse, spread);
-                        store(&mut purse, spread);
+                        cohorts::store_aligned(&mut purse, spread);
                     }
                     ComptimeOption::None => (),
                 }
@@ -496,8 +442,7 @@ impl Wallets {
                         );
                     } else {
                         spread.sell(units, price, price, lot);
-                        cohorts::realign(&mut purse, &spread);
-                        store(&mut purse, &spread);
+                        cohorts::store_aligned(&mut purse, &spread);
                     }
                 }
             }
@@ -551,8 +496,7 @@ fn balance_wallets(
                 spread.gain(cash - held);
             }
             spread.compact();
-            cohorts::realign(&mut purse, &spread);
-            store(&mut purse, &spread);
+            cohorts::store_aligned(&mut purse, &spread);
         }
     }
 }

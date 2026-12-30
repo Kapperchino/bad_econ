@@ -17,7 +17,7 @@ use bad_econ_domain::{Chapter, legislation::SETTING_SCALE};
 use bad_econ_world::{
     columns::TradeCells,
     host::Control,
-    purses::{Fortune, Wallets},
+    purses::{Fortune, Relief, Wallets},
     stock::stock_with_transit,
     subsystem::{Hosted, Placed, Slot},
     tables::{Actor, ActorRow, ActorView, Actors, FirmView, Firms, LaterActor},
@@ -102,18 +102,18 @@ impl Pauper {
         .record(control);
         let fuel = self.shortfall(heating::freezing_need(config, living), heat, fortune);
         let heating = times(fuel, fuel_price).record(control);
+        let relief = Relief {
+            target,
+            stock: bread,
+            price: household.food_price(),
+            heating,
+        }
+        .settle(wallets, fortune, control);
         select(
             living > 0
                 && household.land_plots().extract(LOW_WORD) == 0
                 && !on_strike(config, household),
-            wallets.relief(
-                fortune,
-                target,
-                bread,
-                household.food_price(),
-                heating,
-                control,
-            ),
+            relief,
             zero(),
         )
     }
@@ -247,7 +247,6 @@ fn assess_households(
             salary,
             control,
         );
-        wallets.close(&fortune);
         let care = care_needed(&config, &row.view(), control);
         row.set_public_claims(claim);
         claims.enter(claim);

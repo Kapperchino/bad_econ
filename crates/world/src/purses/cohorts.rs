@@ -471,7 +471,7 @@ impl Adjustment {
 }
 
 #[cube]
-pub(super) fn realign(purse: &mut PurseRow, cash: &Spread) {
+pub(super) fn store_aligned(purse: &mut PurseRow, cash: &Spread) {
     let mut changed = false;
     for rank in 0..comptime!(BANDS) {
         changed = changed || purse.people(At::<Band>::new(rank)) != cash.band(rank).members;
@@ -480,6 +480,7 @@ pub(super) fn realign(purse: &mut PurseRow, cash: &Spread) {
         let bands = Cohorts::aligned(&purse.view(), cash);
         bands.store(purse);
     }
+    store(purse, cash);
 }
 
 #[cube]
