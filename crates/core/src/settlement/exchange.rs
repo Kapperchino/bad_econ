@@ -1,6 +1,10 @@
-use super::{Exchange, Plan};
-use crate::{list::Listed, play::Play, system::System};
+use super::{Collective, Exchange, Plan};
+use crate::{
+    list::Listed, operator::MatchedTrades, parameters, parameters::Parameters, play::Play,
+    system::System, table::TableName,
+};
 use anyhow::{Context, Result};
+use cubecl::prelude::KernelBuilder;
 use std::{collections::BTreeSet, marker::PhantomData, ptr};
 
 pub struct Issued<E>(PhantomData<E>);
@@ -61,13 +65,47 @@ pub enum Service {
 
 pub struct Desk<'p, 'w, M> {
     pub day: &'p Play<'w>,
+    pub trades: MatchedTrades,
+    pub first_buyer: u32,
     pub item: M,
     pub service: Service,
 }
 
-pub struct Grouped<'a, 'p, 'w, M> {
+#[parameters]
+pub(super) struct AccountMap {
+    accounts: u32,
+    first_seller: u32,
+    sellers: u32,
+    first_buyer: u32,
+    buyers: u32,
+}
+
+impl AccountMap {
+    fn of<E: Exchange, M>(desk: &Desk<'_, '_, M>) -> Result<Self> {
+        let world = desk.day.world();
+        let sellers = world.table(E::Seller::NAME);
+        let accounts = world.table(E::Account::NAME).rows;
+        let first = desk.first_buyer as usize;
+        match (
+            sellers.origin.checked_add(sellers.rows),
+            first.checked_add(desk.trades.buyers),
+        ) {
+            (Some(end), Some(past)) if end <= accounts && past <= accounts => Ok(Self {
+                accounts: accounts.try_into()?,
+                first_seller: sellers.origin.try_into()?,
+                sellers: sellers.rows.try_into()?,
+                first_buyer: desk.first_buyer,
+                buyers: desk.trades.buyers.try_into()?,
+            }),
+            _ => Err(anyhow::anyhow!("market rows exceed their account table")),
+        }
+    }
+}
+
+pub struct Grouped<'a, 'p, 'w, E: Exchange, M> {
     pub first: &'a Desk<'p, 'w, M>,
     pub rest: &'a [&'a Desk<'p, 'w, M>],
+    pub days: Collective<'p, 'w, Issued<E>>,
 }
 
 #[must_use]
@@ -79,9 +117,11 @@ pub struct Batch<E: Exchange, S, C> {
 impl<E: Exchange, S: System, C: System> Batch<E, S, C> {
     pub fn settle<'p, 'w: 'p, M, R, G, I>(
         self,
-        desks: &[Desk<'p, 'w, M>],
+        desks: Vec<Desk<'p, 'w, M>>,
         inspect: impl FnOnce() -> Result<R>,
-        shared: impl FnOnce(Grouped<'_, 'p, 'w, M>) -> Plan<Issued<E>, Paid<E>, G>,
+        shared: impl FnOnce(
+            Grouped<'_, 'p, 'w, E, M>,
+        ) -> Plan<Collective<'p, 'w, Issued<E>>, Paid<E>, G>,
         individual: impl Fn(&M) -> Plan<Issued<E>, Paid<E>, I>,
     ) -> Result<R>
     where
@@ -94,8 +134,14 @@ impl<E: Exchange, S: System, C: System> Batch<E, S, C> {
             .all(|desk| !desk.day.issued::<E>() && seen.insert(ptr::from_ref(desk.day)))
             .then_some(())
             .context("a settlement batch repeats a play")?;
-        for desk in desks {
+        let mappings = desks
+            .iter()
+            .map(AccountMap::of::<E, M>)
+            .collect::<Result<Vec<_>>>()?;
+        for (desk, mapping) in desks.iter().zip(mappings) {
             desk.day.mark_issued::<E>();
+            desk.day.lend::<AccountMap>(move || mapping.launch());
+            desk.day.hand_over::<E::Source>(desk.trades.rows());
         }
         Play::together(desks.iter().map(|desk| desk.day)).run(self.issue.system);
         let inspected = inspect()?;
@@ -104,7 +150,8 @@ impl<E: Exchange, S: System, C: System> Batch<E, S, C> {
             .filter(|desk| matches!(desk.service, Service::Shared))
             .collect::<Vec<_>>();
         if let Some((&first, rest)) = together.split_first() {
-            let debit = shared(Grouped { first, rest });
+            let days = Collective::new(Play::together(together.iter().map(|desk| desk.day)));
+            let debit = shared(Grouped { first, rest, days });
             (debit.execute)(first.day);
         }
         for desk in desks {

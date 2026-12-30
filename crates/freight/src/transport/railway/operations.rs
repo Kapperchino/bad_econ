@@ -422,7 +422,7 @@ impl TrackService {
 
 #[cube]
 fn operator(actors: &Actors, carrier: &CarrierRow) -> ActorRow {
-    actors.claim(Unique::<Actor>::assume(carrier.firm()))
+    actors.claim(carrier.firm())
 }
 
 #[system(over = Carrier)]

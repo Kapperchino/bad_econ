@@ -13,8 +13,8 @@ use bad_econ_core::table::Reading;
 use bad_econ_core::{
     list::{List, Listed, Listing},
     operator::{
-        Bazaar, Claimed, Cleared, Fare, LOT_BITS, Ladder, Level, Places, PriceOrder, Room,
-        RoomView, Sharing, Stand, Supply, TradeBook, Want, Welcome,
+        Bazaar, Fare, LOT_BITS, Ladder, Level, MatchedTrades, Places, PriceOrder, Purchases, Room,
+        RoomView, Sharing, Stand, Supply, Want, Welcome,
     },
     play::Play,
     stream::StreamStore,
@@ -395,15 +395,15 @@ impl Listings {
             supplies: vec![&self.stock],
         }
     }
-
-    fn claimed<'a>(&self, cleared: &'a Cleared) -> Claimed<'a> {
-        cleared.claimed(self.buyers)
-    }
 }
 
 pub struct Assignment {
+    pub trades: MatchedTrades,
+    pub outstanding: Outstanding,
+}
+
+pub struct Outstanding {
     pub shelves: StreamStore,
-    pub trades: StreamStore,
     pub unmet: StreamStore,
 }
 
@@ -454,26 +454,36 @@ impl Assignment {
             })
             .collect::<Vec<_>>();
         let cleared = Bazaar::clear_all(device, &bazaars)?;
-        let claimed = listings
-            .iter()
-            .flatten()
-            .zip(cleared.iter().flatten())
-            .map(|(listings, cleared)| listings.claimed(cleared))
-            .collect::<Vec<_>>();
-        let mut trades = TradeBook::lists(device, &claimed).into_iter();
         drop(stands);
-        Ok(listings
+        let mut purchases = Vec::new();
+        let outstanding = listings
             .into_iter()
             .zip(cleared)
             .map(|(listings, cleared)| {
                 listings
                     .into_iter()
                     .zip(cleared)
+                    .map(|(listing, cleared)| {
+                        let unmet = cleared.unmet(device);
+                        purchases.push(cleared.for_buyers(listing.buyers));
+                        Outstanding {
+                            shelves: listing.shelves,
+                            unmet,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let mut trades = Purchases::sort(device, purchases).into_iter();
+        Ok(outstanding
+            .into_iter()
+            .map(|group| {
+                group
+                    .into_iter()
                     .zip(trades.by_ref())
-                    .map(|((listings, cleared), trades)| Self {
-                        shelves: listings.shelves,
+                    .map(|(outstanding, trades)| Self {
                         trades,
-                        unmet: cleared.unmet(device),
+                        outstanding,
                     })
                     .collect()
             })

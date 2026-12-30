@@ -301,7 +301,12 @@ pub struct RingMark {
     goods: u32,
 }
 
-#[table]
+#[table(within = Actor)]
+pub struct Sourcing {
+    supplier: Indexed<EachGood, u32>,
+}
+
+#[table(within = Actor)]
 pub struct Portfolio {
     commission_rate: u32,
     previous_orders: u32,

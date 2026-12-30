@@ -91,7 +91,7 @@ pub fn haul(world: &World) -> Result<()> {
         let crews = assign(world, &loads, &day.list::<Crews>())?;
         crews.keep_unmet(device, &loads);
         let neighbours = assign(world, &loads, &day.list::<Neighbours>())?;
-        let booked = crews.trades.iter().chain(&neighbours.trades);
+        let booked = crews.booked().into_iter().chain(neighbours.booked());
         day.hand_over::<Trades>(TradeBook::listed(device, booked, loads.capacity))
             .settle(load_carts(), pay_carters());
     }

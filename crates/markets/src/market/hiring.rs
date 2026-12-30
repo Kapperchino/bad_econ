@@ -213,7 +213,7 @@ pub fn offer_jobs(world: &World, day: &Play<'_>) -> Result<()> {
         fare: Fare::new(config.commute_speed, config.search_radius),
     }
     .run(device, &seekers, &[&day.list::<Vacancies>()])?;
-    let hires = TradeBook::listed(device, &hired.trades, seekers.capacity);
+    let hires = TradeBook::listed(device, hired.booked(), seekers.capacity);
     match hires.capacity {
         0 => day.hand_over::<Applications>(StreamStore::vacant::<Application>(device)),
         _ => {

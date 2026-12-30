@@ -1,5 +1,5 @@
 use super::{
-    assignment::{Assignment, BuyerTerms, Buyers, Shelves},
+    assignment::{BuyerTerms, Buyers, Outstanding, Shelves},
     crew::Crew,
     distribution,
     eligibility::{Stock, opened},
@@ -108,7 +108,7 @@ fn staples(side: Buyers, stores: StoreNetwork, market: MarketFlag) -> StapleRequ
 
 pub struct Shortfall<'a> {
     pub booth: &'a Booth<'a>,
-    pub assignment: &'a Assignment,
+    pub assignment: &'a Outstanding,
     pub deals: StreamStore,
 }
 

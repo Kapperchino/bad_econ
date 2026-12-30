@@ -343,14 +343,8 @@ pub fn plan_shifts(
     if comptime!(config.commercial_networks == CommercialNetworks::Enabled)
         && business::distributor(&firm.view())
     {
-        let service = market::exchange::desks::staffing(
-            config,
-            portfolios,
-            &firm.view(),
-            retail,
-            day,
-            control,
-        );
+        let service =
+            market::exchange::desks::staffing(config, portfolios, firm, retail, day, control);
         demand = plus(demand, service).record(control);
     }
     let capacity = business::daily_handling_capacity(config, profiles, &firm.view());

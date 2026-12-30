@@ -300,11 +300,7 @@ fn commit(
         .run(device);
     let holdings = holdings(device, &next.actors, &next.companies, &next.ownership)?;
     let chapters = chapters::opening(device, &world.scenario, &next, &next.chapters);
-    let accounts = portfolios::accounts(
-        device,
-        world.config().trading_firms(),
-        &next.commercial_history,
-    );
+    let accounts = portfolios::accounts(device, world.config(), &next.commercial_history);
     next.values = Default::default();
     next.chapters = Vec::new();
     next.commercial_history = Vec::new();

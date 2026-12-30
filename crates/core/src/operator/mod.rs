@@ -35,8 +35,8 @@ pub use holders::{Holder, Holders, Precision};
 pub use interface::{Matching, Operator, OperatorRun};
 pub use join::{join, line_up, pack};
 pub use ladder::{
-    Bazaar, Cleared, LOT_BITS, Ladder, Level, Places, Rung, Stand, Supply, SupplyHost, Turn, Unmet,
-    Want, WantHost, supply, want,
+    Bazaar, Cleared, LOT_BITS, Ladder, Level, MatchedTrades, Places, Purchases, Rung, Stand,
+    Supply, SupplyHost, Turn, Unmet, Want, WantHost, supply, want,
 };
 pub use mask::RowMask;
 pub use order::{Compaction, OrderKey, Ordering, compact, sort, sort_whole};

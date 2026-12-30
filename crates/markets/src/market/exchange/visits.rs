@@ -2,16 +2,15 @@ use super::desks::{DESK_MINUTES, desk_of};
 use crate::*;
 use bad_econ_core::{
     system,
-    table::{At, Ref, Unique},
+    table::{At, Ref},
 };
 use bad_econ_domain::{CommercialAccount, enterprise::CommercialNetworks};
 use bad_econ_world::posting::Commission;
 use bad_econ_world::{
     business::{HandlingBatch, distributor},
-    commerce::portfolios::portfolio_of,
     tables::{
         ActorView, Actors, Broker, BrokerRow, Brokerage, Consultation, Consultations, Firms,
-        Portfolio, Portfolios,
+        Portfolios,
     },
 };
 
@@ -63,10 +62,7 @@ pub fn receive_visitors(
     if visitors > 0 {
         let mut broker = actors.claim(firm);
         let mut retail = firms.claim_of(firm);
-        let mut portfolio = portfolios.claim(Unique::<Portfolio>::assume(portfolio_of(
-            &config,
-            firm.row(),
-        )));
+        let mut portfolio = portfolios.claim_of(firm);
         let time = visit_time(&config, &broker.view(), visitors);
         let earned = times32(visitors, visit_fee(&broker.view()));
         broker.set_retail_open(positive(broker.retail_open(), time));

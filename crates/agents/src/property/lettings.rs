@@ -107,9 +107,13 @@ pub fn let_homes(world: &World) -> Result<()> {
         fare: Fare::new(config.commute_speed, commute_reach(config.commute_speed)),
     }
     .run(device, &seekers, &[&day.list::<Vacancies>()])?;
-    day.hand_over::<Trades>(TradeBook::listed(device, &cleared.trades, seekers.capacity))
-        .run(book_lettings)
-        .run(close_lettings);
+    day.hand_over::<Trades>(TradeBook::listed(
+        device,
+        cleared.booked(),
+        seekers.capacity,
+    ))
+    .run(book_lettings)
+    .run(close_lettings);
     Ok(())
 }
 

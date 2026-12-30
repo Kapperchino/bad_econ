@@ -156,7 +156,7 @@ pub(crate) fn commit_entries(
 
     let world = &mut simulation.world;
     let returns = feedback::tables(&world.device, count);
-    let sourcings = news::sourcings(&world.device, count - world.config().first_firm as usize);
+    let sourcings = news::sourcings(&world.device, count, world.config().first_firm as usize);
     world.reconfigure(Configured {
         config,
         rolls: rolls

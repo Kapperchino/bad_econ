@@ -18,6 +18,7 @@ impl TableName for Seller {
 impl Seller {
     pub fn rows(device: &Device, config: &Configuration, first: u32) -> TableStore {
         TableStore::numbered::<Self>(device, (config.actors - first) as usize)
+            .from_row(first as usize)
     }
 }
 

@@ -1,3 +1,4 @@
+use super::exchange::AccountMap;
 use crate::{
     Ticks, bundle,
     list::{Invoices, List, Listed, Listing},
@@ -44,18 +45,6 @@ fn value(units: u32, price: u32) -> Value {
 
 #[cube]
 impl Invoice {
-    pub fn from_trade(deal: &Trade, price: u32, control: &mut [u32]) -> Invoice {
-        if deal.amount.extract(HIGH_WORD) > 0 {
-            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
-        }
-        Invoice {
-            claim: deal.claim,
-            offer: deal.offer,
-            units: deal.amount.extract(LOW_WORD),
-            price,
-        }
-    }
-
     pub fn value(&self) -> Value {
         value(self.units, self.price)
     }
@@ -65,6 +54,80 @@ impl Invoice {
             claim: self.claim,
             offer: self.offer,
             amount: ticks(self.units, 0),
+        }
+    }
+}
+
+#[derive(CubeType)]
+pub struct Order<E: Exchange> {
+    buyer: u32,
+    seller: u32,
+    local: u32,
+    units: u32,
+    #[cube(comptime)]
+    market: PhantomData<E>,
+}
+
+#[cube]
+impl<E: Exchange> Order<E> {
+    pub fn buyer(&self) -> u32 {
+        self.buyer
+    }
+
+    pub fn seller(&self) -> u32 {
+        self.seller
+    }
+
+    pub fn units(&self) -> u32 {
+        self.units
+    }
+
+    pub fn exclude_self_delivery(&mut self) {
+        self.units = select(self.buyer == self.seller, 0u32, self.units);
+    }
+}
+
+#[bundle]
+pub struct Matched<E: Exchange> {
+    id: RowId,
+    trades: Listed<E::Source>,
+    map: AccountMap,
+}
+
+#[cube]
+impl<E: Exchange> Matched<E> {
+    pub fn claim(&self) -> u32 {
+        self.trades.at(self.id.row).claim
+    }
+
+    pub fn direct(&self, control: &mut [u32]) -> Order<E> {
+        self.order(self.map.first_buyer + self.claim(), control)
+    }
+
+    pub fn through(&self, dealer: Unique<E::Account>, control: &mut [u32]) -> Order<E> {
+        self.order(dealer.row(), control)
+    }
+
+    fn order(&self, buyer: u32, control: &mut [u32]) -> Order<E> {
+        let row = self.id.row;
+        let trade = self.trades.at(row);
+        let previous = self.trades.at(max(row, 1) - 1).claim;
+        if previous > trade.claim
+            || trade.claim >= self.map.buyers
+            || trade.offer >= self.map.sellers
+            || buyer >= self.map.accounts
+        {
+            KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)).record(control);
+        }
+        if trade.amount.extract(HIGH_WORD) > 0 {
+            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
+        }
+        Order::<E> {
+            buyer,
+            seller: self.map.first_seller + trade.offer,
+            local: trade.offer,
+            units: trade.amount.extract(LOW_WORD),
+            market: comptime!(PhantomData),
         }
     }
 }
@@ -97,17 +160,19 @@ pub struct Issuer<E: Exchange> {
 impl<E: Exchange> Issuer<E> {
     pub fn issue(
         &mut self,
-        first: u32,
-        ticket: Invoice,
+        order: Order<E>,
+        price: u32,
         used: u32,
         orders: u32,
         control: &mut [u32],
     ) {
-        let local = select(
-            ticket.offer < first,
-            u32::MAX,
-            ticket.offer - min(first, ticket.offer),
-        );
+        let local = order.local;
+        let ticket = Invoice {
+            claim: order.buyer,
+            offer: order.seller,
+            units: order.units,
+            price,
+        };
         let value = ticket.value();
         self.volume.post_checked(local, ticket.units, used, control);
         self.proceeds
@@ -129,6 +194,7 @@ pub struct Sale<A: 'static> {
 #[bundle(port)]
 pub struct Receipts<E: Exchange> {
     id: RowId,
+    map: AccountMap,
     volume: Sums<Volume<E>>,
     proceeds: Sums<Proceeds<E>>,
     orders: Sums<Orders<E>>,
@@ -136,10 +202,10 @@ pub struct Receipts<E: Exchange> {
 
 #[cube]
 impl<E: Exchange> Receipts<E> {
-    pub fn collect(&self, first: u32) -> Sale<E::Account> {
+    pub fn collect(&self) -> Sale<E::Account> {
         let row = self.id.row;
         Sale::<E::Account> {
-            seller: Unique::<E::Account>::assume(Ref::new(first + row)),
+            seller: Unique::<E::Account>::assume(Ref::new(self.map.first_seller + row)),
             units: self.volume.first(row),
             used: self.volume.second(row),
             amount: self.proceeds.amount(row),

@@ -578,7 +578,7 @@ pub struct Rung {
 }
 
 pub struct Cleared {
-    pub trades: Option<Booked>,
+    trades: Option<Booked>,
     pub rungs: Vec<Rung>,
     wants: Queue,
     supplies: Vec<Queue>,
@@ -587,6 +587,17 @@ pub struct Cleared {
 }
 
 impl Cleared {
+    pub fn booked(&self) -> Option<&Booked> {
+        self.trades.as_ref()
+    }
+
+    pub fn for_buyers(self, buyers: usize) -> Purchases {
+        Purchases {
+            trades: self.trades,
+            buyers,
+        }
+    }
+
     pub fn wants_left(&self, device: &Device) -> CubeTensor {
         self.wants.left(device, FieldSpan::of::<want::amount>())
     }
@@ -626,6 +637,59 @@ impl Cleared {
             parts: self.trades.iter().collect(),
             claims,
         }
+    }
+}
+
+#[must_use]
+pub struct Purchases {
+    trades: Option<Booked>,
+    buyers: usize,
+}
+
+impl Purchases {
+    #[cfg(test)]
+    pub(crate) fn fixture(rows: StreamStore, buyers: usize) -> Self {
+        Self {
+            trades: Some(Booked {
+                count: rows.capacity,
+                rows,
+            }),
+            buyers,
+        }
+    }
+
+    pub fn sort(device: &Device, purchases: Vec<Self>) -> Vec<MatchedTrades> {
+        let claimed = purchases
+            .iter()
+            .map(|purchase| Claimed {
+                parts: purchase.trades.iter().collect(),
+                claims: purchase.buyers,
+            })
+            .collect::<Vec<_>>();
+        TradeBook::lists(device, &claimed)
+            .into_iter()
+            .zip(purchases)
+            .map(|(rows, purchase)| MatchedTrades {
+                rows,
+                buyers: purchase.buyers,
+            })
+            .collect()
+    }
+}
+
+#[must_use]
+pub struct MatchedTrades {
+    rows: StreamStore,
+    pub(crate) buyers: usize,
+}
+
+impl MatchedTrades {
+    pub fn is_empty(&self) -> bool {
+        self.rows.capacity == 0
+    }
+
+    pub(crate) fn rows(&self) -> StreamStore {
+        self.rows.clone()
     }
 }
 

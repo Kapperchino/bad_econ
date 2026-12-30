@@ -2,11 +2,11 @@ use super::{MarketTurn, Markets, MatchingRound, Provisioning};
 use crate::{
     configuration::{Configuration, HomeProduction},
     market::{
-        assignment::{Assignment, Buyers, Homes, Joint},
+        assignment::{Assignment, Buyers, Homes, Joint, Outstanding},
         exchange::brokerage::IntroductionStand,
         feedback,
         manifest::{Shipped, consign_deals, manifest},
-        posting::{Deals, SupplierMemory, Till, Trades},
+        posting::{Deals, SupplierMemory, Till},
         producer_bids::{self, BidMarket},
         purses::{Budgeting, BuyerRows, Lent, Need, PurseRule, Purses, Shopping},
         stall::{Booth, Stall},
@@ -21,6 +21,7 @@ use bad_econ_core::groups::Groups;
 use bad_econ_core::{
     operator::{Room, Unspent},
     play::Play,
+    settlement::Invoice,
     stream::StreamStore,
 };
 use bad_econ_domain::{Good, Market, enterprise::CommercialNetworks};
@@ -54,6 +55,7 @@ struct Stalls<P> {
 }
 
 struct Sale {
+    outstanding: Outstanding,
     deals: StreamStore,
     strangers: Option<StreamStore>,
 }
@@ -230,17 +232,18 @@ impl Party {
         let assignments = meter.within(Scope::Step, step("match buyers and sellers"), || {
             assign(markets, &stalls)
         })?;
-        let assigned = || parties.iter().zip(&stalls).zip(&assignments);
+        let prepared = || parties.iter().zip(&stalls);
         let sales = meter.within(Scope::Step, step("settle the trades"), || {
-            assigned()
+            prepared()
+                .zip(assignments)
                 .map(|((party, stalls), assignments)| party.settle(markets, stalls, assignments))
                 .collect::<Result<Vec<_>>>()
         })?;
         meter.within(Scope::Step, step("report and restock"), || {
-            assigned()
+            prepared()
                 .zip(&sales)
-                .try_for_each(|(((party, stalls), assignments), sales)| {
-                    party.report_unmet(markets, stalls, assignments, sales);
+                .try_for_each(|((party, stalls), sales)| {
+                    party.report_unmet(markets, stalls, sales);
                     party.restock_dealers(markets, stalls)
                 })
         })
@@ -365,23 +368,17 @@ impl Party {
             )
     }
 
-    fn report_unmet(
-        &self,
-        markets: &Markets<'_>,
-        stalls: &Stalls<Purses>,
-        assignments: &[Assignment],
-        sales: &[Sale],
-    ) {
+    fn report_unmet(&self, markets: &Markets<'_>, stalls: &Stalls<Purses>, sales: &[Sale]) {
         let booths = stalls.booths(markets, &stalls.closing);
         let shortfalls = self
             .markets
             .iter()
             .zip(&booths)
-            .zip(assignments.iter().zip(sales))
+            .zip(sales)
             .filter(|((market, _), _)| !self.returns(**market))
-            .map(|((_, booth), (assignment, sale))| Shortfall {
+            .map(|((_, booth), sale)| Shortfall {
                 booth,
-                assignment,
+                assignment: &sale.outstanding,
                 deals: sale.deals.clone(),
             })
             .collect::<Vec<_>>();
@@ -392,7 +389,7 @@ impl Party {
         &self,
         markets: &mut Markets<'_>,
         stalls: &Stalls<Purses>,
-        assignments: &[Assignment],
+        assignments: Vec<Assignment>,
     ) -> Result<Vec<Sale>> {
         let (sales, manifest) = self.post(markets, stalls, assignments)?;
         self.markets
@@ -424,45 +421,46 @@ impl Party {
         &self,
         markets: &Markets<'_>,
         stalls: &Stalls<Purses>,
-        assignments: &[Assignment],
+        assignments: Vec<Assignment>,
     ) -> Result<(Vec<Sale>, Option<StreamStore>)> {
         let booths = stalls.booths(markets, &stalls.closing);
-        let traded = |assignment: &Assignment| assignment.trades.capacity > 0;
         let days = booths
             .iter()
-            .zip(assignments)
-            .map(|(booth, assignment)| {
-                traded(assignment).then(|| {
-                    let day = booth.day();
-                    day.hand_over::<Trades>(assignment.trades.clone());
-                    day
-                })
-            })
+            .zip(&assignments)
+            .map(|(booth, assignment)| (!assignment.trades.is_empty()).then(|| booth.day()))
             .collect::<Vec<_>>();
+        let (trades, outstanding): (Vec<_>, Vec<_>) = assignments
+            .into_iter()
+            .map(|assignment| (assignment.trades, assignment.outstanding))
+            .unzip();
         let tills = booths
             .iter()
             .zip(&days)
-            .filter_map(|(booth, day)| {
+            .zip(trades)
+            .filter_map(|((booth, day), trades)| {
                 day.as_ref().map(|day| Till {
+                    trades,
                     booth,
                     day,
                     memory: SupplierMemory::Kept,
                 })
             })
             .collect::<Vec<_>>();
-        Till::settle_all(&tills, || {
+        Till::settle_all(tills, || {
             let strangers = match self.side {
                 Buyers::Shoppers => booths.iter().map(|_| None).collect(),
                 Buyers::Firms => Booth::strangers(&booths, &days),
             };
             let sales = days
                 .iter()
-                .zip(assignments)
+                .zip(outstanding)
                 .zip(strangers)
-                .map(|((day, assignment), strangers)| Sale {
-                    deals: day
-                        .as_ref()
-                        .map_or_else(|| assignment.trades.clone(), |day| day.list::<Deals>()),
+                .map(|((day, outstanding), strangers)| Sale {
+                    outstanding,
+                    deals: day.as_ref().map_or_else(
+                        || StreamStore::vacant::<Invoice>(&markets.world.device),
+                        |day| day.list::<Deals>(),
+                    ),
                     strangers,
                 })
                 .collect::<Vec<_>>();
@@ -481,9 +479,9 @@ impl Party {
             let manifest = manifest(markets.world, &shipped)?;
             self.markets
                 .iter()
-                .zip(assignments)
+                .zip(&days)
                 .take(1)
-                .filter(|(_, assignment)| !traded(assignment))
+                .filter(|(_, day)| day.is_none())
                 .try_for_each(|(&market, _)| record_orders(markets, market))?;
 
             Ok((sales, manifest))
@@ -549,9 +547,9 @@ fn collect(markets: &Markets<'_>, purses: &Purses, bids: &[Bid]) -> Result<Optio
     bids.iter()
         .zip(&collected)
         .take(1)
-        .filter(|(_, trades)| trades.capacity == 0)
+        .filter(|(_, trades)| trades.is_empty())
         .try_for_each(|(bid, _)| record_orders(markets, bid.market))?;
-    BidMarket::post(&sites, &collected)
+    BidMarket::post(&sites, collected)
 }
 
 fn first_seller(config: &Configuration, market: Market) -> u32 {

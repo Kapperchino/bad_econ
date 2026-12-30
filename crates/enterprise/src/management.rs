@@ -35,7 +35,7 @@ pub struct Owner {
 #[table]
 pub struct OwnedFirm {
     owner: Ref<Owner>,
-    firm: Ref<Actor>,
+    firm: Unique<Actor>,
 }
 
 #[derive(Clone, Copy)]
@@ -90,7 +90,10 @@ pub fn assign_owner_firms(
         let firm = firms
             .at(held.nth(owner, (offset + clock.day()) % count))
             .firm();
-        let status = actors.at(firm).enterprise_status().extract(LOW_WORD);
+        let status = actors
+            .at(firm.target())
+            .enterprise_status()
+            .extract(LOW_WORD);
         if status != code_word::<EnterpriseState>(EnterpriseState::Closed) && active == 0 {
             active = firm.row() + 1;
         }
@@ -158,9 +161,8 @@ pub fn manage_firms(
     let count = held.count(owner);
     let mut managers = household.living_members().extract(LOW_WORD);
     for offset in 0..count {
-        let firm = owned.at(held.nth(owner, (offset + day) % count)).firm();
-        if managers > 0 && open(&actors, firm) {
-            let venture = Unique::<Actor>::assume(firm);
+        let venture = owned.at(held.nth(owner, (offset + day) % count)).firm();
+        if managers > 0 && open(&actors, venture.target()) {
             managers -= 1;
             if comptime!(config.home_production == HomeProduction::Available) {
                 expand_owned_firm(&market, &neighbors, &household.view(), venture, control);

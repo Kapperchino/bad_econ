@@ -8,7 +8,7 @@ use bad_econ_world::{
     business::HandlingBatch,
     commerce::portfolios::portfolio_of,
     tables::{
-        Actor, ActorView, Actors, Broker, BrokerRow, Brokerage, FirmView, Firms, Portfolio,
+        Actor, ActorRow, ActorView, Actors, Broker, BrokerRow, Brokerage, FirmView, Firms,
         PortfolioRow, Portfolios,
     },
     world::World,
@@ -191,13 +191,14 @@ fn forecast(held: u32, observed: Ticks) -> u32 {
 pub(crate) fn staffing(
     config: &EconomyConfig,
     portfolios: &Portfolios,
-    desk: &ActorView,
+    actor: &mut ActorRow,
     retail: &FirmView,
     day: u32,
     control: &mut [u32],
 ) -> Ticks {
-    let broker = desk.id().row();
-    let mut portfolio = portfolios.claim(Unique::<Portfolio>::assume(portfolio_of(config, broker)));
+    let desk = actor.view();
+    let broker = actor.id().row();
+    let mut portfolio = portfolios.claim_of(actor.own());
     let requests = portfolio.requested_orders();
     let units = portfolio.requested_units();
     let fees = portfolio.expected_fees();
@@ -208,7 +209,7 @@ pub(crate) fn staffing(
         CommercialAccount::BrokerageUnits as u32
     )));
     let orders = portfolio.settled_orders();
-    let batch = HandlingBatch::of(config, desk);
+    let batch = HandlingBatch::of(config, &desk);
     let minutes = batch.minutes;
     let output = max(batch.units, 1);
     let wage = max(desk.wage().extract(LOW_WORD), 1);
@@ -281,10 +282,7 @@ fn open_broker_accounts(
     } else {
         u32::cast_from(used_units / (open / (PRESSURE_SCALE as u64)))
     };
-    let mut portfolio = portfolios.claim(Unique::<Portfolio>::assume(portfolio_of(
-        &config,
-        firm.row(),
-    )));
+    let mut portfolio = portfolios.claim_of(firm);
     adjust_rate(
         &config,
         &mut portfolio,

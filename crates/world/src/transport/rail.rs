@@ -6,7 +6,7 @@ use bad_econ_core::{
     bundle,
     index::Partition,
     parameters, table,
-    table::{Ref, TableName},
+    table::{Ref, TableName, Unique},
 };
 use bad_econ_domain::codes::word_codes;
 use cubecl::prelude::*;
@@ -20,7 +20,7 @@ pub enum RouteCacheState { Unknown = 0, Dirty = 1, Clean = 2 }
 
 #[table]
 pub struct Carrier {
-    firm: Ref<Actor>,
+    firm: Unique<Actor>,
     founder: Ref<Actor>,
     freight_rate: u32,
     access_fee: u32,

@@ -1,5 +1,5 @@
 use crate::{
-    configuration::EconomyConfig,
+    configuration::{Configuration, EconomyConfig},
     tables::{Contact, Portfolio, contact, portfolio},
 };
 use anyhow::Result;
@@ -123,9 +123,12 @@ impl SavedTable {
     }
 }
 
-pub fn accounts(device: &Device, firms: usize, history: &[u32]) -> [TableStore; 2] {
+pub fn accounts(device: &Device, config: &Configuration, history: &[u32]) -> [TableStore; 2] {
+    let firms = config.trading_firms();
     [
-        SavedTable::Accounts.load::<Portfolio>(device, firms, history),
+        SavedTable::Accounts
+            .load::<Portfolio>(device, firms, history)
+            .from_row(config.first_firm as usize),
         SavedTable::Contacts.load::<Contact>(device, firms, history),
     ]
 }

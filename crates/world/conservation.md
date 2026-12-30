@@ -813,9 +813,9 @@ fn unbounded(cash: Ticks, minutes: u32, wage: u32, requested: u32) -> Funding {
 
 ## Settling a batch of markets
 
-An `Exchange` binds the input trades, invoices, seller rows and account table. The engine accepts a single issuing pass and a single collection pass over their respective row types. The issuing pass writes a four-word invoice containing buyer, seller, quantity and price. It credits the seller's tally from that same quantity and price. This keeps the size of the original trade record. It requires the quantity to fit in 32 bits. The GPU flags an out-of-range quantity, an invalid seller key or an overflowing tally.
+An `Exchange` binds the input trades, invoices, seller rows and account table. Clearing produces a single-use book of trades sorted by buyer. `Matched<E>` reads the current trade. Only the engine can construct its `Order<E>`. The issuer adds a price and records a four-word invoice containing buyer, seller, quantity and price. It credits the seller's tally from that same quantity and price. Self-delivery can zero the quantity on both sides. The GPU flags an out-of-range quantity, a decreasing claim, an invalid account key or an overflowing tally.
 
-The buyer pass collects each contiguous run once. Its leading row receives the totals and the invoice range for shipment booking. The sum of all buyer totals equals the sum of seller proceeds because both group the same set of invoice products. This argument assumes complete execution, valid account mappings, grouping by buyer and no arithmetic faults. The GPU still checks the resulting ledger balances.
+The engine checks the buyer and seller ranges against the account table before issuing the batch. Both passes use the seller table's origin. Direct buyers have a common offset and dealers use the directory's unique firm references. The buyer pass collects each contiguous run once. Its leading row receives the totals and the invoice range for shipment booking. The sum of all buyer totals equals the sum of seller proceeds because both group the same set of invoice products. This argument assumes complete execution, valid directory entries and no arithmetic faults. The GPU still checks the resulting ledger balances.
 
 A market cannot use another market's seller pass.
 
@@ -829,7 +829,7 @@ fn crossed<A: Exchange, B: Exchange, I: System, S: System>(
 }
 ```
 
-Pairing consumes the issuing pass. Execution consumes the batch. The engine checks for repeated plays before dispatch and marks each play as issued for that exchange. A failed inspection leaves the play spent. Recovery starts from the simulation's rollback boundary. A fresh play over a copied input stream is a separate submission.
+Pairing consumes the issuing pass. Execution consumes the batch and its trade books. The engine checks for repeated plays before dispatch and marks each play as issued for that exchange. A failed inspection leaves the play spent. Recovery starts from the simulation's rollback boundary. Repeating the matching process can produce a new book. Copying the raw input buffer grants no right to settle it.
 
 ```compile_fail,E0382
 # fn main() {}
@@ -855,11 +855,11 @@ The issuer has to post exactly once in an unconditional statement. A second call
 # impl List for Bills { type Row = Invoice; }
 # impl Exchange for Bills { type Source = Trades; type Seller = Actor; type Account = Actor; }
 #[system(over = Listed<Trades>)]
-fn duplicate(id: RowId, trades: Listed<Trades>, mut port: Issuer<Bills>, mut control: Control) {
-    let first = Invoice::from_trade(&trades.at(id.row), 10, &mut control.words);
-    let again = Invoice::from_trade(&trades.at(id.row), 10, &mut control.words);
-    port.issue(0, first, 0, 1, &mut control.words);
-    port.issue(0, again, 0, 1, &mut control.words);
+fn duplicate(matched: bad_econ_core::settlement::Matched<Bills>, mut port: Issuer<Bills>, mut control: Control) {
+    let first = matched.direct(&mut control.words);
+    let again = matched.direct(&mut control.words);
+    port.issue(first, 10, 0, 1, &mut control.words);
+    port.issue(again, 10, 0, 1, &mut control.words);
 }
 ```
 
@@ -878,7 +878,7 @@ Each seller row collects its own totals unconditionally.
 #[system(over = Actor)]
 fn skip(id: RowId, port: Receipts<Bills>) {
     if id.row > 0 {
-        let sale = port.collect(0);
+        let sale = port.collect();
     }
 }
 ```
@@ -900,6 +900,51 @@ Only the leading invoice in each run may process the buyer's account. The compil
 fn unguarded(port: Invoiced<Bills>, mut control: Control) {
     let run = port.collect(&mut control.words);
     let account = run.account();
+}
+```
+
+## Ownership of cleared trades
+
+Moving a book to another play consumes it. The same book cannot fund a second submission.
+
+```compile_fail,E0382
+# fn main() {}
+# use bad_econ_core::operator::MatchedTrades;
+fn replay(book: MatchedTrades, submit: impl Fn(MatchedTrades)) {
+    submit(book);
+    submit(book);
+}
+```
+
+An ordinary copy of a stream lacks the authority to pay.
+
+```compile_fail,E0308
+# fn main() {}
+# use bad_econ_core::{operator::MatchedTrades, stream::StreamStore};
+fn forged(rows: StreamStore) -> MatchedTrades {
+    rows
+}
+```
+
+An invoice cannot substitute for the current order.
+
+```compile_fail,E0308
+# fn main() {}
+# use bad_econ_core::settlement::{Exchange, Invoice, Issuer};
+fn fabricated<E: Exchange>(port: &mut Issuer<E>, invoice: Invoice, control: &mut [u32]) {
+    port.issue(invoice, 10, 0, 1, control);
+}
+```
+
+Shared checkout starts with a collective pass. The engine supplies the participating plays and the plan consumes them together.
+
+```compile_fail,E0308
+# fn main() {}
+# use bad_econ_core::settlement::{Collective, Exchange, Issued, Paid, Plan};
+fn partial<'p, 'w, E: Exchange, F>(
+    single: Plan<Issued<E>, Paid<E>, F>,
+) -> Plan<Collective<'p, 'w, Issued<E>>, Paid<E>, F> {
+    single
 }
 ```
 

@@ -35,14 +35,28 @@ pub fn step<From, To>(system: impl Transition<From, To>) -> Plan<From, To, impl 
     }
 }
 
+pub struct Collective<'p, 'w, From> {
+    days: Plays<'p, 'w>,
+    state: PhantomData<From>,
+}
+
+impl<'p, 'w, From> Collective<'p, 'w, From> {
+    pub(super) fn new(days: Plays<'p, 'w>) -> Self {
+        Self {
+            days,
+            state: PhantomData,
+        }
+    }
+}
+
 #[doc(hidden)]
-pub fn collectively<From, To>(
-    days: Plays<'_, '_>,
+pub fn collectively<'p, 'w, From, To>(
+    group: Collective<'p, 'w, From>,
     system: impl Transition<From, To>,
-) -> Plan<From, To, impl FnOnce(&Play<'_>)> {
+) -> Plan<Collective<'p, 'w, From>, To, impl FnOnce(&Play<'_>)> {
     Plan {
         execute: move |_: &Play<'_>| {
-            days.run(system);
+            group.days.run(system);
         },
         states: PhantomData,
     }

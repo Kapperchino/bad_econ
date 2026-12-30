@@ -209,10 +209,14 @@ impl Simulation {
         world.adopt(holdings);
         world.adopt(audit::tables(&device));
         let ventures = vacancies::table(&device, &world.scenario)?;
-        let firms = count - world.config().first_firm as usize;
+        let first_firm = world.config().first_firm as usize;
         world.adopt(feedback::tables(&device, count));
         let crafts = handicrafts::table(&device, &world.scenario);
-        world.adopt([news::sourcings(&device, firms), ventures, crafts]);
+        world.adopt([
+            news::sourcings(&device, count, first_firm),
+            ventures,
+            crafts,
+        ]);
         world.adopt(contracts.into_iter().flatten());
         let demography = populace.settle(&mut world);
         let research = laboratories

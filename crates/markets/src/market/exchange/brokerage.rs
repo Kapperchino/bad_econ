@@ -35,7 +35,7 @@ use bad_econ_world::{
     host::Control,
     tables::{
         Actor, ActorRow, Actors, Broker, BrokerRow, Brokerage, Brokers, Contacts, FirmView, Firms,
-        InputCosts, Inputs, Nation, Portfolio, Portfolios,
+        InputCosts, Inputs, Nation, Portfolios,
     },
     towns::HomeTowns,
     world::World,
@@ -554,10 +554,7 @@ fn post_desks(
             earned,
         );
     }
-    let mut portfolio = portfolios.claim(Unique::<Portfolio>::assume(portfolio_of(
-        &config,
-        firm.row(),
-    )));
+    let mut portfolio = portfolios.claim_of(firm);
     portfolio.add_settled_orders(settled);
     portfolio.add_repeat_orders(repeat);
     let traded = plus(portfolio.turnover(), narrowed(turnover));

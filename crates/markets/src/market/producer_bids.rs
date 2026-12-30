@@ -3,7 +3,7 @@ use super::{
     demand::Sources,
     distribution,
     manifest::{Shipped, consign_deals, manifest},
-    posting::{Deals, SupplierMemory, Till, Trades},
+    posting::{Deals, SupplierMemory, Till},
     purses::{Budgets, BuyerRows, Need, PurseRule, Shoppers, Shopping, spendable},
     search::quotes::{ShopQuotes, Shops},
     stall::{Booth, Seller, Stall, whole},
@@ -15,7 +15,9 @@ use bad_econ_compute::gpu::random::mix;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
     list::{List, Listed, Listing},
-    operator::{Fare, Ladder, PriceOrder, Sharing, Stand, Supply, TradeBook, Unspent, Want},
+    operator::{
+        Fare, Ladder, MatchedTrades, PriceOrder, Purchases, Sharing, Stand, Supply, Unspent, Want,
+    },
     play::Play,
     stream::StreamStore,
     system,
@@ -107,11 +109,11 @@ pub fn collect(
         network,
     };
     let markets = std::slice::from_ref(&market);
-    BidMarket::post(markets, &BidMarket::clear(markets)?)
+    BidMarket::post(markets, BidMarket::clear(markets)?)
 }
 
 impl BidMarket<'_> {
-    pub fn clear(markets: &[Self]) -> Result<Vec<StreamStore>> {
+    pub fn clear(markets: &[Self]) -> Result<Vec<MatchedTrades>> {
         markets.first().map_or(Ok(Vec::new()), |market| {
             let world = market.booth.world;
             match world.rows::<Dealer>() {
@@ -121,7 +123,7 @@ impl BidMarket<'_> {
         })
     }
 
-    fn clear_at(world: &World, markets: &[Self]) -> Result<Vec<StreamStore>> {
+    fn clear_at(world: &World, markets: &[Self]) -> Result<Vec<MatchedTrades>> {
         let device = &world.device;
         let days = markets
             .iter()
@@ -139,23 +141,27 @@ impl BidMarket<'_> {
             })
             .collect::<Vec<_>>();
         let cleared = collection(world.config()).clear_together(device, &stands, None)?;
-        let claimed = cleared
-            .iter()
+        let purchases = cleared
+            .into_iter()
             .zip(&bids)
-            .map(|(cleared, bids)| cleared.claimed(bids.orders.capacity))
+            .map(|(cleared, bids)| cleared.for_buyers(bids.orders.capacity))
             .collect::<Vec<_>>();
-        Ok(TradeBook::lists(device, &claimed))
+        Ok(Purchases::sort(device, purchases))
     }
 
-    pub fn post(markets: &[Self], trades: &[StreamStore]) -> Result<Option<StreamStore>> {
-        let collections = markets
+    pub fn post(markets: &[Self], trades: Vec<MatchedTrades>) -> Result<Option<StreamStore>> {
+        let (collections, books): (Vec<_>, Vec<_>) = markets
             .iter()
             .zip(trades)
-            .filter(|(_, trades)| trades.capacity > 0)
-            .map(|(market, trades)| Collection::new(market, trades))
-            .collect::<Vec<_>>();
-        let tills = collections.iter().map(Collection::till).collect::<Vec<_>>();
-        let shipped = Till::dealers(&tills, || {
+            .filter(|(_, trades)| !trades.is_empty())
+            .map(|(market, trades)| (Collection::new(market), trades))
+            .unzip();
+        let tills = collections
+            .iter()
+            .zip(books)
+            .map(|(collection, trades)| collection.till(trades))
+            .collect();
+        let shipped = Till::dealers(tills, || {
             let shipping = collections
                 .iter()
                 .filter(|collection| collection.market.network == NetworkActivity::Active)
@@ -184,19 +190,19 @@ struct Collection<'a> {
 }
 
 impl<'a> Collection<'a> {
-    fn new(market: &'a BidMarket<'a>, trades: &StreamStore) -> Self {
+    fn new(market: &'a BidMarket<'a>) -> Self {
         let day = market.booth.day();
-        day.hand_over::<Trades>(trades.clone());
         Self { market, day }
     }
 
-    fn till(&self) -> Till<'_, 'a, 'a> {
+    fn till(&self, trades: MatchedTrades) -> Till<'_, 'a, 'a> {
         let booth = &self.market.booth;
         let memory = match booth.parameters.market {
             MarketFlag::Input(InputMarket::Grain) => SupplierMemory::Unused,
             _ => SupplierMemory::Kept,
         };
         Till {
+            trades,
             booth,
             day: &self.day,
             memory,

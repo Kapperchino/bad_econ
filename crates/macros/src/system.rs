@@ -492,9 +492,18 @@ impl Transition {
         } = self;
         let visibility = &item.vis;
         let name = &item.sig.ident;
+        let start = match dispatch {
+            Dispatch::Single => quote!(#from),
+            Dispatch::Collective => quote!(::bad_econ_core::settlement::Collective<'p, 'w, #from>),
+        };
+        let mut signature = mode.clone();
         let arguments = match dispatch {
             Dispatch::Single => quote!(),
-            Dispatch::Collective => quote!(days: ::bad_econ_core::play::Plays<'_, '_>),
+            Dispatch::Collective => {
+                signature.params.insert(0, syn::parse_quote!('w));
+                signature.params.insert(0, syn::parse_quote!('p));
+                quote!(days: #start)
+            }
         };
         let build = match dispatch {
             Dispatch::Single => {
@@ -505,8 +514,8 @@ impl Transition {
             }
         };
         quote! {
-            #visibility fn #name #mode (#arguments) -> ::bad_econ_core::settlement::Plan<
-                #from, #to, impl FnOnce(&::bad_econ_core::play::Play<'_>)
+            #visibility fn #name #signature (#arguments) -> ::bad_econ_core::settlement::Plan<
+                #start, #to, impl FnOnce(&::bad_econ_core::play::Play<'_>)
             > {
                 mod kernel {
                     use super::*;

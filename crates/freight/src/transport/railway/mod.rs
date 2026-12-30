@@ -102,7 +102,7 @@ fn price_carrier_routes(stop: StopRow, map: RailMap, mut routes: RailRoutes, gro
 
 #[system(over = Carrier)]
 fn note_operating_track(mut carrier: CarrierRow, actors: Actors) {
-    let operating = rail_network::operating_track(&actors, carrier.firm());
+    let operating = rail_network::operating_track(&actors, carrier.firm().target());
     carrier.set_operating(operating);
     if carrier.routes().is(RouteCacheState::Dirty) {
         carrier.set_quotes(Code::<RouteCacheState>::of(RouteCacheState::Dirty));

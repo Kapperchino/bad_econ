@@ -90,7 +90,7 @@ pub(super) fn track_changed(
     for owner in group.split(0u32, carriers.count()) {
         let track = carriers.at(Ref::<Carrier>::new(owner));
         changed = changed
-            || track.operating() != operating_track(actors, track.firm())
+            || track.operating() != operating_track(actors, track.firm().target())
                 && shares_track(carriers, rights, carrier, owner);
     }
     group.maximum(u32::cast_from(changed)) > 0
@@ -195,7 +195,7 @@ impl<'a> RouteTree<'a> {
     fn relax(&self, survey: &Survey, nearest: &RouteCandidate, edge: Ref<Segment>, target: u32) {
         let segment = survey.segments.at(edge);
         let owner = segment.owner();
-        let firm = survey.carriers.at(owner).firm();
+        let firm = survey.carriers.at(owner).firm().target();
         let owner = owner.row();
         let connected = shares_track(&survey.carriers, &survey.rights, self.carrier, owner)
             && segment.ordinal() < operating_track(&survey.actors, firm)

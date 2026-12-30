@@ -15,13 +15,13 @@ use bad_econ_core::{
     bundle,
     groups::Split,
     list::{List, Listed, Listing, Packed},
-    operator::Trade,
+    operator::{MatchedTrades, Trade},
     play::Play,
     proof::advance,
     record,
     settlement::{
-        BoxedPlan, Desk, Exchange, Grouped, Invoice, Invoiced, Issue, Issued, Issuer, ListedRows,
-        PackedRows, Paid, Plan, Receipts, Sale, Service,
+        BoxedPlan, Collective, Desk, Exchange, Grouped, Invoice, Invoiced, Issue, Issued, Issuer,
+        ListedRows, Matched, Order, PackedRows, Paid, Plan, Receipts, Sale, Service,
     },
     system,
     system::{Config, Group, RowId},
@@ -132,38 +132,50 @@ impl Booth<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
 pub struct Till<'t, 'w, 'd> {
+    pub trades: MatchedTrades,
     pub booth: &'t Booth<'w>,
     pub day: &'t Play<'d>,
     pub memory: SupplierMemory,
 }
 
+struct Checkout<'t, 'w> {
+    booth: &'t Booth<'w>,
+    memory: SupplierMemory,
+}
+
+type SharedPayment<'t, 'd> = BoxedPlan<'t, Collective<'t, 'd, Issued<Deals>>, Paid<Deals>>;
+
 impl<'t, 'w, 'd> Till<'t, 'w, 'd> {
     pub fn settle_all<R>(
-        tills: &[Self],
+        tills: Vec<Self>,
         inspect: impl FnOnce() -> anyhow::Result<R>,
     ) -> anyhow::Result<R> {
         Self::settle(tills, strike_deals(), inspect)
     }
 
     pub(super) fn dealers<R>(
-        tills: &[Self],
+        tills: Vec<Self>,
         inspect: impl FnOnce() -> anyhow::Result<R>,
     ) -> anyhow::Result<R> {
         Self::settle(tills, strike_dealers_deals(), inspect)
     }
 
     fn settle<R>(
-        tills: &[Self],
+        tills: Vec<Self>,
         issue: Issue<Deals, impl bad_econ_core::system::System>,
         inspect: impl FnOnce() -> anyhow::Result<R>,
     ) -> anyhow::Result<R> {
         let desks = tills
-            .iter()
+            .into_iter()
             .map(|till| Desk {
                 day: till.day,
-                item: *till,
+                trades: till.trades,
+                first_buyer: till.booth.stall.first_buyer,
+                item: Checkout {
+                    booth: till.booth,
+                    memory: till.memory,
+                },
                 service: match till.booth.handover() {
                     Handover::Shipped => Service::Individual,
                     Handover::AtTheCounter | Handover::OnSite => Service::Shared,
@@ -172,25 +184,24 @@ impl<'t, 'w, 'd> Till<'t, 'w, 'd> {
             .collect::<Vec<_>>();
         issue
             .pair(record_sales())
-            .settle(&desks, inspect, Self::shared, |till| {
-                till.booth.shipment(till.memory)
+            .settle(desks, inspect, Self::shared, |checkout| {
+                checkout.booth.shipment(checkout.memory)
             })
     }
 
-    fn shared(group: Grouped<'_, 't, 'd, Self>) -> BoxedPlan<'t, Issued<Deals>, Paid<Deals>> {
-        let buyer = group.first.item;
-        let days = std::iter::once(buyer.day).chain(group.rest.iter().map(|desk| desk.day));
-        let tally = tally_purchases(Play::together(days));
-        let wallets = move |day: &Play<'_>| match buyer.booth.stall.side {
-            Buyers::Shoppers => settle_wallets(buyer.booth.world, day),
+    fn shared(group: Grouped<'_, 't, 'd, Deals, Checkout<'t, 'w>>) -> SharedPayment<'t, 'd> {
+        let buyer = group.first.item.booth;
+        let tally = tally_purchases(group.days);
+        let wallets = move |day: &Play<'_>| match buyer.stall.side {
+            Buyers::Shoppers => settle_wallets(buyer.world, day),
             Buyers::Firms => {}
         };
-        match buyer.booth.company() {
+        match buyer.company() {
             Company::Alone => tally.then(take_home()).also(wallets).boxed(),
             Company::Crowds => {
-                let deliver = |till: Self| {
+                let deliver = |booth: &'t Booth<'w>| {
                     (
-                        till.booth.day(),
+                        booth.day(),
                         divide_hauls()
                             .then(list_deliveries())
                             .pack()
@@ -200,7 +211,7 @@ impl<'t, 'w, 'd> Till<'t, 'w, 'd> {
                 let others = group
                     .rest
                     .iter()
-                    .map(|desk| deliver(desk.item))
+                    .map(|desk| deliver(desk.item.booth))
                     .collect::<Vec<_>>();
                 tally
                     .then_each(deliver(buyer), others)
@@ -214,7 +225,8 @@ impl<'t, 'w, 'd> Till<'t, 'w, 'd> {
 
 #[derive(CubeType)]
 struct PurchaseOrder {
-    ticket: Invoice,
+    ticket: Order<Deals>,
+    price: u32,
     used: u32,
     orders: u32,
 }
@@ -226,30 +238,34 @@ fn strike(
     profiles: &Profiles<Reading>,
     stall: &Stall,
     parameters: &EconomyParameters,
-    deal: &Trade,
-    control: &mut [u32],
+    mut ticket: Order<Deals>,
 ) -> PurchaseOrder {
     let price = pricing::posted_price(
         profiles,
-        &Trader::at(actors, firms, deal.offer),
+        &Trader::at(actors, firms, ticket.seller()),
         parameters.traded_good(),
     );
-    let mut ticket = Invoice::from_trade(deal, price, control);
     let used = match comptime!(Handover::of(stall.side, parameters.market)) {
-        Handover::AtTheCounter => ticket.units,
+        Handover::AtTheCounter => ticket.units(),
         Handover::OnSite => 0u32,
         Handover::Shipped => {
-            ticket.units = deal.units_between(deal.claim, deal.offer);
+            ticket.exclude_self_delivery();
             select(
-                merchant(&actors.at(Ref::<Actor>::new(deal.claim))),
+                merchant(&actors.at(Ref::<Actor>::new(ticket.buyer()))),
                 0u32,
-                ticket.units,
+                ticket.units(),
             )
         }
     };
-    let orders = orders_in(profiles, comptime!(stall.side), deal.claim, ticket.units);
+    let orders = orders_in(
+        profiles,
+        comptime!(stall.side),
+        ticket.buyer(),
+        ticket.units(),
+    );
     PurchaseOrder {
         ticket,
+        price,
         used,
         orders,
     }
@@ -257,34 +273,20 @@ fn strike(
 
 #[system(over = Listed<Trades>)]
 fn strike_deals(
-    id: RowId,
     actors: Actors,
     firms: Firms,
     profiles: Profiles<Reading>,
     stall: Stall,
     terms: Config<EconomyParameters>,
-    trades: Listed<Trades>,
+    matched: Matched<Deals>,
     mut control: Control,
     mut invoices: Issuer<Deals>,
 ) {
-    let trade = trades.at(id.row);
-    let deal = Trade {
-        claim: stall.first_buyer + trade.claim,
-        offer: stall.first_seller + trade.offer,
-        amount: trade.amount,
-    };
-    let order = strike(
-        &actors,
-        &firms,
-        &profiles,
-        &stall,
-        &terms.value,
-        &deal,
-        &mut control.words,
-    );
+    let deal = matched.direct(&mut control.words);
+    let order = strike(&actors, &firms, &profiles, &stall, &terms.value, deal);
     invoices.issue(
-        stall.first_seller,
         order.ticket,
+        order.price,
         order.used,
         order.orders,
         &mut control.words,
@@ -293,35 +295,22 @@ fn strike_deals(
 
 #[system(over = Listed<Trades>)]
 fn strike_dealers_deals(
-    id: RowId,
     actors: Actors,
     firms: Firms,
     profiles: Profiles<Reading>,
     dealers: Dealers,
     stall: Stall,
     terms: Config<EconomyParameters>,
-    trades: Listed<Trades>,
+    matched: Matched<Deals>,
     mut control: Control,
     mut invoices: Issuer<Deals>,
 ) {
-    let trade = trades.at(id.row);
-    let deal = Trade {
-        claim: dealers.at(Ref::<Dealer>::new(trade.claim)).firm().row(),
-        offer: stall.first_seller + trade.offer,
-        amount: trade.amount,
-    };
-    let order = strike(
-        &actors,
-        &firms,
-        &profiles,
-        &stall,
-        &terms.value,
-        &deal,
-        &mut control.words,
-    );
+    let dealer = dealers.at(Ref::<Dealer>::new(matched.claim())).firm();
+    let deal = matched.through(dealer, &mut control.words);
+    let order = strike(&actors, &firms, &profiles, &stall, &terms.value, deal);
     invoices.issue(
-        stall.first_seller,
         order.ticket,
+        order.price,
         order.used,
         order.orders,
         &mut control.words,
@@ -519,7 +508,7 @@ impl Homes {
         note_supplier(
             &self.config,
             &self.sourcings,
-            member.id().row(),
+            member.own(),
             haul.shop(),
             good,
         );
@@ -721,7 +710,7 @@ fn record_sales(
     receipts: Receipts<Deals>,
     mut refusals: Refusals,
 ) {
-    let sale = receipts.collect(stall.first_seller);
+    let sale = receipts.collect();
     let seat = sale.seller;
     let mut seller = actors.claim(seat);
     let mut retail = firms.claim_of(seat);
@@ -906,7 +895,7 @@ fn receive_trades(
                 &mut control.words,
             );
             rings.mark(first, 1u32 << (good - 1));
-            note_supplier(&config, &sourcings, first, supplier, good);
+            note_supplier(&config, &sourcings, claim, supplier, good);
         }
     }
 }

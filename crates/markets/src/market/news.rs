@@ -7,7 +7,6 @@ use bad_econ_core::{
     schedule::{Schedule, Series},
     system,
     system::{Clock, RowId},
-    table,
     table::{At, Flags, Reading, Ref, Unique},
     world::TableStore,
 };
@@ -21,7 +20,7 @@ use bad_econ_world::{
     tables::{
         Actor, ActorView, Actors, Bulletin, BulletinRow, BulletinView, Bulletins, Consultation,
         Consultations, Dealings, EachGood, Firms, LocalMarketView, LocalMarkets, Settlement,
-        Settlements, dealing, local_market,
+        Settlements, SourcingRow, dealing, local_market,
     },
     towns::{HomeTowns, Stop},
 };
@@ -30,27 +29,23 @@ const MEMORY_DAYS: u32 = 30;
 const NEIGHBOURS: u32 = 4;
 const GOSSIP_STREAM: u32 = 0x4e45_5753;
 
-#[table]
-pub struct Sourcing {
-    supplier: Indexed<EachGood, u32>,
-}
+pub use bad_econ_world::tables::{Sourcing, Sourcings};
 
-pub fn sourcings(device: &Device, firms: usize) -> TableStore {
-    TableStore::cleared::<Sourcing>(device, firms)
+pub fn sourcings(device: &Device, actors: usize, first_firm: usize) -> TableStore {
+    TableStore::cleared::<Sourcing>(device, actors - first_firm).from_row(first_firm)
 }
 
 #[cube]
 pub(super) fn note_supplier(
     config: &EconomyConfig,
     sourcings: &Sourcings,
-    buyer: u32,
+    buyer: Unique<Actor>,
     supplier: u32,
     good: u32,
 ) {
-    if buyer >= config.first_firm {
-        let row = Ref::<Sourcing>::new(buyer - config.first_firm);
+    if buyer.row() >= config.first_firm {
         sourcings
-            .claim(Unique::<Sourcing>::assume(row))
+            .claim_of(buyer)
             .set_supplier(each_good(good), supplier + 1);
     }
 }

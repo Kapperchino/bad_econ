@@ -164,7 +164,7 @@ impl World {
             .into_iter()
             .chain(portfolios::accounts(
                 device,
-                config.trading_firms(),
+                &config,
                 &std::mem::take(&mut state.commercial_history),
             ))
             .chain(rail.into_iter().flat_map(Network::service).cloned())
