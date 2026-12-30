@@ -6,6 +6,7 @@ mod frame;
 mod parameters;
 mod proof;
 mod record;
+#[cfg(feature = "economy-ledger")]
 mod settlement;
 mod states;
 mod syntax;
@@ -30,6 +31,7 @@ pub fn proven(arguments: TokenStream, item: TokenStream) -> TokenStream {
     expanded(proof::expand(arguments.into(), item.into()))
 }
 
+#[cfg(feature = "economy-ledger")]
 #[proc_macro_attribute]
 pub fn balanced(arguments: TokenStream, item: TokenStream) -> TokenStream {
     expanded(settlement::expand(arguments.into(), item.into()))

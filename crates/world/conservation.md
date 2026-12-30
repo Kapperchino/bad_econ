@@ -2,6 +2,8 @@
 
 The `#[balanced]` attribute checks the entries in a settlement before CubeCL builds GPU code. Use it on one function when the kernel holds both rows. For a transfer split across kernels, put the roles in one annotated implementation and refer to immutable fields of the transaction. A separate implementation can construct the transaction. Compute rounded quantities before entering the checked settlement.
 
+The `world` and `enterprise` crates enable `bad_econ_core`'s `economy-ledger` feature for these settlement rules. Other simulations can define their own [conserved quantities](../core/README.md#model-rules-and-engine-decisions) without this feature.
+
 ## What the compiler proves
 
 Write each change as a sum of signed quantities. Each amount parameter or transaction field is an independent variable. For each variable the checker requires a zero coefficient in each of these equations.

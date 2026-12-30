@@ -1006,7 +1006,6 @@ fn filtered_systems_visit_only_admitted_rows_and_follow_their_columns_on_gpu() -
 #[cube]
 fn stock_value(row: &FirmRow) -> u32 {
     let mut total = row.output();
-    #[unroll]
     for _ in 0..32u32 {
         total += row.price();
     }

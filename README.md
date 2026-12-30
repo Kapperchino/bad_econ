@@ -241,6 +241,10 @@ A crate depends only on crates listed above it.
 | `simulation` | Owns the world, runs and audits each day, undoes a day that fails, reports results. |
 | `viewer` | The desktop viewer. |
 
+## Using the engine for another simulation
+
+[The engine guide](crates/core/README.md) shows how to run a model in this workspace or from a separate Cargo project. The [groundwater model](crates/core/examples/groundwater.rs) demonstrates automatic row packing and conservation of a custom quantity. The [cellular automaton](crates/core/examples/life.rs), [flock](crates/core/examples/flock.rs) and [predator–prey model](crates/core/examples/savanna.rs) use the same GPU scheduler. The economy enables its own `economy-ledger` feature for `#[balanced]`.
+
 ## Writing row systems
 
 Write a single outer `if` when a rule applies only to certain rows. For example, [checkout](crates/markets/src/market/posting.rs) uses `if parcel.units() > 0` in both savings checks and delivery. The engine can collect qualifying row IDs on the GPU and run the expensive work just for them. Row IDs and random draws still refer to the original table.

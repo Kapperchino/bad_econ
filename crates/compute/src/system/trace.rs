@@ -9,10 +9,10 @@ use super::{
 use crate::memo::Memo;
 use cubecl::{
     ir::{
-        dialect::general::ReadBuiltinOp,
+        dialect::{branch::RangeLoopOp, general::ReadBuiltinOp},
         interfaces::Synchronizes,
-        pliron::graph::walkers::uninterruptible::immutable::walk_op,
-        prelude::{IRNode, Op, OperationPtrExt, WALKCONFIG_PREORDER_FORWARD},
+        pliron::builtin::attributes::IntegerAttr,
+        prelude::{Context, Op, Operation, OperationPtrExt, Ptr, const_operand},
     },
     prelude::*,
 };
@@ -196,21 +196,35 @@ struct Instructions {
 impl Instructions {
     fn of(scope: &Scope) -> Self {
         let mut instructions = Self::default();
-        walk_op(
-            scope.ctx(),
-            &mut instructions,
-            &WALKCONFIG_PREORDER_FORWARD,
-            scope.state().entry_func.get_operation(),
-            |ctx, instructions, node| {
-                if let IRNode::Operation(op) = node {
-                    instructions.count += 1;
-                    instructions.positioned += usize::from(
-                        op.is_op::<ReadBuiltinOp>(ctx) || op.impls::<dyn Synchronizes>(ctx),
-                    );
-                }
-            },
-        );
+        instructions.visit(scope.ctx(), scope.state().entry_func.get_operation(), 1);
         instructions
+    }
+
+    fn iterations(ctx: &Context, op: Ptr<Operation>) -> Option<usize> {
+        op.as_op::<RangeLoopOp>(ctx)?;
+        let bound = |index| {
+            let value = const_operand::<IntegerAttr>(ctx, op, index)?.value();
+            usize::try_from(value.to_i128()).ok()
+        };
+        let start = bound(0)?;
+        let end = bound(1)?;
+        let step = std::num::NonZeroUsize::new(bound(2)?)?;
+        Some(end.saturating_sub(start).div_ceil(step.get()))
+    }
+
+    fn visit(&mut self, ctx: &Context, op: Ptr<Operation>, executions: usize) {
+        self.count = self.count.saturating_add(executions);
+        self.positioned +=
+            usize::from(op.is_op::<ReadBuiltinOp>(ctx) || op.impls::<dyn Synchronizes>(ctx));
+        if op.deref(ctx).num_regions() > 0 {
+            let repeats = Self::iterations(ctx, op).unwrap_or(1);
+            let nested = executions.saturating_mul(repeats);
+            op.deref(ctx)
+                .regions()
+                .flat_map(|region| region.iter(ctx))
+                .flat_map(|block| block.iter(ctx))
+                .for_each(|child| self.visit(ctx, child, nested));
+        }
     }
 
     fn since(&self, setup: Self) -> Option<usize> {

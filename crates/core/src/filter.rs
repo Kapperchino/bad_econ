@@ -105,7 +105,7 @@ impl Selection {
                     && pure
                     && (local >= 2 || consumed)
                     && work >= MIN_OPS
-                    && work >= check * MIN_RATIO =>
+                    && work / MIN_RATIO >= check =>
             {
                 Self::Packed
             }

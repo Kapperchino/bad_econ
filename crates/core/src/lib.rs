@@ -30,7 +30,8 @@ pub mod testing;
 pub mod world;
 
 pub use bad_econ_compute::storage::words::Ticks;
+#[cfg(feature = "economy-ledger")]
+pub use bad_econ_macros::balanced;
 pub use bad_econ_macros::{
-    balanced, bitwise, bundle, extension, filter, parameters, proven, record, relation, states,
-    system, table,
+    bitwise, bundle, extension, filter, parameters, proven, record, relation, states, system, table,
 };
