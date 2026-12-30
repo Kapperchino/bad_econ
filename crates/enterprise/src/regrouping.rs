@@ -420,6 +420,10 @@ impl Grouping for People {
         people.means.purchase_lot()
     }
 
+    fn loss_floor(people: &People, row: u32, other: u32) -> f32 {
+        loss(&people.living(row), &people.living(other))
+    }
+
     fn loss(people: &People, row: u32, other: u32, lot: u32) -> f32 {
         let own = people.living(row);
         let others = people.living(other);
@@ -759,27 +763,31 @@ pub(crate) fn settle_households(
     }
 }
 
-#[system(over = Actor)]
-pub(crate) fn weigh_divisions(mut group: ActorRow, profiles: Profiles<Reading>, people: People) {
-    let row = group.id().row();
+#[filter(over = Actor)]
+fn can_divide(group: ActorRow, profiles: Profiles<Reading>) -> bool {
     let household = profiles.at(Ref::beside(group.id())).kind().is_household();
     let free = equal(group.parting_workers(), zero())
         && settled(&group.view())
         && unencumbered(&group.view());
     let crew = group.eligible_workers().extract(LOW_WORD);
-    if household && free && crew > 1 {
-        let idle = jobless(&people.roster, &group.view());
-        let poorer = Code::<Parting>::of(Parting::Poorest);
-        let members = organized(&people.roster, &group.view());
-        let all_but_rich = crew - crew / comptime!(RICHEST_SHARE);
-        let best = people
-            .division(row, poorer, crew / 2)
-            .or(&people.division(row, poorer, all_but_rich))
-            .or(&people.division(row, Code::<Parting>::of(Parting::Jobless), idle))
-            .or(&people.division(row, Code::<Parting>::of(Parting::Organized), members));
-        group.set_parting_workers(ticks(best.workers, 0));
-        group.set_code(best.reason);
-    }
+    household && free && crew > 1
+}
+
+#[system(over = Actor, filter = can_divide)]
+pub(crate) fn weigh_divisions(mut group: ActorRow, people: People) {
+    let row = group.id().row();
+    let crew = group.eligible_workers().extract(LOW_WORD);
+    let idle = jobless(&people.roster, &group.view());
+    let poorer = Code::<Parting>::of(Parting::Poorest);
+    let members = organized(&people.roster, &group.view());
+    let all_but_rich = crew - crew / comptime!(RICHEST_SHARE);
+    let best = people
+        .division(row, poorer, crew / 2)
+        .or(&people.division(row, poorer, all_but_rich))
+        .or(&people.division(row, Code::<Parting>::of(Parting::Jobless), idle))
+        .or(&people.division(row, Code::<Parting>::of(Parting::Organized), members));
+    group.set_parting_workers(ticks(best.workers, 0));
+    group.set_code(best.reason);
 }
 
 #[filter(over = Actor)]

@@ -45,6 +45,9 @@ pub trait Grouping: SystemParam + 'static {
     fn lot(_groups: &Self) -> u32 {
         0u32.runtime()
     }
+    fn loss_floor(_groups: &Self, _row: u32, _other: u32) -> f32 {
+        0.0f32.runtime()
+    }
     fn loss(groups: &Self, row: u32, other: u32, lot: u32) -> f32;
     fn strain(groups: &Self, row: u32) -> f32;
     fn value(groups: &Self, row: u32, #[comptime] attribute: Self::Attribute) -> u32;
@@ -164,6 +167,8 @@ struct Relatives<G>(PhantomData<G>);
 struct Unmatched<G>(PhantomData<G>);
 struct Adoptions<G>(PhantomData<G>);
 struct Pairs<G>(PhantomData<G>);
+struct Contenders<G>(PhantomData<G>);
+struct Finalists<G>(PhantomData<G>);
 struct Mergers<G>(PhantomData<G>);
 struct Strains<G>(PhantomData<G>);
 
@@ -185,6 +190,14 @@ impl<G: Grouping> List for Adoptions<G> {
 
 impl<G: Grouping> List for Pairs<G> {
     type Row = Pair;
+}
+
+impl<G: Grouping> List for Contenders<G> {
+    type Row = Seat;
+}
+
+impl<G: Grouping> List for Finalists<G> {
+    type Row = Merger;
 }
 
 impl<G: Grouping> List for Mergers<G> {
@@ -228,7 +241,7 @@ fn sort_groups<G: Grouping>(
             members: G::members(&groups, id.row),
         });
     }
-    if role.is(Role::Whole) {
+    if role.is(Role::Whole) && !clock.day().is_multiple_of(2) {
         let strain = rank(G::strain(&groups, id.row));
         if strain > 0 {
             strains.list(Strained {
@@ -318,20 +331,125 @@ fn match_relatives<G: Grouping>(
     }
 }
 
+#[derive(CubeType)]
+struct TransferPlan {
+    seated: u32,
+    merging: u32,
+    dividing: u32,
+    unused: u32,
+}
+
+#[cube]
+impl TransferPlan {
+    fn new(
+        room: &Room,
+        day: u32,
+        vacant: u32,
+        waiting: u32,
+        pairs: u32,
+        strains: u32,
+    ) -> TransferPlan {
+        let used = max(room.rows, vacant) - vacant;
+        let ceiling = room.most - min(room.most, room.reserve / comptime!(ENTRANTS_SHARE));
+        let headroom = ceiling - min(ceiling, used);
+        let seated = min(min(vacant, waiting), headroom);
+        let left = vacant - seated;
+        let merging_day = day.is_multiple_of(2);
+        let settled = room.most - min(room.most, room.reserve);
+        let excess = max(used, settled) - settled;
+        let merging = select(
+            merging_day,
+            min(pairs, max(max(room.reserve, left) - left, excess)),
+            0,
+        );
+        let spare = min(left - min(left, room.reserve / 4), headroom - seated);
+        let dividing = select(merging_day, 0, min(spare, strains));
+        let unused = left - min(room.reserve, left);
+
+        TransferPlan {
+            seated,
+            merging,
+            dividing,
+            unused,
+        }
+    }
+
+    fn required(&self) -> u32 {
+        self.merging + self.dividing - min(self.dividing, self.unused)
+    }
+}
+
+pub(super) const PREVIEW_LIMIT: f32 = 2048.0;
+
+#[cube]
+fn score<G: Grouping>(groups: &G, pair: &Pair) -> Merger {
+    Merger {
+        host: pair.host,
+        guest: select(pair.host == pair.first, pair.second, pair.first),
+        loss: rank(G::loss(groups, pair.first, pair.second, pair.lot)),
+    }
+}
+
+#[system(over = G::Row)]
+fn shortlist<G: Grouping>(
+    id: RowId,
+    groups: G,
+    pairs: Packed<Pairs<G>>,
+    mut contenders: Listing<Contenders<G>>,
+) {
+    if id.row < pairs.count() {
+        let pair = pairs.at(id.row);
+        let lower = G::loss_floor(&groups, pair.first, pair.second);
+        if rank(lower) < rank(comptime!(PREVIEW_LIMIT).runtime()) {
+            contenders.list(Seat { row: id.row });
+        }
+    }
+}
+
 #[system(over = G::Row)]
 fn rank_mergers<G: Grouping>(
     id: RowId,
     groups: G,
     pairs: Packed<Pairs<G>>,
+    contenders: Packed<Contenders<G>>,
+    mut finalists: Listing<Finalists<G>>,
+) {
+    if id.row < contenders.count() {
+        let pair = pairs.at(contenders.at(id.row).row);
+        let merger = score::<G>(&groups, &pair);
+        if merger.loss < rank(comptime!(PREVIEW_LIMIT).runtime()) {
+            finalists.list(merger);
+        }
+    }
+}
+
+#[system(over = G::Row)]
+fn choose_mergers<G: Grouping>(
+    id: RowId,
+    groups: G,
+    pairs: Packed<Pairs<G>>,
+    finalists: Packed<Finalists<G>>,
+    room: Room,
+    clock: Clock,
+    vacancies: Packed<Vacancies<G>>,
+    unmatched: Packed<Unmatched<G>>,
+    strains: Packed<Strains<G>>,
     mut mergers: Listing<Mergers<G>>,
 ) {
-    if id.row < pairs.count() {
-        let pair = pairs.at(id.row);
-        mergers.list(Merger {
-            host: pair.host,
-            guest: select(pair.host == pair.first, pair.second, pair.first),
-            loss: rank(G::loss(&groups, pair.first, pair.second, pair.lot)),
-        });
+    let plan = TransferPlan::new(
+        &room,
+        clock.day(),
+        vacancies.count(),
+        unmatched.count(),
+        pairs.count(),
+        strains.count(),
+    );
+    let complete = finalists.count() >= min(plan.required(), pairs.count());
+    if complete && id.row < finalists.count() {
+        mergers.list(finalists.at(id.row));
+    }
+    if !complete && id.row < pairs.count() {
+        mergers.list(score::<G>(&groups, &pairs.at(id.row)));
     }
 }
 
@@ -360,22 +478,18 @@ fn arrange_transfers<G: Grouping>(
     mut engagements: Post<Engagements<G>>,
 ) {
     let adopted = adoptions.count();
-    let used = max(room.rows, vacancies.count()) - vacancies.count();
-    let ceiling = room.most - min(room.most, room.reserve / comptime!(ENTRANTS_SHARE));
-    let headroom = ceiling - min(ceiling, used);
-    let seated = min(min(vacancies.count(), unmatched.count()), headroom);
-    let left = vacancies.count() - seated;
-    let merging_day = clock.day().is_multiple_of(2);
-    let settled = room.most - min(room.most, room.reserve);
-    let excess = max(used, settled) - settled;
-    let merging = select(
-        merging_day,
-        min(mergers.count(), max(max(room.reserve, left) - left, excess)),
-        0,
+    let plan = TransferPlan::new(
+        &room,
+        clock.day(),
+        vacancies.count(),
+        unmatched.count(),
+        mergers.count(),
+        strains.count(),
     );
-    let spare = min(left - min(left, room.reserve / 4), headroom - seated);
-    let dividing = select(merging_day, 0, min(spare, strains.count()));
-    let unused = left - min(room.reserve, left);
+    let seated = plan.seated;
+    let unused = plan.unused;
+    let merging = plan.merging;
+    let dividing = plan.dividing;
     let seat = id.row - min(id.row, adopted);
     let place = seat - min(seat, seated);
     let mut worthwhile = place < min(dividing, unused);
@@ -446,20 +560,24 @@ fn arrange<G: Grouping>(day: &Play<'_>, room: Room) {
         .pack::<Unmatched<G>>()
         .pack::<Adoptions<G>>()
         .pack::<Pairs<G>>()
-        .run(rank_mergers::<G>::default());
-    let mergers = line_up::<Merger>(
-        &world.device,
-        &day.list::<Mergers<G>>(),
-        FieldSpan::of::<merger::loss>(),
-        RANK_BITS,
-    );
+        .run(shortlist::<G>::default())
+        .pack::<Contenders<G>>()
+        .run(rank_mergers::<G>::default())
+        .pack::<Finalists<G>>();
     let strains = line_up::<Strained>(
         &world.device,
         &day.list::<Strains<G>>(),
         FieldSpan::of::<strained::ease>(),
         RANK_BITS,
     );
+    day.hand_over::<Packed<Strains<G>>>(strains)
+        .run(choose_mergers::<G>::default());
+    let mergers = line_up::<Merger>(
+        &world.device,
+        &day.list::<Mergers<G>>(),
+        FieldSpan::of::<merger::loss>(),
+        RANK_BITS,
+    );
     day.hand_over::<Packed<Mergers<G>>>(mergers)
-        .hand_over::<Packed<Strains<G>>>(strains)
         .run(arrange_transfers::<G>::default());
 }

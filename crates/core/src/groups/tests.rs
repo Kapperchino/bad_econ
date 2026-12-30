@@ -292,6 +292,8 @@ attributes! {
 
 #[table]
 pub struct Flock {
+    estimate: u32,
+    surcharge: u32,
     sheep: u32,
     role: u32,
     traits: Indexed<Each<Breed>, u32>,
@@ -329,9 +331,17 @@ impl Grouping for Herds {
         groups.position.row
     }
 
+    fn loss_floor(groups: &Herds, row: u32, _other: u32) -> f32 {
+        f32::cast_from(groups.flocks.at(Ref::<Flock>::new(row)).estimate())
+    }
+
     fn loss(groups: &Herds, row: u32, other: u32, lot: u32) -> f32 {
         let alike = alike::<Herds>(groups, row, other, Tie::Loose);
-        select(alike, 0.0f32, 1.0f32) + select(lot == 2, 0.0f32, 0.5f32)
+        let extra = groups.flocks.at(Ref::<Flock>::new(row)).surcharge();
+        Self::loss_floor(groups, row, other)
+            + f32::cast_from(extra)
+            + select(alike, 0.0f32, 1.0f32)
+            + select(lot == 2, 0.0f32, 0.5f32)
     }
 
     fn strain(_herds: &Herds, _row: u32) -> f32 {
@@ -479,6 +489,54 @@ fn packed_mergers_keep_the_original_pair_draw_on_gpu() -> Result<()> {
     assert_eq!(flocks.goes_to(6), 5);
     assert_eq!(flocks.engaged(4), 1);
     assert_eq!(flocks.engaged(0), 0);
+    Ok(())
+}
+
+#[test]
+fn merger_ranking_preserves_ties_and_falls_back_when_the_shortlist_is_too_small_on_gpu()
+-> Result<()> {
+    let device = device(64)?;
+    let limit = matching::PREVIEW_LIMIT as u32;
+    for reserve in 1..=4 {
+        let flocks =
+            TableStore::filled::<Flock, FlockMirror, _>(&device, 0..15, |flocks, row, _| {
+                let role = match row % 2 {
+                    0 => Role::Whole,
+                    _ => Role::Apart,
+                };
+                flocks.set_role(row, role as u32);
+                flocks.set_sheep(row, 1);
+                flocks.set_estimate(
+                    row,
+                    match row {
+                        4 => limit,
+                        _ => 0,
+                    },
+                );
+                flocks.set_surcharge(
+                    row,
+                    match row {
+                        0 => limit + 1,
+                        _ => 0,
+                    },
+                );
+            });
+        let world = World::holding(&device, [flocks]);
+        let day = world.play();
+        regroup::<Herds>(&day, Regrouping::Daily(Room::new(reserve)));
+        day.run(note_moves);
+        world.check()?;
+        let flocks = world.read::<Flock>()?;
+        for (place, host) in [8, 12, 4, 0].into_iter().enumerate() {
+            let chosen = u32::from(place < reserve as usize);
+            assert_eq!(
+                flocks.engaged(host),
+                chosen,
+                "reserve {reserve}, host {host}"
+            );
+            assert_eq!(flocks.goes_to(host + 2), chosen * (host as u32 + 1));
+        }
+    }
     Ok(())
 }
 
