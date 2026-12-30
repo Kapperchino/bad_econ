@@ -12,6 +12,7 @@ use crate::{
     fault::{FaultKinds, column_mark},
     filter::ActiveSet,
     index::{Index, IndexId, IndexStore},
+    model::Entity,
     near::NearStore,
     operator::RowCopy,
     overall::{Gauge, OverallStore},
@@ -779,6 +780,13 @@ impl World {
                 Ok(self.read_columns(Version::Live, &columns)?.mirror(name))
             }
         }
+    }
+
+    pub fn entities<E: Entity>(&self) -> Result<Vec<E>> {
+        let rows = self.read::<E>()?;
+        Ok((0..self.rows::<E>())
+            .map(|index| E::load(&rows, index))
+            .collect())
     }
 
     pub fn read<T: Table>(&self) -> Result<T::Mirror> {

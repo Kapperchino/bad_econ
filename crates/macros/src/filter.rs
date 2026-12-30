@@ -17,7 +17,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let inputs = item.sig.inputs.iter();
     let block = &item.block;
     Ok(quote! {
-        #[::bad_econ_compute::system(over = #table)]
+        #[bad_econ_compute::system(over = #table)]
         #(#attributes)*
         #visibility fn #name(
             #(#inputs,)*

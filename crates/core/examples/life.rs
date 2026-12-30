@@ -1,19 +1,21 @@
-use anyhow::Result;
-use bad_econ_core::prelude::*;
+use bad_econ_core::model::{LatticeShape, Result, model};
 use std::time::Instant;
 
-#[table]
-pub struct Square {
-    alive: bool,
-}
-
-#[system(over = Square)]
-fn live(mut square: SquareRow, squares: Squares) {
-    let mut neighbours = 0u32;
-    for other in squares.around(square.id()) {
-        neighbours += u32::cast_from(squares.at(other).alive());
+#[model]
+mod life {
+    pub struct Square {
+        pub alive: bool,
     }
-    square.set_alive(neighbours == 3 || (neighbours == 2 && square.alive()));
+
+    impl Square {
+        fn live(&mut self) {
+            let mut count = 0u32;
+            for other in self.neighbors() {
+                count += other.alive as u32;
+            }
+            self.alive = count == 3 || (count == 2 && self.alive);
+        }
+    }
 }
 
 fn main() -> Result<()> {
@@ -21,20 +23,18 @@ fn main() -> Result<()> {
         .nth(1)
         .map_or(Ok(4096), |side| side.parse::<usize>())?;
     let shape = LatticeShape::new(side, side);
-    let mut builder = WorldBuilder::default();
-    builder
-        .lattice::<Square>(shape, |squares, row| {
-            squares.set_alive(row, (row as u32).wrapping_mul(0x9e37_79b1) >> 30 == 0);
-        })
-        .step(live);
+    let mut builder = life::builder();
+    builder.grid(shape, |index| life::Square {
+        alive: (index as u32).wrapping_mul(0x9e37_79b1) >> 30 == 0,
+    });
     let mut world = builder.open(7)?;
     world.run(20)?;
     let steps = 500;
     let started = Instant::now();
     world.run(steps)?;
     let elapsed = started.elapsed().as_secs_f64();
-    let squares = world.read::<Square>()?;
-    let alive = (0..shape.rows()).filter(|&row| squares.alive(row)).count();
+    let squares = world.entities::<life::Square>()?;
+    let alive = squares.iter().filter(|square| square.alive).count();
     println!(
         "{side}x{side}: {:.1} steps/s, {:.2} billion squares/s, {alive} alive",
         f64::from(steps) / elapsed,

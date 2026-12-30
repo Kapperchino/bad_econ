@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     fault::{Fault, FaultId, FaultKinds},
+    model::Entity,
     parameters::Parameters,
     pipeline::IntoPipeline,
     policy::PolicyPlan,
@@ -105,6 +106,22 @@ impl WorldBuilder {
     pub fn stored_in<T: Table>(&mut self, store: &'static str) -> &mut Self {
         self.owners.insert(T::NAME, store);
         self
+    }
+
+    pub fn create<E: Entity>(
+        &mut self,
+        count: usize,
+        create: impl Fn(usize) -> E + 'static,
+    ) -> &mut Self {
+        self.populate::<E>(count, move |rows, index| create(index).store(rows, index))
+    }
+
+    pub fn grid<E: Entity>(
+        &mut self,
+        shape: LatticeShape,
+        create: impl Fn(usize) -> E + 'static,
+    ) -> &mut Self {
+        self.lattice::<E>(shape, move |rows, index| create(index).store(rows, index))
     }
 
     pub fn populate<T: Table>(

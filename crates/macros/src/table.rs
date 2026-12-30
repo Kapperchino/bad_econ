@@ -251,8 +251,8 @@ impl Declared<'_> {
                 pub fn unsettled(&self) -> bool
                 where #(A: ::bad_econ_core::table::Reads<#module::#fields>,)*
                 {
-                    false #(|| !::bad_econ_compute::storage::words::equal(
-                        self.#fields(), ::bad_econ_compute::storage::words::zero()
+                    false #(|| !bad_econ_compute::storage::words::equal(
+                        self.#fields(), bad_econ_compute::storage::words::zero()
                     ))*
                 }
             },
@@ -295,7 +295,7 @@ fn row_view(
     let setters = declared.setters(&module, table);
     let raw = declared.raw_access();
     quote! {
-        #[derive(::cubecl::prelude::CubeType)]
+        #[derive(cubecl::prelude::CubeType)]
         #visibility struct #row<A: 'static = ::bad_econ_core::table::Traced> {
             cells: ::bad_econ_core::table::Cells,
             #[cube(comptime)]
@@ -304,9 +304,9 @@ fn row_view(
 
         const _: () = {
             #[allow(unused_imports)]
-            use ::cubecl::prelude::*;
+            use cubecl::prelude::*;
 
-            #[::cubecl::prelude::cube]
+            #[cubecl::prelude::cube]
             #[allow(dead_code)]
             impl<A: 'static> #row<A> {
                 pub fn of(cells: ::bad_econ_core::table::Cells) -> #row<A> {
@@ -328,13 +328,13 @@ fn row_view(
         };
 
         impl<A: 'static> ::bad_econ_core::system::SystemParam for #row<A> {
-            const VIEW: ::bad_econ_compute::system::View = ::bad_econ_compute::system::View::Own;
+            const VIEW: bad_econ_compute::system::View = bad_econ_compute::system::View::Own;
 
             fn tables() -> Vec<&'static str> {
                 vec![<#table as ::bad_econ_core::table::TableName>::NAME]
             }
 
-            fn stand_ins() -> ::bad_econ_compute::system::StandIns {
+            fn stand_ins() -> bad_econ_compute::system::StandIns {
                 ::bad_econ_core::table::TableInput::stand_ins::<#table>()
             }
 
@@ -481,7 +481,7 @@ fn views(
     quote! {
         #row_view
 
-        #[derive(::cubecl::prelude::CubeType)]
+        #[derive(cubecl::prelude::CubeType)]
         #visibility struct #view<A: 'static = ::bad_econ_core::table::Traced> {
             cells: ::bad_econ_core::table::Cells,
             #[cube(comptime)]
@@ -490,9 +490,9 @@ fn views(
 
         const _: () = {
             #[allow(unused_imports)]
-            use ::cubecl::prelude::*;
+            use cubecl::prelude::*;
 
-            #[::cubecl::prelude::cube]
+            #[cubecl::prelude::cube]
             #[allow(dead_code)]
             impl<A: 'static> #view<A> {
                 pub fn of(cells: ::bad_econ_core::table::Cells) -> #view<A> {
@@ -509,7 +509,7 @@ fn views(
             }
         };
 
-        #[derive(::cubecl::prelude::CubeType, Clone)]
+        #[derive(cubecl::prelude::CubeType, Clone)]
         #[expand(derive(Clone))]
         #visibility struct #rows<A: 'static = ::bad_econ_core::table::Traced> {
             cells: ::bad_econ_core::table::Cells,
@@ -521,9 +521,9 @@ fn views(
 
         const _: () = {
             #[allow(unused_imports)]
-            use ::cubecl::prelude::*;
+            use cubecl::prelude::*;
 
-            #[::cubecl::prelude::cube]
+            #[cubecl::prelude::cube]
             #[allow(dead_code)]
             impl<A: 'static> #rows<A> {
                 pub fn held(
@@ -545,6 +545,10 @@ fn views(
 
                 pub fn at(&self, id: ::bad_econ_core::table::Ref<#name>) -> #view<A> {
                     #view::<A>::of(self.cells.at_row(id.row()))
+                }
+
+                pub fn indexed(&self, index: u32) -> #view<A> {
+                    #view::<A>::of(self.cells.indexed(index))
                 }
 
                 pub fn live(&self, id: ::bad_econ_core::table::Ref<#name>) -> #view<A> {
@@ -578,7 +582,7 @@ fn views(
                 vec![<#name as ::bad_econ_core::table::TableName>::NAME]
             }
 
-            fn stand_ins() -> ::bad_econ_compute::system::StandIns {
+            fn stand_ins() -> bad_econ_compute::system::StandIns {
                 ::bad_econ_core::table::TableInput::stand_ins::<#name>()
             }
 
@@ -638,6 +642,21 @@ fn expand_table(
     arguments: TableArguments,
     relation: TokenStream,
 ) -> Result<TokenStream> {
+    let visibility = &item.vis;
+    let name = &item.ident;
+    let declaration = quote! {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #visibility struct #name;
+    };
+    declared_table(item, arguments, relation, declaration)
+}
+
+fn declared_table(
+    item: &ItemStruct,
+    arguments: TableArguments,
+    relation: TokenStream,
+    declaration: TokenStream,
+) -> Result<TokenStream> {
     let columns = columns(item)?;
     let runs = RunField::all(&columns)?;
     let ledger_checks = columns
@@ -677,8 +696,7 @@ fn expand_table(
         arguments.within.as_ref(),
     );
     Ok(quote! {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        #visibility struct #name;
+        #declaration
 
         #(#ledger_checks)*
         #markers
@@ -706,6 +724,10 @@ fn expand_table(
 
         #views
     })
+}
+
+pub fn entity(item: &ItemStruct, declaration: TokenStream) -> Result<TokenStream> {
+    declared_table(item, TableArguments::default(), quote!(None), declaration)
 }
 
 pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {

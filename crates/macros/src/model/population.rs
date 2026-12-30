@@ -1,0 +1,185 @@
+use crate::table::snake;
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use std::collections::BTreeSet;
+use syn::{Error, Expr, ExprField, FnArg, Ident, Member, Pat, Result, Type, parse_quote};
+
+pub(super) fn name(ty: &Type) -> Result<Ident> {
+    match ty {
+        Type::Path(path) => path.path.get_ident().cloned(),
+        _ => None,
+    }
+    .ok_or_else(|| Error::new_spanned(ty, "use an entity name from this model"))
+}
+
+pub(super) struct Population {
+    name: Ident,
+    entity: Ident,
+    access: Access,
+}
+
+#[derive(Clone, Copy)]
+enum Access {
+    Read,
+    Contribute,
+}
+
+impl Population {
+    pub fn parse(arg: &FnArg) -> Result<Option<Self>> {
+        match arg {
+            FnArg::Typed(input) => match (&*input.pat, &*input.ty) {
+                (Pat::Ident(binding), Type::Reference(reference)) => {
+                    let entity = match &*reference.elem {
+                        Type::Slice(slice) => name(&slice.elem),
+                        _ => Err(Error::new_spanned(
+                            reference,
+                            "expected an entity slice such as &[Town]",
+                        )),
+                    }?;
+                    let access = match reference.mutability {
+                        None => Access::Read,
+                        Some(_) => Access::Contribute,
+                    };
+                    Ok(Some(Self {
+                        name: binding.ident.clone(),
+                        entity,
+                        access,
+                    }))
+                }
+                _ => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    pub fn count(&self, receiver: &Expr, inputs: &mut BTreeSet<Input>) -> Option<Expr> {
+        matches!(receiver, Expr::Path(path) if path.path.is_ident(&self.name)).then(|| {
+            let input = Input::Population(self.entity.clone());
+            let binding = input.binding();
+            inputs.insert(input);
+            parse_quote!(#binding.count())
+        })
+    }
+
+    pub fn field(&self, expr: &Expr) -> Option<Target> {
+        let (base, column) = match expr {
+            Expr::Field(ExprField {
+                base,
+                member: Member::Named(column),
+                ..
+            }) => Some((base, column)),
+            _ => None,
+        }?;
+        match &**base {
+            Expr::Index(index) if matches!(&*index.expr, Expr::Path(path) if path.path.is_ident(&self.name)) =>
+            {
+                let row = match &*index.index {
+                    Expr::Cast(cast) if matches!(&*cast.ty, Type::Path(ty) if ty.path.is_ident("usize")) => {
+                        &cast.expr
+                    }
+                    _ => &index.index,
+                };
+                Some(Target {
+                    entity: self.entity.clone(),
+                    column: column.clone(),
+                    row: (**row).clone(),
+                    access: self.access,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Input {
+    Clock,
+    Random,
+    Neighbors,
+    Near(Ident),
+    Population(Ident),
+    Sum { entity: Ident, column: Ident },
+}
+
+impl Input {
+    pub fn binding(&self) -> Ident {
+        match self {
+            Self::Clock => format_ident!("__clock"),
+            Self::Random => format_ident!("__draw"),
+            Self::Neighbors => format_ident!("__neighbors"),
+            Self::Near(field) => format_ident!("__near_{field}"),
+            Self::Population(entity) => format_ident!("__read_{}", snake(entity)),
+            Self::Sum { entity, column } => format_ident!("__sum_{}_{column}", snake(entity)),
+        }
+    }
+
+    pub fn parameter(&self, owner: &Ident) -> TokenStream {
+        let binding = self.binding();
+        match self {
+            Self::Clock => quote!(#binding: Clock),
+            Self::Random => quote!(#binding: Draw<::bad_econ_core::model::Chance>),
+            Self::Neighbors => {
+                let rows = format_ident!("{owner}s");
+                quote!(#binding: #rows)
+            }
+            Self::Near(field) => {
+                let module = snake(owner);
+                quote!(#binding: Near<#module::#field>)
+            }
+            Self::Population(entity) => {
+                let rows = format_ident!("{entity}s");
+                quote!(#binding: #rows<::bad_econ_core::table::Reading>)
+            }
+            Self::Sum { entity, column } => {
+                let module = snake(entity);
+                quote!(mut #binding: Give<#module::#column>)
+            }
+        }
+    }
+}
+
+pub(super) struct Target {
+    entity: Ident,
+    column: Ident,
+    pub row: Expr,
+    access: Access,
+}
+
+impl Target {
+    pub fn read(self, inputs: &mut BTreeSet<Input>) -> Expr {
+        let Self {
+            entity,
+            column,
+            row,
+            ..
+        } = self;
+        let input = Input::Population(entity);
+        let binding = input.binding();
+        inputs.insert(input);
+        parse_quote!(#binding.indexed(#row).#column())
+    }
+
+    pub fn contribute(self, inputs: &mut BTreeSet<Input>, amount: Expr) -> Result<Expr> {
+        let Self {
+            entity,
+            column,
+            row,
+            access,
+        } = self;
+        match access {
+            Access::Read => Err(Error::new_spanned(
+                column,
+                "use a mutable slice to contribute to other entities",
+            )),
+            Access::Contribute => {
+                let input = Input::Sum {
+                    entity: entity.clone(),
+                    column,
+                };
+                let binding = input.binding();
+                inputs.insert(input);
+                Ok(parse_quote!(#binding.give(Ref::<#entity>::new(#row), #amount)))
+            }
+        }
+    }
+}

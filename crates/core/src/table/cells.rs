@@ -502,8 +502,16 @@ impl Cells {
         self.held(row, comptime!(Holding::Live))
     }
 
+    pub fn indexed(&self, row: u32) -> Cells {
+        self.checked_row(row, comptime!(Holding::Viewed))
+    }
+
     pub fn claimed(&self, row: u32) -> Cells {
-        let mut cells = self.held(row, comptime!(Holding::Claimed));
+        self.checked_row(row, comptime!(Holding::Claimed))
+    }
+
+    fn checked_row(&self, row: u32, #[comptime] holding: Holding) -> Cells {
+        let mut cells = self.held(row, comptime!(holding));
         cells.faults.raise(
             comptime!(FaultId::of::<DanglingReference>()),
             row >= self.ground.rows,

@@ -16,14 +16,14 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
     let settings = fields.iter().map(|field| &field.attrs);
     let traced = match fields.iter().any(comptime) {
         true => quote! {
-            fn stand_ins() -> ::bad_econ_compute::system::StandIns {
-                ::bad_econ_compute::system::StandIns::supplied(
-                    ::bad_econ_compute::system::ConfigId::of::<Self>(),
+            fn stand_ins() -> bad_econ_compute::system::StandIns {
+                bad_econ_compute::system::StandIns::supplied(
+                    bad_econ_compute::system::ConfigId::of::<Self>(),
                 )
             }
         },
         false => quote! {
-            fn stand_ins() -> ::bad_econ_compute::system::StandIns {
+            fn stand_ins() -> bad_econ_compute::system::StandIns {
                 ::bad_econ_core::parameters::stand_ins::<Self>(#standing {
                     #(#names: Default::default(),)*
                 })
@@ -32,9 +32,9 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
     };
     Ok(quote! {
         #[derive(
-            ::cubecl::prelude::CubeType,
-            ::cubecl::prelude::CubeLaunch,
-            ::bad_econ_compute::system::FrameArg,
+            cubecl::prelude::CubeType,
+            cubecl::prelude::CubeLaunch,
+            bad_econ_compute::system::FrameArg,
             Clone,
             Copy,
             Debug,
@@ -47,21 +47,21 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
         }
 
         impl ::bad_econ_core::parameters::Parameters for #name {
-            fn launch(self) -> <Self as ::cubecl::prelude::LaunchArg>::RuntimeArg {
+            fn launch(self) -> <Self as cubecl::prelude::LaunchArg>::RuntimeArg {
                 #launch {
                     #(#names: self.#names,)*
                 }
             }
         }
 
-        impl ::bad_econ_compute::system::SystemParam for #name {
-            fn configs() -> Vec<::bad_econ_compute::system::ConfigId> {
-                vec![::bad_econ_compute::system::ConfigId::of::<Self>()]
+        impl bad_econ_compute::system::SystemParam for #name {
+            fn configs() -> Vec<bad_econ_compute::system::ConfigId> {
+                vec![bad_econ_compute::system::ConfigId::of::<Self>()]
             }
 
             #traced
 
-            fn fetch(unit: &::bad_econ_compute::system::Unit<'_>) -> Self::ExpandType {
+            fn fetch(unit: &bad_econ_compute::system::Unit<'_>) -> Self::ExpandType {
                 ::bad_econ_core::parameters::fetch::<Self>(unit)
             }
         }

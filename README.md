@@ -243,7 +243,9 @@ A crate depends only on crates listed above it.
 
 ## Using the engine for another simulation
 
-[The engine guide](crates/core/README.md) shows how to run a model in this workspace or from a separate Cargo project. The [groundwater model](crates/core/examples/groundwater.rs) demonstrates automatic row packing and conservation of a custom quantity. The [cellular automaton](crates/core/examples/life.rs), [flock](crates/core/examples/flock.rs) and [predator–prey model](crates/core/examples/savanna.rs) use the same GPU scheduler. The economy enables its own `economy-ledger` feature for `#[balanced]`.
+Start with the [model API](crates/core/README.md). Define entities as Rust structs in a `#[model]` module and write their turn rules as methods. The engine builds the GPU kernels, schedules updates and handles simultaneous contributions to shared destinations. The [complete example](crates/core/README.md#a-complete-turn) runs 10,000 farms with one direct Cargo dependency.
+
+[Village](crates/core/examples/village.rs) demonstrates shared stores and periodic rules. [Groundwater](crates/core/examples/groundwater.rs) tracks water conservation. [Life](crates/core/examples/life.rs) and [Flock](crates/core/examples/flock.rs) show grid and spatial interactions. The [predator–prey model](crates/core/examples/savanna.rs) uses the lower-level interface for competing claims.
 
 ## Writing row systems
 

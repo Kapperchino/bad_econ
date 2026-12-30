@@ -8,6 +8,7 @@ pub mod index;
 pub mod list;
 pub mod lookup;
 pub mod memory;
+pub mod model;
 pub mod near;
 pub mod operator;
 pub mod overall;
@@ -33,5 +34,6 @@ pub use bad_econ_compute::storage::words::Ticks;
 #[cfg(feature = "economy-ledger")]
 pub use bad_econ_macros::balanced;
 pub use bad_econ_macros::{
-    bitwise, bundle, extension, filter, parameters, proven, record, relation, states, system, table,
+    bitwise, bundle, extension, filter, model, parameters, proven, record, relation, states,
+    system, table,
 };

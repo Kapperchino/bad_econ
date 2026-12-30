@@ -3,6 +3,7 @@ mod bundle;
 mod columns;
 mod filter;
 mod frame;
+mod model;
 mod parameters;
 mod proof;
 mod record;
@@ -35,6 +36,11 @@ pub fn proven(arguments: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn balanced(arguments: TokenStream, item: TokenStream) -> TokenStream {
     expanded(settlement::expand(arguments.into(), item.into()))
+}
+
+#[proc_macro_attribute]
+pub fn model(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(model::expand(arguments.into(), item.into()))
 }
 
 #[proc_macro_attribute]

@@ -14,13 +14,13 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
     let name = &item.ident;
     let (generics, arguments, bounds) = item.generics.split_for_impl();
     Ok(quote! {
-        impl #generics ::bad_econ_compute::system::FrameArg for #name #arguments #bounds {
+        impl #generics bad_econ_compute::system::FrameArg for #name #arguments #bounds {
             fn record(
-                argument: &mut <Self as ::cubecl::prelude::LaunchArg>::RuntimeArg,
-                contents: &mut ::bad_econ_compute::system::FrameContents,
+                argument: &mut <Self as cubecl::prelude::LaunchArg>::RuntimeArg,
+                contents: &mut bad_econ_compute::system::FrameContents,
             ) {
                 #(
-                    <#types as ::bad_econ_compute::system::FrameArg>::record(
+                    <#types as bad_econ_compute::system::FrameArg>::record(
                         &mut argument.#names,
                         contents,
                     );

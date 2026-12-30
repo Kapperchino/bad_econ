@@ -619,7 +619,7 @@ impl<'a> Endpoint<'a> {
             _ => Err(syn::Error::new_spanned(name, "expected payment rows"))?,
         };
         Ok(quote! {
-            #visibility fn #name() -> ::bad_econ_core::settlement::#side<#route, impl ::bad_econ_compute::system::System> {
+            #visibility fn #name() -> ::bad_econ_core::settlement::#side<#route, impl bad_econ_compute::system::System> {
                 mod kernel {
                     use super::*;
                     #kernel
@@ -676,9 +676,9 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let partitioned = match attribute::<partition::Partition>(&item.attrs, "partitioned")? {
         Some(partition) => {
             partition.checked(&arguments, &item)?;
-            quote!(::bad_econ_compute::system::KeyWrites::Partitioned)
+            quote!(bad_econ_compute::system::KeyWrites::Partitioned)
         }
-        None => quote!(::bad_econ_compute::system::KeyWrites::Unproven),
+        None => quote!(bad_econ_compute::system::KeyWrites::Unproven),
     };
     let SystemArguments {
         form,
@@ -817,7 +817,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .collect::<Vec<_>>();
     let launched = match configs.as_slice() {
         [input] => quote! {
-            impl #parameters_of ::bad_econ_compute::system::Launched for #name #arguments_of #bounds_of {
+            impl #parameters_of bad_econ_compute::system::Launched for #name #arguments_of #bounds_of {
                 type Input = #input;
             }
         },
@@ -829,49 +829,49 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     );
     let extent = match over {
         Over::Table(table) => quote! {
-            ::bad_econ_compute::system::Extent::Rows {
+            bad_econ_compute::system::Extent::Rows {
                 table: <#table as ::bad_econ_core::table::TableName>::NAME,
                 keys: #key_count,
             }
         },
         Over::Stream(record) => quote! {
-            ::bad_econ_compute::system::Extent::Records {
+            bad_econ_compute::system::Extent::Records {
                 record: <#record as ::bad_econ_core::stream::Record>::NAME,
             }
         },
         Over::Listed(list) => quote! {
-            ::bad_econ_compute::system::Extent::Listed {
+            bad_econ_compute::system::Extent::Listed {
                 list: ::std::any::type_name::<#list>(),
             }
         },
-        Over::Dispatched => quote!(::bad_econ_compute::system::Extent::Dispatched),
+        Over::Dispatched => quote!(bad_econ_compute::system::Extent::Dispatched),
     };
     let lanes = lanes.as_ref().map_or_else(
-        || quote!(::bad_econ_compute::system::Lanes::Single),
-        |lanes| quote!(::bad_econ_compute::system::Lanes::#lanes),
+        || quote!(bad_econ_compute::system::Lanes::Single),
+        |lanes| quote!(bad_econ_compute::system::Lanes::#lanes),
     );
     let filter = filter.as_ref().map_or_else(
         || quote!(None),
         |filter| quote!(Some(<#filter as ::bad_econ_core::filter::Filter>::touch())),
     );
     let form = match form {
-        Form::Rows => quote!(::bad_econ_compute::system::Form::Rows),
-        Form::Threads => quote!(::bad_econ_compute::system::Form::Threads),
+        Form::Rows => quote!(bad_econ_compute::system::Form::Rows),
+        Form::Threads => quote!(bad_econ_compute::system::Form::Threads),
     };
     let (standings, learned) = match learning {
         Learning::Listed => (quote!(_standings), quote!(declared)),
         Learning::Traced => (
             quote!(standings),
             quote! {
-                ::bad_econ_compute::system::traced(
+                bad_econ_compute::system::traced(
                     self,
                     declared,
                     [
-                        #(::bad_econ_compute::system::Exposure::of::<#walked>(
-                            ::bad_econ_compute::system::Grasp::Shared,
+                        #(bad_econ_compute::system::Exposure::of::<#walked>(
+                            bad_econ_compute::system::Grasp::Shared,
                         ),)*
-                        #(::bad_econ_compute::system::Exposure::of::<#owned>(
-                            ::bad_econ_compute::system::Grasp::#grasps,
+                        #(bad_econ_compute::system::Exposure::of::<#owned>(
+                            bad_econ_compute::system::Grasp::#grasps,
                         )),*
                     ],
                     standings,
@@ -905,31 +905,31 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         #[allow(unused_imports, unused_mut)]
         mod #body_name {
             use super::*;
-            use ::cubecl::prelude::*;
+            use cubecl::prelude::*;
 
-            #[::cubecl::prelude::cube]
+            #[cubecl::prelude::cube]
             pub fn body #parameters_of (#parameter #(#patterns: #types),*) #bounds_of #block
 
             pub fn expand #parameters_of (
-                unit: &::bad_econ_compute::system::Unit<'_>,
+                unit: &bad_econ_compute::system::Unit<'_>,
             ) #bounds_of {
                 body::expand #exactly (
                     unit.scope,
                     #selection
-                    #(<#bindings as ::bad_econ_compute::system::SystemParam>::fetch(unit)),*
+                    #(<#bindings as bad_econ_compute::system::SystemParam>::fetch(unit)),*
                 );
             }
         }
 
-        impl #parameters_of ::bad_econ_compute::system::System for #name #arguments_of #bounds_of {
-            const FORM: ::bad_econ_compute::system::Form = #form;
+        impl #parameters_of bad_econ_compute::system::System for #name #arguments_of #bounds_of {
+            const FORM: bad_econ_compute::system::Form = #form;
             const MEASURE_ROW_WORK: bool = #measure;
 
             fn spec_under(
                 &self,
-                #standings: &::bad_econ_compute::system::Standings,
-            ) -> ::bad_econ_compute::system::SystemSpec {
-                let declared = ::bad_econ_compute::system::SystemSpec {
+                #standings: &bad_econ_compute::system::Standings,
+            ) -> bad_econ_compute::system::SystemSpec {
+                let declared = bad_econ_compute::system::SystemSpec {
                     name: #label,
                     form: Self::FORM,
                     extent: #extent,
@@ -937,73 +937,73 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                     lanes: #lanes,
                     key_writes: #partitioned,
                     whole_rows: Vec::new(),
-                    scope: [#(<#owned as ::bad_econ_compute::system::SystemParam>::scope(
-                        &|view: ::bad_econ_compute::system::View| {
-                            view.scope(::bad_econ_compute::system::Grasp::#grasps)
+                    scope: [#(<#owned as bad_econ_compute::system::SystemParam>::scope(
+                        &|view: bad_econ_compute::system::View| {
+                            view.scope(bad_econ_compute::system::Grasp::#grasps)
                         },
                     )),*]
                         .into_iter()
                         .max()
                         .unwrap_or_default(),
                     reads: [
-                        vec![#(::bad_econ_compute::system::Touch {
+                        vec![#(bad_econ_compute::system::Touch {
                             column: <#read_markers as ::bad_econ_core::table::ColumnMarker>::ID,
-                            reach: ::bad_econ_compute::system::Reach::#read_reach,
+                            reach: bad_econ_compute::system::Reach::#read_reach,
                         }),*],
                         #(<#every as ::bad_econ_core::table::Table>::schema().touches()),*
                     ]
                     .concat(),
                     writes: [
-                        vec![#(::bad_econ_compute::system::Touch {
+                        vec![#(bad_econ_compute::system::Touch {
                             column: <#write_markers as ::bad_econ_core::table::ColumnMarker>::ID,
-                            reach: ::bad_econ_compute::system::Reach::#write_reach,
+                            reach: bad_econ_compute::system::Reach::#write_reach,
                         }),*],
-                        #(<#owned as ::bad_econ_compute::system::SystemParam>::gifts()
+                        #(<#owned as bad_econ_compute::system::SystemParam>::gifts()
                             .iter()
-                            .map(::bad_econ_compute::system::Gift::touch)
+                            .map(bad_econ_compute::system::Gift::touch)
                             .collect()),*
                     ]
                     .concat(),
-                    gifts: [#(<#owned as ::bad_econ_compute::system::SystemParam>::gifts()),*]
+                    gifts: [#(<#owned as bad_econ_compute::system::SystemParam>::gifts()),*]
                         .concat(),
                     past: Vec::new(),
                     faults: vec![#(::bad_econ_core::fault::FaultId::of::<#faults>()),*],
                     indexes: [
                         vec![#(<#indexes as ::bad_econ_core::index::Index>::id()),*],
-                        #(<#owned as ::bad_econ_compute::system::SystemParam>::indexes()),*
+                        #(<#owned as bad_econ_compute::system::SystemParam>::indexes()),*
                     ]
                     .concat(),
-                    surveys: [#(<#owned as ::bad_econ_compute::system::SystemParam>::surveys()),*]
+                    surveys: [#(<#owned as bad_econ_compute::system::SystemParam>::surveys()),*]
                         .concat(),
                     emits: vec![#(<#emitted as ::bad_econ_core::stream::Record>::NAME),*],
-                    looks: [#(<#owned as ::bad_econ_compute::system::SystemParam>::looks()),*].concat(),
-                    tables: [#(<#owned as ::bad_econ_compute::system::SystemParam>::tables()),*]
+                    looks: [#(<#owned as bad_econ_compute::system::SystemParam>::looks()),*].concat(),
+                    tables: [#(<#owned as bad_econ_compute::system::SystemParam>::tables()),*]
                         .concat(),
                     opened: Vec::new(),
-                    loose: [#(<#owned as ::bad_econ_compute::system::SystemParam>::loose(
-                        &|view: ::bad_econ_compute::system::View| {
-                            view.scope(::bad_econ_compute::system::Grasp::#grasps)
+                    loose: [#(<#owned as bad_econ_compute::system::SystemParam>::loose(
+                        &|view: bad_econ_compute::system::View| {
+                            view.scope(bad_econ_compute::system::Grasp::#grasps)
                         },
                     )),*]
                         .concat(),
-                    spare: ::bad_econ_compute::system::Spare::joined([
-                        #(<#owned as ::bad_econ_compute::system::SystemParam>::spare()),*
+                    spare: bad_econ_compute::system::Spare::joined([
+                        #(<#owned as bad_econ_compute::system::SystemParam>::spare()),*
                     ]),
                     tallies: [
-                        #(<#walked as ::bad_econ_compute::system::SystemParam>::tallies(),)*
-                        #(<#owned as ::bad_econ_compute::system::SystemParam>::tallies()),*
+                        #(<#walked as bad_econ_compute::system::SystemParam>::tallies(),)*
+                        #(<#owned as bad_econ_compute::system::SystemParam>::tallies()),*
                     ]
                     .concat(),
-                    configs: [#(<#owned as ::bad_econ_compute::system::SystemParam>::configs()),*]
+                    configs: [#(<#owned as bad_econ_compute::system::SystemParam>::configs()),*]
                         .concat(),
-                    resources: [#(<#owned as ::bad_econ_compute::system::SystemParam>::resources()),*]
+                    resources: [#(<#owned as bad_econ_compute::system::SystemParam>::resources()),*]
                         .concat(),
-                    tracing: ::bad_econ_compute::system::Tracing::Listed,
+                    tracing: bad_econ_compute::system::Tracing::Listed,
                 };
                 #learned
             }
 
-            fn expand(&self, unit: &::bad_econ_compute::system::Unit<'_>) {
+            fn expand(&self, unit: &bad_econ_compute::system::Unit<'_>) {
                 #body_name::expand #exactly (unit);
             }
         }
