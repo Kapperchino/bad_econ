@@ -157,6 +157,7 @@ impl Ordeal {
     }
 
     fn eased(&self, relief: u32) -> Ordeal {
+        let healed = self.days <= u64::cast_from(self.people) * u64::cast_from(relief);
         let people = max(f32::cast_from(self.people), 1.0f32);
         let mean = f32::cast_from(self.days) / people;
         let relief = f32::cast_from(relief);
@@ -167,7 +168,6 @@ impl Ordeal {
         let squares = f32::cast_from(self.squares) - leaving * relief * relief / 3.0f32 / scale;
         let left = days - staying * relief;
         let squared = squares - (2.0f32 * relief * days - staying * relief * relief) / scale;
-        let healed = mean <= relief;
         Ordeal {
             people: select(healed, 0, u32::cast_from(max(staying, 0.0f32) + 0.5f32)),
             days: select(healed, 0u64, u64::cast_from(max(left, 0.0f32))),

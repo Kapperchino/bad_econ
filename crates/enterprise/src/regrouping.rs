@@ -799,8 +799,8 @@ pub(crate) fn move_people(
     let target = group.joins_group().extract(LOW_WORD);
     let host = select(source > 0, own, target) - 1;
     let giver = select(source > 0, source, own) - 1;
-    let mut host = actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(host)));
-    let mut giver = actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(giver)));
+    let mut host = actors.claim_at(Ref::<Actor>::new(host));
+    let mut giver = actors.claim_at(Ref::<Actor>::new(giver));
     let parting = giver.parting_workers().extract(LOW_WORD);
     let mut movers = Movers::of(
         &giver.view(),

@@ -13,7 +13,7 @@ use bad_econ_core::{
     stream::StreamStore,
     system,
     system::{Clock, RowId},
-    table::{At, Reading, Ref, Unique},
+    table::{At, Reading, Ref},
     tally::{Columns, Fill, Post, Sheet, Sums, Tally},
 };
 use bad_econ_domain::arithmetic::PRICE_LIMIT;
@@ -301,7 +301,7 @@ fn load_carts(
     let trades = trades.trades();
     if trades.leads(id.row) {
         let row = trades.trade(id.row).claim;
-        let mut client = actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(row)));
+        let mut client = actors.claim_at(Ref::<Actor>::new(row));
         let haul = Haul {
             goods: rings.of(row),
             firms: terms.firms,

@@ -222,6 +222,12 @@ enum Sizing {
     Fitted,
 }
 
+#[derive(Clone, Copy)]
+pub struct Writers {
+    pub threads: usize,
+    pub parts: usize,
+}
+
 pub struct Tiling {
     shape: Shape,
     dispatch: Dispatch,
@@ -338,6 +344,16 @@ impl Tiling {
 
     fn groups(&self) -> usize {
         self.shape.extent.div_ceil(self.shape.width as usize)
+    }
+
+    pub fn writers(&self) -> Writers {
+        Writers {
+            threads: self.groups() * self.shape.width as usize,
+            parts: match self.shape.parts {
+                PartAxis::Absent => 1,
+                PartAxis::Launched(parts) => parts as usize,
+            },
+        }
     }
 
     pub(super) fn workload(&self) -> Workload {

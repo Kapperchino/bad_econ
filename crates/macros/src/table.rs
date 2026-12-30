@@ -561,6 +561,10 @@ fn views(
                     #row::<A>::of(self.cells.claimed(id.row()))
                 }
 
+                pub fn claim_at(&self, id: ::bad_econ_core::table::Ref<#name>) -> #row<A> {
+                    #row::<A>::of(self.cells.claimed(id.row()))
+                }
+
                 #(#finders)*
             }
         };

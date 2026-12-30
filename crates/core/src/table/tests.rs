@@ -155,7 +155,7 @@ fn name_a_cell(mut person: PersonRow) {
 #[system(over = Probe)]
 fn pick_across_stores(probe: ProbeRow, people: Persons) {
     let row = probe.id().row();
-    let person = people.claim(Unique::<Person>::assume(Ref::<Person>::new(row)));
+    let person = people.claim_at(Ref::<Person>::new(row));
     let mut picked = probe
         .pick(probe::price::ID, 0u32)
         .or(row % 3 == 1, &person.pick(person::cash::ID, 0u32))

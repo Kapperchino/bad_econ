@@ -59,12 +59,12 @@ pub struct Application {
 
 #[cube]
 impl Application {
-    fn applicant(&self) -> Unique<Actor> {
-        Unique::<Actor>::assume(self.worker)
+    fn applicant(&self) -> Ref<Actor> {
+        self.worker
     }
 
-    fn crew(&self) -> Unique<Crew> {
-        Unique::<Crew>::assume(Ref::<Crew>::new(self.worker.row()))
+    fn crew(&self) -> Ref<Crew> {
+        Ref::<Crew>::new(self.worker.row())
     }
 }
 
@@ -158,9 +158,9 @@ fn return_crews(
         let worker = actors.at(Ref::<Actor>::new(crew.id().row()));
         if seeker.returns(&berth, &worker) {
             let firm = actors.at(Ref::<Actor>::new(assigned_row(berth.employer)));
-            let party = Party::some(&config, &worker, &crew.view(), berth.workers);
+            let party = Party::returning(&config, &worker, &crew.view(), seat);
             let offer = seeker.offer_to(&worker, &party, &firm, &mut control.words);
-            if offer.eligible {
+            if offer.eligible && offer.shifts > 0 {
                 crew.set_wage(seat, offer.wage);
                 applications.list(offer.application(&config, &worker, &firm, seat.index()));
             }
@@ -230,7 +230,7 @@ fn hire_in_turn(
             let shifts = vacancies.grant(&application, &mut control.words);
             if shifts > 0 {
                 actors
-                    .claim(application.applicant())
+                    .claim_at(application.applicant())
                     .set_employed(ticks(shifts, 0));
             }
         }
@@ -261,7 +261,7 @@ fn hire_crews_in_turn(
             let application = applications.at(applicants.place(turn));
             let shifts = vacancies.grant(&application, &mut control.words);
             crews
-                .claim(application.crew())
+                .claim_at(application.crew())
                 .set_fresh(At::<Seat>::new(application.seat), shifts);
         }
         vacancies.close(&mut firm);
@@ -395,7 +395,7 @@ fn start_work(
 ) {
     if applications.holds(id.row) {
         let application = applications.at(id.row);
-        let mut worker = actors.claim(application.applicant());
+        let mut worker = actors.claim_at(application.applicant());
         let shifts = worker.employed().extract(LOW_WORD);
         if shifts > 0 {
             let firm = config.first_firm + application.employer.row();

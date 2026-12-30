@@ -146,6 +146,16 @@ impl SpecKey {
 }
 
 impl SystemSpec {
+    pub fn claimed_writes(&self) -> impl Iterator<Item = ColumnId> {
+        self.writes
+            .iter()
+            .filter(|touch| {
+                touch.reach == Reach::Any
+                    && !self.gifts.iter().any(|gift| gift.column == touch.column)
+            })
+            .map(|touch| touch.column)
+    }
+
     pub fn shared<S: System>(system: &S) -> Arc<Self> {
         Self::under(system, &Standings::Withheld)
     }

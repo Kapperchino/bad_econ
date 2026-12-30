@@ -27,7 +27,7 @@ use bad_econ_core::table::Reading;
 use bad_econ_core::{
     groups::picked,
     lookup::Lookup,
-    table::{At, Link, Ref, Unique},
+    table::{At, Link, Ref},
 };
 use bad_econ_domain::{
     Economy, Good, HousingState,
@@ -393,11 +393,7 @@ impl<'a> HouseholdDay<'a> {
             config: &homes.config,
             actors: &homes.actors,
             residents: &homes.residents,
-            residence: homes
-                .residences
-                .claim(Unique::<Residence>::assume(Ref::<Residence>::new(
-                    household,
-                ))),
+            residence: homes.residences.claim_at(Ref::<Residence>::new(household)),
             policy: &homes.policy,
             means: &homes.means,
             day: homes.clock.day(),

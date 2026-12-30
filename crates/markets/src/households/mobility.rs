@@ -14,7 +14,7 @@ use bad_econ_core::{
     record, system,
     system::{Clock, RowId},
     table,
-    table::{At, Reading, Ref, Unique},
+    table::{At, Reading, Ref},
     tally::{Post, Sums, Tally},
 };
 use bad_econ_domain::{Economy, MOVING_FARE, Parting, codes::word_codes, enterprise::FoodAccess};
@@ -666,7 +666,7 @@ pub fn plan_moves(
 ) {
     if id.row < movers.count() {
         let row = movers.at(id.row).household;
-        let mut household = actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(row)));
+        let mut household = actors.claim_at(Ref::<Actor>::new(row));
         let traders = Traders::new(&tables, &config, &profiles, &actors, &retail, &firms);
         let day = clock.day();
         let crew = households::team(&config, &household.view());
@@ -734,7 +734,7 @@ pub fn follow_openings(
         };
         if accepted > 0 {
             let row = Ref::<Actor>::new(household);
-            let mut household = actors.claim(Unique::<Actor>::assume(row));
+            let mut household = actors.claim_at(row);
             let crew = households::team(&config, &household.view());
             set_out(
                 &mut household,

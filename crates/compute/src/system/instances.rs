@@ -449,7 +449,7 @@ impl Batch {
                 .map(|(argument, framing)| argument.framed(framing))
                 .collect::<Vec<_>>();
             let mut fit = Fit::Launched;
-            host.host(&launch.casts, |standing| {
+            host.host(&launch.casts, launch.writers, |standing| {
                 fit = Stage::holding(launch.systems, framed.into_iter().chain(standing))
                     .launch_instances(device, launch.workload, seating, launch.pace);
             });

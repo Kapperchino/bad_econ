@@ -1,49 +1,32 @@
 use crate::fault::{ClaimAudit, ClaimAuditLaunch};
 use bad_econ_compute::{
     Device,
-    system::{AsBufferArg, BoundArgument},
+    system::{AsBufferArg, BoundArgument, Writers},
 };
 use burn_wgpu::CubeTensor;
 use std::{collections::BTreeMap, sync::Mutex};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Auditing {
-    Off,
-    On,
-}
-
-pub(super) const CLAIMS: Auditing = match cfg!(any(test, feature = "testing")) {
-    true => Auditing::On,
-    false => Auditing::Off,
-};
-
-const LAST_STAMP: u32 = 255;
-
 struct Marks {
     tensor: CubeTensor,
     words: usize,
-    stamp: u32,
+    last: u32,
 }
 
 impl Marks {
     fn cleared(device: &Device, words: usize) -> Self {
+        const EMPTY: [u32; 1024] = [0; 1024];
+        let tensor = match EMPTY.get(..words.max(1)) {
+            Some(initial) => device.tensor(initial),
+            None => {
+                let tensor = device.empty(words);
+                device.clear(&tensor);
+                tensor
+            }
+        };
         Self {
-            tensor: device.tensor(&vec![0; words.max(1)]),
+            tensor,
             words,
-            stamp: 0,
-        }
-    }
-
-    fn next(self, device: &Device) -> Self {
-        match self.stamp {
-            LAST_STAMP => Self {
-                stamp: 1,
-                ..Self::cleared(device, self.words)
-            },
-            stamp => Self {
-                stamp: stamp + 1,
-                ..self
-            },
+            last: 0,
         }
     }
 }
@@ -58,20 +41,26 @@ impl ClaimMarks {
         &self,
         device: &Device,
         owner: &'static str,
-        store: &CubeTensor,
+        words: usize,
+        writers: Writers,
     ) -> BoundArgument {
-        let words = store.meta.num_elements();
+        let count = writers
+            .threads
+            .checked_mul(writers.parts)
+            .and_then(|count| u32::try_from(count).ok())
+            .expect("claim writers exceed the device address space");
         let mut known = self.marks.lock().expect("claim marks");
         let marks = known
-            .remove(owner)
-            .filter(|marks| marks.words == words)
-            .unwrap_or_else(|| Marks::cleared(device, words))
-            .next(device);
-        let argument = BoundArgument::new::<ClaimAudit>(
+            .entry(owner)
+            .or_insert_with(|| Marks::cleared(device, words));
+        if marks.words < words || marks.last.checked_add(count).is_none() {
+            *marks = Marks::cleared(device, words.max(marks.words));
+        }
+        let previous = marks.last;
+        marks.last += count;
+        BoundArgument::new::<ClaimAudit>(
             owner,
-            ClaimAuditLaunch::stamped(marks.tensor.buffer_arg(), marks.stamp),
-        );
-        known.insert(owner, marks);
-        argument
+            ClaimAuditLaunch::reserved(marks.tensor.buffer_arg(), previous, writers),
+        )
     }
 }

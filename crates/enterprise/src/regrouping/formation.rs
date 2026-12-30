@@ -34,8 +34,8 @@ fn divide_wallet(
     clock: Clock,
     mut control: Control,
 ) {
-    let mut parent = actors.claim(Unique::<Actor>::assume(Ref::new(formation.parent())));
-    let mut household = actors.claim(Unique::<Actor>::assume(Ref::new(formation.household())));
+    let mut parent = actors.claim_at(Ref::new(formation.parent()));
+    let mut household = actors.claim_at(Ref::new(formation.household()));
     let residents = parent.living_members();
     let bread = each_good(good_word(Good::Bread));
     let coal = each_good(good_word(Good::Coal));

@@ -219,7 +219,7 @@ fn pay_crews_in_turn(
             if equal(payment.paid, arrear.due) {
                 let row = Ref::<Crew>::new(arrear.worker.row());
                 crews
-                    .claim(Unique::<Crew>::assume(row))
+                    .claim_at(row)
                     .set_owed(At::<Seat>::new(arrear.seat), payment.paid);
             }
         }

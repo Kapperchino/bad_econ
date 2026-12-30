@@ -228,10 +228,18 @@ impl TableStore {
         BoundArgument::new::<Words>(self.storage.owner, self.buffer.buffer_arg())
     }
 
-    pub(super) fn argument(&self, layout: TableLayout, parts: Arc<[PartSchema]>) -> BoundArgument {
+    pub(super) fn argument(
+        &self,
+        layout: TableLayout,
+        parts: Arc<[PartSchema]>,
+        marks: TableLayout,
+        mark_base: u32,
+    ) -> BoundArgument {
         BoundArgument::new::<TableInput>(
             self.schema.name,
             TableInputLaunch {
+                marks,
+                mark_base,
                 storage: self.storage,
                 base: self.base as u32,
                 stride: self.stride as u32,

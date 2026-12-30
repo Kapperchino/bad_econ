@@ -36,7 +36,7 @@ use bad_econ_core::{
     play::Play,
     system,
     system::{Draw, Purpose},
-    table::{At, ColumnMarker, Mirror, Reading, Reads, Ref, TableName, Unique},
+    table::{At, ColumnMarker, Mirror, Reading, Reads, Ref, TableName},
     world::{TableStore, Version, World as CoreWorld},
 };
 use bad_econ_domain::{
@@ -135,7 +135,7 @@ pub struct Fortune {
 #[cube]
 impl Wallets {
     fn claim(purses: &Purses, household: u32) -> PurseRow {
-        purses.claim(Unique::<Purse>::assume(Ref::<Purse>::new(household)))
+        purses.claim_at(Ref::<Purse>::new(household))
     }
 
     pub fn open(&self, household: &ActorView) -> Fortune {
@@ -1113,7 +1113,7 @@ mod tests {
         storage::words::{equal, ticks, zero},
         testing::device,
     };
-    use bad_econ_core::parameters;
+    use bad_econ_core::{parameters, table::Unique};
     use bad_econ_domain::{Detail, Economy, Experiment, Field, GroupTarget};
 
     #[parameters]

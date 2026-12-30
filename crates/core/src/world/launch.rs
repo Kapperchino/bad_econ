@@ -1,9 +1,4 @@
-use super::{
-    Recorder, World,
-    audit::{Auditing, CLAIMS, ClaimMarks},
-    past::Past,
-    store::Supply,
-};
+use super::{Recorder, World, audit::ClaimMarks, past::Past, store::Supply};
 use crate::{
     fault::{DoubleClaim, FaultId, Faults, FaultsLaunch},
     filter::ActiveSet,
@@ -12,7 +7,7 @@ use crate::{
     stream::{Counts, StreamStore, Words},
     system::{
         ClockInput, ClockInputLaunch, ConfigId, Echoing, Extent, FilterTouch, LaneMode, Lanes,
-        Reach, StreamBinding, StreamBindings, System, SystemInstance, SystemSpec, Touch,
+        StreamBinding, StreamBindings, System, SystemInstance, SystemSpec, Touch,
     },
     table::{ColumnId, PartSchema, TableLayout},
 };
@@ -23,7 +18,7 @@ use bad_econ_compute::{
     memo::Memo,
     system::{
         AccessScope, AsBufferArg, BoundArgument, Cast, Gift, IndexId, ProgramHost, SpecKey, Stage,
-        StandIn, Standings, Tiling, Tracing,
+        StandIn, Standings, Tiling, Tracing, Writers,
     },
 };
 use std::{
@@ -35,6 +30,7 @@ use std::{
 struct PlannedTable {
     name: &'static str,
     layout: TableLayout,
+    marks: TableLayout,
     parts: Arc<[PartSchema]>,
 }
 
@@ -130,11 +126,8 @@ fn echoing(casts: &[Cast], table: &str) -> Echoing {
 }
 
 fn claimed(spec: &SystemSpec) -> Vec<&'static str> {
-    let gifted = |column: ColumnId| spec.gifts.iter().any(|gift| gift.column == column);
-    spec.writes
-        .iter()
-        .filter(|touch| touch.reach == Reach::Any && !gifted(touch.column))
-        .map(|touch| touch.column.table)
+    spec.claimed_writes()
+        .map(|column| column.table)
         .chain(spec.scope.loose(spec.loose.clone()))
         .collect()
 }
@@ -298,18 +291,30 @@ impl World {
             table.layout.retain(|column| columns.contains(&column))
         };
         let written = self.written(&specs);
+        let claimed = specs.iter().flat_map(claimed).collect::<BTreeSet<_>>();
+        assert!(
+            claimed.is_empty() || self.fault_kinds.records(FaultId::of::<DoubleClaim>()),
+            "a world with claimed writes must record DoubleClaim"
+        );
         LaunchPlan {
             tables: tables
                 .iter()
-                .map(|&name| PlannedTable {
-                    name,
-                    layout: layout(name, &columns),
-                    parts: self
-                        .tables
-                        .partitions(name)
-                        .map(|partition| partition.part)
-                        .filter(|part| tables.contains(part.name))
-                        .collect(),
+                .map(|&name| {
+                    let layout = layout(name, &columns);
+                    let marks = layout.retain(|column| {
+                        claimed.contains(column.table) && written.contains(&column)
+                    });
+                    PlannedTable {
+                        name,
+                        layout,
+                        marks,
+                        parts: self
+                            .tables
+                            .partitions(name)
+                            .map(|partition| partition.part)
+                            .filter(|part| tables.contains(part.name))
+                            .collect(),
+                    }
                 })
                 .collect(),
             indexes: indexes.into_iter().collect(),
@@ -531,42 +536,14 @@ impl World {
         tables && sources
     }
 
-    fn claim_audits(&self, casts: &[Cast], plan: &LaunchPlan) -> Vec<BoundArgument> {
-        match CLAIMS {
-            Auditing::Off => Vec::new(),
-            Auditing::On => self.audited(casts, plan),
-        }
-    }
-
-    fn audited(&self, casts: &[Cast], plan: &LaunchPlan) -> Vec<BoundArgument> {
-        let recorded = self.fault_kinds.records(FaultId::of::<DoubleClaim>());
-        let claimed = casts
-            .iter()
-            .flat_map(|cast| claimed(&cast.spec))
-            .filter(|_| recorded)
-            .collect::<BTreeSet<_>>();
-        let parted = plan
-            .tables
-            .iter()
-            .filter(|table| claimed.contains(table.name));
-        let parted = parted
-            .flat_map(|table| table.parts.iter().map(|part| part.name))
-            .collect::<BTreeSet<_>>();
-        plan.tables
-            .iter()
-            .map(|table| table.name)
-            .filter(|name| claimed.contains(name) || parted.contains(name))
-            .map(|name| self.table(name))
-            .filter(|table| table.layout.row_words() > 0)
-            .map(|table| (table.storage.owner, &table.buffer))
-            .collect::<BTreeMap<_, _>>()
-            .into_iter()
-            .map(|(owner, store)| self.plans.claims.audit(&self.device, owner, store))
-            .collect()
-    }
-
-    fn standing_arguments(&self, casts: &[Cast], plan: &LaunchPlan) -> Vec<BoundArgument> {
-        [
+    fn standing_arguments(
+        &self,
+        casts: &[Cast],
+        plan: &LaunchPlan,
+        writers: Writers,
+    ) -> Vec<BoundArgument> {
+        let mut reservations = BTreeMap::<_, usize>::new();
+        let mut arguments = [
             BoundArgument::new::<Faults>(
                 "",
                 FaultsLaunch::bound(self.faults.buffer_arg(), self.fault_kinds.clone()),
@@ -576,6 +553,20 @@ impl World {
         .into_iter()
         .chain(plan.tables.iter().flat_map(|planned| {
             let table = self.table(planned.name);
+            let base = match planned.marks.spans() {
+                [] => 0,
+                spans => {
+                    let next = reservations.entry(table.storage.owner).or_default();
+                    let base = *next;
+                    let slots = spans.iter().map(|span| span.keys() as usize).sum::<usize>();
+                    *next += slots * table.stride;
+                    assert!(
+                        *next <= u32::MAX as usize,
+                        "claim marks exceed the device address space"
+                    );
+                    base as u32
+                }
+            };
             let words = (table.layout.row_words() > 0).then(|| table.words_argument());
             let seats = self
                 .tables
@@ -584,7 +575,12 @@ impl World {
                 .flat_map(|partition| partition.arguments());
             words
                 .into_iter()
-                .chain([table.argument(planned.layout.clone(), planned.parts.clone())])
+                .chain([table.argument(
+                    planned.layout.clone(),
+                    planned.parts.clone(),
+                    planned.marks.clone(),
+                    base,
+                )])
                 .chain(seats)
                 .collect::<Vec<_>>()
         }))
@@ -596,8 +592,13 @@ impl World {
         .chain(plan.indexes.iter().map(|&id| self.index(id).argument(id)))
         .chain(self.survey_arguments(casts))
         .chain(self.active_arguments(casts))
-        .chain(self.claim_audits(casts, plan))
-        .collect()
+        .collect::<Vec<_>>();
+        arguments.extend(
+            reservations
+                .into_iter()
+                .map(|(owner, words)| self.plans.claims.audit(&self.device, owner, words, writers)),
+        );
+        arguments
     }
 
     fn launch_with(
@@ -616,7 +617,7 @@ impl World {
             .map_or(Lanes::Single, |instance| instance.spec.lanes);
         let tiling = tiling.fitted(&self.device, lanes);
         let own = self.stream_arguments(instances, streams);
-        self.host(&casts, |standing| {
+        self.host(&casts, tiling.writers(), |standing| {
             let arguments = own.into_iter().chain(configs).chain(standing);
             Stage::holding(
                 instances.iter().map(|instance| instance.handle.clone()),
@@ -632,7 +633,7 @@ impl ProgramHost for World {
         &self.device
     }
 
-    fn host(&self, casts: &[Cast], launch: impl FnOnce(Vec<BoundArgument>)) {
+    fn host(&self, casts: &[Cast], writers: Writers, launch: impl FnOnce(Vec<BoundArgument>)) {
         let recorder = Recorder::on(&self.device);
         if let Some(recorder) = &recorder {
             recorder.hosting(self, casts);
@@ -643,7 +644,7 @@ impl ProgramHost for World {
         let plan = self.admitted(casts);
         let gifts = OpenGift::all(self, gifts(casts));
         let standing = self
-            .standing_arguments(casts, &plan)
+            .standing_arguments(casts, &plan, writers)
             .into_iter()
             .chain(gifts.iter().map(OpenGift::argument))
             .chain(self.supplied(casts))
@@ -668,7 +669,7 @@ mod tests {
         system,
         system::{Clock, Config, Group},
         table,
-        table::{At, Key, KeyCount, Link, Ref, Unique},
+        table::{At, Key, KeyCount, Link, Ref},
         world::WorldBuilder,
     };
     use anyhow::Result;
@@ -775,7 +776,7 @@ mod tests {
     #[access(writes(Firm::wage))]
     fn raise_wages(firms: Firms, raise: Config<Raise>, members: Members) {
         if members.item < firms.count() {
-            let mut row = firms.claim(Unique::<Firm>::held_by(&members));
+            let mut row = firms.claim_at(Ref::<Firm>::new(members.item));
             let wage = row.wage();
             row.set_wage(wage * raise.value.rate + raise.value.bonus);
         }

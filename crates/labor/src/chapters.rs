@@ -3,7 +3,6 @@ use crate::{
     workers::{density, portion},
 };
 use bad_econ_core::groups::{picked, turnout};
-use bad_econ_core::table::Unique;
 use bad_econ_domain::labor::{Dispute, EmployerTactic};
 use bad_econ_world::{
     business::{distributor, shop, unit_crew},
@@ -64,8 +63,8 @@ pub(crate) struct Site {
 }
 
 #[cube]
-fn row_of(rules: &LaborRules, firm: u32, place: u32) -> Unique<Chapter> {
-    Unique::<Chapter>::assume(Ref::<Chapter>::new(firm * rules.chapters + place))
+fn row_of(rules: &LaborRules, firm: u32, place: u32) -> Ref<Chapter> {
+    Ref::<Chapter>::new(firm * rules.chapters + place)
 }
 
 #[cube]
@@ -109,7 +108,7 @@ pub(crate) struct Standing {
 #[cube]
 impl Standing {
     pub fn load(chapters: &Chapters, rules: &LaborRules, firm: u32, place: u32) -> Self {
-        let chapter = chapters.claim(row_of(rules, firm, place));
+        let chapter = chapters.claim_at(row_of(rules, firm, place));
         Standing {
             members: chapter.members(),
             dispute: chapter.dispute(),
@@ -121,7 +120,7 @@ impl Standing {
     }
 
     pub fn store(&self, chapters: &Chapters, rules: &LaborRules, firm: u32, place: u32) {
-        let mut chapter: ChapterRow = chapters.claim(row_of(rules, firm, place));
+        let mut chapter: ChapterRow = chapters.claim_at(row_of(rules, firm, place));
         chapter.set_members(self.members);
         chapter.set_dispute(self.dispute);
         chapter.set_days(self.days);
@@ -167,12 +166,12 @@ impl Standing {
 
 #[cube]
 pub(crate) fn hunted(chapters: &Chapters, rules: &LaborRules, firm: u32, place: u32) -> u32 {
-    chapters.claim(row_of(rules, firm, place)).hunted()
+    chapters.claim_at(row_of(rules, firm, place)).hunted()
 }
 
 #[cube]
 pub(crate) fn hunt(chapters: &Chapters, rules: &LaborRules, firm: u32, place: u32, firms: u32) {
-    let mut chapter: ChapterRow = chapters.claim(row_of(rules, firm, place));
+    let mut chapter: ChapterRow = chapters.claim_at(row_of(rules, firm, place));
     chapter.set_hunted(firms);
 }
 

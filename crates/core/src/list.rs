@@ -277,8 +277,10 @@ impl Invoices {
 
     pub fn leads(&self, row: u32) -> bool {
         let mut first = self.slots.fits(row);
-        if first && row > 0 {
-            first = self.at(row - 1).claim != self.at(row).claim;
+        if first {
+            let claim = self.at(row).claim;
+            first = claim != comptime!(u32::MAX)
+                && (row == 0 || self.at(max(1u32, row) - 1).claim != claim);
         }
         first
     }
@@ -286,7 +288,7 @@ impl Invoices {
     pub fn holds(&self, row: u32, claim: u32) -> bool {
         let mut same = false;
         if self.slots.fits(row) {
-            same = self.at(row).claim == claim;
+            same = claim != comptime!(u32::MAX) && self.at(row).claim == claim;
         }
         same
     }

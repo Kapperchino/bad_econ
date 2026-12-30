@@ -5,7 +5,10 @@ use crate::{
 };
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_core::groups::picked;
-use bad_econ_core::table::{At, Reading, Ref, Unique};
+use bad_econ_core::{
+    proof::advance,
+    table::{At, Reading, Ref, Unique},
+};
 use bad_econ_domain::{
     Economy, HiringTerm, Parting, codes::word_codes, enterprise::EnterpriseModel,
     labor::UnionStanding, legislation::SETTING_SCALE,
@@ -121,6 +124,22 @@ impl Party {
             capacity: (worker.time().extract(LOW_WORD) + crew.away()) / team,
             team,
         }
+    }
+
+    pub fn returning(
+        config: &EconomyConfig,
+        worker: &ActorView,
+        crew: &CrewView,
+        seat: At<Seat>,
+    ) -> Party {
+        let mut prior = zero();
+        for index in 0..seat.index() {
+            let workers = crew.workers(At::<Seat>::new(index));
+            prior = plus(prior, ticks(workers, 0)).value;
+        }
+        let team = households::team(config, worker);
+        let allocation = advance(prior, ticks(crew.workers(seat), 0), ticks(team, 0));
+        Party::some(config, worker, crew, allocation.share.extract(LOW_WORD))
     }
 }
 

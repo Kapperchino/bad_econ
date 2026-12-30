@@ -2,7 +2,7 @@ use super::*;
 use bad_econ_core::{
     bundle,
     index::Partition,
-    table::{Link, Ref, Unique},
+    table::{Link, Ref},
 };
 use bad_econ_world::{
     tables::{Actor, Actors},
@@ -140,8 +140,7 @@ impl<'a> RouteTree<'a> {
     }
 
     fn route(&self, node: u32) -> RailRouteRow {
-        self.routes
-            .claim(Unique::<RailRoute>::assume(self.seat(node)))
+        self.routes.claim_at(self.seat(node))
     }
 
     pub(super) fn draw(&self, survey: &Survey, group: &Group) {

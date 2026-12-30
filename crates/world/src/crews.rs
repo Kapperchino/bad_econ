@@ -686,12 +686,7 @@ mod tests {
         world::{Opening, World},
     };
     use bad_econ_compute::{Device, testing::device};
-    use bad_econ_core::{
-        parameters, system,
-        system::RowId,
-        table::{Ref, Unique},
-        world::WorldBuilder,
-    };
+    use bad_econ_core::{parameters, system, system::RowId, table::Ref, world::WorldBuilder};
     use bad_econ_domain::{Detail, Economy, Experiment, GroupTarget};
     use std::collections::BTreeMap;
 
@@ -725,8 +720,8 @@ mod tests {
     #[system(over = Crew)]
     fn move_some(id: RowId, crews: Crews, share: Share) {
         if id.row.is_multiple_of(2) {
-            let mut giver = crews.claim(Unique::<Crew>::assume(Ref::<Crew>::new(id.row)));
-            let mut host = crews.claim(Unique::<Crew>::assume(Ref::<Crew>::new(id.row + 1)));
+            let mut giver = crews.claim_at(Ref::<Crew>::new(id.row));
+            let mut host = crews.claim_at(Ref::<Crew>::new(id.row + 1));
             if seats_wanted(&host.view(), &giver.view()) <= comptime!(SEATS) {
                 share_crews(&mut giver, &mut host, share.movers, comptime!(TEAM));
             }

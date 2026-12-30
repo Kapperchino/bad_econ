@@ -6,7 +6,7 @@ use crate::{
     system,
     system::{Group, RowId, System},
     table,
-    table::{At, Key, KeyCount, Link, Ref, TableName, Unique},
+    table::{At, Key, KeyCount, Link, Ref, TableName},
     tally::Sums,
     testing::run_cases,
     world::{TableStore, World},
@@ -251,7 +251,7 @@ fn share_wants(id: RowId, people: Persons, members: GroupMembers<Place>) {
         let person = Ref::<Person>::beside(members.member(seat));
         if people.at(person).joins() > 0 {
             let part = split.next(people.at(person).wanted());
-            let mut member = people.claim(Unique::<Person>::assume(person));
+            let mut member = people.claim_at(person);
             member.set_received(part);
             member.set_band_wanted(total);
         }
@@ -1345,7 +1345,7 @@ fn share_haul(party: &PartyRow, wallets: &Wallets, group: &Group) {
             }
             let part = split.next_across(wanted, group);
             if !equal(part, zero()) {
-                let mut wallet = wallets.claim(Unique::<Wallet>::assume(Ref::<Wallet>::new(row)));
+                let mut wallet = wallets.claim_at(Ref::<Wallet>::new(row));
                 wallet.set_received(At::<Visit>::new(visit), native(part));
                 buy(&mut wallet, visit);
             }

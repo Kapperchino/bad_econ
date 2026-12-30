@@ -7,7 +7,7 @@ use crate::{
 };
 use bad_econ_compute::{
     storage::tiles::Words,
-    system::{ResourceTouch, Sharing, StandIn, StandIns, SystemParam, Unit, touch_fault},
+    system::{ResourceTouch, Sharing, StandIn, StandIns, SystemParam, Unit, Writers, touch_fault},
 };
 use cubecl::prelude::*;
 use std::{ops::Range, sync::Arc};
@@ -315,19 +315,26 @@ impl SystemParam for Faults {
     }
 }
 
-const STAMP_SHIFT: u32 = 24;
-const OWNER_MASK: u32 = (1 << STAMP_SHIFT) - 1;
-const PART_SHIFT: u32 = 20;
-
 #[derive(CubeType, CubeLaunch)]
 pub struct ClaimAudit {
     marks: AtomicWords,
-    stamp: u32,
+    previous: u32,
+    threads: u32,
+    parts: u32,
 }
 
 impl ClaimAuditLaunch {
-    pub fn stamped(marks: <AtomicWords as LaunchArg>::RuntimeArg, stamp: u32) -> Self {
-        Self { marks, stamp }
+    pub fn reserved(
+        marks: <AtomicWords as LaunchArg>::RuntimeArg,
+        previous: u32,
+        writers: Writers,
+    ) -> Self {
+        Self {
+            marks,
+            previous,
+            threads: writers.threads as u32,
+            parts: writers.parts as u32,
+        }
     }
 }
 
@@ -335,28 +342,34 @@ impl ClaimAuditLaunch {
 #[expand(derive(Clone))]
 pub struct Claims {
     marks: AtomicWords,
+    previous: u32,
     owner: u32,
 }
 
 #[cube]
 impl Claims {
     pub fn new(audit: &ClaimAudit, thread: u32, part: u32) -> Claims {
-        let owner = (thread + (part << comptime!(PART_SHIFT))) & comptime!(OWNER_MASK);
+        let valid = thread < audit.threads && part < audit.parts;
+        let owner = audit.previous + part * audit.threads + thread + 1;
         Claims {
             marks: audit.marks.clone(),
-            owner: (audit.stamp << comptime!(STAMP_SHIFT)) | owner,
+            previous: audit.previous,
+            owner: select(valid, owner, 0u32),
         }
     }
 
-    pub fn mark(&self, at: u32, faults: &mut Faults) {
+    pub fn admit(&self, at: u32, faults: &mut Faults) -> bool {
+        let mut admitted = false;
         if at < self.marks.len() as u32 {
-            let held = self.marks[at as usize].fetch_max(self.owner);
-            let stamp = comptime!(STAMP_SHIFT);
-            faults.raise(
-                comptime!(FaultId::of::<DoubleClaim>()),
-                held >> stamp == self.owner >> stamp && held != self.owner,
-            );
+            let mut held = self.marks[at as usize].load();
+            while held <= self.previous && self.owner != 0 {
+                self.marks[at as usize].compare_exchange_weak(held, self.owner);
+                held = self.marks[at as usize].load();
+            }
+            admitted = held == self.owner && self.owner != 0;
         }
+        faults.raise(comptime!(FaultId::of::<DoubleClaim>()), !admitted);
+        admitted
     }
 }
 
@@ -411,11 +424,14 @@ mod tests {
         system,
         system::RowId,
         table,
-        table::{At, Ref, Unique},
+        table::{At, Ref},
         world::{TableStore, World},
     };
     use anyhow::Result;
-    use bad_econ_compute::testing::device;
+    use bad_econ_compute::{
+        system::{Members, Program},
+        testing::device,
+    };
     use cubecl::prelude::*;
 
     const SEATS: usize = 200;
@@ -436,21 +452,115 @@ mod tests {
     #[system(over = Seat)]
     fn pass_seats(id: RowId, seats: Seats, shift: Shift) {
         let target = (id.row + shift.by) % seats.count();
-        let mut seat = seats.claim(Unique::<Seat>::assume(Ref::<Seat>::new(target)));
+        let mut seat = seats.claim_at(Ref::<Seat>::new(target));
         seat.set_taken(id.row);
         seat.set_taken(id.row + 1);
     }
 
     #[system(over = Seat)]
     fn crowd_one_seat(id: RowId, seats: Seats) {
-        let mut seat = seats.claim(Unique::<Seat>::assume(Ref::<Seat>::new(0u32)));
+        let mut seat = seats.claim_at(Ref::<Seat>::new(0u32));
         seat.set_taken(id.row + 1);
     }
 
     #[system(over = Seat)]
     fn crowd_one_arm(id: RowId, seats: Seats) {
-        let mut seat = seats.claim(Unique::<Seat>::assume(Ref::<Seat>::new(id.row / 2)));
+        let mut seat = seats.claim_at(Ref::<Seat>::new(id.row / 2));
         seat.set_arm(At::<Arm>::new(0u32), id.row + 1);
+    }
+
+    #[system(over = Seat)]
+    fn take_separate_arms(id: RowId, seats: Seats) {
+        let mut seat = seats.claim_at(Ref::<Seat>::new(id.row / 2));
+        seat.set_arm(At::<Arm>::new(id.row % 2), id.row + 1);
+    }
+
+    #[test]
+    fn compact_marks_distinguish_arms_and_survive_changes_in_write_sets_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let world = World::holding(&device, [TableStore::cleared::<Seat>(&device, SEATS)]);
+        Play::new(&world).tune(Shift { by: 0 }).run(pass_seats);
+        Play::new(&world).run(take_separate_arms);
+        Play::new(&world).tune(Shift { by: 1 }).run(pass_seats);
+        world.check()?;
+        let seats = world.read::<Seat>()?;
+        for row in 0..SEATS / 2 {
+            assert_eq!(seats.left(row), (2 * row + 1) as u32);
+            assert_eq!(seats.right(row), (2 * row + 2) as u32);
+            assert_eq!(seats.taken(row + 1), row as u32 + 1);
+        }
+        Ok(())
+    }
+
+    #[system(over = Seat)]
+    fn past_last_seat(id: RowId, seats: Seats) {
+        let mut seat = seats.claim_at(Ref::<Seat>::new(seats.count() + id.row));
+        seat.set_taken(9u32);
+    }
+
+    #[system(over = Seat)]
+    fn occupy_next(mut seat: SeatRow, seats: Seats) {
+        let next = (seat.id().row() + 1) % seats.count();
+        seat.set_taken(1u32);
+        seats.claim_at(Ref::<Seat>::new(next)).set_taken(2u32);
+    }
+
+    #[test]
+    fn a_claim_cannot_collide_with_a_direct_write_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let world = World::holding(&device, [TableStore::cleared::<Seat>(&device, SEATS)]);
+        Play::new(&world).run(occupy_next);
+        assert_eq!(
+            world.check().unwrap_err().to_string(),
+            "day 0 raised DoubleClaim"
+        );
+        Ok(())
+    }
+
+    const PART_OFFSET: usize = 1 << 20;
+
+    #[system(threads)]
+    #[access(writes(Seat::taken))]
+    fn overlap_parts(seats: Seats, members: Members) {
+        let target = select(members.part == 0, comptime!(PART_OFFSET as u32), 0u32);
+        if members.item == target {
+            seats
+                .claim_at(Ref::<Seat>::new(0u32))
+                .set_taken(members.part + 1);
+        }
+    }
+
+    #[test]
+    fn a_million_threads_cannot_alias_the_next_partition_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let world = World::holding(&device, [TableStore::cleared::<Seat>(&device, 1)]);
+        Program::over(&device, 2)
+            .items(overlap_parts, |part| [PART_OFFSET + 1, 1][part])
+            .build()
+            .run(&world, &[]);
+        assert_eq!(
+            world.check().unwrap_err().to_string(),
+            "day 0 raised DoubleClaim"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn out_of_range_claims_leave_neighbouring_columns_untouched_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let world = World::holding(&device, [TableStore::cleared::<Seat>(&device, SEATS)]);
+        Play::new(&world).run(past_last_seat);
+        assert_eq!(
+            world.check().unwrap_err().to_string(),
+            "day 0 raised DanglingReference"
+        );
+        let seats = world.read::<Seat>()?;
+        for row in 0..SEATS {
+            assert_eq!(seats.taken(row), 0);
+            assert_eq!(seats.left(row), 0);
+            assert_eq!(seats.right(row), 0);
+        }
+        Ok(())
     }
 
     #[test]

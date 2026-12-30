@@ -4,8 +4,8 @@ use crate::{
     list::{Invoices, List, Listed, Listing},
     operator::Trade,
     proven, record,
-    system::RowId,
-    table::{Ref, TableName, Unique},
+    system::{RowId, StandIns, SystemParam, Unit},
+    table::{Cells, CellsExpand, ColumnMarker, Link, Ref, TableInput, TableName, Unique},
     tally::{Post, Sums, Tally},
 };
 use bad_econ_compute::storage::{
@@ -60,6 +60,7 @@ impl Invoice {
 
 #[derive(CubeType)]
 pub struct Order<E: Exchange> {
+    valid: bool,
     buyer: u32,
     seller: u32,
     local: u32,
@@ -94,9 +95,33 @@ pub struct Matched<E: Exchange> {
     map: AccountMap,
 }
 
+#[derive(CubeType)]
+pub struct Directory<C: 'static> {
+    cells: Cells,
+    #[cube(comptime)]
+    column: PhantomData<C>,
+}
+
+impl<C: ColumnMarker> SystemParam for Directory<C> {
+    fn tables() -> Vec<&'static str> {
+        vec![C::Table::NAME]
+    }
+
+    fn stand_ins() -> StandIns {
+        TableInput::stand_ins::<C::Table>()
+    }
+
+    fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
+        DirectoryExpand {
+            cells: CellsExpand::every::<C::Table>(unit),
+            column: PhantomData,
+        }
+    }
+}
+
 #[cube]
 impl<E: Exchange> Matched<E> {
-    pub fn claim(&self) -> u32 {
+    fn claim(&self) -> u32 {
         self.trades.at(self.id.row).claim
     }
 
@@ -104,29 +129,47 @@ impl<E: Exchange> Matched<E> {
         self.order(self.map.first_buyer + self.claim(), control)
     }
 
-    pub fn through(&self, dealer: Unique<E::Account>, control: &mut [u32]) -> Order<E> {
-        self.order(dealer.row(), control)
+    pub fn through<C: ColumnMarker<Value = Unique<E::Account>>>(
+        &self,
+        directory: &Directory<C>,
+        control: &mut [u32],
+    ) -> Order<E> {
+        let account = directory
+            .cells
+            .at_row(self.claim())
+            .get::<Link<E::Account>>(comptime!(C::ID), 0u32);
+        self.order(
+            select(
+                account.is_some(),
+                account.target().row(),
+                comptime!(u32::MAX),
+            ),
+            control,
+        )
     }
 
     fn order(&self, buyer: u32, control: &mut [u32]) -> Order<E> {
         let row = self.id.row;
         let trade = self.trades.at(row);
         let previous = self.trades.at(max(row, 1) - 1).claim;
-        if previous > trade.claim
-            || trade.claim >= self.map.buyers
-            || trade.offer >= self.map.sellers
-            || buyer >= self.map.accounts
-        {
+        let mapped = previous <= trade.claim
+            && trade.claim < self.map.buyers
+            && trade.offer < self.map.sellers
+            && buyer < self.map.accounts;
+        let fits = trade.amount.extract(HIGH_WORD) == 0;
+        if !mapped {
             KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)).record(control);
         }
-        if trade.amount.extract(HIGH_WORD) > 0 {
+        if !fits {
             KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
         }
+        let valid = mapped && fits;
         Order::<E> {
-            buyer,
-            seller: self.map.first_seller + trade.offer,
+            valid,
+            buyer: select(valid, buyer, 0u32),
+            seller: select(valid, self.map.first_seller + trade.offer, 0u32),
             local: trade.offer,
-            units: trade.amount.extract(LOW_WORD),
+            units: select(valid, trade.amount.extract(LOW_WORD), 0u32),
             market: comptime!(PhantomData),
         }
     }
@@ -168,27 +211,52 @@ impl<E: Exchange> Issuer<E> {
     ) {
         let local = order.local;
         let ticket = Invoice {
-            claim: order.buyer,
+            claim: select(order.valid, order.buyer, comptime!(u32::MAX)),
             offer: order.seller,
             units: order.units,
             price,
         };
-        let value = ticket.value();
-        self.volume.post_checked(local, ticket.units, used, control);
-        self.proceeds
-            .post_checked_amount(local, value.amount, control);
-        self.orders.post_checked(local, orders, 0, control);
+        if order.valid {
+            let value = ticket.value();
+            self.volume.post_checked(local, ticket.units, used, control);
+            self.proceeds
+                .post_checked_amount(local, value.amount, control);
+            self.orders.post_checked(local, orders, 0, control);
+        }
         self.invoices.list(ticket);
     }
 }
 
 #[derive(CubeType)]
 pub struct Sale<A: 'static> {
-    pub seller: Unique<A>,
-    pub units: u32,
-    pub used: u32,
-    pub amount: Ticks,
-    pub orders: u32,
+    seller: Unique<A>,
+    units: u32,
+    used: u32,
+    amount: Ticks,
+    orders: u32,
+}
+
+#[cube]
+impl<A: 'static> Sale<A> {
+    pub fn seller(&self) -> Unique<A> {
+        self.seller
+    }
+
+    pub fn units(&self) -> u32 {
+        self.units
+    }
+
+    pub fn used(&self) -> u32 {
+        self.used
+    }
+
+    pub fn amount(&self) -> Ticks {
+        self.amount
+    }
+
+    pub fn orders(&self) -> u32 {
+        self.orders
+    }
 }
 
 #[bundle(port)]
@@ -217,13 +285,13 @@ impl<E: Exchange> Receipts<E> {
 #[derive(CubeType)]
 pub struct BuyerRun<A: 'static> {
     invoices: Invoices,
-    pub start: u32,
-    pub end: u32,
-    pub buyer: u32,
-    pub shop: u32,
-    pub price: u32,
-    pub quantity: Ticks,
-    pub amount: Ticks,
+    start: u32,
+    end: u32,
+    buyer: u32,
+    shop: u32,
+    price: u32,
+    quantity: Ticks,
+    amount: Ticks,
     #[cube(comptime)]
     account: PhantomData<A>,
 }
@@ -236,6 +304,30 @@ impl<A: TableName> BuyerRun<A> {
 
     pub fn account(&self) -> Unique<A> {
         Unique::<A>::assume(Ref::new(self.buyer))
+    }
+
+    pub fn start(&self) -> u32 {
+        self.start
+    }
+
+    pub fn end(&self) -> u32 {
+        self.end
+    }
+
+    pub fn shop(&self) -> u32 {
+        self.shop
+    }
+
+    pub fn price(&self) -> u32 {
+        self.price
+    }
+
+    pub fn quantity(&self) -> Ticks {
+        self.quantity
+    }
+
+    pub fn amount(&self) -> Ticks {
+        self.amount
     }
 
     pub fn at(&self, row: u32) -> Invoice {
@@ -255,11 +347,12 @@ impl<E: Exchange> Invoiced<E> {
         let invoices = self.bills.invoices();
         let start = self.id.row;
         let mut end = start;
-        let mut buyer = 0u32;
+        let mut buyer = comptime!(u32::MAX).runtime();
         let mut shop = 0u32;
         let mut price = 0u32;
         let mut quantity = zero();
         let mut amount = zero();
+        let mut faults = KernelFaults::none();
         if invoices.leads(start) {
             buyer = invoices.at(start).claim;
             while invoices.holds(end, buyer) {
@@ -267,15 +360,16 @@ impl<E: Exchange> Invoiced<E> {
                 let value = ticket.value();
                 shop = ticket.offer;
                 price = ticket.price;
-                quantity = plus(quantity, value.quantity).record(control);
-                amount = plus(amount, value.amount).record(control);
+                quantity = plus(quantity, value.quantity).value;
+                amount = plus(amount, value.amount).accumulate(&mut faults);
                 end += 1;
             }
+            faults.record(control);
         }
         BuyerRun::<E::Account> {
             invoices,
             start,
-            end,
+            end: select(faults.is_empty(), end, start),
             buyer,
             shop,
             price,

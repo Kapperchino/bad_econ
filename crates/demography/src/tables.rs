@@ -10,7 +10,7 @@ use bad_econ_core::{
     parameters,
     system::Clock,
     table,
-    table::{Ref, Unique},
+    table::Ref,
 };
 use bad_econ_domain::Good;
 use bad_econ_world::{
@@ -87,7 +87,7 @@ impl MemberSpan {
 
 #[cube]
 pub(super) fn member(residents: &Residents, person: u32) -> ResidentRow {
-    residents.claim(Unique::<Resident>::assume(Ref::<Resident>::new(person)))
+    residents.claim_at(Ref::<Resident>::new(person))
 }
 
 #[derive(Clone)]

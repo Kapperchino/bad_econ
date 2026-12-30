@@ -10,7 +10,7 @@ use bad_econ_core::{
     gift::Give,
     list::{List, Listed},
     parameters, system, table,
-    table::{ColumnMarker, Reading, Unique},
+    table::{ColumnMarker, Reading},
 };
 use bad_econ_domain::measures::GRAMS_PER_KILOGRAM;
 use bad_econ_world::posting::{RailPayment, release_delivery};
@@ -555,8 +555,8 @@ pub(super) fn deliver_bookings(
     let mut order = first.row;
     let mut delivering = leads_buyer(&bookings, order);
     if delivering {
-        let buyer = Unique::<Actor>::assume(bookings.at(Ref::<Booking>::new(order)).buyer());
-        let mut client = actors.claim(buyer);
+        let buyer = bookings.at(Ref::<Booking>::new(order)).buyer();
+        let mut client = actors.claim_at(buyer);
         let mut retail = firms.beside(&client);
         let control = &mut control.words;
         let mut saved = zero();

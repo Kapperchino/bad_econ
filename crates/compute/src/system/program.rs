@@ -1,7 +1,7 @@
 use super::{
     AccessScope, BoundArgument, Cast, ConfigId, DISPATCH_WORDS, LaneMode, Lanes, Members, Stage,
-    StageInput, System, SystemHandle, SystemSpec, dispatch::Dispatched, stage::group_count,
-    tiling::count_binding,
+    StageInput, System, SystemHandle, SystemSpec, Writers, dispatch::Dispatched,
+    stage::group_count, tiling::count_binding,
 };
 use crate::{
     Device,
@@ -638,6 +638,19 @@ impl<'a> ProgramBuilder<'a> {
             }
         };
         Launch {
+            writers: Writers {
+                threads: segment
+                    .links
+                    .iter()
+                    .flat_map(|&link| {
+                        (0..self.parts).map(move |part| self.groups(link, part, width))
+                    })
+                    .max()
+                    .unwrap_or_default()
+                    .max(1)
+                    * width as usize,
+                parts: self.parts,
+            },
             links: segment.links.clone(),
             systems: segment
                 .links
@@ -723,7 +736,7 @@ pub(super) struct Planned {
 pub trait ProgramHost {
     fn device(&self) -> &Device;
 
-    fn host(&self, casts: &[Cast], launch: impl FnOnce(Vec<BoundArgument>));
+    fn host(&self, casts: &[Cast], writers: Writers, launch: impl FnOnce(Vec<BoundArgument>));
 }
 
 impl ProgramHost for Device {
@@ -731,12 +744,13 @@ impl ProgramHost for Device {
         self
     }
 
-    fn host(&self, _casts: &[Cast], launch: impl FnOnce(Vec<BoundArgument>)) {
+    fn host(&self, _casts: &[Cast], _writers: Writers, launch: impl FnOnce(Vec<BoundArgument>)) {
         launch(Vec::new());
     }
 }
 
 pub(super) struct Launch {
+    pub writers: Writers,
     pub links: Vec<usize>,
     pub systems: Vec<SystemHandle>,
     pub casts: Vec<Cast>,
@@ -891,7 +905,7 @@ impl Program {
 
     fn launch(&self, host: &impl ProgramHost, bindings: &[Binding<'_>], calls: Option<Calls<'_>>) {
         self.launches.iter().for_each(|launch| {
-            host.host(&launch.casts, |standing| {
+            host.host(&launch.casts, launch.writers, |standing| {
                 let bound = bindings
                     .iter()
                     .filter(|binding| launch.takes(binding.taker))

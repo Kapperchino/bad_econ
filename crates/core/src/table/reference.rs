@@ -1,8 +1,5 @@
 use super::{Column, ColumnLoad, Domain, TableName};
-use bad_econ_compute::{
-    storage::{codes::Code, tiles::Words},
-    system::Members,
-};
+use bad_econ_compute::storage::{codes::Code, tiles::Words};
 use bad_econ_words::codes::WordCode;
 use cubecl::prelude::*;
 use std::marker::PhantomData;
@@ -101,7 +98,7 @@ impl<T: 'static> Assign for UniqueExpand<T> {
 
 #[cube]
 impl<T: 'static> Unique<T> {
-    pub fn assume(target: Ref<T>) -> Unique<T> {
+    pub(crate) fn assume(target: Ref<T>) -> Unique<T> {
         Unique::<T> {
             row: target.row(),
             table: comptime!(PhantomData),
@@ -110,10 +107,6 @@ impl<T: 'static> Unique<T> {
 
     pub fn beside<U: 'static>(row: Unique<U>) -> Unique<T> {
         Unique::<T>::assume(Ref::<T>::new(row.row()))
-    }
-
-    pub fn held_by(members: &Members) -> Unique<T> {
-        Unique::<T>::assume(Ref::<T>::new(members.item))
     }
 
     pub fn row(&self) -> u32 {

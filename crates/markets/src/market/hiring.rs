@@ -15,7 +15,7 @@ use bad_econ_core::{
     system,
     system::{Config, Draw, Purpose, RowId},
     table,
-    table::{At, Key, KeyCount, Link, Ref, TableName, Unique},
+    table::{At, Key, KeyCount, Link, Ref, TableName},
     tally::{Post, Sums, Tally},
     world::{TableStore, World as CoreWorld},
 };
@@ -373,7 +373,7 @@ fn share_jobs(
                 }
                 if hires.holds(row, team) {
                     let employer = Ref::<LaterActor>::new(hires.trade(row).offer);
-                    let mut chosen = candidates.claim(Unique::<Candidate>::assume(seat));
+                    let mut chosen = candidates.claim_at(seat);
                     let gate = At::<Gate>::new(lane.gate);
                     chosen.set_offered(gate, Link::<LaterActor>::some(employer));
                     chosen.set_first(gate, row);

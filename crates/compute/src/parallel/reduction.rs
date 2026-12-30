@@ -42,7 +42,12 @@ impl ProgramHost for Audited<'_> {
         self.device
     }
 
-    fn host(&self, _casts: &[system::Cast], launch: impl FnOnce(Vec<BoundArgument>)) {
+    fn host(
+        &self,
+        _casts: &[system::Cast],
+        _writers: system::Writers,
+        launch: impl FnOnce(Vec<BoundArgument>),
+    ) {
         launch(vec![ConfigId::argument::<FaultWords>(FaultWordsLaunch {
             words: self.control.buffer_arg(),
         })]);

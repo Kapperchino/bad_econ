@@ -62,7 +62,11 @@ pub fn practise(
     farmer: &mut ActorRow,
 ) {
     if practises_crafts(profiles, &farm.view()) {
-        for row in 0..crafts.count() {
+        let tools = comptime!(Handicraft::Toolmaking as u32);
+        let toolmaking = crafts.at(Ref::<Craft>::new(tools));
+        let first = select(supplied(&toolmaking, &farm.view()), tools, 0u32);
+        for turn in 0..crafts.count() {
+            let row = (first + turn) % crafts.count();
             let craft = crafts.at(Ref::<Craft>::new(row));
             let spare = SpareTime::of(&farmer.view());
             if spare.minutes() >= craft.minutes()

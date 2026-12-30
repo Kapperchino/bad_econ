@@ -691,7 +691,7 @@ impl Demand {
     }
 
     fn settle(&self, budgets: &Budgets, cell: Ref<Budget>, limit: u32) {
-        let mut budget = budgets.claim(Unique::<Budget>::assume(cell));
+        let mut budget = budgets.claim_at(cell);
         budget.set_wanted(narrowed(self.wanted));
         budget.set_needed(narrowed(self.needed));
         budget.set_cost(narrowed(self.cost));
@@ -876,9 +876,7 @@ impl Outing {
     ) -> Demand {
         let mut demand = Demand::none();
         for seat in group.split(self.crew.first(row), self.crew.past(row)) {
-            let mut basket = self
-                .baskets
-                .claim(Unique::<Basket>::assume(Ref::<Basket>::new(seat)));
+            let mut basket = self.baskets.claim_at(Ref::<Basket>::new(seat));
             let allowance = basket.view().allowance();
             if can_pay(&allowance, comptime!(self.terms.value.market))
                 && joins(
@@ -1003,7 +1001,7 @@ fn assign_budget(
     if customers.holds(id.row) {
         let row = customers.at(id.row).row;
         let cell = Ref::<Budget>::new(numbering.first + id.row);
-        let mut errands = shoppers.claim(Unique::<Shopper>::assume(Ref::<Shopper>::new(row)));
+        let mut errands = shoppers.claim_at(Ref::<Shopper>::new(row));
         errands.set_cell(At::<Errand>::new(stall.errand), Link::<Budget>::some(cell));
     }
 }
@@ -1023,9 +1021,7 @@ fn estimate_costs(
         let limit = outing.limit(row, &tip);
         let mut demand = Demand::none();
         for seat in outing.crew.first(row)..outing.crew.past(row) {
-            let mut basket = outing
-                .baskets
-                .claim(Unique::<Basket>::assume(Ref::<Basket>::new(seat)));
+            let mut basket = outing.baskets.claim_at(Ref::<Basket>::new(seat));
             if basket.wanted(outing.errand()) > 0 {
                 let buyer = outing.trader(seat);
                 let order = outing.order(
@@ -1224,7 +1220,7 @@ fn settle(budgets: &Budgets, cell: Ref<Budget>, split: &Split, cash: u64, share:
         budget.fresh(),
         ratio_fixed(narrowed(split.fresh), share, WHOLE).value,
     );
-    let mut settled = budgets.claim(Unique::<Budget>::assume(cell));
+    let mut settled = budgets.claim_at(cell);
     settled.set_share(share);
     settled.set_opening(opening);
     settled.set_floor(narrowed(cash - native(budget.power())));

@@ -60,7 +60,7 @@ pub(super) fn railway() -> At<EachGood> {
 
 #[cube]
 fn held(actors: &Actors, capacity: &RegionalCapacity) -> ActorRow {
-    actors.claim(Unique::<Actor>::assume(capacity.holder()))
+    actors.claim_at(capacity.holder())
 }
 
 #[cube]

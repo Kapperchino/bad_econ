@@ -24,7 +24,7 @@ use bad_econ_core::{
     stream::StreamStore,
     system,
     system::{Config, Group, RowId},
-    table::{At, Reading, Ref, Unique},
+    table::{At, Reading, Ref},
     tally::{Columns, Fill, Post, Sheet, Sums, Tally},
 };
 use bad_econ_world::posting::Commission;
@@ -267,7 +267,7 @@ fn fund_introductions(
 
 #[system(over = Nation)]
 fn count_requests(errands: Errands, stall: Stall, asked: Columns<Asked>) {
-    let mut errand = errands.claim(Unique::<Errand>::assume(Ref::<Errand>::new(stall.errand)));
+    let mut errand = errands.claim_at(Ref::<Errand>::new(stall.errand));
     errand.set_requested(asked.total(0u32));
 }
 
@@ -462,8 +462,8 @@ fn pay_brokers(
             row += 1;
         }
         if speaks && !equal(owed, zero()) {
-            let seat = Unique::<Actor>::assume(Ref::<Actor>::new(buyer));
-            let mut payer = actors.claim(seat);
+            let mut payer = actors.claim_at(Ref::<Actor>::new(buyer));
+            let seat = payer.own();
             let cash = payer.cash();
             if lt(cash, owed) {
                 KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS))

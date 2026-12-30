@@ -7,11 +7,7 @@ pub mod rent;
 use crate::households::home_production::SpareTime;
 use crate::*;
 use bad_econ_core::table::Reading;
-use bad_econ_core::{
-    schedule::Schedule,
-    system,
-    table::{Ref, Unique},
-};
+use bad_econ_core::{schedule::Schedule, system, table::Ref};
 use bad_econ_domain::{
     Scenario,
     codes::word_codes,
@@ -180,7 +176,7 @@ fn consolidation_status(config: &EconomyConfig, farm: &ActorView) -> Code<Consol
 
 #[cube]
 fn landholder(actors: &Actors, holder: u32) -> ActorRow {
-    actors.claim(Unique::<Actor>::assume(Ref::<Actor>::new(holder)))
+    actors.claim_at(Ref::<Actor>::new(holder))
 }
 
 #[cube]

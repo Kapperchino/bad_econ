@@ -26,7 +26,7 @@ use bad_econ_core::table::Reading;
 use bad_econ_core::{
     bundle, parameters,
     parameters::Parameters,
-    table::{Ref, Table, Unique},
+    table::{Ref, Table},
     world::TableStore,
 };
 use bad_econ_domain::{
@@ -440,7 +440,7 @@ impl MarketTables {
 #[cube]
 pub fn post_tools_quote(prices: &GoodPrices, price: u32) {
     let row = Ref::<GoodPrice>::new(comptime!(TOOLS_QUOTE_ROW));
-    let mut quote = prices.claim(Unique::<GoodPrice>::assume(row));
+    let mut quote = prices.claim_at(row);
     quote.set_price(price);
 }
 
@@ -464,7 +464,7 @@ impl RingGoods {
         #[comptime]
         match &self.marks {
             ComptimeOption::Some(marks) => {
-                let mut mark = marks.claim(Unique::<RingMark>::assume(Ref::<RingMark>::new(actor)));
+                let mut mark = marks.claim_at(Ref::<RingMark>::new(actor));
                 let held = mark.goods();
                 if held & goods != goods {
                     mark.set_goods(held | goods);

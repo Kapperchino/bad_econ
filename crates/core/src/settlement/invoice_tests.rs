@@ -1,14 +1,19 @@
 use crate::{
-    fault::{ArithmeticOverflow, DanglingReference, FaultId, FaultKinds, FaultWords as Control},
+    fault::{
+        ArithmeticOverflow, DanglingReference, DoubleClaim, FaultId, FaultKinds,
+        FaultWords as Control,
+    },
     list::{List, Listing},
     operator::{Purchases, Trade},
     play::Play,
     settlement::{
-        Desk, Exchange, Invoice, Invoiced, Issued, Issuer, Matched, Paid, Receipts, Service,
+        Desk, Directory, Exchange, Invoice, Invoiced, Issued, Issuer, Matched, Paid, Receipts,
+        Service,
     },
     system,
     system::RowId,
     table,
+    table::Unique,
     world::{Hosting, TableStore, World},
 };
 use anyhow::Result;
@@ -25,6 +30,11 @@ use cubecl::prelude::*;
 #[table]
 pub struct Line {
     units: Ticks,
+}
+
+#[table]
+pub struct Dealer {
+    account: Unique<Account>,
 }
 
 #[table]
@@ -70,23 +80,34 @@ fn issue(id: RowId, matched: Matched<Bills>, mut outbox: Issuer<Bills>, mut cont
     outbox.issue(order, u32::MAX - id.row, 0, 1, &mut control.words);
 }
 
+#[system(over = Listed<Trades>)]
+fn issue_through(
+    matched: Matched<Bills>,
+    dealers: Directory<dealer::account>,
+    mut outbox: Issuer<Bills>,
+    mut control: Control,
+) {
+    let order = matched.through(&dealers, &mut control.words);
+    outbox.issue(order, 3, 0, 1, &mut control.words);
+}
+
 #[system(over = Listed<Bills>)]
 #[transition(Issued<Bills> -> Paid<Bills>)]
 fn pay(bills: Invoiced<Bills>, accounts: Accounts, mut control: Control) {
     let group = bills.collect(&mut control.words);
     if group.leads() {
         let mut account = accounts.claim(group.account());
-        account.set_bought(group.quantity);
-        account.set_paid(group.amount);
+        account.set_bought(group.quantity());
+        account.set_paid(group.amount());
     }
 }
 
 #[system(over = Account)]
 fn receive(mut account: AccountRow, receipts: Receipts<Bills>) {
     let sale = receipts.collect();
-    account.set_sold(sale.units);
-    account.set_earned(sale.amount);
-    account.set_orders(sale.orders);
+    account.set_sold(sale.units());
+    account.set_earned(sale.amount());
+    account.set_orders(sale.orders());
 }
 
 #[system(over = Listed<Bills>)]
@@ -95,8 +116,8 @@ fn pay_shared(bills: Invoiced<Bills>, accounts: Accounts, mut control: Control) 
     let group = bills.collect(&mut control.words);
     if group.leads() {
         let mut account = accounts.claim(group.account());
-        account.set_bought(group.quantity);
-        account.set_paid(group.amount);
+        account.set_bought(group.quantity());
+        account.set_paid(group.amount());
     }
 }
 
@@ -144,6 +165,7 @@ fn market(device: &Device, counts: &[u64]) -> World {
             [
                 FaultId::of::<ArithmeticOverflow>(),
                 FaultId::of::<DanglingReference>(),
+                FaultId::of::<DoubleClaim>(),
             ],
         ),
         faults: device.tensor(&[0; CONTROL_WORDS]),
@@ -235,5 +257,114 @@ fn invoice_width_and_seller_overflow_raise_faults_on_gpu() -> Result<()> {
         let result = transact(&counts);
         assert!(result.is_err_and(|error| error.to_string().contains("ArithmeticOverflow")));
     }
+    Ok(())
+}
+
+#[test]
+fn a_wide_invoice_cannot_post_its_low_word_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let world = market(&device, &[u64::from(u32::MAX) + 8]);
+    post(&device, &world.play())?;
+    assert!(
+        world
+            .check()
+            .is_err_and(|error| error.to_string().contains("ArithmeticOverflow"))
+    );
+    let balances = world.download::<Account, AccountMirror>()?;
+    assert_eq!(balances.sold(0), 0);
+    assert_eq!(balances.earned(0), 0);
+    assert_eq!(balances.orders(0), 0);
+    assert_eq!(balances.bought(0), 0);
+    assert_eq!(balances.paid(0), 0);
+    Ok(())
+}
+
+#[test]
+fn a_buyer_overflow_never_debits_the_wrapped_total_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let world = market(&device, &[u64::from(u32::MAX); 2]);
+    post(&device, &world.play())?;
+    assert!(
+        world
+            .check()
+            .is_err_and(|error| error.to_string().contains("ArithmeticOverflow"))
+    );
+    let balances = world.download::<Account, AccountMirror>()?;
+    assert_eq!(balances.bought(0), 0);
+    assert_eq!(balances.paid(0), 0);
+    Ok(())
+}
+
+fn trade_through(device: &Device, dealers: TableStore) -> Result<World> {
+    let world = market(device, &[2; 9]).beside([dealers]);
+    {
+        let day = world.play();
+        day.run(list_trades);
+        let purchases = Purchases::fixture(day.list::<Trades>(), 3);
+        let trades = Purchases::sort(device, vec![purchases]).pop().unwrap();
+        let desk = Desk {
+            day: &day,
+            trades,
+            first_buyer: 0,
+            item: (),
+            service: Service::Individual,
+        };
+        issue_through().pair(receive()).settle(
+            vec![desk],
+            || Ok(()),
+            |group| pay_shared(group.days),
+            |_| pay(),
+        )?;
+    }
+    Ok(world)
+}
+
+#[test]
+fn dealer_accounts_follow_matched_keys_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let dealers = TableStore::filled::<Dealer, DealerMirror, _>(
+        &device,
+        [7, 2, 5],
+        DealerMirror::set_account,
+    );
+    let world = trade_through(&device, dealers)?;
+    world.check()?;
+    let balances = world.read::<Account>()?;
+    assert_eq!(balances.paid(7), 24);
+    assert_eq!(balances.paid(2), 24);
+    assert_eq!(balances.paid(5), 6);
+    assert_eq!(balances.paid(0), 0);
+    Ok(())
+}
+
+#[test]
+fn missing_dealers_never_charge_account_zero_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let world = trade_through(&device, TableStore::cleared::<Dealer>(&device, 2))?;
+    assert!(
+        world
+            .check()
+            .is_err_and(|error| error.to_string().contains("DanglingReference"))
+    );
+    let balances = world.read::<Account>()?;
+    assert_eq!(balances.paid(0), 0);
+    assert_eq!(balances.earned(0), 0);
+    Ok(())
+}
+
+#[test]
+fn separated_dealer_claims_cannot_overwrite_one_buyer_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let dealers = TableStore::filled::<Dealer, DealerMirror, _>(
+        &device,
+        [7, 2, 7],
+        DealerMirror::set_account,
+    );
+    let world = trade_through(&device, dealers)?;
+    assert!(
+        world
+            .check()
+            .is_err_and(|error| error.to_string().contains("DoubleClaim"))
+    );
     Ok(())
 }

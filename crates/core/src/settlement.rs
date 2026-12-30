@@ -8,7 +8,8 @@ pub use exchange::{
     Batch, Desk, Grouped, Issue, Issued, Issues, Paid, ReceivesSales, Sales, Service,
 };
 pub use tickets::{
-    BuyerRun, Exchange, Invoice, Invoiced, Issuer, Matched, Order, Receipts, Sale, Value, invoice,
+    BuyerRun, Directory, Exchange, Invoice, Invoiced, Issuer, Matched, Order, Receipts, Sale,
+    Value, invoice,
 };
 
 pub use plan::{

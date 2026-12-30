@@ -7,7 +7,10 @@ use super::{
     part::{HOME_STRIPS, Home, Homes},
     span_word,
 };
-use crate::fault::{ArithmeticOverflow, ArithmeticUnderflow, Claims, FaultId, Faults, column_mark};
+use crate::fault::{
+    ArithmeticOverflow, ArithmeticUnderflow, Claims, DanglingReference, DoubleClaim, FaultId,
+    Faults, column_mark,
+};
 use bad_econ_compute::{
     parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
     storage::{
@@ -31,6 +34,9 @@ pub struct Storage {
 #[expand(derive(Clone))]
 pub struct TableInput {
     pub base: u32,
+    pub mark_base: u32,
+    #[cube(comptime)]
+    pub marks: TableLayout,
     pub stride: u32,
     pub rows: u32,
     pub width: u32,
@@ -51,6 +57,8 @@ impl TableInput {
                 T::NAME,
                 TableInputCompilationArg {
                     base: Default::default(),
+                    mark_base: Default::default(),
+                    marks: TableLayout::assumed(),
                     stride: Default::default(),
                     rows: Default::default(),
                     width: Default::default(),
@@ -165,6 +173,7 @@ enum Version {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Reach {
     Bounded,
+    Checked,
     Assured,
     Seated,
 }
@@ -172,7 +181,7 @@ enum Reach {
 impl Reach {
     fn whole(self, table: &str) {
         assert!(
-            self == Self::Assured,
+            matches!(self, Self::Assured | Self::Checked),
             "an overlaid {table} row may lie outside its table, so no thread owns it"
         );
     }
@@ -199,7 +208,8 @@ impl Holding {
     fn reach(self) -> Reach {
         match self {
             Self::Viewed | Self::Live => Reach::Bounded,
-            Self::Claimed | Self::Row | Self::Key => Reach::Assured,
+            Self::Claimed => Reach::Checked,
+            Self::Row | Self::Key => Reach::Assured,
         }
     }
 
@@ -292,6 +302,11 @@ struct Ground {
     words: Words,
     past: PastInput,
     claims: ComptimeOption<Claims>,
+    mark_base: u32,
+    #[cube(comptime)]
+    marks: TableLayout,
+    #[cube(comptime)]
+    contested: Arc<[ColumnId]>,
     base: u32,
     stride: u32,
     rows: u32,
@@ -309,6 +324,9 @@ impl GroundExpand {
             past: PastInputExpand::kept(unit, table, &words),
             words: words.clone(),
             claims: Claims::audited(unit, input.storage.owner),
+            mark_base: input.mark_base,
+            marks: input.marks.clone(),
+            contested: unit.spec.claimed_writes().collect(),
             base: input.base,
             stride: input.stride,
             rows: input.rows,
@@ -368,11 +386,17 @@ fn stored<C: Column>(
 }
 
 #[cube]
-fn claim(claims: &ComptimeOption<Claims>, at: u32, faults: &mut Faults) {
+fn claim(claims: &ComptimeOption<Claims>, strip: u32, row: u32, faults: &mut Faults) -> bool {
     #[comptime]
     match claims {
-        ComptimeOption::Some(claims) => claims.mark(at, faults),
-        ComptimeOption::None => (),
+        ComptimeOption::Some(claims) => {
+            let missing = strip == comptime!(u32::MAX);
+            claims.admit(select(missing, comptime!(u32::MAX), strip + row), faults)
+        }
+        ComptimeOption::None => {
+            faults.raise(comptime!(FaultId::of::<DoubleClaim>()), true);
+            comptime!(false).runtime()
+        }
     }
 }
 
@@ -463,7 +487,12 @@ impl Cells {
     }
 
     pub fn claimed(&self, row: u32) -> Cells {
-        self.held(row, comptime!(Holding::Claimed))
+        let mut cells = self.held(row, comptime!(Holding::Claimed));
+        cells.faults.raise(
+            comptime!(FaultId::of::<DanglingReference>()),
+            row >= self.ground.rows,
+        );
+        cells
     }
 
     pub fn find<T: TableName>(
@@ -512,9 +541,19 @@ impl Cells {
         span_word(span, self.ground.past.stride, self.row, slot)
     }
 
+    fn mark_strip(&self, #[comptime] column: ColumnId, key: u32) -> u32 {
+        if comptime!(self.ground.marks.lists(column)) {
+            let offset = comptime!(self.ground.marks.ordinal(column, 0));
+            let slot = key_slot(comptime!(self.ground.marks.span(column).kept), key);
+            self.ground.mark_base + (offset + slot) * self.ground.stride
+        } else {
+            comptime!(u32::MAX).runtime()
+        }
+    }
+
     fn reached(&self, at: u32, end: u32) -> u32 {
         match comptime!(self.reach) {
-            Reach::Bounded => select(self.row < self.ground.rows, at, end),
+            Reach::Checked | Reach::Bounded => select(self.row < self.ground.rows, at, end),
             Reach::Assured => at,
             Reach::Seated => select(self.row > 0, at, end),
         }
@@ -595,17 +634,24 @@ impl Cells {
 
     fn store<C: Column>(&mut self, #[comptime] column: ColumnId, key: u32, value: C) {
         let at = self.reached(self.at(column, key), self.ground.words.len());
-        if comptime!(self.holding == Holding::Claimed) {
-            claim(&self.ground.claims, at, &mut self.faults);
+        let mut admitted = true;
+        if comptime!(Guard::of(self.holding, &self.ground.contested, column) == Guard::Shared) {
+            admitted = false;
+            if at < self.ground.words.len() {
+                let strip = self.mark_strip(column, key);
+                admitted = claim(&self.ground.claims, strip, self.row, &mut self.faults);
+            }
         }
-        stored::<C>(
-            &mut self.ground.words,
-            &mut self.faults,
-            at,
-            value,
-            comptime!(column_mark(column)),
-            comptime!(self.ground.layout.fit(column, C::WORDS)),
-        );
+        if admitted {
+            stored::<C>(
+                &mut self.ground.words,
+                &mut self.faults,
+                at,
+                value,
+                comptime!(column_mark(column)),
+                comptime!(self.ground.layout.fit(column, C::WORDS)),
+            );
+        }
     }
 
     fn raised(&mut self, held: Ticks, amount: Ticks) -> Ticks {
@@ -702,6 +748,7 @@ impl Cells {
             claims: ground.claims.clone(),
             seating: self.seating(home),
             at: cells.reached(cells.at(column, key), ground.words.len()),
+            mark_strip: cells.mark_strip(column, key),
             strip: cell_word(span, ground.base, ground.stride, 0u32, slot),
             row: self.row,
             held: comptime!(span.words).runtime(),
@@ -713,6 +760,7 @@ impl Cells {
             spot: 0u32,
             chosen: comptime!(vec![Chosen {
                 holding: cells.holding,
+                guard: Guard::of(cells.holding, &ground.contested, column),
                 storage: ground.storage,
                 column,
                 layout: ground.layout.clone(),
@@ -833,10 +881,26 @@ impl Strand {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Chosen {
     holding: Holding,
+    guard: Guard,
     storage: Storage,
     column: ColumnId,
     layout: TableLayout,
     past: TableLayout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Guard {
+    Exclusive,
+    Shared,
+}
+
+impl Guard {
+    fn of(holding: Holding, contested: &[ColumnId], column: ColumnId) -> Self {
+        match holding == Holding::Claimed || contested.contains(&column) {
+            true => Self::Shared,
+            false => Self::Exclusive,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -872,8 +936,11 @@ impl Chosen {
         self.holding.writes(&self.layout, self.column);
     }
 
-    fn claimed(&self) -> bool {
-        self.holding == Holding::Claimed
+    fn guard(chosen: &[Self]) -> Guard {
+        match chosen.iter().any(|pick| pick.guard == Guard::Shared) {
+            true => Guard::Shared,
+            false => Guard::Exclusive,
+        }
     }
 
     fn owners(chosen: &[Self]) -> Vec<&'static str> {
@@ -905,6 +972,7 @@ struct Spot {
     seating: ComptimeOption<SeatingInput>,
     at: u32,
     strip: u32,
+    mark_strip: u32,
     row: u32,
     held: u32,
     mark: u32,
@@ -919,6 +987,7 @@ impl Spot {
             seating: self.seating.clone(),
             at: select(chosen, other.at, self.at),
             strip: select(chosen, other.strip, self.strip),
+            mark_strip: select(chosen, other.mark_strip, self.mark_strip),
             row: select(chosen, other.row, self.row),
             held: select(chosen, other.held, self.held),
             mark: select(chosen, other.mark, self.mark),
@@ -937,28 +1006,36 @@ impl Spot {
         faults: &mut Faults,
         value: C,
         #[comptime] picked: Picked,
-        #[comptime] claimed: bool,
+        #[comptime] guard: Guard,
     ) {
         let mut words = self.words.clone();
         let mut at = self.at;
+        let mut row = self.row;
         #[comptime]
         match &self.seating {
             ComptimeOption::Some(seating) => {
                 let seat = seating.occupy(self.row, C::vacant(&value), faults);
+                row = seat;
                 at = select(seat > 0, self.strip + seat * self.held, words.len());
             }
             ComptimeOption::None => (),
         }
-        if comptime!(claimed) {
-            claim(&self.claims, at, faults);
-        }
-        match comptime!(picked) {
-            Picked::Alike(width) => {
-                stored::<C>(&mut words, faults, at, value, self.mark, width);
+        let mut admitted = true;
+        if comptime!(guard == Guard::Shared) {
+            admitted = false;
+            if at < words.len() {
+                admitted = claim(&self.claims, self.mark_strip, row, faults);
             }
-            Picked::Mixed => {
-                faults.outgrow(self.mark, self.held == 1 && C::outgrown(&value));
-                C::store_held(&mut words, at, value, self.held);
+        }
+        if admitted {
+            match comptime!(picked) {
+                Picked::Alike(width) => {
+                    stored::<C>(&mut words, faults, at, value, self.mark, width);
+                }
+                Picked::Mixed => {
+                    faults.outgrow(self.mark, self.held == 1 && C::outgrown(&value));
+                    C::store_held(&mut words, at, value, self.held);
+                }
             }
         }
     }
@@ -1026,14 +1103,15 @@ impl Pick {
 
     pub fn set<C: Column + CubePrimitive>(&mut self, value: C) {
         comptime!(self.chosen.iter().for_each(Chosen::writes));
-        let claimed = comptime!(self.chosen.iter().any(Chosen::claimed));
         #[unroll]
         for at in 0..comptime!(Chosen::owners(&self.chosen).len()) {
-            let picked = comptime!(Picked::of(&Chosen::lying_at(&self.chosen, at), C::WORDS));
+            let choices = comptime!(Chosen::lying_at(&self.chosen, at));
+            let picked = comptime!(Picked::of(&choices, C::WORDS));
+            let guard = comptime!(Chosen::guard(&choices));
             if comptime!(Chosen::owners(&self.chosen).len() == 1) || self.spot == at as u32 {
                 self.spots
                     .index(at)
-                    .set::<C>(&mut self.faults, value, picked, claimed);
+                    .set::<C>(&mut self.faults, value, picked, guard);
             }
         }
     }

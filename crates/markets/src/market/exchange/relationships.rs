@@ -1,8 +1,5 @@
 use super::*;
-use bad_econ_core::{
-    system::Group,
-    table::{Ref, Unique},
-};
+use bad_econ_core::{system::Group, table::Ref};
 use bad_econ_domain::commerce::{PORTFOLIO_SLOTS, RELATIONSHIPS_PER_GOOD};
 use bad_econ_world::{
     commerce::portfolios::contact_of,
@@ -77,7 +74,7 @@ impl Entry {
     }
 
     fn store(&self, contacts: &Contacts, at: Ref<Contact>) {
-        let mut contact = contacts.claim(Unique::<Contact>::assume(at));
+        let mut contact = contacts.claim_at(at);
         contact.set_key(self.key);
         contact.set_peer(self.peer);
         contact.set_last_trade(self.last_trade);

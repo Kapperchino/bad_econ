@@ -22,7 +22,7 @@ use bad_econ_core::{
     stream::StreamStore,
     system,
     system::{Config, RowId},
-    table::{Ref, Unique},
+    table::Ref,
 };
 use bad_econ_domain::enterprise::CommercialNetworks;
 use bad_econ_world::{
@@ -439,7 +439,7 @@ fn mark_collected(id: RowId, trays: BidTrays, deals: Listed<Deals>) {
     let deals = deals.invoices();
     if deals.leads(id.row) {
         let buyer = Ref::<BidTray>::new(deals.trade(id.row).claim);
-        let mut tray = trays.claim(Unique::<BidTray>::assume(buyer));
+        let mut tray = trays.claim_at(buyer);
         tray.set_collected(1u32);
     }
 }

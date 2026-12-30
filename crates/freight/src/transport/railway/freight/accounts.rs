@@ -71,7 +71,7 @@ pub(super) fn release_limits(
     let left = minus(held, limit.taken());
     if row >= config.actors {
         let capacity = RegionalCapacity::new(&terms, row - config.actors);
-        let mut holder = actors.claim(Unique::<Actor>::assume(capacity.holder()));
+        let mut holder = actors.claim_at(capacity.holder());
         let offered = capacity.value(&holder.view(), comptime!(RailCapacityField::Offered));
         capacity.set(&mut holder, comptime!(RailCapacityField::Available), left);
         capacity.set(

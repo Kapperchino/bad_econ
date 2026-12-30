@@ -704,7 +704,7 @@ const PROMOTED: u32 = 10;
 #[access(writes(Household::staff))]
 fn promote(households: Households, members: Members) {
     if members.item < comptime!(PROMOTED) {
-        let mut row = households.claim(Unique::<Household>::held_by(&members));
+        let mut row = households.claim_at(Ref::<Household>::new(members.item));
         let staff = row.staff();
         row.set_staff(staff + 100);
     }

@@ -194,7 +194,7 @@ mod tests {
     use crate::tables::{CrewMirror, Crews};
     use anyhow::Result;
     use bad_econ_compute::testing::device;
-    use bad_econ_core::{parameters, system, system::RowId, table::Unique, world::WorldBuilder};
+    use bad_econ_core::{parameters, system, system::RowId, world::WorldBuilder};
     use std::collections::BTreeMap;
 
     const LIVING: u32 = 1_000;
@@ -207,8 +207,8 @@ mod tests {
     #[system(over = Crew)]
     fn move_some(id: RowId, crews: Crews, movers: Movers) {
         if id.row.is_multiple_of(2) {
-            let mut giver = crews.claim(Unique::<Crew>::assume(Ref::<Crew>::new(id.row)));
-            let mut host = crews.claim(Unique::<Crew>::assume(Ref::<Crew>::new(id.row + 1)));
+            let mut giver = crews.claim_at(Ref::<Crew>::new(id.row));
+            let mut host = crews.claim_at(Ref::<Crew>::new(id.row + 1));
             share_mills(&mut giver, &mut host, movers.people, comptime!(LIVING));
         }
     }

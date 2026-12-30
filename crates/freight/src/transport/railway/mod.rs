@@ -7,12 +7,12 @@ use bad_econ_compute::storage::codes::{Code, code_word};
 use bad_econ_core::{
     system,
     system::{Clock, Group, RowId},
-    table::{Link, Ref, Unique},
+    table::{Link, Ref},
 };
 use bad_econ_domain::enterprise::EnterpriseState;
 use bad_econ_domain::railway::RailCapacityField;
 use bad_econ_world::{
-    tables::{Actor, ActorRow, Actors, Profile, Profiles},
+    tables::{ActorRow, Actors, Profile, Profiles},
     transport::rail::{
         Carrier, CarrierRow, Carriers, RailQuote, RailQuoteRow, RailRoutes, RailTerms, Station,
         Stations, Stop, StopRow, Stops, Terminal, TerminalRow, TrackRights,

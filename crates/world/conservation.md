@@ -948,6 +948,77 @@ fn partial<'p, 'w, E: Exchange, F>(
 }
 ```
 
+## Accounts and row ownership
+
+Only the engine can directly turn a row reference into an ownership token. Systems use `claim_at` for a data-dependent row. Both `claim_at` and `claim` check the row against the destination table. Overlay operations keep their existing semantics outside the overlay.
+
+```compile_fail,E0624
+# fn main() {}
+# use bad_econ_core::table::{Ref, Unique};
+# use bad_econ_world::tables::Actor;
+fn unchecked(row: Ref<Actor>) -> Unique<Actor> {
+    Unique::<Actor>::assume(row)
+}
+```
+
+For dealer sales the engine looks up the matched buyer key in a `Directory`. The column must contain unique references to the exchange's account type. The caller cannot supply a different account for a particular trade.
+
+```compile_fail,E0308
+# fn main() {}
+# use bad_econ_core::{settlement::{Exchange, Matched}, table::Unique};
+fn redirect<E: Exchange>(trade: Matched<E>, other: Unique<E::Account>, control: &mut [u32]) {
+    let _order = trade.through(other, control);
+}
+```
+
+```compile_fail,E0271
+# fn main() {}
+# use bad_econ_core::{settlement::{Directory, Exchange, Matched}, table::{ColumnMarker, Ref}};
+fn ordinary<E: Exchange, C: ColumnMarker<Value = Ref<E::Account>>>(
+    trade: Matched<E>, directory: &Directory<C>, control: &mut [u32],
+) {
+    let _order = trade.through(directory, control);
+}
+```
+
+The buyer account, invoice range, quantities and money totals are read-only. The engine exposes the same read-only interface for the seller's receipt.
+
+```compile_fail,E0616
+# fn main() {}
+# use bad_econ_core::settlement::BuyerRun;
+# use bad_econ_world::tables::Actor;
+fn redirect(mut group: BuyerRun<Actor>) {
+    group.buyer = 0;
+}
+```
+
+```compile_fail,E0616
+# fn main() {}
+# use bad_econ_core::settlement::Sale;
+# use bad_econ_world::tables::Actor;
+fn inflate(mut sale: Sale<Actor>) {
+    sale.units = 99;
+}
+```
+
+Each invoice count and the list capacity are unsigned 32-bit values. The buyer loop visits each position in the run once. The quantity total is therefore at most `(2^32 - 1)^2`, which fits in 64 bits. A single invoice product has the same bound. Adding several products can overflow. The GPU rejects the affected buyer run and records a fault. A malformed trade contributes neither a seller credit nor a buyer charge. Other successful writes in a faulted batch still require rollback.
+
+The planner reserves a separate range of writer identifiers for each launch, including each partition and lane. Before a range would overflow, the engine starts with cleared marks. The first writer to a claimed cell acquires the mark atomically. The same writer may update it again. A competing writer raises `DoubleClaim` and skips the store. These checks also run in release builds.
+
+The planner assigns each writable column key a strip of marks as long as the table stride. A row uses one mark even when its value spans two words. Tables sharing a buffer use disjoint ranges. Later launches can reuse the same space for different columns because their writer identifiers are disjoint.
+
+Thread coordinates can be copied and edited. They identify a row for a checked claim but cannot confer ownership.
+
+```compile_fail,E0599
+# fn main() {}
+# use bad_econ_compute::system::Members;
+# use bad_econ_core::table::{Ref, Unique};
+# use bad_econ_world::tables::Actor;
+fn forged(members: &Members) -> Unique<Actor> {
+    Unique::<Actor>::held_by(members)
+}
+```
+
 ## What still depends on execution
 
 The proof assumes valid initial balances, representable arithmetic and correct runtime keys. The scheduler checks the types and order of the paired passes. Actual row membership, key coverage, trade quantities across separate kernels, dispatch success and concurrent writes still depend on execution. The simulation checks totals, shipment state and arithmetic faults on the GPU. Daily audit and rollback remain enabled.

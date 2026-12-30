@@ -3,10 +3,7 @@ use crate::configuration::SERVICE_QUOTES_START;
 use crate::tables::{ActorRow, ActorView, MarketTerm, MarketTerms, Provider, ProviderMirror};
 use crate::*;
 use bad_econ_compute::Device;
-use bad_econ_core::{
-    table::{Ref, Unique},
-    world::TableStore,
-};
+use bad_econ_core::{table::Ref, world::TableStore};
 pub use bad_econ_domain::service::Service;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +68,7 @@ pub fn unfunded_freight(config: &EconomyConfig, client: &ActorView) -> Ticks {
 #[cube]
 pub fn post_going_price(terms: &MarketTerms, #[comptime] service: Service, price: u32) {
     let row = Ref::<MarketTerm>::new(quote_index(service));
-    let mut quote = terms.claim(Unique::<MarketTerm>::assume(row));
+    let mut quote = terms.claim_at(row);
     quote.set_value(price);
 }
 

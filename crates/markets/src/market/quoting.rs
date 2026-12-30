@@ -8,7 +8,7 @@ use bad_econ_core::{
     system,
     system::{Clock, Group},
     table,
-    table::{At, Extents, Key, KeyCount, Ref, Table, Unique},
+    table::{At, Extents, Key, KeyCount, Ref, Table},
     world::TableStore,
 };
 use bad_econ_world::{
@@ -86,13 +86,13 @@ fn apply_input_quotes(
 ) {
     let price = quote.price(slot);
     if price > 0 {
-        let buyer = actors.claim(quoted_firm(&config, &quote));
+        let buyer = actors.claim_at(quoted_firm(&config, &quote));
         let mut cost = pricing::replacement_cell(&buyer.view(), slot.index());
         cost.set::<Ticks>(ticks(price, 0));
     }
 }
 
 #[cube]
-fn quoted_firm(config: &EconomyConfig, quote: &InputQuoteRow) -> Unique<Actor> {
-    Unique::<Actor>::assume(Ref::<Actor>::new(quote.id().row() + config.first_firm))
+fn quoted_firm(config: &EconomyConfig, quote: &InputQuoteRow) -> Ref<Actor> {
+    Ref::<Actor>::new(quote.id().row() + config.first_firm)
 }

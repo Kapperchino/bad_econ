@@ -209,8 +209,13 @@ mod tests {
         state
     }
 
-    #[test]
-    fn a_single_group_accepts_shifts_at_multiple_employers_on_gpu() -> Result<()> {
+    struct TwoEmployers {
+        simulation: Simulation,
+        state: State,
+        first: usize,
+    }
+
+    fn two_employers(workers: u64) -> Result<TwoEmployers> {
         let scenario = Scenario::for_people(
             2_000,
             Detail::from(GroupTarget::at_least_one(50)),
@@ -228,8 +233,8 @@ mod tests {
             state.set(Field::Slots, row, 0);
         }
         state.set(Field::Time, 0, TIME);
-        state.set(Field::EligibleWorkers, 0, 5);
-        state.set(Field::LivingMembers, 0, 5);
+        state.set(Field::EligibleWorkers, 0, workers);
+        state.set(Field::LivingMembers, 0, workers);
         state.set(Field::LandPlots, 0, 0);
         state.set(Field::UnionMembers, 0, 0);
         for row in first..first + 2 {
@@ -242,6 +247,61 @@ mod tests {
             config.search_radius = u32::MAX;
         });
         simulation.world.write_state(&state.values);
+        Ok(TwoEmployers {
+            simulation,
+            state,
+            first,
+        })
+    }
+
+    #[test]
+    fn returning_contracts_share_the_remaining_workers_before_reserving_wages_on_gpu() -> Result<()>
+    {
+        let TwoEmployers {
+            mut simulation,
+            mut state,
+            first,
+        } = two_employers(3)?;
+        simulation
+            .world
+            .fill::<bad_econ_world::tables::Crew>(|crew, row| {
+                if row == 0 {
+                    for seat in 0..2 {
+                        crew.set_employer(row, seat, (first + seat + 1) as u32);
+                        crew.set_workers(row, seat, 2);
+                        crew.set_days(row, seat, 5);
+                    }
+                }
+            });
+        let parameters = simulation
+            .markets()
+            .first_round_parameters(Phase::Commitment, Market::Labor)?;
+        labor::hire(
+            &simulation.world,
+            Recruitment::Retained,
+            parameters,
+            Trace::Record,
+        )?;
+        simulation.world.check()?;
+        state.values = simulation
+            .world
+            .ledger(bad_econ_core::world::Version::Live)?;
+        assert_eq!(state.get(Field::Employed, 0), 3);
+        assert_eq!(state.get(Field::Slots, first), 0);
+        assert_eq!(state.get(Field::Slots, first + 1), 1);
+        let reserved = state.get(Field::Escrow, first) + state.get(Field::Escrow, first + 1);
+        assert_eq!(state.get(Field::Due, 0), reserved);
+        assert_eq!(reserved, state.get(Field::Hours, 0) * WAGE);
+        Ok(())
+    }
+
+    #[test]
+    fn a_single_group_accepts_shifts_at_multiple_employers_on_gpu() -> Result<()> {
+        let TwoEmployers {
+            mut simulation,
+            state,
+            first,
+        } = two_employers(5)?;
         simulation
             .world
             .fill::<bad_econ_world::tables::Crew>(|_, _| {});
