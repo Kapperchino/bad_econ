@@ -303,6 +303,7 @@ pub struct Flock {
 #[bundle]
 pub struct Herds {
     flocks: Flocks,
+    position: RowId,
 }
 
 #[cube]
@@ -324,9 +325,13 @@ impl Grouping for Herds {
         f32::cast_from(shepherd * 4 + wool) / 8.0f32
     }
 
-    fn loss(groups: &Herds, row: u32, other: u32) -> f32 {
+    fn lot(groups: &Herds) -> u32 {
+        groups.position.row
+    }
+
+    fn loss(groups: &Herds, row: u32, other: u32, lot: u32) -> f32 {
         let alike = alike::<Herds>(groups, row, other, Tie::Loose);
-        select(alike, 0.0f32, 1.0f32)
+        select(alike, 0.0f32, 1.0f32) + select(lot == 2, 0.0f32, 0.5f32)
     }
 
     fn strain(_herds: &Herds, _row: u32) -> f32 {
@@ -452,6 +457,29 @@ fn moves(device: &Device, regrouping: Regrouping) -> Result<Moves> {
             .filter(|&&(guest, host)| !same(Tie::Loose, guest, host))
             .count(),
     })
+}
+
+#[test]
+fn packed_mergers_keep_the_original_pair_draw_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let flocks = TableStore::filled::<Flock, FlockMirror, _>(&device, 0..7, |flocks, row, _| {
+        let role = match row % 2 {
+            0 => Role::Whole,
+            _ => Role::Apart,
+        };
+        flocks.set_role(row, role as u32);
+        flocks.set_sheep(row, 1);
+    });
+    let world = World::holding(&device, [flocks]);
+    let day = world.play();
+    regroup::<Herds>(&day, Regrouping::Daily(Room::new(1)));
+    day.run(note_moves);
+    world.check()?;
+    let flocks = world.read::<Flock>()?;
+    assert_eq!(flocks.goes_to(6), 5);
+    assert_eq!(flocks.engaged(4), 1);
+    assert_eq!(flocks.engaged(0), 0);
+    Ok(())
 }
 
 #[test]
@@ -594,6 +622,7 @@ pub struct Purse {
     crowd: u32,
     cash: Indexed<Neighbour, u64>,
     least: u64,
+    predicted: u32,
     reached: u32,
     missing: u64,
     left: u64,
@@ -622,6 +651,7 @@ fn known_purses(purse: &PurseRow, #[comptime] portrait: Portrait) -> Spread {
 fn pay(row: u32, mut spread: Spread, purse: &mut PurseRow) {
     let lot = mix(row);
     purse.set_missing(spread.missing(purse.least(), lot));
+    purse.set_predicted(spread.reaching(purse.least(), lot));
     purse.set_reached(spread.charge(purse.least(), lot));
     purse.set_left(spread.amount());
     purse.set_members(spread.members());
@@ -807,6 +837,7 @@ fn a_spread_charges_whoever_can_pay_as_its_members_would_on_gpu() -> Result<()> 
                 _ => people.div_ceil(5),
             };
             let about = format!("{people} people, row {row}, {least} each");
+            assert_eq!(table.predicted(row), table.reached(row), "{about}");
             assert!(
                 reached.abs_diff(able) <= allowed,
                 "{about}: {reached} for {able}"
@@ -910,6 +941,7 @@ fn misjudged(kind: Fortunes, rule: impl System) -> Result<f64> {
     let wrong = marks.enumerate().map(|(row, least)| {
         let able = street.cash.iter().filter(|&&cash| cash >= least).count();
         let reached = table.reached(row) as usize;
+        assert_eq!(table.predicted(row), table.reached(row));
         assert_eq!(table.left(row), total - reached as u64 * least);
         assert_eq!(table.members(row) as usize, PEOPLE);
         reached.abs_diff(able)

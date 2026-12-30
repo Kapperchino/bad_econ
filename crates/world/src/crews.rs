@@ -95,7 +95,7 @@ pub struct Jobless {
 impl Jobless {
     pub fn of(group: &ActorView, crew: &CrewView, team: u32) -> Jobless {
         let mut earned = 0u64;
-        for seat in 0..comptime!(SEATS) {
+        for seat in 0..crew.seats() {
             let berth = Berth::at(crew, seat);
             earned += u64::cast_from(berth.earnings) * u64::cast_from(berth.workers);
         }
@@ -226,7 +226,8 @@ impl Berth {
         let none = comptime!(SEATS).runtime();
         let mut own = none;
         let mut free = none;
-        for seat in 0..comptime!(SEATS) {
+        let limit = crew.seats();
+        for seat in 0..limit {
             let held = Berth::at(crew, seat);
             own = select(own == none && held.matches(self), seat, own);
             let pending = crew.fresh(At::<Seat>::new(seat));
@@ -236,7 +237,7 @@ impl Berth {
                 free,
             );
         }
-        select(own == none, free, own)
+        select(own == none, min(free, limit), own)
     }
 
     fn some(&self, workers: u32) -> Berth {
@@ -285,8 +286,11 @@ impl Berth {
     }
 
     pub fn join(&self, crew: &mut CrewRow) {
-        let seat = self.seat_in(&crew.view());
-        if self.workers > 0 && seat < comptime!(SEATS) {
+        let mut seat = comptime!(SEATS).runtime();
+        if self.workers > 0 {
+            seat = self.seat_in(&crew.view());
+        }
+        if seat < comptime!(SEATS) {
             let held = Berth::at(&crew.view(), seat);
             Berth {
                 employer: self.employer,
@@ -306,7 +310,7 @@ impl Berth {
 #[cube]
 pub fn main_job(crew: &CrewView) -> Berth {
     let mut main = Berth::newcomers(0, 0);
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..crew.seats() {
         let berth = Berth::at(crew, seat);
         let larger = berth.employer > 0 && berth.workers > main.workers;
         main.employer = select(larger, berth.employer, main.employer);
@@ -328,7 +332,7 @@ pub fn report_job(worker: &mut ActorRow, crew: &CrewView) {
 #[cube]
 pub fn union_members(crew: &CrewView) -> u32 {
     let mut members = 0u32;
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..crew.seats() {
         members += Berth::at(crew, seat).members;
     }
     members
@@ -337,7 +341,7 @@ pub fn union_members(crew: &CrewView) -> u32 {
 #[cube]
 pub fn organized_workers(crew: &CrewView) -> u32 {
     let mut workers = 0u32;
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..crew.seats() {
         workers += Berth::at(crew, seat).organized().workers;
     }
     workers
@@ -352,7 +356,7 @@ pub fn mostly_organized(crew: &CrewView) -> bool {
 #[cube]
 pub fn seats_taken(crew: &CrewView) -> u32 {
     let mut taken = 0u32;
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..crew.seats() {
         taken += select(Berth::at(crew, seat).workers > 0, 1u32, 0u32);
     }
     taken
@@ -361,7 +365,7 @@ pub fn seats_taken(crew: &CrewView) -> u32 {
 #[cube]
 pub fn seated_workers(crew: &CrewView) -> u32 {
     let mut workers = 0u32;
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..crew.seats() {
         workers += Berth::at(crew, seat).workers;
     }
     workers
@@ -375,12 +379,13 @@ pub fn part_of(amount: u32, part: u32, whole: u32) -> u32 {
 #[cube]
 pub fn seats_wanted(host: &CrewView, guest: &CrewView) -> u32 {
     let mut wanted = 0u32;
-    for seat in 0..comptime!(SEATS) {
+    let host_seats = host.seats();
+    for seat in 0..max(host_seats, guest.seats()) {
         let arriving = Berth::at(guest, seat);
         wanted += select(Berth::at(host, seat).workers > 0, 1u32, 0u32);
         if arriving.workers > 0 {
             let mut met = 0u32;
-            for other in 0..comptime!(SEATS) {
+            for other in 0..host_seats {
                 met += select(Berth::at(host, other).matches(&arriving), 1u32, 0u32);
             }
             wanted += select(met == 0, 1u32, 0u32);
@@ -393,22 +398,31 @@ pub fn seats_wanted(host: &CrewView, guest: &CrewView) -> u32 {
 pub fn trim_crews(crew: &mut CrewRow, team: u32, union: u32) {
     let present = seated_workers(&crew.view());
     let mut surplus = present - min(present, team);
-    for turn in 0..comptime!(2 * SEATS) {
-        let seat = turn % comptime!(SEATS);
+    let limit = crew.view().seats();
+    let mut organized = 0u32;
+    let mut turn = 0u32;
+    while turn < limit || (surplus > 0 && turn < 2 * limit) {
+        let seat = select(turn < limit, turn, turn - limit);
         let berth = Berth::at(&crew.view(), seat);
         let hired = min(crew.hired(At::<Seat>::new(seat)), berth.workers);
-        let spared = select(turn < comptime!(SEATS), hired, 0);
+        let spared = select(turn < limit, hired, 0);
         let gone = min(surplus, berth.workers - spared);
         surplus -= gone;
-        berth.left_by(gone).settle(crew, seat);
+        let kept = berth.left_by(gone);
+        let members = select(kept.workers > 0, kept.members, 0);
+        organized = organized - select(turn < limit, 0u32, berth.members) + members;
+        kept.settle(crew, seat);
+        turn += 1;
     }
-    let organized = union_members(&crew.view());
     let mut excess = organized - min(organized, union);
-    for seat in 0..comptime!(SEATS) {
-        let berth = Berth::at(&crew.view(), seat);
-        let gone = min(excess, berth.members);
+    let mut seat = 0u32;
+    while excess > 0 && seat < limit {
+        let at = At::<Seat>::new(seat);
+        let members = crew.members(at);
+        let gone = min(excess, members);
         excess -= gone;
-        berth.departing(0, gone).settle(crew, seat);
+        crew.set_members(at, members - gone);
+        seat += 1;
     }
 }
 
@@ -427,7 +441,7 @@ pub fn settle_crews(mut crew: CrewRow, actors: Actors, profiles: Profiles<Readin
 #[cube]
 pub fn share_crews(giver: &mut CrewRow, host: &mut CrewRow, movers: u32, team: u32) {
     let mut seen = 0u32;
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..giver.view().seats() {
         let held = Berth::at(&giver.view(), seat);
         let leaving = portion(seen + held.workers, movers, team) - portion(seen, movers, team);
         seen += held.workers;
@@ -439,7 +453,7 @@ pub fn share_crews(giver: &mut CrewRow, host: &mut CrewRow, movers: u32, team: u
 
 #[cube]
 pub fn share_organized(giver: &mut CrewRow, host: &mut CrewRow) {
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..giver.view().seats() {
         let held = Berth::at(&giver.view(), seat);
         let moving = held.organized();
         moving.join(host);
@@ -748,6 +762,45 @@ mod tests {
                 held.1 += post.members;
                 staff
             })
+    }
+
+    #[system(over = Crew)]
+    fn extend_and_trim(mut crew: CrewRow) {
+        let start = crew.view().seats();
+        crew.set_away(start);
+        let mut extra = Berth::newcomers(99, 2);
+        extra.members = 2;
+        extra.join(&mut crew);
+        crew.set_hired(At::<Seat>::new(comptime!(INLINE_SEATS as u32)), 2u32);
+        trim_crews(&mut crew, 3u32, 1u32);
+        crew.set_crossing(crew.view().seats());
+    }
+
+    #[test]
+    fn a_full_inline_crew_adds_an_extra_contract_before_trimming_hired_workers_on_gpu() -> Result<()>
+    {
+        let mut builder = WorldBuilder::default();
+        builder.table::<Crew>().rows::<Crew>(1);
+        let mut world = builder.build(device(64)?, 42)?;
+        world.fill::<Crew>(|table, row| {
+            (0..INLINE_SEATS).for_each(|seat| {
+                table.set_workers(row, seat, 2);
+                table.set_members(row, seat, 2);
+                table.set_hired(row, seat, 2);
+                table.set_employer(row, seat, seat as u32 + 1);
+            });
+        });
+        world.play().run(extend_and_trim);
+        world.check()?;
+        let table = world.read::<Crew>()?;
+        assert_eq!(table.away(0), INLINE_SEATS as u32);
+        assert_eq!(table.crossing(0), SEATS);
+        assert_eq!(table.workers(0, INLINE_SEATS - 1), 1);
+        assert_eq!(table.members(0, INLINE_SEATS - 1), 0);
+        assert_eq!(table.employer(0, INLINE_SEATS), 99);
+        assert_eq!(table.workers(0, INLINE_SEATS), 2);
+        assert_eq!(table.members(0, INLINE_SEATS), 1);
+        Ok(())
     }
 
     #[system(over = Crew)]

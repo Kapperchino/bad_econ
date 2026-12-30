@@ -119,8 +119,16 @@ impl Standing {
         }
     }
 
-    pub fn store(&self, chapters: &Chapters, rules: &LaborRules, firm: u32, place: u32) {
-        let mut chapter: ChapterRow = chapters.claim_at(row_of(rules, firm, place));
+    pub fn store(
+        &self,
+        chapters: &Chapters,
+        rules: &LaborRules,
+        firm: u32,
+        place: u32,
+        hunted: u32,
+    ) {
+        let mut chapter: ChapterRow = chapters.claim_row(row_of(rules, firm, place));
+        chapter.set_hunted(hunted);
         chapter.set_members(self.members);
         chapter.set_dispute(self.dispute);
         chapter.set_days(self.days);
@@ -167,12 +175,6 @@ impl Standing {
 #[cube]
 pub(crate) fn hunted(chapters: &Chapters, rules: &LaborRules, firm: u32, place: u32) -> u32 {
     chapters.claim_at(row_of(rules, firm, place)).hunted()
-}
-
-#[cube]
-pub(crate) fn hunt(chapters: &Chapters, rules: &LaborRules, firm: u32, place: u32, firms: u32) {
-    let mut chapter: ChapterRow = chapters.claim_at(row_of(rules, firm, place));
-    chapter.set_hunted(firms);
 }
 
 #[derive(CubeType)]

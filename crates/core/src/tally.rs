@@ -141,7 +141,15 @@ impl<T: Tally> Post<T> {
         }
     }
 
-    fn add_carrying(&mut self, word: u32, value: u32) -> u32 {
+    pub(crate) fn reserve(&self, key: u32) -> bool {
+        let mut first = false;
+        if key < self.keys {
+            first = self.sums[(2 * key) as usize].fetch_add(1u32) == 0;
+        }
+        first
+    }
+
+    fn add_carrying(&self, word: u32, value: u32) -> u32 {
         let mut carried = false;
         if value != 0 {
             let before = self.sums[word as usize].fetch_add(value);
@@ -157,7 +165,7 @@ impl<T: Tally> Post<T> {
         }
     }
 
-    pub(crate) fn post_checked(&mut self, key: u32, first: u32, second: u32, control: &mut [u32]) {
+    pub(crate) fn post_checked(&self, key: u32, first: u32, second: u32, control: &mut [u32]) {
         let mut overflow = 0u32;
         if key >= self.keys {
             KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)).record(control);
@@ -172,7 +180,7 @@ impl<T: Tally> Post<T> {
         }
     }
 
-    pub(crate) fn post_checked_amount(&mut self, key: u32, amount: Ticks, control: &mut [u32]) {
+    pub(crate) fn post_checked_amount(&self, key: u32, amount: Ticks, control: &mut [u32]) {
         let mut overflow = 0u32;
         if key >= self.keys {
             KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)).record(control);

@@ -202,7 +202,7 @@ impl Session {
         for _ in 0..window.repeat.get() {
             let trial = self.trial(window)?;
             if let Some(first) = prime.or_else(|| trials.first()) {
-                trial.matches(first)?;
+                trial.matches(first, AuditSchedule::Fixed)?;
             }
             trials.push(trial);
         }
@@ -277,21 +277,33 @@ struct Trial {
     final_state_hash: String,
 }
 
+enum AuditSchedule {
+    Fixed,
+    Varying,
+}
+
 impl Trial {
-    fn matches(&self, other: &Self) -> Result<()> {
+    fn matches(&self, other: &Self, schedule: AuditSchedule) -> Result<()> {
         (self.daily.len() == other.daily.len())
             .then_some(())
             .context("measured day counts differ")?;
         for (day, reference) in self.daily.iter().zip(&other.daily) {
-            let same = day.day == reference.day
-                && day.phases.len() == reference.phases.len()
-                && day.phases.iter().zip(&reference.phases).all(|(a, b)| {
-                    a.phase == b.phase
-                        && a.events == b.events
-                        && a.frontier_depth == b.frontier_depth
-                });
-            same.then_some(())
-                .with_context(|| format!("day or phase counts differ at day {}", day.day))?;
+            (day.day == reference.day && day.phases.len() == reference.phases.len())
+                .then_some(())
+                .with_context(|| format!("day or phase counts differ at day {}", reference.day))?;
+            if let AuditSchedule::Fixed = schedule {
+                (day.audit == reference.audit)
+                    .then_some(())
+                    .with_context(|| format!("audit modes differ at day {}", day.day))?;
+            }
+            for (a, b) in day.phases.iter().zip(&reference.phases) {
+                (a.phase == b.phase && a.events == b.events && a.frontier_depth == b.frontier_depth)
+                    .then_some(())
+                    .with_context(|| format!(
+                        "day {} {:?} has {} events and depth {}, expected {:?} with {} events and depth {}",
+                        day.day, a.phase, a.events, a.frontier_depth, b.phase, b.events, b.frontier_depth
+                    ))?;
+            }
         }
         (self.final_state_hash == other.final_state_hash)
             .then_some(())
@@ -332,6 +344,53 @@ struct Series {
 }
 
 impl Series {
+    fn read(path: &Path) -> Result<Self> {
+        let series: Self =
+            read_json(path).with_context(|| format!("reading {}", path.display()))?;
+        let first = series.trials.first().context("replay has no trials")?;
+        first.daily.first().context("replay has no measured days")?;
+        Ok(series)
+    }
+
+    fn compare(&self, reference: &Self) -> Result<()> {
+        let start = &self.start;
+        let expected = &reference.start;
+        (self.workgroup == reference.workgroup)
+            .then_some(())
+            .context("workgroup sizes differ")?;
+        (start.starting_day == expected.starting_day
+            && start.scenario_hash == expected.scenario_hash
+            && start.population_rows == expected.population_rows
+            && start.firm_rows == expected.firm_rows)
+            .then_some(())
+            .context("starting day or scenario differs")?;
+        (start.arithmetic == expected.arithmetic
+            && start.policy_table_hash == expected.policy_table_hash
+            && start.state_hash_version == expected.state_hash_version)
+            .then_some(())
+            .context("arithmetic, policy table or state hash version differs")?;
+        (start.state_hash == expected.state_hash)
+            .then_some(())
+            .with_context(|| {
+                format!(
+                    "day {} starting state hashes differ ({} vs {})",
+                    start.starting_day, start.state_hash, expected.state_hash
+                )
+            })?;
+        let first = reference
+            .trials
+            .first()
+            .context("missing reference trial")?;
+        self.trials
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, trial)| {
+                trial
+                    .matches(first, AuditSchedule::Fixed)
+                    .with_context(|| format!("trial {}", index + 1))
+            })
+    }
+
     fn new(start: Start, workgroup: u32, primed: Priming, trials: Vec<Trial>) -> Self {
         let days = || trials.iter().flat_map(|trial| &trial.daily);
         let mut times = days().map(|day| day.milliseconds).collect::<Vec<_>>();
@@ -350,5 +409,35 @@ impl Series {
             peak_in_use_bytes: days().map(|day| day.in_use_bytes).max().unwrap_or_default(),
             trials,
         }
+    }
+}
+
+#[derive(Args)]
+pub(super) struct ReplayChecks {
+    reference: PathBuf,
+    #[arg(required = true)]
+    reports: Vec<PathBuf>,
+}
+
+impl ReplayChecks {
+    pub(super) fn run(self) -> Result<()> {
+        let reference = Series::read(&self.reference)?;
+        reference
+            .compare(&reference)
+            .context("inconsistent reference")?;
+        for path in self.reports {
+            let series = Series::read(&path)?;
+            series
+                .compare(&reference)
+                .with_context(|| format!("comparing {}", path.display()))?;
+            println!(
+                "{} matched {} across {} trials on {}",
+                path.display(),
+                self.reference.display(),
+                series.trials.len(),
+                series.start.device
+            );
+        }
+        Ok(())
     }
 }

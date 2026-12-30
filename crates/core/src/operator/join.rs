@@ -3,7 +3,7 @@ use super::{
     rows::{Records, RecordsLaunch},
 };
 use crate::{
-    stream::{Counts, FieldSpan, Record, StreamStore, Strip},
+    stream::{Counts, FieldSpan, Layout, Record, StreamStore, Strip},
     system,
 };
 use anyhow::Result;
@@ -130,10 +130,11 @@ impl Packing {
             .collect()
     }
 
-    fn store(self) -> StreamStore {
+    fn store(self, width: u32) -> StreamStore {
         StreamStore {
             words: self.words,
             slot: self.slot,
+            layout: Layout::Packed { width },
             ..self.packed
         }
     }
@@ -166,5 +167,8 @@ fn arranged<R: Record>(
         })
         .collect::<Vec<_>>();
     Arranging::all::<R>(device, &arrangings);
-    packings.into_iter().map(Packing::store).collect()
+    packings
+        .into_iter()
+        .map(|packing| packing.store(device.workgroup()))
+        .collect()
 }

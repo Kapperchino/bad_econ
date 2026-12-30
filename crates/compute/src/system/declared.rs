@@ -15,13 +15,14 @@ pub enum Access {
 pub enum Standpoint {
     Own,
     Claimed,
+    WholeRow,
     Live,
     Viewed,
 }
 
 impl Standpoint {
     pub(super) fn holds(self) -> bool {
-        matches!(self, Self::Own | Self::Claimed)
+        matches!(self, Self::Own | Self::Claimed | Self::WholeRow)
     }
 }
 

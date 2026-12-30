@@ -24,7 +24,7 @@ use bad_econ_core::{
 use bad_econ_world::posting::reserve_wages;
 use bad_econ_world::{
     business::shift_minutes,
-    crews::{Berth, Jobless, SEATS, Staffing},
+    crews::{Berth, Jobless, Staffing},
     host::Control,
     labor::Workplace,
     subsystem::Trace,
@@ -317,7 +317,7 @@ fn start_crews(
     let mut crossing = 0u32;
     let account = actors.at(Ref::<Actor>::new(crew.id().row()));
     let mut jobless = Jobless::of(&account, &crew.view(), households::team(&config, &account));
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..crew.view().seats() {
         let at = At::<Seat>::new(seat);
         let fresh = crew.fresh(at);
         if fresh > 0 {

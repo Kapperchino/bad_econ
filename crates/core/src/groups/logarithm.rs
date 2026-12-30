@@ -32,13 +32,28 @@ const POWER_TERMS: [u32; 6] = [
 pub(super) fn log2(value: u64) -> i32 {
     let blank = u64::leading_zeros(value);
     let fraction = u32::cast_from((value << u64::cast_from(blank)) >> 31u64);
+    logarithm(comptime!(u64::BITS - 1).runtime() - blank, fraction)
+}
+
+#[cube]
+pub(super) fn log_of(value: u32) -> i32 {
+    let word = max(value, 1);
+    let blank = word.leading_zeros();
+    logarithm(
+        comptime!(u32::BITS - 1).runtime() - blank,
+        (word << blank) << 1,
+    )
+}
+
+#[cube]
+fn logarithm(exponent: u32, fraction: u32) -> i32 {
     let mut digits = 0u32;
     #[unroll]
     for term in LOG_TERMS {
         digits = comptime!(term).runtime() - u32::mul_hi(fraction, digits);
     }
     let digits = u32::mul_hi(fraction, digits) >> comptime!(SHARE_BITS - DIGITS);
-    i32::cast_from(((comptime!(u64::BITS - 1).runtime() - blank) << comptime!(DIGITS)) + digits)
+    i32::cast_from((exponent << comptime!(DIGITS)) + digits)
 }
 
 #[cube]

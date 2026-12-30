@@ -2,6 +2,8 @@
 
 Build once with `cargo build --release --locked`. Run the examples from the repository root. On Windows the executable is `target/release/bad_econ.exe`.
 
+See [the Metal replay](metal-replay.md) for the one-billion-person comparison and daily samples.
+
 ## Replay days 5 through 24
 
 ```sh
@@ -13,6 +15,18 @@ This generates one billion people in one million population groups and saves the
 The runner keeps the GPU device, shader cache and starting state alive. Every trial rebuilds mutable simulation tables from that state. `reset_seconds` includes the copy, audit, upload and synchronization. Each daily time covers the benchmark step through GPU synchronization. Reset, warmup, final download and hashing are outside those times. The memory peaks are the largest end-of-day samples of the GPU allocator. Reserved memory can include cached allocations from earlier trials.
 
 Generated scenarios default to two warmup days. With `--restore`, warmup defaults to zero. `--prime` runs the entire requested window once before measuring so a periodic event like a firm review also has a chance to compile its shaders. The runner checks the final state hash, day numbers, phase order, event counts and frontier depths across trials including the prime.
+
+### Check saved replays
+
+Use the first file as the reference and supply one or more other reports. This reads the existing GPU results without running the simulation again.
+
+```sh
+target/release/bad_econ compare-replays target/baseline.json target/guarded.json target/metal-verified.json
+```
+
+The command checks every trial, including those in the reference. The scenario, workgroup size, arithmetic, policy table, hash version and starting state must match. It then compares days, audit modes, phase order, event counts, frontier depths and final state hashes. A mismatch exits with an error and identifies the first difference in the recorded data. Replays contain hashes at the two ends of the window. If only the final hashes differ, shorter windows can narrow the divergence to a particular day.
+
+Device names, priming, timings and memory use may differ. This lets you check a Metal run against a Vulkan run. For timing comparisons keep the same device and cache conditions.
 
 ### Keep the process open
 
@@ -65,6 +79,14 @@ Both builds must support `replay` and the saved checkpoint format. The two proce
 
 The report includes both sets of samples. Speedups divide baseline time by candidate time, so 1.2 means the candidate runs 1.2 times as fast. Positive byte deltas mean the candidate used more memory. Keep other GPU workloads and builds idle for timing decisions.
 
+## Measure ownership checks in isolation
+
+```sh
+cargo run --release --locked --example claim_cost
+```
+
+This writes 32 fields on each of one million GPU rows. All three kernels store the same values. The first uses the current row, the second claims each cell through a row reference, and the third reserves the entire row with one checked claim. The example checks every field before timing, rotates the launch order and reports 15 synchronized samples per method as medians. The differences include bounds checks, mark traffic and atomic instructions. The targets are uncontended.
+
 ## Inspect submissions and kernel execution
 
 ```sh
@@ -81,6 +103,7 @@ Use a new directory. Arguments after `--` go to `profile`. It normally skips two
 
 For a direct run, use `profile --restore target/day4.json --skip 0 --submissions target/queue.json --timeline target/trace.json`.
 
+- `claim_peak` gives the size in bytes and system names of the largest ownership mark reservation for the world, including setup and skipped days. It is empty when the world has never reserved marks. The allocator can retain other memory in addition to that buffer.
 - `calls` measures host intervals for submit, barrier encoding, flush, read, write and sync. These can overlap. Barrier counts cover explicit buffer transitions or memory barriers issued by the backend. Their host times measure encoding. GPU stalls require a native trace.
 - Transfer bytes count logical operations through the simulation device. Hardware memory traffic can differ, especially on unified memory.
 - `places` groups host time, GPU time and idle time by simulation scope. For the periodic firm review, look under `firm_review` to separate reading firms, finding mergers, collecting connections, settlement, patch preparation and commit. Parent scopes include their children.

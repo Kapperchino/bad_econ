@@ -744,7 +744,7 @@ pub(crate) fn canvass_crews(
         let everyone = worker.union_members().extract(LOW_WORD);
         let unattached = everyone - min(everyone, union_members(&crew.view()));
         let mut members = 0u32;
-        for seat in 0..comptime!(SEATS) {
+        for seat in 0..crew.view().seats() {
             let berth = seated(&crew, seat);
             if berth.workers > 0 {
                 let stint = Stint::of(household, seat, &berth);
@@ -817,7 +817,7 @@ pub(crate) fn take_crews_sides(
         let mut marked = 0u32;
         let everyone = worker.union_members().extract(LOW_WORD);
         let unattached = everyone - min(everyone, union_members(&crew.view()));
-        for seat in 0..comptime!(SEATS) {
+        for seat in 0..crew.view().seats() {
             let berth = seated(&crew, seat);
             let stint = Stint::of(household, seat, &berth);
             let hand = Hand::with(&config, &profiles, &actors, worker.view(), &stint);
@@ -924,7 +924,7 @@ pub(crate) fn take_crews_sides(
                 }
             }
         }
-        for seat in 0..comptime!(SEATS) {
+        for seat in 0..crew.view().seats() {
             let berth = seated(&crew, seat);
             let stint = Stint::of(household, seat, &berth);
             let hand = Hand::with(&config, &profiles, &actors, worker.view(), &stint);
@@ -971,7 +971,7 @@ pub(crate) fn mourn_crews(
     let mut worker = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
     if profiles.at(Ref::beside(worker.id())).kind().is_household() {
         let mut outrage = 0u32;
-        for seat in 0..comptime!(SEATS) {
+        for seat in 0..crew.view().seats() {
             let berth = seated(&crew, seat);
             let stint = Stint::of(household, seat, &berth);
             let hand = Hand::with(&config, &profiles, &actors, worker.view(), &stint);

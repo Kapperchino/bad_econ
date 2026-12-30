@@ -73,6 +73,7 @@ struct Proof {
     words: std::collections::BTreeSet<String>,
     capacities: Vec<Capacity>,
     control: Option<Ident>,
+    faults: Option<Ident>,
 }
 
 fn name(expr: &Expr) -> Result<&Ident> {
@@ -119,9 +120,15 @@ impl Proof {
                         self.control = Some(id.clone());
                         Ok(())
                     }
+                    ty if *ty == parse_quote!(&mut KernelFaults) && self.faults.is_none() => {
+                        *input.ty =
+                            parse_quote!(&mut ::bad_econ_compute::storage::flags::KernelFaults);
+                        self.faults = Some(id.clone());
+                        Ok(())
+                    }
                     _ => Err(Error::new_spanned(
                         input,
-                        "expected Ticks, u32 or a single fault buffer",
+                        "expected Ticks, u32, a fault accumulator or a fault buffer",
                     )),
                 }
             }
@@ -134,7 +141,11 @@ impl Proof {
             None if self
                 .control
                 .as_ref()
-                .is_none_or(|control| control.unraw() != id.unraw()) =>
+                .is_none_or(|control| control.unraw() != id.unraw())
+                && self
+                    .faults
+                    .as_ref()
+                    .is_none_or(|faults| faults.unraw() != id.unraw()) =>
             {
                 self.bounds.push(value);
                 Ok(())
@@ -314,6 +325,11 @@ impl Proof {
                 }
                 *call.func = parse_quote!(::bad_econ_compute::storage::words::minus);
                 from.combine(&taken, -1)
+            }
+            ("accumulate", [a, b, faults]) if self.faults.as_ref() == Some(name(faults)?) => {
+                let sum = self.lookup(a)?.combine(&self.lookup(b)?, 1)?;
+                *expr = parse_quote!(::bad_econ_compute::storage::words::plus(#a, #b).accumulate(#faults));
+                Ok(sum)
             }
             ("checked_add", [a, b, buffer]) if self.control.as_ref() == Some(name(buffer)?) => {
                 let sum = self.lookup(a)?.combine(&self.lookup(b)?, 1)?;

@@ -15,7 +15,7 @@ use bad_econ_domain::{
     labor::UnionStanding,
 };
 use bad_econ_world::{
-    crews::{Berth, Roster, SEATS},
+    crews::{Berth, Roster},
     stock::each_good,
     tables::{ActorView, Actors, Cash, Crew, FirmView, Firms, LedgerCell},
 };
@@ -555,7 +555,7 @@ fn blacklisted(roster: &Roster, actor: &ActorView, workers: u64) -> u64 {
         ComptimeOption::Some(crews) => {
             let crew = crews.at(Ref::<Crew>::new(actor.id().row()));
             let mut barred = 0u32;
-            for seat in 0..comptime!(SEATS) {
+            for seat in 0..crew.seats() {
                 let berth = Berth::at(&crew, seat);
                 let standing = Code::<UnionStanding>::load(berth.standing);
                 barred += select(standing.is(UnionStanding::Blacklisted), berth.workers, 0u32);

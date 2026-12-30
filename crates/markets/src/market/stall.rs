@@ -7,6 +7,7 @@ use crate::{configuration::Configuration, *};
 use bad_econ_compute::Device;
 use bad_econ_core::world::World as CoreWorld;
 use bad_econ_core::{parameters, play::Play, table::TableName, world::TableStore};
+use bad_econ_domain::codes::WordCode;
 use bad_econ_world::{crowds::Standing, world::World};
 
 pub struct Seller;
@@ -36,10 +37,29 @@ pub struct Stall {
     first_seller: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Delivery {
+    Individual,
+    Savings,
+    Restock(u32),
+    Income,
+}
+
+impl Delivery {
+    fn of(terms: &EconomyParameters) -> Self {
+        let staples = [Good::Bread.word(), Good::Coal.word(), Good::Wood.word()];
+        match Fund::of(terms.market) {
+            Fund::Savings => Self::Savings,
+            Fund::Income if staples.contains(&terms.good) => Self::Restock(terms.good),
+            Fund::Income => Self::Income,
+        }
+    }
+}
+
 #[parameters]
 pub struct Payment {
     #[cube(comptime)]
-    fund: Fund,
+    delivery: Delivery,
 }
 
 #[parameters]
@@ -118,7 +138,7 @@ impl<'a> Booth<'a> {
             .tune(*parameters)
             .tune(*stall)
             .tune(Payment {
-                fund: Fund::of(parameters.market),
+                delivery: Delivery::of(parameters),
             })
             .tune(self.pitch())
     }

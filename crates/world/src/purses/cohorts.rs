@@ -1,13 +1,14 @@
 use super::{Budget, HOUSEHOLD_CASH, mix, store, stored};
 use crate::{
-    crews::SEATS,
     hardship::{COLD, HUNGER, Ordeal, Strain},
     kinds::good_word,
     policy::{POLICY_SCALE, REVIEW_DAYS},
     stock::each_good,
     tables::{ActorView, Band, CrewView, PurseRow, PurseView, Seat, purse},
 };
-use bad_econ_compute::storage::words::{Ticks, narrowed, native, quotient, quotient_up, ratio};
+use bad_econ_compute::storage::words::{
+    Ticks, divide, narrowed, native, quotient, quotient_up, ratio, times32,
+};
 use bad_econ_core::{
     groups::{Layer, Split, Spread},
     table::{At, Reading, Reads},
@@ -39,6 +40,14 @@ pub(super) fn portion(amount: u64, part: u32, whole: u32) -> u64 {
 }
 
 #[cube]
+fn people_share(amount: u32, part: u32, whole: u32) -> u32 {
+    u32::cast_from(native(divide(
+        times32(amount, min(part, whole)),
+        max(whole, 1),
+    )))
+}
+
+#[cube]
 fn trial(rank: u32, kind: u32) -> u32 {
     rank * comptime!(TRIALS as u32) + kind
 }
@@ -52,6 +61,52 @@ fn distance(a: f32, b: f32) -> f32 {
 #[cube]
 fn level(amount: u64, members: f32) -> f32 {
     (1.0f32 + f32::cast_from(amount) / members).ln()
+}
+
+#[derive(CubeType, CubeTypeMut)]
+struct LivingStandards {
+    members: f32,
+    cash: f32,
+    working: f32,
+    bread: f32,
+    coal: f32,
+    wood: f32,
+    income: f32,
+    arrears: f32,
+    hunger: f32,
+    cold: f32,
+}
+
+#[cube]
+impl LivingStandards {
+    fn of(band: &Cohort, money: &Layer) -> LivingStandards {
+        let members = f32::cast_from(band.people);
+        LivingStandards {
+            members,
+            cash: level(money.amount, members),
+            working: f32::cast_from(band.working) / members,
+            bread: level(band.bread, members),
+            coal: level(band.coal, members),
+            wood: level(band.wood, members),
+            income: level(band.income, members),
+            arrears: level(band.arrears, members),
+            hunger: f32::cast_from(band.hunger.people) / members,
+            cold: f32::cast_from(band.cold.people) / members,
+        }
+    }
+
+    fn loss(&self, other: &LivingStandards) -> f32 {
+        let apart = distance(self.cash, other.cash)
+            + distance(self.working, other.working)
+            + distance(self.bread, other.bread)
+            + distance(self.coal, other.coal)
+            + distance(self.wood, other.wood)
+            + distance(self.income, other.income)
+            + distance(self.arrears, other.arrears)
+            + distance(self.hunger, other.hunger)
+            + distance(self.cold, other.cold);
+        apart * self.members * other.members / (self.members + other.members)
+    }
 }
 
 #[cube]
@@ -119,30 +174,6 @@ impl Cohort {
         self.cold.settle(purse, trial(rank, comptime!(COLD)));
     }
 
-    fn loss(&self, money: &Layer, other: &Cohort, savings: &Layer) -> f32 {
-        let a = f32::cast_from(self.people);
-        let b = f32::cast_from(other.people);
-        let apart = distance(level(money.amount, a), level(savings.amount, b))
-            + distance(
-                f32::cast_from(self.working) / a,
-                f32::cast_from(other.working) / b,
-            )
-            + distance(level(self.bread, a), level(other.bread, b))
-            + distance(level(self.coal, a), level(other.coal, b))
-            + distance(level(self.wood, a), level(other.wood, b))
-            + distance(level(self.income, a), level(other.income, b))
-            + distance(level(self.arrears, a), level(other.arrears, b))
-            + distance(
-                f32::cast_from(self.hunger.people) / a,
-                f32::cast_from(other.hunger.people) / b,
-            )
-            + distance(
-                f32::cast_from(self.cold.people) / a,
-                f32::cast_from(other.cold.people) / b,
-            );
-        apart * a * b / (a + b)
-    }
-
     fn receive(&mut self, good: u32, units: u64) {
         self.bread += select(good == good_word(Good::Bread), units, 0u64);
         self.coal += select(good == good_word(Good::Coal), units, 0u64);
@@ -197,9 +228,9 @@ impl Cohort {
     fn proportional(&self, people: u32) -> Cohort {
         Cohort {
             people,
-            working: u32::cast_from(portion(u64::cast_from(self.working), people, self.people)),
-            eaten: u32::cast_from(portion(u64::cast_from(self.eaten), people, self.people)),
-            warmed: u32::cast_from(portion(u64::cast_from(self.warmed), people, self.people)),
+            working: people_share(self.working, people, self.people),
+            eaten: people_share(self.eaten, people, self.people),
+            warmed: people_share(self.warmed, people, self.people),
             bread: portion(self.bread, people, self.people),
             coal: portion(self.coal, people, self.people),
             wood: portion(self.wood, people, self.people),
@@ -311,12 +342,11 @@ impl Cohorts {
         if cash.overfull() {
             let mut joined = 1u32;
             let mut least = comptime!(f32::MAX).runtime();
+            let mut previous = LivingStandards::of(&self.get(1), &cash.band(1));
             for rank in 1..comptime!(BANDS) {
-                let cost = self.get(rank).loss(
-                    &cash.band(rank),
-                    &self.get(rank + 1),
-                    &cash.band(rank + 1),
-                );
+                let next = LivingStandards::of(&self.get(rank + 1), &cash.band(rank + 1));
+                let cost = previous.loss(&next);
+                previous = next;
                 joined = select(cost < least, rank, joined);
                 least = min(least, cost);
             }
@@ -346,24 +376,27 @@ impl Cohorts {
 
     pub fn aligned(purse: &PurseView, cash: &Spread) -> Cohorts {
         let mut bands = Cohorts::empty();
-        let mut source = 0u32;
-        let mut remaining = Cohort::at(purse, source);
-        for rank in 0..comptime!(BANDS) {
-            let mut wanted = cash.band(rank).members;
-            let mut held = Cohort::empty();
-            while wanted > 0 && source < comptime!(BANDS) {
+        let mut rank = 0u32;
+        let mut held = Cohort::empty();
+        for source in 0..comptime!(BANDS) {
+            let mut remaining = Cohort::at(purse, source);
+            while remaining.people > 0 && rank < comptime!(BANDS) {
+                let wanted = cash.band(rank).members - held.people;
                 let take = min(remaining.people, wanted);
                 let part = remaining.part(take);
                 held = held.joined(&part);
                 remaining = remaining.without(&part);
-                wanted -= take;
-                if remaining.people == 0 {
-                    source += 1;
-                    remaining = Cohort::at(purse, min(source, comptime!(BANDS - 1)));
+                if take == wanted {
+                    bands.set(rank, &held);
+                    rank += 1;
+                    held = Cohort::empty();
                 }
             }
-            held.people += wanted;
-            bands.set(rank, &held);
+        }
+        for next in rank..comptime!(BANDS) {
+            held.people = cash.band(next).members;
+            bands.set(next, &held);
+            held = Cohort::empty();
         }
         bands
     }
@@ -655,7 +688,7 @@ impl Restock {
                     claims[rank as usize],
                     u64::cast_from(money.members),
                 );
-                let bought = native(shares.next(narrowed(weight)));
+                let bought = u32::cast_from(native(shares.next(narrowed(weight))));
                 let mut paying = money;
                 let mut receiving = band;
                 if payable > 0 && bought > 0 {
@@ -681,11 +714,12 @@ impl Cohorts {
         money: &Layer,
         band: &Cohort,
         good: u32,
-        bought: u64,
+        bought: u32,
         price: u64,
     ) {
-        let each = quotient(bought, u64::cast_from(money.members));
-        let extra = u32::cast_from(bought - each * u64::cast_from(money.members));
+        let each = bought / max(money.members, 1);
+        let extra = bought - each * money.members;
+        let bought = u64::cast_from(bought);
         let regular = money.members - extra;
         let split = money.sample(regular);
         let mut ordinary = band.part(regular);
@@ -697,18 +731,20 @@ impl Cohorts {
         }
         let mut more = band.without(&ordinary);
         let left = money.amount - min(money.amount, bought * price);
-        let units = each * u64::cast_from(regular);
+        let units = u64::cast_from(each * regular);
         let due = min(split.poorer.amount, units * price);
         let kept = min(split.poorer.amount - due, left);
         ordinary.receive(good, units);
         more.receive(good, bought - units);
-        let savings = split.poorer.holding(kept, comptime!(HOUSEHOLD_CASH.shape));
-        self.admit(cash, &savings, &ordinary);
-        if extra > 0 {
-            let rest = split
-                .richer
-                .holding(left - kept, comptime!(HOUSEHOLD_CASH.shape));
-            self.admit(cash, &rest, &more);
+        let groups = 1u32 + u32::cast_from(extra > 0);
+        let mut saving = split.poorer;
+        let mut amount = kept;
+        for _ in 0..groups {
+            let savings = saving.holding(amount, comptime!(HOUSEHOLD_CASH.shape));
+            self.admit(cash, &savings, &ordinary);
+            ordinary = more;
+            saving = split.richer;
+            amount = left - kept;
         }
     }
 }
@@ -769,6 +805,7 @@ impl Meals {
 
 #[derive(CubeType)]
 struct Paychecks {
+    limit: u32,
     seat: u32,
     workers: u32,
     remaining: u64,
@@ -777,7 +814,7 @@ struct Paychecks {
 #[cube]
 impl Paychecks {
     fn load(&mut self, crew: &CrewView) {
-        while self.workers == 0 && self.seat < comptime!(SEATS) {
+        while self.workers == 0 && self.seat < self.limit {
             let at = At::<Seat>::new(self.seat);
             self.remaining = native(crew.pay(at));
             self.workers = select(self.remaining > 0, crew.hired(at), 0);
@@ -802,8 +839,9 @@ pub(super) fn pay(
     crew: &CrewView,
     received: Ticks,
 ) {
+    let limit = crew.seats();
     let mut paid = 0u32;
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..limit {
         let at = At::<Seat>::new(seat);
         paid += select(native(crew.pay(at)) > 0, crew.hired(at), 0);
     }
@@ -813,6 +851,7 @@ pub(super) fn pay(
     let mut after = Cohorts::empty();
     let mut settled = Spread::empty(comptime!(HOUSEHOLD_CASH));
     let mut checks = Paychecks {
+        limit,
         seat: 0u32,
         workers: 0u32,
         remaining: 0u64,
@@ -861,11 +900,11 @@ pub(super) fn pay(
 mod tests {
     use super::*;
     use crate::{
-        purses::{history, restore},
-        tables::{Actor, Purse},
+        purses::{Means, SavingsPlan, history, restore},
+        tables::{Actor, ActorRow, Purse},
     };
     use anyhow::Result;
-    use bad_econ_compute::testing::device;
+    use bad_econ_compute::{storage::words::ticks, testing::device};
     use bad_econ_core::{
         system,
         table::TableName,
@@ -902,6 +941,107 @@ mod tests {
             .rows::<Actor>(rows + 1);
         builder.table::<Purse>().rows::<Purse>(rows);
         builder.build(device(64)?, 42)
+    }
+
+    const QUOTES: usize = 512;
+
+    #[system(over = Actor)]
+    fn compare_savings_quotes(mut row: ActorRow, means: Means) {
+        let id = row.id().row();
+        if id < comptime!(QUOTES as u32) {
+            let plan = SavingsPlan {
+                stock: ticks(id % 64, 0),
+                target: ticks(28, 0),
+                goal: ticks(id % 73, 0),
+            };
+            let initial = means.stocked_savers(&means.look(&row.view()), &plan, 1);
+            let fortune = means.glance(&row.view(), mix(id));
+            let price = 1 + mix(id + 1) % 180;
+            let direct = means.stocked_savers(&fortune, &plan, u64::cast_from(price));
+            let cached = fortune.price_savings(initial.stocked_bands, plan.goal, price);
+            let matches = direct.members == cached.members
+                && native(direct.spare) == native(cached.spare)
+                && native(direct.units) == native(cached.units);
+            row.set_shortage(ticks(u32::cast_from(!matches), 0));
+            row.set_due(direct.spare);
+        }
+    }
+
+    #[test]
+    fn savings_quotes_reuse_food_reserves_with_new_prices_and_draws_on_gpu() -> Result<()> {
+        let mut world = households(QUOTES)?;
+        world.fill::<Purse>(|purse, row| {
+            purse.set_broke(row, 1);
+            purse.set_people(row, 0, 1);
+            for slot in 0..HOUSEHOLD_BANDS - 1 {
+                let members = 1 + slot as u32;
+                let bread = 2 * u64::from(members) * ((row >> slot) & 1) as u64;
+                purse.set_people(row, slot + 1, members);
+                purse.set_bread(row, slot + 1, bread);
+                purse.set_members(row, slot, members);
+                purse.set_amount(row, slot, 40 * u64::from(members).pow(2));
+                purse.set_height(row, slot, (4 + slot as u32) << 16);
+            }
+        });
+        world.play().run(compare_savings_quotes);
+        world.check()?;
+        let quotes = world.read::<Actor>()?;
+        for row in 0..QUOTES {
+            assert_eq!(quotes.shortage(row), 0, "savings mismatch at row {row}");
+        }
+        assert!((0..QUOTES).any(|row| quotes.due(row) > 0));
+        assert!((0..QUOTES).any(|row| quotes.due(row) == 0));
+        Ok(())
+    }
+
+    #[system(over = Purse)]
+    fn inherit(mut purse: PurseRow) {
+        purse.set_bread(
+            At::<Band>::new(comptime!(BANDS - 1)),
+            narrowed(1u64 << 35u64),
+        );
+        purse.set_working(At::<Band>::new(0), 4u32);
+    }
+
+    #[test]
+    fn dense_households_replay_a_delivery_that_outgrows_one_word_on_gpu() -> Result<()> {
+        use crate::purses::purse_plot;
+        use bad_econ_core::world::Store;
+        use bad_econ_domain::{Economy, Experiment, GroupTarget, Scenario};
+
+        let scenario = Scenario::for_people(
+            128_000,
+            GroupTarget::at_least_one(1_000),
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
+        let rows = scenario.population_rows();
+        let device = device(64)?;
+        let mut world = World::holding(&device, []);
+        world.keep(Store::laid(
+            &device,
+            Purse::NAME,
+            [purse_plot(&scenario, rows)],
+        ));
+        world.save()?;
+        world.play().run(inherit);
+        assert!(
+            world
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("ColumnOutgrown")
+        );
+        assert_eq!(world.rewind()?, Rewound::Roomier);
+        let restored = world.read::<Purse>()?;
+        assert_eq!(restored.working(0, 0), 0);
+        world.play().run(inherit);
+        world.check()?;
+        let received = world.read::<Purse>()?;
+        assert_eq!(received.working(0, 0), 4);
+        assert_eq!(received.bread(rows - 1, HOUSEHOLD_BANDS - 1), 1u64 << 35);
+        Ok(())
     }
 
     #[test]

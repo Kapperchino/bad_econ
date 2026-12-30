@@ -9,6 +9,7 @@ use bad_econ_core::{
     system::{Config, RowId},
 };
 use bad_econ_world::{
+    host::Control,
     transport::{Consignment, consignment},
     world::World,
 };
@@ -32,21 +33,25 @@ pub fn manifest(world: &World, shipped: &[StreamStore]) -> Result<Option<StreamS
 }
 
 #[cube]
-fn bought(deals: &Invoices, row: u32, buyer: u32) -> u32 {
+fn bought(deals: &Invoices, row: u32, buyer: u32, control: &mut [u32]) -> u32 {
     let mut at = row;
     while at > 0 && deals.holds(at - 1, buyer) {
         at -= 1;
     }
-    let mut bought = 0u32;
+    let mut bought = 0u64;
     while deals.holds(at, buyer) {
-        bought += deals.trade(at).amount.extract(LOW_WORD);
+        bought += u64::cast_from(deals.at(at).units);
         at += 1;
     }
-    bought
+    if bought > u64::cast_from(u32::MAX) {
+        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
+    }
+    u32::cast_from(bought)
 }
 
 #[system(over = Listed<Deals>)]
 pub fn consign_deals(
+    mut control: Control,
     id: RowId,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
@@ -66,7 +71,7 @@ pub fn consign_deals(
             buyer: deal.claim,
             seller: deal.offer,
             good,
-            bought: bought(&deals, id.row, deal.claim),
+            bought: bought(&deals, id.row, deal.claim, &mut control.words),
             amount: deal.amount,
         });
     }

@@ -125,6 +125,7 @@ pub struct Placed<H> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Layout {
     Columns,
+    Packed { width: u32 },
     Interleaved { record_words: u32 },
 }
 

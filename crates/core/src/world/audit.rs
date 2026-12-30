@@ -1,19 +1,27 @@
 use crate::fault::{ClaimAudit, ClaimAuditLaunch};
 use bad_econ_compute::{
     Device,
-    system::{AsBufferArg, BoundArgument, Writers},
+    storage::layout::WORD_BYTES,
+    system::{AsBufferArg, BoundArgument, Cast, Writers},
 };
 use burn_wgpu::CubeTensor;
-use std::{collections::BTreeMap, sync::Mutex};
+use std::sync::Mutex;
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub(super) struct ClaimPeak {
+    pub bytes: usize,
+    pub systems: Vec<&'static str>,
+}
 
 struct Marks {
     tensor: CubeTensor,
-    words: usize,
+    peak: ClaimPeak,
     last: u32,
 }
 
 impl Marks {
-    fn cleared(device: &Device, words: usize) -> Self {
+    fn cleared(device: &Device, peak: ClaimPeak) -> Self {
+        let words = peak.bytes / WORD_BYTES;
         const EMPTY: [u32; 1024] = [0; 1024];
         let tensor = match EMPTY.get(..words.max(1)) {
             Some(initial) => device.tensor(initial),
@@ -25,7 +33,7 @@ impl Marks {
         };
         Self {
             tensor,
-            words,
+            peak,
             last: 0,
         }
     }
@@ -33,16 +41,24 @@ impl Marks {
 
 #[derive(Default)]
 pub(super) struct ClaimMarks {
-    marks: Mutex<BTreeMap<&'static str, Marks>>,
+    marks: Mutex<Option<Marks>>,
 }
 
 impl ClaimMarks {
+    pub(super) fn peak(&self) -> Option<ClaimPeak> {
+        self.marks
+            .lock()
+            .expect("claim marks")
+            .as_ref()
+            .map(|marks| marks.peak.clone())
+    }
+
     pub(super) fn audit(
         &self,
         device: &Device,
-        owner: &'static str,
         words: usize,
         writers: Writers,
+        casts: &[Cast],
     ) -> BoundArgument {
         let count = writers
             .threads
@@ -50,16 +66,28 @@ impl ClaimMarks {
             .and_then(|count| u32::try_from(count).ok())
             .expect("claim writers exceed the device address space");
         let mut known = self.marks.lock().expect("claim marks");
-        let marks = known
-            .entry(owner)
-            .or_insert_with(|| Marks::cleared(device, words));
-        if marks.words < words || marks.last.checked_add(count).is_none() {
-            *marks = Marks::cleared(device, words.max(marks.words));
+        let bytes = words * WORD_BYTES;
+        let allocation = || {
+            Marks::cleared(
+                device,
+                ClaimPeak {
+                    bytes,
+                    systems: casts.iter().map(|cast| cast.spec.name).collect(),
+                },
+            )
+        };
+        let marks = known.get_or_insert_with(allocation);
+        match marks.peak.bytes < bytes {
+            true => *marks = allocation(),
+            false if marks.last.checked_add(count).is_none() => {
+                *marks = Marks::cleared(device, marks.peak.clone());
+            }
+            false => {}
         }
         let previous = marks.last;
         marks.last += count;
         BoundArgument::new::<ClaimAudit>(
-            owner,
+            "",
             ClaimAuditLaunch::reserved(marks.tensor.buffer_arg(), previous, writers),
         )
     }

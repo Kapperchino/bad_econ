@@ -15,8 +15,8 @@ use crate::{
     hardship::{COLD, HUNGER, Ordeal},
     kinds::{Kind, KindExpand},
     tables::{
-        Actor, ActorRow, ActorView, CrewView, Profiles, Purse, PurseMirror, PurseRow, PurseView,
-        Purses, Rank, purse,
+        Actor, ActorRow, ActorView, Actors, CrewView, Profiles, Purse, PurseMirror, PurseRow,
+        PurseView, Purses, Rank, purse,
     },
 };
 use anyhow::Result;
@@ -33,11 +33,12 @@ use bad_econ_compute::{
 use bad_econ_core::{
     bundle,
     groups::{Layer, Portrait, Shape, Split, Spread, picked, turnout},
+    list::{List, Listing, Packed},
     play::Play,
-    system,
-    system::{Draw, Purpose},
-    table::{At, ColumnMarker, Mirror, Reading, Reads, Ref, TableName},
-    world::{TableStore, Version, World as CoreWorld},
+    record, system,
+    system::{Draw, Purpose, RowId},
+    table::{At, ColumnMarker, Extents, Mirror, Reading, Reads, Ref, Table, TableName, Unique},
+    world::{Plot, Store, TableShape, Version, World as CoreWorld},
 };
 use bad_econ_domain::{
     BAND_WORDS, CASH_WORDS, HOUSEHOLD_BANDS, PURSE_WORDS, Scenario, State, TRIAL_WORDS, TRIALS,
@@ -135,14 +136,18 @@ pub struct Fortune {
 #[cube]
 impl Wallets {
     fn claim(purses: &Purses, household: u32) -> PurseRow {
-        purses.claim_at(Ref::<Purse>::new(household))
+        purses.claim_row(Ref::<Purse>::new(household))
     }
 
     pub fn open(&self, household: &ActorView) -> Fortune {
+        self.open_drawn(household, self.draw.word(0))
+    }
+
+    fn open_drawn(&self, household: &ActorView, draw: u32) -> Fortune {
         let row = household.id().row();
         let people = household.living_members().extract(LOW_WORD);
         let cash = native(household.cash());
-        let lot = self.draw.word(0) ^ mix(row);
+        let lot = draw ^ mix(row);
         let unit = u64::cast_from(max(household.food_price().extract(LOW_WORD), 1));
         let spread = #[comptime]
         match &self.purses {
@@ -513,16 +518,57 @@ impl Wallets {
     }
 }
 
+#[record]
+pub struct Debit {
+    household: Unique<Actor>,
+}
+
+struct Debits;
+
+impl List for Debits {
+    type Row = Debit;
+}
+
 #[system(over = Actor)]
-fn settle_wallet(actor: ActorRow, profiles: Profiles<Reading>, wallets: Wallets) {
-    if profiles.at(Ref::beside(actor.id())).kind().is_household() {
-        wallets.record(&actor.view());
+fn balance_wallets(
+    actor: ActorRow,
+    profiles: Profiles<Reading>,
+    purses: Purses,
+    mut debits: Listing<Debits>,
+) {
+    let row = actor.id().row();
+    if row < purses.count() && profiles.at(Ref::beside(actor.id())).kind().is_household() {
+        let mut purse = purses.claim_row(Ref::<Purse>::new(row));
+        let mut spread = stored(&purse.view());
+        let held = spread.amount();
+        let cash = native(actor.cash());
+        if held > cash || spread.members() != actor.living_members().extract(LOW_WORD) {
+            debits.list(Debit {
+                household: actor.own(),
+            });
+        } else {
+            if cash > held {
+                spread.gain(cash - held);
+            }
+            spread.compact();
+            cohorts::realign(&mut purse, &spread);
+            store(&mut purse, &spread);
+        }
+    }
+}
+
+#[system(over = Listed<Packed<Debits>>)]
+fn settle_wallet(id: RowId, debits: Packed<Debits>, actors: Actors, wallets: Wallets) {
+    if id.row < debits.count() {
+        let household = debits.at(id.row).household;
+        let draw = wallets.draw.for_subject(household.row(), 0);
+        wallets.close(&wallets.open_drawn(&actors.at(household.target()), draw));
     }
 }
 
 pub fn settle_wallets(world: &CoreWorld, day: &Play<'_>) {
     world.tables.get(Purse::NAME).into_iter().for_each(|_| {
-        day.run(settle_wallet);
+        day.run(balance_wallets).pack::<Debits>().run(settle_wallet);
     });
 }
 
@@ -552,7 +598,23 @@ impl Means {
         .units
     }
 
+    pub fn purchase_lot(&self) -> u32 {
+        self.draw.word(2)
+    }
+
     pub fn order(&self, row: u32, good: u32, order: &Restock, held: Ticks, price: u32) -> Budget {
+        self.order_drawn(row, good, order, held, price, self.purchase_lot())
+    }
+
+    pub fn order_drawn(
+        &self,
+        row: u32,
+        good: u32,
+        order: &Restock,
+        held: Ticks,
+        price: u32,
+        lot: u32,
+    ) -> Budget {
         #[comptime]
         match &self.purses {
             ComptimeOption::None => Budget {
@@ -565,13 +627,7 @@ impl Means {
             },
             ComptimeOption::Some(purses) => {
                 let purse = purses.at(Ref::<Purse>::new(row));
-                order.order(
-                    &purse,
-                    good,
-                    native(held),
-                    price,
-                    self.draw.word(2) ^ mix(row),
-                )
+                order.order(&purse, good, native(held), price, lot ^ mix(row))
             }
         }
     }
@@ -614,6 +670,7 @@ impl Means {
                 let spare = positive(narrowed(fortune.cash), plan.goal);
                 let ready = native(plan.stock) >= native(plan.target) && native(spare) >= price;
                 Savers {
+                    stocked_bands: u32::cast_from(native(plan.stock) >= native(plan.target)),
                     members: select(ready, fortune.people, 0),
                     spare: select(ready, spare, zero()),
                     units: narrowed(select(
@@ -723,7 +780,7 @@ impl Means {
     }
 
     pub fn look(&self, household: &ActorView) -> Fortune {
-        self.glance(household, self.draw.word(2))
+        self.glance(household, self.purchase_lot())
     }
 
     pub fn glance(&self, household: &ActorView, lot: u32) -> Fortune {
@@ -747,6 +804,7 @@ impl Means {
 
 #[derive(CubeType, CubeTypeMut)]
 pub struct Savers {
+    pub stocked_bands: u32,
     pub members: u32,
     pub spare: Ticks,
     pub units: Ticks,
@@ -756,6 +814,7 @@ pub struct Savers {
 impl Savers {
     fn empty() -> Savers {
         Savers {
+            stocked_bands: 0u32,
             members: 0u32,
             spare: zero(),
             units: zero(),
@@ -926,6 +985,23 @@ impl Fortune {
         }
     }
 
+    pub fn price_savings(&self, stocked_bands: u32, reserve: Ticks, price: u32) -> Savers {
+        let mut savers = Savers::empty();
+        savers.stocked_bands = stocked_bands;
+        #[comptime]
+        if let ComptimeOption::Some(cash) = &self.spread {
+            let goal = quotient_up(native(reserve), u64::cast_from(max(cash.members(), 1)));
+            let unit = u64::cast_from(max(price, 1));
+            for rank in 0..cash.bands() {
+                let money = cash.band(rank);
+                if (stocked_bands & (1u32 << rank)) != 0 && money.amount >= goal + unit {
+                    savers.include(&money, goal, unit, mix(self.lot + rank));
+                }
+            }
+        }
+        savers
+    }
+
     pub fn replacement_budget(&self, wanted: u32, savers: &Savers, price: u32) -> Budget {
         let people = max(self.people, 1);
         let buyers = picked(
@@ -979,6 +1055,38 @@ impl Fortune {
     }
 }
 
+pub(crate) fn large_households(scenario: &Scenario) -> bool {
+    const PEOPLE_PER_GROUP: usize = 256;
+    scenario.config().population_size() as usize / scenario.population_rows().max(1)
+        >= PEOPLE_PER_GROUP
+}
+
+pub fn purse_plot(scenario: &Scenario, rows: usize) -> Plot {
+    const DENSE_GROUP_SIZE: usize = 64;
+    let mut schema = Purse::schema();
+    let population = scenario.config().population_size() as usize;
+    if population / scenario.population_rows().max(1) >= DENSE_GROUP_SIZE {
+        schema.parts.clear();
+        schema.columns = schema
+            .columns
+            .into_iter()
+            .map(|mut column| {
+                column.share = None;
+                match column.id {
+                    purse::amount::ID if !large_households(scenario) => column.narrow(),
+                    purse::bread::ID
+                    | purse::coal::ID
+                    | purse::wood::ID
+                    | purse::arrears::ID
+                    | purse::suffered::ID => column.narrow(),
+                    _ => column,
+                }
+            })
+            .collect();
+    }
+    Plot::new(TableShape::over(schema, &Extents::default()), rows)
+}
+
 pub(crate) fn open(core: &mut CoreWorld, scenario: &Scenario, state: &State, saved: &[u32]) {
     let households = crate::world::household_rows(
         state.actors.len(),
@@ -987,7 +1095,11 @@ pub(crate) fn open(core: &mut CoreWorld, scenario: &Scenario, state: &State, sav
     );
     let rows = scenario.purses(households);
     if rows > 0 {
-        core.keep(TableStore::cleared::<Purse>(&core.device, rows));
+        core.keep(Store::laid(
+            &core.device,
+            Purse::NAME,
+            [purse_plot(scenario, rows)],
+        ));
         core.fill::<Purse>(|table, row| {
             let start = row * PURSE_WORDS;
             if let Some(words) = saved.get(start..start + PURSE_WORDS) {

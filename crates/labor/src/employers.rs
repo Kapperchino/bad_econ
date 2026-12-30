@@ -1,5 +1,5 @@
 use crate::{
-    chapters::{Local, Muster, Roster, Site, Staff, Standing, hunt, hunted},
+    chapters::{Local, Muster, Roster, Site, Staff, Standing, hunted},
     rules::{Chance, LaborRules, MILLION},
     workers::{Anger, Dues, Pickets, Stamina, StrikePay, Toll, UnionRoll, density, portion},
 };
@@ -315,8 +315,7 @@ pub(crate) fn settle_disputes(
                 && site.firms > 0
                 && (next.struck() || recognized)
                 && stakes.worth_killing_for(&rules, exposure, site.firms);
-            hunt(&chapters, &rules, row, place, select(prey, site.firms, 0));
-            next.store(&chapters, &rules, row, place);
+            next.store(&chapters, &rules, row, place, select(prey, site.firms, 0));
             let members = next.members;
             struck += select(next.struck(), members, 0);
             unwatched += select(next.struck() || prey, members, 0);
@@ -445,12 +444,11 @@ pub(crate) fn hold_inquests(
                     standing.days = term(rules.agreement_days, caught, site.firms);
                 }
                 standing.members -= min(lost, standing.members);
-                hunt(&chapters, &rules, row, place, 0u32);
             } else {
                 standing.fear = calmer;
                 standing.notoriety = faded;
             }
-            standing.store(&chapters, &rules, row, place);
+            standing.store(&chapters, &rules, row, place, 0u32);
             muster.count(&site, &standing);
         }
         let verdict = Code::<Verdict>::select(

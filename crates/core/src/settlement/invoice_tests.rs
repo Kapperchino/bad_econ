@@ -156,7 +156,7 @@ fn post(device: &Device, day: &Play<'_>) -> Result<()> {
 const ACCOUNTS: usize = 97;
 
 fn market(device: &Device, counts: &[u64]) -> World {
-    let world = World::hosted(Hosting {
+    let mut world = World::hosted(Hosting {
         device: device.clone(),
         moment: Default::default(),
         extents: Default::default(),
@@ -176,7 +176,9 @@ fn market(device: &Device, counts: &[u64]) -> World {
         LineMirror::set_units,
     );
     let accounts = TableStore::cleared::<Account>(device, ACCOUNTS);
-    world.beside([lines, accounts])
+    world.keep(lines);
+    world.keep(accounts);
+    world
 }
 
 fn transact(counts: &[u64]) -> Result<AccountMirror> {
@@ -296,7 +298,9 @@ fn a_buyer_overflow_never_debits_the_wrapped_total_on_gpu() -> Result<()> {
 }
 
 fn trade_through(device: &Device, dealers: TableStore) -> Result<World> {
-    let world = market(device, &[2; 9]).beside([dealers]);
+    let mut world = market(device, &[2; 9]);
+    world.keep(dealers);
+    world.save()?;
     {
         let day = world.play();
         day.run(list_trades);
@@ -353,18 +357,156 @@ fn missing_dealers_never_charge_account_zero_on_gpu() -> Result<()> {
 }
 
 #[test]
-fn separated_dealer_claims_cannot_overwrite_one_buyer_on_gpu() -> Result<()> {
+fn adjacent_and_separated_dealer_keys_cannot_share_one_account_on_gpu() -> Result<()> {
     let device = device(64)?;
-    let dealers = TableStore::filled::<Dealer, DealerMirror, _>(
-        &device,
-        [7, 2, 7],
-        DealerMirror::set_account,
+    for mapping in [[7, 2, 7], [7, 7, 2], [7, 7, 7]] {
+        let dealers = TableStore::filled::<Dealer, DealerMirror, _>(
+            &device,
+            mapping,
+            DealerMirror::set_account,
+        );
+        let mut world = trade_through(&device, dealers)?;
+        let original = world.read_at::<Account>(crate::world::Version::Audited)?;
+        assert!(
+            world
+                .check()
+                .is_err_and(|error| error.to_string().contains("DoubleClaim"))
+        );
+        world.rewind()?;
+        world.check()?;
+        assert_eq!(world.read::<Account>()?, original);
+    }
+    Ok(())
+}
+
+#[system(over = Line)]
+fn partial_fills(line: LineRow, mut trades: Listing<Trades>) {
+    let row = line.id().row();
+    trades.list(Trade {
+        claim: select(row % 5 == 0, 9u32, 3u32),
+        offer: row % 7,
+        amount: line.units(),
+    });
+}
+
+#[test]
+fn split_runs_skip_unused_keys_and_charge_only_the_filled_units_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let counts = (0..257).map(|row| row % 11).collect::<Vec<u64>>();
+    let world = market(&device, &counts);
+    let day = world.play();
+    day.run(partial_fills);
+    let orders = Purchases::fixture(day.list::<Trades>(), ACCOUNTS);
+    let trades = Purchases::sort(&device, vec![orders]).pop().unwrap();
+    settle(vec![Desk {
+        day: &day,
+        trades,
+        first_buyer: 0,
+        item: (),
+        service: Service::Individual,
+    }])?;
+    world.check()?;
+    let accounts = world.read::<Account>()?;
+    let mut filled = counts.iter().copied().enumerate().collect::<Vec<_>>();
+    filled.sort_by_key(|(row, _)| row % 5 == 0);
+    let mut bought = [0u64; ACCOUNTS];
+    let mut paid = [0u64; ACCOUNTS];
+    let mut sold = [0u32; ACCOUNTS];
+    let mut earned = [0u64; ACCOUNTS];
+    let mut orders = [0u32; ACCOUNTS];
+    for (index, (row, units)) in filled.into_iter().enumerate() {
+        let buyer = match row % 5 {
+            0 => 9,
+            _ => 3,
+        };
+        let seller = row % 7;
+        let cost = units * u64::from(u32::MAX - index as u32);
+        bought[buyer] += units;
+        paid[buyer] += cost;
+        sold[seller] += units as u32;
+        earned[seller] += cost;
+        orders[seller] += 1;
+    }
+    for row in 0..ACCOUNTS {
+        assert_eq!(accounts.bought(row), bought[row]);
+        assert_eq!(accounts.paid(row), paid[row]);
+        assert_eq!(accounts.sold(row), sold[row]);
+        assert_eq!(accounts.earned(row), earned[row]);
+        assert_eq!(accounts.orders(row), orders[row]);
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_invoices_rewind_all_partially_posted_accounts_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let largest = u64::from(u32::MAX);
+    for counts in [
+        vec![1, largest + 1],
+        vec![largest, largest],
+        vec![1; ACCOUNTS * 4 + 1],
+    ] {
+        let mut world = market(&device, &counts);
+        world.fill::<Account>(|accounts, row| {
+            accounts.set_paid(row, 100 + row as u64);
+            accounts.set_earned(row, 200 + row as u64);
+        });
+        world.save()?;
+        let original = world.read::<Account>()?;
+        post(&device, &world.play())?;
+        assert!(world.check().is_err());
+        assert_ne!(world.read::<Account>()?, original);
+        world.rewind()?;
+        world.check()?;
+        assert_eq!(world.read::<Account>()?, original);
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_books_never_debit_the_padding_slot_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let mut world = market(&device, &[1]);
+    world.fill::<Account>(|accounts, row| accounts.set_paid(row, 98));
+    let day = world.play();
+    let empty = crate::stream::StreamStore::vacant::<Trade>(&device);
+    let orders = Purchases::fixture(empty, ACCOUNTS);
+    let trades = Purchases::sort(&device, vec![orders]).pop().unwrap();
+    settle(vec![Desk {
+        day: &day,
+        trades,
+        first_buyer: 0,
+        item: (),
+        service: Service::Individual,
+    }])?;
+    world.check()?;
+    assert_eq!(world.read::<Account>()?.paid(0), 98);
+    Ok(())
+}
+
+#[system(over = Line, lanes = Plane)]
+fn total_bills(line: LineRow, group: crate::system::Group, mut control: Control) {
+    let first = select(
+        group.leader(),
+        bad_econ_compute::storage::words::native(line.units()),
+        0u64,
     );
-    let world = trade_through(&device, dealers)?;
+    let bill = first + u64::cast_from(group.lane() == 1);
+    let _total = group.checked_sum64(bill, &mut control.words);
+}
+
+#[test]
+fn pooled_bills_detect_carry_across_lanes_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let full = market(&device, &[u64::MAX - 1]);
+    full.play().run(total_bills);
+    full.check()?;
+    let excess = market(&device, &[u64::MAX]);
+    excess.play().run(total_bills);
     assert!(
-        world
+        excess
             .check()
-            .is_err_and(|error| error.to_string().contains("DoubleClaim"))
+            .is_err_and(|error| error.to_string().contains("ArithmeticOverflow"))
     );
     Ok(())
 }

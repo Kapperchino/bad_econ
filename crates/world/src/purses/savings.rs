@@ -9,11 +9,13 @@ use bad_econ_compute::{
     storage::words::{Ticks, narrowed, native, quotient_up},
 };
 use bad_econ_core::{
-    groups::{Split, Spread},
+    groups::{Layer, Parted, Split, Spread},
     table::{At, Reads},
 };
 use bad_econ_domain::HOUSEHOLD_BANDS;
 use cubecl::prelude::*;
+
+const _: () = assert!(BANDS <= u32::BITS);
 
 #[derive(CubeType)]
 pub struct SavingsPlan {
@@ -60,6 +62,7 @@ impl SavingsPlan {
                 - portion(native(self.target), seen, people);
             seen += money.members;
             let mut claim = 0u64;
+            savers.stocked_bands |= u32::cast_from(bread >= due) << rank;
             if bread >= due && money.amount >= threshold {
                 claim = savers.include(&money, goal, unit, mix(lot + rank));
             }
@@ -97,27 +100,36 @@ impl Orders {
             if money.members > 0 {
                 let band = Cohort::at(&purse.view(), rank);
                 let claim = self.claims[rank as usize];
-                let split = money.part(
-                    self.threshold,
-                    mix(lot + rank),
-                    comptime!(HOUSEHOLD_CASH.shape),
-                );
+                let mut split = Parted {
+                    poorer: money,
+                    richer: Layer::empty(),
+                };
+                if claim > 0 {
+                    split = money.part(
+                        self.threshold,
+                        mix(lot + rank),
+                        comptime!(HOUSEHOLD_CASH.shape),
+                    );
+                }
                 let eligible = min(claim, u64::cast_from(split.richer.members));
                 let bought = native(ordinary.next(narrowed(eligible)))
                     + native(extra.next(narrowed(claim - eligible)));
+                let mut waiting = band;
+                let mut unspent = money;
                 if bought > 0 {
-                    let waiting = band.part(split.poorer.members);
-                    buyers.admit(&mut settled, &split.poorer, &waiting);
+                    unspent = split.poorer;
+                    waiting = band.part(unspent.members);
+                }
+                buyers.admit(&mut settled, &unspent, &waiting);
+                if bought > 0 {
                     buyers.restock(
                         &mut settled,
                         &split.richer,
                         &band.without(&waiting),
                         good,
-                        bought,
+                        u32::cast_from(bought),
                         price,
                     );
-                } else {
-                    buyers.admit(&mut settled, &money, &band);
                 }
             }
         }

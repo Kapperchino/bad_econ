@@ -8,9 +8,9 @@ use crate::{
         workgroup::{TickTree, WorkgroupTree},
     },
     storage::{
-        flags::KernelFaults,
+        flags::{FaultFlags, KernelFaults},
         layout::{HIGH_WORD, LOW_WORD},
-        words::{CheckedTicks, Ticks, ticks},
+        words::{CheckedTicks, Ticks, narrowed, native, ticks},
     },
 };
 use cubecl::{prelude::*, unexpanded};
@@ -34,6 +34,7 @@ impl LaneMode {
 
 const PIECE_BITS: u32 = u32::BITS - SIMDGROUP_WIDTH.ilog2();
 const PIECES: u32 = u64::BITS.div_ceil(PIECE_BITS);
+const _: () = assert!(PIECES == 3);
 
 #[cube]
 fn piece_of(amount: u64, #[comptime] piece: u32) -> u32 {
@@ -181,6 +182,25 @@ impl Group {
         match comptime!(self.mode) {
             LaneMode::Single => lane.checked(),
             LaneMode::Plane | LaneMode::Shared => lane.across(&self.members),
+        }
+    }
+
+    pub fn checked_sum64(&self, amount: u64, control: &mut [u32]) -> u64 {
+        match comptime!(self.mode) {
+            LaneMode::Single => amount,
+            LaneMode::Shared => native(self.total(narrowed(amount)).record(control)),
+            LaneMode::Plane => {
+                let low = plane_sum(piece_of(amount, comptime!(0u32)));
+                let middle = plane_sum(piece_of(amount, comptime!(1u32)));
+                let high = plane_sum(piece_of(amount, comptime!(2u32)));
+                let lower = restored(low, comptime!(0u32)) + restored(middle, comptime!(1u32));
+                let room =
+                    (comptime!(u64::MAX).runtime() - lower) >> comptime!((2 * PIECE_BITS) as u64);
+                if u64::cast_from(high) > room {
+                    KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
+                }
+                lower + restored(high, comptime!(2u32))
+            }
         }
     }
 

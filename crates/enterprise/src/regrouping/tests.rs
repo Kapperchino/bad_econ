@@ -299,8 +299,9 @@ fn compare_production(mut row: ActorRow, people: People) {
             other.employ(&people.config, &rival, &row.view(), 1, 1, 0);
         }
         let jobs = own.loss(&living, &other, &living);
-        let orders = people.purchases(id);
-        let same = people.purchases(0);
+        let lot = people.means.purchase_lot();
+        let orders = people.purchases(id, lot);
+        let same = people.purchases(0, lot);
         let demand = orders.loss(&people.config, &living, &same, &living);
         row.set_parting_workers(ticks(u32::cast_from(jobs * 100.0f32), 0));
         row.set_shortage(ticks(u32::cast_from(demand * 100.0f32), 0));

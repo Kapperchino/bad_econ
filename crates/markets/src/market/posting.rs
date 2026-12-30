@@ -8,9 +8,10 @@ use super::{
         Basket, BasketRow, Baskets, BudgetView, Budgets, Errand, ErrandView, Errands, Fund,
         Keepsake, Parcel, ParcelRow, Parcels, Shopper, ShopperRow, Shoppers, cell_of,
     },
-    stall::{Booth, Company, Payment, Seller, Stall, whole},
+    stall::{Booth, Company, Delivery, Payment, Seller, Stall, whole},
 };
 use crate::*;
+use bad_econ_compute::parallel::reduction::checked_sum;
 use bad_econ_core::{
     bundle,
     groups::Split,
@@ -21,8 +22,7 @@ use bad_econ_core::{
     record,
     settlement::{
         BoxedPlan, Collective, Desk, Directory, Exchange, Grouped, Invoice, Invoiced, Issue,
-        Issued, Issuer, ListedRows, Matched, Order, PackedRows, Paid, Plan, Receipts, Sale,
-        Service,
+        Issued, Issuer, ListedRows, Matched, Order, PackedRows, Paid, Plan, Receipts, Service,
     },
     system,
     system::{Config, Group, RowId},
@@ -326,8 +326,9 @@ fn tally_purchases(
 ) {
     let bill = invoices.collect(&mut control.words);
     if bill.leads() {
-        let cell = cell_of(&stall, &shoppers, bill.account().row()).target();
-        let mut haul = budgets.claim_at(cell);
+        let cell = cell_of(&stall, &shoppers, bill.account().row());
+        let row = select(cell.is_some(), cell.target().row(), budgets.count());
+        let mut haul = budgets.claim_row(Ref::new(row));
         haul.set_bought(bill.quantity());
         haul.set_paid(bill.amount());
         haul.set_shop(bill.shop());
@@ -354,7 +355,7 @@ impl Homes {
     }
 
     fn member(&self, seat: u32) -> ActorRow {
-        self.actors.claim_at(self.crew.member(seat))
+        self.actors.claim_row(self.crew.member(seat))
     }
 
     fn wanted(&self, seat: u32, sought: At<Errand>) -> Ticks {
@@ -387,6 +388,7 @@ impl Homes {
         haul: &BudgetView,
         group: &Group,
         #[comptime] company: Company,
+        control: &mut [u32],
     ) {
         let sought = At::<Errand>::new(errand.id().row());
         let price = max(quotient(native(haul.paid()), native(haul.bought())), 1u64);
@@ -400,6 +402,9 @@ impl Homes {
             payable += native(units);
         }
         let payable = narrowed(group.sum64(payable));
+        if lt(haul.wanted(), payable) || lt(haul.wanted(), haul.bought()) {
+            KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
+        }
         let covered = minimum(haul.bought(), payable);
         let mut own = Split::new(covered, payable);
         let mut lent = Split::new(minus(haul.bought(), covered), minus(haul.wanted(), payable));
@@ -422,7 +427,7 @@ impl Homes {
             if !equal(taken, zero()) {
                 let mut basket = self.baskets.claim_at(self.basket(seat));
                 let bill = min(native(bill), native(payable) * price);
-                basket.set_bill(plus(basket.bill(), narrowed(bill)).value);
+                basket.set_bill(plus(basket.bill(), narrowed(bill)).record(control));
                 self.stow(seat, errand, haul, taken);
                 let draw = self.wallets.purchase_draw();
                 match comptime!(company) {
@@ -433,11 +438,11 @@ impl Homes {
                         whole(taken),
                         price,
                         draw,
-                        comptime!(None),
+                        comptime!(Delivery::Individual),
                     ),
                     Company::Crowds => {
                         let home = Ref::<Parcel>::beside(self.crew.member(seat));
-                        let mut parcel = self.parcels.claim_at(home);
+                        let mut parcel = self.parcels.claim_row(home);
                         parcel.set_basket(basket.own());
                         parcel.set_units(whole(taken));
                         parcel.set_unit_price(narrowed(price));
@@ -457,26 +462,31 @@ impl Homes {
         units: u32,
         price: u64,
         draw: PurchaseDraw,
-        #[comptime] fund: Option<Fund>,
+        #[comptime] delivery: Delivery,
     ) {
-        let savings = match comptime!(fund) {
-            Some(fund) => comptime!(fund == Fund::Savings).runtime(),
-            None => Code::<Fund>::load(errand.fund()).is(Fund::Savings),
+        let savings = match comptime!(delivery) {
+            Delivery::Individual => Code::<Fund>::load(errand.fund()).is(Fund::Savings),
+            Delivery::Savings => true.runtime(),
+            Delivery::Income | Delivery::Restock(_) => false.runtime(),
+        };
+        let good = match comptime!(delivery) {
+            Delivery::Restock(staple) => comptime!(staple).runtime(),
+            _ => errand.good(),
         };
         if savings {
             let plan = consumption::savings_plan(&self.config, member, basket.goal());
             self.wallets
-                .spend_drawn(member.id().row(), &plan, errand.good(), units, price, draw);
+                .spend_drawn(member.id().row(), &plan, good, units, price, draw);
         } else {
-            let coal = errand.good() == good_word(Good::Coal);
-            let fuel = coal || errand.good() == good_word(Good::Wood);
+            let coal = good == good_word(Good::Coal);
+            let fuel = coal || good == good_word(Good::Wood);
             let heating = select(coal, basket.coal_target(), basket.wood_target());
             let restock = Restock {
                 target: select(fuel, heating, basket.bread_target()),
                 cycle: select(fuel, zero(), basket.bread_cycle()),
             };
             self.wallets
-                .sell_drawn(member, errand.good(), &restock, units, price, draw);
+                .sell_drawn(member, good, &restock, units, price, draw);
         }
     }
 
@@ -522,12 +532,12 @@ impl Homes {
                 native(self.baskets.claim_at(self.basket(seat)).bill()),
                 cash,
             );
-            covered += own;
-            spare += cash - own;
+            covered = checked_sum(covered, own, control);
+            spare = checked_sum(spare, cash - own, control);
         }
-        let collected = group.sum64(covered);
+        let collected = group.checked_sum64(covered, control);
         let missing = owed - min(owed, collected);
-        let spare = group.sum64(spare);
+        let spare = group.checked_sum64(spare, control);
         if collected > owed || missing > spare {
             KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
         }
@@ -580,6 +590,7 @@ impl Homes {
                             &haul,
                             group,
                             company,
+                            control,
                         );
                     }
                     owed = plus(owed, haul.paid()).record(control);
@@ -614,6 +625,7 @@ fn take_home(
 #[system(over = Shopper, lanes = Search)]
 #[transition(Tallied -> Divided)]
 fn divide_hauls(
+    mut control: Control,
     shopper: ShopperRow,
     homes: Homes,
     errands: Errands,
@@ -631,6 +643,7 @@ fn divide_hauls(
                 &haul,
                 &group,
                 comptime!(Company::Crowds),
+                &mut control.words,
             );
         }
     }
@@ -673,7 +686,7 @@ fn deliver_baskets(
             units,
             native(parcel.unit_price()),
             draw,
-            comptime!(Some(payment.fund)),
+            comptime!(payment.delivery),
         );
         parcel.set_units(0);
     }
@@ -703,7 +716,7 @@ fn pay_for_hauls(
 fn record_sales(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
-    actors: Actors,
+    mut seller: ActorRow,
     firms: Firms,
     mut control: Control,
     stall: Stall,
@@ -712,9 +725,12 @@ fn record_sales(
     mut refusals: Refusals,
 ) {
     let sale = receipts.collect();
+    let payment = MarketPayment {
+        amount: sale.amount(),
+    };
+    payment.collect(&mut seller);
     let seat = sale.seller();
-    let mut seller = actors.claim(seat);
-    let mut retail = firms.claim_of(seat);
+    let mut retail = firms.beside(&seller);
     if sale.units() > 0 {
         sell(
             &profiles,
@@ -722,7 +738,8 @@ fn record_sales(
             &retail,
             &terms.value,
             comptime!(Handover::of(stall.side, terms.value.market)),
-            &sale,
+            sale.units(),
+            sale.used(),
             &mut control.words,
         );
     }
@@ -748,16 +765,13 @@ fn sell(
     retail: &FirmRow,
     parameters: &EconomyParameters,
     #[comptime] handover: Handover,
-    sale: &Sale<Actor>,
+    units: u32,
+    used: u32,
     control: &mut [u32],
 ) {
     let good = parameters.traded_good();
     let mut cells = TradeCells::of(profiles, &seller.view(), &retail.view(), good);
-    let payment = MarketPayment {
-        amount: sale.amount(),
-    };
-    payment.collect(seller);
-    let units = ticks(sale.units(), 0);
+    let units = ticks(units, 0);
     match comptime!(handover) {
         Handover::AtTheCounter | Handover::OnSite => {
             let purchase = Purchase {
@@ -775,8 +789,8 @@ fn sell(
         }
     }
     cells.record_sale(units, control);
-    if sale.used() > 0 && !profiles.at(Ref::beside(seller.id())).kind().is_household() {
-        seller.add_retail_sold_final(each_good(good), ticks(sale.used(), 0));
+    if used > 0 && !profiles.at(Ref::beside(seller.id())).kind().is_household() {
+        seller.add_retail_sold_final(each_good(good), ticks(used, 0));
     }
 }
 
@@ -844,8 +858,9 @@ impl Receipt {
         payment.pay(buyer);
         reserve_delivery(buyer, charge.share);
         buyer.add_cartage_payable(self.owed);
-        let delivered = CheckedTicks::ceiling_ratio(cost, 1, max(self.units.extract(LOW_WORD), 1))
-            .record(control);
+        let count = max(native(self.units), 1u64);
+        let whole = quotient(native(cost), count);
+        let delivered = narrowed(whole + u64::cast_from(whole * count != native(cost)));
         record_input_cost(buyer, retail, profiles, good, delivered);
     }
 }
@@ -867,7 +882,7 @@ fn receive_trades(
     if bill.leads() {
         let claim = bill.account();
         let first = claim.row();
-        let mut buyer = actors.claim(claim);
+        let mut buyer = actors.claim_row(claim.target());
         let mut receipt = Receipt::new(bill.quantity(), bill.amount());
         let mut supplier = first;
         let mut farthest = 0u32;

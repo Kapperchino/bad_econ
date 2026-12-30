@@ -1,7 +1,13 @@
 use super::{Collective, Exchange, Plan};
 use crate::{
-    list::Listed, operator::MatchedTrades, parameters, parameters::Parameters, play::Play,
-    system::System, table::TableName,
+    list::Listed,
+    operator::MatchedTrades,
+    parameters,
+    parameters::Parameters,
+    play::Play,
+    stream::{Record, StreamStore},
+    system::System,
+    table::TableName,
 };
 use anyhow::{Context, Result};
 use cubecl::prelude::KernelBuilder;
@@ -86,6 +92,12 @@ impl AccountMap {
         let sellers = world.table(E::Seller::NAME);
         let accounts = world.table(E::Account::NAME).rows;
         let first = desk.first_buyer as usize;
+        let count = u32::try_from(desk.trades.rows().capacity)?;
+        let words = StreamStore::raw_words(E::Row::WORDS, count.max(1) as usize);
+        u32::try_from(words).context("invoice words exceed the device address space")?;
+        u32::try_from(accounts)?
+            .checked_mul(2)
+            .context("account tallies exceed the device address space")?;
         match (
             sellers.origin.checked_add(sellers.rows),
             first.checked_add(desk.trades.buyers),

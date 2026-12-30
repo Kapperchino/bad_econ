@@ -1,4 +1,11 @@
 [alias]
+gpu-test = ["test", "--locked", "--profile", "gpu", "--config", 'build.rustc-wrapper=""']
+gpu-core = ["gpu-test", "-p", "bad_econ_core", "--lib"]
+gpu-claims = ["gpu-core", "--", "fault::tests::", "settlement::invoice_tests::"]
+gpu-wealth = [
+    "run", "--locked", "--profile", "gpu", "--config", 'build.rustc-wrapper=""',
+    "-p", "bad_econ_world", "--example", "wealth_cost", "--",
+]
 gpu-10m = [
     "run", "--locked", "--release", "--", "benchmark",
     "--sizes", "10000000", "--groups", "1000000",

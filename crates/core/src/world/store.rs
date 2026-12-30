@@ -233,12 +233,14 @@ impl TableStore {
         layout: TableLayout,
         parts: Arc<[PartSchema]>,
         marks: TableLayout,
+        marking: crate::table::Marking,
         mark_base: u32,
     ) -> BoundArgument {
         BoundArgument::new::<TableInput>(
             self.schema.name,
             TableInputLaunch {
                 marks,
+                marking,
                 mark_base,
                 storage: self.storage,
                 base: self.base as u32,

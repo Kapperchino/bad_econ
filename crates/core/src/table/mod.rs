@@ -38,8 +38,8 @@ pub use bad_econ_compute::{
     system::{ColumnId, Domain, KeyCount},
 };
 pub use cells::{
-    Cells, CellsExpand, Holding, PastInput, PastInputExpand, PastInputLaunch, Pick, PickExpand,
-    Storage, Strand, StrandExpand, TableInput, TableInputExpand, TableInputLaunch,
+    Cells, CellsExpand, Holding, Marking, PastInput, PastInputExpand, PastInputLaunch, Pick,
+    PickExpand, Storage, Strand, StrandExpand, TableInput, TableInputExpand, TableInputLaunch,
 };
 pub use column::{Amount, Column, ColumnLoad, Measure};
 pub use flags::{Flags, FlagsExpand};

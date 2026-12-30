@@ -12,7 +12,7 @@ use crate::households::consumption::{Allowance, HouseholdPurchase, Tip};
 use crate::market::eligibility::{Marketplace, Trader};
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
-use bad_econ_compute::{Device, gpu::random::mix};
+use bad_econ_compute::{Device, gpu::random::mix, parallel::reduction::checked_sum};
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
     bundle,
@@ -42,7 +42,7 @@ use std::sync::Arc;
 
 const WHOLE: u32 = 1_000_000;
 const PRECISE: u64 = 1 << 40;
-const HEADROOM: u64 = 3;
+const HEADROOM: u32 = 3;
 const HAGGLING: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -169,7 +169,7 @@ pub struct Basket {
     wanted: Indexed<Errand, u32>,
     payable: u32,
     bill: Ticks,
-    consumers: u32,
+    stocked_bands: u32,
     savers: u32,
     spare: Ticks,
     goal: Ticks,
@@ -186,7 +186,7 @@ pub struct Parcel {
 
 #[table]
 pub struct Saver {
-    consumers: u32,
+    stocked_bands: u32,
     savers: u32,
     spare: Ticks,
     goal: Ticks,
@@ -196,13 +196,13 @@ pub struct Saver {
 impl<A: 'static> BasketView<A> {
     fn allowance(&self) -> Allowance
     where
-        A: Reads<basket::consumers>
+        A: Reads<basket::stocked_bands>
             + Reads<basket::savers>
             + Reads<basket::spare>
             + Reads<basket::goal>,
     {
         Allowance {
-            consumers: self.consumers(),
+            stocked_bands: self.stocked_bands(),
             savers: self.savers(),
             spare: self.spare(),
             goal: self.goal(),
@@ -626,7 +626,7 @@ fn count_savings(
             &means,
             &mut control.words,
         );
-        saver.set_consumers(allowance.consumers);
+        saver.set_stocked_bands(allowance.stocked_bands);
         saver.set_savers(allowance.savers);
         saver.set_spare(allowance.spare);
         saver.set_goal(allowance.goal);
@@ -636,7 +636,7 @@ fn count_savings(
 #[system(over = Basket)]
 fn set_allowances(mut basket: BasketRow, crew: Crew, savers: Savers) {
     let saver = savers.at(Ref::<Saver>::new(crew.nth(basket.id().row())));
-    basket.set_consumers(saver.consumers());
+    basket.set_stocked_bands(saver.stocked_bands());
     basket.set_savers(saver.savers());
     basket.set_spare(saver.spare());
     basket.set_goal(saver.goal());
@@ -665,25 +665,30 @@ impl Demand {
         }
     }
 
-    fn join(&mut self, order: &PurchaseRequest, expected: u64, fresh: Ticks) {
+    fn join(&mut self, order: &PurchaseRequest, expected: u64, fresh: Ticks, control: &mut [u32]) {
         let wanted = ticks(whole(order.wanted), 0);
         self.wanted += native(wanted);
         self.needed += native(minimum(order.needed, wanted));
-        self.cost += max(expected, 1u64);
-        self.power += native(order.purchasing_power);
-        self.fresh += native(fresh);
+        self.cost = checked_sum(self.cost, max(expected, 1u64), control);
+        self.power = checked_sum(self.power, native(order.purchasing_power), control);
+        self.fresh = checked_sum(self.fresh, native(fresh), control);
     }
 
-    fn across(&self, group: &Group, #[comptime] precision: Precision) -> Demand {
+    fn across(
+        &self,
+        group: &Group,
+        #[comptime] precision: Precision,
+        control: &mut [u32],
+    ) -> Demand {
         let mut all = Demand::none();
         all.buyers = group.sum(self.buyers);
         match comptime!(precision) {
             Precision::Flagged => {
                 all.wanted = group.sum64(self.wanted);
                 all.needed = group.sum64(self.needed);
-                all.cost = group.sum64(self.cost);
-                all.power = group.sum64(self.power);
-                all.fresh = group.sum64(self.fresh);
+                all.cost = group.checked_sum64(self.cost, control);
+                all.power = group.checked_sum64(self.power, control);
+                all.fresh = group.checked_sum64(self.fresh, control);
             }
             Precision::Exact => {}
         }
@@ -862,7 +867,7 @@ impl Outing {
             }
             _ => basket.untouched(order, self.crew.stall.urgent),
         };
-        demand.join(order, expected, fresh);
+        demand.join(order, expected, fresh, control);
     }
 
     fn enlist(
@@ -938,7 +943,7 @@ fn sign_up(
             comptime!(numbering.precision),
             control,
         )
-        .across(group, comptime!(numbering.precision));
+        .across(group, comptime!(numbering.precision), control);
     if group.leader() {
         let mut cell = Link::<Budget>::none();
         if demand.buyers > 0 {
@@ -1166,6 +1171,7 @@ impl Split {
         first: u32,
         #[comptime] budgeting: Budgeting,
         #[comptime] purse: PurseRule,
+        control: &mut [u32],
     ) -> Split {
         let past = past(errands, first);
         let mut income = 0u64;
@@ -1179,11 +1185,11 @@ impl Split {
                 let fresh = native(budget.fresh());
                 let fund = Code::<Fund>::load(errands.at(Ref::<Errand>::new(errand)).fund());
                 if comptime!(purse == PurseRule::SetAside) && fund.is(Fund::Income) {
-                    income += fresh;
+                    income = checked_sum(income, fresh, control);
                 } else {
                     savings = max(savings, fresh);
                 }
-                cost += native(budget.cost());
+                cost = checked_sum(cost, native(budget.cost()), control);
                 needs += need_cost(&budget, budgeting);
             }
         }
@@ -1192,7 +1198,7 @@ impl Split {
         let spare = min(cash - covered, extras);
         Split {
             past,
-            fresh: income + savings,
+            fresh: checked_sum(income, savings, control),
             needs,
             extras,
             urgent: fraction(covered, covered + spare),
@@ -1212,9 +1218,16 @@ impl Split {
 }
 
 #[cube]
-fn settle(budgets: &Budgets, cell: Ref<Budget>, split: &Split, cash: u64, share: u32) {
+fn settle(
+    budgets: &Budgets,
+    cell: Ref<Budget>,
+    split: &Split,
+    cash: u64,
+    share: u32,
+    control: &mut [u32],
+) {
     let budget = budgets.at(cell);
-    let reserve = native(budget.cost()) * HEADROOM;
+    let reserve = times(budget.cost(), HEADROOM).record(control);
     let spare = native(budget.wanted()) - native(budget.needed());
     let opening = minimum(
         budget.fresh(),
@@ -1224,7 +1237,7 @@ fn settle(budgets: &Budgets, cell: Ref<Budget>, split: &Split, cash: u64, share:
     settled.set_share(share);
     settled.set_opening(opening);
     settled.set_floor(narrowed(cash - native(budget.power())));
-    settled.set_reserve(narrowed(reserve));
+    settled.set_reserve(reserve);
     settled.set_gate(u32::cast_from(min(spare, comptime!(u64::from(u32::MAX)))));
     settled.set_bought(zero());
     settled.set_paid(zero());
@@ -1264,17 +1277,19 @@ fn spendable_cash(
     row: u32,
     price: u64,
     group: &Group,
+    control: &mut [u32],
 ) -> u64 {
     let mut spendable = 0u64;
     for seat in group.split(crew.first(row), crew.past(row)) {
         let member = actors.at(Ref::<Actor>::new(crew.nth(seat)));
-        spendable += means.look(&member).spendable(price);
+        spendable = checked_sum(spendable, means.look(&member).spendable(price), control);
     }
-    group.sum64(spendable)
+    group.checked_sum64(spendable, control)
 }
 
 #[system(over = Shopper)]
 fn share_budgets(
+    mut control: Control,
     shopper: ShopperRow,
     errands: Errands,
     budgets: Budgets,
@@ -1288,11 +1303,13 @@ fn share_budgets(
         0u64,
         comptime!(splitting.budgeting),
         comptime!(stall.purse),
+        &mut control.words,
     );
 }
 
 #[system(over = Shopper, lanes = Search)]
 fn share_purses(
+    mut control: Control,
     shopper: ShopperRow,
     errands: Errands,
     budgets: Budgets,
@@ -1303,7 +1320,15 @@ fn share_purses(
     group: Group,
 ) {
     let price = least_price(&shopper, &errands, &budgets, &group);
-    let held = spendable_cash(&crew, &actors, &means, shopper.id().row(), price, &group);
+    let held = spendable_cash(
+        &crew,
+        &actors,
+        &means,
+        shopper.id().row(),
+        price,
+        &group,
+        &mut control.words,
+    );
     if group.leader() {
         distribute_budget(
             &shopper,
@@ -1312,6 +1337,7 @@ fn share_purses(
             held,
             comptime!(splitting.budgeting),
             comptime!(crew.stall.purse),
+            &mut control.words,
         );
     }
 }
@@ -1324,16 +1350,19 @@ fn distribute_budget(
     held: u64,
     #[comptime] budgeting: Budgeting,
     #[comptime] purse: PurseRule,
+    control: &mut [u32],
 ) {
     let cash = largest_budget(shopper, errands, budgets);
     let mut pooled = 0u64;
     let mut first = 0u32;
     while first < errands.count() {
-        let mut split = Split::of(shopper, errands, budgets, cash, first, budgeting, purse);
+        let mut split = Split::of(
+            shopper, errands, budgets, cash, first, budgeting, purse, control,
+        );
         if comptime!(purse == PurseRule::SetAside) {
             split.fresh = min(split.fresh, held - min(pooled, held));
         }
-        pooled += split.fresh;
+        pooled = checked_sum(pooled, split.fresh, control);
         for errand in first..split.past {
             let cell = shopper.cell(At::<Errand>::new(errand));
             if cell.is_some() {
@@ -1343,7 +1372,7 @@ fn distribute_budget(
                     PurseRule::SetAside => native(budget.power()),
                     PurseRule::Shared | PurseRule::Earmarked => max(cash, pooled),
                 };
-                settle(budgets, cell.target(), &split, whole, share);
+                settle(budgets, cell.target(), &split, whole, share, control);
             }
         }
         first = split.past;

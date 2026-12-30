@@ -43,6 +43,7 @@ pub struct DayProfile {
     pub places: Vec<LocationCost>,
     pub systems: Vec<SystemLoad>,
     pub waited: i64,
+    claims: Option<super::audit::ClaimPeak>,
 }
 
 fn day(entry: &Entry) -> Option<&str> {
@@ -74,7 +75,10 @@ impl DayProfile {
     pub fn of<C: Driver>(context: &mut C, work: impl FnOnce(&mut C) -> Result<()>) -> Result<Self> {
         let device = context.world().device.clone();
         let (outcome, trace) = Trace::of(&device, || work(context))?;
-        outcome.map(|()| Self::new(trace))
+        outcome.map(|()| Self {
+            claims: context.world().plans.claims.peak(),
+            ..Self::new(trace)
+        })
     }
 
     fn new(trace: Trace) -> Self {
@@ -91,6 +95,7 @@ impl DayProfile {
         let activity = Activity::of(&trace);
         let launched = Launched::all(&trace);
         Self {
+            claims: None,
             whole,
             gaps: Gap::all(&trace, &idle, &activity),
             compiled: Compiled::all(&trace),
@@ -224,6 +229,14 @@ impl fmt::Display for DayProfile {
             Milliseconds(self.waited),
             Milliseconds(self.trace.clock.doubt() as i64),
         )?;
+        if let Some(claims) = &self.claims {
+            writeln!(
+                formatter,
+                "Ownership marks peaked at {} bytes for {}.",
+                claims.bytes,
+                claims.systems.join(" + ")
+            )?;
+        }
         self.cautions()
             .iter()
             .try_for_each(|caution| writeln!(formatter, "Careful: {caution}."))?;

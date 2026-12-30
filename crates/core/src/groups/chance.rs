@@ -31,6 +31,9 @@ pub fn picked(draw: u32, chosen: u32, marked: u32, people: u32) -> u32 {
     let fewer = min(chosen, left);
     let least = fewer - min(fewer, people - marked);
     let most = min(fewer, marked);
-    let found = clamp(turnout(draw, fewer, marked, people), least, most);
+    let mut found = least;
+    if least < most {
+        found = clamp(turnout(draw, fewer, marked, people), least, most);
+    }
     select(chosen <= left, found, marked - found)
 }

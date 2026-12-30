@@ -33,8 +33,8 @@ use bad_econ_world::{
     business::{household_seller, merchant, shift_minutes},
     configuration::EconomyConfig,
     crews::{
-        Berth, Roster, SEATS, SHARED_SEATS, mostly_organized, organized_workers, part_of,
-        report_job, seated_workers, seats_wanted, share_crews, share_organized, union_members,
+        Berth, Roster, SHARED_SEATS, mostly_organized, organized_workers, part_of, report_job,
+        seated_workers, seats_wanted, share_crews, share_organized, union_members,
     },
     hardship::{COLD, HUNGER},
     host::Control,
@@ -176,11 +176,11 @@ impl People {
         }
     }
 
-    fn purchases(&self, row: u32) -> Purchases {
+    fn purchases(&self, row: u32, lot: u32) -> Purchases {
         let group = self.group(row);
         let goal = consumption::savings_goal(&self.config, &self.actors, &group).value;
         let plan = consumption::savings_plan(&self.config, &group, goal);
-        let fortune = self.means.look(&group);
+        let fortune = self.means.glance(&group, lot);
         let clothes = good_word(Good::Clothes);
         let luxury = good_word(Good::LuxuryClothes);
         let price = max(self.tables.opening_price(clothes - 1), 1);
@@ -205,9 +205,9 @@ impl People {
             cycle: divide(plan.target, 2),
         };
         let loaf = max(group.food_price().extract(LOW_WORD), 1);
-        let budget = self
-            .means
-            .order(row, good_word(Good::Bread), &bread, plan.stock, loaf);
+        let budget =
+            self.means
+                .order_drawn(row, good_word(Good::Bread), &bread, plan.stock, loaf, lot);
         let money = minimum(group.cash(), budget.power);
         Purchases {
             bread: native(minimum(budget.units, divide(money, loaf))),
@@ -228,7 +228,7 @@ impl People {
             let crew = crews.at(Ref::<Crew>::new(row));
             let home = self.profiles.at(Ref::new(row)).location();
             let before = daily_capacity(&self.config, self.group(row).fatigue().extract(LOW_WORD));
-            for seat in 0..comptime!(SEATS) {
+            for seat in 0..crew.seats() {
                 let berth = Berth::at(&crew, seat);
                 if berth.workers > 0 && berth.employer > 0 {
                     let employer = self.group(berth.employer - 1);
@@ -416,7 +416,11 @@ impl Grouping for People {
         (f32::cast_from(town) + people.living(row).place(turn)) / towns
     }
 
-    fn loss(people: &People, row: u32, other: u32) -> f32 {
+    fn lot(people: &People) -> u32 {
+        people.means.purchase_lot()
+    }
+
+    fn loss(people: &People, row: u32, other: u32, lot: u32) -> f32 {
         let own = people.living(row);
         let others = people.living(other);
         let home = people.profiles.at(Ref::new(row)).location();
@@ -440,8 +444,8 @@ impl Grouping for People {
         let capacity = daily_capacity(&people.config, fatigue);
         let jobs = people.work(row, &host, capacity);
         let rivals = people.work(other, &host, capacity);
-        let orders = people.purchases(row);
-        let other_orders = people.purchases(other);
+        let orders = people.purchases(row, lot);
+        let other_orders = people.purchases(other, lot);
         let moving = select(residents >= arrivals, other, row);
         loss(&own, &others)
             + jobs.loss(&own, &rivals, &others)
@@ -799,8 +803,8 @@ pub(crate) fn move_people(
     let target = group.joins_group().extract(LOW_WORD);
     let host = select(source > 0, own, target) - 1;
     let giver = select(source > 0, source, own) - 1;
-    let mut host = actors.claim_at(Ref::<Actor>::new(host));
-    let mut giver = actors.claim_at(Ref::<Actor>::new(giver));
+    let mut host = actors.claim_row(Ref::<Actor>::new(host));
+    let mut giver = actors.claim_row(Ref::<Actor>::new(giver));
     let parting = giver.parting_workers().extract(LOW_WORD);
     let mut movers = Movers::of(
         &giver.view(),
@@ -853,8 +857,8 @@ fn transfer_crews(roster: &Roster, giver: &mut ActorRow, host: &mut ActorRow, mo
     match &roster.crews {
         ComptimeOption::None => (),
         ComptimeOption::Some(crews) => {
-            let mut leaving = crews.claim(Unique::<Crew>::beside(giver.own()));
-            let mut joining = crews.claim(Unique::<Crew>::beside(host.own()));
+            let mut leaving = crews.claim_row(Ref::<Crew>::beside(giver.id()));
+            let mut joining = crews.claim_row(Ref::<Crew>::beside(host.id()));
             let everyone = giver.union_members().extract(LOW_WORD);
             let unattached = everyone - min(everyone, union_members(&leaving.view()));
             let others = host.union_members().extract(LOW_WORD);
@@ -884,8 +888,8 @@ fn transfer_links(roster: &Roster, giver: &mut ActorRow, host: &mut ActorRow, mo
     match &roster.crews {
         ComptimeOption::None => (),
         ComptimeOption::Some(crews) => {
-            let mut leaving = crews.claim(Unique::<Crew>::beside(giver.own()));
-            let mut joining = crews.claim(Unique::<Crew>::beside(host.own()));
+            let mut leaving = crews.claim_row(Ref::<Crew>::beside(giver.id()));
+            let mut joining = crews.claim_row(Ref::<Crew>::beside(host.id()));
             report_job(giver, &leaving.view());
             report_job(host, &joining.view());
             share_homes(&mut leaving, &mut joining, movers.homes);

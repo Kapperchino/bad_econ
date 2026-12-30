@@ -130,28 +130,24 @@ pub fn narrowed(value: u64) -> Ticks {
 
 #[cube]
 pub fn divide(a: Ticks, b: u32) -> Ticks {
-    match b {
-        0 => ticks(u32::MAX, u32::MAX),
-        1 => a,
-        _ => divide_nonunit(a, b),
-    }
-}
-
-#[cube]
-fn divide_nonunit(a: Ticks, b: u32) -> Ticks {
+    let divisor = max(b, 1);
     let high = a.extract(HIGH_WORD);
     let low = a.extract(LOW_WORD);
-    let head = select(high == 0, low, high) / b;
+    let head = select(high == 0, low, high) / divisor;
     let mut quotient = ticks(head, 0);
     if high != 0 {
-        let shift = b.leading_zeros();
-        let divisor = b << shift;
+        let shift = divisor.leading_zeros();
+        let normalized = divisor << shift;
         let carried = (low >> 1) >> (WORD_TOP_BIT - shift);
         let below = low << shift;
-        let word = LimbDivision::word(((high - head * b) << shift) | carried, below, divisor);
+        let word = LimbDivision::word(
+            ((high - head * divisor) << shift) | carried,
+            below,
+            normalized,
+        );
         quotient = ticks(word, head);
     }
-    quotient
+    select(b == 0, ticks(u32::MAX, u32::MAX), quotient)
 }
 
 #[cube]

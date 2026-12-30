@@ -25,6 +25,15 @@ fn listed_below(mask: u32, key: u32) -> u32 {
 }
 
 impl KeySet {
+    pub(super) fn inline_keys(self, extent: u32) -> u32 {
+        match self {
+            Self::Except(mask) if mask.trailing_ones() == mask.count_ones() => {
+                mask.count_ones().min(extent)
+            }
+            _ => extent,
+        }
+    }
+
     pub fn holds(self, key: u32) -> bool {
         match self {
             Self::Every => true,

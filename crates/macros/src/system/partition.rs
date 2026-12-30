@@ -50,7 +50,18 @@ impl Partition {
         ) {
             (Form::Rows, Over::Table(table), Some(per), None, Some(row), Some(key))
                 if type_name(row) == format!("{}Row", path_name(table))
-                    && argument(key, "At") == Some(per) =>
+                    && argument(key, "At") == Some(per)
+                    && item
+                        .sig
+                        .inputs
+                        .iter()
+                        .filter(|arg| {
+                            matches!(arg,
+                                FnArg::Typed(input) if type_name(&input.ty) == type_name(row)
+                            )
+                        })
+                        .count()
+                        == 1 =>
             {
                 self.visit_block(&item.block);
                 self.error.map_or(Ok(()), Err)

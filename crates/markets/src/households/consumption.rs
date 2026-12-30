@@ -108,7 +108,7 @@ impl Tip {
 
 #[derive(CubeType)]
 pub(crate) struct Allowance {
-    pub consumers: u32,
+    pub stocked_bands: u32,
     pub savers: u32,
     pub spare: Ticks,
     pub goal: Ticks,
@@ -124,7 +124,6 @@ impl Allowance {
         means: &Means,
         control: &mut [u32],
     ) -> Allowance {
-        let consumers = households::consumers(config, household);
         let fortune = means.look(household);
         let landlord = rent::landlord_of(actors, household);
         let mut cash = household.cash();
@@ -134,7 +133,8 @@ impl Allowance {
         let reserve = ConsumerFoodReserve::calculate(config, household, parameters.day, control);
         let mut spare = zero();
         let mut goal = zero();
-        let mut savers = consumers;
+        let mut savers = households::consumers(config, household);
+        let mut stocked_bands = 0u32;
         if !lt(reserve.stock, reserve.target) && lt(reserve.cash, cash) {
             spare = minimum(
                 positive(cash, reserve.required),
@@ -158,13 +158,14 @@ impl Allowance {
                     goal,
                 };
                 let able = means.stocked_savers(&fortune, &plan, 1);
+                stocked_bands = able.stocked_bands;
                 savers = able.members;
                 spare = able.spare;
             }
             ComptimeOption::None => (),
         }
         Allowance {
-            consumers,
+            stocked_bands,
             savers,
             spare,
             goal,
@@ -279,7 +280,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
                 - (parameters.day + profiles.at(Ref::beside(household.id())).sequence())
                     % max(interval, 1))
                 % max(interval, 1);
-            let wants = ticks(allowance.consumers, 0);
+            let wants = ticks(households::consumers(config, household), 0);
             let held = stock_with_transit(household, good).record(control);
             order.search = (luxury
                 && (until_due <= food::HouseholdRation::shopping_days(config) + 1

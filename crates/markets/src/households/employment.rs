@@ -7,7 +7,7 @@ use bad_econ_compute::gpu::random::mix;
 use bad_econ_core::groups::picked;
 use bad_econ_core::{
     proof::advance,
-    table::{At, Reading, Ref, Unique},
+    table::{At, Reading, Ref},
 };
 use bad_econ_domain::{
     Economy, HiringTerm, Parting, codes::word_codes, enterprise::EnterpriseModel,
@@ -320,8 +320,9 @@ impl<'a> Seeker<'a> {
 
     fn idle(&self, crew: &CrewView, worker: &ActorView, control: &mut [u32]) -> u32 {
         let mut busy = 0u32;
-        let mut free = 0u32;
-        for seat in 0..comptime!(SEATS) {
+        let limit = crew.seats();
+        let mut free = comptime!(SEATS).runtime() - limit;
+        for seat in 0..limit {
             let berth = Berth::at(crew, seat);
             let hired = crew.hired(At::<Seat>::new(seat));
             let mut bound = 0u32;
@@ -493,7 +494,7 @@ pub fn finish_day(
     match &roster.crews {
         ComptimeOption::None => finish_household(config, profiles, actors, worker, control),
         ComptimeOption::Some(crews) => {
-            let mut crew = crews.claim(Unique::<Crew>::beside::<Actor>(worker.own()));
+            let mut crew = crews.claim_row(Ref::<Crew>::beside(worker.id()));
             rest_crews(config, profiles, actors, worker, &crew.view());
             let team = select(
                 worker.living_members().extract(LOW_WORD) > 0,
@@ -536,7 +537,7 @@ fn rest_crews(
     let home = profiles.at(Ref::beside(worker.id())).location();
     let mut left = 0u32;
     let mut hired = 0u32;
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..crew.seats() {
         let working = crew.hired(At::<Seat>::new(seat));
         if working > 0 {
             let site = assigned_row(Berth::at(crew, seat).employer);
@@ -576,7 +577,7 @@ fn visitors(
     let present = seated_workers(crew);
     let mut returning = 0u32;
     let mut leaving = 0u32;
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..crew.seats() {
         let berth = Berth::at(crew, seat);
         let idle = berth.workers - min(crew.hired(At::<Seat>::new(seat)), berth.workers);
         if idle > 0 {
@@ -603,7 +604,7 @@ fn renew_contracts(
     control: &mut [u32],
 ) {
     let mut visitors = visitors;
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..crew.view().seats() {
         let berth = Berth::at(&crew.view(), seat);
         if berth.workers > 0 && berth.employer > 0 {
             let site = actors.at(Ref::<Actor>::new(assigned_row(berth.employer)));

@@ -1,4 +1,4 @@
-use super::{Opening, Priming, Series, Session, Window};
+use super::{AuditSchedule, Opening, Priming, Series, Session, Window};
 use crate::{Audits, DEFAULT_WORKGROUP};
 use anyhow::{Context, Result};
 use clap::Args;
@@ -107,7 +107,7 @@ impl ComparisonArgs {
         let session = Session::open(&self.opening, baseline.workgroup, baseline.audits)?;
         let before = session.trial(baseline)?;
         let after = session.trial(candidate)?;
-        before.matches(&after)?;
+        before.matches(&after, AuditSchedule::Varying)?;
         let mut a = Vec::new();
         let mut b = Vec::new();
         for round in 0..self.repeat.get() {
@@ -122,7 +122,10 @@ impl ComparisonArgs {
                 }
             }
         }
-        before.matches(a.first().context("no baseline measurements")?)?;
+        before.matches(
+            a.first().context("no baseline measurements")?,
+            AuditSchedule::Fixed,
+        )?;
         self.compare(
             Series::new(
                 session.start.clone(),
@@ -146,7 +149,7 @@ impl ComparisonArgs {
             .trials
             .iter()
             .chain(&candidate.trials)
-            .try_for_each(|trial| trial.matches(first))?;
+            .try_for_each(|trial| trial.matches(first, AuditSchedule::Varying))?;
         let current = std::env::current_exe()?;
         Ok(Comparison {
             median_speedup: baseline.median_day_ms / candidate.median_day_ms,

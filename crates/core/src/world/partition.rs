@@ -8,8 +8,8 @@ use crate::{
     operator::{ColumnPatches, Excerpt, RowCopy, TickPatch},
     system,
     table::{
-        ColumnId, ColumnSpan, Extents, Mirror, PartSchema, SeatingInput, SeatingInputLaunch,
-        SeatingTerms, SeatingTermsLaunch, TableLayout, TableSchema, cell_word,
+        ColumnId, ColumnMarker, ColumnSpan, Extents, Mirror, PartSchema, SeatingInput,
+        SeatingInputLaunch, SeatingTerms, SeatingTermsLaunch, TableLayout, TableSchema, cell_word,
     },
 };
 use anyhow::Result;
@@ -37,6 +37,10 @@ const LEAST_FREE_PART: usize = 16;
 const SPRAWL: usize = 2;
 const FADING_PART: usize = 64;
 const PATCH_WORDS: usize = 5;
+
+pub(super) fn expected_rows(daily: usize) -> usize {
+    daily + daily / SPARE_PART
+}
 
 pub(super) fn room_for(seated: usize, rows: usize) -> usize {
     let spare = (seated / SPARE_PART).min(rows.saturating_sub(seated));
@@ -202,7 +206,7 @@ impl Partition {
 
     fn unfit(&self, SeatUse { called, daily }: SeatUse) -> Option<usize> {
         let Seating { room, first, .. } = self.seating;
-        let expected = daily + daily / SPARE_PART;
+        let expected = expected_rows(daily);
         let spare = expected.max(room / LEAST_FREE_PART);
         let wanted = (called + expected).min(first);
         match (first, room) {
@@ -731,6 +735,17 @@ impl World {
             self.seat_use.entry(part).or_default().called = called;
         });
         Ok(())
+    }
+
+    pub fn expect_daily_rows<C: ColumnMarker>(&mut self, rows: usize) {
+        let share = self
+            .tables
+            .get(C::ID.table)
+            .and_then(|table| table.schema.column(C::ID))
+            .and_then(|column| column.share);
+        if let Some(share) = share {
+            self.seat_use.entry(share.part).or_default().daily = rows;
+        }
     }
 
     pub(super) fn tidy(&mut self) -> Result<()> {

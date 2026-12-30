@@ -1,19 +1,25 @@
-# Engine work remaining
+# Engine work and verification
 
 ## Cash and inventory guarantees
 
 The compiler checks [declared settlement equations and ownership rules](crates/world/conservation.md). The GPU still verifies the rows and amounts used at execution time. Keep daily conservation checks and rollback enabled while extending the proofs.
 
-- [ ] Prove that every accepted trade contributes exactly once to both the buyer charge and the seller receipt across kernel boundaries. Cover split runs, missing keys, duplicate accounts and partial fills.
-- [ ] Establish bounds for aggregate invoice amounts, balances and stock movements. A single 32-bit quantity times a 32-bit price fits in 64 bits. A sum of those products can overflow. Keep checked arithmetic wherever input limits cannot establish a bound.
-- [ ] Identify writes whose destinations are provably disjoint across rows, keys, lanes and partitions. Skip ownership marks only for those writes. Retain collision detection for data-dependent destinations.
-- [ ] Add a compile-fail example and a valid counterpart for each new guarantee. Run `cargo test --release --locked -p bad_econ_world --doc` and the affected GPU tests. Verify that malformed inputs restore the last audited state.
+- [x] Prove that every accepted trade contributes exactly once to both the buyer charge and the seller receipt across kernel boundaries. Cover split runs, missing keys, duplicate accounts and partial fills.
+- [x] Establish bounds for aggregate invoice amounts, balances and stock movements. A single 32-bit quantity times a 32-bit price fits in 64 bits. A sum of those products can overflow. Keep checked arithmetic wherever input limits cannot establish a bound.
+- [x] Identify writes whose destinations are provably disjoint across rows, keys, lanes and partitions. Skip ownership marks only for those writes. Retain collision detection for data-dependent destinations.
+- [x] Add a compile-fail example and a valid counterpart for each new guarantee. Run `cargo test --release --locked -p bad_econ_world --doc` and the affected GPU tests. Verify that malformed inputs restore the last audited state.
+
+The [invoice reduction](crates/world/conservation.md#coverage-of-invoice-runs) computes the buyer increment and seller proceeds together. The compiler checks each step and the GPU checks actual keys and arithmetic. Run `cargo gpu-claims` for a focused Metal or Vulkan check after an edit.
 
 ## Performance at one billion people
 
-- [ ] Reach **under 100 ms per simulated day** at 1,000,000 population groups. Profile `ProvisionPurchase` first. Its second-trial median was 268 ms, followed by `Audit` at 73 ms and `WorkPayment` at 62 ms.
-- [ ] Measure the cost of ownership checks against commit `78d3f82a` on the same idle GPU with the same shader cache conditions. The earlier baseline measured 387 ms per day and 7.60 GB peak in use. Compact marks reduced the guarded build from 11.25 GB to 9.25 GB. Investigate the remaining memory overhead and time spent on atomic operations.
-- [ ] Compare both trials' daily event counts, frontier depths and final state hashes before accepting an optimization. Keep the review days and full audits in the measured window.
+- [ ] Reach **under 100 ms per simulated day** at 1,000,000 population groups. The latest Metal second-trial medians are 486.36 ms for `ProvisionPurchase`, 142.35 ms for `Audit` and 110.66 ms for `WorkPayment`. The earlier Vulkan reference measured 268, 73 and 62 ms respectively.
+- [x] Measure the cost of ownership checks against commit `78d3f82a` on the same idle GPU with the same shader cache conditions. The earlier baseline measured 387 ms per day and 7.60 GB peak in use. Compact marks reduced the guarded build from 11.25 GB to 9.25 GB. Investigate the remaining memory overhead and time spent on atomic operations.
+- [x] Compare both trials' daily event counts, frontier depths and final state hashes before accepting an optimization. Keep the review days and full audits in the measured window.
+
+On the Apple M5 Pro the original guards measured 1,561.84 ms/day. Revised ownership checks brought this down to 1,374.64 ms/day. Household optimizations lowered the median to 1,089.29 ms/day. Smaller balances, faster division and shorter crew scans brought it to 918.84 ms/day. Reusing wealth curves and skipping unnecessary fuel quotes reduced it to 881.43 ms/day.
+
+The latest release measured **853.35 ms/day median** and **840.27 ms/day mean** with **7.696 GB** peak memory in use. Reserving space for large households removed three retries on day 5, bringing that day from 1,670.16 to 691.72 ms on average. On days 6–24, average time fell from 859.44 to 848.09 ms/day. Both 20-day trials matched the Metal baseline in events, frontier depths, audits and final state hash. The interim 500 ms/day milestone remains open. See the [Metal comparison](examples/metal-replay.md#household-performance) for the complete timing breakdown.
 
 ### Reproduce the reference run
 
@@ -26,5 +32,7 @@ On an RTX 5090 using Vulkan, days 5 through 24 measured **482.33 ms median** acr
 
 ## Metal verification
 
-- [ ] Run the same replay on Apple hardware. Record the device, backend, workgroup size, daily times and peak memory. Compare the starting state and day-24 hash with Vulkan.
-- [ ] Run GPU tests for competing claims, shared buffers, packed columns, invoice overflow, rollback, returning workers and the 63-day woodland farm scenario on Metal. Check that competing writes raise `DoubleClaim` and independent fields can still be updated concurrently.
+- [x] Run the same replay on Apple hardware. Record the device, backend, workgroup size, daily times and peak memory in [the Metal report](examples/metal-replay.md).
+- [x] Compare the day-24 hash with Vulkan. Metal already differs at `78d3f82a`.
+- [ ] Compare the day-4 starting hash with Vulkan and locate the first recorded difference. The Vulkan reference above contains only the day-24 hash. With the full Vulkan replay report, run `target/release/bad_econ compare-replays target/vulkan.json target/metal-shopping.json`.
+- [x] Run GPU tests for competing claims, shared buffers, packed columns, invoice overflow, rollback, returning workers and the 63-day woodland farm scenario on Metal. Check that competing writes raise `DoubleClaim` and independent fields can still be updated concurrently.

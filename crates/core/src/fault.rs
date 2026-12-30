@@ -374,9 +374,9 @@ impl Claims {
 }
 
 impl Claims {
-    pub fn audited(unit: &Unit<'_>, owner: &str) -> ComptimeOptionExpand<Self> {
+    pub fn audited(unit: &Unit<'_>) -> ComptimeOptionExpand<Self> {
         let place = unit.place();
-        match unit.arguments.find::<ClaimAudit>(owner) {
+        match unit.arguments.find::<ClaimAudit>("") {
             Some(audit) => ComptimeOptionExpand::Some(Self::__expand_new(
                 unit.scope,
                 &audit,
@@ -422,9 +422,9 @@ mod tests {
         parameters,
         play::Play,
         system,
-        system::RowId,
+        system::{Group, RowId},
         table,
-        table::{At, Ref},
+        table::{At, ColumnMarker, Key, KeyCount, Ref},
         world::{TableStore, World},
     };
     use anyhow::Result;
@@ -442,6 +442,100 @@ mod tests {
         #[run(Arm, 2)]
         left: u32,
         right: u32,
+    }
+
+    pub struct Side;
+
+    impl Key for Side {
+        const COUNT: KeyCount = KeyCount::Fixed(2);
+    }
+
+    #[table]
+    pub struct Stool {
+        sides: Indexed<Side, u32>,
+        top: u32,
+    }
+
+    #[system(over = Stool, per = Side)]
+    #[partitioned(stool, side)]
+    fn separate_keys(mut stool: StoolRow, side: At<Side>) {
+        stool.set_sides(side, side.index() + 1);
+    }
+
+    #[system(over = Stool, per = Side)]
+    fn same_key(mut stool: StoolRow) {
+        stool.set_sides(At::<Side>::new(0u32), 3u32);
+    }
+
+    type OtherRow = StoolRow;
+
+    #[system(over = Stool, per = Side)]
+    #[partitioned(stool, side)]
+    fn hidden_alias(mut stool: StoolRow, side: At<Side>, mut other: OtherRow) {
+        stool.set_sides(side, 1u32);
+        other.set_sides(At::<Side>::new(0u32), 2u32);
+    }
+
+    #[system(over = Stool, lanes = Plane)]
+    fn same_row(mut stool: StoolRow, group: Group) {
+        stool.set_top(group.lane());
+    }
+
+    #[system(over = Stool)]
+    fn whole_rows(id: RowId, stools: Stools) {
+        let mut stool = stools.claim_row(Ref::<Stool>::new(id.row / 2));
+        stool.set_top(id.row);
+        stool.set_sides(At::<Side>::new(1u32), id.row);
+    }
+
+    #[system(over = Stool)]
+    fn mixed_rows(id: RowId, stools: Stools) {
+        let row = Ref::<Stool>::new(id.row / 2);
+        if id.row % 2 == 0 {
+            stools.claim_row(row).set_top(id.row);
+        } else {
+            stools
+                .claim_at(row)
+                .set_sides(At::<Side>::new(0u32), id.row);
+        }
+    }
+
+    #[test]
+    fn keys_lanes_and_whole_rows_respect_their_ownership_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let world = World::holding(&device, [TableStore::cleared::<Stool>(&device, SEATS)]);
+        assert_eq!(
+            world.instance(separate_keys).spec.claimed_writes().count(),
+            0
+        );
+        assert_eq!(world.instance(same_key).spec.claimed_writes().count(), 1);
+        assert_eq!(world.instance(same_row).spec.claimed_writes().count(), 1);
+        assert_eq!(world.instance(whole_rows).spec.whole_rows, ["Stool"]);
+        assert!(world.instance(mixed_rows).spec.whole_rows.is_empty());
+        world.play().run(separate_keys).run(mixed_rows);
+        world.check()?;
+        let stools = world.read::<Stool>()?;
+        for row in 0..SEATS / 2 {
+            assert_eq!(stools.top(row), 2 * row as u32);
+            assert_eq!(stools.sides(row, 0), 2 * row as u32 + 1);
+            assert_eq!(stools.sides(row, 1), 2);
+        }
+        let check = || {
+            assert_eq!(
+                world.check().unwrap_err().to_string(),
+                "day 0 raised DoubleClaim"
+            );
+            world.clear_faults();
+        };
+        world.play().run(same_key);
+        check();
+        world.play().run(same_row);
+        check();
+        world.play().run(hidden_alias);
+        check();
+        world.play().run(whole_rows);
+        check();
+        Ok(())
     }
 
     #[parameters]
@@ -473,6 +567,32 @@ mod tests {
     fn take_separate_arms(id: RowId, seats: Seats) {
         let mut seat = seats.claim_at(Ref::<Seat>::new(id.row / 2));
         seat.set_arm(At::<Arm>::new(id.row % 2), id.row + 1);
+    }
+
+    #[system(over = Seat)]
+    fn pick_arms(seat: SeatRow, seats: Seats) {
+        let row = seat.id().row();
+        let mut spot = seat
+            .pick(seat::taken::ID, 0u32)
+            .or(row % 2 == 0, &seat.pick(seat::left::ID, 0u32));
+        spot.set::<u32>(row + 1);
+        if row % 2 == 0 {
+            seats.claim_at(Ref::<Seat>::new(row + 1)).set_left(row + 2);
+        }
+    }
+
+    #[test]
+    fn picked_fields_use_only_their_own_marks_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let world = World::holding(&device, [TableStore::cleared::<Seat>(&device, SEATS)]);
+        world.play().run(pick_arms);
+        world.check()?;
+        let seats = world.read::<Seat>()?;
+        for row in 0..SEATS {
+            assert_eq!(seats.left(row), row as u32 + 1);
+            assert_eq!(seats.taken(row), (row % 2 * (row + 1)) as u32);
+        }
+        Ok(())
     }
 
     #[test]

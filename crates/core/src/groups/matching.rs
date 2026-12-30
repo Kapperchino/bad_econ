@@ -42,7 +42,10 @@ pub trait Grouping: SystemParam + 'static {
     fn members(groups: &Self, row: u32) -> u32;
     fn compatible(groups: &Self, row: u32, other: u32) -> bool;
     fn place(groups: &Self, row: u32, turn: u32) -> f32;
-    fn loss(groups: &Self, row: u32, other: u32) -> f32;
+    fn lot(_groups: &Self) -> u32 {
+        0u32.runtime()
+    }
+    fn loss(groups: &Self, row: u32, other: u32, lot: u32) -> f32;
     fn strain(groups: &Self, row: u32) -> f32;
     fn value(groups: &Self, row: u32, #[comptime] attribute: Self::Attribute) -> u32;
 }
@@ -136,6 +139,14 @@ pub struct Relative {
 }
 
 #[record]
+pub struct Pair {
+    first: u32,
+    second: u32,
+    host: u32,
+    lot: u32,
+}
+
+#[record]
 pub struct Merger {
     host: u32,
     guest: u32,
@@ -152,6 +163,7 @@ struct Vacancies<G>(PhantomData<G>);
 struct Relatives<G>(PhantomData<G>);
 struct Unmatched<G>(PhantomData<G>);
 struct Adoptions<G>(PhantomData<G>);
+struct Pairs<G>(PhantomData<G>);
 struct Mergers<G>(PhantomData<G>);
 struct Strains<G>(PhantomData<G>);
 
@@ -169,6 +181,10 @@ impl<G: Grouping> List for Unmatched<G> {
 
 impl<G: Grouping> List for Adoptions<G> {
     type Row = Merger;
+}
+
+impl<G: Grouping> List for Pairs<G> {
+    type Row = Pair;
 }
 
 impl<G: Grouping> List for Mergers<G> {
@@ -256,7 +272,7 @@ fn match_relatives<G: Grouping>(
     relatives: Packed<Relatives<G>>,
     mut unmatched: Listing<Unmatched<G>>,
     mut adoptions: Listing<Adoptions<G>>,
-    mut mergers: Listing<Mergers<G>>,
+    mut pairs: Listing<Pairs<G>>,
 ) {
     if id.row < relatives.count() {
         let first = (id.row + clock.day()).is_multiple_of(2);
@@ -292,13 +308,30 @@ fn match_relatives<G: Grouping>(
             unmatched.list(Seat { row: own.row });
         }
         if compatible && suitor.is(Match::Merger) {
-            let hosts = own.members >= other.members;
-            mergers.list(Merger {
-                host: select(hosts, own.row, other.row),
-                guest: select(hosts, other.row, own.row),
-                loss: rank(G::loss(&groups, own.row, other.row)),
+            pairs.list(Pair {
+                first: own.row,
+                second: other.row,
+                lot: G::lot(&groups),
+                host: select(own.members >= other.members, own.row, other.row),
             });
         }
+    }
+}
+
+#[system(over = G::Row)]
+fn rank_mergers<G: Grouping>(
+    id: RowId,
+    groups: G,
+    pairs: Packed<Pairs<G>>,
+    mut mergers: Listing<Mergers<G>>,
+) {
+    if id.row < pairs.count() {
+        let pair = pairs.at(id.row);
+        mergers.list(Merger {
+            host: pair.host,
+            guest: select(pair.host == pair.first, pair.second, pair.first),
+            loss: rank(G::loss(&groups, pair.first, pair.second, pair.lot)),
+        });
     }
 }
 
@@ -411,7 +444,9 @@ fn arrange<G: Grouping>(day: &Play<'_>, room: Room) {
     day.hand_over::<Packed<Relatives<G>>>(relatives)
         .run(match_relatives::<G>::default())
         .pack::<Unmatched<G>>()
-        .pack::<Adoptions<G>>();
+        .pack::<Adoptions<G>>()
+        .pack::<Pairs<G>>()
+        .run(rank_mergers::<G>::default());
     let mergers = line_up::<Merger>(
         &world.device,
         &day.list::<Mergers<G>>(),

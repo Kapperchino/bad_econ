@@ -1,10 +1,10 @@
 use super::{
     TableShape, TableStore,
-    partition::{Seating, room_for},
+    partition::{Seating, expected_rows, room_for},
 };
 use crate::{
     operator::RowCopy,
-    table::{ColumnId, Extents, LatticeShape, Storage, Table},
+    table::{ColumnId, ColumnMarker, Extents, LatticeShape, Storage, Table},
 };
 use bad_econ_compute::{Device, gpu::tensor::same_buffer, parallel::columns::Places};
 use burn_wgpu::CubeTensor;
@@ -53,6 +53,18 @@ impl Plot {
 
     pub fn part_words(&self, extents: &Extents, first: usize) -> usize {
         self.occupied_part_words(extents, first, 0)
+    }
+
+    pub fn growth_words<C: ColumnMarker>(&self, extents: &Extents, daily: usize) -> usize {
+        let schema = &self.shape.schema;
+        let share = schema.column(C::ID).and_then(|column| column.share);
+        let rows = expected_rows(daily).min(self.rows);
+        let extra = room_for(rows, self.rows) - room_for(0, self.rows);
+        share
+            .and_then(|share| schema.parts.iter().find(|part| part.name == share.part))
+            .map_or(0, |part| {
+                extra * schema.part(part).layout(extents).row_words()
+            })
     }
 
     pub fn occupied_part_words(&self, extents: &Extents, first: usize, occupied: usize) -> usize {

@@ -4,12 +4,12 @@ use crate::{
     filter::ActiveSet,
     gift::OpenGift,
     schedule::{StageLaunch, StageTiling},
-    stream::{Counts, StreamStore, Words},
+    stream::{Counts, Layout, StreamStore, Words},
     system::{
         ClockInput, ClockInputLaunch, ConfigId, Echoing, Extent, FilterTouch, LaneMode, Lanes,
         StreamBinding, StreamBindings, System, SystemInstance, SystemSpec, Touch,
     },
-    table::{ColumnId, PartSchema, TableLayout},
+    table::{ColumnId, Marking, PartSchema, TableLayout},
 };
 use bad_econ_compute::{
     Device,
@@ -31,6 +31,8 @@ struct PlannedTable {
     name: &'static str,
     layout: TableLayout,
     marks: TableLayout,
+    shared: TableLayout,
+    marking: Marking,
     parts: Arc<[PartSchema]>,
 }
 
@@ -64,7 +66,7 @@ pub(super) struct LaunchPlans {
     loads: Memo<PlanKey, Vec<Range<usize>>>,
     written: Memo<BTreeSet<ColumnId>, BTreeSet<ColumnId>>,
     standings: Mutex<BTreeMap<ConfigId, Standing>>,
-    claims: ClaimMarks,
+    pub(super) claims: ClaimMarks,
 }
 
 impl LaunchPlans {
@@ -123,13 +125,6 @@ fn echoing(casts: &[Cast], table: &str) -> Echoing {
         true => Echoing::Silent,
         false => Echoing::EveryRow,
     }
-}
-
-fn claimed(spec: &SystemSpec) -> Vec<&'static str> {
-    spec.claimed_writes()
-        .map(|column| column.table)
-        .chain(spec.scope.loose(spec.loose.clone()))
-        .collect()
 }
 
 fn gifts(casts: &[Cast]) -> impl Iterator<Item = Gift> {
@@ -291,23 +286,40 @@ impl World {
             table.layout.retain(|column| columns.contains(&column))
         };
         let written = self.written(&specs);
-        let claimed = specs.iter().flat_map(claimed).collect::<BTreeSet<_>>();
-        assert!(
-            claimed.is_empty() || self.fault_kinds.records(FaultId::of::<DoubleClaim>()),
-            "a world with claimed writes must record DoubleClaim"
-        );
+        let claimed = specs
+            .iter()
+            .flat_map(SystemSpec::claimed_writes)
+            .collect::<BTreeSet<_>>();
+        let loose = specs
+            .iter()
+            .flat_map(|spec| spec.scope.loose(spec.loose.clone()))
+            .collect::<BTreeSet<_>>();
+        let whole = match specs.as_slice() {
+            [spec] => spec.whole_rows.as_slice(),
+            _ => &[],
+        };
         LaunchPlan {
             tables: tables
                 .iter()
                 .map(|&name| {
                     let layout = layout(name, &columns);
-                    let marks = layout.retain(|column| {
-                        claimed.contains(column.table) && written.contains(&column)
+                    let marking = match whole.contains(&name) {
+                        true => Marking::WholeRow,
+                        false => Marking::Cells,
+                    };
+                    let shared = layout.retain(|column| {
+                        written.contains(&column) && !whole.contains(&column.table)
+                    });
+                    let contested = self.table(name).schema.together(&claimed);
+                    let marks = shared.retain(|column| {
+                        loose.contains(column.table) || contested.contains(&column)
                     });
                     PlannedTable {
                         name,
                         layout,
                         marks,
+                        shared,
+                        marking,
                         parts: self
                             .tables
                             .partitions(name)
@@ -465,7 +477,19 @@ impl World {
             let configs = configs.into_iter().chain(passed).collect();
             let listed = systems.first().and_then(|first| match first.spec.extent {
                 Extent::Listed { list } => {
-                    Some(self.crew(first).over(totals.listed(list).capacity))
+                    let store = totals.listed(list);
+                    let crew = self.crew(first);
+                    let tiling = crew.over(store.capacity);
+                    let outputs = systems
+                        .iter()
+                        .flat_map(|system| &system.spec.tallies)
+                        .any(|tally| tally.posted().is_some());
+                    Some(match (store.layout, crew.lanes, outputs) {
+                        (Layout::Packed { width }, Lanes::Single, false) if width == crew.width => {
+                            tiling.indirect(&store.words, Counts::dispatch_word(store.slot))
+                        }
+                        _ => tiling,
+                    })
                 }
                 Extent::Rows { .. } | Extent::Records { .. } | Extent::Dispatched => None,
             });
@@ -542,7 +566,7 @@ impl World {
         plan: &LaunchPlan,
         writers: Writers,
     ) -> Vec<BoundArgument> {
-        let mut reservations = BTreeMap::<_, usize>::new();
+        let mut reserved = 0usize;
         let mut arguments = [
             BoundArgument::new::<Faults>(
                 "",
@@ -553,20 +577,24 @@ impl World {
         .into_iter()
         .chain(plan.tables.iter().flat_map(|planned| {
             let table = self.table(planned.name);
-            let base = match planned.marks.spans() {
-                [] => 0,
-                spans => {
-                    let next = reservations.entry(table.storage.owner).or_default();
-                    let base = *next;
-                    let slots = spans.iter().map(|span| span.keys() as usize).sum::<usize>();
-                    *next += slots * table.stride;
-                    assert!(
-                        *next <= u32::MAX as usize,
-                        "claim marks exceed the device address space"
-                    );
-                    base as u32
-                }
+            let marks = match writers.parts {
+                0 | 1 => &planned.marks,
+                _ => &planned.shared,
             };
+            let base = reserved as u32;
+            let slots = match planned.marking {
+                Marking::WholeRow => 1,
+                Marking::Cells => marks
+                    .spans()
+                    .iter()
+                    .map(|span| span.keys() as usize)
+                    .sum::<usize>(),
+            };
+            reserved += slots * table.stride;
+            assert!(
+                reserved <= u32::MAX as usize,
+                "claim marks exceed the device address space"
+            );
             let words = (table.layout.row_words() > 0).then(|| table.words_argument());
             let seats = self
                 .tables
@@ -578,7 +606,8 @@ impl World {
                 .chain([table.argument(
                     planned.layout.clone(),
                     planned.parts.clone(),
-                    planned.marks.clone(),
+                    marks.clone(),
+                    planned.marking,
                     base,
                 )])
                 .chain(seats)
@@ -593,11 +622,17 @@ impl World {
         .chain(self.survey_arguments(casts))
         .chain(self.active_arguments(casts))
         .collect::<Vec<_>>();
-        arguments.extend(
-            reservations
-                .into_iter()
-                .map(|(owner, words)| self.plans.claims.audit(&self.device, owner, words, writers)),
-        );
+        if reserved > 0 {
+            assert!(
+                self.fault_kinds.records(FaultId::of::<DoubleClaim>()),
+                "a world with claimed writes must record DoubleClaim"
+            );
+            arguments.push(
+                self.plans
+                    .claims
+                    .audit(&self.device, reserved, writers, casts),
+            );
+        }
         arguments
     }
 

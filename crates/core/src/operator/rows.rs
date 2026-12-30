@@ -37,7 +37,7 @@ impl Records {
 
     fn at(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
         match comptime!(self.layout) {
-            Layout::Columns => {
+            Layout::Columns | Layout::Packed { .. } => {
                 comptime!(field.start) * self.capacity + row * comptime!(field.words)
             }
             Layout::Interleaved { record_words } => {

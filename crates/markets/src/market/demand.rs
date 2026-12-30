@@ -115,8 +115,8 @@ impl PurchaseRequest {
                 MarketFlag::Household | MarketFlag::Consumer(ConsumerMarket::Fuel) => (),
                 MarketFlag::Consumer(ConsumerMarket::Luxury) => {
                     let price = select(self.limit < comptime!(LIMITLESS), self.limit, price);
-                    let plan = consumption::savings_plan(market.config, household, allowance.goal);
-                    let savers = means.stocked_savers(&fortune, &plan, u64::cast_from(price));
+                    let savers =
+                        fortune.price_savings(allowance.stocked_bands, allowance.goal, price);
                     let outlay = consumption::durable_outlay(market.config, good, savers.spare)
                         .record(control);
                     let sought = maximum(divide(outlay, price), ticks(savers.members, 0));
@@ -132,8 +132,8 @@ impl PurchaseRequest {
                 MarketFlag::Consumer(ConsumerMarket::Other) => {
                     let wanted = self.wanted.extract(LOW_WORD);
                     let price = select(self.limit < comptime!(LIMITLESS), self.limit, price);
-                    let plan = consumption::savings_plan(market.config, household, allowance.goal);
-                    let savers = means.stocked_savers(&fortune, &plan, u64::cast_from(price));
+                    let savers =
+                        fortune.price_savings(allowance.stocked_bands, allowance.goal, price);
                     self.keep_to(
                         &fortune.replacement_budget(wanted, &savers, price),
                         members,
@@ -242,15 +242,19 @@ impl PurchaseRequest {
                     minimum(wood, target),
                 )
                 .record(control);
-                let budget = means.order(
-                    household.id().row(),
-                    good,
-                    &order.restock,
-                    heat,
-                    order.price,
-                );
-                order.purchasing_power = minimum(order.purchasing_power, budget.power);
-                budget.units
+                let mut units = zero();
+                if order.search {
+                    let budget = means.order(
+                        household.id().row(),
+                        good,
+                        &order.restock,
+                        heat,
+                        order.price,
+                    );
+                    order.purchasing_power = minimum(order.purchasing_power, budget.power);
+                    units = budget.units;
+                }
+                units
             }
             _ => positive(order.wanted, held),
         };

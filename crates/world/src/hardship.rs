@@ -1,6 +1,6 @@
 use crate::policy::POLICY_SCALE;
 use crate::tables::{PurseRow, PurseView, Trial, purse};
-use bad_econ_compute::storage::words::{narrowed, native, quotient};
+use bad_econ_compute::storage::words::{narrowed, native, quotient, ratio};
 use bad_econ_core::table::{At, Reads};
 use bad_econ_domain::demography::LONGEST_EXPOSURE;
 use cubecl::prelude::*;
@@ -60,10 +60,8 @@ fn square(days: u64) -> u64 {
 
 #[cube]
 fn share(amount: u64, part: u32, whole: u32) -> u64 {
-    let whole = u64::cast_from(max(whole, 1));
-    let part = min(u64::cast_from(part), whole);
-    let each = quotient(amount, whole);
-    each * part + quotient((amount - each * whole) * part, whole)
+    let denominator = max(whole, 1);
+    native(ratio(narrowed(amount), min(part, denominator), denominator).value)
 }
 
 #[cube]
@@ -111,11 +109,15 @@ impl Ordeal {
 
     pub fn part(&self, people: u32, of: u32) -> Ordeal {
         let affected = u32::cast_from(share(u64::cast_from(self.people), people, of));
-        Ordeal {
-            people: affected,
-            days: share(self.days, affected, self.people),
-            squares: share(self.squares, affected, self.people),
+        let mut part = Ordeal::none();
+        if affected > 0 {
+            part = Ordeal {
+                people: affected,
+                days: share(self.days, affected, self.people),
+                squares: share(self.squares, affected, self.people),
+            };
         }
+        part
     }
 
     pub fn without(&self, other: &Ordeal) -> Ordeal {

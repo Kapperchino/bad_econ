@@ -1,3 +1,4 @@
+mod amount;
 mod partition;
 
 use crate::{
@@ -9,7 +10,9 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
     Expr, FnArg, Generics, Ident, ItemFn, Pat, PatIdent, Path, PathArguments, Result, Token, Type,
-    Visibility, parenthesized,
+    Visibility,
+    ext::IdentExt,
+    parenthesized,
     parse::{Parse, ParseStream},
     parse_quote, parse2,
     punctuated::Punctuated,
@@ -299,7 +302,7 @@ impl Collection<'_> {
                         "an incoming payment pass must run to completion",
                     ))
                 }
-                proc_macro2::TokenTree::Ident(name) if name == *self.name => Ok(1),
+                proc_macro2::TokenTree::Ident(name) if name.unraw() == self.name.unraw() => Ok(1),
                 proc_macro2::TokenTree::Group(group) => self.uses(group.stream()),
                 _ => Ok(0),
             })
@@ -363,8 +366,15 @@ impl Collection<'_> {
                     }
                     _ => false,
                 };
-                match (guarded, port.uses(quote!(#block))?) {
-                    (true, 1) => Ok(()),
+                match (guarded, port.uses(quote!(#block))?, block.stmts.as_slice()) {
+                    (
+                        true,
+                        1,
+                        [
+                            syn::Stmt::Local(local),
+                            syn::Stmt::Expr(Expr::If(branch), _),
+                        ],
+                    ) => amount::check(&local.pat, &branch.then_branch, &branch.then_branch.stmts),
                     _ => Err(syn::Error::new_spanned(
                         block,
                         "collect invoices once and process the run only on its leading row",
@@ -405,8 +415,16 @@ impl Collection<'_> {
             call.is_some_and(|call| call.attrs.is_empty()
                 && matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident(collection.name)))
         });
-        match (direct, collection.uses(quote!(#block))?) {
-            (true, 1) => Ok(endpoint),
+        match (direct, collection.uses(quote!(#block))?, &endpoint, block.stmts.as_slice()) {
+            (true, 1, Endpoint::Issue(_), _) => Ok(endpoint),
+            (true, 1, Endpoint::Sale(_), [syn::Stmt::Local(local), rest @ ..])
+                if local.init.as_ref().is_some_and(|init| matches!(&*init.expr,
+                    Expr::MethodCall(call) if call.method == "collect" &&
+                    matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident(collection.name)))) =>
+            {
+                amount::check(&local.pat, block, rest)?;
+                Ok(endpoint)
+            }
             _ => Err(syn::Error::new_spanned(
                 block,
                 "issue or collect each invoice exactly once in an unconditional statement",
@@ -653,9 +671,13 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let endpoint = Endpoint::of(&item, &arguments)?;
     let transition = attribute::<Transition>(&item.attrs, "transition")?;
     Collection::purchase(&item, &arguments, transition.as_ref())?;
-    if let Some(partition) = attribute::<partition::Partition>(&item.attrs, "partitioned")? {
-        partition.checked(&arguments, &item)?;
-    }
+    let partitioned = match attribute::<partition::Partition>(&item.attrs, "partitioned")? {
+        Some(partition) => {
+            partition.checked(&arguments, &item)?;
+            quote!(::bad_econ_compute::system::KeyWrites::Partitioned)
+        }
+        None => quote!(::bad_econ_compute::system::KeyWrites::Unproven),
+    };
     let SystemArguments {
         form,
         over,
@@ -901,6 +923,8 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                     extent: #extent,
                     filter: #filter,
                     lanes: #lanes,
+                    key_writes: #partitioned,
+                    whole_rows: Vec::new(),
                     scope: [#(<#owned as ::bad_econ_compute::system::SystemParam>::scope(
                         &|view: ::bad_econ_compute::system::View| {
                             view.scope(::bad_econ_compute::system::Grasp::#grasps)

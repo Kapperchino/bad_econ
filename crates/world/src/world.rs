@@ -10,7 +10,7 @@ use super::{
     purses,
     tables::{
         Actor, Chapter, Contact, Crew, Firm, LedgerCell, Nation, Portfolio, Purse, RingMark,
-        TradeCell, actor, extents,
+        TradeCell, actor, crew, extents,
     },
     transport::{
         NetworkActivity,
@@ -113,6 +113,47 @@ fn foresee_large_amounts(core: &mut CoreWorld) {
     }
 }
 
+#[derive(Default)]
+struct HouseholdGrowth {
+    contracts: usize,
+    occasional: usize,
+}
+
+impl HouseholdGrowth {
+    fn on(scenario: &Scenario, day: u64) -> Self {
+        let groups = scenario.population_rows();
+        match purses::large_households(scenario) {
+            false => Self::default(),
+            true => Self {
+                contracts: match day {
+                    0 => groups.div_ceil(16),
+                    _ => groups.div_ceil(128),
+                },
+                occasional: scenario.actors(),
+            },
+        }
+    }
+
+    fn anticipate(&self, core: &mut CoreWorld) {
+        if self.occasional > 0 {
+            core.expect_daily_rows::<crew::employer>(self.contracts);
+            core.expect_daily_rows::<actor::recovering_mothers>(self.occasional);
+        }
+    }
+
+    fn words(&self, scenario: &Scenario) -> usize {
+        let extents = extents(scenario.layout());
+        let actors = Plot::of::<Actor>(&extents, scenario.actors());
+        let crews = Plot::of::<Crew>(&extents, scenario.crews(scenario.population_rows()));
+        actors.growth_words::<actor::recovering_mothers>(&extents, self.occasional)
+            + crews.growth_words::<crew::employer>(&extents, self.contracts)
+    }
+}
+
+pub fn household_growth_words(scenario: &Scenario) -> usize {
+    HouseholdGrowth::on(scenario, 0).words(scenario)
+}
+
 pub(crate) fn household_rows(actors: usize, firms: usize, groups: usize) -> usize {
     match actors - firms {
         households if households == groups => groups,
@@ -158,6 +199,7 @@ impl World {
         LedgerMap::record(&mut core, &values)?;
         drop(values);
         foresee_large_amounts(&mut core);
+        HouseholdGrowth::on(&scenario, state.day).anticipate(&mut core);
         let rail = config.railway.as_ref();
         config
             .quotes(device, &scenario)

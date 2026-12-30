@@ -483,6 +483,14 @@ pub struct Crew {
     crossing: u32,
 }
 
+#[cube]
+impl CrewView {
+    pub fn seats(&self) -> u32 {
+        self.cells
+            .key_limit(comptime!(crew::workers::ID), comptime!(CREW_SEATS as u32))
+    }
+}
+
 #[table]
 pub struct Chapter {
     members: u32,

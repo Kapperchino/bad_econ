@@ -19,7 +19,7 @@ use bad_econ_core::{
 };
 use bad_econ_world::posting::{Wages, withhold};
 use bad_econ_world::{
-    crews::{SEATS, Staffing},
+    crews::Staffing,
     host::Control,
     purses::Wallets,
     subsystem::Trace,
@@ -235,7 +235,7 @@ fn pay_crews_in_turn(
 fn bank_crew_pay(mut crew: CrewRow, actors: Actors, wallets: Wallets, mut control: Control) {
     let mut received = zero();
     let mut short = zero();
-    for seat in 0..comptime!(SEATS) {
+    for seat in 0..crew.view().seats() {
         let at = At::<Seat>::new(seat);
         let paid = crew.owed(at);
         let unpaid = minus(crew.pay(at), paid);
@@ -245,7 +245,7 @@ fn bank_crew_pay(mut crew: CrewRow, actors: Actors, wallets: Wallets, mut contro
         short = plus(short, unpaid).record(&mut control.words);
     }
     if !equal(received, zero()) {
-        let mut worker = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
+        let mut worker = actors.claim_row(Ref::<Actor>::beside(crew.id()));
         wallets.wages(&worker.view(), &crew.view(), received);
         worker.set_due(short);
         Wages { gross: received }.receive(&mut worker.employee());

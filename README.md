@@ -37,7 +37,9 @@ The row budget controls how much detail the GPU can keep. With one million peopl
 
 A persistent group can hold up to eight weighted household cohorts. One holds people with no cash. Up to seven hold people with savings. Each cohort tracks members, workers, cash, expected income, rent arrears, bread, coal, wood, meals eaten, heat received and separate hunger and cold histories.
 
-The GPU stores the zero-cash slot and the first three savings slots directly in each household row. Rows that need more detail draw four additional slots from a shared pool. The pool grows and replays the day from the last audited state if it runs out of space. All eight slots remain available regardless of how many people a row represents. When households come first in the actor table, the GPU skips trailing firms in both the household and crew tables. Checkpoints still store the full records in format 66.
+When a scenario averages at least 64 people per population row, the GPU stores all eight wealth bands directly in each household row. Bread, coal, wood, arrears and accumulated hardship days start in 32-bit columns. Savings start at 32 bits for groups averaging 64–255 people and at 64 bits for larger groups. If a value outgrows its column, the engine rewinds to the last audited state, widens the column and replays the day. At 256 people per group and above, the allocator also reserves more room for household activity and extra employment contracts at startup and after loading a checkpoint.
+
+Below 64 people per group, each row holds the zero-cash slot and the first three savings slots directly. Rows that need more detail draw four additional slots from a shared pool. The pool grows and replays the day from the last audited state if it runs out of space. Both layouts preserve all eight slots. When households come first in the actor table, the GPU skips trailing firms in both the household and crew tables. Checkpoints still store the full records in format 66.
 
 Crew pay updates the cash and expected income of the workers who receive it. Each cohort uses its own forecast and savings to decide how much bread it can afford. Shoppers with identical balances budget for the whole units each person can afford. A group with a price and money to spend orders bread or fuel only for cohorts that need it and can budget for at least one unit at that price. The simulation still counts everyone’s unmet food needs.
 
@@ -47,7 +49,7 @@ For clothing and other durables, the same cohort must hold enough bread and enou
 
 Hunger and cold depend on meals and heat actually received. When deciding whether a family can support an infant, industrial households use the food, earnings, savings, rent debt and hardship of their own cohort. When the poorest, unemployed or wealthiest members leave, the group transfers the corresponding holdings. Other goods still move in proportion to population. Within a cohort, individual holdings are estimates. Some cash changes rematch the old and new bands in savings order.
 
-Workers in one group can hold contracts with up to 24 crews, rent homes from eight landlords and use eight mills. A crew can represent many workers. At generation and when compressing a checkpoint, workers keep their employers unless a household in their district needs more than 24 crew slots. When groups combine, workers at the same employer keep separate contracts if the remaining terms or union standings differ. After a transfer each household reports the largest remaining crew as its main job. The GPU keeps four employment slots in each row. The first write of a nonzero value to a higher slot allocates a block from a shared pool for the other 20 slots of that row, including daily pay and hiring records. Format 66 also stores each cohort’s coal, wood and heat received. Older checkpoints cannot be loaded.
+Workers in one group can hold contracts with up to 24 crews, rent homes from eight landlords and use eight mills. A crew can represent many workers. At generation and when compressing a checkpoint, workers keep their employers unless a household in their district needs more than 24 crew slots. When groups combine, workers at the same employer keep separate contracts if the remaining terms or union standings differ. After a transfer each household reports the largest remaining crew as its main job. The GPU keeps four employment slots in each row. The first write of a nonzero value to a higher slot allocates a block from a shared pool for the other 20 slots of that row, including daily pay and hiring records. Until the block exists, payroll and staffing scans only need the four inline slots. Format 66 also stores each cohort’s coal, wood and heat received. Older checkpoints cannot be loaded.
 
 Run `cargo run --release --example crew_storage` to compare live and dense GPU storage for both cohorts and crews. The report shows household size percentiles, how many cohorts each row uses and how many rows use overflow slots. The example also packs employment records into compressed sparse rows on the GPU, verifies every record and times the packing pass separately.
 
@@ -91,6 +93,7 @@ Run them with `cargo run --release -- COMMAND`, and add `--help` for every optio
 | `explain-schedule` | Print the order of a day's steps and the reason for it. |
 | `benchmark` | Measure startup and the time a day takes. |
 | `replay` | Keep one GPU device open and replay the same measured window from memory. |
+| `compare-replays` | [Check saved replay reports](examples/performance.md#check-saved-replays) across builds or GPU devices without rerunning the simulation. |
 | `bench-ab` | Compare GPU workgroup sizes, audit intervals or builds from the same start. |
 | `parity` | Compare grouped worlds with ungrouped ones and name the systems behind the gaps. |
 | `compress` | Put the people of a saved ungrouped world into groups. |
@@ -240,9 +243,13 @@ A crate depends only on crates listed above it.
 
 ## Test
 
-`cargo build --profile quick` rebuilds in about 11 seconds after an edit instead of about 30, with the same results. Turn off `rustc-wrapper` for it if you use a compiler cache.
+For a short edit and test cycle, use `cargo gpu-claims` to run the ownership and invoice tests on one GPU device. To narrow the run further, use `cargo gpu-core split_runs`. For another crate, use `cargo gpu-test -p bad_econ_simulation --lib returning_contracts`.
 
-Tests run on the GPU.
+Run `cargo gpu-wealth` after editing household calculations. It times allocation, making change and deliveries on a million GPU rows and checks the results. It builds just the world crate and its dependencies. Use the [audited replay](examples/metal-replay.md#reproduce-the-household-comparison) to measure the full simulation.
+
+These commands share the `gpu` profile in `target/gpu`. The first build compiles the dependencies. Subsequent edits use incremental Rust compilation with the compiler wrapper disabled for these commands. Workspace Rust code skips optimization, dependencies stay optimized and the GPU still runs the compiled shaders. Keep using `--release --locked` for timing and final verification.
+
+`cargo build --profile quick` builds an optimized binary with incremental compilation. Turn off `rustc-wrapper` for it if you use a compiler cache.
 
 | Command | What it runs |
 | --- | --- |
@@ -251,7 +258,7 @@ Tests run on the GPU.
 | `cargo gpu-tests` | The same tests in four parallel shards. |
 | `cargo gpu-10m --output target/gpu-10m.json` | 10 million people for 60 days, with the final state checked against a second run. |
 
-All but the last copy the test programs into a folder of their own first. On macOS, Metal lists the folder of the running program when it starts, and `target/debug/deps` can hold hundreds of thousands of files.
+The three test runners in the table copy the test programs into a folder of their own first. On macOS, Metal lists the folder of the running program when it starts, and `target/debug/deps` can hold hundreds of thousands of files.
 
 Each shard writes what its tests printed to `target/gpu-tests/shard-N.log`. Add `--show-output` to also see it in the terminal, for passing tests too.
 

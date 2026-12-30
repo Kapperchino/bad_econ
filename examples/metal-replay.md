@@ -1,0 +1,238 @@
+# Metal replay at one billion people
+
+The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded two measured trials of days 5–24. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
+
+## Household performance
+
+The median fell from **881.43 to 853.35 ms/day** across 40 measured days per build (3.2% less time). The mean fell from 899.97 to 840.27 ms/day (6.6% less time). The fastest day took 661.59 ms. The 500 ms milestone still needs a 41.4% cut in the median. The longer-term goal is under 100 ms/day.
+
+| Release build | Trial 1 median (ms) | Trial 2 median (ms) | Median (ms) | Peak in use (GB) | Peak reserved (GB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before household changes | 1,374.64 | 1,371.40 | 1,374.64 | 8.030 | 9.005 |
+| First household optimizations | 1,089.29 | 1,089.36 | 1,089.29 | 8.159 | 9.073 |
+| Compact balances and shorter crew scans | 918.84 | 919.47 | 918.84 | 7.849 | 9.543 |
+| Reused wealth curves and fewer fuel quotes | 881.43 | 881.29 | 881.43 | 7.849 | 9.543 |
+| Household shopping and initial capacity | 853.56 | 853.35 | 853.35 | 7.696 | 8.612 |
+
+### Shopping and checkpoint costs
+
+| Mean time (ms) | Previous | Latest |
+| --- | ---: | ---: |
+| Day 5 after restoring the checkpoint | 1,670.16 | 691.72 |
+| Of which outside phase timers | 1,030.30 | 0.01 |
+| Days 6–24 | 859.44 | 848.09 |
+| All measured days | 899.97 | 840.27 |
+
+A diagnostic replay showed three storage shortages on the first day after restoring the day-4 checkpoint. Extra crew contracts needed 6,013 slots, a savings balance exceeded 32 bits and the shared `Actor::Occasional` partition requested 953,347 slots. The engine rewinds to the last audited state when storage grows. Phase timers cover the successful attempt. The wall clock includes retries and the scheduled reviews on days 10 and 20.
+
+For scenarios averaging at least 256 people per group, savings balances start at 64 bits. The allocator budgets for all rows in the `Actor::Occasional` partition and extra contracts for one in 16 groups at startup or one in 128 at checkpoint restore. These sizing estimates come from the Metal trace. Normal growth and rollback still apply when demand exceeds the estimates.
+
+Household shopping now records which wealth bands have enough bread when it sets the shopping allowance. The mask replaces a redundant household count. Each price quote still uses the current price, spending goal and original random draw. Delivery recalculates affordability against the current wallet. It handles all nonbuyers in a single merge step per band. Wallets requiring a debit or a population adjustment are processed together with their original household draws.
+
+An eight-lane delivery experiment took 94.52 ms for one million synthetic households. Parallel sorting took 101.20 ms. The original single-lane version took 55.59 ms and the combined merge path took 52.24 ms. The workgroup sweep from 32 to 256 threads changed the original result by less than 0.4 ms. The release keeps one lane per household and workgroups of 64.
+
+### Earlier household changes
+
+The GPU keeps all eight wealth bands inline for scenarios averaging at least 64 people per population row. Smaller groups use a sparse overflow pool. The first household changes also stop allocation iterations at a fixed point, specialize staple deliveries and carry the original random draw through regrouping.
+
+For large households the GPU initially stores bread, coal, wood, arrears and accumulated hardship days in 32-bit columns. An overflow rewinds the simulation, widens the affected column and retries the day. The redistribution kernel reads each source band once and splits it across consecutive destination bands. Integer division handles the common one-word dividend without a switch. Crew scans can stop after four slots when the row has no extra contracts. A union chapter update reserves the row once for all seven fields.
+
+When a household makes a payment or receives benefits, the GPU computes the wealth curve for each band once and reuses it to find the payment or benefit per person. Affordability checks that only need a headcount skip splitting the money. Households skip pricing fuel they have already ruled out. Delivery uses the same loop for buyers receiving the regular quantity and those receiving one extra unit.
+
+During the earlier wealth-curve work the fastest experimental build measured 877.11 ms/day. Two further experiments measured 881.39 ms/day with a shared fractional multiplier and 881.99 ms/day with a separate bread shortage calculation. Neither showed a clear improvement. The wealth-curve row uses the rebuilt release with both experiments removed.
+
+### Time across the entire replay
+
+These means cover all 40 measured days. Each interval contributes once, with rounding to two decimal places. The time outside the phase timers includes retries, reviews and synchronization.
+
+| Phase | Mean ms/day |
+| --- | ---: |
+| ProvisionPurchase | 458.93 |
+| Audit | 142.45 |
+| WorkPayment | 107.05 |
+| Commitment | 62.43 |
+| Outside phase timers | 34.99 |
+| Observation | 32.85 |
+| Proposal | 0.42 |
+| PhysicalClose | 0.40 |
+| Opening | 0.40 |
+| AccountsDecisions | 0.37 |
+| **Daily wall clock** | **840.27** |
+
+Trial 2 medians were 486.36 ms for ProvisionPurchase, 142.35 ms for Audit and 110.66 ms for WorkPayment. The median outside ProvisionPurchase was 353.99 ms/day. Phase medians generally occur on different days.
+
+### GPU time on days 16 and 17
+
+Each column averages two profiled days in milliseconds per day. Every interval between consecutive GPU pass boundaries counts once. When several systems were active, the entire interval goes under shared passes. Short gaps of up to five microseconds count toward GPU busy time. Both days ran incremental checks. The 40-day comparison above also covers review days and full audits.
+
+| System | Previous | Latest |
+| --- | ---: | ---: |
+| deliver_baskets | 177.55 | 177.35 |
+| bank_crew_pay | 54.59 | 55.10 |
+| find_crowds | 60.71 | 50.41 |
+| rank_mergers | 33.15 | 33.09 |
+| settle_wallet | 42.28 | 31.94 |
+| divide_hauls | 25.43 | 27.80 |
+| pay_households | 22.89 | 22.91 |
+| collect_household_rent | 22.66 | 22.87 |
+| move_people | 20.37 | 20.28 |
+| draw_carrier_routes | 18.84 | 18.76 |
+| assess_households | 19.04 | 17.94 |
+| seek_stall | 15.35 | 16.09 |
+| settle_households | 15.66 | 15.58 |
+| take_crews_sides | 14.90 | 15.25 |
+| choose_carriers | 15.96 | 14.49 |
+| weigh_divisions | 14.29 | 14.34 |
+| age_cohorts | 12.48 | 12.48 |
+| rank_digits | 11.39 | 11.38 |
+| pack_blocks | 9.25 | 9.94 |
+| seek_openings | 8.74 | 8.74 |
+| balance_wallets | 0.00 | 2.62 |
+| Other single-system passes | 146.36 | 148.87 |
+| Shared passes | 108.86 | 111.25 |
+| Short gaps | 2.14 | 2.18 |
+| **GPU busy** | 872.89 | 861.66 |
+| GPU idle | 21.01 | 26.10 |
+| **Elapsed** | 893.91 | 887.76 |
+
+The five largest systems running alone took 347.895 ms/day. The other systems running alone took 400.340 ms/day. Shared passes took 111.250 ms/day, short gaps 2.178 ms/day and idle time 26.098 ms/day. Together they account for **887.761 ms/day** before rounding. The remaining 513.769 ms/day of GPU busy time includes passes where these systems overlapped with other systems.
+
+The two wallet passes used 34.57 ms/day combined, down from 42.28 ms/day. Packing the list of wallets also takes time. Packing operations across all systems appear in the GPU totals above. Shopper searches running alone fell from 60.71 to 50.41 ms/day. Counting the intervals when other systems were also active, search time fell from 66.59 to 61.37 ms/day. Those overlapping intervals already appear under shared passes. The faster synthetic delivery result did not produce a clear reduction in basket delivery time in the full simulation.
+
+#### GPU work outside the five largest entries
+
+This table splits the remaining **513.769 ms/day** of busy time by phase. Each interval is counted once. If passes overlap across phases, their time appears under multiple phases. Passes shared within one phase stay in that phase even if a top-five system was active.
+
+| Phase | Mean ms/day |
+| --- | ---: |
+| Provision purchase | 253.921 |
+| Audit | 62.472 |
+| Work payment | 60.483 |
+| Observation | 33.491 |
+| Commitment | 32.455 |
+| Opening | 24.213 |
+| Physical close | 19.394 |
+| Between phases | 14.248 |
+| Accounts decisions | 5.801 |
+| Proposal | 3.482 |
+| Short gaps | 2.178 |
+| Multiple phases | 1.630 |
+| **Other GPU work** | **513.769** |
+
+### Reproduce the household comparison
+
+Run `cargo gpu-wealth` to check a million synthetic households after an edit. The command warms up the GPU and takes seven synchronized samples of each calculation. It checks buyer counts against a full split of each wealth band, verifies the amount spent and checks that people and holdings survive delivery. On this Mac the command took 12.78 seconds with a 6.02-second incremental build, then 4.00 seconds on a warm rerun.
+
+The release comparison below uses the complete simulation. Keep the old reports as `target/baseline.json` and `target/metal-households.json` and run each build separately.
+
+```sh
+cargo build --release --locked --bin bad_econ
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-shopping.json
+target/release/bad_econ compare-replays target/baseline.json target/metal-households.json target/metal-shopping.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/shopping.json
+```
+
+## Earlier ownership comparison
+
+Each build ran separately with a full untimed window to warm the shader cache. Each regenerated its own starting state. No other benchmark or GPU test ran alongside the measured trials. Memory figures use decimal GB and the largest end-of-day allocator sample across both trials. Daily medians include all 40 samples.
+
+| Build | Trial 1 median (ms) | Trial 2 median (ms) | Median (ms) | Peak in use (GB) | Peak reserved (GB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline `78d3f82a` | 1,375.82 | 1,348.40 | 1,368.53 | 7.654 | 8.678 |
+| Original guards `4b25eefc` | 1,563.01 | 1,557.63 | 1,561.84 | 9.316 | 10.354 |
+| Revised checks | 1,374.64 | 1,371.40 | 1,374.64 | 8.030 | 9.005 |
+
+The original guards added 193.31 ms/day and 1.661 GB in use. The revised build saved 187.20 ms/day (12.0%) and 1.286 GB against the original guards. It remained 6.11 ms/day above the baseline. These differences include all code changes between the builds. Per-instruction atomic latency cannot be inferred from them.
+
+### Second-trial phase medians
+
+| Build | ProvisionPurchase (ms) | Audit (ms) | WorkPayment (ms) |
+| --- | ---: | ---: | ---: |
+| Baseline `78d3f82a` | 741.35 | 245.54 | 211.23 |
+| Original guards `4b25eefc` | 840.73 | 265.16 | 229.77 |
+| Revised checks | 731.88 | 241.04 | 200.85 |
+
+## Earlier day-5 profiles
+
+On day 5, ProvisionPurchase used 517.35 ms of GPU time with the original guards and 465.71 ms with the revised checks. Basket delivery was the largest kernel in the first profile. Packed consumers now use the dispatch count published by the GPU when the workgroup width matches and no output listing needs initialization. This reduced the 11 basket delivery launches from 179,047 to 25,862 workgroups.
+
+The table gives GPU busy milliseconds from four separate day-5 profiles. No batches were lost or timed by the host. Passes can overlap, so these figures should not be added. The first revision includes the shared invoice reduction, packed dispatch and whole-wallet reservations. Regrouping adds whole-row claims for household transfers, their crews and purchasing actors. Revised checks also reserve whole rows for contract renewal and the recipient of crew wages.
+
+| System | Original guards | First revision | Regrouping | Revised checks |
+| --- | ---: | ---: | ---: | ---: |
+| `deliver_baskets` | 165.95 | 134.44 | 128.31 | 128.42 |
+| `find_crowds` | 115.87 | 113.97 | 113.41 | 113.74 |
+| `divide_hauls` | 37.85 | 34.12 | 33.55 | 33.15 |
+| `settle_wallet` | 38.80 | 33.39 | 33.24 | 33.23 |
+| `bank_crew_pay` | 81.08 | 73.96 | 73.64 | 73.13 |
+| `move_people` | 31.05 | 27.11 | 22.73 | 22.97 |
+| `finish_work` | 28.73 | 27.90 | 27.65 | 23.45 |
+| `record_sales` | 2.08 | 1.82 | 2.64 | 1.66 |
+
+The largest ownership mark reservation through day 5 was 578,467,224 bytes for `move_people` before the regrouping change. Regrouping brought this to 181,152,000 bytes for `finish_work`. The final profile reported 126,302,720 bytes for `ship_exports`. These figures cover the live mark buffer, including warmup. The full-window allocator peak also includes temporary buffers, tables, sparse partitions and rollback storage.
+
+Before the regrouping change, a primed replay measured 1,391.95 ms/day and 9.047 GB in use. After regrouping and before changing contract renewal and payroll, the same replay measured 1,380.28 ms/day and 7.816 GB in use. The final change cut the median another 5.64 ms/day while peak memory in use rose by 0.214 GB. Both versions peaked on day 13. The day-5 mark buffer shrank by 54.85 MB, so its size alone cannot explain this increase. Small timing differences can reflect run-to-run variation.
+
+### Cost of uncontended claims
+
+The [ownership benchmark](claim_cost.rs) wrote the same 32 fields on one million rows with a 64-thread workgroup. It verified every value and rotated the three kernels over 15 synchronized samples per method. Direct writes took 0.556 ms median, per-cell claims took 1.563 ms and whole-row claims took 0.585 ms. Each claim includes bounds checks and the atomic acquisition loop. The whole-row path acquired one million marks compared with 32 million on the per-cell path. Competing writes, mixed access and different column keys have separate correctness tests.
+
+## Cross-checks
+
+The final build passed 86 selected GPU library tests and 10 integration tests on Metal. These include a comparison of repriced orders with full recalculation for 512 wallets, initial memory estimates for large groups, growth of sparse tables, pooled purchases, rent arrears, the 63-day woodland scenario and rollback after an audit failure.
+
+Both trials matched the previous release and the original Metal baseline on day number, audit mode, phase order, event counts, frontier depths and final state hash. The measured starting state, arithmetic profile and policy table also matched. Only Commitment and WorkPayment reported nonzero events or frontier depth. The two phase pairs below give the shared values for every measured trial.
+
+| Identifier | Value |
+| --- | --- |
+| Scenario | `a548bbcd17b373bd480a818d38d774c5825c95d5d83b857980764d27f25943f3` |
+| State hash version | `bad-econ/state/CubekV2/v60` |
+| Metal day 4 | `7b8238a4ec815f156a2a92a014b1f40bad00bf4f986f2b769e9907e2017f6a81` |
+| Metal day 24 | `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518` |
+| Vulkan day 24 from [the reference run](../todo.md) | `c97d995fcdee6d5dbc1d838574b4824b05e0dd8fd24e8ca87bf65e913a0df6f7` |
+
+The Vulkan day-24 hash differs even for the unchanged Metal baseline. The reference does not include the Vulkan day-4 hash. Comparing `start.state_hash`, `start.scenario_hash` and `start.state_hash_version` from that replay would establish whether the runs already differ at the start of the measured window.
+
+## Daily samples for each revision
+
+The two reference columns record the prescribed command without `--prime` on an early revision, before adding checks on pooled estimates and mixed column selections. Its median was 1,414.02 ms and peak in use was 9.047 GB. The revised checks and all four household builds used primed windows. The latest columns use a separate replay with no concurrent builds or GPU tests.
+
+| Day | Audit | Reference 1 (ms) | Reference 2 (ms) | Revised 1 (ms) | Revised 2 (ms) | Households 1 (ms) | Households 2 (ms) | Compact 1 (ms) | Compact 2 (ms) | Curves 1 (ms) | Curves 2 (ms) | Latest 1 (ms) | Latest 2 (ms) | Commitment events | Depth | WorkPayment events | Depth |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | incremental | 2,237.46 | 2,241.06 | 2,199.42 | 2,196.49 | 1,818.31 | 1,816.96 | 1,724.79 | 1,725.85 | 1,672.33 | 1,667.99 | 689.50 | 693.94 | 411,566 | 143 | 320,226 | 170 |
+| 6 | incremental | 1,064.32 | 1,065.49 | 1,051.78 | 1,052.81 | 848.42 | 847.95 | 707.60 | 708.10 | 681.83 | 682.12 | 661.59 | 661.59 | 412,377 | 188 | 316,610 | 194 |
+| 7 | incremental | 2,347.08 | 1,058.48 | 1,049.15 | 1,047.73 | 844.29 | 847.71 | 698.61 | 699.13 | 673.14 | 673.23 | 664.48 | 663.19 | 425,476 | 193 | 316,812 | 204 |
+| 8 | incremental | 1,087.97 | 1,069.38 | 1,054.23 | 1,052.93 | 850.30 | 846.38 | 705.90 | 704.64 | 678.91 | 676.54 | 668.73 | 668.94 | 454,255 | 208 | 343,991 | 210 |
+| 9 | incremental | 1,067.48 | 1,066.89 | 1,065.98 | 1,056.51 | 851.18 | 851.36 | 702.68 | 704.17 | 676.46 | 677.19 | 668.96 | 669.98 | 459,935 | 210 | 342,459 | 241 |
+| 10 | full | 1,599.51 | 1,494.85 | 1,476.81 | 1,474.44 | 1,259.76 | 1,265.92 | 1,114.18 | 1,113.59 | 1,083.00 | 1,086.08 | 1,080.31 | 1,080.06 | 471,688 | 248 | 359,355 | 268 |
+| 11 | incremental | 1,155.69 | 1,152.03 | 1,146.96 | 1,144.09 | 912.10 | 913.03 | 754.24 | 755.40 | 727.84 | 729.94 | 714.15 | 711.55 | 471,673 | 267 | 355,530 | 292 |
+| 12 | incremental | 1,304.03 | 1,308.47 | 1,289.34 | 1,292.10 | 1,020.65 | 1,020.36 | 859.13 | 859.35 | 826.15 | 826.48 | 814.18 | 813.82 | 489,670 | 303 | 371,631 | 373 |
+| 13 | incremental | 1,257.27 | 1,259.27 | 1,242.26 | 1,245.44 | 989.69 | 991.07 | 831.24 | 831.89 | 798.22 | 799.14 | 789.01 | 787.84 | 506,695 | 372 | 396,238 | 396 |
+| 14 | incremental | 1,342.99 | 1,335.15 | 1,317.79 | 1,318.89 | 1,052.90 | 1,052.88 | 889.00 | 889.38 | 854.63 | 853.77 | 841.33 | 842.39 | 549,781 | 413 | 444,456 | 437 |
+| 15 | incremental | 1,330.78 | 1,328.38 | 1,308.62 | 1,311.54 | 1,045.30 | 1,046.97 | 877.20 | 877.54 | 841.47 | 842.23 | 827.39 | 827.42 | 563,893 | 435 | 474,661 | 439 |
+| 16 | incremental | 1,372.24 | 1,373.04 | 1,361.75 | 1,353.35 | 1,082.39 | 1,081.39 | 914.28 | 914.26 | 877.92 | 876.51 | 865.78 | 864.31 | 605,176 | 452 | 517,908 | 406 |
+| 17 | incremental | 1,527.13 | 1,410.73 | 1,387.53 | 1,389.46 | 1,096.19 | 1,097.34 | 923.40 | 924.69 | 884.95 | 886.06 | 874.40 | 874.79 | 603,554 | 451 | 529,919 | 442 |
+| 18 | incremental | 1,436.46 | 1,437.06 | 1,418.78 | 1,418.74 | 1,125.40 | 1,125.05 | 951.86 | 951.86 | 911.48 | 910.94 | 898.79 | 898.64 | 617,212 | 447 | 536,527 | 432 |
+| 19 | incremental | 1,438.68 | 1,438.37 | 1,428.33 | 1,422.35 | 1,126.08 | 1,127.65 | 949.42 | 949.55 | 910.70 | 909.28 | 898.59 | 898.80 | 619,809 | 433 | 546,871 | 575 |
+| 20 | full | 1,783.13 | 1,779.44 | 1,749.89 | 1,752.05 | 1,457.73 | 1,462.77 | 1,289.50 | 1,287.40 | 1,247.64 | 1,247.37 | 1,238.81 | 1,238.37 | 653,810 | 596 | 581,087 | 623 |
+| 21 | incremental | 1,434.40 | 1,417.30 | 1,402.81 | 1,403.50 | 1,106.70 | 1,108.50 | 934.18 | 936.30 | 898.59 | 896.53 | 887.36 | 886.63 | 659,051 | 620 | 598,445 | 611 |
+| 22 | incremental | 1,438.55 | 1,450.92 | 1,422.34 | 1,422.25 | 1,124.42 | 1,126.16 | 953.16 | 951.67 | 910.36 | 912.62 | 900.33 | 900.43 | 694,842 | 507 | 627,818 | 623 |
+| 23 | incremental | 1,437.99 | 1,440.41 | 1,430.54 | 1,424.70 | 1,123.02 | 1,122.89 | 950.54 | 950.57 | 911.10 | 908.64 | 898.14 | 898.35 | 710,533 | 625 | 638,479 | 655 |
+| 24 | full | 1,468.42 | 1,467.65 | 1,450.62 | 1,454.99 | 1,149.63 | 1,149.08 | 976.73 | 976.75 | 934.95 | 934.54 | 924.01 | 924.11 | 738,782 | 661 | 661,462 | 666 |
+
+## Reproduce the earlier ownership comparison
+
+Build each revision separately, keep other GPU work idle and give each report a distinct filename. The replay and profile commands work for the baseline and guarded builds too. The ownership benchmark and the saved-report comparison require the revised code.
+
+```sh
+cargo build --release --locked --bin bad_econ
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-verified.json
+cargo run --release --locked --example claim_cost
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 4 --days 1 --audit-every 10 --workgroup 64 --submissions target/crew-profile.json
+```
+
+Once the reference and guarded reports have been saved as `baseline.json` and `guarded.json`, [compare the saved trials](performance.md#check-saved-replays) with the current executable.
+
+```sh
+target/release/bad_econ compare-replays target/baseline.json target/guarded.json target/metal-verified.json
+```

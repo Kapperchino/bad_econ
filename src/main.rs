@@ -72,6 +72,8 @@ enum Command {
         about = "Repeat a measured window from one in-memory checkpoint on a persistent GPU device"
     )]
     Replay(replay::ReplayArgs),
+    #[command(about = "Check saved GPU replays against a reference across builds and devices")]
+    CompareReplays(replay::ReplayChecks),
     #[command(
         about = "Compare two workgroup sizes or builds, checking state and daily phase counts"
     )]
@@ -660,6 +662,7 @@ fn main() -> Result<()> {
         }
         Command::Benchmark(args) => args.benchmark(),
         Command::Replay(args) => args.run(),
+        Command::CompareReplays(args) => args.run(),
         Command::BenchAb(args) => args.run(),
         Command::Parity(args) => args.parity(),
         Command::Compress(args) => args.compress(),

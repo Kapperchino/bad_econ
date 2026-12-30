@@ -763,7 +763,7 @@ fn uninitialized() -> Series<()> {
 
 ## Buyer and seller amounts
 
-Counter sales, shipped receipts and seller proceeds use one invoice calculation. The quantity equals the input count and the amount equals that quantity times the unit price. The compiler rejects an invoice priced with a different input, even though both products fit. The quantity and price presented to separate kernels must still agree at runtime.
+Counter sales, shipped receipts and seller proceeds use one invoice calculation. The quantity equals the input count and the amount equals that quantity times the unit price. The compiler rejects an invoice priced with a different input, even though both products fit. The reduction reads the filled quantity and price from the same invoice for both sides.
 
 ```compile_fail
 # fn main() {}
@@ -811,11 +811,152 @@ fn unbounded(cash: Ticks, minutes: u32, wage: u32, requested: u32) -> Funding {
 }
 ```
 
+## Coverage of invoice runs
+
+An `Exchange` binds the matched list, invoice list, seller rows and accounts. Its single-use book is dense and sorted by buyer key. The issuing system writes one slot per match at the same index. The six words are the buyer, seller, filled units, price, units used and order count. A partial fill contributes only the filled units. Excluding self-delivery zeros the units before issue. An invalid coordinate or quantity raises a fault and assigns a sentinel buyer. A cleared padding slot has no membership flag.
+
+The host checks both account ranges, the size of the invoice buffer and the two-word tally offsets. A direct buyer is the key plus a fixed offset. For a directory lookup, the first row of **each source key** reserves its destination account atomically. Different source keys therefore cannot silently coalesce into one buyer or revisit an earlier account. A missing link or a decreasing key faults the day. Unused keys need no invoice.
+
+For a successful batch, take any occupied invoice position and walk left through equal buyer keys. This reaches exactly one leader. The leader advances until the first unequal key or the end of the book. It includes the original position once. Different leaders have disjoint half-open ranges. Workgroup boundaries have no effect because each leader searches the entire list. The shared and individual paths each run this traversal on their own books.
+
+At each step the same `posting` computes the increment of the buyer charge and the contribution to the seller tally. The seller index comes from that invoice. The compiler checks the following inductive step, starting from zero. The two sums are equal after any number of steps because each increment is equal. The seller pass reads each completed tally once. These statements concern the charge and receipt supplied to the application. The application must post them to the intended accounts. The daily audit still checks what reached the ledgers.
+
+```no_run
+# fn main() {}
+# use bad_econ_core::{Ticks, proven};
+# use bad_econ_compute::storage::flags::KernelFaults;
+# use cubecl::prelude::*;
+# #[derive(CubeType)]
+# struct Entry { charge: Ticks, proceeds: Ticks }
+#[proven(result.charge == prior + result.proceeds, result.proceeds == units * price)]
+fn include(prior: Ticks, units: u32, price: u32, faults: &mut KernelFaults) -> Entry {
+    let proceeds = product(units, price);
+    let charge = accumulate(prior, proceeds, faults);
+    Entry { charge, proceeds }
+}
+```
+
+Adding the same invoice twice to the charge breaks the induction.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, proven};
+# use bad_econ_compute::storage::flags::KernelFaults;
+# use cubecl::prelude::*;
+# #[derive(CubeType)]
+# struct Entry { charge: Ticks, proceeds: Ticks }
+#[proven(result.charge == prior + result.proceeds, result.proceeds == units * price)]
+fn duplicate(prior: Ticks, units: u32, price: u32, faults: &mut KernelFaults) -> Entry {
+    let proceeds = product(units, price);
+    let once = accumulate(prior, proceeds, faults);
+    let charge = accumulate(once, proceeds, faults);
+    Entry { charge, proceeds }
+}
+```
+
+## Bounds on cash and stock
+
+Let `M = 2^32 − 1`. At most `M` invoices contribute at most `M` units each. The total quantity is at most `M²`, and each price product is also at most `M²`. The worst case for money is `M³`, which exceeds 64 bits. Even two maximal products overflow. The buyer fold accumulates faults with the sum and withholds an overflowing run. The seller tally checks both words and the carry. The GPU also checks seller units, usage and orders against the 32-bit fields that consume them. The freight manifest sums in 64 bits and checks the narrowing step.
+
+The following unchecked addition has the same symbolic equality as the valid example above, but lacks a bound.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, proven};
+# use cubecl::prelude::*;
+# #[derive(CubeType)]
+# struct Entry { charge: Ticks, proceeds: Ticks }
+#[proven(result.charge == prior + result.proceeds, result.proceeds == units * price)]
+fn wrap(prior: Ticks, units: u32, price: u32) -> Entry {
+    let proceeds = product(units, price);
+    let charge = plus(prior, proceeds);
+    Entry { charge, proceeds }
+}
+```
+
+For an audited state, one account's cash is at most the checked initial cash total. Transfers between distinct accounts cannot raise a recipient above that total when the debit is funded. The individual and pooled paths cap each withdrawal by available cash and flag any shortfall. Household payment checks both lane-local sums and carries between lanes. A 32-lane plane splits each payment into pieces of 27, 27 and 10 bits. Each piece sums to less than 2³². The first two sums reconstruct a lower subtotal of fewer than 60 bits. The high sum must fit in the remaining space shifted right by 54 bits. The same check covers the cash, estimated cost and available funds pooled for a purchase. A basket buys at most its wanted quantity and its payable portion costs at most the remaining cash. The unit price is bounded by the maximum invoice price because it is a weighted average of nonnegative prices, rounded down with a floor of one.
+
+For each good, cumulative availability is opening units plus production and household output. A sale removes at most the seller's holdings. Booking, dispatch and delivery change the location of those units. Production can grow over time, so a fixed scenario size alone gives no lifetime bound. The table posting methods check each addition and subtraction, including inventory, stock, shipment slots and transit. The audit checks the totals even on days without a full report. A fault invalidates the entire day, including earlier successful stores.
+
+## Consuming a charge or receipt
+
+The system macro requires one direct use of the collected amount at the top level of the leader body or the seller pass. The binding cannot escape into a helper, be rebound or be read twice. It can supply a posting method, a constructor or a record field.
+
+```no_run
+# fn main() {}
+# use bad_econ_core::{Ticks, table, system, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Receipts, Issued, Paid}};
+# use bad_econ_world::host::Control;
+# use cubecl::prelude::*;
+# #[table]
+# pub struct Account { paid: Ticks, earned: Ticks }
+# struct Trades;
+# impl List for Trades { type Row = Trade; }
+# struct Bills;
+# impl List for Bills { type Row = Invoice; }
+# impl Exchange for Bills { type Source = Trades; type Seller = Account; type Account = Account; }
+#[system(over = Listed<Bills>)]
+#[transition(Issued<Bills> -> Paid<Bills>)]
+fn pay(port: Invoiced<Bills>, accounts: Accounts, mut control: Control) {
+    let run = port.collect(&mut control.words);
+    if run.leads() {
+        let mut account = accounts.claim(run.account());
+        account.set_paid(run.amount());
+    }
+}
+
+#[system(over = Account)]
+fn receive(mut account: AccountRow, port: Receipts<Bills>) {
+    let sale = port.collect();
+    account.set_earned(sale.amount());
+}
+```
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, table, system, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Receipts, Issued, Paid}};
+# use bad_econ_world::host::Control;
+# use cubecl::prelude::*;
+# #[table]
+# pub struct Account { paid: Ticks, earned: Ticks }
+# struct Trades;
+# impl List for Trades { type Row = Trade; }
+# struct Bills;
+# impl List for Bills { type Row = Invoice; }
+# impl Exchange for Bills { type Source = Trades; type Seller = Account; type Account = Account; }
+#[system(over = Listed<Bills>)]
+#[transition(Issued<Bills> -> Paid<Bills>)]
+fn pay(port: Invoiced<Bills>, accounts: Accounts, mut control: Control) {
+    let run = port.collect(&mut control.words);
+    if run.leads() {
+        let mut account = accounts.claim(run.account());
+        account.set_paid(run.amount());
+        account.set_paid(run.amount());
+    }
+}
+```
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, table, system, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Receipts, Issued, Paid}};
+# use bad_econ_world::host::Control;
+# use cubecl::prelude::*;
+# #[table]
+# pub struct Account { paid: Ticks, earned: Ticks }
+# struct Trades;
+# impl List for Trades { type Row = Trade; }
+# struct Bills;
+# impl List for Bills { type Row = Invoice; }
+# impl Exchange for Bills { type Source = Trades; type Seller = Account; type Account = Account; }
+#[system(over = Account)]
+fn receive(mut account: AccountRow, port: Receipts<Bills>) {
+    let sale = port.collect();
+    if sale.units() > 0 {
+        account.set_earned(sale.amount());
+    }
+}
+```
+
 ## Settling a batch of markets
-
-An `Exchange` binds the input trades, invoices, seller rows and account table. Clearing produces a single-use book of trades sorted by buyer. `Matched<E>` reads the current trade. Only the engine can construct its `Order<E>`. The issuer adds a price and records a four-word invoice containing buyer, seller, quantity and price. It credits the seller's tally from that same quantity and price. Self-delivery can zero the quantity on both sides. The GPU flags an out-of-range quantity, a decreasing claim, an invalid account key or an overflowing tally.
-
-The engine checks the buyer and seller ranges against the account table before issuing the batch. Both passes use the seller table's origin. Direct buyers have a common offset and dealers use the directory's unique firm references. The buyer pass collects each contiguous run once. Its leading row receives the totals and the invoice range for shipment booking. The sum of all buyer totals equals the sum of seller proceeds because both group the same set of invoice products. This argument assumes complete execution, valid directory entries and no arithmetic faults. The GPU still checks the resulting ledger balances.
 
 A market cannot use another market's seller pass.
 
@@ -842,7 +983,7 @@ fn replay<E: Exchange, I: System, S: System>(
 }
 ```
 
-The issuer has to post exactly once in an unconditional statement. A second call would credit the seller twice while overwriting the buyer's invoice.
+The issuer has to post exactly once in an unconditional statement. A second call would overwrite a matched slot.
 
 ```compile_fail
 # fn main() {}
@@ -1001,11 +1142,36 @@ fn inflate(mut sale: Sale<Actor>) {
 }
 ```
 
-Each invoice count and the list capacity are unsigned 32-bit values. The buyer loop visits each position in the run once. The quantity total is therefore at most `(2^32 - 1)^2`, which fits in 64 bits. A single invoice product has the same bound. Adding several products can overflow. The GPU rejects the affected buyer run and records a fault. A malformed trade contributes neither a seller credit nor a buyer charge. Other successful writes in a faulted batch still require rollback.
+## Which writes need ownership marks
 
-The planner reserves a separate range of writer identifiers for each launch, including each partition and lane. Before a range would overflow, the engine starts with cleared marks. The first writer to a claimed cell acquires the mark atomically. The same writer may update it again. A competing writer raises `DoubleClaim` and skips the store. These checks also run in release builds.
+For a single lane and partition, direct row iteration gives distinct rows. A fixed, validated origin preserves that property. In a per-key system the compiler can also certify writes indexed by the current key of the sole named row. The pair of row and key then identifies a distinct cell. The macro rejects a second parameter of the same row type. The planner also counts the actual table bindings, so an alias or bundle that supplies another view forces cell checks.
 
-The planner assigns each writable column key a strip of marks as long as the table stride. A row uses one mark even when its value spans two words. Tables sharing a buffer use disjoint ranges. Later launches can reuse the same space for different columns because their writer identifiers are disjoint.
+```no_run
+# fn main() {}
+# use bad_econ_core::{system, table::At};
+# use bad_econ_world::tables::{Crew, CrewRow, Seat};
+#[system(over = Crew, per = Seat)]
+#[partitioned(crew, seat)]
+fn assign(mut crew: CrewRow, seat: At<Seat>) {
+    crew.set_owed(seat, crew.view().pay(seat));
+}
+```
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{system, table::At};
+# use bad_econ_world::tables::{Crew, CrewRow, Seat};
+#[system(over = Crew, per = Seat)]
+#[partitioned(crew, seat)]
+fn alias(mut crew: CrewRow, mut other: CrewRow, seat: At<Seat>) {
+    crew.set_owed(seat, crew.view().pay(seat));
+    other.set_owed(At::<Seat>::new(0), crew.view().pay(seat));
+}
+```
+
+Multiple lanes, multiple partitions, unproved key selections and data-dependent destinations retain collision checks. When an indirect write can compete with a direct one, both use the same marks. Adjacent column runs reserve consecutive strips. Tables sharing storage have distinct ranges in a single reusable buffer. The writer identifier includes the partition and lane. The planner clears the buffer before identifiers could wrap. A competing writer raises `DoubleClaim` and skips the store.
+
+`claim_row` reserves an entire logical row when tracing proves that all writes to that table in the launch request whole rows. One successful atomic claim then covers its keys, columns and sparse storage. Wallet updates, household transfers and buyer postings use this path. Ordinary `claim_at` and mixed launches use cell marks, so independent fields of a row remain writable by different threads. No caller may use the whole-row reservation of one table to bypass the checks on another table.
 
 Thread coordinates can be copied and edited. They identify a row for a checked claim but cannot confer ownership.
 
@@ -1021,6 +1187,6 @@ fn forged(members: &Members) -> Unique<Actor> {
 
 ## What still depends on execution
 
-The proof assumes valid initial balances, representable arithmetic and correct runtime keys. The scheduler checks the types and order of the paired passes. Actual row membership, key coverage, trade quantities across separate kernels, dispatch success and concurrent writes still depend on execution. The simulation checks totals, shipment state and arithmetic faults on the GPU. Daily audit and rollback remain enabled.
+The proof assumes valid initial balances, representable arithmetic and correct runtime keys. The scheduler checks the types and order of the paired passes. Actual row membership, directory uniqueness, dispatch success, arithmetic faults and indirect collisions still depend on execution. The simulation checks totals, shipment state and arithmetic faults on the GPU. Daily audit and rollback remain enabled.
 
 Run `cargo test --release --locked -p bad_econ_world --doc` to compile these examples.

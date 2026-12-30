@@ -237,7 +237,10 @@ impl Trace {
         glimpses.fold(Vec::<Touch>::new(), |mut touches, glimpse| {
             let reach = match glimpse.standpoint {
                 Standpoint::Own => Reach::Own,
-                Standpoint::Claimed | Standpoint::Live | Standpoint::Viewed => Reach::Any,
+                Standpoint::WholeRow
+                | Standpoint::Claimed
+                | Standpoint::Live
+                | Standpoint::Viewed => Reach::Any,
             };
             match touches
                 .iter_mut()
@@ -275,7 +278,24 @@ impl Trace {
     }
 
     fn completed(&self, declared: SystemSpec) -> SystemSpec {
+        let whole_rows = self
+            .seen(Access::Write)
+            .filter(|write| write.standpoint == Standpoint::WholeRow)
+            .map(|write| write.column.table)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter(|&table| {
+                self.seen(Access::Write)
+                    .filter(|write| write.column.table == table)
+                    .all(|write| write.standpoint == Standpoint::WholeRow)
+                    && declared
+                        .writes
+                        .iter()
+                        .all(|write| write.column.table != table)
+            })
+            .collect();
         SystemSpec {
+            whole_rows,
             reads: self.consulted(),
             writes: [self.touches(self.seen(Access::Write)), declared.writes].concat(),
             past: self.contested(),

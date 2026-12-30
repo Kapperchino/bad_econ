@@ -99,6 +99,12 @@ pub enum Echoing {
     EveryRow,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyWrites {
+    Partitioned,
+    Unproven,
+}
+
 #[derive(Clone, Debug)]
 pub struct SystemSpec {
     pub name: &'static str,
@@ -106,6 +112,8 @@ pub struct SystemSpec {
     pub extent: Extent,
     pub filter: Option<FilterTouch>,
     pub lanes: Lanes,
+    pub key_writes: KeyWrites,
+    pub whole_rows: Vec<&'static str>,
     pub scope: AccessScope,
     pub reads: Vec<Touch>,
     pub writes: Vec<Touch>,
@@ -146,12 +154,32 @@ impl SpecKey {
 }
 
 impl SystemSpec {
+    fn exclusive(&self, touch: &Touch) -> bool {
+        match (touch.reach, self.lanes, self.extent) {
+            (
+                Reach::Own,
+                Lanes::Single,
+                Extent::Rows {
+                    keys: KeyCount::Fixed(1),
+                    ..
+                }
+                | Extent::Records { .. }
+                | Extent::Listed { .. },
+            ) => true,
+            (Reach::Own, Lanes::Single, Extent::Rows { table, .. }) => {
+                self.key_writes == KeyWrites::Partitioned
+                    && touch.column.table == table
+                    && self.tables.iter().filter(|&&name| name == table).count() == 1
+            }
+            _ => false,
+        }
+    }
+
     pub fn claimed_writes(&self) -> impl Iterator<Item = ColumnId> {
         self.writes
             .iter()
             .filter(|touch| {
-                touch.reach == Reach::Any
-                    && !self.gifts.iter().any(|gift| gift.column == touch.column)
+                !self.exclusive(touch) && !self.gifts.iter().any(|gift| gift.column == touch.column)
             })
             .map(|touch| touch.column)
     }
