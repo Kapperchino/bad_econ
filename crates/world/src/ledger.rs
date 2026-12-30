@@ -6,8 +6,12 @@ use bad_econ_core::{
     table::{ColumnId, Table, TableName},
     world::{Plot, Strip, TableStore, Version, World},
 };
-use bad_econ_domain::{ColumnIndex, Scenario, StateValues};
-use std::{borrow::Cow, collections::BTreeMap, ops::Range};
+use bad_econ_domain::{ColumnIndex, Mergers, Scenario, StateValues};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 pub const FIRM_ALIGNMENT: usize = 256;
 
@@ -52,12 +56,17 @@ struct LedgerPlaces {
 
 impl LedgerPlaces {
     fn of(map: &LedgerMap<'_>) -> Self {
-        let cells = map.cells.iter().enumerate();
+        Self::new(&map.cells, map.actors.rows, map.firms.origin)
+    }
+
+    fn new(cells: &[LedgerCell], rows: usize, first_firm: usize) -> Self {
         Self {
-            rows: map.actors.rows,
-            first_firm: map.firms.origin,
+            rows,
+            first_firm,
             starts: cells
-                .map(|(field, cell)| ((cell.column, cell.key), field * map.actors.rows))
+                .iter()
+                .enumerate()
+                .map(|(field, cell)| ((cell.column, cell.key), field * rows))
                 .collect(),
         }
     }
@@ -102,23 +111,45 @@ impl<'a> LedgerMap<'a> {
         self.cells[column.get()]
     }
 
-    pub fn firm_values(&self, world: &World, first: usize) -> Result<StateValues> {
+    pub fn review_values(&self, world: &World, first: usize) -> Result<StateValues> {
+        let selected = Mergers::review_columns()
+            .map(|field| self.cell(field).column)
+            .collect::<BTreeSet<_>>();
+        self.firm_values(
+            world,
+            &(first..self.actors.rows).collect::<Vec<_>>(),
+            first,
+            |column| selected.contains(&column),
+        )
+    }
+
+    pub fn site_values(&self, world: &World, sites: &[usize]) -> Result<StateValues> {
+        self.firm_values(world, sites, 0, |_| true)
+    }
+
+    fn firm_values(
+        &self,
+        world: &World,
+        sites: &[usize],
+        first: usize,
+        listed: impl Fn(ColumnId) -> bool,
+    ) -> Result<StateValues> {
         const BATCH: usize = 1 << 16;
-        let places = LedgerPlaces::of(self);
+        let places = LedgerPlaces::new(&self.cells, first + sites.len(), first);
         let mut values = StateValues::zeroed(places.end());
         for table in [self.actors, self.firms] {
-            for start in (first..self.actors.rows).step_by(BATCH) {
-                let count = BATCH.min(self.actors.rows - start);
-                let rows = (start..start + count)
+            for (batch, chunk) in sites.chunks(BATCH).enumerate() {
+                let selected = chunk
+                    .iter()
                     .map(|row| (row - table.origin) as u32)
                     .collect();
-                let excerpt = world.excerpt(table.schema.name, rows, |_| true);
+                let excerpt = world.excerpt(table.schema.name, selected, &listed);
                 let held = Excerpt::read(&world.device, [&excerpt])?.values();
-                let strips = excerpt.written(&held).step_by(count);
+                let strips = excerpt.written(&held).step_by(chunk.len());
                 strips
-                    .zip(held.chunks_exact(count))
+                    .zip(held.chunks_exact(chunk.len()))
                     .for_each(|(strip, amounts)| {
-                        let offset = places.starts[&(strip.column, strip.key)] + start;
+                        let offset = places.firms(strip.column, strip.key).start + batch * BATCH;
                         values.write(offset, amounts);
                     });
             }
@@ -126,30 +157,27 @@ impl<'a> LedgerMap<'a> {
         Ok(values)
     }
 
-    pub fn firm_changes(
+    pub fn site_changes(
         &self,
         rows: &[usize],
         before: &StateValues,
         after: &StateValues,
     ) -> Vec<TickPatch> {
-        self.cells
-            .iter()
-            .enumerate()
-            .flat_map(|(index, &LedgerCell { column, key })| {
+        assert_eq!(before.len(), rows.len() * self.cells.len());
+        before
+            .changed_positions(after)
+            .map(|at| {
+                let LedgerCell { column, key } = self.cells[at / rows.len()];
                 let origin = match column.table {
                     Firm::NAME => self.firms.origin,
                     _ => self.actors.origin,
                 };
-                let start = index * self.actors.rows;
-                rows.iter().filter_map(move |&row| {
-                    let value = after.at(start + row);
-                    (value != before.at(start + row)).then_some(TickPatch {
-                        column,
-                        key,
-                        row: (row - origin) as u32,
-                        value,
-                    })
-                })
+                TickPatch {
+                    column,
+                    key,
+                    row: (rows[at % rows.len()] - origin) as u32,
+                    value: after.at(at),
+                }
             })
             .collect()
     }

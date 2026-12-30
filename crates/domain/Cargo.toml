@@ -17,6 +17,7 @@ bitflags.workspace = true
 bytemuck.workspace = true
 clap.workspace = true
 enumflags2.workspace = true
+rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

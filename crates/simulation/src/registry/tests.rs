@@ -172,7 +172,7 @@ fn gpu_firm_review_matches_a_full_rebuild() -> Result<()> {
         },
     );
     let firm = initial.actors.at(bakery);
-    initial.set(Field::InstalledCapital, bakery, 1);
+    initial.set(Field::InstalledCapital, bakery, (1u64 << 34) + 1);
     initial.actors.set(
         bakery,
         Actor {
@@ -188,6 +188,19 @@ fn gpu_firm_review_matches_a_full_rebuild() -> Result<()> {
     let before = gpu.download()?;
     let mergers = Mergers::of(&scenario, &before);
     assert!(!mergers.is_empty());
+    let ledger = bad_econ_world::ledger::LedgerMap::of(&gpu.world, Version::Live)?;
+    let sites = mergers.sites();
+    let balances = ledger.site_values(&gpu.world, &sites)?;
+    assert_eq!(balances.len(), sites.len() * scenario.layout().fields());
+    for (at, &site) in sites.iter().enumerate() {
+        for column in 0..scenario.layout().fields() {
+            assert_eq!(
+                balances.at(column * sites.len() + at),
+                before.values.at(column * before.actors.len() + site),
+                "site {site}, column {column}"
+            );
+        }
+    }
     let settled = mergers.settled();
     let mut reference = Simulation::from_state(scenario, settled, device)?;
     registry::review::apply(&mut gpu)?;

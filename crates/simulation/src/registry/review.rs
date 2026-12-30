@@ -215,7 +215,7 @@ fn read_firms(world: &World, ledger: &LedgerMap<'_>) -> Result<State> {
     Ok(State {
         day: world.clock.day,
         legislation: world.config().legislation,
-        values: ledger.firm_values(world, world.scenario.population_rows())?,
+        values: ledger.review_values(world, world.scenario.population_rows())?,
         chapters: chapters::history(world, &world.scenario, Version::Live)?,
         commercial_history: portfolios::history(world, Version::Live)?,
         ..State::clone(&world.metadata)
@@ -240,6 +240,12 @@ pub(super) fn apply(simulation: &mut Simulation) -> Result<()> {
         true => Ok(()),
         false => {
             let sites = mergers.sites();
+            let held = meter.within(
+                Scope::Step,
+                || "read_sites".into(),
+                || ledger.site_values(world, &sites),
+            )?;
+            let mut balances = held.clone();
             let links = meter.within(
                 Scope::Step,
                 || "read_connections".into(),
@@ -248,13 +254,13 @@ pub(super) fn apply(simulation: &mut Simulation) -> Result<()> {
             let next = meter.within(
                 Scope::Step,
                 || "settle_firms".into(),
-                || mergers.settled_firms(),
+                || mergers.settle_sites(&mut balances),
             );
             let patches = meter.within(
                 Scope::Step,
                 || "prepare_firm_changes".into(),
                 || {
-                    let mut patches = ledger.firm_changes(&sites, &state.values, &next.values);
+                    let mut patches = ledger.site_changes(&sites, &held, &balances);
                     let first_link = patches.len();
                     patches.extend(mergers.changed_links(links).map(amendment));
                     patches[first_link..].sort_unstable_by_key(|patch| patch.column);

@@ -46,6 +46,7 @@ cubecl-runtime = { version = "=0.12.0-pre.4", default-features = false, features
 cubek = { version = "=0.4.0-pre.4", default-features = false, features = ["std", "stdlib", "matmul", "random"] }
 dark-light = "3"
 enumflags2 = { version = "0.7.12", features = ["std"] }
+rayon = "1.12"
 mimalloc = "0.1.52"
 objc2 = "0.6"
 objc2-metal = { version = "=0.3.2", default-features = false, features = ["std", "MTLDevice"] }

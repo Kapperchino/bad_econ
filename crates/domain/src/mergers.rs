@@ -9,6 +9,7 @@ use super::{
     property::ProjectStatus,
     state::CommercialAccount,
 };
+use rayon::prelude::*;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
@@ -713,6 +714,26 @@ pub struct FirmLinks {
 }
 
 impl<'s> Mergers<'s> {
+    pub fn review_columns() -> impl Iterator<Item = super::ColumnIndex> {
+        [
+            Field::Workforce,
+            Field::Cash,
+            Field::EnterpriseStatus,
+            Field::EnterpriseModel,
+            Field::PropertyRegion,
+            Field::ProjectStatus,
+            Field::Demand,
+            Field::Pipeline,
+            Field::CropWork,
+            Field::Slots,
+        ]
+        .into_iter()
+        .chain(RECIPE)
+        .chain(UNSETTLED)
+        .map(super::ColumnIndex::from)
+        .chain(Good::ALL.map(|good| StateColumn::Inventory(good).into()))
+    }
+
     pub fn of(scenario: &'s Scenario, state: &'s State) -> Self {
         let config = scenario.config();
         let most = Crowd {
@@ -768,7 +789,9 @@ impl<'s> Mergers<'s> {
                 trades
             })
             .into_values()
-            .flat_map(|market| market.swaps(most))
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .flat_map_iter(|market| market.swaps(most))
             .collect();
         Self {
             scenario,
@@ -821,10 +844,7 @@ impl<'s> Mergers<'s> {
     }
 
     pub fn sites(&self) -> Vec<usize> {
-        self.swaps
-            .iter()
-            .flat_map(|swap| swap.host.into_iter().chain([swap.guest, swap.crowded]))
-            .collect()
+        self.swaps.iter().flat_map(Swap::sites).collect()
     }
 
     pub fn link_sources(&self) -> impl Iterator<Item = usize> {
@@ -837,8 +857,46 @@ impl<'s> Mergers<'s> {
     }
 
     pub fn settled_firms(&self) -> State {
-        let mut state = self.state.clone();
         let columns = Column::all(self.scenario);
+        self.settled_with(|swap, state, shares| {
+            let mut ledger = Ledger {
+                values: &mut state.values,
+                rows: state.actors.len(),
+            };
+            swap.move_values(
+                &mut ledger,
+                &columns,
+                shares,
+                state.actors.position(swap.crowded),
+            );
+        })
+    }
+
+    pub fn settle_sites(&self, values: &mut StateValues) -> State {
+        let columns = Column::all(self.scenario);
+        let mut ledger = Ledger {
+            rows: self.swaps.iter().map(|swap| swap.sites().count()).sum(),
+            values,
+        };
+        let mut rows = 0..ledger.rows;
+        self.settled_with(|swap, state, shares| {
+            let mut next = || rows.next().expect("one ledger row per site");
+            let local = Swap {
+                host: swap.host.map(|_| next()),
+                guest: next(),
+                crowded: next(),
+            };
+            local.move_values(
+                &mut ledger,
+                &columns,
+                shares,
+                state.actors.position(swap.crowded),
+            );
+        })
+    }
+
+    fn settled_with(&self, mut transfer: impl FnMut(&Swap, &mut State, Shares)) -> State {
+        let mut state = self.state.clone();
         let owners = state
             .ownership
             .iter()
@@ -847,7 +905,7 @@ impl<'s> Mergers<'s> {
             .collect::<BTreeMap<_, _>>();
         self.swaps.iter().for_each(|swap| {
             let shares = Shares::halving(&state.actors.at(swap.crowded));
-            swap.move_values(&mut state, &columns, shares);
+            transfer(swap, &mut state, shares);
             swap.move_chapters(&mut state, self.scenario, shares.firms);
             swap.move_owners(&mut state, &owners);
             swap.move_firms(&mut state, shares);
@@ -946,32 +1004,32 @@ impl<'s> Mergers<'s> {
 }
 
 impl Swap {
-    fn move_values(&self, state: &mut State, columns: &[Column], shares: Shares) {
-        let rows = state.actors.len();
-        let mut ledger = Ledger {
-            values: &mut state.values,
-            rows,
-        };
+    fn sites(&self) -> impl Iterator<Item = usize> {
+        self.host.into_iter().chain([self.guest, self.crowded])
+    }
+
+    fn move_values(
+        &self,
+        ledger: &mut Ledger<'_>,
+        columns: &[Column],
+        shares: Shares,
+        position: Position,
+    ) {
         columns.iter().for_each(|&column| {
             self.host
                 .into_iter()
                 .for_each(|host| ledger.fold(column, self.guest, host));
             ledger.divide(column, self.crowded, self.guest, shares);
         });
-        let Position { x, y } = state.actors.position(self.crowded);
-        state.set(Field::MoveX, self.guest, x.into());
-        state.set(Field::MoveY, self.guest, y.into());
-        [self.guest, self.crowded]
-            .into_iter()
-            .for_each(|row| Self::add_up(state, row));
-    }
-
-    fn add_up(state: &mut State, row: usize) {
-        let used = Good::ALL
-            .into_iter()
-            .map(|good| state.get(StateColumn::Used(good), row))
-            .sum();
-        state.set(Field::Used, row, used);
+        ledger.set(Field::MoveX as usize, self.guest, position.x.into());
+        ledger.set(Field::MoveY as usize, self.guest, position.y.into());
+        for row in [self.guest, self.crowded] {
+            let used = Good::ALL
+                .into_iter()
+                .map(|good| ledger.at(StateColumn::Used(good).index(), row))
+                .sum();
+            ledger.set(Field::Used as usize, row, used);
+        }
     }
 
     fn move_chapters(&self, state: &mut State, scenario: &Scenario, share: Share) {

@@ -886,6 +886,7 @@ dependencies = [
  "bytemuck",
  "clap",
  "enumflags2",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",

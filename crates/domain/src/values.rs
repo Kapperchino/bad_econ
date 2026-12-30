@@ -7,13 +7,13 @@ use std::{fmt, ops::Range};
 const BLOCK: usize = 4096;
 const FEW: usize = 32;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Exception {
     offset: usize,
     value: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Block {
     Even(u64),
     Few { common: u64, others: Vec<Exception> },
@@ -171,6 +171,17 @@ impl StateValues {
     pub fn set(&mut self, position: usize, value: u64) {
         assert!(position < self.len, "no value {position} of {}", self.len);
         self.blocks[position / BLOCK].set(position % BLOCK, value);
+    }
+
+    pub fn changed_positions<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = usize> + 'a {
+        assert_eq!(self.len, other.len);
+        self.blocks
+            .iter()
+            .zip(&other.blocks)
+            .enumerate()
+            .filter(|(_, (left, right))| left != right)
+            .flat_map(|(index, _)| index * BLOCK..self.len.min((index + 1) * BLOCK))
+            .filter(|&at| self.at(at) != other.at(at))
     }
 
     pub fn read(&self, positions: Range<usize>) -> Vec<u64> {
