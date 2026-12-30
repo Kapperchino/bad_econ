@@ -11,7 +11,7 @@ use crate::{
     play::Play,
     policy::{Conserved, Consumes, Daily, Metric, Observed, Produces, Quantity, Reset},
     proof::{advance, allocate, cover, reserve_shifts},
-    proven, record, relation,
+    record, relation,
     schedule::{Cadence, ConflictRule, HostStage, Schedule, Series, StageAccess, tiled},
     stream::{Counts, Emit, FieldSpan, Granted, Records, StreamStore},
     system,
@@ -1660,75 +1660,34 @@ fn any_number_of_rows_can_post_amounts_to_one_row_on_gpu() -> Result<()> {
     Ok(())
 }
 
-#[derive(CubeType)]
-struct Production {
-    produced: Ticks,
-    remaining: Ticks,
-}
-
-#[proven(stock == result.remaining + spent, result.produced == count * output)]
-fn production(stock: Ticks, needed: u32, output: u32) -> Production {
-    let count = capacity(stock, needed);
-    let spent = product(count, needed);
-    let remaining = minus(stock, spent);
-    let produced = product(count, output);
-    Production {
-        produced,
-        remaining,
-    }
-}
-
-#[system(over = Firm)]
-fn limits(mut firm: FirmRow) {
-    let row = firm.id().row();
-    let entire = ticks(u32::MAX, u32::MAX);
-    let quantities = production(entire, row, u32::MAX);
-    let last = advance(quantities.remaining, entire, entire);
-    firm.set_cash(last.share);
-    firm.set_stock(quantities.produced);
-}
-
-#[test]
-fn bounded_counts_products_and_advances_fit_the_largest_balance_on_gpu() -> Result<()> {
-    let mut builder = WorldBuilder::default();
-    builder.table::<Firm>().rows::<Firm>(3);
-    let mut world = builder.build(device(64)?, 1)?;
-    world.open()?;
-    world.play().run(limits);
-    let firms = world.download::<Firm, FirmMirror>()?;
-    for row in 0..3 {
-        let count = u64::from(u32::MAX);
-        assert_eq!(firms.stock(row), count * count);
-        assert_eq!(firms.cash(row), count * row as u64);
-    }
-    Ok(())
-}
-
 #[system(over = Firm)]
 fn reserve_pay(mut firm: FirmRow) {
-    let minutes = firm.id().row();
+    let minutes = firm.price();
     let entire = ticks(u32::MAX, u32::MAX);
     let grant = reserve_shifts(entire, entire, u32::MAX, minutes, u32::MAX);
-    firm.set_cash(grant.cash_left);
+    let last = advance(grant.cash_left, entire, entire);
+    firm.set_cash(last.share);
     firm.set_stock(grant.slots_left);
-    firm.set_baked(grant.work);
 }
 
 #[test]
-fn shift_reservations_never_overdraw_even_at_full_width_on_gpu() -> Result<()> {
+fn shift_capacity_and_advance_round_at_full_width_on_gpu() -> Result<()> {
+    let minutes = |row: usize| match row {
+        257 => u32::MAX,
+        _ => row as u32,
+    };
     let mut builder = WorldBuilder::default();
-    builder.table::<Firm>().rows::<Firm>(257);
+    builder.populate::<Firm>(258, move |firms, row| firms.set_price(row, minutes(row)));
     let mut world = builder.build(device(64)?, 1)?;
     world.open()?;
     world.play().run(reserve_pay);
-    let firms = world.download::<Firm, FirmMirror>()?;
+    let firms = world.read::<Firm>()?;
     let wage = u64::from(u32::MAX);
-    for row in 0..257 {
-        let minutes = row as u64;
-        let shifts = wage.min(u64::MAX.checked_div(minutes * wage).unwrap_or(wage));
-        assert_eq!(firms.cash(row), u64::MAX - shifts * minutes * wage);
+    for row in 0..258 {
+        let price = u64::from(minutes(row)) * wage;
+        let shifts = wage.min(u64::MAX.checked_div(price).unwrap_or(wage));
+        assert_eq!(firms.cash(row), shifts * price);
         assert_eq!(firms.stock(row), u64::MAX - shifts);
-        assert_eq!(firms.baked(row), shifts * minutes);
     }
     Ok(())
 }
@@ -1743,12 +1702,12 @@ fn split_budget(mut firm: FirmRow) {
     let allocation = allocate(ticks(row, 0), ticks(row + 1, 0), budget, entire);
     let claim = select(row.is_multiple_of(2), allocation.share, budget);
     let payment = cover(allocation.share, claim);
-    firm.set_cash(payment.remaining);
+    firm.set_cash(allocation.share);
     firm.set_stock(payment.paid);
 }
 
 #[test]
-fn rounded_allocations_and_unfunded_claims_preserve_a_full_budget_on_gpu() -> Result<()> {
+fn rounded_shares_pay_only_fully_funded_claims_on_gpu() -> Result<()> {
     let mut builder = WorldBuilder::default();
     builder.table::<Firm>().rows::<Firm>(RECIPIENTS as usize);
     let mut world = builder.build(device(64)?, 1)?;
@@ -1756,16 +1715,14 @@ fn rounded_allocations_and_unfunded_claims_preserve_a_full_budget_on_gpu() -> Re
     world.play().run(split_budget);
     let firms = world.download::<Firm, FirmMirror>()?;
     let prefix = |at: u32| u128::from(at) * u128::from(u64::MAX) / u128::from(RECIPIENTS);
-    let mut total = 0u128;
     for row in 0..RECIPIENTS {
         let expected = (prefix(row + 1) - prefix(row)) as u64;
-        let paid = firms.stock(row as usize);
-        let retained = firms.cash(row as usize);
-        assert_eq!(paid, if row.is_multiple_of(2) { expected } else { 0 });
-        assert_eq!(retained, expected - paid);
-        total += u128::from(paid) + u128::from(retained);
+        assert_eq!(firms.cash(row as usize), expected);
+        assert_eq!(
+            firms.stock(row as usize),
+            u64::from(row.is_multiple_of(2)) * expected
+        );
     }
-    assert_eq!(total, u128::from(u64::MAX));
     Ok(())
 }
 

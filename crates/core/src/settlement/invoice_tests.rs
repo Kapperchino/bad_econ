@@ -127,30 +127,15 @@ fn settle(desks: Vec<Desk<'_, '_, ()>>) -> Result<()> {
         .settle(desks, || Ok(()), |group| pay_shared(group.days), |_| pay())
 }
 
-fn post(device: &Device, day: &Play<'_>) -> Result<()> {
-    day.run(list_trades);
-    let purchases = (0..5)
-        .map(|_| Purchases::fixture(day.list::<Trades>(), ACCOUNTS))
-        .collect();
-    let mut books = Purchases::sort(device, purchases).into_iter();
-    let mut desk = || Desk {
+fn post(device: &Device, day: &Play<'_>, orders: Purchases) -> Result<()> {
+    let trades = Purchases::sort(device, vec![orders]).pop().unwrap();
+    settle(vec![Desk {
         day,
-        trades: books.next().unwrap(),
+        trades,
         first_buyer: 0,
         item: (),
         service: Service::Individual,
-    };
-    assert!(settle(vec![desk(), desk()]).is_err());
-    assert!(
-        settle(vec![Desk {
-            first_buyer: 1,
-            ..desk()
-        }])
-        .is_err()
-    );
-    settle(vec![desk()])?;
-    assert!(settle(vec![desk()]).is_err());
-    Ok(())
+    }])
 }
 
 const ACCOUNTS: usize = 97;
@@ -181,20 +166,38 @@ fn market(device: &Device, counts: &[u64]) -> World {
     world
 }
 
-fn transact(counts: &[u64]) -> Result<AccountMirror> {
-    let device = device(64)?;
-    let world = market(&device, counts);
-    post(&device, &world.play())?;
-    world.check()?;
-    world.download::<Account, AccountMirror>()
-}
-
 #[test]
 fn invoices_conserve_many_to_many_at_distinct_prices_once_on_gpu() -> Result<()> {
     let counts = (0..4 * ACCOUNTS)
         .map(|row| 65_536 + row as u64)
         .collect::<Vec<_>>();
-    let balances = transact(&counts)?;
+    let device = device(64)?;
+    let world = market(&device, &counts);
+    let day = world.play();
+    day.run(list_trades);
+    let purchases = (0..5)
+        .map(|_| Purchases::fixture(day.list::<Trades>(), ACCOUNTS))
+        .collect();
+    let mut books = Purchases::sort(&device, purchases).into_iter();
+    let mut desk = || Desk {
+        day: &day,
+        trades: books.next().unwrap(),
+        first_buyer: 0,
+        item: (),
+        service: Service::Individual,
+    };
+    assert!(settle(vec![desk(), desk()]).is_err());
+    assert!(
+        settle(vec![Desk {
+            first_buyer: 1,
+            ..desk()
+        }])
+        .is_err()
+    );
+    settle(vec![desk()])?;
+    assert!(settle(vec![desk()]).is_err());
+    world.check()?;
+    let balances = world.read::<Account>()?;
     for at in 0..ACCOUNTS {
         let purchases = counts.iter().enumerate().filter(|(row, _)| row / 4 == at);
         let sales = counts.iter().enumerate().filter(|(row, _)| row % 3 == at);
@@ -243,57 +246,6 @@ fn every_shared_market_debits_its_own_accounts_on_gpu() -> Result<()> {
         assert_eq!(balances.bought(1), units);
         assert_eq!(balances.paid(1), balances.earned(0) + balances.earned(1));
     }
-    Ok(())
-}
-
-#[test]
-fn an_out_of_range_buyer_raises_a_fault_on_gpu() {
-    let result = transact(&vec![1; ACCOUNTS * 4 + 1]);
-    assert!(result.is_err_and(|error| error.to_string().contains("DanglingReference")));
-}
-
-#[test]
-fn invoice_width_and_seller_overflow_raise_faults_on_gpu() -> Result<()> {
-    let largest = u64::from(u32::MAX);
-    for counts in [vec![largest + 1], vec![largest, 0, 0, 0, 0, 0, largest]] {
-        let result = transact(&counts);
-        assert!(result.is_err_and(|error| error.to_string().contains("ArithmeticOverflow")));
-    }
-    Ok(())
-}
-
-#[test]
-fn a_wide_invoice_cannot_post_its_low_word_on_gpu() -> Result<()> {
-    let device = device(64)?;
-    let world = market(&device, &[u64::from(u32::MAX) + 8]);
-    post(&device, &world.play())?;
-    assert!(
-        world
-            .check()
-            .is_err_and(|error| error.to_string().contains("ArithmeticOverflow"))
-    );
-    let balances = world.download::<Account, AccountMirror>()?;
-    assert_eq!(balances.sold(0), 0);
-    assert_eq!(balances.earned(0), 0);
-    assert_eq!(balances.orders(0), 0);
-    assert_eq!(balances.bought(0), 0);
-    assert_eq!(balances.paid(0), 0);
-    Ok(())
-}
-
-#[test]
-fn a_buyer_overflow_never_debits_the_wrapped_total_on_gpu() -> Result<()> {
-    let device = device(64)?;
-    let world = market(&device, &[u64::from(u32::MAX); 2]);
-    post(&device, &world.play())?;
-    assert!(
-        world
-            .check()
-            .is_err_and(|error| error.to_string().contains("ArithmeticOverflow"))
-    );
-    let balances = world.download::<Account, AccountMirror>()?;
-    assert_eq!(balances.bought(0), 0);
-    assert_eq!(balances.paid(0), 0);
     Ok(())
 }
 
@@ -397,14 +349,7 @@ fn split_runs_skip_unused_keys_and_charge_only_the_filled_units_on_gpu() -> Resu
     let day = world.play();
     day.run(partial_fills);
     let orders = Purchases::fixture(day.list::<Trades>(), ACCOUNTS);
-    let trades = Purchases::sort(&device, vec![orders]).pop().unwrap();
-    settle(vec![Desk {
-        day: &day,
-        trades,
-        first_buyer: 0,
-        item: (),
-        service: Service::Individual,
-    }])?;
+    post(&device, &day, orders)?;
     world.check()?;
     let accounts = world.read::<Account>()?;
     let mut filled = counts.iter().copied().enumerate().collect::<Vec<_>>();
@@ -441,25 +386,44 @@ fn split_runs_skip_unused_keys_and_charge_only_the_filled_units_on_gpu() -> Resu
 fn malformed_invoices_rewind_all_partially_posted_accounts_on_gpu() -> Result<()> {
     let device = device(64)?;
     let largest = u64::from(u32::MAX);
-    for counts in [
-        vec![1, largest + 1],
-        vec![largest, largest],
-        vec![1; ACCOUNTS * 4 + 1],
-    ] {
-        let mut world = market(&device, &counts);
+    let rejected = |counts: &[u64], fault: FaultId| -> Result<AccountMirror> {
+        let mut world = market(&device, counts);
         world.fill::<Account>(|accounts, row| {
             accounts.set_paid(row, 100 + row as u64);
             accounts.set_earned(row, 200 + row as u64);
         });
         world.save()?;
         let original = world.read::<Account>()?;
-        post(&device, &world.play())?;
-        assert!(world.check().is_err());
-        assert_ne!(world.read::<Account>()?, original);
+        {
+            let day = world.play();
+            day.run(list_trades);
+            post(
+                &device,
+                &day,
+                Purchases::fixture(day.list::<Trades>(), ACCOUNTS),
+            )?;
+        }
+        let error = world.check().expect_err("invalid invoices must fail");
+        assert!(error.to_string().contains(fault.name()), "{error:#}");
+        let partial = world.read::<Account>()?;
+        assert_ne!(partial, original);
         world.rewind()?;
         world.check()?;
         assert_eq!(world.read::<Account>()?, original);
-    }
+        Ok(partial)
+    };
+    let overflow = FaultId::of::<ArithmeticOverflow>();
+    let wide = rejected(&[1, largest + 8], overflow)?;
+    assert_eq!(wide.sold(1), 0);
+    assert_eq!(wide.earned(1), 0);
+    assert_eq!(wide.orders(1), 0);
+    assert_eq!(wide.bought(0), 1);
+    assert_eq!(wide.paid(0), largest);
+    let buyer = rejected(&[largest, largest], overflow)?;
+    assert_eq!(buyer.bought(0), 0);
+    assert_eq!(buyer.paid(0), 100);
+    rejected(&[largest, 0, 0, 0, 0, 0, largest], overflow)?;
+    rejected(&[1; ACCOUNTS * 4 + 1], FaultId::of::<DanglingReference>())?;
     Ok(())
 }
 
@@ -471,14 +435,7 @@ fn empty_books_never_debit_the_padding_slot_on_gpu() -> Result<()> {
     let day = world.play();
     let empty = crate::stream::StreamStore::vacant::<Trade>(&device);
     let orders = Purchases::fixture(empty, ACCOUNTS);
-    let trades = Purchases::sort(&device, vec![orders]).pop().unwrap();
-    settle(vec![Desk {
-        day: &day,
-        trades,
-        first_buyer: 0,
-        item: (),
-        service: Service::Individual,
-    }])?;
+    post(&device, &day, orders)?;
     world.check()?;
     assert_eq!(world.read::<Account>()?.paid(0), 98);
     Ok(())
