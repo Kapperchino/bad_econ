@@ -2,6 +2,125 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded two measured trials of days 5–24. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Household matching
+
+The median fell from **765.30 to 750.73 ms/day**. The largest saving came from the `Audit` phase, which also plans how households merge and split. The GPU spent 24.72 ms/day less on those decisions in the separate profile of days 16 and 17.
+
+| One billion people | `0cfd99da` | Updated |
+| --- | ---: | ---: |
+| Trial 1 median (ms/day) | 765.30 | 746.97 |
+| Trial 2 median (ms/day) | 765.31 | 753.04 |
+| Overall median (ms/day) | 765.30 | 750.73 |
+| Overall mean (ms/day) | 742.27 | 736.26 |
+| Audit mean (ms/day) | 140.00 | 118.15 |
+| Peak memory in use (GB) | 7.468 | 7.468 |
+| Peak memory reserved (GB) | 8.310 | 8.413 |
+
+The updated release was faster on 30 of 40 paired days. Both trials matched the original Metal starting state, daily events, frontier depths, audit schedule and day-24 hash `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518`.
+
+### Which mergers need a full forecast?
+
+[Household loss](../crates/enterprise/src/regrouping.rs) starts with a measure of living conditions. Adding work disruption, shopping differences, travel and displaced grain can only increase that score. This gives the GPU a lower bound before it forecasts both households' work and shopping.
+
+[The transfer plan](../crates/core/src/groups/matching.rs) calculates how many ranked pairs it can use. On merge days it needs the cheapest mergers. On split days it compares split benefits with merger costs after using spare places. For a required count of `k`, the GPU sorts a copy of the lower bounds and chooses the rank at position `floor(2.5 × k)`, counting from one and capped at the number of pairs. If `k` is zero, it skips full scoring.
+
+The GPU packs every pair at or below that rank in its original order and keeps its original random draw. It computes full scores for those pairs. If at least `k` scores qualify, every excluded pair ranks strictly after the required prefix. Ties retain their original order. If the bound included every pair, the complete scores are already available. Otherwise, if too few qualify, the GPU scores the original list in full. The multiplier affects speed only.
+
+The first version at `e96fdcb7` used a fixed cutoff of 2,048. Its primed replay measured 740.54 ms/day median and 720.75 ms/day mean. In a separate diagnostic build, GPU counters on the original scoring kernel showed that this cutoff covered days 5–24 but would have forced a second scoring pass on 17 of the next 36 days. On day 59 the first sufficient cutoff in steps of 32 was 3,648. At the first sufficient cutoff each day, the largest ratio of candidate count to required count was about 2.31. The 2.5 multiplier leaves some margin.
+
+| Measured GPU work | Day 16 | Day 17 |
+| --- | ---: | ---: |
+| Compatible pairs | 262,050 | 253,242 |
+| Full forecasts | 70,867 | 78,097 |
+| Forecasts skipped | 191,183 | 175,145 |
+| Scores needed by transfer plan | 28,347 | 31,239 |
+
+In the updated diagnostic build, the GPU evaluated 1,530,842 of 5,150,647 compatible pairs on days 5–24, skipping 70.3% of full forecasts. It never used the fallback on days 5–60. It retained 14 extra pairs tied at the shortlist boundary. Day 32 ran twice with identical branch counts and appears once in these totals. On day 17, 30,364 of the 31,239 proposed splits were worthwhile. The 114,686 day-labeled dispatches through day 24 matched the uninstrumented profile by location, system and workgroup count. Another 208 dispatches belonged to firm reviews. Timings below come from uninstrumented builds.
+
+The original split scorer entered its expensive branch for 322,079 rows on day 16 and 331,568 on day 17. The new version packs those rows before scoring. The two dispatches used 10,214 workgroups in total, down from 32,554. The sorter skips the split ranking on merge days.
+
+A separate experiment split settlement into a preparation pass and a pass over changed wallets. The first pass still had to align jobs and supplies for households whose cash and population matched. It took 15.10 ms/day and the second pass took 8.94 ms/day. The two-day profile rose from 774.20 to 783.54 ms/day, so the release keeps one settlement pass.
+
+### GPU time in the audit phase
+
+The release profile covers days 16 and 17 with incremental checks. The first five rows cover separate sets of passes, including concurrent work and any associated list packing or sorting. The ledger pass includes ring checks and cohort counts. The full replay above includes host time and full audits.
+
+| GPU passes (ms/day) | Previous | Updated |
+| --- | ---: | ---: |
+| Staffing and splits | 30.87 | 23.92 |
+| Sort and match | 10.39 | 9.27 |
+| Rank and allocate | 32.59 | 15.94 |
+| Ledger pass | 2.48 | 2.53 |
+| Other audit passes | 17.47 | 17.48 |
+| Total audit passes | 93.80 | 69.14 |
+
+### Complete warm profile
+
+The GPU was busy for 768.83 ms/day and idle for 29.26 ms/day. This table assigns each time interval once across all 11,585 compute dispatches. A kernel that always overlaps other work has zero exclusive time. For example, the pass containing `settle_households` took 16.37 ms/day including concurrent work. The audit table above covers part of this same timeline. Totals use unrounded measurements.
+
+| Time (ms/day) | Previous | Updated |
+| --- | ---: | ---: |
+| deliver_baskets | 154.28 | 161.34 |
+| find_crowds | 55.56 | 56.30 |
+| settle_wallet | 31.66 | 32.19 |
+| bank_crew_pay | 23.40 | 25.11 |
+| rank_mergers | 31.95 | 12.47 |
+| estimate_mergers | 0.00 | 2.40 |
+| shortlist | 0.00 | 0.02 |
+| choose_mergers | 0.00 | 0.02 |
+| weigh_divisions | 14.27 | 5.67 |
+| settle_households | 15.15 | 0.00 |
+| Other systems running alone | 334.52 | 349.59 |
+| Shared passes | 108.52 | 121.52 |
+| Short gaps | 2.19 | 2.20 |
+| GPU idle | 29.23 | 29.26 |
+| Elapsed | 800.71 | 798.09 |
+
+All 115 selected GPU library cases and 41 integration cases passed on Metal. The merger tests include an empty quota, original random draws, equal full scores with different lower bounds and a fallback where the winning pair starts outside the shortlist. The integration cases include 30 days of household moves with conservation checks and rollback after arithmetic faults. The GPU wealth benchmark also verified all one million rows.
+
+### Full 20-day GPU timeline
+
+A separate profile of days 5–24 recorded 114,894 compute dispatches. The GPU was busy for 711.61 ms/day. The rows below count overlapping intervals once. The profile includes submission tracing and full audits on days 10 and 20. The replay also forces a full audit on day 24. The primed replay above is the performance benchmark.
+
+| GPU activity | ms/day |
+| --- | ---: |
+| deliver_baskets | 139.63 |
+| find_crowds | 55.83 |
+| settle_wallet | 26.64 |
+| bank_crew_pay | 22.04 |
+| move_people | 21.60 |
+| pay_households | 19.31 |
+| assess_households | 18.94 |
+| collect_household_rent | 17.30 |
+| Other systems running alone | 263.91 |
+| Shared passes | 124.21 |
+| Short gaps | 2.20 |
+| GPU idle | 39.06 |
+| Elapsed | 750.68 |
+
+The repeat profiles used the two release binaries back to back. Each row shows a separate measurement. The ranking row includes the extra sort and packing passes. The elapsed times vary across runs, including on the same binary.
+
+| Days 5–24 (ms/day) | Fixed first | Adaptive first | Fixed repeat | Adaptive repeat |
+| --- | ---: | ---: | ---: | ---: |
+| Rank and allocate | 18.70 | 16.37 | 19.34 | 16.44 |
+| All group decisions | 49.13 | 47.66 | 50.88 | 48.15 |
+| Delivery including shared passes | 135.63 | 141.18 | 141.60 | 142.84 |
+| Elapsed | 731.36 | 748.07 | 749.90 | 750.68 |
+
+The fixed cutoff had the lower median in the primed replay. The adaptive cutoff reduced the time spent ranking pairs in both sets of profiles and avoided 17 full ranking passes that the fixed cutoff would have required after day 24. These measurements do not establish an end-to-end speedup over the fixed version. In the primed replay the unmodified shopping phase averaged 431.84 ms/day with adaptive ranking and 421.08 with fixed ranking.
+
+### Reproduce the matching comparison
+
+Use the saved primed replay from `0cfd99da` as `target/metal-savings.json`. Run the profile twice and use the second capture to exclude cold shader compilation.
+
+```sh
+cargo build --release --locked --bin bad_econ
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-matching.json
+target/release/bad_econ compare-replays target/baseline.json target/metal-savings.json target/metal-matching.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/matching-profile.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 4 --days 20 --audit-every 10 --workgroup 64 --submissions target/matching-window.json
+```
+
 ## Savings checks and labor decisions
 
 The median fell from **780.86 to 765.30 ms/day** and the mean from **757.44 to 742.27 ms/day**. All 40 paired days were faster than the original measurements at `e22fe5ea`. The largest mean savings came from `Commitment` (8.87 ms/day) and `ProvisionPurchase` (5.94 ms/day).

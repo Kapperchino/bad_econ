@@ -496,30 +496,19 @@ fn packed_mergers_keep_the_original_pair_draw_on_gpu() -> Result<()> {
 fn merger_ranking_preserves_ties_and_falls_back_when_the_shortlist_is_too_small_on_gpu()
 -> Result<()> {
     let device = device(64)?;
-    let limit = matching::PREVIEW_LIMIT as u32;
-    for reserve in 1..=4 {
+    let estimates = [0, 1, 2, 0, 3, 4, 5];
+    let surcharges = [50, 0, 0, 2, 0, 0, 0];
+    for reserve in 0..=7 {
         let flocks =
-            TableStore::filled::<Flock, FlockMirror, _>(&device, 0..15, |flocks, row, _| {
+            TableStore::filled::<Flock, FlockMirror, _>(&device, 0..27, |flocks, row, _| {
                 let role = match row % 2 {
                     0 => Role::Whole,
                     _ => Role::Apart,
                 };
                 flocks.set_role(row, role as u32);
                 flocks.set_sheep(row, 1);
-                flocks.set_estimate(
-                    row,
-                    match row {
-                        4 => limit,
-                        _ => 0,
-                    },
-                );
-                flocks.set_surcharge(
-                    row,
-                    match row {
-                        0 => limit + 1,
-                        _ => 0,
-                    },
-                );
+                flocks.set_estimate(row, estimates[row / 4]);
+                flocks.set_surcharge(row, surcharges[row / 4]);
             });
         let world = World::holding(&device, [flocks]);
         let day = world.play();
@@ -527,7 +516,7 @@ fn merger_ranking_preserves_ties_and_falls_back_when_the_shortlist_is_too_small_
         day.run(note_moves);
         world.check()?;
         let flocks = world.read::<Flock>()?;
-        for (place, host) in [8, 12, 4, 0].into_iter().enumerate() {
+        for (place, host) in [4, 8, 12, 16, 20, 24, 0].into_iter().enumerate() {
             let chosen = u32::from(place < reserve as usize);
             assert_eq!(
                 flocks.engaged(host),

@@ -1,6 +1,6 @@
 use super::{Attribute, Tie};
 use crate::{
-    list::{List, Listing, Packed},
+    list::{List, Listed, Listing, Packed},
     operator::line_up,
     parameters,
     parameters::Parameters,
@@ -150,6 +150,17 @@ pub struct Pair {
 }
 
 #[record]
+pub struct Estimate {
+    loss: u32,
+}
+
+#[record]
+pub struct Contender {
+    row: u32,
+    limit: u32,
+}
+
+#[record]
 pub struct Merger {
     host: u32,
     guest: u32,
@@ -167,6 +178,7 @@ struct Relatives<G>(PhantomData<G>);
 struct Unmatched<G>(PhantomData<G>);
 struct Adoptions<G>(PhantomData<G>);
 struct Pairs<G>(PhantomData<G>);
+struct Estimates<G>(PhantomData<G>);
 struct Contenders<G>(PhantomData<G>);
 struct Finalists<G>(PhantomData<G>);
 struct Mergers<G>(PhantomData<G>);
@@ -192,8 +204,12 @@ impl<G: Grouping> List for Pairs<G> {
     type Row = Pair;
 }
 
+impl<G: Grouping> List for Estimates<G> {
+    type Row = Estimate;
+}
+
 impl<G: Grouping> List for Contenders<G> {
-    type Row = Seat;
+    type Row = Contender;
 }
 
 impl<G: Grouping> List for Finalists<G> {
@@ -377,9 +393,12 @@ impl TransferPlan {
     fn required(&self) -> u32 {
         self.merging + self.dividing - min(self.dividing, self.unused)
     }
-}
 
-pub(super) const PREVIEW_LIMIT: f32 = 2048.0;
+    fn preview(&self, pairs: u32) -> u32 {
+        let target = u64::cast_from(self.required()) * 5u64 / 2u64;
+        u32::cast_from(min(target, u64::cast_from(pairs)))
+    }
+}
 
 #[cube]
 fn score<G: Grouping>(groups: &G, pair: &Pair) -> Merger {
@@ -391,17 +410,45 @@ fn score<G: Grouping>(groups: &G, pair: &Pair) -> Merger {
 }
 
 #[system(over = G::Row)]
-fn shortlist<G: Grouping>(
+fn estimate_mergers<G: Grouping>(
     id: RowId,
     groups: G,
     pairs: Packed<Pairs<G>>,
-    mut contenders: Listing<Contenders<G>>,
+    mut estimates: Listing<Estimates<G>>,
 ) {
     if id.row < pairs.count() {
         let pair = pairs.at(id.row);
-        let lower = G::loss_floor(&groups, pair.first, pair.second);
-        if rank(lower) < rank(comptime!(PREVIEW_LIMIT).runtime()) {
-            contenders.list(Seat { row: id.row });
+        estimates.list(Estimate {
+            loss: rank(G::loss_floor(&groups, pair.first, pair.second)),
+        });
+    }
+}
+
+#[system(over = G::Row)]
+fn shortlist<G: Grouping>(
+    id: RowId,
+    estimates: Listed<Estimates<G>>,
+    ordered: Packed<Estimates<G>>,
+    room: Room,
+    clock: Clock,
+    vacancies: Packed<Vacancies<G>>,
+    unmatched: Packed<Unmatched<G>>,
+    strains: Packed<Strains<G>>,
+    mut contenders: Listing<Contenders<G>>,
+) {
+    let plan = TransferPlan::new(
+        &room,
+        clock.day(),
+        vacancies.count(),
+        unmatched.count(),
+        ordered.count(),
+        strains.count(),
+    );
+    let preview = plan.preview(ordered.count());
+    if preview > 0 && id.row < ordered.count() {
+        let limit = ordered.at(preview - 1).loss;
+        if estimates.at(id.row).loss <= limit {
+            contenders.list(Contender { row: id.row, limit });
         }
     }
 }
@@ -415,9 +462,10 @@ fn rank_mergers<G: Grouping>(
     mut finalists: Listing<Finalists<G>>,
 ) {
     if id.row < contenders.count() {
-        let pair = pairs.at(contenders.at(id.row).row);
+        let contender = contenders.at(id.row);
+        let pair = pairs.at(contender.row);
         let merger = score::<G>(&groups, &pair);
-        if merger.loss < rank(comptime!(PREVIEW_LIMIT).runtime()) {
+        if contenders.count() == pairs.count() || merger.loss <= contender.limit {
             finalists.list(merger);
         }
     }
@@ -560,10 +608,13 @@ fn arrange<G: Grouping>(day: &Play<'_>, room: Room) {
         .pack::<Unmatched<G>>()
         .pack::<Adoptions<G>>()
         .pack::<Pairs<G>>()
-        .run(shortlist::<G>::default())
-        .pack::<Contenders<G>>()
-        .run(rank_mergers::<G>::default())
-        .pack::<Finalists<G>>();
+        .run(estimate_mergers::<G>::default());
+    let estimates = line_up::<Estimate>(
+        &world.device,
+        &day.list::<Estimates<G>>(),
+        FieldSpan::of::<estimate::loss>(),
+        RANK_BITS,
+    );
     let strains = line_up::<Strained>(
         &world.device,
         &day.list::<Strains<G>>(),
@@ -571,6 +622,11 @@ fn arrange<G: Grouping>(day: &Play<'_>, room: Room) {
         RANK_BITS,
     );
     day.hand_over::<Packed<Strains<G>>>(strains)
+        .hand_over::<Packed<Estimates<G>>>(estimates)
+        .run(shortlist::<G>::default())
+        .pack::<Contenders<G>>()
+        .run(rank_mergers::<G>::default())
+        .pack::<Finalists<G>>()
         .run(choose_mergers::<G>::default());
     let mergers = line_up::<Merger>(
         &world.device,
