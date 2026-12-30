@@ -2,6 +2,75 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded two measured trials of days 5–24. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Wallet initialization
+
+Removing two redundant clearing loops cut the median from **854.10 to 825.51 ms/day** (3.3%). Every measured day ran faster than the same day in the corresponding previous trial. Savings ranged from 13.13 to 38.52 ms and averaged **26.71 ms/day**. The 500 ms milestone still requires a 39.4% reduction in the median.
+
+CubeCL initializes local arrays to zero when it creates them. The wealth and household routines also wrote zero into each slot in a loop. Both routines now use the initial values directly. The change preserves the number of wealth bands, the order of purchases and the audit schedule.
+
+| Release measurement | Selective firm reviews | Wallet initialization |
+| --- | ---: | ---: |
+| Trial 1 median (ms/day) | 852.79 | 825.93 |
+| Trial 2 median (ms/day) | 855.27 | 825.51 |
+| Overall median (ms/day) | 854.10 | 825.51 |
+| Overall mean (ms/day) | 826.99 | 800.29 |
+| Mean on review days (ms/day) | 1,026.02 | 997.90 |
+| Mean on the other 36 days (ms/day) | 804.88 | 778.33 |
+| Peak in use (GB) | 7.488 | 7.468 |
+| Peak reserved (GB) | 8.310 | 8.310 |
+
+Both trials matched the original Metal baseline and the firm review build in initial state, audit mode, phase events, frontier depths and final state hash. All 39 selected GPU tests passed. The sparse wallet test restored populated balances, replaced them with empty bands and checked that every saved word was zero.
+
+### Mean wall time across both trials
+
+Each row shows milliseconds per simulated day. Positive savings mean the new build ran faster. The time outside the phase timers includes scheduled firm reviews. The totals use unrounded samples.
+
+| Phase | Previous | Latest | Saved |
+| --- | ---: | ---: | ---: |
+| ProvisionPurchase | 458.69 | 439.97 | +18.72 |
+| Audit | 142.62 | 140.55 | +2.07 |
+| WorkPayment | 107.05 | 101.89 | +5.16 |
+| Commitment | 62.65 | 62.59 | +0.06 |
+| Observation | 32.68 | 32.17 | +0.51 |
+| Outside phase timers | 21.69 | 21.55 | +0.14 |
+| Proposal | 0.43 | 0.42 | +0.01 |
+| PhysicalClose | 0.40 | 0.39 | +0.01 |
+| Opening | 0.40 | 0.39 | +0.01 |
+| AccountsDecisions | 0.39 | 0.37 | +0.02 |
+| **Daily wall clock** | 826.99 | 800.29 | +26.71 |
+
+### GPU measurements on days 16 and 17
+
+These two days were profiled separately with warm shader caches. Times are in milliseconds per day. Each interval counts once, with overlapping work under shared passes. Short gaps of at most five microseconds count toward GPU busy time.
+
+| System or interval | Previous | Latest | Saved |
+| --- | ---: | ---: | ---: |
+| deliver_baskets | 177.34 | 158.24 | +19.09 |
+| bank_crew_pay | 55.03 | 50.30 | +4.73 |
+| find_crowds | 55.83 | 55.72 | +0.11 |
+| rank_mergers | 33.22 | 31.92 | +1.30 |
+| settle_wallet | 31.99 | 31.54 | +0.45 |
+| divide_hauls | 27.95 | 27.81 | +0.14 |
+| Other individual systems | 367.51 | 376.20 | -8.70 |
+| Shared passes | 110.63 | 100.13 | +10.50 |
+| Short gaps | 2.15 | 2.15 | -0.01 |
+| GPU idle | 25.55 | 25.26 | +0.29 |
+| **Elapsed** | 887.18 | 859.28 | +27.90 |
+
+The two-day profile measured **19.09 ms/day** less in basket delivery and **4.73 ms/day** less in crew wage deposits. The delivery benchmark with one million wallets went from 52.23 to 50.94 ms. It exercises a single purchase per household. The replay includes purchases across multiple markets and days.
+
+### Reproduce the wallet comparison
+
+Keep the firm review release replay at `target/metal-review.json`. Run the profile after the primed replay to use the warmed shaders.
+
+```sh
+cargo gpu-wealth
+cargo build --release --locked --bin bad_econ
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-wallets.json
+target/release/bad_econ compare-replays target/baseline.json target/metal-review.json target/metal-wallets.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/wallets.json
+```
+
 ## Firm reviews
 
 The mean across 40 days went from **840.27 to 826.99 ms/day**. Firm reviews run every tenth day. Their effect is easiest to see on days 10 and 20. The median across all days changed from 853.35 to 854.10 ms/day. The 500 ms milestone and the longer-term goal of 100 ms/day remain open.
@@ -246,30 +315,30 @@ The Vulkan day-24 hash differs even for the unchanged Metal baseline. The refere
 
 ## Daily samples for each revision
 
-The two reference columns record the prescribed command without `--prime` on an early revision, before adding checks on pooled estimates and mixed column selections. Its median was 1,414.02 ms and peak in use was 9.047 GB. The revised checks and all four household builds used primed windows. The shopping and review columns come from separate replays with no concurrent builds or GPU tests.
+The two reference columns record the prescribed command without `--prime` on an early revision, before adding checks on pooled estimates and mixed column selections. Its median was 1,414.02 ms and peak in use was 9.047 GB. The revised checks and all four household builds used primed windows. The shopping, review and wallet columns come from separate replays with no concurrent builds or GPU tests.
 
-| Day | Audit | Reference 1 (ms) | Reference 2 (ms) | Revised 1 (ms) | Revised 2 (ms) | Households 1 (ms) | Households 2 (ms) | Compact 1 (ms) | Compact 2 (ms) | Curves 1 (ms) | Curves 2 (ms) | Shopping 1 (ms) | Shopping 2 (ms) | Review 1 (ms) | Review 2 (ms) | Commitment events | Depth | WorkPayment events | Depth |
-| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 5 | incremental | 2,237.46 | 2,241.06 | 2,199.42 | 2,196.49 | 1,818.31 | 1,816.96 | 1,724.79 | 1,725.85 | 1,672.33 | 1,667.99 | 689.50 | 693.94 | 687.31 | 702.90 | 411,566 | 143 | 320,226 | 170 |
-| 6 | incremental | 1,064.32 | 1,065.49 | 1,051.78 | 1,052.81 | 848.42 | 847.95 | 707.60 | 708.10 | 681.83 | 682.12 | 661.59 | 661.59 | 662.25 | 663.17 | 412,377 | 188 | 316,610 | 194 |
-| 7 | incremental | 2,347.08 | 1,058.48 | 1,049.15 | 1,047.73 | 844.29 | 847.71 | 698.61 | 699.13 | 673.14 | 673.23 | 664.48 | 663.19 | 663.31 | 662.09 | 425,476 | 193 | 316,812 | 204 |
-| 8 | incremental | 1,087.97 | 1,069.38 | 1,054.23 | 1,052.93 | 850.30 | 846.38 | 705.90 | 704.64 | 678.91 | 676.54 | 668.73 | 668.94 | 669.69 | 669.84 | 454,255 | 208 | 343,991 | 210 |
-| 9 | incremental | 1,067.48 | 1,066.89 | 1,065.98 | 1,056.51 | 851.18 | 851.36 | 702.68 | 704.17 | 676.46 | 677.19 | 668.96 | 669.98 | 668.03 | 670.99 | 459,935 | 210 | 342,459 | 241 |
-| 10 | full | 1,599.51 | 1,494.85 | 1,476.81 | 1,474.44 | 1,259.76 | 1,265.92 | 1,114.18 | 1,113.59 | 1,083.00 | 1,086.08 | 1,080.31 | 1,080.06 | 934.83 | 953.71 | 471,688 | 248 | 359,355 | 268 |
-| 11 | incremental | 1,155.69 | 1,152.03 | 1,146.96 | 1,144.09 | 912.10 | 913.03 | 754.24 | 755.40 | 727.84 | 729.94 | 714.15 | 711.55 | 710.35 | 715.42 | 471,673 | 267 | 355,530 | 292 |
-| 12 | incremental | 1,304.03 | 1,308.47 | 1,289.34 | 1,292.10 | 1,020.65 | 1,020.36 | 859.13 | 859.35 | 826.15 | 826.48 | 814.18 | 813.82 | 815.47 | 812.80 | 489,670 | 303 | 371,631 | 373 |
-| 13 | incremental | 1,257.27 | 1,259.27 | 1,242.26 | 1,245.44 | 989.69 | 991.07 | 831.24 | 831.89 | 798.22 | 799.14 | 789.01 | 787.84 | 788.77 | 790.18 | 506,695 | 372 | 396,238 | 396 |
-| 14 | incremental | 1,342.99 | 1,335.15 | 1,317.79 | 1,318.89 | 1,052.90 | 1,052.88 | 889.00 | 889.38 | 854.63 | 853.77 | 841.33 | 842.39 | 841.61 | 844.24 | 549,781 | 413 | 444,456 | 437 |
-| 15 | incremental | 1,330.78 | 1,328.38 | 1,308.62 | 1,311.54 | 1,045.30 | 1,046.97 | 877.20 | 877.54 | 841.47 | 842.23 | 827.39 | 827.42 | 827.02 | 828.17 | 563,893 | 435 | 474,661 | 439 |
-| 16 | incremental | 1,372.24 | 1,373.04 | 1,361.75 | 1,353.35 | 1,082.39 | 1,081.39 | 914.28 | 914.26 | 877.92 | 876.51 | 865.78 | 864.31 | 863.97 | 866.30 | 605,176 | 452 | 517,908 | 406 |
-| 17 | incremental | 1,527.13 | 1,410.73 | 1,387.53 | 1,389.46 | 1,096.19 | 1,097.34 | 923.40 | 924.69 | 884.95 | 886.06 | 874.40 | 874.79 | 875.37 | 873.93 | 603,554 | 451 | 529,919 | 442 |
-| 18 | incremental | 1,436.46 | 1,437.06 | 1,418.78 | 1,418.74 | 1,125.40 | 1,125.05 | 951.86 | 951.86 | 911.48 | 910.94 | 898.79 | 898.64 | 899.30 | 898.59 | 617,212 | 447 | 536,527 | 432 |
-| 19 | incremental | 1,438.68 | 1,438.37 | 1,428.33 | 1,422.35 | 1,126.08 | 1,127.65 | 949.42 | 949.55 | 910.70 | 909.28 | 898.59 | 898.80 | 898.22 | 900.25 | 619,809 | 433 | 546,871 | 575 |
-| 20 | full | 1,783.13 | 1,779.44 | 1,749.89 | 1,752.05 | 1,457.73 | 1,462.77 | 1,289.50 | 1,287.40 | 1,247.64 | 1,247.37 | 1,238.81 | 1,238.37 | 1,107.00 | 1,108.54 | 653,810 | 596 | 581,087 | 623 |
-| 21 | incremental | 1,434.40 | 1,417.30 | 1,402.81 | 1,403.50 | 1,106.70 | 1,108.50 | 934.18 | 936.30 | 898.59 | 896.53 | 887.36 | 886.63 | 881.42 | 880.30 | 659,051 | 620 | 598,445 | 611 |
-| 22 | incremental | 1,438.55 | 1,450.92 | 1,422.34 | 1,422.25 | 1,124.42 | 1,126.16 | 953.16 | 951.67 | 910.36 | 912.62 | 900.33 | 900.43 | 900.59 | 899.33 | 694,842 | 507 | 627,818 | 623 |
-| 23 | incremental | 1,437.99 | 1,440.41 | 1,430.54 | 1,424.70 | 1,123.02 | 1,122.89 | 950.54 | 950.57 | 911.10 | 908.64 | 898.14 | 898.35 | 897.69 | 898.37 | 710,533 | 625 | 638,479 | 655 |
-| 24 | full | 1,468.42 | 1,467.65 | 1,450.62 | 1,454.99 | 1,149.63 | 1,149.08 | 976.73 | 976.75 | 934.95 | 934.54 | 924.01 | 924.11 | 924.48 | 924.00 | 738,782 | 661 | 661,462 | 666 |
+| Day | Audit | Reference 1 (ms) | Reference 2 (ms) | Revised 1 (ms) | Revised 2 (ms) | Households 1 (ms) | Households 2 (ms) | Compact 1 (ms) | Compact 2 (ms) | Curves 1 (ms) | Curves 2 (ms) | Shopping 1 (ms) | Shopping 2 (ms) | Review 1 (ms) | Review 2 (ms) | Wallets 1 (ms) | Wallets 2 (ms) | Commitment events | Depth | WorkPayment events | Depth |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | incremental | 2,237.46 | 2,241.06 | 2,199.42 | 2,196.49 | 1,818.31 | 1,816.96 | 1,724.79 | 1,725.85 | 1,672.33 | 1,667.99 | 689.50 | 693.94 | 687.31 | 702.90 | 674.18 | 675.16 | 411,566 | 143 | 320,226 | 170 |
+| 6 | incremental | 1,064.32 | 1,065.49 | 1,051.78 | 1,052.81 | 848.42 | 847.95 | 707.60 | 708.10 | 681.83 | 682.12 | 661.59 | 661.59 | 662.25 | 663.17 | 645.44 | 644.44 | 412,377 | 188 | 316,610 | 194 |
+| 7 | incremental | 2,347.08 | 1,058.48 | 1,049.15 | 1,047.73 | 844.29 | 847.71 | 698.61 | 699.13 | 673.14 | 673.23 | 664.48 | 663.19 | 663.31 | 662.09 | 643.85 | 641.77 | 425,476 | 193 | 316,812 | 204 |
+| 8 | incremental | 1,087.97 | 1,069.38 | 1,054.23 | 1,052.93 | 850.30 | 846.38 | 705.90 | 704.64 | 678.91 | 676.54 | 668.73 | 668.94 | 669.69 | 669.84 | 649.43 | 647.97 | 454,255 | 208 | 343,991 | 210 |
+| 9 | incremental | 1,067.48 | 1,066.89 | 1,065.98 | 1,056.51 | 851.18 | 851.36 | 702.68 | 704.17 | 676.46 | 677.19 | 668.96 | 669.98 | 668.03 | 670.99 | 646.78 | 646.80 | 459,935 | 210 | 342,459 | 241 |
+| 10 | full | 1,599.51 | 1,494.85 | 1,476.81 | 1,474.44 | 1,259.76 | 1,265.92 | 1,114.18 | 1,113.59 | 1,083.00 | 1,086.08 | 1,080.31 | 1,080.06 | 934.83 | 953.71 | 916.90 | 915.19 | 471,688 | 248 | 359,355 | 268 |
+| 11 | incremental | 1,155.69 | 1,152.03 | 1,146.96 | 1,144.09 | 912.10 | 913.03 | 754.24 | 755.40 | 727.84 | 729.94 | 714.15 | 711.55 | 710.35 | 715.42 | 690.02 | 690.34 | 471,673 | 267 | 355,530 | 292 |
+| 12 | incremental | 1,304.03 | 1,308.47 | 1,289.34 | 1,292.10 | 1,020.65 | 1,020.36 | 859.13 | 859.35 | 826.15 | 826.48 | 814.18 | 813.82 | 815.47 | 812.80 | 785.09 | 784.79 | 489,670 | 303 | 371,631 | 373 |
+| 13 | incremental | 1,257.27 | 1,259.27 | 1,242.26 | 1,245.44 | 989.69 | 991.07 | 831.24 | 831.89 | 798.22 | 799.14 | 789.01 | 787.84 | 788.77 | 790.18 | 761.84 | 762.15 | 506,695 | 372 | 396,238 | 396 |
+| 14 | incremental | 1,342.99 | 1,335.15 | 1,317.79 | 1,318.89 | 1,052.90 | 1,052.88 | 889.00 | 889.38 | 854.63 | 853.77 | 841.33 | 842.39 | 841.61 | 844.24 | 813.72 | 814.15 | 549,781 | 413 | 444,456 | 437 |
+| 15 | incremental | 1,330.78 | 1,328.38 | 1,308.62 | 1,311.54 | 1,045.30 | 1,046.97 | 877.20 | 877.54 | 841.47 | 842.23 | 827.39 | 827.42 | 827.02 | 828.17 | 797.06 | 798.58 | 563,893 | 435 | 474,661 | 439 |
+| 16 | incremental | 1,372.24 | 1,373.04 | 1,361.75 | 1,353.35 | 1,082.39 | 1,081.39 | 914.28 | 914.26 | 877.92 | 876.51 | 865.78 | 864.31 | 863.97 | 866.30 | 838.14 | 836.87 | 605,176 | 452 | 517,908 | 406 |
+| 17 | incremental | 1,527.13 | 1,410.73 | 1,387.53 | 1,389.46 | 1,096.19 | 1,097.34 | 923.40 | 924.69 | 884.95 | 886.06 | 874.40 | 874.79 | 875.37 | 873.93 | 845.46 | 845.42 | 603,554 | 451 | 529,919 | 442 |
+| 18 | incremental | 1,436.46 | 1,437.06 | 1,418.78 | 1,418.74 | 1,125.40 | 1,125.05 | 951.86 | 951.86 | 911.48 | 910.94 | 898.79 | 898.64 | 899.30 | 898.59 | 867.10 | 866.71 | 617,212 | 447 | 536,527 | 432 |
+| 19 | incremental | 1,438.68 | 1,438.37 | 1,428.33 | 1,422.35 | 1,126.08 | 1,127.65 | 949.42 | 949.55 | 910.70 | 909.28 | 898.59 | 898.80 | 898.22 | 900.25 | 866.05 | 869.66 | 619,809 | 433 | 546,871 | 575 |
+| 20 | full | 1,783.13 | 1,779.44 | 1,749.89 | 1,752.05 | 1,457.73 | 1,462.77 | 1,289.50 | 1,287.40 | 1,247.64 | 1,247.37 | 1,238.81 | 1,238.37 | 1,107.00 | 1,108.54 | 1,078.26 | 1,081.24 | 653,810 | 596 | 581,087 | 623 |
+| 21 | incremental | 1,434.40 | 1,417.30 | 1,402.81 | 1,403.50 | 1,106.70 | 1,108.50 | 934.18 | 936.30 | 898.59 | 896.53 | 887.36 | 886.63 | 881.42 | 880.30 | 851.77 | 853.82 | 659,051 | 620 | 598,445 | 611 |
+| 22 | incremental | 1,438.55 | 1,450.92 | 1,422.34 | 1,422.25 | 1,124.42 | 1,126.16 | 953.16 | 951.67 | 910.36 | 912.62 | 900.33 | 900.43 | 900.59 | 899.33 | 869.13 | 870.37 | 694,842 | 507 | 627,818 | 623 |
+| 23 | incremental | 1,437.99 | 1,440.41 | 1,430.54 | 1,424.70 | 1,123.02 | 1,122.89 | 950.54 | 950.57 | 911.10 | 908.64 | 898.14 | 898.35 | 897.69 | 898.37 | 869.60 | 869.10 | 710,533 | 625 | 638,479 | 655 |
+| 24 | full | 1,468.42 | 1,467.65 | 1,450.62 | 1,454.99 | 1,149.63 | 1,149.08 | 976.73 | 976.75 | 934.95 | 934.54 | 924.01 | 924.11 | 924.48 | 924.00 | 893.41 | 893.76 | 738,782 | 661 | 661,462 | 666 |
 
 ## Reproduce the earlier ownership comparison
 

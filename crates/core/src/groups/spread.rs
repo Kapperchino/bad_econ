@@ -545,18 +545,14 @@ pub struct Spread {
 #[cube]
 impl Spread {
     pub fn empty(#[comptime] portrait: Portrait) -> Spread {
-        let mut spread = Spread {
+        Spread {
             members: Array::<u32>::new(comptime!(portrait.slots())),
             amount: Array::<u64>::new(comptime!(portrait.slots())),
             height: Array::<u32>::new(comptime!(portrait.slots())),
             layers: 0u32,
             broke: 0u32,
             portrait,
-        };
-        for slot in 0..comptime!(portrait.layers + 1) {
-            spread.place(slot, &Layer::empty());
         }
-        spread
     }
 
     pub fn resuming(broke: u32, #[comptime] portrait: Portrait) -> Spread {

@@ -261,7 +261,7 @@ pub(super) struct Cohorts {
 #[cube]
 impl Cohorts {
     pub fn empty() -> Cohorts {
-        let mut bands = Cohorts {
+        Cohorts {
             people: Array::<u32>::new(comptime!(HOUSEHOLD_BANDS + 1)),
             working: Array::<u32>::new(comptime!(HOUSEHOLD_BANDS + 1)),
             eaten: Array::<u32>::new(comptime!(HOUSEHOLD_BANDS + 1)),
@@ -274,11 +274,7 @@ impl Cohorts {
             affected: Array::<u32>::new(comptime!((HOUSEHOLD_BANDS + 1) * TRIALS)),
             days: Array::<u64>::new(comptime!((HOUSEHOLD_BANDS + 1) * TRIALS)),
             squares: Array::<u64>::new(comptime!((HOUSEHOLD_BANDS + 1) * TRIALS)),
-        };
-        for rank in 0..comptime!(BANDS + 1) {
-            bands.set(rank, &Cohort::empty());
         }
-        bands
     }
 
     fn ordeal(&self, at: u32) -> Ordeal {
@@ -931,6 +927,12 @@ mod tests {
         bands.store(&mut purse);
     }
 
+    #[system(over = Purse)]
+    fn empty_wallet(mut purse: PurseRow) {
+        store(&mut purse, &Spread::empty(comptime!(HOUSEHOLD_CASH)));
+        Cohorts::empty().store(&mut purse);
+    }
+
     fn households(rows: usize) -> Result<World> {
         let mut builder = WorldBuilder::default();
         builder
@@ -1085,6 +1087,10 @@ mod tests {
         });
         assert!(restored.table("Purse::ExtraCohorts").rows <= rows + 64);
         assert_eq!(history(&restored, Version::Live)?, saved);
-        restored.check()
+        restored.check()?;
+        restored.play().run(empty_wallet);
+        restored.check()?;
+        assert_eq!(history(&restored, Version::Live)?, vec![0; saved.len()]);
+        Ok(())
     }
 }
