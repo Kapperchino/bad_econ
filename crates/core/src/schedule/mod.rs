@@ -45,9 +45,7 @@ use crate::{
     pipeline::{CompiledPipeline, Pipeline},
     settlement::{Credit, Debit, Route},
     stream::Record,
-    system::{
-        ConfigId, Extent, Form, Lanes, StreamBindings, System, SystemInstance, SystemSpec, Walk,
-    },
+    system::{ConfigId, StreamBindings, System, SystemInstance, SystemSpec},
     tally::Totals,
     world::{Offer, World},
 };
@@ -127,17 +125,6 @@ impl<C> Pass<C> {
             StageTiling::Stated(tiling(context))
         })
     }
-
-    fn fusable(&self) -> Option<(Extent, Option<&'static str>, Walk)> {
-        let spec = &self.spec;
-        match (spec.form, spec.lanes) {
-            (Form::Rows, Lanes::Single) => {
-                let filter = spec.filter.as_ref().map(|filter| filter.name);
-                Some((spec.extent, filter, spec.walk()))
-            }
-            _ => None,
-        }
-    }
 }
 
 pub enum Node<C> {
@@ -164,13 +151,6 @@ impl<C> Node<C> {
         match self {
             Self::Passes(passes) => passes,
             Self::Pipeline { .. } | Self::Host { .. } => &[],
-        }
-    }
-
-    fn fusable(&self) -> Option<(Extent, Option<&'static str>, Walk)> {
-        match self.passes() {
-            [pass] => pass.fusable(),
-            _ => None,
         }
     }
 }

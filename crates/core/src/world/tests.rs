@@ -1003,6 +1003,123 @@ fn filtered_systems_visit_only_admitted_rows_and_follow_their_columns_on_gpu() -
     Ok(())
 }
 
+#[cube]
+fn stock_value(row: &FirmRow) -> u32 {
+    let mut total = row.output();
+    #[unroll]
+    for _ in 0..32u32 {
+        total += row.price();
+    }
+    total
+}
+
+#[system(over = Firm)]
+fn quote_stock(mut row: FirmRow, draw: Draw<Wander>, quota: Config<Quota>) {
+    if row.price() > 0 && !lt(row.stock(), ticks(1, 0)) {
+        let total = stock_value(&row) + quota.value.staff;
+        let same = draw.word(0) == draw.for_subject(row.id().row(), 0);
+        row.set_output(select(same, total, 0));
+    }
+}
+
+#[system(over = Firm)]
+fn mark_stock(mut row: FirmRow) {
+    if row.price() > 0 && !lt(row.stock(), ticks(1, 0)) {
+        row.set_output(1);
+    }
+}
+
+#[test]
+fn guarded_systems_pack_rows_and_keep_their_draws_across_changes_on_gpu() -> Result<()> {
+    let mut builder = WorldBuilder::default();
+    builder.table::<Firm>().rows::<Firm>(HOUSEHOLDS);
+    builder.config::<Quota>(|| QuotaLaunch { staff: 2 });
+    builder
+        .schedule()
+        .stage("mark", mark_stock)
+        .stage("quote", quote_stock)
+        .after("mark");
+    let mut world = builder.build(device(64)?, 1)?;
+    assert!(quote_stock.spec().filter.is_none());
+    assert_eq!(groups(&world), [["mark"], ["quote"]]);
+    let mut firms = world.empty::<Firm, FirmMirror>();
+    for row in 0..HOUSEHOLDS {
+        firms.set_stock(row, u64::from(row.is_multiple_of(3)));
+        firms.set_price(row, 3 + row as u32 % 2);
+    }
+    world.upload::<Firm>(&firms.cells);
+    world.open()?;
+    assert!(world.instance(quote_stock).spec.filter.is_some());
+    assert!(world.instance(mark_stock).spec.filter.is_none());
+    world.advance()?;
+    world.launch(&[world.instance(sell_out)]);
+    world.launch(&[world.instance(quote_stock)]);
+    world.check()?;
+    let firms = world.read::<Firm>()?;
+    for row in 0..HOUSEHOLDS {
+        let expected = match row % 6 {
+            0 => 1 + 32 * 3 + 2,
+            3 => 1 + 2 * (32 * 4 + 2),
+            _ => 0,
+        };
+        assert_eq!(firms.output(row), expected, "firm {row}");
+    }
+    Ok(())
+}
+
+#[system(over = Firm)]
+fn price_by_lane(mut row: FirmRow, members: Members) {
+    if row.price() > 0 {
+        let value = stock_value(&row) + members.unit;
+        row.set_price(value);
+    }
+}
+
+#[system(over = Firm)]
+fn price_by_position(mut row: FirmRow) {
+    if row.price() > 0 && UNIT_POS == 7 {
+        let value = stock_value(&row);
+        row.set_price(value);
+    }
+}
+
+#[system(over = Firm)]
+fn withdraw_stock(mut row: FirmRow) {
+    if row.price() > 0 {
+        let value = stock_value(&row);
+        row.set_output(value + 1);
+        row.set_price(0);
+    }
+}
+
+#[test]
+fn lane_dependent_rows_stay_in_place_and_consumed_guards_empty_on_gpu() -> Result<()> {
+    let mut builder = WorldBuilder::default();
+    builder.table::<Firm>().rows::<Firm>(HOUSEHOLDS);
+    let mut world = builder.build(device(64)?, 1)?;
+    let mut firms = world.empty::<Firm, FirmMirror>();
+    firms.set_price(7, 3);
+    world.upload::<Firm>(&firms.cells);
+    world.open()?;
+    assert!(world.instance(price_by_lane).spec.filter.is_none());
+    assert!(world.instance(price_by_position).spec.filter.is_none());
+    assert!(world.instance(withdraw_stock).spec.filter.is_some());
+    world.launch(&[world.instance(price_by_lane)]);
+    world.launch(&[world.instance(price_by_position)]);
+    world.launch(&[world.instance(withdraw_stock)]);
+    world.launch(&[world.instance(withdraw_stock)]);
+    world.check()?;
+    let firms = world.read::<Firm>()?;
+    for row in 0..HOUSEHOLDS {
+        assert_eq!(firms.price(row), 0);
+        assert_eq!(
+            firms.output(row),
+            u32::from(row == 7) * (32 * 32 * (32 * 3 + 7) + 1)
+        );
+    }
+    Ok(())
+}
+
 pub struct Shift;
 
 impl crate::table::Key for Shift {

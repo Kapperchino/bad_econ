@@ -3,7 +3,7 @@ use super::{
     graph::{Edge, EdgeReason, Graph, StageAccess},
 };
 use crate::{
-    system::{ConfigId, Extent, Reach, SystemInstance},
+    system::{ConfigId, Extent, Form, Lanes, Reach, SystemInstance},
     tally::Totals,
     world::{Offer, Scope, World, recorded},
 };
@@ -157,19 +157,35 @@ fn depends(edges: &[Edge], from: &[usize], to: usize) -> bool {
         .any(|edge| edge.to == to && from.contains(&edge.from))
 }
 
+fn same_rows(left: &[SystemInstance], right: &[SystemInstance]) -> bool {
+    match (left, right) {
+        ([first], [second]) => {
+            let a = &first.spec;
+            let b = &second.spec;
+            a.form == Form::Rows
+                && b.form == Form::Rows
+                && a.lanes == Lanes::Single
+                && b.lanes == Lanes::Single
+                && a.extent == b.extent
+                && a.walk() == b.walk()
+                && a.filter.as_ref().map(|filter| filter.name)
+                    == b.filter.as_ref().map(|filter| filter.name)
+        }
+        _ => false,
+    }
+}
+
 fn joins<C>(
     group: &[usize],
     stage: usize,
     declarations: &[StageDeclaration<C>],
+    instances: &[Vec<SystemInstance>],
     graph: &Graph<'_, C>,
     world: &World,
 ) -> bool {
     let first = &declarations[group[0]];
     let next = &declarations[stage];
-    let same_extent = match (first.node.fusable(), next.node.fusable()) {
-        (Some(left), Some(right)) => left == right,
-        _ => false,
-    };
+    let same_extent = same_rows(&instances[group[0]], &instances[stage]);
     let same_gate = first.cadence == next.cadence
         && first.phase == next.phase
         && first.gate.map(|gate| gate as usize) == next.gate.map(|gate| gate as usize);
@@ -191,6 +207,7 @@ fn joins<C>(
 fn fuse<C>(
     order: &[usize],
     declarations: &[StageDeclaration<C>],
+    instances: &[Vec<SystemInstance>],
     graph: &Graph<'_, C>,
     world: &World,
 ) -> Vec<Vec<usize>> {
@@ -205,7 +222,7 @@ fn fuse<C>(
             let earliest = groups.len().saturating_sub(movable + 1);
             let target = (earliest..groups.len())
                 .rev()
-                .find(|&at| joins(&groups[at], stage, declarations, graph, world));
+                .find(|&at| joins(&groups[at], stage, declarations, instances, graph, world));
             match target {
                 Some(at) => groups[at].push(stage),
                 None => groups.push(vec![stage]),
@@ -409,7 +426,7 @@ impl<C> Schedule<C> {
         )?;
         let order = graph.order()?;
         check_initialized(&order, &graph, world)?;
-        let steps: Vec<PlannedStep<C>> = fuse(&order, &self.stages, &graph, world)
+        let steps: Vec<PlannedStep<C>> = fuse(&order, &self.stages, &instances, &graph, world)
             .into_iter()
             .map(|stages| {
                 let first = &self.stages[stages[0]];

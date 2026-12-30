@@ -68,6 +68,13 @@ impl<R: Record> Emit<R> {
         }
     }
 
+    #[allow(dead_code)]
+    fn open(stream: &StreamInput, slot: u32) -> Emit<R> {
+        let mut output = Emit::<R>::over(stream, slot);
+        output.words.set(slot, 0);
+        output
+    }
+
     pub fn emit(&mut self, record: R) {
         self.words.set(self.slot, 1);
         let mut records = self.words.window(self.flags);
@@ -81,10 +88,11 @@ impl<R: Record> SystemParam for Emit<R> {
     }
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
-        Emit::<R>::__expand_over(
-            unit.scope,
-            &StreamInputExpand::emitted(unit, R::NAME),
-            unit.place().item,
-        )
+        let stream = StreamInputExpand::emitted(unit, R::NAME);
+        let slot = unit.place().item;
+        match unit.spec.visits_all_rows() {
+            Some(_) => Emit::<R>::__expand_open(unit.scope, &stream, slot),
+            None => Emit::<R>::__expand_over(unit.scope, &stream, slot),
+        }
     }
 }

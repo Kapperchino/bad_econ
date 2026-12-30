@@ -15,18 +15,17 @@ use bad_econ_compute::parallel::reduction::checked_sum;
 use bad_econ_core::{
     bundle,
     groups::Split,
-    list::{List, Listed, Listing, Packed},
+    list::{List, Listed},
     operator::{MatchedTrades, Trade},
     play::Play,
     proof::advance,
-    record,
     settlement::{
         BoxedPlan, Collective, Desk, Directory, Exchange, Grouped, Invoice, Invoiced, Issue,
-        Issued, Issuer, ListedRows, Matched, Order, PackedRows, Paid, Plan, Receipts, Service,
+        Issued, Issuer, Matched, Order, Paid, Plan, Receipts, Service,
     },
     system,
     system::{Config, Group, RowId},
-    table::{At, Reading, Ref, Unique},
+    table::{At, Reading, Ref},
 };
 use bad_econ_domain::enterprise::FoodAccess;
 use bad_econ_world::{
@@ -45,17 +44,6 @@ use eligibility::Trader;
 
 pub struct Trades;
 pub struct Deals;
-
-#[record]
-pub struct Recipient {
-    parcel: Unique<Parcel>,
-}
-
-struct Deliveries;
-
-impl List for Deliveries {
-    type Row = Recipient;
-}
 
 impl List for Trades {
     type Row = Trade;
@@ -201,21 +189,12 @@ impl<'t, 'w, 'd> Till<'t, 'w, 'd> {
             Company::Crowds => {
                 let deliver = |booth: &'t Booth<'w>| {
                     let savings = match Delivery::of(&booth.parameters) {
-                        Delivery::Savings => Some(
-                            list_deliveries()
-                                .pack()
-                                .then(check_savings())
-                                .then(share_savings()),
-                        ),
+                        Delivery::Savings => Some(check_savings().then(share_savings())),
                         _ => None,
                     };
                     (
                         booth.day(),
-                        divide_hauls()
-                            .optionally(savings)
-                            .then(list_deliveries())
-                            .pack()
-                            .then(deliver_baskets()),
+                        divide_hauls().optionally(savings).then(deliver_baskets()),
                     )
                 };
                 let others = group
@@ -737,13 +716,11 @@ fn divide_hauls(
     );
 }
 
-#[system(over = Listed<Packed<Deliveries>>)]
-#[transition(PackedRows<Deliveries> -> Quoted)]
-fn check_savings(id: RowId, recipients: Packed<Deliveries>, homes: Homes) {
-    if id.row < recipients.count() {
-        let recipient = recipients.at(id.row).parcel;
-        let row = recipient.row();
-        let mut parcel = homes.parcels.claim(recipient);
+#[system(over = Parcel)]
+#[transition(Parceled -> Quoted)]
+fn check_savings(mut parcel: ParcelRow, homes: Homes) {
+    if parcel.units() > 0 {
+        let row = parcel.id().row();
         let mut basket = homes.baskets.claim(parcel.basket());
         let member = homes.actors.at(Ref::<Actor>::new(row));
         let plan = consumption::savings_plan(&homes.config, &member, basket.goal());
@@ -779,28 +756,10 @@ fn share_savings(
 }
 
 #[system(over = Parcel)]
-#[transition(Parceled -> ListedRows<Deliveries>)]
-fn list_deliveries(parcel: ParcelRow, mut recipients: Listing<Deliveries>) {
+#[transition(Parceled -> Delivered)]
+fn deliver_baskets(mut parcel: ParcelRow, homes: Homes, errands: Errands, payment: Payment) {
     if parcel.units() > 0 {
-        recipients.list(Recipient {
-            parcel: parcel.own(),
-        });
-    }
-}
-
-#[system(over = Listed<Packed<Deliveries>>)]
-#[transition(PackedRows<Deliveries> -> Delivered)]
-fn deliver_baskets(
-    id: RowId,
-    recipients: Packed<Deliveries>,
-    homes: Homes,
-    errands: Errands,
-    payment: Payment,
-) {
-    if id.row < recipients.count() {
-        let recipient = recipients.at(id.row).parcel;
-        let row = recipient.row();
-        let mut parcel = homes.parcels.claim(recipient);
+        let row = parcel.id().row();
         let units = parcel.units();
         let basket = homes.baskets.claim(parcel.basket());
         let errand = errands.at(Ref::<Errand>::new(homes.crew.stall.errand));

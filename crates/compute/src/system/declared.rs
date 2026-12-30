@@ -63,7 +63,7 @@ pub(super) fn expanding<T>(spec: &SystemSpec, expand: impl FnOnce() -> T) -> T {
 }
 
 pub(super) fn watching(expand: impl FnOnce()) -> Trace {
-    let _expansion = Expansion::begin(Expanding::Watching(Trace::default()));
+    let _expansion = Expansion::begin(Expanding::Watching(Trace::new()));
     expand();
     match EXPANDING.replace(Expanding::Idle) {
         Expanding::Watching(trace) => trace,
@@ -84,6 +84,14 @@ fn admit(spec: &SystemSpec, access: Access, column: ColumnId) {
          write it",
         spec.name
     );
+}
+
+pub(super) fn uses_members() {
+    EXPANDING.with_borrow_mut(|expanding| {
+        if let Expanding::Watching(trace) = expanding {
+            trace.uses_members();
+        }
+    });
 }
 
 pub fn address(column: ColumnId) {

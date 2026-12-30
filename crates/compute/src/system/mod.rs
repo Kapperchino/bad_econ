@@ -218,8 +218,8 @@ impl SystemSpec {
         }
     }
 
-    pub fn echoing(&self) -> Echoing {
-        let visited = match (self.extent, &self.filter, self.form, self.lanes) {
+    pub fn visits_all_rows(&self) -> Option<&'static str> {
+        match (self.extent, &self.filter, self.form, self.lanes) {
             (
                 Extent::Rows {
                     table,
@@ -228,9 +228,13 @@ impl SystemSpec {
                 None,
                 Form::Rows,
                 Lanes::Single,
-            ) => Some(table),
+            ) if self.walk() == Walk::InOrder => Some(table),
             _ => None,
-        };
+        }
+    }
+
+    pub fn echoing(&self) -> Echoing {
+        let visited = self.visits_all_rows();
         let alone = self.past.iter().all(|column| {
             let own = self
                 .writes
@@ -239,8 +243,7 @@ impl SystemSpec {
                 .all(|touch| touch.reach == Reach::Own);
             own && visited == Some(column.table)
         });
-        let in_order = self.walk() == Walk::InOrder;
-        match alone && in_order && !self.past.is_empty() {
+        match alone && !self.past.is_empty() {
             true => Echoing::EveryRow,
             false => Echoing::Silent,
         }
@@ -288,6 +291,7 @@ impl Cast {
 
 pub trait System: Clone + Debug + Eq + Hash + Send + Sync + 'static {
     const FORM: Form;
+    const MEASURE_ROW_WORK: bool = false;
 
     fn spec_under(&self, standings: &Standings) -> SystemSpec;
     fn expand(&self, unit: &Unit<'_>);

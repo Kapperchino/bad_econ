@@ -1,4 +1,5 @@
 mod amount;
+mod guard;
 mod partition;
 
 use crate::{
@@ -684,7 +685,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         per,
         lanes,
         filter,
-    } = arguments;
+    } = &arguments;
     let kinds = Kinds {
         generics: &item.sig.generics,
     };
@@ -695,7 +696,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let touched = |paths: &[Path]| {
         paths
             .iter()
-            .map(|path| Touched::new(path, &over))
+            .map(|path| Touched::new(path, over))
             .collect::<Result<Vec<_>>>()
     };
     let reads = touched(&access.reads)?;
@@ -716,13 +717,12 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let (parameters_of, arguments_of, bounds_of) = item.sig.generics.split_for_impl();
     let exactly = arguments_of.as_turbofish();
     let body_name = format_ident!("{name}_body");
-    let block = &item.block;
     let mut owners = reads
         .iter()
         .chain(&writes)
         .map(Touched::owner_name)
         .collect::<Vec<_>>();
-    if let Over::Table(table) = &over {
+    if let Over::Table(table) = over {
         owners.push(path_name(table));
     }
     let viewed = |ty: &Type| {
@@ -777,7 +777,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .iter()
         .map(|parameter| Parameter::binding(&parameter.outer))
         .collect::<Vec<_>>();
-    let walked: Option<Type> = match &over {
+    let walked: Option<Type> = match over {
         Over::Listed(list) => Some(parse_quote!(::bad_econ_core::list::Listed<#list>)),
         Over::Table(_) | Over::Stream(_) | Over::Dispatched => None,
     };
@@ -826,7 +826,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         || quote!(1u32.into()),
         |key| quote!(<#key as ::bad_econ_core::table::Key>::COUNT),
     );
-    let extent = match &over {
+    let extent = match over {
         Over::Table(table) => quote! {
             ::bad_econ_compute::system::Extent::Rows {
                 table: <#table as ::bad_econ_core::table::TableName>::NAME,
@@ -845,11 +845,11 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         },
         Over::Dispatched => quote!(::bad_econ_compute::system::Extent::Dispatched),
     };
-    let lanes = lanes.map_or_else(
+    let lanes = lanes.as_ref().map_or_else(
         || quote!(::bad_econ_compute::system::Lanes::Single),
         |lanes| quote!(::bad_econ_compute::system::Lanes::#lanes),
     );
-    let filter = filter.map_or_else(
+    let filter = filter.as_ref().map_or_else(
         || quote!(None),
         |filter| quote!(Some(<#filter as ::bad_econ_core::filter::Filter>::touch())),
     );
@@ -882,7 +882,16 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         true => dataflow(&item)?,
         false => quote!(),
     };
+    let guard::Guard {
+        definition,
+        parameter,
+        selection,
+        body: block,
+        plan: learned,
+    } = guard::Guard::of(&item, &arguments, learned);
+    let measure = !definition.is_empty() || crate::syntax::marked(&item.attrs, "measure_row_work");
     let kernel = quote! {
+        #definition
         #declared
         #ports
 
@@ -898,13 +907,14 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             use ::cubecl::prelude::*;
 
             #[::cubecl::prelude::cube]
-            pub fn body #parameters_of (#(#patterns: #types),*) #bounds_of #block
+            pub fn body #parameters_of (#parameter #(#patterns: #types),*) #bounds_of #block
 
             pub fn expand #parameters_of (
                 unit: &::bad_econ_compute::system::Unit<'_>,
             ) #bounds_of {
                 body::expand #exactly (
                     unit.scope,
+                    #selection
                     #(<#bindings as ::bad_econ_compute::system::SystemParam>::fetch(unit)),*
                 );
             }
@@ -912,6 +922,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
 
         impl #parameters_of ::bad_econ_compute::system::System for #name #arguments_of #bounds_of {
             const FORM: ::bad_econ_compute::system::Form = #form;
+            const MEASURE_ROW_WORK: bool = #measure;
 
             fn spec_under(
                 &self,
@@ -1000,7 +1011,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         #emitting
     };
     match (endpoint, transition) {
-        (Some(endpoint), _) => endpoint.wrap(&item, &over, kernel),
+        (Some(endpoint), _) => endpoint.wrap(&item, over, kernel),
         (None, Some(transition)) => Ok(transition.wrap(&item, kernel)),
         (None, None) => Ok(kernel),
     }

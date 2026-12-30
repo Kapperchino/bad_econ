@@ -2,6 +2,70 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded two measured trials of days 5–24. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Automatic row packing
+
+Both 20-day trials matched the hand-packed version at `a07625bf` and the original Metal baseline. The starting state, daily events, frontier depths, audit schedule and final hash `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518` all matched.
+
+| One billion people | Hand-packed | Automatic |
+| --- | ---: | ---: |
+| Trial 1 median (ms/day) | 746.97 | 735.56 |
+| Trial 2 median (ms/day) | 753.04 | 739.28 |
+| Overall median (ms/day) | 750.73 | 735.83 |
+| Overall mean (ms/day) | 736.26 | 718.24 |
+| Peak memory in use (GB) | 7.468 | 7.468 |
+| Peak memory reserved (GB) | 8.413 | 8.413 |
+
+The automatic run was faster on all 40 paired days. These captures were taken at different times. The workgroup counts below show how much of the manual optimization the engine preserved. The timing difference also includes variation between runs.
+
+The [checkout rules](../crates/markets/src/market/posting.rs) and [household rules](../crates/enterprise/src/regrouping.rs) now use ordinary `#[system]` functions with a single outer `if`. The engine generates the selection pass, packs qualifying row IDs in table order and launches the body using the count on the GPU. The packed version omits the original condition. A write to a column used in the condition invalidates the cached selection.
+
+The [macro](../crates/macros/src/system/guard.rs) looks for conditions on a row and read-only table views. The [planner](../crates/core/src/filter.rs) compares the [CubeCL operations](../crates/compute/src/system/trace.rs) emitted during shader expansion, once the configuration is available. It considers packing when the whole rule has at least 1,024 operations and at least four times as many as the selection pass. The condition must read at least two columns of the source table or read a source column the rule writes. These are cost estimates. The trace counts a loop body once unless it is unrolled.
+
+The engine keeps the inline condition when the trace is incomplete, the condition can write or report a fault, or the work depends on physical lanes or synchronization. Rules with stream outputs, tallies, gifts or spatial searches also stay on their existing paths. Payroll still needs to update every crew's accounts before it can tell which workers received wages.
+
+| Days 16 and 17 | Full table workgroups | Hand-packed workgroups | Automatic workgroups |
+| --- | ---: | ---: | ---: |
+| `deliver_baskets` | 406,925 | 90,470 | 90,470 |
+| `check_savings` | 227,878 | 35,575 | 35,575 |
+| `weigh_divisions` | 32,554 | 10,214 | 10,214 |
+| `move_people` | 32,554 | 887 | 887 |
+
+The full-table column counts the workgroups that checked the condition. The other columns count the workgroups that ran the body. Both versions pay for selection and packing. The automatic version initializes each stream flag in its owning row when every slot is covered. Partial launches and empty tables retain the separate clear.
+
+### Warm GPU profile with automatic packing
+
+The warm profile contained 11,581 compute dispatches, down from 11,585 at `a07625bf`. After matching each generated selection pass to its original kernel, we found four fewer `overwrite_words` launches. All other counts matched by location, system and workgroup count. Independent launches sometimes changed order.
+
+The GPU was busy for 744.96 ms/day. The table assigns each interval once. Named systems include only their time running alone. Shared passes include every interval when different systems overlapped. Totals use unrounded measurements.
+
+| Days 16 and 17 (ms/day) | Hand-packed | Automatic |
+| --- | ---: | ---: |
+| deliver_baskets | 161.34 | 154.00 |
+| find_crowds | 56.30 | 54.66 |
+| settle_wallet | 32.19 | 31.54 |
+| bank_crew_pay | 25.11 | 23.33 |
+| collect_household_rent | 23.43 | 22.63 |
+| pay_households | 22.83 | 22.24 |
+| move_people | 21.17 | 20.33 |
+| weigh_divisions | 5.67 | 5.68 |
+| check_savings | 4.44 | 4.47 |
+| Other systems running alone | 292.62 | 281.05 |
+| Shared passes | 121.52 | 122.82 |
+| Short gaps | 2.20 | 2.21 |
+| GPU idle | 29.26 | 29.16 |
+| Elapsed | 798.09 | 774.12 |
+
+### Reproduce automatic row packing
+
+Save the hand-packed replay from `a07625bf` as `target/metal-matching.json`. Run the profile command twice and compare the second capture with the earlier warm profile.
+
+```sh
+cargo build --release --locked --bin bad_econ
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-automatic.json
+target/release/bad_econ compare-replays target/metal-matching.json target/metal-automatic.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/automatic-profile.json
+```
+
 ## Household matching
 
 The median fell from **765.30 to 750.73 ms/day**. The largest saving came from the `Audit` phase, which also plans how households merge and split. The GPU spent 24.72 ms/day less on those decisions in the separate profile of days 16 and 17.
@@ -790,7 +854,7 @@ Both trials matched the previous release and the original Metal baseline on day 
 | State hash version | `bad-econ/state/CubekV2/v60` |
 | Metal day 4 | `7b8238a4ec815f156a2a92a014b1f40bad00bf4f986f2b769e9907e2017f6a81` |
 | Metal day 24 | `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518` |
-| Vulkan day 24 from [the reference run](../todo.md) | `c97d995fcdee6d5dbc1d838574b4824b05e0dd8fd24e8ca87bf65e913a0df6f7` |
+| Vulkan day 24 (RTX 5090 reference run) | `c97d995fcdee6d5dbc1d838574b4824b05e0dd8fd24e8ca87bf65e913a0df6f7` |
 
 The Vulkan day-24 hash differs even for the unchanged Metal baseline. The reference does not include the Vulkan day-4 hash. Comparing `start.state_hash`, `start.scenario_hash` and `start.state_hash_version` from that replay would establish whether the runs already differ at the start of the measured window.
 

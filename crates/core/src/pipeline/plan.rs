@@ -325,8 +325,15 @@ impl CompiledPipeline {
     fn run_system(&self, step: &SystemStep, world: &World, streams: &StreamSet) {
         let instance: SystemInstance =
             (step.instantiate)(world, bindings(step, &streams.stores, &self.streams));
+        let covered = instance
+            .spec
+            .visits_all_rows()
+            .map(|table| world.table(table).rows);
         step.emission.iter().for_each(|emission| {
-            streams.stores[emission.raw.0].clear_flags(&world.device);
+            let store = &streams.stores[emission.raw.0];
+            if covered != Some(store.capacity) {
+                store.clear_flags(&world.device);
+            }
         });
         world.launch_over(&[instance], streams);
         step.emission

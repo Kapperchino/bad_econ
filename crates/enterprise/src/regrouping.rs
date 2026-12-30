@@ -8,7 +8,7 @@ use bad_econ_compute::storage::{
     words::*,
 };
 use bad_econ_core::{
-    balanced, bundle, filter,
+    balanced, bundle,
     groups::{Grouping, Regrouping, Role, Room},
     schedule::Gating,
     system,
@@ -763,39 +763,34 @@ pub(crate) fn settle_households(
     }
 }
 
-#[filter(over = Actor)]
-fn can_divide(group: ActorRow, profiles: Profiles<Reading>) -> bool {
+#[cube]
+fn can_divide(group: &ActorView, profiles: &Profiles<Reading>) -> bool {
     let household = profiles.at(Ref::beside(group.id())).kind().is_household();
-    let free = equal(group.parting_workers(), zero())
-        && settled(&group.view())
-        && unencumbered(&group.view());
+    let free = equal(group.parting_workers(), zero()) && settled(group) && unencumbered(group);
     let crew = group.eligible_workers().extract(LOW_WORD);
     household && free && crew > 1
 }
 
-#[system(over = Actor, filter = can_divide)]
-pub(crate) fn weigh_divisions(mut group: ActorRow, people: People) {
-    let row = group.id().row();
-    let crew = group.eligible_workers().extract(LOW_WORD);
-    let idle = jobless(&people.roster, &group.view());
-    let poorer = Code::<Parting>::of(Parting::Poorest);
-    let members = organized(&people.roster, &group.view());
-    let all_but_rich = crew - crew / comptime!(RICHEST_SHARE);
-    let best = people
-        .division(row, poorer, crew / 2)
-        .or(&people.division(row, poorer, all_but_rich))
-        .or(&people.division(row, Code::<Parting>::of(Parting::Jobless), idle))
-        .or(&people.division(row, Code::<Parting>::of(Parting::Organized), members));
-    group.set_parting_workers(ticks(best.workers, 0));
-    group.set_code(best.reason);
+#[system(over = Actor)]
+pub(crate) fn weigh_divisions(mut group: ActorRow, profiles: Profiles<Reading>, people: People) {
+    if can_divide(&group.view(), &profiles) {
+        let row = group.id().row();
+        let crew = group.eligible_workers().extract(LOW_WORD);
+        let idle = jobless(&people.roster, &group.view());
+        let poorer = Code::<Parting>::of(Parting::Poorest);
+        let members = organized(&people.roster, &group.view());
+        let all_but_rich = crew - crew / comptime!(RICHEST_SHARE);
+        let best = people
+            .division(row, poorer, crew / 2)
+            .or(&people.division(row, poorer, all_but_rich))
+            .or(&people.division(row, Code::<Parting>::of(Parting::Jobless), idle))
+            .or(&people.division(row, Code::<Parting>::of(Parting::Organized), members));
+        group.set_parting_workers(ticks(best.workers, 0));
+        group.set_code(best.reason);
+    }
 }
 
-#[filter(over = Actor)]
-fn transfers_people(group: ActorRow) -> bool {
-    !equal(group.splits_from(), zero()) || !equal(group.joins_group(), zero())
-}
-
-#[system(over = Actor, filter = transfers_people)]
+#[system(over = Actor)]
 pub(crate) fn move_people(
     group: ActorRow,
     config: EconomyConfig,
@@ -806,57 +801,59 @@ pub(crate) fn move_people(
     roster: Roster,
     mut control: Control,
 ) {
-    let own = group.id().row() + 1;
-    let source = group.splits_from().extract(LOW_WORD);
-    let target = group.joins_group().extract(LOW_WORD);
-    let host = select(source > 0, own, target) - 1;
-    let giver = select(source > 0, source, own) - 1;
-    let mut host = actors.claim_row(Ref::<Actor>::new(host));
-    let mut giver = actors.claim_row(Ref::<Actor>::new(giver));
-    let parting = giver.parting_workers().extract(LOW_WORD);
-    let mut movers = Movers::of(
-        &giver.view(),
-        select(source > 0, parting, forced(&giver.view())),
-    );
-    let reason = leavers(giver.code::<Parting>());
-    let staffing = jobs(&roster, &giver.view());
-    wallets.observe(&giver.view(), staffing);
-    wallets.observe(&host.view(), jobs(&roster, &host.view()));
-    let lot = selection(&config, &clock, &profiles, giver.id().row());
-    let moved = wallets.transfer(&mut giver, &mut host, movers.people, reason, lot);
-    let exceeds = moved.cash > native(giver.cash())
-        || moved.bread > native(giver.inventory(each_good(good_word(Good::Bread))))
-        || moved.coal > native(giver.inventory(each_good(good_word(Good::Coal))))
-        || moved.wood > native(giver.inventory(each_good(good_word(Good::Wood))))
-        || moved.income > native(giver.income_forecast())
-        || moved.arrears > native(giver.rent_arrears());
-    movers.taken = moved;
-    let founder = source > 0 && parts_with(&giver.view(), Parting::Founder);
-    if (reason.is(Leavers::Poorest) || founder) && movers.workers < movers.crew {
-        let staying = movers.crew - movers.workers;
-        movers.seated = clamp(
-            moved.working,
-            staffing - min(staying, staffing),
-            min(movers.workers, staffing),
+    if !equal(group.splits_from(), zero()) || !equal(group.joins_group(), zero()) {
+        let own = group.id().row() + 1;
+        let source = group.splits_from().extract(LOW_WORD);
+        let target = group.joins_group().extract(LOW_WORD);
+        let host = select(source > 0, own, target) - 1;
+        let giver = select(source > 0, source, own) - 1;
+        let mut host = actors.claim_row(Ref::<Actor>::new(host));
+        let mut giver = actors.claim_row(Ref::<Actor>::new(giver));
+        let parting = giver.parting_workers().extract(LOW_WORD);
+        let mut movers = Movers::of(
+            &giver.view(),
+            select(source > 0, parting, forced(&giver.view())),
         );
+        let reason = leavers(giver.code::<Parting>());
+        let staffing = jobs(&roster, &giver.view());
+        wallets.observe(&giver.view(), staffing);
+        wallets.observe(&host.view(), jobs(&roster, &host.view()));
+        let lot = selection(&config, &clock, &profiles, giver.id().row());
+        let moved = wallets.transfer(&mut giver, &mut host, movers.people, reason, lot);
+        let exceeds = moved.cash > native(giver.cash())
+            || moved.bread > native(giver.inventory(each_good(good_word(Good::Bread))))
+            || moved.coal > native(giver.inventory(each_good(good_word(Good::Coal))))
+            || moved.wood > native(giver.inventory(each_good(good_word(Good::Wood))))
+            || moved.income > native(giver.income_forecast())
+            || moved.arrears > native(giver.rent_arrears());
+        movers.taken = moved;
+        let founder = source > 0 && parts_with(&giver.view(), Parting::Founder);
+        if (reason.is(Leavers::Poorest) || founder) && movers.workers < movers.crew {
+            let staying = movers.crew - movers.workers;
+            movers.seated = clamp(
+                moved.working,
+                staffing - min(staying, staffing),
+                min(movers.workers, staffing),
+            );
+        }
+        transfer_crews(&roster, &mut giver, &mut host, &movers);
+        let mut faults = KernelFaults::when(
+            exceeds,
+            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+        );
+        transfer_people(&mut giver, &mut host, &movers);
+        transfer_holdings(&mut giver, &mut host, &movers, &mut faults);
+        finish_departure(&mut giver);
+        transfer_links(&roster, &mut giver, &mut host, &movers);
+        if founder {
+            host.set_investment_good(giver.investment_good());
+            giver.set_investment_good(zero());
+            giver.set_parting_workers(zero());
+            host.set_eligible_workers(ticks(1, 0));
+            giver.set_eligible_workers(positive(giver.eligible_workers(), ticks(1, 0)));
+        }
+        faults.record(&mut control.words);
     }
-    transfer_crews(&roster, &mut giver, &mut host, &movers);
-    let mut faults = KernelFaults::when(
-        exceeds,
-        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
-    );
-    transfer_people(&mut giver, &mut host, &movers);
-    transfer_holdings(&mut giver, &mut host, &movers, &mut faults);
-    finish_departure(&mut giver);
-    transfer_links(&roster, &mut giver, &mut host, &movers);
-    if founder {
-        host.set_investment_good(giver.investment_good());
-        giver.set_investment_good(zero());
-        giver.set_parting_workers(zero());
-        host.set_eligible_workers(ticks(1, 0));
-        giver.set_eligible_workers(positive(giver.eligible_workers(), ticks(1, 0)));
-    }
-    faults.record(&mut control.words);
 }
 
 #[cube]

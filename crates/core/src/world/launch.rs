@@ -256,7 +256,7 @@ impl World {
                     .map(|touch| touch.column),
             );
             match &spec.tracing {
-                Tracing::Traced { addresses } if spec.scope == AccessScope::Listed => {
+                Tracing::Traced { addresses, .. } if spec.scope == AccessScope::Listed => {
                     columns.extend(
                         addresses
                             .iter()

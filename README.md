@@ -241,6 +241,12 @@ A crate depends only on crates listed above it.
 | `simulation` | Owns the world, runs and audits each day, undoes a day that fails, reports results. |
 | `viewer` | The desktop viewer. |
 
+## Writing row systems
+
+Write a single outer `if` when a rule applies only to certain rows. For example, [checkout](crates/markets/src/market/posting.rs) uses `if parcel.units() > 0` in both savings checks and delivery. The engine can collect qualifying row IDs on the GPU and run the expensive work just for them. Row IDs and random draws still refer to the original table.
+
+The [planner](crates/core/src/filter.rs) compares the generated shader work for the condition and the whole rule when it compiles a system. It keeps the condition inline for cheap rules, incomplete traces and kernels that depend on lane positions. See the [Metal replay](examples/metal-replay.md#automatic-row-packing) for the decision criteria and measured workgroups.
+
 ## Test
 
 For a short edit and test cycle, use `cargo gpu-claims` to run the ownership and invoice tests on one GPU device. To narrow the run further, use `cargo gpu-core split_runs`. For another crate, use `cargo gpu-test -p bad_econ_simulation --lib returning_contracts`.

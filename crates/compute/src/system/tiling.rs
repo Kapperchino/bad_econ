@@ -61,6 +61,7 @@ impl SystemParam for Members {
     }
 
     fn fetch(unit: &Unit<'_>) -> MembersExpand {
+        super::declared::uses_members();
         let place = unit.place();
         MembersExpand {
             unit: place.lane,

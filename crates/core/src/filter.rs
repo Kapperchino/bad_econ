@@ -5,7 +5,7 @@ use crate::{
     table::{Column, ColumnId, ColumnLoad, Ref, TableName},
     world::{StreamSet, World},
 };
-use bad_econ_compute::system::{AsBufferArg, BoundArgument};
+use bad_econ_compute::system::{AsBufferArg, BoundArgument, SystemSpec, Unit};
 use cubecl::prelude::*;
 use std::sync::Arc;
 
@@ -58,6 +58,62 @@ impl<T: TableName> Record for Active<T> {
 
 pub type FilterPlan = fn() -> CompiledPipeline;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Selection {
+    Direct,
+    Packed,
+}
+
+impl Selection {
+    pub fn of(unit: &Unit<'_>) -> Self {
+        match &unit.spec.filter {
+            Some(filter) if unit.arguments.holds(filter.name) => Self::Packed,
+            _ => Self::Direct,
+        }
+    }
+
+    fn for_system(system: &SystemSpec, guard: &SystemSpec, table: &str) -> Self {
+        const MIN_OPS: usize = 1_024;
+        const MIN_RATIO: usize = 4;
+        let local = guard
+            .reads
+            .iter()
+            .filter(|touch| touch.column.table == table)
+            .count();
+        let consumed = guard.reads.iter().any(|read| {
+            read.column.table == table
+                && system
+                    .writes
+                    .iter()
+                    .any(|write| write.column == read.column)
+        });
+        let independent = system.tallies.is_empty()
+            && system.emits.is_empty()
+            && system.gifts.is_empty()
+            && system.surveys.is_empty()
+            && system.looks.is_empty();
+        let pure = guard.writes.is_empty()
+            && guard.faults.is_empty()
+            && guard.configs.is_empty()
+            && guard.resources.is_empty()
+            && guard.surveys.is_empty()
+            && guard.tallies.is_empty()
+            && guard.indexes.is_empty();
+        match (system.tracing.row_ops(), guard.tracing.row_ops()) {
+            (Some(work), Some(check))
+                if independent
+                    && pure
+                    && (local >= 2 || consumed)
+                    && work >= MIN_OPS
+                    && work >= check * MIN_RATIO =>
+            {
+                Self::Packed
+            }
+            _ => Self::Direct,
+        }
+    }
+}
+
 pub trait Filter: System + Default {
     type Table: TableName;
 
@@ -65,11 +121,23 @@ pub trait Filter: System + Default {
         Pipeline::<Active<Self::Table>>::from(Self::default()).finish()
     }
 
+    fn automatic(mut system: SystemSpec) -> SystemSpec {
+        let guard = Self::default().spec();
+        if Selection::for_system(&system, &guard, Self::Table::NAME) == Selection::Packed {
+            system.filter = Some(Self::named(std::any::type_name::<Self>(), &guard));
+        }
+        system
+    }
+
     fn touch() -> FilterTouch {
         let spec = Self::default().spec();
+        Self::named(spec.name, &spec)
+    }
+
+    fn named(name: &'static str, spec: &SystemSpec) -> FilterTouch {
         FilterTouch {
-            name: spec.name,
-            table: <Self::Table as TableName>::NAME,
+            name,
+            table: Self::Table::NAME,
             reads: spec.observed(),
             plan: Arc::new(Self::plan as FilterPlan),
         }

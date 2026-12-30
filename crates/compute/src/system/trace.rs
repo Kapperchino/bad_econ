@@ -7,7 +7,15 @@ use super::{
     program::thread_members,
 };
 use crate::memo::Memo;
-use cubecl::prelude::*;
+use cubecl::{
+    ir::{
+        dialect::general::ReadBuiltinOp,
+        interfaces::Synchronizes,
+        pliron::graph::walkers::uninterruptible::immutable::walk_op,
+        prelude::{IRNode, Op, OperationPtrExt, WALKCONFIG_PREORDER_FORWARD},
+    },
+    prelude::*,
+};
 use std::{
     collections::BTreeMap,
     hash::{Hash, Hasher},
@@ -139,9 +147,21 @@ impl Standings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tracing {
     Listed,
-    Traced { addresses: Vec<ColumnId> },
+    Traced {
+        addresses: Vec<ColumnId>,
+        row_ops: Option<usize>,
+    },
     Untraced,
     Awaiting(Vec<ConfigId>),
+}
+
+impl Tracing {
+    pub fn row_ops(&self) -> Option<usize> {
+        match self {
+            Self::Traced { row_ops, .. } => *row_ops,
+            _ => None,
+        }
+    }
 }
 
 pub struct Exposure {
@@ -167,14 +187,57 @@ impl Exposure {
     }
 }
 
+#[derive(Default)]
+struct Instructions {
+    count: usize,
+    positioned: usize,
+}
+
+impl Instructions {
+    fn of(scope: &Scope) -> Self {
+        let mut instructions = Self::default();
+        walk_op(
+            scope.ctx(),
+            &mut instructions,
+            &WALKCONFIG_PREORDER_FORWARD,
+            scope.state().entry_func.get_operation(),
+            |ctx, instructions, node| {
+                if let IRNode::Operation(op) = node {
+                    instructions.count += 1;
+                    instructions.positioned += usize::from(
+                        op.is_op::<ReadBuiltinOp>(ctx) || op.impls::<dyn Synchronizes>(ctx),
+                    );
+                }
+            },
+        );
+        instructions
+    }
+
+    fn since(&self, setup: Self) -> Option<usize> {
+        (self.positioned == setup.positioned).then_some(self.count.saturating_sub(setup.count))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
+    row_ops: Option<usize>,
     glimpses: Vec<Glimpse>,
     addresses: Vec<ColumnId>,
     faults: Vec<FaultId>,
 }
 
 impl Trace {
+    pub(super) fn new() -> Self {
+        Self {
+            row_ops: Some(0),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn uses_members(&mut self) {
+        self.row_ops = None;
+    }
+
     pub(super) fn address(&mut self, column: ColumnId) {
         if !self.addresses.contains(&column) {
             self.addresses.push(column);
@@ -207,6 +270,7 @@ impl Trace {
     }
 
     fn joined(mut self, other: Self) -> Self {
+        self.row_ops = self.row_ops.zip(other.row_ops).map(|(a, b)| a.max(b));
         other
             .glimpses
             .into_iter()
@@ -235,7 +299,13 @@ impl Trace {
             lane_mode: LaneMode::Shared,
             spec: declared,
         };
-        watching(|| system.expand(&unit))
+        let setup = S::MEASURE_ROW_WORK.then(|| Instructions::of(scope));
+        let mut trace = watching(|| system.expand(&unit));
+        trace.row_ops = trace
+            .row_ops
+            .and(setup)
+            .and_then(|setup| Instructions::of(scope).since(setup));
+        trace
     }
 
     fn seen(&self, access: Access) -> impl Iterator<Item = &Glimpse> {
@@ -313,6 +383,7 @@ impl Trace {
             faults: self.faults.clone(),
             tracing: Tracing::Traced {
                 addresses: self.addresses.clone(),
+                row_ops: self.row_ops,
             },
             ..declared
         }
