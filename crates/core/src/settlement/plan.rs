@@ -14,9 +14,11 @@ pub struct PackedRows<L>(PhantomData<L>);
 pub struct Pending<Mode, L, Key>(PhantomData<(Mode, L, Key)>);
 pub struct Ordered<Mode, L, Key>(PhantomData<(Mode, L, Key)>);
 
+pub type BoxedPlan<'a, From, To> = Plan<From, To, Box<dyn FnOnce(&Play<'_>) + 'a>>;
+
 #[must_use]
 pub struct Plan<From, To, F> {
-    execute: F,
+    pub(super) execute: F,
     states: PhantomData<fn(From) -> To>,
 }
 
@@ -72,6 +74,16 @@ impl<From, L: List, F: FnOnce(&Play<'_>)> Plan<From, ListedRows<L>, F> {
 }
 
 impl<From, To, F: FnOnce(&Play<'_>)> Plan<From, To, F> {
+    pub fn boxed<'a>(self) -> BoxedPlan<'a, From, To>
+    where
+        F: 'a,
+    {
+        Plan {
+            execute: Box::new(self.execute),
+            states: PhantomData,
+        }
+    }
+
     pub fn then_each<'w, Next, G: FnOnce(&Play<'_>), D: std::borrow::Borrow<Play<'w>>>(
         self,
         first: (D, Plan<To, Next, G>),

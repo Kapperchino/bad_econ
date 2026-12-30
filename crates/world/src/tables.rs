@@ -210,12 +210,12 @@ pub struct Provider {
 
 #[table]
 pub struct Dealer {
-    firm: Ref<Actor>,
+    firm: Unique<Actor>,
 }
 
 #[table]
 pub struct Broker {
-    firm: Ref<Actor>,
+    firm: Unique<Actor>,
 }
 
 #[table]

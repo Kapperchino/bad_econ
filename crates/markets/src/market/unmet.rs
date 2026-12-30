@@ -12,8 +12,8 @@ use crate::market::eligibility::{Marketplace, Trader};
 use crate::*;
 use bad_econ_compute::{Device, gpu::random::mix};
 use bad_econ_core::{
-    list::{List, Listed, Listing, Packed},
-    operator::{TradeRows, Unmet},
+    list::{Invoices, List, Listed, Listing, Packed},
+    operator::Unmet,
     parameters,
     play::Play,
     record,
@@ -254,7 +254,7 @@ fn count_turned_away(
     mut turned_away: Post<TurnedAway>,
 ) {
     let row = id.row;
-    let deals = deals.trades();
+    let deals = deals.invoices();
     let deal = deals.trade(row);
     let shelf = Stock::new(
         &Marketplace::new(&tables, &config, &profiles),
@@ -403,7 +403,7 @@ fn browse(
 }
 
 #[cube]
-fn visited(deals: &TradeRows, buyer: u32, seller: u32) -> bool {
+fn visited(deals: &Invoices, buyer: u32, seller: u32) -> bool {
     let mut visited = false;
     let mut row = deals.first(buyer);
     while deals.holds(row, buyer) {
@@ -502,7 +502,7 @@ fn name_unmet(
                 == StapleRequests::Observed
         ) {
             let shopper = crew.stall.first_buyer + lacking.owner;
-            counted = visited(&deals.trades(), shopper, named.seller);
+            counted = visited(&deals.invoices(), shopper, named.seller);
         }
         if named.seller != NO_ACTOR && !equal(affordable, zero()) && !counted {
             missed.post(
@@ -552,8 +552,7 @@ fn note_food_access(id: RowId, actors: Actors, crew: Crew, baskets: Baskets, tri
         let errand = At::<Errand>::new(crew.stall.errand);
         for seat in crew.first(trip.shopper)..crew.past(trip.shopper) {
             if baskets.at(Ref::<Basket>::new(seat)).wanted(errand) > 0 {
-                let buyer = Ref::<Actor>::new(crew.nth(seat));
-                let mut buyer = actors.claim(Unique::<Actor>::assume(buyer));
+                let mut buyer = actors.claim(crew.member(seat));
                 buyer.set_food_access(ticks(trip.access, 0));
             }
         }
@@ -591,14 +590,14 @@ fn report_unmet(
             let sideline = sells_on_the_side(&profiles, &claimed.view(), shortage.good());
             turn_away(
                 &refusals,
-                seller,
+                seat,
                 select(sideline, 0u32, missed.first(shortage.missed() + shelf)),
                 select(sideline, 0u32, missed.second(shortage.missed() + shelf)),
             );
             if refused != comptime!(UNOBSERVED) && !sideline {
                 turn_away(
                     &refusals,
-                    seller,
+                    seat,
                     turned_away.first(refused + shelf),
                     turned_away.second(refused + shelf),
                 );

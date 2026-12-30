@@ -2,8 +2,8 @@ use super::posting::Deals;
 use crate::*;
 use anyhow::Result;
 use bad_econ_core::{
-    list::{List, Listed, Listing},
-    operator::{TradeRows, join, sort_whole},
+    list::{Invoices, List, Listed, Listing},
+    operator::{join, sort_whole},
     stream::{FieldSpan, StreamStore},
     system,
     system::{Config, RowId},
@@ -32,7 +32,7 @@ pub fn manifest(world: &World, shipped: &[StreamStore]) -> Result<Option<StreamS
 }
 
 #[cube]
-fn bought(deals: &TradeRows, row: u32, buyer: u32) -> u32 {
+fn bought(deals: &Invoices, row: u32, buyer: u32) -> u32 {
     let mut at = row;
     while at > 0 && deals.holds(at - 1, buyer) {
         at -= 1;
@@ -55,7 +55,7 @@ pub fn consign_deals(
     deals: Listed<Deals>,
     mut shipped: Listing<Shipped>,
 ) {
-    let deals = deals.trades();
+    let deals = deals.invoices();
     let deal = deals.trade(id.row);
     let good = terms.value.traded_good();
     let claim_at = profiles.at(Ref::new(deal.claim)).location();

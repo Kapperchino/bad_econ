@@ -6,7 +6,7 @@ use crate::{
         exchange::brokerage::IntroductionStand,
         feedback,
         manifest::{Shipped, consign_deals, manifest},
-        posting::{Deals, SupplierMemory, Till, Trades, strike_deals},
+        posting::{Deals, SupplierMemory, Till, Trades},
         producer_bids::{self, BidMarket},
         purses::{Budgeting, BuyerRows, Lent, Need, PurseRule, Purses, Shopping},
         stall::{Booth, Stall},
@@ -439,48 +439,55 @@ impl Party {
                 })
             })
             .collect::<Vec<_>>();
-        Play::together(days.iter().flatten()).run(strike_deals);
-        let strangers = match self.side {
-            Buyers::Shoppers => booths.iter().map(|_| None).collect(),
-            Buyers::Firms => Booth::strangers(&booths, &days),
-        };
-        let sales = days
-            .iter()
-            .zip(assignments)
-            .zip(strangers)
-            .map(|((day, assignment), strangers)| Sale {
-                deals: day
-                    .as_ref()
-                    .map_or_else(|| assignment.trades.clone(), |day| day.list::<Deals>()),
-                strangers,
-            })
-            .collect::<Vec<_>>();
-        let shipping = self
-            .markets
-            .iter()
-            .zip(&days)
-            .filter(|&(&market, _)| market != Market::Input(Good::Construction))
-            .filter_map(|(_, day)| day.as_ref());
-        let shipped = match (self.side, markets.runtime.network_activity) {
-            (Buyers::Firms, NetworkActivity::Active) => Play::together(shipping)
-                .run(consign_deals)
-                .list::<Shipped>(),
-            _ => Vec::new(),
-        };
-        let manifest = manifest(markets.world, &shipped)?;
-        self.markets
-            .iter()
-            .zip(assignments)
-            .take(1)
-            .filter(|(_, assignment)| !traded(assignment))
-            .try_for_each(|(&market, _)| record_orders(markets, market))?;
         let tills = booths
             .iter()
             .zip(&days)
-            .filter_map(|(booth, day)| day.as_ref().map(|day| Till { booth, day }))
+            .filter_map(|(booth, day)| {
+                day.as_ref().map(|day| Till {
+                    booth,
+                    day,
+                    memory: SupplierMemory::Kept,
+                })
+            })
             .collect::<Vec<_>>();
-        Till::settle_all(&tills, SupplierMemory::Kept);
-        Ok((sales, manifest))
+        Till::settle_all(&tills, || {
+            let strangers = match self.side {
+                Buyers::Shoppers => booths.iter().map(|_| None).collect(),
+                Buyers::Firms => Booth::strangers(&booths, &days),
+            };
+            let sales = days
+                .iter()
+                .zip(assignments)
+                .zip(strangers)
+                .map(|((day, assignment), strangers)| Sale {
+                    deals: day
+                        .as_ref()
+                        .map_or_else(|| assignment.trades.clone(), |day| day.list::<Deals>()),
+                    strangers,
+                })
+                .collect::<Vec<_>>();
+            let shipping = self
+                .markets
+                .iter()
+                .zip(&days)
+                .filter(|&(&market, _)| market != Market::Input(Good::Construction))
+                .filter_map(|(_, day)| day.as_ref());
+            let shipped = match (self.side, markets.runtime.network_activity) {
+                (Buyers::Firms, NetworkActivity::Active) => Play::together(shipping)
+                    .run(consign_deals)
+                    .list::<Shipped>(),
+                _ => Vec::new(),
+            };
+            let manifest = manifest(markets.world, &shipped)?;
+            self.markets
+                .iter()
+                .zip(assignments)
+                .take(1)
+                .filter(|(_, assignment)| !traded(assignment))
+                .try_for_each(|(&market, _)| record_orders(markets, market))?;
+
+            Ok((sales, manifest))
+        })
     }
 
     fn restock_dealers(&self, markets: &mut Markets<'_>, stalls: &Stalls<Purses>) -> Result<()> {

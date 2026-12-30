@@ -301,5 +301,5 @@ fn open_broker_accounts(
 
 #[cube]
 pub(super) fn desk_of(broker: &BrokerRow) -> Unique<Actor> {
-    Unique::<Actor>::assume(broker.firm())
+    broker.firm()
 }

@@ -264,7 +264,10 @@ struct Parameter {
 
 impl Parameter {
     fn binding(ty: &Type) -> Type {
-        match argument(ty, "Outgoing").or_else(|| argument(ty, "Incoming")) {
+        match ["Outgoing", "Incoming", "Issuer", "Receipts", "Invoiced"]
+            .into_iter()
+            .find_map(|kind| argument(ty, kind))
+        {
             Some(_) => parse_quote!(<#ty as ::bad_econ_core::settlement::Port>::Binding),
             None => ty.clone(),
         }
@@ -301,6 +304,114 @@ impl Collection<'_> {
                 _ => Ok(0),
             })
             .sum()
+    }
+
+    fn purchase(
+        item: &ItemFn,
+        arguments: &SystemArguments,
+        transition: Option<&Transition>,
+    ) -> Result<()> {
+        let requested = transition.and_then(|step| argument(&step.from, "Issued"));
+        let inputs = item
+            .sig
+            .inputs
+            .iter()
+            .filter_map(|input| match input {
+                FnArg::Typed(param) => argument(&param.ty, "Invoiced").map(|book| (param, book)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        match (requested, inputs.as_slice(), arguments) {
+            (None, [], _) => Ok(()),
+            (
+                Some(book),
+                [(param, input)],
+                SystemArguments {
+                    form: Form::Rows,
+                    over: Over::Listed(rows),
+                    filter: None,
+                    per: None,
+                    lanes: None,
+                },
+            ) if *input == book && rows == book => {
+                let port = match &*param.pat {
+                    Pat::Ident(name) if name.subpat.is_none() => {
+                        Ok(Collection { name: &name.ident })
+                    }
+                    _ => Err(syn::Error::new_spanned(param, "name the buyer invoices")),
+                }?;
+                let block = &item.block;
+                let guarded = match block.stmts.as_slice() {
+                    [
+                        syn::Stmt::Local(local),
+                        syn::Stmt::Expr(Expr::If(branch), _),
+                    ] if local.attrs.is_empty()
+                        && branch.attrs.is_empty()
+                        && branch.else_branch.is_none() =>
+                    {
+                        let collected = local.init.as_ref().is_some_and(|init| {
+                            init.diverge.is_none() && matches!(&*init.expr, Expr::MethodCall(call)
+                                if call.attrs.is_empty() && call.method == "collect" &&
+                                matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident(port.name)))
+                        });
+                        collected
+                            && matches!((&local.pat, &*branch.cond),
+                            (Pat::Ident(binding), Expr::MethodCall(call))
+                                if binding.mutability.is_none() && binding.subpat.is_none() &&
+                                    call.method == "leads" && call.args.is_empty() && call.attrs.is_empty() &&
+                                    matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident(&binding.ident)))
+                    }
+                    _ => false,
+                };
+                match (guarded, port.uses(quote!(#block))?) {
+                    (true, 1) => Ok(()),
+                    _ => Err(syn::Error::new_spanned(
+                        block,
+                        "collect invoices once and process the run only on its leading row",
+                    )),
+                }
+            }
+            _ => Err(syn::Error::new_spanned(
+                &item.sig,
+                "an issued market requires one unfiltered buyer pass over its invoices",
+            )),
+        }
+    }
+
+    fn exchange<'a>(
+        input: &'a syn::PatType,
+        item: &ItemFn,
+        endpoint: Endpoint<'a>,
+    ) -> Result<Endpoint<'a>> {
+        let collection = match &*input.pat {
+            Pat::Ident(binding) if binding.subpat.is_none() => Ok(Collection {
+                name: &binding.ident,
+            }),
+            _ => Err(syn::Error::new_spanned(input, "name the exchange port")),
+        }?;
+        let block = &item.block;
+        let direct = block.stmts.iter().any(|statement| {
+            let call = match (&endpoint, statement) {
+                (Endpoint::Issue(_), syn::Stmt::Expr(Expr::MethodCall(call), Some(_)))
+                    if call.method == "issue" => Some(call),
+                (Endpoint::Sale(_), syn::Stmt::Local(local)) if local.attrs.is_empty() => {
+                    local.init.as_ref().and_then(|init| match &*init.expr {
+                        Expr::MethodCall(call) if call.method == "collect" && init.diverge.is_none() => Some(call),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            call.is_some_and(|call| call.attrs.is_empty()
+                && matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident(collection.name)))
+        });
+        match (direct, collection.uses(quote!(#block))?) {
+            (true, 1) => Ok(endpoint),
+            _ => Err(syn::Error::new_spanned(
+                block,
+                "issue or collect each invoice exactly once in an unconditional statement",
+            )),
+        }
     }
 
     fn checked<'a>(
@@ -412,6 +523,8 @@ impl Transition {
 enum Endpoint<'a> {
     Debit(&'a Type),
     Credit(&'a Type),
+    Issue(&'a Type),
+    Sale(&'a Type),
 }
 
 impl<'a> Endpoint<'a> {
@@ -426,6 +539,14 @@ impl<'a> Endpoint<'a> {
                     .or_else(|| {
                         argument(&input.ty, "Incoming")
                             .map(|route| Collection::checked(input, item, route))
+                    })
+                    .or_else(|| {
+                        argument(&input.ty, "Issuer")
+                            .map(|book| Collection::exchange(input, item, Self::Issue(book)))
+                    })
+                    .or_else(|| {
+                        argument(&input.ty, "Receipts")
+                            .map(|book| Collection::exchange(input, item, Self::Sale(book)))
                     }),
                 FnArg::Receiver(_) => None,
             })
@@ -460,6 +581,8 @@ impl<'a> Endpoint<'a> {
         let (route, side, role) = match self {
             Self::Debit(route) => (route, quote!(Debit), quote!(Sends)),
             Self::Credit(route) => (route, quote!(Credit), quote!(Receives)),
+            Self::Issue(book) => (book, quote!(Issue), quote!(Issues)),
+            Self::Sale(book) => (book, quote!(Sales), quote!(ReceivesSales)),
         };
         let rows = match over {
             Over::Table(table) => quote!(#table),
@@ -520,6 +643,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let item: ItemFn = parse2(item)?;
     let endpoint = Endpoint::of(&item, &arguments)?;
     let transition = attribute::<Transition>(&item.attrs, "transition")?;
+    Collection::purchase(&item, &arguments, transition.as_ref())?;
     if let Some(partition) = attribute::<partition::Partition>(&item.attrs, "partitioned")? {
         partition.checked(&arguments, &item)?;
     }

@@ -53,6 +53,19 @@ pub struct Arrear {
     due: Ticks,
 }
 
+#[record]
+pub struct DeferredWage {
+    employer: Ref<LaterActor>,
+    worker: Unique<Actor>,
+    due: Ticks,
+}
+
+struct DeferredWages;
+
+impl List for DeferredWages {
+    type Row = DeferredWage;
+}
+
 struct Arrears;
 
 impl List for Arrears {
@@ -368,24 +381,23 @@ fn pay_everyone(
 }
 
 #[system(over = Listed<Paychecks>)]
-#[transition(Approved<Paychecks> -> Pending<Paychecks, Arrears, arrear::employer>)]
+#[transition(Approved<Paychecks> -> Pending<Paychecks, DeferredWages, deferred_wage::employer>)]
 fn cash_paychecks(
     id: RowId,
     config: EconomyConfig,
     actors: Actors,
     paychecks: Listed<Paychecks>,
     in_turn: Sums<InTurn>,
-    mut arrears: Listing<Arrears>,
+    mut arrears: Listing<DeferredWages>,
 ) {
     if paychecks.holds(id.row) {
         let paycheck = paychecks.at(id.row);
         let sound = paycheck.sound != 0;
         let waits = in_turn.first(paycheck.employer.row()) > 0;
         if sound && waits {
-            arrears.list(Arrear {
+            arrears.list(DeferredWage {
                 employer: paycheck.employer,
-                worker: paycheck.worker.target(),
-                seat: 0u32,
+                worker: paycheck.worker,
                 due: paycheck.due,
             });
         }
@@ -396,15 +408,16 @@ fn cash_paychecks(
 }
 
 #[system(over = LaterActor)]
-#[transition(Ordered<Paychecks, Arrears, arrear::employer> -> Disbursed<Paychecks>)]
+#[transition(Ordered<Paychecks, DeferredWages, deferred_wage::employer> -> Disbursed<Paychecks>)]
 fn pay_in_turn(
     id: RowId,
     mut employer: ActorRow,
     actors: Actors,
     rotation: Rotation,
-    arrears: Packed<Arrears>,
+    arrears: Packed<DeferredWages>,
 ) {
-    let staff = arrears.queue::<arrear::employer, arrear::worker>(id.row, rotation.start);
+    let staff =
+        arrears.queue::<deferred_wage::employer, deferred_wage::worker>(id.row, rotation.start);
     if staff.length() > 0 {
         let mut escrow = employer.escrow();
         for turn in 0..staff.length() {
@@ -412,9 +425,7 @@ fn pay_in_turn(
             let payment = cover(escrow, arrear.due);
             escrow = payment.remaining;
             if equal(payment.paid, arrear.due) {
-                actors
-                    .claim(Unique::<Actor>::assume(arrear.worker))
-                    .set_due(zero());
+                actors.claim(arrear.worker).set_due(zero());
             }
         }
         Wages {
@@ -424,13 +435,13 @@ fn pay_in_turn(
     }
 }
 
-#[system(over = Listed<Arrears>)]
+#[system(over = Listed<DeferredWages>)]
 #[transition(Disbursed<Paychecks> -> Closed)]
 fn cash_arrears(
     id: RowId,
     config: EconomyConfig,
     actors: Actors,
-    arrears: Listed<Arrears>,
+    arrears: Listed<DeferredWages>,
     paychecks: Listed<Paychecks>,
 ) {
     if arrears.holds(id.row) {

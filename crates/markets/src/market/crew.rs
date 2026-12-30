@@ -1,6 +1,11 @@
 use super::stall::Stall;
-use bad_econ_core::{bundle, groups::GroupMembers};
+use bad_econ_core::{
+    bundle,
+    groups::GroupMembers,
+    table::{Ref, Unique},
+};
 use bad_econ_world::crowds::Standing;
+use bad_econ_world::tables::Actor;
 use cubecl::prelude::*;
 
 #[bundle]
@@ -21,6 +26,10 @@ impl Crew {
 
     pub fn nth(&self, seat: u32) -> u32 {
         self.stall.first_buyer + self.crowd.member(seat).row()
+    }
+
+    pub(super) fn member(&self, seat: u32) -> Unique<Actor> {
+        Unique::<Actor>::assume(Ref::<Actor>::new(self.nth(seat)))
     }
 
     pub fn members(&self, row: u32) -> u32 {

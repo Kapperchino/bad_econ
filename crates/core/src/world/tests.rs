@@ -1842,6 +1842,61 @@ fn a_lined_up_list_is_served_in_turn_from_any_seat_on_gpu() -> Result<()> {
         })
 }
 
+#[record]
+pub struct WorkSlot {
+    firm: Link<Firm>,
+    worker: Unique<Household>,
+}
+
+struct Shifts;
+
+impl List for Shifts {
+    type Row = WorkSlot;
+}
+
+#[system(over = Household)]
+fn list_shifts(household: HouseholdRow, mut shifts: Listing<Shifts>) {
+    let worker = household.own();
+    let mut firm = Link::<Firm>::none();
+    if !worker.row().is_multiple_of(7) {
+        firm = Link::<Firm>::some(Ref::<Firm>::new(worker.row() % comptime!(FIRMS as u32)));
+    }
+    shifts.list(WorkSlot { firm, worker });
+}
+
+#[system(over = Firm)]
+fn rotate_shifts(mut firm: FirmRow, opening: Opening, shifts: Packed<Shifts>) {
+    let queue = shifts.queue::<work_slot::firm, work_slot::worker>(firm.id().row(), opening.first);
+    firm.set_output(queue.length());
+    if queue.length() > 0 {
+        firm.set_price(shifts.at(queue.place(0)).worker.row());
+    }
+}
+
+#[test]
+fn a_queue_skips_missing_links_and_rotates_by_worker_row_on_gpu() -> Result<()> {
+    let mut world = scheduled(|_| {})?;
+    world.open()?;
+    for first in [0, 1, 25, 477, HOUSEHOLDS as u32, u32::MAX] {
+        Play::new(&world)
+            .tune(Opening { first })
+            .run(list_shifts)
+            .line_up::<Shifts, work_slot::firm>()
+            .run(rotate_shifts);
+        let firms = world.download::<Firm, FirmMirror>()?;
+        for firm in 0..FIRMS {
+            let workers = (firm..HOUSEHOLDS)
+                .step_by(FIRMS)
+                .filter(|worker| !worker.is_multiple_of(7))
+                .collect::<Vec<_>>();
+            let start = workers.partition_point(|&row| row < first as usize);
+            assert_eq!(firms.output(firm) as usize, workers.len());
+            assert_eq!(firms.price(firm) as usize, workers[start % workers.len()]);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn joined_lists_follow_one_another_without_gaps_on_gpu() -> Result<()> {
     let mut world = scheduled(|_| {})?;

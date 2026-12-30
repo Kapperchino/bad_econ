@@ -1,8 +1,15 @@
+mod exchange;
 mod plan;
+mod tickets;
+
+pub use exchange::{
+    Batch, Desk, Grouped, Issue, Issued, Issues, Paid, ReceivesSales, Sales, Service,
+};
+pub use tickets::{BuyerRun, Exchange, Invoice, Invoiced, Issuer, Receipts, Sale, Value, invoice};
 
 pub use plan::{
-    Closed, ListedRows, Open, Ordered, PackedRows, Pending, Plan, Transition, collectively, order,
-    step,
+    BoxedPlan, Closed, ListedRows, Open, Ordered, PackedRows, Pending, Plan, Transition,
+    collectively, order, step,
 };
 
 use crate::{system::System, table::TableName};

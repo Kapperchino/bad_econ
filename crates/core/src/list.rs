@@ -1,8 +1,10 @@
 use crate::{
     gift::AtomicWords,
     operator::{Trade, TradeRows},
+    settlement::{Invoice, invoice},
     stream::{FieldMarker, FieldSpan, Record, StreamInput, StreamStore, Words},
     system::{StandIn, StandIns, SystemParam, Unit},
+    table::{Column, Domain, LinksTo},
 };
 use bad_econ_compute::{
     parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
@@ -56,6 +58,16 @@ impl<R: Record> Slots<R> {
 
     fn load(&self, at: u32) -> R {
         R::load(&self.words.window(self.flags), self.capacity, at)
+    }
+
+    fn reach<F: FieldMarker<Record = R>>(&self, first: u32, last: u32, value: u32) -> u32 {
+        let probe = FieldProbe {
+            words: self.words.window(self.flags),
+            first: comptime!(FieldSpan::of::<F>().start) * self.capacity,
+            value,
+            domain: comptime!(<F::Value as Column>::domain()),
+        };
+        partition_point::<FieldProbe>(&probe, first, last)
     }
 
     fn store(&mut self, at: u32, record: R) {
@@ -229,6 +241,57 @@ impl<L: List<Row = Trade>> Listed<L> {
     }
 }
 
+#[derive(CubeType)]
+pub struct Invoices {
+    slots: Slots<Invoice>,
+}
+
+#[cube]
+impl<L: List<Row = Invoice>> Listed<L> {
+    pub fn invoices(&self) -> Invoices {
+        Invoices {
+            slots: Slots::<Invoice> {
+                words: self.slots.words.clone(),
+                capacity: self.slots.capacity,
+                flags: self.slots.flags,
+                record: comptime!(PhantomData),
+            },
+        }
+    }
+}
+
+#[cube]
+impl Invoices {
+    pub fn at(&self, row: u32) -> Invoice {
+        self.slots.load(row)
+    }
+
+    pub fn trade(&self, row: u32) -> Trade {
+        self.at(row).trade()
+    }
+
+    pub fn first(&self, claim: u32) -> u32 {
+        self.slots
+            .reach::<invoice::claim>(0u32, self.slots.capacity, claim)
+    }
+
+    pub fn leads(&self, row: u32) -> bool {
+        let mut first = self.slots.fits(row);
+        if first && row > 0 {
+            first = self.at(row - 1).claim != self.at(row).claim;
+        }
+        first
+    }
+
+    pub fn holds(&self, row: u32, claim: u32) -> bool {
+        let mut same = false;
+        if self.slots.fits(row) {
+            same = self.at(row).claim == claim;
+        }
+        same
+    }
+}
+
 impl<L: List> List for Packed<L> {
     type Row = L::Row;
 }
@@ -238,12 +301,18 @@ struct FieldProbe {
     words: Words,
     first: u32,
     value: u32,
+    #[cube(comptime)]
+    domain: Domain,
 }
 
 #[cube]
 impl SortedProbe for FieldProbe {
     fn precedes(&self, index: u32) -> bool {
-        self.words.get(self.first + index) < self.value
+        let stored = self.words.get(self.first + index);
+        match comptime!(self.domain) {
+            Domain::Links(_) => stored <= self.value,
+            Domain::Rows(_) | Domain::Codes(_) | Domain::Unbounded => stored < self.value,
+        }
     }
 }
 
@@ -285,22 +354,17 @@ impl<L: List> Packed<L> {
         self.count
     }
 
-    fn reach<F: FieldMarker>(&self, first: u32, last: u32, value: u32) -> u32 {
-        let probe = FieldProbe {
-            words: self.slots.words.window(self.slots.flags),
-            first: comptime!(FieldSpan::of::<F>().start) * self.slots.capacity,
-            value,
-        };
-        partition_point::<FieldProbe>(&probe, first, last)
-    }
-
-    pub fn queue<By: FieldMarker, Seat: FieldMarker>(&self, key: u32, from: u32) -> Queue {
-        let first = self.reach::<By>(0u32, self.count, key);
-        let last = self.reach::<By>(first, self.count, key + 1);
+    pub fn queue<By, Seat>(&self, key: u32, from: u32) -> Queue
+    where
+        By: FieldMarker<Record = L::Row, Value: LinksTo>,
+        Seat: FieldMarker<Record = L::Row, Value: Column<Host = u32>>,
+    {
+        let first = self.slots.reach::<By>(0u32, self.count, key);
+        let last = self.slots.reach::<By>(first, self.count, key + 1);
         Queue {
             first,
             length: last - first,
-            lead: self.reach::<Seat>(first, last, from) - first,
+            lead: self.slots.reach::<Seat>(first, last, from) - first,
         }
     }
 

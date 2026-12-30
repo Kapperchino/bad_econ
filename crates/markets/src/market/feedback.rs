@@ -16,19 +16,17 @@ use bad_econ_world::{
 };
 
 #[cube]
-pub(super) fn turn_away(refusals: &Refusals, seller: u32, units: u32, orders: u32) {
-    let row = Ref::<Refusal>::new(seller);
-    let mut refusal = refusals.claim(Unique::<Refusal>::assume(row));
+pub(super) fn turn_away(refusals: &Refusals, seller: Unique<Actor>, units: u32, orders: u32) {
+    let mut refusal = refusals.claim(Unique::<Refusal>::beside(seller));
     let refused = plus(refusal.units(), ticks(units, 0)).value;
     refusal.set_units(refused);
     refusal.add_orders(orders);
 }
 
 #[cube]
-pub fn serve(refusals: &Refusals, seller: u32, orders: u32) {
-    let row = Ref::<Refusal>::new(seller);
+pub fn serve(refusals: &Refusals, seller: Unique<Actor>, orders: u32) {
     refusals
-        .claim(Unique::<Refusal>::assume(row))
+        .claim(Unique::<Refusal>::beside(seller))
         .add_served(orders);
 }
 

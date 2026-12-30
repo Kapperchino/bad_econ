@@ -6,7 +6,7 @@ use crate::{
     settlement::{Credit, Debit, Route},
     stream::{FieldMarker, FieldSpan, StreamStore},
     system::{ConfigId, Echoing, Extent, Lanes, Sharing, StreamBindings, System, SystemSpec, Walk},
-    table::{LinksTo, TableName},
+    table::{Column, LinksTo, TableName},
     tally::{Cue, Passing, Pooled, Sheet, Tally, Totals},
     world::{Offer, World},
 };
@@ -19,13 +19,18 @@ use bad_econ_compute::{
     },
 };
 use burn_wgpu::CubeTensor;
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{
+    any::TypeId,
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 type Source<'a> = Box<dyn Fn() -> InstanceArgument + 'a>;
 
 pub struct Play<'a> {
     world: &'a World,
     totals: Totals,
+    issued: RefCell<BTreeSet<TypeId>>,
     sources: RefCell<BTreeMap<ConfigId, Source<'a>>>,
     stand_ins: RefCell<BTreeMap<ConfigId, StandIn>>,
 }
@@ -35,9 +40,18 @@ impl<'a> Play<'a> {
         Self {
             world,
             totals: Totals::default(),
+            issued: RefCell::default(),
             sources: RefCell::default(),
             stand_ins: RefCell::default(),
         }
+    }
+
+    pub(crate) fn issued<E: crate::settlement::Exchange>(&self) -> bool {
+        self.issued.borrow().contains(&TypeId::of::<E>())
+    }
+
+    pub(crate) fn mark_issued<E: crate::settlement::Exchange>(&self) {
+        self.issued.borrow_mut().insert(TypeId::of::<E>());
     }
 
     pub(crate) fn world(&self) -> &'a World {
@@ -176,7 +190,7 @@ impl<'a> Play<'a> {
             &world.device,
             &self.list::<L>(),
             FieldSpan::of::<By>(),
-            key_bits(keys),
+            key_bits(keys + By::Value::LINK_BIAS as usize),
         );
         self.hand_over::<Packed<L>>(lined)
     }

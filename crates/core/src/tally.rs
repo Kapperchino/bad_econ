@@ -14,6 +14,7 @@ use bad_econ_compute::{
     Device,
     parallel::reduction::TickRows,
     storage::{
+        flags::{FaultFlags, KernelFaults},
         layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
         tiles::Words,
         words::{Ticks, equal, lt, maximum, ticks, zero},
@@ -153,6 +154,37 @@ impl<T: Tally> Post<T> {
         if key < self.keys {
             self.add(2 * key, first);
             self.add(2 * key + 1, second);
+        }
+    }
+
+    pub(crate) fn post_checked(&mut self, key: u32, first: u32, second: u32, control: &mut [u32]) {
+        let mut overflow = 0u32;
+        if key >= self.keys {
+            KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)).record(control);
+        }
+        if key < self.keys {
+            let a = self.add_carrying(2 * key, first);
+            let b = self.add_carrying(2 * key + 1, second);
+            overflow = a | b;
+        }
+        if overflow != 0 {
+            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
+        }
+    }
+
+    pub(crate) fn post_checked_amount(&mut self, key: u32, amount: Ticks, control: &mut [u32]) {
+        let mut overflow = 0u32;
+        if key >= self.keys {
+            KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)).record(control);
+        }
+        if key < self.keys {
+            let carry = self.add_carrying(2 * key, amount.extract(LOW_WORD));
+            let high = amount.extract(HIGH_WORD) + carry;
+            let lost = u32::cast_from(high < carry);
+            overflow = lost | self.add_carrying(2 * key + 1, high);
+        }
+        if overflow != 0 {
+            KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
         }
     }
 

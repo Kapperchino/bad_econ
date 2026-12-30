@@ -8,6 +8,8 @@ pub mod exchange;
 pub mod feedback;
 pub mod handling;
 pub mod hiring;
+#[cfg(test)]
+mod invoice_tests;
 pub mod manifest;
 pub mod news;
 pub mod patronage;

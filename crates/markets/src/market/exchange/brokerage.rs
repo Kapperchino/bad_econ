@@ -15,7 +15,7 @@ use crate::{
 use anyhow::Result;
 use bad_econ_compute::gpu::random::mix;
 use bad_econ_core::{
-    list::{List, Listed, Listing},
+    list::{Invoices, List, Listed, Listing},
     operator::{
         self, Fare, Ladder, Level, Places, PriceOrder, Sharing, Stand, Supply, TradeBook,
         TradeRows, Unmet, Want,
@@ -209,7 +209,7 @@ fn find_strangers(
     deals: Listed<Deals>,
     mut strangers: Listing<Strangers>,
 ) {
-    let deal = deals.at(id.row);
+    let deal = deals.at(id.row).trade();
     let buyer = deal.claim;
     let seller = deal.offer;
     let buyer_profile = profiles.at(Ref::new(buyer));
@@ -254,7 +254,7 @@ fn fund_introductions(
 ) {
     if strangers.holds(id.row) {
         let mut want = strangers.at(id.row);
-        let deals = deals.trades();
+        let deals = deals.invoices();
         let buyer = deals.trade(id.row).claim;
         let orders = deals.first(buyer + 1) - deals.first(buyer);
         let cash = actors.at(Ref::<Actor>::new(buyer)).cash();
@@ -357,7 +357,7 @@ fn count_unserved(id: RowId, declined: Listed<Declined>, mut waiting: Fill<Waiti
 #[derive(CubeType)]
 struct Served {
     services: TradeRows,
-    deals: TradeRows,
+    deals: Invoices,
 }
 
 #[cube]
@@ -406,7 +406,7 @@ fn pay_brokers(
     let rows = services.capacity();
     let served = Served {
         services: services.trades(),
-        deals: deals.trades(),
+        deals: deals.invoices(),
     };
     let speaks = group.leader();
     if served.leads(id.row) {

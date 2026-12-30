@@ -811,6 +811,98 @@ fn unbounded(cash: Ticks, minutes: u32, wage: u32, requested: u32) -> Funding {
 }
 ```
 
+## Settling a batch of markets
+
+An `Exchange` binds the input trades, invoices, seller rows and account table. The engine accepts a single issuing pass and a single collection pass over their respective row types. The issuing pass writes a four-word invoice containing buyer, seller, quantity and price. It credits the seller's tally from that same quantity and price. This keeps the size of the original trade record. It requires the quantity to fit in 32 bits. The GPU flags an out-of-range quantity, an invalid seller key or an overflowing tally.
+
+The buyer pass collects each contiguous run once. Its leading row receives the totals and the invoice range for shipment booking. The sum of all buyer totals equals the sum of seller proceeds because both group the same set of invoice products. This argument assumes complete execution, valid account mappings, grouping by buyer and no arithmetic faults. The GPU still checks the resulting ledger balances.
+
+A market cannot use another market's seller pass.
+
+```compile_fail,E0308
+# fn main() {}
+# use bad_econ_core::{settlement::{Exchange, Issue, Sales}, system::System};
+fn crossed<A: Exchange, B: Exchange, I: System, S: System>(
+    issue: Issue<A, I>, sales: Sales<B, S>,
+) {
+    let _batch = issue.pair(sales);
+}
+```
+
+Pairing consumes the issuing pass. Execution consumes the batch. The engine checks for repeated plays before dispatch and marks each play as issued for that exchange. A failed inspection leaves the play spent. Recovery starts from the simulation's rollback boundary. A fresh play over a copied input stream is a separate submission.
+
+```compile_fail,E0382
+# fn main() {}
+# use bad_econ_core::{settlement::{Exchange, Issue, Sales}, system::System};
+fn replay<E: Exchange, I: System, S: System>(
+    issue: Issue<E, I>, first: Sales<E, S>, second: Sales<E, S>,
+) {
+    let _batch = issue.pair(first);
+    let _again = issue.pair(second);
+}
+```
+
+The issuer has to post exactly once in an unconditional statement. A second call would credit the seller twice while overwriting the buyer's invoice.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{system, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Issuer, Receipts, Issued, Paid}, system::RowId};
+# use bad_econ_world::{host::Control, tables::Actor};
+# use cubecl::prelude::*;
+# struct Trades;
+# impl List for Trades { type Row = Trade; }
+# struct Bills;
+# impl List for Bills { type Row = Invoice; }
+# impl Exchange for Bills { type Source = Trades; type Seller = Actor; type Account = Actor; }
+#[system(over = Listed<Trades>)]
+fn duplicate(id: RowId, trades: Listed<Trades>, mut port: Issuer<Bills>, mut control: Control) {
+    let first = Invoice::from_trade(&trades.at(id.row), 10, &mut control.words);
+    let again = Invoice::from_trade(&trades.at(id.row), 10, &mut control.words);
+    port.issue(0, first, 0, 1, &mut control.words);
+    port.issue(0, again, 0, 1, &mut control.words);
+}
+```
+
+Each seller row collects its own totals unconditionally.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{system, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Issuer, Receipts, Issued, Paid}, system::RowId};
+# use bad_econ_world::{host::Control, tables::Actor};
+# use cubecl::prelude::*;
+# struct Trades;
+# impl List for Trades { type Row = Trade; }
+# struct Bills;
+# impl List for Bills { type Row = Invoice; }
+# impl Exchange for Bills { type Source = Trades; type Seller = Actor; type Account = Actor; }
+#[system(over = Actor)]
+fn skip(id: RowId, port: Receipts<Bills>) {
+    if id.row > 0 {
+        let sale = port.collect(0);
+    }
+}
+```
+
+Only the leading invoice in each run may process the buyer's account. The compiler requires the guard and checks that the invoice port, the iteration list and the issued market agree.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{system, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Issuer, Receipts, Issued, Paid}, system::RowId};
+# use bad_econ_world::{host::Control, tables::Actor};
+# use cubecl::prelude::*;
+# struct Trades;
+# impl List for Trades { type Row = Trade; }
+# struct Bills;
+# impl List for Bills { type Row = Invoice; }
+# impl Exchange for Bills { type Source = Trades; type Seller = Actor; type Account = Actor; }
+#[system(over = Listed<Bills>)]
+#[transition(Issued<Bills> -> Paid<Bills>)]
+fn unguarded(port: Invoiced<Bills>, mut control: Control) {
+    let run = port.collect(&mut control.words);
+    let account = run.account();
+}
+```
+
 ## What still depends on execution
 
 The proof assumes valid initial balances, representable arithmetic and correct runtime keys. The scheduler checks the types and order of the paired passes. Actual row membership, key coverage, trade quantities across separate kernels, dispatch success and concurrent writes still depend on execution. The simulation checks totals, shipment state and arithmetic faults on the GPU. Daily audit and rollback remain enabled.

@@ -45,6 +45,7 @@ impl BrokerDirectory {
             let site = rows.at(id as usize).position;
             (site.y * side / map * side + site.x * side / map, id)
         });
+        actors.dedup();
         Self {
             actors: actors.into(),
         }

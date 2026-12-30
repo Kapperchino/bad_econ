@@ -3,7 +3,7 @@ use super::{
     demand::Sources,
     distribution,
     manifest::{Shipped, consign_deals, manifest},
-    posting::{Deals, SupplierMemory, Trades, strike_dealers_deals},
+    posting::{Deals, SupplierMemory, Till, Trades},
     purses::{Budgets, BuyerRows, Need, PurseRule, Shoppers, Shopping, spendable},
     search::quotes::{ShopQuotes, Shops},
     stall::{Booth, Seller, Stall, whole},
@@ -154,19 +154,26 @@ impl BidMarket<'_> {
             .filter(|(_, trades)| trades.capacity > 0)
             .map(|(market, trades)| Collection::new(market, trades))
             .collect::<Vec<_>>();
-        Play::together(collections.iter().map(|collection| &collection.day))
-            .run(strike_dealers_deals);
-        let shipping = collections
-            .iter()
-            .filter(|collection| collection.market.network == NetworkActivity::Active)
-            .map(|collection| &collection.day);
-        let shipped = Play::together(shipping)
-            .run(consign_deals)
-            .list::<Shipped>();
-        let shipped = markets
-            .first()
-            .map_or(Ok(None), |market| manifest(market.booth.world, &shipped))?;
-        collections.iter().for_each(Collection::settle);
+        let tills = collections.iter().map(Collection::till).collect::<Vec<_>>();
+        let shipped = Till::dealers(&tills, || {
+            let shipping = collections
+                .iter()
+                .filter(|collection| collection.market.network == NetworkActivity::Active)
+                .map(|collection| &collection.day);
+            let shipped = Play::together(shipping)
+                .run(consign_deals)
+                .list::<Shipped>();
+            let shipped = markets
+                .first()
+                .map_or(Ok(None), |market| manifest(market.booth.world, &shipped))?;
+
+            Ok(shipped)
+        })?;
+        for collection in &collections {
+            if collection.market.booth.parameters.market == MarketFlag::Input(InputMarket::Grain) {
+                collection.day.run(mark_collected);
+            }
+        }
         Ok(shipped)
     }
 }
@@ -183,14 +190,16 @@ impl<'a> Collection<'a> {
         Self { market, day }
     }
 
-    fn settle(&self) {
+    fn till(&self) -> Till<'_, 'a, 'a> {
         let booth = &self.market.booth;
-        match booth.parameters.market {
-            MarketFlag::Input(InputMarket::Grain) => {
-                booth.settle(&self.day, SupplierMemory::Unused);
-                self.day.run(mark_collected);
-            }
-            _ => booth.settle(&self.day, SupplierMemory::Kept),
+        let memory = match booth.parameters.market {
+            MarketFlag::Input(InputMarket::Grain) => SupplierMemory::Unused,
+            _ => SupplierMemory::Kept,
+        };
+        Till {
+            booth,
+            day: &self.day,
+            memory,
         }
     }
 }
@@ -421,7 +430,7 @@ fn empty_trays(mut tray: BidTrayRow) {
 
 #[system(over = Listed<Deals>)]
 fn mark_collected(id: RowId, trays: BidTrays, deals: Listed<Deals>) {
-    let deals = deals.trades();
+    let deals = deals.invoices();
     if deals.leads(id.row) {
         let buyer = Ref::<BidTray>::new(deals.trade(id.row).claim);
         let mut tray = trays.claim(Unique::<BidTray>::assume(buyer));
