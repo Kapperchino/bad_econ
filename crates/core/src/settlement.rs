@@ -1,6 +1,9 @@
 mod plan;
 
-pub use plan::{Closed, Open, Ordered, Pending, Plan, Transition, step};
+pub use plan::{
+    Closed, ListedRows, Open, Ordered, PackedRows, Pending, Plan, Transition, collectively, order,
+    step,
+};
 
 use crate::{system::System, table::TableName};
 use std::marker::PhantomData;

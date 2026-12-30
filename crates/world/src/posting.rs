@@ -1,4 +1,4 @@
-use crate::tables::{ActorRow, actor};
+use crate::tables::{ActorRow, Employee, Employer, PublicFund, actor};
 use bad_econ_compute::storage::{layout::LOW_WORD, words::Ticks};
 use bad_econ_core::{balanced, table::Writes};
 use cubecl::prelude::*;
@@ -40,7 +40,25 @@ impl Payment {
 }
 
 #[balanced]
-pub fn reserve_wages(employer: &mut ActorRow, amount: Ticks) {
+pub fn research_time(worker: &mut ActorRow<Employee>, minutes: Ticks) {
+    worker.sub_time(minutes);
+    worker.add_research_minutes(minutes);
+}
+
+#[balanced]
+pub fn cartage_time(worker: &mut ActorRow<Employee>, minutes: Ticks) {
+    worker.sub_time(minutes);
+    worker.add_cartage_minutes(minutes);
+}
+
+#[balanced]
+pub fn freight_time(crew: &mut ActorRow, minutes: Ticks) {
+    crew.sub_crew_minutes(minutes);
+    crew.add_cartage_minutes(minutes);
+}
+
+#[balanced]
+pub fn reserve_wages(employer: &mut ActorRow<Employer>, amount: Ticks) {
     employer.sub_cash(amount);
     employer.add_escrow(amount);
 }
@@ -64,17 +82,23 @@ pub struct Wages {
 
 #[balanced]
 impl Wages {
-    pub fn pay(&self, employer: &mut ActorRow) {
+    pub fn pay(&self, employer: &mut ActorRow<Employer>) {
         employer.sub_escrow(self.gross);
     }
 
-    pub fn receive(&self, worker: &mut ActorRow) {
+    pub fn receive(&self, worker: &mut ActorRow<Employee>) {
         worker.add_cash(self.gross);
     }
 }
 
 #[balanced]
-pub fn withhold(worker: &mut ActorRow, previous: Ticks, reserve: Ticks, tax: Ticks, charge: Ticks) {
+pub fn withhold(
+    worker: &mut ActorRow<Employee>,
+    previous: Ticks,
+    reserve: Ticks,
+    tax: Ticks,
+    charge: Ticks,
+) {
     worker.sub_payroll_reserve(previous);
     worker.add_cash(previous);
     worker.sub_cash(reserve);
@@ -138,11 +162,11 @@ pub struct Spending {
 
 #[balanced]
 impl Spending {
-    pub fn draw(&self, row: &mut ActorRow) {
+    pub fn draw(&self, row: &mut ActorRow<PublicFund>) {
         row.sub_public_funds(self.total);
     }
 
-    pub fn disburse(&self, row: &mut ActorRow) {
+    pub fn disburse(&self, row: &mut ActorRow<Employee>) {
         row.add_cash(self.total);
         row.add_public_wages(self.wages);
         row.add_poor_relief(minus(self.total, self.wages));

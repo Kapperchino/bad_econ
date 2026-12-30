@@ -426,8 +426,8 @@ impl Haul {
                 while goods != 0 && minutes > 0 {
                     let good = goods.trailing_zeros() + 1;
                     let good_at = each_good(good);
-                    let waited = At::<RingSlot>::new(days);
-                    let order = client.awaiting_cartage(good_at, waited);
+                    let waited = bad_econ_world::trade::Waiting::for_trip(good_at, days);
+                    let order = waited.available(&client.view());
                     if !equal(order, zero()) {
                         let load = minimum(
                             order,
@@ -444,8 +444,9 @@ impl Haul {
                             ),
                         );
                         pending = select(equal(load, order), pending, min(pending, days));
-                        let slot = At::<RingSlot>::new((self.day + days) % config.ring);
-                        bad_econ_world::trade::carry(client, good_at, waited, slot, load);
+                        let arrival =
+                            bad_econ_world::trade::Arrival::after(self.day, days, config.ring);
+                        waited.dispatch(client, &arrival, load);
                         let carried =
                             freight_load(config, good, times(load, days).record(control), control);
                         let fee = freight_charge(carried, price, control);
@@ -501,16 +502,14 @@ fn pay_carters(
     if crewed {
         let carried = crewed_minutes.total(0u32);
         let stranded = positive(needed.total(0u32), carried);
-        driver.set_crew_minutes(ticks(free - worked, 0));
+        bad_econ_world::posting::freight_time(&mut driver, ticks(worked, 0));
         driver.add_unfilled(select(
             worked >= offered,
             bounded_product_ceiling(stranded, ticks(worked, 0), maximum(carried, ticks(1, 0))),
             zero(),
         ));
     } else {
-        let time = driver.time().extract(LOW_WORD);
-        driver.set_time(ticks(time - worked, 0));
+        bad_econ_world::posting::cartage_time(&mut driver.employee(), ticks(worked, 0));
     }
-    driver.add_cartage_minutes(ticks(worked, 0));
     fares.collect(&mut driver, row);
 }

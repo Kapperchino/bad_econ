@@ -1,6 +1,6 @@
 use crate::{
     list::List,
-    play::Play,
+    play::{Play, Plays},
     stream::FieldMarker,
     system::System,
     table::{LinksTo, TableName},
@@ -9,6 +9,8 @@ use std::marker::PhantomData;
 
 pub enum Open {}
 pub enum Closed {}
+pub struct ListedRows<L>(PhantomData<L>);
+pub struct PackedRows<L>(PhantomData<L>);
 pub struct Pending<Mode, L, Key>(PhantomData<(Mode, L, Key)>);
 pub struct Ordered<Mode, L, Key>(PhantomData<(Mode, L, Key)>);
 
@@ -31,7 +33,97 @@ pub fn step<From, To>(system: impl Transition<From, To>) -> Plan<From, To, impl 
     }
 }
 
+#[doc(hidden)]
+pub fn collectively<From, To>(
+    days: Plays<'_, '_>,
+    system: impl Transition<From, To>,
+) -> Plan<From, To, impl FnOnce(&Play<'_>)> {
+    Plan {
+        execute: move |_: &Play<'_>| {
+            days.run(system);
+        },
+        states: PhantomData,
+    }
+}
+
+pub fn order<L, Key>() -> Plan<Open, Ordered<Open, L, Key>, impl FnOnce(&Play<'_>)>
+where
+    L: List,
+    Key: FieldMarker<Record = L::Row, Value: LinksTo<Target: TableName>>,
+{
+    Plan {
+        execute: |day: &Play<'_>| {
+            day.line_up::<L, Key>();
+        },
+        states: PhantomData,
+    }
+}
+
+impl<From, L: List, F: FnOnce(&Play<'_>)> Plan<From, ListedRows<L>, F> {
+    pub fn pack(self) -> Plan<From, PackedRows<L>, impl FnOnce(&Play<'_>)> {
+        Plan {
+            execute: move |day: &Play<'_>| {
+                (self.execute)(day);
+                day.pack::<L>();
+            },
+            states: PhantomData,
+        }
+    }
+}
+
 impl<From, To, F: FnOnce(&Play<'_>)> Plan<From, To, F> {
+    pub fn then_each<'w, Next, G: FnOnce(&Play<'_>), D: std::borrow::Borrow<Play<'w>>>(
+        self,
+        first: (D, Plan<To, Next, G>),
+        rest: impl IntoIterator<Item = (D, Plan<To, Next, G>)>,
+    ) -> Plan<From, Next, impl FnOnce(&Play<'_>)> {
+        Plan {
+            execute: move |day: &Play<'_>| {
+                (self.execute)(day);
+                for (target, step) in std::iter::once(first).chain(rest) {
+                    (step.execute)(target.borrow());
+                }
+            },
+            states: PhantomData,
+        }
+    }
+
+    pub fn also(self, visit: impl FnOnce(&Play<'_>)) -> Plan<From, To, impl FnOnce(&Play<'_>)> {
+        Plan {
+            execute: move |day: &Play<'_>| {
+                (self.execute)(day);
+                visit(day);
+            },
+            states: PhantomData,
+        }
+    }
+
+    pub fn after<G: FnOnce(&Play<'_>)>(
+        self,
+        prior: Option<Plan<From, From, G>>,
+    ) -> Plan<From, To, impl FnOnce(&Play<'_>)> {
+        Plan {
+            execute: move |day: &Play<'_>| {
+                if let Some(step) = prior {
+                    (step.execute)(day);
+                }
+                (self.execute)(day);
+            },
+            states: PhantomData,
+        }
+    }
+
+    pub fn optionally<G: FnOnce(&Play<'_>)>(
+        self,
+        step: Option<Plan<To, To, G>>,
+    ) -> Plan<From, To, impl FnOnce(&Play<'_>)> {
+        self.also(move |day| {
+            if let Some(next) = step {
+                (next.execute)(day);
+            }
+        })
+    }
+
     pub fn then<Next, G: FnOnce(&Play<'_>)>(
         self,
         next: Plan<To, Next, G>,

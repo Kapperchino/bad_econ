@@ -10,7 +10,7 @@ use bad_econ_core::{
     gift::Give,
     list::{List, Listed},
     parameters, system, table,
-    table::{At, ColumnMarker, Reading, Unique},
+    table::{ColumnMarker, Reading, Unique},
 };
 use bad_econ_domain::measures::GRAMS_PER_KILOGRAM;
 use bad_econ_world::posting::{RailPayment, release_delivery};
@@ -18,7 +18,7 @@ use bad_econ_world::{
     business::lower_input_cost,
     host::Control,
     stock::each_good,
-    tables::{ActorView, Firms, RingSlot},
+    tables::{ActorView, Firms},
 };
 
 const STIR: u32 = 0x9E37_79B1;
@@ -236,9 +236,9 @@ impl Shipment {
 
     fn schedule(&self, config: &EconomyConfig, buyer: &mut ActorRow, day: u32) {
         let good = each_good(self.good);
-        let by_road = At::<RingSlot>::new(self.road_days);
-        let slot = At::<RingSlot>::new((day + self.path.days) % config.ring);
-        bad_econ_world::trade::carry(buyer, good, by_road, slot, self.quantity);
+        let waiting = bad_econ_world::trade::Waiting::for_trip(good, self.road_days);
+        let arrival = bad_econ_world::trade::Arrival::after(day, self.path.days, config.ring);
+        waiting.dispatch(buyer, &arrival, self.quantity);
     }
 }
 

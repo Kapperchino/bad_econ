@@ -55,10 +55,8 @@ fn divide_wallet(
     let moved = wallets.transfer(&mut parent, &mut household, 1, reason, lot);
     #[comptime]
     if let ComptimeOption::Some(crews) = &roster.crews {
-        let from = Ref::<Crew>::new(formation.parent());
-        let to = Ref::<Crew>::new(formation.household());
-        let mut leaving = crews.claim(Unique::<Crew>::assume(from));
-        let mut joining = crews.claim(Unique::<Crew>::assume(to));
+        let mut leaving = crews.claim(Unique::<Crew>::beside(parent.own()));
+        let mut joining = crews.claim(Unique::<Crew>::beside(household.own()));
         let staff = seated_workers(&leaving.view());
         share_crews(&mut leaving, &mut joining, moved.working, staff);
         report_job(&mut parent, &leaving.view());

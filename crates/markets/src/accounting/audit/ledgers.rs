@@ -37,8 +37,24 @@ impl TransitTotal {
     }
 }
 
+pub(super) struct Audited<'a> {
+    world: &'a World,
+}
+
+impl<'a> Audited<'a> {
+    pub(super) fn collect(world: &'a World, rings: &RingValidation<'_>) -> Self {
+        rings.check(world);
+        world.play().run(audit_ledgers);
+        Self { world }
+    }
+
+    pub(super) fn into_world(self) -> &'a World {
+        self.world
+    }
+}
+
 #[system(over = Actor)]
-pub(super) fn audit_ledgers(
+fn audit_ledgers(
     actor: ActorRow,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
@@ -75,10 +91,7 @@ fn check_payroll(
 
 #[cube]
 fn check_commitments(actor: &ActorView, control: &mut [u32]) {
-    if !equal(actor.escrow(), zero())
-        || !equal(actor.pipeline(), zero())
-        || !equal(actor.due(), zero())
-    {
+    if actor.unsettled() {
         KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
     }
 }

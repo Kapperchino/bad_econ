@@ -735,8 +735,7 @@ pub(crate) fn canvass_crews(
     mut stamina: Post<Stamina>,
 ) {
     let household = crew.id().row();
-    let row = Ref::<Actor>::new(household);
-    let mut worker = actors.claim(Unique::<Actor>::assume(row));
+    let mut worker = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
     if profiles.at(Ref::beside(worker.id())).kind().is_household() {
         let team = team(&config, &worker.view());
         let jobless = Hand::at(&config, &profiles, &actors, worker.view()).grievance(team, 0u64, 0);
@@ -808,8 +807,7 @@ pub(crate) fn take_crews_sides(
     mut strike_pay: Post<StrikePay>,
 ) {
     let household = crew.id().row();
-    let row = Ref::<Actor>::new(household);
-    let mut worker = actors.claim(Unique::<Actor>::assume(row));
+    let mut worker = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
     if profiles.at(Ref::beside(worker.id())).kind().is_household() {
         let striking = code_word::<UnionStanding>(UnionStanding::Striking);
         let working = code_word::<UnionStanding>(UnionStanding::Working);
@@ -970,8 +968,7 @@ pub(crate) fn mourn_crews(
     hangings: Sums<Hangings>,
 ) {
     let household = crew.id().row();
-    let row = Ref::<Actor>::new(household);
-    let mut worker = actors.claim(Unique::<Actor>::assume(row));
+    let mut worker = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
     if profiles.at(Ref::beside(worker.id())).kind().is_household() {
         let mut outrage = 0u32;
         for seat in 0..comptime!(SEATS) {

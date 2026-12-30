@@ -6,7 +6,7 @@ use super::{
     news::{Sourcings, note_supplier},
     purses::{
         Basket, BasketRow, Baskets, Budget, BudgetView, Budgets, Errand, ErrandView, Errands, Fund,
-        Keepsake, Parcel, Parcels, Shopper, ShopperRow, Shoppers, cell_of,
+        Keepsake, Parcel, ParcelRow, Parcels, Shopper, ShopperRow, Shoppers, cell_of,
     },
     stall::{Booth, Company, Payment, Seller, Stall, whole},
 };
@@ -17,7 +17,10 @@ use bad_econ_core::{
     list::{List, Listed, Listing, Packed},
     operator::Trade,
     play::Play,
-    record, system,
+    proof::advance,
+    proven, record,
+    settlement::{Closed, ListedRows, Open, PackedRows, Plan},
+    system,
     system::{Config, Group, RowId},
     table::{At, Reading, Ref, Unique},
     tally::{Post, Sums, Tally},
@@ -31,7 +34,6 @@ use bad_econ_world::{
     stock::each_good,
     tables::{
         Actor, ActorRow, ActorView, Actors, Contacts, Dealer, Dealers, FirmRow, Firms, Refusals,
-        RingSlot,
     },
 };
 use bad_econ_world::{
@@ -45,7 +47,7 @@ pub struct Deals;
 
 #[record]
 pub struct Recipient {
-    household: u32,
+    parcel: Unique<Parcel>,
 }
 
 struct Deliveries;
@@ -110,24 +112,32 @@ impl Handover {
     }
 }
 
+enum Tallied {}
+enum Divided {}
+enum Delivered {}
+enum Paid {}
+
 impl Booth<'_> {
     fn handover(&self) -> Handover {
         Handover::of(self.stall.side, self.parameters.market)
     }
 
-    pub fn settle(&self, day: &Play<'_>, memory: SupplierMemory) {
-        let memory = match self.world.config().commercial_networks.is_disabled() {
-            true => SupplierMemory::Unused,
-            false => memory,
+    fn shipment<S>(
+        &self,
+        memory: SupplierMemory,
+    ) -> Plan<S, Paid, impl FnOnce(&Play<'_>) + use<S>> {
+        let remember = match (
+            self.world.config().commercial_networks.is_disabled(),
+            memory,
+        ) {
+            (false, SupplierMemory::Kept) => Some(remember_suppliers()),
+            _ => None,
         };
-        let received = match (self.handover(), memory) {
-            (Handover::AtTheCounter | Handover::OnSite, _) => day,
-            (Handover::Shipped, SupplierMemory::Unused) => day.run(receive_trades),
-            (Handover::Shipped, SupplierMemory::Kept) => {
-                day.run(receive_trades).run(remember_suppliers)
-            }
-        };
-        received.run(record_sales);
+        receive_trades().optionally(remember)
+    }
+
+    pub(super) fn settle(&self, day: &Play<'_>, memory: SupplierMemory) {
+        Till::settle_all(&[Till { booth: self, day }], memory);
     }
 }
 
@@ -142,31 +152,52 @@ impl Till<'_, '_, '_> {
             .iter()
             .filter(|till| till.booth.handover() != Handover::Shipped)
             .collect::<Vec<_>>();
-        Play::together(carried.iter().map(|till| till.day)).run(tally_purchases);
-        if let Some(till) = carried.first() {
-            match till.booth.company() {
-                Company::Alone => till.day.run(take_home),
-                Company::Crowds => {
-                    carried.iter().for_each(|counter| {
-                        counter
-                            .booth
-                            .day()
-                            .run(divide_hauls)
-                            .run(list_deliveries)
-                            .pack::<Deliveries>()
-                            .run(deliver_baskets);
-                    });
-                    till.day.run(pay_for_hauls)
+        match (carried.split_first(), tills.split_first()) {
+            (Some((&buyer, others)), Some((first, rest))) => {
+                let tally = tally_purchases(Play::together(carried.iter().map(|till| till.day)));
+                let close = |till: &Self| {
+                    let shipment = match till.booth.handover() {
+                        Handover::Shipped => Some(till.booth.shipment::<Paid>(memory)),
+                        _ => None,
+                    };
+                    (till.day, record_sales().after(shipment))
+                };
+                let wallets = |day: &Play<'_>| match buyer.booth.stall.side {
+                    Buyers::Shoppers => settle_wallets(buyer.booth.world, day),
+                    Buyers::Firms => {}
+                };
+                match buyer.booth.company() {
+                    Company::Alone => tally
+                        .then(take_home())
+                        .also(wallets)
+                        .then_each(close(first), rest.iter().map(close))
+                        .run(buyer.day),
+                    Company::Crowds => {
+                        let deliver = |till: &Self| {
+                            (
+                                till.booth.day(),
+                                divide_hauls()
+                                    .then(list_deliveries())
+                                    .pack()
+                                    .then(deliver_baskets()),
+                            )
+                        };
+                        tally
+                            .then_each(deliver(buyer), others.iter().copied().map(deliver))
+                            .then(pay_for_hauls())
+                            .also(wallets)
+                            .then_each(close(first), rest.iter().map(close))
+                            .run(buyer.day);
+                    }
                 }
-            };
-            match till.booth.stall.side {
-                Buyers::Shoppers => settle_wallets(till.booth.world, till.day),
-                Buyers::Firms => {}
             }
+            _ => tills.iter().for_each(|till| {
+                till.booth
+                    .shipment::<Open>(memory)
+                    .then(record_sales())
+                    .run(till.day);
+            }),
         }
-        tills
-            .iter()
-            .for_each(|till| till.booth.settle(till.day, memory));
     }
 }
 
@@ -277,7 +308,29 @@ pub fn strike_dealers_deals(
     );
 }
 
+#[derive(CubeType)]
+struct Invoice {
+    quantity: Ticks,
+    amount: Ticks,
+}
+
+#[proven(result.quantity == units, result.amount == result.quantity * price)]
+fn invoice(units: u32, price: u32) -> Invoice {
+    let quantity = widen(units);
+    let amount = product(units, price);
+    Invoice { quantity, amount }
+}
+
+#[cube]
+fn traded_units(amount: Ticks, control: &mut [u32]) -> u32 {
+    if amount.extract(HIGH_WORD) > 0 {
+        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
+    }
+    amount.extract(LOW_WORD)
+}
+
 #[system(over = Listed<Deals>)]
+#[transition(batch Open -> Tallied)]
 fn tally_purchases(
     id: RowId,
     profiles: Profiles<Reading>,
@@ -303,8 +356,9 @@ fn tally_purchases(
             let deal = deals.trade(row);
             shop = deal.offer;
             price = pricing::posted_price(&profiles, &Trader::at(&actors, &firms, shop), good);
-            units = plus(units, deal.amount).record(&mut control.words);
-            paid = plus(paid, times(deal.amount, price).value).record(&mut control.words);
+            let bill = invoice(traded_units(deal.amount, &mut control.words), price);
+            units = plus(units, bill.quantity).record(&mut control.words);
+            paid = plus(paid, bill.amount).record(&mut control.words);
             row += 1;
         }
         let cell = cell_of(&stall, &shoppers, buyer).target();
@@ -504,9 +558,10 @@ impl Homes {
             covered += own;
             spare += cash - own;
         }
-        let missing = owed - group.sum64(covered);
+        let collected = group.sum64(covered);
+        let missing = owed - min(owed, collected);
         let spare = group.sum64(spare);
-        if missing > spare {
+        if collected > owed || missing > spare {
             KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
         }
         let mut chipped = Split::new(narrowed(min(missing, spare)), narrowed(spare));
@@ -515,15 +570,20 @@ impl Homes {
             let seated = seat < past;
             let mut left = zero();
             let mut own = zero();
+            let mut cash = zero();
             if seated {
-                let cash = self.member(seat).cash();
+                cash = self.member(seat).cash();
                 own = minimum(self.baskets.claim(self.basket(seat)).bill(), cash);
                 left = minus(cash, own);
             }
             let chip = chipped.next_across(left, group);
             if seated {
+                let charge = advance(own, chip, cash);
+                if !equal(chip, charge.share) {
+                    KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
+                }
                 let payment = MarketPayment {
-                    amount: plus(own, chip).record(control),
+                    amount: charge.through,
                 };
                 payment.pay(&mut self.member(seat));
             }
@@ -540,7 +600,7 @@ impl Homes {
         control: &mut [u32],
     ) {
         let row = shopper.id().row();
-        let mut owed = 0u64;
+        let mut owed = zero();
         for errand in 0..errands.count() {
             let cell = shopper.cell(At::<Errand>::new(errand));
             if cell.is_some() {
@@ -555,17 +615,18 @@ impl Homes {
                             company,
                         );
                     }
-                    owed += native(haul.paid());
+                    owed = plus(owed, haul.paid()).record(control);
                 }
             }
         }
-        if owed > 0u64 {
-            self.pay(row, owed, group, control);
+        if !equal(owed, zero()) {
+            self.pay(row, native(owed), group, control);
         }
     }
 }
 
 #[system(over = Shopper)]
+#[transition(Tallied -> Paid)]
 fn take_home(
     shopper: ShopperRow,
     homes: Homes,
@@ -584,6 +645,7 @@ fn take_home(
 }
 
 #[system(over = Shopper, lanes = Search)]
+#[transition(Tallied -> Divided)]
 fn divide_hauls(
     shopper: ShopperRow,
     homes: Homes,
@@ -608,13 +670,17 @@ fn divide_hauls(
 }
 
 #[system(over = Parcel)]
-fn list_deliveries(id: RowId, parcels: Parcels, mut recipients: Listing<Deliveries>) {
-    if parcels.at(Ref::<Parcel>::new(id.row)).units() > 0 {
-        recipients.list(Recipient { household: id.row });
+#[transition(Divided -> ListedRows<Deliveries>)]
+fn list_deliveries(parcel: ParcelRow, mut recipients: Listing<Deliveries>) {
+    if parcel.units() > 0 {
+        recipients.list(Recipient {
+            parcel: parcel.own(),
+        });
     }
 }
 
 #[system(over = Listed<Packed<Deliveries>>)]
+#[transition(PackedRows<Deliveries> -> Delivered)]
 fn deliver_baskets(
     id: RowId,
     recipients: Packed<Deliveries>,
@@ -623,10 +689,9 @@ fn deliver_baskets(
     payment: Payment,
 ) {
     if id.row < recipients.count() {
-        let row = recipients.at(id.row).household;
-        let mut parcel = homes
-            .parcels
-            .claim(Unique::<Parcel>::assume(Ref::<Parcel>::new(row)));
+        let recipient = recipients.at(id.row).parcel;
+        let row = recipient.row();
+        let mut parcel = homes.parcels.claim(recipient);
         let units = parcel.units();
         let basket = homes.baskets.claim(parcel.basket());
         let errand = errands.at(Ref::<Errand>::new(homes.crew.stall.errand));
@@ -648,6 +713,7 @@ fn deliver_baskets(
 }
 
 #[system(over = Shopper, lanes = Search)]
+#[transition(Delivered -> Paid)]
 fn pay_for_hauls(
     shopper: ShopperRow,
     homes: Homes,
@@ -667,6 +733,7 @@ fn pay_for_hauls(
 }
 
 #[system(over = Seller)]
+#[transition(Paid -> Closed)]
 fn record_sales(
     id: RowId,
     config: EconomyConfig,
@@ -724,10 +791,12 @@ fn sell(
 ) {
     let good = parameters.traded_good();
     let mut cells = TradeCells::of(profiles, &seller.view(), &retail.view(), good);
-    let proceeds = times32(sold, cells.price());
-    let payment = MarketPayment { amount: proceeds };
+    let bill = invoice(sold, cells.price());
+    let payment = MarketPayment {
+        amount: bill.amount,
+    };
     payment.collect(seller);
-    let units = ticks(sold, 0);
+    let units = bill.quantity;
     match comptime!(handover) {
         Handover::AtTheCounter | Handover::OnSite => {
             let purchase = Purchase {
@@ -805,18 +874,16 @@ impl Receipt {
         let units = lot.units;
         if units > 0 {
             let good = parameters.traded_good();
-            let quantity = ticks(units, 0);
+            let bill = invoice(units, lot.price);
+            let quantity = bill.quantity;
             let days = ceildiv(lot.trip, config.shipment_speed);
-            let price = lot.price;
-            let slot =
-                At::<RingSlot>::new(select(days == 0, (parameters.day + 1) % config.ring, days));
             let consignment = Consignment {
                 good: each_good(good),
                 units: quantity,
             };
-            consignment.book(buyer, slot, days);
+            consignment.book(buyer, parameters.day, days, config.ring);
             self.units = plus(self.units, quantity).record(control);
-            self.paid = plus(self.paid, times32(units, price)).record(control);
+            self.paid = plus(self.paid, bill.amount).record(control);
             let prepaid = cartage::prepaid(config, good, days);
             let unfunded = cartage::deposit(config, good, days) - prepaid;
             self.escrow = plus(self.escrow, times32(units, prepaid)).record(control);
@@ -832,14 +899,16 @@ impl Receipt {
         good: u32,
         control: &mut [u32],
     ) {
-        let cost = plus(self.paid, self.escrow).record(control);
-        let cash = buyer.cash();
-        if lt(cash, cost) {
+        let charge = advance(self.paid, self.escrow, buyer.cash());
+        let cost = charge.through;
+        if !equal(charge.before, self.paid) || !equal(charge.share, self.escrow) {
             KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
         }
-        let payment = MarketPayment { amount: self.paid };
+        let payment = MarketPayment {
+            amount: charge.before,
+        };
         payment.pay(buyer);
-        reserve_delivery(buyer, self.escrow);
+        reserve_delivery(buyer, charge.share);
         buyer.add_cartage_payable(self.owed);
         let delivered = CheckedTicks::ceiling_ratio(cost, 1, max(self.units.extract(LOW_WORD), 1))
             .record(control);
@@ -848,6 +917,7 @@ impl Receipt {
 }
 
 #[system(over = Listed<Deals>)]
+#[transition(for<M> M -> Paid)]
 fn receive_trades(
     id: RowId,
     config: EconomyConfig,
@@ -876,7 +946,11 @@ fn receive_trades(
                 &buyer,
                 &Trader::at(&actors, &firms, deal.offer),
                 terms.value.traded_good(),
-                deal.units_between(first, deal.offer),
+                select(
+                    first == deal.offer,
+                    0,
+                    traded_units(deal.amount, &mut control.words),
+                ),
             );
             receipt.book(&config, &mut buyer, &terms.value, &lot, &mut control.words);
             supplier = select(lot.trip > farthest, deal.offer, supplier);
@@ -899,6 +973,7 @@ fn receive_trades(
 }
 
 #[system(over = Listed<Deals>, lanes = Search)]
+#[transition(Paid -> Paid)]
 fn remember_suppliers(
     id: RowId,
     config: EconomyConfig,

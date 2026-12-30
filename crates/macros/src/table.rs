@@ -1,5 +1,5 @@
 use crate::{
-    columns::{ColumnField, PartMark, RunField, Width, type_name},
+    columns::{ColumnField, PartMark, RunField, Settlement, Width, type_name},
     syntax::{assigned, named_fields, setting},
 };
 use proc_macro2::TokenStream;
@@ -238,6 +238,27 @@ impl Declared<'_> {
             .unwrap_or_else(|| parse_quote!(pub))
     }
 
+    fn commitments(&self, module: &Ident) -> TokenStream {
+        let fields = self
+            .columns
+            .iter()
+            .filter(|field| matches!(field.settlement, Settlement::Outstanding))
+            .map(|field| &field.name)
+            .collect::<Vec<_>>();
+        match fields.is_empty() {
+            true => quote!(),
+            false => quote! {
+                pub fn unsettled(&self) -> bool
+                where #(A: ::bad_econ_core::table::Reads<#module::#fields>,)*
+                {
+                    false #(|| !::bad_econ_compute::storage::words::equal(
+                        self.#fields(), ::bad_econ_compute::storage::words::zero()
+                    ))*
+                }
+            },
+        }
+    }
+
     fn getters(&self, module: &Ident, table: &Type) -> TokenStream {
         let columns = self.columns.iter().map(|column| column.getter(module));
         let runs = self.runs.iter().map(|run| run.getter(module));
@@ -439,6 +460,7 @@ fn views(
         .map(|column| column.finder(&module, name));
     let mirrored = declared.columns.iter().map(|column| column.mirror(&module));
     let placement = placement(name, within);
+    let commitments = declared.commitments(&module);
     let identity = quote! {
         pub fn id(&self) -> ::bad_econ_core::table::Ref<#name> {
             ::bad_econ_core::table::Ref::<#name>::new(self.cells.row())
@@ -482,6 +504,7 @@ fn views(
 
                 #identity
 
+                #commitments
                 #getters
             }
         };
@@ -611,7 +634,10 @@ fn expand_table(
     let runs = RunField::all(&columns)?;
     let ledger_checks = columns
         .iter()
-        .filter(|column| arguments.ledger && !column.policies.is_empty())
+        .filter(|column| {
+            !column.policies.is_empty()
+                && (arguments.ledger || matches!(column.settlement, Settlement::Outstanding))
+        })
         .map(ColumnField::ledger_check);
     let visibility = &item.vis;
     let name = &item.ident;

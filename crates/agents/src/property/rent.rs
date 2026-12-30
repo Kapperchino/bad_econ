@@ -289,8 +289,7 @@ pub fn settle_household_rent(
                     }
                 }
                 ComptimeOption::Some(crews) => {
-                    let own = Ref::<Crew>::new(household.id().row());
-                    let mut crew = crews.claim(Unique::<Crew>::assume(own));
+                    let mut crew = crews.claim(Unique::<Crew>::beside(household.own()));
                     owe_landlords(&mut crew, actors, paid);
                     if config.rental_businesses > 0 && !lodging.exempt {
                         trim_homes(&mut crew, lodging.lodged);

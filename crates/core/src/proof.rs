@@ -1,9 +1,33 @@
 use crate::{Ticks, proven};
 use bad_econ_compute::storage::{
     flags::{FaultFlags, KernelFaults},
-    words::{bounded_product_ratio, equal, lt, maximum, minus, plus, ticks, zero},
+    words::{
+        bounded_product_ratio, divide, equal, lt, maximum, minus, native, plus, quotient, ticks,
+        zero,
+    },
 };
 use cubecl::prelude::*;
+
+#[cube]
+pub fn capped(available: Ticks) -> u32 {
+    u32::cast_from(min(native(available), u64::cast_from(u32::MAX)))
+}
+
+#[cube]
+pub fn capacity(resource: Ticks, rate: u32) -> u32 {
+    capped(divide(resource, rate))
+}
+
+#[cube]
+pub fn wide_capacity(resource: Ticks, rate: Ticks) -> u32 {
+    let available = quotient(native(resource), native(rate));
+    u32::cast_from(min(available, u64::cast_from(u32::MAX)))
+}
+
+#[cube]
+pub fn least(first: u32, second: u32) -> u32 {
+    min(first, second)
+}
 
 #[cube]
 pub fn checked_add(a: Ticks, b: Ticks, control: &mut [u32]) -> Ticks {
@@ -26,6 +50,48 @@ pub fn checked_sub(
 #[cube]
 pub fn funded(available: Ticks, due: Ticks) -> Ticks {
     select(lt(available, due), zero(), due)
+}
+
+#[derive(CubeType)]
+pub struct Reservation {
+    pub count: u32,
+    pub cost: Ticks,
+    pub work: Ticks,
+    pub cash_left: Ticks,
+    pub slots_left: Ticks,
+}
+
+#[proven(
+    result.count <= requested,
+    result.work == minutes * result.count,
+    result.cost == result.work * wage,
+    cash == result.cash_left + result.cost,
+    slots == result.slots_left + result.count
+)]
+pub fn reserve_shifts(
+    cash: Ticks,
+    slots: Ticks,
+    requested: u32,
+    minutes: u32,
+    wage: u32,
+) -> Reservation {
+    let price = product(minutes, wage);
+    let payable = wide_capacity(cash, price);
+    let openings = capped(slots);
+    let offered = least(requested, payable);
+    let count = least(offered, openings);
+    let cost = scaled(count, price);
+    let work = product(minutes, count);
+    let taken = widen(count);
+    let cash_left = minus(cash, cost);
+    let slots_left = minus(slots, taken);
+    Reservation {
+        count,
+        cost,
+        work,
+        cash_left,
+        slots_left,
+    }
 }
 
 #[derive(CubeType)]
@@ -61,6 +127,23 @@ pub struct Allocation {
     pub before: Ticks,
     pub through: Ticks,
     pub share: Ticks,
+}
+
+#[proven(
+    result.before + result.share == result.through,
+    result.share <= weight,
+    result.through <= total
+)]
+pub fn advance(counted: Ticks, weight: Ticks, total: Ticks) -> Allocation {
+    let before = minimum(counted, total);
+    let available = minus(total, before);
+    let share = minimum(available, weight);
+    let through = plus(before, share);
+    Allocation {
+        before,
+        share,
+        through,
+    }
 }
 
 #[proven(

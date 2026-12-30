@@ -350,7 +350,8 @@ fn add_cash(group: &Group, part: &Section, actors: &Actors, lane: &mut Folded) {
     }
 }
 
-pub(super) fn measure(world: &World, measurement: Measurement) {
+pub(super) fn measure(audited: super::ledgers::Audited<'_>, measurement: Measurement) {
+    let world = audited.into_world();
     use SummaryLayout as S;
     let column = |row| LedgerCell::of(MetricDefinition::of(row).column).column;
     let reusable = (S::PUBLIC_FUNDS..=S::PUBLIC_WAGES)

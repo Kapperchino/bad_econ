@@ -1,4 +1,4 @@
-use crate::tables::{ActorRow, EachGood, RingSlot};
+use crate::tables::{ActorRow, ActorView, EachGood, RingSlot};
 use bad_econ_core::{Ticks, balanced, table::At};
 use cubecl::prelude::*;
 
@@ -80,13 +80,62 @@ pub struct Consignment {
     pub units: Ticks,
 }
 
+#[derive(CubeType)]
+pub struct Waiting {
+    good: At<EachGood>,
+    slot: At<RingSlot>,
+}
+
+#[derive(CubeType)]
+pub struct Arrival {
+    slot: At<RingSlot>,
+}
+
+#[cube]
+impl Arrival {
+    pub fn after(day: u32, days: u32, ring: u32) -> Self {
+        let date = u64::cast_from(day) + u64::cast_from(days);
+        let slot = u32::cast_from(date % u64::cast_from(max(ring, 1)));
+        Arrival {
+            slot: At::<RingSlot>::new(slot),
+        }
+    }
+}
+
+#[cube]
+impl Waiting {
+    pub fn for_trip(good: At<EachGood>, days: u32) -> Self {
+        Waiting {
+            good,
+            slot: At::<RingSlot>::new(days),
+        }
+    }
+
+    pub fn available(&self, buyer: &ActorView) -> Ticks {
+        buyer.awaiting_cartage(self.good, self.slot)
+    }
+
+    pub fn dispatch(&self, buyer: &mut ActorRow, arrival: &Arrival, units: Ticks) {
+        carry(buyer, self.good, self.slot, arrival.slot, units);
+    }
+}
+
+#[cube]
+impl Consignment {
+    pub fn book(&self, buyer: &mut ActorRow, day: u32, days: u32, ring: u32) {
+        let arrival = Arrival::after(day, 1u32, ring);
+        let slot = At::<RingSlot>::new(select(days == 0, arrival.slot.index(), days));
+        self.reserve(buyer, slot, days);
+    }
+}
+
 #[balanced]
 impl Consignment {
     pub fn ship(&self, seller: &mut ActorRow) {
         seller.sub_inventory(self.good, self.units);
     }
 
-    pub fn book(&self, buyer: &mut ActorRow, slot: At<RingSlot>, days: u32) {
+    fn reserve(&self, buyer: &mut ActorRow, slot: At<RingSlot>, days: u32) {
         buyer.add_goods_transit(self.good, self.units);
         buyer.add_transit(self.units);
         buyer.add_purchased(self.units);
@@ -100,7 +149,7 @@ impl Consignment {
 }
 
 #[balanced]
-pub fn carry(
+fn carry(
     buyer: &mut ActorRow,
     good: At<EachGood>,
     waiting: At<RingSlot>,

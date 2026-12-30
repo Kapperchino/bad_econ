@@ -330,7 +330,13 @@ impl Collection<'_> {
     }
 }
 
+enum Dispatch {
+    Single,
+    Collective,
+}
+
 struct Transition {
+    dispatch: Dispatch,
     mode: Generics,
     from: Type,
     to: Type,
@@ -338,6 +344,14 @@ struct Transition {
 
 impl Parse for Transition {
     fn parse(input: ParseStream) -> Result<Self> {
+        syn::custom_keyword!(batch);
+        let dispatch = match input.peek(batch) {
+            true => {
+                input.parse::<batch>()?;
+                Dispatch::Collective
+            }
+            false => Dispatch::Single,
+        };
         let mode = match input.peek(Token![for]) {
             true => {
                 input.parse::<Token![for]>()?;
@@ -348,17 +362,39 @@ impl Parse for Transition {
         let from = input.parse()?;
         input.parse::<Token![->]>()?;
         let to = input.parse()?;
-        Ok(Self { mode, from, to })
+        Ok(Self {
+            dispatch,
+            mode,
+            from,
+            to,
+        })
     }
 }
 
 impl Transition {
     fn wrap(&self, item: &ItemFn, kernel: TokenStream) -> TokenStream {
-        let Self { mode, from, to } = self;
+        let Self {
+            dispatch,
+            mode,
+            from,
+            to,
+        } = self;
         let visibility = &item.vis;
         let name = &item.sig.ident;
+        let arguments = match dispatch {
+            Dispatch::Single => quote!(),
+            Dispatch::Collective => quote!(days: ::bad_econ_core::play::Plays<'_, '_>),
+        };
+        let build = match dispatch {
+            Dispatch::Single => {
+                quote!(::bad_econ_core::settlement::step::<#from, #to>(kernel::#name))
+            }
+            Dispatch::Collective => {
+                quote!(::bad_econ_core::settlement::collectively::<#from, #to>(days, kernel::#name))
+            }
+        };
         quote! {
-            #visibility fn #name #mode () -> ::bad_econ_core::settlement::Plan<
+            #visibility fn #name #mode (#arguments) -> ::bad_econ_core::settlement::Plan<
                 #from, #to, impl FnOnce(&::bad_econ_core::play::Play<'_>)
             > {
                 mod kernel {
@@ -367,7 +403,7 @@ impl Transition {
 
                     impl #mode ::bad_econ_core::settlement::Transition<#from, #to> for #name {}
                 }
-                ::bad_econ_core::settlement::step::<#from, #to>(kernel::#name)
+                #build
             }
         }
     }
@@ -444,6 +480,39 @@ impl<'a> Endpoint<'a> {
             }
         })
     }
+}
+
+fn dataflow(item: &ItemFn) -> Result<TokenStream> {
+    let name = &item.sig.ident;
+    let mut reads = Vec::new();
+    let mut writes = Vec::new();
+    for input in &item.sig.inputs {
+        if let FnArg::Typed(param) = input {
+            let ty = &*param.ty;
+            let resource = type_name(ty);
+            let port = |producer: &str| {
+                let kind = argument(ty, &resource)
+                    .ok_or_else(|| syn::Error::new_spanned(ty, "expected a tally parameter"))?;
+                let tag = format_ident!("{producer}");
+                Ok::<_, syn::Error>(
+                    quote!(::std::marker::PhantomData<::bad_econ_core::tally::#tag<#kind>>),
+                )
+            };
+            match resource.as_str() {
+                "Columns" => reads.push(port("Fill")?),
+                "Shares" => reads.push(port("Enter")?),
+                "Sums" => reads.push(port("Post")?),
+                "Enter" | "Fill" | "Post" => writes.push(port(&resource)?),
+                _ => {}
+            }
+        }
+    }
+    Ok(quote! {
+        impl ::bad_econ_core::schedule::Dataflow for #name {
+            type Inputs = (#(#reads,)*);
+            type Outputs = (#(#writes,)*);
+        }
+    })
 }
 
 pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
@@ -654,8 +723,13 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             },
         ),
     };
+    let ports = match crate::syntax::marked(&item.attrs, "dataflow") {
+        true => dataflow(&item)?,
+        false => quote!(),
+    };
     let kernel = quote! {
         #declared
+        #ports
 
         #(impl ::bad_econ_core::table::Reads<#only_reads> for #name {})*
         #(

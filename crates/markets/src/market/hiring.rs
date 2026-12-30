@@ -444,19 +444,20 @@ fn allocate_shifts(
 }
 
 #[system(over = Crew, per = Seat)]
+#[partitioned(crew, seat)]
 fn apply_for_shifts(
     mut crew: CrewRow,
     seat: At<Seat>,
     config: EconomyConfig,
     mut applications: Listing<Applications>,
 ) {
-    let shifts = crew.fresh(seat);
+    let shifts = crew.view().fresh(seat);
     if shifts > 0 {
         applications.list(Application {
-            employer: Ref::<LaterActor>::new(crew.employer(seat) - 1 - config.first_firm),
+            employer: Ref::<LaterActor>::new(crew.view().employer(seat) - 1 - config.first_firm),
             worker: Ref::<Actor>::beside(crew.id()),
             seat: seat.index(),
-            wage: crew.wage(seat),
+            wage: crew.view().wage(seat),
             shifts,
             trip: 0u32,
         });

@@ -515,6 +515,302 @@ fn relabel(unrelated: impl System) {
 
 The build checks the material slots, output and retained value of built-in building recipes. It also pins the actor field count, inventory offsets and serialized record widths for checkpoint version 66. Restoring an external checkpoint still checks its version, lengths, profile and checksum.
 
+## Arithmetic, production and time
+
+`#[proven]` accepts `plus` when the sum fits a known tick bound or follows from the widths of the inputs. A product of two unsigned 32-bit quantities fits in a tick. For each nonzero rate, `capacity` bounds a whole batch count by the available resource divided by the rate. A zero rate consumes nothing and permits any 32-bit count. The smallest capacity limits production. Both materials and labor are charged using that same count.
+
+```no_run
+# fn main() {}
+# use bad_econ_core::{Ticks, proof::Funding, proven};
+# use cubecl::prelude::*;
+#[proven(stock == result.remaining + result.paid, result.paid == count * rate)]
+fn use_stock(stock: Ticks, rate: u32) -> Funding {
+    let count = capacity(stock, rate);
+    let paid = product(count, rate);
+    let remaining = minus(stock, paid);
+    Funding { paid, remaining }
+}
+```
+
+Changing the rate after calculating capacity can overdraw the input.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, proof::Funding, proven};
+# use cubecl::prelude::*;
+#[proven(stock == result.remaining + result.paid)]
+fn changed(stock: Ticks, rate: u32, other: u32) -> Funding {
+    let count = capacity(stock, rate);
+    let paid = product(count, other);
+    let remaining = minus(stock, paid);
+    Funding { paid, remaining }
+}
+```
+
+A sum without headroom needs a fault check.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, proof::Funding, proven};
+# use cubecl::prelude::*;
+#[proven(result.paid == a + b)]
+fn overflow(a: Ticks, b: Ticks) -> Funding {
+    let paid = plus(a, b);
+    Funding { paid, remaining: a }
+}
+```
+
+The time budget for a new job splits into work, travel and remaining minutes. Research and cartage transfers have their own per-row minute equations. Crediting minutes on a different row would violate those equations.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, balanced};
+# use bad_econ_world::tables::{ActorRow, Employee};
+# use cubecl::prelude::*;
+#[balanced]
+fn lost_time(one: &mut ActorRow<Employee>, two: &mut ActorRow<Employee>, minutes: Ticks) {
+    one.sub_time(minutes);
+    two.add_research_minutes(minutes);
+}
+```
+
+## Inductive checks
+
+In the demographic loop each age band splits survivors plus arrivals into retained residents and departures. The next band receives the departures. The first band starts with zero arrivals, the last band sends nobody onward, and births enter the infant band. Summing the retained counts gives the new population before births. The same split handles the female counts. Mortality, fertility and the validity of the initial distribution depend on the simulation.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, proof::Funding, proven};
+# use cubecl::prelude::*;
+#[proven(survivors + arrivals == result.paid + result.remaining)]
+fn drop_arrivals(survivors: u32, arrivals: u32) -> Funding {
+    let people = widen(survivors);
+    let leaving = widen(arrivals);
+    let paid = minimum(leaving, people);
+    let remaining = minus(people, paid);
+    Funding { paid, remaining }
+}
+```
+
+For research, `#[bitwise]` checks every valid input combination for one bit. The accepted operations act independently on each bit. The result must retain all existing bits and satisfy every declared subset relation.
+
+```no_run
+# fn main() {}
+# use bad_econ_core::bitwise;
+# use cubecl::prelude::*;
+#[derive(CubeType)]
+struct Discovery { known: u32, permitted: u32, adopted: u32 }
+
+#[bitwise(adopted <= known, adopted <= permitted)]
+fn progress(known: u32, permitted: u32, adopted: u32) -> Discovery {
+    Discovery { known, permitted, adopted: adopted | (known & permitted) }
+}
+```
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::bitwise;
+# use cubecl::prelude::*;
+# #[derive(CubeType)]
+# struct Discovery { known: u32, permitted: u32, adopted: u32 }
+#[bitwise(adopted <= known, adopted <= permitted)]
+fn premature(known: u32, permitted: u32, adopted: u32) -> Discovery {
+    Discovery { known, permitted, adopted: adopted | known }
+}
+```
+
+## Closing the accounts
+
+The per-good use entries on each actor must change by exactly the same amount as its aggregate use. The following transfer conserves the good but omits the aggregate.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, balanced, table::At};
+# use bad_econ_world::tables::{ActorRow, EachGood};
+# use cubecl::prelude::*;
+#[balanced]
+fn incomplete_use(row: &mut ActorRow, good: At<EachGood>, amount: Ticks) {
+    row.sub_inventory(good, amount);
+    row.add_goods_used(good, amount);
+}
+```
+
+The engine generates a single closing test for every scalar tick marked `#[commitment]`. Actor escrow, production in progress and wages due participate. The accounts pass requires the result of scheduling the shipment and ledger checks. A daily reset could hide an unsettled commitment.
+
+```compile_fail,E0080
+# fn main() {}
+# use bad_econ_core::{Ticks, table, policy::{Daily, Reset}};
+# use cubecl::prelude::*;
+#[table]
+pub struct Order {
+    #[commitment]
+    #[policy(Reset<Daily>)]
+    due: Ticks,
+}
+```
+
+Payroll, withholding and spending accept rows with a restricted set of writable columns. The caller still establishes the actual actor kind.
+
+```compile_fail,E0277
+# fn main() {}
+# use bad_econ_core::Ticks;
+# use bad_econ_world::tables::{ActorRow, Employee};
+# use cubecl::prelude::*;
+#[cube]
+fn wrong_access(row: &mut ActorRow<Employee>, value: Ticks) {
+    row.set_pipeline(value);
+}
+```
+
+## Market and shipment stages
+
+The market plans link the purchase tally, delivery and payment passes to the sales pass. A grouped delivery list must be packed before it is consumed. The type of each step records the state of the list.
+
+```compile_fail,E0308
+# fn main() {}
+# use bad_econ_core::{play::Play, settlement::{Open, Closed, ListedRows, PackedRows, Plan}};
+fn skip_packing<L, F: FnOnce(&Play<'_>), G: FnOnce(&Play<'_>)>(
+    start: Plan<Open, ListedRows<L>, F>, finish: Plan<PackedRows<L>, Closed, G>
+) {
+    start.then(finish);
+}
+```
+
+Packed deliveries carry the unique parcel handle from the original row. An ordinary reference does not grant write access.
+
+```compile_fail,E0308
+# fn main() {}
+# use bad_econ_core::table::{Ref, Unique};
+# use bad_econ_world::tables::Actor;
+fn grant(row: Ref<Actor>) -> Unique<Actor> {
+    row
+}
+```
+
+A road or rail dispatch moves a waiting consignment to an arrival date. Landing uses the current clock slot. The two kinds of slot cannot be interchanged.
+
+```compile_fail,E0308
+# fn main() {}
+# use bad_econ_world::trade::{Arrival, Waiting};
+fn reverse(waiting: Waiting) -> Arrival {
+    waiting
+}
+```
+
+## Static tally dependencies
+
+`checked_series!` compares the declared connections with the direct tally parameters of each `#[dataflow]` system. Each channel is introduced by a single writer. The engine checks the resource types, the order of their consumption and duplicate writers while building an ordinary series. This applies to medical appointments and public finance. Runtime tracing still handles arbitrary table accesses, resources inside bundles and scenario-dependent schedules.
+
+```no_run
+# fn main() {}
+# use bad_econ_core::{checked_series, system, schedule::Series, tally::{Enter, Roll, Shares}};
+# use bad_econ_world::tables::Actor;
+struct Income;
+impl Roll for Income {}
+
+#[system(over = Actor)]
+#[dataflow]
+fn provision(mut income: Enter<Income>) {}
+
+#[system(over = Actor)]
+#[dataflow]
+fn distribute(income: Shares<Income>) {}
+
+fn plan() -> Series<()> {
+    checked_series!(
+        provision() => (funds: Enter<Income>),
+        distribute(funds) => (),
+    )
+}
+```
+
+```compile_fail,E0119
+# fn main() {}
+# use bad_econ_core::{checked_series, system, schedule::Series, tally::{Enter, Roll}};
+# use bad_econ_world::tables::Actor;
+# struct Income;
+# impl Roll for Income {}
+# #[system(over = Actor)]
+# #[dataflow]
+# fn provision(mut income: Enter<Income>) {}
+fn duplicate_writer() -> Series<()> {
+    checked_series!(
+        provision() => (first: Enter<Income>),
+        provision() => (second: Enter<Income>),
+    )
+}
+```
+
+```compile_fail,E0425
+# fn main() {}
+# use bad_econ_core::{checked_series, system, schedule::Series, tally::{Enter, Roll, Shares}};
+# use bad_econ_world::tables::Actor;
+# struct Income;
+# impl Roll for Income {}
+# #[system(over = Actor)]
+# #[dataflow]
+# fn provision(mut income: Enter<Income>) {}
+# #[system(over = Actor)]
+# #[dataflow]
+# fn distribute(income: Shares<Income>) {}
+fn uninitialized() -> Series<()> {
+    checked_series!(
+        provision() => (funds: Enter<Income>),
+        distribute(missing) => (),
+    )
+}
+```
+
+## Buyer and seller amounts
+
+Counter sales, shipped receipts and seller proceeds use one invoice calculation. The quantity equals the input count and the amount equals that quantity times the unit price. The compiler rejects an invoice priced with a different input, even though both products fit. The quantity and price presented to separate kernels must still agree at runtime.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, proven};
+# use cubecl::prelude::*;
+# #[derive(CubeType)]
+# struct Invoice { quantity: Ticks, amount: Ticks }
+#[proven(result.quantity == units, result.amount == result.quantity * price)]
+fn wrong_price(units: u32, price: u32, other: u32) -> Invoice {
+    let quantity = widen(units);
+    let amount = product(units, other);
+    Invoice { quantity, amount }
+}
+```
+
+A household pays its own bill first and contributes to the remaining group bill from its spare cash. A shipped purchase pays the seller first and reserves delivery fees from the remainder. Both use the same bounded allocation. The compiler checks that the two portions sum to the charge and that the charge fits the balance. If the requested amounts exceed the available cash, the GPU signals an unsettled commitment.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, proof::Allocation, proven};
+# use cubecl::prelude::*;
+#[proven(result.through <= cash)]
+fn double_spend(cash: Ticks, bill: Ticks, fee: Ticks, control: &mut [u32]) -> Allocation {
+    let before = minimum(bill, cash);
+    let share = minimum(fee, cash);
+    let through = checked_add(before, share, control);
+    Allocation { before, through, share }
+}
+```
+
+## Wage reservations
+
+A shift price is the product of minutes and wages per minute. It may need all 64 bits. The hiring calculation limits the requested count by openings and by the number of shifts the employer can pay for. A zero price leaves only the shift and opening limits. The compiler requires evidence that a wide price multiplied by a count fits the available cash. It also checks the remaining cash and slots and ties work minutes to the same count.
+
+```compile_fail
+# fn main() {}
+# use bad_econ_core::{Ticks, proof::Funding, proven};
+# use cubecl::prelude::*;
+#[proven(cash == result.remaining + result.paid)]
+fn unbounded(cash: Ticks, minutes: u32, wage: u32, requested: u32) -> Funding {
+    let price = product(minutes, wage);
+    let paid = scaled(requested, price);
+    let remaining = minus(cash, paid);
+    Funding { paid, remaining }
+}
+```
+
 ## What still depends on execution
 
 The proof assumes valid initial balances, representable arithmetic and correct runtime keys. The scheduler checks the types and order of the paired passes. Actual row membership, key coverage, trade quantities across separate kernels, dispatch success and concurrent writes still depend on execution. The simulation checks totals, shipment state and arithmetic faults on the GPU. Daily audit and rollback remain enabled.

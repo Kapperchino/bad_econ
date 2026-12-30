@@ -158,11 +158,12 @@ fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<
 #[test]
 fn households_formed_later_work_shop_and_survive_on_gpu() -> Result<()> {
     let scenario = industrial_town(10_000, 42)?;
-    let opening = scenario.population_rows();
     let mut simulation = simulate(&scenario)?;
     let formed = run_days(&mut simulation, 35)?;
-    let households = (opening..formed.actors.len())
+    let households = (0..formed.actors.len())
         .filter(|&row| formed.actors.at(row).kind.is_household())
+        .filter(|&row| formed.get(Field::ParentHousehold, row) != 0)
+        .filter(|&row| formed.get(Field::LivingMembers, row) != 0)
         .collect::<Vec<_>>();
     let total = |state: &State, field: Field| {
         households

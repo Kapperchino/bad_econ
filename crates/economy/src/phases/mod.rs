@@ -8,7 +8,7 @@ use crate::market::{
 use crate::*;
 use bad_econ_agents::production::handicrafts;
 use bad_econ_core::{
-    system,
+    proven, system,
     system::Clock,
     table::{At, Reading},
 };
@@ -60,37 +60,100 @@ pub fn produce_batches(mut firm: ActorRow, config: EconomyConfig, profiles: Prof
     }
 }
 
+#[derive(CubeType)]
+struct Material {
+    good: u32,
+    rate: u32,
+    held: Ticks,
+}
+
+#[cube]
+impl Material {
+    fn at(firm: &ActorView, slot: u32) -> Self {
+        let good = firm.inputs(At::<Inputs>::new(slot)).extract(LOW_WORD);
+        let required = firm
+            .input_ticks(At::<InputTicks>::new(slot))
+            .extract(LOW_WORD);
+        let rate = select(good > 0, required, 0);
+        let mut held = zero();
+        if rate > 0 {
+            held = firm.inventory(each_good(good));
+        }
+        Material { good, rate, held }
+    }
+
+    fn spend(&self, firm: &mut ActorRow, amount: Ticks) {
+        if !equal(amount, zero()) {
+            use_input(firm, self.good, amount);
+        }
+    }
+}
+
+const _: () = assert!(INPUT_SLOTS == 2);
+
+#[derive(CubeType)]
+struct Batch {
+    count: u32,
+    first: Ticks,
+    second: Ticks,
+    carried: Ticks,
+    output: Ticks,
+}
+
+#[proven(
+    result.first == result.count * first_rate,
+    result.second == result.count * second_rate,
+    result.output == result.count * yield_per_batch,
+    result.first <= first,
+    result.second <= second,
+    work == result.carried + result.count * labor
+)]
+fn plan_batch(
+    work: Ticks,
+    labor: u32,
+    first: Ticks,
+    first_rate: u32,
+    second: Ticks,
+    second_rate: u32,
+    yield_per_batch: u32,
+) -> Batch {
+    let staffed = capacity(work, labor);
+    let supplied = capacity(first, first_rate);
+    let equipped = capacity(second, second_rate);
+    let materials = least(supplied, equipped);
+    let count = least(staffed, materials);
+    let spent = product(count, labor);
+    let carried = minus(work, spent);
+    let one = product(count, first_rate);
+    let two = product(count, second_rate);
+    let output = product(count, yield_per_batch);
+    Batch {
+        count,
+        first: one,
+        second: two,
+        carried,
+        output,
+    }
+}
+
 #[cube]
 fn finish_batches(firm: &mut ActorRow, day: &Workday) {
-    let batch = max(day.batch(), 1);
-    let banked = firm.batch_work();
-    let mut batches = divide(banked, batch).extract(LOW_WORD);
-    for slot in 0u32..INPUT_SLOTS {
-        let good = firm.inputs(At::<Inputs>::new(slot)).extract(LOW_WORD);
-        let amount = firm
-            .input_ticks(At::<InputTicks>::new(slot))
-            .extract(LOW_WORD);
-        if good > 0 && amount > 0 {
-            let stocked = divide(firm.inventory(each_good(good)), amount);
-            batches = min(
-                batches,
-                minimum(stocked, ticks(batches, 0)).extract(LOW_WORD),
-            );
-        }
-    }
-    for slot in 0u32..INPUT_SLOTS {
-        let good = firm.inputs(At::<Inputs>::new(slot)).extract(LOW_WORD);
-        let amount = firm
-            .input_ticks(At::<InputTicks>::new(slot))
-            .extract(LOW_WORD);
-        if good > 0 && amount > 0 && batches > 0 {
-            use_input(firm, good, times32(amount, batches));
-        }
-    }
-    let output = firm.output_ticks().extract(LOW_WORD);
-    firm.add_pipeline(times32(output, batches));
-    firm.set_batches_finished(ticks(batches, 0));
-    firm.set_batch_work(day.carried(minus(banked, times32(batch, batches))));
+    let first = Material::at(&firm.view(), 0u32);
+    let second = Material::at(&firm.view(), 1u32);
+    let plan = plan_batch(
+        firm.batch_work(),
+        max(day.batch(), 1),
+        first.held,
+        first.rate,
+        second.held,
+        second.rate,
+        firm.output_ticks().extract(LOW_WORD),
+    );
+    first.spend(firm, plan.first);
+    second.spend(firm, plan.second);
+    firm.add_pipeline(plan.output);
+    firm.set_batches_finished(ticks(plan.count, 0));
+    firm.set_batch_work(day.carried(plan.carried));
 }
 
 #[system(over = Actor)]

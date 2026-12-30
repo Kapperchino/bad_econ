@@ -4,6 +4,7 @@ use super::{
 };
 use bad_econ_compute::storage::{codes::Code, layout::LOW_WORD, words::*};
 use bad_econ_core::{
+    bitwise,
     index::Partition,
     lookup::Lookup,
     system,
@@ -58,6 +59,16 @@ struct Knowledge {
     adopted: u32,
 }
 
+#[bitwise(mastered <= discovered, adopted <= mastered, adopted <= permitted)]
+fn automatic_adoption(discovered: u32, mastered: u32, permitted: u32, adopted: u32) -> Knowledge {
+    Knowledge {
+        discovered,
+        mastered: mastered | discovered,
+        permitted,
+        adopted: adopted | ((mastered | discovered) & permitted),
+    }
+}
+
 #[cube]
 impl Knowledge {
     fn of(lab: &LabRow) -> Knowledge {
@@ -78,8 +89,9 @@ impl Knowledge {
     }
 
     fn adopt(&mut self) {
-        self.mastered |= self.discovered;
-        self.adopted |= self.mastered & self.permitted;
+        let next = automatic_adoption(self.discovered, self.mastered, self.permitted, self.adopted);
+        self.mastered = next.mastered;
+        self.adopted = next.adopted;
     }
 }
 
@@ -224,8 +236,7 @@ pub fn attempt_discoveries(
                 experiment(&mut owner, &mut row, good, used);
             }
             let minutes = times32(effort, teams);
-            researcher.set_time(minus(researcher.time(), minutes));
-            researcher.add_research_minutes(minutes);
+            bad_econ_world::posting::research_time(&mut researcher.employee(), minutes);
             project.add_attempts(ticks(teams, 0));
             if samples.get().at(held.row()) < probability as f32 / PROBABILITY_SCALE as f32 {
                 outcome.set(AttemptOutcome::Discovered);

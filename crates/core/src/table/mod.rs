@@ -65,6 +65,17 @@ pub trait ColumnMarker: 'static {
     const ID: ColumnId;
 }
 
+#[macro_export]
+macro_rules! write_role {
+    ($visibility:vis $role:ident, $($column:path),+ $(,)?) => {
+        $visibility enum $role {}
+        $(
+            impl $crate::table::Reads<$column> for $role {}
+            impl $crate::table::Writes<$column> for $role {}
+        )+
+    };
+}
+
 pub trait Reads<C> {}
 
 pub trait Writes<C>: Reads<C> {}

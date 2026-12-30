@@ -7,10 +7,16 @@ use crate::{
     *,
 };
 use anyhow::Result;
-use bad_econ_compute::gpu::random::mix;
+use bad_econ_compute::{
+    gpu::random::mix,
+    storage::flags::{FaultFlags, KernelFaults},
+};
 use bad_econ_core::{
     list::{List, Listed, Listing, Packed},
-    record, system,
+    proof::reserve_shifts,
+    proven, record,
+    settlement::{Closed, Open, Ordered, order},
+    system,
     system::RowId,
     table::{At, Ref, Unique},
     world::World as CoreWorld,
@@ -68,6 +74,9 @@ impl List for Applications {
     type Row = Application;
 }
 
+enum Hired {}
+enum CrewsHired {}
+
 pub fn hire(
     world: &World,
     recruitment: Recruitment<'_>,
@@ -89,18 +98,22 @@ pub fn hire(
         (Recruitment::Open(_), _) => hiring::offer_jobs(world, &day)?,
     }
     match (day.list::<Applications>().capacity, staffing) {
-        (0, _) => &day,
-        (_, Staffing::Households) => day
-            .line_up::<Applications, application::employer>()
-            .run(hire_in_turn)
-            .run(start_work)
-            .run(count_orders),
-        (_, Staffing::Crews) => day
-            .line_up::<Applications, application::employer>()
-            .run(hire_crews_in_turn)
-            .run(start_crews)
-            .run(count_orders),
-    };
+        (0, _) => {}
+        (_, Staffing::Households) => {
+            order::<Applications, application::employer>()
+                .then(hire_in_turn())
+                .then(start_work())
+                .run(&day);
+            day.run(count_orders);
+        }
+        (_, Staffing::Crews) => {
+            order::<Applications, application::employer>()
+                .then(hire_crews_in_turn())
+                .then(start_crews())
+                .run(&day);
+            day.run(count_orders);
+        }
+    }
     match staffing {
         Staffing::Households => decisions(world, &day, trace, confirm_hires),
         Staffing::Crews => decisions(world, &day, trace, confirm_crews),
@@ -175,48 +188,29 @@ impl Vacancies {
     }
 
     fn grant(&mut self, application: &Application, control: &mut [u32]) -> u32 {
-        let shifts = affordable(
+        let hire = reserve_shifts(
             self.cash,
-            times32(application.wage, self.minutes),
-            minimum(ticks(application.shifts, 0), self.slots).extract(LOW_WORD),
+            self.slots,
+            application.shifts,
+            self.minutes,
+            application.wage,
         );
-        if shifts > 0 {
-            let wage = times32(application.wage, self.minutes * shifts);
-            self.cash = minus(self.cash, wage);
-            self.slots = minus(self.slots, ticks(shifts, 0));
-            self.batch_work = plus(self.batch_work, times32(self.minutes, shifts)).record(control);
-        }
-        shifts
+        self.cash = hire.cash_left;
+        self.slots = hire.slots_left;
+        self.batch_work = plus(self.batch_work, hire.work).record(control);
+        hire.count
     }
 
     fn close(&self, firm: &mut ActorRow) {
         let reserved = minus(firm.cash(), self.cash);
-        reserve_wages(firm, reserved);
+        reserve_wages(&mut firm.employer_account(), reserved);
         firm.set_slots(self.slots);
         firm.set_batch_work(self.batch_work);
     }
 }
 
-#[cube]
-fn fits(balance: Ticks, price: Ticks, shifts: u32) -> bool {
-    let cost = times(price, shifts);
-    cost.faults.is_empty() && !lt(balance, cost.value)
-}
-
-#[cube]
-fn affordable(balance: Ticks, price: Ticks, limit: u32) -> u32 {
-    let mut low = select(fits(balance, price, limit), limit, 0);
-    let mut high = limit;
-    while low < high {
-        let middle = low + ceildiv(high - low, 2);
-        let paid = fits(balance, price, middle);
-        low = select(paid, middle, low);
-        high = select(paid, high, middle - 1);
-    }
-    low
-}
-
 #[system(over = LaterActor)]
+#[transition(Ordered<Open, Applications, application::employer> -> Hired)]
 fn hire_in_turn(
     id: RowId,
     mut firm: ActorRow,
@@ -248,6 +242,7 @@ fn hire_in_turn(
 }
 
 #[system(over = LaterActor)]
+#[transition(Ordered<Open, Applications, application::employer> -> CrewsHired)]
 fn hire_crews_in_turn(
     id: RowId,
     mut firm: ActorRow,
@@ -276,16 +271,45 @@ fn hire_crews_in_turn(
     }
 }
 
+#[derive(CubeType)]
+struct Shift {
+    paid: Ticks,
+    away: Ticks,
+    remaining: Ticks,
+}
+
+#[proven(
+    budget == result.remaining + result.away,
+    result.away == result.paid + journey,
+    result.paid <= work,
+    journey <= commute,
+    result.away <= budget
+)]
+fn shift(budget: Ticks, work: Ticks, commute: Ticks) -> Shift {
+    let paid = minimum(work, budget);
+    let free = minus(budget, paid);
+    let journey = minimum(commute, free);
+    let remaining = minus(free, journey);
+    let away = plus(paid, journey);
+    Shift {
+        paid,
+        away,
+        remaining,
+    }
+}
+
 #[system(over = Crew)]
+#[transition(CrewsHired -> Closed)]
 fn start_crews(
     mut crew: CrewRow,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
+    mut control: Control,
 ) {
     let mut started = 0u32;
-    let mut worked = 0u32;
-    let mut away = 0u32;
+    let mut worked = zero();
+    let mut travel = zero();
     let mut earned = zero();
     let mut largest = 0u32;
     let mut employer = 0u32;
@@ -302,8 +326,11 @@ fn start_crews(
             let home = profiles.at(Ref::new(crew.id().row())).location();
             let trip = home.distance(&profiles.at(Ref::new(firm)).location());
             let commute = ceildiv(trip, config.commute_speed) * COMMUTE_LEGS;
-            let work = shift_minutes(&config, &actors.at(Ref::<Actor>::new(firm))) * fresh;
-            let wages = times32(crew.wage(at), work);
+            let work = times32(
+                shift_minutes(&config, &actors.at(Ref::<Actor>::new(firm))),
+                fresh,
+            );
+            let wages = times(work, crew.wage(at)).record(&mut control.words);
             let hired = crew.hired(at) + fresh;
             let newcomers = max(berth.workers, hired) - berth.workers;
             let income = account.income_forecast().extract(LOW_WORD);
@@ -314,7 +341,7 @@ fn start_crews(
                 .settle(&mut crew, seat);
             crew.set_hired(at, hired);
             crew.set_newcomers(at, crew.newcomers(at) + newcomers);
-            crew.set_pay(at, plus(crew.pay(at), wages).value);
+            crew.set_pay(at, plus(crew.pay(at), wages).record(&mut control.words));
             crew.set_fresh(at, 0u32);
             let site = actors.at(Ref::<Actor>::new(firm));
             let rails = profiles.at(Ref::new(firm)).kind().produces(Good::Railway);
@@ -322,23 +349,26 @@ fn start_crews(
             railway += select(rails, fresh, 0);
             crossing += select(crossed, fresh, 0);
             started += fresh;
-            worked += work;
-            away += work + commute * fresh;
-            earned = plus(earned, wages).value;
+            worked = plus(worked, work).record(&mut control.words);
+            travel = plus(travel, times32(commute, fresh)).record(&mut control.words);
+            earned = plus(earned, wages).record(&mut control.words);
             employer = select(fresh > largest, berth.employer, employer);
             largest = max(largest, fresh);
         }
     }
     if started > 0 {
-        let row = Ref::<Actor>::new(crew.id().row());
-        let mut worker = actors.claim(Unique::<Actor>::assume(row));
-        let spent = minimum(worker.time(), ticks(away, 0));
-        worker.set_time(minus(worker.time(), spent));
+        let mut worker = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
+        let job = shift(worker.time(), worked, travel);
+        if !equal(job.paid, worked) {
+            KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS))
+                .record(&mut control.words);
+        }
+        worker.set_time(job.remaining);
         worker.set_employer(ticks(employer, 0));
         worker.add_employed(ticks(started, 0));
         worker.add_due(earned);
-        worker.add_hours(ticks(worked, 0));
-        crew.set_away(crew.away() + spent.extract(LOW_WORD));
+        worker.add_hours(job.paid);
+        crew.set_away(crew.away() + job.away.extract(LOW_WORD));
         crew.set_railway(crew.railway() + railway);
         crew.set_crossing(crew.crossing() + crossing);
     }
@@ -355,11 +385,13 @@ fn confirm_crews(crew: CrewRow, seat: At<Seat>, mut verdicts: Listing<Verdicts>)
 }
 
 #[system(over = Listed<Applications>)]
+#[transition(Hired -> Closed)]
 fn start_work(
     id: RowId,
     config: EconomyConfig,
     actors: Actors,
     applications: Listed<Applications>,
+    mut control: Control,
 ) {
     if applications.holds(id.row) {
         let application = applications.at(id.row);
@@ -367,13 +399,21 @@ fn start_work(
         let shifts = worker.employed().extract(LOW_WORD);
         if shifts > 0 {
             let firm = config.first_firm + application.employer.row();
-            let work = shift_minutes(&config, &actors.at(Ref::<Actor>::new(firm))) * shifts;
+            let work = times32(
+                shift_minutes(&config, &actors.at(Ref::<Actor>::new(firm))),
+                shifts,
+            );
             let commute = ceildiv(application.trip, config.commute_speed) * COMMUTE_LEGS;
-            let time = worker.time();
-            worker.set_time(minus(time, ticks(work + commute * shifts, 0)));
+            let travel = times32(commute, shifts);
+            let job = shift(worker.time(), work, travel);
+            if !equal(job.paid, work) || !equal(minus(job.away, job.paid), travel) {
+                KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS))
+                    .record(&mut control.words);
+            }
+            worker.set_time(job.remaining);
             worker.add_employer(ticks(firm + 1, 0));
-            worker.add_due(times32(application.wage, work));
-            worker.add_hours(ticks(work, 0));
+            worker.add_due(times(job.paid, application.wage).record(&mut control.words));
+            worker.add_hours(job.paid);
         }
     }
 }

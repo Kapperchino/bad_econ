@@ -32,6 +32,21 @@ impl Sum {
         Ok(Self(terms))
     }
 
+    fn product(&self, other: &Self) -> Result<Self> {
+        let factor = |sum: &Self| match sum.0.first_key_value() {
+            Some((word, 1)) if sum.0.len() == 1 => Ok(word.clone()),
+            _ => Err(Error::new(
+                proc_macro2::Span::call_site(),
+                "expected a single product factor",
+            )),
+        };
+        let left = factor(self)?;
+        let right = factor(other)?;
+        let mut factors = left.split('*').chain(right.split('*')).collect::<Vec<_>>();
+        factors.sort_unstable();
+        Ok(Self(BTreeMap::from([(factors.join("*"), 1)])))
+    }
+
     fn nonnegative(&self) -> bool {
         self.0.values().all(|value| *value >= 0)
     }
@@ -44,11 +59,19 @@ struct Prefix {
     reached: Sum,
 }
 
+struct Capacity {
+    resource: Sum,
+    rate: Sum,
+    count: Sum,
+}
+
 #[derive(Default)]
 struct Proof {
     values: BTreeMap<String, Sum>,
     bounds: Vec<Sum>,
     prefixes: Vec<Prefix>,
+    words: std::collections::BTreeSet<String>,
+    capacities: Vec<Capacity>,
     control: Option<Ident>,
 }
 
@@ -84,6 +107,10 @@ impl Proof {
             FnArg::Typed(input) if input.attrs.is_empty() => {
                 let id = binding(&input.pat)?;
                 match &*input.ty {
+                    Type::Path(ty) if ty.path.is_ident("u32") => {
+                        self.words.insert(id.unraw().to_string());
+                        self.bind(id, Sum::variable(id))
+                    }
                     Type::Path(ty) if ty.path.is_ident("Ticks") => {
                         *input.ty = parse_quote!(::bad_econ_core::Ticks);
                         self.bind(id, Sum::variable(id))
@@ -94,7 +121,7 @@ impl Proof {
                     }
                     _ => Err(Error::new_spanned(
                         input,
-                        "expected Ticks or a single fault buffer",
+                        "expected Ticks, u32 or a single fault buffer",
                     )),
                 }
             }
@@ -139,6 +166,23 @@ impl Proof {
         }
     }
 
+    fn fits(&self, sum: &Sum) -> Result<bool> {
+        let upper = sum.0.iter().fold(0u128, |bound, (symbol, coefficient)| {
+            let limit = match self.words.contains(symbol) {
+                true => u32::MAX as u128,
+                false => u64::MAX as u128,
+            };
+            bound.saturating_add(limit * (*coefficient).max(0) as u128)
+        });
+        match upper <= u64::MAX as u128 {
+            true => Ok(true),
+            false => self
+                .values
+                .values()
+                .try_fold(false, |fits, cap| Ok(fits || self.holds(sum, cap)?)),
+        }
+    }
+
     fn operation(&mut self, id: &Ident, expr: &mut Expr) -> Result<Sum> {
         let call = match expr {
             Expr::Call(call) if call.attrs.is_empty() => Ok(call),
@@ -151,11 +195,79 @@ impl Proof {
         let args = call.args.iter().collect::<Vec<_>>();
         let result = Sum::variable(id);
         match (op.as_str(), args.as_slice()) {
-            ("minimum" | "funded", [a, b]) => {
+            ("plus", [a, b]) => {
+                let sum = self.lookup(a)?.combine(&self.lookup(b)?, 1)?;
+                if !self.fits(&sum)? {
+                    Err(Error::new_spanned(
+                        &*call,
+                        "unproved addition: result can overflow",
+                    ))?;
+                }
+                *expr = parse_quote!(::bad_econ_compute::storage::words::plus(#a, #b).value);
+                Ok(sum)
+            }
+            ("widen", [word]) => {
+                let value = self.lookup(word)?;
+                *expr = parse_quote!(::bad_econ_compute::storage::words::ticks(#word, 0));
+                Ok(value)
+            }
+            ("capped", [available]) => {
+                self.bounds
+                    .push(self.lookup(available)?.combine(&result, -1)?);
+                self.words.insert(id.unraw().to_string());
+                *call.func = parse_quote!(::bad_econ_core::proof::capped);
+                Ok(result)
+            }
+            ("capacity" | "wide_capacity", [resource, rate]) => {
+                self.capacities.push(Capacity {
+                    resource: self.lookup(resource)?,
+                    rate: self.lookup(rate)?,
+                    count: result.clone(),
+                });
+                self.words.insert(id.unraw().to_string());
+                *call.func = match op.as_str() {
+                    "capacity" => parse_quote!(::bad_econ_core::proof::capacity),
+                    _ => parse_quote!(::bad_econ_core::proof::wide_capacity),
+                };
+                Ok(result)
+            }
+            ("product" | "scaled", [a, b]) => {
+                let count = self.lookup(a)?;
+                let rate = self.lookup(b)?;
+                let value = count.product(&rate)?;
+                let mut bounded = false;
+                for limit in &self.capacities {
+                    if limit.rate == rate && self.holds(&count, &limit.count)? {
+                        self.bounds.push(limit.resource.combine(&value, -1)?);
+                        bounded = true;
+                    }
+                }
+                match op.as_str() {
+                    "product" => {
+                        *call.func = parse_quote!(::bad_econ_compute::storage::words::times32)
+                    }
+                    _ => {
+                        if !bounded {
+                            Err(Error::new_spanned(
+                                &*call,
+                                "unproved product: count can exceed capacity",
+                            ))?;
+                        }
+                        *expr =
+                            parse_quote!(::bad_econ_compute::storage::words::times(#b, #a).value);
+                    }
+                }
+                Ok(value)
+            }
+            ("minimum" | "funded" | "least", [a, b]) => {
                 for limit in [a, b] {
                     self.bounds.push(self.lookup(limit)?.combine(&result, -1)?);
                 }
                 *call.func = match op.as_str() {
+                    "least" => {
+                        self.words.insert(id.unraw().to_string());
+                        parse_quote!(::bad_econ_core::proof::least)
+                    }
                     "minimum" => {
                         parse_quote!(::bad_econ_compute::storage::words::minimum)
                     }
@@ -273,6 +385,9 @@ impl Proof {
         match expr {
             Expr::Binary(add) if matches!(add.op, BinOp::Add(_)) => {
                 self.sum(&add.left)?.combine(&self.sum(&add.right)?, 1)
+            }
+            Expr::Binary(product) if matches!(product.op, BinOp::Mul(_)) => {
+                self.sum(&product.left)?.product(&self.sum(&product.right)?)
             }
             Expr::Field(field) if name(&field.base)? == "result" => {
                 let key = &field.member;

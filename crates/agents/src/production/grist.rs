@@ -244,7 +244,7 @@ fn settle_grist(
     grist.mill(&mut row);
     row.add_sales(flour);
     row.add_unfilled(ticks(tolled.second(id.row), 0));
-    let mut refusal = refusals.claim(Unique::<Refusal>::assume(Ref::<Refusal>::beside(row.id())));
+    let mut refusal = refusals.claim(Unique::<Refusal>::beside::<Actor>(row.own()));
     refusal.add_served(queued.first(id.row));
     refusal.add_orders(queued.second(id.row));
 }

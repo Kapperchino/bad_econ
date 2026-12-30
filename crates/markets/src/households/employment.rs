@@ -474,8 +474,7 @@ pub fn finish_day(
     match &roster.crews {
         ComptimeOption::None => finish_household(config, profiles, actors, worker, control),
         ComptimeOption::Some(crews) => {
-            let row = Ref::<Crew>::new(worker.id().row());
-            let mut crew = crews.claim(Unique::<Crew>::assume(row));
+            let mut crew = crews.claim(Unique::<Crew>::beside::<Actor>(worker.own()));
             rest_crews(config, profiles, actors, worker, &crew.view());
             let team = select(
                 worker.living_members().extract(LOW_WORD) > 0,

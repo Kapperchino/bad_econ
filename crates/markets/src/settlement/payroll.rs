@@ -23,16 +23,14 @@ use bad_econ_world::{
     host::Control,
     purses::Wallets,
     subsystem::Trace,
-    tables::{
-        Actor, ActorRow, ActorView, Actors, Crew, CrewRow, CrewView, Crews, LaterActor, Seat,
-    },
+    tables::{Actor, ActorRow, Actors, Crew, CrewRow, CrewView, Crews, LaterActor, Seat},
     world::World,
 };
 
 #[record]
 pub struct Paycheck {
     employer: Ref<LaterActor>,
-    worker: Ref<Actor>,
+    worker: Unique<Actor>,
     sound: u32,
     due: Ticks,
     gross_income: Ticks,
@@ -215,7 +213,7 @@ fn pay_crews_in_turn(
         Wages {
             gross: minus(employer.escrow(), escrow),
         }
-        .pay(&mut employer);
+        .pay(&mut employer.employer_account());
     }
 }
 
@@ -234,11 +232,10 @@ fn bank_crew_pay(mut crew: CrewRow, actors: Actors, wallets: Wallets, mut contro
         short = plus(short, unpaid).record(&mut control.words);
     }
     if !equal(received, zero()) {
-        let row = Ref::<Actor>::new(crew.id().row());
-        let mut worker = actors.claim(Unique::<Actor>::assume(row));
+        let mut worker = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
         wallets.wages(&worker.view(), &crew.view(), received);
         worker.set_due(short);
-        Wages { gross: received }.receive(&mut worker);
+        Wages { gross: received }.receive(&mut worker.employee());
         worker.add_gross_income(received);
     }
 }
@@ -270,7 +267,7 @@ fn draw_paychecks(
         let paycheck = Paycheck::drawn(
             &config,
             &profiles,
-            &worker.view(),
+            &worker,
             Ref::<LaterActor>::new(employer - 1 - config.first_firm),
             &mut control.words,
         );
@@ -287,11 +284,11 @@ impl Paycheck {
     fn drawn(
         config: &EconomyConfig,
         profiles: &Profiles<Reading>,
-        payee: &ActorView,
+        payee: &ActorRow,
         employer: Ref<LaterActor>,
         control: &mut [u32],
     ) -> Paycheck {
-        let worker = payee.id();
+        let worker = payee.own();
         let due = payee.due();
         let earned = payee.gross_income();
         let gross_income = plus(earned, due).record(control);
@@ -326,16 +323,22 @@ impl Paycheck {
     }
 
     fn payee(&self) -> Unique<Actor> {
-        Unique::<Actor>::assume(self.worker)
+        self.worker
     }
 
     fn cash_in(&self, config: &EconomyConfig, worker: &mut ActorRow) {
         worker.set_due(zero());
         worker.set_gross_income(self.gross_income);
-        Wages { gross: self.due }.receive(worker);
+        Wages { gross: self.due }.receive(&mut worker.employee());
         if comptime!(config.payroll == PayrollTax::Withheld) {
             let previous = worker.payroll_reserve();
-            withhold(worker, previous, self.reserve, self.tax, self.charge);
+            withhold(
+                &mut worker.employee(),
+                previous,
+                self.reserve,
+                self.tax,
+                self.charge,
+            );
         }
     }
 }
@@ -360,7 +363,7 @@ fn pay_everyone(
         Wages {
             gross: claims.amount(id.row),
         }
-        .pay(&mut employer);
+        .pay(&mut employer.employer_account());
     }
 }
 
@@ -381,7 +384,7 @@ fn cash_paychecks(
         if sound && waits {
             arrears.list(Arrear {
                 employer: paycheck.employer,
-                worker: paycheck.worker,
+                worker: paycheck.worker.target(),
                 seat: 0u32,
                 due: paycheck.due,
             });
@@ -417,7 +420,7 @@ fn pay_in_turn(
         Wages {
             gross: minus(employer.escrow(), escrow),
         }
-        .pay(&mut employer);
+        .pay(&mut employer.employer_account());
     }
 }
 
@@ -447,7 +450,7 @@ fn confirm_pay(
     mut verdicts: Listing<Verdicts>,
 ) {
     if paychecks.holds(id.row) {
-        let worker = paychecks.at(id.row).worker;
+        let worker = paychecks.at(id.row).worker.target();
         verdicts.list(Verdict {
             worker,
             accepted: u32::cast_from(equal(actors.at(worker).due(), zero())),

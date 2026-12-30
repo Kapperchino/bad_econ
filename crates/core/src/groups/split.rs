@@ -1,6 +1,10 @@
-use crate::{Ticks, proof::allocate, system::Group};
+use crate::{
+    Ticks,
+    proof::{advance, allocate},
+    system::Group,
+};
 use bad_econ_compute::storage::words::{
-    bounded_product_ratio, equal, maximum, minus, narrowed, native, plus, ticks, zero,
+    bounded_product_ratio, equal, maximum, minus, narrowed, native, ticks, zero,
 };
 use cubecl::prelude::*;
 
@@ -26,7 +30,7 @@ impl Split {
     pub fn next(&mut self, weight: Ticks) -> Ticks {
         let mut part = zero();
         if !equal(weight, zero()) && !equal(self.amount, zero()) {
-            self.counted = plus(self.counted, weight).value;
+            self.counted = advance(self.counted, weight, self.whole).through;
             let given = self.reached(self.counted);
             part = minus(given, self.given);
             self.given = given;
@@ -43,13 +47,23 @@ impl Split {
     }
 
     pub fn next_across(&mut self, weight: Ticks, group: &Group) -> Ticks {
-        let before = plus(self.counted, narrowed(group.before64(native(weight)))).value;
+        let before = advance(
+            self.counted,
+            narrowed(group.before64(native(weight))),
+            self.whole,
+        )
+        .through;
         let mut part = zero();
         if !equal(weight, zero()) {
-            let through = plus(before, weight).value;
+            let through = advance(before, weight, self.whole).through;
             part = allocate(before, through, self.amount, self.whole).share;
         }
-        self.counted = plus(self.counted, narrowed(group.sum64(native(weight)))).value;
+        self.counted = advance(
+            self.counted,
+            narrowed(group.sum64(native(weight))),
+            self.whole,
+        )
+        .through;
         part
     }
 }

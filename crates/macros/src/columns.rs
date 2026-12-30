@@ -37,7 +37,13 @@ impl Arithmetic {
     }
 }
 
+pub enum Settlement {
+    Ordinary,
+    Outstanding,
+}
+
 pub struct ColumnField {
+    pub settlement: Settlement,
     pub name: Ident,
     pub mutations: Visibility,
     pub value: Type,
@@ -213,6 +219,14 @@ impl ColumnField {
                 "an identity is one Ticks per row",
             )),
         }?;
+        let settlement = match (marked(&field.attrs, "commitment"), &arithmetic, &keys) {
+            (false, ..) => Ok(Settlement::Ordinary),
+            (true, Arithmetic::Checked, Keys::Single) => Ok(Settlement::Outstanding),
+            _ => Err(syn::Error::new_spanned(
+                field,
+                "a commitment must be a scalar Ticks column",
+            )),
+        }?;
         let sight = attribute::<Expr>(&field.attrs, "sight")?;
         let runs = every_attribute(&field.attrs, "run")?;
         let part = attribute::<PartMark>(&field.attrs, "part")?;
@@ -228,6 +242,7 @@ impl ColumnField {
             _ => Width::Whole,
         };
         Ok(Self {
+            settlement,
             runs,
             mutations,
             part,
@@ -248,11 +263,13 @@ impl ColumnField {
     pub fn ledger_check(&self) -> TokenStream {
         let name = &self.name;
         let policies = &self.policies;
+        let outstanding = matches!(self.settlement, Settlement::Outstanding);
         let protected = !matches!(self.mutations, Visibility::Public(_));
         quote! {
             const _: () = {
                 let held = false #(|| <#policies as ::bad_econ_core::policy::Policy>::CONSERVED)*;
                 let reset = false #(|| <#policies as ::bad_econ_core::policy::Policy>::RESETS)*;
+                assert!(!#outstanding || !reset, concat!("cannot reset outstanding commitment: ", stringify!(#name)));
                 assert!(!held || #protected, concat!("conserved column needs #[ledger]: ", stringify!(#name)));
                 assert!(!held || !reset, concat!("cannot reset conserved column: ", stringify!(#name)));
             };

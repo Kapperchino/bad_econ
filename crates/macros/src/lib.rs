@@ -1,3 +1,4 @@
+mod bitwise;
 mod bundle;
 mod columns;
 mod filter;
@@ -17,6 +18,11 @@ fn expanded(result: syn::Result<proc_macro2::TokenStream>) -> TokenStream {
     result
         .unwrap_or_else(|error| error.to_compile_error())
         .into()
+}
+
+#[proc_macro_attribute]
+pub fn bitwise(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(bitwise::expand(arguments.into(), item.into()))
 }
 
 #[proc_macro_attribute]

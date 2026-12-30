@@ -853,10 +853,8 @@ fn transfer_crews(roster: &Roster, giver: &mut ActorRow, host: &mut ActorRow, mo
     match &roster.crews {
         ComptimeOption::None => (),
         ComptimeOption::Some(crews) => {
-            let from = Ref::<Crew>::new(giver.id().row());
-            let to = Ref::<Crew>::new(host.id().row());
-            let mut leaving = crews.claim(Unique::<Crew>::assume(from));
-            let mut joining = crews.claim(Unique::<Crew>::assume(to));
+            let mut leaving = crews.claim(Unique::<Crew>::beside(giver.own()));
+            let mut joining = crews.claim(Unique::<Crew>::beside(host.own()));
             let everyone = giver.union_members().extract(LOW_WORD);
             let unattached = everyone - min(everyone, union_members(&leaving.view()));
             let others = host.union_members().extract(LOW_WORD);
@@ -886,10 +884,8 @@ fn transfer_links(roster: &Roster, giver: &mut ActorRow, host: &mut ActorRow, mo
     match &roster.crews {
         ComptimeOption::None => (),
         ComptimeOption::Some(crews) => {
-            let from = Ref::<Crew>::new(giver.id().row());
-            let to = Ref::<Crew>::new(host.id().row());
-            let mut leaving = crews.claim(Unique::<Crew>::assume(from));
-            let mut joining = crews.claim(Unique::<Crew>::assume(to));
+            let mut leaving = crews.claim(Unique::<Crew>::beside(giver.own()));
+            let mut joining = crews.claim(Unique::<Crew>::beside(host.own()));
             report_job(giver, &leaving.view());
             report_job(host, &joining.view());
             share_homes(&mut leaving, &mut joining, movers.homes);

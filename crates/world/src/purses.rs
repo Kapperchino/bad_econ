@@ -1764,10 +1764,10 @@ mod tests {
             crew.set_pay(At::<Seat>::new(0), ticks(300, 0));
             crew.set_hired(At::<Seat>::new(1), 3);
             crew.set_pay(At::<Seat>::new(1), ticks(600, 0));
-            let mut household = actors.claim(Unique::<Actor>::assume(Ref::new(row)));
+            let household = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
             let received = ticks(900, 0);
             wallets.wages(&household.view(), &crew.view(), received);
-            crate::posting::Wages { gross: received }.receive(&mut household);
+            crate::posting::Wages { gross: received }.receive(&mut household.employee());
         }
     }
 

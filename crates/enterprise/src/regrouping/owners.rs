@@ -13,7 +13,7 @@ use bad_econ_world::registry::{
 
 #[record]
 pub struct Place {
-    household: u32,
+    household: Unique<Actor>,
 }
 
 struct Owners;
@@ -43,7 +43,9 @@ fn list_places(
     let row = household.id().row();
     let request = requested(&requests, row);
     if request.bits() == KernelRequest::household(HouseholdSplit::SeparateOwner).bits() {
-        owners.list(Place { household: row });
+        owners.list(Place {
+            household: household.own(),
+        });
     }
     if request.is_none()
         && profiles
@@ -53,7 +55,9 @@ fn list_places(
         && vacant(&household.view())
         && equal(household.splits_from(), zero())
     {
-        vacancies.list(Place { household: row });
+        vacancies.list(Place {
+            household: household.own(),
+        });
     }
 }
 
@@ -72,13 +76,13 @@ fn reserve_places(
             .at((offset + id.row) % max(owners.count(), 1))
             .household;
         let row = vacancies.at(id.row).household;
-        let mut source = actors.claim(Unique::<Actor>::assume(Ref::new(parent)));
-        let mut target = actors.claim(Unique::<Actor>::assume(Ref::new(row)));
-        let profile = profiles.at(Ref::new(parent));
+        let mut source = actors.claim(parent);
+        let mut target = actors.claim(row);
+        let profile = profiles.at(Ref::beside(parent.target()));
         let home = profile.location();
         source.set_parting_workers(ticks(1, 0));
         source.set_code(Code::<Parting>::of(Parting::Founder));
-        target.set_splits_from(ticks(parent + 1, 0));
+        target.set_splits_from(ticks(parent.row() + 1, 0));
         target.set_parent_household(profile.identity());
         target.set_move_x(ticks(home.x, 0));
         target.set_move_y(ticks(home.y, 0));

@@ -15,12 +15,16 @@ enum Unit {
     Goods,
     People,
     Homes,
+    Minutes,
 }
 
 impl Unit {
     fn for_column(column: &str) -> Option<Self> {
         match column {
             "living_members" | "ages" | "female_ages" | "recovering_mothers" => Some(Self::People),
+            "time" | "crew_minutes" | "research_minutes" | "cartage_minutes" | "hours" => {
+                Some(Self::Minutes)
+            }
             "housing_available" => Some(Self::Homes),
             "stock" | "inventory" | "goods_used" | "goods_consumed" | "consumed" | "transit"
             | "goods_transit" | "shipments" | "awaiting_cartage" | "road_freight" | "produced"
@@ -197,9 +201,10 @@ impl Equation {
             }
         }
         match column {
-            "used" | "rental_income" | "cartage_income" | "business_revenue" | "purchased"
+            "rental_income" | "cartage_income" | "business_revenue" | "purchased"
             | "unscaled_produced" | "pipeline" | "living_members" | "ages" | "female_ages"
-            | "recovering_mothers" | "housing_available" => (),
+            | "recovering_mothers" | "housing_available" | "time" | "crew_minutes"
+            | "research_minutes" | "cartage_minutes" | "hours" => (),
             _ => call.method = format_ident!("post_{name}"),
         }
         Ok(())
@@ -230,7 +235,7 @@ impl Equation {
             ("payment", [_]) if sign == 1 => self.add("cash", amount, sign),
             ("public_revenue", []) => self.add("public accounts", amount, -sign),
             ("poor_relief" | "public_wages", []) => self.add("public accounts", amount, sign),
-            ("stock" | "inventory" | "goods_used" | "goods_consumed" | "consumed", [good]) => {
+            ("stock" | "inventory" | "goods_consumed" | "consumed", [good]) => {
                 self.add(&format!("goods[{good}]"), amount, sign)
             }
             ("living_members" | "recovering_mothers" | "housing_available", []) => {
@@ -238,6 +243,14 @@ impl Equation {
             }
             ("ages" | "female_ages", [band]) => {
                 self.add(&format!("{column}[{band}]"), amount, sign)
+            }
+            ("goods_used", [good]) => {
+                self.add(&format!("goods[{good}]"), amount, sign);
+                self.add(&format!("{row}.used"), amount, -sign);
+            }
+            ("used", []) => self.add(&format!("{row}.used"), amount, sign),
+            ("time" | "crew_minutes" | "research_minutes" | "cartage_minutes" | "hours", []) => {
+                self.add(&format!("{row}.minutes"), amount, sign)
             }
             ("transit", []) => self.add(&format!("{row}.transit"), amount, sign),
             ("goods_transit", [good]) => {
@@ -265,7 +278,7 @@ impl Equation {
             ("share", [field]) => self.add(&format!("shared[{field}]"), amount, sign),
             ("household_output", [good]) => self.add(&format!("goods[{good}]"), amount, -sign),
             (
-                "used" | "rent_treasury" | "rental_income" | "cartage_income" | "business_revenue"
+                "rent_treasury" | "rental_income" | "cartage_income" | "business_revenue"
                 | "purchased" | "unscaled_produced",
                 [],
             ) => (),

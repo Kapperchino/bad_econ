@@ -6,11 +6,12 @@ use super::{
 use crate::households::{food, heating};
 use crate::*;
 use bad_econ_core::{
-    schedule::{Gating, Schedule, Series},
+    checked_series,
+    schedule::{Gating, Schedule},
     system,
     system::RowId,
     table::Reading,
-    tally::{Columns, Enter, Roll, Shares},
+    tally::{Columns, Enter, Fill, Roll, Shares},
 };
 use bad_econ_domain::{Chapter, legislation::SETTING_SCALE};
 use bad_econ_world::{
@@ -211,6 +212,7 @@ impl Budget {
 }
 
 #[system(over = Actor)]
+#[dataflow]
 fn assess_households(
     mut row: ActorRow,
     config: EconomyConfig,
@@ -255,11 +257,13 @@ fn assess_households(
 }
 
 #[system(over = Actor)]
+#[dataflow]
 fn assess_funds(row: ActorRow, mut funds: Enter<Funds>) {
     funds.enter(row.public_funds());
 }
 
 #[system(over = LaterActor)]
+#[dataflow]
 fn assess_ratepayers(
     row: ActorRow,
     config: EconomyConfig,
@@ -273,6 +277,7 @@ fn assess_ratepayers(
 }
 
 #[system(over = LaterActor)]
+#[dataflow]
 fn levy_poor_rate(
     id: RowId,
     mut row: ActorRow,
@@ -303,11 +308,13 @@ fn levy_poor_rate(
 }
 
 #[system(over = Actor)]
+#[dataflow]
 fn assess_treasury(row: ActorRow, mut treasury: Enter<Treasury>) {
     treasury.enter(row.public_funds());
 }
 
 #[system(over = Actor)]
+#[dataflow]
 fn draw_treasury(
     mut row: ActorRow,
     config: EconomyConfig,
@@ -328,10 +335,11 @@ fn draw_treasury(
         total: drawn,
         wages: zero(),
     };
-    outlay.draw(&mut row);
+    outlay.draw(&mut row.treasury_account());
 }
 
 #[system(over = Actor)]
+#[dataflow]
 fn pay_households(
     mut row: ActorRow,
     config: EconomyConfig,
@@ -367,7 +375,7 @@ fn pay_households(
             total: plus(benefit, salary).record(control),
             wages: salary,
         };
-        spending.disburse(&mut row);
+        spending.disburse(&mut row.employee());
         bad_econ_world::posting::tax(&mut row, tax);
         let care = patients.share(household, minimum(funded, patients.total()));
         row.set_medical_care(care);
@@ -386,14 +394,16 @@ pub fn schedule_treasury<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .stage(
             "settle_treasury",
-            Series::of(survey_parish)
-                .then(assess_households)
-                .then(assess_funds)
-                .then(assess_ratepayers)
-                .then(levy_poor_rate)
-                .then(assess_treasury)
-                .then(draw_treasury)
-                .then(pay_households),
+            checked_series!(
+                survey_parish() => (parish: Fill<Parish>),
+                assess_households(parish) => (claims: Enter<Claims>, duty: Enter<Duty>, patients: Enter<Patients>),
+                assess_funds() => (funds: Enter<Funds>),
+                assess_ratepayers() => (means: Enter<Means>),
+                levy_poor_rate(parish, claims, duty, funds, means) => (),
+                assess_treasury() => (treasury: Enter<Treasury>),
+                draw_treasury(parish, claims, duty, treasury) => (),
+                pay_households(parish, claims, duty, patients, treasury) => (),
+            ),
         )
         .within(Phase::WorkPayment, Slot::Main)
         .when(public_finance);

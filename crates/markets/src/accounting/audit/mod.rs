@@ -52,17 +52,14 @@ pub fn balances(world: &World, rings: &RingValidation<'_>) {
 }
 
 fn check(world: &World, rings: &RingValidation<'_>, measurement: Measurement) {
-    world.device.within(
+    let audited = world.device.within(
         Scope::Step,
         || "check_ledgers".into(),
-        || {
-            rings.check(world);
-            world.play().run(ledgers::audit_ledgers);
-        },
+        || ledgers::Audited::collect(world, rings),
     );
     world.device.within(
         Scope::Step,
         || "sum_accounts".into(),
-        || metrics::measure(world, measurement),
+        || metrics::measure(audited, measurement),
     );
 }

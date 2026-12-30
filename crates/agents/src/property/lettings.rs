@@ -239,8 +239,7 @@ fn keep_tenancies(
                 }
             }
             ComptimeOption::Some(crews) => {
-                let mut crew =
-                    crews.claim(Unique::<Crew>::assume(Ref::<Crew>::new(row.id().row())));
+                let mut crew = crews.claim(Unique::<Crew>::beside::<Actor>(row.own()));
                 keep_homes(&config, &profiles, &actors, &row.view(), &mut crew);
                 for seat in 0..comptime!(LODGES) {
                     let home = lodgings::Tenancy::at(&crew.view(), seat);
@@ -540,7 +539,7 @@ fn book_lettings(
             }
             ComptimeOption::Some(crews) => {
                 let own = row.id().row();
-                let mut crew = crews.claim(Unique::<Crew>::assume(Ref::<Crew>::new(own)));
+                let mut crew = crews.claim(Unique::<Crew>::beside::<Actor>(row.own()));
                 let trades = trades.trades();
                 let mut left = tenancy.sought - min(tenancy.sought, tenancy.kept);
                 for at in trades.first(own)..trades.first(own + 1) {
@@ -615,8 +614,7 @@ pub(super) fn gather_rents(
         match &roster.crews {
             ComptimeOption::None => (),
             ComptimeOption::Some(crews) => {
-                let mut crew =
-                    crews.claim(Unique::<Crew>::assume(Ref::<Crew>::new(row.id().row())));
+                let mut crew = crews.claim(Unique::<Crew>::beside::<Actor>(row.own()));
                 for seat in 0..comptime!(LODGES) {
                     let home = lodgings::Tenancy::at(&crew.view(), seat);
                     let at = At::<Lodge>::new(seat);

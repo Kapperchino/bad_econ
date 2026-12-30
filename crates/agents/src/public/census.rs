@@ -37,6 +37,7 @@ impl Sheet for Parish {
 }
 
 #[system(over = Actor)]
+#[dataflow]
 pub fn survey_parish(
     row: ActorRow,
     config: EconomyConfig,

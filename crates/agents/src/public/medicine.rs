@@ -4,9 +4,10 @@ use super::{
 };
 use crate::*;
 use bad_econ_core::{
-    schedule::{Gating, Schedule, Series},
+    checked_series,
+    schedule::{Gating, Schedule},
     system,
-    tally::{Columns, Enter, Roll, Shares},
+    tally::{Columns, Enter, Fill, Roll, Shares},
 };
 use bad_econ_domain::{
     legislation::{CARE_MINUTES_PER_HEAD, SETTING_SCALE},
@@ -86,6 +87,7 @@ impl Roll for Applicants {}
 impl Roll for Staff {}
 
 #[system(over = Actor)]
+#[dataflow]
 fn call_applicants(
     row: ActorRow,
     config: EconomyConfig,
@@ -104,6 +106,7 @@ fn call_applicants(
 }
 
 #[system(over = Actor)]
+#[dataflow]
 fn appoint_officers(
     mut row: ActorRow,
     config: EconomyConfig,
@@ -139,9 +142,11 @@ pub fn schedule_appointments<C: Hosted>(schedule: &mut Schedule<C>) {
     schedule
         .stage(
             "appoint_officers",
-            Series::of(survey_parish)
-                .then(call_applicants)
-                .then(appoint_officers),
+            checked_series!(
+                survey_parish() => (parish: Fill<Parish>),
+                call_applicants(parish) => (applicants: Enter<Applicants>, staff: Enter<Staff>),
+                appoint_officers(parish, applicants, staff) => (),
+            ),
         )
         .within(Phase::Opening, Slot::Prepare)
         .when(public_medicine);

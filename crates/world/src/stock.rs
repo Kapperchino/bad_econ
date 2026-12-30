@@ -1,6 +1,6 @@
 use crate::tables::{ActorRow, ActorView, EachGood, RingSlot};
 use bad_econ_compute::storage::words::{CheckedTicks, Ticks, equal, plus, zero};
-use bad_econ_core::{balanced, table::At};
+use bad_econ_core::{balanced, system::Clock, table::At};
 use cubecl::prelude::*;
 
 #[derive(CubeType)]
@@ -33,7 +33,8 @@ fn land(buyer: &mut ActorRow, good: At<EachGood>, slot: At<RingSlot>, amount: Ti
 }
 
 #[cube]
-pub fn land_delivery(buyer: &mut ActorRow, good: At<EachGood>, slot: At<RingSlot>) {
+pub fn land_delivery(buyer: &mut ActorRow, good: At<EachGood>, clock: &Clock) {
+    let slot = clock.slot::<RingSlot>();
     let amount = buyer.shipments(good, slot);
     if !equal(amount, zero()) {
         land(buyer, good, slot, amount);

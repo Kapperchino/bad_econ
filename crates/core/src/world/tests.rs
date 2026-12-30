@@ -10,8 +10,8 @@ use crate::{
     pipeline::{Allocating, KeyWidth, Pipeline},
     play::Play,
     policy::{Conserved, Consumes, Daily, Metric, Observed, Produces, Quantity, Reset},
-    proof::{allocate, cover},
-    record, relation,
+    proof::{advance, allocate, cover, reserve_shifts},
+    proven, record, relation,
     schedule::{Cadence, ConflictRule, HostStage, Schedule, Series, StageAccess, tiled},
     stream::{Counts, Emit, FieldSpan, Granted, Records, StreamStore},
     system,
@@ -1540,6 +1540,79 @@ fn any_number_of_rows_can_post_amounts_to_one_row_on_gpu() -> Result<()> {
     assert_eq!(firms.stock(2), u64::from(u32::MAX) << u32::BITS);
     assert_eq!(firms.stock(3), u64::MAX);
     assert_eq!(firms.stock(4), 0);
+    Ok(())
+}
+
+#[derive(CubeType)]
+struct Production {
+    produced: Ticks,
+    remaining: Ticks,
+}
+
+#[proven(stock == result.remaining + spent, result.produced == count * output)]
+fn production(stock: Ticks, needed: u32, output: u32) -> Production {
+    let count = capacity(stock, needed);
+    let spent = product(count, needed);
+    let remaining = minus(stock, spent);
+    let produced = product(count, output);
+    Production {
+        produced,
+        remaining,
+    }
+}
+
+#[system(over = Firm)]
+fn limits(mut firm: FirmRow) {
+    let row = firm.id().row();
+    let entire = ticks(u32::MAX, u32::MAX);
+    let quantities = production(entire, row, u32::MAX);
+    let last = advance(quantities.remaining, entire, entire);
+    firm.set_cash(last.share);
+    firm.set_stock(quantities.produced);
+}
+
+#[test]
+fn bounded_counts_products_and_advances_fit_the_largest_balance_on_gpu() -> Result<()> {
+    let mut builder = WorldBuilder::default();
+    builder.table::<Firm>().rows::<Firm>(3);
+    let mut world = builder.build(device(64)?, 1)?;
+    world.open()?;
+    world.play().run(limits);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    for row in 0..3 {
+        let count = u64::from(u32::MAX);
+        assert_eq!(firms.stock(row), count * count);
+        assert_eq!(firms.cash(row), count * row as u64);
+    }
+    Ok(())
+}
+
+#[system(over = Firm)]
+fn reserve_pay(mut firm: FirmRow) {
+    let minutes = firm.id().row();
+    let entire = ticks(u32::MAX, u32::MAX);
+    let grant = reserve_shifts(entire, entire, u32::MAX, minutes, u32::MAX);
+    firm.set_cash(grant.cash_left);
+    firm.set_stock(grant.slots_left);
+    firm.set_baked(grant.work);
+}
+
+#[test]
+fn shift_reservations_never_overdraw_even_at_full_width_on_gpu() -> Result<()> {
+    let mut builder = WorldBuilder::default();
+    builder.table::<Firm>().rows::<Firm>(257);
+    let mut world = builder.build(device(64)?, 1)?;
+    world.open()?;
+    world.play().run(reserve_pay);
+    let firms = world.download::<Firm, FirmMirror>()?;
+    let wage = u64::from(u32::MAX);
+    for row in 0..257 {
+        let minutes = row as u64;
+        let shifts = wage.min(u64::MAX.checked_div(minutes * wage).unwrap_or(wage));
+        assert_eq!(firms.cash(row), u64::MAX - shifts * minutes * wage);
+        assert_eq!(firms.stock(row), u64::MAX - shifts);
+        assert_eq!(firms.baked(row), shifts * minutes);
+    }
     Ok(())
 }
 

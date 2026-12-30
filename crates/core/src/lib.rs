@@ -31,6 +31,6 @@ pub mod world;
 
 pub use bad_econ_compute::storage::words::Ticks;
 pub use bad_econ_macros::{
-    balanced, bundle, extension, filter, parameters, proven, record, relation, states, system,
-    table,
+    balanced, bitwise, bundle, extension, filter, parameters, proven, record, relation, states,
+    system, table,
 };

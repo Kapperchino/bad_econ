@@ -5,7 +5,7 @@ use bad_econ_compute::{
     storage::{codes::code_word, layout::LOW_WORD, words::*},
 };
 use bad_econ_core::table::{At, Reading, Ref};
-use bad_econ_core::{groups::binomial, lookup::Lookup, system::Draw};
+use bad_econ_core::{groups::binomial, lookup::Lookup, proven, system::Draw};
 use bad_econ_domain::{
     Economy, HousingState,
     demography::{ADOLESCENCE_DAYS, DAYS_PER_YEAR, PROBABILITY_SCALE, WORKFORCE_DITHER},
@@ -20,6 +20,35 @@ use bad_econ_world::{
 use cubecl::prelude::*;
 
 const CAUSES: usize = 4;
+const _: () = {
+    assert!(Ages::RUN.columns.len() == AGE_BANDS as usize);
+    assert!(FemaleAges::RUN.columns.len() == AGE_BANDS as usize);
+    assert!(AgeBand::Infant as u32 == 0);
+    assert!(AgeBand::Elder as u32 + 1 == AGE_BANDS);
+};
+
+#[derive(CubeType)]
+struct CohortFlow {
+    staying: Ticks,
+    onward: Ticks,
+}
+
+#[proven(
+    survivors + incoming == result.staying + result.onward,
+    result.onward <= advancing
+)]
+fn cohort_flow(
+    survivors: u32,
+    incoming: Ticks,
+    advancing: Ticks,
+    control: &mut [u32],
+) -> CohortFlow {
+    let present = widen(survivors);
+    let joined = checked_add(present, incoming, control);
+    let onward = minimum(advancing, joined);
+    let staying = minus(joined, onward);
+    CohortFlow { staying, onward }
+}
 
 #[cube]
 fn lot(seed: u32, stream: u32) -> u32 {
@@ -344,10 +373,10 @@ pub(super) fn advance(
             food,
             sick,
         );
-        let mut survivors = 0u32;
+        let mut survivors = zero();
         let mut births = 0u32;
-        let mut incoming = 0u32;
-        let mut incoming_female = 0u32;
+        let mut incoming = zero();
+        let mut incoming_female = zero();
         let minimum = comptime!(ADOLESCENCE_DAYS);
         let retirement = policy.parameters.retirement_age;
         let middle = min(FERTILITY_END, retirement);
@@ -441,7 +470,6 @@ pub(super) fn advance(
             );
             let aging_female = share(aging, surviving_female, remaining, seed, band + 17);
             let retained_female = surviving_female - aging_female;
-            let female_occupants = retained_female + incoming_female;
             if band == young_adults {
                 let recovering = household.recovering_mothers().extract(LOW_WORD);
                 let retained = share(retained_female, recovering, female, seed, 22);
@@ -465,13 +493,25 @@ pub(super) fn advance(
                 births = events(&fortune, able, fertility, seed, 11);
                 household.set_recovering_mothers(ticks(waiting + births, 0));
             }
-            let occupants = remaining - aging + incoming;
             let bypass = band == older_adults && retirement == middle;
-            household.set_ages(ages, ticks(select(bypass, 0, occupants), 0));
-            household.set_female_ages(female_ages, ticks(select(bypass, 0, female_occupants), 0));
-            incoming_female = select(bypass, aging_female + female_occupants, aging_female);
-            incoming = select(bypass, aging + occupants, aging);
-            survivors += remaining;
+            let everyone = ticks(u32::MAX, u32::MAX);
+            let residents = cohort_flow(
+                remaining,
+                incoming,
+                select(bypass, everyone, ticks(aging, 0)),
+                control,
+            );
+            let women = cohort_flow(
+                surviving_female,
+                incoming_female,
+                select(bypass, everyone, ticks(aging_female, 0)),
+                control,
+            );
+            household.set_ages(ages, residents.staying);
+            household.set_female_ages(female_ages, women.staying);
+            incoming_female = women.onward;
+            incoming = residents.onward;
+            survivors = plus(survivors, residents.staying).record(control);
         }
         for cause in 0..CAUSES as u32 {
             let deaths = At::<Deaths>::new(cause);
@@ -480,18 +520,16 @@ pub(super) fn advance(
         }
         let killed = plus(household.violent_deaths(), ticks(violent, 0)).value;
         household.set_violent_deaths(killed);
-        let infants = household.infants().extract(LOW_WORD) + births;
-        household.set_infants(ticks(infants, 0));
-        let female_infants = household.female_infants().extract(LOW_WORD)
-            + events(&fortune, births, comptime!(PROBABILITY_SCALE / 2), seed, 24);
-        household.set_female_infants(ticks(female_infants, 0));
-        let born = plus(household.cohort_births(), ticks(births, 0)).value;
-        household.set_cohort_births(born);
-        let lost = living - survivors;
+        let born = ticks(births, 0);
+        household.add_infants(born);
+        let daughters = events(&fortune, births, comptime!(PROBABILITY_SCALE / 2), seed, 24);
+        household.add_female_infants(ticks(daughters, 0));
+        household.add_cohort_births(born);
+        let lost = living - survivors.extract(LOW_WORD);
         let [starved, frozen] = [dead[2], dead[3]];
         wallets.mourn(row, comptime!(HUNGER), starved, lost - starved, living);
         wallets.mourn(row, comptime!(COLD), frozen, lost - frozen, living);
-        household.set_living_members(ticks(survivors + births, 0));
+        household.set_living_members(plus(survivors, born).record(control));
         let workers = CohortWorkforce::of(&household.view(), &policy.parameters).total();
         household.set_cohort_delegate(ticks(u32::cast_from(workers > 0), 0));
         Bereavement {

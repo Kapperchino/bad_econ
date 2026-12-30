@@ -1,3 +1,37 @@
+#[doc(hidden)]
+pub trait Dataflow {
+    type Inputs;
+    type Outputs: Default;
+
+    fn connect(&self, _: Self::Inputs) -> Self::Outputs {
+        Self::Outputs::default()
+    }
+}
+
+#[macro_export]
+macro_rules! checked_series {
+    ($first:ident () => ($($initial:ident : $first_ty:ty),*),
+     $($stage:ident ($($read:ident),*) => ($($out:ident : $ty:ty),*)),+ $(,)?) => {{
+        use $crate::schedule::Dataflow as _;
+        #[allow(dead_code)]
+        struct Channels {
+            $($initial: (),)*
+            $($($out: (),)*)+
+        }
+        #[allow(dead_code)]
+        trait Written {}
+        $(impl Written for $first_ty {})*
+        $($(impl Written for $ty {})*)+
+        let ($($initial,)*) : ($(::std::marker::PhantomData<$first_ty>,)*) =
+            $first.connect(());
+        $(
+            let ($($out,)*) : ($(::std::marker::PhantomData<$ty>,)*) =
+                $stage.connect(($($read,)*));
+        )+
+        $crate::schedule::Series::of($first)$(.then($stage))+
+    }};
+}
+
 mod compile;
 mod graph;
 

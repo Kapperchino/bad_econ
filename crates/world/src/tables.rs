@@ -508,6 +508,7 @@ pub struct Actor {
     #[policy(Conserved<Cash>)]
     #[part(Business)]
     #[ledger]
+    #[commitment]
     escrow: Ticks,
     #[part(Business)]
     slots: Ticks,
@@ -516,11 +517,13 @@ pub struct Actor {
     #[part(Business)]
     demand: Ticks,
     #[part(Business)]
+    #[commitment]
     pipeline: Ticks,
     time: Ticks,
     fatigue: Ticks,
     #[policy(Reset<Daily>)]
     employer: Ticks,
+    #[commitment]
     due: Ticks,
     #[policy(Reset<Daily>)]
     employed: Ticks,
@@ -540,6 +543,7 @@ pub struct Actor {
     produced: Ticks,
     #[part(Farming)]
     #[wide]
+    #[ledger]
     used: Ticks,
     #[wide]
     consumed: Ticks,
@@ -991,6 +995,27 @@ impl<A: 'static> ActorView<A> {
 impl<A: 'static> ActorRow<A> {
     pub fn code<E: StateCode>(&self) -> Code<E> {
         self.view().code::<E>()
+    }
+}
+
+bad_econ_core::write_role!(pub Employee, actor::cash, actor::payroll_reserve, actor::tax_treasury,
+    actor::charge_treasury, actor::poor_relief, actor::public_wages, actor::time, actor::hours,
+    actor::research_minutes, actor::cartage_minutes, actor::due, actor::gross_income);
+bad_econ_core::write_role!(pub Employer, actor::cash, actor::escrow);
+bad_econ_core::write_role!(pub PublicFund, actor::public_funds);
+
+#[cube]
+impl ActorRow {
+    pub fn employee(&self) -> ActorRow<Employee> {
+        ActorRow::<Employee>::of(self.cells())
+    }
+
+    pub fn employer_account(&self) -> ActorRow<Employer> {
+        ActorRow::<Employer>::of(self.cells())
+    }
+
+    pub fn treasury_account(&self) -> ActorRow<PublicFund> {
+        ActorRow::<PublicFund>::of(self.cells())
     }
 
     pub fn set_code<E: StateCode>(&mut self, code: Code<E>) {
