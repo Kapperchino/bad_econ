@@ -1,13 +1,13 @@
 use crate::{
     pipeline::{CompiledPipeline, Pipeline},
-    stream::{Counts, FieldSpan, Record, RecordLoad, StreamStore, Words},
-    system::{FilterTouch, System},
+    stream::{Counts, Emitting, FieldSpan, Record, RecordLoad, StreamStore, Words},
+    system::{FilterTouch, Reach, Sharing, System},
     table::{Column, ColumnId, ColumnLoad, Ref, TableName},
     world::{StreamSet, World},
 };
-use bad_econ_compute::system::{AsBufferArg, BoundArgument, SystemSpec, Unit};
+use bad_econ_compute::system::{AsBufferArg, BoundArgument, Standings, SystemSpec, Tiling, Unit};
 use cubecl::prelude::*;
-use std::sync::Arc;
+use std::{any::TypeId, sync::Arc};
 
 #[derive(CubeType)]
 pub struct Active<T: TableName> {
@@ -56,7 +56,72 @@ impl<T: TableName> Record for Active<T> {
     }
 }
 
-pub type FilterPlan = fn() -> CompiledPipeline;
+pub enum FilterPlan {
+    Cached(fn() -> CompiledPipeline),
+    Prepared(fn() -> CompiledPipeline),
+}
+
+impl FilterPlan {
+    pub(crate) fn of(filter: &FilterTouch) -> &Self {
+        filter
+            .plan
+            .downcast_ref::<Self>()
+            .unwrap_or_else(|| panic!("{} carries no plan", filter.name))
+    }
+}
+
+pub fn split<T: TableName, S: Emitting + Default>(
+    mut system: SystemSpec,
+    standings: &Standings,
+    extras: &[TypeId],
+) -> SystemSpec {
+    let supported = system.tracing.row_ops().is_some()
+        && extras
+            .iter()
+            .all(|ty| *ty == TypeId::of::<crate::fault::FaultWords>());
+    system.filter = supported
+        .then(|| S::default().spec_under(standings))
+        .filter(|first| independent::<T>(&system, first) && Selection::worthwhile(&system, first))
+        .map(|first| FilterTouch {
+            name: std::any::type_name::<S>(),
+            table: T::NAME,
+            reads: first.observed(),
+            plan: Arc::new(FilterPlan::Prepared(|| {
+                Pipeline::<S::Record>::from(S::default()).finish()
+            })),
+        });
+    system
+}
+
+fn independent<T: TableName>(system: &SystemSpec, first: &SystemSpec) -> bool {
+    let observed = system.observed();
+    let local = first.writes.iter().all(|write| {
+        write.column.table == T::NAME
+            && write.reach == Reach::Own
+            && !system.past.contains(&write.column)
+            && !observed
+                .iter()
+                .chain(&system.writes)
+                .any(|other| other.column == write.column && other.reach == Reach::Any)
+    });
+    let stable = first.reads.iter().all(|read| {
+        system.writes.iter().all(|write| {
+            write.column != read.column || read.reach.widened(write.reach) == Reach::Own
+        })
+    });
+    let isolated = first.configs.is_empty()
+        && first
+            .resources
+            .iter()
+            .all(|resource| *resource == crate::fault::FaultWords::touched(Sharing::Commute))
+        && first.indexes.is_empty()
+        && first.surveys.is_empty()
+        && first.tallies.is_empty()
+        && first.gifts.is_empty()
+        && first.looks.is_empty()
+        && first.past.is_empty();
+    local && stable && isolated && !first.writes.is_empty()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Selection {
@@ -72,9 +137,22 @@ impl Selection {
         }
     }
 
-    fn for_system(system: &SystemSpec, guard: &SystemSpec, table: &str) -> Self {
+    fn worthwhile(system: &SystemSpec, guard: &SystemSpec) -> bool {
         const MIN_OPS: usize = 1_024;
-        const MIN_RATIO: usize = 4;
+        let minimum_ratio = match guard.writes.is_empty() {
+            true => 4,
+            false => 2,
+        };
+        let independent = system.tallies.is_empty()
+            && system.emits.is_empty()
+            && system.gifts.is_empty()
+            && system.surveys.is_empty()
+            && system.looks.is_empty();
+        matches!((system.tracing.row_ops(), guard.tracing.row_ops()),
+            (Some(work), Some(check)) if independent && work >= MIN_OPS && work / minimum_ratio >= check)
+    }
+
+    fn for_system(system: &SystemSpec, guard: &SystemSpec, table: &str) -> Self {
         let local = guard
             .reads
             .iter()
@@ -87,11 +165,6 @@ impl Selection {
                     .iter()
                     .any(|write| write.column == read.column)
         });
-        let independent = system.tallies.is_empty()
-            && system.emits.is_empty()
-            && system.gifts.is_empty()
-            && system.surveys.is_empty()
-            && system.looks.is_empty();
         let pure = guard.writes.is_empty()
             && guard.faults.is_empty()
             && guard.configs.is_empty()
@@ -99,17 +172,9 @@ impl Selection {
             && guard.surveys.is_empty()
             && guard.tallies.is_empty()
             && guard.indexes.is_empty();
-        match (system.tracing.row_ops(), guard.tracing.row_ops()) {
-            (Some(work), Some(check))
-                if independent
-                    && pure
-                    && (local >= 2 || consumed)
-                    && work >= MIN_OPS
-                    && work / MIN_RATIO >= check =>
-            {
-                Self::Packed
-            }
-            _ => Self::Direct,
+        match pure && (local >= 2 || consumed) && Self::worthwhile(system, guard) {
+            true => Self::Packed,
+            false => Self::Direct,
         }
     }
 }
@@ -139,7 +204,7 @@ pub trait Filter: System + Default {
             name,
             table: Self::Table::NAME,
             reads: spec.observed(),
-            plan: Arc::new(Self::plan as FilterPlan),
+            plan: Arc::new(FilterPlan::Cached(Self::plan)),
         }
     }
 }
@@ -163,6 +228,27 @@ impl ActiveInput {
     }
 }
 
+#[cube]
+fn restore<R: Record>(rows: &Words, slot: u32) -> R {
+    R::load(rows, rows.len() / comptime!(R::WORDS as u32), slot)
+}
+
+pub fn saved<R: Record>(unit: &Unit<'_>) -> ComptimeOptionExpand<R> {
+    let active = unit
+        .spec
+        .filter
+        .as_ref()
+        .and_then(|filter| unit.arguments.find::<ActiveInput>(filter.name));
+    match active {
+        Some(input) => ComptimeOptionExpand::Some(restore::expand::<R>(
+            unit.scope,
+            &input.rows,
+            unit.place().thread,
+        )),
+        None => ComptimeOptionExpand::None,
+    }
+}
+
 pub struct ActiveSet {
     streams: StreamSet,
     output: usize,
@@ -170,11 +256,7 @@ pub struct ActiveSet {
 }
 
 impl ActiveSet {
-    pub(crate) fn build(filter: &FilterTouch, world: &World) -> Self {
-        let plan = filter
-            .plan
-            .downcast_ref::<FilterPlan>()
-            .unwrap_or_else(|| panic!("{} carries no plan", filter.name))();
+    pub(crate) fn build(filter: &FilterTouch, world: &World, plan: CompiledPipeline) -> Self {
         Self {
             output: plan.output().0,
             streams: plan
@@ -184,12 +266,18 @@ impl ActiveSet {
         }
     }
 
-    pub(crate) fn store(&self) -> &StreamStore {
+    fn store(&self) -> &StreamStore {
         &self.streams.stores[self.output]
     }
 
-    pub(crate) fn counts(&self) -> &Counts {
+    fn counts(&self) -> &Counts {
         &self.streams.counts
+    }
+
+    pub(crate) fn tiling(&self, width: u32) -> Tiling {
+        let store = self.store();
+        Tiling::whole(store.capacity, width)
+            .indirect(&self.counts().words, Counts::dispatch_word(store.slot))
     }
 
     pub(crate) fn argument(&self, filter: &FilterTouch) -> BoundArgument {

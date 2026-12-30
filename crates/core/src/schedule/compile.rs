@@ -3,6 +3,7 @@ use super::{
     graph::{Edge, EdgeReason, Graph, StageAccess},
 };
 use crate::{
+    filter::FilterPlan,
     system::{ConfigId, Extent, Form, Lanes, Reach, SystemInstance},
     tally::Totals,
     world::{Offer, Scope, World, recorded},
@@ -168,6 +169,9 @@ fn same_rows(left: &[SystemInstance], right: &[SystemInstance]) -> bool {
                 && b.lanes == Lanes::Single
                 && a.extent == b.extent
                 && a.walk() == b.walk()
+                && a.filter
+                    .as_ref()
+                    .is_none_or(|f| matches!(FilterPlan::of(f), FilterPlan::Cached(_)))
                 && a.filter.as_ref().map(|filter| filter.name)
                     == b.filter.as_ref().map(|filter| filter.name)
         }

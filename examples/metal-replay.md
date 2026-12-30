@@ -2,6 +2,40 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded two measured trials of days 5–24. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Automatic kernel splitting
+
+[Payroll](../crates/markets/src/settlement/payroll.rs) and [wallet settlement](../crates/world/src/purses.rs) each declare one row system. Previously each rule built and packed its own list. The [compiler](../crates/macros/src/system/split.rs) generates a preparation pass and a second pass for qualifying rows. Payroll saves the original row, amount received and shortfall. Wallet settlement saves the original row, household size, cash and unit price. The GPU launches the second pass from the packed count.
+
+The [planner](../crates/core/src/filter.rs) checks that preparation writes only to the current row and that other rows cannot observe or change those values across the split. Preparation may report arithmetic faults. The planner requires at least 1,024 estimated operations for the full rule and at least twice the work of preparation. A pure filter uses the [stricter cutoff below](#automatic-row-packing). The engine reruns preparation on every call, including calls that produce no qualifying rows.
+
+Both trials matched the original Metal baseline and the [earlier automatic row packing run](#automatic-row-packing) at `f1da98ad`. The starting state, daily events, frontier depths, audit schedule and final state hash matched. Both versions read back 246,191,936 bytes per trial. The earlier version already packed payroll and wallet settlement by hand.
+
+| One billion people | Hand-packed payroll and wallets | Generated passes |
+| --- | ---: | ---: |
+| Trial 1 median (ms/day) | 735.56 | 737.77 |
+| Trial 2 median (ms/day) | 739.28 | 737.34 |
+| Overall median (ms/day) | 735.83 | 737.34 |
+| Overall mean (ms/day) | 718.24 | 717.78 |
+| Peak memory in use (GB) | 7.468 | 7.488 |
+| Peak memory reserved (GB) | 8.413 | 8.413 |
+
+The median rose 0.21% and the mean fell 0.06%. These measurements show no clear change in end-to-end speed. Carrying intermediate values on the GPU increased peak memory in use by 20.17 MB.
+
+Both warm profiles of days 16 and 17 recorded 11,581 compute dispatches. The table counts workgroups over both days. The timings are per day and exclude the shared ranking and packing kernels.
+
+| Operation | Previous groups | Generated groups | Previous ms/day | Generated ms/day |
+| --- | ---: | ---: | ---: | ---: |
+| Prepare payroll | 31,250 | 31,250 | 0.70 | 0.71 |
+| Apply wages | 11,888 | 11,888 | 23.33 | 23.41 |
+| Prepare wallets | 65,108 | 62,500 | 2.60 | 2.89 |
+| Settle wallets | 42,833 | 42,833 | 31.54 | 30.86 |
+
+Wallet preparation visits one million purses per call. The old rule started from 1,041,666 actors. The smaller input saved 2,608 workgroups in preparation, 652 in ranking and 2,608 in packing over four calls. Every other dispatch matched by location, system and workgroup count after renaming the two preparation passes. GPU busy time stayed nearly flat at 744.96 and 745.00 ms/day. Including idle time, the two profiles took 774.12 and 773.90 ms/day.
+
+### Reusing adjacent scores
+
+Two experiments reused scores for unchanged neighbors when a household gained or merged a savings band. The [million-wallet benchmark](../crates/world/examples/wealth_cost.rs) verified every row. Recomputing the scores took 49.4 ms for delivery. Caching individual scores took 58.5 ms. Recomputing neighborhoods around the inserted and merged bands took 51.1 ms. The release keeps the original scan.
+
 ## Automatic row packing
 
 Both 20-day trials matched the hand-packed version at `a07625bf` and the original Metal baseline. The starting state, daily events, frontier depths, audit schedule and final hash `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518` all matched.
@@ -21,7 +55,7 @@ The [checkout rules](../crates/markets/src/market/posting.rs) and [household rul
 
 The [macro](../crates/macros/src/system/guard.rs) looks for conditions on a row and read-only table views. The [planner](../crates/core/src/filter.rs) compares the [CubeCL operations](../crates/compute/src/system/trace.rs) emitted during shader expansion, once the configuration is available. It considers packing when the whole rule has at least 1,024 operations and at least four times as many as the selection pass. The condition must read at least two columns of the source table or read a source column the rule writes. These are cost estimates. The measured build counted each loop body once unless it was unrolled. The planner now multiplies by the number of iterations for constant, nonnegative ranges with a positive step. It still counts a body once for unknown bounds.
 
-The engine keeps the inline condition when the trace is incomplete, the condition can write or report a fault, or the work depends on physical lanes or synchronization. Rules with stream outputs, tallies, gifts or spatial searches also stay on their existing paths. Payroll still needs to update every crew's accounts before it can tell which workers received wages.
+The engine keeps the inline condition when the trace is incomplete, the condition can write or report a fault, or the work depends on physical lanes or synchronization. Rules with stream outputs, tallies, gifts or spatial searches also stay on their existing paths. The [two-pass planner](#automatic-kernel-splitting) handles row updates that must run before the condition.
 
 | Days 16 and 17 | Full table workgroups | Hand-packed workgroups | Automatic workgroups |
 | --- | ---: | ---: | ---: |
@@ -57,7 +91,7 @@ The GPU was busy for 744.96 ms/day. The table assigns each interval once. Named 
 
 ### Reproduce automatic row packing
 
-Save the hand-packed replay from `a07625bf` as `target/metal-matching.json`. Run the profile command twice and compare the second capture with the earlier warm profile.
+Save the hand-packed replay from `a07625bf` as `target/metal-matching.json`. For the automatic row packing results, use `f1da98ad`. For the kernel splitting results, repeat the commands on the current revision with a new output filename. Run the profile command twice and compare the second capture with the earlier warm profile.
 
 ```sh
 cargo build --release --locked --bin bad_econ
@@ -294,7 +328,7 @@ The median fell from **805.95 to 780.86 ms/day**. All 40 paired days were faster
 
 ### Why packing helps payroll
 
-The [crew payroll plan](../crates/markets/src/settlement/payroll.rs) settles every seat and clears the amounts owed. It lists one credit for each crew that received money. Packing places those credits next to each other before the GPU opens wallets and distributes earnings. The plan carries the original worker's unique reference and shortfall through packing. The [wallet draw](../crates/world/src/purses.rs) uses that worker's row, so reordering the credits preserves the random sequence.
+This version of [crew payroll](../crates/markets/src/settlement/payroll.rs) settled every seat and cleared the amounts owed. It listed one credit for each crew that received money. The list carried the worker's unique reference and shortfall through packing. The [wallet draw](../crates/world/src/purses.rs) used that worker's row to preserve the random sequence. The engine now [generates both passes](#automatic-kernel-splitting).
 
 On days 16 and 17, 760,722 of 2,000,000 crew rows received money. They were spread across 61,204 of 62,500 groups of 32 lanes. Packing reduced the number of groups entering the wallet code to 23,774. Listing and packing together cost 0.88 ms/day. Applying credits cost 23.38 ms/day. The entire step fell from **49.63 to 24.26 ms/day**. All 114 selected GPU library tests and 24 integration tests passed. The GPU test `packed_pay_keeps_each_workers_credit_and_shortfall_on_gpu` puts one paid worker in every 64 rows, with a second employer unable to pay.
 

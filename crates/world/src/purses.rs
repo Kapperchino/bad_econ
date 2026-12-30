@@ -33,11 +33,10 @@ use bad_econ_compute::{
 use bad_econ_core::{
     bundle,
     groups::{Layer, Portrait, Shape, Split, Spread, picked, turnout},
-    list::{List, Listing, Packed},
     play::Play,
-    record, system,
-    system::{Draw, Purpose, RowId},
-    table::{At, ColumnMarker, Extents, Mirror, Reading, Reads, Ref, Table, TableName, Unique},
+    system,
+    system::{Draw, Purpose},
+    table::{At, ColumnMarker, Extents, Mirror, Reading, Reads, Ref, Table, TableName},
     world::{Plot, Store, TableShape, Version, World as CoreWorld},
 };
 use bad_econ_domain::{
@@ -140,22 +139,16 @@ impl Wallets {
     }
 
     pub fn open(&self, household: &ActorView) -> Fortune {
-        self.open_drawn(household, self.draw.word(0))
-    }
-
-    fn open_drawn(&self, household: &ActorView, draw: u32) -> Fortune {
         let row = household.id().row();
         let people = household.living_members().extract(LOW_WORD);
         let cash = native(household.cash());
-        let lot = draw ^ mix(row);
+        let lot = self.draw.word(0) ^ mix(row);
         let unit = u64::cast_from(max(household.food_price().extract(LOW_WORD), 1));
         let spread = #[comptime]
         match &self.purses {
             ComptimeOption::Some(purses) => {
-                let mut spread = stored(&Self::claim(purses, row).view());
-                spread.settle(people, cash, unit, lot);
-                spread.compact();
-                ComptimeOption::new_Some(spread)
+                let purse = Self::claim(purses, row);
+                ComptimeOption::new_Some(settled(&purse.view(), people, cash, unit, lot))
             }
             ComptimeOption::None => ComptimeOption::new_None(),
         };
@@ -189,8 +182,7 @@ impl Wallets {
     pub fn wages(&self, household: &ActorView, crew: &CrewView, received: Ticks) {
         #[comptime]
         if let ComptimeOption::Some(purses) = &self.purses {
-            let draw = self.draw.for_subject(household.id().row(), 0);
-            let fortune = self.open_drawn(household, draw);
+            let fortune = self.open(household);
             #[comptime]
             if let ComptimeOption::Some(cash) = &fortune.spread {
                 let mut purse = Self::claim(purses, household.id().row());
@@ -468,57 +460,55 @@ impl Wallets {
     }
 }
 
-#[record]
-pub struct Debit {
-    household: Unique<Actor>,
+#[cube]
+fn settled(purse: &PurseView, people: u32, cash: u64, unit: u64, lot: u32) -> Spread {
+    let mut spread = stored(purse);
+    spread.settle(people, cash, unit, lot);
+    spread.compact();
+    spread
 }
 
-struct Debits;
-
-impl List for Debits {
-    type Row = Debit;
-}
-
-#[system(over = Actor)]
-fn balance_wallets(
-    actor: ActorRow,
-    profiles: Profiles<Reading>,
-    purses: Purses,
-    mut debits: Listing<Debits>,
-) {
-    let row = actor.id().row();
-    if row < purses.count() && profiles.at(Ref::beside(actor.id())).kind().is_household() {
-        let mut purse = purses.claim_row(Ref::<Purse>::new(row));
-        let mut spread = stored(&purse.view());
-        let held = spread.amount();
-        let cash = native(actor.cash());
-        if held > cash || spread.members() != actor.living_members().extract(LOW_WORD) {
-            debits.list(Debit {
-                household: actor.own(),
-            });
-        } else {
-            if cash > held {
-                spread.gain(cash - held);
-            }
-            spread.compact();
-            cohorts::store_aligned(&mut purse, &spread);
-        }
+#[cube]
+fn balance(purse: &mut PurseRow, people: u32, cash: u64) -> bool {
+    let mut spread = stored(&purse.view());
+    let held = spread.amount();
+    let debit = held > cash || spread.members() != people;
+    if !debit && cash > held {
+        spread.gain(cash - held);
     }
+    if !debit {
+        spread.compact();
+        cohorts::store_aligned(purse, &spread);
+    }
+    debit
 }
 
-#[system(over = Listed<Packed<Debits>>)]
-fn settle_wallet(id: RowId, debits: Packed<Debits>, actors: Actors, wallets: Wallets) {
-    if id.row < debits.count() {
-        let household = debits.at(id.row).household;
-        let draw = wallets.draw.for_subject(household.row(), 0);
-        wallets.close(&wallets.open_drawn(&actors.at(household.target()), draw));
+#[system(over = Purse)]
+fn settle_wallet(
+    mut purse: PurseRow,
+    actors: Actors<Reading>,
+    profiles: Profiles<Reading>,
+    draw: Draw<Fortunes>,
+) {
+    let actor = actors.at(Ref::beside(purse.id()));
+    let cash: u64 = native(actor.cash());
+    let people: u32 = actor.living_members().extract(LOW_WORD);
+    let unit: u64 = u64::cast_from(max(actor.food_price().extract(LOW_WORD), 1));
+    let mut debit = false;
+    if profiles.at(Ref::beside(purse.id())).kind().is_household() {
+        debit = balance(&mut purse, people, cash);
+    }
+    if debit {
+        let lot = draw.word(0) ^ mix(purse.id().row());
+        let spread = settled(&purse.view(), people, cash, unit, lot);
+        cohorts::store_aligned(&mut purse, &spread);
     }
 }
 
 pub fn settle_wallets(world: &CoreWorld, day: &Play<'_>) {
-    world.tables.get(Purse::NAME).into_iter().for_each(|_| {
-        day.run(balance_wallets).pack::<Debits>().run(settle_wallet);
-    });
+    if world.tables.get(Purse::NAME).is_some() {
+        day.run(settle_wallet);
+    }
 }
 
 #[cube]
@@ -1167,7 +1157,7 @@ mod tests {
     use super::*;
     use crate::{
         configuration::Configured,
-        tables::{Actors, Crew, CrewRow, Seat},
+        tables::{Crew, CrewRow, Seat},
         world::{Opening, World},
     };
     use bad_econ_compute::{

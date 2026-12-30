@@ -44,3 +44,11 @@ In [Groundwater](examples/groundwater.rs), rain initially reaches every seventee
 - Define a [quantity](src/policy.rs) such as water, energy or mass with `Quantity`. Mark the columns that hold it with `#[policy(Conserved<Water>)]`. Use `Produces<Water>` and `Consumes<Water>` for external flows. Reset per-step counters with `Reset<Daily>`. The engine checks the totals when the step completes.
 - Use `Draw<Purpose>` for reproducible random choices. Use row IDs for identity within a step. The [planner](src/filter.rs) preserves the original row when it packs an expensive guarded update. The [packing criteria](../../examples/metal-replay.md#automatic-row-packing) affect execution cost only.
 - Keep units, equations, scores and boundary conditions in the model. The generic arithmetic proofs in `#[proven]` and column policies are available by default. The economy's `#[balanced]` macro checks specific column names and units, including payroll and goods. Existing users of that macro can enable `features = ["economy-ledger"]` on `bad_econ_core`.
+
+## Splitting a row update
+
+A row system can do work for every row and finish with an expensive `if` without an `else`. For example, a hydrology model could add rainfall to each site's surface store and clear the rain gauge before simulating infiltration at wet sites. A local such as `let initial: Ticks = cell.surface();` can supply both the condition and the infiltration calculation.
+
+The [compiler](../macros/src/system/split.rs) identifies which locals the final block uses. The [planner](src/filter.rs) checks the table accesses and estimated work. When it splits the rule, the first pass updates every row once and saves qualifying row IDs and the required values. The second pass uses those IDs for table access and random draws. The GPU keeps the count and the saved values for this launch only.
+
+The first pass can write its own row, read other tables through `Reading` views and report arithmetic faults. Use explicit types for values that cross the split. The compiler supports `u32`, `i32`, `u64`, `f32`, `bool` and `Ticks`. It also recognizes suffixed numeric literals and boolean literals. Unsupported captures, ambiguous writes and lane-dependent operations keep the original code in one pass.

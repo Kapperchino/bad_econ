@@ -1,7 +1,7 @@
 use super::{Recorder, World, audit::ClaimMarks, past::Past, store::Supply};
 use crate::{
     fault::{DoubleClaim, FaultId, Faults, FaultsLaunch},
-    filter::ActiveSet,
+    filter::{ActiveSet, FilterPlan},
     gift::OpenGift,
     schedule::{StageLaunch, StageTiling},
     stream::{Counts, Layout, StreamStore, Words},
@@ -380,16 +380,23 @@ impl World {
         }
     }
 
-    fn tiling(&self, instance: &SystemInstance, streams: &StreamSet) -> Tiling {
+    fn tiling(
+        &self,
+        instance: &SystemInstance,
+        streams: &StreamSet,
+        configs: &mut Vec<BoundArgument>,
+    ) -> Tiling {
         let crew = self.crew(instance);
         match instance.spec.extent {
             Extent::Rows { table, .. } => match &instance.spec.filter {
-                Some(filter) => {
-                    let active = self.active(filter);
-                    let store = active.store();
-                    Tiling::whole(store.capacity, crew.width)
-                        .indirect(&active.counts().words, Counts::dispatch_word(store.slot))
-                }
+                Some(filter) => match FilterPlan::of(filter) {
+                    FilterPlan::Cached(plan) => self.cached(filter, *plan).tiling(crew.width),
+                    FilterPlan::Prepared(plan) => {
+                        let rows = ActiveSet::build(filter, self, plan());
+                        configs.push(rows.argument(filter));
+                        rows.tiling(crew.width)
+                    }
+                },
                 None => crew.over(self.table(table).rows * instance.keys as usize),
             },
             Extent::Records { .. } => {
@@ -449,17 +456,24 @@ impl World {
             .collect()
     }
 
-    fn active(&self, filter: &FilterTouch) -> Arc<ActiveSet> {
+    fn cached(
+        &self,
+        filter: &FilterTouch,
+        plan: fn() -> crate::pipeline::CompiledPipeline,
+    ) -> Arc<ActiveSet> {
         self.table(filter.table)
             .derived
-            .active(filter.name, || ActiveSet::build(filter, self))
+            .active(filter.name, || ActiveSet::build(filter, self, plan()))
     }
 
     fn active_arguments(&self, casts: &[Cast]) -> Vec<BoundArgument> {
         casts
             .iter()
             .filter_map(|cast| cast.spec.filter.as_ref())
-            .map(|filter| self.active(filter).argument(filter))
+            .filter_map(|filter| match FilterPlan::of(filter) {
+                FilterPlan::Cached(plan) => Some(self.cached(filter, *plan).argument(filter)),
+                FilterPlan::Prepared(_) => None,
+            })
             .collect()
     }
 
@@ -523,10 +537,10 @@ impl World {
         &self,
         instances: &[SystemInstance],
         streams: &StreamSet,
-        configs: Vec<BoundArgument>,
+        mut configs: Vec<BoundArgument>,
     ) {
         if let Some(first) = instances.first() {
-            let tiling = self.tiling(first, streams);
+            let tiling = self.tiling(first, streams, &mut configs);
             self.launch_with(instances, streams, tiling, configs);
             let casts = instances
                 .iter()

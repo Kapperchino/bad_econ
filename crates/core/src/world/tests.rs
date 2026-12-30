@@ -1022,6 +1022,51 @@ fn quote_stock(mut row: FirmRow, draw: Draw<Wander>, quota: Config<Quota>) {
 }
 
 #[system(over = Firm)]
+fn revise_quote(mut row: FirmRow, draw: Draw<Wander>) {
+    let old: u32 = row.price();
+    let units: Ticks = row.stock();
+    row.set_price(old + 1);
+    if old == 2 {
+        let same = draw.word(1) == draw.for_subject(row.id().row(), 1);
+        let value = stock_value(&row) + old + u32::cast_from(native(units));
+        row.set_output(select(same, value, 0));
+    }
+}
+
+#[test]
+fn split_systems_prepare_every_row_once_and_carry_only_current_values_on_gpu() -> Result<()> {
+    let mut builder = WorldBuilder::default();
+    builder.populate::<Firm>(HOUSEHOLDS, |firms, row| {
+        firms.set_price(row, u32::from(row.is_multiple_of(5)));
+        firms.set_stock(row, 1 + row as u64);
+    });
+    builder.schedule().stage(
+        "partial",
+        tiled(revise_quote, |_world: &World| Tiling::over(64, 64)),
+    );
+    let mut world = builder.open(7)?;
+    assert!(world.instance(revise_quote).spec.filter.is_some());
+    for step in 1..=4 {
+        world.play().run(revise_quote);
+        world.check()?;
+        let firms = world.read::<Firm>()?;
+        for row in 0..HOUSEHOLDS {
+            let price = step + u32::from(row.is_multiple_of(5));
+            let expected = u32::from(price > 2) * (3 * 32 + 3 + row as u32);
+            assert_eq!(firms.price(row), price);
+            assert_eq!(firms.output(row), expected);
+        }
+    }
+    world.advance()?;
+    let firms = world.read::<Firm>()?;
+    for row in 0..HOUSEHOLDS {
+        let expected = 4 + u32::from(row.is_multiple_of(5)) + u32::from(row < 64);
+        assert_eq!(firms.price(row), expected);
+    }
+    Ok(())
+}
+
+#[system(over = Firm)]
 fn mark_stock(mut row: FirmRow) {
     if row.price() > 0 && !lt(row.stock(), ticks(1, 0)) {
         row.set_output(1);

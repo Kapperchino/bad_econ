@@ -36,6 +36,33 @@ impl<'ast> Visit<'ast> for Inputs {
     }
 }
 
+pub(super) fn condition_inputs(condition: &Expr) -> Option<Vec<syn::Ident>> {
+    let mut input = Inputs::Known(Vec::new());
+    input.visit_expr(condition);
+    match input {
+        Inputs::Known(names) => Some(names),
+        Inputs::Opaque => None,
+    }
+}
+
+pub(super) fn parameters<'a>(item: &'a ItemFn, names: &[syn::Ident]) -> Vec<&'a syn::PatType> {
+    item.sig
+        .inputs
+        .iter()
+        .filter_map(|arg| match arg {
+            FnArg::Typed(typed) => match &*typed.pat {
+                Pat::Ident(pat) if names.contains(&pat.ident) => Some(typed),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) fn reading(ty: &Type) -> bool {
+    crate::columns::argument(ty, &type_name(ty)).is_some_and(|t| type_name(t) == "Reading")
+}
+
 #[derive(Default)]
 pub(super) struct Guard {
     pub definition: TokenStream,
@@ -56,13 +83,16 @@ impl Guard {
                     lanes: None,
                     filter: None,
                 },
-                [Stmt::Expr(Expr::If(branch), _)],
+                [prefix @ .., Stmt::Expr(Expr::If(branch), _)],
             ) if branch.else_branch.is_none()
                 && branch.attrs.is_empty()
                 && item.sig.generics.params.is_empty()
                 && item.attrs.iter().all(|a| a.path().is_ident("transition")) =>
             {
-                Self::lift(item, table, branch, plan.clone())
+                match prefix {
+                    [] => Self::lift(item, table, branch, plan.clone()),
+                    _ => super::split::split(item, table, prefix, branch, plan.clone()),
+                }
             }
             _ => None,
         };
@@ -81,32 +111,13 @@ impl Guard {
         plan: TokenStream,
     ) -> Option<Self> {
         let condition = &branch.cond;
-        let mut input = Inputs::Known(Vec::new());
-        input.visit_expr(condition);
-        let names = match input {
-            Inputs::Known(names) => Some(names),
-            Inputs::Opaque => None,
-        }?;
+        let names = condition_inputs(condition)?;
         let row = format!("{}Row", path_name(table));
-        let parameters = item
-            .sig
-            .inputs
-            .iter()
-            .filter_map(|arg| match arg {
-                FnArg::Typed(typed) => match &*typed.pat {
-                    Pat::Ident(pat) if names.contains(&pat.ident) => Some(typed),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let readable = |ty: &Type| {
-            type_name(ty) == row
-                || crate::columns::argument(ty, &type_name(ty))
-                    .is_some_and(|t| type_name(t) == "Reading")
-        };
+        let parameters = parameters(item, &names);
         let supported = parameters.iter().any(|arg| type_name(&arg.ty) == row)
-            && parameters.iter().all(|arg| readable(&arg.ty));
+            && parameters
+                .iter()
+                .all(|arg| type_name(&arg.ty) == row || reading(&arg.ty));
         let guard = format_ident!("__active_{}", item.sig.ident);
         let then = &branch.then_branch;
         let selection = quote!(::bad_econ_core::filter::Selection);

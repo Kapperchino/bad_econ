@@ -249,6 +249,8 @@ A crate depends only on crates listed above it.
 
 Write a single outer `if` when a rule applies only to certain rows. For example, [checkout](crates/markets/src/market/posting.rs) uses `if parcel.units() > 0` in both savings checks and delivery. The engine can collect qualifying row IDs on the GPU and run the expensive work just for them. Row IDs and random draws still refer to the original table.
 
+Some rules must update every row before they can tell which rows need more work. Write those updates first, then put the expensive work in a final `if`. In [payroll](crates/markets/src/settlement/payroll.rs), every crew clears its accounts. Only paid crews need a wallet update. The engine can split the rule and carry the amount paid and the shortfall between passes on the GPU.
+
 The [planner](crates/core/src/filter.rs) compares the generated shader work for the condition and the whole rule when it compiles a system. It keeps the condition inline for cheap rules, incomplete traces and kernels that depend on lane positions. See the [Metal replay](examples/metal-replay.md#automatic-row-packing) for the decision criteria and measured workgroups.
 
 ## Test

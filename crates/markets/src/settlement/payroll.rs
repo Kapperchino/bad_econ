@@ -11,7 +11,7 @@ use bad_econ_core::{
     list::{List, Listed, Listing, Packed},
     proof::cover,
     record,
-    settlement::{Closed, ListedRows, Open, Ordered, PackedRows, Pending},
+    settlement::{Closed, Open, Ordered, Pending},
     system,
     system::RowId,
     table::{At, Reading, Ref, Unique},
@@ -37,19 +37,6 @@ pub struct Paycheck {
     reserve: Ticks,
     tax: Ticks,
     charge: Ticks,
-}
-
-#[record]
-pub struct CrewPayment {
-    worker: Unique<Actor>,
-    received: Ticks,
-    short: Ticks,
-}
-
-struct CrewPayments;
-
-impl List for CrewPayments {
-    type Row = CrewPayment;
 }
 
 struct Paychecks;
@@ -165,8 +152,6 @@ pub fn pay_wages(world: &World, start: u32, trace: Trace) -> Result<Decisions> {
                 .then(pay_crews())
                 .line_up()
                 .then(pay_crews_in_turn())
-                .then(list_crew_pay())
-                .pack()
                 .then(bank_crew_pay())
                 .run(&day);
             day.run(count_orders);
@@ -246,10 +231,10 @@ fn pay_crews_in_turn(
 }
 
 #[system(over = Crew)]
-#[transition(Disbursed<Crew> -> ListedRows<CrewPayments>)]
-fn list_crew_pay(mut crew: CrewRow, mut payments: Listing<CrewPayments>, mut control: Control) {
-    let mut received = zero();
-    let mut short = zero();
+#[transition(Disbursed<Crew> -> Closed)]
+fn bank_crew_pay(mut crew: CrewRow, actors: Actors, wallets: Wallets, mut control: Control) {
+    let mut received: Ticks = zero();
+    let mut short: Ticks = zero();
     for seat in 0..crew.view().seats() {
         let at = At::<Seat>::new(seat);
         let paid = crew.owed(at);
@@ -260,34 +245,11 @@ fn list_crew_pay(mut crew: CrewRow, mut payments: Listing<CrewPayments>, mut con
         short = plus(short, unpaid).record(&mut control.words);
     }
     if !equal(received, zero()) {
-        payments.list(CrewPayment {
-            worker: Unique::<Actor>::beside::<Crew>(crew.own()),
-            received,
-            short,
-        });
-    }
-}
-
-#[system(over = Listed<Packed<CrewPayments>>)]
-#[transition(PackedRows<CrewPayments> -> Closed)]
-fn bank_crew_pay(
-    id: RowId,
-    payments: Packed<CrewPayments>,
-    actors: Actors,
-    crews: Crews,
-    wallets: Wallets,
-) {
-    if id.row < payments.count() {
-        let payment = payments.at(id.row);
-        let mut worker = actors.claim(payment.worker);
-        let crew = crews.at(Ref::<Crew>::new(worker.id().row()));
-        wallets.wages(&worker.view(), &crew, payment.received);
-        worker.set_due(payment.short);
-        Wages {
-            gross: payment.received,
-        }
-        .receive(&mut worker.employee());
-        worker.add_gross_income(payment.received);
+        let mut worker = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
+        wallets.wages(&worker.view(), &crew.view(), received);
+        worker.set_due(short);
+        Wages { gross: received }.receive(&mut worker.employee());
+        worker.add_gross_income(received);
     }
 }
 

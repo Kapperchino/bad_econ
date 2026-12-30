@@ -74,7 +74,8 @@ fn over_records(place: Place, stream: &StreamInput, counts: &Words) -> Place {
 impl<S: System> Scheduled<S> {
     fn place(&self, scope: &Scope, arguments: &Arguments, members: &MembersExpand) -> PlaceExpand {
         let place = Place::__expand_of(scope, members, self.lanes.under(self.lane_mode));
-        match (self.extent, self.filter, self.walk) {
+        let active = self.filter.filter(|name| arguments.holds(name));
+        match (self.extent, active, self.walk) {
             (Extent::Rows { .. }, Some(filter), _) => {
                 over_active::expand(scope, place, &arguments.read::<ActiveInput>(filter))
             }
