@@ -336,6 +336,15 @@ fn tally_purchases(
     }
 }
 
+#[cube]
+fn uses_savings(errand: &ErrandView, #[comptime] delivery: Delivery) -> bool {
+    match comptime!(delivery) {
+        Delivery::Individual => Code::<Fund>::load(errand.fund()).is(Fund::Savings),
+        Delivery::Savings => true.runtime(),
+        Delivery::Income | Delivery::Restock(_) => false.runtime(),
+    }
+}
+
 #[bundle]
 struct Homes {
     config: EconomyConfig,
@@ -362,16 +371,20 @@ impl Homes {
         ticks(self.baskets.claim_at(self.basket(seat)).wanted(sought), 0)
     }
 
-    fn payable(&self, seat: u32, errand: &ErrandView, price: u64) -> Ticks {
+    fn payable(
+        &self,
+        seat: u32,
+        errand: &ErrandView,
+        price: u64,
+        #[comptime] delivery: Delivery,
+    ) -> Ticks {
         let basket = self.baskets.claim_at(self.basket(seat));
         let member = self.member(seat).view();
         let left = positive(member.cash(), basket.bill());
         let sought = At::<Errand>::new(errand.id().row());
-        let mut units = minimum(
-            self.wanted(seat, sought),
-            narrowed(quotient(native(left), price)),
-        );
-        if Code::<Fund>::load(errand.fund()).is(Fund::Savings) && !equal(units, zero()) {
+        let wanted = self.wanted(seat, sought);
+        let mut units = minimum(wanted, narrowed(quotient(native(left), price)));
+        if uses_savings(errand, delivery) && !equal(units, zero()) {
             let plan = consumption::savings_plan(&self.config, &member, basket.goal());
             units = minimum(
                 units,
@@ -387,7 +400,7 @@ impl Homes {
         errand: &ErrandView,
         haul: &BudgetView,
         group: &Group,
-        #[comptime] company: Company,
+        #[comptime] delivery: Delivery,
         control: &mut [u32],
     ) {
         let sought = At::<Errand>::new(errand.id().row());
@@ -395,7 +408,7 @@ impl Homes {
         let past = self.crew.past(row);
         let mut payable = 0u64;
         for seat in group.split(self.crew.first(row), past) {
-            let units = self.payable(seat, errand, price);
+            let units = self.payable(seat, errand, price, delivery);
             self.baskets
                 .claim_at(self.basket(seat))
                 .set_payable(whole(units));
@@ -430,8 +443,8 @@ impl Homes {
                 basket.set_bill(plus(basket.bill(), narrowed(bill)).record(control));
                 self.stow(seat, errand, haul, taken);
                 let draw = self.wallets.purchase_draw();
-                match comptime!(company) {
-                    Company::Alone => self.deliver(
+                match comptime!(delivery) {
+                    Delivery::Individual => self.deliver(
                         &self.member(seat).view(),
                         &basket,
                         errand,
@@ -440,7 +453,7 @@ impl Homes {
                         draw,
                         comptime!(Delivery::Individual),
                     ),
-                    Company::Crowds => {
+                    Delivery::Income | Delivery::Restock(_) | Delivery::Savings => {
                         let home = Ref::<Parcel>::beside(self.crew.member(seat));
                         let mut parcel = self.parcels.claim_row(home);
                         parcel.set_basket(basket.own());
@@ -464,11 +477,7 @@ impl Homes {
         draw: PurchaseDraw,
         #[comptime] delivery: Delivery,
     ) {
-        let savings = match comptime!(delivery) {
-            Delivery::Individual => Code::<Fund>::load(errand.fund()).is(Fund::Savings),
-            Delivery::Savings => true.runtime(),
-            Delivery::Income | Delivery::Restock(_) => false.runtime(),
-        };
+        let savings = uses_savings(errand, delivery);
         let good = match comptime!(delivery) {
             Delivery::Restock(staple) => comptime!(staple).runtime(),
             _ => errand.good(),
@@ -589,7 +598,7 @@ impl Homes {
                             &errands.at(Ref::<Errand>::new(errand)),
                             &haul,
                             group,
-                            company,
+                            comptime!(Delivery::Individual),
                             control,
                         );
                     }
@@ -626,6 +635,7 @@ fn take_home(
 #[transition(Tallied -> Divided)]
 fn divide_hauls(
     mut control: Control,
+    payment: Payment,
     shopper: ShopperRow,
     homes: Homes,
     errands: Errands,
@@ -642,7 +652,7 @@ fn divide_hauls(
                 &errands.at(Ref::<Errand>::new(errand)),
                 &haul,
                 &group,
-                comptime!(Company::Crowds),
+                comptime!(payment.delivery),
                 &mut control.words,
             );
         }

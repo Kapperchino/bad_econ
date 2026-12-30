@@ -2,6 +2,57 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded two measured trials of days 5–24. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Wallet settlement and grouped purchases
+
+The replay median went from **808.37 to 805.95 ms/day**. The mean went from **784.93 to 781.94 ms/day**. The seven wallet systems were active for 311.50 ms/day in the warm profile, down from 314.48. Of that time, 6.95 ms/day overlapped a GPU write. The table below assigns that interval to shared passes, leaving 304.55 ms/day attributable solely to wallet work.
+
+When a wallet has too many wealth bands, the GPU compares neighboring bands to decide which two to merge. It now reads the occupied layers directly. If cash, bread, coal, wood, income and arrears all fit in 32 bits, it converts those values to floating point from 32-bit integers. Larger holdings use the existing 64-bit conversion. Stored balances and the merge formula stay the same.
+
+Settlement reuses balances across consecutive calculations and sums the bands again after operations that can change the balance. When dividing a pooled purchase, the shader compiler selects the funding rule for the market. Individual shoppers still consult the funding rule for each item. In trials, storing extra purchase details between kernels increased overall time, so each delivery still uses its current wallet and original random draws.
+
+| Measured replay | Previous | Latest |
+| --- | ---: | ---: |
+| Trial 1 median (ms/day) | 808.23 | 805.91 |
+| Trial 2 median (ms/day) | 808.76 | 805.96 |
+| Overall median (ms/day) | 808.37 | 805.95 |
+| Overall mean (ms/day) | 784.93 | 781.94 |
+| ProvisionPurchase mean (ms/day) | 429.91 | 426.61 |
+| Peak memory in use (GB) | 7.468 | 7.468 |
+| Peak memory reserved (GB) | 8.310 | 8.275 |
+
+36 of 40 paired days were faster. Both trials matched the original Metal replay in starting state, daily events, frontier depths, audit schedule and day-24 hash. The 105 selected GPU library tests and 22 integration tests passed. The tests cover conversions across the 32-bit boundary, grouped purchases, crew wages, recovery from failed transactions and comparisons of incremental and full audits.
+
+The warm profile covers days 16 and 17. GPU busy time went from 816.08 to 812.15 ms/day. Including overlaps, the basket delivery kernel went from 156.61 to 153.93 ms/day. Each individual system below counts only time when it ran alone. Overlaps appear once under shared passes. Totals use unrounded times.
+
+| Warm profile (ms/day) | Previous | Latest |
+| --- | ---: | ---: |
+| `deliver_baskets` | 156.61 | 146.98 |
+| `find_crowds` | 55.66 | 55.70 |
+| `bank_crew_pay` | 50.27 | 49.63 |
+| `rank_mergers` | 31.92 | 32.01 |
+| `settle_wallet` | 31.71 | 31.43 |
+| `divide_hauls` | 26.86 | 26.03 |
+| `collect_household_rent` | 22.45 | 22.42 |
+| `pay_households` | 22.32 | 22.21 |
+| `assess_households` | 15.92 | 16.70 |
+| `settle_households` | 15.20 | 15.18 |
+| Other systems running alone | 279.06 | 281.13 |
+| Shared passes | 105.94 | 110.55 |
+| Short gaps | 2.15 | 2.18 |
+| GPU idle | 25.57 | 28.49 |
+| Elapsed | 841.64 | 840.64 |
+
+### Reproduce the wallet settlement comparison
+
+Use the primed replay from `e3465902` as `target/metal-live.json`. Run the profile command twice and use the second measurement after shader compilation.
+
+```sh
+cargo build --release --locked --bin bad_econ
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-payout.json
+target/release/bad_econ compare-replays target/baseline.json target/metal-live.json target/metal-payout.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/payout-profile.json
+```
+
 ## Rail route search and column access
 
 The warmed `draw_carrier_routes` kernel fell from **18.67 to 9.14 ms/day** (51.0% less time). On day 16 it took 8.85 ms, down from 18.19 ms. On day 17 it took 9.43 ms, down from 19.15 ms. These totals include both route launches on each day.

@@ -59,8 +59,8 @@ fn distance(a: f32, b: f32) -> f32 {
 }
 
 #[cube]
-fn level(amount: u64, members: f32) -> f32 {
-    (1.0f32 + f32::cast_from(amount) / members).ln()
+fn level<T: Numeric>(amount: u64, members: f32) -> f32 {
+    (1.0f32 + f32::cast_from(T::cast_from(amount)) / members).ln()
 }
 
 #[derive(CubeType, CubeTypeMut)]
@@ -80,16 +80,26 @@ struct LivingStandards {
 #[cube]
 impl LivingStandards {
     fn of(band: &Cohort, money: &Layer) -> LivingStandards {
+        let amounts =
+            money.amount | band.bread | band.coal | band.wood | band.income | band.arrears;
+        if amounts <= u64::cast_from(comptime!(u32::MAX).runtime()) {
+            Self::measure::<u32>(band, money)
+        } else {
+            Self::measure::<u64>(band, money)
+        }
+    }
+
+    fn measure<T: Numeric>(band: &Cohort, money: &Layer) -> LivingStandards {
         let members = f32::cast_from(band.people);
         LivingStandards {
             members,
-            cash: level(money.amount, members),
+            cash: level::<T>(money.amount, members),
             working: f32::cast_from(band.working) / members,
-            bread: level(band.bread, members),
-            coal: level(band.coal, members),
-            wood: level(band.wood, members),
-            income: level(band.income, members),
-            arrears: level(band.arrears, members),
+            bread: level::<T>(band.bread, members),
+            coal: level::<T>(band.coal, members),
+            wood: level::<T>(band.wood, members),
+            income: level::<T>(band.income, members),
+            arrears: level::<T>(band.arrears, members),
             hunger: f32::cast_from(band.hunger.people) / members,
             cold: f32::cast_from(band.cold.people) / members,
         }
@@ -338,9 +348,9 @@ impl Cohorts {
         if cash.overfull() {
             let mut joined = 1u32;
             let mut least = comptime!(f32::MAX).runtime();
-            let mut previous = LivingStandards::of(&self.get(1), &cash.band(1));
+            let mut previous = LivingStandards::of(&self.get(1), &cash.layer(0));
             for rank in 1..comptime!(BANDS) {
-                let next = LivingStandards::of(&self.get(rank + 1), &cash.band(rank + 1));
+                let next = LivingStandards::of(&self.get(rank + 1), &cash.layer(rank));
                 let cost = previous.loss(&next);
                 previous = next;
                 joined = select(cost < least, rank, joined);
@@ -953,6 +963,41 @@ mod tests {
     }
 
     const QUOTES: usize = 512;
+
+    #[system(over = Actor)]
+    fn compare_merge_scores(mut row: ActorRow) {
+        let id = row.id().row();
+        let value = u64::cast_from(mix(id));
+        let high = 1u64 << 32u64;
+        let field = id % 8;
+        let mut band = Cohort::empty();
+        band.people = 1 + id % 73;
+        band.bread = value + select(field == 1, high, 0u64);
+        band.coal = value + select(field == 2, high, 0u64);
+        band.wood = value + select(field == 3, high, 0u64);
+        band.income = value + select(field == 4, high, 0u64);
+        band.arrears = value + select(field == 5, high, 0u64);
+        let cash = select(field == 6, high, high - 1);
+        let money = Layer::alike(band.people, cash);
+        let measured = LivingStandards::of(&band, &money);
+        let reference = LivingStandards::measure::<u64>(&band, &money);
+        row.set_shortage(ticks(
+            u32::cast_from(measured.loss(&reference) != 0.0f32),
+            0,
+        ));
+    }
+
+    #[test]
+    fn merge_scores_match_wide_amounts_across_the_word_boundary_on_gpu() -> Result<()> {
+        let world = households(511)?;
+        world.play().run(compare_merge_scores);
+        world.check()?;
+        let rows = world.read::<Actor>()?;
+        for row in 0..rows.cells.rows {
+            assert_eq!(rows.shortage(row), 0, "merge score mismatch at row {row}");
+        }
+        Ok(())
+    }
 
     #[system(over = Actor)]
     fn compare_savings_quotes(mut row: ActorRow, means: Means) {

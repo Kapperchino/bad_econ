@@ -844,7 +844,10 @@ impl Spread {
 
     pub fn spend(&mut self, amount: u64, unit: u64, lot: u32) {
         let held = self.amount();
-        let kept = held - min(amount, held);
+        self.spend_down(held, held - min(amount, held), unit, lot);
+    }
+
+    fn spend_down(&mut self, held: u64, kept: u64, unit: u64, lot: u32) {
         let price = clamp(unit, 1u64, u64::cast_from(comptime!(u32::MAX).runtime()));
         let curves = self.curves();
         let units = share_of(
@@ -852,11 +855,13 @@ impl Spread {
             u32::cast_from(price),
         );
         self.serve(&curves, units * price, price, lot);
-        let unpaid = self.amount() - min(self.amount(), kept);
+        let after = self.amount();
+        let unpaid = after - min(after, kept);
         let more = share_of(unpaid, u32::cast_from(price));
         self.sell_one_more(u32::cast_from(more), price, mix(lot + 2));
-        if self.amount() != kept {
-            self.balance(kept, price);
+        let remaining = self.amount();
+        if remaining != kept {
+            self.balance(remaining, kept, price);
         }
     }
 
@@ -877,8 +882,7 @@ impl Spread {
         }
     }
 
-    fn balance(&mut self, amount: u64, unit: u64) {
-        let held = self.amount();
+    fn balance(&mut self, held: u64, amount: u64, unit: u64) {
         let given = amount - min(held, amount);
         let taken = held - min(held, amount);
         let top = self.layers - min(self.layers, 1);
@@ -890,7 +894,7 @@ impl Spread {
             self.layers = select(parted.richer.members == 0, top, self.layers);
             self.admit(&Layer::alike(1u32, parted.poorer.amount + given - taken));
         } else {
-            self.hold(amount);
+            self.hold(held, amount);
         }
     }
 
@@ -916,8 +920,7 @@ impl Spread {
         self.replace(&left);
     }
 
-    fn hold(&mut self, amount: u64) {
-        let held = self.amount();
+    fn hold(&mut self, held: u64, amount: u64) {
         self.gain(amount - min(held, amount));
         let mut shares = Split::new(narrowed(amount), narrowed(self.amount()));
         let mut next = self.blank();
@@ -1055,7 +1058,7 @@ impl Spread {
         raised.admit(&Layer::alike(helped, level * u64::cast_from(helped)));
         raised.join(&needy);
         self.replace(&raised);
-        self.balance(total, max(level, 1u64));
+        self.balance(self.amount(), total, max(level, 1u64));
     }
 
     pub fn depart_poorest(&mut self, members: u32) -> Spread {
@@ -1084,7 +1087,7 @@ impl Spread {
         }
         let held = self.amount();
         if held > amount {
-            self.spend(held - amount, unit, lot);
+            self.spend_down(held, amount, unit, lot);
         }
         if held < amount {
             self.gain(amount - held);
