@@ -11,7 +11,7 @@ use bad_econ_core::{
     list::{List, Listed, Listing, Packed},
     proof::cover,
     record,
-    settlement::{Closed, Open, Ordered, Pending},
+    settlement::{Closed, ListedRows, Open, Ordered, PackedRows, Pending},
     system,
     system::RowId,
     table::{At, Reading, Ref, Unique},
@@ -37,6 +37,19 @@ pub struct Paycheck {
     reserve: Ticks,
     tax: Ticks,
     charge: Ticks,
+}
+
+#[record]
+pub struct CrewPayment {
+    worker: Unique<Actor>,
+    received: Ticks,
+    short: Ticks,
+}
+
+struct CrewPayments;
+
+impl List for CrewPayments {
+    type Row = CrewPayment;
 }
 
 struct Paychecks;
@@ -152,6 +165,8 @@ pub fn pay_wages(world: &World, start: u32, trace: Trace) -> Result<Decisions> {
                 .then(pay_crews())
                 .line_up()
                 .then(pay_crews_in_turn())
+                .then(list_crew_pay())
+                .pack()
                 .then(bank_crew_pay())
                 .run(&day);
             day.run(count_orders);
@@ -231,8 +246,8 @@ fn pay_crews_in_turn(
 }
 
 #[system(over = Crew)]
-#[transition(Disbursed<Crew> -> Closed)]
-fn bank_crew_pay(mut crew: CrewRow, actors: Actors, wallets: Wallets, mut control: Control) {
+#[transition(Disbursed<Crew> -> ListedRows<CrewPayments>)]
+fn list_crew_pay(mut crew: CrewRow, mut payments: Listing<CrewPayments>, mut control: Control) {
     let mut received = zero();
     let mut short = zero();
     for seat in 0..crew.view().seats() {
@@ -245,11 +260,34 @@ fn bank_crew_pay(mut crew: CrewRow, actors: Actors, wallets: Wallets, mut contro
         short = plus(short, unpaid).record(&mut control.words);
     }
     if !equal(received, zero()) {
-        let mut worker = actors.claim_row(Ref::<Actor>::beside(crew.id()));
-        wallets.wages(&worker.view(), &crew.view(), received);
-        worker.set_due(short);
-        Wages { gross: received }.receive(&mut worker.employee());
-        worker.add_gross_income(received);
+        payments.list(CrewPayment {
+            worker: Unique::<Actor>::beside::<Crew>(crew.own()),
+            received,
+            short,
+        });
+    }
+}
+
+#[system(over = Listed<Packed<CrewPayments>>)]
+#[transition(PackedRows<CrewPayments> -> Closed)]
+fn bank_crew_pay(
+    id: RowId,
+    payments: Packed<CrewPayments>,
+    actors: Actors,
+    crews: Crews,
+    wallets: Wallets,
+) {
+    if id.row < payments.count() {
+        let payment = payments.at(id.row);
+        let mut worker = actors.claim(payment.worker);
+        let crew = crews.at(Ref::<Crew>::new(worker.id().row()));
+        wallets.wages(&worker.view(), &crew, payment.received);
+        worker.set_due(payment.short);
+        Wages {
+            gross: payment.received,
+        }
+        .receive(&mut worker.employee());
+        worker.add_gross_income(payment.received);
     }
 }
 
@@ -466,5 +504,82 @@ fn confirm_pay(
             worker,
             accepted: u32::cast_from(equal(actors.at(worker).due(), zero())),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bad_econ_compute::testing::device;
+    use bad_econ_core::world::Version;
+    use bad_econ_domain::{Economy, Experiment, GroupTarget, Scenario};
+    use bad_econ_world::{configuration::Configured, world::Opening};
+
+    #[system(over = Crew)]
+    fn assign_claims(mut crew: CrewRow, config: EconomyConfig) {
+        let row = crew.id().row();
+        let first = At::<Seat>::new(0);
+        let second = At::<Seat>::new(1);
+        crew.set_employer(first, config.first_firm + 1);
+        crew.set_employer(second, config.first_firm + 2);
+        crew.set_hired(first, 1);
+        crew.set_hired(second, 1);
+        crew.set_pay(first, ticks(select(row % 64 == 1, row + 1, 0), 0));
+        crew.set_pay(second, ticks(7, 0));
+    }
+
+    #[test]
+    fn packed_pay_keeps_each_workers_credit_and_shortfall_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let scenario = Scenario::for_people(
+            20_000,
+            GroupTarget::at_least_one(150),
+            Economy::Industrial,
+            42,
+            Experiment::Baseline,
+        )?;
+        let mut state = scenario.initial()?;
+        let first = state.actors.first_firm();
+        let groups = scenario.population_rows();
+        assert!(groups > 129);
+        let escrow = (1..groups).step_by(64).map(|row| row as u64 + 1).sum();
+        state.set(Field::Escrow, first, escrow);
+        state.set(Field::Escrow, first + 1, 0);
+        let world = World::new(
+            &device,
+            Opening {
+                config: Configured::new(&device, &scenario, &state),
+                capacity: state.actors.len(),
+                balances: Vec::new(),
+                scenario,
+                state: state.clone(),
+            },
+        )?;
+        world.play().run(assign_claims);
+        pay_wages(&world, 0, Trace::Discard)?;
+        world.check()?;
+        let crews = world.read::<Crew>()?;
+        let mut paid = state.clone();
+        paid.values = world.ledger(Version::Live)?;
+        assert_eq!(paid.get(Field::Escrow, first), 0);
+        for row in 0..groups {
+            let amount = match row % 64 {
+                1 => row as u64 + 1,
+                _ => 0,
+            };
+            let due = match amount {
+                0 => state.get(Field::Due, row),
+                _ => 7,
+            };
+            assert_eq!(crews.pay(row, 0), amount);
+            assert_eq!(crews.pay(row, 1), 0);
+            assert_eq!(crews.owed(row, 0), 0);
+            assert_eq!(crews.owed(row, 1), 0);
+            assert_eq!(paid.get(Field::Due, row), due);
+            for field in [Field::Cash, Field::GrossIncome] {
+                assert_eq!(paid.get(field, row), state.get(field, row) + amount);
+            }
+        }
+        Ok(())
     }
 }

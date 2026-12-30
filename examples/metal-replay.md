@@ -2,6 +2,81 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded two measured trials of days 5–24. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Packed crew payments and GPU work
+
+The median fell from **805.95 to 780.86 ms/day**. All 40 paired days were faster than at `9fd7932d`. The mean saving was 24.50 ms/day, of which 24.37 ms/day came from the work payment phase. Both trials matched the original Metal starting state, daily events, frontier depths, audit schedule and day-24 hash `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518`.
+
+| Replay | Before | Packed payroll |
+| --- | ---: | ---: |
+| Trial 1 median (ms/day) | 805.91 | 780.71 |
+| Trial 2 median (ms/day) | 805.96 | 781.28 |
+| Overall median (ms/day) | 805.95 | 780.86 |
+| Overall mean (ms/day) | 781.94 | 757.44 |
+| WorkPayment mean (ms/day) | 99.79 | 75.42 |
+| ProvisionPurchase mean (ms/day) | 426.61 | 426.30 |
+| Audit mean (ms/day) | 140.05 | 140.29 |
+| Peak memory in use (GB) | 7.468 | 7.394 |
+| Peak memory reserved (GB) | 8.275 | 8.310 |
+
+### Why packing helps payroll
+
+The [crew payroll plan](../crates/markets/src/settlement/payroll.rs) settles every seat and clears the amounts owed. It lists one credit for each crew that received money. Packing places those credits next to each other before the GPU opens wallets and distributes earnings. The plan carries the original worker's unique reference and shortfall through packing. The [wallet draw](../crates/world/src/purses.rs) uses that worker's row, so reordering the credits preserves the random sequence.
+
+On days 16 and 17, 760,722 of 2,000,000 crew rows received money. They were spread across 61,204 of 62,500 groups of 32 lanes. Packing reduced the number of groups entering the wallet code to 23,774. Listing and packing together cost 0.88 ms/day. Applying credits cost 23.38 ms/day. The entire step fell from **49.63 to 24.26 ms/day**. All 114 selected GPU library tests and 24 integration tests passed. The GPU test `packed_pay_keeps_each_workers_credit_and_shortfall_on_gpu` puts one paid worker in every 64 rows, with a second employer unable to pay.
+
+| Payroll operation | Visits over two days | Active lanes before | Active lanes after |
+| --- | ---: | ---: | ---: |
+| Apply a credit | 760,722 | 38.84% | 99.99% |
+| Split workers into paid cohorts | 2,998,705 | 16.74% | 31.30% |
+| Compare neighboring wealth bands | 9,504,096 | 10.04% | 17.44% |
+
+### Inside the kernels
+
+The warm profile recorded 11,427 compute launches across 556 generated Metal shaders over the two days. A separate diagnostic build counted visits at selected branches and loop bodies in the generated shaders. The probes covered 102 launches across 11 systems before packing and 40 launches across five systems after packing. Both captures included payroll and delivery. It summed the active lanes with `simd_sum(1u)` and counted one group with `simd_is_first()` at each visit. Active lane percentages divide lane visits by 32 times group visits at that site. These local counts cannot establish whole-GPU utilization, memory traffic, spills or machine instruction counts. The public Metal counter sets on this device exposed timestamps only.
+
+Each diagnostic run matched the corresponding uninstrumented compute launches by location, system and workgroup count. All times here come from normal release builds. Counts below are daily averages. Inner loops can run many times in one invocation.
+
+- **Basket delivery** launched 2,895,040 lanes for 2,894,623 parcels per day. The profiler's 26,041,650 nominal rows over both days describe the unpacked capacity. The parcel guard was already 99.99% full. Restocking took 87.86 ms/day, savings purchases 65.63 and other purchases 0.15. Together they occupied 153.65 ms/day including 6.90 ms shared with writes.
+- **Wealth bands** split buyers according to what they could afford and what they received. Each time the wallet exceeded the seven funded bands, [the merge scan](../crates/world/src/purses/cohorts.rs) measured eight bands and compared seven neighboring pairs. The 10.73 million scans per day involved 85.86 million measurements, 75.13 million comparisons and about 515.19 million logarithm expressions in the shader source. Only 0.054% of measurements used the wide conversion. The measurement branches averaged 46.0% active lanes. In the largest restock shader, moving records during insertion and removal averaged 25.7% and 27.2%. A test that moved indices instead of records raised the million-wallet delivery benchmark from 49.45 to 67.62 ms, so the release retains the original record moves.
+- **Shopping** visited 16 million potential group members per day in `find_crowds` at 63.6% active lanes. The pooled purchase split visited 8.04 million seats. Rechecking savings eligibility used 23.1% of the lanes at that branch.
+- **Merger ranking** scored 257,646 actual pairs per day from a capacity of 1,041,666 rows. The active portion was contiguous and used 99.99% of the lanes reaching the score calculation.
+- **Labor** scanned 24 million seats per day in the part of `take_crews_sides` that can change contracts. Only 674,871 reached the staffed and hired branch. The passes on either side of this loop saw different seat capacities. A fixed bound taken before the loop could miss new contracts.
+- **Rail routing** checked 178.91 million destination stations per day with 89.6% active lanes. The inner loop considered 29.58 million track segments at 10.5% active lanes. The entire route kernel took about 9.15 ms/day.
+
+### Warm profile with packed payroll
+
+Days 16 and 17 contain incremental audits. The full replay above also covers the two review days and all three full audits. The warm profile recorded 786.49 ms/day busy and 28.05 ms/day idle. Each named system below counts only time when it ran alone. Shared passes appear once. The other systems row includes the scan and packing kernels. Totals use unrounded times.
+
+| Time (ms/day) | Before | Packed payroll |
+| --- | ---: | ---: |
+| `deliver_baskets` | 146.98 | 146.75 |
+| `find_crowds` | 55.70 | 55.61 |
+| `rank_mergers` | 32.01 | 31.89 |
+| `settle_wallet` | 31.43 | 31.54 |
+| `divide_hauls` | 26.03 | 26.09 |
+| `bank_crew_pay` | 49.63 | 23.38 |
+| `list_crew_pay` | 0.00 | 0.70 |
+| `collect_household_rent` | 22.42 | 22.42 |
+| `pay_households` | 22.21 | 22.34 |
+| `move_people` | 20.29 | 20.12 |
+| Other systems running alone | 292.72 | 289.12 |
+| Shared passes | 110.55 | 114.38 |
+| Short gaps | 2.18 | 2.17 |
+| GPU idle | 28.49 | 28.05 |
+| Elapsed | 840.64 | 814.54 |
+
+### Reproduce the payroll comparison
+
+Save the primed replay from `9fd7932d` as `target/metal-payout.json`. Run the profile command twice and keep the second recording to exclude cold shader compilation. The standard profiler records timing and launch counts. The shader site counts above came from a separate instrumented build.
+
+```sh
+cargo build --release --locked --bin bad_econ
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-payroll.json
+target/release/bad_econ compare-replays target/baseline.json target/metal-payout.json target/metal-payroll.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/payroll-profile.json
+cargo test --release --locked -p bad_econ_markets --lib -- packed_pay_keeps_each_workers_credit_and_shortfall_on_gpu
+```
+
 ## Wallet settlement and grouped purchases
 
 The replay median went from **808.37 to 805.95 ms/day**. The mean went from **784.93 to 781.94 ms/day**. The seven wallet systems were active for 311.50 ms/day in the warm profile, down from 314.48. Of that time, 6.95 ms/day overlapped a GPU write. The table below assigns that interval to shared passes, leaving 304.55 ms/day attributable solely to wallet work.

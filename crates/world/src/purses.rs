@@ -189,7 +189,8 @@ impl Wallets {
     pub fn wages(&self, household: &ActorView, crew: &CrewView, received: Ticks) {
         #[comptime]
         if let ComptimeOption::Some(purses) = &self.purses {
-            let fortune = self.open(household);
+            let draw = self.draw.for_subject(household.id().row(), 0);
+            let fortune = self.open_drawn(household, draw);
             #[comptime]
             if let ComptimeOption::Some(cash) = &fortune.spread {
                 let mut purse = Self::claim(purses, household.id().row());
