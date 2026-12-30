@@ -1,7 +1,6 @@
 use super::{
     HOUSEHOLD_CASH, Savers,
     cohorts::{Adjustment, BANDS, Cohort, Cohorts, portion},
-    store,
 };
 use crate::tables::{Band, PurseRow, PurseView, purse};
 use bad_econ_compute::{
@@ -133,7 +132,6 @@ impl Orders {
                 }
             }
         }
-        store(purse, &settled);
-        buyers.store(purse);
+        buyers.settle(purse, &settled);
     }
 }

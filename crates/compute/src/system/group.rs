@@ -131,17 +131,7 @@ impl Group {
     pub fn prefix(&self, value: u32) -> u32 {
         match comptime!(self.mode) {
             LaneMode::Single => value,
-            LaneMode::Plane => {
-                let lane = self.lane();
-                let mut through = value;
-                #[unroll]
-                for step in 0..comptime!(SIMDGROUP_WIDTH.ilog2()) {
-                    let apart = comptime!(1u32 << step).runtime();
-                    let before = plane_shuffle(through, lane - min(apart, lane));
-                    through += select(lane >= apart, before, 0u32);
-                }
-                through
-            }
+            LaneMode::Plane => plane_inclusive_sum(value),
             LaneMode::Shared => prefix_sum::<u32>(value, &self.members).inclusive,
         }
     }
@@ -223,18 +213,12 @@ impl Group {
         match comptime!(self.mode) {
             LaneMode::Single => u64::new(0),
             LaneMode::Plane => {
-                let lane = self.lane();
-                let mut through = amount;
+                let mut before = 0u64;
                 #[unroll]
-                for step in 0..comptime!(SIMDGROUP_WIDTH.ilog2()) {
-                    let apart = comptime!(1u32 << step).runtime();
-                    let from = lane - min(apart, lane);
-                    let low = plane_shuffle(u32::cast_from(through), from);
-                    let high = plane_shuffle(u32::cast_from(through >> 32u64), from);
-                    let before = u64::cast_from(low) | (u64::cast_from(high) << 32u64);
-                    through += select(lane >= apart, before, 0u64);
+                for piece in 0..comptime!(PIECES) {
+                    before += restored(plane_exclusive_sum(piece_of(amount, piece)), piece);
                 }
-                through - amount
+                before
             }
             LaneMode::Shared => prefix_sum::<u64>(amount, &self.members).inclusive - amount,
         }
@@ -298,5 +282,93 @@ impl SystemParam for Group {
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         Group::__expand_over(unit.scope, Members::fetch(unit), unit.lane_mode)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        storage::{layout::decode, tiles::Words},
+        system,
+        system::{AsBufferArg, Config, Tiling, dispatch},
+        testing::device,
+    };
+    use anyhow::Result;
+
+    #[derive(CubeType, CubeLaunch)]
+    struct ScanInput {
+        values: Words,
+        before: Words,
+        through: Words,
+        #[cube(comptime)]
+        mode: LaneMode,
+    }
+
+    #[system(threads)]
+    fn scan_lanes(input: Config<ScanInput>, members: Members) {
+        let mut input = input.value;
+        let row = members.item;
+        let group = Group::over(members, comptime!(input.mode));
+        let amount = input.values.wide(2 * row);
+        input
+            .before
+            .set_amount(2 * row, narrowed(group.before64(amount)));
+        input.through.set(row, group.prefix(u32::cast_from(amount)));
+    }
+
+    #[test]
+    fn lane_prefixes_carry_across_pieces_and_restart_at_group_boundaries_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let width = SIMDGROUP_WIDTH as usize;
+        let amounts = [
+            0,
+            1,
+            (1 << 27) - 1,
+            1 << 27,
+            1 << 32,
+            (1 << 54) - 1,
+            1 << 54,
+            u64::MAX,
+        ];
+        let values = amounts
+            .into_iter()
+            .cycle()
+            .take(width)
+            .chain(std::iter::repeat_n(u64::MAX, width))
+            .chain(0..u64::from(SIMDGROUP_WIDTH))
+            .collect::<Vec<_>>();
+        let words = values
+            .iter()
+            .flat_map(|&n| [n as u32, (n >> 32) as u32])
+            .collect::<Vec<_>>();
+        let source = device.tensor(&words);
+        for mode in [LaneMode::Shared, LaneMode::of(&device)] {
+            let before = device.empty(words.len());
+            let through = device.empty(values.len());
+            dispatch(
+                &device,
+                scan_lanes,
+                Tiling::whole(values.len(), SIMDGROUP_WIDTH),
+                ScanInputLaunch {
+                    values: source.buffer_arg(),
+                    before: before.buffer_arg(),
+                    through: through.buffer_arg(),
+                    mode,
+                },
+            );
+            let before = decode(&device.read(&before)?);
+            let through = device.read(&through)?;
+            for (group, block) in values.chunks_exact(width).enumerate() {
+                let mut sum = 0u64;
+                for (lane, &amount) in block.iter().enumerate() {
+                    let row = group * width + lane;
+                    assert_eq!(before[row], sum, "{mode:?} row {row}");
+                    sum = sum.wrapping_add(amount);
+                    assert_eq!(through[row], sum as u32, "{mode:?} row {row}");
+                }
+            }
+        }
+        Ok(())
     }
 }

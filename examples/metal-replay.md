@@ -2,6 +2,74 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded two measured trials of days 5–24. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Compile-time GPU specialization
+
+The median fell from **825.51 to 819.40 ms/day** and the mean from **800.29 to 795.13 ms/day**. All 40 measured days ran faster than the corresponding day in the previous build. The median is still 319.40 ms above the 500 ms milestone.
+
+Both trials matched the original Metal replay and the wallet initialization build in starting state, daily events, frontier depths, audit schedule and final state hash. All 79 selected GPU tests passed on Metal. The new test checks that each group starts at zero and that 64-bit carries agree with the shared-memory path, including at the maximum lane value. Three GPU integration tests also passed, covering pooled shopping, rollback and recovery.
+
+| Release measurement | Wallet initialization | Specialized kernels |
+| --- | ---: | ---: |
+| Trial 1 median (ms/day) | 825.93 | 819.51 |
+| Trial 2 median (ms/day) | 825.51 | 819.40 |
+| Mean on review days (ms/day) | 997.90 | 992.14 |
+| Mean on other days (ms/day) | 778.33 | 773.24 |
+| Peak in use (GB) | 7.468 | 7.468 |
+| Peak reserved (GB) | 8.310 | 8.310 |
+
+The engine selects a native prefix sum for supported 32-bit workgroup tallies when compiling the shader. Other types and devices retain the shared-memory implementation. Each radix pass uses the zeroed array that CubeCL supplies for its digit counts.
+
+Within a fixed 32-lane group, the engine uses the GPU's inclusive prefix sum for 32-bit counts. To sum the 64-bit weights of preceding lanes it splits each weight into 27, 27 and 10 bits. Even 32 copies of the largest 27-bit value sum to less than 2³². The shader computes an exclusive prefix for each piece and combines the results at their original bit positions. Checked totals still report overflow. In the generated Metal source for the three splits in `divide_hauls`, nine native exclusive scans replaced 30 lane shuffles. These counts describe the generated source. Actual instruction counts depend on the Metal compiler.
+
+The compiler expands the eight band writes for purchases and wages. Other wallet operations retain a loop. Expanding these writes for every operation increased the time spent on rent and public benefits in the preliminary profile.
+
+### Daily wall time
+
+These are means over the 40 measured days, in milliseconds per day. Positive savings indicate a faster build. The outside time includes firm reviews. Totals and changes use unrounded measurements.
+
+| Phase | Previous | Latest | Saved |
+| --- | ---: | ---: | ---: |
+| ProvisionPurchase | 439.97 | 437.50 | +2.47 |
+| Audit | 140.55 | 140.48 | +0.07 |
+| WorkPayment | 101.89 | 101.58 | +0.31 |
+| Commitment | 62.59 | 60.71 | +1.89 |
+| Observation | 32.17 | 31.91 | +0.27 |
+| Outside phase timers | 21.55 | 21.40 | +0.15 |
+| Proposal | 0.42 | 0.41 | +0.01 |
+| PhysicalClose | 0.39 | 0.39 | <0.01 |
+| Opening | 0.39 | 0.38 | <0.01 |
+| AccountsDecisions | 0.37 | 0.38 | -0.01 |
+| **Daily wall clock** | 800.29 | 795.13 | +5.16 |
+
+### GPU time by type of work
+
+The separate warm profile covers days 16 and 17. Each interval contributes once. Time is in milliseconds per day.
+
+| Work | Previous | Latest | Saved |
+| --- | ---: | ---: | ---: |
+| Wallet systems | 317.67 | 316.48 | +1.19 |
+| Sort, scan and list operations | 33.43 | 30.16 | +3.26 |
+| Other individual systems | 387.55 | 383.65 | +3.89 |
+| Other shared passes | 93.22 | 95.41 | -2.19 |
+| Short gaps | 2.15 | 2.16 | <0.01 |
+| GPU idle | 25.26 | 26.68 | -1.41 |
+| Elapsed | 859.28 | 854.54 | +4.74 |
+
+The wallet group covers delivery, wage deposits, wallet settlement, household settlement, rent collection, benefit assessment and public payments. It includes all the work those seven systems perform. The sorting group covers key generation, radix ranking and scattering, prefix scans, list packing and row gathering. Intervals shared entirely within one group stay in that group. Other overlaps appear under other shared passes. Short gaps are at most five microseconds.
+
+Within these totals, `rank_digits` running alone changed from 11.37 to 9.34 ms/day, `divide_hauls` from 27.81 to 27.04 and `deliver_baskets` from 158.24 to 156.60. The Metal System Trace on this machine did not expose register spills or occupancy for this workload.
+
+### Reproduce the specialization comparison
+
+Save the previous release replay as `target/metal-wallets.json`. Run the profile after the primed replay so the shader cache is warm.
+
+```sh
+cargo build --release --locked --bin bad_econ
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-scans.json
+target/release/bad_econ compare-replays target/baseline.json target/metal-wallets.json target/metal-scans.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/scans.json
+```
+
 ## Wallet initialization
 
 Removing two redundant clearing loops cut the median from **854.10 to 825.51 ms/day** (3.3%). Every measured day ran faster than the same day in the corresponding previous trial. Savings ranged from 13.13 to 38.52 ms and averaged **26.71 ms/day**. The 500 ms milestone still requires a 39.4% reduction in the median.

@@ -370,6 +370,14 @@ impl Cohorts {
         }
     }
 
+    pub(super) fn settle(&self, purse: &mut PurseRow, cash: &Spread) {
+        store(purse, cash);
+        #[unroll]
+        for rank in 0..comptime!(BANDS) {
+            self.get(rank).store(purse, rank);
+        }
+    }
+
     pub fn aligned(purse: &PurseView, cash: &Spread) -> Cohorts {
         let mut bands = Cohorts::empty();
         let mut rank = 0u32;
@@ -697,8 +705,7 @@ impl Restock {
                 buyers.restock(&mut settled, &paying, &receiving, good, bought, price);
             }
         }
-        store(purse, &settled);
-        buyers.store(purse);
+        buyers.settle(purse, &settled);
     }
 }
 
@@ -888,8 +895,7 @@ pub(super) fn pay(
             earnings = savings.richer;
         }
     }
-    store(purse, &settled);
-    after.store(purse);
+    after.settle(purse, &settled);
 }
 
 #[cfg(test)]

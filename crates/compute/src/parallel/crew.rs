@@ -1,10 +1,11 @@
-use super::PrefixSum;
+use super::{PrefixSum, ScanMode, scan_prefix};
 use crate::{
     gpu::device::MAX_WORKGROUP_SIZE,
     storage::{tiles::Words, words::ceildiv},
     system::{Members, Tiling},
 };
-use cubecl::prelude::*;
+use cubecl::{features::Plane, prelude::*};
+use std::any::TypeId;
 
 pub const CREW: u32 = MAX_WORKGROUP_SIZE;
 pub const DIGIT_BITS: u32 = 4;
@@ -55,6 +56,21 @@ impl<T: Numeric> Tally<T> {
     }
 
     pub fn prefix(&mut self, value: T, members: &Members) -> PrefixSum<T> {
+        let device = comptime::device_properties().comptime();
+        if comptime!(
+            TypeId::of::<T>() == TypeId::of::<u32>() && device.features.plane.contains(Plane::Ops)
+        ) {
+            let prefix = scan_prefix(u32::cast_from(value), comptime!(ScanMode::Plane), members);
+            PrefixSum::<T> {
+                inclusive: T::cast_from(prefix.inclusive),
+                total: T::cast_from(prefix.total),
+            }
+        } else {
+            self.shared_prefix(value, members)
+        }
+    }
+
+    fn shared_prefix(&mut self, value: T, members: &Members) -> PrefixSum<T> {
         let bench = members.unit / BENCH;
         self.lanes[members.unit as usize] = value;
         sync_cube();
@@ -107,12 +123,7 @@ fn digit(key: u32, shift: u32) -> usize {
 
 #[cube]
 fn no_places() -> Array<u32> {
-    let mut places = Array::<u32>::new(DIGITS as usize);
-    #[unroll]
-    for digit in 0..DIGITS {
-        places[digit as usize] = 0;
-    }
-    places
+    Array::<u32>::new(DIGITS as usize)
 }
 
 #[derive(CubeType)]
