@@ -86,6 +86,14 @@ fn admit(spec: &SystemSpec, access: Access, column: ColumnId) {
     );
 }
 
+pub fn address(column: ColumnId) {
+    EXPANDING.with_borrow_mut(|expanding| {
+        if let Expanding::Watching(trace) = expanding {
+            trace.address(column);
+        }
+    });
+}
+
 pub fn glimpse(glimpse: Glimpse) {
     EXPANDING.with_borrow_mut(|expanding| match expanding {
         Expanding::Idle => {}

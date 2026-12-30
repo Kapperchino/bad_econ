@@ -19,7 +19,7 @@ use bad_econ_compute::{
     },
     system::{
         Access, Arguments, Extent, Glimpse, StandIn, StandIns, Standpoint, SystemSpec, Unit,
-        glimpse,
+        address, glimpse,
     },
 };
 use cubecl::prelude::*;
@@ -781,6 +781,7 @@ impl Cells {
     }
 
     pub fn pick(&self, #[comptime] column: ColumnId, key: u32) -> Pick {
+        comptime!(address(column));
         match comptime!(Homes::of(&self.parted, column)) {
             Homes::Alone(home) => self.picked(home, column, key),
             Homes::Shared { part, keys } => {

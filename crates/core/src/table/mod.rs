@@ -42,7 +42,7 @@ pub use cells::{
     PickExpand, Storage, Strand, StrandExpand, TableInput, TableInputExpand, TableInputLaunch,
 };
 pub use column::{Amount, Column, ColumnLoad, Measure};
-pub use flags::{Flags, FlagsExpand};
+pub use flags::{DirtyRows, Flags, FlagsExpand};
 pub use key::{At, AtExpand, Extents, Key, KeySet, Subset};
 pub use lattice::{Lattice, LatticeExpand, LatticeShape, Reaching, Surrounding};
 pub(crate) use layout::span_word;

@@ -2,6 +2,53 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded two measured trials of days 5–24. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Rail route search and column access
+
+The warmed `draw_carrier_routes` kernel fell from **18.67 to 9.14 ms/day** (51.0% less time). On day 16 it took 8.85 ms, down from 18.19 ms. On day 17 it took 9.43 ms, down from 19.15 ms. These totals include both route launches on each day.
+
+After checking which carriers need new routes, the engine records the current operating track counts once. The route search uses those counts throughout the pass. The shader compiler allocates one slot per station assigned to a lane, up to eight slots. Each lane tracks pending and settled stations in two bit masks. It compares only pending candidates, skips edges to settled destinations and writes each destination once. Searches that need more slots use the existing table algorithm.
+
+For systems with a complete access trace, the engine keeps the layout of each column the shader reads, writes or uses to form an address. Forming an address alone creates no data dependency. Raw access and incomplete traces keep their broader layouts. This reduces launch metadata while preserving buffer offsets and persistent storage. The timings below include both changes.
+
+| Measured replay | Previous | Latest |
+| --- | ---: | ---: |
+| Trial 1 median (ms/day) | 817.21 | 808.23 |
+| Trial 2 median (ms/day) | 818.39 | 808.76 |
+| Overall median (ms/day) | 818.39 | 808.37 |
+| Overall mean (ms/day) | 793.79 | 784.93 |
+| ProvisionPurchase mean (ms/day) | 437.25 | 429.91 |
+| Peak memory in use (GB) | 7.468 | 7.468 |
+| Peak memory reserved (GB) | 8.310 | 8.310 |
+
+39 of 40 paired days were faster. Both trials matched the original Metal replay in starting state, daily events, frontier depths, audit schedule and day-24 hash. The 417 selected GPU library tests and 22 integration tests passed. They include a comparison of every route field against the table algorithm on a 65-station network, parallel tracks with equal costs, private access rights, and column selection with and without an optional table.
+
+The separate warm profile covers days 16 and 17. GPU busy time fell from 826.92 to 816.08 ms/day. Individual systems below include only intervals when they ran alone. Overlaps count once under shared passes. Short gaps cover up to five microseconds each. Totals use unrounded times.
+
+| Warm profile (ms/day) | Previous | Latest |
+| --- | ---: | ---: |
+| `deliver_baskets` | 157.11 | 156.61 |
+| `find_crowds` | 55.62 | 55.66 |
+| `bank_crew_pay` | 50.42 | 50.27 |
+| `rank_mergers` | 32.09 | 31.92 |
+| `settle_wallet` | 31.84 | 31.71 |
+| `draw_carrier_routes` | 18.67 | 9.14 |
+| Other systems running alone | 367.23 | 372.67 |
+| Shared passes | 111.79 | 105.94 |
+| Short gaps | 2.17 | 2.15 |
+| GPU idle | 25.31 | 25.57 |
+| Elapsed | 852.23 | 841.64 |
+
+### Reproduce the rail comparison
+
+Use the primed replay from `afdeb861` as `target/metal-transitions.json`. Run the profile command twice and use the second measurement after shader compilation.
+
+```sh
+cargo build --release --locked --bin bad_econ
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-live.json
+target/release/bad_econ compare-replays target/baseline.json target/metal-transitions.json target/metal-live.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/live-profile.json
+```
+
 ## Household relief assessment
 
 The assessment kernel took **15.93 ms/day**, down **1.69 ms/day (9.6%)** from 17.62 in the warm profile. Day 16 went from 17.75 to 16.06 ms and day 17 from 17.49 to 15.80 ms. Both measurements cover the assessment kernel running alone.

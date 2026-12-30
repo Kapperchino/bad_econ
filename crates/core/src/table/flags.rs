@@ -78,3 +78,37 @@ impl Given for Flags {
 impl Giveable for Flags {
     const KIND: GiftKind = GiftKind::Flag;
 }
+
+#[derive(CubeType)]
+pub struct DirtyRows {
+    pending: u32,
+    settled: u32,
+}
+
+#[cube]
+impl DirtyRows {
+    pub fn empty() -> DirtyRows {
+        DirtyRows {
+            pending: 0u32,
+            settled: 0u32,
+        }
+    }
+
+    pub fn mark(&mut self, slot: u32) {
+        self.pending |= (1u32 << slot) & !self.settled;
+    }
+
+    pub fn settle(&mut self, slot: u32) {
+        let bit = 1u32 << slot;
+        self.pending &= !bit;
+        self.settled |= bit;
+    }
+
+    pub fn settled(&self, slot: u32) -> bool {
+        (self.settled >> slot) & 1u32 != 0
+    }
+
+    pub fn pending(&self) -> Flags {
+        Flags { word: self.pending }
+    }
+}

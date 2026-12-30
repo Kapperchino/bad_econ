@@ -25,7 +25,7 @@ pub use bad_econ_macros::FrameArg;
 pub use body::{SystemBody, SystemHandle};
 pub use config::{CONFIG_LABEL, Config, ConfigId};
 pub use declared::{
-    Access, Glimpse, Standpoint, glimpse, touch, touch_fault, touch_read, touch_write,
+    Access, Glimpse, Standpoint, address, glimpse, touch, touch_fault, touch_read, touch_write,
 };
 pub use dispatch::dispatch;
 pub use frame::{FrameArg, FrameContents};

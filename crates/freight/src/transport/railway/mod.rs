@@ -6,7 +6,7 @@ use anyhow::Result;
 use bad_econ_compute::storage::codes::{Code, code_word};
 use bad_econ_core::{
     system,
-    system::{Clock, Group, RowId},
+    system::{Clock, Group, LaneMode, Lanes, RowId},
     table::{Link, Ref},
 };
 use bad_econ_domain::enterprise::EnterpriseState;
@@ -84,11 +84,47 @@ fn flag_dirty_carriers(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum RouteStorage {
+    Local(usize),
+    Table,
+}
+
+#[bad_econ_core::parameters]
+struct SearchPlan {
+    #[cube(comptime)]
+    storage: RouteStorage,
+}
+
+impl SearchPlan {
+    fn of(world: &World) -> Self {
+        let width = match world.lane_mode(Lanes::Search) {
+            LaneMode::Plane => bad_econ_compute::capabilities::SIMDGROUP_WIDTH,
+            LaneMode::Single | LaneMode::Shared => 1,
+        };
+        let count = world.rows::<Station>().div_ceil(width as usize);
+        let storage = match count {
+            1..=8 => RouteStorage::Local(count),
+            _ => RouteStorage::Table,
+        };
+        Self { storage }
+    }
+}
+
 #[system(over = Stop, lanes = Search)]
-fn draw_carrier_routes(stop: StopRow, survey: Survey, mut routes: RailRoutes, group: Group) {
+fn draw_carrier_routes(
+    stop: StopRow,
+    survey: Survey,
+    mut routes: RailRoutes,
+    group: Group,
+    plan: SearchPlan,
+) {
     let tree = RouteTree::of(&routes, &stop, survey.terms.stations);
     if tree.dirty(&survey.carriers) {
-        tree.draw(&survey, &group);
+        match comptime!(plan.storage) {
+            RouteStorage::Local(slots) => tree.propagate(&survey, &group, comptime!(slots)),
+            RouteStorage::Table => tree.draw(&survey, &group),
+        }
     }
 }
 
@@ -187,10 +223,11 @@ pub fn run(world: &World, stage: RailStage) {
         (_, RailStage::Infrastructure) => day.run(operate_railways),
         (_, RailStage::Access) => day.run(locate_nearest_stations),
         (_, RailStage::Routes) => day
+            .lend::<SearchPlan>(|| SearchPlan::of(world).launch())
             .run(flag_dirty_carriers)
+            .run(note_operating_track)
             .run(draw_carrier_routes)
-            .run(price_carrier_routes)
-            .run(note_operating_track),
+            .run(price_carrier_routes),
         (_, RailStage::Quotes) => day.run(quote_rail_routes).run(complete_rail_quotes),
         (_, RailStage::Close) => day.run(close_railways),
     };
@@ -217,4 +254,73 @@ pub fn open_trade(world: &mut World) -> Result<NetworkActivity> {
 
 pub fn close_trade(world: &mut World) {
     world.announce_routes(NetworkActivity::Active);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bad_econ_compute::testing::device;
+    use bad_econ_domain::{Experiment, Position, Scenario, railway::RailSegment};
+    use bad_econ_world::{configuration::Configured, transport::rail::RailRoute, world::Opening};
+
+    #[test]
+    fn local_search_matches_table_routes_across_lane_boundaries_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let mut config = Scenario::industrial(1024, 42, Experiment::Baseline)?
+            .config()
+            .clone();
+        let company = config.railway.companies[0].firm;
+        config.railway.connections.clear();
+        config.railway.segments = std::iter::once(RailSegment {
+            company,
+            from: Position { x: 0, y: 0 },
+            to: Position { x: 33, y: 0 },
+        })
+        .chain((0..64).map(|x| RailSegment {
+            company,
+            from: Position { x, y: 0 },
+            to: Position { x: x + 1, y: 0 },
+        }))
+        .collect();
+        let scenario = Scenario::new(config)?;
+        let mut state = scenario.initial()?;
+        let firm = scenario.row_of(company).expect("railway operator").0;
+        state.set(Field::RailBuilt, firm, 65);
+        state.set(Field::RailOperating, firm, 64);
+        let world = World::new(
+            &device,
+            Opening {
+                config: Configured::new(&device, &scenario, &state),
+                capacity: state.actors.len(),
+                balances: Vec::new(),
+                scenario,
+                state,
+            },
+        )?;
+        let plan = SearchPlan::of(&world);
+        if world.lane_mode(Lanes::Search) == LaneMode::Plane {
+            assert_eq!(plan.storage, RouteStorage::Local(3));
+        }
+        world
+            .play()
+            .tune(plan)
+            .run(flag_dirty_carriers)
+            .run(note_operating_track)
+            .run(draw_carrier_routes);
+        world.check()?;
+        let routes = world.read::<RailRoute>()?;
+        assert_eq!(routes.edge(33), Some(0));
+        assert_eq!(routes.distance(63), 63);
+        assert_eq!(routes.distance(64), UNREACHABLE);
+        assert_eq!(routes.edge(64), None);
+        world
+            .play()
+            .tune(SearchPlan {
+                storage: RouteStorage::Table,
+            })
+            .run(draw_carrier_routes);
+        world.check()?;
+        assert_eq!(routes, world.read::<RailRoute>()?);
+        Ok(())
+    }
 }

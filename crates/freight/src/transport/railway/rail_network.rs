@@ -2,7 +2,7 @@ use super::*;
 use bad_econ_core::{
     bundle,
     index::Partition,
-    table::{Link, Ref},
+    table::{DirtyRows, Link, Ref},
 };
 use bad_econ_world::{
     tables::{Actor, Actors},
@@ -103,7 +103,6 @@ pub(super) struct Survey {
     segments: Segments,
     junctions: Junctions,
     met: Partition<junction::stations>,
-    actors: Actors,
     pub terms: RailTerms,
 }
 
@@ -167,6 +166,34 @@ impl<'a> RouteTree<'a> {
         }
     }
 
+    pub(super) fn propagate(&self, survey: &Survey, group: &Group, #[comptime] slots: usize) {
+        let mut paths = LocalRoutes::new(self, group, slots);
+        let mut nearest = RouteCandidate {
+            node: self.origin,
+            distance: 0u32,
+            foreign: 0u32,
+        };
+        let mut remaining = self.stations;
+        while remaining > 0 && nearest.node < self.stations {
+            remaining -= 1;
+            if nearest.node % group.width() == group.lane() {
+                paths.rows.settle(nearest.node / group.width());
+            }
+            for target in group.split(0u32, self.stations) {
+                let slot = target / group.width();
+                let pair = nearest.node * self.stations + target;
+                let count = select(paths.rows.settled(slot), 0, survey.met.count(pair));
+                for at in 0..count {
+                    let edge = survey.junctions.at(survey.met.nth(pair, at)).segment();
+                    let proposed = self.propose(survey, &nearest, edge, target);
+                    paths.relax(slot, edge, &proposed);
+                }
+            }
+            nearest = paths.nearest(self.stations, group);
+        }
+        paths.store(self, group);
+    }
+
     pub(super) fn price(&self, map: &RailMap, group: &Group) {
         for node in group.split(0u32, self.stations) {
             self.finish(map, node);
@@ -191,26 +218,38 @@ impl<'a> RouteTree<'a> {
         route.set_visits(0);
     }
 
-    fn relax(&self, survey: &Survey, nearest: &RouteCandidate, edge: Ref<Segment>, target: u32) {
+    fn propose(
+        &self,
+        survey: &Survey,
+        nearest: &RouteCandidate,
+        edge: Ref<Segment>,
+        target: u32,
+    ) -> RouteCandidate {
         let segment = survey.segments.at(edge);
         let owner = segment.owner();
-        let firm = survey.carriers.at(owner).firm().target();
+        let track = survey.carriers.at(owner);
         let owner = owner.row();
         let connected = shares_track(&survey.carriers, &survey.rights, self.carrier, owner)
-            && segment.ordinal() < operating_track(&survey.actors, firm)
+            && segment.ordinal() < track.operating()
             && (nearest.node != self.origin || owner == self.carrier);
         let length = segment.length();
         let distance = nearest.distance + length;
         let foreign =
             nearest.foreign + select(foreign(&survey.carriers, owner, self.carrier), length, 0);
+        RouteCandidate {
+            node: target,
+            distance: select(connected, distance, UNREACHABLE),
+            foreign: select(connected, foreign, UNREACHABLE),
+        }
+    }
+
+    fn relax(&self, survey: &Survey, nearest: &RouteCandidate, edge: Ref<Segment>, target: u32) {
+        let proposed = self.propose(survey, nearest, edge, target);
         let mut route = self.route(target);
-        let improve = connected
-            && (foreign < route.foreign()
-                || foreign == route.foreign() && distance < route.distance());
-        if improve {
-            route.set_distance(distance);
+        if proposed.beats(route.foreign(), route.distance()) {
+            route.set_distance(proposed.distance);
             route.set_edge(Link::<Segment>::some(edge));
-            route.set_foreign(foreign);
+            route.set_foreign(proposed.foreign);
         }
     }
 
@@ -232,7 +271,73 @@ impl<'a> RouteTree<'a> {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(CubeType)]
+struct LocalRoutes {
+    rows: DirtyRows,
+    distance: Array<u32>,
+    foreign: Array<u32>,
+    edges: Array<u32>,
+}
+
+#[cube]
+impl LocalRoutes {
+    fn new(tree: &RouteTree<'_>, group: &Group, #[comptime] slots: usize) -> LocalRoutes {
+        let mut paths = LocalRoutes {
+            rows: DirtyRows::empty(),
+            distance: Array::<u32>::new(comptime!(slots)),
+            foreign: Array::<u32>::new(comptime!(slots)),
+            edges: Array::<u32>::new(comptime!(slots)),
+        };
+        for node in group.split(0u32, tree.stations) {
+            let slot = (node / group.width()) as usize;
+            let initial = select(node == tree.origin, 0, UNREACHABLE);
+            paths.distance[slot] = initial;
+            paths.foreign[slot] = initial;
+            paths.edges[slot] = 0u32;
+        }
+        paths
+    }
+
+    fn relax(&mut self, slot: u32, edge: Ref<Segment>, proposed: &RouteCandidate) {
+        if proposed.beats(self.foreign[slot as usize], self.distance[slot as usize]) {
+            self.distance[slot as usize] = proposed.distance;
+            self.foreign[slot as usize] = proposed.foreign;
+            self.edges[slot as usize] = edge.row() + 1;
+            self.rows.mark(slot);
+        }
+    }
+
+    fn nearest(&self, stations: u32, group: &Group) -> RouteCandidate {
+        let mut best = RouteCandidate::none(stations);
+        let mut pending = self.rows.pending();
+        while !pending.is_empty() {
+            let slot = pending.take_first();
+            let candidate = RouteCandidate {
+                node: group.lane() + slot * group.width(),
+                foreign: self.foreign[slot as usize],
+                distance: self.distance[slot as usize],
+            };
+            if candidate.beats(best.foreign, best.distance) {
+                best = candidate;
+            }
+        }
+        best.across(group)
+    }
+
+    fn store(&self, tree: &RouteTree<'_>, group: &Group) {
+        for node in group.split(0u32, tree.stations) {
+            let slot = node / group.width();
+            let mut route = tree.route(node);
+            route.set_distance(self.distance[slot as usize]);
+            route.set_foreign(self.foreign[slot as usize]);
+            route.set_edge(Link::<Segment>::stored(self.edges[slot as usize]));
+            route.set_fee(0);
+            route.set_visits(u32::cast_from(self.rows.settled(slot)));
+        }
+    }
+}
+
+#[derive(CubeType, CubeTypeMut, Clone, Copy)]
 struct RouteCandidate {
     node: u32,
     distance: u32,
@@ -247,6 +352,10 @@ impl RouteCandidate {
             distance: u32::new(comptime!(i64::from(UNREACHABLE))),
             foreign: u32::new(comptime!(i64::from(UNREACHABLE))),
         }
+    }
+
+    fn beats(&self, foreign: u32, distance: u32) -> bool {
+        self.foreign < foreign || self.foreign == foreign && self.distance < distance
     }
 
     fn consider(&mut self, route: &RailRouteView, node: u32) {

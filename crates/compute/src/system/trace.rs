@@ -139,7 +139,7 @@ impl Standings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tracing {
     Listed,
-    Traced,
+    Traced { addresses: Vec<ColumnId> },
     Untraced,
     Awaiting(Vec<ConfigId>),
 }
@@ -170,10 +170,17 @@ impl Exposure {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
     glimpses: Vec<Glimpse>,
+    addresses: Vec<ColumnId>,
     faults: Vec<FaultId>,
 }
 
 impl Trace {
+    pub(super) fn address(&mut self, column: ColumnId) {
+        if !self.addresses.contains(&column) {
+            self.addresses.push(column);
+        }
+    }
+
     pub(super) fn saw(&mut self, glimpse: Glimpse) {
         if !self.glimpses.contains(&glimpse) {
             self.glimpses.push(glimpse);
@@ -204,6 +211,10 @@ impl Trace {
             .glimpses
             .into_iter()
             .for_each(|glimpse| self.saw(glimpse));
+        other
+            .addresses
+            .into_iter()
+            .for_each(|column| self.address(column));
         other
             .faults
             .into_iter()
@@ -300,7 +311,9 @@ impl Trace {
             writes: [self.touches(self.seen(Access::Write)), declared.writes].concat(),
             past: self.contested(),
             faults: self.faults.clone(),
-            tracing: Tracing::Traced,
+            tracing: Tracing::Traced {
+                addresses: self.addresses.clone(),
+            },
             ..declared
         }
     }

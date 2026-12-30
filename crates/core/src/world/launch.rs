@@ -198,7 +198,7 @@ impl World {
             Tracing::Awaiting(configs) => {
                 Standings::given(configs.iter().filter_map(standing).collect())
             }
-            Tracing::Listed | Tracing::Traced | Tracing::Untraced => Standings::Withheld,
+            Tracing::Listed | Tracing::Traced { .. } | Tracing::Untraced => Standings::Withheld,
         }
     }
 
@@ -246,19 +246,36 @@ impl World {
             .collect()
     }
 
+    fn live_columns(&self, specs: &[SystemSpec]) -> BTreeSet<ColumnId> {
+        let mut columns = BTreeSet::new();
+        for spec in specs {
+            columns.extend(
+                spec.reads
+                    .iter()
+                    .chain(&spec.writes)
+                    .map(|touch| touch.column),
+            );
+            match &spec.tracing {
+                Tracing::Traced { addresses } if spec.scope == AccessScope::Listed => {
+                    columns.extend(
+                        addresses
+                            .iter()
+                            .filter(|column| self.tables.contains_key(column.table)),
+                    );
+                }
+                _ => columns.extend(
+                    spec.opened
+                        .iter()
+                        .flat_map(|table| self.tables.columns(table)),
+                ),
+            }
+        }
+        columns
+    }
+
     fn plan(&self, casts: &[Cast]) -> LaunchPlan {
         let specs = self.lent_all(casts);
-        let columns = specs
-            .iter()
-            .flat_map(|spec| spec.reads.iter().chain(&spec.writes))
-            .map(|touch| touch.column)
-            .chain(
-                specs
-                    .iter()
-                    .flat_map(|spec| &spec.opened)
-                    .flat_map(|table| self.tables.columns(table)),
-            )
-            .collect::<BTreeSet<_>>();
+        let columns = self.live_columns(&specs);
         let tables = specs
             .iter()
             .filter_map(|spec| match spec.extent {
@@ -704,7 +721,7 @@ mod tests {
         system,
         system::{Clock, Config, Group},
         table,
-        table::{At, Key, KeyCount, Link, Ref},
+        table::{At, ColumnMarker, Key, KeyCount, Link, Ref, TableName},
         world::WorldBuilder,
     };
     use anyhow::Result;
@@ -827,6 +844,62 @@ mod tests {
             .rows::<Firm>(firms)
             .fault::<TransitUnderflow>();
         builder.build(device(64)?, 42)
+    }
+
+    #[system(over = Household)]
+    fn project_hours(mut row: HouseholdRow, firms: ComptimeOption<Firms>) {
+        #[comptime]
+        match &firms {
+            ComptimeOption::Some(firms) => {
+                let _wage = firms.at(Ref::<Firm>::new(0u32)).pick(firm::wage::ID, 0u32);
+            }
+            ComptimeOption::None => {
+                let _cash = row.view().pick(household::cash::ID, 0u32);
+            }
+        }
+        row.set_hours(row.hours() + 1);
+    }
+
+    #[test]
+    fn traced_launch_keeps_addresses_without_reading_unrelated_columns_on_gpu() -> Result<()> {
+        let world = world(4, 1)?;
+        let system = world.instance(project_hours);
+        let plan = world.plan(&[system.cast()]);
+        let layout = |name| {
+            &plan
+                .tables
+                .iter()
+                .find(|table| table.name == name)
+                .expect("projected layout")
+                .layout
+        };
+        assert_eq!(layout(Firm::NAME).spans().len(), 1);
+        assert!(layout(Firm::NAME).lists(firm::wage::ID));
+        let layout = layout(Household::NAME);
+        assert_eq!(layout.spans().len(), 2);
+        assert!(layout.lists(household::hours::ID));
+        assert!(layout.lists(household::cash::ID));
+        assert!(
+            system
+                .spec
+                .observed()
+                .iter()
+                .all(|touch| touch.column == household::hours::ID)
+        );
+        assert_eq!(*plan.written, BTreeSet::from([household::hours::ID]));
+        world.launch(&[system]);
+        world.check()?;
+        assert_eq!(world.read::<Household>()?.hours(3), 1);
+        let mut builder = WorldBuilder::default();
+        builder
+            .extent(RING, 4)
+            .table::<Household>()
+            .rows::<Household>(4);
+        let bare = builder.build(device(64)?, 42)?;
+        bare.launch(&[bare.instance(project_hours)]);
+        bare.check()?;
+        assert_eq!(bare.read::<Household>()?.hours(3), 1);
+        Ok(())
     }
 
     #[test]
