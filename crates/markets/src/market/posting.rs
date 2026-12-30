@@ -108,7 +108,8 @@ impl Handover {
 }
 
 enum Tallied {}
-enum Divided {}
+enum Parceled {}
+enum Quoted {}
 enum Delivered {}
 
 impl Booth<'_> {
@@ -199,9 +200,19 @@ impl<'t, 'w, 'd> Till<'t, 'w, 'd> {
             Company::Alone => tally.then(take_home()).also(wallets).boxed(),
             Company::Crowds => {
                 let deliver = |booth: &'t Booth<'w>| {
+                    let savings = match Delivery::of(&booth.parameters) {
+                        Delivery::Savings => Some(
+                            list_deliveries()
+                                .pack()
+                                .then(check_savings())
+                                .then(share_savings()),
+                        ),
+                        _ => None,
+                    };
                     (
                         booth.day(),
                         divide_hauls()
+                            .optionally(savings)
                             .then(list_deliveries())
                             .pack()
                             .then(deliver_baskets()),
@@ -345,6 +356,12 @@ fn uses_savings(errand: &ErrandView, #[comptime] delivery: Delivery) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum HaulStep {
+    Quote,
+    Divide(Delivery),
+}
+
 #[bundle]
 struct Homes {
     config: EconomyConfig,
@@ -371,6 +388,69 @@ impl Homes {
         ticks(self.baskets.claim_at(self.basket(seat)).wanted(sought), 0)
     }
 
+    fn affordable(member: &ActorView, basket: &BasketRow, sought: At<Errand>, price: u64) -> Ticks {
+        let left = positive(member.cash(), basket.bill());
+        let wanted = ticks(basket.wanted(sought), 0);
+        minimum(wanted, narrowed(quotient(native(left), price)))
+    }
+
+    fn parcel(&self, seat: u32, basket: &BasketRow, units: u32, price: u64) {
+        let home = Ref::<Parcel>::beside(self.crew.member(seat));
+        let mut parcel = self.parcels.claim_row(home);
+        let draw = self.wallets.purchase_draw();
+        parcel.set_basket(basket.own());
+        parcel.set_units(units);
+        parcel.set_unit_price(narrowed(price));
+        parcel.set_savings_draw(draw.savings);
+        parcel.set_spending_draw(draw.spending);
+    }
+
+    fn unit_price(haul: &BudgetView) -> u64 {
+        max(quotient(native(haul.paid()), native(haul.bought())), 1u64)
+    }
+
+    fn quote(&self, row: u32, haul: &BudgetView, group: &Group) {
+        let price = Self::unit_price(haul);
+        let sought = At::<Errand>::new(self.crew.stall.errand);
+        for seat in group.split(self.crew.first(row), self.crew.past(row)) {
+            let mut basket = self.baskets.claim_at(self.basket(seat));
+            let member = self.member(seat).view();
+            let units = Self::affordable(&member, &basket, sought, price);
+            basket.set_payable(0);
+            self.parcel(seat, &basket, whole(units), price);
+        }
+    }
+
+    fn process_haul(
+        &self,
+        shopper: &ShopperRow,
+        errands: &Errands,
+        budgets: &Budgets,
+        group: &Group,
+        #[comptime] step: HaulStep,
+        control: &mut [u32],
+    ) {
+        let row = shopper.id().row();
+        let errand = self.crew.stall.errand;
+        let cell = shopper.cell(At::<Errand>::new(errand));
+        if cell.is_some() {
+            let haul = budgets.at(cell.target());
+            if !equal(haul.bought(), zero()) {
+                match comptime!(step) {
+                    HaulStep::Quote => self.quote(row, &haul, group),
+                    HaulStep::Divide(delivery) => self.unpack(
+                        row,
+                        &errands.at(Ref::<Errand>::new(errand)),
+                        &haul,
+                        group,
+                        comptime!(delivery),
+                        control,
+                    ),
+                }
+            }
+        }
+    }
+
     fn payable(
         &self,
         seat: u32,
@@ -380,10 +460,8 @@ impl Homes {
     ) -> Ticks {
         let basket = self.baskets.claim_at(self.basket(seat));
         let member = self.member(seat).view();
-        let left = positive(member.cash(), basket.bill());
         let sought = At::<Errand>::new(errand.id().row());
-        let wanted = self.wanted(seat, sought);
-        let mut units = minimum(wanted, narrowed(quotient(native(left), price)));
+        let mut units = Self::affordable(&member, &basket, sought, price);
         if uses_savings(errand, delivery) && !equal(units, zero()) {
             let plan = consumption::savings_plan(&self.config, &member, basket.goal());
             units = minimum(
@@ -404,14 +482,20 @@ impl Homes {
         control: &mut [u32],
     ) {
         let sought = At::<Errand>::new(errand.id().row());
-        let price = max(quotient(native(haul.paid()), native(haul.bought())), 1u64);
+        let price = Self::unit_price(haul);
         let past = self.crew.past(row);
         let mut payable = 0u64;
         for seat in group.split(self.crew.first(row), past) {
-            let units = self.payable(seat, errand, price, delivery);
-            self.baskets
-                .claim_at(self.basket(seat))
-                .set_payable(whole(units));
+            let units = match comptime!(delivery) {
+                Delivery::Savings => ticks(self.baskets.claim_at(self.basket(seat)).payable(), 0),
+                _ => {
+                    let units = self.payable(seat, errand, price, delivery);
+                    self.baskets
+                        .claim_at(self.basket(seat))
+                        .set_payable(whole(units));
+                    units
+                }
+            };
             payable += native(units);
         }
         let payable = narrowed(group.sum64(payable));
@@ -442,7 +526,6 @@ impl Homes {
                 let bill = min(native(bill), native(payable) * price);
                 basket.set_bill(plus(basket.bill(), narrowed(bill)).record(control));
                 self.stow(seat, errand, haul, taken);
-                let draw = self.wallets.purchase_draw();
                 match comptime!(delivery) {
                     Delivery::Individual => self.deliver(
                         &self.member(seat).view(),
@@ -450,17 +533,15 @@ impl Homes {
                         errand,
                         whole(taken),
                         price,
-                        draw,
+                        self.wallets.purchase_draw(),
                         comptime!(Delivery::Individual),
                     ),
-                    Delivery::Income | Delivery::Restock(_) | Delivery::Savings => {
+                    Delivery::Savings => {
                         let home = Ref::<Parcel>::beside(self.crew.member(seat));
-                        let mut parcel = self.parcels.claim_row(home);
-                        parcel.set_basket(basket.own());
-                        parcel.set_units(whole(taken));
-                        parcel.set_unit_price(narrowed(price));
-                        parcel.set_savings_draw(draw.savings);
-                        parcel.set_spending_draw(draw.spending);
+                        self.parcels.claim_row(home).set_units(whole(taken));
+                    }
+                    Delivery::Income | Delivery::Restock(_) => {
+                        self.parcel(seat, &basket, whole(taken), price)
                     }
                 }
             }
@@ -632,7 +713,7 @@ fn take_home(
 }
 
 #[system(over = Shopper, lanes = Search)]
-#[transition(Tallied -> Divided)]
+#[transition(Tallied -> Parceled)]
 fn divide_hauls(
     mut control: Control,
     payment: Payment,
@@ -642,25 +723,63 @@ fn divide_hauls(
     budgets: Budgets,
     group: Group,
 ) {
-    let errand = homes.crew.stall.errand;
-    let cell = shopper.cell(At::<Errand>::new(errand));
-    if cell.is_some() {
-        let haul = budgets.at(cell.target());
-        if !equal(haul.bought(), zero()) {
-            homes.unpack(
-                shopper.id().row(),
-                &errands.at(Ref::<Errand>::new(errand)),
-                &haul,
-                &group,
-                comptime!(payment.delivery),
-                &mut control.words,
-            );
-        }
+    let step = comptime!(match payment.delivery {
+        Delivery::Savings => HaulStep::Quote,
+        delivery => HaulStep::Divide(delivery),
+    });
+    homes.process_haul(
+        &shopper,
+        &errands,
+        &budgets,
+        &group,
+        comptime!(step),
+        &mut control.words,
+    );
+}
+
+#[system(over = Listed<Packed<Deliveries>>)]
+#[transition(PackedRows<Deliveries> -> Quoted)]
+fn check_savings(id: RowId, recipients: Packed<Deliveries>, homes: Homes) {
+    if id.row < recipients.count() {
+        let recipient = recipients.at(id.row).parcel;
+        let row = recipient.row();
+        let mut parcel = homes.parcels.claim(recipient);
+        let mut basket = homes.baskets.claim(parcel.basket());
+        let member = homes.actors.at(Ref::<Actor>::new(row));
+        let plan = consumption::savings_plan(&homes.config, &member, basket.goal());
+        let units = homes.wallets.savings_drawn(
+            row,
+            &plan,
+            native(parcel.unit_price()),
+            parcel.savings_draw(),
+        );
+        basket.set_payable(min(whole(units), parcel.units()));
+        parcel.set_units(0);
     }
 }
 
+#[system(over = Shopper, lanes = Search)]
+#[transition(Quoted -> Parceled)]
+fn share_savings(
+    mut control: Control,
+    shopper: ShopperRow,
+    homes: Homes,
+    errands: Errands,
+    budgets: Budgets,
+    group: Group,
+) {
+    homes.process_haul(
+        &shopper,
+        &errands,
+        &budgets,
+        &group,
+        comptime!(HaulStep::Divide(Delivery::Savings)),
+        &mut control.words,
+    );
+}
+
 #[system(over = Parcel)]
-#[transition(Divided -> ListedRows<Deliveries>)]
+#[transition(Parceled -> ListedRows<Deliveries>)]
 fn list_deliveries(parcel: ParcelRow, mut recipients: Listing<Deliveries>) {
     if parcel.units() > 0 {
         recipients.list(Recipient {

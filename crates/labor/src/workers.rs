@@ -475,11 +475,23 @@ word_codes! {
 
 #[cube]
 impl Hand {
+    fn strike(&self, walkers: u32) -> Code<Fate> {
+        let fed = self.members_cash() + self.strike_pay() >= self.members_bread();
+        let action = Code::<Fate>::select(
+            walkers == self.crew,
+            Code::<Fate>::of(Fate::Walkout),
+            Code::<Fate>::of(Fate::Breakaway),
+        );
+        Code::<Fate>::select(
+            self.organized() && walkers > 0,
+            Code::<Fate>::select(fed, action, Code::<Fate>::of(Fate::Surrender)),
+            Code::<Fate>::of(Fate::Unchanged),
+        )
+    }
+
     fn fate(&self, config: &EconomyConfig, rules: &LaborRules, front: &Front) -> Code<Fate> {
         let organized = self.organized();
-        let walkers = self.walkers(config, rules, front);
-        let struck = organized && walkers > 0;
-        let fed = self.members_cash() + self.strike_pay() >= self.members_bread();
+        let strike = self.strike(self.walkers(config, rules, front));
         let back = organized && self.recalled(config, rules, front);
         let beaten = organized && self.beaten(config, rules, front);
         let informed_on = self.informed_on(config, rules, front) == self.crew;
@@ -492,19 +504,7 @@ impl Hand {
                 Code::<Fate>::of(Fate::Unchanged),
             ),
         );
-        Code::<Fate>::select(
-            struck,
-            Code::<Fate>::select(
-                fed,
-                Code::<Fate>::select(
-                    walkers == self.crew,
-                    Code::<Fate>::of(Fate::Walkout),
-                    Code::<Fate>::of(Fate::Breakaway),
-                ),
-                Code::<Fate>::of(Fate::Surrender),
-            ),
-            resolved,
-        )
+        Code::<Fate>::select(strike.is(Fate::Unchanged), resolved, strike)
     }
 
     fn beyond_strike_pay(&self) -> u32 {
@@ -513,27 +513,30 @@ impl Hand {
         u32::cast_from(bread - min(help, bread))
     }
 
-    fn starving(&self, means: &Means, walkers: u32, spent: u32, draw: u32) -> u32 {
-        let today = self.beyond_strike_pay();
-        let fortune = means.look(&self.household);
-        let lasted = max(fortune.people_with(u64::cast_from(spent)), 1);
-        let needed = u64::cast_from(spent) + u64::cast_from(max(today, 1));
-        let lasting = min(fortune.people_with(needed), lasted);
-        let given_up = groups::turnout(draw, walkers, lasted - lasting, lasted);
-        select(today > 0, min(given_up, walkers), 0)
+    fn starving(&self, means: &Means, walkers: u32, spent: u32, today: u32, draw: u32) -> u32 {
+        let mut hungry = 0u32;
+        if walkers > 0 && today > 0 {
+            let fortune = means.look(&self.household);
+            let lasted = max(fortune.people_with(u64::cast_from(spent)), 1);
+            let needed = u64::cast_from(spent) + u64::cast_from(today);
+            let lasting = min(fortune.people_with(needed), lasted);
+            let given_up = groups::turnout(draw, walkers, lasted - lasting, lasted);
+            hungry = min(given_up, walkers);
+        }
+        hungry
     }
 
     fn paid_out(&self, config: &EconomyConfig, rules: &LaborRules, front: &Front) -> u64 {
-        let walkers = u64::cast_from(self.walkers(config, rules, front));
-        let fate = self.fate(config, rules, front);
-        select(
-            fate.is(Fate::Walkout) || fate.is(Fate::Breakaway),
-            quotient(
-                self.strike_pay() * walkers,
+        let walkers = self.walkers(config, rules, front);
+        let action = self.strike(walkers);
+        let mut amount = 0u64;
+        if action.is(Fate::Walkout) || action.is(Fate::Breakaway) {
+            amount = quotient(
+                self.strike_pay() * u64::cast_from(walkers),
                 u64::cast_from(max(self.members, 1)),
-            ),
-            0u64,
-        )
+            );
+        }
+        amount
     }
 
     fn dues(&self, config: &EconomyConfig, rules: &LaborRules) -> u64 {
@@ -838,7 +841,8 @@ pub(crate) fn take_crews_sides(
                 }
             }
         }
-        for seat in 0..comptime!(SEATS) {
+        let mut seat = 0u32;
+        while seat < crew.view().seats() {
             let berth = seated(&crew, seat);
             let stint = Stint::of(household, seat, &berth);
             let hand = Hand::with(&config, &profiles, &actors, worker.view(), &stint);
@@ -855,9 +859,10 @@ pub(crate) fn take_crews_sides(
                 let informed = hand.informed_on(&config, &rules, &front);
                 let willing = hand.walkers(&config, &rules, &front);
                 let lot = rules.draw(&config, hand.worker, Chance::Hunger);
-                let starving = hand.starving(&means, willing, berth.spent, lot);
+                let today = hand.beyond_strike_pay();
+                let starving = hand.starving(&means, willing, berth.spent, today, lot);
                 let walkers = willing - starving;
-                let spent = berth.spent + hand.beyond_strike_pay();
+                let spent = berth.spent + today;
                 let berth = berth.becoming(berth.employer, hand.members, berth.standing);
                 let mut paid = 0u64;
                 match hand.fate(&config, &rules, &front).bits() {
@@ -923,6 +928,7 @@ pub(crate) fn take_crews_sides(
                     dues.post_amount(key, narrowed(paid));
                 }
             }
+            seat += 1;
         }
         for seat in 0..crew.view().seats() {
             let berth = seated(&crew, seat);

@@ -913,7 +913,7 @@ pub(super) fn pay(
 mod tests {
     use super::*;
     use crate::{
-        purses::{Means, SavingsPlan, history, restore},
+        purses::{Means, SavingsPlan, Wallets, history, restore},
         tables::{Actor, ActorRow, Purse},
     };
     use anyhow::Result;
@@ -999,18 +999,26 @@ mod tests {
         Ok(())
     }
 
+    #[cube]
+    fn savings_plan(id: u32) -> SavingsPlan {
+        SavingsPlan {
+            stock: ticks(id % 64, 0),
+            target: ticks(28, 0),
+            goal: ticks(id % 73, 0),
+        }
+    }
+
     #[system(over = Actor)]
     fn compare_savings_quotes(mut row: ActorRow, means: Means) {
         let id = row.id().row();
         if id < comptime!(QUOTES as u32) {
-            let plan = SavingsPlan {
-                stock: ticks(id % 64, 0),
-                target: ticks(28, 0),
-                goal: ticks(id % 73, 0),
-            };
+            let plan = savings_plan(id);
             let initial = means.stocked_savers(&means.look(&row.view()), &plan, 1);
-            let fortune = means.glance(&row.view(), mix(id));
+            let draw = mix(id + 2);
+            let fortune = means.glance(&row.view(), draw);
             let price = 1 + mix(id + 1) % 180;
+            row.set_time(ticks(draw, 0));
+            row.set_food_price(ticks(price, 0));
             let direct = means.stocked_savers(&fortune, &plan, u64::cast_from(price));
             let cached = fortune.price_savings(initial.stocked_bands, plan.goal, price);
             let matches = direct.members == cached.members
@@ -1018,6 +1026,18 @@ mod tests {
                 && native(direct.units) == native(cached.units);
             row.set_shortage(ticks(u32::cast_from(!matches), 0));
             row.set_due(direct.spare);
+            row.set_price_quote(direct.units);
+        }
+    }
+
+    #[system(over = Actor)]
+    fn recheck_savings(mut row: ActorRow, wallets: Wallets) {
+        let id = row.id().row();
+        if id < comptime!(QUOTES as u32) {
+            let draw = u32::cast_from(native(row.time()));
+            let units =
+                wallets.savings_drawn(id, &savings_plan(id), native(row.food_price()), draw);
+            row.set_time(units);
         }
     }
 
@@ -1037,11 +1057,19 @@ mod tests {
                 purse.set_height(row, slot, (4 + slot as u32) << 16);
             }
         });
-        world.play().run(compare_savings_quotes);
+        world
+            .play()
+            .run(compare_savings_quotes)
+            .run(recheck_savings);
         world.check()?;
         let quotes = world.read::<Actor>()?;
         for row in 0..QUOTES {
             assert_eq!(quotes.shortage(row), 0, "savings mismatch at row {row}");
+            assert_eq!(
+                quotes.time(row),
+                quotes.price_quote(row),
+                "saved draw mismatch at row {row}"
+            );
         }
         assert!((0..QUOTES).any(|row| quotes.due(row) > 0));
         assert!((0..QUOTES).any(|row| quotes.due(row) == 0));

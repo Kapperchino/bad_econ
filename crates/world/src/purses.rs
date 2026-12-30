@@ -357,13 +357,17 @@ impl Wallets {
     }
 
     pub fn savings_units(&self, row: u32, plan: &SavingsPlan, price: u64) -> Ticks {
+        self.savings_drawn(row, plan, price, self.draw.word(2))
+    }
+
+    pub fn savings_drawn(&self, row: u32, plan: &SavingsPlan, price: u64, draw: u32) -> Ticks {
         #[comptime]
         match &self.purses {
             ComptimeOption::None => narrowed(u64::MAX),
             ComptimeOption::Some(purses) => {
                 let purse = Self::claim(purses, row);
                 let cash = stored(&purse.view());
-                let lot = self.draw.word(2) ^ mix(row);
+                let lot = draw ^ mix(row);
                 plan.orders(&purse.view(), &cash, price, lot).savers.units
             }
         }

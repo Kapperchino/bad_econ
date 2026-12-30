@@ -13,7 +13,7 @@ The [invoice reduction](crates/world/conservation.md#coverage-of-invoice-runs) c
 
 ## Performance at one billion people
 
-- [ ] Reach **under 100 ms per simulated day** at 1,000,000 population groups. The latest Metal second-trial medians are 452.20 ms for `ProvisionPurchase`, 140.12 ms for `Audit` and 77.93 ms for `WorkPayment`. The earlier Vulkan reference measured 268, 73 and 62 ms respectively.
+- [ ] Reach **under 100 ms per simulated day** at 1,000,000 population groups. The latest Metal second-trial medians are 444.65 ms for `ProvisionPurchase`, 139.98 ms for `Audit` and 77.89 ms for `WorkPayment`. The earlier Vulkan reference measured 268, 73 and 62 ms respectively.
 - [x] Measure the cost of ownership checks against commit `78d3f82a` on the same idle GPU with the same shader cache conditions. The earlier baseline measured 387 ms per day and 7.60 GB peak in use. Compact marks reduced the guarded build from 11.25 GB to 9.25 GB. Investigate the remaining memory overhead and time spent on atomic operations.
 - [x] Compare both trials' daily event counts, frontier depths and final state hashes before accepting an optimization. Keep the review days and full audits in the measured window.
 
@@ -33,7 +33,9 @@ The [rail route search and column access changes](examples/metal-replay.md#rail-
 
 The [wallet settlement and grouped purchase changes](examples/metal-replay.md#wallet-settlement-and-grouped-purchases) brought the time with at least one wallet kernel running from 314.48 to 311.50 ms/day in the warm profile. The full replay measured **805.95 ms/day median** and **781.94 ms/day mean** with **7.468 GB** peak memory in use. Both trials matched the original Metal run in events, frontier depths, audits and final state hash.
 
-[Packing crew payments](examples/metal-replay.md#packed-crew-payments-and-gpu-work) cut the payroll step from 49.63 to 24.26 ms/day including packing. The full replay measured **780.86 ms/day median** and **757.44 ms/day mean** with **7.394 GB** peak memory in use. Both trials matched the original Metal run. Basket delivery still took 153.65 ms/day including overlap, with 10.73 million wealth-band merges per day. The interim milestone of 500 ms/day remains open.
+[Packing crew payments](examples/metal-replay.md#packed-crew-payments-and-gpu-work) cut the payroll step from 49.63 to 24.26 ms/day including packing. The full replay measured **780.86 ms/day median** and **757.44 ms/day mean** with **7.394 GB** peak memory in use. Both trials matched the original Metal run. Basket delivery still took 153.65 ms/day including overlap, with 10.73 million wealth-band merges per day.
+
+[Packed savings checks and shorter labor scans](examples/metal-replay.md#savings-checks-and-labor-decisions) brought the median to **765.30 ms/day** and the mean to **742.27 ms/day**, with **7.468 GB** peak memory in use. The pooled purchase split took 19.66 ms/day including packing. Labor decisions took 5.48 ms/day including overlap. Both Metal trials matched the original replay. The interim milestone of 500 ms/day remains open.
 
 ### Reproduce the reference run
 
@@ -48,5 +50,5 @@ On an RTX 5090 using Vulkan, days 5 through 24 measured **482.33 ms median** acr
 
 - [x] Run the same replay on Apple hardware. Record the device, backend, workgroup size, daily times and peak memory in [the Metal report](examples/metal-replay.md).
 - [x] Compare the day-24 hash with Vulkan. Metal already differs at `78d3f82a`.
-- [ ] Compare the day-4 starting hash with Vulkan and locate the first recorded difference. The Vulkan reference above contains only the day-24 hash. With the full Vulkan replay report, run `target/release/bad_econ compare-replays target/vulkan.json target/metal-payroll.json`.
+- [ ] Compare the day-4 starting hash with Vulkan and locate the first recorded difference. The Vulkan reference above contains only the day-24 hash. With the full Vulkan replay report, run `target/release/bad_econ compare-replays target/vulkan.json target/metal-savings.json`.
 - [x] Run GPU tests for competing claims, shared buffers, packed columns, invoice overflow, rollback, returning workers and the 63-day woodland farm scenario on Metal. Check that competing writes raise `DoubleClaim` and independent fields can still be updated concurrently.

@@ -2,6 +2,97 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded two measured trials of days 5–24. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Savings checks and labor decisions
+
+The median fell from **780.86 to 765.30 ms/day** and the mean from **757.44 to 742.27 ms/day**. All 40 paired days were faster than the original measurements at `e22fe5ea`. The largest mean savings came from `Commitment` (8.87 ms/day) and `ProvisionPurchase` (5.94 ms/day).
+
+| One billion people | Previous release | Previous release repeated | Updated |
+| --- | ---: | ---: | ---: |
+| Trial 1 median (ms/day) | 780.71 | 840.20 | 765.30 |
+| Trial 2 median (ms/day) | 781.28 | 780.56 | 765.31 |
+| Overall median (ms/day) | 780.86 | 800.39 | 765.30 |
+| Overall mean (ms/day) | 757.44 | 793.23 | 742.27 |
+| Commitment mean (ms/day) | 60.90 | 63.03 | 52.03 |
+| ProvisionPurchase mean (ms/day) | 426.30 | 446.33 | 420.36 |
+| Peak memory in use (GB) | 7.394 | 7.468 | 7.468 |
+| Peak memory reserved (GB) | 8.310 | 8.310 | 8.310 |
+
+The repeat shows how much timing varied between runs. The comparison uses the original pair of trials, which had similar medians. Both updated trials matched the original day-4 state, daily events, frontier depths, audit days and final state hash `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518`. Full audits ran on days 10, 20 and 24. Daily checks and rollback remain enabled.
+
+### Paying for pooled purchases
+
+For [grouped savings purchases](../crates/markets/src/market/posting.rs), the first pass records the price, original random draws and the number of units each buyer can afford before checking savings. A packed list brings buyers with positive quantities together for the wealth calculation. The next pass divides the purchases in the original seat order. It includes buyers who can receive goods through pooled funding even when they cannot pay directly. The final list includes only actual deliveries.
+
+The compiler selects the quoting or allocation work for each shader. The plan only schedules the extra passes for grouped savings purchases. Income-funded purchases and individual shoppers keep their existing paths. The final delivery calculation still reads each household's current wallet.
+
+| Pooled purchase split on days 16 and 17 | Previous ms/day | Updated ms/day |
+| --- | ---: | ---: |
+| Initial grouped calculation | 26.09 | 11.95 |
+| List, rank, scan and pack candidates | 0.00 | 0.78 |
+| Check savings | 0.00 | 4.57 |
+| Allocate funded and shared units | 0.00 | 2.35 |
+| Total | 26.09 | 19.66 |
+
+### Deciding who stays on strike
+
+The [labor kernel](../crates/labor/src/workers.rs) reads the current crew capacity as it advances through seats, including contracts created during a walkout. It skips the two wealth scans that estimate how many workers can keep striking when nobody intends to walk out or strike pay covers today's food cost. The strike fund and contract updates share the same test for a walkout or breakaway. The pass containing `take_crews_sides` went from 15.18 to 5.48 ms/day including overlapping work.
+
+### What the GPU executed
+
+Across days 16 and 17, the release profile recorded 11,511 compute dispatches across 558 generated Metal shaders, up from 11,427 across 556. A separate diagnostic build counted active lanes and group visits using the [shader probes described below](#inside-the-kernels). The diagnostic dispatches matched the release profile by location, system and workgroup count. All timings come from uninstrumented builds.
+
+| Work over both days | Previous | Updated |
+| --- | ---: | ---: |
+| Eligible savings quotes | 2,276,335 | 2,276,335 |
+| SIMD groups processing those quotes | 308,451 | 71,142 |
+| Active lanes at that check | 23.06% | 99.99% |
+| Seats scanned for labor decisions | 48,000,000 | 8,722,220 |
+| Staffed seats reaching the decision | 1,349,742 | 1,349,742 |
+| Wallet checks for strike endurance | 1,349,742 | 1,412 |
+| Wealth-band visits across both strike cost thresholds | 18,647,584 | 19,464 |
+| Delivered parcels | 5,789,246 | 5,789,246 |
+| Living-standard measurements during delivery | 171,729,080 | 171,729,080 |
+
+The remaining 706 strike endurance checks per day average 3.18% active lanes at that branch. The low percentage reflects how rarely workers now need the calculation. The labor pass is faster because it avoids almost all of those checks.
+
+### Warm profile with savings checks
+
+The release profile covers days 16 and 17. The GPU was busy for 771.48 ms/day and idle for 29.23. The following table assigns each interval to a single system or to shared work. The preceding step totals include overlap and should be read separately. All scan and packing kernels are in the other systems or shared rows here. Totals use unrounded times.
+
+| Time (ms/day) | Previous | Updated |
+| --- | ---: | ---: |
+| deliver_baskets | 146.75 | 154.28 |
+| find_crowds | 55.61 | 55.56 |
+| rank_mergers | 31.89 | 31.95 |
+| settle_wallet | 31.54 | 31.66 |
+| bank_crew_pay | 23.38 | 23.40 |
+| divide_hauls | 26.09 | 11.95 |
+| check_savings | 0.00 | 4.42 |
+| share_savings | 0.00 | 2.35 |
+| take_crews_sides | 7.71 | 5.48 |
+| Other systems running alone | 346.98 | 339.73 |
+| Shared passes | 114.38 | 108.52 |
+| Short gaps | 2.17 | 2.19 |
+| GPU idle | 28.05 | 29.23 |
+| Elapsed | 814.54 | 800.71 |
+
+Delivery appears higher in the exclusive column because 6.90 ms/day previously overlapped other work. Including overlaps, delivery went from 153.65 to 154.28 ms/day. It remains the largest single GPU cost. Three other experiments used the million-wallet `cargo gpu-wealth` benchmark. Choosing the conversion width once per merge scan took 53.32 ms, combining insertion and removal moves took 66.70 ms and a narrow proportional split took 56.79 ms. The reference took 49.61 ms. The release keeps the previous band storage and arithmetic.
+
+All 114 selected GPU library tests and 38 integration cases passed. The savings test checks 512 quotes by passing the original price and draw to a second kernel. Other cases cover grouped purchases, strike funds, hunger, checkpoint replay and rollback after arithmetic faults.
+
+### Reproduce the comparison
+
+Use the previous primed replay from `e22fe5ea` as `target/metal-payroll.json`. Run the profile twice and use the second capture after shader compilation.
+
+```sh
+cargo build --release --locked --bin bad_econ
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-savings.json
+target/release/bad_econ compare-replays target/baseline.json target/metal-payroll.json target/metal-savings.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/savings-profile.json
+cargo test --release --locked -p bad_econ_world --lib -- savings_quotes_reuse_food_reserves_with_new_prices_and_draws_on_gpu
+cargo test --release --locked --test integration -- groups::people_who_shop_together groups::unions_fight groups::a_strike_fund
+```
+
 ## Packed crew payments and GPU work
 
 The median fell from **805.95 to 780.86 ms/day**. All 40 paired days were faster than at `9fd7932d`. The mean saving was 24.50 ms/day, of which 24.37 ms/day came from the work payment phase. Both trials matched the original Metal starting state, daily events, frontier depths, audit schedule and day-24 hash `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518`.

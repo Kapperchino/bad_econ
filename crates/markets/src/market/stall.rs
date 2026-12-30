@@ -46,7 +46,7 @@ pub enum Delivery {
 }
 
 impl Delivery {
-    fn of(terms: &EconomyParameters) -> Self {
+    pub(super) fn of(terms: &EconomyParameters) -> Self {
         let staples = [Good::Bread.word(), Good::Coal.word(), Good::Wood.word()];
         match Fund::of(terms.market) {
             Fund::Savings => Self::Savings,
