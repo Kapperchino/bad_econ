@@ -174,7 +174,8 @@ impl Group {
     pub fn folded(&self, lane: &Folded) -> CheckedTicks {
         match comptime!(self.mode) {
             LaneMode::Single => lane.checked(),
-            LaneMode::Plane | LaneMode::Shared => lane.across(&self.members),
+            LaneMode::Plane => lane.in_plane(self),
+            LaneMode::Shared => lane.across(&self.members),
         }
     }
 

@@ -466,3 +466,168 @@ fn model_relationship_queries_follow_changed_links_and_keep_original_indices_on_
     );
     Ok(())
 }
+
+#[model]
+mod freight {
+    pub struct Depot {
+        pub count: u32,
+        pub supply: u64,
+        pub value: u64,
+    }
+
+    #[derive(Debug, Default, PartialEq)]
+    pub struct Shipment {
+        pub before: u64,
+        pub amount: u64,
+        pub cost: u64,
+    }
+
+    fn weight(row: u32) -> u64 {
+        (row % 4) as u64
+    }
+
+    fn demand(count: u32) -> u64 {
+        (0u32..count).map(|i| weight(i)).sum::<u64>()
+    }
+
+    impl Depot {
+        fn distribute(&self, shipments: &mut [Shipment]) {
+            let total = query(demand(self.count));
+            (0u32..self.count)
+                .scan(|i| weight(i))
+                .allocate(self.supply, total, |i, _| weight(i))
+                .allocate(self.value, self.supply, |_, _, units| units)
+                .for_each(|i, before, units, cost| {
+                    shipments[i].before += before;
+                    shipments[i].amount += units;
+                    shipments[i].cost += cost;
+                });
+        }
+    }
+}
+
+#[test]
+fn model_scans_and_weighted_allocations_keep_rounding_across_groups_on_gpu() -> Result<()> {
+    use freight::{Depot, Shipment};
+    let mut builder = freight::builder();
+    builder
+        .create(1, |_| Depot {
+            count: 67,
+            supply: 41,
+            value: 149,
+        })
+        .create(68, |_| Shipment::default());
+    let mut world = builder.open(9)?;
+    world.advance()?;
+    let shipments = world.entities::<Shipment>()?;
+    let total = (0..67).map(|row| row % 4).sum::<u64>();
+    let units = |before| 41u64 * before / total;
+    let cost = |before| 149u64 * units(before) / 41;
+    let mut before = 0u64;
+    for (row, shipment) in shipments.iter().take(67).enumerate() {
+        let through = before + (row % 4) as u64;
+        assert_eq!(
+            *shipment,
+            Shipment {
+                before,
+                amount: units(through) - units(before),
+                cost: cost(through) - cost(before),
+            }
+        );
+        before = through;
+    }
+    assert_eq!(shipments[67], Shipment::default());
+    Ok(())
+}
+
+#[model]
+mod allocations {
+    #[value]
+    #[aggregate]
+    struct Summary {
+        #[maximum]
+        highest: u32,
+        units: u64,
+    }
+
+    pub struct Order {
+        pub quantity: u32,
+    }
+
+    pub struct Price {
+        pub amount: u32,
+    }
+
+    pub struct Basket {
+        pub subtotal: u32,
+        pub units: u64,
+        pub highest: u32,
+        pub code: u32,
+        pub fee: u32,
+    }
+
+    impl Basket {
+        fn price(&mut self, orders: &[Order], prices: &[Price]) {
+            let summary = orders.iter().reduce(
+                Summary {
+                    highest: 0,
+                    units: 0,
+                },
+                |stock, order| {
+                    stock.highest = max(stock.highest, order.quantity);
+                    stock.units += order.quantity as u64;
+                },
+            );
+            let subtotal = orders
+                .iter()
+                .zip(prices.iter())
+                .filter_map(|(order, price)| {
+                    if price.amount > 1 {
+                        Some(order.quantity * price.amount)
+                    } else {
+                        None
+                    }
+                })
+                .sum::<u32>();
+            let code = (2u32..5u32).fold(0u32, |acc, row| acc * 10 + row);
+            let fee = (5u32..9u32)
+                .zip(3u32..5u32)
+                .map(|(a, b)| a * b)
+                .sum::<u32>();
+            self.units = summary.units;
+            self.highest = summary.highest;
+            self.subtotal = subtotal;
+            self.code = code;
+            self.fee = fee;
+        }
+    }
+}
+
+#[test]
+fn model_zip_stops_at_the_shorter_source_and_folds_in_order_on_gpu() -> Result<()> {
+    use allocations::{Basket, Order, Price};
+    let mut builder = allocations::builder();
+    builder
+        .create(3, |i| Order {
+            quantity: i as u32 + 1,
+        })
+        .create(2, |i| Price {
+            amount: 1 + i as u32 * 3,
+        })
+        .create(1, |_| Basket {
+            subtotal: 0,
+            highest: 0,
+            units: 0,
+            code: 0,
+            fee: 0,
+        });
+    let mut world = builder.open(19)?;
+    world.advance()?;
+    let basket = &world.entities::<Basket>()?[0];
+    assert_eq!(basket.units, 6);
+    assert_eq!(basket.highest, 3);
+    assert_eq!(basket.subtotal, 8);
+    assert_eq!(basket.code, 234);
+    assert_eq!(basket.fee, 39);
+    Ok(())
+}

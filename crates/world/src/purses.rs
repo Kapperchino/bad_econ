@@ -591,14 +591,13 @@ impl Means {
                 let purse = purses.at(Ref::<Purse>::new(household.id().row()));
                 let people = household.living_members.extract(LOW_WORD);
                 let cash = stored(&purse);
-                let mut spare = 0u64;
-                for rank in 1..const { cohorts::BANDS } {
+                let spare = (1u32..const { cohorts::BANDS }).fold(0u64, |spare, rank| {
                     let at = At::<crate::tables::Band>::new(rank);
                     let band = cash.band(rank);
                     let held = native(purse.bread(at));
                     let target = cohorts::portion(native(threshold), purse.people(at), people);
-                    spare += select(held >= target && target > 0, band.amount, 0u64);
-                }
+                    spare + select(held >= target && target > 0, band.amount, 0u64)
+                });
                 narrowed(select(people > 1, spare, 0u64))
             }
         }
@@ -610,18 +609,16 @@ impl Means {
                 let row = household.id().row();
                 let purse = purses.at(Ref::<Purse>::new(row));
                 let cash = stored(&purse);
-                let mut able = 0u32;
-                for rank in 0..const { cohorts::BANDS } {
+                (0u32..const { cohorts::BANDS }).fold(0u32, |able, rank| {
                     let at = At::<crate::tables::Band>::new(rank);
                     let debt =
                         quotient_up(native(purse.arrears(at)), max(purse.people(at), 1) as u64);
-                    able += cash.band(rank).reaching(
+                    able + cash.band(rank).reaching(
                         (rent as u64) + debt,
                         mix((lot ^ mix(row)) + rank),
                         const { HOUSEHOLD_CASH.shape },
-                    );
-                }
-                able
+                    )
+                })
             }
             None => household.living_members.extract(LOW_WORD),
         }
@@ -649,13 +646,12 @@ impl Means {
         match &self.purses {
             Some(purses) => {
                 let purse = purses.at(Ref::<Purse>::new(row));
-                let mut total = 0u32;
-                for rank in 0..const { cohorts::BANDS } {
-                    total += purse.sufferers(At::<crate::tables::Trial>::new(
-                        rank * const { TRIALS as u32 } + const { kind },
-                    ));
-                }
-                total
+                (0u32..const { cohorts::BANDS }).fold(0u32, |total, rank| {
+                    total
+                        + purse.sufferers(At::<crate::tables::Trial>::new(
+                            rank * const { TRIALS as u32 } + const { kind },
+                        ))
+                })
             }
             None => 0u32,
         }

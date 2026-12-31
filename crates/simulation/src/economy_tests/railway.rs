@@ -831,7 +831,7 @@ pub(crate) mod tests {
             let place = profiles.at(Ref::new(buyer)).location();
             let x = place.x;
             let y = place.y;
-            let node = rail_network::nearest_station(&self.stations, x, y);
+            let node = query(rail_network::nearest_station(&self.stations, x, y));
             let terminal = timetable.terminal(buyer);
             same_quote(actual, &expected.route())
                 && (!expected.railed()
@@ -862,7 +862,7 @@ pub(crate) mod tests {
             let mut equal = !actual.networked();
             match railway {
                 Some(railway) => {
-                    equal = railway.agrees(&config, &profiles, buyer, seller, &actual);
+                    equal = query_one(railway.agrees(&config, &profiles, buyer, seller, &actual));
                 }
                 None => (),
             }

@@ -3,7 +3,7 @@ use crate::market::{
     search::quotes::{AvailableQuotes, QuoteSamples, QuoteSource, Shops},
 };
 use bad_econ_core::{
-    system::Group,
+    model::query::Choice,
     table::{At, Reading},
 };
 
@@ -546,7 +546,6 @@ pub struct ReplacementMarket<'a, 'b> {
     shops: &'a Shops<'b>,
     timetables: &'a routing::Timetables,
     day: u32,
-    group: Group,
 }
 
 #[calculation]
@@ -556,14 +555,12 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
         shops: &'a Shops<'b>,
         timetables: &'a routing::Timetables,
         day: u32,
-        group: Group,
     ) -> Self {
         ReplacementMarket::<'a, 'b> {
             market,
             shops,
             timetables,
             day,
-            group,
         }
     }
 
@@ -599,7 +596,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                     > 0;
             let orders = !equal(firm.sales(), zero()) || !equal(firm.unfilled(), zero());
             if !stocked || orders {
-                quote = self.quote(buyer, good, const { QuoteSource::Posted }, control);
+                quote = query(self.quote(buyer, good, const { QuoteSource::Posted }, control));
             }
         }
         quote
@@ -620,9 +617,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
         let buyer_at = profile.location();
         let columns = NearbyCells::around(buyer_at.x, config);
         let rows = NearbyCells::around(buyer_at.y, config);
-        let mut quote = 0u32;
-        let mut best = ticks(u32::MAX, u32::MAX);
-        let mut order = max_word();
+        let mut best = Choice::empty();
         let mut visited = 0u32;
         let mut row = rows.first;
         while row <= rows.last {
@@ -633,70 +628,66 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                 let length = shops.firms.past(cell) - begin;
                 let samples = QuoteSamples::new(length, self.day + profile.sequence());
                 let choices = AvailableQuotes::new(&samples, shops.quotes, const { quotes });
-                let mut sample = self.group.first::<AvailableQuotes<'_>>(&choices);
-                while sample < samples.count() {
-                    let place = begin + samples.member(sample);
-                    let seller = shops.keeper(place);
-                    let price = match const { quotes } {
-                        QuoteSource::Indexed | QuoteSource::Masked => shops.quote(place).primary(),
-                        QuoteSource::Posted => offered_price(market, &seller, good),
-                    };
-                    if price > 0 && seller.row() != buyer.row() {
-                        let seller_at = market
-                            .profiles
-                            .at(Ref::beside(seller.actor.id()))
-                            .location();
-                        let trip = buyer_at.distance(&seller_at);
-                        let construction = good == good_word(Good::Construction);
-                        if trip <= config.search_radius
-                            && eligibility::counterparty(
-                                market,
-                                self.timetables,
-                                buyer,
-                                &seller,
-                                good,
-                                price,
-                                trip,
-                            )
-                        {
-                            let shelf_price = profile.kind().is_household();
-                            let mut days = 0u32;
-                            let mut delivered = price;
-                            if !construction && !shelf_price {
-                                let shipment = routing::Shipment::new(
-                                    config,
-                                    self.timetables,
-                                    &routing::Delivery {
-                                        buyer: buyer.row(),
-                                        seller: seller.row(),
-                                        trip,
-                                        good,
-                                    },
-                                );
-                                days = shipment.route.days;
-                                delivered = shipment.buyer_price(price);
+                (0u32..samples.count())
+                    .candidates::<AvailableQuotes<'_>>(&choices)
+                    .for_each(|sample| {
+                        let place = begin + samples.member(sample);
+                        let seller = shops.keeper(place);
+                        let price = match const { quotes } {
+                            QuoteSource::Indexed | QuoteSource::Masked => {
+                                shops.quote(place).primary()
                             }
-                            let score =
-                                plus(ticks(delivered, 0), times32(days, config.delivery_penalty))
-                                    .record(control);
-                            if lt(score, best) {
-                                quote = delivered;
-                                best = score;
-                                order = visited + sample;
+                            QuoteSource::Posted => offered_price(market, &seller, good),
+                        };
+                        if price > 0 && seller.row() != buyer.row() {
+                            let seller_at = market
+                                .profiles
+                                .at(Ref::beside(seller.actor.id()))
+                                .location();
+                            let trip = buyer_at.distance(&seller_at);
+                            let construction = good == good_word(Good::Construction);
+                            if trip <= config.search_radius
+                                && eligibility::counterparty(
+                                    market,
+                                    self.timetables,
+                                    buyer,
+                                    &seller,
+                                    good,
+                                    price,
+                                    trip,
+                                )
+                            {
+                                let shelf_price = profile.kind().is_household();
+                                let mut days = 0u32;
+                                let mut delivered = price;
+                                if !construction && !shelf_price {
+                                    let shipment = routing::Shipment::new(
+                                        config,
+                                        self.timetables,
+                                        &routing::Delivery {
+                                            buyer: buyer.row(),
+                                            seller: seller.row(),
+                                            trip,
+                                            good,
+                                        },
+                                    );
+                                    days = shipment.route.days;
+                                    delivered = shipment.buyer_price(price);
+                                }
+                                let score = plus(
+                                    ticks(delivered, 0),
+                                    times32(days, config.delivery_penalty),
+                                )
+                                .record(control);
+                                best.consider(score, visited + sample, delivered);
                             }
                         }
-                    }
-                    sample = self
-                        .group
-                        .following::<AvailableQuotes<'_>>(&choices, sample);
-                }
+                    });
                 visited += const { HOUSEHOLD_SEARCH_SAMPLES };
                 column += 1;
             }
             row += 1;
         }
-        let leads = equal(best, self.group.least(best));
-        let first = self.group.minimum(select(leads, order, u32::MAX));
-        self.group.minimum(select(order == first, quote, u32::MAX))
+        query(best.selected())
     }
 }

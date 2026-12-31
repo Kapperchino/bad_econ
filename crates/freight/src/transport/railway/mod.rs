@@ -7,7 +7,7 @@ use bad_econ_core::storage::codes::{Code, code_word};
 use bad_econ_core::{
     graph::SearchPlan,
     model,
-    system::{Clock, Group, RowId},
+    system::{Clock, RowId},
     table::{Link, Ref},
 };
 use bad_econ_domain::enterprise::EnterpriseState;
@@ -57,9 +57,9 @@ fn locate_nearest_stations(terminal: &mut Terminal, profiles: Profiles, stations
     let x = profile.x();
     let y = profile.y();
     if terminal.beyond_x != x + 1 || terminal.y != y {
-        let station = rail_network::nearest_station(&stations, x, y);
-        terminal.station = Ref::<Station>::new(station);
-        terminal.distance = rail_network::station_distance(&stations, x, y, station);
+        terminal.station =
+            Ref::<Station>::new(query(rail_network::nearest_station(&stations, x, y)));
+        terminal.distance = rail_network::station_distance(&stations, x, y, terminal.station.row());
         terminal.beyond_x = x + 1;
         terminal.y = y;
     }
@@ -71,39 +71,32 @@ fn flag_dirty_carriers(
     carriers: Carriers,
     rights: TrackRights,
     actors: Actors,
-    group: Group,
 ) {
     let unknown = carrier.routes.is(RouteCacheState::Unknown);
     let own = carrier.id().row();
-    let changed = rail_network::track_changed(&carriers, &rights, &actors, own, &group);
-    if group.leader() {
-        carrier.routes = Code::<RouteCacheState>::select(
-            unknown || changed,
-            Code::<RouteCacheState>::of(RouteCacheState::Dirty),
-            Code::<RouteCacheState>::of(RouteCacheState::Clean),
-        );
-    }
+    let changed = query(rail_network::track_changed(
+        &carriers, &rights, &actors, own,
+    ));
+    carrier.routes = Code::<RouteCacheState>::select(
+        unknown || changed,
+        Code::<RouteCacheState>::of(RouteCacheState::Dirty),
+        Code::<RouteCacheState>::of(RouteCacheState::Clean),
+    );
 }
 
 #[model]
-fn draw_carrier_routes(
-    stop: &Stop,
-    survey: Survey,
-    mut routes: RailRoutes,
-    group: Group,
-    plan: SearchPlan,
-) {
+fn draw_carrier_routes(stop: &Stop, survey: Survey, mut routes: RailRoutes, plan: SearchPlan) {
     let tree = RouteTree::of(&routes, &stop, survey.terms.stations);
     if tree.dirty(&survey.carriers) {
-        tree.draw(&survey, &group, &plan);
+        query(tree.draw(&survey, &plan));
     }
 }
 
 #[model]
-fn price_carrier_routes(stop: &Stop, map: RailMap, mut routes: RailRoutes, group: Group) {
+fn price_carrier_routes(stop: &Stop, map: RailMap, mut routes: RailRoutes) {
     let tree = RouteTree::of(&routes, &stop, map.terms.stations);
     if tree.dirty(&map.carriers) {
-        tree.price(&map, &group);
+        query(tree.price(&map));
     }
 }
 

@@ -2,6 +2,26 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Iterator migration
+
+The [query compiler](../crates/macros/src/model/query.rs) chooses how to traverse a collection and combines compatible reductions. [Order counting](../crates/markets/src/settlement/evidence.rs) uses two queries over one sparse list. [Household checkout](../crates/markets/src/market/posting.rs) uses ordered allocations to share purchases, split bills and collect payments. The [irrigation example](../crates/core/examples/irrigation.rs) uses the same allocation method.
+
+Using the [replay and trace commands below](#collection-queries-and-audit-timing), a primed trial of 20 days took 746.47 ms/day at the median and 725.63 ms/day on average. The reference at `62ee9755` measured 745.61 and 724.37 ms/day respectively. The starting state, events, frontier depths, audit days and final state hash matched. Both builds read back 246,191,936 bytes. The timings show no material change in end-to-end speed.
+
+Separate traces of days 16 and 17 measured the following GPU costs in ms/day. The intermediate build used a subgroup for sparse list scans. The final compiler selects a workgroup for these scans. A second experiment gave every terminal its own search group, even when the terminal had stayed in place. That added 4,101,556 workgroups across the two days. Computing the nearest station in the field assignment keeps the lookup on the writing row. The final trace and reference both recorded 11,581 compute dispatches and 49,038,251 workgroups. A timed pass can include several operations, so the per-system costs overlap.
+
+| Operation | Reference | Intermediate | Final |
+| --- | ---: | ---: | ---: |
+| Count orders | 0.32 | 2.48 | 0.33 |
+| Locate nearest stations | 0.70 | 0.71 | 0.66 |
+| Find household demand | 61.20 | 61.89 | 61.74 |
+| Divide purchases | 11.99 | 12.20 | 12.00 |
+| Share savings | 2.32 | 2.47 | 2.44 |
+| Collect shared payments | 0.74 | 1.10 | 1.09 |
+| Ship exports | 1.03 | 1.39 | 1.22 |
+| Deliver baskets | 158.66 | 158.93 | 158.69 |
+| All GPU busy time | 752.05 | 757.73 | 754.01 |
+
 ## Collection queries and audit timing
 
 [Price comparisons](../crates/markets/src/market/rivals.rs) and [household spending power](../crates/markets/src/market/purses.rs) now use [collection queries](../crates/core/README.md#searching-and-summarizing-collections). The engine generates the lane assignments and reductions. It also generates temporary storage for [household bands](../crates/world/src/purses/cohorts.rs) and chooses the storage for [shortest paths](../crates/core/src/graph.rs).

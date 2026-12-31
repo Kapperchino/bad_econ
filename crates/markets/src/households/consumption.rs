@@ -8,7 +8,6 @@ use crate::{
     },
     *,
 };
-use bad_econ_core::system::Group;
 use bad_econ_core::table::Reading;
 use bad_econ_domain::food::FoodIncome;
 use bad_econ_world::{
@@ -80,7 +79,6 @@ impl Tip {
         purchase: &HouseholdPurchase<'_, '_>,
         #[fixed] purse: PurseRule,
         #[fixed] quotes: QuoteSource,
-        group: &Group,
         control: &mut [u32],
     ) -> Tip {
         let good = purchase.parameters.traded_good();
@@ -90,13 +88,13 @@ impl Tip {
             }
             MarketFlag::Consumer(ConsumerMarket::Luxury) => Tip {
                 good,
-                price: purchase.luxury_price(good, const { quotes }, group, control),
+                price: query(purchase.luxury_price(good, const { quotes }, control)),
             },
             MarketFlag::Household | MarketFlag::Consumer(ConsumerMarket::Other) => {
                 match const { purse } {
                     PurseRule::SetAside => Tip {
                         good,
-                        price: purchase.quoted_price(good, const { quotes }, group, control),
+                        price: query(purchase.quoted_price(good, const { quotes }, control)),
                     },
                     PurseRule::Shared | PurseRule::Earmarked => Tip::none(),
                 }
@@ -293,34 +291,17 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
         }
     }
 
-    fn quoted_price(
-        &self,
-        good: u32,
-        #[fixed] quotes: QuoteSource,
-        group: &Group,
-        control: &mut [u32],
-    ) -> u32 {
+    fn quoted_price(&self, good: u32, #[fixed] quotes: QuoteSource, control: &mut [u32]) -> u32 {
         let roads = routing::Timetables::new_None();
-        let market = pricing::ReplacementMarket::new(
-            self.market,
-            self.shops,
-            &roads,
-            self.parameters.day,
-            group.clone(),
-        );
-        market.quote(self.buyer, good, const { quotes }, control)
+        let market =
+            pricing::ReplacementMarket::new(self.market, self.shops, &roads, self.parameters.day);
+        query(market.quote(self.buyer, good, const { quotes }, control))
     }
 
-    fn luxury_price(
-        &self,
-        good: u32,
-        #[fixed] quotes: QuoteSource,
-        group: &Group,
-        control: &mut [u32],
-    ) -> u32 {
+    fn luxury_price(&self, good: u32, #[fixed] quotes: QuoteSource, control: &mut [u32]) -> u32 {
         let mut price = 0u32;
         if scaled_luxury(self.market.config, good) {
-            price = self.quoted_price(good, const { quotes }, group, control);
+            price = query(self.quoted_price(good, const { quotes }, control));
         }
         price
     }

@@ -1,5 +1,5 @@
 use super::*;
-use bad_econ_core::{system::Group, table::Ref};
+use bad_econ_core::{model::query::Choice, table::Ref};
 use bad_econ_domain::commerce::{PORTFOLIO_SLOTS, RELATIONSHIPS_PER_GOOD};
 use bad_econ_world::{
     commerce::portfolios::contact_of,
@@ -53,14 +53,6 @@ struct Entry {
 
 #[calculation]
 impl Entry {
-    fn hold(&mut self, next: &Entry) {
-        self.key = next.key;
-        self.peer = next.peer;
-        self.last_trade = next.last_trade;
-        self.volume = next.volume;
-        self.weight = next.weight;
-    }
-
     fn of(contact: &ContactView) -> Entry {
         Entry {
             key: contact.key,
@@ -145,86 +137,38 @@ pub(super) fn knows_supplier(
     parameters: &EconomyParameters,
 ) -> bool {
     let good = parameters.traded_good();
-    let mut known = false;
-    for slot in 0..const { PORTFOLIO_SLOTS as u32 } {
-        let at = contact_of(config, buyer, slot);
-        if contacts.at(at).key() == good {
-            let contact = Entry::of(&contacts.at(at));
-            known =
-                known || (contact.peer == seller && contact.current(config, buyer, parameters.day));
-        }
-    }
-    known
+    (0u32..const { PORTFOLIO_SLOTS as u32 })
+        .filter(|slot| contacts.at(contact_of(config, buyer, slot)).key() == good)
+        .fold(false, |known, slot| {
+            let contact = Entry::of(&contacts.at(contact_of(config, buyer, slot)));
+            known || (contact.peer == seller && contact.current(config, buyer, parameters.day))
+        })
 }
 
 #[value]
-struct Weakest {
-    slot: u32,
-    importance: Ticks,
-}
-
-#[calculation]
-impl Weakest {
-    fn none() -> Weakest {
-        Weakest {
-            slot: 0,
-            importance: ticks(u32::MAX, u32::MAX),
-        }
-    }
-
-    fn forget(&mut self) {
-        self.slot = 0;
-        self.importance = ticks(u32::MAX, u32::MAX);
-    }
-
-    fn consider(&mut self, slot: u32, importance: Ticks) {
-        if lt(importance, self.importance) {
-            self.slot = slot;
-            self.importance = importance;
-        }
-    }
-
-    fn agree(&mut self, group: &Group) {
-        let least = group.least(self.importance);
-        self.slot = group.minimum(select(equal(self.importance, least), self.slot, u32::MAX));
-        self.importance = least;
-    }
+#[aggregate]
+struct Connections {
+    #[maximum]
+    known: u32,
+    same: u32,
+    #[maximum]
+    returning: u32,
 }
 
 #[value]
 pub struct AddressBook {
     buyer: u32,
     day: u32,
-    first: Entry,
-    group: Group,
 }
 
 #[calculation]
 impl AddressBook {
-    pub fn open(
-        config: &EconomyConfig,
-        contacts: &Contacts,
-        buyer: u32,
-        day: u32,
-        group: &Group,
-    ) -> AddressBook {
-        AddressBook {
-            buyer,
-            day,
-            first: Entry::live(contacts, contact_of(config, buyer, group.global_index(0))),
-            group: group.clone(),
-        }
+    pub fn open(buyer: u32, day: u32) -> AddressBook {
+        AddressBook { buyer, day }
     }
 
     fn contact(&self, config: &EconomyConfig, contacts: &Contacts, at: u32) -> Entry {
-        let mut contact = self.first.clone();
-        if at > 0 {
-            contact.hold(&Entry::live(
-                contacts,
-                contact_of(config, self.buyer, self.group.global_index(at)),
-            ));
-        }
-        contact
+        Entry::live(contacts, contact_of(config, self.buyer, at))
     }
 
     fn standing(
@@ -237,70 +181,71 @@ impl AddressBook {
     }
 
     pub fn record(
-        &mut self,
+        &self,
         config: &EconomyConfig,
         tables: &MarketTables,
         contacts: &Contacts,
         trade: &Trade,
         key: u32,
     ) -> bool {
-        let held = self.group.local_index(const { PORTFOLIO_SLOTS as u32 });
-        let mut known = 0u32;
-        let mut same = 0u32;
-        let mut returning = 0u32;
-        let mut weakest = Weakest::none();
-        for at in 0..held {
-            let contact = self.contact(config, contacts, at);
-            if contact.key == key {
-                let relation = self.standing(config, tables, &contact);
-                if relation.code == key {
-                    same += 1;
-                    if relation.peer == trade.peer {
-                        known = self.group.global_index(at) + 1;
-                        returning = (relation.last_trade < self.day) as u32;
+        let slots = const { PORTFOLIO_SLOTS as u32 };
+        let mut weakest = Choice::empty();
+        let links = (0u32..slots).reduce(
+            Connections {
+                known: 0,
+                same: 0,
+                returning: 0,
+            },
+            |links, at| {
+                let contact = self.contact(config, contacts, at);
+                if contact.key == key {
+                    let relation = self.standing(config, tables, &contact);
+                    if relation.code == key {
+                        links.same += 1;
+                        if relation.peer == trade.peer {
+                            links.known = at + 1;
+                            links.returning = (relation.last_trade < self.day) as u32;
+                        }
+                        weakest.consider(relation.importance, at, at);
                     }
-                    weakest.consider(self.group.global_index(at), relation.importance);
                 }
-            }
-        }
-        known = self.group.maximum(known);
-        same = self.group.sum(same);
-        returning = self.group.maximum(returning);
-        if known == 0 && same < const { RELATIONSHIPS_PER_GOOD } {
-            weakest.forget();
-            for at in 0..held {
+            },
+        );
+        let known = links.known;
+        if known == 0 && links.same < const { RELATIONSHIPS_PER_GOOD } {
+            weakest = Choice::empty();
+            (0u32..slots).for_each(|at| {
                 let contact = self.contact(config, contacts, at);
                 let mut importance = zero();
                 if contact.key > 0 {
                     importance = self.standing(config, tables, &contact).importance;
                 }
-                weakest.consider(self.group.global_index(at), importance);
-            }
+                weakest.consider(importance, at, at);
+            });
         }
-        weakest.agree(&self.group);
-        let target = select(known > 0, known - 1, weakest.slot);
-        let writes = known > 0 || !lt(trade.value, weakest.importance);
-        if writes && self.group.owns(target) {
-            let mut volume = zero();
-            let mut importance = zero();
-            if known > 0 {
-                let contact = self.contact(config, contacts, self.group.local_index(target));
-                let relation = self.standing(config, tables, &contact);
-                volume = relation.volume;
-                importance = relation.importance;
-            }
-            let contact = Entry {
-                key,
-                peer: trade.peer,
-                last_trade: self.day,
-                volume: saturating_sum(volume, trade.quantity),
-                weight: saturating_sum(importance, trade.value),
-            };
-            contact.store(contacts, contact_of(config, self.buyer, target));
-            if self.group.local_index(target) == 0 {
-                self.first.hold(&contact);
-            }
-        }
-        returning == 1
+        let replace = query(weakest.minimum());
+        let target = select(known > 0, known - 1, replace.index);
+        let writes = known > 0 || !lt(trade.value, replace.key);
+        (0u32..slots)
+            .filter(|at| writes && at == target)
+            .for_each(|at| {
+                let mut volume = zero();
+                let mut importance = zero();
+                if known > 0 {
+                    let contact = self.contact(config, contacts, at);
+                    let relation = self.standing(config, tables, &contact);
+                    volume = relation.volume;
+                    importance = relation.importance;
+                }
+                let contact = Entry {
+                    key,
+                    peer: trade.peer,
+                    last_trade: self.day,
+                    volume: saturating_sum(volume, trade.quantity),
+                    weight: saturating_sum(importance, trade.value),
+                };
+                contact.store(contacts, contact_of(config, self.buyer, at));
+            });
+        links.returning == 1
     }
 }

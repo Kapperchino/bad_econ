@@ -55,6 +55,24 @@ impl Fold {
             }
             None => {
                 let fold = match chain.reduction {
+                    Reduction::Each => Self {
+                        begin: quote!(),
+                        update: quote!(#value;),
+                        finish: quote!(),
+                    },
+                    Reduction::Fold(ref initial) => Self {
+                        begin: quote!(let mut __query_acc = #initial;),
+                        update: quote!(let __next_acc = #value; __query_acc = __next_acc;),
+                        finish: quote!(let #result = __query_acc;),
+                    },
+                    Reduction::Reduce(ref initial) => {
+                        inputs.insert(Input::QueryFaults);
+                        Self {
+                            begin: quote!(let mut __query_acc = #initial;),
+                            update: quote!(#value;),
+                            finish: quote!(let #result = __query_acc.finish_query(&#group, &mut __query_faults);),
+                        }
+                    }
                     Reduction::Count => Self {
                         begin: quote!(let mut #state = 0u32;),
                         update: quote!(#state += 1;),

@@ -1,5 +1,5 @@
 use crate::*;
-use bad_econ_core::{model, schedule::Schedule, system::Group, table::Reading};
+use bad_econ_core::{model, schedule::Schedule, table::Reading};
 use bad_econ_world::{
     business::merchant,
     host::Control,
@@ -54,16 +54,11 @@ impl Carriage {
         profiles: &Profiles<Reading>,
         actors: &Actors,
         timetables: &routing::Timetables,
-        group: &Group,
     ) -> u32 {
-        let mut carriage = const { u32::MAX };
-        for works in group.split(config.first_firm, self.sites) {
-            carriage = min(
-                carriage,
-                self.from(config, profiles, actors, timetables, works),
-            );
-        }
-        group.minimum(carriage)
+        let cheapest = (config.first_firm..self.sites)
+            .map(|works| self.from(config, profiles, actors, timetables, works))
+            .min();
+        cheapest.key_or(u32::MAX)
     }
 }
 
@@ -128,7 +123,7 @@ impl ForeignOrder {
     }
 }
 
-#[model(LaterActor, collective)]
+#[model(LaterActor)]
 fn ship_exports(
     merchant: &mut Actor,
     config: EconomyConfig,
@@ -138,18 +133,19 @@ fn ship_exports(
     mut control: Control,
     tables: MarketTables,
     timetables: routing::Timetables,
-    group: Group,
 ) {
     let view = merchant.view();
     let good = profiles.at(Ref::beside(view.id())).kind().bits();
     let buying = !equal(view.foreign_orders(), zero());
-    let carriage = Carriage {
-        merchant: view.id().row(),
-        good,
-        sites: select(buying, config.actors, config.first_firm),
-    }
-    .cheapest(&config, &profiles, &actors, &timetables, &group);
-    if buying && group.leader() && carriage < u32::MAX {
+    let carriage = query(
+        Carriage {
+            merchant: view.id().row(),
+            good,
+            sites: select(buying, config.actors, config.first_firm),
+        }
+        .cheapest(&config, &profiles, &actors, &timetables),
+    );
+    if buying && carriage < u32::MAX {
         let works = tables.opening_price(good - 1);
         let ceiling = asking_price(&config, &view, (works as u64) + (carriage as u64));
         merchant.foreign_price = ticks(ceiling, 0);

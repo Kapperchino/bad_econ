@@ -1,4 +1,4 @@
-use super::super::external::Domain;
+use super::{super::external::Domain, ordered::Ordered};
 use quote::format_ident;
 use syn::{
     Error, Expr, ExprClosure, ExprMethodCall, GenericArgument, Ident, Pat, Result, Type,
@@ -10,6 +10,22 @@ use syn::{
 pub(super) enum Storage {
     Population,
     Records,
+    Pair { left: Element, right: Element },
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Element {
+    Entity,
+    Record,
+}
+
+impl Storage {
+    fn element(self) -> Element {
+        match self {
+            Self::Population => Element::Entity,
+            _ => Element::Record,
+        }
+    }
 }
 
 pub(super) enum Reduction {
@@ -21,6 +37,9 @@ pub(super) enum Reduction {
     Maximum,
     Sum,
     WideSum,
+    Each,
+    Fold(Box<Expr>),
+    Reduce(Box<Expr>),
 }
 
 pub(super) struct Grouping {
@@ -31,16 +50,34 @@ pub(super) struct Grouping {
 #[derive(PartialEq)]
 pub(super) enum Source {
     Rows(Ident),
-    Related { list: Ident, column: Ident },
-    Range { first: Box<Expr>, past: Box<Expr> },
+    Zip {
+        left: Box<Source>,
+        right: Box<Source>,
+    },
+    Related {
+        list: Ident,
+        column: Ident,
+    },
+    Range {
+        first: Box<Expr>,
+        past: Box<Expr>,
+    },
 }
 
 pub(super) struct Chain {
     pub source: Source,
+    pub ordered: Ordered,
+    pub candidates: Option<ExprMethodCall>,
     pub filters: Vec<Expr>,
     pub grouping: Option<Grouping>,
     pub value: Option<Expr>,
     pub reduction: Reduction,
+}
+
+impl Reduction {
+    pub fn isolated(&self) -> bool {
+        matches!(self, Self::Each | Self::Fold(_) | Self::Reduce(_))
+    }
 }
 
 struct Parameter {
@@ -49,6 +86,16 @@ struct Parameter {
 }
 
 impl VisitMut for Parameter {
+    fn visit_block_mut(&mut self, block: &mut syn::Block) {
+        let mut shadowed = false;
+        for stmt in &mut block.stmts {
+            if !shadowed {
+                self.visit_stmt_mut(stmt);
+                shadowed = matches!(stmt, syn::Stmt::Local(local) if matches!(&local.pat, Pat::Ident(binding) if binding.ident == self.name));
+            }
+        }
+    }
+
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
         let element = &self.element;
         match expr {
@@ -66,89 +113,185 @@ impl VisitMut for Parameter {
 }
 
 fn expression(arg: &Expr, storage: Storage) -> Result<Expr> {
+    closure(arg, storage, &["__query_entry"])
+}
+
+pub(super) fn closure(arg: &Expr, storage: Storage, bindings: &[&str]) -> Result<Expr> {
     let closure: &ExprClosure = match arg {
-        Expr::Closure(closure) if closure.inputs.len() == 1 => Ok(closure),
+        Expr::Closure(closure) if closure.inputs.len() == bindings.len() => Ok(closure),
         _ => Err(Error::new_spanned(
             arg,
-            "use a closure with one row parameter",
+            format!("expected a closure with {} parameters", bindings.len()),
         )),
     }?;
     let mut body = (*closure.body).clone();
-    let name = match &closure.inputs[0] {
-        Pat::Ident(pat) => Ok(pat.ident.clone()),
-        _ => Err(Error::new_spanned(closure, "name the row in the query")),
-    }?;
-    let element = format_ident!("__query_entry");
-    Parameter {
-        name,
-        element: element.clone(),
+    let mut domain = Domain::default();
+    let mut bind = |pat: &Pat, name: &str, kind: Element| -> Result<()> {
+        let element = format_ident!("{}", name);
+        match pat {
+            Pat::Ident(pat) => Parameter {
+                name: pat.ident.clone(),
+                element: element.clone(),
+            }
+            .visit_expr_mut(&mut body),
+            Pat::Wild(_) => (),
+            _ => Err(Error::new_spanned(pat, "name the value in the query"))?,
+        }
+        if matches!(kind, Element::Entity) {
+            domain.entities.insert(element);
+        }
+        Ok(())
+    };
+    for (pat, binding) in closure.inputs.iter().zip(bindings) {
+        match (*binding, storage) {
+            ("__query_entry", Storage::Pair { left, right }) => match pat {
+                Pat::Tuple(pair) if pair.elems.len() == 2 => {
+                    bind(&pair.elems[0], binding, left)?;
+                    bind(&pair.elems[1], "__query_other", right)?;
+                }
+                Pat::Wild(_) => (),
+                _ => Err(Error::new_spanned(
+                    pat,
+                    "destructure both zipped values as (left, right)",
+                ))?,
+            },
+            ("__query_entry", _) => bind(pat, binding, storage.element())?,
+            _ => bind(pat, binding, Element::Record)?,
+        }
     }
-    .visit_expr_mut(&mut body);
-    if matches!(storage, Storage::Population) {
-        let mut domain = Domain::default();
-        domain.entities.insert(element);
-        domain.visit_expr_mut(&mut body);
-    }
+    domain.visit_expr_mut(&mut body);
     Ok(body)
+}
+
+struct Collection {
+    source: Source,
+    storage: Storage,
+}
+
+impl Collection {
+    fn read(expr: &Expr, lookup: &impl Fn(&Ident) -> Option<Storage>) -> Option<Self> {
+        match expr {
+            Expr::MethodCall(iter) if iter.method == "iter" && iter.args.is_empty() => {
+                match &*iter.receiver {
+                    Expr::Path(path) => path.path.get_ident().and_then(|name| {
+                        lookup(name).map(|storage| Self {
+                            source: Source::Rows(name.clone()),
+                            storage,
+                        })
+                    }),
+                    _ => None,
+                }
+            }
+            Expr::Paren(paren) => Self::read(&paren.expr, lookup),
+            Expr::Range(syn::ExprRange {
+                start: Some(first),
+                end: Some(past),
+                limits: syn::RangeLimits::HalfOpen(_),
+                ..
+            }) => Some(Self {
+                source: Source::Range {
+                    first: first.clone(),
+                    past: past.clone(),
+                },
+                storage: Storage::Records,
+            }),
+            _ => None,
+        }
+    }
+
+    fn zip(self, other: Self) -> Self {
+        Self {
+            source: Source::Zip {
+                left: Box::new(self.source),
+                right: Box::new(other.source),
+            },
+            storage: Storage::Pair {
+                left: self.storage.element(),
+                right: other.storage.element(),
+            },
+        }
+    }
+}
+
+fn some(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::Call(call)
+            if matches!(&*call.func, Expr::Path(path) if path.path.is_ident("Some"))
+                && call.args.len() == 1 =>
+        {
+            call.args.first()
+        }
+        _ => None,
+    }
+}
+
+fn filter_map(body: Expr) -> Result<(Expr, Expr)> {
+    let expression = match &body {
+        Expr::Block(block) if let [syn::Stmt::Expr(value, None)] = block.block.stmts.as_slice() => {
+            value
+        }
+        other => other,
+    };
+    let mapped = match expression {
+        Expr::If(branch)
+            if let [syn::Stmt::Expr(value, None)] = branch.then_branch.stmts.as_slice()
+                && let Some((_, otherwise)) = &branch.else_branch
+                && let Expr::Block(block) = &**otherwise
+                && let [syn::Stmt::Expr(Expr::Path(path), None)] = block.block.stmts.as_slice()
+                && path.path.is_ident("None") =>
+        {
+            some(value).map(|value| ((*branch.cond).clone(), value.clone()))
+        }
+        _ => None,
+    };
+    mapped.ok_or_else(|| {
+        Error::new_spanned(
+            body,
+            "use filter_map(|row| if condition { Some(value) } else { None })",
+        )
+    })
 }
 
 impl Chain {
     pub fn parse(expr: &Expr, source: impl Fn(&Ident) -> Option<Storage>) -> Result<Option<Self>> {
         let mut calls = Vec::new();
         let mut receiver = expr;
-        while let Expr::MethodCall(call) = receiver {
+        while let Expr::MethodCall(call) = receiver
+            && call.method != "iter"
+        {
             calls.push(call);
             receiver = &call.receiver;
         }
-        match receiver {
-            Expr::Path(path) => {
-                let collection = path
-                    .path
-                    .get_ident()
-                    .and_then(|name| source(name).map(|storage| (name, storage)));
-                match (collection, calls.pop()) {
-                    (Some((name, storage)), Some(first))
-                        if first.method == "iter" && first.args.is_empty() =>
-                    {
-                        Self::build(Source::Rows(name.clone()), storage, calls, expr).map(Some)
-                    }
-                    _ => Ok(None),
+        let supported = calls.first().is_some_and(|terminal| {
+            matches!(
+                terminal.method.to_string().as_str(),
+                "count"
+                    | "sum"
+                    | "min"
+                    | "max"
+                    | "any"
+                    | "all"
+                    | "find"
+                    | "min_by"
+                    | "max_by"
+                    | "for_each"
+                    | "fold"
+                    | "reduce"
+            )
+        });
+        match Collection::read(receiver, &source) {
+            Some(mut collection) if supported => {
+                if let Some(zip) = calls.last()
+                    && zip.method == "zip"
+                    && zip.args.len() == 1
+                {
+                    let right = Collection::read(&zip.args[0], &source).ok_or_else(|| {
+                        Error::new_spanned(zip, "zip takes a range or a collection iterator")
+                    })?;
+                    collection = collection.zip(right);
+                    calls.pop();
                 }
-            }
-            Expr::Paren(paren)
-                if calls.first().is_some_and(|call| {
-                    matches!(
-                        call.method.to_string().as_str(),
-                        "count"
-                            | "sum"
-                            | "min"
-                            | "max"
-                            | "any"
-                            | "all"
-                            | "find"
-                            | "min_by"
-                            | "max_by"
-                    )
-                }) =>
-            {
-                match &*paren.expr {
-                    Expr::Range(syn::ExprRange {
-                        start: Some(first),
-                        end: Some(past),
-                        limits: syn::RangeLimits::HalfOpen(_),
-                        ..
-                    }) => Self::build(
-                        Source::Range {
-                            first: first.clone(),
-                            past: past.clone(),
-                        },
-                        Storage::Records,
-                        calls,
-                        expr,
-                    )
-                    .map(Some),
-                    _ => Ok(None),
-                }
+                Self::build(collection.source, collection.storage, calls, expr).map(Some)
             }
             _ => Ok(None),
         }
@@ -164,13 +307,44 @@ impl Chain {
             .first()
             .copied()
             .ok_or_else(|| Error::new_spanned(expr, "finish the query with a reduction"))?;
+        let mut ordered = Ordered::default();
+        let mut candidates = None;
         let mut filters = Vec::new();
         let mut grouping = None;
         let mut value = None;
         for call in calls.drain(1..).rev() {
             match call.method.to_string().as_str() {
+                "candidates"
+                    if call.args.len() == 1
+                        && call.turbofish.is_some()
+                        && candidates.is_none()
+                        && ordered.is_empty()
+                        && terminal.method == "for_each"
+                        && matches!(source, Source::Range { .. }) =>
+                {
+                    candidates = Some(call.clone());
+                }
+                "scan" | "allocate"
+                    if candidates.is_none()
+                        && filters.is_empty()
+                        && value.is_none()
+                        && grouping.is_none()
+                        && (terminal.method == "for_each" || terminal.method == "reduce")
+                        && !matches!(source, Source::Related { .. } | Source::Zip { .. }) =>
+                {
+                    ordered.push(call, storage)?;
+                }
+                _ if !ordered.is_empty() => Err(Error::new_spanned(
+                    call,
+                    "finish scans and allocations with for_each",
+                ))?,
                 "filter" if call.args.len() == 1 && value.is_none() && grouping.is_none() => {
                     filters.push(expression(&call.args[0], storage)?);
+                }
+                "filter_map" if call.args.len() == 1 && value.is_none() && grouping.is_none() => {
+                    let (predicate, mapped) = filter_map(expression(&call.args[0], storage)?)?;
+                    filters.push(predicate);
+                    value = Some(mapped);
                 }
                 "map" if call.args.len() == 1 && value.is_none() => {
                     value = Some(expression(&call.args[0], storage)?);
@@ -189,6 +363,22 @@ impl Chain {
         }
         let method = terminal.method.to_string();
         let reduction = match (method.as_str(), terminal.args.len(), value.as_ref()) {
+            ("for_each", 1, None) if grouping.is_none() => {
+                value = Some(ordered.expression(&terminal.args[0], storage)?);
+                Reduction::Each
+            }
+            ("fold" | "reduce", 2, None) if grouping.is_none() => {
+                let initial = Box::new(terminal.args[0].clone());
+                value = Some(ordered.bind(
+                    &terminal.args[1],
+                    storage,
+                    &["__query_acc", "__query_entry"],
+                )?);
+                match method.as_str() {
+                    "fold" => Reduction::Fold(initial),
+                    _ => Reduction::Reduce(initial),
+                }
+            }
             ("count", 0, None) => Reduction::Count,
             ("sum", 0, Some(_)) => match terminal.turbofish.as_ref().map(|t| t.args.first()) {
                 None => Reduction::Sum,
@@ -214,11 +404,13 @@ impl Chain {
             }
             _ => Err(Error::new_spanned(
                 terminal,
-                "expected count, sum, min, max, min_by, max_by, find, any or all",
+                "expected a query reduction or for_each",
             ))?,
         };
         Ok(Self {
             source,
+            ordered,
+            candidates,
             filters,
             grouping,
             value,

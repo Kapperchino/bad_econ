@@ -6,7 +6,7 @@ use super::{
 use crate::*;
 use bad_econ_core::{
     model,
-    system::{Clock, Group},
+    system::Clock,
     table,
     table::{At, Extents, Key, KeyCount, Ref, Table},
     world::TableStore,
@@ -60,21 +60,18 @@ fn quote_inputs(
     trays: BidTrays,
     timetables: routing::Timetables,
     clock: Clock,
-    group: Group,
 ) {
     let buyer = quoted_firm(&config, &quote).row();
-    let speaks = group.leader();
     let market = Marketplace::new(&tables, &config, &profiles);
     let shops = Shops::new(&places, &quotes, &trays, &actors, &firms);
-    let price = pricing::ReplacementMarket::new(&market, &shops, &timetables, clock.day(), group)
-        .replacement(
+    let price = query(
+        pricing::ReplacementMarket::new(&market, &shops, &timetables, clock.day()).replacement(
             &Trader::at(&actors, &firms, buyer),
             slot.index(),
             &mut control.words,
-        );
-    if speaks {
-        quote.price[slot] = price;
-    }
+        ),
+    );
+    quote.price[slot] = price;
 }
 
 #[model]

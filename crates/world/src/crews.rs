@@ -325,20 +325,14 @@ pub fn report_job(worker: &mut ActorRow, crew: &CrewView) {
 
 #[calculation]
 pub fn union_members(crew: &CrewView) -> u32 {
-    let mut members = 0u32;
-    for seat in 0..crew.seats() {
-        members += Berth::at(crew, seat).members;
-    }
-    members
+    (0u32..crew.seats()).fold(0u32, |total, seat| total + Berth::at(crew, seat).members)
 }
 
 #[calculation]
 pub fn organized_workers(crew: &CrewView) -> u32 {
-    let mut workers = 0u32;
-    for seat in 0..crew.seats() {
-        workers += Berth::at(crew, seat).organized().workers;
-    }
-    workers
+    (0u32..crew.seats()).fold(0u32, |total, seat| {
+        total + Berth::at(crew, seat).organized().workers
+    })
 }
 
 #[calculation]
@@ -349,20 +343,14 @@ pub fn mostly_organized(crew: &CrewView) -> bool {
 
 #[calculation]
 pub fn seats_taken(crew: &CrewView) -> u32 {
-    let mut taken = 0u32;
-    for seat in 0..crew.seats() {
-        taken += select(Berth::at(crew, seat).workers > 0, 1u32, 0u32);
-    }
-    taken
+    (0u32..crew.seats())
+        .filter(|seat| Berth::at(crew, seat).workers > 0)
+        .fold(0u32, |total, _| total + 1)
 }
 
 #[calculation]
 pub fn seated_workers(crew: &CrewView) -> u32 {
-    let mut workers = 0u32;
-    for seat in 0..crew.seats() {
-        workers += Berth::at(crew, seat).workers;
-    }
-    workers
+    (0u32..crew.seats()).fold(0u32, |total, seat| total + Berth::at(crew, seat).workers)
 }
 
 #[calculation]

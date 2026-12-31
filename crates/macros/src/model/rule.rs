@@ -61,7 +61,7 @@ impl Rule {
                 None => inputs.push(arg),
             }
         }
-        super::query::compile(
+        let lanes = super::query::compile(
             model,
             &entity,
             &mut method.block,
@@ -69,10 +69,7 @@ impl Rule {
             inputs.iter().copied(),
             &mut body.inputs,
         )?;
-        let lanes = body
-            .inputs
-            .contains(&Input::QueryGroup)
-            .then(|| quote!(, lanes = Search));
+        let lanes = lanes.map(|mode| quote!(, lanes = #mode));
         body.visit_block_mut(&mut method.block);
         super::calculation::Calculation.visit_block_mut(&mut method.block);
         if let Some(error) = body.error {
@@ -126,7 +123,7 @@ pub(super) fn slices(rule: &mut syn::ItemFn) -> Result<Option<Ident>> {
             None => rule.sig.inputs.push(input),
         }
     }
-    super::query::compile(
+    let lanes = super::query::compile(
         &model,
         &body.owner,
         &mut rule.block,
@@ -134,10 +131,6 @@ pub(super) fn slices(rule: &mut syn::ItemFn) -> Result<Option<Ident>> {
         rule.sig.inputs.iter(),
         &mut body.inputs,
     )?;
-    let lanes = body
-        .inputs
-        .contains(&Input::QueryGroup)
-        .then(|| parse_quote!(Search));
     if !body.populations.is_empty() {
         body.visit_block_mut(&mut rule.block);
     }

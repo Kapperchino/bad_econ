@@ -84,6 +84,7 @@ fn definition(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let mut item: ItemStruct = parse2(item)?;
     fields(&mut item);
     let deref = deref(&mut item)?;
+    let aggregate = super::aggregate::generate(&mut item)?;
     let storage = super::storage::generate(&mut item)?;
     let mut expanded = Vec::<Ident>::new();
     for derive in item
@@ -117,6 +118,7 @@ fn definition(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         #item
         #deref
         #storage
+        #aggregate
     })
 }
 
@@ -287,6 +289,7 @@ pub(crate) fn lower(item: &mut Item) {
 
 pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     let mut item = parse2(input)?;
+    super::query::calculations(&mut item)?;
     lower(&mut item);
     Ok(quote!(#[cube] #item))
 }

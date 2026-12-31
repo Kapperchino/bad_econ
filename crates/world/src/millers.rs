@@ -78,11 +78,7 @@ impl Portion {
 
 #[calculation]
 fn farmers_among(crew: &CrewView, seats: u32) -> u32 {
-    let mut farmers = 0u32;
-    for seat in 0..seats {
-        farmers += Milling::at(crew, seat).farmers;
-    }
-    farmers
+    (0u32..seats).fold(0u32, |total, seat| total + Milling::at(crew, seat).farmers)
 }
 
 #[calculation]

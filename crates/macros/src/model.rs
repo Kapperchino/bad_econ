@@ -1,3 +1,4 @@
+mod aggregate;
 pub(crate) mod calculation;
 mod external;
 mod lifecycle;
@@ -215,6 +216,23 @@ impl Model {
                     .retain(|attr| !attr.path().is_ident("settings"));
                 self.types
                     .push(quote!(#[::bad_econ_core::parameters] #settings));
+            }
+            Item::Struct(mut value) if marked(&value.attrs, "value") => {
+                for attr in &mut value.attrs {
+                    if attr.path().is_ident("value") {
+                        match &mut attr.meta {
+                            syn::Meta::Path(path) => *path = parse_quote!(::bad_econ_core::value),
+                            syn::Meta::List(list) => {
+                                list.path = parse_quote!(::bad_econ_core::value)
+                            }
+                            other => Err(Error::new_spanned(
+                                other,
+                                "use #[value] on an intermediate record",
+                            ))?,
+                        }
+                    }
+                }
+                self.types.push(quote!(#value));
             }
             Item::Struct(entity) => self.entity(entity)?,
             Item::Impl(block) if block.trait_.is_none() => {

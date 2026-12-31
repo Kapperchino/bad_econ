@@ -72,11 +72,7 @@ impl Tenancy {
 
 #[calculation]
 pub fn homes_held(crew: &CrewView) -> u32 {
-    let mut homes = 0u32;
-    for seat in 0..const { LODGES } {
-        homes += Tenancy::at(crew, seat).homes;
-    }
-    homes
+    (0u32..const { LODGES }).fold(0u32, |total, seat| total + Tenancy::at(crew, seat).homes)
 }
 
 #[calculation]
@@ -150,10 +146,7 @@ pub fn lodges_wanted(host: &CrewView, guest: &CrewView) -> u32 {
 
 #[calculation]
 pub fn average_rent(crew: &CrewView, actors: &Actors, otherwise: u32) -> u32 {
-    let mut rent = 0u64;
-    for seat in 0..const { LODGES } {
-        rent += Tenancy::at(crew, seat).rent(actors);
-    }
+    let rent = rent_due(crew, actors);
     let homes = homes_held(crew);
     select(
         homes > 0,
@@ -163,12 +156,15 @@ pub fn average_rent(crew: &CrewView, actors: &Actors, otherwise: u32) -> u32 {
 }
 
 #[calculation]
+fn rent_due(crew: &CrewView, actors: &Actors) -> u64 {
+    (0u32..const { LODGES }).fold(0u64, |total, seat| {
+        total + Tenancy::at(crew, seat).rent(actors)
+    })
+}
+
+#[calculation]
 pub fn owe_landlords(crew: &mut CrewRow, actors: &Actors, paid: Ticks) {
-    let mut whole = 0u64;
-    for seat in 0..const { LODGES } {
-        whole += Tenancy::at(&crew.view(), seat).rent(actors);
-    }
-    let whole = max(whole, 1u64);
+    let whole = max(rent_due(&crew.view(), actors), 1u64);
     let paid = native(paid);
     let mut seen = 0u64;
     for seat in 0..const { LODGES } {

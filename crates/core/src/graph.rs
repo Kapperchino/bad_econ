@@ -247,6 +247,17 @@ fn table<G: Graph>(graph: &G, group: &Group, nodes: u32, start: u32, limit: u32)
 
 #[cube]
 impl SearchPlan {
+    pub fn routes<G: Graph>(
+        &self,
+        graph: &G,
+        nodes: u32,
+        start: u32,
+        limit: u32,
+        context: crate::model::query::Context,
+    ) {
+        self.shortest_paths::<G>(graph, &context.group(), nodes, start, limit);
+    }
+
     pub fn shortest_paths<G: Graph>(
         &self,
         graph: &G,

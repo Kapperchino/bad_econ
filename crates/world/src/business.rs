@@ -469,13 +469,11 @@ pub fn storage_capacity(profiles: &Profiles<Reading>, firm: &ActorView) -> Ticks
 
 #[calculation]
 pub fn storage_used(config: &EconomyConfig, firm: &ActorView, control: &mut [u32]) -> Ticks {
-    let mut used = zero();
-    for good in 1..Good::COUNT as u32 + 1 {
+    (1u32..Good::COUNT as u32 + 1).fold(zero(), |used, good| {
         let held = stock::stock_with_transit(firm, good).record(control);
         let space = times(held, storage_decilitres(config, good)).record(control);
-        used = plus(used, space).record(control);
-    }
-    used
+        plus(used, space).record(control)
+    })
 }
 
 #[calculation]
@@ -649,13 +647,11 @@ pub fn cost(config: &EconomyConfig, units: u32) -> Ticks {
 
 #[calculation]
 pub fn input_ticks_of(firm: &ActorView, good: u32) -> u32 {
-    let mut amount = 0u32;
-    for slot in 0u32..INPUT_SLOTS {
-        if number(firm.inputs(At::<Inputs>::new(slot))) == good {
-            amount += number(firm.input_ticks(At::<InputTicks>::new(slot)));
-        }
-    }
-    amount
+    (0u32..INPUT_SLOTS)
+        .filter(|slot| number(firm.inputs(At::<Inputs>::new(slot))) == good)
+        .fold(0u32, |amount, slot| {
+            amount + number(firm.input_ticks(At::<InputTicks>::new(slot)))
+        })
 }
 
 #[calculation]

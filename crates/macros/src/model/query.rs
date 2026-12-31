@@ -1,4 +1,6 @@
 mod chain;
+mod delegate;
+mod ordered;
 mod reduction;
 mod scan;
 
@@ -7,7 +9,8 @@ use super::{
     population::{Input, Population},
 };
 use crate::columns::type_name;
-use chain::{Chain, Source, Storage};
+use chain::{Chain, Reduction, Source, Storage};
+use delegate::Delegate;
 use quote::quote;
 use reduction::Fold;
 use scan::{Query, Reads, Scan};
@@ -19,9 +22,17 @@ struct Sources<'a> {
     owner: &'a Ident,
     populations: &'a [Population],
     lists: BTreeSet<Ident>,
+    sparse: BTreeSet<Ident>,
 }
 
 impl Sources<'_> {
+    fn list(&mut self, name: &Ident, ty: &syn::Type) {
+        self.lists.insert(name.clone());
+        if type_name(ty) == "Listed" {
+            self.sparse.insert(name.clone());
+        }
+    }
+
     fn population(&self, name: &Ident) -> Option<&Population> {
         self.populations
             .iter()
@@ -60,12 +71,14 @@ impl Sources<'_> {
         chain
     }
 
-    fn read(&self, source: &Source, inputs: &mut BTreeSet<Input>) -> Read {
+    fn read(&self, source: &Source, inputs: &mut BTreeSet<Input>, name: &str) -> Read {
         match source {
             Source::Rows(list) => match self.population(list) {
                 Some(population) => {
                     let reader = population.reader(inputs);
                     Read {
+                        other: None,
+                        present: Vec::new(),
                         setup: quote!(),
                         count: parse_quote!(#reader.count()),
                         index: parse_quote!(__query_pos),
@@ -73,8 +86,18 @@ impl Sources<'_> {
                     }
                 }
                 None => Read {
+                    other: None,
+                    present: self
+                        .sparse
+                        .contains(list)
+                        .then(|| parse_quote!(#list.holds(__query_index)))
+                        .into_iter()
+                        .collect(),
                     setup: quote!(),
-                    count: parse_quote!(#list.count()),
+                    count: match self.sparse.contains(list) {
+                        true => parse_quote!(#list.capacity()),
+                        false => parse_quote!(#list.count()),
+                    },
                     index: parse_quote!(__query_pos),
                     element: parse_quote!(#list.at(__query_index)),
                 },
@@ -91,35 +114,64 @@ impl Sources<'_> {
                 let binding = partition.binding();
                 inputs.insert(partition);
                 Read {
+                    other: None,
+                    present: Vec::new(),
                     setup: quote!(let __owner = __entity.id().row();),
                     count: parse_quote!(#binding.count(__owner)),
                     index: parse_quote!(#binding.nth(__owner, __query_pos).row()),
                     element: parse_quote!(#reader.indexed(__query_index)),
                 }
             }
-            Source::Range { first, past } => Read {
-                setup: quote! {
-                    let __range_first: u32 = #first;
-                    let __range_past: u32 = #past;
-                },
-                count: parse_quote!(__range_past - min(__range_first, __range_past)),
-                index: parse_quote!(__query_pos),
-                element: parse_quote!(__range_first + __query_index),
-            },
+            Source::Range { first, past } => {
+                let start = quote::format_ident!("__{}_start", name);
+                let end = quote::format_ident!("__{}_end", name);
+                Read {
+                    other: None,
+                    present: Vec::new(),
+                    setup: quote! {
+                        let #start: u32 = #first;
+                        let #end: u32 = #past;
+                    },
+                    count: parse_quote!(#end - min(#start, #end)),
+                    index: parse_quote!(__query_pos),
+                    element: parse_quote!(#start + __query_index),
+                }
+            }
+            Source::Zip { left, right } => {
+                let mut primary = self.read(left, inputs, "left");
+                let second = self.read(right, inputs, "right");
+                primary.setup.extend(second.setup);
+                primary.present.extend(second.present);
+                let a = &primary.count;
+                let b = second.count;
+                primary.count = parse_quote!(min(#a,#b));
+                primary.other = Some(second.element);
+                primary
+            }
         }
     }
 }
 
 struct Read {
+    other: Option<Expr>,
+    present: Vec<Expr>,
     setup: proc_macro2::TokenStream,
     count: Expr,
     index: Expr,
     element: Expr,
 }
 
+enum Traversal<'a> {
+    Independent,
+    Ordered,
+    Rounds(&'a ordered::Ordered),
+    Candidates(&'a syn::ExprMethodCall),
+}
+
 #[derive(Clone, Copy)]
 enum Plan {
     Cooperative,
+    Inherited,
     Serial,
 }
 
@@ -130,11 +182,12 @@ pub(super) fn compile<'a>(
     populations: &[Population],
     args: impl Iterator<Item = &'a FnArg>,
     inputs: &mut BTreeSet<Input>,
-) -> Result<()> {
+) -> Result<Option<Ident>> {
     let mut sources = Sources {
         model,
         owner,
         populations,
+        sparse: BTreeSet::new(),
         lists: BTreeSet::new(),
     };
     let mut plan = Plan::Cooperative;
@@ -143,31 +196,107 @@ pub(super) fn compile<'a>(
             && let Pat::Ident(binding) = &*input.pat
         {
             match type_name(&input.ty).as_str() {
-                "Packed" => {
-                    sources.lists.insert(binding.ident.clone());
-                }
-                "Group" | "At" | "Emit" | "Listing" => plan = Plan::Serial,
+                "Packed" | "Listed" => sources.list(&binding.ident, &input.ty),
+                "Group" | "Emit" | "Listing" => plan = Plan::Serial,
                 _ => (),
             }
         }
     }
-    Compiler { sources, inputs }.lower(block, plan)
+    let mut compiler = Compiler {
+        sources,
+        inputs,
+        schedule: Schedule::Search,
+    };
+    compiler.lower(block, plan)?;
+    Ok(compiler
+        .inputs
+        .contains(&Input::QueryGroup)
+        .then(|| match compiler.schedule {
+            Schedule::Search | Schedule::Calculation => parse_quote!(Search),
+            Schedule::Whole => parse_quote!(Workgroup),
+        }))
+}
+
+pub(super) fn calculations(item: &mut syn::Item) -> Result<()> {
+    match item {
+        syn::Item::Fn(f) => calculation(&mut f.sig, &mut f.block)?,
+        syn::Item::Impl(implementation) => {
+            for item in &mut implementation.items {
+                if let syn::ImplItem::Fn(f) = item {
+                    calculation(&mut f.sig, &mut f.block)?;
+                }
+            }
+        }
+        _ => (),
+    }
+    Ok(())
+}
+
+fn calculation(sig: &mut syn::Signature, block: &mut Block) -> Result<()> {
+    let model = Model::default();
+    let mut sources = Sources {
+        model: &model,
+        owner: &sig.ident,
+        populations: &[],
+        sparse: BTreeSet::new(),
+        lists: BTreeSet::new(),
+    };
+    for arg in &sig.inputs {
+        if let FnArg::Typed(input) = arg
+            && let Pat::Ident(binding) = &*input.pat
+        {
+            let ty = match &*input.ty {
+                syn::Type::Reference(reference) => &*reference.elem,
+                other => other,
+            };
+            if matches!(type_name(ty).as_str(), "Packed" | "Listed") {
+                sources.list(&binding.ident, ty);
+            }
+        }
+    }
+    let mut inputs = BTreeSet::new();
+    Compiler {
+        sources,
+        inputs: &mut inputs,
+        schedule: Schedule::Calculation,
+    }
+    .lower(block, Plan::Inherited)?;
+    if !inputs.is_empty() {
+        sig.inputs
+            .push(parse_quote!(__context: ::bad_econ_core::model::query::Context));
+        block.stmts.insert(
+            0,
+            parse_quote!(let mut __query_faults = __context.faults();),
+        );
+        block
+            .stmts
+            .insert(0, parse_quote!(let __query_group = __context.group();));
+    }
+    Ok(())
 }
 
 struct Nested<'a, 'b> {
+    plan: Plan,
     compiler: &'a mut Compiler<'b>,
     error: Option<syn::Error>,
 }
 
 impl VisitMut for Nested<'_, '_> {
     fn visit_block_mut(&mut self, block: &mut Block) {
-        if let Err(error) = self.compiler.lower(block, Plan::Serial) {
+        if let Err(error) = self.compiler.lower(block, self.plan) {
             self.error = Some(error);
         }
     }
 }
 
+enum Schedule {
+    Calculation,
+    Search,
+    Whole,
+}
+
 struct Compiler<'a> {
+    schedule: Schedule,
     sources: Sources<'a>,
     inputs: &'a mut BTreeSet<Input>,
 }
@@ -175,6 +304,11 @@ struct Compiler<'a> {
 impl Compiler<'_> {
     fn query(&self, stmt: &Stmt) -> Result<Option<Query>> {
         match stmt {
+            Stmt::Expr(expr @ Expr::MethodCall(call), _) if call.method == "for_each" => {
+                Chain::parse(expr, |name| self.sources.storage(name))?
+                    .map(|chain| Query::each(self.sources.indexed(chain)))
+                    .transpose()
+            }
             Stmt::Local(local) => match &local.init {
                 Some(init) => Chain::parse(&init.expr, |name| self.sources.storage(name))?
                     .map(|chain| Query::new(local, self.sources.indexed(chain)))
@@ -185,8 +319,72 @@ impl Compiler<'_> {
         }
     }
 
-    fn nested(&mut self, stmt: &mut Stmt) -> Result<()> {
+    fn workflow(&mut self, call: &mut syn::ExprCall, plan: Plan) -> Result<Option<Stmt>> {
+        let name = match &*call.func {
+            Expr::Path(path) => path.path.get_ident().map(ToString::to_string),
+            _ => None,
+        };
+        match (name.as_deref(), call.args.len(), call.args.first_mut()) {
+            (Some(name @ ("query" | "once" | "commit")), 1, Some(Expr::Closure(action))) => {
+                if !action.inputs.is_empty() {
+                    Err(syn::Error::new_spanned(
+                        &*action,
+                        "use a closure with no parameters",
+                    ))?;
+                }
+                let mut wrapped;
+                let body = match &mut *action.body {
+                    Expr::Block(block) => &mut block.block,
+                    value => {
+                        wrapped = parse_quote!({ #value; });
+                        &mut wrapped
+                    }
+                };
+                let result = match (name, plan) {
+                    (_, Plan::Serial) => {
+                        self.lower(body, Plan::Serial)?;
+                        parse_quote!(#body)
+                    }
+                    ("query", _) => {
+                        self.inputs.insert(Input::QueryGroup);
+                        self.lower(body, Plan::Inherited)?;
+                        parse_quote!(#body)
+                    }
+                    (_, Plan::Inherited) => {
+                        self.inputs.insert(Input::QueryGroup);
+                        self.lower(body, Plan::Serial)?;
+                        match name {
+                            "commit" => {
+                                self.schedule = match self.schedule {
+                                    Schedule::Calculation => Err(syn::Error::new_spanned(
+                                        &*body,
+                                        "commit belongs in a model rule",
+                                    ))?,
+                                    _ => Schedule::Whole,
+                                };
+                                parse_quote!({
+                                    __query_group.settle();
+                                    if __query_group.leader() #body
+                                    __query_group.settle();
+                                })
+                            }
+                            _ => parse_quote!(if __query_group.leader() #body),
+                        }
+                    }
+                    _ => Err(syn::Error::new_spanned(
+                        call,
+                        "use once or commit inside a query",
+                    ))?,
+                };
+                Ok(Some(result))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn nested(&mut self, stmt: &mut Stmt, plan: Plan) -> Result<()> {
         let mut nested = Nested {
+            plan,
             compiler: self,
             error: None,
         };
@@ -198,33 +396,62 @@ impl Compiler<'_> {
     }
 
     fn lower(&mut self, block: &mut Block, plan: Plan) -> Result<()> {
+        if matches!(plan, Plan::Inherited)
+            && let Some(Stmt::Expr(expr @ Expr::MethodCall(call), None)) = block.stmts.last()
+            && call.method != "for_each"
+            && Chain::parse(expr, |name| self.sources.storage(name))?.is_some()
+        {
+            let result: Stmt = parse_quote!(let __query_result = #expr;);
+            block.stmts.pop();
+            block.stmts.push(result);
+            block
+                .stmts
+                .push(Stmt::Expr(parse_quote!(__query_result), None));
+        }
         let queries = block
             .stmts
             .iter()
             .map(|stmt| self.query(stmt))
             .collect::<Result<Vec<_>>>()?;
-        let last = queries.iter().rposition(Option::is_some);
+        let last = queries
+            .iter()
+            .zip(&block.stmts)
+            .rposition(|(query, stmt)| query.is_some() || Delegate::present(stmt));
         let end = block.stmts.len().saturating_sub(1);
         let mut result = Vec::new();
         let mut pending = Vec::new();
         let mut tail = Vec::new();
-        let independent = block
-            .stmts
-            .iter()
-            .zip(&queries)
-            .take(last.unwrap_or(end))
-            .all(|(stmt, query)| match stmt {
-                Stmt::Local(local) => {
-                    query.is_some()
-                        || local
-                            .init
-                            .as_ref()
-                            .is_some_and(|init| Reads::accepts(&init.expr))
-                }
-                _ => false,
-            });
+        let independent = queries.iter().flatten().all(Query::independent)
+            && block
+                .stmts
+                .iter()
+                .zip(&queries)
+                .take(last.unwrap_or(end))
+                .all(|(stmt, query)| match stmt {
+                    Stmt::Local(local) => {
+                        query.is_some()
+                            || local
+                                .init
+                                .as_ref()
+                                .is_some_and(|init| Reads::accepts(&init.expr))
+                    }
+                    _ => false,
+                });
+        let writes_result = block.stmts.iter().any(|stmt| {
+            matches!(stmt, Stmt::Expr(Expr::Assign(_) | Expr::Binary(_), _))
+                && Delegate::present(stmt)
+        });
+        let parallel = last.is_none()
+            || queries
+                .iter()
+                .zip(&block.stmts)
+                .any(|(query, stmt)| match query {
+                    Some(found) => !matches!(found.chain.reduction, Reduction::Fold(_)),
+                    None => Delegate::present(stmt),
+                });
         let plan = match plan {
-            Plan::Cooperative if independent => Plan::Cooperative,
+            Plan::Inherited => Plan::Inherited,
+            Plan::Cooperative if independent && parallel && !writes_result => Plan::Cooperative,
             _ => Plan::Serial,
         };
         for (at, (mut stmt, query)) in std::mem::take(&mut block.stmts)
@@ -238,7 +465,7 @@ impl Compiler<'_> {
             match (&mut stmt, query) {
                 (_, Some(query)) => pending.push(query),
                 _ if matches!(plan, Plan::Cooperative) && last.is_some_and(|last| at > last) => {
-                    self.nested(&mut stmt)?;
+                    self.nested(&mut stmt, Plan::Serial)?;
                     tail.push(stmt);
                 }
                 (Stmt::Expr(Expr::If(branch), _), _)
@@ -250,8 +477,21 @@ impl Compiler<'_> {
                     self.lower(&mut branch.then_branch, plan)?;
                     result.push(stmt);
                 }
+                (Stmt::Expr(Expr::Call(call), _), _)
+                    if matches!(call.args.first(), Some(Expr::Closure(_))) =>
+                {
+                    match self.workflow(call, plan)? {
+                        Some(workflow) => result.push(workflow),
+                        None => result.push(stmt),
+                    }
+                }
                 _ => {
-                    self.nested(&mut stmt)?;
+                    let nested = match plan {
+                        Plan::Inherited => Plan::Inherited,
+                        _ => Plan::Serial,
+                    };
+                    self.nested(&mut stmt, nested)?;
+                    Delegate::apply(&mut stmt, plan, self.inputs)?;
                     result.push(stmt);
                 }
             }
@@ -271,16 +511,29 @@ impl Compiler<'_> {
         result: &mut Vec<Stmt>,
     ) -> Result<()> {
         if let Some(first) = pending.first() {
-            let read = self.sources.read(&first.chain.source, self.inputs);
+            let read = self.sources.read(&first.chain.source, self.inputs, "range");
+            if matches!(plan, Plan::Cooperative) && !read.present.is_empty() {
+                self.schedule = Schedule::Whole;
+            }
             let scan = Scan::compile(pending, self.inputs)?;
-            result.extend(self.expand(plan, read, scan)?.stmts);
+            let iter = match (&first.chain.reduction, &first.chain.candidates) {
+                (Reduction::Each, Some(source)) => Traversal::Candidates(source),
+                (Reduction::Each | Reduction::Reduce(_), _) if !first.chain.ordered.is_empty() => {
+                    Traversal::Rounds(&first.chain.ordered)
+                }
+                (Reduction::Fold(_), _) => Traversal::Ordered,
+                _ => Traversal::Independent,
+            };
+            result.extend(self.expand(plan, read, scan, iter)?.stmts);
             pending.clear();
         }
         Ok(())
     }
 
-    fn expand(&mut self, plan: Plan, read: Read, scan: Scan) -> Result<Block> {
+    fn expand(&mut self, plan: Plan, read: Read, scan: Scan, iter: Traversal<'_>) -> Result<Block> {
         let Read {
+            other,
+            present,
             setup,
             count,
             index,
@@ -292,21 +545,64 @@ impl Compiler<'_> {
             finish,
         } = scan;
         let group = match plan {
-            Plan::Cooperative => {
+            Plan::Inherited if matches!(iter, Traversal::Ordered) => quote!(),
+            Plan::Cooperative | Plan::Inherited => {
                 self.inputs.insert(Input::QueryGroup);
                 quote!()
             }
             Plan::Serial => quote!(let __query_group = ::bad_econ_core::system::Group::alone();),
         };
+        let second = other.map(|expr| quote!(let __query_other = #expr;));
+        let body = present.iter().rev().fold(
+            quote! {
+                let __query_entry = #element;
+                #second
+                #update
+            },
+            |body, predicate| quote!(if #predicate { #body }),
+        );
+        let traversal = match iter {
+            Traversal::Candidates(source) => {
+                let ty = &source.turbofish;
+                let choices = &source.args[0];
+                quote! {
+                    let __query_count = #count;
+                    let mut __query_pos = __query_group.first #ty (#choices);
+                    while __query_pos < __query_count {
+                        let __query_index = #index;
+                        #body
+                        __query_pos = __query_group.following #ty (#choices, __query_pos);
+                    }
+                }
+            }
+            Traversal::Rounds(ordered) => {
+                if !present.is_empty() {
+                    Err(syn::Error::new_spanned(
+                        &element,
+                        "pack sparse rows before ordered scans",
+                    ))?;
+                }
+                let rounds = ordered.expand(self.inputs, &element, &update);
+                quote! { let __query_count = #count; #rounds }
+            }
+            traversal => {
+                let positions = match traversal {
+                    Traversal::Ordered => quote!(0u32..#count),
+                    _ => quote!(__query_group.split(0u32, #count)),
+                };
+                quote! {
+                    for __query_pos in #positions {
+                        let __query_index = #index;
+                        #body
+                    }
+                }
+            }
+        };
         parse2(quote!({
             #group
             #setup
             #begin
-            for __query_pos in __query_group.split(0u32, #count) {
-                let __query_index = #index;
-                let __query_entry = #element;
-                #update
-            }
+            #traversal
             #finish
         }))
     }

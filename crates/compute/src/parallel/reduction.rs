@@ -10,11 +10,11 @@ use crate::{
         layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
         strip::Strip,
         tiles::Words,
-        words::{CheckedTicks, narrowed, ticks},
+        words::{CheckedTicks, narrowed, native, ticks},
     },
     system,
     system::{
-        AsBufferArg, BoundArgument, Chain, Config, ConfigId, FrameArg, Instance, Members,
+        AsBufferArg, BoundArgument, Chain, Config, ConfigId, FrameArg, Group, Instance, Members,
         ProgramHost, Rows,
     },
 };
@@ -283,6 +283,30 @@ impl Folded {
         CheckedTicks {
             value: narrowed(self.total),
             faults: self.faults,
+        }
+    }
+
+    pub fn in_plane(&self, group: &Group) -> CheckedTicks {
+        let mut overflow = group.maximum(u32::cast_from(!self.faults.is_empty())) != 0;
+        let value = match self.operation.bits() {
+            Reduction::MINIMUM_WORD => group.least(narrowed(self.total)),
+            Reduction::MAXIMUM_WORD => {
+                let reversed = group.least(narrowed(u64::MAX - self.total));
+                narrowed(u64::MAX - native(reversed))
+            }
+            _ => {
+                let low = group.sum64(self.total & 0xffff_ffffu64);
+                let high = group.sum64(self.total >> 32u64) + (low >> 32u64);
+                overflow = overflow || high > 0xffff_ffffu64;
+                ticks(u32::cast_from(low), u32::cast_from(high))
+            }
+        };
+        CheckedTicks {
+            value,
+            faults: KernelFaults::when(
+                overflow,
+                KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+            ),
         }
     }
 

@@ -2,7 +2,6 @@ use crate::*;
 use bad_econ_core::{
     model,
     schedule::{Schedule, Series},
-    system::Group,
     table::{At, Ref},
 };
 use bad_econ_domain::enterprise::EnterpriseModel;
@@ -24,7 +23,9 @@ pub fn construction_book(builder: &ActorView) -> ServiceBook {
 }
 
 #[value]
+#[aggregate]
 struct Quotes {
+    #[minimum]
     lowest: u32,
     value: Ticks,
     orders: Ticks,
@@ -54,6 +55,25 @@ impl Quotes {
             value: times(orders, price).record(control),
             orders,
         }
+    }
+
+    fn survey(
+        first: u32,
+        past: u32,
+        good: u32,
+        profiles: &Profiles<Reading>,
+        actors: &Actors,
+        control: &mut [u32],
+    ) -> Quotes {
+        (first..past).reduce(Quotes::none(), |quotes, firm| {
+            let seller = actors.at(Ref::<Actor>::new(firm));
+            if profiles.at(Ref::beside(seller.id())).kind().bits() == good
+                && offers_service(&seller)
+            {
+                let offer = Quotes::offer(&seller, control);
+                quotes.add(&offer, control);
+            }
+        })
     }
 
     fn of(providers: &Providers, #[fixed] provision: Provision, control: &mut [u32]) -> Quotes {
@@ -94,7 +114,7 @@ fn offers_service(firm: &ActorView) -> bool {
     firm.code::<EnterpriseModel>().is(EnterpriseModel::Producer) && eligibility::operating(firm)
 }
 
-#[model(collective)]
+#[model]
 fn survey_providers(
     provider: &mut Provider,
     stretch: At<Stretch>,
@@ -102,28 +122,21 @@ fn survey_providers(
     profiles: Profiles<Reading>,
     actors: Actors,
     mut control: Control,
-    group: Group,
 ) {
     let length = ceildiv(config.actors - config.first_firm, const { Stretch::ALL });
     let first = min(config.first_firm + stretch.index() * length, config.actors);
-    let mut quotes = Quotes::none();
-    for firm in group.split(first, min(first + length, config.actors)) {
-        let seller = actors.at(Ref::<Actor>::new(firm));
-        if profiles.at(Ref::beside(seller.id())).kind().bits() == provider.good
-            && offers_service(&seller)
-        {
-            let offer = Quotes::offer(&seller, &mut control.words);
-            quotes.add(&offer, &mut control.words);
-        }
-    }
-    let lowest = group.minimum(quotes.lowest);
-    let value = group.total(quotes.value).record(&mut control.words);
-    let orders = group.total(quotes.orders).record(&mut control.words);
-    if group.leader() {
-        provider.lowest[stretch] = lowest;
-        provider.value[stretch] = value;
-        provider.orders[stretch] = orders;
-    }
+    let past = min(first + length, config.actors);
+    let quotes = query(Quotes::survey(
+        first,
+        past,
+        provider.good,
+        &profiles,
+        &actors,
+        &mut control.words,
+    ));
+    provider.lowest[stretch] = quotes.lowest;
+    provider.value[stretch] = quotes.value;
+    provider.orders[stretch] = quotes.orders;
 }
 
 #[model(Nation)]

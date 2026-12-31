@@ -7,7 +7,7 @@ use bad_econ_core::{
     parameters,
     play::Play,
     record,
-    system::{Group, System},
+    system::System,
     table::Ref,
 };
 use bad_econ_domain::ledger::Decision;
@@ -47,23 +47,12 @@ impl List for Verdicts {
     type Row = Verdict;
 }
 
-#[model(Nation, collective)]
-pub(super) fn count_orders(mut control: Control, turnouts: Listed<Turnouts>, group: Group) {
-    let mut orders = 0u32;
-    let mut longest = 0u32;
-    for firm in group.split(0u32, turnouts.capacity()) {
-        if turnouts.holds(firm) {
-            let turnout = turnouts.at(firm);
-            orders += turnout.orders;
-            longest = max(longest, turnout.orders);
-        }
-    }
-    let orders = group.sum(orders);
-    let longest = group.maximum(longest);
-    if group.leader() {
-        control.words[COMPLETED_WORD] += orders;
-        control.words[PROGRESS_WORD] = max(control.words[PROGRESS_WORD], longest);
-    }
+#[model(Nation)]
+pub(super) fn count_orders(mut control: Control, turnouts: Listed<Turnouts>) {
+    let orders = turnouts.iter().map(|turnout| turnout.orders).sum::<u32>();
+    let longest = turnouts.iter().map(|turnout| turnout.orders).max();
+    control.words[COMPLETED_WORD] += orders;
+    control.words[PROGRESS_WORD] = max(control.words[PROGRESS_WORD], longest.key_or(0));
 }
 
 pub type Decisions = BTreeMap<u32, Decision>;

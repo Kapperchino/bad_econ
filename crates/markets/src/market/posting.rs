@@ -11,10 +11,8 @@ use super::{
     stall::{Booth, Company, Delivery, Payment, Seller, Stall, whole},
 };
 use crate::*;
-use bad_econ_core::parallel::reduction::checked_sum;
 use bad_econ_core::{
     bundle,
-    groups::Split,
     list::{List, Listed},
     model,
     operator::{MatchedTrades, Trade},
@@ -24,7 +22,7 @@ use bad_econ_core::{
         BoxedPlan, Collective, Desk, Directory, Exchange, Grouped, Invoice, Invoiced, Issue,
         Issued, Issuer, Matched, Order, Paid, Plan, Receipts, Service,
     },
-    system::{Config, Group, RowId},
+    system::{Config, RowId},
     table::{At, Reading, Ref},
 };
 use bad_econ_domain::enterprise::FoodAccess;
@@ -388,16 +386,16 @@ impl Homes {
         max(quotient(native(haul.paid), native(haul.bought)), 1u64)
     }
 
-    fn quote(&self, row: u32, haul: &BudgetView, group: &Group) {
+    fn quote(&self, row: u32, haul: &BudgetView) {
         let price = Self::unit_price(haul);
         let sought = At::<Errand>::new(self.crew.stall.errand);
-        for seat in group.split(self.crew.first(row), self.crew.past(row)) {
+        (self.crew.first(row)..self.crew.past(row)).for_each(|seat| {
             let mut basket = self.baskets.claim_at(self.basket(seat));
             let member = self.member(seat).view();
             let units = Self::affordable(&member, &basket, sought, price);
             basket.set_payable(0);
             self.parcel(seat, &basket, whole(units), price);
-        }
+        });
     }
 
     fn process_haul(
@@ -405,7 +403,6 @@ impl Homes {
         shopper: &ShopperRow,
         errands: &Errands,
         budgets: &Budgets,
-        group: &Group,
         #[fixed] step: HaulStep,
         control: &mut [u32],
     ) {
@@ -416,15 +413,14 @@ impl Homes {
             let haul = budgets.at(cell.target());
             if !equal(haul.bought(), zero()) {
                 match const { step } {
-                    HaulStep::Quote => self.quote(row, &haul, group),
-                    HaulStep::Divide(delivery) => self.unpack(
+                    HaulStep::Quote => query(self.quote(row, &haul)),
+                    HaulStep::Divide(delivery) => query(self.unpack(
                         row,
                         &errands.at(Ref::<Errand>::new(errand)),
                         &haul,
-                        group,
                         const { delivery },
                         control,
-                    ),
+                    )),
                 }
             }
         }
@@ -456,75 +452,77 @@ impl Homes {
         row: u32,
         errand: &ErrandView,
         haul: &BudgetView,
-        group: &Group,
         #[fixed] delivery: Delivery,
         control: &mut [u32],
     ) {
         let sought = At::<Errand>::new(errand.id().row());
         let price = Self::unit_price(haul);
         let past = self.crew.past(row);
-        let mut payable = 0u64;
-        for seat in group.split(self.crew.first(row), past) {
-            let units = match const { delivery } {
-                Delivery::Savings => ticks(self.baskets.claim_at(self.basket(seat)).payable(), 0),
-                _ => {
-                    let units = self.payable(seat, errand, price, delivery);
-                    self.baskets
-                        .claim_at(self.basket(seat))
-                        .set_payable(whole(units));
-                    units
-                }
-            };
-            payable += native(units);
-        }
-        let payable = narrowed(group.sum64(payable));
+        let available = (self.crew.first(row)..past)
+            .map(|seat| {
+                let units = match const { delivery } {
+                    Delivery::Savings => {
+                        ticks(self.baskets.claim_at(self.basket(seat)).payable(), 0)
+                    }
+                    _ => {
+                        let units = self.payable(seat, errand, price, delivery);
+                        self.baskets
+                            .claim_at(self.basket(seat))
+                            .set_payable(whole(units));
+                        units
+                    }
+                };
+                native(units)
+            })
+            .sum::<u64>();
+        let payable = narrowed(available);
         if lt(haul.wanted, payable) || lt(haul.wanted, haul.bought) {
             KernelFaults::new(const { FaultFlags::UNSETTLED_COMMITMENTS }).record(control);
         }
         let covered = minimum(haul.bought, payable);
-        let mut own = Split::new(covered, payable);
-        let mut lent = Split::new(minus(haul.bought, covered), minus(haul.wanted, payable));
-        let mut bills = Split::new(haul.paid, haul.bought);
-        for round in group.rounds(self.crew.first(row), past) {
-            let seat = round.index;
-            let seated = round.active;
-            let mut payable = zero();
-            let mut unpaid = zero();
-            if seated {
-                payable = ticks(self.baskets.claim_at(self.basket(seat)).payable(), 0);
-                unpaid = minus(self.wanted(seat, sought), payable);
-            }
-            let taken = plus(
-                own.next_across(payable, group),
-                lent.next_across(unpaid, group),
+        (self.crew.first(row)..past)
+            .allocate(native(covered), native(payable), |seat| {
+                self.available(seat)
+            })
+            .allocate(
+                native(minus(haul.bought, covered)),
+                native(minus(haul.wanted, payable)),
+                |seat, _| native(self.wanted(seat, sought)) - self.available(seat),
             )
-            .value;
-            let bill = bills.next_across(taken, group);
-            if !equal(taken, zero()) {
-                let mut basket = self.baskets.claim_at(self.basket(seat));
-                let bill = min(native(bill), native(payable) * price);
-                basket.set_bill(plus(basket.bill(), narrowed(bill)).record(control));
-                self.stow(seat, errand, haul, taken);
-                match const { delivery } {
-                    Delivery::Individual => self.deliver(
-                        &self.member(seat).view(),
-                        &basket,
-                        errand,
-                        whole(taken),
-                        price,
-                        self.wallets.purchase_draw(),
-                        const { Delivery::Individual },
-                    ),
-                    Delivery::Savings => {
-                        let home = Ref::<Parcel>::beside(self.crew.member(seat));
-                        self.parcels.claim_row(home).set_units(whole(taken));
-                    }
-                    Delivery::Income | Delivery::Restock(_) => {
-                        self.parcel(seat, &basket, whole(taken), price)
+            .allocate(native(haul.paid), native(haul.bought), |_, own, lent| {
+                own + lent
+            })
+            .for_each(|seat, own, lent, apportioned| {
+                let taken = narrowed(own + lent);
+                if !equal(taken, zero()) {
+                    let mut basket = self.baskets.claim_at(self.basket(seat));
+                    let bill = min(apportioned, self.available(seat) * price);
+                    basket.set_bill(plus(basket.bill(), narrowed(bill)).record(control));
+                    self.stow(seat, errand, haul, taken);
+                    match const { delivery } {
+                        Delivery::Individual => self.deliver(
+                            &self.member(seat).view(),
+                            &basket,
+                            errand,
+                            whole(taken),
+                            price,
+                            self.wallets.purchase_draw(),
+                            const { Delivery::Individual },
+                        ),
+                        Delivery::Savings => {
+                            let home = Ref::<Parcel>::beside(self.crew.member(seat));
+                            self.parcels.claim_row(home).set_units(whole(taken));
+                        }
+                        Delivery::Income | Delivery::Restock(_) => {
+                            self.parcel(seat, &basket, whole(taken), price)
+                        }
                     }
                 }
-            }
-        }
+            });
+    }
+
+    fn available(&self, seat: u32) -> u64 {
+        self.baskets.claim_at(self.basket(seat)).payable() as u64
     }
 
     fn deliver(
@@ -585,39 +583,34 @@ impl Homes {
         note_supplier(&self.config, &self.sourcings, member.own(), haul.shop, good);
     }
 
-    fn pay(&self, row: u32, owed: u64, group: &Group, control: &mut [u32]) {
+    fn contribution(&self, seat: u32) -> u64 {
+        min(
+            native(self.baskets.claim_at(self.basket(seat)).bill()),
+            native(self.member(seat).cash()),
+        )
+    }
+
+    fn spare(&self, seat: u32) -> u64 {
+        native(self.member(seat).cash()) - self.contribution(seat)
+    }
+
+    fn pay(&self, row: u32, owed: u64, control: &mut [u32]) {
+        let first = self.crew.first(row);
         let past = self.crew.past(row);
-        let mut covered = 0u64;
-        let mut spare = 0u64;
-        for seat in group.split(self.crew.first(row), past) {
-            let cash = native(self.member(seat).cash());
-            let own = min(
-                native(self.baskets.claim_at(self.basket(seat)).bill()),
-                cash,
-            );
-            covered = checked_sum(covered, own, control);
-            spare = checked_sum(spare, cash - own, control);
-        }
-        let collected = group.checked_sum64(covered, control);
+        let collected = (first..past)
+            .map(|seat| self.contribution(seat))
+            .sum::<u64>();
+        let spare = (first..past).map(|seat| self.spare(seat)).sum::<u64>();
         let missing = owed - min(owed, collected);
-        let spare = group.checked_sum64(spare, control);
         if collected > owed || missing > spare {
             KernelFaults::new(const { FaultFlags::UNSETTLED_COMMITMENTS }).record(control);
         }
-        let mut chipped = Split::new(narrowed(min(missing, spare)), narrowed(spare));
-        for round in group.rounds(self.crew.first(row), past) {
-            let seat = round.index;
-            let seated = round.active;
-            let mut left = zero();
-            let mut own = zero();
-            let mut cash = zero();
-            if seated {
-                cash = self.member(seat).cash();
-                own = minimum(self.baskets.claim_at(self.basket(seat)).bill(), cash);
-                left = minus(cash, own);
-            }
-            let chip = chipped.next_across(left, group);
-            if seated {
+        (first..past)
+            .allocate(min(missing, spare), spare, |seat| self.spare(seat))
+            .for_each(|seat, amount| {
+                let cash = self.member(seat).cash();
+                let own = narrowed(self.contribution(seat));
+                let chip = narrowed(amount);
                 let charge = advance(own, chip, cash);
                 if !equal(chip, charge.share) {
                     KernelFaults::new(const { FaultFlags::UNSETTLED_COMMITMENTS }).record(control);
@@ -626,8 +619,7 @@ impl Homes {
                     amount: charge.through,
                 };
                 payment.pay(&mut self.member(seat));
-            }
-        }
+            });
     }
 
     fn receive(
@@ -635,7 +627,6 @@ impl Homes {
         shopper: &ShopperRow,
         errands: &Errands,
         budgets: &Budgets,
-        group: &Group,
         #[fixed] company: Company,
         control: &mut [u32],
     ) {
@@ -647,21 +638,20 @@ impl Homes {
                 let haul = budgets.at(cell.target());
                 if !equal(haul.bought(), zero()) {
                     if const { company == Company::Alone } {
-                        self.unpack(
+                        query(self.unpack(
                             row,
                             &errands.at(Ref::<Errand>::new(errand)),
                             &haul,
-                            group,
                             const { Delivery::Individual },
                             control,
-                        );
+                        ));
                     }
                     owed = plus(owed, haul.paid()).record(control);
                 }
             }
         }
         if !equal(owed, zero()) {
-            self.pay(row, native(owed), group, control);
+            query(self.pay(row, native(owed), control));
         }
     }
 }
@@ -675,14 +665,13 @@ fn take_home(
     budgets: Budgets,
     mut control: Control,
 ) {
-    homes.receive(
+    query_one(homes.receive(
         &shopper,
         &errands,
         &budgets,
-        &Group::alone(),
         const { Company::Alone },
         &mut control.words,
-    );
+    ));
 }
 
 #[model]
@@ -694,7 +683,6 @@ fn divide_hauls(
     homes: Homes,
     errands: Errands,
     budgets: Budgets,
-    group: Group,
 ) {
     let step = const {
         match payment.delivery {
@@ -702,14 +690,13 @@ fn divide_hauls(
             delivery => HaulStep::Divide(delivery),
         }
     };
-    homes.process_haul(
+    query(homes.process_haul(
         &shopper,
         &errands,
         &budgets,
-        &group,
         const { step },
         &mut control.words,
-    );
+    ));
 }
 
 #[model]
@@ -737,16 +724,14 @@ fn share_savings(
     homes: Homes,
     errands: Errands,
     budgets: Budgets,
-    group: Group,
 ) {
-    homes.process_haul(
+    query(homes.process_haul(
         &shopper,
         &errands,
         &budgets,
-        &group,
         const { HaulStep::Divide(Delivery::Savings) },
         &mut control.words,
-    );
+    ));
 }
 
 #[model]
@@ -781,17 +766,15 @@ fn pay_for_hauls(
     homes: Homes,
     errands: Errands,
     budgets: Budgets,
-    group: Group,
     mut control: Control,
 ) {
-    homes.receive(
+    query(homes.receive(
         &shopper,
         &errands,
         &budgets,
-        &group,
         const { Company::Crowds },
         &mut control.words,
-    );
+    ));
 }
 
 #[model(Seller)]
@@ -1008,35 +991,38 @@ fn remember_suppliers(
     contacts: Contacts,
     terms: Config<EconomyParameters>,
     deals: Listed<Deals>,
-    group: Group,
 ) {
     let deals = deals.invoices();
     let good = terms.value.traded_good();
     let mut row = id.row;
-    if deals.leads(row) {
-        let buyer = deals.trade(row).claim;
-        if !profiles.at(Ref::new(buyer)).kind().is_household() {
-            let mut book =
-                exchange::AddressBook::open(&config, &contacts, buyer, terms.value.day, &group);
-            while deals.holds(row, buyer) {
-                let deal = deals.at(row);
-                if deal.offer != buyer {
-                    let bill = deal.value();
-                    book.record(
-                        &config,
-                        &tables,
-                        &contacts,
-                        &exchange::Trade {
-                            buyer,
-                            peer: deal.offer,
-                            quantity: bill.quantity,
-                            value: bill.amount,
-                        },
-                        exchange::Connection::code(good, const { exchange::Connection::Supplier }),
-                    );
+    query(|| {
+        if deals.leads(row) {
+            let buyer = deals.trade(row).claim;
+            if !profiles.at(Ref::new(buyer)).kind().is_household() {
+                let book = exchange::AddressBook::open(buyer, terms.value.day);
+                while deals.holds(row, buyer) {
+                    let deal = deals.at(row);
+                    if deal.offer != buyer {
+                        let bill = deal.value();
+                        query(book.record(
+                            &config,
+                            &tables,
+                            &contacts,
+                            &exchange::Trade {
+                                buyer,
+                                peer: deal.offer,
+                                quantity: bill.quantity,
+                                value: bill.amount,
+                            },
+                            exchange::Connection::code(
+                                good,
+                                const { exchange::Connection::Supplier },
+                            ),
+                        ));
+                    }
+                    row += 1;
                 }
-                row += 1;
             }
         }
-    }
+    });
 }

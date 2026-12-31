@@ -1,7 +1,7 @@
 use crate::Simulation;
 use bad_econ_core::{
     model, parameters,
-    system::{Clock, Config, Group},
+    system::{Clock, Config},
     table,
     table::Ref,
     testing::run_cases,
@@ -151,32 +151,29 @@ pub(crate) mod tests {
         terms: Config<EconomyParameters>,
         remembering: Remembering,
         purchases: Purchases,
-        group: Group,
     ) {
-        match const { remembering.reading } {
+        query(|| match const { remembering.reading } {
             Reading::Alone => {
-                if group.leader() {
-                    remember_each(
+                once(|| {
+                    query_one(remember_each(
                         &config,
                         &tables,
                         &contacts,
                         terms.value.day,
                         remembering.buyer,
                         &purchases,
-                        &Group::alone(),
-                    );
-                }
+                    ));
+                });
             }
-            Reading::Together => remember_each(
+            Reading::Together => query(remember_each(
                 &config,
                 &tables,
                 &contacts,
                 terms.value.day,
                 remembering.buyer,
                 &purchases,
-                &group,
-            ),
-        }
+            )),
+        });
     }
 
     #[calculation]
@@ -187,12 +184,11 @@ pub(crate) mod tests {
         day: u32,
         buyer: u32,
         purchases: &Purchases,
-        group: &Group,
     ) {
         for row in 0..purchases.count() {
             let purchase = purchases.at(Ref::<Purchase>::new(row));
-            let mut book = AddressBook::open(config, contacts, buyer, day, group);
-            book.record(
+            let book = AddressBook::open(buyer, day);
+            query(book.record(
                 config,
                 tables,
                 contacts,
@@ -203,7 +199,7 @@ pub(crate) mod tests {
                     value: purchase.value(),
                 },
                 Connection::code(purchase.good(), const { Connection::Supplier }),
-            );
+            ));
         }
     }
 

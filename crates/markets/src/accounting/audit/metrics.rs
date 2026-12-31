@@ -1,8 +1,8 @@
 use super::*;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
+    model::query::measure as measured_total,
     parallel::{reduction::Folded, workgroup::Reduction},
-    system::Group,
 };
 use bad_econ_core::{
     policy::{PolicyPlan, Quantity},
@@ -320,32 +320,26 @@ fn conserved_ordinals<Q: Quantity>() -> Arc<[u32]> {
 }
 
 #[calculation]
-fn add_column(group: &Group, part: &Section, column: &Strand, lane: &mut Folded) {
+fn add_column(part: &Section, column: &Strand, lane: &mut Folded) {
     let cells = part.within(0u32, column.count());
-    for cell in group.split(cells.first, cells.end) {
-        lane.add(native(column.cell(cell)));
-    }
+    (cells.first..cells.end).for_each(|cell| lane.add(native(column.cell(cell))));
 }
 
 #[calculation]
-fn add_households(
-    group: &Group,
-    part: &Section,
-    column: &Strand,
-    households: u32,
-    lane: &mut Folded,
-) {
+fn add_households(part: &Section, column: &Strand, households: u32, lane: &mut Folded) {
     let rows = part.within(0u32, households);
-    for row in group.split(rows.first, rows.end) {
-        lane.add(native(column.of(row)));
-    }
+    (rows.first..rows.end).for_each(|row| lane.add(native(column.of(row))));
 }
 
 #[calculation]
-fn add_cash(group: &Group, part: &Section, actors: &Actors, lane: &mut Folded) {
+fn add_cash(part: &Section, actors: &Actors, lane: &mut Folded) {
     let ordinals = const { conserved_ordinals::<Cash>() };
     for at in const { 0..const { ordinals.len() } } {
-        add_column(group, part, &actors.strand(const { ordinals[at] }), lane);
+        query(add_column(
+            part,
+            &actors.strand(const { ordinals[at] }),
+            lane,
+        ));
     }
 }
 
@@ -389,7 +383,48 @@ pub(super) fn measure(audited: super::ledgers::Audited<'_>, mode: SummaryMode) {
     });
 }
 
-#[bad_econ_core::model(collective)]
+#[calculation]
+fn measure_section(
+    measure: &Measure,
+    section: &Section,
+    actors: &Actors,
+    firms: &Firms,
+    profiles: &Profiles<Reading>,
+    roster: &Roster,
+    config: &EconomyConfig,
+) -> bad_econ_core::storage::words::CheckedTicks {
+    let column = actors.strand(measure.ordinal);
+    let mut lane = Folded::none(measure.operation);
+    match measure.source.bits() {
+        Source::COLUMN | Source::INVENTORY | Source::PRODUCED => {
+            query(add_column(section, &column, &mut lane));
+        }
+        Source::CASH => query(add_cash(section, actors, &mut lane)),
+        Source::FIELD => {
+            let households = select(measure.counts_households(), config.first_firm, 0u32);
+            query(add_households(section, &column, households, &mut lane));
+        }
+        _ => (),
+    }
+    let measured_rows = measure.rows(config, section);
+    (measured_rows.first..measured_rows.end).for_each(|row| {
+        let at = Ref::<Actor>::new(row);
+        let measured = Measured {
+            actor: actors.at(at),
+            retail: firms.of(at),
+            kind: profiles.at(Ref::beside(at)).kind().bits(),
+        };
+        if measure.includes(&measured) {
+            lane.add(measure.value(config, profiles, actors, roster, &measured, &column));
+        }
+        if measure.needs_stock() && measured.kind > 0 && resells(&measured.actor) {
+            measure.add_resale(&measured, &mut lane);
+        }
+    });
+    query(measured_total(&lane))
+}
+
+#[bad_econ_core::model]
 fn measure_parts<const N: u32>(
     metric: &mut Metric,
     part: At<Part<N>>,
@@ -399,7 +434,6 @@ fn measure_parts<const N: u32>(
     roster: Roster,
     firms: Firms,
     mut control: Control,
-    group: Group,
 ) {
     if metric.refresh != 0 {
         let section = Section {
@@ -407,55 +441,32 @@ fn measure_parts<const N: u32>(
             count: const { N },
         };
         let measure = Measure::of(&metric);
-        let column = actors.strand(measure.ordinal);
-        let mut lane = Folded::none(measure.operation);
-        match measure.source.bits() {
-            Source::COLUMN | Source::INVENTORY | Source::PRODUCED => {
-                add_column(&group, &section, &column, &mut lane);
-            }
-            Source::CASH => add_cash(&group, &section, &actors, &mut lane),
-            Source::FIELD => {
-                let households = select(measure.counts_households(), config.first_firm, 0u32);
-                add_households(&group, &section, &column, households, &mut lane);
-            }
-            _ => (),
-        }
-        let measured_rows = measure.rows(&config, &section);
-        for row in group.split(measured_rows.first, measured_rows.end) {
-            let at = Ref::<Actor>::new(row);
-            let measured = Measured {
-                actor: actors.at(at),
-                retail: firms.of(at),
-                kind: profiles.at(Ref::beside(at)).kind().bits(),
-            };
-            if measure.includes(&measured) {
-                lane.add(measure.value(&config, &profiles, &actors, &roster, &measured, &column));
-            }
-            if measure.needs_stock() && measured.kind > 0 && resells(&measured.actor) {
-                measure.add_resale(&measured, &mut lane);
-            }
-        }
-        let measured = group.folded(&lane).record(&mut control.words);
-        if group.leader() {
-            metric.parts[At::<Part>::new(part.index())] = measured;
-        }
+        let measured = query(measure_section(
+            &measure, &section, &actors, &firms, &profiles, &roster, &config,
+        ));
+        metric.parts[At::<Part>::new(part.index())] = measured.record(&mut control.words);
     }
 }
 
-#[bad_econ_core::model(collective)]
-fn total_metrics<const N: u32>(metric: &mut Metric, mut control: Control, group: Group) {
+#[bad_econ_core::model]
+fn total_metrics<const N: u32>(metric: &mut Metric, mut control: Control) {
     if metric.refresh != 0 {
         let operation = metric.operation;
-        let mut parts = Folded::none(operation);
-        for part in group.split(0u32, const { N }) {
-            parts.add(native(metric.parts[At::<Part>::new(part)]));
-        }
-        let total = group.folded(&parts).record(&mut control.words);
+        let total = query(combine_parts::<N>(&metric, operation));
+        let total = total.record(&mut control.words);
         let unmeasured = operation.is(Reduction::Minimum) && native(total) == u64::MAX;
-        if group.leader() {
-            metric.total = select(unmeasured, zero(), total);
-        }
+        metric.total = select(unmeasured, zero(), total);
     }
+}
+
+#[calculation]
+fn combine_parts<const N: u32>(
+    metric: &MetricRow,
+    operation: Code<Reduction>,
+) -> bad_econ_core::storage::words::CheckedTicks {
+    let mut parts = Folded::none(operation);
+    (0u32..const { N }).for_each(|part| parts.add(native(metric.parts[At::<Part>::new(part)])));
+    query(measured_total(&parts))
 }
 
 #[value]
@@ -550,12 +561,11 @@ fn blacklisted(roster: &Roster, actor: &ActorView, workers: u64) -> u64 {
     match &roster.crews {
         Some(crews) => {
             let crew = crews.at(Ref::<Crew>::new(actor.id().row()));
-            let mut barred = 0u32;
-            for seat in 0..crew.seats() {
+            let barred = (0u32..crew.seats()).fold(0u32, |total, seat| {
                 let berth = Berth::at(&crew, seat);
                 let standing = Code::<UnionStanding>::load(berth.standing);
-                barred += select(standing.is(UnionStanding::Blacklisted), berth.workers, 0u32);
-            }
+                total + select(standing.is(UnionStanding::Blacklisted), berth.workers, 0u32)
+            });
             barred as u64
         }
         None => {

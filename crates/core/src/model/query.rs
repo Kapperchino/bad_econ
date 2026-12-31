@@ -187,3 +187,130 @@ pub const fn capacity(count: usize) -> usize {
     assert!(count > 0 && count <= u32::MAX as usize);
     count
 }
+
+#[cube]
+pub fn total_ticks(group: &Group, value: crate::Ticks, faults: &mut Faults) -> crate::Ticks {
+    crate::storage::words::narrowed(total(group, crate::storage::words::native(value), faults))
+}
+
+#[derive(CubeType)]
+pub struct Allocation {
+    shares: crate::groups::Split,
+}
+
+#[cube]
+impl Allocation {
+    pub fn new(amount: u64, total: u64) -> Self {
+        Allocation {
+            shares: crate::groups::Split::new(
+                crate::storage::words::narrowed(amount),
+                crate::storage::words::narrowed(total),
+            ),
+        }
+    }
+
+    pub fn next(&mut self, group: &Group, weight: u64) -> u64 {
+        crate::storage::words::native(
+            self.shares
+                .next_across(crate::storage::words::narrowed(weight), group),
+        )
+    }
+}
+
+#[derive(CubeType)]
+pub struct Prefix {
+    consumed: u64,
+}
+
+#[cube]
+impl Prefix {
+    pub fn empty() -> Self {
+        Prefix { consumed: 0u64 }
+    }
+
+    pub fn next(&mut self, group: &Group, weight: u64, faults: &mut Faults) -> u64 {
+        let before = self.consumed + group.before64(weight);
+        self.consumed = add(self.consumed, total(group, weight, faults), faults);
+        before
+    }
+}
+
+#[derive(CubeType)]
+pub struct Context {
+    group: Group,
+    faults: Faults,
+}
+
+#[cube]
+impl Context {
+    pub fn new(group: Group, faults: Faults) -> Self {
+        Context { group, faults }
+    }
+
+    pub fn group(&self) -> Group {
+        self.group.clone()
+    }
+
+    pub fn faults(&self) -> Faults {
+        self.faults.clone()
+    }
+}
+
+#[derive(CubeType)]
+pub struct Minimum {
+    pub key: crate::Ticks,
+    pub index: u32,
+}
+
+#[derive(CubeType, CubeTypeMut, Clone, Copy)]
+#[expand(derive(Clone, Copy))]
+pub struct Choice {
+    score: crate::Ticks,
+    order: u32,
+    value: u32,
+}
+
+#[cube]
+impl Choice {
+    pub fn empty() -> Self {
+        Choice {
+            score: crate::storage::words::ticks(u32::MAX, u32::MAX),
+            order: u32::MAX,
+            value: 0,
+        }
+    }
+
+    pub fn consider(&mut self, score: crate::Ticks, order: u32, value: u32) {
+        if crate::storage::words::lt(score, self.score) {
+            self.score = score;
+            self.order = order;
+            self.value = value;
+        }
+    }
+
+    pub fn minimum(&self, context: Context) -> Minimum {
+        let group = context.group();
+        let key = group.least(self.score);
+        let leads = crate::storage::words::equal(self.score, key);
+        let index = group.minimum(select(leads, self.order, u32::MAX));
+        Minimum {
+            key,
+            index: select(index == u32::MAX, 0, index),
+        }
+    }
+
+    pub fn selected(&self, context: Context) -> u32 {
+        let group = context.group();
+        let leads = crate::storage::words::equal(self.score, group.least(self.score));
+        let first = group.minimum(select(leads, self.order, u32::MAX));
+        group.minimum(select(self.order == first, self.value, u32::MAX))
+    }
+}
+
+#[cube]
+pub fn measure(
+    values: &crate::parallel::reduction::Folded,
+    context: Context,
+) -> crate::storage::words::CheckedTicks {
+    context.group.folded(values)
+}

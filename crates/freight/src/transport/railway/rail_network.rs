@@ -84,16 +84,12 @@ pub(super) fn track_changed(
     rights: &TrackRights,
     actors: &Actors,
     carrier: u32,
-    group: &Group,
 ) -> bool {
-    let mut changed = false;
-    for owner in group.split(0u32, carriers.count()) {
+    (0u32..carriers.count()).any(|owner| {
         let track = carriers.at(Ref::<Carrier>::new(owner));
-        changed = changed
-            || track.operating() != operating_track(actors, track.firm().target())
-                && shares_track(carriers, rights, carrier, owner);
-    }
-    group.maximum(changed as u32) > 0
+        track.operating() != operating_track(actors, track.firm().target())
+            && shares_track(carriers, rights, carrier, owner)
+    })
 }
 
 #[bundle]
@@ -142,21 +138,13 @@ impl<'a> RouteTree<'a> {
         self.routes.claim_at(self.seat(node))
     }
 
-    pub(super) fn draw(&self, survey: &Survey, group: &Group, plan: &SearchPlan) {
+    pub(super) fn draw(&self, survey: &Survey, plan: &SearchPlan) {
         let graph = CarrierGraph::new(self, survey);
-        plan.shortest_paths::<CarrierGraph<'_, '_>>(
-            &graph,
-            group,
-            self.stations,
-            self.origin,
-            UNREACHABLE,
-        );
+        query(plan.routes::<CarrierGraph<'_, '_>>(&graph, self.stations, self.origin, UNREACHABLE));
     }
 
-    pub(super) fn price(&self, map: &RailMap, group: &Group) {
-        for node in group.split(0u32, self.stations) {
-            self.finish(map, node);
-        }
+    pub(super) fn price(&self, map: &RailMap) {
+        (0u32..self.stations).for_each(|node| self.finish(map, node));
     }
 
     fn finish(&self, map: &RailMap, node: u32) {
@@ -242,14 +230,8 @@ impl<'a, 'b> Graph for CarrierGraph<'a, 'b> {
 
 #[calculation]
 pub fn nearest_station(stations: &Stations, x: u32, y: u32) -> u32 {
-    let mut chosen = 0;
-    let mut distance = const { u32::MAX };
-    for node in 0..stations.count() {
-        let trip = station_distance(stations, x, y, node);
-        chosen = select(trip < distance, node, chosen);
-        distance = min(distance, trip);
-    }
-    chosen
+    let nearest = (0u32..stations.count()).min_by(|node| station_distance(stations, x, y, node));
+    nearest.index_or(0)
 }
 
 #[calculation]
@@ -262,10 +244,8 @@ pub fn station_distance(stations: &Stations, x: u32, y: u32, node: u32) -> u32 {
 
 #[calculation]
 pub(super) fn requoted(carriers: &Carriers, stops: &Stops, served: &StopsAt, origin: u32) -> bool {
-    let mut stale = false;
-    for at in 0..served.count(origin) {
+    (0u32..served.count(origin)).fold(false, |stale, at| {
         let carrier = stops.at(served.nth(origin, at)).carrier();
-        stale = stale || carriers.at(carrier).quotes().is_not(RouteCacheState::Clean);
-    }
-    stale
+        stale || carriers.at(carrier).quotes().is_not(RouteCacheState::Clean)
+    })
 }

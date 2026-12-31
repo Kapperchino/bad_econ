@@ -57,6 +57,7 @@ Run these commands from the repository root.
 
 | Example | Game mechanics | Command |
 | --- | --- | --- |
+| [Irrigation](examples/irrigation.rs) | Distribute a finite water supply among plots by demand and account for every unit | `cargo run --locked --profile gpu -p bad_econ_core --example irrigation` |
 | [Colony](examples/colony.rs) | Convert ore into batteries and supply the rover with the lowest charge at each depot | `cargo run --locked --profile gpu -p bad_econ_core --example colony` |
 | [Village](examples/village.rs) | Farm levies, shared stores, weather and periodic distribution | `cargo run --locked --profile gpu -p bad_econ_core --example village` |
 | [Life](examples/life.rs) | Simultaneous updates on a wrapping grid | `cargo run --locked --profile gpu -p bad_econ_core --example life -- 128` |
@@ -123,7 +124,7 @@ mod supply {
 }
 ```
 
-Bind each query to an immutable local with `let`. Start with `rows.iter()` for an entity slice or a packed list, or use a half-open `u32` range such as `(start..end)`. Apply any filters before grouping or mapping. Keep predicates, keys and mapped calculations free of writes. The engine can evaluate every candidate, including those after the first match.
+Bind each query to an immutable local with `let`. Start with `rows.iter()` for an entity slice, a packed list or a sparse list, or use a half-open `u32` range such as `(start..end)`. Apply any filters before grouping or mapping. Keep predicates, keys and mapped calculations free of writes. The engine can evaluate every candidate, including those after the first match.
 
 - **Count** with `.filter(|r| r.ready).count()` for a `u32` result.
 - **Sum** with `.map(|r| r.stock).sum::<u64>()`. The checked total uses the same width as the mapped values, either `u32` or `u64`.
@@ -136,6 +137,59 @@ Bind each query to an immutable local with `let`. Start with `rows.iter()` for a
 Selections return a match. Check `found()` before reading `index` or `key`, or use `index_or(fallback)` and `key_or(fallback)`. A range passes its actual values to the closure and reports indices relative to its start. Group counts are positive compile-time constants. A row with a key outside `0..ITEMS` or a sum that overflows fails the turn. The engine restores the previous state.
 
 The compiler can share one traversal between consecutive independent queries over the same source. A query that reads an earlier result gets a separate traversal. The engine distributes eligible searches across lanes and performs dependent writes once. It can also execute a query serially inside a rule with earlier writes. In inline models, make the first filter a direct comparison like `r.base.row() == self.index()` to use a relationship index. Either operand order works. Changing a link invalidates the index. Other predicates can still filter the matching rows.
+
+### Combining inputs
+
+Use `orders.iter().zip(prices.iter()).map(|(order, price)| order.units * price.amount).sum::<u32>()` to combine two collections by position. The shorter collection sets the length. You can zip two ranges or a range and a collection. A sparse `Listed` source keeps its original slot positions and skips unoccupied slots. Use `Packed` when you need consecutive positions.
+
+Use `.filter_map(|x| if x.active { Some(x.stock) } else { None })` to compute a value only when the predicate holds. The compiler recognizes this conditional form, including a surrounding closure block. Use `.filter(...).map(...)` for separate predicate and mapping functions.
+
+### Calculations that search a collection
+
+Wrap a call to a reusable query in `query(...)`. The compiler supplies the caller's execution context and fault tracking. A function inside an inline model is a calculation. For named rules in another module, declare the function or method implementation with `#[calculation]`.
+
+```rust
+use bad_econ_core::model::model;
+
+#[model]
+mod deliveries {
+    pub struct Depot {
+        pub trucks: u32,
+        pub load: u64,
+    }
+
+    fn capacity(count: u32) -> u64 {
+        (0u32..count).map(|i| 4u64 + (i % 3) as u64).sum::<u64>()
+    }
+
+    impl Depot {
+        fn load_trucks(&mut self) {
+            let room = query(capacity(self.trucks));
+            self.load = room;
+        }
+    }
+}
+```
+
+A calculation that only folds values in sequence needs no query context. Call it like any other calculation. For instance, `(2u32..5u32).fold(0u32, |total, digit| total * 10 + digit)` returns 234. An empty range returns the initial value. Use an ordered fold when reordering the inputs could change the result.
+
+### Summaries and distribution
+
+The [irrigation example](examples/irrigation.rs) first calculates how much water each canal's plots requested. It then divides the available supply in proportion to demand. A canal debits its reserve once after issuing the credits.
+
+- **Structured reductions** use `.reduce(initial, |totals, row| { ... })` with a `#[value]` record marked `#[aggregate]`. Use zero for summed fields and maxima, and `u32::MAX` for minima. Each partial result starts with that identity. The engine sums `u32`, `u64` and `Ticks` fields and combines `#[minimum]` or `#[maximum]` fields as unsigned 32-bit keys. Use a wide enough accumulator for each partial result. The final merge checks overflow.
+- **Independent updates** use `.for_each(|row| { ... })`. Write to the corresponding row or send contributions to another population. Do not depend on updates from other iterations. Use separate rules for a later read of the settled contributions.
+- **Exclusive prefixes** use `.scan(|row| weight).for_each(|row, before| { ... })`. The first prefix is zero. Each later prefix is the sum of the preceding weights in source order.
+- **Weighted shares** use `.allocate(amount, total_weight, |row| weight).for_each(|row, share| { ... })`. Supply `u64` amounts and weights and the sum of all weights. The engine assigns the difference between consecutive rounded cumulative amounts. Zero-weight rows receive zero. With a positive matching total the shares add up to the supplied amount. Pass zero as the amount when all weights are zero.
+- **Dependent shares** can use earlier results. For example, a second `.allocate(cost, units, |row, share| share)` distributes the cost according to the units already assigned. Each closure takes the original element followed by the results of the earlier steps. Finish an ordered chain with `for_each` or `reduce`. Use a dense range, entity slice or packed list for ordered chains.
+
+The [household checkout rules](../markets/src/market/posting.rs) use this API for purchases and shared payments. The [GPU regression cases](src/model/tests.rs) include partial groups, zero weights, unequal zip lengths, rollback and deterministic selection.
+
+### Execution choices
+
+The compiler selects a serial traversal for ordered folds and uses cooperative reductions for eligible independent work. Full sparse-list scans in rules and ordered commits use workgroups. When a query feeds a direct assignment to a field, the compiler evaluates that lookup on the writing row. This avoids dispatching a search group for every unchanged actor in [station lookup](../freight/src/transport/railway/mod.rs). A search can run in a subgroup or use the device's single-lane fallback. Keep arbitrary side effects out of query expressions, including calls to helpers with hidden writes. The compiler can recognize direct mutations but cannot prove that every called function is pure.
+
+For a sequence of related queries with shared control flow, use `query(|| { ... })`. Every participant follows the same decisions. Place a side effect that must occur once in `once(|| { ... })`. When a following iteration needs to see the writes, use `commit(|| { ... })` at a uniform point in the model rule. See [farm consolidation](../agents/src/property/enclosure.rs). Use `query_one(...)` for the same calculation on an individual record, as in [individual and pooled shopping](../markets/src/market/purses.rs).
 
 ## Resource accounting
 

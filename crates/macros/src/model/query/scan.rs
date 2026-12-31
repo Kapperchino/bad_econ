@@ -1,4 +1,4 @@
-use super::{Chain, Fold, Input, Source};
+use super::{Chain, Fold, Input, Source, chain::Reduction};
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::collections::BTreeSet;
@@ -7,6 +7,22 @@ use syn::{
     visit::{self, Visit},
 };
 
+fn assignment(op: &syn::BinOp) -> bool {
+    matches!(
+        op,
+        syn::BinOp::AddAssign(_)
+            | syn::BinOp::SubAssign(_)
+            | syn::BinOp::MulAssign(_)
+            | syn::BinOp::DivAssign(_)
+            | syn::BinOp::RemAssign(_)
+            | syn::BinOp::ShlAssign(_)
+            | syn::BinOp::ShrAssign(_)
+            | syn::BinOp::BitOrAssign(_)
+            | syn::BinOp::BitAndAssign(_)
+            | syn::BinOp::BitXorAssign(_)
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Reads {
     names: BTreeSet<Ident>,
@@ -14,6 +30,20 @@ pub(super) struct Reads {
 }
 
 impl Reads {
+    fn source(&mut self, source: &Source) {
+        match source {
+            Source::Range { first, past } => {
+                self.visit_expr(first);
+                self.visit_expr(past);
+            }
+            Source::Zip { left, right } => {
+                self.source(left);
+                self.source(right);
+            }
+            Source::Rows(_) | Source::Related { .. } => (),
+        }
+    }
+
     pub(super) fn accepts(expr: &Expr) -> bool {
         let mut reads = Self::default();
         reads.visit_expr(expr);
@@ -41,19 +71,7 @@ impl<'ast> Visit<'ast> for Reads {
                     | "emit"
             ),
             Expr::Reference(reference) => reference.mutability.is_some(),
-            Expr::Binary(binary) => matches!(
-                binary.op,
-                syn::BinOp::AddAssign(_)
-                    | syn::BinOp::SubAssign(_)
-                    | syn::BinOp::MulAssign(_)
-                    | syn::BinOp::DivAssign(_)
-                    | syn::BinOp::RemAssign(_)
-                    | syn::BinOp::ShlAssign(_)
-                    | syn::BinOp::ShrAssign(_)
-                    | syn::BinOp::BitOrAssign(_)
-                    | syn::BinOp::BitAndAssign(_)
-                    | syn::BinOp::BitXorAssign(_)
-            ),
+            Expr::Binary(binary) => assignment(&binary.op),
             _ => false,
         };
         match writes {
@@ -68,6 +86,44 @@ impl<'ast> Visit<'ast> for Reads {
     }
 }
 
+#[derive(Default)]
+struct Updates {
+    shared: bool,
+}
+
+impl Updates {
+    fn target(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Index(_) => (),
+            Expr::Field(field) => self.target(&field.base),
+            Expr::Path(path) if path.path.is_ident("__query_acc") => (),
+            _ => self.shared = true,
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Updates {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match expr {
+            Expr::Assign(assign) => self.target(&assign.left),
+            Expr::Binary(binary) if assignment(&binary.op) => self.target(&binary.left),
+            Expr::Reference(reference) if reference.mutability.is_some() => {
+                self.target(&reference.expr)
+            }
+            Expr::MethodCall(call)
+                if matches!(
+                    call.method.to_string().as_str(),
+                    "spawn" | "despawn" | "produce" | "consume" | "transfer"
+                ) =>
+            {
+                self.shared = true
+            }
+            _ => (),
+        }
+        visit::visit_expr(self, expr);
+    }
+}
+
 pub(super) struct Query {
     pub chain: Chain,
     result: Ident,
@@ -75,6 +131,10 @@ pub(super) struct Query {
 }
 
 impl Query {
+    pub fn each(chain: Chain) -> Result<Self> {
+        Self::build(syn::parse_quote!(__each), chain)
+    }
+
     pub fn new(local: &Local, chain: Chain) -> Result<Self> {
         let result = match &local.pat {
             Pat::Ident(binding) if binding.mutability.is_none() => Ok(binding.ident.clone()),
@@ -83,12 +143,21 @@ impl Query {
                 "bind a query to one immutable name",
             )),
         }?;
+        Self::build(result, chain)
+    }
+
+    fn build(result: Ident, chain: Chain) -> Result<Self> {
         let mut reads = Reads::default();
-        if let Source::Range { first, past } = &chain.source {
-            reads.visit_expr(first);
-            reads.visit_expr(past);
+        reads.source(&chain.source);
+        if let Reduction::Fold(initial) | Reduction::Reduce(initial) = &chain.reduction {
+            reads.visit_expr(initial);
         }
-        for expression in chain.filters.iter().chain(&chain.value) {
+        if !matches!(chain.reduction, Reduction::Each | Reduction::Reduce(_))
+            && let Some(value) = &chain.value
+        {
+            reads.visit_expr(value);
+        }
+        for expression in &chain.filters {
             reads.visit_expr(expression);
         }
         if let Some(grouping) = &chain.grouping {
@@ -105,9 +174,21 @@ impl Query {
         })
     }
 
+    pub fn independent(&self) -> bool {
+        let mut updates = Updates::default();
+        if matches!(self.chain.reduction, Reduction::Each | Reduction::Reduce(_))
+            && let Some(body) = &self.chain.value
+        {
+            updates.visit_expr(body);
+        }
+        !updates.shared
+    }
+
     pub fn compatible(&self, pending: &[Self]) -> bool {
         pending.iter().all(|prev| {
-            self.chain.source == prev.chain.source
+            !self.chain.reduction.isolated()
+                && !prev.chain.reduction.isolated()
+                && self.chain.source == prev.chain.source
                 && self.result != prev.result
                 && !self.reads.contains(&prev.result)
         })

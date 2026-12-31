@@ -24,7 +24,7 @@ use bad_econ_core::{
     parameters,
     play::Play,
     stream::StreamStore,
-    system::{Config, Group, RowId, System},
+    system::{Config, RowId, System},
     table,
     table::{At, ColumnMarker, Extents, Key, KeyCount, Link, Reads, Ref, Table, TableName, Unique},
     world::{Plot, Store, TableStore},
@@ -643,6 +643,7 @@ fn set_allowances(basket: &mut Basket, crew: Crew, savers: Savers) {
 }
 
 #[value]
+#[aggregate]
 struct Demand {
     buyers: u32,
     wanted: u64,
@@ -672,22 +673,6 @@ impl Demand {
         self.cost = checked_sum(self.cost, max(expected, 1u64), control);
         self.power = checked_sum(self.power, native(order.purchasing_power), control);
         self.fresh = checked_sum(self.fresh, native(fresh), control);
-    }
-
-    fn across(&self, group: &Group, #[fixed] precision: Precision, control: &mut [u32]) -> Demand {
-        let mut all = Demand::none();
-        all.buyers = group.sum(self.buyers);
-        match const { precision } {
-            Precision::Flagged => {
-                all.wanted = group.sum64(self.wanted);
-                all.needed = group.sum64(self.needed);
-                all.cost = group.checked_sum64(self.cost, control);
-                all.power = group.checked_sum64(self.power, control);
-                all.fresh = group.checked_sum64(self.fresh, control);
-            }
-            Precision::Exact => {}
-        }
-        all
     }
 
     fn settle(&self, budgets: &Budgets, cell: Ref<Budget>, limit: u32) {
@@ -729,7 +714,7 @@ impl Outing {
         Trader::at(&self.actors, &self.firms, self.crew.nth(seat))
     }
 
-    fn tip(&self, row: u32, group: &Group, control: &mut [u32]) -> Tip {
+    fn tip(&self, row: u32, control: &mut [u32]) -> Tip {
         let market = Marketplace::new(&self.tables, &self.config, &self.profiles);
         let shops = Shops::new(
             &self.places,
@@ -739,13 +724,12 @@ impl Outing {
             &self.firms,
         );
         let asker = Trader::at(&self.actors, &self.firms, self.crew.richest(row));
-        Tip::from(
+        query(Tip::from(
             &HouseholdPurchase::new(&market, &shops, &self.terms.value, &asker),
             const { self.crew.stall.purse },
             const { self.quoting.source },
-            group,
             control,
-        )
+        ))
     }
 
     fn limit(&self, row: u32, tip: &Tip) -> u32 {
@@ -870,12 +854,10 @@ impl Outing {
         row: u32,
         tip: &Tip,
         limit: u32,
-        group: &Group,
         #[fixed] precision: Precision,
         control: &mut [u32],
     ) -> Demand {
-        let mut demand = Demand::none();
-        for seat in group.split(self.crew.first(row), self.crew.past(row)) {
+        (self.crew.first(row)..self.crew.past(row)).reduce(Demand::none(), |demand, seat| {
             let mut basket = self.baskets.claim_at(Ref::<Basket>::new(seat));
             let allowance = basket.view().allowance();
             if can_pay(&allowance, const { self.terms.value.market })
@@ -914,34 +896,36 @@ impl Outing {
                     }
                 }
             }
-        }
-        demand
+        })
     }
 }
 
+#[value]
+struct Signup {
+    demand: Demand,
+    limit: u32,
+}
+
 #[calculation]
-fn sign_up(
-    shopper: &mut ShopperRow,
-    outing: &Outing,
-    budgets: &Budgets,
-    numbering: &Numbering,
-    group: &Group,
-    control: &mut [u32],
-) {
-    let row = shopper.id().row();
-    let tip = outing.tip(row, group, control);
+fn sign_up(row: u32, outing: &Outing, numbering: &Numbering, control: &mut [u32]) -> Signup {
+    let tip = query(outing.tip(row, control));
     let limit = outing.limit(row, &tip);
-    let demand = outing
-        .enlist(
-            row,
-            &tip,
-            limit,
-            group,
-            const { numbering.precision },
-            control,
-        )
-        .across(group, const { numbering.precision }, control);
-    if group.leader() {
+    let demand = query(outing.enlist(row, &tip, limit, const { numbering.precision }, control));
+    Signup { demand, limit }
+}
+
+#[calculation]
+impl Signup {
+    fn settle(
+        &self,
+        shopper: &mut ShopperRow,
+        outing: &Outing,
+        budgets: &Budgets,
+        numbering: &Numbering,
+    ) {
+        let row = shopper.id().row();
+        let demand = &self.demand;
+        let limit = self.limit;
         let mut cell = Link::<Budget>::none();
         if demand.buyers > 0 {
             let place = Ref::<Budget>::new(numbering.first + row);
@@ -963,14 +947,13 @@ fn find_customers(
     numbering: Numbering,
     mut control: Control,
 ) {
-    sign_up(
-        &mut shopper,
+    let signup = query_one(sign_up(
+        shopper.id().row(),
         &outing,
-        &budgets,
         &numbering,
-        &Group::alone(),
         &mut control.words,
-    );
+    ));
+    signup.settle(&mut shopper, &outing, &budgets, &numbering);
 }
 
 #[model]
@@ -979,17 +962,15 @@ fn find_crowds(
     outing: Outing,
     budgets: Budgets,
     numbering: Numbering,
-    group: Group,
     mut control: Control,
 ) {
-    sign_up(
-        &mut shopper,
+    let signup = query(sign_up(
+        shopper.id().row(),
         &outing,
-        &budgets,
         &numbering,
-        &group,
         &mut control.words,
-    );
+    ));
+    signup.settle(&mut shopper, &outing, &budgets, &numbering);
 }
 
 #[model(Listed<Customers>)]
@@ -1019,7 +1000,7 @@ fn estimate_costs(
 ) {
     if customers.holds(id.row) {
         let row = customers.at(id.row).row;
-        let tip = outing.tip(row, &Group::alone(), &mut control.words);
+        let tip = query_one(outing.tip(row, &mut control.words));
         let limit = outing.limit(row, &tip);
         let mut demand = Demand::none();
         for seat in outing.crew.first(row)..outing.crew.past(row) {
@@ -1099,15 +1080,16 @@ fn booked_cost(
         )
     } else {
         let actor = &buyer.actor;
-        let mut cost = market.tables.opening_price(good - 1);
-        for slot in 0..INPUT_SLOTS {
+        let cost = (0u32..INPUT_SLOTS).fold(market.tables.opening_price(good - 1), |cost, slot| {
             let booked = actor
                 .input_costs(At::<InputCosts>::new(slot))
                 .extract(LOW_WORD);
-            if booked > 0 && actor.inputs(At::<Inputs>::new(slot)).extract(LOW_WORD) == good {
-                cost = booked;
-            }
-        }
+            select(
+                booked > 0 && actor.inputs(At::<Inputs>::new(slot)).extract(LOW_WORD) == good,
+                booked,
+                cost,
+            )
+        });
         native(times(wanted, cost).record(control))
     }
 }
@@ -1239,14 +1221,14 @@ fn settle(
 
 #[calculation]
 fn largest_budget(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets) -> u64 {
-    let mut largest = 0u64;
-    for errand in 0..errands.count() {
+    (0u32..errands.count()).fold(0u64, |largest, errand| {
         let cell = shopper.cell[At::<Errand>::new(errand)];
         if cell.is_some() {
-            largest = max(largest, native(budgets.at(cell.target()).power()));
+            max(largest, native(budgets.at(cell.target()).power()))
+        } else {
+            largest
         }
-    }
-    largest
+    })
 }
 
 #[calculation]
