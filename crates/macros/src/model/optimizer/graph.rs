@@ -1,10 +1,14 @@
-use super::{Derivation, Optimizer, field, local, population, slice};
-use crate::columns::{argument, type_name};
+mod relationships;
+use super::{Derivation, Derived, Optimizer, Scalar, field, population, slice};
+use crate::{
+    columns::argument,
+    model::ir::{Aggregate, Call, Op, Target, Value, member},
+};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{
-    Expr, FnArg, Ident, ImplItem, ImplItemFn, Item, ItemImpl, Member, Pat, Result, Stmt,
+    Expr, FnArg, Ident, ImplItem, Item, ItemImpl, Member, Pat, Result,
     visit::{self, Visit},
 };
 
@@ -58,11 +62,19 @@ impl Route {
 
 #[derive(Default)]
 struct Schema {
-    scalars: BTreeMap<Column, String>,
+    types: BTreeMap<Ident, BTreeMap<Ident, Scalar>>,
     links: BTreeMap<Column, Ident>,
 }
 
 impl Schema {
+    fn scalar(&self, column: &Column) -> Option<Scalar> {
+        self.types
+            .get(&column.table)?
+            .get(&column.name)
+            .copied()
+            .filter(|ty| *ty != Scalar::Unknown)
+    }
+
     fn collect(items: &[Item]) -> Self {
         let mut schema = Self::default();
         for item in items {
@@ -70,15 +82,15 @@ impl Schema {
                 for field in &entity.fields {
                     if let Some(name) = &field.ident {
                         let column = Column::new(&entity.ident, name);
+                        schema
+                            .types
+                            .entry(entity.ident.clone())
+                            .or_default()
+                            .insert(name.clone(), Scalar::declared(&field.ty));
                         if let Some(target) = argument(&field.ty, "Ref")
                             && let Ok(target) = population::name(target)
                         {
                             schema.links.insert(column, target);
-                        } else if matches!(
-                            type_name(&field.ty).as_str(),
-                            "u32" | "u64" | "i32" | "bool"
-                        ) {
-                            schema.scalars.insert(column, type_name(&field.ty));
                         }
                     }
                 }
@@ -102,38 +114,9 @@ struct Inputs<'a> {
     sum: Option<GroupSum>,
 }
 
-fn member(expr: &Expr, row: &Ident) -> Option<Ident> {
-    match expr {
-        Expr::Field(f)
-            if let Member::Named(name) = &f.member
-                && matches!(&*f.base,Expr::Path(p) if p.path.is_ident(row)) =>
-        {
-            Some(name.clone())
-        }
-        Expr::Paren(paren) => member(&paren.expr, row),
-        _ => None,
-    }
-}
-
-pub(super) fn projection(call: &syn::ExprMethodCall) -> Option<Ident> {
-    (call.args.len() == 1).then_some(())?;
-    let Expr::Closure(closure) = call.args.first()? else {
-        None?
-    };
-    (closure.inputs.len() == 1).then_some(())?;
-    let Pat::Ident(binding) = closure.inputs.first()? else {
-        None?
-    };
-    let body = match &*closure.body {
-        Expr::Cast(cast) if call.method == "map" && type_name(&cast.ty) == "u64" => &cast.expr,
-        body => body,
-    };
-    member(body, &binding.ident)
-}
-
 impl Inputs<'_> {
     fn add(&mut self, column: Column, route: Route) -> Option<()> {
-        self.schema.scalars.contains_key(&column).then_some(())?;
+        self.schema.scalar(&column)?;
         self.routes
             .get(&column)
             .is_none_or(|prior| prior == &route)
@@ -169,42 +152,27 @@ impl Inputs<'_> {
     }
 
     fn group(&mut self, call: &syn::ExprMethodCall) -> Option<()> {
-        (call.method == "sum" && call.args.is_empty()).then_some(())?;
-        let Expr::MethodCall(map) = &*call.receiver else {
-            None?
-        };
-        (map.method == "map").then_some(())?;
-        let value = projection(map)?;
-        let Expr::MethodCall(next) = &*map.receiver else {
-            None?
-        };
-        let mut predicate = None;
-        let related = match &*next.receiver {
-            Expr::MethodCall(related) if next.method == "filter" => {
-                predicate = Some(projection(next)?);
-                related
-            }
-            _ => next,
-        };
-        (related.method == "related").then_some(())?;
-        let Expr::Path(pop) = &*related.receiver else {
-            None?
-        };
-        let source = self.slices.get(pop.path.get_ident()?)?.clone();
-        let link = Column::new(&source, &projection(related)?);
+        let aggregate = Aggregate::of(call)?;
+        let source = self.slices.get(&aggregate.list)?;
+        let link = Column::new(source, &aggregate.link);
         (self.schema.links.get(&link) == Some(self.owner)).then_some(())?;
-        let value = Column::new(&source, &value);
-        let predicate = predicate.map(|field| Column::new(&source, &field));
+        let value = Column::new(source, &aggregate.value);
+        let predicate = aggregate
+            .predicate
+            .as_ref()
+            .map(|field| Column::new(source, field));
         for field in std::iter::once(&value).chain(predicate.iter()) {
             self.add(field.clone(), Route::Group(link.clone()))?;
         }
-        let result = call.turbofish.as_ref().and_then(|args| args.args.first());
-        let wide = matches!(result, Some(syn::GenericArgument::Type(ty)) if type_name(ty) == "u64");
-        let unsigned = matches!(
-            self.schema.scalars.get(&value)?.as_str(),
-            "u32" | "u64" | "bool"
-        );
-        if wide && unsigned && predicate.as_ref() != Some(&value) {
+        if aggregate.incremental()
+            && matches!(
+                self.schema.scalar(&value)?,
+                Scalar::Integer(_) | Scalar::Bool
+            )
+            && predicate
+                .as_ref()
+                .is_none_or(|column| self.schema.scalar(column) == Some(Scalar::Bool))
+        {
             self.sum = Some(GroupSum {
                 value,
                 link,
@@ -214,54 +182,53 @@ impl Inputs<'_> {
         Some(())
     }
 
-    fn read(&mut self, expr: &Expr) -> Option<()> {
-        match expr {
-            Expr::Lit(_) => Some(()),
-            Expr::Path(p) if !self.slices.contains_key(p.path.get_ident()?) => Some(()),
-            Expr::Paren(p) => self.read(&p.expr),
-            Expr::Cast(c) => self.read(&c.expr),
-            Expr::Unary(u) => self.read(&u.expr),
-            Expr::Binary(b) => {
-                self.read(&b.left)?;
-                self.read(&b.right)
+    fn read(&mut self, value: &Value<'_>) -> Option<()> {
+        match value.op {
+            Op::Literal | Op::Load(_) | Op::Helper(_) => Some(()),
+            Op::Name(id) if !self.slices.contains_key(id) => Some(()),
+            Op::Group | Op::Cast | Op::Unary | Op::Binary(_) => {
+                value.inputs.iter().try_for_each(|input| self.read(input))
             }
-            Expr::Field(f) if let Member::Named(name) = &f.member => {
+            Op::Project
+                if let Expr::Field(f) = value.source
+                    && let Member::Named(name) = &f.member =>
+            {
                 let mut path = Vec::new();
                 let table = self.linked(&f.base, &mut path)?;
-                match path.is_empty() {
-                    true => Some(()),
-                    false => self.add(Column::new(&table, name), Route::Linked(path)),
-                }
+                self.add(Column::new(&table, name), Route::Linked(path))
             }
-            Expr::MethodCall(call) => self.group(call),
+            Op::Call(Call::Iterator) if let Expr::MethodCall(call) = value.source => {
+                self.group(call)
+            }
             _ => None,
         }
     }
 
-    fn direct_sum(&mut self, method: &ImplItemFn) -> Option<GroupSum> {
-        let (assignment, locals) = method.block.stmts.split_last()?;
-        let Stmt::Expr(Expr::Assign(assign), _) = assignment else {
+    fn direct_sum(&mut self, derived: &Derived<'_>) -> Option<GroupSum> {
+        let (store, locals) = derived.program.steps.split_last()?;
+        let Target::Column(name) = store.target else {
             None?
         };
+        let value = store.value.as_ref()?;
         let source = match locals {
-            [] => &*assign.right,
-            [binding @ Stmt::Local(name)]
-                if let Pat::Ident(local_name) = &name.pat
-                    && matches!(&*assign.right, Expr::Path(p) if p.path.is_ident(&local_name.ident)) =>
+            [] => value,
+            [binding]
+                if let Target::Local(id) = binding.target
+                    && matches!(value.op, Op::Name(name) if name == id) =>
             {
-                &local(binding)?.expr
+                binding.value.as_ref()?
             }
             _ => None?,
         };
-        let target = Column::new(self.owner, field(&assign.left)?);
-        (self.schema.scalars.get(&target)? == "u64"
-            && matches!(source, Expr::MethodCall(call) if call.method == "sum"))
+        let target = Column::new(self.owner, name);
+        (self.schema.scalar(&target)?.wide()
+            && matches!(source.source, Expr::MethodCall(call) if call.method == "sum"))
         .then_some(())?;
         self.sum.take()
     }
 
-    fn infer(&mut self, method: &ImplItemFn, graph: &Derivation) -> Option<()> {
-        for arg in method.sig.inputs.iter().skip(1) {
+    fn infer(&mut self, derived: &Derived<'_>) -> Option<()> {
+        for arg in derived.signature.inputs.iter().skip(1) {
             let FnArg::Typed(input) = arg else { None? };
             let Pat::Ident(binding) = &*input.pat else {
                 None?
@@ -270,15 +237,11 @@ impl Inputs<'_> {
                 .insert(binding.ident.clone(), population::name(slice(arg)?).ok()?);
         }
         if !self.slices.is_empty() {
-            for statement in &method.block.stmts {
-                let value = match statement {
-                    Stmt::Expr(Expr::Assign(assign), _) => &assign.right,
-                    _ => &local(statement)?.expr,
-                };
-                self.read(value)?;
+            for step in &derived.program.steps {
+                self.read(step.value.as_ref()?)?;
             }
         }
-        for field in &graph.inputs {
+        for field in &derived.summary.inputs {
             let column = Column::new(self.owner, field);
             let structural = self
                 .routes
@@ -288,7 +251,7 @@ impl Inputs<'_> {
                 self.add(column, Route::Local)?;
             }
         }
-        (!self.routes.is_empty() && self.routes.len() <= 4).then_some(())
+        (!self.routes.is_empty()).then_some(())
     }
 }
 
@@ -304,7 +267,7 @@ impl<'ast> Visit<'ast> for Writes<'_> {
         self.conditional += branch;
         let lhs = match expr {
             Expr::Assign(assign) => Some(&assign.left),
-            Expr::Binary(b) if super::super::query::assignment(&b.op) => Some(&b.left),
+            Expr::Binary(b) if super::super::ir::assignment(&b.op) => Some(&b.left),
             _ => None,
         };
         if self.conditional > 0
@@ -332,8 +295,11 @@ pub(in crate::model) struct Graph {
 }
 
 impl Graph {
-    pub fn compile(items: &mut [Item]) -> Result<Self> {
+    pub fn compile(items: &mut [Item], layout: &mut super::Layout) -> Result<Self> {
         let mut schema = Schema::collect(items);
+        for owner in schema.types.keys() {
+            layout.usage(owner);
+        }
         let mut blocks = BTreeMap::<Ident, ItemImpl>::new();
         for item in items.iter() {
             if let Item::Impl(block) = item {
@@ -355,7 +321,16 @@ impl Graph {
             .collect();
         let mut optimizers = blocks
             .iter()
-            .map(|(owner, block)| (owner.clone(), Optimizer::new(block, &settings)))
+            .map(|(owner, block)| {
+                (
+                    owner.clone(),
+                    Optimizer::new(
+                        block,
+                        &settings,
+                        schema.types.get(owner).cloned().unwrap_or_default(),
+                    ),
+                )
+            })
             .collect::<BTreeMap<_, _>>();
         let mut graph = Self::default();
         for item in items {
@@ -368,16 +343,17 @@ impl Graph {
                 for item in &mut block.items {
                     if let ImplItem::Fn(method) = item {
                         optimizer.expand(method)?;
+                        relationships::infer(&schema, &owner, method);
                     }
                 }
                 optimizer.partition(block);
                 graph.shared.isolate(&owner, block, optimizer);
                 graph.shared.plan(&owner, block, optimizer);
-                schema.scalars.extend(
+                schema.types.entry(owner.clone()).or_default().extend(
                     graph
                         .shared
                         .fields(&owner)
-                        .map(|(name, ty)| (Column::new(&owner, name), type_name(ty))),
+                        .map(|(name, ty)| (name.clone(), Scalar::declared(ty))),
                 );
                 for member in &mut block.items {
                     if let ImplItem::Fn(method) = member {
@@ -389,8 +365,13 @@ impl Graph {
                             }
                             .visit_block(&method.block);
                         }
-                        super::scalar::optimize(optimizer, &method.sig, &mut method.block);
-                        if let Some(summary) = optimizer.plan(method, &block.self_ty) {
+                        super::scalar::optimize(
+                            optimizer,
+                            &method.sig,
+                            &mut method.block,
+                            Some(layout.usage(&owner)),
+                        );
+                        if let Some(derived) = optimizer.plan(method, &block.self_ty) {
                             let mut inputs = Inputs {
                                 schema: &schema,
                                 owner: &owner,
@@ -398,18 +379,21 @@ impl Graph {
                                 routes: BTreeMap::new(),
                                 sum: None,
                             };
-                            let routes = match inputs.infer(method, &summary) {
-                                Some(()) => std::mem::take(&mut inputs.routes),
-                                None => BTreeMap::new(),
+                            let sum = match inputs.infer(&derived) {
+                                Some(()) => inputs.direct_sum(&derived),
+                                None => {
+                                    inputs.routes.clear();
+                                    None
+                                }
                             };
-                            let name = &method.sig.ident;
+                            let name = &derived.signature.ident;
                             let watcher = format_ident!("{}_{name}", crate::table::snake(&owner));
                             graph.nodes.entry(owner.clone()).or_default().insert(
                                 name.clone(),
                                 Node {
-                                    summary,
-                                    sum: inputs.direct_sum(method),
-                                    inputs: routes,
+                                    summary: derived.summary,
+                                    sum,
+                                    inputs: inputs.routes,
                                     watcher,
                                 },
                             );

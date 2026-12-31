@@ -303,6 +303,7 @@ where
 
         func_passes.add_pass(SROAPass);
         func_passes.add_pass(UnsignedPass::default());
+        func_passes.add_pass(cubecl_opt::passes::ranges::RangePass);
         func_passes.add_pass(SCCPPass);
         // Ahead of the CSE, which merges the casts and widths each lane's load brings.
         func_passes.add_pass(ScalarExtractPass::default());

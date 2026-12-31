@@ -1,7 +1,6 @@
-use super::graph::projection;
-use crate::{columns::type_name, model::population};
+use crate::model::{ir::Aggregate, population};
 use quote::{format_ident, quote};
-use syn::{Expr, ExprMethodCall, Ident, ItemFn, Member, Pat, Stmt, parse_quote};
+use syn::{Expr, Ident, ItemFn, Member, Pat, Stmt, parse_quote};
 
 pub(in crate::model) struct Group {
     owner: Ident,
@@ -10,13 +9,6 @@ pub(in crate::model) struct Group {
     value: Ident,
     link: Ident,
     predicate: Option<Ident>,
-}
-
-fn call<'a>(expr: &'a Expr, method: &str) -> Option<&'a ExprMethodCall> {
-    match expr {
-        Expr::MethodCall(call) if call.method == method => Some(call),
-        _ => None,
-    }
 }
 
 impl Group {
@@ -51,30 +43,16 @@ impl Group {
             }
             _ => None?,
         };
-        let sum = call(rhs, "sum")?;
-        (sum.args.is_empty() && matches!(sum.turbofish.as_ref()?.args.first()?,syn::GenericArgument::Type(t) if type_name(t)=="u64")).then_some(())?;
-        let map = call(&sum.receiver, "map")?;
-        let value = projection(map)?;
-        let (related, predicate) = match call(&map.receiver, "filter") {
-            Some(filter) => (
-                call(&filter.receiver, "related")?,
-                Some(projection(filter)?),
-            ),
-            None => (call(&map.receiver, "related")?, None),
-        };
-        let link = projection(related)?;
-        (population.matches(&related.receiver)
-            && predicate.as_ref() != Some(&value)
-            && predicate.as_ref() != Some(&link)
-            && link != value)
-            .then_some(())?;
+        let Expr::MethodCall(sum) = rhs else { None? };
+        let aggregate = Aggregate::of(sum)?;
+        (population.named(&aggregate.list) && aggregate.incremental()).then_some(())?;
         let group = Self {
             owner: owner.clone(),
             output: output.clone(),
             source,
-            value,
-            link,
-            predicate,
+            value: aggregate.value,
+            link: aggregate.link,
+            predicate: aggregate.predicate,
         };
         *item.block = parse_quote!({
             let __measured = #rhs;

@@ -1,7 +1,6 @@
 mod accumulate;
 mod chain;
 mod cost;
-pub(super) use cost::expression_cost;
 mod delegate;
 mod helpers;
 mod lazy;
@@ -13,6 +12,7 @@ mod stages;
 mod targets;
 pub(super) use targets::Imports;
 
+use super::ir::assignment;
 use super::{
     Model,
     population::{Input, Population},
@@ -24,8 +24,8 @@ use delegate::Delegate;
 pub(super) use delegate::infer_workflow;
 use quote::quote;
 use reduction::Fold;
+pub(super) use scan::Reads;
 use scan::{Query, Scan};
-pub(super) use scan::{Reads, assignment};
 use std::collections::BTreeSet;
 use syn::{Block, Expr, FnArg, Ident, Pat, Result, Stmt, parse_quote, parse2, visit_mut::VisitMut};
 

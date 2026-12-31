@@ -222,6 +222,7 @@ A crate depends only on crates listed above it.
 | Crate | What it holds |
 | --- | --- |
 | `words` | Number layouts and coded enums shared by the engine and the economy. |
+| `ir` | Unsigned arithmetic bounds and rewrite decisions shared by the model compiler and GPU backends. |
 | `macros` | The model compiler, table declarations and compile-time proofs. |
 | `schedule` | Finds GPU launches that can run side by side, for the patched CubeCL in `vendor/`. |
 | `diagnostics` | DuckDB runs, profiles, traces, benchmarks and grouping queries. |

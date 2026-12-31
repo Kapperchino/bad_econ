@@ -3,6 +3,7 @@ pub(crate) mod calculation;
 mod changes;
 mod events;
 mod external;
+mod ir;
 mod lifecycle;
 mod materialize;
 mod optimizer;
@@ -478,8 +479,7 @@ fn inline(arguments: TokenStream, module: ItemMod) -> Result<TokenStream> {
             query::infer(&mut items)?;
             model.changes = changes::Changes::collect(&mut items)?;
             model.keys = materialize::Keys::collect(&mut items)?;
-            model.layout = optimizer::Layout::of(&items);
-            model.graph = optimizer::Graph::compile(&mut items)?;
+            model.graph = optimizer::Graph::compile(&mut items, &mut model.layout)?;
             let (methods, declarations): (Vec<_>, Vec<_>) = items
                 .iter()
                 .cloned()

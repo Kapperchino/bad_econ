@@ -9,10 +9,16 @@
 use alloc::string::{String, ToString};
 use core::fmt::{self, Formatter};
 use core::hash::{Hash, Hasher};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use itertools::Itertools;
 
 use cubecl_ir::{
-    interfaces::{memory_slot::MemoryValue, side_effects::MemoryEffectsOp},
+    dialect::{
+        bitwise::{BitwiseAndOp, BitwiseOrOp, BitwiseXorOp},
+        cmp::{UMaxOp, UMinOp},
+        math::{IAddOp, IMulOp, UMulHiOp},
+    },
+    interfaces::{TypedExt, memory_slot::MemoryValue, side_effects::MemoryEffectsOp},
     prelude::{Rewriter as _, *},
 };
 use derive_more::{Eq, PartialEq};
@@ -52,7 +58,35 @@ impl Hash for ExpressionKey {
     }
 }
 
+static COMMUTED: AtomicUsize = AtomicUsize::new(0);
+
 impl ExpressionKey {
+    fn commuted(
+        &mut self,
+        ctx: &Context,
+        op: Ptr<Operation>,
+        expressions: &Expressions,
+    ) -> Option<Ptr<Operation>> {
+        (self.operands.len() == 2
+            && self.operands[0].is_int(ctx)
+            && self.operands[0] != self.operands[1]
+            && (op.is_op::<IAddOp>(ctx)
+                || op.is_op::<IMulOp>(ctx)
+                || op.is_op::<UMulHiOp>(ctx)
+                || op.is_op::<BitwiseAndOp>(ctx)
+                || op.is_op::<BitwiseOrOp>(ctx)
+                || op.is_op::<BitwiseXorOp>(ctx)
+                || op.is_op::<UMaxOp>(ctx)
+                || op.is_op::<UMinOp>(ctx)))
+        .then_some(())?;
+        self.operands.swap(0, 1);
+        let existing = expressions.get(self).copied();
+        self.operands.swap(0, 1);
+        let result = existing?;
+        COMMUTED.fetch_add(1, Ordering::Relaxed);
+        Some(result)
+    }
+
     pub fn new(ctx: &Context, op: Ptr<Operation>, mem_value: Option<MemoryValue>) -> Self {
         let op_id = op.dyn_op(ctx).get_opid();
         let operands = op.operands(ctx);
@@ -95,6 +129,13 @@ pub struct SimpleCSEPass {
 }
 
 impl SimpleCSEPass {
+    pub fn counts() -> [(&'static str, usize); 1] {
+        [(
+            "commuted_integer_expression",
+            COMMUTED.load(Ordering::Relaxed),
+        )]
+    }
+
     /// Run without `MemorySSA`, should be used before [`Mem2Reg`](crate::passes::mem2reg::Mem2RegPass)
     /// if the pass is run again afterwards.
     pub fn without_memory() -> Self {
@@ -145,9 +186,13 @@ fn cse_op(
     memory_ssa: &mut MemorySSA,
 ) -> Result<IRStatus> {
     if let Ok(mem_value) = can_eliminate(ctx, op, memory_ssa) {
-        let key = ExpressionKey::new(ctx, op, mem_value);
-        if let Some(existing) = expressions.get(&key) {
-            rewriter.replace_operation(ctx, op, *existing);
+        let mut key = ExpressionKey::new(ctx, op, mem_value);
+        let existing = expressions
+            .get(&key)
+            .copied()
+            .or_else(|| key.commuted(ctx, op, expressions));
+        if let Some(existing) = existing {
+            rewriter.replace_operation(ctx, op, existing);
             return Ok(IRStatus::Changed);
         } else {
             expressions.insert(key, op);

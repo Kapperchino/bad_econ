@@ -40,7 +40,11 @@ impl RuleSource {
 
     pub fn compiler_counts() -> BTreeMap<&'static str, usize> {
         match Self::enabled() {
-            true => cubecl_opt::passes::unsigned::Unsigned::counts().into(),
+            true => cubecl_opt::passes::unsigned::Unsigned::counts()
+                .into_iter()
+                .chain(cubecl_opt::passes::ranges::RangePass::counts())
+                .chain(cubecl_opt::passes::simple_cse::SimpleCSEPass::counts())
+                .collect(),
             false => BTreeMap::new(),
         }
     }

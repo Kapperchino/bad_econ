@@ -129,7 +129,7 @@ fn mutation(stmt: &syn::Stmt) -> bool {
             super::rule::own(&set.left).is_some() && super::query::Reads::accepts(&set.right)
         }
         syn::Stmt::Expr(Expr::Binary(set), _) => {
-            super::query::assignment(&set.op)
+            super::ir::assignment(&set.op)
                 && super::rule::own(&set.left).is_some()
                 && super::query::Reads::accepts(&set.right)
         }

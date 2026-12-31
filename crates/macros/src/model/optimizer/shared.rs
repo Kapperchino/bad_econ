@@ -1,4 +1,4 @@
-use super::{Optimizer, Substitute, expression, slice};
+use super::{Optimizer, Substitute, slice};
 use crate::columns::type_name;
 use quote::format_ident;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,16 +29,15 @@ impl Candidate {
         let first = method.block.stmts.first()?;
         match first {
             Stmt::Expr(Expr::If(branch), _)
-                if method.sig.inputs.len() == 1
-                    && branch.attrs.is_empty()
-                    && optimizer.reads(&branch.cond)?.len() >= 2
-                    && super::super::query::expression_cost(&branch.cond) >= 5 =>
+                if method.sig.inputs.len() == 1 && branch.attrs.is_empty() =>
             {
+                let condition = optimizer.symbols.lower(&branch.cond);
+                (condition.cost >= 5 && condition.fixed_columns()?.len() >= 2).then_some(())?;
                 Some(Self {
                     value: *branch.cond.clone(),
                     inputs: Vec::new(),
                     ty: parse_quote!(bool),
-                    cost: super::super::query::expression_cost(&branch.cond),
+                    cost: condition.cost,
                 })
             }
             _ => Self::of(&super::local(first)?.expr, method, optimizer).filter(|c| c.cost >= 8),
@@ -81,12 +80,8 @@ impl Candidate {
             _ if matches!(&*call.receiver,Expr::Path(p) if p.path.is_ident("self"))
                 && call.args.is_empty() =>
             {
-                let helper = optimizer.scalars.get(&call.method)?;
-                let ReturnType::Type(_, ty) = &helper.sig.output else {
-                    None?
-                };
-                let cost = super::super::query::expression_cost(expression(&helper.block)?);
-                ((**ty).clone(), cost)
+                let helper = optimizer.symbols.helpers.get(&call.method)?;
+                (helper.result.clone(), helper.cost)
             }
             _ => None?,
         };
@@ -140,7 +135,7 @@ impl Shared {
                         method.block.stmts.as_slice()
                         && let Some(graph) = optimizer.derivation(method, &block.self_ty) =>
                 {
-                    Some((method, assign, graph))
+                    Some((method, assign, graph.summary))
                 }
                 _ => None,
             };

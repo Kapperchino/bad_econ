@@ -46,7 +46,17 @@ FROM source_lines WHERE run_id = (SELECT max(run_id) FROM source_lines)
 ORDER BY operations DESC LIMIT 10;
 ```
 
-Use the same source profile to inspect backend rewrites with `SELECT * FROM compiler_folds ORDER BY run_id DESC`. Counts cover compilations since process startup, including setup and skipped days. A shader loaded from the disk cache needs no compiler passes and contributes zero rewrites. These counters cover the unsigned integer pass and are separate from the pre-optimization counts in `source_lines`.
+Use the same source profile to inspect backend rewrites with `SELECT * FROM compiler_folds ORDER BY run_id DESC`. Counts cover compilations since process startup, including setup and skipped days. A shader loaded from the disk cache needs no compiler passes and contributes zero rewrites. The counters describe backend transformations. Several passes can rewrite the same expression. Use `source_lines` for the input to those passes and `gpu_time` for measured time.
+
+| `optimization` | What one rewrite means |
+| --- | --- |
+| `zero_high_word`, `word_projection` | The high word is zero or the original word is already available. |
+| `power_of_two_division`, `power_of_two_remainder` | A shift or mask replaces an unsigned division or remainder. |
+| `bounded_arithmetic` | A calculation can use 32-bit operands and widen the result. |
+| `constant_from_bounds`, `redundant_operation` | The range proves the result is a constant or one of the inputs. |
+| `reused_quotient` | A preceding division by a known nonzero divisor supplies the quotient for a remainder. |
+| `record_projection` | A field read can use the value passed to its constructor. |
+| `commuted_integer_expression` | Reversing the operands of a commutative integer operation finds an existing result. |
 
 ## Compare runs
 

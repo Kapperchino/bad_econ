@@ -264,7 +264,7 @@ mod dispatch {
 
 Selections return a match. Check `found()` before reading `index` or `key`, or use `index_or(fallback)` and `key_or(fallback)`. A range passes its actual values to the closure and reports indices relative to its start. Group counts are positive compile-time constants. A row with a key outside `0..ITEMS` or a sum that overflows fails the turn. The engine restores the previous state.
 
-The compiler can share one traversal between consecutive independent queries over the same source. A query that reads an earlier result gets a separate traversal. The engine distributes eligible searches across lanes and performs dependent writes once. It can also execute a query serially inside a rule with earlier writes. In inline models, make the first filter a direct comparison like `r.base.row() == self.index()` to use a relationship index. Either operand order works. Changing a link invalidates the index. Other predicates can still filter the matching rows.
+The compiler can share one traversal between consecutive independent queries over the same source. A query that reads an earlier result gets a separate traversal. The engine distributes eligible searches across lanes and performs dependent writes once. It can also execute a query serially inside a rule with earlier writes. In inline models, compare a required reference with the current row in the first filter, as in `r.base.row() == self.index()`. The engine can use the relationship index in either operand order. You can combine the comparison with a boolean field such as `r.active` using `&&` in either order. Changing a link invalidates the index. Further filters run on the matching rows.
 
 ### Ordinary loops
 
@@ -514,8 +514,8 @@ impl Home {
 
 impl Town {
     fn subtotal(&self, homes: &[Home]) -> u64 {
-        homes.related(|home| home.town)
-            .filter(|home| home.active)
+        homes.iter()
+            .filter(|home| home.active && self.index() == home.town.row())
             .map(|home| home.bill)
             .sum::<u64>()
     }
@@ -530,11 +530,13 @@ impl Town {
 }
 ```
 
+The compiler sees that `Home::town` is a required reference to `Town`. It can look up the homes in the town and apply the active flag before adding their bills. Writing `homes.related(|home| home.town).filter(|home| home.active)` gives the same plan.
+
 When a daily rule writes a field conditionally, the compiler follows that field through eligible assignments. It records the affected row numbers on the GPU, follows required references in reverse and combines overlapping changes. In this example both town rules use one subtotal. The compiler can reuse a field that already stores the result or introduce an internal column when sharing a calculation saves enough work. A conflicting write ends that reuse.
 
 For a direct `sum::<u64>()` of an unsigned or boolean field grouped by a required reference, the engine can remember each member’s previous contribution. An optional boolean filter counts an excluded member as zero. When the average group has at least one GPU workgroup of members, the engine uses eight extra bytes per member and twelve per group to update the total by the difference. It checks overflow after combining all edits. Smaller groups recalculate the affected totals from their members. A change to the links, a write to the result from elsewhere or a restore forces a fresh calculation.
 
-Use `world.execution_plan()?` to see which fields are followed locally, through links or by group. The compiler currently infers up to four distinct input fields per rule, each reached by a single path. More complex expressions can still reuse an unchanged whole result. Use `#[when_changed(...)]` when changes themselves have gameplay effects, such as charging a fee once when a price changes.
+Use `world.execution_plan()?` to see which fields are followed locally, through links or by group. A rule can track any number of distinct scalar inputs when the compiler can prove a single path to each field. If two different paths reach the same field, the rule falls back to checking whether the whole result is current. Use `#[when_changed(...)]` when changes themselves have gameplay effects, such as charging a fee once when a price changes.
 
 The [metering benchmark](examples/metering.rs) compares an ordinary assignment with an explicitly scheduled daily recount using `#[every(1)]`. All one million meters belong to a single network. Half are active and one reading changes per day. After four warmup days, the example alternates which model runs first, reads the total once per 12-day batch and checks it against the expected amount. The reported medians include that readback. This example measures sparse edits to a single large group. The benefit depends on group sizes and how many contributions change.
 

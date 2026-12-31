@@ -3,6 +3,7 @@ pub mod annotate_buffer_visibility;
 pub mod inst_combine;
 pub mod mem2reg;
 pub mod pre;
+pub mod ranges;
 pub mod resolve_pending;
 pub mod scalar_extract;
 pub mod sccp;

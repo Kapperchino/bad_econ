@@ -1494,8 +1494,8 @@ mod tariffs {
     impl Town {
         fn subtotal(&self, homes: &[Home]) -> u64 {
             homes
-                .related(|home| home.town)
-                .filter(|home| home.active)
+                .iter()
+                .filter(|home| home.active && self.index() == home.town.row())
                 .map(|home| home.bill)
                 .sum::<u64>()
         }
@@ -1733,5 +1733,100 @@ fn requested_quotes_and_reused_predicates_preserve_daily_actions_on_gpu() -> Res
             .iter()
             .all(|r| r.cold == 1u64 << 40)
     );
+    Ok(())
+}
+
+#[model]
+mod gauges {
+    #[derive(Default)]
+    pub struct Gauge {
+        pub reading: u32,
+        pub offset: u32,
+        pub scale: u32,
+        pub bias: u32,
+        pub unit: u32,
+        pub limited: bool,
+        pub packed: u64,
+        pub full: u64,
+        pub total: u32,
+        pub quotient: u32,
+        pub residue: u32,
+    }
+
+    impl Gauge {
+        fn low(&self) -> u64 {
+            let bits = self.reading & 65535u32;
+            bits as u64
+        }
+
+        fn adjust(&mut self) {
+            if self.index() % 13 == 0 {
+                self.offset += 1;
+            }
+        }
+
+        fn combine(&mut self) {
+            let unneeded = self.reading & 255u32;
+            let unused = unneeded * 3;
+            self.total = self.offset + self.scale + self.bias + self.unit + (self.reading & 255u32);
+        }
+
+        fn encode(&mut self) {
+            let sample = if self.limited {
+                self.low()
+            } else {
+                (self.reading % 1009u32) as u64
+            };
+            self.packed = sample * 65537u64;
+            self.full = (self.reading as u64) * 65537u64;
+        }
+
+        fn divide(&mut self) {
+            let divisor = self.unit | 1u32;
+            self.quotient = self.reading / divisor;
+            self.residue = self.reading % divisor;
+        }
+    }
+}
+
+#[test]
+fn inferred_widths_and_sparse_inputs_preserve_boundary_values_on_gpu() -> Result<()> {
+    use crate::table::{ColumnMarker, Width};
+    use gauges::{Gauge, gauge};
+    let mut game = gauges::builder();
+    game.create(513, |i| Gauge {
+        reading: u32::MAX - i as u32,
+        offset: 2,
+        scale: 3,
+        bias: 4,
+        unit: i as u32,
+        limited: i % 2 == 0,
+        ..Gauge::default()
+    });
+    let mut world = game.open(8)?;
+    let layout = &world.table(gauge::packed::ID.table).layout;
+    assert_eq!(layout.span(gauge::packed::ID).width, Width::Narrow);
+    assert_eq!(layout.span(gauge::full::ID).width, Width::Whole);
+    world.run(3)?;
+    let plan = world.execution_plan()?;
+    for name in ["offset", "scale", "bias", "unit", "reading"] {
+        assert!(plan.contains(&format!("local Gauge::{name}")), "{plan}");
+    }
+    for (i, row) in world.entities::<Gauge>()?.iter().enumerate() {
+        let value = u32::MAX - i as u32;
+        let sample = if i % 2 == 0 {
+            value & 65535
+        } else {
+            value % 1009
+        };
+        assert_eq!(row.packed, u64::from(sample) * 65537);
+        assert_eq!(row.full, u64::from(value) * 65537);
+        assert_eq!(
+            row.total,
+            9 + i as u32 + (value & 255) + 3 * u32::from(i % 13 == 0)
+        );
+        assert_eq!(row.quotient, value / (i as u32 | 1));
+        assert_eq!(row.residue, value % (i as u32 | 1));
+    }
     Ok(())
 }

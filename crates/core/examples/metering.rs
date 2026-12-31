@@ -32,8 +32,8 @@ macro_rules! network {
                 $($cadence)*
                 fn total(&mut self, meters: &[Meter]) {
                     self.total = meters
-                        .related(|meter| meter.network)
-                        .filter(|meter| meter.active)
+                        .iter()
+                        .filter(|meter| meter.network.row() == self.index() && meter.active)
                         .map(|meter| meter.units)
                         .sum::<u64>();
                 }

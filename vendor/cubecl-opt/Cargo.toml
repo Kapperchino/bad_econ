@@ -80,6 +80,9 @@ path = "tests/value_numbering.rs"
 name = "visibility"
 path = "tests/visibility.rs"
 
+[dependencies.bad_econ_ir]
+path = "../../crates/ir"
+
 [dependencies.bad_econ_schedule]
 path = "../../crates/schedule"
 

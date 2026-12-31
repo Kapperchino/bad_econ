@@ -1,6 +1,6 @@
 # Engine optimization and coverage
 
-The game defines entities, relationships and rules in a Rust `#[model]` module. See the [game guide](README.md) for examples. This page describes the supported forms of the 38 engine capabilities. **New** means this pass introduced the listed behavior. **Extended** means the engine already had a related capability. **Existing** identifies facilities that game code can already use.
+The game defines entities, relationships and rules in a Rust `#[model]` module. See the [game guide](README.md) for examples. This page describes engine capabilities and the limits of each optimization. **New** means this pass introduced the listed behavior. **Extended** means the engine already had a related capability. **Existing** identifies facilities that game code can already use.
 
 ## Compiler and scheduler
 
@@ -11,10 +11,10 @@ The game defines entities, relationships and rules in a Rust `#[model]` module. 
 | 3 | Loop-invariant code motion | **New.** A simple range loop can move arithmetic on unchanged entity fields outside its body. Indexed reads, unknown calls and divisions keep their evaluation order. |
 | 4 | Iterator fusion | **Extended.** Independent reductions on a common lazy source can share a traversal. Cursor state, ordered adapters, data dependencies and scratch pressure can require separate traversals. |
 | 5 | Partial evaluation | **Extended.** The compiler resolves constant boolean conditions, including short-circuiting. It also uses literal range bounds when estimating query work. |
-| 6 | Dead work elimination | **Extended.** The compiler removes unreachable constant branches and unused immutable locals with simple arithmetic initializers. Calls and mutations are preserved. |
+| 6 | Dead work elimination | **Extended.** The compiler removes unreachable constant branches and unused chains of immutable locals computed from pure expressions. Unknown calls, indexed reads, divisions and writes are preserved. |
 | 7 | Kernel splitting | **Extended.** The [optimizer](../macros/src/model/optimizer.rs) estimates each eligible assignment from its write and expression cost. Pure inline rules above 48 work units split at assignment boundaries with a target of 32 units per stage. A single expression stays intact. Rules with other effects keep their execution order. The scheduler can combine compatible groups again. |
 | 8 | Kernel fusion | **Extended.** The [scheduler](src/schedule/compile.rs) checks row ordering, dependencies, gates, cadence, device bindings and live columns before combining passes. |
-| 9 | Numeric range inference | **New.** Upper bounds from literals, unsigned casts, masks and remainders can prove that additions, products, bitwise ANDs and division or remainder by a nonzero literal fit in 32 bits. The result retains its declared type. |
+| 9 | Numeric range inference | **New.** The model compiler tracks lower and upper bounds through unsigned casts, masks, remainders, immutable locals, simple branches and read-only helpers. It uses those bounds for arithmetic and storage layout. The result retains its declared type. |
 | 10 | Register pressure management | **New.** Fusion uses estimates of live accumulator words and distinct columns. The backend still assigns hardware registers. A budget cannot guarantee zero spills. |
 
 ## Reusing work
@@ -59,6 +59,22 @@ The game defines entities, relationships and rules in a Rust `#[model]` module. 
 | 36 | Compiler diagnostics | **Extended.** `world.execution_plan()?` shows definitions, dependencies, fusion budgets, selection and reuse decisions. A named rule can also be inspected with `world.explain_rule`. |
 | 37 | Source-level profiling | **New.** Optional [source summaries](../compute/src/system/source.rs) group static operations, global load and store sites, and regions by source location. GPU time remains measured at submission or rule granularity. |
 | 38 | Hardware-independent optimization | **Extended.** [Capabilities](../compute/src/gpu/capabilities.rs) guide fusion, subgroup strategy, shared memory and binding budgets. Plans fall back when a device lacks the required facilities. Results from Metal establish behavior on the tested Mac only. |
+
+## Shared compiler analysis
+
+The [model representation](../macros/src/model/ir.rs) describes expressions and statements using their source, operands, known scalar bounds, effects and estimated work. The model compiler uses these facts for local reuse, helper summaries, rule dependencies, storage layout and cost estimates. The [unsigned arithmetic library](../ir/src/lib.rs) also runs in the GPU compiler after helper expansion. The iterator planner still maintains its own lazy chains, and the GPU backend operates on CubeCL values.
+
+| # | Capability | Coverage and limits |
+| --- | --- | --- |
+| 39 | Shared representation | [Statements](../macros/src/model/ir/block.rs) identify local bindings and field stores. Named and inline rules use the same [grouped sum](../macros/src/model/ir/aggregate.rs) description. Unknown calls limit what the compiler can infer. |
+| 40 | Analysis across helpers | A read-only method on `self` can pass its input fields, result bounds, effects and cost to callers through immutable locals and calls to other known methods. Population helpers expand into their callers. Arbitrary external functions remain opaque. |
+| 41 | Reusing expressions | Derived rules can share values until a conflicting write. Within a GPU program, [common expression elimination](../../vendor/cubecl-opt/src/passes/simple_cse.rs) also checks the reverse operand order for commutative integer operations. Reuse requires an available result in scope and matching types and memory state. |
+| 42 | Arithmetic ranges | The [GPU range pass](../../vendor/cubecl-opt/src/passes/ranges.rs) follows unsigned 32-bit and 64-bit values through casts, arithmetic and selections. It folds proven constants, forwards redundant operations and narrows safe calculations. Possible overflow or a possible zero divisor prevents narrowing that operation. |
+| 43 | Division and remainder | For a proven nonzero divisor, a preceding quotient with the same operands can supply the remainder using multiplication and subtraction. The quotient must be available on every path to the remainder. |
+| 44 | Record decomposition | A direct field extraction can reuse the corresponding constructor operand when the types match. Arbitrary records held in memory still require loads. |
+| 45 | Dead work | Backward liveness removes unused chains of pure assignments to immutable locals. Conditional execution and potential faults restrict reuse and removal. |
+
+Inline methods can express a relationship with an ordinary filter. The [relationship pass](../macros/src/model/optimizer/graph/relationships.rs) checks the reference target and optional boolean field before planning shared reductions and incremental updates. The [tariff example](README.md#following-changes-through-a-model) illustrates this form. Inferred sparse updates support more than four inputs when each field has a unique route.
 
 ## Inspect a run
 

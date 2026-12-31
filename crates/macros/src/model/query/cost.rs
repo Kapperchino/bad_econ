@@ -1,10 +1,8 @@
+use super::super::ir;
 use super::{Chain, Reduction, Source, Sources};
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{
-    Expr, Lit, Stmt,
-    visit::{self, Visit},
-};
+use syn::{Expr, Lit, Stmt};
 
 fn constant(expr: &Expr) -> Option<u32> {
     match expr {
@@ -36,31 +34,8 @@ fn bound(source: &Source) -> Option<u32> {
     }
 }
 
-#[derive(Default)]
-struct Work(u128);
-
-impl<'ast> Visit<'ast> for Work {
-    fn visit_expr(&mut self, expr: &'ast Expr) {
-        self.0 += match expr {
-            Expr::Index(_) => 8,
-            Expr::Call(_) | Expr::MethodCall(_) => 4,
-            Expr::Field(_) | Expr::Binary(_) | Expr::Cast(_) => 1,
-            _ => 0,
-        };
-        visit::visit_expr(self, expr);
-    }
-}
-
-pub(in crate::model) fn expression_cost(expr: &Expr) -> usize {
-    Work::of(expr) as usize
-}
-
-impl Work {
-    fn of(expr: &Expr) -> u128 {
-        let mut work = Self::default();
-        work.visit_expr(expr);
-        work.0
-    }
+fn cost(expr: &Expr) -> u128 {
+    ir::cost(expr) as u128
 }
 
 #[derive(PartialOrd, Ord, PartialEq, Eq)]
@@ -136,7 +111,7 @@ impl Execution {
                 };
                 let mut work = remaining * read;
                 for filter in &query.filters {
-                    work += remaining * Work::of(filter);
+                    work += remaining * cost(filter);
                     let selectivity = match filter {
                         Expr::Lit(lit) if matches!(&lit.lit, Lit::Bool(value) if value.value) => 1,
                         Expr::Binary(test) if matches!(test.op, syn::BinOp::Eq(_)) => 4,
@@ -148,13 +123,13 @@ impl Execution {
                     * query
                         .adapters
                         .iter()
-                        .map(|adapter| Work::of(adapter.expression()))
+                        .map(|adapter| cost(adapter.expression()))
                         .sum::<u128>();
-                let cost = match &query.reduction {
+                let reduction_cost = match &query.reduction {
                     Reduction::Ranked { limit, .. } => u128::from(constant(limit).unwrap_or(1)),
                     _ => 1,
                 };
-                work += remaining * (cost + query.value.as_ref().map_or(0, Work::of));
+                work += remaining * (reduction_cost + query.value.as_ref().map_or(0, cost));
                 match (rows, work) {
                     (0..=4, _) | (_, 0..=32) => Self::Serial,
                     (512.., 8192..) => Self::Whole,

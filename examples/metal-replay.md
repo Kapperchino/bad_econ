@@ -4,6 +4,57 @@ Commands use the current [DuckDB workflow](diagnostics.md). For comparisons, set
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Shared compiler analysis
+
+We measured `7588e08e` and the new compiler with the same seed, workgroup size, audit cadence and priming window. Each row covers two 20-day trials. Between the two comparisons we extended the analysis of helper locals and reused the same statement representation for sparse dependencies. The second comparison used the final build and reversed the run order.
+
+| Order | Build | Median ms/day | Mean ms/day |
+| ---: | --- | ---: | ---: |
+| 1 | Control `7588e08e` | 770.888 | 746.259 |
+| 2 | Initial compiler build | 755.388 | 733.878 |
+| 3 | Final compiler build | 737.362 | 714.627 |
+| 4 | Control `7588e08e` | 741.833 | 718.344 |
+
+The initial compiler build was faster on 29 of 40 paired days. The final build was faster on 38 of 40, with a median paired saving of 4.162 ms. The difference between the final build and the second control medians was 4.471 ms (0.60%). The two control runs differed by 29.055 ms, so the size of the gain is uncertain. The fastest day on the final build took 565.355 ms. The 500 ms target remains open.
+
+All eight trials agreed on audit modes, phase order, event counts, frontier depths and final state hash `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518`. Each trial read back 246,191,936 bytes.
+
+A separate day 11 profile of the final build took 622.970 ms. Single-operation passes used 455.871 ms, shared passes 146.449 ms, concurrent work 0.722 ms, bridged gaps 2.293 ms and idle time 17.635 ms. The profile recorded 5,777 dispatches (three unnamed), 332 writes and 293 copies. No batches were lost or timed by the host. The largest exclusive GPU times were 93.80 ms for `deliver_baskets` and 58.89 ms for `find_customers`.
+
+A separate day 11 run with `--sources` recorded 21,234 backend rewrites in [DuckDB](diagnostics.md). The existing unsigned integer pass accounted for 5,266. The new passes accounted for the remaining 15,968.
+
+| Transformation | Rewrites |
+| --- | ---: |
+| Constant proven by bounds | 12,665 |
+| Operation replaced by an input | 2,673 |
+| Arithmetic narrowed to 32 bits | 298 |
+| Quotient reused for a remainder | 205 |
+| Field taken directly from its constructor | 83 |
+| Integer expression reused with operands reversed | 44 |
+
+The compiler saw 3,274,123 operations, 23,140 global load sites and 8,108 global store sites across 306 variants before backend optimization. These counts and the rewrite totals matched across two source profiles. The counts include setup and warmup. A rewrite inside a loop may affect many executions, while a rewrite on a branch that is never taken saves no GPU time.
+
+## Ordinary filters on a sparse workload
+
+The [metering example](../crates/core/examples/metering.rs) sums active readings using an ordinary filter on a typed reference.
+
+```rust
+self.total = meters
+    .iter()
+    .filter(|meter| meter.network.row() == self.index() && meter.active)
+    .map(|meter| meter.units)
+    .sum::<u64>();
+```
+
+We built this same example against `7588e08e` and the shared compiler analysis. Each build ran six alternating 12-day batches for each strategy after four warmup days. All one million meters belonged to one network, half were active and one reading changed per day. Each batch included one readback and checked the result.
+
+| Compiler | Automatic execution, median ms/day | Forced daily recount, median ms/day |
+| --- | ---: | ---: |
+| `7588e08e` | 191.912 | 190.816 |
+| Shared analysis | 0.070 | 184.632 |
+
+Recognizing the relationship before scheduling makes the incremental sum available to the ordinary filter. Automatic execution ranged from 0.054 to 0.089 ms/day over the six batches with shared analysis. The previous compiler could already maintain the sum when the author used `related` explicitly. This comparison measures the effect of recognizing the same opportunity in an iterator expression. The full economy has many more edits and a different mix of operations.
+
 ## Unsigned arithmetic and model compilation
 
 The [compiler pass](../vendor/cubecl-opt/src/passes/unsigned.rs) works on typed operations after the compiler has expanded helpers. A separate day 11 run with `--sources` counted 2,290 redundant word extractions, 752 zero high words, 1,374 divisions by powers of two and 850 remainders by powers of two. These are compiler rewrites during setup, warmup and profiling. The pre-optimization workload still contained 3,274,123 operations across 306 variants.

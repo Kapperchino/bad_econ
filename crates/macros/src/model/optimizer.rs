@@ -1,4 +1,7 @@
-use super::population::{self, Population};
+use super::{
+    ir::{Effect, Helper, Program, Scalar, Symbols, Target as Store},
+    population::{self, Population},
+};
 mod graph;
 mod group;
 pub(super) use group::Group;
@@ -12,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use syn::{
     Block, Error, Expr, FnArg, Ident, ImplItem, ImplItemFn, ItemImpl, Member, Pat, Result,
     ReturnType, Stmt, Type, parse_quote,
-    visit::{self, Visit},
+    visit::Visit,
     visit_mut::{self, VisitMut},
 };
 
@@ -45,91 +48,6 @@ fn slice(arg: &FnArg) -> Option<&Type> {
             Some(&s.elem)
         }
         _ => None,
-    }
-}
-
-#[derive(Default)]
-struct Effects {
-    fields: BTreeSet<Ident>,
-    write: Option<Error>,
-    dynamic: bool,
-}
-
-impl<'ast> Visit<'ast> for Effects {
-    fn visit_expr(&mut self, expr: &'ast Expr) {
-        match expr {
-            Expr::Assign(_)
-            | Expr::Reference(syn::ExprReference {
-                mutability: Some(_),
-                ..
-            }) => {
-                self.write = Some(Error::new_spanned(
-                    expr,
-                    "population calculations must be read-only",
-                ));
-            }
-            Expr::Binary(binary) if super::query::assignment(&binary.op) => {
-                self.write = Some(Error::new_spanned(expr, "use a read-only expression here"));
-            }
-            Expr::Field(_) if let Some(column) = field(expr) => {
-                self.fields.insert(column.clone());
-            }
-            Expr::MethodCall(call)
-                if matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident("self"))
-                    && call.method != "index"
-                    && !matches!(
-                        call.method.to_string().as_str(),
-                        "transaction"
-                            | "batch_transaction"
-                            | "batch_lots"
-                            | "batch_lots_by"
-                            | "batch_transaction_by"
-                            | "spawn"
-                            | "despawn"
-                    ) =>
-            {
-                self.dynamic = true;
-            }
-            Expr::MethodCall(call) => match call.method.to_string().as_str() {
-                "transaction"
-                | "batch_transaction"
-                | "batch_lots"
-                | "batch_lots_by"
-                | "batch_transaction_by"
-                | "transfer"
-                | "consume"
-                | "produce"
-                | "claim"
-                | "spawn"
-                | "despawn"
-                | "schedule"
-                | "cancel" => {
-                    self.write = Some(Error::new_spanned(
-                        call,
-                        "perform mutations in a rule after the calculation",
-                    ));
-                }
-                "len" | "index" | "related" | "row" | "iter" | "map" | "filter" | "filter_map"
-                | "take" | "skip" | "take_while" | "skip_while" | "sum" | "count" | "any"
-                | "all" | "find" | "last" | "max_by" | "min_by" | "min_by_key" | "max_by_key"
-                | "index_or" | "key_or" | "found" | "join" | "join_by" | "semi_join_by"
-                | "anti_join_by" | "sort_by_key" | "flat_map" | "shortest_path" | "max_flow"
-                | "component" | "reachable" => (),
-                _ => self.dynamic = true,
-            },
-            Expr::Path(_)
-            | Expr::Lit(_)
-            | Expr::Binary(_)
-            | Expr::Unary(_)
-            | Expr::Paren(_)
-            | Expr::Field(_)
-            | Expr::Cast(_)
-            | Expr::Closure(_)
-            | Expr::Index(_)
-            | Expr::Range(_) => (),
-            _ => self.dynamic = true,
-        }
-        visit::visit_expr(self, expr);
     }
 }
 
@@ -201,10 +119,11 @@ impl Inline<'_> {
             let block = &helper.block;
             parse_quote!(#block)
         });
-        let mut effects = Effects::default();
-        effects.visit_expr(&value);
-        if let Some(error) = effects.write {
-            Err(error)?;
+        if Symbols::default().lower(&value).effect == Effect::Write {
+            Err(Error::new_spanned(
+                &value,
+                "population calculations must be read-only",
+            ))?;
         }
         let mut bind = Substitute { args, error: None };
         bind.visit_expr_mut(&mut value);
@@ -237,11 +156,9 @@ impl VisitMut for Inline<'_> {
 
 #[derive(Default)]
 pub(super) struct Optimizer {
-    receivers: BTreeSet<Ident>,
+    symbols: Symbols,
     settings: BTreeSet<Ident>,
-    scalars: BTreeMap<Ident, ImplItemFn>,
     helpers: BTreeMap<Ident, ImplItemFn>,
-    pure: BTreeMap<Ident, BTreeSet<Ident>>,
     available: Vec<Computed>,
 }
 
@@ -299,6 +216,12 @@ impl VisitMut for Reuse<'_> {
     fn visit_expr_closure_mut(&mut self, _: &mut syn::ExprClosure) {}
 }
 
+struct Derived<'a> {
+    signature: &'a syn::Signature,
+    program: Program<'a>,
+    summary: Derivation,
+}
+
 struct Derivation {
     outputs: BTreeSet<Ident>,
     inputs: BTreeSet<Ident>,
@@ -319,9 +242,13 @@ fn local(stmt: &Stmt) -> Option<&syn::LocalInit> {
 }
 
 impl Optimizer {
-    pub fn new(block: &ItemImpl, settings: &BTreeSet<Ident>) -> Self {
+    pub fn new(
+        block: &ItemImpl,
+        settings: &BTreeSet<Ident>,
+        fields: BTreeMap<Ident, Scalar>,
+    ) -> Self {
         let mut plan = Self {
-            receivers: BTreeSet::from([Ident::new("self", proc_macro2::Span::call_site())]),
+            symbols: Symbols::inline(fields),
             settings: settings.clone(),
             ..Self::default()
         };
@@ -351,60 +278,30 @@ impl Optimizer {
             }
         }
         let mut count = None;
-        while count != Some(plan.pure.len()) {
-            count = Some(plan.pure.len());
+        while count != Some(plan.symbols.helpers.len()) {
+            count = Some(plan.symbols.helpers.len());
             for method in helpers
                 .clone()
                 .filter(|method| method.sig.inputs.len() == 1)
             {
-                if let Some(fields) = expression(&method.block).and_then(|value| plan.reads(value))
+                if !plan.symbols.helpers.contains_key(&method.sig.ident)
+                    && let ReturnType::Type(_, result) = &method.sig.output
+                    && let Some(helper) = Helper::summarize(&plan.symbols, &method.block, result)
                 {
-                    plan.pure.insert(method.sig.ident.clone(), fields);
-                    plan.scalars
-                        .entry(method.sig.ident.clone())
-                        .or_insert_with(|| method.clone());
+                    plan.symbols
+                        .helpers
+                        .insert(method.sig.ident.clone(), helper);
                 }
             }
         }
         plan
     }
 
-    fn column<'a>(&self, expr: &'a Expr) -> Option<&'a Ident> {
-        match expr {
-            Expr::Field(f)
-                if let Expr::Path(path) = &*f.base
-                    && self.receivers.contains(path.path.get_ident()?)
-                    && let Member::Named(name) = &f.member =>
-            {
-                Some(name)
-            }
-            _ => None,
-        }
-    }
-
     fn reads(&self, value: &Expr) -> Option<BTreeSet<Ident>> {
-        match value {
-            Expr::Lit(_) => Some(BTreeSet::new()),
-            Expr::Field(_) => Some(BTreeSet::from([self.column(value)?.clone()])),
-            Expr::Paren(p) => self.reads(&p.expr),
-            Expr::Cast(c) => self.reads(&c.expr),
-            Expr::Unary(u) => self.reads(&u.expr),
-            Expr::Binary(b) if super::query::Reads::accepts(value) => {
-                let mut reads = self.reads(&b.left)?;
-                reads.extend(self.reads(&b.right)?);
-                Some(reads)
-            }
-            Expr::MethodCall(call)
-                if matches!(&*call.receiver, Expr::Path(p) if p.path.is_ident("self"))
-                    && call.args.is_empty() =>
-            {
-                self.pure.get(&call.method).cloned()
-            }
-            _ => None,
-        }
+        self.symbols.lower(value).fixed_columns()
     }
 
-    fn derivation(&self, method: &ImplItemFn, owner: &Type) -> Option<Derivation> {
+    fn derivation<'a>(&'a self, method: &'a ImplItemFn, owner: &Type) -> Option<Derived<'a>> {
         let immutable = method.sig.inputs.iter().skip(1).all(|arg| match arg {
             FnArg::Typed(input) if let Type::Path(path) = &*input.ty => path
                 .path
@@ -416,23 +313,24 @@ impl Optimizer {
         (immutable && daily && matches!(method.sig.output, ReturnType::Default)).then_some(())?;
         let mut inputs = BTreeSet::new();
         let mut outputs = BTreeSet::new();
-        for stmt in &method.block.stmts {
-            let value = match stmt {
-                Stmt::Expr(Expr::Assign(assign), _) => &assign.right,
-                _ => &local(stmt)?.expr,
-            };
-            let reads = self.reads(value).or_else(|| {
-                let mut effects = Effects::default();
-                effects.visit_expr(value);
-                (effects.write.is_none() && !effects.dynamic).then_some(effects.fields)
-            })?;
-            inputs.extend(reads.difference(&outputs).cloned());
-            if let Stmt::Expr(Expr::Assign(assign), _) = stmt {
-                let target = field(&assign.left)?;
-                (!inputs.contains(target) && outputs.insert(target.clone())).then_some(())?;
+        let program = Program::lower(&self.symbols, &method.block);
+        for step in &program.steps {
+            let value = step.value.as_ref()?;
+            (value.effect < Effect::Dynamic).then_some(())?;
+            inputs.extend(value.columns().difference(&outputs).cloned());
+            match step.target {
+                Store::Column(target) => {
+                    (!inputs.contains(target) && outputs.insert(target.clone())).then_some(())?;
+                }
+                Store::Local(_) => (),
+                Store::Other | Store::Result => None?,
             }
         }
-        (!outputs.is_empty()).then_some(Derivation { inputs, outputs })
+        (!outputs.is_empty()).then_some(Derived {
+            signature: &method.sig,
+            program,
+            summary: Derivation { inputs, outputs },
+        })
     }
 
     fn reuse(&mut self, method: &mut ImplItemFn, graph: &Derivation) {
@@ -539,8 +437,11 @@ impl Optimizer {
         Ok(())
     }
 
-    fn plan(&mut self, method: &mut ImplItemFn, owner: &Type) -> Option<Derivation> {
-        match self.derivation(method, owner) {
+    fn plan<'a>(&'a mut self, method: &'a mut ImplItemFn, owner: &Type) -> Option<Derived<'a>> {
+        match self
+            .derivation(method, owner)
+            .map(|derived| derived.summary)
+        {
             Some(graph) => {
                 self.reuse(method, &graph);
                 self.derivation(method, owner)
@@ -559,22 +460,19 @@ impl Optimizer {
     fn stage_costs(&self, method: &ImplItemFn, owner: &Type) -> Option<Vec<usize>> {
         const SPLIT_AT: usize = 48;
         (method.block.stmts.len() > 1).then_some(())?;
-        let costs = method
-            .block
-            .stmts
-            .iter()
-            .map(|stmt| {
-                let Stmt::Expr(Expr::Assign(assign), _) = stmt else {
-                    None?
-                };
-                Some(3 + super::query::expression_cost(&assign.right))
+        let costs = self
+            .derivation(method, owner)?
+            .program
+            .steps
+            .into_iter()
+            .map(|step| {
+                matches!(step.target, Store::Column(_)).then_some(())?;
+                let rhs = step.value?;
+                rhs.closed().then(|| 3 + rhs.cost)
             })
             .collect::<Option<Vec<_>>>()?;
         (costs.iter().sum::<usize>() > SPLIT_AT).then_some(())?;
-        self.derivation(method, owner)?;
-        method.block.stmts.iter().all(|stmt| {
-            matches!(stmt,Stmt::Expr(Expr::Assign(assign),_) if self.reads(&assign.right).is_some())
-        }).then_some(costs)
+        Some(costs)
     }
 
     fn partition(&self, block: &mut ItemImpl) {

@@ -48,7 +48,7 @@ enum Binary {
     Mask,
 }
 
-fn literal(ctx: &Context, value: Value) -> Option<u64> {
+pub(super) fn literal(ctx: &Context, value: Value) -> Option<u64> {
     let constant = value.defining_op()?.as_op::<ConstantOp>(ctx)?;
     let attr = constant.get_value(ctx);
     match attr_cast::<dyn ConstantAttr>(&*attr)?.as_const_val(ctx)? {
@@ -57,7 +57,7 @@ fn literal(ctx: &Context, value: Value) -> Option<u64> {
     }
 }
 
-fn word(ctx: &Context, value: Value) -> Option<Value> {
+pub(super) fn word(ctx: &Context, value: Value) -> Option<Value> {
     let cast = value.defining_op()?.as_op::<CastOp>(ctx)?;
     let source = cast.input(ctx);
     (value.is_unsigned_int(ctx)
@@ -90,7 +90,7 @@ impl Pair {
     }
 }
 
-fn constant(ctx: &mut Context, kind: UIntKind, value: u64) -> ConstantOp {
+pub(super) fn constant(ctx: &mut Context, kind: UIntKind, value: u64) -> ConstantOp {
     let attr = ConstantValue::UInt(value).as_attribute(ctx, ElemType::UInt(kind));
     ConstantOp::new(
         ctx,
