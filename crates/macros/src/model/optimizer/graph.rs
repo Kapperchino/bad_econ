@@ -389,7 +389,7 @@ impl Graph {
                             }
                             .visit_block(&method.block);
                         }
-                        super::scalar::optimize(optimizer, &mut method.block);
+                        super::scalar::optimize(optimizer, &method.sig, &mut method.block);
                         if let Some(summary) = optimizer.plan(method, &block.self_ty) {
                             let mut inputs = Inputs {
                                 schema: &schema,

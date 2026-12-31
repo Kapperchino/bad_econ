@@ -4,6 +4,23 @@ Commands use the current [DuckDB workflow](diagnostics.md). For comparisons, set
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Unsigned arithmetic and model compilation
+
+The [compiler pass](../vendor/cubecl-opt/src/passes/unsigned.rs) works on typed operations after the compiler has expanded helpers. A separate day 11 run with `--sources` counted 2,290 redundant word extractions, 752 zero high words, 1,374 divisions by powers of two and 850 remainders by powers of two. These are compiler rewrites during setup, warmup and profiling. The pre-optimization workload still contained 3,274,123 operations across 306 variants.
+
+We ran each release binary twice and reversed the order for the second comparison. Each invocation included one priming window and two measured trials. Each row below covers 40 days. Use the [DuckDB guide](diagnostics.md) to query individual trials.
+
+| Order | Build | Median ms/day | Mean ms/day |
+| ---: | --- | ---: | ---: |
+| 1 | Control `3b5ea729` | 764.78 | 745.11 |
+| 2 | Compiler | 793.25 | 780.20 |
+| 3 | Compiler | 764.66 | 736.69 |
+| 4 | Control `3b5ea729` | 765.99 | 737.72 |
+
+Across all 80 measured days per build, the control median was 765.04 ms and the compiler median was 780.66 ms. The means were 741.42 and 758.45 ms. The first compiler trial averaged 822.10 ms. Its other three trials averaged 736–739 ms. The compiler was faster on 43 of 80 paired days, with a median paired saving of 0.82 ms. The measurements include all trials and show no reliable end-to-end speedup.
+
+All eight trials matched on starting and final state, audit modes, phase order, event counts and frontier depths. Each trial read back 246,191,936 bytes. Separate warm profiles took 637.90 ms for the control and 639.47 ms for the compiler on day 11. Both recorded 5,777 dispatches including three unnamed dispatches, 332 writes and 293 copies. Neither profile lost a batch or needed host timing.
+
 ## Compiler and incremental execution
 
 The [engine coverage guide](../crates/core/engine.md) describes the optimizations and their fallbacks. This comparison used one primed 20-day replay per build. The new run was faster on all 20 paired days. The median fell by 18.41 ms (2.43%) and the mean by 15.18 ms (2.06%). The fastest measured day took 566.81 ms, so the 500 ms target remains open.

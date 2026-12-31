@@ -39,7 +39,7 @@ use cubecl_ir::{
 use cubecl_opt::passes::{
     annotate_buffer_visibility::AnnotateGlobalVisibilityPass, inst_combine::InstCombinePass,
     mem2reg::Mem2RegPass, sccp::SCCPPass, simple_cse::SimpleCSEPass, sroa::SROAPass,
-    stack_move::RemoveStackMoves,
+    stack_move::RemoveStackMoves, unsigned::UnsignedPass,
 };
 use cubecl_server::compiler::CompilationError;
 use cubecl_server::kernel;
@@ -174,6 +174,7 @@ impl WgslCompiler {
         func_passes.add_pass(Mem2RegPass);
 
         func_passes.add_pass(SROAPass);
+        func_passes.add_pass(UnsignedPass::default());
         func_passes.add_pass(SCCPPass);
         func_passes.add_pass(SimpleCSEPass::with_memory());
         func_passes.add_pass(SimplifyOpsPass::default());

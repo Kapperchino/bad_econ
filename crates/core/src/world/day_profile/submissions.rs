@@ -8,6 +8,8 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct SubmissionReport {
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    compiler_counts: std::collections::BTreeMap<&'static str, usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     sources: Vec<bad_econ_compute::system::RuleSource>,
     device: String,
@@ -214,6 +216,7 @@ impl SubmissionReport {
                 .sum()
         };
         Self {
+            compiler_counts: bad_econ_compute::system::RuleSource::compiler_counts(),
             sources: profile.sources.clone(),
             device: device.name.clone(),
             backend: format!("{:?}", device.capabilities.backend),

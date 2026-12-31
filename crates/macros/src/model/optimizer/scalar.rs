@@ -1,4 +1,4 @@
-use super::{Names, Optimizer, field};
+use super::{Names, Optimizer};
 use crate::columns::type_name;
 use proc_macro2::{TokenStream, TokenTree};
 use quote::{format_ident, quote};
@@ -47,6 +47,15 @@ impl Bounded {
                     BinOp::Add(_) => left.limit.checked_add(right.limit),
                     BinOp::Mul(_) => left.limit.checked_mul(right.limit),
                     BinOp::BitAnd(_) => Some(left.limit.min(right.limit)),
+                    BinOp::Div(_) | BinOp::Rem(_) => {
+                        let Expr::Lit(literal) = &*b.right else { None? };
+                        let Lit::Int(n) = &literal.lit else { None? };
+                        let divisor = n.base10_parse::<u64>().ok()?;
+                        match op {
+                            BinOp::Div(_) => left.limit.checked_div(divisor),
+                            _ => Some(left.limit.min(divisor.checked_sub(1)?)),
+                        }
+                    }
                     _ => None,
                 }?;
                 let a = left.narrow;
@@ -70,7 +79,11 @@ impl Bounded {
                     && let Lit::Int(n) = &lit.lit
                     && matches!(n.suffix(), "u32" | "u64") =>
             {
-                n.base10_parse().ok()
+                let bound = n.base10_parse::<u64>().ok()?;
+                match b.op {
+                    BinOp::Rem(_) => bound.checked_sub(1),
+                    _ => Some(bound),
+                }
             }
             Expr::Cast(c) => match type_name(&c.ty).as_str() {
                 "u32" => Some(u32::MAX as u64),
@@ -104,7 +117,7 @@ fn condition(expr: &Expr) -> Option<bool> {
     }
 }
 
-pub(in crate::model) struct Simplify;
+struct Simplify;
 
 impl VisitMut for Simplify {
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
@@ -146,42 +159,50 @@ struct Region<'a> {
     scope: Scope,
 }
 
-fn arithmetic(expr: &Expr) -> bool {
+fn arithmetic(optimizer: &Optimizer, expr: &Expr) -> bool {
     match expr {
-        Expr::Paren(p) => arithmetic(&p.expr),
-        Expr::Unary(u) => arithmetic(&u.expr),
-        Expr::Cast(c) => arithmetic(&c.expr),
+        Expr::Paren(p) => arithmetic(optimizer, &p.expr),
+        Expr::Unary(u) if !matches!(u.op, syn::UnOp::Deref(_)) => arithmetic(optimizer, &u.expr),
+        Expr::Cast(c) => arithmetic(optimizer, &c.expr),
         Expr::Lit(_) | Expr::Path(_) => true,
-        Expr::Field(_) => field(expr).is_some(),
+        Expr::Field(_) => optimizer.column(expr).is_some(),
         Expr::Binary(b)
             if !matches!(
                 b.op,
                 BinOp::Div(_) | BinOp::Rem(_) | BinOp::And(_) | BinOp::Or(_)
             ) && !super::super::query::assignment(&b.op) =>
         {
-            arithmetic(&b.left) && arithmetic(&b.right)
+            arithmetic(optimizer, &b.left) && arithmetic(optimizer, &b.right)
         }
         _ => false,
     }
 }
 
-fn simple(stmt: &Stmt) -> Option<&Expr> {
+fn simple<'a>(optimizer: &Optimizer, stmt: &'a Stmt) -> Option<&'a Expr> {
+    let target = |expr: &Expr| match expr {
+        Expr::Path(path) => path
+            .path
+            .get_ident()
+            .is_some_and(|name| !optimizer.receivers.contains(name)),
+        _ => optimizer.column(expr).is_some(),
+    };
     match stmt {
         Stmt::Local(binding)
             if let Pat::Ident(p) = &binding.pat
                 && p.by_ref.is_none()
                 && binding.attrs.is_empty() =>
         {
-            Some(&binding.init.as_ref()?.expr)
+            Some(
+                &binding
+                    .init
+                    .as_ref()
+                    .filter(|init| init.diverge.is_none())?
+                    .expr,
+            )
         }
-        Stmt::Expr(Expr::Assign(a), _)
-            if field(&a.left).is_some() || matches!(*a.left, Expr::Path(_)) =>
-        {
-            Some(&a.right)
-        }
+        Stmt::Expr(Expr::Assign(a), _) if target(&a.left) => Some(&a.right),
         Stmt::Expr(Expr::Binary(b), _)
-            if super::super::query::assignment(&b.op)
-                && (field(&b.left).is_some() || matches!(*b.left, Expr::Path(_))) =>
+            if super::super::query::assignment(&b.op) && target(&b.left) =>
         {
             Some(&b.right)
         }
@@ -197,7 +218,7 @@ impl<'ast> Visit<'ast> for Region<'_> {
                 .optimizer
                 .reads(expr)
                 .is_some_and(|fields| !fields.is_empty() && fields.is_disjoint(&self.written))
-            && (arithmetic(expr) || matches!(expr, Expr::MethodCall(_)))
+            && (arithmetic(self.optimizer, expr) || matches!(expr, Expr::MethodCall(_)))
         {
             match self.scope {
                 Scope::Statements if !self.seen.contains(expr) => self.seen.push(expr.clone()),
@@ -248,81 +269,123 @@ fn occurrences(tokens: TokenStream, counts: &mut BTreeMap<Ident, usize>) {
     }
 }
 
-pub(super) fn optimize(optimizer: &Optimizer, block: &mut Block) {
+struct Receivers(BTreeSet<Ident>);
+
+impl<'ast> Visit<'ast> for Receivers {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.0.remove(&pat.ident);
+        visit::visit_pat_ident(self, pat);
+    }
+}
+
+pub(in crate::model) fn named(entities: &BTreeSet<Ident>, sig: &syn::Signature, block: &mut Block) {
+    let mut candidates = Receivers(entities.clone());
+    candidates.visit_block(block);
+    let optimizer = Optimizer {
+        receivers: candidates.0,
+        ..Optimizer::default()
+    };
+    optimize(&optimizer, sig, block);
+}
+
+pub(super) fn optimize(optimizer: &Optimizer, sig: &syn::Signature, block: &mut Block) {
     Simplify.visit_block_mut(block);
-    let mut names = Names::default();
-    names.visit_block(block);
-    let mut input = std::mem::take(&mut block.stmts);
-    let mut counts = BTreeMap::new();
-    occurrences(quote!(#(#input)*), &mut counts);
-    names.0.extend(counts.keys().cloned());
-    input.retain(|stmt| match stmt {
-        Stmt::Local(binding)
-            if let Pat::Ident(id) = &binding.pat
-                && id.mutability.is_none()
-                && id.subpat.is_none()
-                && simple(stmt).is_some_and(arithmetic) =>
-        {
-            counts.get(&id.ident) != Some(&1)
-        }
-        _ => true,
-    });
-    let eligible = |stmt: &Stmt| simple(stmt).is_some_and(|e| eligible_expr(optimizer, e));
-    let mut pending = input.into_iter().peekable();
-    while let Some(first) = pending.next() {
-        let mut region = vec![first];
-        if eligible(&region[0]) {
-            while let Some(stmt) = pending.next_if(eligible) {
-                region.push(stmt);
-            }
-        }
-        let mut pass = Region {
-            optimizer,
-            names: &mut names,
-            scope: Scope::Statements,
-            written: BTreeSet::new(),
-            shared: Vec::new(),
-            seen: Vec::new(),
-            held: BTreeMap::new(),
-            bindings: Vec::new(),
-        };
-        let body = match &mut region[..] {
-            [Stmt::Expr(Expr::ForLoop(walk), _)]
-                if walk
-                    .body
-                    .stmts
-                    .iter()
-                    .all(|stmt| simple(stmt).is_some_and(arithmetic))
-                    && matches!(&*walk.expr, Expr::Range(r) if r.start.iter().chain(&r.end).all(|e| arithmetic(e))) =>
+    if !optimizer.receivers.is_empty() {
+        let mut names = Names::default();
+        let mut counts = BTreeMap::new();
+        occurrences(quote!(#sig #block), &mut counts);
+        names.0.extend(counts.keys().cloned());
+        Regions { optimizer, names }.visit_block_mut(block);
+    }
+}
+
+struct Regions<'a> {
+    optimizer: &'a Optimizer,
+    names: Names,
+}
+
+impl VisitMut for Regions<'_> {
+    fn visit_expr_closure_mut(&mut self, _: &mut syn::ExprClosure) {}
+    fn visit_expr_const_mut(&mut self, _: &mut syn::ExprConst) {}
+
+    fn visit_block_mut(&mut self, block: &mut Block) {
+        visit_mut::visit_block_mut(self, block);
+        let optimizer = self.optimizer;
+        let mut counts = BTreeMap::new();
+        occurrences(quote!(#block), &mut counts);
+        let mut input = std::mem::take(&mut block.stmts);
+        input.retain(|stmt| match stmt {
+            Stmt::Local(binding)
+                if let Pat::Ident(id) = &binding.pat
+                    && id.mutability.is_none()
+                    && id.subpat.is_none()
+                    && counts.get(&id.ident) == Some(&1)
+                    && simple(optimizer, stmt).is_some_and(|value| {
+                        arithmetic(optimizer, value) && optimizer.reads(value).is_some()
+                    }) =>
             {
-                pass.scope = Scope::Loop;
-                &mut walk.body.stmts[..]
+                false
             }
-            other => other,
-        };
-        for stmt in body.iter() {
-            let target = match stmt {
-                Stmt::Expr(Expr::Assign(a), _) => field(&a.left),
-                Stmt::Expr(Expr::Binary(b), _) => field(&b.left),
-                _ => None,
+            _ => true,
+        });
+        let eligible =
+            |stmt: &Stmt| simple(optimizer, stmt).is_some_and(|e| eligible_expr(optimizer, e));
+        let mut pending = input.into_iter().peekable();
+        while let Some(first) = pending.next() {
+            let mut region = vec![first];
+            if eligible(&region[0]) {
+                while let Some(stmt) = pending.next_if(eligible) {
+                    region.push(stmt);
+                }
+            }
+            let mut pass = Region {
+                optimizer,
+                names: &mut self.names,
+                scope: Scope::Statements,
+                written: BTreeSet::new(),
+                shared: Vec::new(),
+                seen: Vec::new(),
+                held: BTreeMap::new(),
+                bindings: Vec::new(),
             };
-            pass.written.extend(target.cloned());
-        }
-        for expr in body.iter().filter_map(simple) {
-            if eligible_expr(optimizer, expr) {
-                pass.visit_expr(expr);
+            let body = match &mut region[..] {
+                [Stmt::Expr(Expr::ForLoop(walk), _)]
+                    if optimizer.receivers.iter().any(|id| id == "self")
+                        && walk.body.stmts.iter().all(|stmt| {
+                            simple(optimizer, stmt).is_some_and(|e| arithmetic(optimizer, e))
+                        })
+                        && matches!(&*walk.expr, Expr::Range(r) if r.start.iter().chain(&r.end).all(|e| arithmetic(optimizer,e))) =>
+                {
+                    pass.scope = Scope::Loop;
+                    &mut walk.body.stmts[..]
+                }
+                other => other,
+            };
+            for stmt in body.iter() {
+                let target = match stmt {
+                    Stmt::Expr(Expr::Assign(a), _) => optimizer.column(&a.left),
+                    Stmt::Expr(Expr::Binary(b), _) => optimizer.column(&b.left),
+                    _ => None,
+                };
+                pass.written.extend(target.cloned());
             }
-        }
-        if !pass.shared.is_empty() {
-            for stmt in body.iter_mut() {
-                pass.visit_stmt_mut(stmt);
+            for expr in body.iter().filter_map(|stmt| simple(optimizer, stmt)) {
+                if eligible_expr(optimizer, expr) {
+                    pass.visit_expr(expr);
+                }
             }
-            block.stmts.extend(pass.bindings);
+            if !pass.shared.is_empty() {
+                for stmt in body.iter_mut() {
+                    pass.visit_stmt_mut(stmt);
+                }
+                block.stmts.extend(pass.bindings);
+            }
+            block.stmts.extend(region);
         }
-        block.stmts.extend(region);
     }
 }
 
 fn eligible_expr(optimizer: &Optimizer, expr: &Expr) -> bool {
-    arithmetic(expr) || optimizer.reads(expr).is_some()
+    arithmetic(optimizer, expr)
+        || matches!(expr, Expr::MethodCall(_) if optimizer.reads(expr).is_some())
 }

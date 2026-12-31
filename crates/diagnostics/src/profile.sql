@@ -64,6 +64,19 @@ CREATE TABLE IF NOT EXISTS gpu_launches (
 INSERT INTO gpu_launches
 SELECT run_id,batch_id,pass_id,generate_subscripts(launches,1),unnest(launches,recursive:=true) FROM passes;
 
+CREATE OR REPLACE VIEW gpu_work AS
+SELECT run_id, count(*) AS operations, count(groups) AS counted_dispatches,
+    count(*) FILTER (groups IS NOT NULL AND system = 'unnamed launch') AS unnamed_dispatches,
+    count(*) FILTER (groups IS NULL AND system = 'write') AS writes,
+    count(*) FILTER (groups IS NULL AND system = 'copy') AS copies,
+    count(*) FILTER (groups IS NULL AND system NOT IN ('write', 'copy')) AS uncounted_dispatches,
+    sum(groups) AS known_workgroups
+FROM gpu_launches GROUP BY run_id;
+
+CREATE TABLE IF NOT EXISTS compiler_folds (run_id BIGINT, optimization VARCHAR, rewrites UBIGINT);
+INSERT INTO compiler_folds
+SELECT run_id,fold.key,fold.value::UBIGINT FROM incoming,json_each(payload->'compiler_counts') fold;
+
 CREATE TABLE IF NOT EXISTS source_lines (
     run_id BIGINT, variant BIGINT, system VARCHAR, definition VARCHAR, location VARCHAR,
     operations UBIGINT, global_loads UBIGINT, global_stores UBIGINT, blocks UBIGINT

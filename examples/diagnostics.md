@@ -27,14 +27,16 @@ SELECT run_id, elapsed_ns / 1e6 AS elapsed_ms, single_pass_ns / 1e6 AS single_ms
        bridged_ns / 1e6 AS short_gaps_ms, idle_ns / 1e6 AS idle_ms
 FROM gpu_time ORDER BY run_id DESC;
 
+SELECT * FROM gpu_work ORDER BY run_id DESC;
+
 SELECT system, launches, exclusive_ns / 1e6 AS alone_ms, busy_ns / 1e6 AS busy_ms
 FROM gpu_systems WHERE run_id = (SELECT max(run_id) FROM profiles)
 ORDER BY exclusive_ns DESC LIMIT 10;
 ```
 
-The five components in the first query add up to elapsed time. A single active pass contributes to either single-launch or shared time. Multiple active passes contribute once to concurrent time. Busy time also includes gaps bridged by the profiler, up to five microseconds. In the second query, busy time can belong to several systems. Check `profiles.lost_batches`, `host_timed_batches` and `clock_uncertainty_ns` before interpreting small differences.
+The five components in the first query add up to elapsed time. A single active pass contributes to either single-operation or shared time. Multiple active passes contribute once to concurrent time. Busy time also includes gaps bridged by the profiler, up to five microseconds. The second query separates counted dispatches from writes, copies and dispatches without a known group count. Unnamed dispatches are a subset of counted dispatches. In the third query, busy time can belong to several systems. Check `profiles.lost_batches`, `host_timed_batches` and `clock_uncertainty_ns` before interpreting small differences.
 
-Use `gpu_places` for phases, `queue_calls` for host activity, and `gpu_batches`, `gpu_passes` and `gpu_launches` for submission details. Join launches to passes on `(run_id, batch_id, pass_id)`. A shared pass has one duration for all its launches. For native profiling, `capture` records the tool invocation in `captures` and leaves the native trace in its requested directory.
+Use `gpu_places` for phases, `queue_calls` for host activity, and `gpu_batches`, `gpu_passes` and `gpu_launches` for submission details. The raw `gpu_launches` rows include write and copy operations. Use `gpu_work` for counts. Join operations to passes on `(run_id, batch_id, pass_id)`. A shared pass has one duration for all its operations. For native profiling, `capture` records the tool invocation in `captures` and leaves the native trace in its requested directory.
 
 Add `--sources` to `profile` for static operation counts before backend optimization. Each variant can run many times. These counts do not measure elapsed time.
 
@@ -43,6 +45,8 @@ SELECT system, variant, location, operations, global_loads, global_stores
 FROM source_lines WHERE run_id = (SELECT max(run_id) FROM source_lines)
 ORDER BY operations DESC LIMIT 10;
 ```
+
+Use the same source profile to inspect backend rewrites with `SELECT * FROM compiler_folds ORDER BY run_id DESC`. Counts cover compilations since process startup, including setup and skipped days. A shader loaded from the disk cache needs no compiler passes and contributes zero rewrites. These counters cover the unsigned integer pass and are separate from the pre-optimization counts in `source_lines`.
 
 ## Compare runs
 
@@ -78,6 +82,7 @@ Use `benchmarks` for summaries, `benchmark_trials` for hashes and readback bytes
 | `decisions` | `FROM shared_by(money_band)` or `FROM firms_shared_by(trade)`. Each result includes its own run ID. |
 | `parity` | `parity_plans`, `parity_gaps` and `parity_distributions` |
 | `run --trajectory --network` | `SELECT run_id, stream, day, sample FROM run_samples`. Pass numeric IDs to `compression_error --reference 7 --grouped 8` or `network_ab --baseline 7 --candidate 8`. |
+| `inspect_economy` example | `SELECT run_id, day, sample FROM run_samples WHERE stream = 'inspection'` for cohorts, industries and observations. |
 | `run --label example` | `run_phases` for the final day and `run_documents` for the complete observation. An ordinary unsampled run only records when given a label or database. |
 | `explain-schedule` | `schedule_lines` ordered by `run_id, line` |
 | GPU benchmark examples | `throughput` holds individual samples in milliseconds per operation or simulation step. |

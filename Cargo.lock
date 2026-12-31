@@ -824,6 +824,7 @@ dependencies = [
  "bytemuck",
  "cubecl",
  "cubecl-common",
+ "cubecl-opt",
  "cubecl-runtime",
  "cubek",
  "objc2 0.6.5",

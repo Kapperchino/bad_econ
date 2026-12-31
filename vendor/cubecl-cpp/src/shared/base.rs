@@ -49,6 +49,7 @@ use cubecl_opt::passes::{
     annotate_buffer_visibility::AnnotateGlobalVisibilityPass, inst_combine::InstCombinePass,
     mem2reg::Mem2RegPass, resolve_pending::ResolvePendingPass, scalar_extract::ScalarExtractPass,
     sccp::SCCPPass, simple_cse::SimpleCSEPass, sroa::SROAPass, stack_move::RemoveStackMoves,
+    unsigned::UnsignedPass,
 };
 use cubecl_runtime::compiler::{CompilationError, Compiler};
 use pliron::{
@@ -301,6 +302,7 @@ where
         func_passes.add_pass(Mem2RegPass);
 
         func_passes.add_pass(SROAPass);
+        func_passes.add_pass(UnsignedPass::default());
         func_passes.add_pass(SCCPPass);
         // Ahead of the CSE, which merges the casts and widths each lane's load brings.
         func_passes.add_pass(ScalarExtractPass::default());

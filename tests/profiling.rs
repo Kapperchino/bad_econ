@@ -77,7 +77,9 @@ fn duckdb_preserves_gpu_recordings_and_accounts_for_shared_passes_on_gpu() -> Re
         "SELECT (SELECT count(*) FROM runs)=2 AND
         (SELECT count(*) FROM debug_events WHERE run_id={first})={} AND
         (SELECT count(*) FROM timeline WHERE run_id={second}) > 0 AND
-        (SELECT count(*) FROM gpu_launches WHERE run_id={second}) > 0 AND
+        (SELECT counted_dispatches > 0 AND operations = counted_dispatches + uncounted_dispatches + writes + copies
+            AND operations = (SELECT sum(launch_count) FROM gpu_passes WHERE run_id={second})
+            FROM gpu_work WHERE run_id={second}) AND
         (SELECT elapsed_ns = idle_ns+single_pass_ns+shared_pass_ns+concurrent_ns+bridged_ns AND bridged_ns>=0
             FROM gpu_time WHERE run_id={second})",
         recording.entries.len()

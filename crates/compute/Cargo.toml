@@ -21,6 +21,7 @@ burn-wgpu.workspace = true
 bytemuck.workspace = true
 cubecl.workspace = true
 cubecl-common.workspace = true
+cubecl-opt = { version = "=0.12.0-pre.4", default-features = false }
 cubecl-runtime.workspace = true
 cubek.workspace = true
 pollster.workspace = true

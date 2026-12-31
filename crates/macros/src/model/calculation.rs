@@ -155,6 +155,7 @@ impl Calculation {
                 }
             }
         }
+        super::optimizer::named(&domain.entities, sig, block);
         domain.visit_block_mut(block);
         self.visit_block_mut(block);
     }

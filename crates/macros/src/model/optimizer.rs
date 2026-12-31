@@ -7,7 +7,7 @@ pub(super) use layout::Layout;
 mod scalar;
 mod shared;
 pub(super) use graph::Graph;
-pub(super) use scalar::Simplify;
+pub(super) use scalar::named;
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{
     Block, Error, Expr, FnArg, Ident, ImplItem, ImplItemFn, ItemImpl, Member, Pat, Result,
@@ -237,6 +237,7 @@ impl VisitMut for Inline<'_> {
 
 #[derive(Default)]
 pub(super) struct Optimizer {
+    receivers: BTreeSet<Ident>,
     settings: BTreeSet<Ident>,
     scalars: BTreeMap<Ident, ImplItemFn>,
     helpers: BTreeMap<Ident, ImplItemFn>,
@@ -320,6 +321,7 @@ fn local(stmt: &Stmt) -> Option<&syn::LocalInit> {
 impl Optimizer {
     pub fn new(block: &ItemImpl, settings: &BTreeSet<Ident>) -> Self {
         let mut plan = Self {
+            receivers: BTreeSet::from([Ident::new("self", proc_macro2::Span::call_site())]),
             settings: settings.clone(),
             ..Self::default()
         };
@@ -367,10 +369,23 @@ impl Optimizer {
         plan
     }
 
+    fn column<'a>(&self, expr: &'a Expr) -> Option<&'a Ident> {
+        match expr {
+            Expr::Field(f)
+                if let Expr::Path(path) = &*f.base
+                    && self.receivers.contains(path.path.get_ident()?)
+                    && let Member::Named(name) = &f.member =>
+            {
+                Some(name)
+            }
+            _ => None,
+        }
+    }
+
     fn reads(&self, value: &Expr) -> Option<BTreeSet<Ident>> {
         match value {
             Expr::Lit(_) => Some(BTreeSet::new()),
-            Expr::Field(_) => Some(BTreeSet::from([field(value)?.clone()])),
+            Expr::Field(_) => Some(BTreeSet::from([self.column(value)?.clone()])),
             Expr::Paren(p) => self.reads(&p.expr),
             Expr::Cast(c) => self.reads(&c.expr),
             Expr::Unary(u) => self.reads(&u.expr),
@@ -541,19 +556,58 @@ impl Optimizer {
 }
 
 impl Optimizer {
+    fn stage_costs(&self, method: &ImplItemFn, owner: &Type) -> Option<Vec<usize>> {
+        const SPLIT_AT: usize = 48;
+        (method.block.stmts.len() > 1).then_some(())?;
+        let costs = method
+            .block
+            .stmts
+            .iter()
+            .map(|stmt| {
+                let Stmt::Expr(Expr::Assign(assign), _) = stmt else {
+                    None?
+                };
+                Some(3 + super::query::expression_cost(&assign.right))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (costs.iter().sum::<usize>() > SPLIT_AT).then_some(())?;
+        self.derivation(method, owner)?;
+        method.block.stmts.iter().all(|stmt| {
+            matches!(stmt,Stmt::Expr(Expr::Assign(assign),_) if self.reads(&assign.right).is_some())
+        }).then_some(costs)
+    }
+
     fn partition(&self, block: &mut ItemImpl) {
+        const STAGE_BUDGET: usize = 32;
         let mut stages = Vec::new();
         for item in std::mem::take(&mut block.items) {
             match item {
-                ImplItem::Fn(method) if method.block.stmts.len() > 12
-                    && self.derivation(&method, &block.self_ty).is_some()
-                    && method.block.stmts.iter().all(|stmt| matches!(stmt, Stmt::Expr(Expr::Assign(a),_) if self.reads(&a.right).is_some())) => {
-                    for (at, group) in method.block.stmts.chunks(8).enumerate() {
+                ImplItem::Fn(mut method)
+                    if let Some(costs) = self.stage_costs(&method, &block.self_ty) =>
+                {
+                    let mut work = 0;
+                    let mut groups = vec![Vec::new()];
+                    for (stmt, cost) in std::mem::take(&mut method.block.stmts)
+                        .into_iter()
+                        .zip(costs)
+                    {
+                        if work > 0 && work + cost > STAGE_BUDGET {
+                            groups.push(Vec::new());
+                            work = 0;
+                        }
+                        groups.last_mut().expect("first stage").push(stmt);
+                        work += cost;
+                    }
+                    for (at, group) in groups.into_iter().enumerate() {
                         let mut part = method.clone();
                         if at > 0 {
-                            part.sig.ident = quote::format_ident!("{}_part_{at}",method.sig.ident, span = method.sig.ident.span());
+                            part.sig.ident = quote::format_ident!(
+                                "{}_part_{at}",
+                                method.sig.ident,
+                                span = method.sig.ident.span()
+                            );
                         }
-                        part.block.stmts = group.to_vec();
+                        part.block.stmts = group;
                         stages.push(ImplItem::Fn(part));
                     }
                 }

@@ -78,7 +78,7 @@ impl Domain {
     }
 
     fn compile(mut self, mut item: ItemFn) -> Result<TokenStream> {
-        super::optimizer::Simplify.visit_block_mut(&mut item.block);
+        super::optimizer::named(&self.entities, &item.sig, &mut item.block);
         let table = self
             .source
             .as_ref()

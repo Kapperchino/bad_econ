@@ -6,15 +6,15 @@ The game defines entities, relationships and rules in a Rust `#[model]` module. 
 
 | # | Capability | Coverage and limits |
 | --- | --- | --- |
-| 1 | Common subexpression elimination | **Extended.** The [scalar pass](../macros/src/model/optimizer/scalar.rs) reuses identical field-based expressions in straight-line inline methods. Writes to a dependency prevent reuse in that region. |
+| 1 | Common subexpression elimination | **Extended.** The [scalar pass](../macros/src/model/optimizer/scalar.rs) reuses identical field-based expressions in inline methods, named rules and calculations with row or view arguments. It works within a block, including inside a branch. Writes to a dependency, a shadowed receiver or an unknown call prevent reuse across that boundary. |
 | 2 | Field caching | **Extended.** Repeated field reads can become locals. Compatible [reductions](../macros/src/model/query/scan.rs) can share a projected field while keeping their casts separate. |
 | 3 | Loop-invariant code motion | **New.** A simple range loop can move arithmetic on unchanged entity fields outside its body. Indexed reads, unknown calls and divisions keep their evaluation order. |
 | 4 | Iterator fusion | **Extended.** Independent reductions on a common lazy source can share a traversal. Cursor state, ordered adapters, data dependencies and scratch pressure can require separate traversals. |
 | 5 | Partial evaluation | **Extended.** The compiler resolves constant boolean conditions, including short-circuiting. It also uses literal range bounds when estimating query work. |
 | 6 | Dead work elimination | **Extended.** The compiler removes unreachable constant branches and unused immutable locals with simple arithmetic initializers. Calls and mutations are preserved. |
-| 7 | Kernel splitting | **Extended.** The [optimizer](../macros/src/model/optimizer.rs) splits eligible pure rules above 12 assignments into groups of at most eight. Rules with other effects keep their execution order. The scheduler can combine compatible groups again. |
+| 7 | Kernel splitting | **Extended.** The [optimizer](../macros/src/model/optimizer.rs) estimates each eligible assignment from its write and expression cost. Pure inline rules above 48 work units split at assignment boundaries with a target of 32 units per stage. A single expression stays intact. Rules with other effects keep their execution order. The scheduler can combine compatible groups again. |
 | 8 | Kernel fusion | **Extended.** The [scheduler](src/schedule/compile.rs) checks row ordering, dependencies, gates, cadence, device bindings and live columns before combining passes. |
-| 9 | Numeric range inference | **New.** Upper bounds from literals, unsigned casts, masks and remainders can prove that additions, products and bitwise ANDs fit in 32 bits. The result retains its declared type. |
+| 9 | Numeric range inference | **New.** Upper bounds from literals, unsigned casts, masks and remainders can prove that additions, products, bitwise ANDs and division or remainder by a nonzero literal fit in 32 bits. The result retains its declared type. |
 | 10 | Register pressure management | **New.** Fusion uses estimates of live accumulator words and distinct columns. The backend still assigns hardware registers. A budget cannot guarantee zero spills. |
 
 ## Reusing work
@@ -72,5 +72,7 @@ target/release/bad_econ profile --sources --people 1000000 --groups 10000 --skip
 ```
 
 Find a rule name in `gpu_systems` for measured launches and time. Its entries in `source_lines` describe the code expanded for cached variants. A variant may have been compiled before the measured day. Each entry has a definition and a source location. Generated operations without a line use the definition. Counts describe the intermediate representation before backend optimization. A load inside a loop contributes one site regardless of trip count. Use a separate run without `--sources` for performance comparisons.
+
+The [unsigned integer pass](../../vendor/cubecl-opt/src/passes/unsigned.rs) runs after helper expansion and scalar replacement in the C++ family of backends, including Metal, and in WGSL. It uses the intermediate representation’s scalar types. An unsigned division by a constant power of two becomes a right shift. A remainder becomes a mask. When two extended 32-bit words form a 64-bit value, extracting either half can reuse the original word. A 32-bit unsigned value extended to 64 bits has a zero high word, so the following constant propagation pass can remove branches that depend on it.
 
 The [metering example](examples/metering.rs) compares incremental updates with an explicit daily recount and verifies both totals. The [economy benchmark](../../examples/metal-replay.md) measures the full simulation.

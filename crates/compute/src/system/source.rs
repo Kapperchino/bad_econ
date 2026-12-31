@@ -38,6 +38,13 @@ impl RuleSource {
         ENABLED.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    pub fn compiler_counts() -> BTreeMap<&'static str, usize> {
+        match Self::enabled() {
+            true => cubecl_opt::passes::unsigned::Unsigned::counts().into(),
+            false => BTreeMap::new(),
+        }
+    }
+
     fn position(ctx: &Context, loc: &Location) -> Option<String> {
         let (path, line) = leaf_line(ctx, loc)?;
         Some(format!("{}:{line}", path.display()))

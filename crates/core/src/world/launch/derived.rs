@@ -333,6 +333,44 @@ mod tests {
         world.check()
     }
 
+    #[crate::calculation]
+    fn digit_sum(row: &GaugeView) -> u32 {
+        let high = row.reading / 256u32;
+        let low = row.reading % 256u32;
+        high + low
+    }
+
+    #[model]
+    fn decode(gauge: &mut Gauge) {
+        let start = digit_sum(&gauge.view());
+        gauge.display = (gauge.reading & 255u32) + gauge.offset;
+        gauge.alarm = (gauge.reading & 255u32) + gauge.offset;
+        gauge.offset += 1;
+        gauge.sample = start + gauge.offset;
+    }
+
+    #[test]
+    fn named_calculations_keep_reads_on_the_correct_side_of_a_write_on_gpu() -> Result<()> {
+        let mut builder = WorldBuilder::default();
+        builder
+            .populate::<Gauge>(1025, |rows, i| {
+                rows.set_reading(i, u32::MAX - i as u32);
+                rows.set_offset(i, i as u32);
+            })
+            .step(decode);
+        let mut world = builder.open(12)?;
+        world.advance()?;
+        let rows = world.read::<Gauge>()?;
+        for i in 0..1025 {
+            let initial = u32::MAX - i as u32;
+            let before = initial % 256 + i as u32;
+            assert_eq!(rows.display(i), before);
+            assert_eq!(rows.alarm(i), before);
+            assert_eq!(rows.sample(i), initial / 256 + before + 1);
+        }
+        world.check()
+    }
+
     #[parameters]
     struct Scale {
         factor: u32,
