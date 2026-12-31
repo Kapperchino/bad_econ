@@ -1,10 +1,12 @@
 use anyhow::Result;
+use bad_econ::diagnostics::{Report, Stream};
 use bad_econ_core::Device;
 use bad_econ_domain::*;
 use bad_econ_simulation::Simulation;
 use clap::{Parser, ValueEnum};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -15,6 +17,8 @@ enum ResearchPolicy {
 
 #[derive(Parser)]
 struct Arguments {
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
     #[arg(long)]
     scenario: Option<PathBuf>,
     #[arg(long)]
@@ -303,6 +307,9 @@ fn main() -> Result<()> {
         Scenario::new(config)?,
         Device::headless(arguments.workgroup)?,
     )?;
+    let database = arguments.diagnostics.db();
+    let run = database.begin(Report::Run)?;
+    let mut samples = run.stream(Stream::Inspection)?;
     let cohorts = InitialCohorts::new(&simulation.download()?);
     for day in 1..=arguments.days {
         simulation.advance()?;
@@ -335,11 +342,23 @@ fn main() -> Result<()> {
                 initial_people: cohorts.population(&state),
                 industries: industries(&state),
             };
-            println!("{}", serde_json::to_value(&report)?);
+            serde_json::to_writer(&mut samples, &report)?;
+            writeln!(samples)?;
         }
     }
+    samples.flush()?;
+    drop(samples);
     if let Some(path) = arguments.checkpoint {
-        std::fs::write(path, serde_json::to_vec(&simulation.checkpoint()?)?)?;
+        std::fs::write(
+            bad_econ::cli::json_path(&path)?,
+            serde_json::to_vec(&simulation.checkpoint()?)?,
+        )?;
     }
+    run.finish(&serde_json::json!({
+        "device": simulation.device().name,
+        "workgroup": simulation.device().workgroup(),
+        "days": arguments.days,
+        "scenario_hash": simulation.scenario().fingerprint()?,
+    }))?;
     Ok(())
 }

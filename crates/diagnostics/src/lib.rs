@@ -12,6 +12,7 @@ use tempfile::TempDir;
 pub enum Stream {
     Trajectory,
     Network,
+    Inspection,
 }
 
 impl Stream {
@@ -19,6 +20,7 @@ impl Stream {
         match self {
             Self::Trajectory => "trajectory",
             Self::Network => "network",
+            Self::Inspection => "inspection",
         }
     }
 }
@@ -279,14 +281,15 @@ impl Run<'_> {
             }
             false => "CREATE TEMP VIEW trace_data AS SELECT NULL::JSON AS payload WHERE FALSE;",
         };
-        let samples = match self.kind {
-            Report::Run
-                if self.folder().join("trajectory.jsonl").exists()
-                    || self.folder().join("network.jsonl").exists() =>
-            {
-                include_str!("samples.sql")
-            }
-            _ => "",
+        let samples = match [Stream::Trajectory, Stream::Network, Stream::Inspection]
+            .iter()
+            .any(|stream| {
+                self.folder()
+                    .join(format!("{}.jsonl", stream.name()))
+                    .exists()
+            }) {
+            true => include_str!("samples.sql"),
+            false => "",
         };
         let sql = [
             include_str!("runs.sql"),
