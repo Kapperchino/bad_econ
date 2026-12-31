@@ -7,12 +7,12 @@ use bad_econ_core::{
     parameters,
     play::Play,
     record,
+    settlement::Progress,
     system::System,
     table::Ref,
 };
 use bad_econ_domain::ledger::Decision;
 use bad_econ_world::{
-    host::Control,
     subsystem::Trace,
     tables::{Actor, Nation},
     world::World,
@@ -48,11 +48,10 @@ impl List for Verdicts {
 }
 
 #[model(Nation)]
-pub(super) fn count_orders(mut control: Control, turnouts: Listed<Turnouts>) {
+pub(super) fn count_orders(mut progress: Progress, turnouts: Listed<Turnouts>) {
     let orders = turnouts.iter().map(|turnout| turnout.orders).sum::<u32>();
     let longest = turnouts.iter().map(|turnout| turnout.orders).max();
-    control.words[COMPLETED_WORD] += orders;
-    control.words[PROGRESS_WORD] = max(control.words[PROGRESS_WORD], longest.key_or(0));
+    progress.report(orders, longest.key_or(0));
 }
 
 pub type Decisions = BTreeMap<u32, Decision>;

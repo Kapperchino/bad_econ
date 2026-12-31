@@ -1,8 +1,8 @@
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_core::{model, schedule::Schedule, table::Reading};
 use bad_econ_world::{
     business::merchant,
-    host::Control,
     stock::{consume_final, each_good},
     subsystem::{Hosted, Placed, Slot},
     tables::{Actor, ActorRow, ActorView, Actors, FirmRow, Firms, LaterActor},
@@ -60,6 +60,36 @@ impl Carriage {
             .min();
         cheapest.key_or(u32::MAX)
     }
+    #[model(LaterActor)]
+    fn ship_exports(
+        merchant: &mut Actor,
+        config: EconomyConfig,
+        profiles: Profiles<Reading>,
+        actors: Actors,
+        firms: Firms,
+        tables: MarketTables,
+        timetables: routing::Timetables,
+    ) {
+        let view = merchant.view();
+        let good = profiles.at(Ref::beside(view.id())).kind().bits();
+        let buying = !equal(view.foreign_orders(), zero());
+        let carriage = Self {
+            merchant: view.id().row(),
+            good,
+            sites: select(buying, config.actors, config.first_firm),
+        }
+        .cheapest(&config, &profiles, &actors, &timetables);
+        if buying && carriage < u32::MAX {
+            let works = tables.opening_price(good - 1);
+            let ceiling = asking_price(&config, &view, (works as u64) + (carriage as u64));
+            merchant.foreign_price = ticks(ceiling, 0);
+            let order = ForeignOrder::load(&merchant.view(), good, ceiling);
+            if !equal(order.placed(), zero()) {
+                let mut retail = firms.beside(&merchant);
+                order.ship(&mut merchant, &mut retail);
+            }
+        }
+    }
 }
 
 #[calculation]
@@ -107,12 +137,12 @@ impl ForeignOrder {
         )
     }
 
-    fn ship(&self, merchant: &mut ActorRow, retail: &mut FirmRow, control: &mut [u32]) {
+    fn ship(&self, merchant: &mut ActorRow, retail: &mut FirmRow) {
         let good = each_good(self.good);
         let placed = self.placed();
         let stock = merchant.inventory[good];
         let sold = self.filled(stock);
-        let paid = times(sold, self.price).record(control);
+        let paid = fault::checked(times(sold, self.price));
         consume_final(merchant, self.good, sold);
         bad_econ_world::posting::export_receipt(merchant, paid);
         merchant.sales += sold;
@@ -120,40 +150,6 @@ impl ForeignOrder {
         retail.prior_sales += sold;
         retail.retail_orders[good] += placed;
         retail.retail_sold[good] += sold;
-    }
-}
-
-#[model(LaterActor)]
-fn ship_exports(
-    merchant: &mut Actor,
-    config: EconomyConfig,
-    profiles: Profiles<Reading>,
-    actors: Actors,
-    firms: Firms,
-    mut control: Control,
-    tables: MarketTables,
-    timetables: routing::Timetables,
-) {
-    let view = merchant.view();
-    let good = profiles.at(Ref::beside(view.id())).kind().bits();
-    let buying = !equal(view.foreign_orders(), zero());
-    let carriage = query(
-        Carriage {
-            merchant: view.id().row(),
-            good,
-            sites: select(buying, config.actors, config.first_firm),
-        }
-        .cheapest(&config, &profiles, &actors, &timetables),
-    );
-    if buying && carriage < u32::MAX {
-        let works = tables.opening_price(good - 1);
-        let ceiling = asking_price(&config, &view, (works as u64) + (carriage as u64));
-        merchant.foreign_price = ticks(ceiling, 0);
-        let order = ForeignOrder::load(&merchant.view(), good, ceiling);
-        if !equal(order.placed(), zero()) {
-            let mut retail = firms.beside(&merchant);
-            order.ship(&mut merchant, &mut retail, &mut control.words);
-        }
     }
 }
 

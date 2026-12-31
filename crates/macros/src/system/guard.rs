@@ -123,10 +123,15 @@ impl Guard {
         let guard = format_ident!("__active_{}", item.sig.ident);
         let then = &branch.then_branch;
         let selection = quote!(::bad_econ_core::filter::Selection);
+        let context = item
+            .attrs
+            .iter()
+            .find(|attr| attr.path().is_ident("model_context"));
         supported.then(|| Self {
             definition: quote! {
                 #[::bad_econ_core::filter(over = #table)]
                 #[measure_row_work]
+                #context
                 fn #guard(#(#parameters),*) -> bool { #condition }
             },
             parameter: quote!(#[comptime] __selection: #selection,),

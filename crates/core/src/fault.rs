@@ -6,7 +6,7 @@ use crate::{
     table::{ColumnId, SeatsExhausted, Unlisted},
 };
 use bad_econ_compute::{
-    storage::tiles::Words,
+    storage::{flags::KernelFaults, tiles::Words, words::CheckedTicks},
     system::{ResourceTouch, Sharing, StandIn, StandIns, SystemParam, Unit, Writers, touch_fault},
 };
 use cubecl::prelude::*;
@@ -23,6 +23,75 @@ impl Fault for ArithmeticUnderflow {}
 impl Fault for DanglingReference {}
 impl Fault for DoubleClaim {}
 impl Fault for ColumnOutgrown {}
+
+#[cube]
+pub fn reject<F: Fault>() {
+    let context = crate::model::query::context(comptime!(None));
+    let mut faults = context.faults();
+    faults.raise(comptime!(FaultId::of::<F>()), true);
+}
+
+#[derive(CubeType)]
+pub struct CheckedAmounts {
+    errors: KernelFaults,
+}
+
+#[cube]
+impl CheckedAmounts {
+    pub fn empty() -> Self {
+        CheckedAmounts {
+            errors: KernelFaults::none(),
+        }
+    }
+
+    pub fn take(&mut self, amount: CheckedTicks) -> crate::Ticks {
+        amount.accumulate(&mut self.errors)
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.errors.is_empty()
+    }
+
+    pub fn finish(self) -> bool {
+        let valid = self.is_valid();
+        if !valid {
+            reject::<ArithmeticOverflow>();
+        }
+        valid
+    }
+}
+
+#[cube]
+pub fn checked(amount: CheckedTicks) -> crate::Ticks {
+    if !amount.is_valid() {
+        reject::<ArithmeticOverflow>();
+    }
+    amount.value
+}
+
+#[cube]
+pub fn divide_up(amount: crate::Ticks, divisor: u32) -> crate::Ticks {
+    let increment = crate::storage::words::ticks(divisor - 1, 0);
+    let rounded = checked(crate::storage::words::plus(amount, increment));
+    crate::storage::words::divide(rounded, divisor)
+}
+
+#[cube]
+pub fn checked_sum(left: u64, right: u64) -> u64 {
+    let sum = left + right;
+    if sum < left {
+        reject::<ArithmeticOverflow>();
+    }
+    sum
+}
+
+#[cube]
+pub fn subtract<F: Fault>(left: crate::Ticks, right: crate::Ticks) -> crate::Ticks {
+    if crate::storage::words::lt(left, right) {
+        reject::<F>();
+    }
+    crate::storage::words::minus(left, right)
+}
 
 pub fn column_mark(column: ColumnId) -> u32 {
     (name_seed(column.table).rotate_left(u32::BITS / 2) ^ name_seed(column.name)) | 1
@@ -91,6 +160,21 @@ impl FaultKinds {
 
     pub fn words(&self) -> usize {
         self.kinds.len() + 1
+    }
+
+    pub(crate) fn progress_word(&self) -> usize {
+        match self.base {
+            0 => self.span().end,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn completed_word(&self) -> usize {
+        self.span().end.max(self.progress_word() + 1)
+    }
+
+    pub fn control(&self, device: &crate::Device) -> crate::Buffer {
+        device.tensor(&vec![0; self.completed_word() + 1])
     }
 
     pub fn outgrown_word(&self) -> u32 {
@@ -391,6 +475,10 @@ impl Claims {
 #[derive(CubeType)]
 pub struct FaultWords {
     pub words: Box<[u32]>,
+    #[cube(comptime)]
+    pub(crate) progress: usize,
+    #[cube(comptime)]
+    pub(crate) completed: usize,
 }
 
 impl FaultWords {
@@ -411,6 +499,8 @@ impl SystemParam for FaultWords {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         let faults = unit.arguments.read::<Faults>("");
         FaultWordsExpand {
+            progress: faults.kinds.progress_word(),
+            completed: faults.kinds.completed_word(),
             words: faults.words.__expand_slice_method(unit.scope),
         }
     }
@@ -481,22 +571,34 @@ mod tests {
         stool.set_top(group.lane());
     }
 
-    #[system(over = Stool)]
+    #[crate::model(Stool)]
+    fn independent_slots(id: RowId, stools: Stools) {
+        let mut stool = stools.edit(Ref::<Stool>::new(id.row / 2));
+        let side = At::<Side>::new(id.row & 1);
+        stool.set_sides(side, id.row);
+        stool.set_sides(side, id.row + 1);
+    }
+
+    #[crate::calculation]
+    fn update_top(stool: &mut StoolRow, value: u32) {
+        stool.set_top(value);
+    }
+
+    #[crate::model(Stool)]
     fn whole_rows(id: RowId, stools: Stools) {
-        let mut stool = stools.claim_row(Ref::<Stool>::new(id.row / 2));
-        stool.set_top(id.row);
+        let mut stool = stools.edit(Ref::<Stool>::new(id.row / 2));
+        update_top(&mut stool, id.row);
         stool.set_sides(At::<Side>::new(1u32), id.row);
     }
 
-    #[system(over = Stool)]
+    #[crate::model(Stool)]
     fn mixed_rows(id: RowId, stools: Stools) {
         let row = Ref::<Stool>::new(id.row / 2);
-        if id.row % 2 == 0 {
-            stools.claim_row(row).set_top(id.row);
+        let mut stool = stools.edit(row);
+        if id.row & 1 == 0 {
+            update_top(&mut stool, id.row);
         } else {
-            stools
-                .claim_at(row)
-                .set_sides(At::<Side>::new(0u32), id.row);
+            stool.set_sides(At::<Side>::new(0u32), id.row);
         }
     }
 
@@ -512,6 +614,13 @@ mod tests {
         assert_eq!(world.instance(same_row).spec.claimed_writes().count(), 1);
         assert_eq!(world.instance(whole_rows).spec.whole_rows, ["Stool"]);
         assert!(world.instance(mixed_rows).spec.whole_rows.is_empty());
+        world.play().run(independent_slots);
+        world.check()?;
+        let slots = world.read::<Stool>()?;
+        for row in 0..SEATS / 2 {
+            assert_eq!(slots.sides(row, 0), 2 * row as u32 + 1);
+            assert_eq!(slots.sides(row, 1), 2 * row as u32 + 2);
+        }
         world.play().run(separate_keys).run(mixed_rows);
         world.check()?;
         let stools = world.read::<Stool>()?;

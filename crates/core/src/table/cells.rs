@@ -18,8 +18,8 @@ use bad_econ_compute::{
         words::{Ticks, equal, lt, minus, plus, zero},
     },
     system::{
-        Access, Arguments, Extent, Glimpse, StandIn, StandIns, Standpoint, SystemSpec, Unit,
-        address, glimpse,
+        Access, Arguments, Extent, Glimpse, RowEdit, StandIn, StandIns, Standpoint, SystemSpec,
+        Unit, address, glimpse,
     },
 };
 use cubecl::prelude::*;
@@ -358,6 +358,8 @@ pub struct PartCells {
 #[derive(CubeType, Clone)]
 #[expand(derive(Clone))]
 pub struct Cells {
+    #[cube(comptime)]
+    edit: Option<RowEdit>,
     ground: Ground,
     faults: Faults,
     parts: Sequence<PartCells>,
@@ -424,6 +426,7 @@ impl Cells {
 
     fn placed(&self, row: u32, #[comptime] holding: Holding, #[comptime] reach: Reach) -> Cells {
         Cells {
+            edit: comptime!(None),
             ground: self.ground.clone(),
             faults: self.faults.clone(),
             parts: self.parts.clone(),
@@ -437,6 +440,7 @@ impl Cells {
 
     fn seated(&self, part: &PartCells, seat: u32, #[comptime] reach: Reach) -> Cells {
         Cells {
+            edit: comptime!(None),
             ground: part.ground.clone(),
             faults: self.faults.clone(),
             parts: Sequence::<PartCells>::new(),
@@ -664,6 +668,10 @@ impl Cells {
     }
 
     pub fn set<C: Column>(&mut self, #[comptime] column: ColumnId, key: u32, value: C) {
+        #[comptime]
+        if comptime!(self.edit.is_some()) {
+            self.note_edit(column, key);
+        }
         match comptime!(Homes::of(&self.parted, column)) {
             Homes::Alone(home) => self.write::<C>(home, column, key, value),
             Homes::Shared { part, keys } => {
@@ -1264,7 +1272,31 @@ impl SortedProbe for EarlierRow {
     }
 }
 
+impl Cells {
+    pub fn edited<T: TableName>(&self, row: u32) -> Self {
+        self.claim_row(row)
+    }
+
+    fn note_edit(&self, _column: ColumnId, _key: u32) {}
+}
+
 impl CellsExpand {
+    pub fn __expand_edited_method<T: TableName>(
+        &self,
+        scope: &Scope,
+        row: NativeExpand<u32>,
+    ) -> Self {
+        let mut cells = self.__expand_claim_row_method(scope, row);
+        cells.edit = RowEdit::open(scope, T::NAME, row);
+        cells
+    }
+
+    fn __expand_note_edit_method(&self, scope: &Scope, column: ColumnId, key: NativeExpand<u32>) {
+        if let Some(edit) = self.edit {
+            edit.write(scope, column, key);
+        }
+    }
+
     fn at_place<T: TableName>(unit: &Unit<'_>, row: NativeExpand<u32>, holding: Holding) -> Self {
         let table = unit.arguments.read::<TableInput>(T::NAME);
         let ground = |name| GroundExpand::of(unit, name);
@@ -1284,6 +1316,7 @@ impl CellsExpand {
             },
         );
         Self {
+            edit: None,
             ground: ground(T::NAME),
             faults: Faults::of(unit),
             parts,

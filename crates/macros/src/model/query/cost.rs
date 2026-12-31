@@ -89,6 +89,10 @@ impl Execution {
             .find(|rows| Self::for_size(query, sources, Some(*rows)) == Self::Serial)?;
         let tuning = match query.reduction {
             Reduction::Count
+            | Reduction::Any
+            | Reduction::All
+            | Reduction::Find
+            | Reduction::Accumulate(_)
             | Reduction::Sum
             | Reduction::WideSum
             | Reduction::Minimum

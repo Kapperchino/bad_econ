@@ -78,9 +78,10 @@ impl Domain {
     }
 
     fn compile(mut self, mut item: ItemFn) -> Result<TokenStream> {
+        Ports::bind(&mut item);
         let helpers = super::query::helpers(&mut item)?;
         if self.group.is_none() {
-            super::query::infer_workflow(&mut item.block);
+            super::query::infer_workflow(&mut item);
         }
         let inferred = super::rule::slices(&mut item)?;
         self.group = self.group.or(inferred);
@@ -204,4 +205,61 @@ impl VisitMut for Domain {
 
 pub(super) fn expand(options: TokenStream, mut item: ItemFn) -> Result<TokenStream> {
     Domain::of(options, &mut item)?.compile(item)
+}
+
+struct Ports {
+    bindings: std::collections::BTreeMap<Ident, String>,
+    controls: Option<Ident>,
+}
+
+impl Ports {
+    fn bind(item: &mut ItemFn) {
+        let bindings = item
+            .sig
+            .inputs
+            .iter()
+            .filter_map(|arg| match arg {
+                FnArg::Typed(arg) if let Pat::Ident(id) = &*arg.pat => {
+                    Some((id.ident.clone(), type_name(&arg.ty)))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut ports = Self {
+            bindings,
+            controls: None,
+        };
+        ports.visit_block_mut(&mut item.block);
+        if let Some(name) = ports.controls {
+            item.sig
+                .inputs
+                .push(parse_quote!(mut #name: ::bad_econ_core::fault::FaultWords));
+        }
+    }
+}
+
+impl VisitMut for Ports {
+    fn visit_expr_method_call_mut(&mut self, call: &mut syn::ExprMethodCall) {
+        visit_mut::visit_expr_method_call_mut(self, call);
+        if let Expr::Path(path) = &*call.receiver
+            && let Some(id) = path.path.get_ident()
+            && let Some(port) = self.bindings.get(id)
+            && matches!(
+                (
+                    port.as_str(),
+                    call.method.to_string().as_str(),
+                    call.args.len()
+                ),
+                ("Matched", "direct", 0)
+                    | ("Matched", "through", 1)
+                    | ("Issuer", "issue", 4)
+                    | ("Invoiced", "collect", 0)
+            )
+        {
+            let name = self
+                .controls
+                .get_or_insert_with(|| format_ident!("__settlement"));
+            call.args.push(parse_quote!(&mut #name.words));
+        }
+    }
 }

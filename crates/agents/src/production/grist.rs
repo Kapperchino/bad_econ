@@ -1,4 +1,5 @@
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_core::{
     model,
     schedule::{Gating, Schedule, Series},
@@ -10,7 +11,6 @@ use bad_econ_world::trade::Grist;
 use bad_econ_world::{
     business::{batch_payroll, operating},
     crews::Roster,
-    host::Control,
     millers::{mill_of, portion_of, rounds},
     service::unfunded_freight,
     stock::{each_good, stock_with_transit},
@@ -59,18 +59,18 @@ struct Harvest {
 
 #[calculation]
 impl Harvest {
-    fn of(config: &EconomyConfig, household: &ActorView, control: &mut [u32]) -> Harvest {
+    fn of(config: &EconomyConfig, household: &ActorView) -> Harvest {
         let days = food::HouseholdRation::shopping_days(config);
-        let bread = stock_with_transit(household, good_word(Good::Bread)).record(control);
+        let bread = fault::checked(stock_with_transit(household, good_word(Good::Bread)));
         let needed = positive(times32(household.food_need.extract(LOW_WORD), days), bread);
         let baked = minimum(
-            food::HomeKitchen::of(config, household).flour_for_bread(control, needed),
+            food::HomeKitchen::of(config, household).flour_for_bread(needed),
             food::HomeKitchen::flour_capacity(config, household, days),
         );
-        let held = stock_with_transit(household, good_word(Good::Flour)).record(control);
+        let held = fault::checked(stock_with_transit(household, good_word(Good::Flour)));
         let grain = positive(
             household.inventory[each_good(good_word(Good::Grain))],
-            home_production::seed_reserve(config, household, control),
+            home_production::seed_reserve(config, household),
         );
         let cash = positive(household.cash, unfunded_freight(config, household));
         Harvest {
@@ -97,7 +97,6 @@ impl GristOrder {
         household: &ActorView,
         harvest: &Harvest,
         seat: u32,
-        control: &mut [u32],
     ) -> GristOrder {
         let chosen = mill_of(roster, household, seat);
         let portion = portion_of(roster, household, seat);
@@ -106,7 +105,7 @@ impl GristOrder {
         let served = chosen > 0 && grinds_own_grain(config, household) && operating(&miller);
         let grain = narrowed(portion.of(harvest.grain));
         let grist = divide(
-            times(grain, FLOUR_PER_GRAIN).record(control),
+            fault::checked(times(grain, FLOUR_PER_GRAIN)),
             GRAIN_PER_FLOUR,
         );
         let toll = toll(&miller);
@@ -153,21 +152,12 @@ fn request_grist(
     config: EconomyConfig,
     actors: Actors,
     roster: Roster,
-    mut control: Control,
     mut requested: Post<Requested>,
 ) {
     let household = row.view();
-    let harvest = Harvest::of(&config, &household, &mut control.words);
+    let harvest = Harvest::of(&config, &household);
     for seat in 0..rounds(&roster, row.id().row()) {
-        let order = GristOrder::new(
-            &config,
-            &actors,
-            &roster,
-            &household,
-            &harvest,
-            seat,
-            &mut control.words,
-        );
+        let order = GristOrder::new(&config, &actors, &roster, &household, &harvest, seat);
         if order.flour > 0 {
             requested.post(order.key(&config), order.flour, 0u32);
         }
@@ -180,26 +170,17 @@ fn serve_grist(
     config: EconomyConfig,
     actors: Actors,
     roster: Roster,
-    mut control: Control,
     requested: Sums<Requested>,
     mut exchanged: Post<Exchanged>,
     mut tolled: Post<Tolled>,
     mut queued: Post<Queued>,
 ) {
-    let harvest = Harvest::of(&config, &row.view(), &mut control.words);
+    let harvest = Harvest::of(&config, &row.view());
     let mut ground = 0u64;
     let mut brought = 0u64;
     let mut paid = 0u64;
     for seat in 0..rounds(&roster, row.id().row()) {
-        let order = GristOrder::new(
-            &config,
-            &actors,
-            &roster,
-            &row.view(),
-            &harvest,
-            seat,
-            &mut control.words,
-        );
+        let order = GristOrder::new(&config, &actors, &roster, &row.view(), &harvest, seat);
         if order.flour > 0 {
             let key = order.key(&config);
             let requested = max(requested.first(key), order.flour);
@@ -238,7 +219,7 @@ fn settle_grist(
     grist.mill(&mut row);
     row.sales += flour;
     row.unfilled += ticks(tolled.second(id.row), 0);
-    let mut refusal = refusals.claim(Unique::<Refusal>::beside::<Actor>(row.own()));
+    let mut refusal = refusals.edit(Unique::<Refusal>::beside::<Actor>(row.own()));
     refusal.add_served(queued.first(id.row));
     refusal.add_orders(queued.second(id.row));
 }

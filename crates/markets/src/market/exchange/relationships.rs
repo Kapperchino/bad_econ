@@ -68,7 +68,7 @@ impl Entry {
     }
 
     fn store(&self, contacts: &Contacts, at: Ref<Contact>) {
-        let mut contact = contacts.claim_at(at);
+        let mut contact = contacts.edit(at);
         contact.set_key(self.key);
         contact.set_peer(self.peer);
         contact.set_last_trade(self.last_trade);
@@ -119,7 +119,7 @@ impl Entry {
 #[calculation]
 fn saturating_sum(left: Ticks, right: Ticks) -> Ticks {
     let sum = plus(left, right);
-    select(sum.faults.is_empty(), sum.value, ticks(u32::MAX, u32::MAX))
+    sum.unwrap_or(ticks(u32::MAX, u32::MAX))
 }
 
 #[calculation]
@@ -223,7 +223,7 @@ impl AddressBook {
                 weakest.consider(importance, at, at);
             });
         }
-        let replace = query(weakest.minimum());
+        let replace = weakest.minimum();
         let target = select(known > 0, known - 1, replace.index);
         let writes = known > 0 || !lt(trade.value, replace.key);
         (0u32..slots)

@@ -410,7 +410,7 @@ impl MarketTables {
 #[calculation]
 pub fn post_tools_quote(prices: &GoodPrices, price: u32) {
     let row = Ref::<GoodPrice>::new(const { TOOLS_QUOTE_ROW });
-    let mut quote = prices.claim_at(row);
+    let mut quote = prices.edit(row);
     quote.set_price(price);
 }
 
@@ -432,7 +432,7 @@ impl RingGoods {
     pub fn mark(&self, actor: u32, goods: u32) {
         match &self.marks {
             Some(marks) => {
-                let mut mark = marks.claim_at(Ref::<RingMark>::new(actor));
+                let mut mark = marks.edit(Ref::<RingMark>::new(actor));
                 let held = mark.goods();
                 if held & goods != goods {
                     mark.set_goods(held | goods);

@@ -6,6 +6,7 @@ use crate::service::{Service, going_price};
 use crate::stock;
 use crate::tables::{ActorRow, ActorView, FirmRow, FirmView, InputCosts, InputTicks, Inputs};
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_core::table::At;
 use bad_econ_core::table::Reading;
 use bad_econ_domain::enterprise::{BusinessScale, EnterpriseModel};
@@ -376,8 +377,8 @@ pub struct ShiftBudget {
 
 #[calculation]
 impl ShiftBudget {
-    pub fn of(config: &EconomyConfig, firm: &ActorView, control: &mut [u32]) -> Self {
-        let cash = positive(firm.business_opening_cash, obligation(firm, control));
+    pub fn of(config: &EconomyConfig, firm: &ActorView) -> Self {
+        let cash = positive(firm.business_opening_cash, obligation(firm));
         let wage = match const { config.bargaining.wages } {
             WageSetting::Bargained => legal_grid_rate(config),
             WageSetting::Posted => number(firm.wage),
@@ -435,12 +436,11 @@ impl HandlingBatch {
 }
 
 #[calculation]
-pub fn obligation(firm: &ActorView, control: &mut [u32]) -> Ticks {
-    plus(
+pub fn obligation(firm: &ActorView) -> Ticks {
+    fault::checked(plus(
         firm.rent_arrears,
         select(number(firm.labor_minutes) == 0, zero(), firm.premises_rent),
-    )
-    .record(control)
+    ))
 }
 
 #[calculation]
@@ -468,11 +468,11 @@ pub fn storage_capacity(profiles: &Profiles<Reading>, firm: &ActorView) -> Ticks
 }
 
 #[calculation]
-pub fn storage_used(config: &EconomyConfig, firm: &ActorView, control: &mut [u32]) -> Ticks {
+pub fn storage_used(config: &EconomyConfig, firm: &ActorView) -> Ticks {
     (1u32..Good::COUNT as u32 + 1).fold(zero(), |used, good| {
-        let held = stock::stock_with_transit(firm, good).record(control);
-        let space = times(held, storage_decilitres(config, good)).record(control);
-        plus(used, space).record(control)
+        let held = fault::checked(stock::stock_with_transit(firm, good));
+        let space = fault::checked(times(held, storage_decilitres(config, good)));
+        fault::checked(plus(used, space))
     })
 }
 
@@ -518,9 +518,9 @@ pub fn household_seller(config: &EconomyConfig, firm: &ActorView) -> bool {
 }
 
 #[calculation]
-fn rounded_price(precise: Ticks, control: &mut [u32]) -> Ticks {
+fn rounded_price(precise: Ticks) -> Ticks {
     divide(
-        plus(precise, ticks(PRICE_SCALE / 2, 0)).record(control),
+        fault::checked(plus(precise, ticks(PRICE_SCALE / 2, 0))),
         PRICE_SCALE,
     )
 }
@@ -540,28 +540,22 @@ impl PriceQuote {
         }
     }
 
-    pub fn adjust(
-        &self,
-        config: &EconomyConfig,
-        actor: &mut ActorRow,
-        multiplier: u32,
-        control: &mut [u32],
-    ) {
+    pub fn adjust(&self, config: &EconomyConfig, actor: &mut ActorRow, multiplier: u32) {
         let price = self.price;
         let previous = self.precise;
-        let rounded = rounded_price(previous, control);
+        let rounded = rounded_price(previous);
         let held = select(
             equal(rounded, price),
             previous,
-            times(price, PRICE_SCALE).record(control),
+            fault::checked(times(price, PRICE_SCALE)),
         );
-        let next = divide(times(held, multiplier).record(control), PRICE_SCALE);
+        let next = divide(fault::checked(times(held, multiplier)), PRICE_SCALE);
         let next = minimum(
             maximum(next, times32(config.minimum_price, PRICE_SCALE)),
             times32(const { PRICE_LIMIT }, PRICE_SCALE),
         );
         actor.price_quote = next;
-        actor.price = rounded_price(next, control);
+        actor.price = rounded_price(next);
     }
 }
 
@@ -578,18 +572,13 @@ pub fn daily_handling_capacity(
 }
 
 #[calculation]
-pub fn batches_apart(firms: u32, units: Ticks, batch: u32, control: &mut [u32]) -> Ticks {
-    let apiece = divide_up(divide_up(units, firms, control), batch, control);
-    times(apiece, firms).record(control)
+pub fn batches_apart(firms: u32, units: Ticks, batch: u32) -> Ticks {
+    let apiece = fault::divide_up(fault::divide_up(units, firms), batch);
+    fault::checked(times(apiece, firms))
 }
 
 #[calculation]
-pub fn handling_demand(
-    profiles: &Profiles<Reading>,
-    firm: &ActorView,
-    retail: &FirmView,
-    control: &mut [u32],
-) -> Ticks {
+pub fn handling_demand(profiles: &Profiles<Reading>, firm: &ActorView, retail: &FirmView) -> Ticks {
     let profile = profiles.at(Ref::beside(firm.id()));
     let primary = profile.kind().bits();
     let least = ticks(profile.firms(), 0);
@@ -601,7 +590,7 @@ pub fn handling_demand(
             let at = stock::each_good(good);
             let forecast = retail.retail_demand[at];
             let stock = firm.inventory[at];
-            total = plus(total, minimum(stock, maximum(forecast, least))).record(control);
+            total = fault::checked(plus(total, minimum(stock, maximum(forecast, least))));
         }
     }
     total
@@ -626,13 +615,11 @@ pub fn capital_commitment(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
     firm: &ActorView,
-    control: &mut [u32],
 ) -> Ticks {
-    plus(
+    fault::checked(plus(
         cost(config, construction_commitment(firm)),
         tools_cost(tables, machine_shortfall(config, profiles, firm)),
-    )
-    .record(control)
+    ))
 }
 
 #[calculation]

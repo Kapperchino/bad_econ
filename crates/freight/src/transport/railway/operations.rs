@@ -1,6 +1,6 @@
 use super::*;
 use bad_econ_core::{
-    groups::Split,
+    model::query::Allocation,
     table::{At, narrowed},
 };
 use bad_econ_domain::railway::{
@@ -60,7 +60,7 @@ pub(super) fn railway() -> At<EachGood> {
 
 #[calculation]
 fn held(actors: &Actors, capacity: &RegionalCapacity) -> ActorRow {
-    actors.claim_at(capacity.holder())
+    actors.edit(capacity.holder())
 }
 
 #[calculation]
@@ -358,7 +358,7 @@ struct TrackService {
     maintained: bool,
     builders: u32,
     upkeep: u32,
-    works: Split,
+    works: Allocation,
     capacity: u64,
     operating: u64,
 }
@@ -375,18 +375,23 @@ impl TrackService {
         let planned = narrowed(self.operating);
         let supplied = fuel_reach(&tracks.terms, coal, planned);
         if lt(supplied, planned) {
-            let mut shares = Split::new(supplied, planned);
-            for at in 0..tracks.held.count(carrier) {
-                let region = tracks.held.nth(carrier, at);
-                let track = RegionalCapacity::new(&tracks.terms, region.row());
-                let mut holder = held(actors, &track);
-                let desired = track.value(&holder.view(), const { RailCapacityField::Available });
-                track.set(
-                    &mut holder,
-                    const { RailCapacityField::Available },
-                    shares.next(desired),
-                );
-            }
+            (0u32..tracks.held.count(carrier))
+                .allocate(native(supplied), native(planned), |at| {
+                    let region = tracks.held.nth(carrier, at);
+                    let track = RegionalCapacity::new(&tracks.terms, region.row());
+                    let holder = actors.live(track.holder());
+                    native(track.value(&holder, const { RailCapacityField::Available }))
+                })
+                .for_each(|at, amount| {
+                    let region = tracks.held.nth(carrier, at);
+                    let track = RegionalCapacity::new(&tracks.terms, region.row());
+                    let mut holder = held(actors, &track);
+                    track.set(
+                        &mut holder,
+                        const { RailCapacityField::Available },
+                        narrowed(amount),
+                    );
+                });
         }
         supplied
     }
@@ -402,7 +407,7 @@ impl TrackService {
         let upkept = min(extra, self.upkeep);
         self.upkeep -= upkept;
         let missing = missing_levels(terms, level, demand, self.builders);
-        let upgraded = self.works.next(ticks(missing, 0)).extract(LOW_WORD);
+        let upgraded = self.works.share(missing as u64) as u32;
         let level = level + upgraded;
         let served = select(self.maintained && level > 0, 1 + upkept + upgraded, 0);
         let available = scheduled(terms, served, demand);
@@ -422,7 +427,7 @@ impl TrackService {
 
 #[calculation]
 fn operator(actors: &Actors, carrier: &CarrierRow) -> ActorRow {
-    actors.claim(carrier.firm)
+    actors.edit(carrier.firm)
 }
 
 #[bad_econ_core::model]
@@ -464,7 +469,7 @@ pub(super) fn operate_railways(
         maintained: work.maintained,
         builders,
         upkeep: work.upkept,
-        works: Split::new(ticks(upgrades, 0), ticks(plan.missing, 0)),
+        works: Allocation::new(upgrades as u64, plan.missing as u64),
         capacity: 0u64,
         operating: 0u64,
     };

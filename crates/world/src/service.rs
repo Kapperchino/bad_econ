@@ -3,6 +3,7 @@ use crate::configuration::SERVICE_QUOTES_START;
 use crate::tables::{ActorRow, ActorView, MarketTerm, MarketTerms, Provider, ProviderMirror};
 use crate::*;
 use bad_econ_core::Device;
+use bad_econ_core::fault;
 use bad_econ_core::{table::Ref, world::TableStore};
 pub use bad_econ_domain::service::Service;
 
@@ -68,7 +69,7 @@ pub fn unfunded_freight(config: &EconomyConfig, client: &ActorView) -> Ticks {
 #[calculation]
 pub fn post_going_price(terms: &MarketTerms, #[fixed] service: Service, price: u32) {
     let row = Ref::<MarketTerm>::new(quote_index(service));
-    let mut quote = terms.claim_at(row);
+    let mut quote = terms.edit(row);
     quote.set_value(price);
 }
 
@@ -89,8 +90,8 @@ impl ServiceBook {
         }
     }
 
-    pub fn requested(&self, control: &mut [u32]) -> Ticks {
-        plus(self.served, self.turned_away).record(control)
+    pub fn requested(&self) -> Ticks {
+        fault::checked(plus(self.served, self.turned_away))
     }
 
     pub fn price_index(&self, response: u32) -> u32 {
@@ -107,19 +108,8 @@ impl ServiceBook {
         )
     }
 
-    pub fn reprice(
-        &self,
-        tables: &MarketTables,
-        config: &EconomyConfig,
-        provider: &mut ActorRow,
-        control: &mut [u32],
-    ) {
+    pub fn reprice(&self, tables: &MarketTables, config: &EconomyConfig, provider: &mut ActorRow) {
         let index = self.price_index(config.price_response);
-        PriceQuote::of(&provider.view()).adjust(
-            config,
-            provider,
-            tables.multiplier(index),
-            control,
-        );
+        PriceQuote::of(&provider.view()).adjust(config, provider, tables.multiplier(index));
     }
 }

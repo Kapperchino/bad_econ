@@ -39,6 +39,6 @@ pub fn call_strikes(
     row.probability = probability;
     row.participation = participation;
     if participation.is(StrikeParticipation::Striking) {
-        actors.claim(rule.household()).set_time(zero());
+        actors.edit(rule.household()).set_time(zero());
     }
 }

@@ -27,7 +27,6 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{codes::word_codes, enterprise::FoodAccess};
 use bad_econ_world::{
-    host::Control,
     sidelines::{sells_handmade, sells_on_the_side},
     tables::{Actor, Actors, Firms, LocalMarkets, Refusals, Settlement},
     towns::HomeTowns,
@@ -443,7 +442,6 @@ fn name_unmet(
     profiles: Profiles<Reading>,
     actors: Actors,
     firms: Firms,
-    mut control: Control,
     crew: Crew,
     shoppers: Shoppers,
     baskets: Baskets,
@@ -470,7 +468,6 @@ fn name_unmet(
             &trader,
             &terms.value,
             const { crew.stall.side },
-            &mut control.words,
         );
         let owner = crew.stall.first_buyer + lacking.owner;
         let budget = budgets.at(cell_of(&crew.stall, &shoppers, owner).target());
@@ -540,7 +537,7 @@ fn note_town(
     markets: LocalMarkets,
 ) {
     let market = homes.market(id.row, terms.value.traded_good());
-    let mut market = markets.claim_at(market);
+    let mut market = markets.edit(market);
     market.add_seekers(unserved.second(id.row));
     market.add_unserved(ticks(unserved.first(id.row), 0));
 }
@@ -552,7 +549,7 @@ fn note_food_access(id: RowId, actors: Actors, crew: Crew, baskets: Baskets, tri
         let errand = At::<Errand>::new(crew.stall.errand);
         for seat in crew.first(trip.shopper)..crew.past(trip.shopper) {
             if baskets.at(Ref::<Basket>::new(seat)).wanted(errand) > 0 {
-                let mut buyer = actors.claim_at(crew.member(seat));
+                let mut buyer = actors.edit(crew.member(seat));
                 buyer.set_food_access(ticks(trip.access, 0));
             }
         }
@@ -576,10 +573,9 @@ fn report_unmet(
     missed: Sums<Missed>,
     turned_away: Sums<TurnedAway>,
     mut refusals: Refusals,
-    mut control: Control,
 ) {
     let seller = reporting.first_seller + id.row;
-    let mut claimed = actors.claim_at(Ref::<Actor>::new(seller));
+    let mut claimed = actors.edit(Ref::<Actor>::new(seller));
     let seat = claimed.own();
     let mut retail = firms.claim_of(seat);
     for row in 0..shortages.count() {
@@ -609,7 +605,6 @@ fn report_unmet(
                 &mut claimed,
                 &mut retail,
                 shortage.good(),
-                &mut control.words,
             );
         }
     }

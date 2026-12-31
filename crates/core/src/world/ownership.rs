@@ -427,8 +427,7 @@ fn rules_look_at_the_audited_day_beside_the_live_one_on_gpu() -> Result<()> {
     world.play().run(visit_office);
     let mut books = Books::opening();
     let recalled = world.recall::<Saver>()?;
-    let mut past = world.beside(recalled.tables().iter().cloned());
-    past.faults = device.tensor(&vec![0; world.fault_kinds.words()]);
+    let past = world.isolated(recalled.tables().iter().cloned());
     past.play().run(count_deposits);
     books.count_deposits();
     let offices = past.read::<Office>()?;

@@ -5,12 +5,11 @@ use super::{
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::storage::{
     codes::{Code, code_word},
-    flags::{FaultFlags, KernelFaults},
     layout::{HIGH_WORD, LOW_WORD},
     words::*,
 };
 use bad_econ_core::{
-    fault::Faults,
+    fault::{ArithmeticOverflow, CheckedAmounts, checked, reject},
     index::Partition,
     model,
     system::Clock,
@@ -18,7 +17,7 @@ use bad_econ_core::{
 };
 use bad_econ_domain::finance::{Consent, FINANCE_SCALE, LoanStatus};
 use bad_econ_world::institutions::{lend, repay};
-use bad_econ_world::{host::raise, tables::Actors};
+use bad_econ_world::{host::InvalidCoordinate, tables::Actors};
 
 #[value]
 struct BankBook {
@@ -55,17 +54,15 @@ pub fn issue_loans(
     actors: Actors,
     held: Partition<loan_term::bank>,
     clock: Clock,
-    mut faults: Faults,
 ) {
     let bank = row.own();
     let day = clock.day();
     let rule = rules.at(Ref::<BankRule>::new(bank.row()));
     let mut book = BankBook::of(&row);
-    let mut raised = KernelFaults::none();
     for at in 0..held.count(bank.row()) {
-        let mut contract = terms.claim(held.own(bank, at));
-        let mut loan = loans.claim(Unique::<Loan>::beside::<LoanTerm>(contract.own()));
-        let mut borrower = actors.claim(contract.borrower());
+        let mut contract = terms.edit(held.own(bank, at));
+        let mut loan = loans.edit(Unique::<Loan>::beside::<LoanTerm>(contract.own()));
+        let mut borrower = actors.edit(contract.borrower());
         let mut decision = Code::<LoanDecision>::of(LoanDecision::NoEvent);
         let cash = borrower.cash();
         let requested = minimum(contract.requested(), positive(contract.target_cash(), cash));
@@ -77,7 +74,7 @@ pub fn issue_loans(
             && !equal(requested, zero());
         if eligible {
             decision.set(LoanDecision::Rejected);
-            let mut lending = KernelFaults::none();
+            let mut lending = CheckedAmounts::empty();
             let capacity = CreditCapacity {
                 equity: book.equity,
                 minimum_capital: rule.minimum_capital(),
@@ -97,15 +94,20 @@ pub fn issue_loans(
                 secured: contract.secured(),
             };
             let amount = credit.limit(&capacity, &mut lending);
-            let risk = CheckedTicks::ceiling_ratio(amount, capacity.risk_weight, FINANCE_SCALE)
-                .accumulate(&mut lending);
-            let next_risk = plus(capacity.risk_assets, risk).accumulate(&mut lending);
-            plus(cash, amount).accumulate(&mut lending);
+            let risk = lending.take(CheckedTicks::ceiling_ratio(
+                amount,
+                capacity.risk_weight,
+                FINANCE_SCALE,
+            ));
+            let next_risk = lending.take(plus(capacity.risk_assets, risk));
+            lending.take(plus(cash, amount));
             let due = day + credit.term;
-            if due < day {
-                lending.insert(KernelFaults::new(const { FaultFlags::ARITHMETIC_OVERFLOW }));
+            let expired = due < day;
+            if expired {
+                reject::<ArithmeticOverflow>();
             }
-            if lending.is_empty() && !equal(amount, zero()) {
+            let valid = lending.finish();
+            if !expired && valid && !equal(amount, zero()) {
                 decision.set(LoanDecision::Accepted);
                 lend(&mut row, &mut borrower, amount);
                 book.risk_assets = next_risk;
@@ -115,12 +117,10 @@ pub fn issue_loans(
                 loan.set_risk_assets(risk);
                 loan.set_last_accrual(ticks(day, 0));
             }
-            raised.insert(lending);
         }
         contract.set_decision(decision);
     }
     book.post(&mut row);
-    raise(&mut faults, raised);
 }
 
 #[model]
@@ -131,52 +131,50 @@ pub fn collect_loans(
     actors: Actors,
     held: Partition<loan_term::bank>,
     clock: Clock,
-    mut faults: Faults,
 ) {
     let bank = row.own();
     let day = clock.day();
     let mut book = BankBook::of(&row);
-    let mut raised = KernelFaults::none();
     for at in 0..held.count(bank.row()) {
-        let mut contract = terms.claim(held.own(bank, at));
-        let mut loan = loans.claim(Unique::<Loan>::beside::<LoanTerm>(contract.own()));
+        let mut contract = terms.edit(held.own(bank, at));
+        let mut loan = loans.edit(Unique::<Loan>::beside::<LoanTerm>(contract.own()));
         let mut decision = Code::<LoanDecision>::of(LoanDecision::NoEvent);
         let status = Code::<LoanStatus>::load(loan.status().extract(LOW_WORD));
         if status.is(LoanStatus::Active) || status.is(LoanStatus::Overdue) {
-            let mut borrower = actors.claim(contract.borrower());
-            let mut accrual = KernelFaults::none();
+            let mut borrower = actors.edit(contract.borrower());
+            let mut accrual = CheckedAmounts::empty();
             let principal = loan.principal();
             let last = loan.last_accrual().extract(LOW_WORD);
             let elapsed = day - min(day, last);
             let rate = contract.daily_rate();
-            let daily = ratio(principal, rate, FINANCE_SCALE).accumulate(&mut accrual);
+            let daily = accrual.take(ratio(principal, rate, FINANCE_SCALE));
             let remainder = minus(
                 principal,
                 times(divide(principal, FINANCE_SCALE), FINANCE_SCALE).value,
             );
             let daily_remainder = remainder.extract(LOW_WORD) * rate % FINANCE_SCALE;
-            let accumulated = plus(times32(daily_remainder, elapsed), loan.interest_remainder())
-                .accumulate(&mut accrual);
+            let accumulated = accrual.take(plus(
+                times32(daily_remainder, elapsed),
+                loan.interest_remainder(),
+            ));
             let carried = divide(accumulated, FINANCE_SCALE);
             let new_remainder = minus(accumulated, times(carried, FINANCE_SCALE).value);
-            let interest = plus(
-                loan.interest(),
-                plus(times(daily, elapsed).accumulate(&mut accrual), carried)
-                    .accumulate(&mut accrual),
-            )
-            .accumulate(&mut accrual);
-            let total = plus(principal, interest).accumulate(&mut accrual);
+            let accrued = accrual.take(times(daily, elapsed));
+            let increment = accrual.take(plus(accrued, carried));
+            let interest = accrual.take(plus(loan.interest(), increment));
+            let total = accrual.take(plus(principal, interest));
             let cash = borrower.cash();
             let due = loan.due().extract(LOW_WORD);
             let repayment = day >= due && !lt(cash, total);
-            plus(row.reserve, select(repayment, total, zero())).accumulate(&mut accrual);
-            let equity =
-                plus(book.equity, select(repayment, interest, zero())).accumulate(&mut accrual);
+            accrual.take(plus(row.reserve, select(repayment, total, zero())));
+            let equity = accrual.take(plus(book.equity, select(repayment, interest, zero())));
             let risk = loan.risk_assets();
-            if last > day || lt(book.risk_assets, risk) {
-                accrual.insert(KernelFaults::new(const { FaultFlags::INVALID_COORDINATE }));
+            let invalid = last > day || lt(book.risk_assets, risk);
+            if invalid {
+                reject::<InvalidCoordinate>();
             }
-            if accrual.is_empty() {
+            let valid = accrual.finish();
+            if !invalid && valid {
                 loan.set_interest(interest);
                 loan.set_interest_remainder(new_remainder);
                 loan.set_last_accrual(ticks(day, 0));
@@ -194,12 +192,10 @@ pub fn collect_loans(
                     loan.set_status(ticks(code_word::<LoanStatus>(LoanStatus::Repaid), 0));
                 }
             }
-            raised.insert(accrual);
         }
         contract.set_decision(decision);
     }
     book.post(&mut row);
-    raise(&mut faults, raised);
 }
 
 #[value]
@@ -209,7 +205,6 @@ struct BankAudit {
     risk: Ticks,
     active: u32,
     overdue: u32,
-    faults: KernelFaults,
 }
 
 #[calculation]
@@ -221,7 +216,6 @@ impl BankAudit {
             risk: zero(),
             active: 0,
             overdue: 0,
-            faults: KernelFaults::none(),
         }
     }
 
@@ -232,9 +226,9 @@ impl BankAudit {
         risk: Ticks,
         status: Code<LoanStatus>,
     ) {
-        self.principal = plus(self.principal, principal).accumulate(&mut self.faults);
-        self.interest = plus(self.interest, interest).accumulate(&mut self.faults);
-        self.risk = plus(self.risk, risk).accumulate(&mut self.faults);
+        self.principal = checked(plus(self.principal, principal));
+        self.interest = checked(plus(self.interest, interest));
+        self.risk = checked(plus(self.risk, risk));
         self.active += status.is(LoanStatus::Active) as u32;
         self.overdue += status.is(LoanStatus::Overdue) as u32;
     }
@@ -249,7 +243,6 @@ pub fn audit_banks(
     terms: LoanTerms,
     held: Partition<loan_term::bank>,
     clock: Clock,
-    mut faults: Faults,
 ) {
     let bank = row.own();
     let rule = rules.at(Ref::<BankRule>::new(bank.row()));
@@ -289,13 +282,13 @@ pub fn audit_banks(
                 && equal(risk, zero())
                 && !equal(due, zero())
                 && !lt(last_accrual, due));
-        let mut weighing = KernelFaults::none();
-        let expected_risk =
-            CheckedTicks::ceiling_ratio(principal, rule.risk_weight(), FINANCE_SCALE)
-                .accumulate(&mut weighing);
+        let expected_risk = checked(CheckedTicks::ceiling_ratio(
+            principal,
+            rule.risk_weight(),
+            FINANCE_SCALE,
+        ));
         let contracted = minimum(contract.requested(), contract.target_cash());
         let earliest_due = contract.first_day() + contract.term();
-        audit.faults.insert(weighing);
         audit.include(principal, interest, risk, code);
         let broken = !lifecycle
             || status.extract(HIGH_WORD) != 0
@@ -307,24 +300,19 @@ pub fn audit_banks(
                     || lt(due, ticks(earliest_due, 0))))
             || !equal(expected_risk, risk)
             || !lt(remainder, ticks(FINANCE_SCALE, 0));
-        audit.faults.insert(KernelFaults::when(
-            broken,
-            KernelFaults::new(const { FaultFlags::INVALID_COORDINATE }),
-        ));
+        if broken {
+            reject::<InvalidCoordinate>();
+        }
     }
-    let mut balancing = KernelFaults::none();
-    let assets = plus(row.reserve, audit.principal).accumulate(&mut balancing);
-    audit.faults.insert(balancing);
+    let assets = checked(plus(row.reserve, audit.principal));
     let unbalanced = !equal(assets, row.equity) || !equal(audit.risk, row.risk_assets);
-    audit.faults.insert(KernelFaults::when(
-        unbalanced,
-        KernelFaults::new(const { FaultFlags::INVALID_COORDINATE }),
-    ));
-    let mut report = reports.claim(Unique::<BankReport>::beside::<Bank>(bank));
+    if unbalanced {
+        reject::<InvalidCoordinate>();
+    }
+    let mut report = reports.edit(Unique::<BankReport>::beside::<Bank>(bank));
     report.set_reserve(row.reserve);
     report.set_principal(audit.principal);
     report.set_interest(audit.interest);
     report.set_active(ticks(audit.active, 0));
     report.set_overdue(ticks(audit.overdue, 0));
-    raise(&mut faults, audit.faults);
 }

@@ -1,6 +1,8 @@
 use super::posting::Deals;
 use crate::*;
 use anyhow::Result;
+use bad_econ_core::fault::ArithmeticOverflow;
+use bad_econ_core::fault::reject;
 use bad_econ_core::{
     list::{Invoices, List, Listed, Listing},
     model,
@@ -9,7 +11,6 @@ use bad_econ_core::{
     system::{Config, RowId},
 };
 use bad_econ_world::{
-    host::Control,
     transport::{Consignment, consignment},
     world::World,
 };
@@ -33,7 +34,7 @@ pub fn manifest(world: &World, shipped: &[StreamStore]) -> Result<Option<StreamS
 }
 
 #[calculation]
-fn bought(deals: &Invoices, row: u32, buyer: u32, control: &mut [u32]) -> u32 {
+fn bought(deals: &Invoices, row: u32, buyer: u32) -> u32 {
     let mut at = row;
     while at > 0 && deals.holds(at - 1, buyer) {
         at -= 1;
@@ -44,14 +45,13 @@ fn bought(deals: &Invoices, row: u32, buyer: u32, control: &mut [u32]) -> u32 {
         at += 1;
     }
     if bought > (u32::MAX as u64) {
-        KernelFaults::new(const { FaultFlags::ARITHMETIC_OVERFLOW }).record(control);
+        reject::<ArithmeticOverflow>();
     }
     bought as u32
 }
 
 #[model(Listed<Deals>)]
 pub fn consign_deals(
-    mut control: Control,
     id: RowId,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
@@ -71,7 +71,7 @@ pub fn consign_deals(
             buyer: deal.claim,
             seller: deal.offer,
             good,
-            bought: bought(&deals, id.row, deal.claim, &mut control.words),
+            bought: bought(&deals, id.row, deal.claim),
             amount: deal.amount,
         });
     }

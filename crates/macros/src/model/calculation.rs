@@ -308,12 +308,61 @@ pub(crate) fn lower(item: &mut Item) {
     Calculation.visit_item_mut(item);
 }
 
+struct Receiver<'a>(&'a Type);
+
+impl VisitMut for Receiver<'_> {
+    fn visit_path_mut(&mut self, path: &mut syn::Path) {
+        if path.is_ident("self") {
+            *path = parse_quote!(__model_state);
+        } else if let Type::Path(ty) = self.0
+            && path.segments.first().is_some_and(|s| s.ident == "Self")
+        {
+            let tail = path.segments.iter().skip(1).cloned().collect::<Vec<_>>();
+            *path = ty.path.clone();
+            path.segments.extend(tail);
+        }
+        visit_mut::visit_path_mut(self, path);
+    }
+}
+
+fn rules(implementation: &mut syn::ItemImpl) -> Result<TokenStream> {
+    super::query::methods(implementation)?;
+    let mut output = TokenStream::new();
+    let ty = &implementation.self_ty;
+    for item in std::mem::take(&mut implementation.items) {
+        match item {
+            syn::ImplItem::Fn(mut method) if crate::syntax::marked(&method.attrs, "model") => {
+                if !implementation.generics.params.is_empty() || implementation.trait_.is_some() {
+                    Err(Error::new_spanned(
+                        &method.sig,
+                        "model rules belong on a concrete type",
+                    ))?;
+                }
+                if let Some(first) = method.sig.inputs.first_mut()
+                    && let FnArg::Receiver(receiver) = first
+                {
+                    let mutable = receiver.mutability;
+                    *first = parse_quote!(#mutable __model_state: #ty);
+                }
+                Receiver(ty).visit_impl_item_fn_mut(&mut method);
+                output.extend(quote!(#method));
+            }
+            item => implementation.items.push(item),
+        }
+    }
+    Ok(output)
+}
+
 pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     let mut item = parse2(input)?;
+    let rules = match &mut item {
+        Item::Impl(implementation) => rules(implementation)?,
+        _ => TokenStream::new(),
+    };
     let wrapper = super::query::calculations(&mut item)?.map(|mut wrapper| {
         lower(&mut wrapper);
         quote!(#[cube] #wrapper)
     });
     lower(&mut item);
-    Ok(quote!(#[cube] #item #wrapper))
+    Ok(quote!(#[cube] #item #wrapper #rules))
 }

@@ -26,8 +26,8 @@ pub use bad_econ_macros::FrameArg;
 pub use body::{SystemBody, SystemHandle};
 pub use config::{CONFIG_LABEL, Config, ConfigId};
 pub use declared::{
-    Access, Glimpse, Standpoint, address, delegation, glimpse, touch, touch_fault, touch_read,
-    touch_write,
+    Access, Glimpse, RowEdit, Standpoint, address, delegation, glimpse, touch, touch_fault,
+    touch_read, touch_write,
 };
 pub use dispatch::dispatch;
 pub use frame::{FrameArg, FrameContents};
@@ -121,7 +121,16 @@ pub struct Journal {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cardinality {
+    Rows,
+    Pairs(&'static str),
+    Outer(&'static str),
+    Chain(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Temporary {
+    pub cardinality: Cardinality,
     pub name: &'static str,
     pub source: &'static str,
     pub owners: Option<&'static str>,

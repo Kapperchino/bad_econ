@@ -22,7 +22,6 @@ use bad_econ_domain::{ActorRows, Good, Row, enterprise::EnterpriseState, handicr
 use bad_econ_markets::market::{eligibility::Marketplace, news::Board};
 use bad_econ_world::{
     configuration::{EconomyConfig, HomeProduction, MarketTables},
-    host::Control,
     kinds::*,
     tables::{Actor, ActorRow, ActorView, Actors, Firms, Profiles, Regions},
 };
@@ -83,7 +82,7 @@ pub fn assign_owner_firms(
     clock: Clock,
 ) {
     let owner = row.id().row();
-    let mut household = actors.claim(row.household);
+    let mut household = actors.edit(row.household);
     let count = held.count(owner);
     let mut active = 0;
     for offset in 0..count {
@@ -149,13 +148,12 @@ pub fn manage_firms(
     regions: Regions,
     board: Board,
     crafts: Crafts,
-    mut control: Control,
     clock: Clock,
 ) {
     let day = clock.day();
-    let control = &mut control.words;
+
     let owner = row.id().row();
-    let mut household = actors.claim(row.household);
+    let mut household = actors.edit(row.household);
     let market = Marketplace::new(&tables, &config, &profiles);
     let neighbors = Neighbors::new(&actors, &firms, &regions, &board, &crafts);
     let count = held.count(owner);
@@ -165,7 +163,7 @@ pub fn manage_firms(
         if managers > 0 && open(&actors, venture.target()) {
             managers -= 1;
             if const { config.home_production == HomeProduction::Available } {
-                expand_owned_firm(&market, &neighbors, &household.view(), venture, control);
+                expand_owned_firm(&market, &neighbors, &household.view(), venture);
                 equip_owned_firm(&market, &neighbors, &mut household, venture, day);
                 practise_crafts(&market, &neighbors, &mut household, venture, day);
             }
@@ -180,16 +178,14 @@ fn expand_owned_firm(
     neighbors: &Neighbors<'_>,
     owner: &ActorView,
     venture: Unique<Actor>,
-    control: &mut [u32],
 ) {
-    let mut firm = neighbors.actors.claim(venture);
+    let mut firm = neighbors.actors.edit(venture);
     let growth = enterprises::Expansion::plan(
         market.tables,
         market.config,
         market.profiles,
         &firm.view(),
         &neighbors.firms.of(venture.target()),
-        control,
     );
     enterprises::expand(
         market.config,
@@ -211,7 +207,7 @@ fn equip_owned_firm(
 ) {
     let home = market.profiles.at(Ref::beside(owner.id())).location();
     if !neighbors.board.names_seller(home, Good::Tools, day) {
-        let mut firm = neighbors.actors.claim(venture);
+        let mut firm = neighbors.actors.edit(venture);
         property::bring_tools(market.config, market.profiles, &mut firm, owner);
     }
 }
@@ -226,7 +222,7 @@ fn practise_crafts(
 ) {
     let turn = day + market.profiles.at(Ref::beside(farmer.id())).sequence();
     if turn.is_multiple_of(const { Handicraft::DAYS_APART }) {
-        let mut farm = neighbors.actors.claim(venture);
+        let mut farm = neighbors.actors.edit(venture);
         handicrafts::practise(neighbors.crafts, market.profiles, &mut farm, farmer);
     }
 }
@@ -238,7 +234,7 @@ fn raise_own_workshop(
     owner: &mut ActorRow,
     venture: Unique<Actor>,
 ) {
-    let mut firm = neighbors.actors.claim(venture);
+    let mut firm = neighbors.actors.edit(venture);
     let trade = market.profiles.at(Ref::beside(firm.id())).kind();
     if trade.produces(Good::Construction) {
         property::build_by_hand(market.config, &mut firm, owner);

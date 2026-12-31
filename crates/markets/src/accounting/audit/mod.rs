@@ -9,7 +9,7 @@ use bad_econ_core::{
     table::{ColumnMarker, TableName},
     world::{SummaryMode, TableStore},
 };
-use bad_econ_world::{host::Control, tables::Actor, world::World};
+use bad_econ_world::{tables::Actor, world::World};
 use histograms::{HistogramBin, histogram_bin};
 use metrics::{Metric, metric};
 pub use rings::{RingValidation, Suspect};

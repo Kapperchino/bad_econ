@@ -1,5 +1,6 @@
 use crate::households::food;
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_domain::food::FoodIncome;
 use bad_econ_world::{
     purses::{Heating, Wallets},
@@ -27,14 +28,8 @@ impl HeatingDemand {
         }
     }
 
-    pub fn reserve(
-        &self,
-        config: &EconomyConfig,
-        household: &ActorView,
-        good: u32,
-        control: &mut [u32],
-    ) -> Ticks {
-        self.stock_target(config, household, good, self.comfort, control)
+    pub fn reserve(&self, config: &EconomyConfig, household: &ActorView, good: u32) -> Ticks {
+        self.stock_target(config, household, good, self.comfort)
     }
 
     pub fn purchase_need(&self, config: &EconomyConfig, parameters: &EconomyParameters) -> u32 {
@@ -52,19 +47,18 @@ impl HeatingDemand {
         household: &ActorView,
         good: u32,
         need: u32,
-        control: &mut [u32],
     ) -> Ticks {
         let coal = good == good_word(Good::Coal);
         let other = select(coal, good_word(Good::Wood), good_word(Good::Coal));
         let units = select(coal, 2u32, 1u32);
         let other_units = select(coal, 1u32, 2u32);
-        let other_stock = stock_with_transit(household, other).record(control);
+        let other_stock = fault::checked(stock_with_transit(household, other));
         let target = times32(need, food::HouseholdRation::shopping_days(config));
         let remaining = positive(
             target,
-            times(minimum(other_stock, target), other_units).record(control),
+            fault::checked(times(minimum(other_stock, target), other_units)),
         );
-        divide_up(remaining, units, control)
+        fault::divide_up(remaining, units)
     }
 
     pub fn schedule(&self, config: &EconomyConfig) -> Heating {

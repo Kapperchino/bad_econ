@@ -6,12 +6,13 @@ use crate::{
     stock::each_good,
     tables::{ActorView, Band, CrewView, PurseRow, PurseView, Seat, purse},
 };
+pub(super) use bad_econ_core::groups::Adjustment;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::storage::words::{
     Ticks, divide, narrowed, native, quotient, quotient_up, ratio, times32,
 };
 use bad_econ_core::{
-    groups::{Layer, Split, Spread},
+    groups::{Layer, Spread},
     table::{At, Reading, Reads},
 };
 use bad_econ_domain::{Good, HOUSEHOLD_BANDS, TRIALS};
@@ -363,31 +364,6 @@ impl Cohorts {
             );
             self.set(rank, &band);
         }
-    }
-}
-
-#[value]
-pub(super) struct Adjustment {
-    change: Split,
-    adding: bool,
-}
-
-#[calculation]
-impl Adjustment {
-    pub(super) fn new(before: u64, after: u64, weights: u32) -> Adjustment {
-        let adding = after >= before;
-        let change = max(before, after) - min(before, after);
-        let whole = select(adding, weights as u64, before);
-        Adjustment {
-            change: Split::new(narrowed(change), narrowed(whole)),
-            adding,
-        }
-    }
-
-    pub(super) fn next(&mut self, amount: u64, weight: u32) -> u64 {
-        let share = select(self.adding, weight as u64, amount);
-        let part = native(self.change.next(narrowed(share)));
-        select(self.adding, amount + part, amount - part)
     }
 }
 

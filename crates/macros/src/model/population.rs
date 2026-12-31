@@ -102,6 +102,15 @@ impl Population {
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Collection {
+    Rows,
+    Related(Ident),
+    Pairs(Ident),
+    Outer(Ident),
+    Chain(Ident),
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Input {
     Partition {
         entity: Ident,
@@ -116,7 +125,7 @@ pub(super) enum Input {
         entity: Ident,
         ty: Ident,
         slot: usize,
-        partition: Option<Ident>,
+        layout: Collection,
     },
     Selectivity,
     QueryGroup,
@@ -163,7 +172,7 @@ impl Input {
             Self::Random => format_ident!("__draw"),
             Self::Neighbors => format_ident!("__neighbors"),
             Self::Near(field) => format_ident!("__near_{field}"),
-            Self::Journal { watcher, .. } => format_ident!("__notify_{watcher}"),
+            Self::Journal { watcher, column } => format_ident!("__notify_{watcher}_{column}"),
             Self::Participants(entity) => format_ident!("__partners_{}", snake(entity)),
             Self::Population(entity) => format_ident!("__read_{}", snake(entity)),
             Self::Claim { entity, column } => format_ident!("__claim_{}_{column}", snake(entity)),
@@ -196,12 +205,15 @@ impl Input {
                 entity,
                 ty,
                 slot,
-                partition,
+                layout,
             } => {
                 let api = quote!(::bad_econ_core::model::vector);
-                let layout = match partition {
-                    Some(_) => quote!(#api::Partitioned),
-                    None => quote!(#api::PerRow<#owner>),
+                let layout = match layout {
+                    Collection::Related(_) => quote!(#api::Partitioned),
+                    Collection::Rows => quote!(#api::PerRow<#owner>),
+                    Collection::Pairs(other) => quote!(#api::Pairs<#owner,#other>),
+                    Collection::Outer(other) => quote!(#api::Outer<#owner,#other>),
+                    Collection::Chain(other) => quote!(#api::Chain<#owner,#other>),
                 };
                 quote!(#binding: #api::Space<#entity,#layout,#ty,[();#slot]>)
             }

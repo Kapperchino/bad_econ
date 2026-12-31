@@ -20,7 +20,6 @@ use bad_econ_core::{
     gpu::random::mix,
     storage::{
         codes::{Code, code_word},
-        flags::{FaultFlags, KernelFaults},
         layout::{HIGH_WORD, LOW_WORD},
         words::*,
     },
@@ -115,14 +114,12 @@ pub(super) fn deficit_per_mille(need: u32, received: u32) -> u32 {
 }
 
 #[calculation]
-pub(super) fn consumed_food(household: &ActorView, control: &mut [u32]) -> u32 {
+pub(super) fn consumed_food(household: &ActorView) -> u32 {
     let need = household.food_need;
     let shortage = household.shortage;
-    KernelFaults::when(
-        lt(need, shortage),
-        KernelFaults::new(const { FaultFlags::ARITHMETIC_OVERFLOW }),
-    )
-    .record(control);
+    if lt(need, shortage) {
+        bad_econ_core::fault::reject::<bad_econ_core::fault::ArithmeticOverflow>();
+    }
     let consumed = positive(need, shortage);
     select(
         consumed.extract(HIGH_WORD) == 0,
@@ -393,7 +390,7 @@ impl<'a> HouseholdDay<'a> {
             config: &homes.config,
             actors: &homes.actors,
             residents: &homes.residents,
-            residence: homes.residences.claim_at(Ref::<Residence>::new(household)),
+            residence: homes.residences.edit(Ref::<Residence>::new(household)),
             policy: &homes.policy,
             means: &homes.means,
             day: homes.clock.day(),
@@ -568,15 +565,10 @@ impl<'a> HouseholdDay<'a> {
         self.row.set_food_need(ticks(target, 0));
     }
 
-    pub fn age_people(
-        &mut self,
-        control: &mut [u32],
-        profiles: &Profiles<Reading>,
-        samples: &Lookup<Fates>,
-    ) {
+    pub fn age_people(&mut self, profiles: &Profiles<Reading>, samples: &Lookup<Fates>) {
         let config = self.config;
         let mut living = self.profile(LaborRecords::Kept).living;
-        let consumed = consumed_food(&self.row.view(), control);
+        let consumed = consumed_food(&self.row.view());
         let need = self.row.nutrition_need().extract(LOW_WORD);
         let deficit = deficit_per_mille(need, consumed);
         let freezing_need = freezing_need(config, self.row.living_members().extract(LOW_WORD));

@@ -8,6 +8,7 @@ use quote::{format_ident, quote};
 use std::collections::BTreeMap;
 use syn::{Error, Fields, Ident, ImplItem, Item, ItemStruct, Result, ReturnType, parse_quote};
 
+#[derive(PartialEq)]
 struct Hop {
     owner: Ident,
     field: Ident,
@@ -37,6 +38,7 @@ struct Change {
     ty: syn::Type,
     initial: syn::Expr,
     field: Ident,
+    predicate: Option<Ident>,
     seen: Ident,
     prior: Ident,
 }
@@ -65,95 +67,15 @@ impl Changes {
                 let owner = population::name(&block.self_ty)?;
                 for member in &mut block.items {
                     if let ImplItem::Fn(method) = member
-                        && let Some(watch) = attribute::<syn::Expr>(&method.attrs, "when_changed")?
+                        && let Some(attr) = method
+                            .attrs
+                            .iter()
+                            .find(|attr| attr.path().is_ident("when_changed"))
                     {
-                        let mut links = Vec::new();
-                        let mut aggregate = None;
-                        let mut source = owner.clone();
-                        let mut row: syn::Expr = parse_quote!(self);
-                        let mut setup = TokenStream::new();
-                        let mut fields = match &watch {
-                            syn::Expr::Call(call)
-                                if matches!(&*call.func, syn::Expr::Path(name) if name.path.is_ident("sum"))
-                                    && call.args.len() == 1 =>
-                            {
-                                let parts = path(&call.args[0])?;
-                                let [entity, link, value] = parts.as_slice() else {
-                                    Err(Error::new_spanned(call, "watch sum(Entity.link.value)"))?
-                                };
-                                let target = column(entity, link)
-                                    .and_then(|ty| argument(&ty, "Ref").cloned());
-                                if target.as_ref().map(population::name).transpose()?.as_ref()
-                                    != Some(&owner)
-                                {
-                                    Err(Error::new_spanned(
-                                        link,
-                                        format!("expected a Ref to {owner}"),
-                                    ))?;
-                                }
-                                aggregate = Some(link.clone());
-                                source = entity.clone();
-                                method.sig.inputs.push(parse_quote!(__related: &[#entity]));
-                                setup = quote! {
-                                    let __watched_total = __related.related(|item| item.#link)
-                                        .map(|item| item.#value as u64).sum::<u64>();
-                                };
-                                vec![value.clone()]
-                            }
-                            _ => path(&watch)?,
-                        };
-                        let field = fields.pop().expect("field path");
-                        for (depth, link) in fields.into_iter().enumerate() {
-                            let ty = column(&source, &link)
-                                .and_then(|ty| argument(&ty, "Ref").cloned())
-                                .ok_or_else(|| {
-                                    Error::new_spanned(
-                                        &link,
-                                        format!("watch a Ref field on {source}"),
-                                    )
-                                })?;
-                            let target = population::name(&ty)?;
-                            let list = format_ident!("__watched_{depth}");
-                            method.sig.inputs.push(parse_quote!(#list: &[#target]));
-                            row = parse_quote!(#list[#row.#link.row()]);
-                            links.push(Hop {
-                                owner: source,
-                                field: link,
-                            });
-                            source = target;
+                        let watches = attr.parse_args_with(syn::punctuated::Punctuated::<syn::Expr,syn::Token![,]>::parse_terminated)?;
+                        if watches.is_empty() {
+                            Err(Error::new_spanned(attr, "watch at least one field"))?;
                         }
-                        let ty = column(&source, &field).ok_or_else(|| {
-                            Error::new_spanned(&field, "watch a u32, u64, i32 or bool field")
-                        })?;
-                        let read: syn::Expr = match &aggregate {
-                            Some(_) => parse_quote!(__watched_total),
-                            None => parse_quote!(#row.#field),
-                        };
-                        let ty = match &aggregate {
-                            Some(_)
-                                if matches!(type_name(&ty).as_str(), "u32" | "u64" | "bool") =>
-                            {
-                                parse_quote!(u64)
-                            }
-                            Some(_) => Err(Error::new_spanned(
-                                &ty,
-                                "sum a boolean or an unsigned value",
-                            ))?,
-                            None => ty,
-                        };
-                        let initial: syn::Expr = match type_name(&ty).as_str() {
-                            "u32" => parse_quote!(0u32),
-                            "u64" => parse_quote!(0u64),
-                            "i32" => parse_quote!(0i32),
-                            "bool" => parse_quote!(false),
-                            _ => Err(Error::new_spanned(
-                                &ty,
-                                "watch a u32, u64, i32 or bool field",
-                            ))?,
-                        };
-                        let rule = &method.sig.ident;
-                        let seen = format_ident!("__seen_{rule}");
-                        let prior = format_ident!("__before_{rule}");
                         method
                             .attrs
                             .retain(|attr| !attr.path().is_ident("when_changed"));
@@ -170,32 +92,161 @@ impl Changes {
                             || !matches!(method.sig.output, ReturnType::Default)
                         {
                             Err(Error::new_spanned(
-                                rule,
+                                &method.sig.ident,
                                 "use #[when_changed(field)] on a mutable rule without another schedule",
                             ))?;
                         }
+                        let mut prepare = TokenStream::new();
+                        let mut condition = quote!(false);
+                        let mut save = TokenStream::new();
+                        for (slot, watch) in watches.iter().enumerate() {
+                            let mut predicate = None;
+                            let total = format_ident!("__watched_total_{slot}");
+                            let mut links = Vec::new();
+                            let mut aggregate = None;
+                            let mut source = owner.clone();
+                            let mut row: syn::Expr = parse_quote!(self);
+                            let mut setup = TokenStream::new();
+                            let mut fields = match watch {
+                                syn::Expr::Call(call)
+                                    if matches!(&*call.func, syn::Expr::Path(name) if name.path.is_ident("sum"))
+                                        && (1..=2).contains(&call.args.len()) =>
+                                {
+                                    let parts = path(&call.args[0])?;
+                                    let [entity, link, value] = parts.as_slice() else {
+                                        Err(Error::new_spanned(
+                                            call,
+                                            "watch sum(Entity.link.value)",
+                                        ))?
+                                    };
+                                    let target = column(entity, link)
+                                        .and_then(|ty| argument(&ty, "Ref").cloned());
+                                    if target.as_ref().map(population::name).transpose()?.as_ref()
+                                        != Some(&owner)
+                                    {
+                                        Err(Error::new_spanned(
+                                            link,
+                                            format!("expected a Ref to {owner}"),
+                                        ))?;
+                                    }
+                                    aggregate = Some(link.clone());
+                                    source = entity.clone();
+                                    let list = format_ident!("__related_{slot}");
+                                    method.sig.inputs.push(parse_quote!(#list: &[#entity]));
+                                    let filter = match call.args.get(1) {
+                                        Some(arg) => {
+                                            let fields = path(arg)?;
+                                            let [flag] = fields.as_slice() else {
+                                                Err(Error::new_spanned(
+                                                    arg,
+                                                    "filter a sum with a boolean field on the related population",
+                                                ))?
+                                            };
+                                            if !column(entity, flag)
+                                                .is_some_and(|ty| type_name(&ty) == "bool")
+                                            {
+                                                Err(Error::new_spanned(
+                                                    flag,
+                                                    "filter a sum with a boolean field on the related population",
+                                                ))?;
+                                            }
+                                            predicate = Some(flag.clone());
+                                            quote!(.filter(|item| item.#flag))
+                                        }
+                                        None => quote!(),
+                                    };
+                                    setup = quote! {
+                                        let #total = #list.related(|item| item.#link) #filter
+                                            .map(|item| item.#value as u64).sum::<u64>();
+                                    };
+                                    vec![value.clone()]
+                                }
+                                _ => path(watch)?,
+                            };
+                            let field = fields.pop().expect("field path");
+                            for (depth, link) in fields.into_iter().enumerate() {
+                                let ty = column(&source, &link)
+                                    .and_then(|ty| argument(&ty, "Ref").cloned())
+                                    .ok_or_else(|| {
+                                        Error::new_spanned(
+                                            &link,
+                                            format!("watch a Ref field on {source}"),
+                                        )
+                                    })?;
+                                let target = population::name(&ty)?;
+                                let list = format_ident!("__watched_{slot}_{depth}");
+                                method.sig.inputs.push(parse_quote!(#list: &[#target]));
+                                row = parse_quote!(#list[#row.#link.row()]);
+                                links.push(Hop {
+                                    owner: source,
+                                    field: link,
+                                });
+                                source = target;
+                            }
+                            let ty = column(&source, &field).ok_or_else(|| {
+                                Error::new_spanned(&field, "watch a u32, u64, i32 or bool field")
+                            })?;
+                            let read: syn::Expr = match &aggregate {
+                                Some(_) => parse_quote!(#total),
+                                None => parse_quote!(#row.#field),
+                            };
+                            let ty = match &aggregate {
+                                Some(_)
+                                    if matches!(
+                                        type_name(&ty).as_str(),
+                                        "u32" | "u64" | "bool"
+                                    ) =>
+                                {
+                                    parse_quote!(u64)
+                                }
+                                Some(_) => Err(Error::new_spanned(
+                                    &ty,
+                                    "sum a boolean or an unsigned value",
+                                ))?,
+                                None => ty,
+                            };
+                            let initial: syn::Expr = match type_name(&ty).as_str() {
+                                "u32" => parse_quote!(0u32),
+                                "u64" => parse_quote!(0u64),
+                                "i32" => parse_quote!(0i32),
+                                "bool" => parse_quote!(false),
+                                _ => Err(Error::new_spanned(
+                                    &ty,
+                                    "watch a u32, u64, i32 or bool field",
+                                ))?,
+                            };
+                            let rule = &method.sig.ident;
+                            let seen = format_ident!("__seen_{rule}_{slot}");
+                            let prior = format_ident!("__before_{rule}_{slot}");
+                            let current = format_ident!("__current_{slot}");
+                            prepare.extend(quote!(#setup let #current = #read;));
+                            condition =
+                                quote!(#condition || !self.#seen || self.#prior != #current);
+                            save.extend(quote!(self.#prior = #current; self.#seen = true;));
+                            changes.0.entry(owner.clone()).or_default().push(Change {
+                                field,
+                                aggregate,
+                                links,
+                                source,
+                                ty,
+                                initial,
+                                method: rule.clone(),
+                                watcher: attribute::<Ident>(&method.attrs, "named")?
+                                    .unwrap_or_else(|| {
+                                        format_ident!("{}_{rule}", crate::table::snake(&owner))
+                                    }),
+                                seen,
+                                prior,
+                                predicate,
+                            });
+                        }
                         let body = &method.block;
                         method.block = parse_quote!({
-                            #setup
-                            if !self.#seen || self.#prior != #read {
-                                self.#prior = #read;
-                                self.#seen = true;
+                            #prepare
+                            if #condition {
+                                #save
                                 #body
                             }
-                        });
-                        changes.0.entry(owner.clone()).or_default().push(Change {
-                            field,
-                            aggregate,
-                            links,
-                            source,
-                            ty,
-                            initial,
-                            method: rule.clone(),
-                            watcher: attribute::<Ident>(&method.attrs, "named")?.unwrap_or_else(
-                                || format_ident!("{}_{rule}", crate::table::snake(&owner)),
-                            ),
-                            seen,
-                            prior,
                         });
                     }
                 }
@@ -212,30 +263,49 @@ impl Changes {
         self.0
             .values()
             .flatten()
-            .filter(move |change| change.source == *owner && change.field == *field)
+            .filter(move |change| {
+                change.source == *owner
+                    && (change.field == *field || change.predicate.as_ref() == Some(field))
+            })
             .map(|change| population::Input::Journal {
-                column: change.field.clone(),
+                column: field.clone(),
                 watcher: change.watcher.clone(),
             })
     }
 
     pub fn filter(&self, owner: &Ident, method: &Ident, name: &Ident) -> Option<TokenStream> {
-        let change = self.0.get(owner)?.iter().find(|c| c.method == *method)?;
-        let source = &change.source;
-        let field = &change.field;
-        let links = change.links.iter().rev().map(|Hop {owner,field}| {
-            quote!(::bad_econ_core::table::ColumnId { table: <#owner as ::bad_econ_core::table::TableName>::NAME, name: stringify!(#field) })
-        });
-        let id = quote!(::std::any::type_name::<#name>());
-        let input = quote!(::bad_econ_core::table::ColumnId { table: <#source as ::bad_econ_core::table::TableName>::NAME, name: stringify!(#field) });
-        let changes = quote!(::bad_econ_core::filter::Changes);
-        let plan = match &change.aggregate {
-            Some(link) => quote!(#changes::aggregate(#id, #input,
-                ::bad_econ_core::table::ColumnId { table: <#source as ::bad_econ_core::table::TableName>::NAME, name: stringify!(#link) },
-                <#owner as ::bad_econ_core::table::TableName>::NAME)),
-            None => quote!(#changes::through(#id, #input, vec![#(#links),*])),
-        };
-        Some(quote!(#[model_changes(#plan)]))
+        let mut paths = BTreeMap::new();
+        let mut inputs = Vec::new();
+        for change in self
+            .0
+            .get(owner)?
+            .iter()
+            .filter(|change| change.method == *method)
+        {
+            let source = &change.source;
+            for field in std::iter::once(&change.field).chain(&change.predicate) {
+                let id = (source, field);
+                let route = (&change.links, &change.aggregate);
+                match paths.insert(id, route) {
+                    Some(previous) if previous != route => None?,
+                    Some(_) => (),
+                    None => {
+                        let links = change.links.iter().rev().map(|Hop {owner,field}| {
+                            quote!(::bad_econ_core::table::ColumnId { table: <#owner as ::bad_econ_core::table::TableName>::NAME, name: stringify!(#field) })
+                        });
+                        let input = quote!(::bad_econ_core::table::ColumnId { table: <#source as ::bad_econ_core::table::TableName>::NAME, name: stringify!(#field) });
+                        let dependency = quote!(::bad_econ_core::filter::Dependency);
+                        inputs.push(match &change.aggregate {
+                            Some(link) => quote!(#dependency::aggregate(#input,
+                                ::bad_econ_core::table::ColumnId { table: <#source as ::bad_econ_core::table::TableName>::NAME, name: stringify!(#link) })),
+                            None => quote!(#dependency::through(#input, vec![#(#links),*])),
+                        });
+                    }
+                }
+            }
+        }
+        (!inputs.is_empty()).then(||quote!(#[model_changes(::bad_econ_core::filter::Changes::watch(
+            ::std::any::type_name::<#name>(), <#owner as ::bad_econ_core::table::TableName>::NAME, vec![#(#inputs),*]))]))
     }
 
     pub fn columns(&self, storage: &mut ItemStruct) -> Result<()> {

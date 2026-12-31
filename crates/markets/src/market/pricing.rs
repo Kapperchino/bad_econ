@@ -2,6 +2,7 @@ use crate::market::{
     patronage::{Patronage, Visits},
     search::quotes::{AvailableQuotes, QuoteSamples, QuoteSource, Shops},
 };
+use bad_econ_core::fault;
 use bad_econ_core::{
     model::query::Choice,
     table::{At, Reading},
@@ -57,18 +58,18 @@ pub struct ProductOrders {
 
 #[calculation]
 impl ProductOrders {
-    pub fn of(config: &EconomyConfig, trader: &Trader, good: u32, control: &mut [u32]) -> Self {
+    pub fn of(config: &EconomyConfig, trader: &Trader, good: u32) -> Self {
         let firm = &trader.actor;
         let mut unfilled = firm.unfilled();
-        let mut requested = plus(firm.sales(), unfilled).record(control);
+        let mut requested = fault::checked(plus(firm.sales(), unfilled));
         if business::merchant(firm) {
             let ordered = trader.retail.retail_orders(each_good(good));
             unfilled = firm.primary_retail_unfilled();
             let stock = firm.inventory(each_good(good));
-            requested = sensed_demand(config, ordered, positive(ordered, unfilled), stock, control);
+            requested = sensed_demand(config, ordered, positive(ordered, unfilled), stock);
         } else if good == good_word(Good::Wood) {
             let stock = firm.inventory(each_good(good));
-            requested = sensed_demand(config, requested, firm.sales(), stock, control);
+            requested = sensed_demand(config, requested, firm.sales(), stock);
         }
         ProductOrders {
             good,
@@ -79,19 +80,16 @@ impl ProductOrders {
 }
 
 #[calculation]
-pub fn sensed_demand(
-    config: &EconomyConfig,
-    ordered: Ticks,
-    sold: Ticks,
-    stock: Ticks,
-    control: &mut [u32],
-) -> Ticks {
+pub fn sensed_demand(config: &EconomyConfig, ordered: Ticks, sold: Ticks, stock: Ticks) -> Ticks {
     let missed = positive(ordered, sold);
-    let missed_daily =
-        CheckedTicks::ceiling_ratio(missed, 1, config.coverage + config.ring).record(control);
+    let missed_daily = fault::checked(CheckedTicks::ceiling_ratio(
+        missed,
+        1,
+        config.coverage + config.ring,
+    ));
     select(
         lt(stock, missed),
-        plus(sold, missed_daily).record(control),
+        fault::checked(plus(sold, missed_daily)),
         ordered,
     )
 }
@@ -175,19 +173,22 @@ pub fn pressure_multiplier(
 }
 
 #[calculation]
-fn packet_cost(config: &EconomyConfig, firm: &ActorView, good: u32, control: &mut [u32]) -> Ticks {
+fn packet_cost(config: &EconomyConfig, firm: &ActorView, good: u32) -> Ticks {
     let payroll = business::batch_payroll(firm);
     let mut cost = select(
         farming::is_farm(firm, good) && config.home.seasonal(),
         divide(
-            times(payroll, farming::CropCalendar::new(config).paid_days(good)).record(control),
+            fault::checked(times(
+                payroll,
+                farming::CropCalendar::new(config).paid_days(good),
+            )),
             365,
         ),
         payroll,
     );
     for input in 0..INPUT_SLOTS {
         if firm.inputs(At::<Inputs>::new(input)).extract(LOW_WORD) > 0 {
-            cost = plus(
+            cost = fault::checked(plus(
                 cost,
                 times32(
                     firm.input_ticks(At::<InputTicks>::new(input))
@@ -195,35 +196,28 @@ fn packet_cost(config: &EconomyConfig, firm: &ActorView, good: u32, control: &mu
                     firm.input_costs(At::<InputCosts>::new(input))
                         .extract(LOW_WORD),
                 ),
-            )
-            .record(control);
+            ));
         }
     }
     if business::merchant(firm) {
-        cost = plus(
+        cost = fault::checked(plus(
             cost,
             times32(
                 firm.output_ticks.extract(LOW_WORD),
                 firm.replacement_cost.extract(LOW_WORD),
             ),
-        )
-        .record(control);
+        ));
     }
     cost
 }
 
 #[calculation]
-pub(crate) fn covers_batch(
-    config: &EconomyConfig,
-    firm: &ActorView,
-    good: u32,
-    control: &mut [u32],
-) -> bool {
+pub(crate) fn covers_batch(config: &EconomyConfig, firm: &ActorView, good: u32) -> bool {
     let revenue = times32(
         firm.price.extract(LOW_WORD),
         firm.output_ticks.extract(LOW_WORD),
     );
-    !lt(revenue, packet_cost(config, firm, good, control))
+    !lt(revenue, packet_cost(config, firm, good))
 }
 
 #[calculation]
@@ -259,7 +253,6 @@ fn price_response(
     orders: &ProductOrders,
     excess: Ticks,
     inventory_response: u32,
-    control: &mut [u32],
 ) -> u32 {
     let mut response = inventory_response;
     let repricing = quote_rule(firm, orders, excess);
@@ -268,7 +261,7 @@ fn price_response(
         && config.price_response > 0
         && repricing.is_not(QuoteRule::Market)
     {
-        let cost = packet_cost(config, firm, orders.good, control);
+        let cost = packet_cost(config, firm, orders.good);
         let labor = business::batch_payroll(firm);
         let margin_base = select(
             orders.good <= good_word(Good::Bread)
@@ -279,22 +272,21 @@ fn price_response(
         let target = select(
             repricing.is(QuoteRule::DiscountToCost),
             cost,
-            plus(cost, divide(margin_base, 4)).record(control),
+            fault::checked(plus(cost, divide(margin_base, 4))),
         );
         let output = max(firm.output_ticks.extract(LOW_WORD), 1);
         let quote = minimum(
-            divide_up(target, output, control),
+            fault::divide_up(target, output),
             ticks(const { PRICE_LIMIT }, 0),
         );
         let price = max(firm.price.extract(LOW_WORD), 1);
-        let next = plus(
+        let next = fault::checked(plus(
             times32(price, POLICY_SCALE - config.price_response),
-            times(quote, config.price_response).record(control),
-        )
-        .record(control);
+            fault::checked(times(quote, config.price_response)),
+        ));
         let correction = minimum(
             divide(
-                times(next, PRICE_SCALE / POLICY_SCALE).record(control),
+                fault::checked(times(next, PRICE_SCALE / POLICY_SCALE)),
                 price,
             ),
             ticks(u32::MAX, 0),
@@ -358,7 +350,6 @@ fn output_response(
     firms: u32,
     orders: &ProductOrders,
     balance: &Balance,
-    control: &mut [u32],
 ) -> u32 {
     let inventory_response = pressure_multiplier(
         tables,
@@ -373,14 +364,7 @@ fn output_response(
             PRICE_SCALE
                 - (PRICE_SCALE - tables.multiplier(0u32)) * config.price_response / POLICY_SCALE
         }
-        _ => price_response(
-            config,
-            firm,
-            orders,
-            balance.excess,
-            inventory_response,
-            control,
-        ),
+        _ => price_response(config, firm, orders, balance.excess, inventory_response),
     }
 }
 
@@ -392,7 +376,6 @@ pub fn reprice_output(
     orders: &ProductOrders,
     balance: &Balance,
     patronage: &Patronage,
-    control: &mut [u32],
 ) {
     let mut total = 0u64;
     for kind in 0..const { Visits::KINDS } {
@@ -404,16 +387,15 @@ pub fn reprice_output(
                 config,
                 &firm.view(),
                 patronage.firms,
-                &patronage.orders(orders, visits, control),
+                &patronage.orders(orders, visits),
                 balance,
-                control,
             );
             total += (response as u64) * (firms as u64);
         }
     }
     let response = quotient(total, max(patronage.firms, 1) as u64) as u32;
     let quote = PriceQuote::of(&firm.view());
-    quote.adjust(config, firm, response, control);
+    quote.adjust(config, firm, response);
 }
 
 #[calculation]
@@ -424,7 +406,6 @@ pub(crate) fn distributor_target(
     good: u32,
     demand: Ticks,
     day: u32,
-    control: &mut [u32],
 ) -> Ticks {
     let coverage = MerchantCoverage::new(config, firm, day);
     let days = if good == good_word(Good::Grain) && business::shop(firm) {
@@ -442,7 +423,7 @@ pub(crate) fn distributor_target(
     } else {
         demand
     };
-    times(daily, days).record(control)
+    fault::checked(times(daily, days))
 }
 
 #[calculation]
@@ -453,7 +434,6 @@ pub fn inventory_target(
     good: u32,
     demand: Ticks,
     day: u32,
-    control: &mut [u32],
 ) -> Ticks {
     let policy = Code::<InventoryPolicy>::select(
         farming::is_farm(firm, good),
@@ -468,23 +448,22 @@ pub fn inventory_target(
         InventoryPolicy::PRODUCER_WORD => {
             let daily = select(
                 good <= good_word(Good::Bread),
-                farming::production_target(control, demand),
+                farming::production_target(demand),
                 demand,
             );
             let batch = firm.output_ticks.extract(LOW_WORD);
             let firms = profiles.at(Ref::beside(firm.id())).firms();
-            plus(
-                times(daily, config.coverage).record(control),
+            fault::checked(plus(
+                fault::checked(times(daily, config.coverage)),
                 times32(max(batch, 1) - 1, firms),
-            )
-            .record(control)
+            ))
         }
         InventoryPolicy::DISTRIBUTOR_WORD => {
-            distributor_target(config, profiles, firm, good, demand, day, control)
+            distributor_target(config, profiles, firm, good, demand, day)
         }
         _ => farming::CropCalendar::new(config)
             .on(day)
-            .inventory_target(control, demand),
+            .inventory_target(demand),
     }
 }
 
@@ -564,7 +543,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
         }
     }
 
-    pub fn replacement(&self, buyer: &Trader, input: u32, control: &mut [u32]) -> u32 {
+    pub fn replacement(&self, buyer: &Trader, input: u32) -> u32 {
         let firm = &buyer.actor;
         let output = self.market.kind(firm).bits();
         let good = match input {
@@ -577,7 +556,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
         };
         let mut quote = 0u32;
         if good > 0 && output != 0 && eligibility::trading(firm) {
-            let stock = stock_with_transit(firm, good).record(control);
+            let stock = fault::checked(stock_with_transit(firm, good));
             let batch = max(
                 select(
                     input < 2,
@@ -596,19 +575,13 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                     > 0;
             let orders = !equal(firm.sales(), zero()) || !equal(firm.unfilled(), zero());
             if !stocked || orders {
-                quote = self.quote(buyer, good, const { QuoteSource::Posted }, control);
+                quote = self.quote(buyer, good, const { QuoteSource::Posted });
             }
         }
         quote
     }
 
-    pub(crate) fn quote(
-        &self,
-        buyer: &Trader,
-        good: u32,
-        #[fixed] quotes: QuoteSource,
-        control: &mut [u32],
-    ) -> u32 {
+    pub(crate) fn quote(&self, buyer: &Trader, good: u32, #[fixed] quotes: QuoteSource) -> u32 {
         let market = self.market;
         let shops = self.shops;
         let config = market.config;
@@ -674,11 +647,10 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                                     days = shipment.route.days;
                                     delivered = shipment.buyer_price(price);
                                 }
-                                let score = plus(
+                                let score = fault::checked(plus(
                                     ticks(delivered, 0),
                                     times32(days, config.delivery_penalty),
-                                )
-                                .record(control);
+                                ));
                                 best.consider(score, visited + sample, delivered);
                             }
                         }
@@ -688,6 +660,6 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
             }
             row += 1;
         }
-        query(best.selected())
+        best.selected()
     }
 }

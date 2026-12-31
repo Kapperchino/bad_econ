@@ -8,7 +8,7 @@ use crate::{
 };
 use bad_econ_compute::system::{AsBufferArg, BoundArgument, Standings, SystemSpec, Tiling, Unit};
 pub(crate) use changes::Log;
-pub use changes::{Changes, Notify};
+pub use changes::{Changes, Dependency, Notify};
 use cubecl::prelude::*;
 use std::{any::TypeId, sync::Arc};
 

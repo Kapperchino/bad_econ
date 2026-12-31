@@ -335,18 +335,18 @@ mod matching {
                         .filter(|c| c.key == p.key)
                         .map(|c| c.index() + 1)
                 })
-                .collect::<[u32; 8]>();
+                .collect::<Vec<u32>>();
             let materialized = stored.iter().fold(0u32, |a, v| a * 10 + v);
             let outer = parents
                 .iter()
                 .left_join_by(children.iter(), |p| p.key, |c| c.key)
                 .fold(0u32, |a, (_, other)| a * 10 + other.index_or(8u32) + 1);
-            let full = parents
+            let combined_rows = parents
                 .iter()
                 .full_join_by(children.iter(), |p| p.key, |c| c.key)
-                .fold(0u32, |a, (p, c)| {
-                    a * 10 + p.index_or(8u32) + c.index_or(8u32)
-                });
+                .map(|(p, c)| p.index_or(8u32) + c.index_or(8u32))
+                .collect::<Vec<u32>>();
+            let full = combined_rows.iter().fold(0u32, |a, v| a * 10 + v);
             let low = (1u32..7u32)
                 .window_min_by(2, 2, |v| v % 2, |v| v as u64)
                 .sum::<u64>();
@@ -525,7 +525,25 @@ fn routes_and_nearest_neighbors_handle_ties_isolation_and_overflow_on_gpu() -> R
             distance: 5
         })
     );
-    assert_eq!(paths.route(&world, 0, 8191)?, None);
+    assert_eq!(
+        paths.routes(&world, 0, &[8191, 2, 0, 2])?,
+        [
+            None,
+            Some(Path {
+                next: 1,
+                distance: 5
+            }),
+            Some(Path {
+                next: 0,
+                distance: 0
+            }),
+            Some(Path {
+                next: 1,
+                distance: 5
+            }),
+        ]
+    );
+    assert!(paths.routes(&world, 0, &[2, 8192]).is_err());
     assert_eq!(paths.cached_origins(), 1);
     world.advance()?;
     let network = projection!(Truck, |connected, component, flow, region| (
@@ -949,6 +967,18 @@ mod formulas {
         value * 2
     }
 
+    #[value]
+    pub struct Sequence {
+        pub step: u32,
+    }
+
+    #[calculation]
+    impl Sequence {
+        pub fn total(&self, last: u32) -> u32 {
+            (0u32..last).map(|at| self.step * (at + 1)).sum::<u32>()
+        }
+    }
+
     #[calculation]
     pub fn triangular(last: u32) -> u32 {
         (0u32..last).map(|at| at + 1).sum::<u32>()
@@ -957,7 +987,7 @@ mod formulas {
 
 #[model]
 mod attendance {
-    use super::formulas;
+    use super::formulas::{self, triangular as sum_to};
     pub struct Place {
         pub visits: u32,
         pub checksum: u32,
@@ -969,7 +999,9 @@ mod attendance {
     }
     impl Place {
         fn count_entries(&mut self) {
-            self.checksum = formulas::triangular(self.index());
+            let sequence = formulas::Sequence { step: 2u32 };
+            let result = sequence.total(self.index());
+            self.checksum = result - sum_to(self.index());
         }
 
         fn calculate(&mut self) {
@@ -1280,5 +1312,122 @@ fn dynamic_collections_resize_with_linked_populations_and_restore_on_gpu() -> Re
     world.advance()?;
     assert_eq!(counts.read(&world)?, [1, 1, 1]);
     assert_eq!(values.read(&world)?[0], (22350, 44700, 212));
+    Ok(())
+}
+
+struct CapacityExceeded;
+impl crate::fault::Fault for CapacityExceeded {}
+
+#[model]
+mod queues {
+    use super::CapacityExceeded;
+    use crate::fault::reject;
+
+    pub struct Entry {
+        pub gate: Ref<Gate>,
+        pub cost: u32,
+        pub active: bool,
+    }
+
+    #[derive(Default)]
+    pub struct Gate {
+        pub price: u32,
+        pub visits: u32,
+    }
+
+    impl Entry {
+        #[at(1)]
+        fn activate(&mut self) {
+            if self.index() % 4 == 0 {
+                self.active = true;
+                self.cost += 1;
+            }
+        }
+
+        #[at(2)]
+        fn cancel(&mut self) {
+            if self.index() == 4 {
+                self.active = false;
+            }
+        }
+    }
+
+    impl Gate {
+        #[at(1)]
+        fn increase(&mut self) {
+            if self.index() < 2 {
+                self.price += 1;
+            }
+        }
+
+        #[when_changed(price, sum(Entry.gate.cost, active))]
+        fn record(&mut self) {
+            self.visits += 1;
+            if self.visits > 2 {
+                reject::<CapacityExceeded>();
+            }
+        }
+    }
+}
+
+#[test]
+fn overlapping_local_and_filtered_changes_report_the_failing_row_and_restore_on_gpu() -> Result<()>
+{
+    use queues::{Entry, Gate};
+    let mut game = queues::builder();
+    game.create(4, |_| Gate::default()).create(512, |i| Entry {
+        gate: (i % 4) as u32,
+        cost: 2,
+        active: false,
+    });
+    let mut world = game.open(90)?;
+    let visits = projection!(Gate, |visits| visits);
+    world.run(2)?;
+    assert_eq!(visits.read(&world)?, [2, 2, 1, 1]);
+    let fault = world.inspect_turn()?;
+    let witness = fault.culprit().expect("a typed fault").to_string();
+    assert!(
+        witness.contains("CapacityExceeded") && witness.contains("gate_record"),
+        "{witness}"
+    );
+    assert_eq!(visits.read(&world)?, [2, 2, 1, 1]);
+    Ok(())
+}
+
+#[model]
+mod factories {
+    pub struct Factory {
+        pub stock: u32,
+    }
+    pub struct Part {
+        pub serial: u32,
+    }
+    impl Factory {
+        fn ship(&mut self) {
+            if self.stock >= 3 {
+                for offset in 0u32..3u32 {
+                    self.spawn(Part {
+                        serial: self.stock - offset,
+                    });
+                }
+                self.stock -= 3;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bounded_spawn_loop_consumes_its_input_once_after_issuing_parts_on_gpu() -> Result<()> {
+    use factories::{Factory, Part};
+    let mut game = factories::builder();
+    game.create(2, |i| Factory { stock: [6, 1][i] })
+        .create(0, |_| Part { serial: 0 });
+    let mut world = game.open(3)?;
+    world.run(3)?;
+    assert_eq!(
+        projection!(Part, |serial| serial).read(&world)?,
+        [6, 5, 4, 3, 2, 1]
+    );
+    assert_eq!(projection!(Factory, |stock| stock).read(&world)?, [0, 1]);
     Ok(())
 }

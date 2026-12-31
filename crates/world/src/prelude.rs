@@ -20,7 +20,7 @@ pub use bad_econ_core::{
     parallel::{self, Reduction},
     storage::{
         codes::{Code, assigned_row, code_word, max_word, no_actor},
-        flags::{COMPLETED_WORD, FaultFlags, KernelFaults, PROGRESS_WORD},
+        flags::FaultFlags,
         layout::*,
         tiles::Words,
         words::*,

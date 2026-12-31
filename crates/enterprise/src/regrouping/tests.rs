@@ -641,7 +641,11 @@ fn same_totals_different_households_part_with_their_own_food_pay_and_hardship_on
     };
     let world = World::new(&device, opening)?;
     assert!(world.instance(super::weigh_divisions).spec.filter.is_some());
-    assert!(world.instance(move_people).spec.filter.is_some());
+    let movement = world.instance(move_people);
+    assert!(movement.spec.filter.is_some());
+    for table in ["Actor", "Crew", "Purse"] {
+        assert!(movement.spec.whole_rows.contains(&table));
+    }
     world.play().run(move_people);
     state.values = world.ledger(Version::Live)?;
     let wallets = purses::history(&world, Version::Live)?;

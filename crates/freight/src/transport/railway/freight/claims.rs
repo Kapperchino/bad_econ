@@ -14,7 +14,6 @@ use bad_econ_core::{
     stream::{FieldSpan, Granted, StreamStore},
     table::{ColumnMarker, TableName},
 };
-use bad_econ_world::host::Control;
 
 #[record]
 pub struct Claim {
@@ -72,7 +71,6 @@ pub(super) fn file_claims(
     profiles: Profiles<Reading>,
     actors: Actors,
     rail: Rail,
-    mut control: Control,
     limits: Limits,
     mut claims: ListMany<Claims>,
 ) {
@@ -85,12 +83,11 @@ pub(super) fn file_claims(
             &actors.at(booking.buyer),
             &booking.view(),
             booking.quantity,
-            &mut control.words,
         );
         let queue = Queue::of(&booking);
         let purse = purse(shipment.seller);
         if contested(&limits, purse) {
-            queue.join(&mut claims, purse, shipment.due(&mut control.words), 1);
+            queue.join(&mut claims, purse, shipment.due(), 1);
         }
         let mut walk = RouteWalk::new(&shipment.path);
         let mut region = walk.next_region(map);

@@ -2,7 +2,7 @@ use super::model::{Contraction, Scale, SolveBudget};
 use super::tables::*;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::{
-    fault::{ArithmeticOverflow, FaultId, Faults},
+    fault::{ArithmeticOverflow, reject},
     model,
     overall::Overall,
     parameters,
@@ -53,68 +53,57 @@ pub(super) struct Comparing {
 }
 
 #[calculation]
-fn in_range(value: f32, faults: &mut Faults) -> f32 {
-    faults.raise(
-        const { FaultId::of::<ArithmeticOverflow>() },
-        !(value >= 0.0 && value < 18446744073709551616.0),
-    );
+fn in_range(value: f32) -> f32 {
+    if !(value >= 0.0 && value < 18446744073709551616.0) {
+        reject::<ArithmeticOverflow>();
+    }
     value
 }
 
 #[calculation]
-fn sum(held: f32, added: f32, faults: &mut Faults) -> f32 {
-    let held = in_range(held, faults);
-    in_range(held + added, faults)
+fn sum(held: f32, added: f32) -> f32 {
+    let held = in_range(held);
+    in_range(held + added)
 }
 
 #[calculation]
-fn signed_in_range(difference: f32, faults: &mut Faults) -> f32 {
-    in_range(f32::abs(difference), faults);
+fn signed_in_range(difference: f32) -> f32 {
+    in_range(f32::abs(difference));
     difference
 }
 
 #[model]
-pub(super) fn rescale(image: &mut Image, scaling: Scaling, mut faults: Faults) {
-    let lower = in_range(image.lower / scaling.scale, &mut faults);
-    let upper = in_range(image.upper / scaling.scale, &mut faults);
+pub(super) fn rescale(image: &mut Image, scaling: Scaling) {
+    let lower = in_range(image.lower / scaling.scale);
+    let upper = in_range(image.upper / scaling.scale);
     image.lower = lower;
     image.upper = upper;
 }
 
 #[model]
-pub(super) fn add_operand(image: &mut Image, operands: Operands, mut faults: Faults) {
+pub(super) fn add_operand(image: &mut Image, operands: Operands) {
     let operand = operands.at(Ref::<Operand>::beside::<Image>(image.id()));
-    let lower = sum(image.lower, operand.lower(), &mut faults);
-    let upper = sum(image.upper, operand.upper(), &mut faults);
+    let lower = sum(image.lower, operand.lower());
+    let upper = sum(image.upper, operand.upper());
     image.lower = lower;
     image.upper = upper;
 }
 
 #[model]
-pub(super) fn iterate(
-    unknown: &mut Unknown,
-    images: Images,
-    operands: Operands,
-    mut faults: Faults,
-) {
+pub(super) fn iterate(unknown: &mut Unknown, images: Images, operands: Operands) {
     let image = images.at(Ref::<Image>::beside::<Unknown>(unknown.id()));
     let operand = operands.at(Ref::<Operand>::beside::<Unknown>(unknown.id()));
-    let lower = sum(image.lower(), operand.lower(), &mut faults);
-    let upper = sum(image.upper(), operand.upper(), &mut faults);
+    let lower = sum(image.lower(), operand.lower());
+    let upper = sum(image.upper(), operand.upper());
     unknown.lower = lower;
     unknown.upper = upper;
 }
 
 #[model]
-pub(super) fn certify(
-    equation: &mut Equation,
-    images: Images,
-    contraction: Contracting,
-    mut faults: Faults,
-) {
+pub(super) fn certify(equation: &mut Equation, images: Images, contraction: Contracting) {
     let image = images.at(Ref::<Image>::beside::<Equation>(equation.id()));
-    let lower = in_range(image.lower(), &mut faults);
-    let upper = in_range(image.upper(), &mut faults);
+    let lower = in_range(image.lower());
+    let upper = in_range(image.upper());
     let weight = equation.weight;
     let numerator = contraction.numerator as f32;
     let denominator = contraction.denominator as f32;
@@ -141,13 +130,9 @@ pub(super) fn judge_solution(
     expanding: Overall<equation::expanding>,
     residual: Overall<equation::residual>,
     contraction: Contracting,
-    mut faults: Faults,
 ) {
     let slack = (contraction.denominator - contraction.numerator) as f32;
-    let error = in_range(
-        max(residual.most, 0.0) * contraction.denominator as f32 / slack,
-        &mut faults,
-    );
+    let error = in_range(max(residual.most, 0.0) * contraction.denominator as f32 / slack);
     verdict.error = error;
     if !contracting.least || error > contraction.tolerance {
         verdict.status = AnalyticStatus::Unresolved;
@@ -158,18 +143,13 @@ pub(super) fn judge_solution(
 }
 
 #[model]
-pub(super) fn widen(
-    unknown: &mut Unknown,
-    equations: Equations,
-    verdicts: Verdicts,
-    mut faults: Faults,
-) {
+pub(super) fn widen(unknown: &mut Unknown, equations: Equations, verdicts: Verdicts) {
     let verdict = verdicts.at(Ref::<Verdict>::new(0u32));
     if verdict.status() == AnalyticStatus::Available {
         let equation = equations.at(Ref::<Equation>::beside::<Unknown>(unknown.id()));
-        let margin = in_range(verdict.error() * equation.weight(), &mut faults);
+        let margin = in_range(verdict.error() * equation.weight());
         let lower = max(unknown.lower - margin, 0.0);
-        let upper = in_range(unknown.upper + margin, &mut faults);
+        let upper = in_range(unknown.upper + margin);
         unknown.lower = lower;
         unknown.upper = upper;
     }
@@ -187,12 +167,12 @@ pub(super) fn judge_divisor(verdict: &mut Verdict, operands: Operands, pivot: Pi
 }
 
 #[model]
-pub(super) fn normalize(image: &mut Image, operands: Operands, pivot: Pivot, mut faults: Faults) {
+pub(super) fn normalize(image: &mut Image, operands: Operands, pivot: Pivot) {
     let divisor = operands.at(Ref::<Operand>::new(pivot.reference));
     if divisor.lower() > 0.0 {
         let value = operands.at(Ref::<Operand>::beside::<Image>(image.id()));
-        let lower = in_range(value.lower() * pivot.scale / divisor.upper(), &mut faults);
-        let upper = in_range(value.upper() * pivot.scale / divisor.lower(), &mut faults);
+        let lower = in_range(value.lower() * pivot.scale / divisor.upper());
+        let upper = in_range(value.upper() * pivot.scale / divisor.lower());
         let reference = image.id().row() == pivot.reference;
         image.lower = select(reference, pivot.scale, lower);
         image.upper = select(reference, pivot.scale, upper);
@@ -200,34 +180,29 @@ pub(super) fn normalize(image: &mut Image, operands: Operands, pivot: Pivot, mut
 }
 
 #[model]
-pub(super) fn invert(image: &mut Image, operands: Operands, pivot: Pivot, mut faults: Faults) {
+pub(super) fn invert(image: &mut Image, operands: Operands, pivot: Pivot) {
     let divisor = operands.at(Ref::<Operand>::new(pivot.reference));
     if divisor.lower() > 0.0 {
-        let lower = in_range(pivot.scale * pivot.scale / divisor.upper(), &mut faults);
-        let upper = in_range(pivot.scale * pivot.scale / divisor.lower(), &mut faults);
+        let lower = in_range(pivot.scale * pivot.scale / divisor.upper());
+        let upper = in_range(pivot.scale * pivot.scale / divisor.lower());
         image.lower = lower;
         image.upper = upper;
     }
 }
 
 #[model]
-pub(super) fn compare(
-    comparison: &mut Comparison,
-    operands: Operands,
-    comparing: Comparing,
-    mut faults: Faults,
-) {
+pub(super) fn compare(comparison: &mut Comparison, operands: Operands, comparing: Comparing) {
     let requirement = operands.at(Ref::<Operand>::new(0u32));
     let lower = requirement.lower();
     let upper = requirement.upper();
     let living = comparing.living;
     let scale = comparing.scale;
-    comparison.surplus_low = signed_in_range(f32::floor(living - upper), &mut faults);
-    comparison.surplus_high = signed_in_range(f32::ceil(living - lower), &mut faults);
+    comparison.surplus_low = signed_in_range(f32::floor(living - upper));
+    comparison.surplus_high = signed_in_range(f32::ceil(living - lower));
     if lower > 0.0 {
         let low = f32::floor(living * scale / upper - scale);
         let high = f32::ceil(living * scale / lower - scale);
-        comparison.rate_low = signed_in_range(low, &mut faults);
-        comparison.rate_high = signed_in_range(high, &mut faults);
+        comparison.rate_low = signed_in_range(low);
+        comparison.rate_high = signed_in_range(high);
     }
 }

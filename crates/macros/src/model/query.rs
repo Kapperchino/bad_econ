@@ -4,11 +4,13 @@ mod cost;
 mod delegate;
 mod helpers;
 mod lazy;
-pub(super) use helpers::{helpers, infer};
+pub(super) use helpers::{helpers, infer, methods};
 mod ordered;
 mod reduction;
 mod scan;
 mod stages;
+mod targets;
+pub(super) use targets::Imports;
 
 use super::{
     Model,
@@ -614,6 +616,7 @@ pub(super) fn compile<'a>(
             }
         }
     }
+    super::ownership::References.visit_block_mut(block);
     sources.collections(block);
     lazy::Deferred::expand(&sources, block)?;
     let mut compiler = Compiler {
@@ -662,7 +665,7 @@ fn lower_calculation(
     }))
 }
 
-fn wrapper_body(block: &Block, target: Option<&Ident>) -> Block {
+fn wrapper_body(block: &Block, target: Option<proc_macro2::TokenStream>) -> Block {
     let target = match target {
         Some(name) => quote!(Some(::std::any::Any::type_id(&#name))),
         None => quote!(None),
@@ -681,26 +684,35 @@ pub(super) fn calculations(item: &mut syn::Item) -> Result<Option<syn::Item>> {
             let mut wrapper = f.clone();
             wrapper.attrs.push(parse_quote!(#[allow(dead_code)]));
             wrapper.sig = sig;
-            let target = wrapper
-                .sig
-                .generics
-                .params
-                .is_empty()
-                .then_some(&wrapper.sig.ident);
+            let target = wrapper.sig.generics.params.is_empty().then(|| {
+                let name = &wrapper.sig.ident;
+                quote!(#name)
+            });
             *wrapper.block = wrapper_body(&f.block, target);
             syn::Item::Fn(wrapper)
         })),
         syn::Item::Impl(implementation) => {
-            helpers::methods(implementation)?;
             let mut wrappers = Vec::new();
             for item in &mut implementation.items {
                 if let syn::ImplItem::Fn(f) = item
                     && let Some(sig) = lower_calculation(&mut f.sig, &mut f.block)?
                 {
+                    f.attrs.push(parse_quote!(#[allow(dead_code)]));
                     let mut wrapper = f.clone();
-                    wrapper.attrs.push(parse_quote!(#[allow(dead_code)]));
                     wrapper.sig = sig;
-                    wrapper.block = wrapper_body(&f.block, None);
+                    let target = match &*implementation.self_ty {
+                        syn::Type::Path(ty)
+                            if wrapper.sig.generics.params.is_empty()
+                                && implementation.trait_.is_none() =>
+                        {
+                            delegate::receiver(&ty.path).map(|path| {
+                                let name = &wrapper.sig.ident;
+                                quote!(#path::#name)
+                            })
+                        }
+                        _ => None,
+                    };
+                    wrapper.block = wrapper_body(&f.block, target);
                     wrappers.push(syn::ImplItem::Fn(wrapper));
                 }
             }
@@ -733,6 +745,9 @@ fn calculation(sig: &mut syn::Signature, block: &mut Block) -> Result<()> {
             }
         }
     }
+    delegate::forward(block);
+    helpers::operations(sig, block);
+    super::ownership::References.visit_block_mut(block);
     sources.collections(block);
     lazy::Deferred::expand(&sources, block)?;
     let mut inputs = BTreeSet::new();

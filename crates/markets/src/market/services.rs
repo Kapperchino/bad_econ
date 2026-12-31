@@ -1,4 +1,5 @@
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_core::{
     model,
     schedule::{Schedule, Series},
@@ -7,7 +8,6 @@ use bad_econ_core::{
 use bad_econ_domain::enterprise::EnterpriseModel;
 use bad_econ_world::{
     configuration::post_tools_quote,
-    host::Control,
     service::{Provision, Service, ServiceBook, nominal_fare, post_going_price},
     subsystem::{Hosted, Placed, Slot},
     tables::{
@@ -41,18 +41,18 @@ impl Quotes {
         }
     }
 
-    fn add(&mut self, other: &Quotes, control: &mut [u32]) {
+    fn add(&mut self, other: &Quotes) {
         self.lowest = min(self.lowest, other.lowest);
-        self.value = plus(self.value, other.value).record(control);
-        self.orders = plus(self.orders, other.orders).record(control);
+        self.value = fault::checked(plus(self.value, other.value));
+        self.orders = fault::checked(plus(self.orders, other.orders));
     }
 
-    fn offer(firm: &ActorView, control: &mut [u32]) -> Quotes {
+    fn offer(firm: &ActorView) -> Quotes {
         let price = firm.price.extract(LOW_WORD);
         let orders = firm.demand;
         Quotes {
             lowest: price,
-            value: times(orders, price).record(control),
+            value: fault::checked(times(orders, price)),
             orders,
         }
     }
@@ -63,42 +63,38 @@ impl Quotes {
         good: u32,
         profiles: &Profiles<Reading>,
         actors: &Actors,
-        control: &mut [u32],
     ) -> Quotes {
         (first..past).reduce(Quotes::none(), |quotes, firm| {
             let seller = actors.at(Ref::<Actor>::new(firm));
             if profiles.at(Ref::beside(seller.id())).kind().bits() == good
                 && offers_service(&seller)
             {
-                let offer = Quotes::offer(&seller, control);
-                quotes.add(&offer, control);
+                let offer = Quotes::offer(&seller);
+                quotes.add(&offer);
             }
         })
     }
 
-    fn of(providers: &Providers, #[fixed] provision: Provision, control: &mut [u32]) -> Quotes {
+    fn of(providers: &Providers, #[fixed] provision: Provision) -> Quotes {
         let provider = providers.at(Ref::<Provider>::new(const { provision as u32 }));
         let mut quotes = Quotes::none();
         for stretch in 0..const { Stretch::ALL } {
             let stretch = At::<Stretch>::new(stretch);
-            quotes.add(
-                &Quotes {
-                    lowest: provider.lowest(stretch),
-                    value: provider.value(stretch),
-                    orders: provider.orders(stretch),
-                },
-                control,
-            );
+            quotes.add(&Quotes {
+                lowest: provider.lowest(stretch),
+                value: provider.value(stretch),
+                orders: provider.orders(stretch),
+            });
         }
         quotes
     }
 
-    fn going_price(&self, unquoted: u32, control: &mut [u32]) -> u32 {
+    fn going_price(&self, unquoted: u32) -> u32 {
         let scale = const { PRICE_LIMIT + 1 };
         let average = bounded_product_ratio(
             self.value,
             ticks(scale, 0),
-            times(maximum(self.orders, ticks(1, 0)), scale).record(control),
+            fault::checked(times(maximum(self.orders, ticks(1, 0)), scale)),
         )
         .extract(LOW_WORD);
         select(
@@ -107,6 +103,22 @@ impl Quotes {
             average,
         )
     }
+    #[model]
+    fn survey_providers(
+        provider: &mut Provider,
+        stretch: At<Stretch>,
+        config: EconomyConfig,
+        profiles: Profiles<Reading>,
+        actors: Actors,
+    ) {
+        let length = ceildiv(config.actors - config.first_firm, const { Stretch::ALL });
+        let first = min(config.first_firm + stretch.index() * length, config.actors);
+        let past = min(first + length, config.actors);
+        let quotes = Self::survey(first, past, provider.good, &profiles, &actors);
+        provider.lowest[stretch] = quotes.lowest;
+        provider.value[stretch] = quotes.value;
+        provider.orders[stretch] = quotes.orders;
+    }
 }
 
 #[calculation]
@@ -114,43 +126,16 @@ fn offers_service(firm: &ActorView) -> bool {
     firm.code::<EnterpriseModel>().is(EnterpriseModel::Producer) && eligibility::operating(firm)
 }
 
-#[model]
-fn survey_providers(
-    provider: &mut Provider,
-    stretch: At<Stretch>,
-    config: EconomyConfig,
-    profiles: Profiles<Reading>,
-    actors: Actors,
-    mut control: Control,
-) {
-    let length = ceildiv(config.actors - config.first_firm, const { Stretch::ALL });
-    let first = min(config.first_firm + stretch.index() * length, config.actors);
-    let past = min(first + length, config.actors);
-    let quotes = query(Quotes::survey(
-        first,
-        past,
-        provider.good,
-        &profiles,
-        &actors,
-        &mut control.words,
-    ));
-    provider.lowest[stretch] = quotes.lowest;
-    provider.value[stretch] = quotes.value;
-    provider.orders[stretch] = quotes.orders;
-}
-
 #[model(Nation)]
 fn quote_services(
     config: EconomyConfig,
     mut terms: MarketTerms,
     mut prices: GoodPrices,
-    mut control: Control,
     providers: Providers,
 ) {
-    let control = &mut control.words;
-    let construction = Quotes::of(&providers, const { Provision::Construction }, control);
-    let haulage = Quotes::of(&providers, const { Provision::Haulage }, control);
-    let tools = Quotes::of(&providers, const { Provision::Tools }, control);
+    let construction = Quotes::of(&providers, const { Provision::Construction });
+    let haulage = Quotes::of(&providers, const { Provision::Haulage });
+    let tools = Quotes::of(&providers, const { Provision::Tools });
     let opening = prices
         .live(Ref::<GoodPrice>::new(
             const { Good::Construction.index() as u32 },
@@ -159,12 +144,12 @@ fn quote_services(
     post_going_price(
         &terms,
         const { Service::Construction },
-        construction.going_price(opening, control),
+        construction.going_price(opening),
     );
     post_going_price(
         &terms,
         const { Service::Haulage },
-        haulage.going_price(nominal_fare(&config), control),
+        haulage.going_price(nominal_fare(&config)),
     );
     post_tools_quote(&prices, tools.lowest);
 }

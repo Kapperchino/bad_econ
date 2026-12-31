@@ -38,6 +38,10 @@ impl<T: 'static> Ref<T> {
     pub fn row(&self) -> u32 {
         self.row
     }
+
+    pub fn as_reference(&self) -> Ref<T> {
+        Ref::<T>::new(self.row)
+    }
 }
 
 #[derive(CubeType)]
@@ -111,6 +115,10 @@ impl<T: 'static> Unique<T> {
 
     pub fn row(&self) -> u32 {
         self.row
+    }
+
+    pub fn as_reference(&self) -> Ref<T> {
+        Ref::<T>::new(self.row)
     }
 
     pub fn target(&self) -> Ref<T> {

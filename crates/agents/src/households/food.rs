@@ -1,4 +1,5 @@
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_domain::food::{FoodIncome, FoodPolicy};
 use bad_econ_world::{
     purses::{FoodBudget, Fortune, Meals, Means},
@@ -117,31 +118,29 @@ impl HomeKitchen {
         }
     }
 
-    pub fn flour_for_bread(&self, control: &mut [u32], bread: Ticks) -> Ticks {
+    pub fn flour_for_bread(&self, bread: Ticks) -> Ticks {
         let missing = positive(
-            times(bread, self.flour_units).record(control),
+            fault::checked(times(bread, self.flour_units)),
             ticks(self.remainder, 0),
         );
-        divide_up(missing, self.bread_units, control)
+        fault::divide_up(missing, self.bread_units)
     }
 
     fn scaled_bread(&self, flour: Ticks) -> CheckedTicks {
         let scaled = times(flour, self.bread_units);
-        let mut total = plus(scaled.value, ticks(self.remainder, 0));
-        total.faults.insert(scaled.faults);
-        total
+        plus(scaled.value, ticks(self.remainder, 0)).including(scaled)
     }
 
     pub fn bread_from_flour(&self, flour: Ticks) -> Ticks {
         divide(self.scaled_bread(flour).value, self.flour_units)
     }
 
-    pub(crate) fn bake(&self, control: &mut [u32], flour: Ticks) -> ConvertedFood {
-        let total = self.scaled_bread(flour).record(control);
+    pub(crate) fn bake(&self, flour: Ticks) -> ConvertedFood {
+        let total = fault::checked(self.scaled_bread(flour));
         let quantity = divide(total, self.flour_units);
         ConvertedFood {
             quantity,
-            remainder: minus(total, times(quantity, self.flour_units).record(control))
+            remainder: minus(total, fault::checked(times(quantity, self.flour_units)))
                 .extract(LOW_WORD),
         }
     }

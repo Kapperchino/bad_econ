@@ -1,10 +1,10 @@
 use crate::habits::{Living, Purchases, Work, loss, union_loss};
 use bad_econ_agents::households::{WorkerDay, daily_capacity};
+use bad_econ_core::fault;
 use bad_econ_core::gpu::random::mix;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::storage::{
     codes::{Code, code_word},
-    flags::{FaultFlags, KernelFaults},
     layout::{HIGH_WORD, LOW_WORD},
     words::*,
 };
@@ -38,7 +38,6 @@ use bad_econ_world::{
         seated_workers, seats_wanted, share_crews, share_organized, union_members,
     },
     hardship::{COLD, HUNGER},
-    host::Control,
     kinds::*,
     lodgings::{LODGES, lodges_wanted, report_homes, share_homes},
     millers::{ROUNDS, mills_wanted, report_mill, share_mills},
@@ -600,21 +599,21 @@ impl Movers {
         }
     }
 
-    fn share(&self, amount: Ticks, faults: &mut KernelFaults) -> Ticks {
-        ratio(amount, self.people, max(self.living, 1)).accumulate(faults)
+    fn share(&self, amount: Ticks) -> Ticks {
+        fault::checked(ratio(amount, self.people, max(self.living, 1)))
     }
 
-    fn share_of(&self, #[fixed] field: Field, amount: Ticks, faults: &mut KernelFaults) -> Ticks {
+    fn share_of(&self, #[fixed] field: Field, amount: Ticks) -> Ticks {
         match const { field } {
             Field::Cash => narrowed(self.taken.cash),
             Field::RentArrears => narrowed(self.taken.arrears),
             Field::IncomeForecast => narrowed(self.taken.income),
-            _ => self.share(amount, faults),
+            _ => self.share(amount),
         }
     }
 
-    fn goods(&self, good: u32, amount: Ticks, faults: &mut KernelFaults) -> Ticks {
-        let shared = self.share(amount, faults);
+    fn goods(&self, good: u32, amount: Ticks) -> Ticks {
+        let shared = self.share(amount);
         let stock = select(
             good == good_word(Good::Bread),
             narrowed(self.taken.bread),
@@ -775,7 +774,6 @@ pub(crate) fn move_people(
     actors: Actors,
     wallets: Wallets,
     roster: Roster,
-    mut control: Control,
 ) {
     if !equal(group.splits_from, zero()) || !equal(group.joins_group, zero()) {
         let own = group.id().row() + 1;
@@ -783,8 +781,8 @@ pub(crate) fn move_people(
         let target = group.joins_group.extract(LOW_WORD);
         let host = select(source > 0, own, target) - 1;
         let giver = select(source > 0, source, own) - 1;
-        let mut host = actors.claim_row(Ref::<Actor>::new(host));
-        let mut giver = actors.claim_row(Ref::<Actor>::new(giver));
+        let mut host = actors.edit(Ref::<Actor>::new(host));
+        let mut giver = actors.edit(Ref::<Actor>::new(giver));
         let parting = giver.parting_workers().extract(LOW_WORD);
         let mut movers = Movers::of(
             &giver.view(),
@@ -813,12 +811,11 @@ pub(crate) fn move_people(
             );
         }
         transfer_crews(&roster, &mut giver, &mut host, &movers);
-        let mut faults = KernelFaults::when(
-            exceeds,
-            KernelFaults::new(const { FaultFlags::ARITHMETIC_OVERFLOW }),
-        );
+        if exceeds {
+            bad_econ_core::fault::reject::<bad_econ_core::fault::ArithmeticOverflow>();
+        }
         transfer_people(&mut giver, &mut host, &movers);
-        transfer_holdings(&mut giver, &mut host, &movers, &mut faults);
+        transfer_holdings(&mut giver, &mut host, &movers);
         finish_departure(&mut giver);
         transfer_links(&roster, &mut giver, &mut host, &movers);
         if founder {
@@ -828,7 +825,6 @@ pub(crate) fn move_people(
             host.set_eligible_workers(ticks(1, 0));
             giver.set_eligible_workers(positive(giver.eligible_workers(), ticks(1, 0)));
         }
-        faults.record(&mut control.words);
     }
 }
 
@@ -837,8 +833,8 @@ fn transfer_crews(roster: &Roster, giver: &mut ActorRow, host: &mut ActorRow, mo
     match &roster.crews {
         None => (),
         Some(crews) => {
-            let mut leaving = crews.claim_row(Ref::<Crew>::beside(giver.id()));
-            let mut joining = crews.claim_row(Ref::<Crew>::beside(host.id()));
+            let mut leaving = crews.edit(Ref::<Crew>::beside(giver.id()));
+            let mut joining = crews.edit(Ref::<Crew>::beside(host.id()));
             let everyone = giver.union_members.extract(LOW_WORD);
             let unattached = everyone - min(everyone, union_members(&leaving.view()));
             let others = host.union_members.extract(LOW_WORD);
@@ -867,8 +863,8 @@ fn transfer_links(roster: &Roster, giver: &mut ActorRow, host: &mut ActorRow, mo
     match &roster.crews {
         None => (),
         Some(crews) => {
-            let mut leaving = crews.claim_row(Ref::<Crew>::beside(giver.id()));
-            let mut joining = crews.claim_row(Ref::<Crew>::beside(host.id()));
+            let mut leaving = crews.edit(Ref::<Crew>::beside(giver.id()));
+            let mut joining = crews.edit(Ref::<Crew>::beside(host.id()));
             report_job(giver, &leaving.view());
             report_job(host, &joining.view());
             share_homes(&mut leaving, &mut joining, movers.homes);
@@ -965,23 +961,18 @@ fn transfer_residents(giver: &mut ActorRow, host: &mut ActorRow, people: Ticks, 
 }
 
 #[calculation]
-fn transfer_holdings(
-    giver: &mut ActorRow,
-    host: &mut ActorRow,
-    movers: &Movers,
-    faults: &mut KernelFaults,
-) {
+fn transfer_holdings(giver: &mut ActorRow, host: &mut ActorRow, movers: &Movers) {
     for field in SHARED_FIELDS {
         let cell = const { LedgerCell::of(field) };
         let key = const { cell.key };
         let held = giver.column::<Ticks>(const { cell.column }, key);
-        let share = movers.share_of(field, held, faults);
+        let share = movers.share_of(field, held);
         bad_econ_world::tables::transfer_share(giver, host, const { field }, share);
     }
     for good in 1..const { Good::COUNT as u32 + 1 } {
         let at = each_good(good);
         let held = giver.inventory[at];
-        let share = movers.goods(good, held, faults);
+        let share = movers.goods(good, held);
         Shipment::of(at, share).transfer(giver, host);
     }
 }

@@ -1,5 +1,6 @@
 use crate::columns::INPUT_SLOTS;
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_core::table::At;
 use bad_econ_domain::{codes::word_codes, legislation::VOLUNTARY_SAFETY};
 use bad_econ_world::{
@@ -67,7 +68,6 @@ impl Expansion {
         profiles: &Profiles<Reading>,
         firm: &ActorView,
         retail: &FirmView,
-        control: &mut [u32],
     ) -> Self {
         let installed = installed_units(profiles, firm);
         let planned = plant_units(profiles, firm) + firm.requested_plots.extract(LOW_WORD);
@@ -86,14 +86,11 @@ impl Expansion {
         let output = select(merchant, handling, production);
         let demand = select(
             merchant,
-            handling_demand(profiles, firm, retail, control),
+            handling_demand(profiles, firm, retail),
             firm.demand,
         );
-        let throughput = divide_up(demand, max(output, 1), control);
-        let room = positive(
-            storage_capacity(profiles, firm),
-            storage_used(config, firm, control),
-        );
+        let throughput = fault::divide_up(demand, max(output, 1));
+        let room = positive(storage_capacity(profiles, firm), storage_used(config, firm));
         let cramped = merchant && lt(room, firm.storage_wanted);
         let stored = ticks(select(cramped, installed + 1, 0u32), 0);
         let needed = maximum(throughput, stored);
@@ -107,7 +104,10 @@ impl Expansion {
         let work = unit_building(firm, method);
         let machines = machine_tools(config, profiles, firm, 1, method);
         let price = max(
-            native(plus(cost(config, work), tools_cost(tables, machines)).record(control)),
+            native(fault::checked(plus(
+                cost(config, work),
+                tools_cost(tables, machines),
+            ))),
             1,
         );
         let spare = growers.share(native(positive(firm.cash, firm.operating_reserve)));
@@ -167,11 +167,11 @@ fn recipe_cell(firm: &ActorView, #[fixed] recipe: ProductionRecipe, offset: u32)
 }
 
 #[calculation]
-fn replacement_cost(firm: &ActorView, output: u32, control: &mut [u32]) -> Ticks {
+fn replacement_cost(firm: &ActorView, output: u32) -> Ticks {
     let mut cost = zero();
     for input in const { 0..INPUT_SLOTS } {
         if firm.inputs(At::<Inputs>::new(input)).extract(LOW_WORD) > 0 {
-            cost = plus(
+            cost = fault::checked(plus(
                 cost,
                 times32(
                     firm.input_ticks(At::<InputTicks>::new(input))
@@ -179,8 +179,7 @@ fn replacement_cost(firm: &ActorView, output: u32, control: &mut [u32]) -> Ticks
                     firm.input_costs(At::<InputCosts>::new(input))
                         .extract(LOW_WORD),
                 ),
-            )
-            .record(control);
+            ));
         }
     }
     if merchant(firm) {
@@ -242,19 +241,17 @@ pub fn advance_lifecycle(
     profiles: &Profiles<Reading>,
     firm: &mut ActorRow,
     day: u32,
-    control: &mut [u32],
 ) {
     let status = firm.code::<EnterpriseState>();
     let cash = firm.cash;
     let profile = profiles.at(Ref::beside(firm.id()));
-    let payroll = times(
+    let payroll = fault::checked(times(
         times32(
             firm.wage.extract(LOW_WORD),
             shift_minutes(config, &firm.view()),
         ),
         profile.firms(),
-    )
-    .record(control);
+    ));
     let good = profile.kind().bits();
     let crop = farming::is_farm(&firm.view(), good);
     let payroll = select(
@@ -272,7 +269,7 @@ pub fn advance_lifecycle(
         && !lt(
             cash,
             plus(
-                capital_commitment(tables, config, profiles, &firm.view(), control),
+                capital_commitment(tables, config, profiles, &firm.view()),
                 rent,
             )
             .value,
@@ -304,7 +301,6 @@ fn method_output(
     profiles: &Profiles<Reading>,
     firm: &ActorView,
     #[fixed] recipe: ProductionRecipe,
-    control: &mut [u32],
 ) -> Ticks {
     let crew = max(
         recipe_cell(firm, recipe, ProductionRecipe::CREW).extract(LOW_WORD),
@@ -315,17 +311,14 @@ fn method_output(
         recipe_cell(firm, recipe, ProductionRecipe::OUTPUT).extract(LOW_WORD),
         1,
     );
-    let desired = proposed_starts(
-        KernelStarts {
-            coverage: (config.coverage as u32),
-            demand: firm.demand,
-            finished: firm.inventory[each_good(profiles.at(Ref::beside(firm.id())).kind().bits())],
-            pipeline: firm.pipeline,
-        },
-        control,
-    );
+    let desired = proposed_starts(KernelStarts {
+        coverage: (config.coverage as u32),
+        demand: firm.demand,
+        finished: firm.inventory[each_good(profiles.at(Ref::beside(firm.id())).kind().bits())],
+        pipeline: firm.pipeline,
+    });
     let mut packets = minimum(
-        divide_up(desired, output, control),
+        fault::divide_up(desired, output),
         ticks(staffing_at(profiles, firm, output) / crew, 0),
     );
     for input in const { 0..INPUT_SLOTS } {
@@ -349,16 +342,11 @@ fn method_output(
         packets,
         divide(firm.cash, max(labor * firm.wage.extract(LOW_WORD), 1)),
     );
-    minimum(times(packets, output).record(control), desired)
+    minimum(fault::checked(times(packets, output)), desired)
 }
 
 #[calculation]
-pub fn select_method(
-    config: &EconomyConfig,
-    profiles: &Profiles<Reading>,
-    firm: &mut ActorRow,
-    control: &mut [u32],
-) {
+pub fn select_method(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &mut ActorRow) {
     let method = firm.active_method.extract(LOW_WORD);
     firm.plant_method = ticks(method, 0);
     let mut available = true;
@@ -380,14 +368,12 @@ pub fn select_method(
             profiles,
             &firm.view(),
             const { ProductionRecipe::Active },
-            control,
         );
         let basic = method_output(
             config,
             profiles,
             &firm.view(),
             const { ProductionRecipe::Basic },
-            control,
         );
         constrained = lt(upgraded, basic);
     }
@@ -406,7 +392,6 @@ pub fn reserve_operating_costs(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
     firm: &mut ActorRow,
-    control: &mut [u32],
 ) {
     let output_good = profiles.at(Ref::beside(firm.id())).kind().bits();
     let distributor = merchant(&firm.view());
@@ -416,10 +401,10 @@ pub fn reserve_operating_costs(
     {
         let labor = firm.wage.extract(LOW_WORD) * batch_labor(&firm.view());
         let output = max(firm.output_ticks.extract(LOW_WORD), 1);
-        let input_cost = replacement_cost(&firm.view(), output, control);
+        let input_cost = replacement_cost(&firm.view(), output);
         let demand = firm.demand;
         let least = ticks(profiles.at(Ref::beside(firm.id())).firms(), 0);
-        let forecast_packets = maximum(divide_up(demand, output, control), least);
+        let forecast_packets = maximum(fault::divide_up(demand, output), least);
         let capacity = ticks(batches_staffed(config, profiles, &firm.view()), 0);
         let packets = minimum(forecast_packets, capacity);
         let coverage = select(
@@ -427,7 +412,7 @@ pub fn reserve_operating_costs(
             firm.stock_coverage.extract(LOW_WORD),
             config.coverage,
         ) + config.ring;
-        let replacement = times(input_cost, coverage).record(control);
+        let replacement = fault::checked(times(input_cost, coverage));
         let payroll_days = select(
             farming::is_farm(&firm.view(), output_good),
             max(
@@ -436,17 +421,15 @@ pub fn reserve_operating_costs(
             ),
             coverage,
         );
-        let reserve = times(
-            plus(times32(labor, payroll_days), replacement).record(control),
+        let reserve = fault::checked(times(
+            fault::checked(plus(times32(labor, payroll_days), replacement)),
             packets.extract(LOW_WORD),
-        )
-        .record(control);
-        let construction = capital_commitment(tables, config, profiles, &firm.view(), control);
-        let reserve = plus(
-            plus(reserve, construction).record(control),
-            obligation(&firm.view(), control),
-        )
-        .record(control);
+        ));
+        let construction = capital_commitment(tables, config, profiles, &firm.view());
+        let reserve = fault::checked(plus(
+            fault::checked(plus(reserve, construction)),
+            obligation(&firm.view()),
+        ));
         firm.operating_reserve = reserve;
     }
 }
@@ -457,11 +440,10 @@ pub fn purchasing_power(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
     firm: &ActorView,
-    control: &mut [u32],
 ) -> Ticks {
     positive(
-        construction_budget(config, profiles, firm, control),
-        capital_commitment(tables, config, profiles, firm, control),
+        construction_budget(config, profiles, firm),
+        capital_commitment(tables, config, profiles, firm),
     )
 }
 
@@ -470,7 +452,6 @@ pub fn construction_budget(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
     firm: &ActorView,
-    control: &mut [u32],
 ) -> Ticks {
     let kind = profiles.at(Ref::beside(firm.id())).kind();
     let cash = firm.cash;
@@ -481,8 +462,8 @@ pub fn construction_budget(
     {
         let labor = batch_payroll(firm);
         let output = max(firm.output_ticks.extract(LOW_WORD), 1);
-        let replacement = replacement_cost(firm, output, control);
-        let packet_cost = plus(labor, replacement).record(control);
+        let replacement = replacement_cost(firm, output);
+        let packet_cost = fault::checked(plus(labor, replacement));
         let affordable = if packet_cost.extract(HIGH_WORD) > 0 {
             narrowed(quotient(native(cash), native(packet_cost)))
         } else {
@@ -490,27 +471,26 @@ pub fn construction_budget(
         };
         let demand = firm.demand;
         let least = ticks(profiles.at(Ref::beside(firm.id())).firms(), 0);
-        let forecast = maximum(divide_up(demand, output, control), least);
+        let forecast = maximum(fault::divide_up(demand, output), least);
         let funded = maximum(affordable, least);
         let capacity = ticks(batches_staffed(config, profiles, firm), 0);
         let packets = minimum(minimum(forecast, funded), capacity);
-        let mut payroll = times(labor, packets.extract(LOW_WORD)).record(control);
+        let mut payroll = fault::checked(times(labor, packets.extract(LOW_WORD)));
         if distributor {
             let days = config.ring;
-            let stock = stock_with_transit(firm, kind.bits()).record(control);
-            let handling = CheckedTicks::ceiling_ratio(stock, 1, output).record(control);
+            let stock = fault::checked(stock_with_transit(firm, kind.bits()));
+            let handling = fault::checked(CheckedTicks::ceiling_ratio(stock, 1, output));
             let planned = minimum(forecast, capacity);
-            let shifts = maximum(handling, times(planned, days).record(control));
-            payroll = plus(
-                times(shifts, labor.extract(LOW_WORD)).record(control),
-                times(firm.premises_rent, days - 1).record(control),
-            )
-            .record(control);
+            let shifts = maximum(handling, fault::checked(times(planned, days)));
+            payroll = fault::checked(plus(
+                fault::checked(times(shifts, labor.extract(LOW_WORD))),
+                fault::checked(times(firm.premises_rent, days - 1)),
+            ));
         }
         available = positive(cash, payroll);
     }
     if !kind.is_household() {
-        available = positive(available, obligation(firm, control));
+        available = positive(available, obligation(firm));
     }
     available
 }

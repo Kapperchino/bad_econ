@@ -3,6 +3,7 @@ use super::{
     premises,
 };
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_core::{
     model,
     schedule::{Gating, HostStage, Schedule, Series},
@@ -11,7 +12,6 @@ use bad_econ_domain::property::CONSTRUCTION_WORK_PER_PLOT;
 use bad_econ_world::{
     business::{construction_commitment, construction_price, cost, expands, operating},
     clearing::{Incoming, Rents},
-    host::Control,
     service::ServiceBook,
     stock::{each_good, use_input},
     subsystem::{Hosted, Placed, Slot},
@@ -30,7 +30,7 @@ fn reset_rentals(row: &mut Actor, profiles: &[Profile]) {
 
 #[model]
 fn open_rentals(landlord: &Landlord, config: EconomyConfig, actors: Actors) {
-    let mut firm = actors.claim(landlord.firm);
+    let mut firm = actors.edit(landlord.firm);
     let housing = good_word(Good::Housing);
     let expired = firm.inventory(each_good(housing));
     use_input(&mut firm, housing, expired);
@@ -44,7 +44,7 @@ fn open_rentals(landlord: &Landlord, config: EconomyConfig, actors: Actors) {
 
 #[model]
 fn register_premises(tenant: &Tenant, actors: Actors) {
-    let mut occupant = actors.claim(tenant.actor);
+    let mut occupant = actors.edit(tenant.actor);
     occupant.set_landlord(ticks(tenant.landlord.row() + 1, 0));
 }
 
@@ -54,13 +54,12 @@ fn settle_rentals(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
-    mut control: Control,
     tables: MarketTables,
     regions: Regions,
     rents: Incoming<Rents>,
 ) {
-    let mut firm = actors.claim(landlord.firm);
-    let control = &mut control.words;
+    let mut firm = actors.edit(landlord.firm);
+
     let key = firm.id().row() - config.first_firm;
     rents.collect(&mut firm, key);
     let cash = firm.cash();
@@ -68,11 +67,11 @@ fn settle_rentals(
     firm.set_business_closing_cash(cash);
     firm.set_business_revenue(revenue);
     let book = ServiceBook::new(homes(&firm.view()), firm.sales(), turned_away(&firm.view()));
-    book.reprice(&tables, &config, &mut firm, control);
-    let upkeep = upkeep_cost(&config, &firm.view(), control);
+    book.reprice(&tables, &config, &mut firm);
+    let upkeep = upkeep_cost(&config, &firm.view());
     develop_homes(&regions, &config, &profiles, &mut firm, upkeep);
     let commitment = cost(&config, construction_commitment(&firm.view()));
-    firm.set_operating_reserve(plus(upkeep, commitment).record(control));
+    firm.set_operating_reserve(fault::checked(plus(upkeep, commitment)));
 }
 
 fn letting<C: Hosted>(context: &C) -> Gating {
@@ -123,8 +122,8 @@ fn maintenance(config: &EconomyConfig, firm: &ActorView) -> Ticks {
 }
 
 #[calculation]
-fn upkeep_cost(config: &EconomyConfig, firm: &ActorView, control: &mut [u32]) -> Ticks {
-    times(maintenance(config, firm), construction_price(config)).record(control)
+fn upkeep_cost(config: &EconomyConfig, firm: &ActorView) -> Ticks {
+    fault::checked(times(maintenance(config, firm), construction_price(config)))
 }
 
 #[calculation]

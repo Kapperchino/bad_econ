@@ -28,7 +28,6 @@ use bad_econ_domain::enterprise::CommercialNetworks;
 use bad_econ_world::{
     business::{distributor, merchant},
     columns::TradeCells,
-    host::Control,
     sidelines::sells_on_the_side,
     tables::{ActorView, Actors, BidTray, BidTrayRow, BidTrays, Dealer, DealerRow, Firms},
     towns::HomeTowns,
@@ -236,7 +235,6 @@ fn list_surplus(
     profiles: Profiles<Reading>,
     actors: Actors,
     firms: Firms,
-    mut control: Control,
     tables: MarketTables,
     towns: HomeTowns,
     stall: Stall,
@@ -251,7 +249,7 @@ fn list_surplus(
     if surplus.eligible {
         let ask = Ask::for_seller(&market, &trader, terms.value.traded_good());
         if ask.price > 0 && !equal(ask.stock, zero()) {
-            let need = surplus.need(&config, &trader.actor, &terms.value, &mut control.words);
+            let need = surplus.need(&config, &trader.actor, &terms.value);
             let stock = min(whole(ask.stock), const { VALUE_LIMIT } / ask.price);
             let pressing = min(whole(need), stock);
             let home = towns.of(profiles.at(Ref::new(seller)).location());
@@ -276,7 +274,6 @@ fn list_orders(
     profiles: Profiles<Reading>,
     actors: Actors,
     firms: Firms,
-    mut control: Control,
     tables: MarketTables,
     places: FirmsByCell,
     quotes: ShopQuotes,
@@ -299,7 +296,6 @@ fn list_orders(
             &terms.value,
             &purchaser,
             const { stall.purse },
-            &mut control.words,
         );
         if order.search {
             let power = spendable(&stall, &shoppers, &budgets, buyer, order.purchasing_power);
@@ -416,7 +412,6 @@ impl SurplusOffer {
         config: &EconomyConfig,
         seller: &ActorView,
         parameters: &EconomyParameters,
-        control: &mut [u32],
     ) -> Ticks {
         let mut need = zero();
         if self.household && parameters.traded_good() == good_word(Good::Grain) {
@@ -425,7 +420,7 @@ impl SurplusOffer {
                 food::HouseholdRation::shopping_days(config) + 1,
             );
             need = home_production::HomeFarm::on(config, parameters.day)
-                .grain_to_fund_meals(config, seller, meals, control);
+                .grain_to_fund_meals(config, seller, meals);
         }
         need
     }
@@ -441,7 +436,7 @@ fn mark_collected(id: RowId, trays: BidTrays, deals: Listed<Deals>) {
     let deals = deals.invoices();
     if deals.leads(id.row) {
         let buyer = Ref::<BidTray>::new(deals.trade(id.row).claim);
-        let mut tray = trays.claim_at(buyer);
+        let mut tray = trays.edit(buyer);
         tray.set_collected(1u32);
     }
 }

@@ -1,5 +1,6 @@
 use crate::households;
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_core::table::Unique;
 use bad_econ_domain::{FIRM_RENT_GRACE_DAYS, HousingState, Parting, food::FoodIncome};
 use bad_econ_world::{
@@ -66,23 +67,17 @@ pub fn household_due(config: &EconomyConfig, household: &ActorView, landlord: &A
 }
 
 #[calculation]
-fn rent_budget(
-    config: &EconomyConfig,
-    household: &ActorView,
-    quote: u32,
-    control: &mut [u32],
-) -> Ticks {
+fn rent_budget(config: &EconomyConfig, household: &ActorView, quote: u32) -> Ticks {
     let uncommitted = positive(household.cash, unfunded_freight(config, household));
     let mut budget = uncommitted;
     if (const { config.food.income == FoodIncome::PurchasingPower })
         && quote > config.household_rent
     {
         let ration = food::HouseholdRation::of(household);
-        let next_order = times(
+        let next_order = fault::checked(times(
             times32(ration.minimum(), config.coverage),
             household.food_price.extract(LOW_WORD),
-        )
-        .record(control);
+        ));
         let base_rent = times32(config.household_rent, rented_units(config, household));
         budget = minimum(
             uncommitted,
@@ -93,8 +88,8 @@ fn rent_budget(
 }
 
 #[calculation]
-fn pay_rent(tenant: &mut ActorRow, daily: Ticks, budget: Ticks, control: &mut [u32]) -> Ticks {
-    let due = plus(tenant.rent_arrears, daily).record(control);
+fn pay_rent(tenant: &mut ActorRow, daily: Ticks, budget: Ticks) -> Ticks {
+    let due = fault::checked(plus(tenant.rent_arrears, daily));
     let paid = minimum(budget, due);
     let remaining = minus(due, paid);
     bad_econ_world::posting::rent(tenant, paid);
@@ -103,12 +98,7 @@ fn pay_rent(tenant: &mut ActorRow, daily: Ticks, budget: Ticks, control: &mut [u
 }
 
 #[calculation]
-pub fn settle_firm_rent(
-    config: &EconomyConfig,
-    profiles: &Profiles<Reading>,
-    firm: &mut ActorRow,
-    control: &mut [u32],
-) {
+pub fn settle_firm_rent(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &mut ActorRow) {
     let kind = profiles.at(Ref::beside(firm.id())).kind();
     if !kind.is_household() {
         let assigned = assigned(config, &firm.view());
@@ -123,7 +113,7 @@ pub fn settle_firm_rent(
         );
         let budget = select(assigned, firm.cash, zero());
         firm.premises_rent = daily;
-        let remaining = pay_rent(firm, daily, budget, control);
+        let remaining = pay_rent(firm, daily, budget);
         let overdue = firm.rent_overdue_days.extract(LOW_WORD);
         let days = select(
             equal(remaining, zero()),
@@ -237,7 +227,6 @@ pub fn settle_household_rent(
     actors: &Actors,
     wallets: &Wallets,
     roster: &Roster,
-    control: &mut [u32],
 ) {
     if profiles
         .at(Ref::beside(household.id()))
@@ -253,7 +242,7 @@ pub fn settle_household_rent(
         );
         let budget = select(
             assigned(config, &tenant),
-            rent_budget(config, &tenant, quote, control),
+            rent_budget(config, &tenant, quote),
             zero(),
         );
         let mut fortune = wallets.open(&tenant);
@@ -261,7 +250,7 @@ pub fn settle_household_rent(
         let before = household.cash;
         let daily = times32(quote, lodging.billed);
         let budget = own_share(roster, &lodging, &fortune, budget);
-        pay_rent(household, daily, budget, control);
+        pay_rent(household, daily, budget);
         let paid = minus(before, household.cash);
         fortune.pay(paid);
         wallets.close(&fortune);
@@ -276,7 +265,7 @@ pub fn settle_household_rent(
                     }
                 }
                 Some(crews) => {
-                    let mut crew = crews.claim(Unique::<Crew>::beside(household.own()));
+                    let mut crew = crews.edit(Unique::<Crew>::beside(household.own()));
                     owe_landlords(&mut crew, actors, paid);
                     if config.rental_businesses > 0 && !lodging.exempt {
                         trim_homes(&mut crew, lodging.lodged);
@@ -305,10 +294,7 @@ mod tests {
     use bad_econ_domain::{
         Detail, Economy, Experiment, GroupTarget, PURSE_WORDS, RentPolicy, Scenario, State,
     };
-    use bad_econ_world::{
-        host::Control,
-        world::{Opening, World},
-    };
+    use bad_econ_world::world::{Opening, World};
 
     #[model]
     fn rent_collection(
@@ -318,19 +304,11 @@ mod tests {
         actors: Actors,
         wallets: Wallets,
         roster: Roster,
-        mut control: Control,
     ) {
         let landlord = landlord_of(&actors, &row.view());
-        settle_firm_rent(&config, &profiles, &mut row, &mut control.words);
+        settle_firm_rent(&config, &profiles, &mut row);
         settle_household_rent(
-            &config,
-            &profiles,
-            &mut row,
-            &landlord,
-            &actors,
-            &wallets,
-            &roster,
-            &mut control.words,
+            &config, &profiles, &mut row, &landlord, &actors, &wallets, &roster,
         );
     }
 

@@ -1,4 +1,5 @@
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_domain::{
     calendar::{DAYS_PER_YEAR, GROWING_DAYS},
     codes::word_codes,
@@ -124,8 +125,8 @@ impl CropDay {
         self.cultivating() || (self.rotates_wheat(good) && self.harvesting())
     }
 
-    pub fn inventory_target(&self, control: &mut [u32], demand: Ticks) -> Ticks {
-        times(production_target(control, demand), self.days_to_harvest()).record(control)
+    pub fn inventory_target(&self, demand: Ticks) -> Ticks {
+        fault::checked(times(production_target(demand), self.days_to_harvest()))
     }
 
     pub fn funded_shifts(
@@ -134,11 +135,10 @@ impl CropDay {
         farm: &ActorView,
         good: u32,
         budget: &ShiftBudget,
-        control: &mut [u32],
     ) -> Ticks {
         let mut funded = divide(budget.cash, budget.pay);
         if self.rotates_seasonal_wheat(good) && self.cultivating() && is_farm(farm, good) {
-            let rent = times(farm.premises_rent, self.days_to_harvest()).record(control);
+            let rent = fault::checked(times(farm.premises_rent, self.days_to_harvest()));
             let shifts = divide(positive(budget.cash, rent), budget.customary);
             let units = farm.output_ticks.extract(LOW_WORD);
             let standing = farm.crop_work;
@@ -146,7 +146,7 @@ impl CropDay {
             let harvest_batch = units * pace;
             let committed = divide(standing, harvest_batch);
             let partial =
-                minus(standing, times(committed, harvest_batch).record(control)).extract(LOW_WORD);
+                minus(standing, fault::checked(times(committed, harvest_batch))).extract(LOW_WORD);
             let unreserved =
                 minimum(positive(shifts, committed), ticks(u32::MAX, 0)).extract(LOW_WORD);
             let remaining_work =
@@ -156,32 +156,23 @@ impl CropDay {
         funded
     }
 
-    pub fn starts(
-        &self,
-        config: &EconomyConfig,
-        farm: &ActorView,
-        good: u32,
-        control: &mut [u32],
-    ) -> Ticks {
+    pub fn starts(&self, config: &EconomyConfig, farm: &ActorView, good: u32) -> Ticks {
         let demand = farm.demand;
-        let buffered = production_target(control, demand);
+        let buffered = production_target(demand);
         let days = self.days_to_harvest();
-        let target = times(buffered, days + 365).record(control);
+        let target = fault::checked(times(buffered, days + 365));
         let standing = farm.crop_work;
-        let pending = HarvestYield::new(self).quantity(control, standing);
-        let available = plus(farm.inventory[each_good(good)], pending).record(control);
+        let pending = HarvestYield::new(self).quantity(standing);
+        let available = fault::checked(plus(farm.inventory[each_good(good)], pending));
         let mut required = positive(target, available);
-        let mut recurring = proposed_starts(
-            KernelStarts {
-                coverage: (config.coverage as u32),
-                demand: buffered,
-                finished: farm.inventory[each_good(good)],
-                pipeline: farm.pipeline,
-            },
-            control,
-        );
+        let mut recurring = proposed_starts(KernelStarts {
+            coverage: (config.coverage as u32),
+            demand: buffered,
+            finished: farm.inventory[each_good(good)],
+            pipeline: farm.pipeline,
+        });
         if self.rotates_wheat(good) {
-            let maximum = rotation_yield(config, farm, control);
+            let maximum = rotation_yield(config, farm);
             required = minimum(required, positive(maximum, pending));
             if self.continuous() {
                 recurring = minimum(
@@ -191,15 +182,14 @@ impl CropDay {
             }
         }
         let work = divide(
-            plus(
-                times(required, self.growing_days).record(control),
+            fault::checked(plus(
+                fault::checked(times(required, self.growing_days)),
                 ticks(364, 0),
-            )
-            .record(control),
+            )),
             365,
         );
         let remaining = max(min(days, self.growing_days), 1);
-        let daily = divide_up(work, remaining, control);
+        let daily = fault::divide_up(work, remaining);
         let desired = select(
             self.cultivating(),
             select(self.continuous(), recurring, daily),
@@ -207,17 +197,17 @@ impl CropDay {
         );
         if self.rotates_seasonal_wheat(good) && self.harvesting() {
             let pace = const { WheatHusbandry::HARVEST_WORK_PER_PACKET };
-            divide_up(standing, pace, control)
+            fault::divide_up(standing, pace)
         } else {
             desired
         }
     }
 
-    fn grow(&self, farm: &mut ActorRow, completed: Ticks, control: &mut [u32]) -> Ticks {
-        let pending = plus(farm.crop_work, completed).record(control);
+    fn grow(&self, farm: &mut ActorRow, completed: Ticks) -> Ticks {
+        let pending = fault::checked(plus(farm.crop_work, completed));
         let ready = self.harvesting();
         let yield_ticks = if ready {
-            HarvestYield::new(self).quantity(control, pending)
+            HarvestYield::new(self).quantity(pending)
         } else {
             zero()
         };
@@ -225,16 +215,15 @@ impl CropDay {
         yield_ticks
     }
 
-    fn reap(&self, farm: &mut ActorRow, completed: Ticks, control: &mut [u32]) -> Ticks {
+    fn reap(&self, farm: &mut ActorRow, completed: Ticks) -> Ticks {
         let standing = farm.crop_work;
-        let reaped =
-            times(completed, const { WheatHusbandry::HARVEST_WORK_PER_PACKET }).record(control);
+        let reaped = fault::checked(times(
+            completed,
+            const { WheatHusbandry::HARVEST_WORK_PER_PACKET },
+        ));
         let left = positive(standing, reaped);
         let wheat = HarvestYield::new(self);
-        let recovered = minus(
-            wheat.quantity(control, standing),
-            wheat.quantity(control, left),
-        );
+        let recovered = minus(wheat.quantity(standing), wheat.quantity(left));
         let last_day = self.last_harvest_day();
         farm.crop_work = select(last_day, zero(), left);
         recovered
@@ -246,16 +235,15 @@ impl CropDay {
         farm: &mut ActorRow,
         good: u32,
         completed: Ticks,
-        control: &mut [u32],
     ) -> FarmOutput {
         let crop = is_farm(&farm.view(), good);
         let ready = self.harvesting();
         let mut available = completed;
         if crop {
             available = if self.rotates_seasonal_wheat(good) && ready {
-                self.reap(farm, completed, control)
+                self.reap(farm, completed)
             } else {
-                self.grow(farm, completed, control)
+                self.grow(farm, completed)
             };
         }
         let mut unscaled = available;
@@ -271,29 +259,28 @@ impl CropDay {
             let carried = select(first_day, stored, zero());
             use_input(farm, fodder, carried);
             let maximum = if self.rotates_wheat(good) {
-                rotation_yield(config, &farm.view(), control)
+                rotation_yield(config, &farm.view())
             } else {
                 let method = farm.active_method.extract(LOW_WORD);
                 let yield_per_hectare =
                     config.food.wheat_kg_per_hectare * select(method > 0, 2u32, 1u32);
-                times(hectares(&farm.view(), control), yield_per_hectare).record(control)
+                fault::checked(times(hectares(&farm.view()), yield_per_hectare))
             };
             let remaining = positive(maximum, previous);
             unscaled = minimum(available, remaining);
-            let scaled = property::scale_output(farm, unscaled, control);
+            let scaled = property::scale_output(farm, unscaled);
             let finished = select(self.rotates_wheat(good), minimum(scaled, remaining), scaled);
             if self.rotates_wheat(good) && equal(finished, remaining) {
                 farm.crop_work = zero();
             }
             farm.harvest_year = ticks(self.year, 0);
-            let total = plus(
+            let total = fault::checked(plus(
                 previous,
                 select(self.rotates_wheat(good), finished, unscaled),
-            )
-            .record(control);
+            ));
             farm.harvested_this_year = total;
             let husbandry =
-                times(finished, const { WheatHusbandry::FODDER_PER_WHEAT }).record(control);
+                fault::checked(times(finished, const { WheatHusbandry::FODDER_PER_WHEAT }));
             produce_at_home(farm, fodder, husbandry);
             finished
         } else if (const { config.mills == MillModel::Historical })
@@ -302,7 +289,7 @@ impl CropDay {
         {
             available
         } else {
-            property::scale_output(farm, available, control)
+            property::scale_output(farm, available)
         };
         FarmOutput { unscaled, finished }
     }
@@ -323,17 +310,16 @@ impl HarvestYield {
         }
     }
 
-    fn quantity(&self, control: &mut [u32], completed: Ticks) -> Ticks {
+    fn quantity(&self, completed: Ticks) -> Ticks {
         let whole = divide(completed, self.divisor);
-        let remainder = minus(completed, times(whole, self.divisor).record(control));
-        plus(
-            times(whole, self.multiplier).record(control),
+        let remainder = minus(completed, fault::checked(times(whole, self.divisor)));
+        fault::checked(plus(
+            fault::checked(times(whole, self.multiplier)),
             divide(
-                times(remainder, self.multiplier).record(control),
+                fault::checked(times(remainder, self.multiplier)),
                 self.divisor,
             ),
-        )
-        .record(control)
+        ))
     }
 }
 
@@ -369,35 +355,32 @@ pub fn quote_fodder(farm: &ActorView, retail: &mut FirmRow, good: u32) {
 }
 
 #[calculation]
-pub fn offer_wheat(
-    config: &EconomyConfig,
-    farm: &mut ActorRow,
-    good: u32,
-    day: u32,
-    control: &mut [u32],
-) {
+pub fn offer_wheat(config: &EconomyConfig, farm: &mut ActorRow, good: u32, day: u32) {
     let date = CropCalendar::new(config).on(day);
     if date.rotates_seasonal_wheat(good) && is_farm(&farm.view(), good) {
         let stock = farm.inventory[each_good(good_word(Good::Grain))];
-        let daily = CheckedTicks::ceiling_ratio(stock, 1, date.days_to_harvest()).record(control);
-        let orders = minimum(farm.demand, times(daily, config.coverage).record(control));
+        let daily = fault::checked(CheckedTicks::ceiling_ratio(
+            stock,
+            1,
+            date.days_to_harvest(),
+        ));
+        let orders = minimum(farm.demand, fault::checked(times(daily, config.coverage)));
         farm.grain_reserve = positive(stock, maximum(daily, orders));
     }
 }
 
 #[calculation]
-fn hectares(farm: &ActorView, control: &mut [u32]) -> Ticks {
-    plus(farm.farm_hectares, farm.occupied_plots).record(control)
+fn hectares(farm: &ActorView) -> Ticks {
+    fault::checked(plus(farm.farm_hectares, farm.occupied_plots))
 }
 
 #[calculation]
-fn rotation_yield(config: &EconomyConfig, farm: &ActorView, control: &mut [u32]) -> Ticks {
-    ratio(
-        hectares(farm, control),
+fn rotation_yield(config: &EconomyConfig, farm: &ActorView) -> Ticks {
+    fault::checked(ratio(
+        hectares(farm),
         config.food.wheat_kg_per_hectare * const { WheatHusbandry::MARKETABLE_PARTS },
         const { WheatHusbandry::GROSS_PARTS * WheatHusbandry::ROTATION_FIELDS },
-    )
-    .record(control)
+    ))
 }
 
 #[calculation]
@@ -413,9 +396,9 @@ pub struct FarmOutput {
 }
 
 #[calculation]
-pub fn production_target(control: &mut [u32], demand: Ticks) -> Ticks {
+pub fn production_target(demand: Ticks) -> Ticks {
     divide(
-        plus(times(demand, 5).record(control), ticks(3, 0)).record(control),
+        fault::checked(plus(fault::checked(times(demand, 5)), ticks(3, 0))),
         4,
     )
 }

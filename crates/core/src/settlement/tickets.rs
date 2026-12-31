@@ -17,6 +17,40 @@ use bad_econ_compute::storage::{
 use cubecl::prelude::*;
 use std::marker::PhantomData;
 
+#[bundle]
+pub struct Progress {
+    state: crate::fault::FaultWords,
+}
+
+pub struct SettlementReport {
+    pub events: usize,
+    pub depth: usize,
+}
+
+impl Progress {
+    pub fn read(world: &crate::world::World) -> anyhow::Result<SettlementReport> {
+        use anyhow::Context;
+        let control = world.device.read(&world.faults)?;
+        world.check_words(&control)?;
+        Ok(SettlementReport {
+            events: *control
+                .get(world.fault_kinds.completed_word())
+                .context("missing settlement count")? as usize,
+            depth: control[world.fault_kinds.progress_word()] as usize,
+        })
+    }
+}
+
+#[cube]
+impl Progress {
+    pub fn report(&mut self, events: u32, depth: u32) {
+        let completed = comptime!(self.state.completed);
+        let frontier = comptime!(self.state.progress);
+        self.state.words[completed] += events;
+        self.state.words[frontier] = max(self.state.words[frontier], depth);
+    }
+}
+
 pub trait Exchange: List<Row = Invoice> {
     type Source: List<Row = Trade>;
     type Seller: TableName;

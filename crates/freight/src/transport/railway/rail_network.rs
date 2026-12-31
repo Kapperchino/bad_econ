@@ -78,20 +78,6 @@ pub(super) fn operating_track(actors: &Actors, firm: Ref<Actor>) -> u32 {
     actors.at(firm).rail_operating().extract(LOW_WORD)
 }
 
-#[calculation]
-pub(super) fn track_changed(
-    carriers: &Carriers,
-    rights: &TrackRights,
-    actors: &Actors,
-    carrier: u32,
-) -> bool {
-    (0u32..carriers.count()).any(|owner| {
-        let track = carriers.at(Ref::<Carrier>::new(owner));
-        track.operating() != operating_track(actors, track.firm().target())
-            && shares_track(carriers, rights, carrier, owner)
-    })
-}
-
 #[bundle]
 pub(super) struct Survey {
     pub carriers: Carriers,
@@ -135,12 +121,12 @@ impl<'a> RouteTree<'a> {
     }
 
     fn route(&self, node: u32) -> RailRouteRow {
-        self.routes.claim_at(self.seat(node))
+        self.routes.edit(self.seat(node))
     }
 
     pub(super) fn draw(&self, survey: &Survey, plan: &SearchPlan) {
         let graph = CarrierGraph::new(self, survey);
-        query(plan.routes::<CarrierGraph<'_, '_>>(&graph, self.stations, self.origin, UNREACHABLE));
+        plan.routes::<CarrierGraph<'_, '_>>(&graph, self.stations, self.origin, UNREACHABLE);
     }
 
     pub(super) fn price(&self, map: &RailMap) {

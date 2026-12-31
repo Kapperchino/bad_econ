@@ -143,6 +143,10 @@ pub(super) fn split(
     let types = captured.iter().map(|field| &field.ty);
     let then = &branch.then_branch;
     let block = &item.block;
+    let context = item
+        .attrs
+        .iter()
+        .find(|attr| attr.path().is_ident("model_context"));
     supported.then(|| Guard {
         definition: quote! {
             mod #module {
@@ -156,6 +160,7 @@ pub(super) fn split(
 
                 #[::bad_econ_core::system(over = #table)]
                 #[measure_row_work]
+                #context
                 pub fn #prepare(#(#inputs,)* __id: ::bad_econ_core::system::RowId, mut __output: ::bad_econ_core::stream::Emit<Saved>) {
                     #(#prefix)*
                     if #condition {

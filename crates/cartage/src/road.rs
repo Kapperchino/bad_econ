@@ -1,3 +1,4 @@
+use bad_econ_core::fault;
 use bad_econ_core::table::Reading;
 use bad_econ_domain::arithmetic::PRICE_LIMIT;
 use bad_econ_domain::codes::word_codes;
@@ -112,20 +113,21 @@ pub fn wagon_grams(config: &EconomyConfig, good: u32) -> u32 {
 }
 
 #[calculation]
-pub fn freight_load(
-    config: &EconomyConfig,
-    good: u32,
-    quantity: Ticks,
-    control: &mut [u32],
-) -> Ticks {
-    CheckedTicks::ceiling_ratio_fixed(quantity, cart_grams(config, good), const { GRAMS })
-        .record(control)
+pub fn freight_load(config: &EconomyConfig, good: u32, quantity: Ticks) -> Ticks {
+    fault::checked(CheckedTicks::ceiling_ratio_fixed(
+        quantity,
+        cart_grams(config, good),
+        const { GRAMS },
+    ))
 }
 
 #[calculation]
-pub fn rail_load(config: &EconomyConfig, good: u32, quantity: Ticks, control: &mut [u32]) -> Ticks {
-    CheckedTicks::ceiling_ratio_fixed(quantity, wagon_grams(config, good), const { GRAMS })
-        .record(control)
+pub fn rail_load(config: &EconomyConfig, good: u32, quantity: Ticks) -> Ticks {
+    fault::checked(CheckedTicks::ceiling_ratio_fixed(
+        quantity,
+        wagon_grams(config, good),
+        const { GRAMS },
+    ))
 }
 
 #[calculation]
@@ -189,45 +191,37 @@ pub fn prepaid(config: &EconomyConfig, good: u32, days: u32) -> u32 {
 }
 
 #[calculation]
-pub fn charge(
-    config: &EconomyConfig,
-    good: u32,
-    load: Ticks,
-    days: u32,
-    price: u32,
-    control: &mut [u32],
-) -> Ticks {
-    let carried = freight_load(config, good, times(load, days).record(control), control);
-    freight_charge(carried, price, control)
+pub fn charge(config: &EconomyConfig, good: u32, load: Ticks, days: u32, price: u32) -> Ticks {
+    let carried = freight_load(config, good, fault::checked(times(load, days)));
+    freight_charge(carried, price)
 }
 
 #[calculation]
-pub(crate) fn freight_charge(carried: Ticks, price: u32, control: &mut [u32]) -> Ticks {
-    CheckedTicks::ceiling_ratio_fixed(carried, price, const { CART_LOAD_KILOGRAMS }).record(control)
+pub(crate) fn freight_charge(carried: Ticks, price: u32) -> Ticks {
+    fault::checked(CheckedTicks::ceiling_ratio_fixed(
+        carried,
+        price,
+        const { CART_LOAD_KILOGRAMS },
+    ))
 }
 
 #[calculation]
-pub fn affordable(
-    config: &EconomyConfig,
-    good: u32,
-    funds: Ticks,
-    days: u32,
-    price: u32,
-    control: &mut [u32],
-) -> Ticks {
-    let kilograms =
-        ratio(funds, const { CART_LOAD_KILOGRAMS }, max(days * price, 1)).record(control);
-    ratio(kilograms, const { GRAMS }, cart_grams(config, good)).record(control)
+pub fn affordable(config: &EconomyConfig, good: u32, funds: Ticks, days: u32, price: u32) -> Ticks {
+    let kilograms = fault::checked(ratio(
+        funds,
+        const { CART_LOAD_KILOGRAMS },
+        max(days * price, 1),
+    ));
+    fault::checked(ratio(kilograms, const { GRAMS }, cart_grams(config, good)))
 }
 
 #[calculation]
-pub fn haul_minutes(config: &EconomyConfig, kilogram_days: Ticks, control: &mut [u32]) -> Ticks {
-    CheckedTicks::ceiling_ratio_fixed(
+pub fn haul_minutes(config: &EconomyConfig, kilogram_days: Ticks) -> Ticks {
+    fault::checked(CheckedTicks::ceiling_ratio_fixed(
         kilogram_days,
         config.cart_minutes,
         const { CART_LOAD_KILOGRAMS },
-    )
-    .record(control)
+    ))
 }
 
 #[calculation]

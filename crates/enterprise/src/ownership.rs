@@ -3,10 +3,10 @@ use anyhow::{Context, Result};
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::{
     Device,
-    storage::{codes::code_word, flags::KernelFaults, layout::LOW_WORD, words::*},
+    storage::{codes::code_word, layout::LOW_WORD, words::*},
 };
 use bad_econ_core::{
-    fault::{ArithmeticOverflow, ArithmeticUnderflow, Faults},
+    fault::{ArithmeticOverflow, ArithmeticUnderflow, checked},
     model,
     table::Ref,
     world::TableStore,
@@ -21,7 +21,7 @@ use bad_econ_world::clearing::{ShareRow, share};
 use bad_econ_world::kinds::*;
 use bad_econ_world::{
     configuration::EconomyConfig,
-    host::{InvalidCoordinate, raise},
+    host::InvalidCoordinate,
     policy::POLICY_SCALE,
     tables::{Actor, ActorRow, Actors, Profiles, actor, profile},
 };
@@ -119,10 +119,8 @@ pub fn declare_dividends(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
-    mut faults: Faults,
 ) {
     let firm = actors.at(row.firm);
-    let mut raised = KernelFaults::none();
     let profile = profiles.at(Ref::beside(firm.id()));
     let reserve = firm_reserve(
         &config,
@@ -131,20 +129,18 @@ pub fn declare_dividends(
         firm.operating_reserve(),
     );
     let profit = positive(firm.business_closing_cash(), firm.business_opening_cash());
-    let distributed = ratio(
+    let distributed = checked(ratio(
         minimum(profit, positive(firm.cash(), reserve)),
         config.distribution_rate,
         POLICY_SCALE,
-    )
-    .accumulate(&mut raised);
-    let payment = ratio(distributed, row.units, SHARE_UNITS).accumulate(&mut raised);
+    ));
+    let payment = checked(ratio(distributed, row.units, SHARE_UNITS));
     let estate = actors.at(row.holder).estate_settled().extract(LOW_WORD);
     row.payment = select(
         estate == code_word::<EstateStatus>(EstateStatus::Unclaimed),
         zero(),
         payment,
     );
-    raise(&mut faults, raised);
 }
 
 #[model]
@@ -153,21 +149,14 @@ pub fn declare_dividends(
     writes(business_closing_cash, cash, public_funds, public_revenue),
     faults(ArithmeticOverflow, ArithmeticUnderflow)
 )]
-pub fn levy_corporate_tax(
-    row: &mut Actor,
-    config: EconomyConfig,
-    profiles: Profiles<Reading>,
-    mut faults: Faults,
-) {
-    let mut raised = KernelFaults::none();
+pub fn levy_corporate_tax(row: &mut Actor, config: EconomyConfig, profiles: Profiles<Reading>) {
     let closing = row.business_closing_cash;
     let profit = positive(closing, row.business_opening_cash);
-    let due = ratio(
+    let due = checked(ratio(
         profit,
         config.statutes.setting(Statute::CorporateTax),
         SETTING_SCALE,
-    )
-    .accumulate(&mut raised);
+    ));
     let tax = select(
         profiles.at(Ref::beside(row.id())).kind().is_household(),
         zero(),
@@ -175,5 +164,4 @@ pub fn levy_corporate_tax(
     );
     bad_econ_world::posting::tax(&mut row, tax);
     row.business_closing_cash = minus(closing, tax);
-    raise(&mut faults, raised);
 }

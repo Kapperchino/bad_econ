@@ -10,7 +10,6 @@ use bad_econ_core::{
 };
 use bad_econ_domain::codes::word_codes;
 use bad_econ_world::{
-    host::Control,
     legislation::wage_floor,
     policy::MAXIMUM_WAGE,
     tables::{Actor, ActorRow},
@@ -42,29 +41,22 @@ pub fn survey_parish(
     row: &Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
-    mut control: Control,
     mut returns: Fill<Parish>,
 ) {
     let resident = row.view();
-    let control = &mut control.words;
+
     let wages = private_wages(&resident);
     let capacity = daily_capacity(&config, resident.fatigue().extract(LOW_WORD));
     let duty = times32(
         resident.medical_officers().extract(LOW_WORD),
         practice_day(&config, capacity),
     );
-    let means = rateable(&config, &resident, control);
-    returns.fill(
-        column(Return::Patients),
-        care_needed(&config, &resident, control),
-    );
+    let means = rateable(&config, &resident);
+    returns.fill(column(Return::Patients), care_needed(&config, &resident));
     returns.fill(column(Return::Duty), duty);
     returns.fill(column(Return::Wages), wages);
     returns.fill(column(Return::Hours), resident.hours());
-    returns.fill(
-        column(Return::Receipts),
-        income_tax(&config, wages, control),
-    );
+    returns.fill(column(Return::Receipts), income_tax(&config, wages));
     returns.fill(column(Return::Funds), resident.public_funds());
     returns.fill(
         column(Return::Means),

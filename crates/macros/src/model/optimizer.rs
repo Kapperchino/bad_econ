@@ -234,6 +234,20 @@ pub(super) struct Optimizer {
     available: Vec<Computed>,
 }
 
+enum Target {
+    Local(Ident),
+    Field(Ident),
+}
+
+#[derive(Default)]
+struct Names(BTreeSet<Ident>);
+
+impl<'ast> Visit<'ast> for Names {
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        self.0.extend(path.path.get_ident().cloned());
+    }
+}
+
 struct Computed {
     value: Expr,
     parameters: Vec<FnArg>,
@@ -407,36 +421,78 @@ impl Optimizer {
             .skip(1)
             .cloned()
             .collect::<Vec<_>>();
-        let mut rewrite = Reuse {
-            available: &self.available,
-            parameters: &parameters,
-        };
-        let value = match method.block.stmts.as_mut_slice() {
-            [Stmt::Expr(Expr::Assign(assign), _)] => Some(&mut *assign.right),
-            [Stmt::Local(binding), Stmt::Expr(Expr::Assign(assign), _)]
-                if let Pat::Ident(name) = &binding.pat
-                    && matches!(&*assign.right, Expr::Path(path) if path.path.is_ident(&name.ident)) =>
-            {
-                binding.init.as_mut().map(|init| &mut *init.expr)
-            }
-            _ => None,
-        };
-        if let Some(value) = value {
-            let dependencies = self.reads(value);
-            let computed = Computed {
-                value: value.clone(),
-                target: graph.outputs.first().expect("derived output").clone(),
-                parameters: match &dependencies {
-                    Some(_) => Vec::new(),
-                    None => parameters.clone(),
-                },
-                dependencies: dependencies.unwrap_or_else(|| graph.inputs.clone()),
+        let mut locals = BTreeMap::<Ident, Expr>::new();
+        let mut temporary = Vec::<(Expr, Ident)>::new();
+        let mut outputs = Vec::new();
+        for stmt in &mut method.block.stmts {
+            let (value, target) = match stmt {
+                Stmt::Local(binding) => {
+                    let Pat::Ident(name) = &binding.pat else {
+                        continue;
+                    };
+                    let init = binding.init.as_mut().expect("derived binding");
+                    (&mut *init.expr, Target::Local(name.ident.clone()))
+                }
+                Stmt::Expr(Expr::Assign(assign), _) => {
+                    let column = field(&assign.left).expect("derived output").clone();
+                    (&mut *assign.right, Target::Field(column))
+                }
+                _ => continue,
             };
-            rewrite.visit_expr_mut(value);
-            if computed.worth_storing() {
-                self.available.push(computed);
+            let original = match &*value {
+                Expr::Path(path) => path
+                    .path
+                    .get_ident()
+                    .and_then(|name| locals.get(name))
+                    .cloned(),
+                _ => None,
+            }
+            .unwrap_or_else(|| value.clone());
+            let mut names = Names::default();
+            names.visit_expr(&original);
+            let closed = !locals.keys().any(|name| names.0.contains(name));
+            let reads = self.reads(&original);
+            let mut rewrite = Reuse {
+                available: &self.available,
+                parameters: &parameters,
+            };
+            if closed {
+                rewrite.visit_expr_mut(value);
+            }
+            match target {
+                Target::Local(name) => {
+                    if closed
+                        && !locals.contains_key(&name)
+                        && matches!(original, Expr::MethodCall(_) | Expr::Binary(_))
+                    {
+                        match temporary.iter().find(|(expr, _)| *expr == original) {
+                            Some((_, prior)) => *value = parse_quote!(#prior),
+                            None => temporary.push((original.clone(), name.clone())),
+                        }
+                    }
+                    temporary.retain(|(_, prior)| *prior != name || !locals.contains_key(&name));
+                    locals.insert(name, original);
+                }
+                Target::Field(target) => {
+                    let computed = Computed {
+                        value: original,
+                        target,
+                        parameters: match &reads {
+                            Some(_) => Vec::new(),
+                            None => parameters.clone(),
+                        },
+                        dependencies: reads.unwrap_or_else(|| graph.inputs.clone()),
+                    };
+                    if closed
+                        && computed.worth_storing()
+                        && computed.dependencies.is_disjoint(&graph.outputs)
+                    {
+                        outputs.push(computed);
+                    }
+                }
             }
         }
+        self.available.extend(outputs);
     }
 
     pub fn helper(&self, method: &ImplItemFn) -> bool {

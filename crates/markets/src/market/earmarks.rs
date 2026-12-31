@@ -1,5 +1,6 @@
 use crate::market::eligibility::{Marketplace, Trader};
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_world::{
     columns::cost_cell,
     policy::MATCHING_ROUNDS,
@@ -16,37 +17,30 @@ pub fn stock_target(
     trader: &Trader,
     good: u32,
     day: u32,
-    control: &mut [u32],
 ) -> Ticks {
     let firm = &trader.actor;
     let output = profiles.at(Ref::beside(firm.id())).kind().bits();
     if good == output {
         let firms = profiles.at(Ref::beside(firm.id())).firms();
         let forecast = maximum(firm.demand(), ticks(firms, 0));
-        pricing::distributor_target(config, profiles, firm, output, forecast, day, control)
+        pricing::distributor_target(config, profiles, firm, output, forecast, day)
     } else {
         let position = market::positions::Position::of(&trader.retail, good);
         let demand = trader.retail.retail_demand(each_good(good));
         let coverage = pricing::MerchantCoverage::new(config, firm, day);
         select(
             position.stocks(),
-            times(demand, coverage.secondary_days(good)).record(control),
+            fault::checked(times(demand, coverage.secondary_days(good))),
             zero(),
         )
     }
 }
 
 #[calculation]
-fn claim(
-    market: &Marketplace<'_>,
-    trader: &Trader,
-    good: u32,
-    day: u32,
-    control: &mut [u32],
-) -> u64 {
-    let target = stock_target(market.config, market.profiles, trader, good, day, control);
-    let held = stock_with_transit(&trader.actor, good).record(control);
-    restocking_cost(market, trader, good, positive(target, held), 1u32, control)
+fn claim(market: &Marketplace<'_>, trader: &Trader, good: u32, day: u32) -> u64 {
+    let target = stock_target(market.config, market.profiles, trader, good, day);
+    let held = fault::checked(stock_with_transit(&trader.actor, good));
+    restocking_cost(market, trader, good, positive(target, held), 1u32)
 }
 
 #[calculation]
@@ -56,7 +50,6 @@ pub fn restocking_cost(
     good: u32,
     want: Ticks,
     visits: u32,
-    control: &mut [u32],
 ) -> u64 {
     let firm = &trader.actor;
     let retail = &trader.retail;
@@ -76,8 +69,8 @@ pub fn restocking_cost(
         firm.demand(),
         retail.retail_demand(each_good(good)),
     );
-    let gap = native(times(want, cost).record(control));
-    let turnover = native(times(daily, cost).record(control)) * (visits as u64);
+    let gap = native(fault::checked(times(want, cost)));
+    let turnover = native(fault::checked(times(daily, cost))) * (visits as u64);
     min(gap, turnover)
 }
 
@@ -87,12 +80,11 @@ pub fn earmark_restocking(
     trader: &Trader,
     retail: &mut FirmRow,
     day: u32,
-    control: &mut [u32],
 ) {
     let mut later = 0u64;
     for step in 0..Good::COUNT as u32 {
         let good = Good::COUNT as u32 - step;
-        let own = claim(market, trader, good, day, control);
+        let own = claim(market, trader, good, day);
         let total = own + later;
         let shift = select(total > const { 1u64 << 40 }, 20u64, 0u64);
         let share = quotient(
@@ -105,20 +97,14 @@ pub fn earmark_restocking(
 }
 
 #[calculation]
-pub fn spendable(
-    retail: &FirmView,
-    good: u32,
-    power: Ticks,
-    visits: u32,
-    control: &mut [u32],
-) -> Ticks {
+pub fn spendable(retail: &FirmView, good: u32, power: Ticks, visits: u32) -> Ticks {
     let share = min(
         retail.retail_earmarked[each_good(good)].extract(LOW_WORD),
         SHARE_SCALE,
     );
     let mut kept = power;
     for _ in 0..visits {
-        kept = ratio(kept, share, SHARE_SCALE).record(control);
+        kept = fault::checked(ratio(kept, share, SHARE_SCALE));
     }
     positive(power, kept)
 }

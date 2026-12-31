@@ -1,3 +1,5 @@
+use bad_econ_core::fault::{self, reject};
+use bad_econ_world::host::PropertyCapacity;
 pub mod enclosure;
 pub mod landlords;
 pub mod lettings;
@@ -19,7 +21,6 @@ use bad_econ_domain::{
 use bad_econ_world::stock::Shipment;
 use bad_econ_world::{
     business::{machine_shortfall, merchant, operating},
-    host::Control,
     stock::{consume_final, each_good, use_input},
     subsystem::{Hosted, Placed, Slot},
     tables::{Actor, ActorRow, ActorView, Actors, Region, RegionRow, RegionView, Regions},
@@ -73,22 +74,21 @@ fn allocate_land(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
-    mut control: Control,
 ) {
     let area = area.view();
-    let control = &mut control.words;
+
     let region = area.id().row();
     let capacity = ticks(area.plots, 0);
     let mut occupied = zero();
     for holder in 0..config.actors {
         let site = actors.live(Ref::<Actor>::new(holder));
         if site.property_region().extract(LOW_WORD) == region + 1 {
-            occupied = plus(occupied, site.occupied_plots()).record(control);
-            occupied = plus(occupied, site.reserved_plots()).record(control);
+            occupied = fault::checked(plus(occupied, site.occupied_plots()));
+            occupied = fault::checked(plus(occupied, site.reserved_plots()));
         }
     }
     if lt(capacity, occupied) {
-        KernelFaults::new(const { FaultFlags::PROPERTY_CAPACITY }).record(control);
+        reject::<PropertyCapacity>();
     }
     let mut free = positive(capacity, occupied);
     for holder in 0..config.actors {
@@ -106,12 +106,7 @@ fn allocate_land(
 }
 
 #[model]
-pub fn build_property(
-    site: &mut Actor,
-    config: EconomyConfig,
-    profiles: Profiles<Reading>,
-    mut control: Control,
-) {
+pub fn build_property(site: &mut Actor, config: EconomyConfig, profiles: Profiles<Reading>) {
     if profiles
         .at(Ref::beside(site.id()))
         .kind()
@@ -124,7 +119,7 @@ pub fn build_property(
     install_machines(&config, &profiles, &mut site);
     let stock = site.inventory[each_good(good_word(Good::Construction))];
     let work = if building(&site.view()) {
-        advance_construction(&config, &profiles, &mut site, stock, &mut control.words)
+        advance_construction(&config, &profiles, &mut site, stock)
     } else {
         zero()
     };
@@ -175,7 +170,7 @@ fn consolidation_status(config: &EconomyConfig, farm: &ActorView) -> Code<Consol
 
 #[calculation]
 fn landholder(actors: &Actors, holder: u32) -> ActorRow {
-    actors.claim_at(Ref::<Actor>::new(holder))
+    actors.edit(Ref::<Actor>::new(holder))
 }
 
 #[calculation]
@@ -193,7 +188,7 @@ fn discard_grain(site: &mut ActorRow) {
 }
 
 #[calculation]
-pub fn scale_output(site: &mut ActorRow, output: Ticks, control: &mut [u32]) -> Ticks {
+pub fn scale_output(site: &mut ActorRow, output: Ticks) -> Ticks {
     let plots = site.occupied_plots.extract(LOW_WORD);
     if plots > 1 {
         let mut bonus = 0u32;
@@ -205,15 +200,14 @@ pub fn scale_output(site: &mut ActorRow, output: Ticks, control: &mut [u32]) -> 
             );
         }
         let whole = divide(output, POLICY_SCALE);
-        let fraction = minus(output, times(whole, POLICY_SCALE).record(control));
+        let fraction = minus(output, fault::checked(times(whole, POLICY_SCALE)));
         let carried = site.scale_remainder.extract(LOW_WORD);
         let fractional = fraction.extract(LOW_WORD) * bonus + carried;
-        let extra = plus(
-            times(whole, bonus).record(control),
+        let extra = fault::checked(plus(
+            fault::checked(times(whole, bonus)),
             ticks(fractional / POLICY_SCALE, 0),
-        )
-        .record(control);
-        let scaled = plus(output, extra).record(control);
+        ));
+        let scaled = fault::checked(plus(output, extra));
         site.scale_remainder = ticks(fractional % POLICY_SCALE, 0);
         scaled
     } else {
@@ -420,7 +414,6 @@ fn advance_construction(
     profiles: &Profiles<Reading>,
     site: &mut ActorRow,
     stock: Ticks,
-    control: &mut [u32],
 ) -> Ticks {
     let equipped = machine_shortfall(config, profiles, &site.view()) == 0;
     let remaining = site.construction_remaining;
@@ -433,26 +426,21 @@ fn advance_construction(
     let days = max(site.construction_days_remaining.extract(LOW_WORD), 1) - 1;
     site.construction_days_remaining = ticks(days, 0);
     if days == 0 && equal(work, remaining) && equipped {
-        finish_construction(config, profiles, site, control);
+        finish_construction(config, profiles, site);
     }
     work
 }
 
 #[calculation]
-fn finish_construction(
-    config: &EconomyConfig,
-    profiles: &Profiles<Reading>,
-    site: &mut ActorRow,
-    control: &mut [u32],
-) {
+fn finish_construction(config: &EconomyConfig, profiles: &Profiles<Reading>, site: &mut ActorRow) {
     let days = construction_days(profiles, &site.view());
     let profile = profiles.at(Ref::beside(site.id()));
     let plots = site.occupied_plots;
     let built = site.reserved_plots;
     let firm = !profile.kind().is_household();
     let workers = site.workers_per_plot.extract(LOW_WORD);
-    let developed = plus(plots, built).record(control);
-    let target = times(developed, workers).record(control);
+    let developed = fault::checked(plus(plots, built));
+    let target = fault::checked(times(developed, workers));
     let capacity = profile.capacity();
     let regional = const { config.property == PropertyModel::Regional };
     let expansion = select(

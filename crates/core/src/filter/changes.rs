@@ -20,7 +20,10 @@ use cubecl::prelude::*;
 use std::{marker::PhantomData, sync::Mutex};
 
 #[derive(Clone)]
-pub struct Changes {
+pub struct Changes(Vec<Dependency>);
+
+#[derive(Clone)]
+pub struct Dependency {
     source: ColumnId,
     links: Vec<ColumnId>,
     owner: Option<ColumnId>,
@@ -65,8 +68,8 @@ impl<C: 'static, S: 'static> Notify<C, S> {
     }
 }
 
-fn label(name: &str) -> String {
-    format!("changes/{name}")
+fn label(name: &str, column: ColumnId) -> String {
+    format!("changes/{name}/{}/{}", column.table, column.name)
 }
 
 impl<C: ColumnMarker, S: 'static> SystemParam for Notify<C, S> {
@@ -85,7 +88,7 @@ impl<C: ColumnMarker, S: 'static> SystemParam for Notify<C, S> {
 
     fn stand_ins() -> StandIns {
         StandIns::Known(vec![StandIn::new::<Entries>(
-            &label(std::any::type_name::<S>()),
+            &label(std::any::type_name::<S>(), C::ID),
             EntriesCompilationArg {
                 words: Words::standing(),
                 span: Default::default(),
@@ -98,7 +101,7 @@ impl<C: ColumnMarker, S: 'static> SystemParam for Notify<C, S> {
         NotifyExpand {
             entries: unit
                 .arguments
-                .read::<Entries>(&label(std::any::type_name::<S>()))
+                .read::<Entries>(&label(std::any::type_name::<S>(), C::ID))
                 .clone(),
             key: PhantomData,
         }
@@ -128,7 +131,7 @@ impl Log {
 
     pub fn argument(&self, id: Journal) -> BoundArgument {
         BoundArgument::new::<Entries>(
-            &label(id.watcher),
+            &label(id.watcher, id.column),
             EntriesLaunch {
                 words: self.words.buffer_arg(),
                 span: self.span,
@@ -212,6 +215,68 @@ fn propagate(input: Config<Propagation>, members: Members) {
     }
 }
 
+#[derive(CubeType, CubeLaunch)]
+struct Union {
+    source: Words,
+    count: Words,
+    flags: AtomicWords,
+    rows: Words,
+    counts: AtomicWords,
+    span: u32,
+}
+
+#[system(threads)]
+fn merge(input: Config<Union>, members: Members) {
+    let mut input = input.value;
+    if members.item < input.count.get(0) {
+        let row = input.source.get(members.item);
+        if input.flags[row as usize].fetch_or(1u32) == 0 {
+            let at = allocate(&input.counts, 1u32, input.span);
+            input.rows.set(at, row);
+        }
+    }
+}
+
+struct Active {
+    rows: Buffer,
+    counts: Counts,
+}
+
+impl Active {
+    fn union(mut lists: Vec<Self>, world: &World, rows: usize, span: u32) -> Self {
+        match lists.len() {
+            1 => lists.pop().expect("one changed set"),
+            _ => {
+                let device = &world.device;
+                let flags = device.empty(rows.max(1));
+                device.clear(&flags);
+                let output = device.empty(rows.max(1).next_multiple_of(span as usize));
+                let counts = Counts::new(device, 1);
+                for input in lists {
+                    dispatch(
+                        device,
+                        merge,
+                        Tiling::whole(rows, span)
+                            .indirect(&input.counts.words, Counts::dispatch_word(0)),
+                        UnionLaunch {
+                            source: input.rows.buffer_arg(),
+                            count: input.counts.words.buffer_arg(),
+                            flags: flags.buffer_arg(),
+                            rows: output.buffer_arg(),
+                            counts: counts.words.buffer_arg(),
+                            span,
+                        },
+                    );
+                }
+                Self {
+                    rows: output,
+                    counts,
+                }
+            }
+        }
+    }
+}
+
 impl Changes {
     pub fn filter(name: &'static str, source: ColumnId, link: Option<ColumnId>) -> FilterTouch {
         Self::through(name, source, link.into_iter().collect())
@@ -219,12 +284,7 @@ impl Changes {
 
     pub fn through(name: &'static str, source: ColumnId, links: Vec<ColumnId>) -> FilterTouch {
         let table = links.last().copied().unwrap_or(source).table;
-        Self {
-            source,
-            links,
-            owner: None,
-        }
-        .touch(name, table)
+        Self::watch(name, table, vec![Dependency::through(source, links)])
     }
 
     pub fn aggregate(
@@ -233,27 +293,99 @@ impl Changes {
         owner: ColumnId,
         table: &'static str,
     ) -> FilterTouch {
-        Self {
-            source,
-            links: Vec::new(),
-            owner: Some(owner),
-        }
-        .touch(name, table)
+        Self::watch(name, table, vec![Dependency::aggregate(source, owner)])
     }
 
-    fn touch(self, name: &'static str, table: &'static str) -> FilterTouch {
+    pub fn watch(name: &'static str, table: &'static str, inputs: Vec<Dependency>) -> FilterTouch {
         FilterTouch {
             name,
             table,
-            reads: std::iter::once(self.source)
-                .chain(self.owner)
-                .chain(self.links.iter().copied())
+            reads: inputs
+                .iter()
+                .flat_map(|input| {
+                    std::iter::once(input.source)
+                        .chain(input.owner)
+                        .chain(input.links.iter().copied())
+                })
                 .map(|column| Touch {
                     column,
                     reach: Reach::Any,
                 })
                 .collect(),
-            plan: std::sync::Arc::new(FilterPlan::Changed(self)),
+            plan: std::sync::Arc::new(FilterPlan::Changed(Self(inputs))),
+        }
+    }
+
+    pub(crate) fn idle(&self, filter: &FilterTouch, world: &World) -> bool {
+        self.0.iter().all(|input| input.idle(filter, world))
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        filter: &FilterTouch,
+        world: &World,
+        span: u32,
+        tiling: Tiling,
+        configs: &mut Vec<BoundArgument>,
+    ) -> Tiling {
+        let mut lists = Vec::new();
+        let mut ready = true;
+        for input in &self.0 {
+            let log = input.log(filter, world);
+            let layout = input.layout(filter);
+            let mut observed = log.layout.lock().expect("watch layout");
+            let stable = observed.matches(world, &layout);
+            let mut last = log.last.lock().expect("watch source");
+            if stable && !last.matches(world, &[input.source]) {
+                lists.push(input);
+            }
+            if !stable {
+                *observed = Revisions::of(world, &layout);
+                ready = false;
+            }
+            *last = Revisions::of(world, &[input.source]);
+        }
+        match ready && !lists.is_empty() {
+            false => {
+                for input in &self.0 {
+                    world.device.clear(&input.log(filter, world).words);
+                }
+                tiling
+            }
+            true => {
+                let lists = lists
+                    .into_iter()
+                    .map(|input| input.propagate(filter, world, span))
+                    .collect();
+                let active = Active::union(lists, world, world.table(filter.table).rows, span);
+                configs.push(BoundArgument::new::<ActiveInput>(
+                    filter.name,
+                    ActiveInputLaunch {
+                        rows: active.rows.buffer_arg(),
+                        counts: active.counts.words.buffer_arg(),
+                        count_word: 0,
+                    },
+                ));
+                tiling.indirect(&active.counts.words, Counts::dispatch_word(0))
+            }
+        }
+    }
+}
+
+impl Dependency {
+    pub fn through(source: ColumnId, links: Vec<ColumnId>) -> Self {
+        Self {
+            source,
+            links,
+            owner: None,
+        }
+    }
+
+    pub fn aggregate(source: ColumnId, owner: ColumnId) -> Self {
+        Self {
+            source,
+            links: Vec::new(),
+            owner: Some(owner),
         }
     }
 
@@ -298,110 +430,85 @@ impl Changes {
                 .matches(world, &[self.source])
     }
 
-    pub(crate) fn prepare(
-        &self,
-        filter: &FilterTouch,
-        world: &World,
-        span: u32,
-        tiling: Tiling,
-        configs: &mut Vec<BoundArgument>,
-    ) -> Tiling {
+    fn propagate(&self, filter: &FilterTouch, world: &World, span: u32) -> Active {
         let target = world.table(filter.table);
         let device = &world.device;
         let log = self.log(filter, world);
-        let layout = self.layout(filter);
-        *log.last.lock().expect("watch source") = Revisions::of(world, &[self.source]);
-        let mut observed = log.layout.lock().expect("watch layout");
-        match observed.matches(world, &layout) {
-            false => {
-                *observed = Revisions::of(world, &layout);
-                device.clear(&log.words);
-                tiling
+        let mut source = log.words.clone();
+        let mut domain = self.source.table;
+        let mut previous: Option<Counts> = None;
+        let steps = self.links.len().max(1);
+        for depth in 0..steps {
+            let link = self.links.get(depth).copied();
+            let index = link.map(|column| {
+                world.index(IndexId {
+                    column,
+                    domain: Domain::Rows(domain),
+                })
+            });
+            let rows = world.table(domain).rows;
+            if let Some(column) = link {
+                domain = column.table;
             }
-            true => {
-                let mut source = log.words.clone();
-                let mut domain = self.source.table;
-                let mut previous: Option<Counts> = None;
-                let steps = self.links.len().max(1);
-                for depth in 0..steps {
-                    let link = self.links.get(depth).copied();
-                    let index = link.map(|column| {
-                        world.index(IndexId {
-                            column,
-                            domain: Domain::Rows(domain),
-                        })
-                    });
-                    let rows = world.table(domain).rows;
-                    if let Some(column) = link {
-                        domain = column.table;
-                    }
-                    let width = match depth + 1 == steps {
-                        true => span,
-                        false => log.span,
-                    };
-                    let flags = self.owner.map(|_| {
-                        domain = filter.table;
-                        let flags = device.empty(target.rows.max(1));
-                        device.clear(&flags);
-                        flags
-                    });
-                    let counts = Counts::new(device, 1);
-                    let output = device.empty(
-                        world
-                            .table(domain)
-                            .rows
-                            .max(1)
-                            .next_multiple_of(width as usize),
-                    );
-                    let dispatches = previous.as_ref().map_or(&log.words, |prior| &prior.words);
-                    dispatch(
-                        device,
-                        propagate,
-                        Tiling::whole(rows, log.span)
-                            .indirect(dispatches, Counts::dispatch_word(0)),
-                        PropagationLaunch {
-                            owners: match (self.owner, &flags) {
-                                (Some(link), Some(flags)) => {
-                                    let table = world.table(link.table);
-                                    ComptimeOptionArgs::Some(OwnersLaunch {
-                                        table: table.buffer.buffer_arg(),
-                                        first: table.strip(link, 0).start as u32,
-                                        flags: flags.buffer_arg(),
-                                        rows: target.rows as u32,
-                                    })
-                                }
-                                _ => ComptimeOptionArgs::None,
-                            },
-                            source: source.buffer_arg(),
-                            output: output.buffer_arg(),
-                            counts: counts.words.buffer_arg(),
-                            links: match &index {
-                                Some(index) => ComptimeOptionArgs::Some(index.input()),
-                                None => ComptimeOptionArgs::None,
-                            },
-                            previous: match &previous {
-                                Some(prior) => ComptimeOptionArgs::Some(prior.words.buffer_arg()),
-                                None => ComptimeOptionArgs::None,
-                            },
-                            rows: rows as u32,
-                            span: width,
-                        },
-                    );
-                    source = output;
-                    previous = Some(counts);
-                }
-                let counts = previous.expect("at least one propagation step");
-                device.clear(&word_slice(&log.words, 0, 4));
-                configs.push(BoundArgument::new::<ActiveInput>(
-                    filter.name,
-                    ActiveInputLaunch {
-                        rows: source.buffer_arg(),
-                        counts: counts.words.buffer_arg(),
-                        count_word: 0,
+            let width = match depth + 1 == steps {
+                true => span,
+                false => log.span,
+            };
+            let flags = self.owner.map(|_| {
+                domain = filter.table;
+                let flags = device.empty(target.rows.max(1));
+                device.clear(&flags);
+                flags
+            });
+            let counts = Counts::new(device, 1);
+            let output = device.empty(
+                world
+                    .table(domain)
+                    .rows
+                    .max(1)
+                    .next_multiple_of(width as usize),
+            );
+            let dispatches = previous.as_ref().map_or(&log.words, |prior| &prior.words);
+            dispatch(
+                device,
+                propagate,
+                Tiling::whole(rows, log.span).indirect(dispatches, Counts::dispatch_word(0)),
+                PropagationLaunch {
+                    owners: match (self.owner, &flags) {
+                        (Some(link), Some(flags)) => {
+                            let table = world.table(link.table);
+                            ComptimeOptionArgs::Some(OwnersLaunch {
+                                table: table.buffer.buffer_arg(),
+                                first: table.strip(link, 0).start as u32,
+                                flags: flags.buffer_arg(),
+                                rows: target.rows as u32,
+                            })
+                        }
+                        _ => ComptimeOptionArgs::None,
                     },
-                ));
-                tiling.indirect(&counts.words, Counts::dispatch_word(0))
-            }
+                    source: source.buffer_arg(),
+                    output: output.buffer_arg(),
+                    counts: counts.words.buffer_arg(),
+                    links: match &index {
+                        Some(index) => ComptimeOptionArgs::Some(index.input()),
+                        None => ComptimeOptionArgs::None,
+                    },
+                    previous: match &previous {
+                        Some(prior) => ComptimeOptionArgs::Some(prior.words.buffer_arg()),
+                        None => ComptimeOptionArgs::None,
+                    },
+                    rows: rows as u32,
+                    span: width,
+                },
+            );
+            source = output;
+            previous = Some(counts);
+        }
+        let counts = previous.expect("at least one propagation step");
+        device.clear(&word_slice(&log.words, 0, 4));
+        Active {
+            rows: source,
+            counts,
         }
     }
 }

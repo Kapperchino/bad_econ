@@ -346,6 +346,17 @@ impl Proof {
                 *expr = parse_quote!(bad_econ_compute::storage::words::plus(#a, #b).accumulate(#faults));
                 Ok(sum)
             }
+            ("checked_add", [a, b]) => {
+                let sum = self.lookup(a)?.combine(&self.lookup(b)?, 1)?;
+                *expr = parse_quote!(::bad_econ_core::fault::checked(bad_econ_compute::storage::words::plus(#a,#b)));
+                Ok(sum)
+            }
+            ("checked_sub", [a, b, fault]) => {
+                let difference = self.lookup(a)?.combine(&self.lookup(b)?, -1)?;
+                let kind = name(fault)?;
+                *expr = parse_quote!(::bad_econ_core::fault::subtract::<#kind>(#a,#b));
+                Ok(difference)
+            }
             ("checked_add", [a, b, buffer]) if self.control.as_ref() == Some(name(buffer)?) => {
                 let sum = self.lookup(a)?.combine(&self.lookup(b)?, 1)?;
                 *call.func = parse_quote!(::bad_econ_core::proof::checked_add);

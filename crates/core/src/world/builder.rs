@@ -300,7 +300,7 @@ impl WorldBuilder {
             .chain(self.lifecycle.iter().flat_map(LifecycleStage::faults));
         let fault_kinds = FaultKinds::new(self.faults.iter().copied().chain(raised));
         let mut world = World::hosted(Hosting {
-            faults: device.tensor(&vec![0; fault_kinds.words()]),
+            faults: fault_kinds.control(&device),
             extents: self.extents.clone(),
             fault_kinds,
             moment: Moment {

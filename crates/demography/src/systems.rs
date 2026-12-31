@@ -12,7 +12,6 @@ use bad_econ_core::{
 };
 use bad_econ_world::{
     configuration::EconomyConfig,
-    host::Control,
     purses::Wallets,
     tables::{Actor, ActorRow, Actors, Profiles, Residences},
 };
@@ -37,10 +36,9 @@ pub(super) fn age_residents(
     row: &Actor,
     homes: Homes,
     profiles: Profiles<Reading>,
-    mut control: Control,
     samples: Res<Lookup<Fates>>,
 ) {
-    HouseholdDay::new(&homes, row).age_people(&mut control.words, &profiles, samples.get());
+    HouseholdDay::new(&homes, row).age_people(&profiles, samples.get());
 }
 
 pub(super) struct Life;
@@ -57,7 +55,6 @@ pub(super) fn age_cohorts(
     profiles: Profiles<Reading>,
     actors: Actors,
     wallets: Wallets,
-    mut control: Control,
     policy: PolicyTables,
     samples: Res<Lookup<Fates>>,
 ) {
@@ -70,7 +67,6 @@ pub(super) fn age_cohorts(
         &wallets,
         &policy,
         samples.get(),
-        &mut control.words,
     );
 }
 

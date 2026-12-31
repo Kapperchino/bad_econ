@@ -435,8 +435,10 @@ impl Choice {
     }
 }
 
+pub use query_with_measure as measure;
+
 #[cube]
-pub fn measure(
+pub fn query_with_measure(
     values: &crate::parallel::reduction::Folded,
     context: Context,
 ) -> crate::storage::words::CheckedTicks {
@@ -445,7 +447,8 @@ pub fn measure(
 
 struct Caller {
     faults: crate::fault::FaultsExpand,
-    target: Option<std::any::TypeId>,
+    targets: Vec<std::any::TypeId>,
+    nested: Vec<Forward>,
     group: <Group as CubeType>::ExpandType,
 }
 
@@ -453,25 +456,71 @@ thread_local! {
     static CALLER: std::cell::RefCell<Option<Caller>> = const { std::cell::RefCell::new(None) };
 }
 
+struct Forward {
+    target: std::any::TypeId,
+    group: <Group as CubeType>::ExpandType,
+}
+
+#[doc(hidden)]
+pub fn enter(_group: Group, _target: std::any::TypeId) {
+    unreachable!()
+}
+
+#[doc(hidden)]
+pub mod enter {
+    use super::*;
+    pub fn expand(
+        _scope: &Scope,
+        group: <Group as CubeType>::ExpandType,
+        target: std::any::TypeId,
+    ) {
+        CALLER.with_borrow_mut(|state| {
+            state
+                .as_mut()
+                .expect("forward a model calculation")
+                .nested
+                .push(Forward { target, group })
+        });
+    }
+}
+
+#[doc(hidden)]
+pub fn leave() {
+    unreachable!()
+}
+
+#[doc(hidden)]
+pub mod leave {
+    use super::*;
+    pub fn expand(_scope: &Scope) {
+        CALLER.with_borrow_mut(|state| {
+            state
+                .as_mut()
+                .expect("finish a model calculation")
+                .nested
+                .pop()
+                .expect("an open calculation");
+        });
+    }
+}
+
 #[doc(hidden)]
 pub struct Binding(Option<Caller>);
 
 impl Binding {
-    pub fn new(
-        unit: &bad_econ_compute::system::Unit<'_>,
-        target: Option<std::any::TypeId>,
-    ) -> Self {
+    pub fn new(unit: &bad_econ_compute::system::Unit<'_>, targets: &[std::any::TypeId]) -> Self {
         use bad_econ_compute::system::{Delegation, SystemParam, delegation};
-        let group = match target {
-            Some(_) => {
+        let group = match targets {
+            [] => Group::__expand_alone(unit.scope),
+            _ => {
                 delegation(Delegation::Candidate);
                 Group::fetch(unit)
             }
-            None => Group::__expand_alone(unit.scope),
         };
         Self(CALLER.replace(Some(Caller {
             faults: Faults::of(unit),
-            target,
+            targets: targets.to_vec(),
+            nested: Vec::new(),
             group,
         })))
     }
@@ -498,8 +547,9 @@ pub mod context {
             let caller = caller
                 .as_ref()
                 .expect("call this calculation from a model rule");
-            let group = match target {
-                Some(id) if Some(id) == caller.target => {
+            let group = match (caller.nested.last(), target) {
+                (Some(pass), Some(id)) if pass.target == id => pass.group.clone(),
+                (None, Some(id)) if caller.targets.contains(&id) => {
                     delegation(Delegation::Cooperative);
                     caller.group.clone()
                 }

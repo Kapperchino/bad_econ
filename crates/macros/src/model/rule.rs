@@ -18,31 +18,6 @@ pub(super) struct Rule {
     pub step: TokenStream,
 }
 
-fn delegated(block: &mut syn::Block) -> Option<syn::Path> {
-    let (source, target) = match block.stmts.as_slice() {
-        [syn::Stmt::Expr(Expr::Assign(assignment), _)] if own(&assignment.left).is_some() => {
-            (&*assignment.right, &*assignment.left)
-        }
-        _ => None?,
-    };
-    let path = match source {
-        Expr::Call(call) if let Expr::Path(path) = &*call.func
-            && path.path.segments.len() >= 2
-            && path.path.segments.iter().all(|segment| segment.arguments.is_empty()
-                && segment.ident.to_string().starts_with(char::is_lowercase))
-            && call.args.iter().all(|arg| own(arg).is_some() || matches!(arg, Expr::Lit(_))
-                || matches!(arg, Expr::MethodCall(method) if named(&method.receiver,"self") && method.method == "index")) => path.path.clone(),
-        _ => None?,
-    };
-    *block = parse_quote!({
-        let __computed = #source;
-        if __query_group.leader() {
-            #target = __computed;
-        }
-    });
-    Some(path)
-}
-
 impl Rule {
     pub fn compile(
         model: &super::Model,
@@ -102,12 +77,14 @@ impl Rule {
         }
         timing.apply(model, &entity, &mut method.block)?;
         let delegate = match &method.sig.output {
-            ReturnType::Default if method.attrs.is_empty() => delegated(&mut method.block),
+            ReturnType::Default if method.attrs.is_empty() => {
+                model.imports.delegate(&mut method.block)
+            }
             _ => None,
         };
         let delegation = delegate.map(|path| {
             body.inputs.insert(Input::QueryGroup);
-            quote!(#[model_delegate(#path)])
+            quote!(#[model_delegate(#(#path),*)])
         });
         let lanes = super::query::compile(
             model,
@@ -219,6 +196,9 @@ impl Rule {
 pub(super) fn slices(rule: &mut syn::ItemFn) -> Result<Option<Ident>> {
     let model = super::Model::default();
     let mut body = Body::new(&model, &rule.sig.ident);
+    if crate::syntax::marked(&rule.attrs, "model_delegate") {
+        body.inputs.insert(Input::QueryGroup);
+    }
     for input in std::mem::take(&mut rule.sig.inputs) {
         match Population::parse(&input)? {
             Some(population) => body.populations.push(population),
@@ -275,7 +255,7 @@ fn named(expr: &Expr, name: &str) -> bool {
     matches!(expr, Expr::Path(path) if path.path.is_ident(name))
 }
 
-fn own(expr: &Expr) -> Option<&Ident> {
+pub(super) fn own(expr: &Expr) -> Option<&Ident> {
     match expr {
         Expr::Field(ExprField {
             base,

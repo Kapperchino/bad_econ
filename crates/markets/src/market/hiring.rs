@@ -23,7 +23,6 @@ use bad_econ_domain::labor::UnionStanding;
 use bad_econ_world::{
     crews::{Berth, Jobless, Roster, SEATS, Staffing},
     crowds::{self, CrowdOf, Gathering, Standing},
-    host::Control,
     labor::Workplace,
     tables::{Actor, ActorRow, ActorView, Actors, Crew, CrewRow, LaterActor, Seat},
     towns::HomeTowns,
@@ -234,7 +233,6 @@ fn seek_work(
     actors: Actors,
     crowds: CrowdOf,
     roster: Roster,
-    mut control: Control,
     terms: Config<EconomyParameters>,
     draw: Draw<Loyalty>,
     mut hands: Post<Hands>,
@@ -247,7 +245,7 @@ fn seek_work(
     {
         let worker = actors.at(Ref::<Actor>::beside(candidate.id()));
         let seeker = Seeker::new(&config, &profiles, &actors);
-        let hands = seeker.seekers(&roster, &worker, &terms.value, &mut control.words);
+        let hands = seeker.seekers(&roster, &worker, &terms.value);
         if hands > 0 {
             passes = passable(&config, &roster, &worker, &draw);
             candidate.hands = hands;
@@ -371,7 +369,7 @@ fn share_jobs(
                 }
                 if hires.holds(row, team) {
                     let employer = Ref::<LaterActor>::new(hires.trade(row).offer);
-                    let mut chosen = candidates.claim_at(seat);
+                    let mut chosen = candidates.edit(seat);
                     let gate = At::<Gate>::new(lane.gate);
                     chosen.set_offered(gate, Link::<LaterActor>::some(employer));
                     chosen.set_first(gate, row);
@@ -391,7 +389,6 @@ fn allocate_shifts(
     profiles: Profiles<Reading>,
     actors: Actors,
     hires: Listed<Hires>,
-    mut control: Control,
 ) {
     let candidate = candidates.at(Ref::beside(crew.id()));
     let open = candidate.offered(At::<Gate>::new(const { Gate::Open as u32 }));
@@ -404,8 +401,7 @@ fn allocate_shifts(
         if open.is_some() && picketed.is_some() {
             let first = config.first_firm + open.target().row();
             let rival = config.first_firm + picketed.target().row();
-            choose_open =
-                preferred(&seeker, &worker, &party, first, rival, &mut control.words) == first;
+            choose_open = preferred(&seeker, &worker, &party, first, rival) == first;
         }
         let gate = At::<Gate>::new(select(
             choose_open,
@@ -423,7 +419,7 @@ fn allocate_shifts(
             let firm = actors.at(Ref::<Actor>::new(employer));
             party.hands = min(left, room);
             left -= party.hands;
-            let offer = seeker.offer_to(&worker, &party, &firm, &mut control.words);
+            let offer = seeker.offer_to(&worker, &party, &firm);
             if offer.eligible {
                 let seat = Berth::newcomers(employer + 1, 1).seat_in(&crew.view());
                 if seat < const { SEATS } {
@@ -469,7 +465,6 @@ fn apply_for_jobs(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
-    mut control: Control,
     mut applications: Listing<Applications>,
 ) {
     let open = candidate.offered[At::<Gate>::new(const { Gate::Open as u32 })];
@@ -477,7 +472,7 @@ fn apply_for_jobs(
     if open.is_some() || picketed.is_some() {
         let seeker = Seeker::new(&config, &profiles, &actors);
         let worker = actors.at(Ref::<Actor>::beside(candidate.id()));
-        let words = &mut control.words;
+
         let party = Party::everyone(&config, &worker);
         let beyond = config.first_firm + picketed.target().row();
         let mut firm = select(
@@ -486,7 +481,7 @@ fn apply_for_jobs(
             beyond,
         );
         if open.is_some() && picketed.is_some() {
-            firm = preferred(&seeker, &worker, &party, firm, beyond, words);
+            firm = preferred(&seeker, &worker, &party, firm, beyond);
         }
         let employer = worker.job().extract(LOW_WORD);
         if employer > 0
@@ -496,10 +491,10 @@ fn apply_for_jobs(
                 .extract(LOW_WORD)
                 > 0
         {
-            firm = preferred(&seeker, &worker, &party, employer - 1, firm, words);
+            firm = preferred(&seeker, &worker, &party, employer - 1, firm);
         }
         let chosen = actors.at(Ref::<Actor>::new(firm));
-        let offer = seeker.offer_to(&worker, &party, &chosen, words);
+        let offer = seeker.offer_to(&worker, &party, &chosen);
         if offer.eligible {
             applications.list(offer.application(&config, &worker, &chosen, 0));
         }
@@ -513,19 +508,16 @@ fn preferred(
     party: &Party,
     employer: u32,
     newcomer: u32,
-    control: &mut [u32],
 ) -> u32 {
     let current = seeker.offer_to(
         worker,
         party,
         &seeker.actors.at(Ref::<Actor>::new(employer)),
-        control,
     );
     let rival = seeker.offer_to(
         worker,
         party,
         &seeker.actors.at(Ref::<Actor>::new(newcomer)),
-        control,
     );
     let stays = current.eligible && !(rival.eligible && lt(current.score, rival.score));
     select(stays, employer, newcomer)

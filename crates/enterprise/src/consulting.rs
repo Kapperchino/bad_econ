@@ -99,7 +99,7 @@ pub(crate) fn consult_brokers(
             .charge(&mut founder);
             visitors.give(Ref::<Consultation>::new(desk.broker), 1u32);
             consultations
-                .claim(Unique::<Consultation>::beside::<Actor>(founder.own()))
+                .edit(Unique::<Consultation>::beside::<Actor>(founder.own()))
                 .set_briefed(true);
         }
     }

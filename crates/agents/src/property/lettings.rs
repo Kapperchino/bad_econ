@@ -1,6 +1,7 @@
 use super::{landlords::rental_units, rent::current_quote};
 use crate::*;
 use anyhow::Result;
+use bad_econ_core::fault;
 use bad_econ_core::gpu::random::mix;
 use bad_econ_core::{
     list::{List, Listed, Listing},
@@ -16,7 +17,6 @@ use bad_econ_world::{
     business::operating,
     clearing::{Outgoing, Rents},
     crews::Roster,
-    host::Control,
     lodgings::{self, LODGES, homes_held, report_homes, trim_homes},
     purses::Means,
     service::unfunded_freight,
@@ -243,7 +243,7 @@ fn keep_tenancies(
                 }
             }
             Some(crews) => {
-                let mut crew = crews.claim(Unique::<Crew>::beside::<Actor>(row.own()));
+                let mut crew = crews.edit(Unique::<Crew>::beside::<Actor>(row.own()));
                 keep_homes(&config, &profiles, &actors, &row.view(), &mut crew);
                 for seat in 0..const { LODGES } {
                     let home = lodgings::Tenancy::at(&crew.view(), seat);
@@ -541,7 +541,7 @@ fn book_lettings(
             }
             Some(crews) => {
                 let own = row.id().row();
-                let mut crew = crews.claim(Unique::<Crew>::beside::<Actor>(row.own()));
+                let mut crew = crews.edit(Unique::<Crew>::beside::<Actor>(row.own()));
                 let trades = trades.trades();
                 let mut left = tenancy.sought - min(tenancy.sought, tenancy.kept);
                 for at in trades.first(own)..trades.first(own + 1) {
@@ -571,13 +571,12 @@ fn close_lettings(
     landlord: &Landlord,
     config: EconomyConfig,
     actors: Actors,
-    mut control: Control,
     kept: Sums<Kept>,
     booked: Sums<Booked>,
     released: Sums<Released>,
     census: Columns<Census>,
 ) {
-    let mut firm = actors.claim(landlord.firm);
+    let mut firm = actors.edit(landlord.firm);
     let key = landlord_key(&config, firm.id().row());
     let housing = good_word(Good::Housing);
     let supply = firm.inventory(each_good(housing));
@@ -595,7 +594,7 @@ fn close_lettings(
         zero(),
     );
     firm.set_sales(let_units);
-    firm.set_demand(plus(let_units, turned_away).record(&mut control.words));
+    firm.set_demand(fault::checked(plus(let_units, turned_away)));
     use_input(&mut firm, housing, let_units);
 }
 
@@ -615,7 +614,7 @@ pub(super) fn gather_rents(
         match &roster.crews {
             None => (),
             Some(crews) => {
-                let mut crew = crews.claim(Unique::<Crew>::beside::<Actor>(row.own()));
+                let mut crew = crews.edit(Unique::<Crew>::beside::<Actor>(row.own()));
                 for seat in 0..const { LODGES } {
                     let home = lodgings::Tenancy::at(&crew.view(), seat);
                     let at = At::<Lodge>::new(seat);

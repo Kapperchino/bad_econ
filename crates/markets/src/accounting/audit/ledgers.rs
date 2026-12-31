@@ -1,5 +1,7 @@
 use super::*;
+use bad_econ_core::fault::{ArithmeticOverflow, reject};
 use bad_econ_core::table::{At, Reading};
+use bad_econ_world::host::{PayrollMismatch, TransitMismatch, UnsettledCommitments};
 use bad_econ_world::tables::{ActorRow, ActorView, EachGood};
 
 #[value]
@@ -23,15 +25,13 @@ impl TransitTotal {
         self.amount = sum;
     }
 
-    pub fn check(&self, held: Ticks, control: &mut [u32]) {
-        let mut faults = KernelFaults::none();
+    pub fn check(&self, held: Ticks) {
         if self.overflow {
-            faults.insert(KernelFaults::new(const { FaultFlags::ARITHMETIC_OVERFLOW }));
+            reject::<ArithmeticOverflow>();
         }
         if self.amount != native(held) {
-            faults.insert(KernelFaults::new(const { FaultFlags::TRANSIT_MISMATCH }));
+            reject::<TransitMismatch>();
         }
-        faults.record(control);
     }
 }
 
@@ -52,55 +52,39 @@ impl<'a> Audited<'a> {
 }
 
 #[bad_econ_core::model]
-fn audit_ledgers(
-    actor: &Actor,
-    config: EconomyConfig,
-    profiles: Profiles<Reading>,
-    mut control: Control,
-) {
+fn audit_ledgers(actor: &Actor, config: EconomyConfig, profiles: Profiles<Reading>) {
     let actor = actor.view();
     if const { config.payroll == PayrollTax::Withheld } {
-        check_payroll(&config, &profiles, &actor, &mut control.words);
+        check_payroll(&config, &profiles, &actor);
     }
-    check_commitments(&actor, &mut control.words);
-    check_transit(&actor, &mut control.words);
+    if actor.unsettled() {
+        reject::<UnsettledCommitments>();
+    }
+    check_transit(&actor);
 }
 
 #[calculation]
-fn check_payroll(
-    config: &EconomyConfig,
-    profiles: &Profiles<Reading>,
-    actor: &ActorView,
-    control: &mut [u32],
-) {
+fn check_payroll(config: &EconomyConfig, profiles: &Profiles<Reading>, actor: &ActorView) {
     let accrued = PayrollAccrual::new(
         actor.gross_income,
         employment::payroll_members(profiles, config, actor.id()),
         config,
-        control,
     );
     if !equal(actor.payroll_reserve, accrued.reserve)
         || !equal(actor.tax_treasury, accrued.tax)
         || !equal(actor.charge_treasury, accrued.charge)
     {
-        KernelFaults::new(const { FaultFlags::PAYROLL_MISMATCH }).record(control);
+        reject::<PayrollMismatch>();
     }
 }
 
 #[calculation]
-fn check_commitments(actor: &ActorView, control: &mut [u32]) {
-    if actor.unsettled() {
-        KernelFaults::new(const { FaultFlags::UNSETTLED_COMMITMENTS }).record(control);
-    }
-}
-
-#[calculation]
-fn check_transit(actor: &ActorView, control: &mut [u32]) {
+fn check_transit(actor: &ActorView) {
     let mut transit = TransitTotal::new();
     for good in 0u32..Good::COUNT as u32 {
         transit.add(goods_in_transit(actor, good));
     }
-    transit.check(actor.transit, control);
+    transit.check(actor.transit);
 }
 
 #[calculation]

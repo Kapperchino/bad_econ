@@ -105,7 +105,7 @@ pub fn apply_methods(
     mills: MillRule,
 ) {
     let lab = row.own();
-    let mut owner = actors.claim(rules.at(Ref::<LabRule>::beside::<Lab>(row.id())).owner());
+    let mut owner = actors.edit(rules.at(Ref::<LabRule>::beside::<Lab>(row.id())).owner());
     let known = Knowledge::of(&row);
     for at in 0..offered.count(lab.row()) {
         let method = methods.at(offered.nth(lab.row(), at));
@@ -135,7 +135,7 @@ pub fn require_mastered_methods(row: &Lab, rules: LabRules, actors: Actors) {
     let rule = rules.at(Ref::<LabRule>::beside::<Lab>(row.id()));
     let known = Knowledge::of(&row);
     if !known.grants(rule.production_requirements()) {
-        cap_plan(&mut actors.claim(rule.owner()), zero());
+        cap_plan(&mut actors.edit(rule.owner()), zero());
     }
 }
 
@@ -213,14 +213,14 @@ pub fn attempt_discoveries(
 ) {
     let lab = row.own();
     let rule = rules.at(Ref::<LabRule>::beside::<Lab>(row.id()));
-    let mut owner = actors.claim(rule.owner());
-    let mut researcher = actors.claim(rule.researcher());
+    let mut owner = actors.edit(rule.owner());
+    let mut researcher = actors.edit(rule.researcher());
     let mut known = Knowledge::of(&row);
     let automatic = rule.adoption().is_not(AdoptionPolicy::Manual);
     for at in 0..pursued.count(lab.row()) {
         let held = pursued.own(lab, at);
         let brief = briefs.at(held.target());
-        let mut project = projects.claim(Unique::<Project>::beside::<ProjectRule>(held));
+        let mut project = projects.edit(Unique::<Project>::beside::<ProjectRule>(held));
         let exposure = project.exposure();
         let effort = brief.labor_minutes();
         let probability = discovery_probability(&brief, exposure, &hazards);

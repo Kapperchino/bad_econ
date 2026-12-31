@@ -1,17 +1,17 @@
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_domain::{labor::UnionStanding, legislation::SETTING_SCALE};
 use bad_econ_world::tables::{Actor, ActorView, Actors};
 
 pub const NO_WORKER: u32 = u32::MAX;
 
 #[calculation]
-pub fn income_tax(config: &EconomyConfig, earnings: Ticks, control: &mut [u32]) -> Ticks {
-    ratio(
+pub fn income_tax(config: &EconomyConfig, earnings: Ticks) -> Ticks {
+    fault::checked(ratio(
         earnings,
         config.statutes.setting(Statute::IncomeTax),
         SETTING_SCALE,
-    )
-    .record(control)
+    ))
 }
 
 #[calculation]

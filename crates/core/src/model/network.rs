@@ -19,6 +19,34 @@ pub struct Path {
     pub distance: u32,
 }
 
+impl Path {
+    fn read(pair: &[u32]) -> Option<Self> {
+        (pair[0] != u32::MAX).then_some(Self {
+            distance: pair[0],
+            next: pair[1],
+        })
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct Destinations {
+    tree: Words,
+    ends: Words,
+    results: Words,
+    count: u32,
+}
+
+#[system(threads)]
+fn gather_routes(input: Config<Destinations>, members: Members) {
+    let mut input = input.value;
+    let at = members.item;
+    if at < input.count {
+        let end = input.ends.get(at);
+        input.results.set(2 * at, input.tree.get(2 * end));
+        input.results.set(2 * at + 1, input.tree.get(2 * end + 1));
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Current,
@@ -373,10 +401,7 @@ where
         self.trees.len()
     }
 
-    pub fn route(&mut self, world: &World, start: u32, end: u32) -> Result<Option<Path>> {
-        (start.max(end) < self.nodes)
-            .then_some(())
-            .context("route endpoint outside the network")?;
+    fn tree(&mut self, world: &World, start: u32) -> Result<Buffer> {
         self.refresh(world)?;
         let cached = self
             .trees
@@ -391,11 +416,55 @@ where
             }
             _ => self.build(world, start)?,
         };
-        let words = world.device.read_range(&tree.data, 2 * end as usize, 2)?;
+        let data = tree.data.clone();
         self.trees.push_front(tree);
-        Ok((words[0] != u32::MAX).then_some(Path {
-            distance: words[0],
-            next: words[1],
-        }))
+        Ok(data)
+    }
+
+    pub fn route(&mut self, world: &World, start: u32, end: u32) -> Result<Option<Path>> {
+        (start.max(end) < self.nodes)
+            .then_some(())
+            .context("route endpoint outside the network")?;
+        let tree = self.tree(world, start)?;
+        let words = world.device.read_range(&tree, 2 * end as usize, 2)?;
+        Ok(Path::read(&words))
+    }
+
+    pub fn routes(&mut self, world: &World, start: u32, ends: &[u32]) -> Result<Vec<Option<Path>>> {
+        (start < self.nodes && ends.iter().all(|&end| end < self.nodes))
+            .then_some(())
+            .context("route endpoint outside the network")?;
+        let device = &world.device;
+        let limit = device
+            .memory_budget
+            .bytes()
+            .min(device.client.properties().memory.max_page_size);
+        match ends {
+            [] => Ok(Vec::new()),
+            [end] => Ok(vec![self.route(world, start, *end)?]),
+            _ => {
+                let tree = self.tree(world, start)?;
+                let batch = (limit / 8).min(u64::from(u32::MAX / 2)).max(1) as usize;
+                let mut paths = Vec::with_capacity(ends.len());
+                for chunk in ends.chunks(batch) {
+                    let results = device.empty(2 * chunk.len());
+                    let destinations = device.tensor(chunk);
+                    dispatch(
+                        device,
+                        gather_routes,
+                        Tiling::items(chunk.len()),
+                        DestinationsLaunch {
+                            tree: tree.buffer_arg(),
+                            ends: destinations.buffer_arg(),
+                            results: results.buffer_arg(),
+                            count: chunk.len() as u32,
+                        },
+                    );
+                    let words = device.read_range(&results, 0, 2 * chunk.len())?;
+                    paths.extend(words.chunks_exact(2).map(Path::read));
+                }
+                Ok(paths)
+            }
+        }
     }
 }

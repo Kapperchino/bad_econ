@@ -8,7 +8,6 @@ use bad_econ_core::{
     world::{TableStore, World as CoreWorld},
 };
 use bad_econ_world::{
-    host::Control,
     tables::{
         Actor, ActorRow, Consultation, Dealing, Firms, LaterActor, LocalMarket, Refusal, Refusals,
     },
@@ -17,7 +16,7 @@ use bad_econ_world::{
 
 #[calculation]
 pub(super) fn turn_away(refusals: &Refusals, seller: Unique<Actor>, units: u32, orders: u32) {
-    let mut refusal = refusals.claim(Unique::<Refusal>::beside(seller));
+    let mut refusal = refusals.edit(Unique::<Refusal>::beside(seller));
     let refused = plus(refusal.units(), ticks(units, 0)).value;
     refusal.set_units(refused);
     refusal.add_orders(orders);
@@ -26,7 +25,7 @@ pub(super) fn turn_away(refusals: &Refusals, seller: Unique<Actor>, units: u32, 
 #[calculation]
 pub fn serve(refusals: &Refusals, seller: Unique<Actor>, orders: u32) {
     refusals
-        .claim(Unique::<Refusal>::beside(seller))
+        .edit(Unique::<Refusal>::beside(seller))
         .add_served(orders);
 }
 
@@ -68,7 +67,6 @@ fn record_retail_orders(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     firms: Firms,
-    mut control: Control,
     terms: Config<EconomyParameters>,
     refusals: Refusals,
 ) {
@@ -80,7 +78,6 @@ fn record_retail_orders(
         &mut seller,
         &mut retail,
         terms.value.traded_good(),
-        &mut control.words,
     );
 }
 

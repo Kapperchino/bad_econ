@@ -1,5 +1,6 @@
 use super::{DemographyParameters, kernels::*, systems::Life, tables::*};
 use bad_econ_agents::households::freezing_need;
+use bad_econ_core::fault;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::table::{At, Reading, Ref};
 use bad_econ_core::{
@@ -37,14 +38,9 @@ struct CohortFlow {
     survivors + incoming == result.staying + result.onward,
     result.onward <= advancing
 )]
-fn cohort_flow(
-    survivors: u32,
-    incoming: Ticks,
-    advancing: Ticks,
-    control: &mut [u32],
-) -> CohortFlow {
+fn cohort_flow(survivors: u32, incoming: Ticks, advancing: Ticks) -> CohortFlow {
     let present = widen(survivors);
-    let joined = checked_add(present, incoming, control);
+    let joined = checked_add(present, incoming);
     let onward = minimum(advancing, joined);
     let staying = minus(joined, onward);
     CohortFlow { staying, onward }
@@ -284,7 +280,6 @@ pub(super) fn advance(
     wallets: &Wallets,
     policy: &PolicyTables,
     samples: &Lookup<Fates>,
-    control: &mut [u32],
 ) {
     let row = household.id().row();
     let living = household.living_members.extract(LOW_WORD);
@@ -301,7 +296,7 @@ pub(super) fn advance(
             }
         };
         let food = household.nutrition_need.extract(LOW_WORD);
-        let eaten = consumed_food(&household.view(), control);
+        let eaten = consumed_food(&household.view());
         let heat = freezing_need(config, living);
         let supplied = household.heating_served.extract(LOW_WORD);
         let recovery = policy.parameters.recovery;
@@ -490,19 +485,17 @@ pub(super) fn advance(
                 remaining,
                 incoming,
                 select(bypass, everyone, ticks(aging, 0)),
-                control,
             );
             let women = cohort_flow(
                 surviving_female,
                 incoming_female,
                 select(bypass, everyone, ticks(aging_female, 0)),
-                control,
             );
             household.set_ages(ages, residents.staying);
             household.set_female_ages(female_ages, women.staying);
             incoming_female = women.onward;
             incoming = residents.onward;
-            survivors = plus(survivors, residents.staying).record(control);
+            survivors = fault::checked(plus(survivors, residents.staying));
         }
         for cause in 0..CAUSES as u32 {
             let deaths = At::<Deaths>::new(cause);
@@ -520,7 +513,7 @@ pub(super) fn advance(
         let [starved, frozen] = [dead[2], dead[3]];
         wallets.mourn(row, const { HUNGER }, starved, lost - starved, living);
         wallets.mourn(row, const { COLD }, frozen, lost - frozen, living);
-        household.living_members = plus(survivors, born).record(control);
+        household.living_members = fault::checked(plus(survivors, born));
         let workers = CohortWorkforce::of(&household.view(), &policy.parameters).total();
         household.cohort_delegate = ticks((workers > 0) as u32, 0);
         Bereavement {

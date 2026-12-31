@@ -76,8 +76,8 @@ fn reserve_places(
             .at((offset + id.row) % max(owners.count(), 1))
             .household;
         let row = vacancies.at(id.row).household;
-        let mut source = actors.claim(parent);
-        let mut target = actors.claim(row);
+        let mut source = actors.edit(parent);
+        let mut target = actors.edit(row);
         let profile = profiles.at(Ref::beside(parent.target()));
         let home = profile.location();
         source.set_parting_workers(ticks(1, 0));

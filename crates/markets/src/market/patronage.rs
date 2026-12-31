@@ -1,5 +1,6 @@
 use super::pricing::ProductOrders;
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_domain::codes::word_codes;
 use bad_econ_world::tables::RefusalView;
 
@@ -52,13 +53,8 @@ impl Patronage {
         }
     }
 
-    pub fn orders(
-        &self,
-        orders: &ProductOrders,
-        visits: Code<Visits>,
-        control: &mut [u32],
-    ) -> ProductOrders {
-        let unfilled = ratio(orders.unfilled, self.firms, max(self.short, 1)).record(control);
+    pub fn orders(&self, orders: &ProductOrders, visits: Code<Visits>) -> ProductOrders {
+        let unfilled = fault::checked(ratio(orders.unfilled, self.firms, max(self.short, 1)));
         ProductOrders {
             good: orders.good,
             requested: select(visits.is(Visits::Quiet), zero(), orders.requested),

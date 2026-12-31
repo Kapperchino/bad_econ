@@ -13,6 +13,7 @@ use crate::{
     },
 };
 use anyhow::Result;
+use bad_econ_core::fault::{checked, reject};
 use bad_econ_core::gpu::random::mix;
 use bad_econ_core::{
     list::{Invoices, List, Listed, Listing},
@@ -27,12 +28,12 @@ use bad_econ_core::{
     table::{At, Reading, Ref},
     tally::{Columns, Fill, Post, Sheet, Sums, Tally},
 };
+use bad_econ_world::host::UnsettledCommitments;
 use bad_econ_world::posting::Commission;
 use bad_econ_world::{
     business::{distributor, merchant},
     columns::{INPUT_SLOTS, cost_cell},
     commerce::portfolios::portfolio_of,
-    host::Control,
     tables::{
         Actor, ActorRow, Actors, Broker, BrokerRow, Brokerage, Brokers, Contacts, FirmView, Firms,
         InputCosts, Inputs, Nation, Portfolios,
@@ -267,7 +268,7 @@ fn fund_introductions(
 
 #[model(Nation)]
 fn count_requests(errands: Errands, stall: Stall, asked: Columns<Asked>) {
-    let mut errand = errands.claim_at(Ref::<Errand>::new(stall.errand));
+    let mut errand = errands.edit(Ref::<Errand>::new(stall.errand));
     errand.set_requested(asked.total(0u32));
 }
 
@@ -390,7 +391,6 @@ fn pay_brokers(
     profiles: Profiles<Reading>,
     actors: Actors,
     firms: Firms,
-    mut control: Control,
     tables: MarketTables,
     brokers: Brokers,
     contacts: Contacts,
@@ -407,81 +407,73 @@ fn pay_brokers(
         services: services.trades(),
         deals: deals.invoices(),
     };
-    query(|| {
-        if served.leads(id.row) {
-            let good = terms.value.traded_good();
-            let buyer = served.deal(id.row).claim;
-            let book = AddressBook::open(buyer, terms.value.day);
-            let mut row = id.row;
-            let mut owed = zero();
-            let mut units = zero();
-            let mut volume = zero();
-            let mut value = zero();
-            while served.holds(row, rows, buyer) {
-                let service = served.services.trade(row);
-                let ask = pricing::posted_price(
-                    &profiles,
-                    &Trader::at(&actors, &firms, served.deal(row).offer),
-                    good,
+    if served.leads(id.row) {
+        let good = terms.value.traded_good();
+        let buyer = served.deal(id.row).claim;
+        let book: AddressBook = AddressBook::open(buyer, terms.value.day);
+        let mut row = id.row;
+        let mut owed = zero();
+        let mut units = zero();
+        let mut volume = zero();
+        let mut value = zero();
+        while served.holds(row, rows, buyer) {
+            let service = served.services.trade(row);
+            let ask = pricing::posted_price(
+                &profiles,
+                &Trader::at(&actors, &firms, served.deal(row).offer),
+                good,
+            );
+            volume = plus(volume, service.amount).value;
+            value = plus(value, times(service.amount, ask).value).value;
+            let mut parting = !served.holds(row + 1, rows, buyer);
+            if !parting {
+                parting = served.services.trade(row + 1).offer != service.offer;
+            }
+            let mut repeat = false;
+            if parting {
+                let broker = brokers.at(Ref::<Broker>::new(service.offer)).firm().row();
+                repeat = book.record(
+                    &config,
+                    &tables,
+                    &contacts,
+                    &Trade {
+                        buyer,
+                        peer: broker,
+                        quantity: volume,
+                        value,
+                    },
+                    Connection::code(good, const { Connection::Broker }),
                 );
-                volume = plus(volume, service.amount).value;
-                value = plus(value, times(service.amount, ask).value).value;
-                let mut parting = !served.holds(row + 1, rows, buyer);
-                if !parting {
-                    parting = served.services.trade(row + 1).offer != service.offer;
-                }
-                let mut repeat = false;
-                if parting {
-                    let broker = brokers.at(Ref::<Broker>::new(service.offer)).firm().row();
-                    repeat = query(book.record(
-                        &config,
-                        &tables,
-                        &contacts,
-                        &Trade {
-                            buyer,
-                            peer: broker,
-                            quantity: volume,
-                            value,
-                        },
-                        Connection::code(good, const { Connection::Broker }),
-                    ));
-                    volume = zero();
-                    value = zero();
-                }
-                let fee = desks.at(service.offer).price;
-                once(|| {
-                    let quantity = service.amount.extract(LOW_WORD);
-                    let worth = native(times32(quantity, ask)) >> const { VALUE_SHIFT as u64 };
-                    fees.post(service.offer, quantity, 0u32);
-                    orders.post(service.offer, 1u32, repeat as u32);
-                    turnover.post(service.offer, worth as u32, 0u32);
-                });
-                owed = plus(owed, times(service.amount, fee).value).record(&mut control.words);
-                units = plus(units, service.amount).value;
-                row += 1;
+                volume = zero();
+                value = zero();
             }
-            if !equal(owed, zero()) {
-                once(|| {
-                    let mut payer = actors.claim_at(Ref::<Actor>::new(buyer));
-                    let seat = payer.own();
-                    let cash = payer.cash();
-                    if lt(cash, owed) {
-                        KernelFaults::new(const { FaultFlags::UNSETTLED_COMMITMENTS })
-                            .record(&mut control.words);
-                    }
-                    Commission { fee: owed }.charge(&mut payer);
-                    charge_inputs(
-                        &profiles,
-                        &mut payer,
-                        &firms.claim_of(seat).view(),
-                        good,
-                        quotient(native(owed), max(native(units), 1u64)) as u32,
-                        &mut control.words,
-                    );
-                });
-            }
+            let fee = desks.at(service.offer).price;
+            let quantity = service.amount.extract(LOW_WORD);
+            let worth = native(times32(quantity, ask)) >> const { VALUE_SHIFT as u64 };
+            fees.post(service.offer, quantity, 0u32);
+            orders.post(service.offer, 1u32, repeat as u32);
+            turnover.post(service.offer, worth as u32, 0u32);
+            owed = checked(plus(owed, times(service.amount, fee).value));
+            units = plus(units, service.amount).value;
+            row += 1;
         }
-    });
+        if !equal(owed, zero()) {
+            let mut payer = actors.edit(Ref::<Actor>::new(buyer));
+            let seat = payer.own();
+            let cash = payer.cash();
+            if lt(cash, owed) {
+                reject::<UnsettledCommitments>();
+            }
+            Commission { fee: owed }.charge(&mut payer);
+            charge_inputs(
+                &profiles,
+                &mut payer,
+                &firms.claim_of(seat).view(),
+                good,
+                quotient(native(owed), max(native(units), 1u64)) as u32,
+            );
+        }
+    }
 }
 
 #[calculation]
@@ -491,7 +483,6 @@ fn charge_inputs(
     retail: &FirmView,
     good: u32,
     fee: u32,
-    control: &mut [u32],
 ) {
     for slot in 0..INPUT_SLOTS {
         if buyer.inputs(At::<Inputs>::new(slot)).extract(LOW_WORD) == good {
@@ -501,7 +492,7 @@ fn charge_inputs(
     if merchant(&buyer.view()) {
         let output = profiles.at(Ref::beside(buyer.id())).kind().bits();
         let mut cost = cost_cell(&buyer.view(), retail, output, good);
-        let charged = plus(cost.get::<Ticks>(), ticks(fee, 0)).record(control);
+        let charged = checked(plus(cost.get::<Ticks>(), ticks(fee, 0)));
         cost.set::<Ticks>(charged);
     }
 }
@@ -524,7 +515,7 @@ fn post_desks(
 ) {
     let slot = desk.id().row();
     let firm = desk_of(&desk);
-    let mut broker = actors.claim(firm);
+    let mut broker = actors.edit(firm);
     let mut retail = firms.claim_of(firm);
     let trader = Trader::new(broker.view(), retail.view());
     let fee = desk_fee(

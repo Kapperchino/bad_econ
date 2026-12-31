@@ -6,6 +6,7 @@ use super::{
 };
 use crate::*;
 use anyhow::Result;
+use bad_econ_core::fault;
 use bad_econ_core::{
     bundle,
     list::{List, Listed, Listing, Packed},
@@ -20,7 +21,6 @@ use bad_econ_core::{
 use bad_econ_world::posting::{Wages, withhold};
 use bad_econ_world::{
     crews::Staffing,
-    host::Control,
     purses::Wallets,
     subsystem::Trace,
     tables::{Actor, ActorRow, Actors, Crew, CrewRow, CrewView, Crews, LaterActor, Seat},
@@ -219,7 +219,7 @@ fn pay_crews_in_turn(
             if equal(payment.paid, arrear.due) {
                 let row = Ref::<Crew>::new(arrear.worker.row());
                 crews
-                    .claim_at(row)
+                    .edit(row)
                     .set_owed(At::<Seat>::new(arrear.seat), payment.paid);
             }
         }
@@ -232,20 +232,20 @@ fn pay_crews_in_turn(
 
 #[model]
 #[transition(Disbursed<Crew> -> Closed)]
-fn bank_crew_pay(crew: &mut Crew, actors: Actors, wallets: Wallets, mut control: Control) {
+fn bank_crew_pay(crew: &mut Crew, actors: Actors, wallets: Wallets) {
     let mut received: Ticks = zero();
     let mut short: Ticks = zero();
     for seat in 0..crew.view().seats() {
         let at = At::<Seat>::new(seat);
         let paid = crew.owed[at];
         let unpaid = minus(crew.pay[at], paid);
-        received = plus(received, paid).record(&mut control.words);
+        received = fault::checked(plus(received, paid));
         crew.pay[at] = paid;
         crew.owed[at] = zero();
-        short = plus(short, unpaid).record(&mut control.words);
+        short = fault::checked(plus(short, unpaid));
     }
     if !equal(received, zero()) {
-        let mut worker = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
+        let mut worker = actors.edit(Unique::<Actor>::beside::<Crew>(crew.own()));
         wallets.wages(&worker.view(), &crew.view(), received);
         worker.set_due(short);
         Wages { gross: received }.receive(&mut worker.employee());
@@ -271,7 +271,6 @@ fn draw_paychecks(
     worker: &Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
-    mut control: Control,
     mut claims: ClaimDesk,
     mut paychecks: Listing<Paychecks>,
 ) {
@@ -282,7 +281,6 @@ fn draw_paychecks(
             &profiles,
             &worker,
             Ref::<LaterActor>::new(employer - 1 - config.first_firm),
-            &mut control.words,
         );
         claims.claim(
             paycheck.employer.row(),
@@ -299,12 +297,11 @@ impl Paycheck {
         profiles: &Profiles<Reading>,
         payee: &ActorRow,
         employer: Ref<LaterActor>,
-        control: &mut [u32],
     ) -> Paycheck {
         let worker = payee.own();
         let due = payee.due;
         let earned = payee.gross_income;
-        let gross_income = plus(earned, due).record(control);
+        let gross_income = fault::checked(plus(earned, due));
         match const { config.payroll } {
             PayrollTax::Untaxed => Paycheck {
                 employer,
@@ -318,8 +315,8 @@ impl Paycheck {
             },
             PayrollTax::Withheld => {
                 let members = employment::payroll_members(profiles, config, payee.id());
-                let before = PayrollAccrual::new(earned, members, config, control);
-                let after = PayrollAccrual::new(gross_income, members, config, control);
+                let before = PayrollAccrual::new(earned, members, config);
+                let after = PayrollAccrual::new(gross_income, members, config);
                 let reserve = payee.payroll_reserve;
                 Paycheck {
                     employer,
@@ -402,7 +399,7 @@ fn cash_paychecks(
             });
         }
         if sound && !waits {
-            paycheck.cash_in(&config, &mut actors.claim(paycheck.payee()));
+            paycheck.cash_in(&config, &mut actors.edit(paycheck.payee()));
         }
     }
 }
@@ -425,7 +422,7 @@ fn pay_in_turn(
             let payment = cover(escrow, arrear.due);
             escrow = payment.remaining;
             if equal(payment.paid, arrear.due) {
-                actors.claim(arrear.worker).set_due(zero());
+                actors.edit(arrear.worker).set_due(zero());
             }
         }
         Wages {
@@ -446,7 +443,7 @@ fn cash_arrears(
 ) {
     if arrears.holds(id.row) {
         let paycheck = paychecks.at(id.row);
-        let mut worker = actors.claim(paycheck.payee());
+        let mut worker = actors.edit(paycheck.payee());
         if equal(worker.due(), zero()) {
             paycheck.cash_in(&config, &mut worker);
         }

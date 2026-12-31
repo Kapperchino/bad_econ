@@ -41,7 +41,7 @@ pub fn pay_support(
     let amount = needs.share(id.row, offered(treasury, &needs));
     claimant.granted = amount;
     let payment = Support { amount };
-    payment.grant(&mut actors.claim(claimant.household));
+    payment.grant(&mut actors.edit(claimant.household));
 }
 
 #[model]

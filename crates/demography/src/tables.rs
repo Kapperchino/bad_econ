@@ -87,7 +87,7 @@ impl MemberSpan {
 
 #[calculation]
 pub(super) fn member(residents: &Residents, person: u32) -> ResidentRow {
-    residents.claim_at(Ref::<Resident>::new(person))
+    residents.edit(Ref::<Resident>::new(person))
 }
 
 #[derive(Clone)]

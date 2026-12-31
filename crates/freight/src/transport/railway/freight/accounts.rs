@@ -1,11 +1,11 @@
 use super::*;
+use bad_econ_core::fault;
 use bad_econ_core::{model, table, table::Unique};
+use bad_econ_world::{posting::RailPayment, stock::RailService};
 use bad_econ_world::{
-    host::Control,
     stock::{each_good, use_input},
     tables::Actor,
 };
-use bad_econ_world::{posting::RailPayment, stock::RailService};
 
 #[table]
 pub struct Limit {
@@ -71,7 +71,7 @@ pub(super) fn release_limits(
     let left = minus(held, limit.taken);
     if row >= config.actors {
         let capacity = RegionalCapacity::new(&terms, row - config.actors);
-        let mut holder = actors.claim_at(capacity.holder());
+        let mut holder = actors.edit(capacity.holder());
         let offered = capacity.value(&holder.view(), const { RailCapacityField::Offered });
         capacity.set(&mut holder, const { RailCapacityField::Available }, left);
         capacity.set(
@@ -89,29 +89,23 @@ pub(super) fn release_limits(
 #[calculation]
 fn saturated_sum(left: Ticks, right: Ticks) -> Ticks {
     let sum = plus(left, right);
-    select(sum.faults.is_empty(), sum.value, ticks(u32::MAX, u32::MAX))
+    sum.unwrap_or(ticks(u32::MAX, u32::MAX))
 }
 
 #[model]
-pub(super) fn settle_accounts(
-    account: &Account,
-    actors: Actors,
-    mut control: Control,
-    terms: RailTerms,
-) {
-    let control = &mut control.words;
-    let mut holder = actors.claim(Unique::<Actor>::beside(account.own()));
+pub(super) fn settle_accounts(account: &Account, actors: Actors, terms: RailTerms) {
+    let mut holder = actors.edit(Unique::<Actor>::beside(account.own()));
     let cost = account.cost;
     let revenue = account.revenue;
     let refund = account.refund;
     let sold = account.sold;
     let bill = RailPayment { amount: cost };
     let payment = RailPayment {
-        amount: plus(revenue, refund).record(control),
+        amount: fault::checked(plus(revenue, refund)),
     };
     bill.pay(&mut holder);
     payment.collect(&mut holder);
-    let freight = plus(holder.outbound_freight(), cost).record(control);
+    let freight = fault::checked(plus(holder.outbound_freight(), cost));
     holder.set_outbound_freight(minus(freight, refund));
     holder.add_rail_revenue(revenue);
     record_use(&mut holder, account.used);

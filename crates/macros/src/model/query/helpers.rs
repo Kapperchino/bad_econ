@@ -31,15 +31,18 @@ impl VisitMut for Calls {
             _ => visit_mut::visit_expr_mut(self, expr),
         }
         if let Expr::Call(call) = expr
-            && let Expr::Path(path) = &*call.func
-            && let Some(name) = path.path.get_ident()
-            && let Some(helper) = self.0.get(name)
+            && let Expr::Path(path) = &mut *call.func
+            && path.path.segments.len() == 1
+            && let Some(segment) = path.path.segments.first_mut()
+            && let Some(helper) = self.0.get(&segment.ident)
         {
-            let args = &call.args;
-            *expr = match helper {
-                Helper::Scalar(name) => parse_quote!(#name(#args)),
-                Helper::Query(name) => parse_quote!(query(#name(#args))),
-            };
+            match helper {
+                Helper::Scalar(name) => segment.ident = name.clone(),
+                Helper::Query(name) => {
+                    segment.ident = name.clone();
+                    *expr = parse_quote!(query(#call));
+                }
+            }
         }
     }
 }
@@ -129,24 +132,41 @@ impl VisitMut for Methods {
                 {}
             _ => {
                 visit_mut::visit_expr_mut(self, expr);
-                if let Expr::MethodCall(call) = expr
-                    && matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident("self"))
-                    && self.0.contains(&call.method)
-                {
-                    *expr = parse_quote!(query(#call));
+                let delegated = match expr {
+                    Expr::MethodCall(call) => match &*call.receiver {
+                        Expr::Path(path) if path.path.is_ident("self") => {
+                            self.0.contains(&call.method)
+                        }
+                        Expr::Struct(record) if record.path.is_ident("Self") => {
+                            self.0.contains(&call.method)
+                        }
+                        _ => false,
+                    },
+                    Expr::Call(call)
+                        if let Expr::Path(path) = &*call.func
+                            && path.path.segments.len() == 2
+                            && path.path.segments[0].ident == "Self" =>
+                    {
+                        self.0.contains(&path.path.segments[1].ident)
+                    }
+                    _ => false,
+                };
+                if delegated {
+                    *expr = parse_quote!(query(#expr));
                 }
             }
         }
     }
 }
 
-pub(super) fn methods(implementation: &mut syn::ItemImpl) -> Result<()> {
+pub(in crate::model) fn methods(implementation: &mut syn::ItemImpl) -> Result<()> {
     let mut calls = Methods::default();
     let mut previous = None;
     while previous != Some(calls.0.len()) {
         previous = Some(calls.0.len());
         for item in &implementation.items {
             if let syn::ImplItem::Fn(method) = item
+                && !crate::syntax::marked(&method.attrs, "model")
                 && !calls.0.contains(&method.sig.ident)
             {
                 let mut probe = method.clone();
@@ -160,4 +180,78 @@ pub(super) fn methods(implementation: &mut syn::ItemImpl) -> Result<()> {
     }
     calls.visit_item_impl_mut(implementation);
     Ok(())
+}
+
+#[derive(Default, Clone)]
+struct Operations(BTreeMap<Ident, String>);
+
+impl Operations {
+    fn intrinsic(&self, call: &syn::ExprMethodCall) -> Option<Expr> {
+        let Expr::Path(receiver) = &*call.receiver else {
+            None?
+        };
+        let ty = self.0.get(receiver.path.get_ident()?)?;
+        match (
+            ty.as_str(),
+            call.method.to_string().as_str(),
+            call.args.len(),
+        ) {
+            ("Choice", "minimum" | "selected", 0) | ("SearchPlan", "routes", 4) => {
+                Some(parse_quote!(query(#call)))
+            }
+            ("Folded", "total", 0) => {
+                Some(parse_quote!(query(::bad_econ_core::model::query::measure(&#receiver))))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl VisitMut for Operations {
+    fn visit_block_mut(&mut self, block: &mut syn::Block) {
+        let outer = self.clone();
+        for stmt in &mut block.stmts {
+            self.visit_stmt_mut(stmt);
+            if let Stmt::Local(local) = stmt
+                && let syn::Pat::Ident(binding) = &local.pat
+            {
+                self.0.remove(&binding.ident);
+                if let Some(init) = &local.init
+                    && let Expr::Call(call) = &*init.expr
+                    && let Expr::Path(p) = &*call.func
+                    && let Some(ty) = p.path.segments.iter().rev().nth(1)
+                {
+                    self.0.insert(binding.ident.clone(), ty.ident.to_string());
+                }
+            }
+        }
+        *self = outer;
+    }
+
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        match expr {
+            Expr::Call(call) if matches!(&*call.func, Expr::Path(p) if p.path.is_ident("query") || p.path.is_ident("query_one")) =>
+                {}
+            Expr::MethodCall(call) if let Some(op) = self.intrinsic(call) => *expr = op,
+            Expr::Closure(_) => (),
+            _ => visit_mut::visit_expr_mut(self, expr),
+        }
+    }
+}
+
+pub(super) fn operations(sig: &syn::Signature, block: &mut syn::Block) {
+    let mut ops = Operations::default();
+    for input in &sig.inputs {
+        if let syn::FnArg::Typed(arg) = input
+            && let syn::Pat::Ident(name) = &*arg.pat
+        {
+            let ty = match &*arg.ty {
+                syn::Type::Reference(r) => &*r.elem,
+                ty => ty,
+            };
+            ops.0
+                .insert(name.ident.clone(), crate::columns::type_name(ty));
+        }
+    }
+    ops.visit_block_mut(block);
 }

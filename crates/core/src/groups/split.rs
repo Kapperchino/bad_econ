@@ -67,3 +67,28 @@ impl Split {
         part
     }
 }
+
+#[derive(CubeType)]
+pub struct Adjustment {
+    change: Split,
+    adding: bool,
+}
+
+#[cube]
+impl Adjustment {
+    pub fn new(before: u64, after: u64, weights: u32) -> Adjustment {
+        let adding = after >= before;
+        let change = max(before, after) - min(before, after);
+        let whole = select(adding, weights as u64, before);
+        Adjustment {
+            change: Split::new(narrowed(change), narrowed(whole)),
+            adding,
+        }
+    }
+
+    pub fn next(&mut self, amount: u64, weight: u32) -> u64 {
+        let share = select(self.adding, weight as u64, amount);
+        let part = native(self.change.next(narrowed(share)));
+        select(self.adding, amount + part, amount - part)
+    }
+}

@@ -6,6 +6,7 @@ use bad_econ_agents::{
     households::{food::HouseholdRation, team},
     public::earner::able_workers,
 };
+use bad_econ_core::fault;
 use bad_econ_core::gpu::random::mix;
 use bad_econ_core::{
     groups, model,
@@ -18,7 +19,6 @@ use bad_econ_world::posting::{Damages, UnionAccount};
 use bad_econ_world::{
     business::shift_minutes,
     crews::{Berth, SEATS, union_members},
-    host::Control,
     purses::Means,
     tables::{Actor, ActorRow, ActorView, Actors, Crew, CrewRow, LaterActor, Seat},
     *,
@@ -676,7 +676,6 @@ pub(crate) fn mourn(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
-    mut control: Control,
     verdicts: Sums<Verdicts>,
     compensations: Sums<Compensation>,
     hangings: Sums<Hangings>,
@@ -692,7 +691,7 @@ pub(crate) fn mourn(
         let killed = household.marked_workers.extract(LOW_WORD);
         if outraged {
             let awarded = ticks(compensations.first(key), compensations.second(key));
-            let compensation = times(awarded, killed).record(&mut control.words);
+            let compensation = fault::checked(times(awarded, killed));
             Damages {
                 award: compensation,
             }
@@ -732,7 +731,7 @@ pub(crate) fn canvass_crews(
     mut stamina: Post<Stamina>,
 ) {
     let household = crew.id().row();
-    let mut worker = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
+    let mut worker = actors.edit(Unique::<Actor>::beside::<Crew>(crew.own()));
     if profiles.at(Ref::beside(worker.id())).kind().is_household() {
         let team = team(&config, &worker.view());
         let jobless = Hand::at(&config, &profiles, &actors, worker.view()).grievance(team, 0u64, 0);
@@ -804,7 +803,7 @@ pub(crate) fn take_crews_sides(
     mut strike_pay: Post<StrikePay>,
 ) {
     let household = crew.id().row();
-    let mut worker = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
+    let mut worker = actors.edit(Unique::<Actor>::beside::<Crew>(crew.own()));
     if profiles.at(Ref::beside(worker.id())).kind().is_household() {
         let striking = code_word::<UnionStanding>(UnionStanding::Striking);
         let working = code_word::<UnionStanding>(UnionStanding::Working);
@@ -962,13 +961,12 @@ pub(crate) fn mourn_crews(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
-    mut control: Control,
     verdicts: Sums<Verdicts>,
     compensations: Sums<Compensation>,
     hangings: Sums<Hangings>,
 ) {
     let household = crew.id().row();
-    let mut worker = actors.claim(Unique::<Actor>::beside::<Crew>(crew.own()));
+    let mut worker = actors.edit(Unique::<Actor>::beside::<Crew>(crew.own()));
     if profiles.at(Ref::beside(worker.id())).kind().is_household() {
         let mut outrage = 0u32;
         for seat in 0..crew.view().seats() {
@@ -983,7 +981,7 @@ pub(crate) fn mourn_crews(
                 let awarded = ticks(compensations.first(key), compensations.second(key));
                 let killed = crew.marked[At::<Seat>::new(seat)];
                 Damages {
-                    award: times(awarded, killed).record(&mut control.words),
+                    award: fault::checked(times(awarded, killed)),
                 }
                 .receive(&mut worker);
                 outrage += portion(verdicts.second(key), berth.workers, hand.heads);

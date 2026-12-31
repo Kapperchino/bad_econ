@@ -1,5 +1,6 @@
 use super::*;
 use crate::market::eligibility::Trader;
+use bad_econ_core::fault;
 use bad_econ_core::{
     model,
     table::{At, Unique},
@@ -131,13 +132,16 @@ fn adjust_rate(
     let mut stalled = equal(turnover, zero());
     if !equal(turnover, zero()) {
         let batch = HandlingBatch::of(config, broker);
-        let mut faults = KernelFaults::none();
-        let handling = CheckedTicks::ceiling_ratio(units, batch.minutes, max(batch.units, 1))
-            .accumulate(&mut faults);
+        let mut costs = fault::CheckedAmounts::empty();
+        let handling = costs.take(CheckedTicks::ceiling_ratio(
+            units,
+            batch.minutes,
+            max(batch.units, 1),
+        ));
         let administration = plus(ticks(orders, 0), ticks(const { DESK_MINUTES as u32 }, 0)).value;
-        let work = plus(handling, administration).accumulate(&mut faults);
-        let wages = times(work, max(broker.wage.extract(LOW_WORD), 1)).accumulate(&mut faults);
-        let cost = plus(wages, referrals).accumulate(&mut faults);
+        let work = costs.take(plus(handling, administration));
+        let wages = costs.take(times(work, max(broker.wage.extract(LOW_WORD), 1)));
+        let cost = costs.take(plus(wages, referrals));
         let margin = min(broker.retail_margin.extract(LOW_WORD), 1000);
         let retained = returning >= ceildiv(previous, 2) && orders >= previous;
         let markup = select(
@@ -147,11 +151,11 @@ fn adjust_rate(
         );
         let target = sustainable_rate(
             native(turnover),
-            select(faults.is_empty(), native(cost), u64::MAX),
+            select(costs.is_valid(), native(cost), u64::MAX),
             markup,
         );
         let gross = ratio_fixed(turnover, rate, const { POLICY_SCALE }).value;
-        stalled = rate == 150 && (lt(gross, cost) || !faults.is_empty());
+        stalled = rate == 150 && (lt(gross, cost) || !costs.is_valid());
         let step = ceildiv(max(rate, target) - min(rate, target), 4);
         next = select(rate < target, rate + step, rate - step);
     }
@@ -187,7 +191,6 @@ pub(crate) fn staffing(
     actor: &mut ActorRow,
     retail: &FirmView,
     day: u32,
-    control: &mut [u32],
 ) -> Ticks {
     let desk = actor.view();
     let broker = actor.id().row();
@@ -207,12 +210,11 @@ pub(crate) fn staffing(
     let wage = max(desk.wage().extract(LOW_WORD), 1);
     let observed_units = maximum(units, sold);
     let observed_orders = maximum(requests, ticks(orders, 0));
-    let handling = CheckedTicks::ceiling_ratio(observed_units, minutes, output).record(control);
-    let work = plus(
-        plus(handling, observed_orders).record(control),
+    let handling = fault::checked(CheckedTicks::ceiling_ratio(observed_units, minutes, output));
+    let work = fault::checked(plus(
+        fault::checked(plus(handling, observed_orders)),
         ticks(const { DESK_MINUTES as u32 }, 0),
-    )
-    .record(control);
+    ));
     let earned =
         retail.brokerage[At::<Brokerage>::new(const { CommercialAccount::Commission as u32 })];
     let viable = !lt(divide(maximum(earned, fees), wage), work);
@@ -238,11 +240,10 @@ pub(crate) fn staffing(
             ticks(const { DESK_MINUTES as u32 }, 0),
         )
         .value;
-        service = plus(
+        service = fault::checked(plus(
             ticks(expected_units, 0),
-            CheckedTicks::ceiling_ratio(admin, output, minutes).record(control),
-        )
-        .record(control);
+            fault::checked(CheckedTicks::ceiling_ratio(admin, output, minutes)),
+        ));
     }
     service
 }

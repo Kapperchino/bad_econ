@@ -57,8 +57,7 @@ fn locate_nearest_stations(terminal: &mut Terminal, profiles: Profiles, stations
     let x = profile.x();
     let y = profile.y();
     if terminal.beyond_x != x + 1 || terminal.y != y {
-        terminal.station =
-            Ref::<Station>::new(query(rail_network::nearest_station(&stations, x, y)));
+        terminal.station = Ref::<Station>::new(rail_network::nearest_station(&stations, x, y));
         terminal.distance = rail_network::station_distance(&stations, x, y, terminal.station.row());
         terminal.beyond_x = x + 1;
         terminal.y = y;
@@ -72,11 +71,21 @@ fn flag_dirty_carriers(
     rights: TrackRights,
     actors: Actors,
 ) {
+    fn track_changed(
+        carriers: &Carriers,
+        rights: &TrackRights,
+        actors: &Actors,
+        carrier: u32,
+    ) -> bool {
+        (0u32..carriers.count()).any(|owner| {
+            let track = carriers.at(Ref::<Carrier>::new(owner));
+            track.operating() != rail_network::operating_track(actors, track.firm().target())
+                && rail_network::shares_track(carriers, rights, carrier, owner)
+        })
+    }
     let unknown = carrier.routes.is(RouteCacheState::Unknown);
     let own = carrier.id().row();
-    let changed = query(rail_network::track_changed(
-        &carriers, &rights, &actors, own,
-    ));
+    let changed = track_changed(&carriers, &rights, &actors, own);
     carrier.routes = Code::<RouteCacheState>::select(
         unknown || changed,
         Code::<RouteCacheState>::of(RouteCacheState::Dirty),
@@ -86,17 +95,17 @@ fn flag_dirty_carriers(
 
 #[model]
 fn draw_carrier_routes(stop: &Stop, survey: Survey, mut routes: RailRoutes, plan: SearchPlan) {
-    let tree = RouteTree::of(&routes, &stop, survey.terms.stations);
+    let tree: RouteTree<'_> = RouteTree::of(&routes, &stop, survey.terms.stations);
     if tree.dirty(&survey.carriers) {
-        query(tree.draw(&survey, &plan));
+        tree.draw(&survey, &plan);
     }
 }
 
 #[model]
 fn price_carrier_routes(stop: &Stop, map: RailMap, mut routes: RailRoutes) {
-    let tree = RouteTree::of(&routes, &stop, map.terms.stations);
+    let tree: RouteTree<'_> = RouteTree::of(&routes, &stop, map.terms.stations);
     if tree.dirty(&map.carriers) {
-        query(tree.price(&map));
+        tree.price(&map);
     }
 }
 

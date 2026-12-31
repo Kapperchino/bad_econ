@@ -1,8 +1,10 @@
 use crate::configuration::EconomyConfig;
+use bad_econ_core::fault;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::proven;
 use bad_econ_core::storage::{layout::*, words::*};
 use bad_econ_domain::PAYROLL_SCALE;
+use bad_econ_world::host::PayrollMismatch;
 
 const _: () = {
     assert!(PAYROLL_SCALE > 0);
@@ -21,23 +23,21 @@ struct ScaledAmount {
 
 #[calculation]
 impl ScaledAmount {
-    fn new(amount: Ticks, rate: u32, control: &mut [u32]) -> Self {
+    fn new(amount: Ticks, rate: u32) -> Self {
         let whole = ratio(amount, rate, PAYROLL_SCALE);
-        whole.faults.record(control);
         let units = divide(amount, PAYROLL_SCALE);
         let remaining = minus(amount, times(units, PAYROLL_SCALE).value);
         ScaledAmount {
-            whole: whole.value,
+            whole: fault::checked(whole),
             remainder: remaining.extract(LOW_WORD) * rate % PAYROLL_SCALE,
         }
     }
 
-    fn add(&mut self, other: ScaledAmount, control: &mut [u32]) {
+    fn add(&mut self, other: ScaledAmount) {
         let fraction = self.remainder + other.remainder;
         let sum = plus(self.whole, other.whole);
         let carried = plus(sum.value, ticks(fraction / PAYROLL_SCALE, 0));
-        sum.faults.union(carried.faults).record(control);
-        self.whole = carried.value;
+        self.whole = fault::checked(carried.including(sum));
         self.remainder = fraction % PAYROLL_SCALE;
     }
 }
@@ -58,16 +58,10 @@ pub struct PayrollAccrual {
     result.charge == charge,
     result.reserve == reserve
 )]
-fn distribute(
-    gross: Ticks,
-    tax: Ticks,
-    charge: Ticks,
-    reserve: Ticks,
-    control: &mut [u32],
-) -> PayrollAccrual {
-    let retained = checked_add(tax, charge, control);
-    let withheld = checked_add(retained, reserve, control);
-    let net = checked_sub(gross, withheld, control, PAYROLL_MISMATCH);
+fn distribute(gross: Ticks, tax: Ticks, charge: Ticks, reserve: Ticks) -> PayrollAccrual {
+    let retained = checked_add(tax, charge);
+    let withheld = checked_add(retained, reserve);
+    let net = checked_sub(gross, withheld, PayrollMismatch);
     PayrollAccrual {
         net,
         tax,
@@ -78,7 +72,7 @@ fn distribute(
 
 #[calculation]
 impl PayrollAccrual {
-    pub fn new(gross: Ticks, members: u32, config: &EconomyConfig, control: &mut [u32]) -> Self {
+    pub fn new(gross: Ticks, members: u32, config: &EconomyConfig) -> Self {
         let mut tax = ScaledAmount {
             whole: zero(),
             remainder: 0,
@@ -89,23 +83,20 @@ impl PayrollAccrual {
             let bracket = config.tax_brackets.index(bracket);
             let threshold = times(ticks(bracket.low, bracket.high), members);
             let upper = select(
-                threshold.faults.is_empty(),
+                threshold.is_valid(),
                 threshold.value,
                 ticks(u32::MAX, u32::MAX),
             );
             let taxable = positive(minimum(gross, upper), lower);
-            tax.add(ScaledAmount::new(taxable, rate, control), control);
+            tax.add(ScaledAmount::new(taxable, rate));
             lower = upper;
             rate = bracket.rate;
         }
-        tax.add(
-            ScaledAmount::new(positive(gross, lower), rate, control),
-            control,
-        );
-        let charge = ScaledAmount::new(gross, config.employee_charge, control);
+        tax.add(ScaledAmount::new(positive(gross, lower), rate));
+        let charge = ScaledAmount::new(gross, config.employee_charge);
         let fractional = tax.remainder + charge.remainder;
         let reserve = ticks(ceildiv(fractional, PAYROLL_SCALE), 0);
-        distribute(gross, tax.whole, charge.whole, reserve, control)
+        distribute(gross, tax.whole, charge.whole, reserve)
     }
 }
 
@@ -116,10 +107,7 @@ mod tests {
     use crate::policy::{KernelStarts, proposed_starts};
     use anyhow::Result;
     use bad_econ_core::{model, table, world::TableStore};
-    use bad_econ_world::{
-        host::Control,
-        world::{Opening, World},
-    };
+    use bad_econ_world::world::{Opening, World};
 
     #[table]
     pub struct Paycheck {
@@ -137,22 +125,19 @@ mod tests {
     }
 
     #[model]
-    fn withhold(paycheck: &mut Paycheck, config: EconomyConfig, mut control: Control) {
-        let accrual = PayrollAccrual::new(paycheck.gross, 1, &config, &mut control.words);
+    fn withhold(paycheck: &mut Paycheck, config: EconomyConfig) {
+        let accrual = PayrollAccrual::new(paycheck.gross, 1, &config);
         paycheck.net = accrual.net;
     }
 
     #[model]
-    fn propose_starts(backlog: &mut Backlog, mut control: Control) {
-        let starts = proposed_starts(
-            KernelStarts {
-                coverage: backlog.coverage,
-                demand: backlog.demand,
-                finished: backlog.finished,
-                pipeline: backlog.pipeline,
-            },
-            &mut control.words,
-        );
+    fn propose_starts(backlog: &mut Backlog) {
+        let starts = proposed_starts(KernelStarts {
+            coverage: backlog.coverage,
+            demand: backlog.demand,
+            finished: backlog.finished,
+            pipeline: backlog.pipeline,
+        });
         backlog.starts = starts;
     }
 

@@ -12,7 +12,6 @@ use bad_econ_world::{
     Ticks,
     configuration::EconomyConfig,
     good_word,
-    host::Control,
     tables::{Actor, ActorRow, Firms},
 };
 
@@ -25,14 +24,8 @@ pub struct Takings {
 }
 
 #[model]
-fn count_orders(takings: &mut Takings, config: EconomyConfig, mut control: Control) {
-    let counted = sensed_demand(
-        &config,
-        takings.ordered,
-        takings.sold,
-        takings.stock,
-        &mut control.words,
-    );
+fn count_orders(takings: &mut Takings, config: EconomyConfig) {
+    let counted = sensed_demand(&config, takings.ordered, takings.sold, takings.stock);
     takings.counted = counted;
 }
 
@@ -70,15 +63,10 @@ fn a_merchant_that_ran_short_counts_a_days_share_of_missed_orders_on_gpu() -> Re
 }
 
 #[model]
-fn record_wood_orders(
-    actor: &mut Actor,
-    firms: Firms,
-    config: EconomyConfig,
-    mut control: Control,
-) {
+fn record_wood_orders(actor: &mut Actor, firms: Firms, config: EconomyConfig) {
     if actor.id().row() >= config.first_firm {
         let trader = Trader::new(actor.view(), firms.beside(&actor).view());
-        let orders = ProductOrders::of(&config, &trader, good_word(Good::Wood), &mut control.words);
+        let orders = ProductOrders::of(&config, &trader, good_word(Good::Wood));
         actor.demand = orders.requested;
     }
 }

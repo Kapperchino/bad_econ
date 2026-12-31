@@ -3,7 +3,7 @@ use super::{
     Reach, SpecKey, StandIn, Standpoint, StreamBindings, System, SystemParam, SystemSpec, Touch,
     Unit, View,
     argument::{digest, scratch_settings},
-    declared::watching,
+    declared::{Edit, watching},
     program::thread_members,
 };
 use crate::memo::Memo;
@@ -242,6 +242,7 @@ pub enum Delegation {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
+    pub(super) edits: Vec<Edit>,
     pub(super) delegation: Delegation,
     row_ops: Option<usize>,
     glimpses: Vec<Glimpse>,
@@ -294,6 +295,7 @@ impl Trace {
 
     fn joined(mut self, other: Self) -> Self {
         self.delegation = self.delegation.max(other.delegation);
+        self.edits.extend(other.edits);
         self.row_ops = self.row_ops.zip(other.row_ops).map(|(a, b)| a.max(b));
         other
             .glimpses
@@ -390,9 +392,11 @@ impl Trace {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .filter(|&table| {
-                self.seen(Access::Write)
-                    .filter(|write| write.column.table == table)
-                    .all(|write| write.standpoint == Standpoint::WholeRow)
+                Edit::share_row(&self.edits, table)
+                    && self
+                        .seen(Access::Write)
+                        .filter(|write| write.column.table == table)
+                        .all(|write| write.standpoint == Standpoint::WholeRow)
                     && declared
                         .writes
                         .iter()

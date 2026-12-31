@@ -106,7 +106,7 @@ pub(crate) struct Standing {
 #[calculation]
 impl Standing {
     pub fn load(chapters: &Chapters, rules: &LaborRules, firm: u32, place: u32) -> Self {
-        let chapter = chapters.claim_at(row_of(rules, firm, place));
+        let chapter = chapters.edit(row_of(rules, firm, place));
         Standing {
             members: chapter.members(),
             dispute: chapter.dispute(),
@@ -125,7 +125,7 @@ impl Standing {
         place: u32,
         hunted: u32,
     ) {
-        let mut chapter: ChapterRow = chapters.claim_row(row_of(rules, firm, place));
+        let mut chapter: ChapterRow = chapters.edit(row_of(rules, firm, place));
         chapter.set_hunted(hunted);
         chapter.set_members(self.members);
         chapter.set_dispute(self.dispute);
@@ -172,7 +172,7 @@ impl Standing {
 
 #[calculation]
 pub(crate) fn hunted(chapters: &Chapters, rules: &LaborRules, firm: u32, place: u32) -> u32 {
-    chapters.claim_at(row_of(rules, firm, place)).hunted()
+    chapters.edit(row_of(rules, firm, place)).hunted()
 }
 
 #[value]

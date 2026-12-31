@@ -1,3 +1,4 @@
+use bad_econ_core::fault;
 pub mod food;
 pub mod heating;
 pub mod home_production;
@@ -12,14 +13,12 @@ use bad_econ_domain::MOVING_FARE;
 use bad_econ_world::tables::ActorView;
 
 #[calculation]
-pub fn blend(previous: Ticks, observed: Ticks, weight: u32, control: &mut [u32]) -> Ticks {
+pub fn blend(previous: Ticks, observed: Ticks, weight: u32) -> Ticks {
     let baseline = minimum(previous, observed);
     let difference = minus(maximum(previous, observed), baseline);
     let selected_weight = select(lt(observed, previous), POLICY_SCALE - weight, weight);
     let delta = ratio(difference, selected_weight, POLICY_SCALE);
-    let increased = plus(baseline, delta.value);
-    delta.faults.union(increased.faults).record(control);
-    increased.value
+    fault::checked(plus(baseline, delta.value).including(delta))
 }
 
 #[calculation]

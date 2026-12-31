@@ -1,12 +1,9 @@
 pub use bad_econ_core::fault::FaultWords as Control;
-use bad_econ_core::model::prelude::*;
-use bad_econ_core::storage::flags::{
-    FAULT_KINDS, FAULT_WORD, FaultFlags, KernelFaults, OUTGROWN_WORD,
-};
+use bad_econ_core::storage::flags::{FAULT_KINDS, FAULT_WORD, OUTGROWN_WORD};
 use bad_econ_core::{
     fault::{
         ArithmeticOverflow, ArithmeticUnderflow, ColumnOutgrown, DanglingReference, DoubleClaim,
-        Fault, FaultId, FaultKinds, Faults,
+        Fault, FaultId, FaultKinds,
     },
     gift::GiftOutOfRange,
     table::SeatsExhausted,
@@ -60,23 +57,10 @@ faults!(
     PropertyCapacity,
 );
 
-#[calculation]
-pub fn raise(faults: &mut Faults, raised: KernelFaults) {
-    let overflow = const { FaultFlags::ARITHMETIC_OVERFLOW.bits() };
-    let invalid = const { FaultFlags::INVALID_COORDINATE.bits() };
-    faults.raise(
-        const { FaultId::of::<ArithmeticOverflow>() },
-        raised.bits() & overflow != 0,
-    );
-    faults.raise(
-        const { FaultId::of::<InvalidCoordinate>() },
-        raised.bits() & invalid != 0,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bad_econ_core::storage::flags::FaultFlags;
 
     #[test]
     fn every_fault_is_reported_under_its_own_name() {

@@ -1,4 +1,5 @@
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_core::table::{Reading, Ref};
 use bad_econ_domain::{
     Economy, codes::word_codes, enterprise::CommercialNetworks, position::PositionState,
@@ -64,18 +65,14 @@ pub(crate) fn flour_reserve(market: &Marketplace<'_>, trader: &Trader, good: u32
             let coverage = pricing::secondary_coverage(config, firm) + config.ring;
             let target = times(trader.retail.retail_demand(at), coverage);
             let stock = firm.inventory(at);
-            let covered = select(
-                target.faults.is_empty(),
-                minimum(target.value, stock),
-                stock,
-            );
+            let covered = select(target.is_valid(), minimum(target.value, stock), stock);
             let units = max(firm.output_ticks().extract(LOW_WORD), 1);
             let cost = cost_cell(firm, &trader.retail, output, good)
                 .get::<Ticks>()
                 .extract(LOW_WORD);
             let booked = select(cost == 0, market.tables.opening_price(good - 1), cost);
             let basis = plus(business::batch_payroll(firm), times32(booked, units));
-            let marked_down = basis.faults.is_empty() && lt(times32(ask, units), basis.value);
+            let marked_down = basis.is_valid() && lt(times32(ask, units), basis.value);
             reserve = select(marked_down, covered, zero());
         }
     }
@@ -168,15 +165,14 @@ struct RetailTerms {
 
 #[calculation]
 impl RetailTerms {
-    fn new(profiles: &Profiles<Reading>, firm: &ActorView, control: &mut [u32]) -> Self {
+    fn new(profiles: &Profiles<Reading>, firm: &ActorView) -> Self {
         RetailTerms {
             output: profiles.at(Ref::beside(firm.id())).kind().bits(),
-            handling: CheckedTicks::ceiling_ratio(
+            handling: fault::checked(CheckedTicks::ceiling_ratio(
                 business::batch_payroll(firm),
                 1,
                 max(firm.output_ticks.extract(LOW_WORD), 1),
-            )
-            .record(control),
+            )),
         }
     }
 
@@ -227,13 +223,12 @@ impl RetailTerms {
         firm: &mut ActorRow,
         retail: &FirmView,
         volumes: &RetailVolumes,
-        control: &mut [u32],
     ) {
         let price = firm.price.extract(LOW_WORD);
         let going = self.going(tables, &firm.view(), retail, self.output);
         let multiplier = volumes.multiplier(tables, config.price_response, price, going);
         let quote = PriceQuote::of(&firm.view());
-        quote.adjust(config, firm, multiplier, control);
+        quote.adjust(config, firm, multiplier);
     }
 }
 
@@ -243,9 +238,8 @@ pub fn open_trading(
     profiles: &Profiles<Reading>,
     firm: &mut ActorRow,
     retail: &mut FirmRow,
-    control: &mut [u32],
 ) {
-    let terms = RetailTerms::new(profiles, &firm.view(), control);
+    let terms = RetailTerms::new(profiles, &firm.view());
     retail.prior_unfilled = zero();
     firm.business_revenue = zero();
     firm.primary_retail_unfilled = zero();
@@ -266,13 +260,12 @@ pub fn record(
     seller: &mut ActorRow,
     retail: &mut FirmRow,
     good: u32,
-    control: &mut [u32],
 ) {
     let firm = seller.id().row();
     if firm < config.actors && !profiles.at(Ref::beside(seller.id())).kind().is_household() {
         let units = record_sales(profiles, seller, retail, good);
         if business::merchant(&seller.view()) {
-            record_orders(profiles, refusals, seller, retail, good, units, control);
+            record_orders(profiles, refusals, seller, retail, good, units);
         }
     }
 }
@@ -303,7 +296,6 @@ fn record_orders(
     retail: &mut FirmRow,
     good: u32,
     units: Ticks,
-    control: &mut [u32],
 ) {
     let output = profiles.at(Ref::beside(seller.id())).kind().bits();
     let unfilled = refusals.live(Ref::<Refusal>::beside(seller.id())).units();
@@ -312,10 +304,10 @@ fn record_orders(
         seller.primary_retail_unfilled += rejected;
     }
     retail.prior_unfilled = unfilled;
-    let ordered = plus(units, rejected).record(control);
+    let ordered = fault::checked(plus(units, rejected));
     retail.retail_orders[each_good(good)] += ordered;
     let price = TradeCells::of(profiles, &seller.view(), &retail.view(), good).price();
-    let revenue = times(units, price).record(control);
+    let revenue = fault::checked(times(units, price));
     seller.business_revenue += revenue;
 }
 
@@ -327,28 +319,26 @@ pub fn plan_shifts(
     firm: &mut ActorRow,
     retail: &FirmView,
     day: u32,
-    control: &mut [u32],
 ) -> Ticks {
     let batch = HandlingBatch::of(config, &firm.view());
-    let mut demand = business::handling_demand(profiles, &firm.view(), retail, control);
+    let mut demand = business::handling_demand(profiles, &firm.view(), retail);
     if (const { config.commercial_networks == CommercialNetworks::Enabled })
         && business::distributor(&firm.view())
     {
-        let service =
-            market::exchange::desks::staffing(config, portfolios, firm, retail, day, control);
-        demand = plus(demand, service).record(control);
+        let service = market::exchange::desks::staffing(config, portfolios, firm, retail, day);
+        demand = fault::checked(plus(demand, service));
     }
     let capacity = business::daily_handling_capacity(config, profiles, &firm.view());
     let units = minimum(demand, capacity);
     let firms = profiles.at(Ref::beside(firm.id())).firms();
     let needed = minimum(
-        business::batches_apart(firms, units, batch.units, control),
-        divide_up(capacity, batch.units, control),
+        business::batches_apart(firms, units, batch.units),
+        fault::divide_up(capacity, batch.units),
     );
     firm.labor_minutes = ticks(batch.minutes, 0);
-    employment::post_wage(config, firm, control);
+    employment::post_wage(config, firm);
     let workers = max(profiles.at(Ref::beside(firm.id())).capacity(), 1);
-    let budget = ShiftBudget::of(config, &firm.view(), control);
+    let budget = ShiftBudget::of(config, &firm.view());
     let funded = divide(budget.cash, budget.pay);
     let batches = minimum(needed, funded).extract(LOW_WORD);
     let per_worker = clamp(ceildiv(batches, workers), 1, batch.longest);
@@ -368,9 +358,8 @@ pub fn close_trading(
     firm: &mut ActorRow,
     retail: &mut FirmRow,
     day: u32,
-    control: &mut [u32],
 ) {
-    let terms = RetailTerms::new(profiles, &firm.view(), control);
+    let terms = RetailTerms::new(profiles, &firm.view());
     let coverage = pricing::MerchantCoverage::new(config, &firm.view(), day);
     let capacity = business::daily_handling_capacity(config, profiles, &firm.view());
     let mut wanted = zero();
@@ -380,17 +369,17 @@ pub fn close_trading(
         let sold = retail.retail_sold[at];
         let stock = firm.inventory[at];
         let observed = minimum(
-            pricing::sensed_demand(config, requested, sold, stock, control),
+            pricing::sensed_demand(config, requested, sold, stock),
             capacity,
         );
         let prior = retail.retail_demand[at];
-        let forecast = blend(prior, observed, max(config.forecast_weight, 1), control);
+        let forecast = blend(prior, observed, max(config.forecast_weight, 1));
         let demand = maximum(observed, forecast);
         retail.retail_demand[at] = demand;
         if good != terms.output {
             let evidence = market::positions::PositionEvidence {
                 demand,
-                stock: stock_with_transit(&firm.view(), good).record(control),
+                stock: fault::checked(stock_with_transit(&firm.view(), good)),
                 sold,
                 price: retail.retail_quote[at].extract(LOW_WORD),
                 cost: retail.retail_cost[at].extract(LOW_WORD),
@@ -406,10 +395,10 @@ pub fn close_trading(
             };
             let position = evidence.advance(market::positions::Position::of(&retail.view(), good));
             position.store(retail, good);
-            let target = times(demand, coverage.secondary_days(good)).record(control);
+            let target = fault::checked(times(demand, coverage.secondary_days(good)));
             let restock = select(position.stocks(), positive(target, evidence.stock), zero());
-            let space = times(restock, business::storage_decilitres(config, good)).record(control);
-            wanted = plus(wanted, space).record(control);
+            let space = fault::checked(times(restock, business::storage_decilitres(config, good)));
+            wanted = fault::checked(plus(wanted, space));
             if !position.state.is(PositionState::Holding) {
                 let clearing = position.state.is(PositionState::Liquidating);
                 let volumes = RetailVolumes::of(
@@ -424,15 +413,8 @@ pub fn close_trading(
         }
     }
     let demand = retail.retail_demand[each_good(terms.output)];
-    let target = pricing::inventory_target(
-        config,
-        profiles,
-        &firm.view(),
-        terms.output,
-        demand,
-        day,
-        control,
-    );
+    let target =
+        pricing::inventory_target(config, profiles, &firm.view(), terms.output, demand, day);
     let volumes = RetailVolumes::of(
         &firm.view(),
         &retail.view(),
@@ -440,12 +422,11 @@ pub fn close_trading(
         target,
         coverage.season(terms.output),
     );
-    terms.reprice_primary(tables, config, firm, &retail.view(), &volumes, control);
-    let held = stock_with_transit(&firm.view(), terms.output).record(control);
-    let primary = times(
+    terms.reprice_primary(tables, config, firm, &retail.view(), &volumes);
+    let held = fault::checked(stock_with_transit(&firm.view(), terms.output));
+    let primary = fault::checked(times(
         positive(target, held),
         business::storage_decilitres(config, terms.output),
-    )
-    .record(control);
-    firm.storage_wanted = plus(wanted, primary).record(control);
+    ));
+    firm.storage_wanted = fault::checked(plus(wanted, primary));
 }

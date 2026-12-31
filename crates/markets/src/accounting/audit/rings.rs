@@ -57,10 +57,10 @@ fn add_booked(config: &EconomyConfig, actor: &ActorView, good: u32, total: &mut 
 }
 
 #[calculation]
-fn audit(config: &EconomyConfig, actor: &ActorView, good: u32, control: &mut [u32]) {
+fn audit(config: &EconomyConfig, actor: &ActorView, good: u32) {
     let mut total = TransitTotal::new();
     add_booked(config, actor, good, &mut total);
-    total.check(goods_in_transit(actor, good), control);
+    total.check(goods_in_transit(actor, good));
 }
 
 #[calculation]
@@ -79,8 +79,8 @@ fn track_rings(actor: &Actor, mut rings: RingGoods) {
 }
 
 #[bad_econ_core::model]
-fn audit_rings(actor: &Actor, good: At<EachGood>, config: EconomyConfig, mut control: Control) {
-    audit(&config, &actor.view(), good.index(), &mut control.words);
+fn audit_rings(actor: &Actor, good: At<EachGood>, config: EconomyConfig) {
+    audit(&config, &actor.view(), good.index());
 }
 
 #[bad_econ_core::model]
@@ -88,7 +88,6 @@ fn audit_occupied_rings(
     actor: &Actor,
     good: At<EachGood>,
     config: EconomyConfig,
-    mut control: Control,
     rings: RingGoods,
 ) {
     let actor = actor.view();
@@ -97,7 +96,7 @@ fn audit_occupied_rings(
     if rings.holds(actor.id().row(), good) {
         add_booked(&config, &actor, good, &mut total);
     }
-    total.check(goods_in_transit(&actor, good), &mut control.words);
+    total.check(goods_in_transit(&actor, good));
 }
 
 #[bad_econ_core::model]

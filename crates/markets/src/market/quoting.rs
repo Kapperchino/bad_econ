@@ -12,7 +12,6 @@ use bad_econ_core::{
     world::TableStore,
 };
 use bad_econ_world::{
-    host::Control,
     tables::{Actor, Actors, BidTrays, Firms},
     world::World,
 };
@@ -53,7 +52,6 @@ fn quote_inputs(
     profiles: Profiles<Reading>,
     actors: Actors,
     firms: Firms,
-    mut control: Control,
     tables: MarketTables,
     places: FirmsByCell,
     quotes: ShopQuotes,
@@ -64,13 +62,9 @@ fn quote_inputs(
     let buyer = quoted_firm(&config, &quote).row();
     let market = Marketplace::new(&tables, &config, &profiles);
     let shops = Shops::new(&places, &quotes, &trays, &actors, &firms);
-    let price = query(
-        pricing::ReplacementMarket::new(&market, &shops, &timetables, clock.day()).replacement(
-            &Trader::at(&actors, &firms, buyer),
-            slot.index(),
-            &mut control.words,
-        ),
-    );
+    let replacement: pricing::ReplacementMarket<'_, '_> =
+        pricing::ReplacementMarket::new(&market, &shops, &timetables, clock.day());
+    let price = replacement.replacement(&Trader::at(&actors, &firms, buyer), slot.index());
     quote.price[slot] = price;
 }
 
@@ -83,7 +77,7 @@ fn apply_input_quotes(
 ) {
     let price = quote.price[slot];
     if price > 0 {
-        let buyer = actors.claim_at(quoted_firm(&config, &quote));
+        let buyer = actors.edit(quoted_firm(&config, &quote));
         let mut cost = pricing::replacement_cell(&buyer.view(), slot.index());
         cost.set::<Ticks>(ticks(price, 0));
     }

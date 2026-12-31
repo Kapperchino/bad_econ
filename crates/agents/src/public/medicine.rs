@@ -3,6 +3,7 @@ use super::{
     earner::willing_applicants,
 };
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_core::{
     checked_series, model,
     schedule::{Gating, Schedule},
@@ -13,7 +14,6 @@ use bad_econ_domain::{
     shifts::Trade,
 };
 use bad_econ_world::{
-    host::Control,
     legislation::workday_limit,
     subsystem::{Hosted, Placed, Slot},
     tables::{Actor, ActorRow, ActorView, Actors},
@@ -28,16 +28,15 @@ pub fn practice_day(config: &EconomyConfig, capacity: u32) -> u32 {
 }
 
 #[calculation]
-pub fn care_needed(config: &EconomyConfig, household: &ActorView, control: &mut [u32]) -> Ticks {
-    ratio(
+pub fn care_needed(config: &EconomyConfig, household: &ActorView) -> Ticks {
+    fault::checked(ratio(
         times32(
             CARE_MINUTES_PER_HEAD,
             household.living_members.extract(LOW_WORD),
         ),
         config.statutes.setting(Statute::Healthcare),
         SETTING_SCALE,
-    )
-    .record(control)
+    ))
 }
 
 #[calculation]
@@ -57,23 +56,25 @@ struct Establishment {
 
 #[calculation]
 impl Establishment {
-    fn review(census: &Census, config: &EconomyConfig, control: &mut [u32]) -> Self {
+    fn review(census: &Census, config: &EconomyConfig) -> Self {
         let patients = census.total(Return::Patients);
         let duty = census.total(Return::Duty);
-        let wages = times(patients, census.going_wage(config)).record(control);
+        let wages = fault::checked(times(patients, census.going_wage(config)));
         let budget = maximum(
-            plus(wages, census.total(Return::Claims)).record(control),
+            fault::checked(plus(wages, census.total(Return::Claims))),
             ticks(1, 0),
         );
-        let power = plus(
-            plus(census.total(Return::Funds), census.total(Return::Receipts)).record(control),
+        let power = fault::checked(plus(
+            fault::checked(plus(
+                census.total(Return::Funds),
+                census.total(Return::Receipts),
+            )),
             census.total(Return::Means),
-        )
-        .record(control);
+        ));
         let funded = bounded_product_ratio(minimum(power, budget), patients, budget);
         let day = max(practice_day(config, config.work_cap), 1);
         Establishment {
-            vacancies: divide_up(positive(funded, duty), day, control),
+            vacancies: fault::divide_up(positive(funded, duty), day),
             dismissals: divide(positive(duty, funded), day),
         }
     }
@@ -110,14 +111,13 @@ fn appoint_officers(
     row: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
-    mut control: Control,
     returns: Columns<Parish>,
     applicants: Shares<Applicants>,
     staff: Shares<Staff>,
 ) {
     let household = row.id().row();
     if profiles.at(Ref::beside(row.id())).kind().is_household() {
-        let posts = Establishment::review(&Census::of(returns), &config, &mut control.words);
+        let posts = Establishment::review(&Census::of(returns), &config);
         let hired = applicants.share(household, minimum(posts.vacancies, applicants.total()));
         let dismissed = staff.share(household, minimum(posts.dismissals, staff.total()));
         let officers = plus(row.medical_officers, hired).value;

@@ -116,10 +116,57 @@ fn emission(stmt: &syn::Stmt) -> bool {
             && call.args.iter().all(super::query::Reads::accepts))
 }
 
-fn emissions(stmts: &[syn::Stmt]) -> Option<Vec<syn::Block>> {
-    let mut output = Vec::new();
+fn bound(expr: &Expr) -> Option<u32> {
+    match expr {
+        Expr::Lit(number) if let syn::Lit::Int(value) = &number.lit => value.base10_parse().ok(),
+        _ => None,
+    }
+}
+
+fn mutation(stmt: &syn::Stmt) -> bool {
+    match stmt {
+        syn::Stmt::Expr(Expr::Assign(set), _) => {
+            super::rule::own(&set.left).is_some() && super::query::Reads::accepts(&set.right)
+        }
+        syn::Stmt::Expr(Expr::Binary(set), _) => {
+            super::query::assignment(&set.op)
+                && super::rule::own(&set.left).is_some()
+                && super::query::Reads::accepts(&set.right)
+        }
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Position {
+    Opening,
+    Final,
+}
+
+#[derive(Default)]
+struct Events {
+    emissions: usize,
+    loops: usize,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for Events {
+    fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+        self.emissions += usize::from(emission(stmt));
+        self.loops += usize::from(matches!(stmt, syn::Stmt::Expr(Expr::ForLoop(_), _)));
+        syn::visit::visit_stmt(self, stmt);
+    }
+}
+
+fn emissions(stmts: &[syn::Stmt], position: Position) -> Option<Vec<syn::Block>> {
+    let mut output = Vec::<syn::Block>::new();
     let mut prefix = Vec::new();
-    for stmt in stmts {
+    let end = stmts
+        .iter()
+        .rposition(|stmt| !mutation(stmt))
+        .map_or(0, |index| index + 1);
+    let (events, writes) = stmts.split_at(end);
+    (writes.is_empty() || matches!(position, Position::Final)).then_some(())?;
+    for (at, stmt) in events.iter().enumerate() {
         match stmt {
             syn::Stmt::Local(local)
                 if matches!(&local.pat, syn::Pat::Ident(binding) if binding.mutability.is_none())
@@ -131,16 +178,44 @@ fn emissions(stmts: &[syn::Stmt]) -> Option<Vec<syn::Block>> {
             }
             syn::Stmt::Expr(Expr::If(branch), _) if super::query::Reads::accepts(&branch.cond) => {
                 let test = &branch.cond;
-                for body in emissions(&branch.then_branch.stmts)? {
+                let next = match (position, &branch.else_branch, at + 1 == events.len()) {
+                    (Position::Final, None, true) => Position::Final,
+                    _ => Position::Opening,
+                };
+                for body in emissions(&branch.then_branch.stmts, next)? {
                     output.push(parse_quote!({ #(#prefix)* if #test #body }));
                 }
                 if let Some((_, other)) = &branch.else_branch {
                     let alternatives = match &**other {
-                        Expr::Block(block) => emissions(&block.block.stmts),
-                        _ => emissions(&[syn::Stmt::Expr((**other).clone(), None)]),
+                        Expr::Block(block) => emissions(&block.block.stmts, Position::Opening),
+                        _ => emissions(
+                            &[syn::Stmt::Expr((**other).clone(), None)],
+                            Position::Opening,
+                        ),
                     }?;
                     for body in alternatives {
                         output.push(parse_quote!({ #(#prefix)* if !(#test) #body }));
+                    }
+                }
+            }
+            syn::Stmt::Expr(Expr::ForLoop(walk), _)
+                if let Expr::Range(range) = &*walk.expr
+                    && matches!(range.limits, syn::RangeLimits::HalfOpen(_))
+                    && let syn::Pat::Ident(binding) = &*walk.pat =>
+            {
+                let first = bound(range.start.as_ref()?)?;
+                let end = bound(range.end.as_ref()?)?;
+                let count = end.checked_sub(first)? as usize;
+                let body = emissions(&walk.body.stmts, Position::Opening)?;
+                (count > 0 && !body.is_empty() && count.checked_mul(body.len())? <= 64)
+                    .then_some(())?;
+                let name = &binding.ident;
+                for value in first..end {
+                    for event in &body {
+                        let statements = &event.stmts;
+                        output.push(
+                            parse_quote!({ #(#prefix)* let #name = #value; #(#statements)* }),
+                        );
                     }
                 }
             }
@@ -148,17 +223,23 @@ fn emissions(stmts: &[syn::Stmt]) -> Option<Vec<syn::Block>> {
             _ => None?,
         }
     }
+    if !writes.is_empty() {
+        output.last_mut()?.stmts.extend_from_slice(writes);
+    }
     Some(output)
 }
 
 pub(super) fn split(method: syn::ImplItemFn) -> Vec<syn::ImplItemFn> {
-    let read_only = method.attrs.iter().all(|attr| attr.path().is_ident("doc"))
-        && method
-            .sig
-            .receiver()
-            .is_some_and(|receiver| receiver.mutability.is_none());
-    match read_only.then(|| emissions(&method.block.stmts)).flatten() {
-        Some(events) if events.len() > 1 => events
+    let eligible = method.attrs.iter().all(|attr| attr.path().is_ident("doc"))
+        && method.sig.receiver().is_some()
+        && matches!(method.sig.output, syn::ReturnType::Default);
+    let mut usage = Events::default();
+    syn::visit::Visit::visit_block(&mut usage, &method.block);
+    match (eligible && usage.emissions > 0)
+        .then(|| emissions(&method.block.stmts, Position::Final))
+        .flatten()
+    {
+        Some(events) if events.len() > 1 || usage.loops > 0 => events
             .into_iter()
             .enumerate()
             .map(|(slot, block)| {

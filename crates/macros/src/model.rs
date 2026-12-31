@@ -6,6 +6,7 @@ mod external;
 mod lifecycle;
 mod materialize;
 mod optimizer;
+mod ownership;
 mod population;
 mod query;
 mod queue;
@@ -44,6 +45,7 @@ struct Counter {
 
 #[derive(Default)]
 struct Model {
+    imports: query::Imports,
     changes: changes::Changes,
     keys: materialize::Keys,
     quantities: BTreeSet<Ident>,
@@ -398,7 +400,11 @@ impl Model {
             Item::Fn(function) => self
                 .types
                 .push(quote!(#[::bad_econ_core::calculation] #function)),
-            Item::Use(_) | Item::Const(_) => self.types.push(quote!(#item)),
+            Item::Use(import) => {
+                self.imports.add(&import.tree);
+                self.types.push(quote!(#import));
+            }
+            Item::Const(_) => self.types.push(quote!(#item)),
             other => Err(Error::new_spanned(
                 other,
                 "expected an entity, settings, methods or a calculation",

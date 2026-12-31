@@ -15,10 +15,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use bad_econ_core::stream::StreamStore;
-use bad_econ_core::{
-    gpu::ledger::Scope,
-    storage::flags::{COMPLETED_WORD, PROGRESS_WORD},
-};
+use bad_econ_core::{gpu::ledger::Scope, settlement::Progress};
 use bad_econ_domain::{
     Good, Market, Phase, PhaseEvidence,
     arithmetic::{DrawKey, DrawPurpose, DrawSubject},
@@ -77,10 +74,9 @@ impl<'a> Markets<'a> {
     }
 
     pub(crate) fn market_result(&self, evidence: &mut PhaseEvidence) -> Result<()> {
-        let control = self.world.device.read(&self.world.faults)?;
-        self.world.check_words(&control)?;
-        evidence.frontier_depth = evidence.frontier_depth.max(control[PROGRESS_WORD] as usize);
-        evidence.events += control[COMPLETED_WORD] as usize;
+        let report = Progress::read(self.world)?;
+        evidence.frontier_depth = evidence.frontier_depth.max(report.depth);
+        evidence.events += report.events;
         Ok(())
     }
 

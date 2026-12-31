@@ -1,4 +1,5 @@
 use super::*;
+use bad_econ_core::fault;
 use bad_econ_core::{table, table::TableName, world::TableStore};
 use bad_econ_world::{posting::Payment as CashPayment, stock::Shipment};
 use bad_econ_world::{registry::HouseholdFormation, tables::Purse};
@@ -32,15 +33,14 @@ fn divide_wallet(
     config: EconomyConfig,
     roster: Roster,
     clock: Clock,
-    mut control: Control,
 ) {
-    let mut parent = actors.claim_at(Ref::new(formation.parent));
-    let mut household = actors.claim_at(Ref::new(formation.household));
+    let mut parent = actors.edit(Ref::new(formation.parent));
+    let mut household = actors.edit(Ref::new(formation.household));
     let residents = parent.living_members();
     let bread = each_good(good_word(Good::Bread));
     let coal = each_good(good_word(Good::Coal));
     let wood = each_good(good_word(Good::Wood));
-    parent.set_living_members(plus(residents, ticks(1, 0)).record(&mut control.words));
+    parent.set_living_members(fault::checked(plus(residents, ticks(1, 0))));
     CashPayment::of(household.cash()).transfer(&mut household, &mut parent);
     Shipment::of(bread, household.inventory(bread)).transfer(&mut household, &mut parent);
     Shipment::of(coal, household.inventory(coal)).transfer(&mut household, &mut parent);
@@ -54,8 +54,8 @@ fn divide_wallet(
     let lot = selection(&config, &clock, &profiles, formation.parent);
     let moved = wallets.transfer(&mut parent, &mut household, 1, reason, lot);
     if let Some(crews) = &roster.crews {
-        let mut leaving = crews.claim(Unique::<Crew>::beside(parent.own()));
-        let mut joining = crews.claim(Unique::<Crew>::beside(household.own()));
+        let mut leaving = crews.edit(Unique::<Crew>::beside(parent.own()));
+        let mut joining = crews.edit(Unique::<Crew>::beside(household.own()));
         let staff = seated_workers(&leaving.view());
         share_crews(&mut leaving, &mut joining, moved.working, staff);
         report_job(&mut parent, &leaving.view());

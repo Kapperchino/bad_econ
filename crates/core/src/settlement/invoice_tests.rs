@@ -7,8 +7,8 @@ use crate::{
     operator::{Purchases, Trade},
     play::Play,
     settlement::{
-        Desk, Directory, Exchange, Invoice, Invoiced, Issued, Issuer, Matched, Paid, Receipts,
-        Service,
+        Desk, Directory, Exchange, Invoice, Invoiced, Issued, Issuer, Matched, Paid, Progress,
+        Receipts, Service,
     },
     system,
     system::RowId,
@@ -62,6 +62,30 @@ impl Exchange for Bills {
     type Source = Trades;
     type Seller = Account;
     type Account = Account;
+}
+
+#[crate::model]
+fn tally_line(line: &Line, mut progress: Progress) {
+    progress.report(1, line.units.extract(0usize));
+}
+
+#[test]
+fn progress_accumulates_and_clears_independently_of_a_second_world_on_gpu() -> Result<()> {
+    let device = device(64)?;
+    let lines = TableStore::filled::<Line, LineMirror, _>(&device, [7], LineMirror::set_units);
+    let world = World::holding(&device, [lines]);
+    world.play().run(tally_line).run(tally_line);
+    let isolated = world.isolated([]);
+    isolated.play().run(tally_line);
+    let total = Progress::read(&world)?;
+    assert_eq!(total.events, 2);
+    assert_eq!(total.depth, 7);
+    world.clear_progress();
+    let cleared = Progress::read(&world)?;
+    assert_eq!(cleared.events, 0);
+    assert_eq!(cleared.depth, 0);
+    assert_eq!(Progress::read(&isolated)?.events, 1);
+    Ok(())
 }
 
 #[system(over = Line)]

@@ -18,10 +18,7 @@ use super::{
     },
 };
 use anyhow::{Context, Result};
-use bad_econ_core::{
-    Device,
-    storage::{flags::CONTROL_WORDS, layout::decode},
-};
+use bad_econ_core::{Device, storage::layout::decode};
 use bad_econ_core::{
     system::Moment,
     table::{ColumnMarker, TableName},
@@ -176,6 +173,7 @@ impl World {
         } = opening;
         let plots = ledger_plots(&scenario, state.actors.len(), capacity);
         let ledger = Store::laid(device, Actor::NAME, plots.into_iter().chain(balances));
+        let fault_kinds = fault_kinds();
         let mut core = CoreWorld::hosted(Hosting {
             device: device.clone(),
             moment: Moment {
@@ -183,8 +181,8 @@ impl World {
                 ..Moment::default()
             },
             extents: extents(scenario.layout()),
-            fault_kinds: fault_kinds(),
-            faults: device.tensor(&[0; CONTROL_WORDS]),
+            faults: fault_kinds.control(device),
+            fault_kinds,
         });
         core.keep(ledger);
         let saved = std::mem::take(&mut state.chapters);
@@ -330,9 +328,7 @@ impl World {
     }
 
     pub fn aside(&self, tables: impl IntoIterator<Item = TableStore>) -> CoreWorld {
-        let mut view = self.core.beside(tables);
-        view.faults = self.core.device.tensor(&[0; CONTROL_WORDS]);
-        view
+        self.core.isolated(tables)
     }
 
     pub fn ledger_growth(&self, actors: usize, stride: usize) -> [Growth; 2] {

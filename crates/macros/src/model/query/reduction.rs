@@ -148,45 +148,76 @@ impl Fold {
                         }
                     }
                     Reduction::Vector(ref ty) => {
-                        let (list, partition) = match &chain.source {
-                            super::Source::Related { list, column } => (list, Some(column.clone())),
-                            super::Source::Rows(list) | super::Source::Sorted { list, .. } => {
-                                (list, None)
-                            }
+                        use super::{Source, chain::JoinKind};
+                        use crate::model::population::Collection;
+                        let table = |list: &Ident| {
+                            sources
+                                .population(list)
+                                .map(|p| p.entity().clone())
+                                .ok_or_else(|| {
+                                    Error::new_spanned(
+                                        list,
+                                        "collect a Vec from a model population",
+                                    )
+                                })
+                        };
+                        let primary = |source: &Source| match source {
+                            Source::Rows(list) | Source::Sorted { list, .. } => table(list),
                             _ => Err(Error::new_spanned(
                                 result,
-                                "collect a Vec from a population or a relationship",
-                            ))?,
+                                "use a direct or sorted population for this collection",
+                            )),
                         };
-                        let population = sources.population(list).ok_or_else(|| {
-                            Error::new_spanned(list, "collect a Vec from a model population")
-                        })?;
-                        let entity = population.entity().clone();
-                        let start = match &partition {
-                            Some(column) => {
+                        let (entity, layout) = match &chain.source {
+                            Source::Related { list, column } => {
+                                (table(list)?, Collection::Related(column.clone()))
+                            }
+                            Source::Matching {
+                                left, right, kind, ..
+                            } => {
+                                let layout = match kind {
+                                    JoinKind::Semi | JoinKind::Anti => Collection::Rows,
+                                    JoinKind::Pairs => Collection::Pairs(table(right)?),
+                                    JoinKind::Left => Collection::Outer(table(right)?),
+                                };
+                                (primary(left)?, layout)
+                            }
+                            Source::Join { left, .. } | Source::Zip { left, .. } => {
+                                (primary(left)?, Collection::Rows)
+                            }
+                            Source::Concat { left, right } => {
+                                (primary(left)?, Collection::Chain(primary(right)?))
+                            }
+                            Source::Full { left, right, .. } => {
+                                (table(left)?, Collection::Outer(table(right)?))
+                            }
+                            Source::Flat { left, inner, .. } => {
+                                (primary(left)?, Collection::Pairs(primary(inner)?))
+                            }
+                            other => (primary(other)?, Collection::Rows),
+                        };
+                        let start = match &layout {
+                            Collection::Related(column) => {
                                 let by = Input::Partition {
                                     entity: entity.clone(),
                                     column: column.clone(),
                                 }
                                 .binding();
-                                quote!(#by.first(__owner))
+                                quote!(at(#by.first(__owner)))
                             }
-                            None => {
-                                let reader = population.reader(inputs);
-                                quote!(__entity.id().row() * #reader.count())
-                            }
+                            _ => quote!(for_row(__entity.id().row())),
                         };
                         let buffer = Input::Vector {
                             entity,
                             ty: ty.clone(),
                             slot: inputs.len(),
-                            partition,
+                            layout,
                         };
                         let space = buffer.binding();
                         inputs.insert(buffer);
                         inputs.insert(Input::QueryFaults);
                         Self {
-                            begin: quote!(let mut #result = #space.at(#start);),
+                            begin: quote!(let mut #result = #space.#start;),
                             update: quote!(#result.push(#value, &mut __query_faults);),
                             finish: quote!(),
                         }

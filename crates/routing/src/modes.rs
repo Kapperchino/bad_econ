@@ -1,4 +1,5 @@
 use bad_econ_cartage::{carting_crews, fed_crews, feed_demand, most_crews, rail_cost, road_cost};
+use bad_econ_core::fault;
 use bad_econ_freight::transport::railway::{self, FreightRequest};
 use bad_econ_world::business::{ShiftBudget, Workday, expanding_firms, operating};
 use bad_econ_world::tables::{ActorRow, ActorView, Actors};
@@ -57,8 +58,8 @@ pub fn operator_demand(
 }
 
 #[calculation]
-pub fn operator_revenue(firm: &ActorView, control: &mut [u32]) -> Ticks {
-    plus(firm.cartage_income, firm.rail_revenue).record(control)
+pub fn operator_revenue(firm: &ActorView) -> Ticks {
+    fault::checked(plus(firm.cartage_income, firm.rail_revenue))
 }
 
 #[calculation]
@@ -79,7 +80,6 @@ pub fn offer_crew_jobs(
     networks: &Networks,
     actors: &Actors,
     firm: &mut ActorRow,
-    control: &mut [u32],
 ) {
     let view = firm.view();
     let profile = profiles.at(Ref::beside(firm.id()));
@@ -98,7 +98,7 @@ pub fn offer_crew_jobs(
     let limit = profile.capacity();
     let day = Workday::of(config, &view);
     let requested = day.workers_for(ticks(crews, 0));
-    let budget = ShiftBudget::of(config, &view, control);
+    let budget = ShiftBudget::of(config, &view);
     let funded = divide(budget.cash, max(budget.pay, 1));
     let operating = operating(&view);
     let staffed = minimum(requested, ticks(day.roster(limit), 0));

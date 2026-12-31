@@ -8,6 +8,7 @@ use super::{
 use crate::market::eligibility::{Marketplace, Trader};
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
+use bad_econ_core::fault;
 use bad_econ_core::gpu::random::mix;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
@@ -24,7 +25,6 @@ use bad_econ_core::{
 use bad_econ_domain::{Economy, Market, codes::word_codes, enterprise::EnterpriseModel};
 use bad_econ_world::{
     business::{batch_payroll, distributor, merchant, shop},
-    host::Control,
     stock::stock_with_transit,
     tables::{ActorView, Actors, Firms},
     towns::HomeTowns,
@@ -158,7 +158,6 @@ impl BuyerTerms {
         buyer: &Trader,
         parameters: &EconomyParameters,
         #[fixed] buyers: Buyers,
-        control: &mut [u32],
     ) -> BuyerTerms {
         match const { buyers } {
             Buyers::Shoppers => BuyerTerms {
@@ -167,7 +166,7 @@ impl BuyerTerms {
                 rate: 0u32,
                 keenness: 0u32,
             },
-            Buyers::Firms => BuyerTerms::for_firm(config, profiles, buyer, parameters, control),
+            Buyers::Firms => BuyerTerms::for_firm(config, profiles, buyer, parameters),
         }
     }
 
@@ -176,7 +175,6 @@ impl BuyerTerms {
         profiles: &Profiles<Reading>,
         buyer: &Trader,
         parameters: &EconomyParameters,
-        control: &mut [u32],
     ) -> BuyerTerms {
         let good = parameters.traded_good();
         let mut terms = BuyerTerms {
@@ -197,7 +195,7 @@ impl BuyerTerms {
                 0u32,
             );
         } else {
-            terms.limit = processing_limit(config, profiles, &buyer.actor, parameters, control);
+            terms.limit = processing_limit(config, profiles, &buyer.actor, parameters);
         }
         terms.keenness = min(terms.limit, const { HIGHEST_PRICE });
         terms
@@ -278,7 +276,6 @@ fn processing_limit(
     profiles: &Profiles<Reading>,
     buyer: &ActorView,
     parameters: &EconomyParameters,
-    control: &mut [u32],
 ) -> u32 {
     let output = profiles.at(Ref::beside(buyer.id())).kind().bits();
     let processor = output == good_word(Good::Flour) || output == good_word(Good::Bread);
@@ -292,7 +289,7 @@ fn processing_limit(
         && buyer.first_input.extract(LOW_WORD) == parameters.traded_good()
     {
         let inputs = buyer.first_input_ticks.extract(LOW_WORD);
-        let stock = stock_with_transit(buyer, parameters.traded_good()).record(control);
+        let stock = fault::checked(stock_with_transit(buyer, parameters.traded_good()));
         if !lt(stock, ticks(inputs, 0)) {
             let labor = batch_payroll(buyer);
             let revenue = times32(
@@ -529,7 +526,6 @@ fn list_buyers(
     profiles: Profiles<Reading>,
     actors: Actors,
     firms: Firms,
-    mut control: Control,
     towns: HomeTowns,
     crew: Crew,
     pitch: Pitch,
@@ -548,7 +544,6 @@ fn list_buyers(
             &shopper,
             &terms.value,
             const { crew.stall.side },
-            &mut control.words,
         );
         let shop = shopper.actor.bread_shop().extract(LOW_WORD);
         let regular = select(shop > 0, shop - 1, buyer);

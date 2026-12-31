@@ -694,10 +694,18 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let arguments = parse2(arguments)?;
     let item: ItemFn = parse2(item)?;
     let context = crate::syntax::marked(&item.attrs, "model_context");
-    let target = match attribute::<syn::Path>(&item.attrs, "model_delegate")? {
-        Some(path) => quote!(Some(::std::any::Any::type_id(&#path))),
-        None => quote!(None),
-    };
+    let targets = item
+        .attrs
+        .iter()
+        .find(|a| a.path().is_ident("model_delegate"))
+        .map(|a| {
+            a.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+            )
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let targets = targets.iter();
     let ownership = match () {
         _ if crate::syntax::marked(&item.attrs, "model_batch") => quote! {
             let unit = &unit.batch_owner();
@@ -709,7 +717,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     };
     let binding = context.then(|| {
         quote! {
-            let _context = ::bad_econ_core::model::query::Binding::new(unit, #target);
+            let _context = ::bad_econ_core::model::query::Binding::new(unit, &[#(::std::any::Any::type_id(&#targets)),*]);
         }
     });
     let expose = context.then(|| {

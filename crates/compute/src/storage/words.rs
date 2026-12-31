@@ -27,6 +27,21 @@ impl CheckedTicks {
         TickDivisor::fixed(denominator).scaled(value, numerator, comptime!(Rounding::Ceiling))
     }
 
+    pub fn including(self, prior: CheckedTicks) -> Self {
+        CheckedTicks {
+            value: self.value,
+            faults: self.faults.union(prior.faults),
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.faults.is_empty()
+    }
+
+    pub fn unwrap_or(self, fallback: Ticks) -> Ticks {
+        select(self.is_valid(), self.value, fallback)
+    }
+
     pub fn accumulate(self, faults: &mut KernelFaults) -> Ticks {
         faults.insert(self.faults);
         self.value

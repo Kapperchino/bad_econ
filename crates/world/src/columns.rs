@@ -1,6 +1,7 @@
 use crate::sidelines::sells_on_the_side;
 use crate::tables::{ActorView, FirmView, actor, firm};
 use crate::*;
+use bad_econ_core::fault;
 use bad_econ_core::table::{ColumnMarker, Pick, Reading};
 use bad_econ_domain::food::WheatHusbandry;
 
@@ -95,9 +96,9 @@ impl TradeCells {
         select(self.home_fodder, fodder_price(quote), quote)
     }
 
-    pub fn record_sale(&mut self, units: Ticks, control: &mut [u32]) {
+    pub fn record_sale(&mut self, units: Ticks) {
         let counted = select(self.home_fodder, zero(), units);
-        let total = plus(self.sales.get::<Ticks>(), counted).record(control);
+        let total = fault::checked(plus(self.sales.get::<Ticks>(), counted));
         self.sales.set::<Ticks>(total);
     }
 }

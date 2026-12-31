@@ -5,6 +5,7 @@ use super::{
     *,
 };
 use crate::transport::Consignment;
+use bad_econ_core::fault;
 use bad_econ_core::gpu::random::mix;
 use bad_econ_core::{
     gift::Give,
@@ -16,7 +17,6 @@ use bad_econ_domain::measures::GRAMS_PER_KILOGRAM;
 use bad_econ_world::posting::{RailPayment, release_delivery};
 use bad_econ_world::{
     business::lower_input_cost,
-    host::Control,
     stock::each_good,
     tables::{ActorView, Firms},
 };
@@ -113,12 +113,11 @@ fn reserved_fare(
     seller: u32,
     good: u32,
     quantity: Ticks,
-    control: &mut [u32],
 ) -> Ticks {
     let buyer_at = profiles.at(Ref::beside(buyer.id())).location();
     let trip = buyer_at.distance(&profiles.at(Ref::new(seller)).location());
     let fare = cartage::trip_prepaid(config, good, trip);
-    minimum(buyer.delivery_escrow, times(quantity, fare).record(control))
+    minimum(buyer.delivery_escrow, fault::checked(times(quantity, fare)))
 }
 
 #[calculation]
@@ -130,7 +129,6 @@ impl Shipment {
         buyer: &ActorView,
         booking: &BookingView,
         quantity: Ticks,
-        control: &mut [u32],
     ) -> Shipment {
         let seller = booking.seller.row();
         let good = booking.good;
@@ -147,10 +145,10 @@ impl Shipment {
             seller,
             good,
             quantity,
-            load: cartage::rail_load(config, good, quantity, control),
+            load: cartage::rail_load(config, good, quantity),
             path: rail.candidate(config, &request, booking.stop),
             road_days: request.animal_days,
-            reserved: reserved_fare(config, profiles, buyer, seller, good, quantity, control),
+            reserved: reserved_fare(config, profiles, buyer, seller, good, quantity),
         }
     }
 
@@ -171,12 +169,12 @@ impl Shipment {
         )
     }
 
-    pub(super) fn due(&self, control: &mut [u32]) -> Ticks {
-        positive(self.cost(control), self.reserved)
+    pub(super) fn due(&self) -> Ticks {
+        positive(self.cost(), self.reserved)
     }
 
-    fn cost(&self, control: &mut [u32]) -> Ticks {
-        times(self.load, self.path.fee).record(control)
+    fn cost(&self) -> Ticks {
+        fault::checked(times(self.load, self.path.fee))
     }
 
     fn charges(
@@ -184,15 +182,14 @@ impl Shipment {
         config: &EconomyConfig,
         profiles: &Profiles<Reading>,
         map: &RailMap,
-        control: &mut [u32],
     ) -> Charges {
         let buyer_at = profiles.at(Ref::new(self.buyer)).location();
         let distance = buyer_at.distance(&profiles.at(Ref::new(self.seller)).location());
-        let cost = self.cost(control);
+        let cost = self.cost();
         Charges {
             due: positive(cost, self.reserved),
             refund: positive(self.reserved, cost),
-            used: times(self.load, self.path.units(map)).record(control),
+            used: fault::checked(times(self.load, self.path.units(map))),
             fare_reserved: cartage::trip_rate(config, self.good, distance) > 0,
         }
     }
@@ -204,10 +201,9 @@ impl Shipment {
         map: &RailMap,
         buyer: &mut ActorRow,
         day: u32,
-        control: &mut [u32],
     ) -> Ticks {
-        let charges = self.charges(config, profiles, map, control);
-        self.release_fare(config, buyer, control);
+        let charges = self.charges(config, profiles, map);
+        self.release_fare(config, buyer);
         self.schedule(config, buyer, day);
         let refund = select(charges.fare_reserved, charges.refund, zero());
         let payment = RailPayment {
@@ -220,13 +216,12 @@ impl Shipment {
         charges.refund
     }
 
-    fn release_fare(&self, config: &EconomyConfig, buyer: &mut ActorRow, control: &mut [u32]) {
+    fn release_fare(&self, config: &EconomyConfig, buyer: &mut ActorRow) {
         let payable = buyer.cartage_payable;
-        let waived = times(
+        let waived = fault::checked(times(
             self.quantity,
             cartage::deposit(config, self.good, self.road_days),
-        )
-        .record(control);
+        ));
         buyer.cartage_payable = minus(payable, minus(waived, self.reserved));
         release_delivery(buyer, self.reserved);
     }
@@ -284,11 +279,11 @@ impl<'a> CarrierSearch<'a> {
         }
     }
 
-    fn room(&self, control: &mut [u32], path: &FreightRoute) -> Ticks {
+    fn room(&self, path: &FreightRoute) -> Ticks {
         let mut found = zero();
         if path.railed() {
             let cash = self.limits.at(purse(self.shipment.seller)).available();
-            let cost = times(self.shipment.load, path.fee).record(control);
+            let cost = fault::checked(times(self.shipment.load, path.fee));
             if !lt(cash, positive(cost, self.shipment.reserved)) {
                 let offered = self.shipment.offered();
                 found = room(
@@ -304,10 +299,10 @@ impl<'a> CarrierSearch<'a> {
         found
     }
 
-    fn consider(&mut self, control: &mut [u32], path: &FreightRoute) {
+    fn consider(&mut self, path: &FreightRoute) {
         let preferred = path.preferred_to(&self.selected);
         if preferred || lt(self.room, self.shipment.offered()) {
-            let room = self.room(control, path);
+            let room = self.room(path);
             let alike = equal(room, self.room) && !equal(room, zero());
             if lt(self.room, room) || alike && preferred {
                 self.selected.replace(path);
@@ -320,14 +315,14 @@ impl<'a> CarrierSearch<'a> {
         self.selected.railed() && equal(self.room, self.shipment.offered())
     }
 
-    fn scan(&mut self, control: &mut [u32], served: &StopsAt, request: &FreightRequest) {
+    fn scan(&mut self, served: &StopsAt, request: &FreightRequest) {
         if self.rail.timetable.terms.stations > 0 {
             let terminal = self.rail.timetable.terminal(self.shipment.seller);
             let origin = terminal.station().row();
             for at in 0..served.count(origin) {
                 let stop = served.nth(origin, at).row();
                 let path = self.rail.candidate(self.config, request, stop);
-                self.consider(control, &path);
+                self.consider(&path);
             }
         }
     }
@@ -341,14 +336,12 @@ pub(super) fn choose_carriers(
     actors: Actors,
     rail: Rail,
     served: StopsAt,
-    mut control: Control,
     limits: Limits,
     mut wanted: Give<limit::wanted>,
     mut preferred: Give<limit::preferred>,
 ) {
     let state = booking.state;
     if state.is(BookingState::Waiting) || state.is(BookingState::Retrying) {
-        let control = &mut control.words;
         let shipment = Shipment::of(
             &config,
             &profiles,
@@ -356,7 +349,6 @@ pub(super) fn choose_carriers(
             &actors.at(booking.buyer),
             &booking.view(),
             booking.quantity,
-            control,
         );
         let request = FreightRequest::new(
             &profiles,
@@ -371,12 +363,12 @@ pub(super) fn choose_carriers(
         let mut search = CarrierSearch::new(&config, &rail, &limits, &shipment, request.animal());
         let unquoted = request.animal_days > config.ring;
         if state.is(BookingState::Retrying) {
-            search.consider(control, &shipment.path);
+            search.consider(&shipment.path);
         } else if !unquoted {
-            search.consider(control, &favourite);
+            search.consider(&favourite);
         }
         if !search.settled() && (quoted != ROAD || unquoted) {
-            search.scan(control, &served, &request);
+            search.scan(&served, &request);
         }
         if favourite.railed() && state.is(BookingState::Waiting) {
             give_along::<limit::preferred>(
@@ -392,7 +384,7 @@ pub(super) fn choose_carriers(
         if search.selected.railed() {
             booking.state = Code::<BookingState>::of(BookingState::Ready);
             booking.stop = search.selected.stop;
-            let cost = times(shipment.load, search.selected.fee).record(control);
+            let cost = fault::checked(times(shipment.load, search.selected.fee));
             wanted.give(purse(shipment.seller), positive(cost, shipment.reserved));
             give_along::<limit::wanted>(
                 &mut wanted,
@@ -412,22 +404,12 @@ pub(super) fn commit_bookings(
     profiles: Profiles<Reading>,
     actors: Actors,
     rail: Rail,
-    mut control: Control,
     mut taken: Give<limit::taken>,
 ) {
     if booking.state.is(BookingState::Ready) {
-        let control = &mut control.words;
         let buyer = actors.at(booking.buyer);
         let view = booking.view();
-        let asked = Shipment::of(
-            &config,
-            &profiles,
-            &rail,
-            &buyer,
-            &view,
-            booking.quantity,
-            control,
-        );
+        let asked = Shipment::of(&config, &profiles, &rail, &buyer, &view, booking.quantity);
         let space = positive(asked.offered(), ticks(booking.refused, 0));
         let shipment = Shipment::of(
             &config,
@@ -436,10 +418,9 @@ pub(super) fn commit_bookings(
             &buyer,
             &view,
             asked.quantity_within(&config, space),
-            control,
         );
-        let due = shipment.due(control);
-        let boards = !equal(shipment.quantity, zero()) && !lt(asked.due(control), due);
+        let due = shipment.due();
+        let boards = !equal(shipment.quantity, zero()) && !lt(asked.due(), due);
         booking.state = Code::<BookingState>::select(
             boards,
             Code::<BookingState>::of(BookingState::Carried),
@@ -471,7 +452,6 @@ pub(super) fn bill_bookings(
     profiles: Profiles<Reading>,
     actors: Actors,
     rail: Rail,
-    mut control: Control,
     mut cost: Give<account::cost>,
     mut refund: Give<account::refund>,
     mut used: Give<account::used>,
@@ -479,7 +459,6 @@ pub(super) fn bill_bookings(
     mut revenue: Give<account::revenue>,
 ) {
     if booking.state.is(BookingState::Carried) {
-        let control = &mut control.words;
         let map = &rail.map;
         let shipment = Shipment::of(
             &config,
@@ -488,9 +467,8 @@ pub(super) fn bill_bookings(
             &actors.at(booking.buyer),
             &booking.view(),
             booking.carried,
-            control,
         );
-        let charges = shipment.charges(&config, &profiles, map, control);
+        let charges = shipment.charges(&config, &profiles, map);
         let shipper = Ref::<Account>::new(shipment.seller);
         cost.give(shipper, charges.due);
         if !charges.fare_reserved {
@@ -512,7 +490,7 @@ pub(super) fn bill_bookings(
                 if fee > 0 {
                     revenue.give(
                         account_of(map, walk.closed.owner),
-                        times(shipment.load, fee).record(control),
+                        fault::checked(times(shipment.load, fee)),
                     );
                 }
             }
@@ -521,7 +499,7 @@ pub(super) fn bill_bookings(
         let rate = map.freight_rate(carrier);
         revenue.give(
             account_of(map, carrier),
-            times(times(shipment.load, units).value, rate).record(control),
+            fault::checked(times(times(shipment.load, units).value, rate)),
         );
     }
 }
@@ -546,16 +524,15 @@ pub(super) fn deliver_bookings(
     actors: Actors,
     firms: Firms,
     rail: Rail,
-    mut control: Control,
     clock: Clock,
 ) {
     let mut order = first.row;
     let mut delivering = leads_buyer(&bookings, order);
     if delivering {
         let buyer = bookings.at(Ref::<Booking>::new(order)).buyer();
-        let mut client = actors.claim_at(buyer);
+        let mut client = actors.edit(buyer);
         let mut retail = firms.beside(&client);
-        let control = &mut control.words;
+
         let mut saved = zero();
         while delivering {
             let booking = bookings.at(Ref::<Booking>::new(order));
@@ -568,16 +545,9 @@ pub(super) fn deliver_bookings(
                     &client.view(),
                     &booking,
                     booking.carried(),
-                    control,
                 );
-                let refund = shipment.deliver(
-                    &config,
-                    &profiles,
-                    &rail.map,
-                    &mut client,
-                    clock.day(),
-                    control,
-                );
+                let refund =
+                    shipment.deliver(&config, &profiles, &rail.map, &mut client, clock.day());
                 saved = plus(saved, refund).value;
             }
             let next = order + 1;

@@ -1,3 +1,4 @@
+use bad_econ_core::fault;
 pub mod opening;
 
 use crate::market::{
@@ -17,7 +18,6 @@ use bad_econ_world::{
     business::{self, ShiftBudget, Workday},
     columns::INPUT_SLOTS,
     crews::Roster,
-    host::Control,
     purses::{Fortune, Wallets},
     sidelines::sells_on_the_side,
     stock::{consume_final, each_good, return_input, use_input},
@@ -166,11 +166,10 @@ pub fn plan_production(
     portfolios: Portfolios,
     networks: routing::Networks,
     actors: Actors,
-    mut control: Control,
     clock: Clock,
 ) {
     let day = clock.day();
-    let control = &mut control.words;
+
     let kind = profiles.at(Ref::beside(actor.id())).kind();
     let previous = employment::PlannedCrew::of(&actor.view());
     if !kind.is_household() {
@@ -180,14 +179,14 @@ pub fn plan_production(
         actor.business_opening_rent = rent;
     }
     if kind.produces(Good::Railway) {
-        employment::post_wage(&config, &mut actor, control);
-        routing::offer_crew_jobs(&config, &profiles, &networks, &actors, &mut actor, control);
+        employment::post_wage(&config, &mut actor);
+        routing::offer_crew_jobs(&config, &profiles, &networks, &actors, &mut actor);
     }
     if kind.is_trading_firm() {
         if milling::historical(&config, &profiles, &actor.view()) {
             milling::select_method(&config, &profiles, &mut actor, day);
         } else if const { config.home_production == HomeProduction::Available } {
-            enterprises::select_method(&config, &profiles, &mut actor, control);
+            enterprises::select_method(&config, &profiles, &mut actor);
         }
         let planned = if business::merchant(&actor.view()) {
             let mut retail = firms.beside(&actor);
@@ -196,7 +195,6 @@ pub fn plan_production(
                 &Trader::new(actor.view(), retail.view()),
                 &mut retail,
                 day,
-                control,
             );
             market::distribution::plan_shifts(
                 &portfolios,
@@ -205,16 +203,15 @@ pub fn plan_production(
                 &mut actor,
                 &retail.view(),
                 day,
-                control,
             )
         } else {
-            producer_shifts(&config, &profiles, &mut actor, day, control)
+            producer_shifts(&config, &profiles, &mut actor, day)
         };
         let planned = select(eligibility::operating(&actor.view()), planned, zero());
         actor.slots = planned;
         actor.plan = planned;
     }
-    employment::bid_for_vacancies(&config, &profiles, &mut actor, day, &previous, control);
+    employment::bid_for_vacancies(&config, &profiles, &mut actor, day, &previous);
 }
 
 #[calculation]
@@ -223,34 +220,30 @@ fn producer_shifts(
     profiles: &Profiles<Reading>,
     firm: &mut ActorRow,
     day: u32,
-    control: &mut [u32],
 ) -> Ticks {
     let kind = profiles.at(Ref::beside(firm.id())).kind();
     let good = kind.bits();
-    employment::post_wage(config, firm, control);
+    employment::post_wage(config, firm);
     let firm = firm.view();
     let date = farming::CropCalendar::new(config).on(day);
     let mut demand = firm.demand;
     if kind.produces_staple() {
-        demand = farming::production_target(control, demand);
+        demand = farming::production_target(demand);
     }
     let firms = profiles.at(Ref::beside(firm.id())).firms();
-    let mut desired = proposed_starts(
-        KernelStarts {
-            coverage: (config.coverage as u32),
-            demand,
-            finished: firm.inventory[each_good(good)],
-            pipeline: firm.pipeline,
-        },
-        control,
-    );
+    let mut desired = proposed_starts(KernelStarts {
+        coverage: (config.coverage as u32),
+        demand,
+        finished: firm.inventory[each_good(good)],
+        pipeline: firm.pipeline,
+    });
     if kind.produces(Good::Construction) {
         desired = demand;
     }
     if farming::is_farm(&firm, good) {
-        desired = date.starts(config, &firm, good, control);
+        desired = date.starts(config, &firm, good);
     }
-    let quotient = divide_up(desired, firm.output_ticks.extract(LOW_WORD), control);
+    let quotient = fault::divide_up(desired, firm.output_ticks.extract(LOW_WORD));
     let mut planned = minimum(
         maximum(quotient, trial_packet(config, &firm, good, firms)),
         ticks(milling::daily_batches(config, profiles, &firm, day), 0),
@@ -264,8 +257,8 @@ fn producer_shifts(
             planned = minimum(planned, divide(firm.inventory[each_good(input)], amount));
         }
     }
-    let budget = ShiftBudget::of(config, &firm, control);
-    let funded = date.funded_shifts(config, &firm, good, &budget, control);
+    let budget = ShiftBudget::of(config, &firm);
+    let funded = date.funded_shifts(config, &firm, good, &budget);
     let shifts = Workday::of(config, &firm);
     let roster = shifts.roster(milling::positions(config, profiles, &firm));
     shifts.shifts(
@@ -285,11 +278,10 @@ pub fn finish_work(
     tables: MarketTables,
     roster: Roster,
     wallets: Wallets,
-    mut control: Control,
     clock: Clock,
 ) {
     let day = clock.day();
-    let control = &mut control.words;
+
     let mut retail = firms.beside(&actor);
     let kind = profiles.at(Ref::beside(actor.id())).kind();
     actor.cartage_minutes = zero();
@@ -300,54 +292,48 @@ pub fn finish_work(
         actor.pipeline = zero();
     }
     if kind.is_household() {
-        employment::finish_day(&config, &profiles, &actors, &roster, &mut actor, control);
+        employment::finish_day(&config, &profiles, &actors, &roster, &mut actor);
     }
     if kind.produces(Good::Grain) {
-        farming::offer_wheat(&config, &mut actor, kind.bits(), day, control);
+        farming::offer_wheat(&config, &mut actor, kind.bits(), day);
         farming::quote_fodder(&actor.view(), &mut retail, kind.bits());
         handicrafts::open_quotes(&tables, &profiles, &actor.view(), &mut retail);
     }
     if business::merchant(&actor.view()) {
-        market::distribution::open_trading(&tables, &profiles, &mut actor, &mut retail, control);
+        market::distribution::open_trading(&tables, &profiles, &mut actor, &mut retail);
         let services = actor.pipeline;
-        let services = property::scale_output(&mut actor, services, control);
+        let services = property::scale_output(&mut actor, services);
         actor.retail_open = services;
         actor.pipeline = zero();
     }
     if kind.produces(Good::Construction) {
         let completed = actor.pipeline;
-        let available = property::scale_output(&mut actor, completed, control);
+        let available = property::scale_output(&mut actor, completed);
         bad_econ_world::stock::offer_construction(&mut actor, available);
         actor.unscaled_produced += completed;
     }
     let settled = kind.is_household() && actor.living_members.extract(LOW_WORD) > 0;
     if settled && const { config.home_production == HomeProduction::Available } {
-        run_home_farm(&config, &mut actor, &wallets, day, control);
+        run_home_farm(&config, &mut actor, &wallets, day);
     }
 }
 
 #[calculation]
-fn run_home_farm(
-    config: &EconomyConfig,
-    household: &mut ActorRow,
-    wallets: &Wallets,
-    day: u32,
-    control: &mut [u32],
-) {
+fn run_home_farm(config: &EconomyConfig, household: &mut ActorRow, wallets: &Wallets, day: u32) {
     let has_kitchen = food::HomeKitchen::available(config, &household.view());
     let farm = home_production::HomeFarm::on(config, day);
     farm.open_grain_quote(config, household);
     if has_kitchen {
         let wood = each_good(good_word(Good::Wood));
         let held = household.inventory[wood];
-        farm.produce(config, household, control);
+        farm.produce(config, household);
         let gathered = positive(household.inventory[wood], held);
         wallets.gather_firewood(
             &household.view(),
             gathered,
             food::HouseholdRation::shopping_days(config),
         );
-        farm.reserve_grain(config, household, control);
+        farm.reserve_grain(config, household);
     } else {
         household.grain_reserve = zero();
     }
@@ -361,30 +347,29 @@ pub fn update_accounts(
     firms: Firms,
     tables: MarketTables,
     refusals: Refusals,
-    mut control: Control,
     clock: Clock,
 ) {
     let day = clock.day();
-    let control = &mut control.words;
+
     let mut retail = firms.beside(&actor);
     let market = Marketplace::new(&tables, &config, &profiles);
     let kind = profiles.at(Ref::beside(actor.id())).kind();
     if !kind.is_household() {
-        book_revenue(&profiles, &mut actor, &retail.view(), kind, control);
+        book_revenue(&profiles, &mut actor, &retail.view(), kind);
     }
     if kind.produces(Good::Grain) {
         handicrafts::reprice(&config, &profiles, &actor.view(), &mut retail, day);
     }
     if kind.is_household() && const { config.home_production == HomeProduction::Available } {
-        home_production::adjust_bread_quote(&config, &mut actor, control);
-        home_production::HomeFarm::on(&config, day).close_grain_sales(&config, &mut actor, control);
+        home_production::adjust_bread_quote(&config, &mut actor);
+        home_production::HomeFarm::on(&config, day).close_grain_sales(&config, &mut actor);
     }
     if kind.produces(Good::Railway) {
-        close_railway(&market, &mut actor, day, control);
+        close_railway(&market, &mut actor, day);
     }
     if kind.is_trading_firm() {
         let refusal = refusals.at(Ref::<Refusal>::beside(actor.id()));
-        close_trading_firm(&market, &mut actor, &mut retail, &refusal, day, control);
+        close_trading_firm(&market, &mut actor, &mut retail, &refusal, day);
     }
 }
 
@@ -394,7 +379,6 @@ fn book_revenue(
     firm: &mut ActorRow,
     retail: &FirmView,
     kind: Code<ActorKind>,
-    control: &mut [u32],
 ) {
     let business = code_word::<RevenueSource>(RevenueSource::Rentals)
         * (kind.produces(Good::Housing) as u32)
@@ -410,44 +394,38 @@ fn book_revenue(
         RevenueSource::RAILWAY_WORD => zero(),
         RevenueSource::RENTALS_WORD => minus(firm.rental_income, firm.business_opening_rent),
         _ => {
-            let product = times(firm.sales, firm.price.extract(LOW_WORD)).record(control);
-            plus(
+            let product = fault::checked(times(firm.sales, firm.price.extract(LOW_WORD)));
+            fault::checked(plus(
                 product,
-                sideline_revenue(profiles, &firm.view(), retail, control),
-            )
-            .record(control)
+                sideline_revenue(profiles, &firm.view(), retail),
+            ))
         }
     };
     let cash = firm.cash;
     firm.business_closing_cash = cash;
-    let carriage = routing::operator_revenue(&firm.view(), control);
-    firm.business_revenue = plus(revenue, carriage).record(control);
+    let carriage = routing::operator_revenue(&firm.view());
+    firm.business_revenue = fault::checked(plus(revenue, carriage));
 }
 
 #[calculation]
-fn sideline_revenue(
-    profiles: &Profiles<Reading>,
-    firm: &ActorView,
-    retail: &FirmView,
-    control: &mut [u32],
-) -> Ticks {
+fn sideline_revenue(profiles: &Profiles<Reading>, firm: &ActorView, retail: &FirmView) -> Ticks {
     let mut revenue = zero();
     for good in [Good::Fodder as u32, Good::Wood as u32, Good::Tools as u32] {
         if sells_on_the_side(profiles, firm, good) {
             let at = each_good(good);
             let price = retail.retail_quote[at].extract(LOW_WORD);
-            let sales = times(retail.retail_sold[at], price).record(control);
-            revenue = plus(revenue, sales).record(control);
+            let sales = fault::checked(times(retail.retail_sold[at], price));
+            revenue = fault::checked(plus(revenue, sales));
         }
     }
     revenue
 }
 
 #[calculation]
-fn close_railway(market: &Marketplace<'_>, railway: &mut ActorRow, day: u32, control: &mut [u32]) {
+fn close_railway(market: &Marketplace<'_>, railway: &mut ActorRow, day: u32) {
     let config = market.config;
     let book = routing::cartage::haulage_book(config, &railway.view());
-    book.reprice(market.tables, config, railway, control);
+    book.reprice(market.tables, config, railway);
     let forecast = blend(
         railway.demand,
         ticks(
@@ -458,20 +436,12 @@ fn close_railway(market: &Marketplace<'_>, railway: &mut ActorRow, day: u32, con
             0,
         ),
         config.forecast_weight,
-        control,
     );
     railway.demand = forecast;
-    enterprises::reserve_operating_costs(market.tables, config, market.profiles, railway, control);
-    employment::adjust_wage(config, market.profiles, railway, day, control);
+    enterprises::reserve_operating_costs(market.tables, config, market.profiles, railway);
+    employment::adjust_wage(config, market.profiles, railway, day);
     if const { config.home_production == HomeProduction::Available } {
-        enterprises::advance_lifecycle(
-            market.tables,
-            config,
-            market.profiles,
-            railway,
-            day,
-            control,
-        );
+        enterprises::advance_lifecycle(market.tables, config, market.profiles, railway, day);
     }
 }
 
@@ -482,7 +452,6 @@ fn close_trading_firm(
     retail: &mut FirmRow,
     refusal: &RefusalView,
     day: u32,
-    control: &mut [u32],
 ) {
     let tables = market.tables;
     let config = market.config;
@@ -500,19 +469,13 @@ fn close_trading_firm(
         enterprises::maintain_equipment(config, profiles, firm, packets);
     }
     if (const { config.home_production == HomeProduction::Available }) || dealer {
-        enterprises::advance_lifecycle(tables, config, profiles, firm, day, control);
+        enterprises::advance_lifecycle(tables, config, profiles, firm, day);
     }
     let trader = Trader::new(firm.view(), retail.view());
-    let orders = pricing::ProductOrders::of(config, &trader, good, control);
-    let demand = blend(
-        firm.demand,
-        orders.requested,
-        config.forecast_weight,
-        control,
-    );
+    let orders = pricing::ProductOrders::of(config, &trader, good);
+    let demand = blend(firm.demand, orders.requested, config.forecast_weight);
     firm.demand = demand;
-    let target =
-        pricing::inventory_target(config, profiles, &firm.view(), good, demand, day, control);
+    let target = pricing::inventory_target(config, profiles, &firm.view(), good, demand, day);
     let stock = firm.inventory[each_good(good)];
     let firms = profiles.at(Ref::beside(firm.id())).firms();
     let mut excess = positive(stock, target);
@@ -537,13 +500,11 @@ fn close_trading_firm(
     );
     match setting.bits() {
         PriceSetting::MERCHANT_WORD => {
-            market::distribution::close_trading(
-                tables, config, profiles, firm, retail, day, control,
-            );
+            market::distribution::close_trading(tables, config, profiles, firm, retail, day);
         }
         PriceSetting::SERVICE_WORD => {
             let book = market::services::construction_book(&firm.view());
-            book.reprice(tables, config, firm, control);
+            book.reprice(tables, config, firm);
         }
         _ => {
             pricing::reprice_output(
@@ -557,12 +518,11 @@ fn close_trading_firm(
                     demand,
                 },
                 &Patronage::of(firms, &orders, refusal),
-                control,
             );
         }
     }
-    enterprises::reserve_operating_costs(tables, config, profiles, firm, control);
-    employment::adjust_wage(config, profiles, firm, day, control);
+    enterprises::reserve_operating_costs(tables, config, profiles, firm);
+    employment::adjust_wage(config, profiles, firm, day);
 }
 
 #[model]
@@ -571,22 +531,21 @@ pub fn close_production(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     wallets: Wallets,
-    mut control: Control,
     clock: Clock,
 ) {
     let day = clock.day();
-    let control = &mut control.words;
+
     let kind = profiles.at(Ref::beside(actor.id())).kind();
     match kind.bits() {
         ActorKind::HOUSEHOLD_WORD => {
             let fortune = wallets.look(&actor.view());
-            close_household(&config, &mut actor, &fortune, &wallets, day, control)
+            close_household(&config, &mut actor, &fortune, &wallets, day)
         }
-        self::CONSTRUCTION_KIND => close_construction(&mut actor, control),
+        self::CONSTRUCTION_KIND => close_construction(&mut actor),
         _ => {
             let date = farming::CropCalendar::new(&config).on(day);
             let completed = actor.pipeline;
-            let output = date.finish(&config, &mut actor, kind.bits(), completed, control);
+            let output = date.finish(&config, &mut actor, kind.bits(), completed);
             actor.finished_today = output.finished;
             actor.unscaled_produced += output.unscaled;
             bad_econ_world::stock::finish(&mut actor, each_good(kind.bits()), output.finished);
@@ -602,14 +561,12 @@ fn close_household(
     fortune: &Fortune,
     wallets: &Wallets,
     day: u32,
-    control: &mut [u32],
 ) {
-    let paid = home_production::PaidWork::of(&household.view(), control);
+    let paid = home_production::PaidWork::of(&household.view());
     let income = blend(
         household.income_forecast,
-        times(paid.earnings, POLICY_SCALE).record(control),
+        fault::checked(times(paid.earnings, POLICY_SCALE)),
         POLICY_SCALE / REVIEW_DAYS,
-        control,
     );
     household.income_forecast = income;
     if config.heating_per_person > 0 {
@@ -673,11 +630,11 @@ fn wear_durables(config: &EconomyConfig, household: &mut ActorRow, fortune: &For
 }
 
 #[calculation]
-fn close_construction(builder: &mut ActorRow, control: &mut [u32]) {
+fn close_construction(builder: &mut ActorRow) {
     let unused = builder.pipeline;
     if !equal(unused, zero()) {
         let batches = builder.batches_finished.extract(LOW_WORD);
-        let available = plus(unused, builder.sales).record(control);
+        let available = fault::checked(plus(unused, builder.sales));
         for input in 0u32..INPUT_SLOTS {
             let good = builder.inputs(At::<Inputs>::new(input)).extract(LOW_WORD);
             if good > 0 {
@@ -685,7 +642,7 @@ fn close_construction(builder: &mut ActorRow, control: &mut [u32]) {
                     * builder
                         .input_ticks(At::<InputTicks>::new(input))
                         .extract(LOW_WORD);
-                let refund = ratio(unused, reserved, available.extract(LOW_WORD)).record(control);
+                let refund = fault::checked(ratio(unused, reserved, available.extract(LOW_WORD)));
                 return_input(builder, good, refund);
             }
         }
@@ -694,13 +651,8 @@ fn close_construction(builder: &mut ActorRow, control: &mut [u32]) {
 }
 
 #[model]
-pub fn collect_firm_rent(
-    firm: &mut Actor,
-    config: EconomyConfig,
-    profiles: Profiles<Reading>,
-    mut control: Control,
-) {
-    rent::settle_firm_rent(&config, &profiles, &mut firm, &mut control.words);
+pub fn collect_firm_rent(firm: &mut Actor, config: EconomyConfig, profiles: Profiles<Reading>) {
+    rent::settle_firm_rent(&config, &profiles, &mut firm);
 }
 
 #[model]
@@ -711,7 +663,6 @@ pub fn collect_household_rent(
     actors: Actors,
     wallets: Wallets,
     roster: Roster,
-    mut control: Control,
 ) {
     let landlord = rent::landlord_of(&actors, &household.view());
     rent::settle_household_rent(
@@ -722,6 +673,5 @@ pub fn collect_household_rent(
         &actors,
         &wallets,
         &roster,
-        &mut control.words,
     );
 }

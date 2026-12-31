@@ -58,7 +58,7 @@ pub fn receive_visitors(
         .at(Ref::<Consultation>::new(firm.row()))
         .visitors();
     if visitors > 0 {
-        let mut broker = actors.claim(firm);
+        let mut broker = actors.edit(firm);
         let mut retail = firms.claim_of(firm);
         let mut portfolio = portfolios.claim_of(firm);
         let time = visit_time(&config, &broker.view(), visitors);

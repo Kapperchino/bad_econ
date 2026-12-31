@@ -1,6 +1,7 @@
 use super::{ConsolidationState, consolidation_status, landholder};
 use crate::*;
 use anyhow::Result;
+use bad_econ_core::fault;
 use bad_econ_core::{
     list::{List, Listing, Packed},
     model, record,
@@ -9,7 +10,6 @@ use bad_econ_core::{
 };
 use bad_econ_domain::{Economy, Scenario, enterprise::HouseholdProduction};
 use bad_econ_world::{
-    host::Control,
     purses::Means,
     stock::{each_good, use_input},
     subsystem::{Hosted, Placed, Slot},
@@ -73,17 +73,15 @@ fn list_expansions(
     farm: &GrainFarm,
     config: EconomyConfig,
     actors: Actors,
-    mut control: Control,
     mut expansions: Listing<Expansions>,
 ) {
     let site = actors.at(farm.view().actor());
     let required = site.pending_capacity().extract(LOW_WORD);
     let ready = consolidation_status(&config, &site).is(ConsolidationState::Ready);
     if ready && required > 0 {
-        let replacement = divide_up(
+        let replacement = fault::divide_up(
             times32(required, site.output_ticks().extract(LOW_WORD) * 365),
             config.home.annual_yield_per_plot,
-            &mut control.words,
         );
         expansions.list(Expansion {
             farm: site.id().row(),
@@ -119,7 +117,7 @@ struct Acquired {
     plots: u64,
 }
 
-#[value]
+#[bad_econ_core::bundle]
 struct Survey {
     actors: Actors,
     holdings: Packed<Holdings>,
@@ -198,31 +196,23 @@ impl Survey {
         use_input(&mut holder, good_word(Good::Grain), removed);
         taken as u64
     }
-}
-
-#[model(Nation)]
-fn consolidate_farms(
-    config: EconomyConfig,
-    profiles: Profiles<Reading>,
-    actors: Actors,
-    expansions: Packed<Expansions>,
-    holdings: Packed<Holdings>,
-    means: Means,
-) {
-    let survey = Survey {
-        actors,
-        holdings,
-        means,
-    };
-    for turn in 0..expansions.count() {
-        let expansion = expansions.at(turn);
-        if expansion.plots > 0 {
-            let farm = profiles.at(Ref::new(expansion.farm)).location();
-            let required = expansion.plots as u64;
-            let radius = query(survey.radius(&farm, config.search_radius, required));
-            let taken = query(survey.take(&farm, radius, required));
-            landholder(&survey.actors, expansion.farm)
-                .add_occupied_plots(ticks(taken as u32, (taken >> 32) as u32));
+    #[model(Nation)]
+    fn consolidate_farms(
+        &self,
+        config: EconomyConfig,
+        profiles: Profiles<Reading>,
+        expansions: Packed<Expansions>,
+    ) {
+        for turn in 0..expansions.count() {
+            let expansion = expansions.at(turn);
+            if expansion.plots > 0 {
+                let farm = profiles.at(Ref::new(expansion.farm)).location();
+                let required = expansion.plots as u64;
+                let radius = self.radius(&farm, config.search_radius, required);
+                let taken = self.take(&farm, radius, required);
+                landholder(&self.actors, expansion.farm)
+                    .add_occupied_plots(ticks(taken as u32, (taken >> 32) as u32));
+            }
         }
     }
 }

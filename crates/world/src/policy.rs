@@ -1,3 +1,4 @@
+use bad_econ_core::fault;
 pub const MATCHING_ROUNDS: usize = 4;
 pub const RETAINED_LABOR_ROUND: usize = MATCHING_ROUNDS;
 pub const DISCOVERY_CANDIDATES: u32 = 8;
@@ -21,9 +22,8 @@ pub struct KernelStarts {
 }
 
 #[calculation]
-pub fn proposed_starts(request: KernelStarts, control: &mut [u32]) -> Ticks {
+pub fn proposed_starts(request: KernelStarts) -> Ticks {
     let target = times(request.demand, request.coverage);
     let available = plus(request.finished, request.pipeline);
-    target.faults.union(available.faults).record(control);
-    positive(target.value, available.value)
+    positive(fault::checked(target), fault::checked(available))
 }

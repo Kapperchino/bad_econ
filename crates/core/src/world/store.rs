@@ -30,7 +30,10 @@ use crate::{
 use anyhow::{Result, anyhow};
 use bad_econ_compute::{
     Device,
-    gpu::{device::Piece, tensor},
+    gpu::{
+        device::{Piece, WordRange},
+        tensor,
+    },
     parallel::columns::Places,
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Echoing, Survey, SurveyKind},
@@ -729,7 +732,7 @@ impl World {
 
     pub fn holding(device: &Device, tables: impl IntoIterator<Item = TableStore>) -> Self {
         let fault_kinds = FaultKinds::new([]);
-        let faults = device.tensor(&vec![0; fault_kinds.words()]);
+        let faults = fault_kinds.control(device);
         let mut world = Self::hosted(Hosting {
             device: device.clone(),
             moment: Moment::default(),
@@ -757,6 +760,12 @@ impl World {
             })
         };
         world.adopt(tables);
+        world
+    }
+
+    pub fn isolated(&self, tables: impl IntoIterator<Item = TableStore>) -> Self {
+        let mut world = self.beside(tables);
+        world.faults = self.fault_kinds.control(&self.device);
         world
     }
 
@@ -1345,6 +1354,21 @@ impl World {
 
     pub fn check(&self) -> Result<()> {
         self.check_words(&self.device.read(&self.faults)?)
+    }
+
+    pub fn read_checked<'a, const N: usize>(
+        &'a self,
+        ranges: [WordRange<'a>; N],
+    ) -> Result<[Vec<u32>; N]> {
+        let control = WordRange::prefix(&self.faults, self.faults.meta.num_elements());
+        let mut batch = self
+            .device
+            .read_batch(ranges.into_iter().chain([control]))?;
+        let words = batch.pop().ok_or_else(|| anyhow!("missing fault report"))?;
+        self.check_words(&words)?;
+        batch
+            .try_into()
+            .map_err(|_| anyhow!("incomplete GPU readback"))
     }
 
     pub fn check_words(&self, words: &[u32]) -> Result<()> {

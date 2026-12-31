@@ -25,7 +25,7 @@ use anyhow::Result;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::{
     bundle,
-    groups::{Layer, Portrait, Shape, Split, Spread, picked, turnout},
+    groups::{Layer, Portrait, Shape, Spread, picked, turnout},
     model,
     play::Play,
     system::{Draw, Purpose},
@@ -135,7 +135,7 @@ pub struct Fortune {
 #[calculation]
 impl Wallets {
     fn claim(purses: &Purses, household: u32) -> PurseRow {
-        purses.claim_row(Ref::<Purse>::new(household))
+        purses.edit(Ref::<Purse>::new(household))
     }
 
     pub fn open(&self, household: &ActorView) -> Fortune {
@@ -786,29 +786,32 @@ impl Fortune {
                     wages += native(means.forecast(self.household, rank));
                 }
                 let weights = select(wages > 0, wages, self.people as u64);
-                let mut forecast = Split::new(food.forecast, narrowed(weights));
-                for rank in 0..const { cohorts::BANDS } {
-                    let cash = spread.band(rank);
-                    if cash.members > 0 {
-                        let share = select(
+                (0u32..const { cohorts::BANDS })
+                    .allocate(native(food.forecast), weights, |rank| {
+                        let members = spread.band(rank).members;
+                        let amount = select(
                             wages > 0,
-                            means.forecast(self.household, rank),
-                            narrowed(cash.members as u64),
+                            native(means.forecast(self.household, rank)),
+                            members as u64,
                         );
-                        let earned = native(forecast.next(share));
-                        let wage = quotient(earned, per_person * (cash.members as u64));
-                        for unit in food.least + 1..food.most + 1 {
-                            let bill = quotient_up(price * (unit as u64), 4) * 5;
-                            let required = (bill - min(wage, bill)) * days;
-                            let buyers = cash.reaching(
-                                required,
-                                mix(self.lot + rank),
-                                const { HOUSEHOLD_CASH.shape },
-                            );
-                            units += buyers as u64;
+                        select(members > 0, amount, 0u64)
+                    })
+                    .for_each(|rank, earned| {
+                        let cash = spread.band(rank);
+                        if cash.members > 0 {
+                            let wage = quotient(earned, per_person * (cash.members as u64));
+                            for unit in food.least + 1..food.most + 1 {
+                                let bill = quotient_up(price * (unit as u64), 4) * 5;
+                                let required = (bill - min(wage, bill)) * days;
+                                let buyers = cash.reaching(
+                                    required,
+                                    mix(self.lot + rank),
+                                    const { HOUSEHOLD_CASH.shape },
+                                );
+                                units += buyers as u64;
+                            }
                         }
-                    }
-                }
+                    });
             }
         }
         units

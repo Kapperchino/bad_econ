@@ -6,7 +6,7 @@ use crate::{
 };
 use bad_econ_compute::{
     storage::tiles::Words,
-    system::{AsBufferArg, BoundArgument, Temporary},
+    system::{AsBufferArg, BoundArgument, Cardinality, Temporary},
 };
 use cubecl::prelude::*;
 use std::marker::PhantomData;
@@ -16,10 +16,12 @@ use std::marker::PhantomData;
 pub struct Storage {
     words: Words,
     capacity: u32,
+    stride: u32,
 }
 
 pub trait Layout: 'static {
     const OWNERS: Option<&'static str>;
+    const CARDINALITY: Cardinality = Cardinality::Rows;
 }
 
 pub struct PerRow<T>(PhantomData<T>);
@@ -27,6 +29,19 @@ pub struct PerRow<T>(PhantomData<T>);
 impl<T: TableName> Layout for PerRow<T> {
     const OWNERS: Option<&'static str> = Some(T::NAME);
 }
+
+macro_rules! joined {
+    ($($kind:ident),*) => {$(
+        pub struct $kind<O,S>(PhantomData<(O,S)>);
+
+        impl<O: TableName,S: TableName> Layout for $kind<O,S> {
+            const OWNERS: Option<&'static str> = Some(O::NAME);
+            const CARDINALITY: Cardinality = Cardinality::$kind(S::NAME);
+        }
+    )*};
+}
+
+joined!(Pairs, Outer, Chain);
 
 pub struct Partitioned;
 
@@ -54,6 +69,7 @@ impl<S: TableName, O: Layout, T: Column, K: 'static> SystemParam for Space<S, O,
             name: std::any::type_name::<Self>(),
             source: S::NAME,
             owners: O::OWNERS,
+            cardinality: O::CARDINALITY,
             width: T::WORDS,
         }]
     }
@@ -64,6 +80,7 @@ impl<S: TableName, O: Layout, T: Column, K: 'static> SystemParam for Space<S, O,
             StorageCompilationArg {
                 words: Words::standing(),
                 capacity: Default::default(),
+                stride: Default::default(),
             },
         )])
     }
@@ -82,8 +99,20 @@ impl<S: TableName, O: Layout, T: Column, K: 'static> SystemParam for Space<S, O,
 pub(crate) fn bind(world: &World, space: &Temporary) -> BoundArgument {
     let source = world.table(space.source);
     let owners = space.owners.map_or(1, |name| world.table(name).rows);
-    let words = source
-        .rows
+    let rows = source.rows;
+    let stride = match space.cardinality {
+        Cardinality::Rows => Some(rows),
+        Cardinality::Pairs(name) => rows.checked_mul(world.table(name).rows),
+        Cardinality::Chain(name) => rows.checked_add(world.table(name).rows),
+        Cardinality::Outer(name) => {
+            let other = world.table(name).rows;
+            rows.checked_mul(other)
+                .and_then(|pairs| pairs.checked_add(rows))
+                .and_then(|n| n.checked_add(other))
+        }
+    }
+    .unwrap_or_default();
+    let words = stride
         .checked_mul(owners)
         .and_then(|items| items.checked_mul(space.width))
         .filter(|&words| words <= u32::MAX as usize)
@@ -105,6 +134,7 @@ pub(crate) fn bind(world: &World, space: &Temporary) -> BoundArgument {
         StorageLaunch {
             words: buffer.buffer_arg(),
             capacity: (words / space.width) as u32,
+            stride: stride as u32,
         },
     )
 }
@@ -120,6 +150,10 @@ pub struct Values<T: Column> {
 
 #[cube]
 impl<S: 'static, O: 'static, T: Column, K: 'static> Space<S, O, T, K> {
+    pub fn for_row(&self, row: u32) -> Values<T> {
+        self.at(row * self.storage.stride)
+    }
+
     pub fn at(&self, start: u32) -> Values<T> {
         Values::<T> {
             storage: self.storage.clone(),

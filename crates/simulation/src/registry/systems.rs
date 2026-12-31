@@ -61,7 +61,7 @@ pub(super) fn pay_independent_fares(
     petitions: Listed<Petitions>,
     mut arrivals: Outgoing<Arrivals<MoveAccount>>,
 ) {
-    let mut mover = actors.claim(account.actor);
+    let mut mover = actors.edit(account.actor);
     remit_fare(&mut mover, &config, &petitions, &mut arrivals);
 }
 
@@ -151,7 +151,7 @@ pub(super) fn settle_moves(
     petitions: Listed<Petitions>,
     arrivals: Incoming<Arrivals<MoveAccount>>,
 ) {
-    let mut mover = actors.claim(account.actor);
+    let mut mover = actors.edit(account.actor);
     let key = mover.id().row();
     arrivals.collect(&mut mover, key);
     relocate(

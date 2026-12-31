@@ -1,7 +1,7 @@
 use crate::{Simulation, runtime::Audit};
 use anyhow::Result;
 use bad_econ_core::Buffer;
-use bad_econ_core::{gpu::device::WordRange, storage::flags::CONTROL_WORDS};
+use bad_econ_core::gpu::device::WordRange;
 use bad_econ_demography::tables::Resident;
 use bad_econ_domain::{arithmetic::add, ledger::TickLayout, *};
 use bad_econ_economy::{
@@ -78,12 +78,10 @@ impl DayAudit {
             Self::Balances(population) => {
                 let world = &simulation.world;
                 let summary = audit::summary(world);
-                let [totals, faults, people] = world.device.read_ranges([
+                let [totals, people] = world.read_checked([
                     WordRange::prefix(&summary, SummaryLayout::WORDS),
-                    WordRange::prefix(&world.faults, CONTROL_WORDS),
                     WordRange::prefix(&population, population.meta.num_elements()),
                 ])?;
-                world.check_words(&faults)?;
                 balances(simulation, SummaryLayout::new(&totals)?, &people)?;
                 Ok(None)
             }
@@ -146,13 +144,11 @@ pub(crate) fn collect(simulation: &Simulation, population: Buffer) -> Result<Obs
     let ranges = [
         WordRange::prefix(&summary, SummaryLayout::WORDS),
         WordRange::prefix(&histograms, HistogramLayout::WORDS),
-        WordRange::prefix(&world.faults, CONTROL_WORDS),
         WordRange::prefix(&population, population.meta.num_elements()),
     ];
-    let [totals, histograms, control, population] = world.device.read_ranges(ranges)?;
+    let [totals, histograms, population] = world.read_checked(ranges)?;
     let totals = SummaryLayout::new(&totals)?;
     let histograms = HistogramLayout::new(&histograms)?;
-    world.check_words(&control)?;
     let balances = balances(simulation, totals, &population)?;
     let config = world.scenario.config();
     let establishments = actors.establishments();

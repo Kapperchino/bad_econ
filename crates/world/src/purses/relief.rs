@@ -1,5 +1,6 @@
 use super::{Fortune, HOUSEHOLD_CASH, Wallets, cohorts};
 use crate::tables::{Band, PurseView};
+use bad_econ_core::fault;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::{
     gpu::random::mix,
@@ -20,10 +21,10 @@ pub struct Relief {
 
 #[calculation]
 impl Relief {
-    pub fn settle(&self, wallets: &Wallets, fortune: &Fortune, control: &mut [u32]) -> Ticks {
+    pub fn settle(&self, wallets: &Wallets, fortune: &Fortune) -> Ticks {
         let food = positive(self.target, self.stock);
-        let cost = times(food, self.price.extract(LOW_WORD)).record(control);
-        let bill = plus(cost, self.heating).record(control);
+        let cost = fault::checked(times(food, self.price.extract(LOW_WORD)));
+        let bill = fault::checked(plus(cost, self.heating));
         match &wallets.purses {
             None => fortune.missing(bill, self.price),
             Some(purses) => match &fortune.spread {
@@ -31,7 +32,7 @@ impl Relief {
                 Some(cash) => {
                     let mut purse = Wallets::claim(purses, fortune.household);
                     cohorts::store_aligned(&mut purse, cash);
-                    let missing = self.by_band(&purse.view(), fortune, cash, control);
+                    let missing = self.by_band(&purse.view(), fortune, cash);
                     if fortune.people > 1 {
                         missing
                     } else {
@@ -42,13 +43,7 @@ impl Relief {
         }
     }
 
-    fn by_band(
-        &self,
-        purse: &PurseView,
-        fortune: &Fortune,
-        cash: &Spread,
-        control: &mut [u32],
-    ) -> Ticks {
+    fn by_band(&self, purse: &PurseView, fortune: &Fortune, cash: &Spread) -> Ticks {
         let mut held = 0u64;
         for rank in 0..cash.bands() {
             let bread = native(purse.bread[At::<Band>::new(rank)]);
@@ -63,9 +58,9 @@ impl Relief {
             let owned = native(purse.bread[At::<Band>::new(rank)]);
             let bread = wanted - min(wanted, owned + arriving);
             let fuel = cohorts::portion(native(self.heating), band.members, fortune.people);
-            let cost = times(narrowed(bread), self.price.extract(LOW_WORD)).record(control);
+            let cost = fault::checked(times(narrowed(bread), self.price.extract(LOW_WORD)));
             let each = quotient_up(
-                native(plus(cost, narrowed(fuel)).record(control)),
+                native(fault::checked(plus(cost, narrowed(fuel)))),
                 max(band.members, 1) as u64,
             );
             let poor = band
@@ -76,7 +71,7 @@ impl Relief {
                 )
                 .poorer;
             let due = each * (poor.members as u64);
-            missing = plus(missing, narrowed(due - min(poor.amount, due))).record(control);
+            missing = fault::checked(plus(missing, narrowed(due - min(poor.amount, due))));
         }
         missing
     }
@@ -87,7 +82,6 @@ mod tests {
     use super::*;
     use crate::{
         configuration::Configured,
-        host::Control,
         tables::{Actor, ActorRow, Purse},
         world::{Opening, World},
     };
@@ -100,7 +94,7 @@ mod tests {
     };
 
     #[model]
-    fn claim_bread(row: &mut Actor, wallets: Wallets, mut control: Control) {
+    fn claim_bread(row: &mut Actor, wallets: Wallets) {
         if row.id().row() < 6 {
             let fortune = wallets.open(&row.view());
             let claim = Relief {
@@ -109,7 +103,7 @@ mod tests {
                 price: ticks(10, 0),
                 heating: zero(),
             }
-            .settle(&wallets, &fortune, &mut control.words);
+            .settle(&wallets, &fortune);
             row.public_claims = claim;
         }
     }
