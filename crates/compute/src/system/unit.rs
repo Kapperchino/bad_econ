@@ -111,6 +111,10 @@ pub trait SystemParam: CubeType {
         Vec::new()
     }
 
+    fn temporaries() -> Vec<super::Temporary> {
+        Vec::new()
+    }
+
     fn journals() -> Vec<super::Journal> {
         Vec::new()
     }
@@ -155,6 +159,26 @@ impl SystemParam for RowId {
 impl Unit<'_> {
     pub fn expand<S: System>(&self, system: &S) {
         declared::expanding(self.spec, || system.expand(self));
+    }
+
+    pub fn delegated(&self) -> Unit<'_> {
+        Unit {
+            lane_mode: match self.spec.lanes {
+                Lanes::Single => LaneMode::Single,
+                _ => self.lane_mode,
+            },
+            ..*self
+        }
+    }
+
+    pub fn batch_owner(&self) -> Unit<'_> {
+        Unit {
+            place: PlaceExpand {
+                thread: self.place.group,
+                ..self.place
+            },
+            ..*self
+        }
     }
 
     pub fn place(&self) -> PlaceExpand {

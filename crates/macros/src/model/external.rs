@@ -79,6 +79,9 @@ impl Domain {
 
     fn compile(mut self, mut item: ItemFn) -> Result<TokenStream> {
         let helpers = super::query::helpers(&mut item)?;
+        if self.group.is_none() {
+            super::query::infer_workflow(&mut item.block);
+        }
         let inferred = super::rule::slices(&mut item)?;
         self.group = self.group.or(inferred);
         self.visit_block_mut(&mut item.block);

@@ -463,6 +463,7 @@ pub(super) struct DerivedStores {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Scratch {
     Gift(ColumnId),
+    Collection(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

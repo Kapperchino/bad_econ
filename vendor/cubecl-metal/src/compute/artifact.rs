@@ -159,7 +159,7 @@ impl ArtifactCompiler for MetalArtifactCompiler {
             io: lowered.io.take(),
             entrypoint_name: lowered.entrypoint_name,
             cube_dim: (cube_dim.x, cube_dim.y, cube_dim.z),
-            source: lowered.source,
+            source: rewrite_atomics(&lowered.source),
             constants,
         };
         let kernel = Log::compiling(
@@ -178,10 +178,12 @@ impl PipelineBuilder {
     }
 
     /// Has the device build `entry`'s library and pipeline.
-    pub(crate) fn build(&self, entry: &MslCacheEntry) -> Result<MetalCompiledKernel, CompilationError> {
+    pub(crate) fn build(
+        &self,
+        entry: &MslCacheEntry,
+    ) -> Result<MetalCompiledKernel, CompilationError> {
         let cube_dim = entry.cube_dim.into();
-        let source = rewrite_atomics(&entry.source);
-        let pipeline = self.create_pipeline(&source, &entry.entrypoint_name, cube_dim)?;
+        let pipeline = self.create_pipeline(&entry.source, &entry.entrypoint_name, cube_dim)?;
         Ok(MetalCompiledKernel {
             pipeline,
             cube_dim,
@@ -291,7 +293,9 @@ fn identifier_counts(source: &str) -> std::collections::HashMap<&str, usize> {
 }
 
 fn rewrite_atomics(source: &str) -> String {
-    let counts = identifier_counts(source);
+    let counts = source
+        .contains(" = atomic_exchange_explicit(")
+        .then(|| identifier_counts(source));
     let mut output = String::with_capacity(source.len() + 512);
     for line in source.split_inclusive('\n') {
         let store = line
@@ -299,7 +303,7 @@ fn rewrite_atomics(source: &str) -> String {
             .strip_prefix("uint32_t const ")
             .and_then(|rest| {
                 let (name, arguments) = rest.split_once(" = atomic_exchange_explicit(")?;
-                (counts.get(name) == Some(&1)).then_some(arguments)
+                (counts.as_ref()?.get(name) == Some(&1)).then_some(arguments)
             });
         match store {
             Some(arguments) => {
@@ -310,8 +314,9 @@ fn rewrite_atomics(source: &str) -> String {
             None => output.push_str(line),
         }
     }
-    let communicates =
-        output.contains("threadgroup_barrier") || output.contains("atomic_compare_exchange");
+    let communicates = output.contains("threadgroup_barrier")
+        || output.contains("atomic_compare_exchange")
+        || output.contains("atomic_fetch_min");
     let device_load = match communicates {
         true => "atomic_load_explicit(p, memory_order_relaxed)",
         false => "*reinterpret_cast<device T*>(p)",
@@ -322,7 +327,10 @@ fn rewrite_atomics(source: &str) -> String {
          template<typename T> inline T plain_load(threadgroup atomic<T>* p, memory_order) {{ return atomic_load_explicit(p, memory_order_relaxed); }}\n"
     );
     let output = output.replace("atomic_load_explicit(", "plain_load(");
-    match output.find("using namespace metal;\n") {
+    match output
+        .find("using namespace metal;\n")
+        .filter(|_| output.contains("plain_load("))
+    {
         Some(at) => {
             let split = at + "using namespace metal;\n".len();
             format!("{}{}{}", &output[..split], helpers, &output[split..])

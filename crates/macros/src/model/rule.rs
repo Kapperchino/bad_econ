@@ -18,12 +18,38 @@ pub(super) struct Rule {
     pub step: TokenStream,
 }
 
+fn delegated(block: &mut syn::Block) -> Option<syn::Path> {
+    let (source, target) = match block.stmts.as_slice() {
+        [syn::Stmt::Expr(Expr::Assign(assignment), _)] if own(&assignment.left).is_some() => {
+            (&*assignment.right, &*assignment.left)
+        }
+        _ => None?,
+    };
+    let path = match source {
+        Expr::Call(call) if let Expr::Path(path) = &*call.func
+            && path.path.segments.len() >= 2
+            && path.path.segments.iter().all(|segment| segment.arguments.is_empty()
+                && segment.ident.to_string().starts_with(char::is_lowercase))
+            && call.args.iter().all(|arg| own(arg).is_some() || matches!(arg, Expr::Lit(_))
+                || matches!(arg, Expr::MethodCall(method) if named(&method.receiver,"self") && method.method == "index")) => path.path.clone(),
+        _ => None?,
+    };
+    *block = parse_quote!({
+        let __computed = #source;
+        if __query_group.leader() {
+            #target = __computed;
+        }
+    });
+    Some(path)
+}
+
 impl Rule {
     pub fn compile(
         model: &super::Model,
         owner: &Type,
         mut method: ImplItemFn,
         derived: Option<TokenStream>,
+        stream: Option<&Ident>,
     ) -> Result<Self> {
         let sig = &method.sig;
         if sig.asyncness.is_some()
@@ -43,6 +69,10 @@ impl Rule {
         let timing = Timing::parse(&method.attrs)?;
         let entity = population::name(owner)?;
         let row = format_ident!("{entity}Row");
+        let draws = stream.map(|origin| {
+            let label = format_ident!("{}_{origin}", snake(&entity));
+            quote!(#[draws_with(#owner, #label)])
+        });
         let name = label.unwrap_or_else(|| {
             format_ident!(
                 "{}_{}",
@@ -71,6 +101,14 @@ impl Rule {
             body.handler = Some(field.clone());
         }
         timing.apply(model, &entity, &mut method.block)?;
+        let delegate = match &method.sig.output {
+            ReturnType::Default if method.attrs.is_empty() => delegated(&mut method.block),
+            _ => None,
+        };
+        let delegation = delegate.map(|path| {
+            body.inputs.insert(Input::QueryGroup);
+            quote!(#[model_delegate(#path)])
+        });
         let lanes = super::query::compile(
             model,
             &entity,
@@ -80,10 +118,7 @@ impl Rule {
             inputs.iter().copied(),
             &mut body.inputs,
         )?;
-        let changed = match lanes.lanes {
-            None => model.changes.filter(&entity, &method.sig.ident, &name),
-            Some(_) => None,
-        };
+        let changed = model.changes.filter(&entity, &method.sig.ident, &name);
         let hint = lanes.hint;
         let lanes = lanes.lanes.map(|mode| quote!(, lanes = #mode));
         body.visit_block_mut(&mut method.block);
@@ -124,12 +159,20 @@ impl Rule {
                         "batch transactions require a mutable update rule without random draws, other partner debits or cooperative queries",
                     ))?;
                 }
+                let step = match batch.collective(&body.inputs) {
+                    true => {
+                        let cadence = timing.cadence().unwrap_or_else(|| quote!(Cadence::Daily));
+                        quote!(builder.ranked_batch(#cadence, #name);)
+                    }
+                    false => step,
+                };
                 Ok(Self {
                     stage: body.stage,
                     definition: batch.definition(
                         &entity,
                         &name,
                         quote!(#(#inputs,)* #(#extra,)*),
+                        &body.inputs,
                         block,
                     ),
                     step,
@@ -142,6 +185,8 @@ impl Rule {
                     #[::bad_econ_core::system(over = #owner #lanes)]
                     #[model_context]
                     #changed
+                    #delegation
+                    #draws
                     #hint
                     fn #name(#mutable __entity: #row, #(#inputs,)* #(#extra,)* #events) #block
                 },

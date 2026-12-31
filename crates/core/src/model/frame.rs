@@ -12,6 +12,7 @@ use bad_econ_compute::{
 use cubecl::{prelude::*, storage::ManagedResource};
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub struct Frame {
     pub buffer: Buffer,
     pub stride: usize,
@@ -48,6 +49,7 @@ struct Field {
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Pass {
     Compare,
+    All,
     Visible,
     Copy,
 }
@@ -113,6 +115,14 @@ fn project(input: Config<Project>, members: Members) {
     if row < p.rows {
         match comptime!(p.pass) {
             Pass::Compare => p.write(row, row * (p.stride - 1)),
+            Pass::All => {
+                if row == 0 {
+                    p.output.set(0, p.rows);
+                }
+                let at = 1 + row * p.stride;
+                p.output.set(at, row);
+                p.write(row, at + 1);
+            }
             Pass::Visible => {
                 let show = p.source.get(p.visible + row) != 0;
                 p.positions.set(row, u32::cast_from(show));
@@ -145,10 +155,13 @@ pub(super) struct Snapshot {
 pub(super) enum Selection<'a> {
     Changes(Option<&'a Snapshot>),
     Visible(ColumnId),
+    All,
+    Reuse(&'a Buffer),
 }
 
 pub(super) struct Packed {
     pub frame: Frame,
+    pub positions: Buffer,
     pub snapshot: Option<Snapshot>,
 }
 
@@ -173,16 +186,22 @@ impl Packed {
             .checked_mul(stride)
             .filter(|&size| size < u32::MAX as usize)
             .context("projection exceeds the GPU address space")?;
-        let positions = device.empty(
-            ScanHierarchy::new(0, rows, device.workgroup(), 1)
-                .end
-                .max(1),
-        );
+        let positions = match selection {
+            Selection::All => device.blank(),
+            Selection::Reuse(positions) => positions.clone(),
+            _ => device.empty(
+                ScanHierarchy::new(0, rows, device.workgroup(), 1)
+                    .end
+                    .max(1),
+            ),
+        };
         let buffer = device.empty(1 + size);
         let mut previous = device.blank();
         let mut previous_rows = 0;
         let mut visible = 0;
         let first = match selection {
+            Selection::All => Pass::All,
+            Selection::Reuse(_) => Pass::Copy,
             Selection::Visible(id) => {
                 let span = table.layout.span(id);
                 (span.value_words() == 1)
@@ -227,6 +246,7 @@ impl Packed {
         };
         match rows {
             0 => device.clear(&buffer),
+            _ if matches!(first, Pass::All | Pass::Copy) => launch(first),
             _ => {
                 launch(first);
                 scan(device, &positions, 0, rows);
@@ -234,6 +254,7 @@ impl Packed {
             }
         }
         Ok(Self {
+            positions,
             frame: Frame {
                 buffer,
                 stride,

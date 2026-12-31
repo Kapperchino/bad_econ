@@ -6,6 +6,7 @@ mod stations {
     #[identified]
     #[derive(Default)]
     pub struct Station {
+        #[visible]
         pub cost: u32,
         pub fare: u32,
         pub quote: u32,
@@ -103,7 +104,16 @@ fn inferred_queries_and_cached_projections_follow_writes_and_replay_on_gpu() -> 
     let sales = projection!(Station, |revenue| revenue);
     assert_eq!(sales.range(&world, 1..3)?, [44u64 << 35, 43u64 << 35]);
     assert_eq!(fares.changed_rows(&world)?.changes.len(), 4);
-    let frame = fares.visible_buffer(&world, "cost")?;
+    let frame = fares.frame(&world)?;
+    let reused = fares.visible_buffer(&world, "cost")?;
+    assert!(bad_econ_compute::gpu::tensor::same_buffer(
+        &frame.buffer,
+        &reused.buffer
+    ));
+    assert_eq!(fares.changed_buffer(&world)?.unwrap().capacity, 4);
+    assert!(fares.changed_buffer(&world)?.is_none());
+    let ages = projection!(Station, |age| age);
+    let initial = ages.frame(&world)?;
     assert_eq!(
         world
             .device
@@ -118,6 +128,17 @@ fn inferred_queries_and_cached_projections_follow_writes_and_replay_on_gpu() -> 
     assert!(fares.changed(&world)?.is_none());
     assert!(fares.changed_rows(&world)?.changes.is_empty());
     assert_eq!(world.entities::<Station>()?[0].age, 2);
+    let next = ages.frame(&world)?;
+    assert_eq!(
+        world
+            .device
+            .read_counted(&initial.buffer, initial.stride, 0)?,
+        [1, 1, 2, 1, 3, 1]
+    );
+    assert_eq!(
+        world.device.read_counted(&next.buffer, next.stride, 0)?,
+        [1, 2, 2, 2, 3, 2]
+    );
     let plan = world.execution_plan()?;
     assert!(
         plan.contains("station_set_fare + station_publish"),
@@ -141,11 +162,27 @@ fn inferred_queries_and_cached_projections_follow_writes_and_replay_on_gpu() -> 
     world.advance()?;
     assert!(fares.changed_rows(&world)?.changes.is_empty());
     world.advance()?;
+    let tickets = world.entities::<Ticket>()?;
+    let mut distribution = std::collections::BTreeMap::new();
+    for ticket in &tickets {
+        *distribution
+            .entry((ticket.station, ticket.updates))
+            .or_insert(0) += 1;
+    }
     assert!(
-        world
-            .entities::<Ticket>()?
+        tickets
             .iter()
-            .all(|ticket| ticket.updates == if ticket.station == 1 { 1 } else { 2 })
+            .all(|ticket| ticket.updates == if ticket.station == 1 { 1 } else { 2 }),
+        "{distribution:?}\n{plan}"
+    );
+    let patches = fares.changed_buffer(&world)?.unwrap();
+    assert_eq!(patches.capacity, 3);
+    assert_eq!(
+        world
+            .device
+            .read_counted(&patches.buffer, patches.stride, 0)?
+            .len(),
+        3 * patches.stride
     );
     let delta = fares.changed_rows(&world)?;
     assert_eq!(delta.rows, 3);
@@ -246,9 +283,15 @@ mod matching {
         pub third: u32,
         pub remaining: u32,
         pub expanded: u32,
+        pub nested: u32,
         pub combined: u32,
         pub materialized: u32,
         pub outer: u32,
+        pub full: u32,
+        pub low: u64,
+        pub high: u64,
+        pub lag: u64,
+        pub mean: u64,
         pub windows: u64,
         pub by_parity: u32,
     }
@@ -274,6 +317,15 @@ mod matching {
                 .flat_map(|p| 0u32..p.key)
                 .take(6)
                 .sum::<u32>();
+            let mut triples = parents.iter().flat_map(|p| {
+                children
+                    .iter()
+                    .filter(|c| c.key == p.key)
+                    .flat_map(|c| (0u32..p.key).map(|i| i + c.index() + p.index()))
+            });
+            let _front = triples.next();
+            let _next = triples.next();
+            let nested = triples.sum::<u32>();
             let combined = (2u32..4u32).chain(7u32..9u32).fold(0u32, |a, v| a * 10 + v);
             let stored = parents
                 .iter()
@@ -289,6 +341,24 @@ mod matching {
                 .iter()
                 .left_join_by(children.iter(), |p| p.key, |c| c.key)
                 .fold(0u32, |a, (_, other)| a * 10 + other.index_or(8u32) + 1);
+            let full = parents
+                .iter()
+                .full_join_by(children.iter(), |p| p.key, |c| c.key)
+                .fold(0u32, |a, (p, c)| {
+                    a * 10 + p.index_or(8u32) + c.index_or(8u32)
+                });
+            let low = (1u32..7u32)
+                .window_min_by(2, 2, |v| v % 2, |v| v as u64)
+                .sum::<u64>();
+            let high = (1u32..7u32)
+                .window_max_by(2, 2, |v| v % 2, |v| 7u64 - v as u64)
+                .sum::<u64>();
+            let lag = (1u32..7u32)
+                .window_lag_by(2, 2, |v| v % 2, |v| v as u64)
+                .sum::<u64>();
+            let mean = (1u32..7u32)
+                .window_mean_by(2, 2, |v| v % 2, |v| v as u64)
+                .sum::<u64>();
             let windows = (1u32..7u32)
                 .window_sum_by(2, 2, |v| v % 2, |v| v as u64)
                 .sum::<u64>();
@@ -296,6 +366,11 @@ mod matching {
                 .iter()
                 .join_by(children.iter(), |p| p.key & 1, |c| c.key & 1)
                 .count();
+            self.full = full;
+            self.low = low;
+            self.high = high;
+            self.lag = lag;
+            self.mean = mean;
             self.windows = windows;
             self.by_parity = by_parity;
             self.combined = combined;
@@ -308,6 +383,7 @@ mod matching {
             self.third = third.index;
             self.remaining = left;
             self.expanded = expanded;
+            self.nested = nested;
         }
     }
 }
@@ -332,8 +408,14 @@ fn lazy_indexed_joins_resume_in_duplicate_keys_and_expand_ranges_on_gpu() -> Res
         [0, 0, 2, 2]
     );
     assert_eq!(report.expanded, 4);
+    assert_eq!(report.nested, 35);
     assert_eq!(report.combined, 2378);
     assert_eq!(report.windows, 31);
+    assert_eq!(report.full, 293361);
+    assert_eq!(
+        [report.low, report.high, report.lag, report.mean],
+        [13, 29, 3, 17]
+    );
     assert_eq!(report.by_parity, 8);
     assert_eq!(report.materialized, 13213);
     assert_eq!(report.outer, 139213);
@@ -362,6 +444,12 @@ mod logistics {
     }
 
     impl Road {
+        #[at(2)]
+        fn reopen(&mut self) {
+            if self.index() == 0 {
+                self.time = 0;
+            }
+        }
         #[at(1)]
         fn close(&mut self) {
             if self.index() == 0 {
@@ -458,6 +546,23 @@ fn routes_and_nearest_neighbors_handle_ties_isolation_and_overflow_on_gpu() -> R
         [(1, 5, 1), (2, 1, 0), (2, 0, 1), (u32::MAX, 999, 99)]
     );
     world.advance()?;
+    assert_eq!(
+        paths.route(&world, 0, 2)?,
+        Some(Path {
+            next: 2,
+            distance: 7
+        })
+    );
+    let closed = world.checkpoint()?;
+    world.advance()?;
+    assert_eq!(
+        paths.route(&world, 0, 2)?,
+        Some(Path {
+            next: 1,
+            distance: 4
+        })
+    );
+    world.restore(&closed)?;
     assert_eq!(
         paths.route(&world, 0, 2)?,
         Some(Path {
@@ -726,6 +831,32 @@ fn ranked_orders_draw_on_shared_suppliers_without_spending_reserves_on_gpu() -> 
         [(2, 4), (3, 6), (0, 0), (0, 0)]
     );
     assert_eq!(world.entities::<Bank>()?[0].funds, 3);
+    let mut market = orders::builder();
+    market
+        .create(5, |_| Depot { goods: 41 })
+        .create(7, |_| Bank { funds: 52 })
+        .create(277, |i| Bid {
+            bank: (i % 7) as u32,
+            depot: (i % 5) as u32,
+            ordinal: (i % 13) as u32,
+            goods: 0,
+            funds: 0,
+        });
+    let mut trading = market.open(17)?;
+    trading.advance()?;
+    let bids = trading.entities::<Bid>()?;
+    let mut depots = [41u32; 5];
+    let mut banks = [25u32; 7];
+    let mut ranked = bids.iter().collect::<Vec<_>>();
+    ranked.sort_by_key(|bid| bid.ordinal);
+    for bid in ranked {
+        let available = &mut depots[bid.depot as usize];
+        let money = &mut banks[bid.bank as usize];
+        let lots = 3.min(*available).min(*money);
+        assert_eq!((bid.goods, bid.funds), (lots, lots * 2));
+        *available -= lots;
+        *money -= lots;
+    }
     Ok(())
 }
 
@@ -814,6 +945,11 @@ mod formulas {
     use crate::model::prelude::*;
 
     #[calculation]
+    pub fn double(value: u32) -> u32 {
+        value * 2
+    }
+
+    #[calculation]
     pub fn triangular(last: u32) -> u32 {
         (0u32..last).map(|at| at + 1).sum::<u32>()
     }
@@ -825,6 +961,7 @@ mod attendance {
     pub struct Place {
         pub visits: u32,
         pub checksum: u32,
+        pub doubled: u32,
     }
     pub struct Visitor {
         pub place: Ref<Place>,
@@ -833,6 +970,10 @@ mod attendance {
     impl Place {
         fn count_entries(&mut self) {
             self.checksum = formulas::triangular(self.index());
+        }
+
+        fn calculate(&mut self) {
+            self.doubled = formulas::double(self.checksum);
         }
 
         fn admit(&mut self, visitors: &[Visitor]) {
@@ -853,17 +994,35 @@ fn profiled_queries_compare_plans_on_real_ticks_without_replaying_side_effects_o
     game.create(8, |_| Place {
         visits: 0,
         checksum: 0,
+        doubled: 0,
     })
     .create(512, |i| Visitor {
         place: if i < 480 { 0 } else { 1 },
         active: i % 2 == 0,
     });
     let mut world = game.open(42)?;
-    crate::world::Profile::of(&mut world, 7)?;
+    world.run(6)?;
+    let automatic = world.execution_plan()?;
+    assert!(
+        automatic.contains("occupied 2/8, largest partition 480"),
+        "{automatic}"
+    );
+    assert!(
+        !automatic.contains("single []") && !automatic.contains("parallel []"),
+        "{automatic}"
+    );
+    crate::world::Profile::of(&mut world, 1)?;
     assert_eq!(world.entities::<Place>()?[7].checksum, 28);
+    assert_eq!(world.entities::<Place>()?[7].doubled, 56);
+    assert!(
+        automatic.contains("place_count_entries Search ->")
+            && automatic.contains("place_calculate Single ->"),
+        "{automatic}"
+    );
     let plan = world.execution_plan()?;
     assert!(
-        plan.contains("GPU samples single [")
+        plan.contains("filters kept 256/512")
+            && plan.contains("GPU samples single [")
             && !plan.contains("single []")
             && !plan.contains("parallel []"),
         "{plan}"
@@ -936,5 +1095,190 @@ fn sorted_requests_preserve_independent_queues_and_sparse_downloads_on_gpu() -> 
     );
     world.advance()?;
     assert!(list.changed_rows(&world)?.changes.is_empty());
+    Ok(())
+}
+
+#[model]
+mod districts {
+    pub struct Region {
+        pub rate: u32,
+    }
+    pub struct City {
+        #[cascade]
+        pub region: Ref<Region>,
+    }
+    pub struct Home {
+        #[cascade]
+        pub city: Ref<City>,
+        pub updates: u32,
+    }
+    pub struct Notice {
+        pub code: u32,
+    }
+    impl Region {
+        #[at(1)]
+        fn adjust(&mut self) {
+            if self.index() == 1 {
+                self.rate += 5;
+                self.rate += 1;
+            }
+        }
+        fn leave(&self) {
+            if self.day() == 2 && self.index() == 0 {
+                self.despawn();
+            }
+        }
+    }
+    impl Home {
+        #[when_changed(city.region.rate)]
+        fn refresh(&mut self) {
+            self.updates += 1;
+        }
+        fn draw_notice(&self) {
+            if self.day() == 1 {
+                if self.random(0) < 0.5f32 {
+                    self.spawn(Notice { code: self.index() });
+                } else {
+                    self.spawn(Notice {
+                        code: self.index() + 260,
+                    });
+                }
+            }
+        }
+        fn announce(&self) {
+            let code = self.index() + 1;
+            if self.day() == 0 {
+                if code < 3 {
+                    self.spawn(Notice { code });
+                } else if code == 4 {
+                    self.spawn(Notice { code: 14 });
+                }
+                if code == 2 {
+                    self.spawn(Notice { code: 22 });
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sparse_notifications_and_deletions_follow_a_chain_of_relationships_on_gpu() -> Result<()> {
+    use districts::{City, Home, Notice, Region};
+    let mut game = districts::builder();
+    game.create(2, |_| Region { rate: 1 })
+        .create(4, |i| City {
+            region: (i % 2) as u32,
+        })
+        .create(260, |i| Home {
+            city: (i % 4) as u32,
+            updates: 0,
+        })
+        .create(0, |_| Notice { code: 0 });
+    let mut world = game.open(13)?;
+    world.advance()?;
+    let codes = projection!(Notice, |code| code);
+    assert_eq!(codes.read(&world)?, [1, 2, 14, 22]);
+    let save = world.checkpoint()?;
+    let counts = projection!(Home, |updates| updates);
+    world.advance()?;
+    assert_eq!(counts.read(&world)?, [1, 2].repeat(130));
+    let sent = codes.read(&world)?;
+    let mut senders = sent[4..].iter().map(|code| code % 260).collect::<Vec<_>>();
+    senders.sort_unstable();
+    assert_eq!(senders, (0..260).collect::<Vec<_>>());
+    world.run(2)?;
+    assert_eq!(world.rows::<City>(), 2);
+    assert_eq!(counts.read(&world)?, [2; 130]);
+    world.restore(&save)?;
+    world.run(3)?;
+    assert_eq!(codes.read(&world)?, sent);
+    assert_eq!(counts.read(&world)?, [2; 130]);
+    Ok(())
+}
+
+#[model]
+mod aisles {
+    pub struct Lot {
+        pub aisle: Ref<Aisle>,
+        pub item: u32,
+    }
+    #[derive(Default)]
+    pub struct Aisle {
+        pub sum: u64,
+        pub scaled: u64,
+        pub listed: u32,
+        pub refreshes: u32,
+    }
+    impl Lot {
+        #[at(2)]
+        fn adjust(&mut self) {
+            if self.index() % 2 == 1 {
+                self.item += 1;
+            }
+        }
+        fn restock(&self) {
+            if self.day() == 0 {
+                self.spawn(Self {
+                    aisle: self.aisle,
+                    item: self.item,
+                });
+            }
+        }
+    }
+
+    impl Aisle {
+        #[when_changed(sum(Lot.aisle.item))]
+        fn refresh(&mut self) {
+            self.refreshes += 1;
+        }
+        fn display(&mut self, lots: &[Lot]) {
+            let subset = lots
+                .related(|lot| lot.aisle)
+                .filter(|lot| lot.item < 300)
+                .map(|lot| lot.item as u64)
+                .collect::<Vec<u64>>();
+            let all = lots
+                .iter()
+                .filter(|lot| lot.item >= 300)
+                .map(|lot| lot.item)
+                .collect::<Vec<u32>>();
+            let raw = subset.iter().sum::<u64>();
+            let scaled = subset.iter().map(|value| value * 2u64).sum::<u64>();
+            let listed = all.iter().count();
+            self.sum = raw;
+            self.scaled = scaled;
+            self.listed = listed;
+        }
+    }
+}
+
+#[test]
+fn dynamic_collections_resize_with_linked_populations_and_restore_on_gpu() -> Result<()> {
+    use aisles::{Aisle, Lot};
+    let mut game = aisles::builder();
+    game.create(3, |_| Aisle::default()).create(512, |i| Lot {
+        aisle: (i % 2) as u32,
+        item: i as u32,
+    });
+    let mut world = game.open(111)?;
+    let values = projection!(Aisle, |sum, scaled, listed| (sum, scaled, listed));
+    let opening = world.checkpoint()?;
+    world.advance()?;
+    assert_eq!(
+        values.read(&world)?,
+        [(22350, 44700, 212), (22500, 45000, 212), (0, 0, 212)]
+    );
+    world.advance()?;
+    assert_eq!(
+        values.read(&world)?,
+        [(44700, 89400, 424), (45000, 90000, 424), (0, 0, 424)]
+    );
+    world.advance()?;
+    let counts = projection!(Aisle, |refreshes| refreshes);
+    assert_eq!(counts.read(&world)?, [2, 3, 1]);
+    world.restore(&opening)?;
+    world.advance()?;
+    assert_eq!(counts.read(&world)?, [1, 1, 1]);
+    assert_eq!(values.read(&world)?[0], (22350, 44700, 212));
     Ok(())
 }

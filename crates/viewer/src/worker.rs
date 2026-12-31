@@ -4,19 +4,20 @@ use super::{
 };
 use anyhow::Result;
 use bad_econ_domain::{Identity, InspectionRequest, Scenario, enterprise::EnterpriseState};
-use bad_econ_simulation::reporting::company_report::{CompanyReport, FirmSite};
+use bad_econ_simulation::reporting::company_report::{CompanyReport, FirmView};
 use bad_econ_simulation::{
     Simulation,
     runtime::{RuntimeState, SimulationCommand},
 };
 use crossbeam_channel::{Receiver, RecvError, RecvTimeoutError};
-use std::time::Instant;
+use std::{cell::RefCell, time::Instant};
 
 #[cfg(test)]
 mod tests;
 
 struct Publisher<F> {
     data: SharedDisplay,
+    firms: RefCell<FirmView>,
     wake: F,
 }
 
@@ -41,7 +42,11 @@ pub(super) fn run(
     data: SharedDisplay,
     wake: impl Fn(),
 ) -> Result<()> {
-    let publisher = Publisher { data, wake };
+    let publisher = Publisher {
+        data,
+        wake,
+        firms: RefCell::default(),
+    };
     let mut speed = Speed::Normal;
     let mut next_day = Instant::now();
     let mut target = RunTarget::Open;
@@ -188,7 +193,7 @@ fn publish(
         Publication::Restart | Publication::Comparison { .. } => true,
     };
     let observation = new_observation
-        .then(|| ObservationUpdate::new(simulation))
+        .then(|| ObservationUpdate::new(simulation, &mut publisher.firms.borrow_mut()))
         .transpose()?;
     let request = match publication {
         Publication::Restart | Publication::Comparison { .. } => None,
@@ -260,8 +265,8 @@ struct ObservationUpdate {
 }
 
 impl ObservationUpdate {
-    fn new(simulation: &mut Simulation) -> Result<Self> {
-        let report = CompanyReport::new(FirmSite::read_all(simulation)?)?;
+    fn new(simulation: &Simulation, view: &mut FirmView) -> Result<Self> {
+        let report = CompanyReport::new(view.read(simulation)?)?;
         let mut open = report.firms.iter().peekable();
         let identities = simulation
             .actors()

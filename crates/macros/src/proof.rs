@@ -33,18 +33,22 @@ impl Sum {
     }
 
     fn product(&self, other: &Self) -> Result<Self> {
-        let factor = |sum: &Self| match sum.0.first_key_value() {
-            Some((word, 1)) if sum.0.len() == 1 => Ok(word.clone()),
-            _ => Err(Error::new(
-                proc_macro2::Span::call_site(),
-                "expected a single product factor",
-            )),
-        };
-        let left = factor(self)?;
-        let right = factor(other)?;
-        let mut factors = left.split('*').chain(right.split('*')).collect::<Vec<_>>();
-        factors.sort_unstable();
-        Ok(Self(BTreeMap::from([(factors.join("*"), 1)])))
+        let mut product = Self::default();
+        for (left, a) in &self.0 {
+            for (right, b) in &other.0 {
+                let mut factors = left.split('*').chain(right.split('*')).collect::<Vec<_>>();
+                factors.sort_unstable();
+                let term = product.0.entry(factors.join("*")).or_default();
+                *term = a
+                    .checked_mul(*b)
+                    .and_then(|value| term.checked_add(value))
+                    .ok_or_else(|| {
+                        Error::new(proc_macro2::Span::call_site(), "proof product exceeds i64")
+                    })?;
+            }
+        }
+        product.0.retain(|_, term| *term != 0);
+        Ok(product)
     }
 
     fn nonnegative(&self) -> bool {
@@ -260,7 +264,7 @@ impl Proof {
                 let value = count.product(&rate)?;
                 let mut bounded = false;
                 for limit in &self.capacities {
-                    if limit.rate == rate && self.holds(&count, &limit.count)? {
+                    if self.holds(&rate, &limit.rate)? && self.holds(&count, &limit.count)? {
                         self.bounds.push(limit.resource.combine(&value, -1)?);
                         bounded = true;
                     }
@@ -410,6 +414,7 @@ impl Proof {
 
     fn sum(&self, expr: &Expr) -> Result<Sum> {
         match expr {
+            Expr::Paren(paren) => self.sum(&paren.expr),
             Expr::Binary(add) if matches!(add.op, BinOp::Add(_)) => {
                 self.sum(&add.left)?.combine(&self.sum(&add.right)?, 1)
             }

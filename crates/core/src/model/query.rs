@@ -443,16 +443,37 @@ pub fn measure(
     context.group.folded(values)
 }
 
+struct Caller {
+    faults: crate::fault::FaultsExpand,
+    target: Option<std::any::TypeId>,
+    group: <Group as CubeType>::ExpandType,
+}
+
 thread_local! {
-    static CALLER: std::cell::RefCell<Option<crate::fault::FaultsExpand>> = const { std::cell::RefCell::new(None) };
+    static CALLER: std::cell::RefCell<Option<Caller>> = const { std::cell::RefCell::new(None) };
 }
 
 #[doc(hidden)]
-pub struct Binding(Option<crate::fault::FaultsExpand>);
+pub struct Binding(Option<Caller>);
 
 impl Binding {
-    pub fn new(unit: &bad_econ_compute::system::Unit<'_>) -> Self {
-        Self(CALLER.replace(Some(Faults::of(unit))))
+    pub fn new(
+        unit: &bad_econ_compute::system::Unit<'_>,
+        target: Option<std::any::TypeId>,
+    ) -> Self {
+        use bad_econ_compute::system::{Delegation, SystemParam, delegation};
+        let group = match target {
+            Some(_) => {
+                delegation(Delegation::Candidate);
+                Group::fetch(unit)
+            }
+            None => Group::__expand_alone(unit.scope),
+        };
+        Self(CALLER.replace(Some(Caller {
+            faults: Faults::of(unit),
+            target,
+            group,
+        })))
     }
 }
 
@@ -463,23 +484,32 @@ impl Drop for Binding {
 }
 
 #[doc(hidden)]
-pub fn serial() -> Context {
+pub fn context(_target: Option<std::any::TypeId>) -> Context {
     unreachable!()
 }
 
 #[doc(hidden)]
-pub mod serial {
+pub mod context {
     use super::*;
 
-    pub fn expand(scope: &Scope) -> ContextExpand {
-        ContextExpand {
-            group: Group::__expand_alone(scope),
-            faults: CALLER.with_borrow(|caller| {
-                caller
-                    .clone()
-                    .expect("call this calculation from a model rule")
-            }),
-        }
+    pub fn expand(scope: &Scope, target: Option<std::any::TypeId>) -> ContextExpand {
+        use bad_econ_compute::system::{Delegation, delegation};
+        CALLER.with_borrow(|caller| {
+            let caller = caller
+                .as_ref()
+                .expect("call this calculation from a model rule");
+            let group = match target {
+                Some(id) if Some(id) == caller.target => {
+                    delegation(Delegation::Cooperative);
+                    caller.group.clone()
+                }
+                _ => Group::__expand_alone(scope),
+            };
+            ContextExpand {
+                group,
+                faults: caller.faults.clone(),
+            }
+        })
     }
 }
 
@@ -533,6 +563,7 @@ pub const fn window_slots(groups: usize, width: usize) -> usize {
 #[derive(CubeType)]
 pub struct Windows {
     heads: Array<u32>,
+    lengths: Array<u32>,
     totals: Array<u64>,
     values: Array<u64>,
     #[cube(comptime)]
@@ -545,6 +576,7 @@ pub struct Windows {
 impl Windows {
     pub fn new(#[comptime] groups: usize, #[comptime] width: usize) -> Windows {
         Windows {
+            lengths: super::filled::<u32>(0u32, comptime!(groups)),
             heads: super::filled::<u32>(0u32, comptime!(groups)),
             totals: super::filled::<u64>(0u64, comptime!(groups)),
             values: super::filled::<u64>(0u64, comptime!(window_slots(groups, width))),
@@ -553,16 +585,63 @@ impl Windows {
         }
     }
 
-    pub fn include(&mut self, key: u32, amount: u64, faults: &mut Faults) -> u64 {
-        let group = bucket(key, comptime!(self.groups), faults);
+    fn push(&mut self, group: u32, amount: u64) -> u64 {
         let head = self.heads[group as usize];
         let width = comptime!(self.width as u32);
         let slot = group * width + head;
-        let kept = self.totals[group as usize] - self.values[slot as usize];
-        let next = add(kept, amount, faults);
+        let old = self.values[slot as usize];
         self.values[slot as usize] = amount;
         self.heads[group as usize] = (head + 1) % width;
+        self.lengths[group as usize] = min(width, self.lengths[group as usize] + 1);
+        old
+    }
+
+    pub fn lag(&mut self, key: u32, amount: u64, faults: &mut Faults) -> u64 {
+        let group = bucket(key, comptime!(self.groups), faults);
+        self.push(group, amount)
+    }
+
+    pub fn include(&mut self, key: u32, amount: u64, faults: &mut Faults) -> u64 {
+        let group = bucket(key, comptime!(self.groups), faults);
+        let old = self.push(group, amount);
+        let kept = self.totals[group as usize] - old;
+        let next = add(kept, amount, faults);
         self.totals[group as usize] = next;
         next
+    }
+
+    pub fn mean(&mut self, key: u32, amount: u64, faults: &mut Faults) -> u64 {
+        let group = bucket(key, comptime!(self.groups), faults);
+        let total = self.include(group, amount, faults);
+        total / u64::cast_from(self.lengths[group as usize])
+    }
+
+    fn extreme(
+        &mut self,
+        key: u32,
+        amount: u64,
+        faults: &mut Faults,
+        #[comptime] order: Order,
+    ) -> u64 {
+        let group = bucket(key, comptime!(self.groups), faults);
+        self.push(group, amount);
+        let start = group * comptime!(self.width as u32);
+        let mut result = amount;
+        for offset in 0u32..self.lengths[group as usize] {
+            let value = self.values[(start + offset) as usize];
+            result = match comptime!(order) {
+                Order::Ascending => min(result, value),
+                Order::Descending => max(result, value),
+            };
+        }
+        result
+    }
+
+    pub fn least(&mut self, key: u32, amount: u64, faults: &mut Faults) -> u64 {
+        self.extreme(key, amount, faults, comptime!(Order::Ascending))
+    }
+
+    pub fn greatest(&mut self, key: u32, amount: u64, faults: &mut Faults) -> u64 {
+        self.extreme(key, amount, faults, comptime!(Order::Descending))
     }
 }

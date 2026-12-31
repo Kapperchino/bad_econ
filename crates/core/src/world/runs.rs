@@ -3,7 +3,7 @@ use crate::table::{ColumnId, ColumnSpan};
 use bad_econ_compute::gpu::device::Piece;
 use std::{collections::BTreeMap, ops::Range};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CellRun {
     pub column: ColumnId,
     pub key: u32,
@@ -61,5 +61,40 @@ impl<'a> StoredRun<'a> {
             }
         };
         self.span.unpacked(&stored).into_owned()
+    }
+}
+
+#[derive(Default)]
+pub struct CellCache {
+    runs: Vec<CellRun>,
+    stamps: Vec<super::Revisions>,
+    values: Vec<Vec<u32>>,
+}
+
+impl CellCache {
+    pub fn read(&mut self, world: &World, runs: &[CellRun]) -> anyhow::Result<&[Vec<u32>]> {
+        let pending = runs
+            .iter()
+            .enumerate()
+            .filter(|(i, run)| {
+                self.runs.get(*i) != Some(*run) || !self.stamps[*i].matches(world, &[run.column])
+            })
+            .map(|(i, run)| (i, run.clone()))
+            .collect::<Vec<_>>();
+        if !pending.is_empty() {
+            let (indices, changed): (Vec<_>, Vec<_>) = pending.into_iter().unzip();
+            let values = world.read_cells(&changed)?;
+            self.values.resize_with(runs.len(), Vec::new);
+            self.stamps
+                .resize_with(runs.len(), super::Revisions::default);
+            for (i, value) in indices.into_iter().zip(values) {
+                self.values[i] = value;
+                self.stamps[i] = super::Revisions::of(world, &[runs[i].column]);
+            }
+        }
+        self.values.truncate(runs.len());
+        self.stamps.truncate(runs.len());
+        runs.clone_into(&mut self.runs);
+        Ok(&self.values)
     }
 }

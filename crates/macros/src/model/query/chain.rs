@@ -46,6 +46,7 @@ pub(super) enum Reduction {
     Each,
     Sequential,
     Collect(Box<syn::TypeArray>),
+    Vector(Ident),
     Fold(Box<Expr>),
     Reduce(Box<Expr>),
 }
@@ -72,11 +73,19 @@ pub(super) enum JoinKind {
 #[derive(PartialEq)]
 pub(super) enum Source {
     Rows(Ident),
+    Full {
+        left: Ident,
+        right: Ident,
+        first: Ident,
+        second: Ident,
+    },
     Concat {
         left: Box<Source>,
         right: Box<Source>,
     },
     Flat {
+        outer: Ident,
+        prefix: Vec<Adapter>,
         left: Box<Source>,
         inner: Box<Source>,
         adapters: Vec<Adapter>,
@@ -134,7 +143,12 @@ impl Reduction {
     pub fn isolated(&self) -> bool {
         matches!(
             self,
-            Self::Each | Self::Sequential | Self::Collect(_) | Self::Fold(_) | Self::Reduce(_)
+            Self::Each
+                | Self::Sequential
+                | Self::Vector(_)
+                | Self::Collect(_)
+                | Self::Fold(_)
+                | Self::Reduce(_)
         )
     }
 }
@@ -145,6 +159,16 @@ struct Parameter {
 }
 
 impl VisitMut for Parameter {
+    fn visit_expr_closure_mut(&mut self, closure: &mut ExprClosure) {
+        if !closure
+            .inputs
+            .iter()
+            .any(|pat| matches!(pat, Pat::Ident(id) if id.ident == self.name))
+        {
+            visit_mut::visit_expr_closure_mut(self, closure);
+        }
+    }
+
     fn visit_block_mut(&mut self, block: &mut syn::Block) {
         let mut shadowed = false;
         for stmt in &mut block.stmts {
@@ -166,7 +190,10 @@ impl VisitMut for Parameter {
             {
                 *expr = match element.to_string().as_str() {
                     "__query_other" => parse_quote!(__query_other_index),
-                    "__outer" => parse_quote!(__outer_index),
+                    name if name.starts_with("__outer_") => {
+                        let index = format_ident!("{element}_index");
+                        parse_quote!(#index)
+                    }
                     _ => parse_quote!(__query_index),
                 };
             }
@@ -334,16 +361,101 @@ fn filter_map(body: Expr) -> Result<(Expr, Expr)> {
     })
 }
 
-impl Chain {
-    pub fn nested_cursor(&self) -> bool {
-        matches!(
-            self.source,
-            Source::Matching {
+impl Source {
+    pub fn depth(&self) -> usize {
+        match self {
+            Self::Flat { inner, .. } => 1 + inner.depth(),
+            Self::Matching {
                 kind: JoinKind::Pairs | JoinKind::Left,
                 ..
-            } | Source::Expand { .. }
-                | Source::Flat { .. }
+            }
+            | Self::Full { .. }
+            | Self::Expand { .. } => 1,
+            _ => 0,
+        }
+    }
+}
+
+fn flatten(
+    parent: Collection,
+    prefix: Vec<Adapter>,
+    action: &Expr,
+    source: &impl Fn(&Ident) -> Option<Storage>,
+    depth: usize,
+) -> Result<Collection> {
+    let outer = format_ident!("__outer_{depth}");
+    let mut nested = closure(action, parent.storage, &[&outer.to_string()])?;
+    if matches!(parent.storage, Storage::Population) {
+        let mut domain = Domain::default();
+        domain.entities.insert(outer.clone());
+        domain.visit_expr_mut(&mut nested);
+    }
+    let mut inner = match &nested {
+        Expr::Block(block) if let [syn::Stmt::Expr(value, None)] = block.block.stmts.as_slice() => {
+            value
+        }
+        _ => &nested,
+    };
+    let mut transforms = Vec::new();
+    while let Expr::MethodCall(step) = inner
+        && matches!(
+            step.method.to_string().as_str(),
+            "map" | "filter" | "filter_map" | "flat_map"
         )
+        && step.args.len() == 1
+    {
+        transforms.push(step);
+        inner = &step.receiver;
+    }
+    let mut child = Collection::read(inner, source).ok_or_else(|| {
+        Error::new_spanned(inner, "flat_map needs a range or a collection iterator")
+    })?;
+    let mut adapters = Vec::new();
+    for step in transforms.into_iter().rev() {
+        let arg = &step.args[0];
+        match step.method.to_string().as_str() {
+            "flat_map" if matches!(child.source, Source::Flat { .. }) => Err(Error::new_spanned(
+                step,
+                "nest the next flat_map inside the preceding one",
+            ))?,
+            "flat_map" => {
+                child = flatten(child, std::mem::take(&mut adapters), arg, source, depth + 1)?;
+            }
+            "filter" => adapters.push(Adapter::Filter(expression(arg, child.storage)?)),
+            "filter_map" => {
+                let (test, value) = filter_map(expression(arg, child.storage)?)?;
+                adapters.extend([Adapter::Filter(test), Adapter::Map(value)]);
+                child.storage = Storage::Records;
+            }
+            _ => {
+                adapters.push(Adapter::Map(expression(arg, child.storage)?));
+                child.storage = Storage::Records;
+            }
+        }
+    }
+    Ok(Collection {
+        source: Source::Flat {
+            outer,
+            prefix,
+            left: Box::new(parent.source),
+            inner: Box::new(child.source),
+            adapters,
+        },
+        storage: child.storage,
+    })
+}
+
+impl Chain {
+    pub fn nested_cursor(&self) -> bool {
+        self.source.depth() > 0
+    }
+
+    pub fn filtered(&self) -> bool {
+        !self.filters.is_empty()
+            || self
+                .adapters
+                .iter()
+                .any(|a| matches!(a, Adapter::Filter(_)))
     }
 
     pub fn pulls(&self) -> bool {
@@ -397,6 +509,7 @@ impl Chain {
                         call.method.to_string().as_str(),
                         "join"
                             | "join_by"
+                            | "full_join_by"
                             | "left_join_by"
                             | "semi_join_by"
                             | "anti_join_by"
@@ -472,66 +585,50 @@ impl Chain {
                             calls.pop();
                         }
                         _ => {
-                            let mut nested =
-                                closure(&expand.args[0], collection.storage, &["__outer"])?;
-                            let mut domain = Domain::default();
-                            if matches!(collection.storage, Storage::Population) {
-                                domain.entities.insert(parse_quote!(__outer));
-                            }
-                            domain.visit_expr_mut(&mut nested);
-                            let mut inner = match &nested {
-                                Expr::Block(block)
-                                    if let [syn::Stmt::Expr(value, None)] =
-                                        block.block.stmts.as_slice() =>
-                                {
-                                    value
-                                }
-                                _ => &nested,
-                            };
-                            let mut transforms = Vec::new();
-                            while let Expr::MethodCall(step) = inner
-                                && matches!(
-                                    step.method.to_string().as_str(),
-                                    "map" | "filter" | "filter_map"
-                                )
-                                && step.args.len() == 1
-                            {
-                                transforms.push(step);
-                                inner = &step.receiver;
-                            }
-                            let child = Collection::read(inner, &source).ok_or_else(|| {
-                                Error::new_spanned(
-                                    inner,
-                                    "flat_map needs a range or a collection iterator",
-                                )
-                            })?;
-                            let mut adapters = Vec::new();
-                            let mut storage = child.storage;
-                            for step in transforms.into_iter().rev() {
-                                let expr = expression(&step.args[0], storage)?;
-                                match step.method.to_string().as_str() {
-                                    "filter" => adapters.push(Adapter::Filter(expr)),
-                                    "filter_map" => {
-                                        let (test, value) = filter_map(expr)?;
-                                        adapters
-                                            .extend([Adapter::Filter(test), Adapter::Map(value)]);
-                                        storage = Storage::Records;
-                                    }
-                                    _ => {
-                                        adapters.push(Adapter::Map(expr));
-                                        storage = Storage::Records;
-                                    }
-                                }
-                            }
-                            collection.source = Source::Flat {
-                                left: Box::new(collection.source),
-                                inner: Box::new(child.source),
-                                adapters,
-                            };
-                            collection.storage = storage;
+                            collection =
+                                flatten(collection, Vec::new(), &expand.args[0], &source, 0)?;
                             calls.pop();
                         }
                     }
+                } else if let Some(join) = calls.last()
+                    && join.method == "full_join_by"
+                    && join.args.len() == 3
+                {
+                    let (
+                        Source::Rows(left),
+                        Storage::Population,
+                        Some(Collection {
+                            source: Source::Rows(right),
+                            storage: Storage::Population,
+                        }),
+                    ) = (
+                        &collection.source,
+                        collection.storage,
+                        Collection::read(&join.args[0], &source),
+                    )
+                    else {
+                        Err(Error::new_spanned(
+                            join,
+                            "full_join_by needs two population iterators",
+                        ))?
+                    };
+                    if !before_join.is_empty() {
+                        Err(Error::new_spanned(
+                            join,
+                            "apply filters to the pairs after a full join",
+                        ))?;
+                    }
+                    collection.source = Source::Full {
+                        left: left.clone(),
+                        right,
+                        first: column(&join.args[1])?,
+                        second: column(&join.args[2])?,
+                    };
+                    collection.storage = Storage::Pair {
+                        left: Element::Record,
+                        right: Element::Record,
+                    };
+                    calls.pop();
                 } else if let Some(join) = calls.last()
                     && matches!(
                         (join.method.to_string().as_str(), join.args.len()),
@@ -655,6 +752,7 @@ impl Chain {
                             source,
                             Source::Related { .. }
                                 | Source::Sorted { .. }
+                                | Source::Full { .. }
                                 | Source::Matching { .. }
                                 | Source::Expand { .. }
                                 | Source::Concat { .. }
@@ -703,8 +801,19 @@ impl Chain {
                 "map" if call.args.len() == 1 && value.is_none() => {
                     value = Some(expression(&call.args[0], storage)?);
                 }
-                "window_sum_by" if call.args.len() == 4 && grouping.is_none() => {
+                "window_sum_by" | "window_min_by" | "window_max_by" | "window_mean_by"
+                | "window_lag_by"
+                    if call.args.len() == 4 && grouping.is_none() =>
+                {
+                    let operation = match call.method.to_string().as_str() {
+                        "window_min_by" => "least",
+                        "window_max_by" => "greatest",
+                        "window_mean_by" => "mean",
+                        "window_lag_by" => "lag",
+                        _ => "include",
+                    };
                     adapters.push(Adapter::Window {
+                        operation: format_ident!("{operation}"),
                         groups: Box::new(call.args[0].clone()),
                         width: Box::new(call.args[1].clone()),
                         key: Box::new(expression(&call.args[2], storage)?),
@@ -741,6 +850,13 @@ impl Chain {
                     Some(GenericArgument::Type(Type::Array(array))) => {
                         value = Some(parse_quote!(__query_entry));
                         Reduction::Collect(Box::new(array.clone()))
+                    }
+                    Some(GenericArgument::Type(ty))
+                        if let Some(element) = crate::columns::argument(ty, "Vec") =>
+                    {
+                        let ty = super::super::population::name(element)?;
+                        value = Some(parse_quote!(__query_entry));
+                        Reduction::Vector(ty)
                     }
                     _ => Err(Error::new_spanned(
                         terminal,

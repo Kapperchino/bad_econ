@@ -1,5 +1,6 @@
 use crate::Simulation;
-use anyhow::Result;
+use anyhow::{Result, anyhow};
+use bad_econ_core::world::CellCache;
 use bad_econ_domain::{
     Actor, Field, Identity,
     company::{BusinessLine, CompanySize},
@@ -18,21 +19,36 @@ pub struct FirmSite {
 
 impl FirmSite {
     pub fn read_all(simulation: &Simulation) -> Result<Vec<Self>> {
+        FirmView::default().read(simulation)
+    }
+}
+
+#[derive(Default)]
+pub struct FirmView(CellCache);
+
+impl FirmView {
+    pub fn read(&mut self, simulation: &Simulation) -> Result<Vec<FirmSite>> {
         let world = &simulation.world;
         let actors = &world.metadata.actors;
         let start = actors.firm_indices().next().unwrap_or(actors.len());
-        let read = |field: Field| world.read_column(field, start..actors.len());
-        let statuses = read(Field::EnterpriseStatus)?;
-        let models = read(Field::EnterpriseModel)?;
-        let opening = read(Field::BusinessOpeningCash)?;
-        let closing = read(Field::BusinessClosingCash)?;
+        let columns = [
+            Field::EnterpriseStatus,
+            Field::EnterpriseModel,
+            Field::BusinessOpeningCash,
+            Field::BusinessClosingCash,
+        ]
+        .map(Into::into);
+        let [statuses, models, opening, closing]: [Vec<u64>; 4] = world
+            .cached_columns(&mut self.0, &columns, start..actors.len())?
+            .try_into()
+            .map_err(|_| anyhow!("incomplete firm columns"))?;
         let founders = CompanyFounders::of(&world.metadata);
         actors
             .firm_indices()
             .map(|index| {
                 let actor = actors.at(index);
                 let row = index - start;
-                Ok(Self {
+                Ok(FirmSite {
                     company: founders.company(actor.identity),
                     state: EnterpriseState::try_from(statuses[row])?,
                     model: EnterpriseModel::try_from(models[row])?,

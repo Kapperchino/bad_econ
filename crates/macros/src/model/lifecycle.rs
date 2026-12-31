@@ -116,36 +116,58 @@ fn emission(stmt: &syn::Stmt) -> bool {
             && call.args.iter().all(super::query::Reads::accepts))
 }
 
-pub(super) fn split(method: syn::ImplItemFn) -> Vec<syn::ImplItemFn> {
-    let (guard, events) = match method.block.stmts.as_slice() {
-        [syn::Stmt::Expr(Expr::If(branch), _)]
-            if branch.else_branch.is_none() && super::query::Reads::accepts(&branch.cond) =>
-        {
-            (Some(&branch.cond), branch.then_branch.stmts.as_slice())
+fn emissions(stmts: &[syn::Stmt]) -> Option<Vec<syn::Block>> {
+    let mut output = Vec::new();
+    let mut prefix = Vec::new();
+    for stmt in stmts {
+        match stmt {
+            syn::Stmt::Local(local)
+                if matches!(&local.pat, syn::Pat::Ident(binding) if binding.mutability.is_none())
+                    && local.init.as_ref().is_some_and(|init| {
+                        init.diverge.is_none() && super::query::Reads::accepts(&init.expr)
+                    }) =>
+            {
+                prefix.push(stmt);
+            }
+            syn::Stmt::Expr(Expr::If(branch), _) if super::query::Reads::accepts(&branch.cond) => {
+                let test = &branch.cond;
+                for body in emissions(&branch.then_branch.stmts)? {
+                    output.push(parse_quote!({ #(#prefix)* if #test #body }));
+                }
+                if let Some((_, other)) = &branch.else_branch {
+                    let alternatives = match &**other {
+                        Expr::Block(block) => emissions(&block.block.stmts),
+                        _ => emissions(&[syn::Stmt::Expr((**other).clone(), None)]),
+                    }?;
+                    for body in alternatives {
+                        output.push(parse_quote!({ #(#prefix)* if !(#test) #body }));
+                    }
+                }
+            }
+            event if emission(event) => output.push(parse_quote!({ #(#prefix)* #event })),
+            _ => None?,
         }
-        body => (None, body),
-    };
-    let separate = method.attrs.iter().all(|attr| attr.path().is_ident("doc"))
+    }
+    Some(output)
+}
+
+pub(super) fn split(method: syn::ImplItemFn) -> Vec<syn::ImplItemFn> {
+    let read_only = method.attrs.iter().all(|attr| attr.path().is_ident("doc"))
         && method
             .sig
             .receiver()
-            .is_some_and(|receiver| receiver.mutability.is_none())
-        && events.len() > 1
-        && events.iter().all(emission);
-    match separate {
-        false => vec![method],
-        true => events
-            .iter()
+            .is_some_and(|receiver| receiver.mutability.is_none());
+    match read_only.then(|| emissions(&method.block.stmts)).flatten() {
+        Some(events) if events.len() > 1 => events
+            .into_iter()
             .enumerate()
-            .map(|(slot, event)| {
+            .map(|(slot, block)| {
                 let mut part = method.clone();
                 part.sig.ident = format_ident!("{}_event_{slot}", method.sig.ident);
-                part.block = match guard {
-                    Some(test) => parse_quote!({ if #test { #event } }),
-                    None => parse_quote!({ #event }),
-                };
+                part.block = block;
                 part
             })
             .collect(),
+        _ => vec![method],
     }
 }

@@ -47,6 +47,7 @@ struct Model {
     changes: changes::Changes,
     keys: materialize::Keys,
     quantities: BTreeSet<Ident>,
+    cascades: BTreeMap<Ident, BTreeSet<Ident>>,
     links: BTreeMap<Ident, BTreeMap<Ident, Ident>>,
     stocks: BTreeMap<Ident, BTreeMap<Ident, Stock>>,
     counters: Vec<Counter>,
@@ -81,6 +82,34 @@ impl Model {
             match key.as_str() {
                 "doc" => (),
                 "sight" => field.attrs.push(attr),
+                "cascade" if matches!(attr.meta, syn::Meta::Path(_)) => {
+                    let parent = argument(&field.ty, "Ref")
+                        .or_else(|| {
+                            argument(&field.ty, "Option").and_then(|ty| argument(ty, "Ref"))
+                        })
+                        .ok_or_else(|| {
+                            Error::new_spanned(&field.ty, "cascade needs a Ref or Option<Ref>")
+                        })?;
+                    let parent = population::name(parent)?;
+                    let mut pending = vec![parent.clone()];
+                    let mut visited = BTreeSet::new();
+                    while let Some(next) = pending.pop() {
+                        if next == *entity {
+                            Err(Error::new_spanned(
+                                &attr,
+                                "cascade relationships must be acyclic",
+                            ))?;
+                        }
+                        if visited.insert(next.clone()) {
+                            pending.extend(self.cascades.get(&next).into_iter().flatten().cloned());
+                        }
+                    }
+                    self.cascades
+                        .entry(entity.clone())
+                        .or_default()
+                        .insert(parent);
+                    field.attrs.push(parse_quote!(#[removed(Drop)]));
+                }
                 "timer" if ty == "u32" && matches!(attr.meta, syn::Meta::Path(_)) => {
                     let timer = field
                         .ident
@@ -149,7 +178,7 @@ impl Model {
                 ))?,
                 _ => Err(Error::new_spanned(
                     attr,
-                    "expected observe, conserved, produced, consumed, timer or sight",
+                    "expected observe, conserved, produced, consumed, timer, cascade or sight",
                 ))?,
             }
         }
@@ -223,6 +252,26 @@ impl Model {
         storage.attrs.retain(|attr| {
             !attr.path().is_ident("spare_percent") && !attr.path().is_ident("identified")
         });
+        let mut visibility = None;
+        for field in &mut storage.fields {
+            if marked(&field.attrs, "visible") {
+                if !matches!(type_name(&field.ty).as_str(), "bool" | "u32" | "i32")
+                    || visibility.is_some()
+                {
+                    Err(Error::new_spanned(
+                        &*field,
+                        "mark one boolean or single-word integer as visible",
+                    ))?;
+                }
+                visibility = field.ident.clone();
+                field.attrs.retain(|attr| !attr.path().is_ident("visible"));
+            }
+        }
+        let visibility = visibility.map(|field| {
+            quote! {
+                const VISIBILITY: Option<&'static str> = Some(stringify!(#field));
+            }
+        });
         let mut host = storage.clone();
         let queues = queue::Queue::expand(&mut storage)?;
         for field in &mut host.fields {
@@ -279,6 +328,7 @@ impl Model {
             impl #name { #(#decoders)* }
 
             impl ::bad_econ_core::model::Entity for #name {
+                #visibility
                 fn store(self, rows: &mut Self::Mirror, index: usize) {
                     #(#stores)*
                 }
@@ -331,9 +381,11 @@ impl Model {
                     if optimizer.helper(&method) {
                         continue;
                     }
+                    let origin = method.sig.ident.clone();
                     for mut method in lifecycle::split(method) {
+                        let stream = (method.sig.ident != origin).then_some(&origin);
                         let derived = optimizer.plan(&mut method, owner)?;
-                        let rule = rule::Rule::compile(self, owner, method, derived)?;
+                        let rule = rule::Rule::compile(self, owner, method, derived, stream)?;
                         if let lifecycle::Stage::Spawn(target) = rule.stage {
                             self.spawned.insert(target);
                         }

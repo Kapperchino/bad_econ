@@ -995,34 +995,29 @@ fn remember_suppliers(
     let deals = deals.invoices();
     let good = terms.value.traded_good();
     let mut row = id.row;
-    query(|| {
-        if deals.leads(row) {
-            let buyer = deals.trade(row).claim;
-            if !profiles.at(Ref::new(buyer)).kind().is_household() {
-                let book = exchange::AddressBook::open(buyer, terms.value.day);
-                while deals.holds(row, buyer) {
-                    let deal = deals.at(row);
-                    if deal.offer != buyer {
-                        let bill = deal.value();
-                        query(book.record(
-                            &config,
-                            &tables,
-                            &contacts,
-                            &exchange::Trade {
-                                buyer,
-                                peer: deal.offer,
-                                quantity: bill.quantity,
-                                value: bill.amount,
-                            },
-                            exchange::Connection::code(
-                                good,
-                                const { exchange::Connection::Supplier },
-                            ),
-                        ));
-                    }
-                    row += 1;
+    if deals.leads(row) {
+        let buyer = deals.trade(row).claim;
+        if !profiles.at(Ref::new(buyer)).kind().is_household() {
+            let book = exchange::AddressBook::open(buyer, terms.value.day);
+            while deals.holds(row, buyer) {
+                let deal = deals.at(row);
+                if deal.offer != buyer {
+                    let bill = deal.value();
+                    query(book.record(
+                        &config,
+                        &tables,
+                        &contacts,
+                        &exchange::Trade {
+                            buyer,
+                            peer: deal.offer,
+                            quantity: bill.quantity,
+                            value: bill.amount,
+                        },
+                        exchange::Connection::code(good, const { exchange::Connection::Supplier }),
+                    ));
                 }
+                row += 1;
             }
         }
-    });
+    }
 }

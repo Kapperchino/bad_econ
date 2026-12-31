@@ -214,19 +214,15 @@ fn consolidate_farms(
         holdings,
         means,
     };
-    query(|| {
-        for turn in 0..expansions.count() {
-            let expansion = expansions.at(turn);
-            if expansion.plots > 0 {
-                let farm = profiles.at(Ref::new(expansion.farm)).location();
-                let required = expansion.plots as u64;
-                let radius = query(survey.radius(&farm, config.search_radius, required));
-                let taken = query(survey.take(&farm, radius, required));
-                commit(|| {
-                    landholder(&survey.actors, expansion.farm)
-                        .add_occupied_plots(ticks(taken as u32, (taken >> 32) as u32));
-                });
-            }
+    for turn in 0..expansions.count() {
+        let expansion = expansions.at(turn);
+        if expansion.plots > 0 {
+            let farm = profiles.at(Ref::new(expansion.farm)).location();
+            let required = expansion.plots as u64;
+            let radius = query(survey.radius(&farm, config.search_radius, required));
+            let taken = query(survey.take(&farm, radius, required));
+            landholder(&survey.actors, expansion.farm)
+                .add_occupied_plots(ticks(taken as u32, (taken >> 32) as u32));
         }
-    });
+    }
 }

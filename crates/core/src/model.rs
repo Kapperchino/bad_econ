@@ -1,4 +1,9 @@
 mod network;
+mod selectivity;
+#[doc(hidden)]
+pub use selectivity::Selectivity;
+#[doc(hidden)]
+pub mod vector;
 pub use network::{Network, Path};
 mod frame;
 pub use frame::Frame;
@@ -53,6 +58,7 @@ pub fn deadline(day: u32, delay: u32, faults: &mut crate::fault::Faults) -> u32 
 }
 
 pub trait Entity: Table + Sized {
+    const VISIBILITY: Option<&'static str> = None;
     fn store(self, rows: &mut Self::Mirror, index: usize);
     fn load(rows: &Self::Mirror, index: usize) -> Self;
 }

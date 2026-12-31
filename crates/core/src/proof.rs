@@ -68,6 +68,7 @@ pub struct Reservation {
     result.slots_left <= slots,
     result.cash_left <= cash,
     result.work == minutes * result.count,
+    result.work + result.slots_left * minutes == slots * minutes,
     result.cost == result.work * wage,
     cash == result.cash_left + result.cost,
     slots == result.slots_left + result.count

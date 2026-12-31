@@ -232,8 +232,17 @@ impl Instructions {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Delegation {
+    #[default]
+    Explicit,
+    Candidate,
+    Cooperative,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
+    pub(super) delegation: Delegation,
     row_ops: Option<usize>,
     glimpses: Vec<Glimpse>,
     addresses: Vec<ColumnId>,
@@ -284,6 +293,7 @@ impl Trace {
     }
 
     fn joined(mut self, other: Self) -> Self {
+        self.delegation = self.delegation.max(other.delegation);
         self.row_ops = self.row_ops.zip(other.row_ops).map(|(a, b)| a.max(b));
         other
             .glimpses
@@ -390,6 +400,10 @@ impl Trace {
             })
             .collect();
         SystemSpec {
+            lanes: match self.delegation {
+                Delegation::Candidate => super::Lanes::Single,
+                _ => declared.lanes,
+            },
             whole_rows,
             reads: self.consulted(),
             writes: [self.touches(self.seen(Access::Write)), declared.writes].concat(),

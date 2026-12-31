@@ -47,7 +47,7 @@ pub use recording::{
     Witnesses,
 };
 pub(crate) use recording::{Recorder, Scope, recorded};
-pub use runs::CellRun;
+pub use runs::{CellCache, CellRun};
 pub use shared::{Plot, Store};
 pub use store::{Derived, Hosting, Scratch, TableShape, TableStore, World};
 pub use strips::Strip;

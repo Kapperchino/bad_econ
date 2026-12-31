@@ -236,6 +236,7 @@ pub(super) struct Optimizer {
 
 struct Computed {
     value: Expr,
+    parameters: Vec<FnArg>,
     target: Ident,
     dependencies: BTreeSet<Ident>,
 }
@@ -250,11 +251,18 @@ impl Computed {
     }
 }
 
-struct Reuse<'a>(&'a [Computed]);
+struct Reuse<'a> {
+    available: &'a [Computed],
+    parameters: &'a [FnArg],
+}
 
 impl VisitMut for Reuse<'_> {
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
-        match self.0.iter().rev().find(|cached| cached.value == *expr) {
+        let cached = self.available.iter().rev().find(|cached| {
+            (cached.parameters.is_empty() || cached.parameters == self.parameters)
+                && cached.value == *expr
+        });
+        match cached {
             Some(cached) => {
                 let field = &cached.target;
                 *expr = parse_quote!(self.#field);
@@ -262,39 +270,73 @@ impl VisitMut for Reuse<'_> {
             None => visit_mut::visit_expr_mut(self, expr),
         }
     }
+
+    fn visit_expr_closure_mut(&mut self, _: &mut syn::ExprClosure) {}
+}
+
+struct Derivation {
+    outputs: BTreeSet<Ident>,
+    inputs: BTreeSet<Ident>,
+}
+
+impl Derivation {
+    fn columns(self) -> BTreeSet<Ident> {
+        self.outputs.into_iter().chain(self.inputs).collect()
+    }
+}
+
+fn local(stmt: &Stmt) -> Option<&syn::LocalInit> {
+    match stmt {
+        Stmt::Local(binding)
+            if let Pat::Ident(name) = &binding.pat
+                && name.mutability.is_none()
+                && name.subpat.is_none()
+                && name.by_ref.is_none() =>
+        {
+            binding.init.as_ref().filter(|init| init.diverge.is_none())
+        }
+        _ => None,
+    }
 }
 
 impl Optimizer {
     pub fn new(block: &ItemImpl) -> Self {
         let mut plan = Self::default();
-        for item in &block.items {
-            if let ImplItem::Fn(method) = item
-                && matches!(method.sig.output, ReturnType::Type(..))
-                && method
-                    .sig
-                    .receiver()
-                    .is_some_and(|r| r.reference.is_some() && r.mutability.is_none())
-                && method.attrs.iter().all(|a| a.path().is_ident("doc"))
-            {
-                let name = &method.sig.ident;
-                match method.sig.inputs.len() {
-                    1 => {
-                        if let Some(fields) =
-                            expression(&method.block).and_then(|value| plan.reads(value))
-                        {
-                            plan.pure.insert(name.clone(), fields);
-                        }
-                    }
-                    _ if method
+        let helpers = block.items.iter().filter_map(|item| match item {
+            ImplItem::Fn(method)
+                if matches!(method.sig.output, ReturnType::Type(..))
+                    && method
                         .sig
-                        .inputs
-                        .iter()
-                        .skip(1)
-                        .all(|arg| slice(arg).is_some()) =>
-                    {
-                        plan.helpers.insert(name.clone(), method.clone());
-                    }
-                    _ => (),
+                        .receiver()
+                        .is_some_and(|r| r.reference.is_some() && r.mutability.is_none())
+                    && method.attrs.iter().all(|a| a.path().is_ident("doc")) =>
+            {
+                Some(method)
+            }
+            _ => None,
+        });
+        for method in helpers.clone().filter(|method| method.sig.inputs.len() > 1) {
+            if method
+                .sig
+                .inputs
+                .iter()
+                .skip(1)
+                .all(|arg| slice(arg).is_some())
+            {
+                plan.helpers
+                    .insert(method.sig.ident.clone(), method.clone());
+            }
+        }
+        let mut count = None;
+        while count != Some(plan.pure.len()) {
+            count = Some(plan.pure.len());
+            for method in helpers
+                .clone()
+                .filter(|method| method.sig.inputs.len() == 1)
+            {
+                if let Some(fields) = expression(&method.block).and_then(|value| plan.reads(value))
+                {
+                    plan.pure.insert(method.sig.ident.clone(), fields);
                 }
             }
         }
@@ -323,25 +365,7 @@ impl Optimizer {
         }
     }
 
-    fn computed(&self, method: &ImplItemFn) -> Option<Computed> {
-        match method.block.stmts.as_slice() {
-            [Stmt::Expr(Expr::Assign(assign), _)]
-                if method.sig.inputs.len() == 1
-                    && method.attrs.iter().all(|attr| attr.path().is_ident("doc")) =>
-            {
-                let target = field(&assign.left)?.clone();
-                let dependencies = self.reads(&assign.right)?;
-                (!dependencies.contains(&target)).then(|| Computed {
-                    value: (*assign.right).clone(),
-                    target,
-                    dependencies,
-                })
-            }
-            _ => None,
-        }
-    }
-
-    fn summary(method: &ImplItemFn, owner: &Type) -> Option<Ident> {
+    fn derivation(&self, method: &ImplItemFn, owner: &Type) -> Option<Derivation> {
         let immutable = method
             .sig
             .inputs
@@ -349,29 +373,70 @@ impl Optimizer {
             .skip(1)
             .all(|arg| slice(arg).is_some_and(|ty| ty != owner));
         let daily = method.attrs.iter().all(|attr| attr.path().is_ident("doc"));
-        let mut effects = Effects::default();
-        let target = match method.block.stmts.as_slice() {
-            [prefix @ .., Stmt::Expr(Expr::Assign(assign), _)] if immutable && daily => {
-                for stmt in prefix {
-                    match stmt {
-                        Stmt::Local(local)
-                            if let Pat::Ident(binding) = &local.pat
-                                && binding.mutability.is_none()
-                                && let Some(init) = &local.init
-                                && init.diverge.is_none() =>
-                        {
-                            effects.visit_expr(&init.expr)
-                        }
-                        _ => None?,
-                    }
-                }
-                effects.visit_expr(&assign.right);
-                field(&assign.left)
+        (immutable && daily && matches!(method.sig.output, ReturnType::Default)).then_some(())?;
+        let mut inputs = BTreeSet::new();
+        let mut outputs = BTreeSet::new();
+        for stmt in &method.block.stmts {
+            let value = match stmt {
+                Stmt::Expr(Expr::Assign(assign), _) => &assign.right,
+                _ => &local(stmt)?.expr,
+            };
+            let reads = self.reads(value).or_else(|| {
+                let mut effects = Effects::default();
+                effects.visit_expr(value);
+                (effects.write.is_none() && !effects.dynamic).then_some(effects.fields)
+            })?;
+            inputs.extend(reads.difference(&outputs).cloned());
+            if let Stmt::Expr(Expr::Assign(assign), _) = stmt {
+                let target = field(&assign.left)?;
+                (!inputs.contains(target) && outputs.insert(target.clone())).then_some(())?;
+            }
+        }
+        (!outputs.is_empty()).then_some(Derivation { inputs, outputs })
+    }
+
+    fn reuse(&mut self, method: &mut ImplItemFn, graph: &Derivation) {
+        self.available.retain(|cached| {
+            !graph.outputs.contains(&cached.target)
+                && cached.dependencies.is_disjoint(&graph.outputs)
+        });
+        let parameters = method
+            .sig
+            .inputs
+            .iter()
+            .skip(1)
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut rewrite = Reuse {
+            available: &self.available,
+            parameters: &parameters,
+        };
+        let value = match method.block.stmts.as_mut_slice() {
+            [Stmt::Expr(Expr::Assign(assign), _)] => Some(&mut *assign.right),
+            [Stmt::Local(binding), Stmt::Expr(Expr::Assign(assign), _)]
+                if let Pat::Ident(name) = &binding.pat
+                    && matches!(&*assign.right, Expr::Path(path) if path.path.is_ident(&name.ident)) =>
+            {
+                binding.init.as_mut().map(|init| &mut *init.expr)
             }
             _ => None,
-        }?;
-        (effects.write.is_none() && !effects.dynamic && !effects.fields.contains(target))
-            .then(|| target.clone())
+        };
+        if let Some(value) = value {
+            let dependencies = self.reads(value);
+            let computed = Computed {
+                value: value.clone(),
+                target: graph.outputs.first().expect("derived output").clone(),
+                parameters: match &dependencies {
+                    Some(_) => Vec::new(),
+                    None => parameters.clone(),
+                },
+                dependencies: dependencies.unwrap_or_else(|| graph.inputs.clone()),
+            };
+            rewrite.visit_expr_mut(value);
+            if computed.worth_storing() {
+                self.available.push(computed);
+            }
+        }
     }
 
     pub fn helper(&self, method: &ImplItemFn) -> bool {
@@ -389,31 +454,18 @@ impl Optimizer {
         if let Some(error) = inline.error {
             Err(error)?;
         }
-        if matches!(method.sig.output, ReturnType::Default) {
-            match self.computed(method) {
-                Some(current) => {
-                    self.available.retain(|cached| {
-                        cached.target != current.target
-                            && !cached.dependencies.contains(&current.target)
-                    });
-                    if let [Stmt::Expr(Expr::Assign(assign), _)] = method.block.stmts.as_mut_slice()
-                    {
-                        Reuse(&self.available).visit_expr_mut(&mut assign.right);
-                    }
-                    if current.worth_storing() {
-                        self.available.push(current);
-                    }
-                }
-                None => self.available.clear(),
+        let tracked = match self.derivation(method, owner) {
+            Some(graph) => {
+                self.reuse(method, &graph);
+                self.derivation(method, owner).map(Derivation::columns)
             }
-        }
-        let tracked = self
-            .computed(method)
-            .map(|mut value| {
-                value.dependencies.insert(value.target);
-                value.dependencies
-            })
-            .or_else(|| Self::summary(method, owner).map(|name| BTreeSet::from([name])));
+            None => {
+                if matches!(method.sig.output, ReturnType::Default) {
+                    self.available.clear();
+                }
+                None
+            }
+        };
         Ok(tracked.map(|targets| {
             let fields = targets.into_iter();
             quote!(vec![#(::bad_econ_core::table::ColumnId {

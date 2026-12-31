@@ -162,6 +162,19 @@ impl WorldBuilder {
             .derived(columns);
     }
 
+    #[doc(hidden)]
+    pub fn ranked_batch<S: System>(&mut self, cadence: Cadence, system: S) {
+        let name = system.spec().name;
+        let batch = crate::schedule::tiled(system, |world: &World| {
+            let width = world.device.workgroup();
+            bad_econ_compute::system::Tiling::whole(width as usize, width)
+        });
+        self.schedule
+            .resolve_conflicts(ConflictRule::Registration)
+            .stage(name, batch)
+            .every(cadence);
+    }
+
     pub fn step_every<S: System>(&mut self, cadence: Cadence, system: S) -> &mut Self {
         let name = system.spec().name;
         self.schedule

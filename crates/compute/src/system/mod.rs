@@ -26,7 +26,8 @@ pub use bad_econ_macros::FrameArg;
 pub use body::{SystemBody, SystemHandle};
 pub use config::{CONFIG_LABEL, Config, ConfigId};
 pub use declared::{
-    Access, Glimpse, Standpoint, address, glimpse, touch, touch_fault, touch_read, touch_write,
+    Access, Glimpse, Standpoint, address, delegation, glimpse, touch, touch_fault, touch_read,
+    touch_write,
 };
 pub use dispatch::dispatch;
 pub use frame::{FrameArg, FrameContents};
@@ -39,6 +40,7 @@ pub use resource::{Constant, Overlap, Res, ResMut, Resource, ResourceId, Resourc
 pub use stage::{Stage, StageInput};
 pub use streams::{StreamBinding, StreamBindings};
 pub use tiling::*;
+pub use trace::Delegation;
 pub use trace::{Exposure, StandIns, Standings, Trace, Tracing, traced};
 pub use unit::{Place, PlaceExpand, RowId, Spare, SystemParam, Unit};
 
@@ -118,8 +120,17 @@ pub struct Journal {
     pub watcher: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Temporary {
+    pub name: &'static str,
+    pub source: &'static str,
+    pub owners: Option<&'static str>,
+    pub width: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct SystemSpec {
+    pub temporaries: Vec<Temporary>,
     pub journals: Vec<Journal>,
     pub location: &'static str,
     pub draws_with: Option<DrawAlias>,
@@ -322,6 +333,7 @@ pub struct QueryWork {
 pub enum QueryTuning {
     Population,
     Measured,
+    Filtered,
 }
 
 impl QueryWork {

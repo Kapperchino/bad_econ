@@ -112,6 +112,13 @@ pub(super) enum Input {
         column: Ident,
         tie: Option<Ident>,
     },
+    Vector {
+        entity: Ident,
+        ty: Ident,
+        slot: usize,
+        partition: Option<Ident>,
+    },
+    Selectivity,
     QueryGroup,
     QueryFaults,
     Clock,
@@ -148,6 +155,8 @@ impl Input {
                 column,
                 tie: Some(tie),
             } => format_ident!("__paired_{}_{column}_{tie}", snake(entity)),
+            Self::Vector { slot, .. } => format_ident!("__space_{slot}"),
+            Self::Selectivity => format_ident!("__selectivity"),
             Self::QueryGroup => format_ident!("__query_group"),
             Self::QueryFaults => format_ident!("__query_faults"),
             Self::Clock => format_ident!("__clock"),
@@ -183,6 +192,20 @@ impl Input {
                 };
                 quote!(#binding: ::bad_econ_core::index::SortedBy<#key>)
             }
+            Self::Vector {
+                entity,
+                ty,
+                slot,
+                partition,
+            } => {
+                let api = quote!(::bad_econ_core::model::vector);
+                let layout = match partition {
+                    Some(_) => quote!(#api::Partitioned),
+                    None => quote!(#api::PerRow<#owner>),
+                };
+                quote!(#binding: #api::Space<#entity,#layout,#ty,[();#slot]>)
+            }
+            Self::Selectivity => quote!(#binding: ::bad_econ_core::model::Selectivity),
             Self::QueryGroup => quote!(#binding: ::bad_econ_core::system::Group),
             Self::QueryFaults => quote!(mut #binding: ::bad_econ_core::fault::Faults),
             Self::Clock => quote!(#binding: Clock),

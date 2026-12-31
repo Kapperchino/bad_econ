@@ -93,11 +93,19 @@ impl Batch {
             || matches!(self.order, Order::Shared(_)) && self.entity == *entity
     }
 
+    pub fn collective(&self, bindings: &std::collections::BTreeSet<Input>) -> bool {
+        matches!(self.order, Order::Shared(_))
+            && !bindings
+                .iter()
+                .any(|binding| matches!(binding, Input::Population(_)))
+    }
+
     pub fn definition(
         &self,
         owner: &Ident,
         name: &Ident,
         inputs: TokenStream,
+        bindings: &std::collections::BTreeSet<Input>,
         block: &syn::Block,
     ) -> TokenStream {
         let entity = &self.entity;
@@ -114,18 +122,65 @@ impl Batch {
                         } = partner;
                         quote!(let mut #row = #table.claim_at(__entity.#field());)
                     });
-                quote! {
-                    #[::bad_econ_core::system(over = #owner)]
-                    #[model_context]
-                    fn #name(__id: ::bad_econ_core::system::RowId, __customers: #customers, #inputs) {
-                        if __id.row == 0 {
-                            for __place in 0u32..#sorted.count() {
-                                let mut __entity = __customers.claim_at(#sorted.nth(__place));
-                                #(#partners)*
-                                #block
+                let apply = quote! {
+                    let mut __entity = __customers.claim_at(#sorted.nth(__place));
+                    #(#partners)*
+                    #block
+                };
+                let overlaps = std::iter::once(&self.partner)
+                    .chain(self.additional.values())
+                    .map(|partner| {
+                        let field = &partner.field;
+                        quote!(__current.#field().row() == __earlier.#field().row())
+                    });
+                match self.collective(bindings) {
+                    false => quote! {
+                        #[::bad_econ_core::system(over = #owner)]
+                        #[model_context]
+                        fn #name(__id: ::bad_econ_core::system::RowId, __customers: #customers, #inputs) {
+                            if __id.row == 0 {
+                                for __place in 0u32..#sorted.count() {
+                                    #apply
+                                }
                             }
                         }
-                    }
+                    },
+                    true => quote! {
+                        #[::bad_econ_core::system(over = #owner, lanes = Workgroup)]
+                        #[model_batch]
+                        #[model_context]
+                        fn #name(__id: ::bad_econ_core::system::RowId, __customers: #customers, __crew: ::bad_econ_core::system::Group, #inputs) {
+                            if __id.row == 0 {
+                                let __count = #sorted.count();
+                                for __round in __crew.rounds(0u32, __count) {
+                                    let __place = __round.index;
+                                    let __base = __place - __crew.lane();
+                                    let __end = __base + min(__count - __base, __crew.width());
+                                    let mut __after = __base;
+                                    if __round.active {
+                                        let __current = __customers.at(#sorted.nth(__place));
+                                        for __prior in __base..__place {
+                                            let __earlier = __customers.at(#sorted.nth(__prior));
+                                            if #(#overlaps)||* {
+                                                __after = __prior + 1;
+                                            }
+                                        }
+                                    }
+                                    __crew.settle();
+                                    let mut __completed = __base;
+                                    let mut __pending = __round.active;
+                                    while __completed < __end {
+                                        if __pending && __after <= __completed {
+                                            #apply
+                                            __pending = false;
+                                        }
+                                        __crew.settle();
+                                        __completed = __crew.minimum(select(__pending, __place, __end));
+                                    }
+                                }
+                            }
+                        }
+                    },
                 }
             }
             order => {
@@ -456,8 +511,18 @@ impl Transaction {
                 }
                 None => Order::Rotate,
             };
-            if !matches!(order, Order::Shared(_)) {
-                body.inputs.remove(&Input::Participants(entity.clone()));
+            match order {
+                Order::Shared(_) => {
+                    for supplier in std::iter::once(&partner).chain(partners.values()) {
+                        body.inputs.remove(&Input::Partition {
+                            entity: body.owner.clone(),
+                            column: supplier.field.clone(),
+                        });
+                    }
+                }
+                _ => {
+                    body.inputs.remove(&Input::Participants(entity.clone()));
+                }
             }
             body.batch = Some(Batch {
                 order,

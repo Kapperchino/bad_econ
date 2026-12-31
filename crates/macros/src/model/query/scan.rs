@@ -52,10 +52,12 @@ impl Reads {
                 left,
                 inner,
                 adapters,
+                prefix,
+                ..
             } => {
                 self.source(left);
                 self.source(inner);
-                for step in adapters {
+                for step in prefix.iter().chain(adapters) {
                     self.visit_expr(step.expression());
                 }
             }
@@ -63,7 +65,10 @@ impl Reads {
                 self.source(left);
                 self.source(right);
             }
-            Source::Rows(_) | Source::Sorted { .. } | Source::Related { .. } => (),
+            Source::Full { .. }
+            | Source::Rows(_)
+            | Source::Sorted { .. }
+            | Source::Related { .. } => (),
         }
     }
 
@@ -232,7 +237,10 @@ impl Query {
         }
         self.chain.cursor.is_none()
             && !updates.shared
-            && !matches!(self.chain.reduction, Reduction::Sequential)
+            && !matches!(
+                self.chain.reduction,
+                Reduction::Sequential | Reduction::Vector(_)
+            )
     }
 
     pub fn compatible(&self, pending: &[Self]) -> bool {
@@ -259,7 +267,12 @@ pub(super) struct Scan {
 }
 
 impl Scan {
-    pub fn compile(queries: &[Query], inputs: &mut BTreeSet<Input>) -> Result<Self> {
+    pub fn compile(
+        queries: &[Query],
+        inputs: &mut BTreeSet<Input>,
+        sources: &super::Sources<'_>,
+        sample: Option<&Expr>,
+    ) -> Result<Self> {
         let mut scan = Self {
             before_join: queries[0].chain.before_join.clone(),
             ..Self::default()
@@ -285,10 +298,20 @@ impl Scan {
                 {
                     inputs.insert(Input::QueryFaults);
                 }
-                let fold = Fold::compile(&query.chain, &query.result, inputs)?;
+                let fold = Fold::compile(&query.chain, &query.result, inputs, sources)?;
                 scan.begin.extend(fold.begin);
                 step.extend(fold.update);
                 scan.finish.extend(fold.finish);
+            }
+            if let Some(count) = sample
+                && same[0].chain.filtered()
+            {
+                let kept = quote::format_ident!("__kept_{}", same[0].result);
+                inputs.insert(Input::Selectivity);
+                scan.begin.extend(quote!(let mut #kept = 0u32;));
+                step.extend(quote!(#kept += 1;));
+                scan.finish
+                    .extend(quote!(__selectivity.report(&__query_group, #count, #kept);));
             }
             let step = same[0].chain.adapters.iter().enumerate().rev().fold(
                 step,

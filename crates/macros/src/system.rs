@@ -694,9 +694,22 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let arguments = parse2(arguments)?;
     let item: ItemFn = parse2(item)?;
     let context = crate::syntax::marked(&item.attrs, "model_context");
+    let target = match attribute::<syn::Path>(&item.attrs, "model_delegate")? {
+        Some(path) => quote!(Some(::std::any::Any::type_id(&#path))),
+        None => quote!(None),
+    };
+    let ownership = match () {
+        _ if crate::syntax::marked(&item.attrs, "model_batch") => quote! {
+            let unit = &unit.batch_owner();
+        },
+        _ if crate::syntax::marked(&item.attrs, "model_delegate") => quote! {
+            let unit = &unit.delegated();
+        },
+        _ => quote!(),
+    };
     let binding = context.then(|| {
         quote! {
-            let _context = ::bad_econ_core::model::query::Binding::new(unit);
+            let _context = ::bad_econ_core::model::query::Binding::new(unit, #target);
         }
     });
     let expose = context.then(|| {
@@ -967,6 +980,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             pub fn expand #parameters_of (
                 unit: &bad_econ_compute::system::Unit<'_>,
             ) #bounds_of {
+                #ownership
                 #binding
                 body::expand #exactly (
                     unit.scope,
@@ -988,6 +1002,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                 let declared = bad_econ_compute::system::SystemSpec {
                     name: #label,
                     location: #location,
+                    temporaries: [#(<#owned as bad_econ_compute::system::SystemParam>::temporaries()),*].concat(),
                     journals: [#(<#owned as bad_econ_compute::system::SystemParam>::journals()),*].concat(),
                     draws_with: #draws_with,
                     form: Self::FORM,

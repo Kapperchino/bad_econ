@@ -432,7 +432,17 @@ impl World {
             Extent::Rows { table, .. } => match &instance.spec.filter {
                 Some(filter) => match FilterPlan::of(filter) {
                     FilterPlan::Changed(changes) => {
-                        changes.prepare(filter, self, crew.width, configs)
+                        let span = match crew.lanes {
+                            Lanes::Single => crew.width,
+                            _ => 1,
+                        };
+                        changes.prepare(
+                            filter,
+                            self,
+                            span,
+                            crew.over(self.table(table).rows),
+                            configs,
+                        )
                     }
                     FilterPlan::Cached(plan) => self.cached(filter, *plan).tiling(crew.width),
                     FilterPlan::Prepared(plan) => {
@@ -770,6 +780,12 @@ impl ProgramHost for World {
         let standing = self
             .standing_arguments(casts, &plan, writers)
             .into_iter()
+            .chain(
+                casts
+                    .iter()
+                    .flat_map(|cast| &cast.spec.temporaries)
+                    .map(|space| crate::model::vector::bind(self, space)),
+            )
             .chain(journals.iter().map(|(id, log)| log.argument(*id)))
             .chain(gifts.iter().map(OpenGift::argument))
             .chain(self.supplied(casts))

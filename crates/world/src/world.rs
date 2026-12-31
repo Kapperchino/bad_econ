@@ -26,7 +26,7 @@ use bad_econ_core::{
     system::Moment,
     table::{ColumnMarker, TableName},
     world::{
-        CellRun, Growth, Hosting, Plot, Rewound, Shortfall, Store, TableStore, Version,
+        CellCache, CellRun, Growth, Hosting, Plot, Rewound, Shortfall, Store, TableStore, Version,
         World as CoreWorld,
     },
 };
@@ -398,6 +398,21 @@ impl World {
         columns: &[ColumnIndex],
         rows: Range<usize>,
     ) -> Result<Vec<Vec<u64>>> {
+        let runs = self.column_runs(columns, &rows)?;
+        Ok(Self::unpack_columns(&self.core.read_cells(&runs)?, rows))
+    }
+
+    pub fn cached_columns(
+        &self,
+        cache: &mut CellCache,
+        columns: &[ColumnIndex],
+        rows: Range<usize>,
+    ) -> Result<Vec<Vec<u64>>> {
+        let runs = self.column_runs(columns, &rows)?;
+        Ok(Self::unpack_columns(cache.read(&self.core, &runs)?, rows))
+    }
+
+    fn column_runs(&self, columns: &[ColumnIndex], rows: &Range<usize>) -> Result<Vec<CellRun>> {
         let map = LedgerMap::of(&self.core, Version::Live)?;
         let runs = columns
             .iter()
@@ -411,9 +426,11 @@ impl World {
                 }
             })
             .collect::<Vec<_>>();
-        Ok(self
-            .core
-            .read_cells(&runs)?
+        Ok(runs)
+    }
+
+    fn unpack_columns(values: &[Vec<u32>], rows: Range<usize>) -> Vec<Vec<u64>> {
+        values
             .iter()
             .map(|words| {
                 let stored = decode(words);
@@ -421,7 +438,7 @@ impl World {
                     .chain(stored)
                     .collect()
             })
-            .collect())
+            .collect()
     }
 
     pub fn ledger(&self, version: Version) -> Result<StateValues> {

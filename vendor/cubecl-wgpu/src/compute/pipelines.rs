@@ -128,7 +128,10 @@ impl<C: WgpuCompiler> CompilationTarget for WgpuPipelines<C> {
             use crate::{AutoRepresentation, CompilerInfo, ParamsTransfer};
 
             let key = KernelCacheKey::new(&id.kernel, self.built_by)
-                .in_variant(self.properties_hash.into());
+                .in_variant(cubecl_common::hash::StableHasher::hash_one(&(
+                    self.properties_hash,
+                    id.kernel.stable_format(),
+                )));
             let entry = self.spirv_store.as_mut()?.remove(&key)?;
             log::trace!("Using SPIR-V cache");
             let constants = self
@@ -186,7 +189,10 @@ impl<C: WgpuCompiler> CompilationTarget for WgpuPipelines<C> {
                 return false;
             };
             let key = KernelCacheKey::new(&id.kernel, self.built_by)
-                .in_variant(self.properties_hash.into());
+                .in_variant(cubecl_common::hash::StableHasher::hash_one(&(
+                    self.properties_hash,
+                    id.kernel.stable_format(),
+                )));
             if let Some(constants) = self.constants_store.as_mut() {
                 store_compiled(constants, key.clone(), artifact.constants.as_ref().clone());
             }

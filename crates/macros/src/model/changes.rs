@@ -8,10 +8,31 @@ use quote::{format_ident, quote};
 use std::collections::BTreeMap;
 use syn::{Error, Fields, Ident, ImplItem, Item, ItemStruct, Result, ReturnType, parse_quote};
 
+struct Hop {
+    owner: Ident,
+    field: Ident,
+}
+
+fn path(expr: &syn::Expr) -> Result<Vec<Ident>> {
+    match expr {
+        syn::Expr::Path(name) if let Some(field) = name.path.get_ident() => Ok(vec![field.clone()]),
+        syn::Expr::Field(access) if let syn::Member::Named(field) = &access.member => {
+            let mut fields = path(&access.base)?;
+            fields.push(field.clone());
+            Ok(fields)
+        }
+        _ => Err(Error::new_spanned(
+            expr,
+            "follow Ref fields to a watched value",
+        )),
+    }
+}
+
 struct Change {
     method: Ident,
     watcher: Ident,
-    link: Option<Ident>,
+    links: Vec<Hop>,
+    aggregate: Option<Ident>,
     source: Ident,
     ty: syn::Type,
     initial: syn::Expr,
@@ -46,37 +67,80 @@ impl Changes {
                     if let ImplItem::Fn(method) = member
                         && let Some(watch) = attribute::<syn::Expr>(&method.attrs, "when_changed")?
                     {
-                        let (source, field, link, read) = match &watch {
-                            syn::Expr::Path(path) if let Some(field) = path.path.get_ident() => (
-                                owner.clone(),
-                                field.clone(),
-                                None,
-                                parse_quote!(self.#field),
-                            ),
-                            syn::Expr::Field(access)
-                                if let syn::Member::Named(field) = &access.member
-                                    && let syn::Expr::Path(path) = &*access.base
-                                    && let Some(link) = path.path.get_ident() =>
+                        let mut links = Vec::new();
+                        let mut aggregate = None;
+                        let mut source = owner.clone();
+                        let mut row: syn::Expr = parse_quote!(self);
+                        let mut setup = TokenStream::new();
+                        let mut fields = match &watch {
+                            syn::Expr::Call(call)
+                                if matches!(&*call.func, syn::Expr::Path(name) if name.path.is_ident("sum"))
+                                    && call.args.len() == 1 =>
                             {
-                                let source = column(&owner, link)
-                                    .and_then(|ty| argument(&ty, "Ref").cloned())
-                                    .ok_or_else(|| {
-                                        Error::new_spanned(link, "watch a Ref field on this entity")
-                                    })?;
-                                let source = population::name(&source)?;
-                                method.sig.inputs.push(parse_quote!(__watched: &[#source]));
-                                (
-                                    source,
-                                    field.clone(),
-                                    Some(link.clone()),
-                                    parse_quote!(__watched[self.#link.row()].#field),
-                                )
+                                let parts = path(&call.args[0])?;
+                                let [entity, link, value] = parts.as_slice() else {
+                                    Err(Error::new_spanned(call, "watch sum(Entity.link.value)"))?
+                                };
+                                let target = column(entity, link)
+                                    .and_then(|ty| argument(&ty, "Ref").cloned());
+                                if target.as_ref().map(population::name).transpose()?.as_ref()
+                                    != Some(&owner)
+                                {
+                                    Err(Error::new_spanned(
+                                        link,
+                                        format!("expected a Ref to {owner}"),
+                                    ))?;
+                                }
+                                aggregate = Some(link.clone());
+                                source = entity.clone();
+                                method.sig.inputs.push(parse_quote!(__related: &[#entity]));
+                                setup = quote! {
+                                    let __watched_total = __related.related(|item| item.#link)
+                                        .map(|item| item.#value as u64).sum::<u64>();
+                                };
+                                vec![value.clone()]
                             }
-                            _ => Err(Error::new_spanned(&watch, "watch a field or link.field"))?,
+                            _ => path(&watch)?,
                         };
+                        let field = fields.pop().expect("field path");
+                        for (depth, link) in fields.into_iter().enumerate() {
+                            let ty = column(&source, &link)
+                                .and_then(|ty| argument(&ty, "Ref").cloned())
+                                .ok_or_else(|| {
+                                    Error::new_spanned(
+                                        &link,
+                                        format!("watch a Ref field on {source}"),
+                                    )
+                                })?;
+                            let target = population::name(&ty)?;
+                            let list = format_ident!("__watched_{depth}");
+                            method.sig.inputs.push(parse_quote!(#list: &[#target]));
+                            row = parse_quote!(#list[#row.#link.row()]);
+                            links.push(Hop {
+                                owner: source,
+                                field: link,
+                            });
+                            source = target;
+                        }
                         let ty = column(&source, &field).ok_or_else(|| {
                             Error::new_spanned(&field, "watch a u32, u64, i32 or bool field")
                         })?;
+                        let read: syn::Expr = match &aggregate {
+                            Some(_) => parse_quote!(__watched_total),
+                            None => parse_quote!(#row.#field),
+                        };
+                        let ty = match &aggregate {
+                            Some(_)
+                                if matches!(type_name(&ty).as_str(), "u32" | "u64" | "bool") =>
+                            {
+                                parse_quote!(u64)
+                            }
+                            Some(_) => Err(Error::new_spanned(
+                                &ty,
+                                "sum a boolean or an unsigned value",
+                            ))?,
+                            None => ty,
+                        };
                         let initial: syn::Expr = match type_name(&ty).as_str() {
                             "u32" => parse_quote!(0u32),
                             "u64" => parse_quote!(0u64),
@@ -87,7 +151,6 @@ impl Changes {
                                 "watch a u32, u64, i32 or bool field",
                             ))?,
                         };
-                        let read: syn::Expr = read;
                         let rule = &method.sig.ident;
                         let seen = format_ident!("__seen_{rule}");
                         let prior = format_ident!("__before_{rule}");
@@ -113,6 +176,7 @@ impl Changes {
                         }
                         let body = &method.block;
                         method.block = parse_quote!({
+                            #setup
                             if !self.#seen || self.#prior != #read {
                                 self.#prior = #read;
                                 self.#seen = true;
@@ -121,7 +185,8 @@ impl Changes {
                         });
                         changes.0.entry(owner.clone()).or_default().push(Change {
                             field,
-                            link,
+                            aggregate,
+                            links,
                             source,
                             ty,
                             initial,
@@ -158,19 +223,19 @@ impl Changes {
         let change = self.0.get(owner)?.iter().find(|c| c.method == *method)?;
         let source = &change.source;
         let field = &change.field;
-        let link = match &change.link {
-            None => quote!(None),
-            Some(link) => {
-                quote!(Some(::bad_econ_core::table::ColumnId { table: <#owner as ::bad_econ_core::table::TableName>::NAME, name: stringify!(#link) }))
-            }
+        let links = change.links.iter().rev().map(|Hop {owner,field}| {
+            quote!(::bad_econ_core::table::ColumnId { table: <#owner as ::bad_econ_core::table::TableName>::NAME, name: stringify!(#field) })
+        });
+        let id = quote!(::std::any::type_name::<#name>());
+        let input = quote!(::bad_econ_core::table::ColumnId { table: <#source as ::bad_econ_core::table::TableName>::NAME, name: stringify!(#field) });
+        let changes = quote!(::bad_econ_core::filter::Changes);
+        let plan = match &change.aggregate {
+            Some(link) => quote!(#changes::aggregate(#id, #input,
+                ::bad_econ_core::table::ColumnId { table: <#source as ::bad_econ_core::table::TableName>::NAME, name: stringify!(#link) },
+                <#owner as ::bad_econ_core::table::TableName>::NAME)),
+            None => quote!(#changes::through(#id, #input, vec![#(#links),*])),
         };
-        Some(
-            quote!(#[model_changes(::bad_econ_core::filter::Changes::filter(
-                ::std::any::type_name::<#name>(),
-                ::bad_econ_core::table::ColumnId { table: <#source as ::bad_econ_core::table::TableName>::NAME, name: stringify!(#field) },
-                #link,
-            ))]),
-        )
+        Some(quote!(#[model_changes(#plan)]))
     }
 
     pub fn columns(&self, storage: &mut ItemStruct) -> Result<()> {

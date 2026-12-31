@@ -164,6 +164,7 @@ impl Keys {
                         fn #name(&mut self) { self.#column = #value; }
                     ),
                     Some(quote!(vec![])),
+                    None,
                 )?;
                 result.definition.extend(rule.definition);
                 result.steps.extend(rule.step);
@@ -176,9 +177,20 @@ impl Keys {
 impl VisitMut for Orders<'_> {
     fn visit_expr_method_call_mut(&mut self, call: &mut syn::ExprMethodCall) {
         visit_mut::visit_expr_method_call_mut(self, call);
+        if call.method == "full_join_by"
+            && call.args.len() == 3
+            && let Expr::MethodCall(iter) = &*call.receiver
+            && iter.method == "iter"
+            && let Some(source) = self.sources.iter().find(|p| p.matches(&iter.receiver))
+            && let Expr::Closure(key) = &mut call.args[1]
+            && let Some(Pat::Ident(binding)) = key.inputs.first()
+        {
+            self.keys
+                .materialize(source.entity(), &binding.ident, &mut key.body);
+        }
         let key = match (call.method.to_string().as_str(), call.args.len()) {
             ("sort_by_key", 1) => Some((&*call.receiver, 0)),
-            ("join_by" | "semi_join_by" | "anti_join_by" | "left_join_by", 3) => {
+            ("full_join_by" | "join_by" | "semi_join_by" | "anti_join_by" | "left_join_by", 3) => {
                 Some((&call.args[0], 2))
             }
             _ => None,

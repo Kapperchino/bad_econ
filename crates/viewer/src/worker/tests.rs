@@ -12,6 +12,7 @@ use bevy::prelude::{App, Assets, ColorMaterial, Image, Mesh, MinimalPlugins};
 fn publisher(scenario: &Scenario) -> Publisher<fn()> {
     Publisher {
         data: SharedDisplay::new(scenario),
+        firms: RefCell::default(),
         wake: || (),
     }
 }

@@ -12,7 +12,12 @@ pub(super) struct Fold {
 }
 
 impl Fold {
-    pub fn compile(chain: &Chain, result: &Ident, inputs: &mut BTreeSet<Input>) -> Result<Self> {
+    pub fn compile(
+        chain: &Chain,
+        result: &Ident,
+        inputs: &mut BTreeSet<Input>,
+        sources: &super::Sources<'_>,
+    ) -> Result<Self> {
         let state = format_ident!("__{}_state", result);
         let index = format_ident!("__{}_index", result);
         let value = &chain.value;
@@ -142,6 +147,50 @@ impl Fold {
                             finish: quote!(let mut #result = #finish;),
                         }
                     }
+                    Reduction::Vector(ref ty) => {
+                        let (list, partition) = match &chain.source {
+                            super::Source::Related { list, column } => (list, Some(column.clone())),
+                            super::Source::Rows(list) | super::Source::Sorted { list, .. } => {
+                                (list, None)
+                            }
+                            _ => Err(Error::new_spanned(
+                                result,
+                                "collect a Vec from a population or a relationship",
+                            ))?,
+                        };
+                        let population = sources.population(list).ok_or_else(|| {
+                            Error::new_spanned(list, "collect a Vec from a model population")
+                        })?;
+                        let entity = population.entity().clone();
+                        let start = match &partition {
+                            Some(column) => {
+                                let by = Input::Partition {
+                                    entity: entity.clone(),
+                                    column: column.clone(),
+                                }
+                                .binding();
+                                quote!(#by.first(__owner))
+                            }
+                            None => {
+                                let reader = population.reader(inputs);
+                                quote!(__entity.id().row() * #reader.count())
+                            }
+                        };
+                        let buffer = Input::Vector {
+                            entity,
+                            ty: ty.clone(),
+                            slot: inputs.len(),
+                            partition,
+                        };
+                        let space = buffer.binding();
+                        inputs.insert(buffer);
+                        inputs.insert(Input::QueryFaults);
+                        Self {
+                            begin: quote!(let mut #result = #space.at(#start);),
+                            update: quote!(#result.push(#value, &mut __query_faults);),
+                            finish: quote!(),
+                        }
+                    }
                     Reduction::Collect(ref array) => {
                         let ty = &array.elem;
                         let size = &array.len;
@@ -173,7 +222,8 @@ impl Fold {
                     Reduction::Count
                         if matches!(
                             chain.source,
-                            super::Source::Matching { .. }
+                            super::Source::Full { .. }
+                                | super::Source::Matching { .. }
                                 | super::Source::Expand { .. }
                                 | super::Source::Flat { .. }
                         ) =>

@@ -62,6 +62,7 @@ impl<'a, 'm> Deferred<'a, 'm> {
                     | "skip_while"
                     | "zip"
                     | "chain"
+                    | "full_join_by"
                     | "left_join_by"
                     | "join"
                     | "join_by"
@@ -70,6 +71,10 @@ impl<'a, 'm> Deferred<'a, 'm> {
                     | "flat_map"
                     | "sort_by_key"
                     | "window_sum_by"
+                    | "window_min_by"
+                    | "window_max_by"
+                    | "window_mean_by"
+                    | "window_lag_by"
                     | "group_by"
                     | "partition"
                     | "scan"
@@ -136,8 +141,9 @@ impl VisitMut for Deferred<'_, '_> {
                             if let Ok(Some(chain)) =
                                 Chain::parse(&probe, |name| self.sources.storage(name))
                             {
-                                if chain.nested_cursor() {
-                                    let inner = format_ident!("{position}_inner");
+                                let mut inner = position.clone();
+                                for _ in 0..chain.source.depth() {
+                                    inner = format_ident!("{inner}_inner");
                                     block.stmts.push(parse_quote!(let mut #inner = 0u32;));
                                 }
                                 for (at, adapter) in chain.adapters.iter().enumerate() {
@@ -251,6 +257,7 @@ impl Cursor {
 #[derive(PartialEq, Clone)]
 pub(super) enum Adapter {
     Window {
+        operation: Ident,
         groups: Box<Expr>,
         width: Box<Expr>,
         key: Box<Expr>,
@@ -313,8 +320,13 @@ impl Adapter {
             }
         };
         match self {
-            Self::Window { key, amount, .. } => quote!({
-                let __query_entry = #state.include(#key, #amount, &mut __query_faults);
+            Self::Window {
+                operation,
+                key,
+                amount,
+                ..
+            } => quote!({
+                let __query_entry = #state.#operation(#key, #amount, &mut __query_faults);
                 #next
             }),
             Self::Filter(predicate) => quote!(if #predicate { #next }),

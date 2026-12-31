@@ -48,12 +48,22 @@ pub struct Delta<T> {
     pub changes: Vec<ChangedRow<T>>,
 }
 
+struct Rendered {
+    field: Option<ColumnId>,
+    visibility: Revisions,
+    data: Revisions,
+    positions: crate::Buffer,
+    frame: Frame,
+}
+
 pub struct Projection<E, T> {
     entity: PhantomData<E>,
     columns: Vec<ColumnId>,
     render: fn(&[Vec<u32>], usize) -> T,
     previous: Revisions,
     snapshot: Option<Snapshot>,
+    rendered: std::sync::Mutex<Option<Rendered>>,
+    patches: Option<Snapshot>,
 }
 
 impl<E: Entity, T> Projection<E, T> {
@@ -71,6 +81,8 @@ impl<E: Entity, T> Projection<E, T> {
             render,
             previous: Revisions::default(),
             snapshot: None,
+            rendered: std::sync::Mutex::default(),
+            patches: None,
         }
     }
 
@@ -168,7 +180,51 @@ impl<E: Entity, T> Projection<E, T> {
             .find(|column| column.id.name == field)
             .ok_or_else(|| anyhow!("{} has no visibility field {field}", E::NAME))?
             .id;
-        Ok(Packed::new(world, &self.columns, Selection::Visible(id))?.frame)
+        self.render_frame(world, Some(id))
+    }
+
+    pub fn frame(&self, world: &World) -> Result<Frame> {
+        match E::VISIBILITY {
+            Some(field) => self.visible_buffer(world, field),
+            None => self.render_frame(world, None),
+        }
+    }
+
+    fn render_frame(&self, world: &World, field: Option<ColumnId>) -> Result<Frame> {
+        let mut last = self.rendered.lock().expect("projection frame");
+        let previous = last
+            .as_ref()
+            .filter(|old| old.field == field && old.visibility.matches(world, field.as_slice()));
+        match previous {
+            Some(saved) if saved.data.matches(world, &self.columns) => Ok(saved.frame.clone()),
+            _ => {
+                let selection = match (field, previous) {
+                    (None, _) => Selection::All,
+                    (Some(_), Some(saved)) => Selection::Reuse(&saved.positions),
+                    (Some(id), None) => Selection::Visible(id),
+                };
+                let packed = Packed::new(world, &self.columns, selection)?;
+                *last = Some(Rendered {
+                    field,
+                    visibility: Revisions::of(world, field.as_slice()),
+                    data: Revisions::of(world, &self.columns),
+                    positions: packed.positions,
+                    frame: packed.frame.clone(),
+                });
+                Ok(packed.frame)
+            }
+        }
+    }
+
+    pub fn changed_buffer(&mut self, world: &World) -> Result<Option<Frame>> {
+        match self.patches.as_ref() {
+            Some(last) if last.revisions.matches(world, &self.columns) => Ok(None),
+            last => {
+                let packed = Packed::new(world, &self.columns, Selection::Changes(last))?;
+                self.patches = packed.snapshot;
+                Ok(Some(packed.frame))
+            }
+        }
     }
 
     pub fn changed_rows(&mut self, world: &World) -> Result<Delta<T>> {

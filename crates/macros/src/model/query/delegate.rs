@@ -103,3 +103,78 @@ impl VisitMut for Delegate<'_> {
         }
     }
 }
+
+#[derive(Default)]
+struct Workflow {
+    loops: usize,
+    calls: usize,
+}
+
+impl Workflow {
+    fn block(&mut self, block: &mut Block) -> Option<()> {
+        let mut previous = false;
+        let last = block.stmts.len().saturating_sub(1);
+        for (i, stmt) in block.stmts.iter_mut().enumerate() {
+            let delegated = Delegate::present(stmt);
+            match stmt {
+                Stmt::Local(local)
+                    if local
+                        .init
+                        .as_ref()
+                        .is_some_and(|init| super::Reads::accepts(&init.expr)) => {}
+                Stmt::Expr(Expr::If(condition), _)
+                    if condition.else_branch.is_none()
+                        && super::Reads::accepts(&condition.cond) =>
+                {
+                    self.block(&mut condition.then_branch)?;
+                }
+                Stmt::Expr(Expr::ForLoop(walk), _)
+                    if matches!(&*walk.expr, Expr::Range(_))
+                        && super::Reads::accepts(&walk.expr) =>
+                {
+                    self.loops += 1;
+                    self.block(&mut walk.body)?;
+                }
+                Stmt::Expr(Expr::While(walk), _) if super::Reads::accepts(&walk.cond) => {
+                    self.loops += 1;
+                    self.block(&mut walk.body)?;
+                }
+                Stmt::Expr(Expr::Call(call), _)
+                    if delegates(call)
+                        || matches!(&*call.func,Expr::Path(path) if path.path.is_ident("once") || path.path.is_ident("commit")) =>
+                    {}
+                Stmt::Expr(Expr::Assign(set), _)
+                    if matches!(&*set.left, Expr::Path(_)) && super::Reads::accepts(&set.right) => {
+                }
+                Stmt::Expr(Expr::Binary(change), _)
+                    if super::assignment(&change.op)
+                        && matches!(&*change.left, Expr::Path(_))
+                        && super::Reads::accepts(&change.right) => {}
+                Stmt::Expr(Expr::MethodCall(action), _)
+                    if i == last
+                        && previous
+                        && matches!(&*action.receiver, Expr::Call(_))
+                        && action.args.iter().all(super::Reads::accepts) =>
+                {
+                    *stmt = parse_quote!(commit(|| { #action; }););
+                }
+                _ => None?,
+            }
+            self.calls += usize::from(delegated);
+            previous = delegated;
+        }
+        Some(())
+    }
+}
+
+pub(in crate::model) fn infer_workflow(block: &mut Block) {
+    if let [prefix @ .., last] = block.stmts.as_mut_slice()
+        && matches!(last, Stmt::Expr(Expr::ForLoop(_) | Expr::If(_) | Expr::While(_), _))
+        && prefix.iter().all(|stmt| matches!(stmt, Stmt::Local(value) if value.init.as_ref().is_some_and(|init| super::Reads::accepts(&init.expr)) && !Delegate::present(stmt))) {
+        let mut candidate: Block = parse_quote!({ #last });
+        let mut workflow = Workflow::default();
+        if workflow.block(&mut candidate).is_some() && workflow.loops > 0 && workflow.calls > 0 {
+            *last = parse_quote!(query(|| #candidate););
+        }
+    }
+}

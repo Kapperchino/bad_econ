@@ -51,7 +51,7 @@ impl CompiledPass {
                     if !one.instance.work.is_empty()
                         && one.instance.spec.lanes == Lanes::Search
                         && one.instance.work.iter().all(|work| {
-                            work.tuning == bad_econ_compute::system::QueryTuning::Measured
+                            work.tuning != bad_econ_compute::system::QueryTuning::Population
                         }) =>
                 {
                     Some(Default::default())
@@ -693,25 +693,21 @@ impl<C: Driver> CompiledSchedule<C> {
                         let loads = world.loads(&current, || loads(&current, world));
                         loads.iter().try_for_each(|load| {
                             let systems = &current[load.clone()];
-                            let configs = pass
+                            let mut configs = pass
                                 .needed(systems)
                                 .map(|config| self.configs[&config](context))
                                 .collect::<Result<_>>()?;
-                            let start = pass
-                                .adaptive
-                                .as_ref()
-                                .and_then(|_| context.world().device.meter.measured());
+                            let start = pass.adaptive.as_ref().map(|tuner| {
+                                tuner.begin(&systems[0], context.world(), &mut configs)
+                            });
                             context.world().launch_stage(StageLaunch {
                                 systems,
                                 configs,
                                 tiling: declared.tiling(context),
                                 totals: &totals,
                             });
-                            if let Some(start) = start
-                                && let Some(tuner) = &pass.adaptive
-                                && let Some(end) = context.world().device.meter.measured()
-                            {
-                                tuner.record(systems[0].lane_mode, end.saturating_sub(start));
+                            if let (Some(timing), Some(tuner)) = (start, &pass.adaptive) {
+                                tuner.finish(timing, &systems[0], context.world());
                             }
                             Ok(())
                         })

@@ -66,13 +66,17 @@ struct Label {
 }
 
 type Built = Result<MetalCompiledKernel, CompilationError>;
-type Slot = Arc<OnceLock<Option<Built>>>;
+#[derive(Debug, Default)]
+struct Slot {
+    loaded: OnceLock<()>,
+    pipeline: OnceLock<Built>,
+}
 
 #[derive(Debug)]
 pub(crate) struct Pipelines {
     builder: PipelineBuilder,
     sources: Option<Mutex<Store<SourceHash, MslCacheEntry>>>,
-    slots: Mutex<HashMap<SourceHash, Slot>>,
+    slots: Mutex<HashMap<SourceHash, Arc<Slot>>>,
 }
 
 impl Pipelines {
@@ -86,7 +90,7 @@ impl Pipelines {
         }
     }
 
-    fn slot(&self, source: SourceHash) -> Slot {
+    fn slot(&self, source: SourceHash) -> Arc<Slot> {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         slots.entry(source).or_default().clone()
     }
@@ -108,16 +112,23 @@ impl Pipelines {
     }
 
     fn stored(&self, source: SourceHash) -> Option<Built> {
-        self.slot(source)
-            .get_or_init(|| self.read(source).map(|entry| self.builder.build(&entry)))
-            .clone()
+        let slot = self.slot(source);
+        slot.loaded.get_or_init(|| {
+            if slot.pipeline.get().is_none()
+                && let Some(entry) = self.read(source)
+                && SourceHash::of(&entry) == source
+            {
+                slot.pipeline.get_or_init(|| self.builder.build(&entry));
+            }
+        });
+        slot.pipeline.get().cloned()
     }
 
     pub(crate) fn compiled(&self, source: SourceHash, entry: &MslCacheEntry) -> Built {
         self.slot(source)
-            .get_or_init(|| Some(self.builder.build(entry)))
+            .pipeline
+            .get_or_init(|| self.builder.build(entry))
             .clone()
-            .unwrap_or_else(|| self.builder.build(entry))
     }
 }
 
@@ -345,8 +356,13 @@ impl Shelf {
         })
     }
 
+    fn key(&self, kernel: &KernelId) -> KernelCacheKey {
+        KernelCacheKey::new(kernel, self.built_by)
+            .in_variant(StableHasher::hash_one(&kernel.stable_format()))
+    }
+
     pub(crate) fn take(&mut self, kernel: &KernelId) -> Option<MetalCompiledKernel> {
-        let key = KernelCacheKey::new(kernel, self.built_by);
+        let key = self.key(kernel);
         match self.labels.get(&key) {
             Some(label) => {
                 self.prepare_after(label.source);
@@ -354,7 +370,7 @@ impl Shelf {
             }
             None => {
                 if let Some(hints) = &mut self.hints
-                    && let Some(source) = hints.get_mut(&key.id)
+                    && let Some(source) = hints.get_mut(&key.variant)
                 {
                     self.builders.ask(*source);
                 }
@@ -371,14 +387,14 @@ impl Shelf {
             used: Day::today(),
         };
         self.prepare_after(source);
-        let key = KernelCacheKey::new(kernel, self.built_by);
+        let key = self.key(kernel);
         let kept = self.labels.put(key, label) && self.pipelines.keep(source, entry);
         if kept
             && let Some(hints) = &mut self.hints
-            && hints.get_mut(&key.id).copied() != Some(source)
+            && hints.get_mut(&key.variant).copied() != Some(source)
         {
-            hints.purge_key(&key.id);
-            store_compiled(hints, key.id, source);
+            hints.purge_key(&key.variant);
+            store_compiled(hints, key.variant, source);
         }
         kept
     }

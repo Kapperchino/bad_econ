@@ -132,3 +132,11 @@ pub fn touch_fault(fault: FaultId) {
         Expanding::Idle | Expanding::Checking(_) => {}
     });
 }
+
+pub fn delegation(mode: super::Delegation) {
+    EXPANDING.with_borrow_mut(|expanding| {
+        if let Expanding::Watching(trace) = expanding {
+            trace.delegation = trace.delegation.max(mode);
+        }
+    });
+}
