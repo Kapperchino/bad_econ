@@ -678,6 +678,11 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let arguments = parse2(arguments)?;
     let item: ItemFn = parse2(item)?;
     let endpoint = Endpoint::of(&item, &arguments)?;
+    let work = attribute::<Expr>(&item.attrs, "query_work")?.map(|expr| {
+        quote! {
+            const QUERY_WORK: &'static [bad_econ_compute::system::QueryWork] = &#expr;
+        }
+    });
     let transition = attribute::<Transition>(&item.attrs, "transition")?;
     Collection::purchase(&item, &arguments, transition.as_ref())?;
     let partitioned = match attribute::<partition::Partition>(&item.attrs, "partitioned")? {
@@ -931,6 +936,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         impl #parameters_of bad_econ_compute::system::System for #name #arguments_of #bounds_of {
             const FORM: bad_econ_compute::system::Form = #form;
             const MEASURE_ROW_WORK: bool = #measure;
+            #work
 
             fn spec_under(
                 &self,

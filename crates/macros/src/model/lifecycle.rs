@@ -10,7 +10,7 @@ pub(super) enum Stage {
 }
 
 impl Stage {
-    pub fn spawn(&mut self, owner: &Ident, value: &Expr) -> Result<Expr> {
+    pub fn spawn(&mut self, model: &super::Model, owner: &Ident, value: &Expr) -> Result<Expr> {
         let mut literal = match value {
             Expr::Struct(literal) => Ok(literal.clone()),
             _ => Err(Error::new_spanned(value, "spawn takes an entity literal")),
@@ -24,6 +24,7 @@ impl Stage {
             false => entity.clone(),
         };
         let record = format_ident!("__New{target}");
+        super::queue::Queue::initialize(model, &target, &mut literal)?;
         literal.path = parse_quote!(#record);
         self.change(Self::Spawn(target), value)?;
         Ok(parse_quote!(__events.emit(#literal)))
@@ -81,11 +82,13 @@ impl Stage {
 }
 
 pub(super) fn initializer(item: &ItemStruct) -> Result<TokenStream> {
+    let mut item = item.clone();
+    super::queue::Queue::expand(&mut item)?;
     let entity = &item.ident;
     let row = format_ident!("{entity}Row");
     let record = format_ident!("__New{entity}");
     let create = format_ident!("__spawn_{}", snake(entity));
-    let fields = named_fields(item, "an entity needs named fields")?;
+    let fields = named_fields(&item, "an entity needs named fields")?;
     let names = fields
         .iter()
         .filter_map(|field| field.ident.as_ref())

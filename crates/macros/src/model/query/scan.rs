@@ -36,7 +36,10 @@ impl Reads {
                 self.visit_expr(first);
                 self.visit_expr(past);
             }
-            Source::Join { left, link, .. } => {
+            Source::Matching {
+                left, key: link, ..
+            }
+            | Source::Join { left, link, .. } => {
                 self.source(left);
                 self.visit_expr(link);
             }
@@ -44,7 +47,7 @@ impl Reads {
                 self.source(left);
                 self.source(right);
             }
-            Source::Rows(_) | Source::Related { .. } => (),
+            Source::Rows(_) | Source::Sorted { .. } | Source::Related { .. } => (),
         }
     }
 
@@ -66,6 +69,7 @@ impl<'ast> Visit<'ast> for Reads {
             Expr::MethodCall(call) => matches!(
                 call.method.to_string().as_str(),
                 "transaction"
+                    | "batch_transaction"
                     | "schedule"
                     | "cancel"
                     | "spawn"
@@ -121,6 +125,7 @@ impl<'ast> Visit<'ast> for Updates {
                 if matches!(
                     call.method.to_string().as_str(),
                     "transaction"
+                        | "batch_transaction"
                         | "schedule"
                         | "cancel"
                         | "spawn"
@@ -173,7 +178,10 @@ impl Query {
         {
             reads.visit_expr(value);
         }
-        for expression in &chain.filters {
+        for adapter in &chain.adapters {
+            reads.visit_expr(adapter.expression());
+        }
+        for expression in chain.before_join.iter().chain(&chain.filters) {
             reads.visit_expr(expression);
         }
         if let Some(grouping) = &chain.grouping {
@@ -197,14 +205,19 @@ impl Query {
         {
             updates.visit_expr(body);
         }
-        !updates.shared && !matches!(self.chain.reduction, Reduction::Sequential)
+        self.chain.cursor.is_none()
+            && !updates.shared
+            && !matches!(self.chain.reduction, Reduction::Sequential)
     }
 
     pub fn compatible(&self, pending: &[Self]) -> bool {
         pending.iter().all(|prev| {
-            !self.chain.reduction.isolated()
+            !self.chain.pulls()
+                && !prev.chain.pulls()
+                && !self.chain.reduction.isolated()
                 && !prev.chain.reduction.isolated()
                 && self.chain.source == prev.chain.source
+                && self.chain.before_join == prev.chain.before_join
                 && self.result != prev.result
                 && !self.reads.contains(&prev.result)
         })
@@ -213,6 +226,7 @@ impl Query {
 
 #[derive(Default)]
 pub(super) struct Scan {
+    pub before_join: Vec<Expr>,
     pub begin: TokenStream,
     pub update: TokenStream,
     pub finish: TokenStream,
@@ -220,15 +234,31 @@ pub(super) struct Scan {
 
 impl Scan {
     pub fn compile(queries: &[Query], inputs: &mut BTreeSet<Input>) -> Result<Self> {
-        let mut scan = Self::default();
-        for same in queries.chunk_by(|a, b| a.chain.filters == b.chain.filters) {
+        let mut scan = Self {
+            before_join: queries[0].chain.before_join.clone(),
+            ..Self::default()
+        };
+        for same in queries.chunk_by(|a, b| {
+            a.chain.filters == b.chain.filters && a.chain.adapters == b.chain.adapters
+        }) {
             let mut step = TokenStream::new();
             for query in same {
+                if let Some(cursor) = &query.chain.cursor {
+                    let cursor = &cursor.position;
+                    scan.begin.extend(quote!(__query_pos = #cursor;));
+                    scan.finish.extend(quote!(#cursor = __query_pos;));
+                }
                 let fold = Fold::compile(&query.chain, &query.result, inputs)?;
                 scan.begin.extend(fold.begin);
                 step.extend(fold.update);
                 scan.finish.extend(fold.finish);
             }
+            let step = same[0].chain.adapters.iter().enumerate().rev().fold(
+                step,
+                |inner, (at, adapter)| {
+                    adapter.wrap(at, same[0].chain.cursor.as_ref(), &mut scan.begin, inner)
+                },
+            );
             let update = same[0]
                 .chain
                 .filters

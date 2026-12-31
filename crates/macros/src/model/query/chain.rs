@@ -1,4 +1,8 @@
-use super::{super::external::Domain, ordered::Ordered};
+use super::{
+    super::external::Domain,
+    lazy::{Adapter, Cursor},
+    ordered::Ordered,
+};
 use quote::format_ident;
 use syn::{
     Error, Expr, ExprClosure, ExprMethodCall, GenericArgument, Ident, Pat, Result, Type,
@@ -59,6 +63,16 @@ pub(super) struct Grouping {
 #[derive(PartialEq)]
 pub(super) enum Source {
     Rows(Ident),
+    Sorted {
+        list: Ident,
+        column: Ident,
+    },
+    Matching {
+        left: Box<Source>,
+        right: Ident,
+        key: Box<Expr>,
+        column: Ident,
+    },
     Join {
         left: Box<Source>,
         right: Ident,
@@ -82,7 +96,10 @@ pub(super) struct Chain {
     pub source: Source,
     pub ordered: Ordered,
     pub candidates: Option<ExprMethodCall>,
+    pub before_join: Vec<Expr>,
     pub filters: Vec<Expr>,
+    pub adapters: Vec<Adapter>,
+    pub cursor: Option<Cursor>,
     pub grouping: Option<Grouping>,
     pub value: Option<Expr>,
     pub reduction: Reduction,
@@ -129,6 +146,19 @@ impl VisitMut for Parameter {
             }
             _ => visit_mut::visit_expr_mut(self, expr),
         }
+    }
+}
+
+fn column(arg: &Expr) -> Result<Ident> {
+    let key = expression(arg, Storage::Population)?;
+    match key {
+        Expr::MethodCall(call)
+            if matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident("__query_entry"))
+                && call.args.is_empty() =>
+        {
+            Ok(call.method)
+        }
+        _ => Err(Error::new_spanned(arg, "index a single u32 field")),
     }
 }
 
@@ -273,6 +303,15 @@ fn filter_map(body: Expr) -> Result<(Expr, Expr)> {
 }
 
 impl Chain {
+    pub fn pulls(&self) -> bool {
+        self.cursor.is_some()
+            || self.adapters.iter().any(Adapter::ordered)
+            || matches!(
+                self.reduction,
+                Reduction::Any | Reduction::All | Reduction::Find
+            )
+    }
+
     pub fn parse(expr: &Expr, source: impl Fn(&Ident) -> Option<Storage>) -> Result<Option<Self>> {
         let mut calls = Vec::new();
         let mut receiver = expr;
@@ -291,6 +330,9 @@ impl Chain {
                     | "max"
                     | "any"
                     | "all"
+                    | "first"
+                    | "nth"
+                    | "next"
                     | "find"
                     | "min_by"
                     | "max_by"
@@ -305,9 +347,34 @@ impl Chain {
         });
         match Collection::read(receiver, &source) {
             Some(mut collection) if supported => {
-                if let Some(join) = calls.last()
-                    && join.method == "join"
-                    && join.args.len() == 2
+                let mut before_join = Vec::new();
+                if let Some(at) = calls
+                    .iter()
+                    .rposition(|call| call.method == "join" || call.method == "join_by")
+                {
+                    for guard in calls.drain(at + 1..).rev() {
+                        if guard.method != "filter" || guard.args.len() != 1 {
+                            Err(Error::new_spanned(guard, "only filters can precede a join"))?;
+                        }
+                        before_join.push(expression(&guard.args[0], collection.storage)?);
+                    }
+                }
+                if let Some(sort) = calls.last()
+                    && sort.method == "sort_by_key"
+                    && sort.args.len() == 1
+                    && let Source::Rows(list) = &collection.source
+                    && matches!(collection.storage, Storage::Population)
+                {
+                    collection.source = Source::Sorted {
+                        list: list.clone(),
+                        column: column(&sort.args[0])?,
+                    };
+                    calls.pop();
+                } else if let Some(join) = calls.last()
+                    && matches!(
+                        (join.method.to_string().as_str(), join.args.len()),
+                        ("join", 2) | ("join_by", 3)
+                    )
                 {
                     let right = match Collection::read(&join.args[0], &source) {
                         Some(Collection {
@@ -320,10 +387,16 @@ impl Chain {
                         )),
                     }?;
                     let link = expression(&join.args[1], collection.storage)?;
-                    collection.source = Source::Join {
-                        left: Box::new(collection.source),
-                        right,
-                        link: Box::new(link),
+                    let left = Box::new(collection.source);
+                    let link = Box::new(link);
+                    collection.source = match join.args.get(2) {
+                        Some(key) => Source::Matching {
+                            left,
+                            right,
+                            key: link,
+                            column: column(key)?,
+                        },
+                        None => Source::Join { left, right, link },
                     };
                     collection.storage = Storage::Pair {
                         left: collection.storage.element(),
@@ -340,7 +413,9 @@ impl Chain {
                     collection = collection.zip(right);
                     calls.pop();
                 }
-                Self::build(collection.source, collection.storage, calls, expr).map(Some)
+                let mut chain = Self::build(collection.source, collection.storage, calls, expr)?;
+                chain.before_join = before_join;
+                Ok(Some(chain))
             }
             _ => Ok(None),
         }
@@ -348,7 +423,7 @@ impl Chain {
 
     fn build(
         source: Source,
-        storage: Storage,
+        mut storage: Storage,
         mut calls: Vec<&ExprMethodCall>,
         expr: &Expr,
     ) -> Result<Self> {
@@ -359,12 +434,32 @@ impl Chain {
         let mut ordered = Ordered::default();
         let mut candidates = None;
         let mut filters = Vec::new();
+        let mut adapters = Vec::new();
+        let mut cursor = None;
         let mut grouping = None;
         let mut value = None;
         for call in calls.drain(1..).rev() {
             match call.method.to_string().as_str() {
+                "__resume" if cursor.is_none() && ordered.is_empty() && candidates.is_none() => {
+                    if matches!(source, Source::Matching { .. }) {
+                        Err(Error::new_spanned(
+                            call,
+                            "use immutable plans for many-to-many joins",
+                        ))?;
+                    }
+                    cursor = match call.args.first() {
+                        Some(Expr::Path(path)) => {
+                            path.path.get_ident().cloned().map(|position| Cursor {
+                                position,
+                                stages: adapters.len(),
+                            })
+                        }
+                        _ => None,
+                    };
+                }
                 "candidates"
-                    if call.args.len() == 1
+                    if cursor.is_none()
+                        && call.args.len() == 1
                         && call.turbofish.is_some()
                         && candidates.is_none()
                         && ordered.is_empty()
@@ -373,15 +468,24 @@ impl Chain {
                 {
                     candidates = Some(call.clone());
                 }
+                "scan" | "allocate" if cursor.is_some() => Err(Error::new_spanned(
+                    call,
+                    "consume the full iterator before a parallel scan",
+                ))?,
                 "scan" | "allocate"
                     if candidates.is_none()
                         && filters.is_empty()
+                        && adapters.is_empty()
                         && value.is_none()
                         && grouping.is_none()
                         && (terminal.method == "for_each" || terminal.method == "reduce")
                         && !matches!(
                             source,
-                            Source::Related { .. } | Source::Zip { .. } | Source::Join { .. }
+                            Source::Related { .. }
+                                | Source::Sorted { .. }
+                                | Source::Matching { .. }
+                                | Source::Zip { .. }
+                                | Source::Join { .. }
                         ) =>
                 {
                     ordered.push(call, storage)?;
@@ -390,13 +494,36 @@ impl Chain {
                     call,
                     "finish scans and allocations with for_each",
                 ))?,
-                "filter" if call.args.len() == 1 && value.is_none() && grouping.is_none() => {
-                    filters.push(expression(&call.args[0], storage)?);
-                }
-                "filter_map" if call.args.len() == 1 && value.is_none() && grouping.is_none() => {
-                    let (predicate, mapped) = filter_map(expression(&call.args[0], storage)?)?;
-                    filters.push(predicate);
-                    value = Some(mapped);
+                "filter" | "filter_map" | "map" | "take" | "skip" | "take_while" | "skip_while"
+                    if call.args.len() == 1 && grouping.is_none() && candidates.is_none() =>
+                {
+                    let arg = &call.args[0];
+                    let mut predicate = |test| {
+                        if adapters.is_empty() {
+                            filters.push(test);
+                        } else {
+                            adapters.push(Adapter::Filter(test));
+                        }
+                    };
+                    match call.method.to_string().as_str() {
+                        "filter" => predicate(expression(arg, storage)?),
+                        "filter_map" => {
+                            let (test, mapped) = filter_map(expression(arg, storage)?)?;
+                            predicate(test);
+                            adapters.push(Adapter::Map(mapped));
+                            storage = Storage::Records;
+                        }
+                        "map" => {
+                            adapters.push(Adapter::Map(expression(arg, storage)?));
+                            storage = Storage::Records;
+                        }
+                        "take" => adapters.push(Adapter::Take(arg.clone())),
+                        "skip" => adapters.push(Adapter::Skip(arg.clone())),
+                        "take_while" => {
+                            adapters.push(Adapter::TakeWhile(expression(arg, storage)?))
+                        }
+                        _ => adapters.push(Adapter::SkipWhile(expression(arg, storage)?)),
+                    }
                 }
                 "map" if call.args.len() == 1 && value.is_none() => {
                     value = Some(expression(&call.args[0], storage)?);
@@ -416,11 +543,14 @@ impl Chain {
                 }
                 _ => Err(Error::new_spanned(
                     call,
-                    "expected filters, an optional group_by and one map",
+                    "unsupported adapter order for this query",
                 ))?,
             }
         }
         let method = terminal.method.to_string();
+        if matches!(method.as_str(), "sum" | "min" | "max") && value.is_none() {
+            value = Some(parse_quote!(__query_entry));
+        }
         let reduction = match (method.as_str(), terminal.args.len(), value.as_ref()) {
             ("for_each", 1, None) if grouping.is_none() => {
                 value = Some(ordered.expression(&terminal.args[0], storage)?);
@@ -458,6 +588,13 @@ impl Chain {
                 value = Some(parse_quote!(true));
                 Reduction::Find
             }
+            ("first" | "next", 0, None) | ("nth", 1, None) if grouping.is_none() => {
+                if let Some(offset) = terminal.args.first() {
+                    adapters.push(Adapter::Skip(offset.clone()));
+                }
+                value = Some(parse_quote!(true));
+                Reduction::Find
+            }
             ("count", 0, None) => Reduction::Count,
             ("sum", 0, Some(_)) => match terminal.turbofish.as_ref().map(|t| t.args.first()) {
                 None => Reduction::Sum,
@@ -490,7 +627,10 @@ impl Chain {
             source,
             ordered,
             candidates,
+            before_join: Vec::new(),
             filters,
+            adapters,
+            cursor,
             grouping,
             value,
             reduction,

@@ -62,3 +62,72 @@ fn scheduled_jobs_cancel_reschedule_and_replay_from_a_pending_delivery_on_gpu() 
     assert_eq!(world.entities::<Job>()?, jobs);
     Ok(())
 }
+
+#[model]
+mod deliveries {
+    #[derive(Default, Debug, PartialEq)]
+    pub struct Dock {
+        #[queue]
+        pub arrivals: [u32; 3],
+        pub received: u32,
+        pub waiting: u32,
+    }
+
+    impl Dock {
+        #[at(0)]
+        fn books(&mut self) {
+            self.arrivals.schedule(2u32);
+            self.arrivals.schedule(1u32);
+            self.arrivals.schedule(1u32);
+        }
+
+        #[when(arrivals)]
+        fn deliver(&mut self) {
+            self.received += 1;
+            if self.received == 1 {
+                self.arrivals.schedule(0u32);
+            }
+        }
+
+        fn count(&mut self) {
+            self.waiting = self.arrivals.pending();
+        }
+    }
+}
+
+#[test]
+fn queued_deadlines_drain_a_snapshot_and_rewind_on_overflow_on_gpu() -> Result<()> {
+    use deliveries::Dock;
+    let mut game = deliveries::builder();
+    game.create(1, |_| Dock::default());
+    let mut world = game.open(5)?;
+    world.advance()?;
+    assert_eq!(world.entities::<Dock>()?[0].waiting, 3);
+    let saved = world.checkpoint()?;
+    world.advance()?;
+    let pending = world.entities::<Dock>()?;
+    assert_eq!(pending[0].received, 2);
+    assert_eq!(pending[0].waiting, 2);
+    world.advance()?;
+    let complete = world.entities::<Dock>()?;
+    assert_eq!(complete[0].received, 4);
+    assert_eq!(complete[0].waiting, 0);
+    world.restore(&saved)?;
+    world.run(2)?;
+    assert_eq!(world.entities::<Dock>()?, complete);
+    let mut game = deliveries::builder();
+    game.create(1, |_| Dock {
+        arrivals: [0, 5, 0],
+        ..Dock::default()
+    });
+    let mut world = game.open(5)?;
+    assert!(
+        world
+            .advance()
+            .unwrap_err()
+            .to_string()
+            .contains("SeatsExhausted")
+    );
+    assert_eq!(world.entities::<Dock>()?[0].arrivals, [0, 5, 0]);
+    Ok(())
+}

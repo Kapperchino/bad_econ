@@ -66,7 +66,8 @@ impl Rule {
             inputs.iter().copied(),
             &mut body.inputs,
         )?;
-        let lanes = lanes.map(|mode| quote!(, lanes = #mode));
+        let hint = lanes.hint;
+        let lanes = lanes.lanes.map(|mode| quote!(, lanes = #mode));
         body.visit_block_mut(&mut method.block);
         super::calculation::Calculation.visit_block_mut(&mut method.block);
         if let Some(error) = body.error {
@@ -77,10 +78,41 @@ impl Rule {
         let step = body.stage.step(&entity, &name, &timing)?;
         let events = body.stage.parameter(&entity);
         match &method.sig.output {
+            ReturnType::Default if let Some(batch) = &body.batch => {
+                if !matches!(body.stage, Stage::Update)
+                    || mutable.is_none()
+                    || body.inputs.iter().any(|input| {
+                        !matches!(
+                            input,
+                            Input::Clock
+                                | Input::Population(_)
+                                | Input::QueryFaults
+                                | Input::Partition { .. }
+                                | Input::Sum { .. }
+                        )
+                    })
+                {
+                    Err(Error::new_spanned(
+                        &method.sig,
+                        "batch transactions require a mutable update rule without random draws, other partner debits or cooperative queries",
+                    ))?;
+                }
+                Ok(Self {
+                    stage: body.stage,
+                    definition: batch.definition(
+                        &entity,
+                        &name,
+                        quote!(#(#inputs,)* #(#extra,)*),
+                        block,
+                    ),
+                    step,
+                })
+            }
             ReturnType::Default => Ok(Self {
                 stage: body.stage,
                 definition: quote! {
                     #[::bad_econ_core::system(over = #owner #lanes)]
+                    #hint
                     fn #name(#mutable __entity: #row, #(#inputs,)* #(#extra,)* #events) #block
                 },
                 step,
@@ -138,7 +170,7 @@ pub(super) fn slices(rule: &mut syn::ItemFn) -> Result<Option<Ident>> {
             .inputs
             .push(syn::parse2(input.parameter(&body.owner))?);
     }
-    Ok(lanes)
+    Ok(lanes.lanes)
 }
 
 enum Neighborhood {
@@ -155,6 +187,7 @@ struct Body<'a> {
     model: &'a super::Model,
     owner: Ident,
     stage: Stage,
+    batch: Option<transaction::Batch>,
     loops: usize,
     inputs: BTreeSet<Input>,
     neighbors: Vec<Neighbor>,
@@ -183,6 +216,7 @@ impl<'a> Body<'a> {
             model,
             owner: entity.clone(),
             stage: Stage::Update,
+            batch: None,
             loops: 0,
             inputs: BTreeSet::new(),
             neighbors: Vec::new(),
@@ -385,11 +419,23 @@ impl<'a> Body<'a> {
                 }
             }
             Expr::MethodCall(call)
-                if named(&call.receiver, "self") && call.method == "transaction" =>
+                if named(&call.receiver, "self")
+                    && matches!(
+                        call.method.to_string().as_str(),
+                        "transaction" | "batch_transaction"
+                    ) =>
             {
                 let mut transaction = transaction::Transaction::default().plan(self, call)?;
                 self.visit_expr_mut(&mut transaction);
                 Some(transaction)
+            }
+            Expr::MethodCall(call)
+                if let Some(field) = own(&call.receiver)
+                    && let Some(queue) = self.model.queue(&self.owner, field) =>
+            {
+                let mut operation = queue.operation(call, &mut self.inputs)?;
+                self.visit_expr_mut(&mut operation);
+                Some(operation)
             }
             Expr::MethodCall(call)
                 if matches!(call.method.to_string().as_str(), "schedule" | "cancel")
@@ -434,7 +480,9 @@ impl<'a> Body<'a> {
                         call,
                         "spawn or despawn once outside a loop",
                     ))?,
-                    "spawn" if args.len() == 1 => Some(self.stage.spawn(&self.owner, &args[0])?),
+                    "spawn" if args.len() == 1 => {
+                        Some(self.stage.spawn(self.model, &self.owner, &args[0])?)
+                    }
                     "despawn" if args.is_empty() => Some(self.stage.despawn(&self.owner, expr)?),
                     "index" if args.is_empty() => Some(parse_quote!(__entity.id().row())),
                     "day" if args.is_empty() => {

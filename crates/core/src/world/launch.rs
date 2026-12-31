@@ -169,13 +169,17 @@ impl World {
     ) -> SystemInstance {
         let standings = self.standings(&system, offered);
         let lanes = SystemSpec::shared(&system).lanes;
-        SystemInstance::new(
-            system,
-            standings,
-            &self.extents,
-            self.lane_mode(lanes),
-            streams,
-        )
+        let mode = match (lanes, S::QUERY_WORK) {
+            (Lanes::Search, [_, ..])
+                if S::QUERY_WORK
+                    .iter()
+                    .all(|work| work.small(|name| self.table(name).rows)) =>
+            {
+                LaneMode::Single
+            }
+            _ => self.lane_mode(lanes),
+        };
+        SystemInstance::new(system, standings, &self.extents, mode, streams)
     }
 
     pub fn standings<S: System>(
@@ -364,7 +368,7 @@ impl World {
 
     fn crew(&self, instance: &SystemInstance) -> Crew {
         let lanes = instance.spec.lanes;
-        let lanes = lanes.under(self.lane_mode(lanes));
+        let lanes = lanes.under(instance.lane_mode);
         let alone = match instance.spec.extent {
             Extent::Rows { table, .. } => self.table(table).rows * instance.keys as usize == 1,
             Extent::Records { .. } | Extent::Listed { .. } | Extent::Dispatched => false,

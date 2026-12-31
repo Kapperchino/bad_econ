@@ -48,6 +48,39 @@ impl Partner {
     }
 }
 
+pub(super) struct Batch {
+    entity: Ident,
+    partner: Partner,
+}
+
+impl Batch {
+    pub fn definition(
+        &self,
+        owner: &Ident,
+        name: &Ident,
+        inputs: TokenStream,
+        block: &syn::Block,
+    ) -> TokenStream {
+        let entity = &self.entity;
+        let supplier = format_ident!("{entity}Row");
+        let customers = format_ident!("{owner}s");
+        let Partner { index, row, .. } = &self.partner;
+        quote! {
+            #[::bad_econ_core::system(over = #entity)]
+            fn #name(mut #row: #supplier, __customers: #customers, #inputs) {
+                let __key = #row.id().row();
+                let __count = #index.count(__key);
+                let mut __place = __clock.day() % max(__count, 1u32);
+                for _ in 0u32..__count {
+                    let mut __entity = __customers.claim(#index.own(#row.own(), __place));
+                    #block
+                    __place = (__place + 1u32) % max(__count, 1u32);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Transaction {
     partners: BTreeMap<Ident, Partner>,
@@ -232,6 +265,20 @@ impl Transaction {
             credits,
             ..
         } = self;
+        let mut partners = partners;
+        if call.method == "batch_transaction" {
+            let (entity, partner) = partners
+                .pop_first()
+                .filter(|_| partners.is_empty() && body.batch.is_none())
+                .ok_or_else(|| {
+                    Error::new_spanned(
+                        call,
+                        "a batch requires exactly one partner population and one batch per rule",
+                    )
+                })?;
+            body.inputs.remove(&Input::Participants(entity.clone()));
+            body.batch = Some(Batch { entity, partner });
+        }
         let participants = partners
             .values()
             .map(|partner| partner.reserve(&body.owner, partners.len()));

@@ -599,10 +599,10 @@ fn joins(profiles: &Profiles<Reading>, buyer: u32, #[fixed] side: Buyers) -> boo
 }
 
 #[calculation]
-fn can_pay(allowance: &Allowance, #[fixed] market: MarketFlag) -> bool {
+fn can_pay(basket: &BasketView, #[fixed] market: MarketFlag) -> bool {
     let mut able = true;
     if const { Fund::of(market) == Fund::Savings } {
-        able = !equal(allowance.spare, zero());
+        able = !equal(basket.spare(), zero());
     }
     able
 }
@@ -857,43 +857,46 @@ impl Outing {
         #[fixed] precision: Precision,
         control: &mut [u32],
     ) -> Demand {
-        (self.crew.first(row)..self.crew.past(row)).reduce(Demand::none(), |demand, seat| {
-            let mut basket = self.baskets.claim_at(Ref::<Basket>::new(seat));
-            let allowance = basket.view().allowance();
-            if can_pay(&allowance, const { self.terms.value.market })
-                && joins(
+        let candidates = (self.crew.first(row)..self.crew.past(row))
+            .map(|seat| self.baskets.claim_at(Ref::<Basket>::new(seat)))
+            .filter(|basket| can_pay(&basket.view(), const { self.terms.value.market }))
+            .filter(|basket| {
+                joins(
                     &self.profiles,
-                    self.crew.nth(seat),
+                    self.crew.nth(basket.id().row()),
                     const { self.crew.stall.side },
                 )
-            {
-                let buyer = self.trader(seat);
-                let order = self.order(row, &buyer, tip, limit, &allowance, control);
-                if order.search {
-                    basket.set_wanted(self.errand(), whole(order.wanted));
-                    if const { self.terms.value.market == MarketFlag::Household } {
-                        basket.set_bread_target(order.restock.target);
-                        basket.set_bread_cycle(order.restock.cycle);
+            });
+        candidates.reduce(Demand::none(), |demand, entry| {
+            let mut basket = entry;
+            let seat = basket.id().row();
+            let allowance = basket.view().allowance();
+            let buyer = self.trader(seat);
+            let order = self.order(row, &buyer, tip, limit, &allowance, control);
+            if order.search {
+                basket.set_wanted(self.errand(), whole(order.wanted));
+                if const { self.terms.value.market == MarketFlag::Household } {
+                    basket.set_bread_target(order.restock.target);
+                    basket.set_bread_cycle(order.restock.cycle);
+                }
+                if const {
+                    matches!(
+                        self.terms.value.market,
+                        MarketFlag::Consumer(ConsumerMarket::Fuel)
+                    )
+                } {
+                    if self.terms.value.traded_good() == good_word(Good::Coal) {
+                        basket.set_coal_target(order.restock.target);
+                    } else {
+                        basket.set_wood_target(order.restock.target);
                     }
-                    if const {
-                        matches!(
-                            self.terms.value.market,
-                            MarketFlag::Consumer(ConsumerMarket::Fuel)
-                        )
-                    } {
-                        if self.terms.value.traded_good() == good_word(Good::Coal) {
-                            basket.set_coal_target(order.restock.target);
-                        } else {
-                            basket.set_wood_target(order.restock.target);
-                        }
+                }
+                demand.buyers += 1;
+                match const { precision } {
+                    Precision::Flagged => {
+                        self.book(&mut demand, &basket.view(), &buyer, &order, control);
                     }
-                    demand.buyers += 1;
-                    match const { precision } {
-                        Precision::Flagged => {
-                            self.book(&mut demand, &basket.view(), &buyer, &order, control);
-                        }
-                        Precision::Exact => {}
-                    }
+                    Precision::Exact => {}
                 }
             }
         })
@@ -1003,27 +1006,29 @@ fn estimate_costs(
         let tip = query_one(outing.tip(row, &mut control.words));
         let limit = outing.limit(row, &tip);
         let mut demand = Demand::none();
-        for seat in outing.crew.first(row)..outing.crew.past(row) {
-            let mut basket = outing.baskets.claim_at(Ref::<Basket>::new(seat));
-            if basket.wanted(outing.errand()) > 0 {
-                let buyer = outing.trader(seat);
-                let order = outing.order(
-                    row,
-                    &buyer,
-                    &tip,
-                    limit,
-                    &basket.view().allowance(),
-                    &mut control.words,
-                );
-                basket.set_wanted(outing.errand(), whole(order.wanted));
-                outing.book(
-                    &mut demand,
-                    &basket.view(),
-                    &buyer,
-                    &order,
-                    &mut control.words,
-                );
-            }
+        let purchases = (outing.crew.first(row)..outing.crew.past(row))
+            .map(|seat| outing.baskets.claim_at(Ref::<Basket>::new(seat)))
+            .filter(|basket| basket.wanted(outing.errand()) > 0);
+        for entry in purchases {
+            let mut basket = entry;
+            let seat = basket.id().row();
+            let buyer = outing.trader(seat);
+            let order = outing.order(
+                row,
+                &buyer,
+                &tip,
+                limit,
+                &basket.view().allowance(),
+                &mut control.words,
+            );
+            basket.set_wanted(outing.errand(), whole(order.wanted));
+            outing.book(
+                &mut demand,
+                &basket.view(),
+                &buyer,
+                &order,
+                &mut control.words,
+            );
         }
         let cell = Ref::<Budget>::new(numbering.first + id.row);
         demand.settle(&budgets, cell, limit);

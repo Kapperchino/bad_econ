@@ -229,6 +229,10 @@ impl Predicates {
         }
     }
 
+    pub fn decided(&self, key: u32) -> bool {
+        self.changes[key as usize] != 0
+    }
+
     pub fn mark(&mut self, key: u32) {
         self.changes[key as usize] = 1;
     }
@@ -288,6 +292,13 @@ pub fn first(group: &Group, index: u32) -> Match {
     Match { index, key: index }
 }
 
+pub const fn span(start: u32, end: u32) -> usize {
+    match end.saturating_sub(start) {
+        0 => 1,
+        width => width as usize,
+    }
+}
+
 pub const fn capacity(count: usize) -> usize {
     assert!(count > 0 && count <= u32::MAX as usize);
     count
@@ -312,6 +323,10 @@ impl Allocation {
                 crate::storage::words::narrowed(total),
             ),
         }
+    }
+
+    pub fn share(&mut self, weight: u64) -> u64 {
+        crate::storage::words::native(self.shares.next(crate::storage::words::narrowed(weight)))
     }
 
     pub fn next(&mut self, group: &Group, weight: u64) -> u64 {

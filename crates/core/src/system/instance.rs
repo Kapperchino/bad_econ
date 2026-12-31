@@ -151,6 +151,7 @@ pub struct SystemInstance {
     pub standings: Standings,
     pub spec: Arc<SystemSpec>,
     pub keys: u32,
+    pub(crate) lane_mode: LaneMode,
     pub streams: StreamBindings,
     pub handle: SystemHandle,
 }
@@ -193,6 +194,7 @@ impl SystemInstance {
             standings,
             spec,
             keys,
+            lane_mode,
             streams,
             handle,
         }

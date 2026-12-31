@@ -153,6 +153,9 @@ pub(super) fn ordered(sources: &Sources<'_>, walk: &syn::ExprForLoop) -> Option<
     Query::each(Chain {
         source: collection.source,
         filters: Vec::new(),
+        before_join: Vec::new(),
+        adapters: Vec::new(),
+        cursor: None,
         ordered: Default::default(),
         candidates: None,
         grouping: None,
@@ -207,6 +210,9 @@ pub(super) fn recognize(sources: &Sources<'_>, local: &Local, next: &Stmt) -> Op
     let chain = Chain {
         source: collection.source,
         filters,
+        before_join: Vec::new(),
+        adapters: Vec::new(),
+        cursor: None,
         ordered: Default::default(),
         candidates: None,
         grouping: None,

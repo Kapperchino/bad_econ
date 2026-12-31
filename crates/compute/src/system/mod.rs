@@ -289,9 +289,26 @@ impl Cast {
     }
 }
 
+pub struct QueryWork {
+    pub source: &'static str,
+    pub owners: Option<&'static str>,
+    pub serial_through: u32,
+}
+
+impl QueryWork {
+    pub fn small(&self, rows: impl Fn(&str) -> usize) -> bool {
+        let count = rows(self.source);
+        let per_row = self
+            .owners
+            .map_or(count, |owner| count.div_ceil(rows(owner).max(1)));
+        per_row <= self.serial_through as usize
+    }
+}
+
 pub trait System: Clone + Debug + Eq + Hash + Send + Sync + 'static {
     const FORM: Form;
     const MEASURE_ROW_WORK: bool = false;
+    const QUERY_WORK: &'static [QueryWork] = &[];
 
     fn spec_under(&self, standings: &Standings) -> SystemSpec;
     fn expand(&self, unit: &Unit<'_>);

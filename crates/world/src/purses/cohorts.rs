@@ -525,11 +525,12 @@ impl Restock {
             stock += Self::held(purse, at, good);
         }
         let mut stock = Adjustment::new(stock, held, people);
-        let mut seen = 0u32;
         let mut missing = 0u64;
         let mut eligible = 0u64;
         let mut power = 0u64;
-        for rank in 0..const { BANDS } {
+        let bands = (0u32..const { BANDS }).scan(|rank| purse.people[At::<Band>::new(rank)] as u64);
+        for (rank, before) in bands {
+            let seen = before as u32;
             let at = At::<Band>::new(rank);
             let members = purse.people[at];
             let owned = stock.next(Self::held(purse, at, good), members);
@@ -538,7 +539,6 @@ impl Restock {
                 self.wanted(owned, seen, seen + members, people),
                 members,
             );
-            seen += members;
             missing += short;
             let money = cash.band(rank);
             if short > 0 && money.amount > 0 {
@@ -579,38 +579,34 @@ impl Restock {
         lot: u32,
     ) {
         let people = cash.members();
-        let mut claims = Scratch::<u64>::new(const { HOUSEHOLD_BANDS });
-        let mut payable = 0u64;
-        let mut seen = 0u32;
-        for rank in 0..cash.bands() {
-            let money = cash.band(rank);
-            let at = At::<Band>::new(rank);
-            let held = Self::held(&purse.view(), at, good);
-            let wanted = Self::units(
-                good,
-                self.wanted(held, seen, seen + money.members, people),
-                money.members,
-            );
-            seen += money.members;
-            let mut willing = 0u64;
-            if wanted > 0 && money.amount >= price {
-                let spendable =
-                    money.spendable(price, mix(lot + rank), const { HOUSEHOLD_CASH.shape });
-                willing = min(wanted, quotient(spendable, max(price, 1u64)));
-            }
-            claims[rank as usize] = willing;
-            payable += willing;
-        }
-        let whole = select(payable > 0, payable, people as u64);
-        let mut shares = Split::new(narrowed(units as u64), narrowed(whole));
+        let deliveries = (0u32..const { BANDS })
+            .take(cash.bands())
+            .scan(|rank| cash.band(rank).members as u64)
+            .distribute(units as u64, |rank, before| {
+                let money = cash.band(rank);
+                let seen = before as u32;
+                let held = Self::held(&purse.view(), At::<Band>::new(rank), good);
+                let wanted = Self::units(
+                    good,
+                    self.wanted(held, seen, seen + money.members, people),
+                    money.members,
+                );
+                if wanted > 0 && money.amount >= price {
+                    let spendable =
+                        money.spendable(price, mix(lot + rank), const { HOUSEHOLD_CASH.shape });
+                    min(wanted, quotient(spendable, max(price, 1u64)))
+                } else {
+                    0u64
+                }
+            })
+            .or_else(people as u64, |rank| cash.band(rank).members as u64);
         let mut settled = Spread::empty(const { HOUSEHOLD_CASH });
         let mut buyers = Cohorts::empty();
-        for rank in 0..cash.bands() {
+        for (rank, share, payable) in deliveries {
             let money = cash.band(rank);
             if money.members > 0 {
                 let band = Cohort::at(&purse.view(), rank);
-                let weight = select(payable > 0, claims[rank as usize], money.members as u64);
-                let bought = native(shares.next(narrowed(weight))) as u32;
+                let bought = share as u32;
                 let mut paying = money;
                 let mut receiving = band;
                 if payable > 0 && bought > 0 {

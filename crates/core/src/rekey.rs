@@ -43,13 +43,25 @@ impl KeyedRowsLaunch {
 
 #[cube]
 impl KeyedRows {
+    pub fn half(&self, row: u32, #[comptime] shift: u32) -> u32 {
+        let value = self
+            .table
+            .get(cell_word(self.span, self.base, self.stride, row, 0u32));
+        select(
+            row < self.rows,
+            ((value >> comptime!(shift)) & 0xffffu32) + 1,
+            0u32,
+        )
+    }
+
     pub fn stored(&self, row: u32) -> u32 {
         let value = self
             .table
             .get(cell_word(self.span, self.base, self.stride, row, 0u32));
         let stored = match comptime!(self.domain) {
             Domain::Links(_) => value,
-            Domain::Rows(_) | Domain::Codes(_) | Domain::Unbounded => min(value, u32::MAX - 1) + 1,
+            Domain::Unbounded => value + 1,
+            Domain::Rows(_) | Domain::Codes(_) => min(value, u32::MAX - 1) + 1,
         };
         select(row < self.rows, stored, 0u32)
     }
@@ -58,7 +70,8 @@ impl KeyedRows {
 fn seat_key(domain: Domain, value: u32) -> Option<u32> {
     match domain {
         Domain::Links(_) => value.checked_sub(1),
-        Domain::Rows(_) | Domain::Codes(_) | Domain::Unbounded => Some(value.min(u32::MAX - 1)),
+        Domain::Unbounded => Some(value),
+        Domain::Rows(_) | Domain::Codes(_) => Some(value.min(u32::MAX - 1)),
     }
 }
 

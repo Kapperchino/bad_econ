@@ -4,6 +4,7 @@ mod external;
 mod lifecycle;
 mod population;
 mod query;
+mod queue;
 mod rule;
 mod storage;
 mod timing;
@@ -38,6 +39,7 @@ struct Model {
     stocks: BTreeMap<Ident, BTreeMap<Ident, Ident>>,
     counters: Vec<Counter>,
     timers: BTreeMap<Ident, BTreeSet<Ident>>,
+    queues: BTreeMap<Ident, BTreeMap<Ident, queue::Queue>>,
     metrics: BTreeSet<Ident>,
     spawned: BTreeSet<Ident>,
     types: Vec<TokenStream>,
@@ -150,6 +152,10 @@ impl Model {
         Ok(())
     }
 
+    fn queue(&self, owner: &Ident, field: &Ident) -> Option<&queue::Queue> {
+        self.queues.get(owner)?.get(field)
+    }
+
     fn timer(&self, entity: &Ident, field: &Ident) -> Result<&Ident> {
         self.timers
             .get(entity)
@@ -198,6 +204,7 @@ impl Model {
             .attrs
             .retain(|attr| !attr.path().is_ident("spare_percent"));
         let mut host = storage.clone();
+        let queues = queue::Queue::expand(&mut storage)?;
         for field in &mut host.fields {
             field.attrs.retain(|attr| attr.path().is_ident("doc"));
             let value = value_type(&field.ty);
@@ -214,7 +221,17 @@ impl Model {
             .iter()
             .filter_map(|field| field.ident.as_ref())
             .collect::<Vec<_>>();
-        let setters = names.iter().map(|name| format_ident!("set_{name}"));
+        let stores = names.iter().map(|name| match queues.get(*name) {
+            Some(queue) => queue.store(name),
+            None => {
+                let setter = format_ident!("set_{name}");
+                quote!(rows.#setter(index, self.#name);)
+            }
+        });
+        let loads = names.iter().map(|name| match queues.get(*name) {
+            Some(queue) => queue.load(),
+            None => quote!(rows.#name(index)),
+        });
         let name = &host.ident;
         let table = table::entity(&storage, quote!(#host), percent)?;
         self.types.push(quote! {
@@ -222,14 +239,15 @@ impl Model {
 
             impl ::bad_econ_core::model::Entity for #name {
                 fn store(self, rows: &mut Self::Mirror, index: usize) {
-                    #(rows.#setters(index, self.#names);)*
+                    #(#stores)*
                 }
 
                 fn load(rows: &Self::Mirror, index: usize) -> Self {
-                    Self { #(#names: rows.#names(index),)* }
+                    Self { #(#names: #loads,)* }
                 }
             }
         });
+        self.queues.insert(name.clone(), queues);
         self.setup.push(quote!(builder.table::<#name>();));
         Ok(())
     }

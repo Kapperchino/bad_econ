@@ -44,13 +44,18 @@ impl Timing {
 
     pub fn apply(&self, model: &super::Model, owner: &Ident, body: &mut Block) -> Result<()> {
         if let Self::When(timer) = self {
-            let timer = model.timer(owner, timer)?;
-            *body = parse_quote!({
-                if self.#timer != 0 && self.#timer <= self.day() + 1 {
-                    self.#timer.cancel();
-                    #body
+            *body = match model.queue(owner, timer) {
+                Some(queue) => queue.consume(body),
+                None => {
+                    let timer = model.timer(owner, timer)?;
+                    parse_quote!({
+                        if self.#timer != 0 && self.#timer <= self.day() + 1 {
+                            self.#timer.cancel();
+                            #body
+                        }
+                    })
                 }
-            });
+            };
         }
         Ok(())
     }

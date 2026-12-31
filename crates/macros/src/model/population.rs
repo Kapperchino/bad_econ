@@ -104,6 +104,7 @@ impl Population {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Input {
     Partition { entity: Ident, column: Ident },
+    Sorted { entity: Ident, column: Ident },
     QueryGroup,
     QueryFaults,
     Clock,
@@ -120,6 +121,7 @@ impl Input {
     pub fn binding(&self) -> Ident {
         match self {
             Self::Partition { entity, column } => format_ident!("__by_{}_{column}", snake(entity)),
+            Self::Sorted { entity, column } => format_ident!("__sorted_{}_{column}", snake(entity)),
             Self::QueryGroup => format_ident!("__query_group"),
             Self::QueryFaults => format_ident!("__query_faults"),
             Self::Clock => format_ident!("__clock"),
@@ -139,6 +141,10 @@ impl Input {
             Self::Partition { entity, column } => {
                 let module = snake(entity);
                 quote!(#binding: ::bad_econ_core::index::Partition<#module::#column>)
+            }
+            Self::Sorted { entity, column } => {
+                let module = snake(entity);
+                quote!(#binding: ::bad_econ_core::index::SortedBy<#module::#column>)
             }
             Self::QueryGroup => quote!(#binding: ::bad_econ_core::system::Group),
             Self::QueryFaults => quote!(mut #binding: ::bad_econ_core::fault::Faults),

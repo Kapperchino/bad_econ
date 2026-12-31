@@ -104,6 +104,12 @@ To let entities start work at different times, declare a `#[timer]` field of typ
 
 A `#[when(launch)]` method takes `&mut self`. It runs when the timer is due or overdue and clears it before executing the body, so the handler can schedule another event. A zero delay fires at the next invocation of that handler, which can be later in the same turn. Give independent events separate fields. For a construction or delivery queue, store each job as an entity with its own timer, payload and links. The [Shipyard](examples/shipyard.rs) uses this pattern for projects. Checkpoints and rollback include pending work.
 
+### Several deadlines per entity
+
+Use `#[queue] pub arrivals: [u32; 4]` for up to four pending deadlines handled by the same method. Initialize it with `[0; 4]`. Each `self.arrivals.schedule(delay)` fills a free slot. Read `self.arrivals.pending()` for the number waiting, or use `self.arrivals.cancel()` to clear all slots. The host array exposes the same one-based due days as individual timers.
+
+A `#[when(arrivals)]` rule clears all currently due slots and runs once per expired deadline. The handler can enqueue new work, including a zero-delay event, without reentering itself during that drain. An overfull queue raises `SeatsExhausted` and rolls back the turn. Use separate job entities for distinct payloads or for jobs that spawn or remove entities. See the [queue and replay scenarios](src/model/tests/timing.rs).
+
 ## Searching and summarizing collections
 
 In [Colony](examples/colony.rs), each depot chooses one of its own rovers. A `Ref<Depot>` links each rover to its base. The query returns the original rover index so the depot can use it directly for the transfer.
@@ -137,7 +143,45 @@ mod supply {
 }
 ```
 
-Bind each query to an immutable local with `let`. Start with `rows.iter()` for an entity slice, a packed list or a sparse list, or use a half-open `u32` range such as `(start..end)`. Apply any filters before grouping or mapping. Keep predicates, keys and mapped calculations free of writes. The engine can evaluate every candidate, including those after the first match.
+### Lazy iterators
+
+Start with `rows.iter()` for an entity slice, packed list or sparse list, or use a half-open `u32` range. A named iterator describes a computation. It visits no rows until a consumer such as `sum`, `find`, `for_each` or a `for` loop requests them. An immutable iterator can feed several consumers. Each starts at the beginning. The compiler can share a traversal and identical maps and filters between consecutive independent reductions. A branch that never consumes the iterator does no work on its rows.
+
+```rust
+use bad_econ_core::model::model;
+
+#[model]
+mod dispatch {
+    pub struct Vehicle {
+        pub ready: bool,
+        pub capacity: u32,
+    }
+
+    pub struct Depot {
+        pub limit: u32,
+        pub seats: u32,
+        pub backup: u32,
+    }
+
+    impl Depot {
+        fn inspect(&mut self, vehicles: &[Vehicle]) {
+            let ready = vehicles.iter().filter(|v| v.ready);
+            let seats = ready.map(|v| v.capacity).take(self.limit).sum::<u32>();
+            let mut available = ready.skip(self.limit);
+            let backup = available.next();
+            self.seats = seats;
+            self.backup = backup.index_or(u32::MAX);
+        }
+    }
+}
+```
+
+- Chain `map`, `filter` and `filter_map` in evaluation order. A rejected row never reaches later adapters. Keep predicates, keys and mapped calculations free of writes.
+- `take(n)` and `skip(n)` count the elements reaching that stage. `take(0)` visits no elements. `take_while(test)` stops on the first failed test. `skip_while(test)` includes that first failing element and stops testing the remaining ones.
+- `first()`, `next()`, `nth(n)` and `find(test)` return a match with the original index. `nth(0)` selects the next element. With `let mut`, the cursor remembers its position and adapter state across calls, including exhaustion. Inspect the source row via the returned index.
+- Ungrouped `find`, `any` and `all` stop as soon as the result is known. They use ordered traversal, so a later row cannot cause a fault in an unused predicate. A grouped query still needs to discover each row's group. Global sorting and allocation require their complete input when consumed.
+
+### Reductions
 
 - **Count** with `.filter(|r| r.ready).count()` for a `u32` result.
 - **Sum** with `.map(|r| r.stock).sum::<u64>()`. The checked total uses the same width as the mapped values, either `u32` or `u64`.
@@ -189,12 +233,16 @@ The compiler recognizes zero-based `u32` and `u64` additions, `max` from `0u32`,
 
 ### Ranking and grouping
 
+For an entire population, use `let by_price = offers.iter().sort_by_key(|o| o.price);` and consume the sorted view with `for`, `fold`, `take` or another consumer. The key must be a single `u32` column. The engine builds a reusable GPU index with stable original-row ties and invalidates it on writes. This path has no per-rule candidate limit. The bounded selectors below also support computed keys.
+
 - Use `.top_k_by(|p| p.score, 3)` for the three highest scores or `.bottom_k_by(|p| p.cost, 3)` for the lowest costs. Use `.sorted_by(|p| p.cost, LIMIT)` for all matches in ascending order. Sorting more than `LIMIT` matches fails the turn with `SeatsExhausted`.
 - All three return ranked matches. Read `ranked.count()` for the number retained and `ranked.at(0)` for the best. Ties use the lowest source index. Missing positions have `found() == false`. Keys are `u32`. Use small positive compile-time limits because the engine keeps that many candidates per lane.
 - Use `.distinct_by(|p| p.team.row(), TEAMS)` for the first row of each key. `result.at(team)` is that team's match and `result.count()` counts occupied keys. Keys must fit in `0..TEAMS`.
 - Use `.partition(|p| p.ready).count()` to count both sets at once. `totals.at(0)` counts false and `totals.at(1)` counts true. Partition and `group_by` both support `find`, `any`, `all`, `min_by`, `max_by`, `count` and mapped `sum::<u64>()`. Empty groups give false for `any`, true for `all` and an absent match for `find`.
 
 ### Combining inputs
+
+Use `let pairs = orders.iter().join_by(offers.iter(), |o| o.item, |s| s.item);` for a many-to-many equality join. The right key is a single `u32` column. The engine indexes that column, finds each left key by binary search and streams matching right rows in original order. Duplicate keys produce every matching pair, and missing keys produce none. For example, `pairs.filter(|(o, s)| s.price <= o.limit).count()` counts affordable pairs. Left filters run before the lookup. Use an immutable plan for this join. A mutable cursor would also need to store a position within the right-hand matches.
 
 Use `players.iter().join(clubs.iter(), |p| p.club).max_by(|(p, c)| p.score * c.multiplier)` to follow a typed `Ref<Club>` for each player. This is a direct lookup per player. The match index identifies the player. Inside the closure, `p.index()` and `c.index()` address their respective populations. An invalid link fails the turn.
 
@@ -243,9 +291,47 @@ The [irrigation example](examples/irrigation.rs) first calculates how much water
 
 The [household checkout rules](../markets/src/market/posting.rs) use this API for purchases and shared payments. The [GPU regression cases](src/model/tests.rs) include partial groups, zero weights, unequal zip lengths, rollback and deterministic selection.
 
+### Ordered distribution
+
+Use a tuple pattern in a `for` loop when applying each share changes state needed by subsequent iterations. The engine runs consecutive scans and allocations in order, with no collective arguments in the calculation. See [household purchases](../world/src/purses/savings.rs) for one mapped input driving two dependent allocations.
+
+When weights need to be calculated first, `distribute` compiles a preparation pass, a cached total and a settlement pass. This example shares a supply across an active prefix of eight slots. If the primary weights sum to zero, it divides the supply equally.
+
+```rust
+use bad_econ_core::model::model;
+
+#[model]
+mod supply {
+    pub struct Depot {
+        pub supply: u64,
+        pub active: u32,
+    }
+
+    pub struct Slot {
+        pub weight: u64,
+        pub delivered: u64,
+    }
+
+    impl Depot {
+        fn fill(&self, slots: &mut [Slot]) {
+            let count = min(self.active, 8u32);
+            let shares = (0u32..8u32)
+                .take(count)
+                .distribute(self.supply, |i| slots[i].weight)
+                .or_else(count as u64, |_| 1u64);
+            for (i, amount, _) in shares {
+                slots[i].delivered += amount;
+            }
+        }
+    }
+}
+```
+
+Use literal or `const` range bounds for `distribute` so the compiler can size temporary storage. `take` sets the active length. The third loop binding is the original total, including zero when fallback weights were used. The fallback takes its total and a weight function and runs only for a zero primary total. Supply matching totals and use values whose intermediate arithmetic fits in `u64`. Rules check prefix and weight sums. Ordinary calculation helpers retain native integer arithmetic. See [basket delivery](../world/src/purses/cohorts.rs) for a prefix scan that feeds the weight function.
+
 ### Execution choices
 
-The compiler selects a serial traversal for ordered folds and estimates the work of bounded queries at compile time. It uses literal range lengths, the shorter bound of a zip, the cost of indexing and calls, a rough fraction of rows surviving each filter and the number of ranked candidates. Small queries stay on the current row. Large, expensive queries can use a whole workgroup. Unknown lengths default to the device search strategy. Full sparse-list scans in rules and ordered commits use workgroups. When a query feeds a direct assignment to a field, the compiler evaluates that lookup on the writing row. This avoids dispatching a search group for every unchanged actor in [station lookup](../freight/src/transport/railway/mod.rs). A search can run in a subgroup or use the device's single-lane fallback. Keep arbitrary side effects out of query expressions, including calls to helpers with hidden writes. The compiler can recognize direct mutations but cannot prove that every called function is pure.
+The compiler selects a serial traversal for ordered folds and estimates the work of bounded queries at compile time. It uses literal range lengths, the shorter bound of a zip, the cost of indexing and calls, a rough fraction of rows surviving each filter and the number of ranked candidates. Small queries stay on the current row. Large, expensive queries can use a whole workgroup. When the world builds an inline rule over entity slices, it compares actual row counts with the compiler's cost threshold. For an indexed relationship it estimates the mean number of linked rows per owner. Tiny searches stay on one lane. Other unknown lengths use the device search strategy. Full sparse-list scans in rules and ordered commits use workgroups. When a query feeds a direct assignment to a field, the compiler evaluates that lookup on the writing row. This avoids dispatching a search group for every unchanged actor in [station lookup](../freight/src/transport/railway/mod.rs). A search can run in a subgroup or use the device's single-lane fallback. Keep arbitrary side effects out of query expressions, including calls to helpers with hidden writes. The compiler can recognize direct mutations but cannot prove that every called function is pure.
 
 For a sequence of related queries with shared control flow, use `query(|| { ... })`. Every participant follows the same decisions. Place a side effect that must occur once in `once(|| { ... })`. When a following iteration needs to see the writes, use `commit(|| { ... })` at a uniform point in the model rule. See [farm consolidation](../agents/src/property/enclosure.rs). Use `query_one(...)` for the same calculation on an individual record, as in [individual and pooled shopping](../markets/src/market/purses.rs).
 
@@ -262,6 +348,12 @@ The compiler checks the resource on each side of a transfer. It evaluates the re
 A source may belong to the current entity or to a partner reached through a direct `Ref` on that entity, such as `stores[self.supplier.row()].kits`. Use a mutable slice, one debit link per partner population, and a separate population from the current entity. Use a single transaction per rule for each partner population. Any number of entities can credit the same destination.
 
 When multiple entities link to the same partner, the engine rotates the opportunity to debit that partner in original row order, using the zero-based day modulo the number of linked rows. A transaction must hold the turn at every partner it debits. With several partner populations, the engine starts all rotations at the same initiating row and selects the first linked row at or after it, wrapping at the end. This gives each initiating row a common turn even if its positions differ between lists. If the selected row is ineligible, its turn goes unused. For high-volume matching across many buyers and sellers, use the engine's [settlement operators](src/settlement.rs).
+
+### Serving multiple requests in one turn
+
+Use `self.batch_transaction(|| { ... })` to let one supplier serve several customers in the same turn. It accepts the same transfers and requirements as `self.transaction`. The engine groups customers by their supplier link, starts at a rotating position and evaluates every linked customer in sequence against the remaining stock. Other suppliers can proceed independently. A failed request leaves the remaining balance available to the next customer.
+
+This mode requires one debited partner population and one batch in an ordinary mutable update rule. It runs the entire rule in supplier order. Keep random draws, other partner debits, lifecycle changes and cooperative queries in separate rules. The [GPU transaction cases](src/model/tests/transactions.rs) exercise both modes.
 
 ## Model rules and engine decisions
 

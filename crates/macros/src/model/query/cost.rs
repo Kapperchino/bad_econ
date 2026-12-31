@@ -1,4 +1,6 @@
 use super::{Chain, Reduction, Source, Sources};
+use proc_macro2::TokenStream;
+use quote::quote;
 use syn::{
     Expr, Lit, Stmt,
     visit::{self, Visit},
@@ -22,6 +24,7 @@ fn constant(expr: &Expr) -> Option<u32> {
 fn bound(source: &Source) -> Option<u32> {
     match source {
         Source::Range { first, past } => Some(constant(past)?.saturating_sub(constant(first)?)),
+        Source::Sorted { .. } | Source::Matching { .. } => None,
         Source::Join { left, .. } => bound(left),
         Source::Zip { left, right } => bound(left).into_iter().chain(bound(right)).min(),
         Source::Related { .. } | Source::Rows(_) => None,
@@ -60,8 +63,35 @@ pub(super) enum Execution {
 
 impl Execution {
     pub fn estimate(query: &Chain, sources: &Sources<'_>) -> Self {
-        let size = bound(&query.source);
+        Self::for_size(query, sources, bound(&query.source))
+    }
+
+    pub fn runtime(query: &Chain, sources: &Sources<'_>) -> Option<TokenStream> {
+        let (name, owners) = match &query.source {
+            Source::Rows(name) | Source::Sorted { list: name, .. } => (name, quote!(None)),
+            Source::Related { list, .. } => {
+                let owner = sources.owner;
+                (
+                    list,
+                    quote!(Some(<#owner as ::bad_econ_core::table::TableName>::NAME)),
+                )
+            }
+            _ => None?,
+        };
+        let entity = sources.population(name)?.entity();
+        let serial = (4u32..=32)
+            .rev()
+            .find(|rows| Self::for_size(query, sources, Some(*rows)) == Self::Serial)?;
+        Some(quote!(bad_econ_compute::system::QueryWork {
+            source: <#entity as ::bad_econ_core::table::TableName>::NAME,
+            owners: #owners,
+            serial_through: #serial,
+        }))
+    }
+
+    fn for_size(query: &Chain, sources: &Sources<'_>, size: Option<u32>) -> Self {
         match (&query.reduction, &query.source, size) {
+            _ if query.pulls() => Self::Serial,
             (Reduction::Fold(_) | Reduction::Sequential, _, _) => Self::Serial,
             (_, Source::Rows(list), _) if sources.sparse.contains(list) => Self::Whole,
             (_, _, None) => Self::Search,
@@ -82,6 +112,12 @@ impl Execution {
                     };
                     remaining = remaining.div_ceil(selectivity);
                 }
+                work += remaining
+                    * query
+                        .adapters
+                        .iter()
+                        .map(|adapter| Work::of(adapter.expression()))
+                        .sum::<u128>();
                 let cost = match &query.reduction {
                     Reduction::Ranked { limit, .. } => u128::from(constant(limit).unwrap_or(1)),
                     _ => 1,

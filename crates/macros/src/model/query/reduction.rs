@@ -41,7 +41,7 @@ impl Fold {
                         begin: quote!(let mut #result = #engine::Matches::new(#size, #order);),
                         update: quote! {
                             let __slot = #bucket;
-                            if #value { #result.consider(__slot, __query_index, __query_index); }
+                            if !#result.at(__slot).found() { if #value { #result.consider(__slot, __query_index, __query_index); } }
                         },
                         finish: quote!(#result.finish(&#group);),
                     }),
@@ -54,7 +54,7 @@ impl Fold {
                             begin: quote!(let mut #result = #engine::Predicates::new(#size, #initial);),
                             update: quote! {
                                 let __slot = #bucket;
-                                if #predicate { #result.mark(__slot); }
+                                if !#result.decided(__slot) { if #predicate { #result.mark(__slot); } }
                             },
                             finish: quote!(#result.finish(&#group);),
                         })
@@ -160,6 +160,14 @@ impl Fold {
                             finish: quote!(let #result = __query_acc.finish_query(&#group, &mut __query_faults);),
                         }
                     }
+                    Reduction::Count if matches!(chain.source, super::Source::Matching { .. }) => {
+                        inputs.insert(Input::QueryFaults);
+                        Self {
+                            begin: quote!(let mut #state = 0u64;),
+                            update: quote!(#state += 1;),
+                            finish: quote!(let #result = #engine::total32(&#group, #state, &mut __query_faults);),
+                        }
+                    }
                     Reduction::Count => Self {
                         begin: quote!(let mut #state = 0u32;),
                         update: quote!(#state += 1;),
@@ -190,13 +198,13 @@ impl Fold {
                         };
                         Self {
                             begin: quote!(let mut #state = 0u32;),
-                            update: quote!(if #predicate { #state = 1; }),
+                            update: quote!(if #predicate { #state = 1; __pull = false; }),
                             finish: quote!(let #result = #group.maximum(#state) #comparison 0;),
                         }
                     }
                     Reduction::Find => Self {
                         begin: quote!(let mut #index = const { u32::MAX };),
-                        update: quote!(if #value { #index = min(#index, __query_index); }),
+                        update: quote!(if #value { #index = __query_index; __pull = false; }),
                         finish: quote!(let #result = #engine::first(&#group, #index);),
                     },
                     Reduction::Minimum | Reduction::Maximum => {

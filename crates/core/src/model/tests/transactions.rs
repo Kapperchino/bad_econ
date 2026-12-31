@@ -96,3 +96,64 @@ fn trades_share_a_seller_and_reserve_all_debits_before_settlement_on_gpu() -> Re
     assert!(treasury.iter().all(|office| office.permits == 1));
     Ok(())
 }
+
+#[model]
+mod batch {
+    pub struct Dock {
+        #[conserved(cargo)]
+        pub cargo: u32,
+        #[conserved(cash)]
+        pub revenue: u64,
+    }
+
+    pub struct Ship {
+        pub port: Ref<Dock>,
+        #[conserved(cash)]
+        pub money: u64,
+        #[conserved(cargo)]
+        pub load: u32,
+        pub accepted: bool,
+    }
+
+    impl Ship {
+        fn load(&mut self, docks: &mut [Dock]) {
+            let accepted = self.batch_transaction(|| {
+                require(self.load == 0);
+                self.money
+                    .transfer(&mut docks[self.port.row()].revenue, 5u64);
+                docks[self.port.row()].cargo.transfer(&mut self.load, 2u32);
+            });
+            self.accepted = accepted;
+        }
+    }
+}
+
+#[test]
+fn batches_process_each_supplier_in_order_without_overdrawing_it_on_gpu() -> Result<()> {
+    use batch::{Dock, Ship};
+    let mut game = batch::builder();
+    game.create(2, |row| Dock {
+        cargo: 5 + 2 * row as u32,
+        revenue: 0,
+    })
+    .create(69, |row| Ship {
+        port: (row % 2) as u32,
+        load: 0,
+        money: if row == 1 { 1 } else { 5 },
+        accepted: false,
+    });
+    let mut world = game.open(5)?;
+    world.advance()?;
+    let ships = world.entities::<Ship>()?;
+    let served = ships
+        .iter()
+        .enumerate()
+        .filter(|(_, ship)| ship.accepted)
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    assert_eq!(served, [0, 2, 3, 5, 7]);
+    let docks = world.entities::<Dock>()?;
+    assert_eq!([docks[0].revenue, docks[1].revenue], [10, 15]);
+    assert!(docks.iter().all(|dock| dock.cargo == 1));
+    Ok(())
+}

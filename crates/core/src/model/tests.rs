@@ -633,5 +633,7 @@ fn model_zip_stops_at_the_shorter_source_and_folds_in_order_on_gpu() -> Result<(
 }
 
 mod collections;
+mod lazy;
+mod stages;
 mod timing;
 mod transactions;

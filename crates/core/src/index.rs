@@ -28,6 +28,7 @@ pub trait Index: 'static {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum RangePass {
     Keys,
+    Half(u32),
     Ranges,
 }
 
@@ -71,6 +72,10 @@ fn build_ranges(input: Config<RangeInput>, members: Members) {
     if item < input.items {
         match comptime!(input.pass) {
             RangePass::Keys => input.fill_key(item),
+            RangePass::Half(shift) => {
+                let key = input.table.half(item, comptime!(shift));
+                input.keys.set(item, key);
+            }
             RangePass::Ranges => input.fill_ranges(item),
         }
     }
@@ -131,14 +136,17 @@ impl IndexStore {
                 }
             });
         };
-        launch(RangePass::Keys, 0);
-        let sorted = groups.sort(device, bits);
-        match id.domain {
-            Domain::Unbounded => {}
+        let sorted = match id.domain {
+            Domain::Unbounded => groups.sort_words(device, &[16, 16], |word| {
+                launch(RangePass::Half(word as u32 * 16), 0);
+            }),
             Domain::Rows(_) | Domain::Links(_) | Domain::Codes(_) => {
-                launch(RangePass::Ranges, sorted.region)
+                launch(RangePass::Keys, 0);
+                let sorted = groups.sort(device, bits);
+                launch(RangePass::Ranges, sorted.region);
+                sorted
             }
-        }
+        };
         Self {
             order: groups.buffer,
             ranges,
@@ -316,6 +324,13 @@ impl<C: ColumnMarker> SortedBy<C> {
 
     pub fn nth(&self, at: u32) -> Ref<C::Table> {
         Ref::<C::Table>::new(self.input.row(at))
+    }
+}
+
+#[cube]
+impl<C: ColumnMarker<Value = u32>> SortedBy<C> {
+    pub fn position(&self, at: u32) -> u32 {
+        self.input.row(at)
     }
 }
 

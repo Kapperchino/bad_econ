@@ -58,16 +58,9 @@ mod shipyard {
 
     impl Harbor {
         fn plan(&mut self, projects: &[Project]) {
-            let mut waiting = 0u32;
-            for project in projects {
-                if !project.complete && project.launch == 0 {
-                    waiting += 1;
-                }
-            }
-            let next = projects
-                .iter()
-                .filter(|p| p.launch > 0)
-                .min_by(|p| p.launch);
+            let pending = projects.iter().filter(|p| !p.complete);
+            let waiting = pending.filter(|p| p.launch == 0).count();
+            let next = pending.filter(|p| p.launch > 0).min_by(|p| p.launch);
             self.queued = waiting;
             self.next = next.key_or(0);
         }
