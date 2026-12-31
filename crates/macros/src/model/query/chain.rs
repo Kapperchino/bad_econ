@@ -29,6 +29,8 @@ impl Storage {
 }
 
 pub(super) enum Reduction {
+    Accumulate(super::accumulate::Accumulator),
+    Ranked { order: Ranking, limit: Box<Expr> },
     Count,
     Any,
     All,
@@ -38,8 +40,15 @@ pub(super) enum Reduction {
     Sum,
     WideSum,
     Each,
+    Sequential,
     Fold(Box<Expr>),
     Reduce(Box<Expr>),
+}
+
+pub(super) enum Ranking {
+    Sorted,
+    Top,
+    Bottom,
 }
 
 pub(super) struct Grouping {
@@ -50,6 +59,11 @@ pub(super) struct Grouping {
 #[derive(PartialEq)]
 pub(super) enum Source {
     Rows(Ident),
+    Join {
+        left: Box<Source>,
+        right: Ident,
+        link: Box<Expr>,
+    },
     Zip {
         left: Box<Source>,
         right: Box<Source>,
@@ -76,7 +90,10 @@ pub(super) struct Chain {
 
 impl Reduction {
     pub fn isolated(&self) -> bool {
-        matches!(self, Self::Each | Self::Fold(_) | Self::Reduce(_))
+        matches!(
+            self,
+            Self::Each | Self::Sequential | Self::Fold(_) | Self::Reduce(_)
+        )
     }
 }
 
@@ -105,7 +122,10 @@ impl VisitMut for Parameter {
                     && call.args.is_empty()
                     && matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident(&self.name)) =>
             {
-                *expr = parse_quote!(__query_index);
+                *expr = match element == "__query_other" {
+                    true => parse_quote!(__query_other_index),
+                    false => parse_quote!(__query_index),
+                };
             }
             _ => visit_mut::visit_expr_mut(self, expr),
         }
@@ -163,13 +183,13 @@ pub(super) fn closure(arg: &Expr, storage: Storage, bindings: &[&str]) -> Result
     Ok(body)
 }
 
-struct Collection {
-    source: Source,
-    storage: Storage,
+pub(super) struct Collection {
+    pub source: Source,
+    pub storage: Storage,
 }
 
 impl Collection {
-    fn read(expr: &Expr, lookup: &impl Fn(&Ident) -> Option<Storage>) -> Option<Self> {
+    pub fn read(expr: &Expr, lookup: &impl Fn(&Ident) -> Option<Storage>) -> Option<Self> {
         match expr {
             Expr::MethodCall(iter) if iter.method == "iter" && iter.args.is_empty() => {
                 match &*iter.receiver {
@@ -277,11 +297,40 @@ impl Chain {
                     | "for_each"
                     | "fold"
                     | "reduce"
+                    | "sorted_by"
+                    | "top_k_by"
+                    | "bottom_k_by"
+                    | "distinct_by"
             )
         });
         match Collection::read(receiver, &source) {
             Some(mut collection) if supported => {
-                if let Some(zip) = calls.last()
+                if let Some(join) = calls.last()
+                    && join.method == "join"
+                    && join.args.len() == 2
+                {
+                    let right = match Collection::read(&join.args[0], &source) {
+                        Some(Collection {
+                            source: Source::Rows(name),
+                            storage: Storage::Population,
+                        }) => Ok(name),
+                        _ => Err(Error::new_spanned(
+                            join,
+                            "join takes an entity iterator and a link",
+                        )),
+                    }?;
+                    let link = expression(&join.args[1], collection.storage)?;
+                    collection.source = Source::Join {
+                        left: Box::new(collection.source),
+                        right,
+                        link: Box::new(link),
+                    };
+                    collection.storage = Storage::Pair {
+                        left: collection.storage.element(),
+                        right: Element::Entity,
+                    };
+                    calls.pop();
+                } else if let Some(zip) = calls.last()
                     && zip.method == "zip"
                     && zip.args.len() == 1
                 {
@@ -330,7 +379,10 @@ impl Chain {
                         && value.is_none()
                         && grouping.is_none()
                         && (terminal.method == "for_each" || terminal.method == "reduce")
-                        && !matches!(source, Source::Related { .. } | Source::Zip { .. }) =>
+                        && !matches!(
+                            source,
+                            Source::Related { .. } | Source::Zip { .. } | Source::Join { .. }
+                        ) =>
                 {
                     ordered.push(call, storage)?;
                 }
@@ -348,6 +400,13 @@ impl Chain {
                 }
                 "map" if call.args.len() == 1 && value.is_none() => {
                     value = Some(expression(&call.args[0], storage)?);
+                }
+                "partition" if call.args.len() == 1 && grouping.is_none() && value.is_none() => {
+                    let condition = expression(&call.args[0], storage)?;
+                    grouping = Some(Grouping {
+                        key: parse_quote!(select(#condition, 1u32, 0u32)),
+                        count: parse_quote!(2),
+                    });
                 }
                 "group_by" if call.args.len() == 2 && grouping.is_none() && value.is_none() => {
                     grouping = Some(Grouping {
@@ -378,6 +437,26 @@ impl Chain {
                     "fold" => Reduction::Fold(initial),
                     _ => Reduction::Reduce(initial),
                 }
+            }
+            ("sorted_by" | "top_k_by" | "bottom_k_by", 2, None) if grouping.is_none() => {
+                value = Some(expression(&terminal.args[0], storage)?);
+                let order = match method.as_str() {
+                    "sorted_by" => Ranking::Sorted,
+                    "top_k_by" => Ranking::Top,
+                    _ => Ranking::Bottom,
+                };
+                Reduction::Ranked {
+                    order,
+                    limit: Box::new(terminal.args[1].clone()),
+                }
+            }
+            ("distinct_by", 2, None) if grouping.is_none() => {
+                grouping = Some(Grouping {
+                    key: expression(&terminal.args[0], storage)?,
+                    count: terminal.args[1].clone(),
+                });
+                value = Some(parse_quote!(true));
+                Reduction::Find
             }
             ("count", 0, None) => Reduction::Count,
             ("sum", 0, Some(_)) => match terminal.turbofish.as_ref().map(|t| t.args.first()) {

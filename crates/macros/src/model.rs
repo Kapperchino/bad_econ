@@ -6,6 +6,7 @@ mod population;
 mod query;
 mod rule;
 mod storage;
+mod timing;
 
 use crate::{
     columns::{argument, type_name, value_type},
@@ -36,6 +37,7 @@ struct Model {
     links: BTreeMap<Ident, BTreeMap<Ident, Ident>>,
     stocks: BTreeMap<Ident, BTreeMap<Ident, Ident>>,
     counters: Vec<Counter>,
+    timers: BTreeMap<Ident, BTreeSet<Ident>>,
     metrics: BTreeSet<Ident>,
     spawned: BTreeSet<Ident>,
     types: Vec<TokenStream>,
@@ -65,6 +67,14 @@ impl Model {
             match key.as_str() {
                 "doc" => (),
                 "sight" => field.attrs.push(attr),
+                "timer" if ty == "u32" && matches!(attr.meta, syn::Meta::Path(_)) => {
+                    let timer = field
+                        .ident
+                        .clone()
+                        .ok_or_else(|| Error::new_spanned(&attr, "name the timer"))?;
+                    self.timers.entry(entity.clone()).or_default().insert(timer);
+                }
+                "timer" => Err(Error::new_spanned(attr, "use #[timer] on a u32 field"))?,
                 "observe" if counted => {
                     let metric = attr.parse_args::<Ident>()?;
                     self.metrics
@@ -122,13 +132,29 @@ impl Model {
                 ))?,
                 _ => Err(Error::new_spanned(
                     attr,
-                    "expected observe, conserved, produced, consumed or sight",
+                    "expected observe, conserved, produced, consumed, timer or sight",
                 ))?,
             }
+        }
+        if account.is_some()
+            && field.ident.as_ref().is_some_and(|name| {
+                self.timers
+                    .get(entity)
+                    .is_some_and(|fields| fields.contains(name))
+            })
+        {
+            Err(Error::new_spanned(&*field, "a timer cannot be a resource"))?;
         }
         field.attrs.extend(account);
         field.attrs.push(parse_quote!(#[opening]));
         Ok(())
+    }
+
+    fn timer(&self, entity: &Ident, field: &Ident) -> Result<&Ident> {
+        self.timers
+            .get(entity)
+            .and_then(|fields| fields.get(field))
+            .ok_or_else(|| Error::new_spanned(field, "declare a #[timer] field on this entity"))
     }
 
     fn stock(&self, entity: &Ident, column: &Ident) -> Result<&Ident> {

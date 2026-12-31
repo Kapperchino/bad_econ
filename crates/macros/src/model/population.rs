@@ -111,6 +111,7 @@ pub(super) enum Input {
     Neighbors,
     Near(Ident),
     Population(Ident),
+    Participants(Ident),
     Claim { entity: Ident, column: Ident },
     Sum { entity: Ident, column: Ident },
 }
@@ -125,6 +126,7 @@ impl Input {
             Self::Random => format_ident!("__draw"),
             Self::Neighbors => format_ident!("__neighbors"),
             Self::Near(field) => format_ident!("__near_{field}"),
+            Self::Participants(entity) => format_ident!("__partners_{}", snake(entity)),
             Self::Population(entity) => format_ident!("__read_{}", snake(entity)),
             Self::Claim { entity, column } => format_ident!("__claim_{}_{column}", snake(entity)),
             Self::Sum { entity, column } => format_ident!("__sum_{}_{column}", snake(entity)),
@@ -150,6 +152,10 @@ impl Input {
                 let module = snake(owner);
                 quote!(#binding: Near<#module::#field>)
             }
+            Self::Participants(entity) => {
+                let rows = format_ident!("{entity}s");
+                quote!(#binding: #rows)
+            }
             Self::Population(entity) => {
                 let rows = format_ident!("{entity}s");
                 quote!(#binding: #rows<::bad_econ_core::table::Reading>)
@@ -174,6 +180,16 @@ pub(super) struct Target {
 }
 
 impl Target {
+    pub fn participants(&self) -> Result<Input> {
+        match self.access {
+            Access::Read => Err(Error::new_spanned(
+                &self.column,
+                "use a mutable slice to debit a partner",
+            )),
+            Access::Contribute => Ok(Input::Participants(self.entity.clone())),
+        }
+    }
+
     pub fn read(self, inputs: &mut BTreeSet<Input>) -> Expr {
         let Self {
             entity,

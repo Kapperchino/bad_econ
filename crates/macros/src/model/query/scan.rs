@@ -24,7 +24,7 @@ fn assignment(op: &syn::BinOp) -> bool {
 }
 
 #[derive(Default)]
-pub(super) struct Reads {
+pub(in crate::model) struct Reads {
     names: BTreeSet<Ident>,
     error: Option<Error>,
 }
@@ -36,6 +36,10 @@ impl Reads {
                 self.visit_expr(first);
                 self.visit_expr(past);
             }
+            Source::Join { left, link, .. } => {
+                self.source(left);
+                self.visit_expr(link);
+            }
             Source::Zip { left, right } => {
                 self.source(left);
                 self.source(right);
@@ -44,7 +48,7 @@ impl Reads {
         }
     }
 
-    pub(super) fn accepts(expr: &Expr) -> bool {
+    pub(in crate::model) fn accepts(expr: &Expr) -> bool {
         let mut reads = Self::default();
         reads.visit_expr(expr);
         reads.error.is_none()
@@ -61,7 +65,10 @@ impl<'ast> Visit<'ast> for Reads {
             Expr::Assign(_) | Expr::Closure(_) | Expr::Return(_) | Expr::Macro(_) => true,
             Expr::MethodCall(call) => matches!(
                 call.method.to_string().as_str(),
-                "spawn"
+                "transaction"
+                    | "schedule"
+                    | "cancel"
+                    | "spawn"
                     | "despawn"
                     | "claim"
                     | "transfer"
@@ -113,7 +120,14 @@ impl<'ast> Visit<'ast> for Updates {
             Expr::MethodCall(call)
                 if matches!(
                     call.method.to_string().as_str(),
-                    "spawn" | "despawn" | "produce" | "consume" | "transfer"
+                    "transaction"
+                        | "schedule"
+                        | "cancel"
+                        | "spawn"
+                        | "despawn"
+                        | "produce"
+                        | "consume"
+                        | "transfer"
                 ) =>
             {
                 self.shared = true
@@ -146,14 +160,16 @@ impl Query {
         Self::build(result, chain)
     }
 
-    fn build(result: Ident, chain: Chain) -> Result<Self> {
+    pub fn build(result: Ident, chain: Chain) -> Result<Self> {
         let mut reads = Reads::default();
         reads.source(&chain.source);
         if let Reduction::Fold(initial) | Reduction::Reduce(initial) = &chain.reduction {
             reads.visit_expr(initial);
         }
-        if !matches!(chain.reduction, Reduction::Each | Reduction::Reduce(_))
-            && let Some(value) = &chain.value
+        if !matches!(
+            chain.reduction,
+            Reduction::Each | Reduction::Sequential | Reduction::Reduce(_)
+        ) && let Some(value) = &chain.value
         {
             reads.visit_expr(value);
         }
@@ -181,7 +197,7 @@ impl Query {
         {
             updates.visit_expr(body);
         }
-        !updates.shared
+        !updates.shared && !matches!(self.chain.reduction, Reduction::Sequential)
     }
 
     pub fn compatible(&self, pending: &[Self]) -> bool {

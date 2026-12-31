@@ -1,7 +1,7 @@
 use crate::{syntax::named_fields, table::snake};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Error, Expr, Ident, ItemStruct, LitInt, Result, parse_quote};
+use syn::{Error, Expr, Ident, ItemStruct, Result, parse_quote};
 
 pub(super) enum Stage {
     Update,
@@ -58,23 +58,23 @@ impl Stage {
         }
     }
 
-    pub fn step(&self, owner: &Ident, name: &Ident, every: Option<LitInt>) -> Result<TokenStream> {
-        match (self, every) {
-            (Self::Update, Some(days)) if days.base10_parse::<u32>()? > 0 => {
-                Ok(quote!(builder.step_every(Cadence::EveryDays(#days), #name);))
-            }
-            (Self::Update, Some(days)) => {
-                Err(Error::new_spanned(days, "the interval must be positive"))
-            }
+    pub fn step(
+        &self,
+        owner: &Ident,
+        name: &Ident,
+        timing: &super::timing::Timing,
+    ) -> Result<TokenStream> {
+        match (self, timing.cadence()) {
+            (Self::Update, Some(cadence)) => Ok(quote!(builder.step_every(#cadence, #name);)),
             (Self::Update, None) => Ok(quote!(builder.step(#name);)),
             (Self::Despawn, None) => Ok(quote!(builder.despawn::<#owner>(#name);)),
             (Self::Spawn(target), None) => {
                 let create = format_ident!("__spawn_{}", snake(target));
                 Ok(quote!(builder.spawn::<#target, _, _>(#name, #create);))
             }
-            (_, Some(days)) => Err(Error::new_spanned(
-                days,
-                "use self.day() inside a lifecycle method",
+            (_, Some(_)) => Err(Error::new_spanned(
+                name,
+                "use #[when(timer)] or self.day() inside a lifecycle method",
             )),
         }
     }

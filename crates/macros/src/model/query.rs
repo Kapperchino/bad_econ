@@ -1,4 +1,6 @@
+mod accumulate;
 mod chain;
+mod cost;
 mod delegate;
 mod ordered;
 mod reduction;
@@ -10,10 +12,12 @@ use super::{
 };
 use crate::columns::type_name;
 use chain::{Chain, Reduction, Source, Storage};
+use cost::Execution;
 use delegate::Delegate;
 use quote::quote;
 use reduction::Fold;
-use scan::{Query, Reads, Scan};
+pub(super) use scan::Reads;
+use scan::{Query, Scan};
 use std::collections::BTreeSet;
 use syn::{Block, Expr, FnArg, Ident, Pat, Result, Stmt, parse_quote, parse2, visit_mut::VisitMut};
 
@@ -137,6 +141,18 @@ impl Sources<'_> {
                     element: parse_quote!(#start + __query_index),
                 }
             }
+            Source::Join { left, right, link } => {
+                let mut primary = self.read(left, inputs, "left");
+                let target = self
+                    .population(right)
+                    .expect("join target is an entity slice");
+                let reader = target.reader(inputs);
+                primary.other = Some(quote! {
+                    let __query_other = #reader.joined(#link);
+                    let __query_other_index = __query_other.id().row();
+                });
+                primary
+            }
             Source::Zip { left, right } => {
                 let mut primary = self.read(left, inputs, "left");
                 let second = self.read(right, inputs, "right");
@@ -145,7 +161,11 @@ impl Sources<'_> {
                 let a = &primary.count;
                 let b = second.count;
                 primary.count = parse_quote!(min(#a,#b));
-                primary.other = Some(second.element);
+                let element = second.element;
+                primary.other = Some(quote! {
+                    let __query_other = #element;
+                    let __query_other_index = __query_index;
+                });
                 primary
             }
         }
@@ -153,7 +173,7 @@ impl Sources<'_> {
 }
 
 struct Read {
-    other: Option<Expr>,
+    other: Option<proc_macro2::TokenStream>,
     present: Vec<Expr>,
     setup: proc_macro2::TokenStream,
     count: Expr,
@@ -180,6 +200,7 @@ pub(super) fn compile<'a>(
     owner: &Ident,
     block: &mut Block,
     populations: &[Population],
+    output: &syn::ReturnType,
     args: impl Iterator<Item = &'a FnArg>,
     inputs: &mut BTreeSet<Input>,
 ) -> Result<Option<Ident>> {
@@ -190,7 +211,10 @@ pub(super) fn compile<'a>(
         sparse: BTreeSet::new(),
         lists: BTreeSet::new(),
     };
-    let mut plan = Plan::Cooperative;
+    let mut plan = match output {
+        syn::ReturnType::Default => Plan::Cooperative,
+        syn::ReturnType::Type(..) => Plan::Serial,
+    };
     for arg in args {
         if let FnArg::Typed(input) = arg
             && let Pat::Ident(binding) = &*input.pat
@@ -304,6 +328,7 @@ struct Compiler<'a> {
 impl Compiler<'_> {
     fn query(&self, stmt: &Stmt) -> Result<Option<Query>> {
         match stmt {
+            Stmt::Expr(Expr::ForLoop(walk), _) => Ok(accumulate::ordered(&self.sources, walk)),
             Stmt::Expr(expr @ Expr::MethodCall(call), _) if call.method == "for_each" => {
                 Chain::parse(expr, |name| self.sources.storage(name))?
                     .map(|chain| Query::each(self.sources.indexed(chain)))
@@ -408,11 +433,26 @@ impl Compiler<'_> {
                 .stmts
                 .push(Stmt::Expr(parse_quote!(__query_result), None));
         }
-        let queries = block
-            .stmts
-            .iter()
-            .map(|stmt| self.query(stmt))
-            .collect::<Result<Vec<_>>>()?;
+        let mut statements = std::mem::take(&mut block.stmts).into_iter().peekable();
+        let mut queries = Vec::new();
+        while let Some(stmt) = statements.next() {
+            let inferred = match (&stmt, statements.peek(), &self.schedule) {
+                (_, _, Schedule::Calculation) => None,
+                (Stmt::Local(local), Some(next), _) => {
+                    accumulate::recognize(&self.sources, local, next)
+                }
+                _ => None,
+            };
+            let query = match inferred {
+                Some(query) => {
+                    statements.next();
+                    Some(query)
+                }
+                None => self.query(&stmt)?,
+            };
+            block.stmts.push(stmt);
+            queries.push(query);
+        }
         let last = queries
             .iter()
             .zip(&block.stmts)
@@ -441,17 +481,25 @@ impl Compiler<'_> {
             matches!(stmt, Stmt::Expr(Expr::Assign(_) | Expr::Binary(_), _))
                 && Delegate::present(stmt)
         });
-        let parallel = last.is_none()
-            || queries
-                .iter()
-                .zip(&block.stmts)
-                .any(|(query, stmt)| match query {
-                    Some(found) => !matches!(found.chain.reduction, Reduction::Fold(_)),
-                    None => Delegate::present(stmt),
-                });
+        let execution = queries
+            .iter()
+            .zip(&block.stmts)
+            .filter_map(|(query, stmt)| match query {
+                Some(query) => Some(Execution::estimate(&query.chain, &self.sources)),
+                None => Delegate::present(stmt).then_some(Execution::Search),
+            })
+            .max()
+            .unwrap_or(Execution::Search);
         let plan = match plan {
             Plan::Inherited => Plan::Inherited,
-            Plan::Cooperative if independent && parallel && !writes_result => Plan::Cooperative,
+            Plan::Cooperative
+                if independent && execution != Execution::Serial && !writes_result =>
+            {
+                if execution == Execution::Whole {
+                    self.schedule = Schedule::Whole;
+                }
+                Plan::Cooperative
+            }
             _ => Plan::Serial,
         };
         for (at, (mut stmt, query)) in std::mem::take(&mut block.stmts)
@@ -521,7 +569,7 @@ impl Compiler<'_> {
                 (Reduction::Each | Reduction::Reduce(_), _) if !first.chain.ordered.is_empty() => {
                     Traversal::Rounds(&first.chain.ordered)
                 }
-                (Reduction::Fold(_), _) => Traversal::Ordered,
+                (Reduction::Fold(_) | Reduction::Sequential, _) => Traversal::Ordered,
                 _ => Traversal::Independent,
             };
             result.extend(self.expand(plan, read, scan, iter)?.stmts);
@@ -552,11 +600,11 @@ impl Compiler<'_> {
             }
             Plan::Serial => quote!(let __query_group = ::bad_econ_core::system::Group::alone();),
         };
-        let second = other.map(|expr| quote!(let __query_other = #expr;));
+
         let body = present.iter().rev().fold(
             quote! {
                 let __query_entry = #element;
-                #second
+                #other
                 #update
             },
             |body, predicate| quote!(if #predicate { #body }),

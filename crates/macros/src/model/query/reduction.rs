@@ -1,4 +1,4 @@
-use super::chain::{Chain, Grouping, Reduction};
+use super::chain::{Chain, Grouping, Ranking, Reduction};
 use crate::model::population::Input;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -19,7 +19,11 @@ impl Fold {
         let engine = quote!(::bad_econ_core::model::query);
         let group = quote!(__query_group);
         let order = match chain.reduction {
-            Reduction::Maximum => quote!(const { #engine::Order::Descending }),
+            Reduction::Maximum
+            | Reduction::Ranked {
+                order: Ranking::Top,
+                ..
+            } => quote!(const { #engine::Order::Descending }),
             _ => quote!(const { #engine::Order::Ascending }),
         };
         match &chain.grouping {
@@ -33,6 +37,28 @@ impl Fold {
                         update: quote!(#result.consider(#bucket, __query_index, #value);),
                         finish: quote!(#result.finish(&#group);),
                     }),
+                    Reduction::Find => Ok(Self {
+                        begin: quote!(let mut #result = #engine::Matches::new(#size, #order);),
+                        update: quote! {
+                            let __slot = #bucket;
+                            if #value { #result.consider(__slot, __query_index, __query_index); }
+                        },
+                        finish: quote!(#result.finish(&#group);),
+                    }),
+                    Reduction::Any | Reduction::All => {
+                        let (initial, predicate) = match chain.reduction {
+                            Reduction::Any => (quote!(0u32), quote!(#value)),
+                            _ => (quote!(1u32), quote!(!(#value))),
+                        };
+                        Ok(Self {
+                            begin: quote!(let mut #result = #engine::Predicates::new(#size, #initial);),
+                            update: quote! {
+                                let __slot = #bucket;
+                                if #predicate { #result.mark(__slot); }
+                            },
+                            finish: quote!(#result.finish(&#group);),
+                        })
+                    }
                     Reduction::Count | Reduction::WideSum => {
                         let amount = match &chain.value {
                             Some(value) => quote!(#value),
@@ -49,13 +75,74 @@ impl Fold {
                     }
                     _ => Err(Error::new_spanned(
                         result,
-                        "use count, sum::<u64>, min_by or max_by for groups",
+                        "use count, sum::<u64>, find, any, all, min_by or max_by for groups",
                     )),
                 }
             }
             None => {
                 let fold = match chain.reduction {
-                    Reduction::Each => Self {
+                    Reduction::Ranked {
+                        order: ref ranking,
+                        ref limit,
+                    } => {
+                        let size = quote!(comptime!(const { #engine::capacity(#limit) }));
+                        let check = match ranking {
+                            Ranking::Sorted => {
+                                inputs.insert(Input::QueryFaults);
+                                quote!(#state.check_capacity(&#group, &mut __query_faults);)
+                            }
+                            _ => quote!(),
+                        };
+                        Self {
+                            begin: quote!(let mut #state = #engine::Ranking::new(#size, #order);),
+                            update: quote!(#state.insert(__query_index, #value);),
+                            finish: quote! {
+                                #check
+                                let #result = #state.finish(&#group);
+                            },
+                        }
+                    }
+                    Reduction::Accumulate(ref op) => {
+                        use super::accumulate::Accumulator;
+                        let (initial, update, finish) = match op {
+                            Accumulator::Sum32 => (
+                                quote!(0u32),
+                                quote!(#state += #value;),
+                                quote!(#group.sum(#state)),
+                            ),
+                            Accumulator::Sum64 => (
+                                quote!(0u64),
+                                quote!(#state += #value;),
+                                quote!(#group.sum64(#state)),
+                            ),
+                            Accumulator::Maximum => (
+                                quote!(0u32),
+                                quote!(#state = max(#state, #value);),
+                                quote!(#group.maximum(#state)),
+                            ),
+                            Accumulator::Minimum => (
+                                quote!(const { u32::MAX }),
+                                quote!(#state = min(#state, #value);),
+                                quote!(#group.minimum(#state)),
+                            ),
+                            Accumulator::Any => (
+                                quote!(0u32),
+                                quote!(if #value { #state = 1; }),
+                                quote!(#group.maximum(#state) != 0),
+                            ),
+                            Accumulator::All => (
+                                quote!(0u32),
+                                quote!(if !(#value) { #state = 1; }),
+                                quote!(#group.maximum(#state) == 0),
+                            ),
+                        };
+                        Self {
+                            begin: quote!(let mut #state = #initial;),
+                            update,
+                            finish: quote!(let mut #result = #finish;),
+                        }
+                    }
+                    Reduction::Each | Reduction::Sequential => Self {
                         begin: quote!(),
                         update: quote!(#value;),
                         finish: quote!(),

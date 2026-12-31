@@ -58,11 +58,18 @@ use std::collections::BTreeMap;
 pub enum Cadence {
     Daily,
     EveryDays(u32),
+    At(u32),
+    Starting { day: u32, interval: u32 },
 }
 
 impl Cadence {
     pub fn runs_on(self, day: u32) -> Gating {
         match self {
+            Self::At(at) if at != day => Gating::Skip,
+            Self::Starting {
+                day: start,
+                interval,
+            } if day < start || !(day - start).is_multiple_of(interval) => Gating::Skip,
             Self::EveryDays(days) if !day.is_multiple_of(days) => Gating::Skip,
             _ => Gating::Run,
         }

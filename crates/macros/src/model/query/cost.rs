@@ -1,0 +1,98 @@
+use super::{Chain, Reduction, Source, Sources};
+use syn::{
+    Expr, Lit, Stmt,
+    visit::{self, Visit},
+};
+
+fn constant(expr: &Expr) -> Option<u32> {
+    match expr {
+        Expr::Lit(literal) => match &literal.lit {
+            Lit::Int(n) => n.base10_parse().ok(),
+            _ => None,
+        },
+        Expr::Paren(paren) => constant(&paren.expr),
+        Expr::Const(block) => match block.block.stmts.as_slice() {
+            [Stmt::Expr(value, None)] => constant(value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn bound(source: &Source) -> Option<u32> {
+    match source {
+        Source::Range { first, past } => Some(constant(past)?.saturating_sub(constant(first)?)),
+        Source::Join { left, .. } => bound(left),
+        Source::Zip { left, right } => bound(left).into_iter().chain(bound(right)).min(),
+        Source::Related { .. } | Source::Rows(_) => None,
+    }
+}
+
+#[derive(Default)]
+struct Work(u128);
+
+impl<'ast> Visit<'ast> for Work {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        self.0 += match expr {
+            Expr::Index(_) => 8,
+            Expr::Call(_) | Expr::MethodCall(_) => 4,
+            Expr::Field(_) | Expr::Binary(_) | Expr::Cast(_) => 1,
+            _ => 0,
+        };
+        visit::visit_expr(self, expr);
+    }
+}
+
+impl Work {
+    fn of(expr: &Expr) -> u128 {
+        let mut work = Self::default();
+        work.visit_expr(expr);
+        work.0
+    }
+}
+
+#[derive(PartialOrd, Ord, PartialEq, Eq)]
+pub(super) enum Execution {
+    Serial,
+    Search,
+    Whole,
+}
+
+impl Execution {
+    pub fn estimate(query: &Chain, sources: &Sources<'_>) -> Self {
+        let size = bound(&query.source);
+        match (&query.reduction, &query.source, size) {
+            (Reduction::Fold(_) | Reduction::Sequential, _, _) => Self::Serial,
+            (_, Source::Rows(list), _) if sources.sparse.contains(list) => Self::Whole,
+            (_, _, None) => Self::Search,
+            (_, _, Some(rows)) => {
+                let mut remaining = u128::from(rows);
+                let read = match query.source {
+                    Source::Join { .. } => 8,
+                    Source::Zip { .. } => 2,
+                    _ => 1,
+                };
+                let mut work = remaining * read;
+                for filter in &query.filters {
+                    work += remaining * Work::of(filter);
+                    let selectivity = match filter {
+                        Expr::Lit(lit) if matches!(&lit.lit, Lit::Bool(value) if value.value) => 1,
+                        Expr::Binary(test) if matches!(test.op, syn::BinOp::Eq(_)) => 4,
+                        _ => 2,
+                    };
+                    remaining = remaining.div_ceil(selectivity);
+                }
+                let cost = match &query.reduction {
+                    Reduction::Ranked { limit, .. } => u128::from(constant(limit).unwrap_or(1)),
+                    _ => 1,
+                };
+                work += remaining * (cost + query.value.as_ref().map_or(0, Work::of));
+                match (rows, work) {
+                    (0..=4, _) | (_, 0..=32) => Self::Serial,
+                    (512.., 8192..) => Self::Whole,
+                    _ => Self::Search,
+                }
+            }
+        }
+    }
+}

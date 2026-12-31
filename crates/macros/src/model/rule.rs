@@ -1,5 +1,7 @@
+mod transaction;
+
 use super::population::{self, Input, Population, Target};
-use super::{Flow, lifecycle::Stage};
+use super::{Flow, lifecycle::Stage, timing::Timing};
 use crate::{syntax::attribute, table::snake};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -33,14 +35,7 @@ impl Rule {
         method
             .attrs
             .retain(|attr| !attr.path().is_ident("doc") && !attr.path().is_ident("named"));
-        match method.attrs.as_slice() {
-            [] => Ok(()),
-            [attr] if attr.path().is_ident("every") => Ok(()),
-            _ => Err(Error::new_spanned(
-                sig,
-                "expected at most one #[every(interval)] on a method",
-            )),
-        }?;
+        let timing = Timing::parse(&method.attrs)?;
         let entity = population::name(owner)?;
         let row = format_ident!("{entity}Row");
         let name =
@@ -61,11 +56,13 @@ impl Rule {
                 None => inputs.push(arg),
             }
         }
+        timing.apply(model, &entity, &mut method.block)?;
         let lanes = super::query::compile(
             model,
             &entity,
             &mut method.block,
             &body.populations,
+            &method.sig.output,
             inputs.iter().copied(),
             &mut body.inputs,
         )?;
@@ -77,9 +74,7 @@ impl Rule {
         }
         let extra = body.inputs.iter().map(|input| input.parameter(&entity));
         let block = &method.block;
-        let step = body
-            .stage
-            .step(&entity, &name, attribute(&method.attrs, "every")?)?;
+        let step = body.stage.step(&entity, &name, &timing)?;
         let events = body.stage.parameter(&entity);
         match &method.sig.output {
             ReturnType::Default => Ok(Self {
@@ -128,6 +123,7 @@ pub(super) fn slices(rule: &mut syn::ItemFn) -> Result<Option<Ident>> {
         &body.owner,
         &mut rule.block,
         &body.populations,
+        &rule.sig.output,
         rule.sig.inputs.iter(),
         &mut body.inputs,
     )?;
@@ -387,6 +383,33 @@ impl<'a> Body<'a> {
                         target.read(&mut self.inputs)
                     }),
                 }
+            }
+            Expr::MethodCall(call)
+                if named(&call.receiver, "self") && call.method == "transaction" =>
+            {
+                let mut transaction = transaction::Transaction::default().plan(self, call)?;
+                self.visit_expr_mut(&mut transaction);
+                Some(transaction)
+            }
+            Expr::MethodCall(call)
+                if matches!(call.method.to_string().as_str(), "schedule" | "cancel")
+                    && let Some(field) = own(&call.receiver) =>
+            {
+                let field = self.model.timer(&self.owner, field)?;
+                let value = match (call.method.to_string().as_str(), call.args.len()) {
+                    ("cancel", 0) => parse_quote!(0u32),
+                    ("schedule", 1) => {
+                        self.inputs.insert(Input::Clock);
+                        self.inputs.insert(Input::QueryFaults);
+                        let delay = &call.args[0];
+                        parse_quote!(::bad_econ_core::model::deadline(__clock.day(), #delay, &mut __query_faults))
+                    }
+                    _ => Err(Error::new_spanned(
+                        call,
+                        "use schedule(delay) or cancel() on a timer",
+                    ))?,
+                };
+                Some(self.update(field, "set", &value))
             }
             Expr::MethodCall(call) if call.method == "produce" || call.method == "consume" => {
                 own(&call.receiver)

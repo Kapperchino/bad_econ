@@ -34,6 +34,16 @@ pub fn filled<T: Numeric>(value: T, #[comptime] count: usize) -> Array<T> {
     values
 }
 
+#[cube]
+pub fn deadline(day: u32, delay: u32, faults: &mut crate::fault::Faults) -> u32 {
+    let due = day + delay + 1u32;
+    faults.raise(
+        comptime!(crate::fault::FaultId::of::<crate::fault::ArithmeticOverflow>()),
+        due <= day,
+    );
+    due
+}
+
 pub trait Entity: Table + Sized {
     fn store(self, rows: &mut Self::Mirror, index: usize);
     fn load(rows: &Self::Mirror, index: usize) -> Self;

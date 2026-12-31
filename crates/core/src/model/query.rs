@@ -139,6 +139,111 @@ impl Matches {
             key: self.keys[slot],
         }
     }
+
+    pub fn count(&self) -> u32 {
+        let mut total = 0u32;
+        for slot in 0..comptime!(self.count) {
+            total += u32::cast_from(self.indices[slot] != u32::MAX);
+        }
+        total
+    }
+}
+
+#[derive(CubeType)]
+pub struct Ranking {
+    rows: Matches,
+    seen: u32,
+}
+
+#[cube]
+impl Ranking {
+    pub fn new(#[comptime] count: usize, #[comptime] order: Order) -> Ranking {
+        Ranking {
+            rows: Matches::new(comptime!(count), comptime!(order)),
+            seen: 0u32,
+        }
+    }
+
+    pub fn insert(&mut self, index: u32, key: u32) {
+        let mut row = index;
+        let mut score = key;
+        self.seen += 1;
+        for slot in 0..comptime!(self.rows.count) {
+            let previous = self.rows.keys[slot];
+            let earlier = self.rows.indices[slot];
+            let better = match comptime!(self.rows.order) {
+                Order::Ascending => score < previous,
+                Order::Descending => score > previous,
+            };
+            if better || (score == previous && row < earlier) {
+                self.rows.keys[slot] = score;
+                self.rows.indices[slot] = row;
+                score = previous;
+                row = earlier;
+            }
+        }
+    }
+
+    pub fn check_capacity(&self, group: &Group, faults: &mut Faults) {
+        let limit = comptime!(self.rows.count as u32);
+        faults.raise(
+            comptime!(FaultId::of::<crate::table::SeatsExhausted>()),
+            group.sum(self.seen) > limit,
+        );
+    }
+
+    pub fn finish(&self, group: &Group) -> Matches {
+        let mut ranked = Matches::new(comptime!(self.rows.count), comptime!(self.rows.order));
+        let mut next = 0u32;
+        for slot in 0..comptime!(self.rows.count) {
+            let candidate = self.rows.at(next);
+            let winner = best(
+                group,
+                candidate.key,
+                candidate.index,
+                comptime!(self.rows.order),
+            );
+            ranked.keys[slot] = winner.key;
+            ranked.indices[slot] = winner.index;
+            next += u32::cast_from(candidate.index == winner.index);
+        }
+        ranked
+    }
+}
+
+#[derive(CubeType)]
+pub struct Predicates {
+    changes: Array<u32>,
+    initial: u32,
+    #[cube(comptime)]
+    count: usize,
+}
+
+#[cube]
+impl Predicates {
+    pub fn new(#[comptime] count: usize, initial: u32) -> Predicates {
+        Predicates {
+            changes: super::filled::<u32>(0, comptime!(count)),
+            initial,
+            count: comptime!(count),
+        }
+    }
+
+    pub fn mark(&mut self, key: u32) {
+        self.changes[key as usize] = 1;
+    }
+
+    pub fn finish(&mut self, group: &Group) {
+        for slot in 0..comptime!(self.count) {
+            self.changes[slot] = group.maximum(self.changes[slot]);
+        }
+    }
+
+    pub fn at(&self, key: u32) -> bool {
+        let count = comptime!(self.count as u32);
+        let changed = key < count && self.changes[min(key, count - 1) as usize] != 0;
+        changed != (self.initial != 0)
+    }
 }
 
 #[derive(CubeType)]

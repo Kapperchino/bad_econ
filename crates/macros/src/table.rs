@@ -547,6 +547,10 @@ fn views(
                     #view::<A>::of(self.cells.at_row(id.row()))
                 }
 
+                pub fn joined(&self, id: ::bad_econ_core::table::Ref<#name>) -> #view<A> {
+                    self.indexed(id.row())
+                }
+
                 pub fn indexed(&self, index: u32) -> #view<A> {
                     #view::<A>::of(self.cells.indexed(index))
                 }
