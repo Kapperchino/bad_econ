@@ -1,7 +1,7 @@
-use super::{Effect, Scalar, Symbols, Value};
+use super::{Effect, Mutation, Op, Scope, Symbols, Value};
 use proc_macro2::TokenTree;
 use quote::quote;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use syn::{Block, Expr, Ident, Pat, Stmt};
 
 pub(in crate::model) enum Target<'a> {
@@ -17,28 +17,66 @@ pub(in crate::model) struct Instruction<'a> {
     statement: &'a Stmt,
 }
 
+pub(in crate::model) struct Output<'a> {
+    pub field: &'a Ident,
+    pub expression: &'a Expr,
+}
+
 pub(in crate::model) struct Program<'a> {
     pub steps: Vec<Instruction<'a>>,
 }
 
-impl<'a> Instruction<'a> {
-    fn lower(symbols: &'a Symbols, locals: &BTreeMap<Ident, Scalar>, statement: &'a Stmt) -> Self {
-        let (target, rhs) = match statement {
-            Stmt::Local(local)
-                if let Pat::Ident(id) = &local.pat
-                    && id.mutability.is_none()
-                    && id.subpat.is_none()
-                    && id.by_ref.is_none()
-                    && local.attrs.is_empty()
-                    && let Some(init) =
-                        local.init.as_ref().filter(|init| init.diverge.is_none()) =>
+struct Binding<'a> {
+    name: &'a Ident,
+    value: &'a Expr,
+}
+
+fn binding(local: &syn::Local) -> Option<Binding<'_>> {
+    let Pat::Ident(id) = &local.pat else { None? };
+    let init = local.init.as_ref()?;
+    (id.mutability.is_none()
+        && id.subpat.is_none()
+        && id.by_ref.is_none()
+        && local.attrs.is_empty()
+        && init.diverge.is_none())
+    .then_some(Binding {
+        name: &id.ident,
+        value: &init.expr,
+    })
+}
+
+pub(super) fn expression(block: &Block) -> bool {
+    matches!(block.stmts.split_last(), Some((Stmt::Expr(_, None), prefix))
+        if prefix.iter().all(|stmt| matches!(stmt, Stmt::Local(local) if binding(local).is_some())))
+}
+
+pub(super) fn closed(block: &Block, values: &[Value<'_>], outer: &BTreeSet<Ident>) -> bool {
+    let mut scope = outer.clone();
+    expression(block)
+        && values.len() == block.stmts.len()
+        && block.stmts.iter().zip(values).all(|(stmt, value)| {
+            let closed = value.closed_over(&scope);
+            if let Stmt::Local(local) = stmt
+                && let Some(binding) = binding(local)
             {
-                (Target::Local(&id.ident), Some(&*init.expr))
+                scope.insert(binding.name.clone());
             }
-            Stmt::Expr(Expr::Assign(assign), _)
-                if let Some(field) = symbols.field(&assign.left) =>
+            closed
+        })
+}
+
+impl<'a> Instruction<'a> {
+    fn lower(symbols: &'a Symbols, locals: &Scope, statement: &'a Stmt) -> Self {
+        let (target, rhs) = match statement {
+            Stmt::Local(local) if let Some(binding) = binding(local) => {
+                (Target::Local(binding.name), Some(binding.value))
+            }
+            Stmt::Local(local) => (Target::Other, local.init.as_ref().map(|init| &*init.expr)),
+            Stmt::Expr(expr, _)
+                if let Some(Mutation::Assign { target, value }) = Mutation::of(expr)
+                    && let Some(field) = symbols.field(target) =>
             {
-                (Target::Column(field), Some(&*assign.right))
+                (Target::Column(field), Some(value))
             }
             Stmt::Expr(expr, None) => (Target::Result, Some(expr)),
             Stmt::Expr(expr, _) => (Target::Other, Some(expr)),
@@ -66,23 +104,42 @@ pub(in crate::model) fn references(tokens: proc_macro2::TokenStream, live: &mut 
 
 impl<'a> Program<'a> {
     pub fn lower(symbols: &'a Symbols, block: &'a Block) -> Self {
-        let mut locals = BTreeMap::new();
+        Self::in_scope(symbols, block, Scope::default())
+    }
+
+    pub fn in_scope(symbols: &'a Symbols, block: &'a Block, mut locals: Scope) -> Self {
         let steps = block
             .stmts
             .iter()
             .map(|stmt| {
                 let step = Instruction::lower(symbols, &locals, stmt);
-                match (&step.target, &step.value) {
-                    (Target::Local(name), Some(value)) => {
-                        locals.insert((*name).clone(), value.scalar);
-                    }
-                    (Target::Other, _) => locals.clear(),
-                    _ => (),
+                if let Stmt::Local(local) = stmt {
+                    let scalar = step.value.as_ref().map(|v| v.scalar).unwrap_or_default();
+                    locals.bind(&local.pat, scalar);
                 }
                 step
             })
             .collect();
         Self { steps }
+    }
+
+    pub fn output(&self) -> Option<Output<'a>> {
+        let (store, locals) = self.steps.split_last()?;
+        let Target::Column(field) = store.target else {
+            None?
+        };
+        let value = store.value.as_ref()?;
+        let expression = match locals {
+            [] => value.source,
+            [binding]
+                if let Target::Local(id) = binding.target
+                    && matches!(value.op, Op::Name(name) if name == id) =>
+            {
+                binding.value.as_ref()?.source
+            }
+            _ => None?,
+        };
+        Some(Output { field, expression })
     }
 
     pub fn eliminate(&self) -> BTreeSet<usize> {
@@ -108,8 +165,17 @@ impl<'a> Program<'a> {
             let dead = matches!(step.target,Target::Local(id) if unused.contains(&slot) && !live.contains(id));
             if !dead {
                 unused.remove(&slot);
-                let stmt = step.statement;
-                references(quote!(#stmt), &mut live);
+                match (&step.target, &step.value) {
+                    (Target::Local(id), Some(value)) => {
+                        live.remove(*id);
+                        let source = value.source;
+                        references(quote!(#source), &mut live);
+                    }
+                    _ => {
+                        let stmt = step.statement;
+                        references(quote!(#stmt), &mut live);
+                    }
+                }
             }
         }
         unused

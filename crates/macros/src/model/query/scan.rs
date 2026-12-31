@@ -1,215 +1,8 @@
-use super::super::ir::{Call, Op, Symbols};
-use super::{Chain, Fold, Input, Source, assignment, chain::Reduction};
+use super::{Fold, Input, Query, Reduction};
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::collections::BTreeSet;
-use syn::{
-    Error, Expr, Ident, Local, Pat, Result,
-    visit::{self, Visit},
-};
-
-#[derive(Default)]
-pub(in crate::model) struct Reads {
-    names: BTreeSet<Ident>,
-    error: Option<Error>,
-}
-
-impl Reads {
-    fn source(&mut self, source: &Source) {
-        match source {
-            Source::Range { first, past } => {
-                self.visit_expr(first);
-                self.visit_expr(past);
-            }
-            Source::Expand { left, first, past } => {
-                self.source(left);
-                self.visit_expr(first);
-                self.visit_expr(past);
-            }
-            Source::Matching {
-                left, key: link, ..
-            }
-            | Source::Join { left, link, .. } => {
-                self.source(left);
-                self.visit_expr(link);
-            }
-            Source::Flat {
-                left,
-                inner,
-                adapters,
-                prefix,
-                ..
-            } => {
-                self.source(left);
-                self.source(inner);
-                for step in prefix.iter().chain(adapters) {
-                    self.visit_expr(step.expression());
-                }
-            }
-            Source::Zip { left, right } | Source::Concat { left, right } => {
-                self.source(left);
-                self.source(right);
-            }
-            Source::Full { .. }
-            | Source::Rows(_)
-            | Source::Sorted { .. }
-            | Source::Related { .. } => (),
-        }
-    }
-
-    pub(in crate::model) fn accepts(expr: &Expr) -> bool {
-        let mut reads = Self::default();
-        reads.visit_expr(expr);
-        reads.error.is_none()
-    }
-
-    fn visit_expr(&mut self, expr: &Expr) {
-        Symbols::default()
-            .lower(expr)
-            .walk(&mut |value| match value.op {
-                Op::Name(name) => {
-                    self.names.insert(name.clone());
-                }
-                Op::Store | Op::Control | Op::Closure => {
-                    self.error.get_or_insert_with(|| {
-                        Error::new_spanned(
-                            value.source,
-                            "queries read values, make changes after the query",
-                        )
-                    });
-                }
-                _ => (),
-            });
-    }
-}
-
-#[derive(Default)]
-struct Updates {
-    shared: bool,
-}
-
-impl Updates {
-    fn target(&mut self, expr: &Expr) {
-        match expr {
-            Expr::Index(_) => (),
-            Expr::Field(field) => self.target(&field.base),
-            Expr::Path(path) if path.path.is_ident("__query_acc") => (),
-            _ => self.shared = true,
-        }
-    }
-}
-
-impl<'ast> Visit<'ast> for Updates {
-    fn visit_expr(&mut self, expr: &'ast Expr) {
-        match expr {
-            Expr::Assign(assign) => self.target(&assign.left),
-            Expr::Binary(binary) if assignment(&binary.op) => self.target(&binary.left),
-            Expr::Reference(reference) if reference.mutability.is_some() => {
-                self.target(&reference.expr)
-            }
-            Expr::MethodCall(call) if Call::of(&call.method) == Call::Action => self.shared = true,
-            _ => (),
-        }
-        visit::visit_expr(self, expr);
-    }
-}
-
-pub(super) struct Query {
-    pub chain: Chain,
-    result: Ident,
-    reads: BTreeSet<Ident>,
-}
-
-impl Query {
-    pub fn each(chain: Chain) -> Result<Self> {
-        Self::build(syn::parse_quote!(__each), chain)
-    }
-
-    pub fn new(local: &Local, chain: Chain) -> Result<Self> {
-        let result = match &local.pat {
-            Pat::Ident(binding) if binding.mutability.is_none() => Ok(binding.ident.clone()),
-            pat => Err(Error::new_spanned(
-                pat,
-                "bind a query to one immutable name",
-            )),
-        }?;
-        Self::build(result, chain)
-    }
-
-    pub fn build(result: Ident, chain: Chain) -> Result<Self> {
-        let mut reads = Reads::default();
-        reads.source(&chain.source);
-        if let Reduction::Fold(initial) | Reduction::Reduce(initial) = &chain.reduction {
-            reads.visit_expr(initial);
-        }
-        if !matches!(
-            chain.reduction,
-            Reduction::Each | Reduction::Sequential | Reduction::Reduce(_)
-        ) && let Some(value) = &chain.value
-        {
-            reads.visit_expr(value);
-        }
-        for adapter in &chain.adapters {
-            reads.visit_expr(adapter.expression());
-            if let super::lazy::Adapter::Window { key, .. } = adapter {
-                reads.visit_expr(key);
-            }
-        }
-        for expression in chain.before_join.iter().chain(&chain.filters) {
-            reads.visit_expr(expression);
-        }
-        if let Some(grouping) = &chain.grouping {
-            reads.visit_expr(&grouping.key);
-            reads.visit_expr(&grouping.count);
-        }
-        if let Some(error) = reads.error {
-            Err(error)?;
-        }
-        Ok(Self {
-            chain,
-            result,
-            reads: reads.names,
-        })
-    }
-
-    pub fn independent(&self) -> bool {
-        let mut updates = Updates::default();
-        if matches!(self.chain.reduction, Reduction::Each | Reduction::Reduce(_))
-            && let Some(body) = &self.chain.value
-        {
-            updates.visit_expr(body);
-        }
-        self.chain.cursor.is_none()
-            && !updates.shared
-            && !matches!(
-                self.chain.reduction,
-                Reduction::Sequential | Reduction::Vector(_)
-            )
-    }
-
-    fn live_words(&self) -> usize {
-        match (&self.chain.reduction, &self.chain.grouping) {
-            (_, Some(_)) | (Reduction::Ranked { .. }, _) => 8,
-            (Reduction::WideSum | Reduction::Sum | Reduction::Minimum | Reduction::Maximum, _) => 2,
-            _ => 1,
-        }
-    }
-
-    pub fn compatible(&self, pending: &[Self]) -> bool {
-        let pressure = pending.iter().map(Self::live_words).sum::<usize>() + self.live_words();
-        pressure <= 16
-            && pending.iter().all(|prev| {
-                !self.chain.pulls()
-                    && !prev.chain.pulls()
-                    && !self.chain.reduction.isolated()
-                    && !prev.chain.reduction.isolated()
-                    && self.chain.source == prev.chain.source
-                    && self.chain.before_join == prev.chain.before_join
-                    && self.result != prev.result
-                    && !self.reads.contains(&prev.result)
-            })
-    }
-}
+use syn::{Expr, Ident, Result};
 
 #[derive(Default)]
 pub(super) struct Scan {
@@ -248,7 +41,7 @@ impl Scan {
                     .chain
                     .adapters
                     .iter()
-                    .any(|a| matches!(a, super::lazy::Adapter::Window { .. }))
+                    .any(|a| matches!(a, super::Adapter::Window { .. }))
                 {
                     inputs.insert(Input::QueryFaults);
                 }
@@ -270,7 +63,13 @@ impl Scan {
             let step = same[0].chain.adapters.iter().enumerate().rev().fold(
                 step,
                 |inner, (at, adapter)| {
-                    adapter.wrap(at, same[0].chain.cursor.as_ref(), &mut scan.begin, inner)
+                    super::lazy::wrap(
+                        adapter,
+                        at,
+                        same[0].chain.cursor.as_ref(),
+                        &mut scan.begin,
+                        inner,
+                    )
                 },
             );
             let update = same[0]

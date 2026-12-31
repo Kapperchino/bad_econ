@@ -1,6 +1,6 @@
-use super::{Effect, Scalar, Symbols, layout::Usage};
+use super::{Effect, Scalar, Symbols};
 use super::{Names, Optimizer};
-use crate::model::ir::{Op, Program, Value, references};
+use crate::model::ir::{Arm, Mutation, Op, Program, Scope, Value, references};
 
 use quote::{format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,8 +57,7 @@ fn condition(expr: &Expr) -> Option<bool> {
 
 struct Simplify<'a> {
     symbols: &'a Symbols,
-    locals: BTreeMap<Ident, Scalar>,
-    usage: Option<&'a mut Usage>,
+    locals: Scope,
 }
 
 impl Simplify<'_> {
@@ -71,21 +70,55 @@ impl VisitMut for Simplify<'_> {
     fn visit_block_mut(&mut self, block: &mut Block) {
         let outer = self.locals.clone();
         for stmt in &mut block.stmts {
-            self.visit_stmt_mut(stmt);
-            if let Stmt::Local(local) = &*stmt
-                && let Pat::Ident(id) = &local.pat
-                && let Some(init) = super::local(stmt)
-            {
-                let ty = self.lower(&init.expr).scalar;
-                self.locals.insert(id.ident.clone(), ty);
+            match stmt {
+                Stmt::Local(local) => {
+                    self.visit_local_mut(local);
+                    let scalar = local
+                        .init
+                        .as_ref()
+                        .map(|init| self.lower(&init.expr).scalar)
+                        .unwrap_or_default();
+                    self.locals.bind(&local.pat, scalar);
+                }
+                _ => self.visit_stmt_mut(stmt),
             }
         }
         self.locals = outer;
     }
 
+    fn visit_local_mut(&mut self, local: &mut syn::Local) {
+        if let Some(init) = &mut local.init {
+            self.visit_expr_mut(&mut init.expr);
+            if let Some((_, other)) = &mut init.diverge {
+                self.visit_expr_mut(other);
+            }
+        }
+    }
+
     fn visit_pat_ident_mut(&mut self, binding: &mut syn::PatIdent) {
-        self.locals.remove(&binding.ident);
+        self.locals
+            .bind(&Pat::Ident(binding.clone()), Scalar::Unknown);
         visit_mut::visit_pat_ident_mut(self, binding);
+    }
+
+    fn visit_expr_if_mut(&mut self, branch: &mut syn::ExprIf) {
+        let outer = self.locals.clone();
+        self.visit_expr_mut(&mut branch.cond);
+        self.locals = outer.arm(&branch.cond, Arm::Then);
+        self.visit_block_mut(&mut branch.then_branch);
+        if let Some((_, other)) = &mut branch.else_branch {
+            self.locals = outer.arm(&branch.cond, Arm::Else);
+            self.visit_expr_mut(other);
+        }
+        self.locals = outer;
+    }
+
+    fn visit_expr_for_loop_mut(&mut self, walk: &mut syn::ExprForLoop) {
+        self.visit_expr_mut(&mut walk.expr);
+        let outer = self.locals.clone();
+        self.locals = outer.iteration(walk);
+        self.visit_block_mut(&mut walk.body);
+        self.locals = outer;
     }
 
     fn visit_expr_closure_mut(&mut self, closure: &mut syn::ExprClosure) {
@@ -95,9 +128,6 @@ impl VisitMut for Simplify<'_> {
     }
 
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
-        if let Some(usage) = &mut self.usage {
-            usage.observe(expr, self.symbols, &self.locals);
-        }
         match expr {
             Expr::Binary(_) if let Some(result) = narrow(&self.lower(expr)) => {
                 *expr = parse_quote!((#result) as u64);
@@ -119,7 +149,7 @@ impl VisitMut for Simplify<'_> {
     }
 }
 
-enum Scope {
+enum RegionKind {
     Statements,
     Loop,
 }
@@ -131,7 +161,7 @@ struct Region<'a> {
     bindings: Vec<Stmt>,
     held: BTreeMap<usize, Ident>,
     names: &'a mut Names,
-    scope: Scope,
+    scope: RegionKind,
 }
 
 fn arithmetic(optimizer: &Optimizer, expr: &Expr) -> bool {
@@ -160,11 +190,13 @@ fn simple<'a>(optimizer: &Optimizer, stmt: &'a Stmt) -> Option<&'a Expr> {
                     .expr,
             )
         }
-        Stmt::Expr(Expr::Assign(a), _) if target(&a.left) => Some(&a.right),
-        Stmt::Expr(Expr::Binary(b), _)
-            if super::super::ir::assignment(&b.op) && target(&b.left) =>
+        Stmt::Expr(expr, _)
+            if let Some(
+                Mutation::Assign { target: lhs, value } | Mutation::Update { target: lhs, value },
+            ) = Mutation::of(expr)
+                && target(lhs) =>
         {
-            Some(&b.right)
+            Some(value)
         }
         _ => None,
     }
@@ -181,7 +213,7 @@ impl Region<'_> {
                 .is_some_and(|fields| !fields.is_empty() && fields.is_disjoint(&self.written))
         {
             match self.scope {
-                Scope::Statements if !self.seen.contains(expr) => self.seen.push(expr.clone()),
+                RegionKind::Statements if !self.seen.contains(expr) => self.seen.push(expr.clone()),
                 _ if !self.shared.contains(expr) => self.shared.push(expr.clone()),
                 _ => (),
             }
@@ -236,28 +268,13 @@ pub(in crate::model) fn named(entities: &BTreeSet<Ident>, sig: &syn::Signature, 
         },
         ..Optimizer::default()
     };
-    optimize(&optimizer, sig, block, None);
+    optimize(&optimizer, sig, block);
 }
 
-pub(super) fn optimize(
-    optimizer: &Optimizer,
-    sig: &syn::Signature,
-    block: &mut Block,
-    usage: Option<&mut Usage>,
-) {
-    let mut locals = BTreeMap::new();
-    for arg in &sig.inputs {
-        if let syn::FnArg::Typed(input) = arg
-            && let Pat::Ident(binding) = &*input.pat
-            && binding.mutability.is_none()
-        {
-            locals.insert(binding.ident.clone(), Scalar::declared(&input.ty));
-        }
-    }
+pub(super) fn optimize(optimizer: &Optimizer, sig: &syn::Signature, block: &mut Block) {
     Simplify {
         symbols: &optimizer.symbols,
-        locals,
-        usage,
+        locals: Scope::parameters(sig),
     }
     .visit_block_mut(block);
     if !optimizer.symbols.rows.is_empty() {
@@ -296,7 +313,7 @@ impl VisitMut for Regions<'_> {
             }
             let mut pass = Region {
                 names: &mut self.names,
-                scope: Scope::Statements,
+                scope: RegionKind::Statements,
                 written: BTreeSet::new(),
                 shared: Vec::new(),
                 seen: Vec::new(),
@@ -311,7 +328,7 @@ impl VisitMut for Regions<'_> {
                         })
                         && matches!(&*walk.expr, Expr::Range(r) if r.start.iter().chain(&r.end).all(|e| arithmetic(optimizer,e))) =>
                 {
-                    pass.scope = Scope::Loop;
+                    pass.scope = RegionKind::Loop;
                     &mut walk.body.stmts[..]
                 }
                 other => other,

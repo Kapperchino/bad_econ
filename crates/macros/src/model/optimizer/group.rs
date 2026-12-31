@@ -1,6 +1,9 @@
-use crate::model::{ir::Aggregate, population};
+use crate::model::{
+    ir::{Aggregate, Program, Symbols},
+    population,
+};
 use quote::{format_ident, quote};
-use syn::{Expr, Ident, ItemFn, Member, Pat, Stmt, parse_quote};
+use syn::{Expr, Ident, ItemFn, parse_quote};
 
 pub(in crate::model) struct Group {
     owner: Ident,
@@ -24,25 +27,11 @@ impl Group {
             .find_map(|a| population::Population::parse(a).ok().flatten())?;
         let source = population.entity().clone();
         (&source != table).then_some(())?;
-        let (last, prefix) = item.block.stmts.split_last()?;
-        let Stmt::Expr(Expr::Assign(set), _) = last else {
-            None?
-        };
-        let Expr::Field(out) = &*set.left else { None? };
-        let Member::Named(output) = &out.member else {
-            None?
-        };
-        matches!(&*out.base, Expr::Path(p) if p.path.is_ident(owner)).then_some(())?;
-        let rhs = match prefix {
-            [] => &*set.right,
-            [Stmt::Local(local)]
-                if let Pat::Ident(binding) = &local.pat
-                    && matches!(&*set.right,Expr::Path(p) if p.path.is_ident(&binding.ident)) =>
-            {
-                &*local.init.as_ref()?.expr
-            }
-            _ => None?,
-        };
+        let mut symbols = Symbols::default();
+        symbols.rows.insert(owner.clone());
+        let store = Program::lower(&symbols, &item.block).output()?;
+        let output = store.field;
+        let rhs = store.expression;
         let Expr::MethodCall(sum) = rhs else { None? };
         let aggregate = Aggregate::of(sum)?;
         (population.named(&aggregate.list) && aggregate.incremental()).then_some(())?;

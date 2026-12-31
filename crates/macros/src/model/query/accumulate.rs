@@ -1,18 +1,8 @@
 use super::{
-    Sources,
-    chain::{Chain, Collection, Reduction, closure},
-    scan::{Query, Reads},
+    Query, Reads, Sources,
+    chain::{Accumulator, Chain, Collection, Reduction, closure},
 };
 use syn::{BinOp, Expr, Ident, Lit, Local, Pat, Stmt, parse_quote};
-
-pub(super) enum Accumulator {
-    Sum32,
-    Sum64,
-    Any,
-    All,
-    Minimum,
-    Maximum,
-}
 
 fn named(expr: &Expr, name: &Ident) -> bool {
     matches!(expr, Expr::Path(path) if path.path.is_ident(name))

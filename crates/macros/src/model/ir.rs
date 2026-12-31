@@ -1,7 +1,25 @@
+mod helper;
+pub(super) use helper::{Functions, Helper};
+mod execution;
+pub(super) use execution::Execution;
+mod sequence;
+pub(super) use sequence::{Delegation, Plan, Sequence, Step};
+mod scope;
+pub(super) use scope::{Arm, Scope};
+mod adapter;
+pub(super) use adapter::{Adapter, Cursor};
+pub(super) mod chain;
+pub(super) mod ordered;
+mod pipeline;
+pub(super) use pipeline::{Method, Pipeline};
+mod mutation;
+pub(super) use mutation::Mutation;
+mod query;
+pub(super) use query::{Query, Reads};
 mod block;
 pub(super) use block::{Program, Target, references};
 mod aggregate;
-pub(super) use aggregate::{Aggregate, member};
+pub(super) use aggregate::{Aggregate, Relation, member};
 mod number;
 pub(super) use number::Scalar;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,47 +49,7 @@ pub(super) struct Symbols {
     pub rows: BTreeSet<Ident>,
     pub fields: BTreeMap<Ident, Scalar>,
     pub helpers: BTreeMap<Ident, Helper>,
-}
-
-pub(super) struct Helper {
-    pub result: syn::Type,
-    pub columns: BTreeSet<Ident>,
-    pub scalar: Scalar,
-    pub cost: usize,
-    pub effect: Effect,
-}
-
-impl Helper {
-    pub fn summarize(symbols: &Symbols, body: &syn::Block, result: &syn::Type) -> Option<Self> {
-        let program = Program::lower(symbols, body);
-        let (last, bindings) = program.steps.split_last()?;
-        let mut locals = BTreeSet::new();
-        let mut columns = BTreeSet::new();
-        let mut cost = 0usize;
-        let mut effect = Effect::Pure;
-        for binding in bindings {
-            let Target::Local(id) = binding.target else {
-                None?
-            };
-            let value = binding.value.as_ref()?;
-            value.closed_over(&locals).then_some(())?;
-            columns.extend(value.columns());
-            cost = cost.saturating_add(value.cost);
-            effect = effect.max(value.effect);
-            locals.insert(id.clone());
-        }
-        matches!(last.target, Target::Result).then_some(())?;
-        let value = last.value.as_ref()?;
-        value.closed_over(&locals).then_some(())?;
-        columns.extend(value.columns());
-        Some(Self {
-            columns,
-            result: result.clone(),
-            scalar: value.scalar,
-            effect: effect.max(value.effect),
-            cost: cost.saturating_add(value.cost),
-        })
-    }
+    pub functions: Functions,
 }
 
 impl Symbols {
@@ -97,7 +75,7 @@ impl Symbols {
     }
 
     pub fn lower<'a>(&'a self, expr: &'a Expr) -> Value<'a> {
-        Value::lower(self, &BTreeMap::new(), expr)
+        Value::lower(self, &Scope::default(), expr)
     }
 }
 
@@ -135,10 +113,13 @@ impl Call {
             | "cancel"
             | "list"
             | "emit" => Self::Action,
-            "iter" | "related" | "map" | "filter" | "filter_map" | "take" | "skip"
-            | "take_while" | "skip_while" | "sum" | "count" | "any" | "all" | "find" | "last"
-            | "max_by" | "min_by" | "min_by_key" | "max_by_key" | "join" | "join_by"
-            | "semi_join_by" | "anti_join_by" | "sort_by_key" | "flat_map" => Self::Iterator,
+            _ if matches!(
+                Method::of(method),
+                Method::Source | Method::Adapter | Method::Terminal
+            ) =>
+            {
+                Self::Iterator
+            }
             "len" | "index" | "row" | "index_or" | "key_or" | "found" | "shortest_path"
             | "max_flow" | "component" | "reachable" => Self::Read,
             _ => Self::Opaque,
@@ -162,7 +143,10 @@ pub(super) enum Op<'a> {
     Range,
     Group,
     Branch,
-    Store,
+    Block,
+    Match,
+    Loop,
+    Store(Mutation<'a>),
     Control,
     Opaque,
 }
@@ -173,14 +157,14 @@ impl<'a> Op<'a> {
             Expr::Lit(_) => Self::Literal,
             Expr::Path(path) if let Some(name) = path.path.get_ident() => Self::Name(name),
             Expr::Field(_) => symbols.field(expr).map_or(Self::Project, Self::Load),
+            _ if let Some(write) = Mutation::of(expr) => Self::Store(write),
             Expr::MethodCall(call) => {
                 let on_self = matches!(&*call.receiver,Expr::Path(p) if p.path.is_ident("self"));
                 match Call::of(&call.method) {
-                    Call::Action => Self::Store,
                     _ if on_self
-                        && call.args.is_empty()
                         && call.turbofish.is_none()
-                        && let Some(helper) = symbols.helpers.get(&call.method) =>
+                        && let Some(helper) = symbols.helpers.get(&call.method)
+                        && call.args.len() == helper.arity =>
                     {
                         Self::Helper(helper)
                     }
@@ -188,10 +172,15 @@ impl<'a> Op<'a> {
                     kind => Self::Call(kind),
                 }
             }
+            Expr::Call(call)
+                if let Expr::Path(path) = &*call.func
+                    && let Some(name) = path.path.get_ident()
+                    && let Some(helper) = symbols.functions.get(name)
+                    && helper.arity == call.args.len() =>
+            {
+                Self::Helper(helper)
+            }
             Expr::Call(_) => Self::Call(Call::Opaque),
-            Expr::Assign(_) => Self::Store,
-            Expr::Reference(r) if r.mutability.is_some() => Self::Store,
-            Expr::Binary(b) if assignment(&b.op) => Self::Store,
             Expr::Binary(b) => Self::Binary(&b.op),
             Expr::Cast(_) => Self::Cast,
             Expr::Unary(u) if !matches!(u.op, syn::UnOp::Deref(_)) => Self::Unary,
@@ -200,6 +189,9 @@ impl<'a> Op<'a> {
             Expr::Closure(_) => Self::Closure,
             Expr::Range(_) => Self::Range,
             Expr::If(_) => Self::Branch,
+            Expr::Block(_) => Self::Block,
+            Expr::Match(_) => Self::Match,
+            Expr::ForLoop(_) | Expr::While(_) | Expr::Loop(_) => Self::Loop,
             Expr::Return(_) | Expr::Macro(_) | Expr::Break(_) | Expr::Continue(_) => Self::Control,
             _ => Self::Opaque,
         }
@@ -217,10 +209,14 @@ impl<'a> Op<'a> {
 
     fn effect(self) -> Effect {
         match self {
-            Self::Store => Effect::Write,
-            Self::Control | Self::Opaque | Self::Call(Call::Opaque) | Self::Branch => {
-                Effect::Dynamic
-            }
+            Self::Store(_) => Effect::Write,
+            Self::Control
+            | Self::Opaque
+            | Self::Call(Call::Opaque)
+            | Self::Match
+            | Self::Loop
+            | Self::Branch
+            | Self::Block => Effect::Dynamic,
             Self::Binary(BinOp::Div(_) | BinOp::Rem(_))
             | Self::Index
             | Self::Call(_)
@@ -244,8 +240,30 @@ pub(super) struct Value<'a> {
 
 struct Operands<'a, 'b> {
     symbols: &'a Symbols,
-    locals: &'b BTreeMap<Ident, Scalar>,
+    locals: &'b Scope,
     inputs: Vec<Value<'a>>,
+}
+
+impl<'a> Operands<'a, '_> {
+    fn block(&mut self, block: &'a syn::Block, mut scope: Scope) {
+        for stmt in &block.stmts {
+            let mut step = Operands {
+                symbols: self.symbols,
+                locals: &scope,
+                inputs: Vec::new(),
+            };
+            step.visit_stmt(stmt);
+            let inputs = step.inputs;
+            if let syn::Stmt::Local(local) = stmt {
+                let scalar = match (&local.init, inputs.as_slice()) {
+                    (Some(init), [value]) if init.diverge.is_none() => value.scalar,
+                    _ => Scalar::Unknown,
+                };
+                scope.bind(&local.pat, scalar);
+            }
+            self.inputs.extend(inputs);
+        }
+    }
 }
 
 impl<'a> Visit<'a> for Operands<'a, '_> {
@@ -253,10 +271,50 @@ impl<'a> Visit<'a> for Operands<'a, '_> {
         self.inputs
             .push(Value::lower(self.symbols, self.locals, expr));
     }
+
+    fn visit_block(&mut self, block: &'a syn::Block) {
+        self.block(block, self.locals.clone());
+    }
+
+    fn visit_expr_if(&mut self, branch: &'a syn::ExprIf) {
+        self.visit_expr(&branch.cond);
+        self.block(
+            &branch.then_branch,
+            self.locals.arm(&branch.cond, Arm::Then),
+        );
+        if let Some((_, other)) = &branch.else_branch {
+            let scope = self.locals.arm(&branch.cond, Arm::Else);
+            self.inputs.push(Value::lower(self.symbols, &scope, other));
+        }
+    }
+
+    fn visit_expr_for_loop(&mut self, walk: &'a syn::ExprForLoop) {
+        self.visit_expr(&walk.expr);
+        self.block(&walk.body, self.locals.iteration(walk));
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'a syn::ExprClosure) {
+        let mut scope = self.locals.clone();
+        for pat in &closure.inputs {
+            scope.bind(pat, Scalar::Unknown);
+        }
+        self.inputs
+            .push(Value::lower(self.symbols, &scope, &closure.body));
+    }
+
+    fn visit_arm(&mut self, arm: &'a syn::Arm) {
+        let mut scope = self.locals.clone();
+        scope.bind(&arm.pat, Scalar::Unknown);
+        if let Some((_, guard)) = &arm.guard {
+            self.inputs.push(Value::lower(self.symbols, &scope, guard));
+        }
+        self.inputs
+            .push(Value::lower(self.symbols, &scope, &arm.body));
+    }
 }
 
 impl<'a> Value<'a> {
-    pub fn lower(symbols: &'a Symbols, locals: &BTreeMap<Ident, Scalar>, source: &'a Expr) -> Self {
+    pub fn lower(symbols: &'a Symbols, locals: &Scope, source: &'a Expr) -> Self {
         let op = Op::of(symbols, source);
         let mut operands = Operands {
             symbols,
@@ -265,12 +323,23 @@ impl<'a> Value<'a> {
         };
         visit::visit_expr(&mut operands, source);
         let inputs = operands.inputs;
-        let effect = inputs.iter().fold(op.effect(), |e, v| e.max(v.effect));
+        let base = match source {
+            Expr::If(branch)
+                if branch.else_branch.is_some() && block::expression(&branch.then_branch) =>
+            {
+                Effect::Checked
+            }
+            Expr::Block(body) if body.label.is_none() && block::expression(&body.block) => {
+                Effect::Checked
+            }
+            _ => op.effect(),
+        };
+        let effect = inputs.iter().fold(base, |e, v| e.max(v.effect));
         let cost = inputs
             .iter()
             .fold(op.cost(), |c, v| c.saturating_add(v.cost));
         let scalar = match op {
-            Op::Name(name) => locals.get(name).copied().unwrap_or_default(),
+            Op::Name(name) => locals.get(name),
             Op::Load(name) => symbols.fields.get(name).copied().unwrap_or_default(),
             Op::Helper(h) => h.scalar,
             _ => Scalar::infer(source, &inputs),
@@ -311,7 +380,27 @@ impl<'a> Value<'a> {
     fn closed_over(&self, bindings: &BTreeSet<Ident>) -> bool {
         match self.op {
             Op::Name(name) => bindings.contains(name),
-            Op::Literal | Op::Load(_) | Op::Helper(_) => true,
+            Op::Literal | Op::Load(_) => true,
+            Op::Helper(_) => self
+                .inputs
+                .iter()
+                .skip(1)
+                .all(|arg| arg.closed_over(bindings)),
+            Op::Branch
+                if let Expr::If(branch) = self.source
+                    && let [test, yes @ .., no] = &self.inputs[..] =>
+            {
+                branch.else_branch.is_some()
+                    && test.closed_over(bindings)
+                    && block::closed(&branch.then_branch, yes, bindings)
+                    && no.closed_over(bindings)
+            }
+            Op::Block
+                if let Expr::Block(body) = self.source
+                    && body.label.is_none() =>
+            {
+                block::closed(&body.block, &self.inputs, bindings)
+            }
             Op::Group | Op::Unary | Op::Binary(_) | Op::Cast => {
                 self.inputs.iter().all(|input| input.closed_over(bindings))
             }
@@ -322,8 +411,4 @@ impl<'a> Value<'a> {
     pub fn fixed_columns(&self) -> Option<BTreeSet<Ident>> {
         self.closed().then(|| self.columns())
     }
-}
-
-pub(super) fn cost(expr: &Expr) -> usize {
-    Symbols::default().lower(expr).cost
 }

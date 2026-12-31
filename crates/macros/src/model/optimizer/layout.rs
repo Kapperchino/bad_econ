@@ -1,11 +1,11 @@
-use super::{Scalar, Symbols, field};
+use super::{Scalar, Symbols};
 use crate::columns::type_name;
-use crate::model::ir::Value;
+use crate::model::ir::{Mutation, Op, Program, Scope, Target, Value};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
 };
-use syn::{Expr, Ident, ItemStruct, parse_quote};
+use syn::{Ident, ImplItemFn, ItemStruct, parse_quote};
 
 #[derive(Default)]
 pub(in crate::model) struct Layout {
@@ -19,30 +19,66 @@ pub(super) struct Usage {
     wide: BTreeSet<Ident>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Path {
+    Direct,
+    Conditional,
+}
+
 impl Usage {
-    pub fn observe(&mut self, expr: &Expr, symbols: &Symbols, locals: &BTreeMap<Ident, Scalar>) {
-        if let Some(name) = field(expr) {
-            *self.heat.entry(name.clone()).or_default() += 1;
-        }
-        match expr {
-            Expr::Assign(assign) if let Some(name) = field(&assign.left) => {
-                if Value::lower(symbols, locals, &assign.right)
-                    .scalar
-                    .compact()
-                {
-                    self.compact.insert(name.clone());
-                } else {
-                    self.wide.insert(name.clone());
-                }
-            }
-            Expr::Binary(binary)
-                if super::super::ir::assignment(&binary.op)
-                    && let Some(name) = field(&binary.left) =>
+    fn store(&mut self, name: &Ident, scalar: Scalar) {
+        match scalar.compact() {
+            true => self.compact.insert(name.clone()),
+            false => self.wide.insert(name.clone()),
+        };
+    }
+
+    fn observe(
+        &mut self,
+        value: &Value<'_>,
+        symbols: &Symbols,
+        path: Path,
+        sparse: &mut BTreeSet<Ident>,
+    ) {
+        let path = match value.op {
+            Op::Branch | Op::Match => Path::Conditional,
+            _ => path,
+        };
+        match value.op {
+            Op::Load(name) => *self.heat.entry(name.clone()).or_default() += 1,
+            Op::Store(write)
+                if let Some(name) = write.target().and_then(|target| symbols.field(target)) =>
             {
-                self.wide.insert(name.clone());
+                let scalar = match (write, &value.inputs[..]) {
+                    (Mutation::Assign { .. }, [_, rhs]) => rhs.scalar,
+                    _ => Scalar::Unknown,
+                };
+                self.store(name, scalar);
+                if path == Path::Conditional {
+                    sparse.insert(name.clone());
+                }
             }
             _ => (),
         }
+        for input in &value.inputs {
+            self.observe(input, symbols, path, sparse);
+        }
+    }
+
+    pub fn record(&mut self, method: &ImplItemFn, symbols: &Symbols) -> BTreeSet<Ident> {
+        let scope = Scope::parameters(&method.sig);
+        let program = Program::in_scope(symbols, &method.block, scope);
+        let mut sparse = BTreeSet::new();
+        for step in program.steps {
+            if let Some(value) = step.value {
+                if let Target::Column(name) = step.target {
+                    *self.heat.entry(name.clone()).or_default() += 1;
+                    self.store(name, value.scalar);
+                }
+                self.observe(&value, symbols, Path::Direct, &mut sparse);
+            }
+        }
+        sparse
     }
 }
 

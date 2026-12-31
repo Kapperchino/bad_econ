@@ -1,4 +1,5 @@
 use super::{Chain, Sources, chain::Collection};
+use crate::model::ir::{Adapter, Cursor, Pipeline};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::BTreeMap;
@@ -49,45 +50,9 @@ impl<'a, 'm> Deferred<'a, 'm> {
     }
 
     fn pipeline(&self, expr: &Expr) -> bool {
-        let mut source = expr;
-        while let Expr::MethodCall(call) = source
-            && matches!(
-                call.method.to_string().as_str(),
-                "map"
-                    | "filter"
-                    | "filter_map"
-                    | "take"
-                    | "skip"
-                    | "take_while"
-                    | "skip_while"
-                    | "zip"
-                    | "chain"
-                    | "full_join_by"
-                    | "left_join_by"
-                    | "join"
-                    | "join_by"
-                    | "semi_join_by"
-                    | "anti_join_by"
-                    | "flat_map"
-                    | "sort_by_key"
-                    | "window_sum_by"
-                    | "window_min_by"
-                    | "window_max_by"
-                    | "window_mean_by"
-                    | "window_lag_by"
-                    | "group_by"
-                    | "partition"
-                    | "scan"
-                    | "allocate"
-                    | "distribute"
-                    | "or_else"
-                    | "candidates"
-            )
-        {
-            source = &call.receiver;
-        }
-        matches!(expr, Expr::MethodCall(_) | Expr::Range(_) | Expr::Paren(_))
-            && Collection::read(source, &|name| self.sources.storage(name)).is_some()
+        let pipeline = Pipeline::read(expr);
+        pipeline.deferred()
+            && Collection::read(pipeline.root, &|name| self.sources.storage(name)).is_some()
     }
 
     fn shadow(&mut self, pat: &mut Pat) {
@@ -148,7 +113,7 @@ impl VisitMut for Deferred<'_, '_> {
                                 }
                                 for (at, adapter) in chain.adapters.iter().enumerate() {
                                     let state = Cursor::state(&position, at);
-                                    let setup = adapter.setup(&state);
+                                    let setup = setup(adapter, &state);
                                     let init: Block = parse_quote!({ #setup });
                                     block.stmts.extend(init.stmts);
                                 }
@@ -188,33 +153,14 @@ impl VisitMut for Deferred<'_, '_> {
                     && let Some(source) = self.sources.population(name) =>
             {
                 let target = self.sources.model.links.get(source.entity());
-                let field = match call.args.first() {
-                    Some(Expr::Closure(relation))
-                        if call.args.len() == 1
-                            && relation.inputs.len() == 1
-                            && let Some(Pat::Ident(row)) = relation.inputs.first()
-                            && let Expr::Field(field) = &*relation.body
-                            && let Expr::Path(path) = &*field.base
-                            && path.path.is_ident(&row.ident)
-                            && let syn::Member::Named(column) = &field.member =>
-                    {
-                        Some(column)
-                    }
-                    _ => None,
-                };
-                match field {
-                    Some(column)
-                        if target.and_then(|links| links.get(column))
-                            == Some(self.sources.owner) =>
-                    {
-                        *expr = parse_quote!(#name.iter().filter(|__related| __related.#column.row() == self.index()));
-                    }
-                    _ => {
-                        self.error = Some(syn::Error::new_spanned(
-                            call,
-                            "use rows.related(|r| r.link) with a Ref to the current population",
-                        ))
-                    }
+                let relation = crate::model::ir::Relation::of(call);
+                if !relation.is_some_and(|link| {
+                    target.and_then(|links| links.get(&link.column)) == Some(self.sources.owner)
+                }) {
+                    self.error = Some(syn::Error::new_spanned(
+                        call,
+                        "use rows.related(|r| r.link) with a Ref to the current population",
+                    ));
                 }
             }
             Expr::Path(path)
@@ -243,112 +189,66 @@ impl VisitMut for Deferred<'_, '_> {
     }
 }
 
-pub(super) struct Cursor {
-    pub position: Ident,
-    pub stages: usize,
-}
-
-impl Cursor {
-    fn state(position: &Ident, at: usize) -> Ident {
-        format_ident!("{position}_{at}")
-    }
-}
-
-#[derive(PartialEq, Clone)]
-pub(super) enum Adapter {
-    Window {
-        operation: Ident,
-        groups: Box<Expr>,
-        width: Box<Expr>,
-        key: Box<Expr>,
-        amount: Box<Expr>,
-    },
-    Filter(Expr),
-    Map(Expr),
-    Take(Expr),
-    Skip(Expr),
-    TakeWhile(Expr),
-    SkipWhile(Expr),
-}
-
-impl Adapter {
-    pub fn expression(&self) -> &Expr {
-        match self {
-            Self::Window { amount, .. } => amount,
-            Self::Filter(expr)
-            | Self::Map(expr)
-            | Self::Take(expr)
-            | Self::Skip(expr)
-            | Self::TakeWhile(expr)
-            | Self::SkipWhile(expr) => expr,
+pub(super) fn setup(adapter: &Adapter, state: &Ident) -> TokenStream {
+    match adapter {
+        Adapter::Window { groups, width, .. } => quote! {
+            let mut #state = ::bad_econ_core::model::query::Windows::new(
+                comptime!(const { ::bad_econ_core::model::query::capacity(#groups) }),
+                comptime!(const { ::bad_econ_core::model::query::capacity(#width) })
+            );
+        },
+        Adapter::Filter(_) | Adapter::Map(_) => quote!(),
+        Adapter::TakeWhile(_) | Adapter::SkipWhile(_) => quote!(let mut #state = true;),
+        Adapter::Take(limit) | Adapter::Skip(limit) => {
+            quote!(let mut #state = 0u32; #state += #limit;)
         }
     }
+}
 
-    pub fn ordered(&self) -> bool {
-        !matches!(self, Self::Map(_) | Self::Filter(_))
-    }
-
-    fn setup(&self, state: &Ident) -> TokenStream {
-        match self {
-            Self::Window { groups, width, .. } => quote! {
-                let mut #state = ::bad_econ_core::model::query::Windows::new(
-                    comptime!(const { ::bad_econ_core::model::query::capacity(#groups) }),
-                    comptime!(const { ::bad_econ_core::model::query::capacity(#width) })
-                );
-            },
-            Self::Filter(_) | Self::Map(_) => quote!(),
-            Self::TakeWhile(_) | Self::SkipWhile(_) => quote!(let mut #state = true;),
-            Self::Take(limit) | Self::Skip(limit) => {
-                quote!(let mut #state = 0u32; #state += #limit;)
-            }
+pub(super) fn wrap(
+    adapter: &Adapter,
+    at: usize,
+    cursor: Option<&Cursor>,
+    begin: &mut TokenStream,
+    next: TokenStream,
+) -> TokenStream {
+    let state = match cursor {
+        Some(cursor) if at < cursor.stages => Cursor::state(&cursor.position, at),
+        _ => {
+            let state = format_ident!("__remaining_{at}");
+            begin.extend(setup(adapter, &state));
+            state
         }
-    }
-
-    pub fn wrap(
-        &self,
-        at: usize,
-        cursor: Option<&Cursor>,
-        begin: &mut TokenStream,
-        next: TokenStream,
-    ) -> TokenStream {
-        let state = match cursor {
-            Some(cursor) if at < cursor.stages => Cursor::state(&cursor.position, at),
-            _ => {
-                let state = format_ident!("__remaining_{at}");
-                begin.extend(self.setup(&state));
-                state
-            }
-        };
-        match self {
-            Self::Window {
-                operation,
-                key,
-                amount,
-                ..
-            } => quote!({
-                let __query_entry = #state.#operation(#key, #amount, &mut __query_faults);
+    };
+    match adapter {
+        Adapter::Window {
+            operation,
+            key,
+            amount,
+            ..
+        } => quote!({
+            let __query_entry = #state.#operation(#key, #amount, &mut __query_faults);
+            #next
+        }),
+        Adapter::Filter(predicate) => quote!(if #predicate { #next }),
+        Adapter::Map(value) => quote!({ let __query_entry = #value; #next }),
+        Adapter::Take(_) => {
+            begin.extend(quote!(__pull = __pull && #state > 0;));
+            quote! {
+                #state -= 1;
+                __pull = __pull && #state > 0;
                 #next
-            }),
-            Self::Filter(predicate) => quote!(if #predicate { #next }),
-            Self::Map(value) => quote!({ let __query_entry = #value; #next }),
-            Self::Take(_) => {
-                begin.extend(quote!(__pull = __pull && #state > 0;));
-                quote! {
-                    #state -= 1;
-                    __pull = __pull && #state > 0;
-                    #next
-                }
             }
-            Self::Skip(_) => quote! { if #state > 0 { #state -= 1; } else { #next } },
-            Self::TakeWhile(predicate) => {
-                begin.extend(quote!(__pull = __pull && #state;));
-                quote! { if #predicate { #next } else { #state = false; __pull = false; } }
-            }
-            Self::SkipWhile(predicate) => {
-                quote! {
-                    if #state { #state = #predicate; }
-                    if !#state { #next }
-                }
+        }
+        Adapter::Skip(_) => quote! { if #state > 0 { #state -= 1; } else { #next } },
+        Adapter::TakeWhile(predicate) => {
+            begin.extend(quote!(__pull = __pull && #state;));
+            quote! { if #predicate { #next } else { #state = false; __pull = false; } }
+        }
+        Adapter::SkipWhile(predicate) => {
+            quote! {
+                if #state { #state = #predicate; }
+                if !#state { #next }
             }
         }
     }

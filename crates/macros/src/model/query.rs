@@ -1,5 +1,5 @@
 mod accumulate;
-mod chain;
+use super::ir::{Adapter, Query, Relation, chain};
 mod cost;
 mod delegate;
 mod helpers;
@@ -12,20 +12,20 @@ mod stages;
 mod targets;
 pub(super) use targets::Imports;
 
+pub(super) use super::ir::Reads;
 use super::ir::assignment;
+use super::ir::{Delegation, Execution, Plan, Sequence, Step};
 use super::{
     Model,
     population::{Input, Population},
 };
 use crate::columns::type_name;
-use chain::{Chain, Reduction, Source, Storage};
-use cost::Execution;
+use chain::{Chain, Reduction, Source, Storage, Traversal};
 use delegate::Delegate;
 pub(super) use delegate::infer_workflow;
 use quote::quote;
 use reduction::Fold;
-pub(super) use scan::Reads;
-use scan::{Query, Scan};
+use scan::Scan;
 use std::collections::BTreeSet;
 use syn::{Block, Expr, FnArg, Ident, Pat, Result, Stmt, parse_quote, parse2, visit_mut::VisitMut};
 
@@ -81,23 +81,17 @@ impl Sources<'_> {
         if let Source::Rows(list) = &chain.source
             && let Some(population) = self.population(list)
             && let Some(links) = self.model.links.get(population.entity())
-            && let Some(Expr::Binary(predicate)) = chain.filters.first()
-            && matches!(predicate.op, syn::BinOp::Eq(_))
+            && let Some(Expr::MethodCall(key)) = chain.filters.first().and_then(Relation::key)
+            && key.args.is_empty()
+            && key.turbofish.is_none()
+            && matches!(&*key.receiver, Expr::Path(path) if path.path.is_ident("__query_entry"))
+            && links.get(&key.method) == Some(self.owner)
         {
-            let owner: Expr = parse_quote!(self.index());
-            let matched = links.iter().find(|(field, target)| {
-                let link: Expr = parse_quote!(__query_entry.#field().row());
-                *target == self.owner
-                    && ((*predicate.left == link && *predicate.right == owner)
-                        || (*predicate.left == owner && *predicate.right == link))
-            });
-            if let Some((column, _)) = matched {
-                chain.source = Source::Related {
-                    list: list.clone(),
-                    column: column.clone(),
-                };
-                chain.filters.remove(0);
-            }
+            chain.source = Source::Related {
+                list: list.clone(),
+                column: key.method.clone(),
+            };
+            chain.filters.remove(0);
         }
         chain
     }
@@ -293,19 +287,35 @@ impl Sources<'_> {
             }
             Source::Zip { left, right } => {
                 let mut primary = self.read(left, inputs, "left");
-                let second = self.read(right, inputs, "right");
+                let mut second = self.read(right, inputs, "right");
                 primary.setup.extend(second.setup);
-                primary.present.extend(second.present);
                 let a = &primary.count;
                 let b = second.count;
                 primary.count = parse_quote!(min(#a,#b));
-                let element = second.element;
+                let index = second.index;
+                for condition in &mut second.present {
+                    Index(&index).visit_expr_mut(condition);
+                }
+                primary.present.extend(second.present);
+                let mut element = second.element;
+                Index(&parse_quote!(__query_other_index)).visit_expr_mut(&mut element);
                 primary.other = Second::One(quote! {
+                    let __query_other_index = #index;
                     let __query_other = #element;
-                    let __query_other_index = __query_index;
                 });
                 primary
             }
+        }
+    }
+}
+
+struct Index<'a>(&'a Expr);
+
+impl VisitMut for Index<'_> {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        match expr {
+            Expr::Path(p) if p.path.is_ident("__query_index") => *expr = self.0.clone(),
+            _ => syn::visit_mut::visit_expr_mut(self, expr),
         }
     }
 }
@@ -332,8 +342,8 @@ enum Second {
     Flat {
         outer: Ident,
         child: Box<Read>,
-        prefix: Vec<lazy::Adapter>,
-        adapters: Vec<lazy::Adapter>,
+        prefix: Vec<Adapter>,
+        adapters: Vec<Adapter>,
     },
     None,
     One(proc_macro2::TokenStream),
@@ -407,7 +417,7 @@ impl Second {
                     .enumerate()
                     .rev()
                     .fold(update.clone(), |body, (i, adapter)| {
-                        adapter.wrap(i, None, &mut quote!(), body)
+                        lazy::wrap(adapter, i, None, &mut quote!(), body)
                     });
                 let index = quote::format_ident!("{outer}_index");
                 let inner = resume
@@ -440,7 +450,7 @@ impl Second {
                     .enumerate()
                     .rev()
                     .fold(loop_body, |body, (i, adapter)| {
-                        adapter.wrap(i, None, &mut quote!(), body)
+                        lazy::wrap(adapter, i, None, &mut quote!(), body)
                     })
             }
             Self::None => update.clone(),
@@ -563,22 +573,6 @@ impl Read {
         );
         quote!(let __query_index = #index; #body)
     }
-}
-
-enum Traversal<'a> {
-    Independent,
-    Pull,
-    PullFold,
-    Ordered,
-    Rounds(&'a ordered::Ordered),
-    Candidates(&'a syn::ExprMethodCall),
-}
-
-#[derive(Clone, Copy)]
-enum Plan {
-    Cooperative,
-    Inherited,
-    Serial,
 }
 
 pub(super) struct Launch {
@@ -788,13 +782,10 @@ impl VisitMut for Nested<'_, '_> {
             _ => Ok(None),
         };
         match query {
-            Ok(Some(_)) => {
-                let mut body: Block = parse_quote!({ let __consumed = #expr; __consumed });
-                match self.compiler.lower(&mut body, Plan::Serial) {
-                    Ok(()) => *expr = parse_quote!(#body),
-                    Err(error) => self.error = Some(error),
-                }
-            }
+            Ok(Some(chain)) => match self.compiler.nested_query(chain) {
+                Ok(value) => *expr = value,
+                Err(error) => self.error = Some(error),
+            },
             Ok(None) => syn::visit_mut::visit_expr_mut(self, expr),
             Err(error) => self.error = Some(error),
         }
@@ -931,21 +922,17 @@ impl Compiler<'_> {
         }
     }
 
+    fn nested_query(&mut self, chain: Chain) -> Result<Expr> {
+        let result: Ident = parse_quote!(__consumed);
+        let query = Query::build(result.clone(), self.sources.indexed(chain))?;
+        let mut body = Vec::new();
+        self.flush(&mut vec![query], Plan::Serial, &mut body)?;
+        Ok(parse_quote!({ #(#body)* #result }))
+    }
+
     fn lower(&mut self, block: &mut Block, plan: Plan) -> Result<()> {
-        if matches!(plan, Plan::Inherited)
-            && let Some(Stmt::Expr(expr @ Expr::MethodCall(call), None)) = block.stmts.last()
-            && call.method != "for_each"
-            && Chain::parse(expr, |name| self.sources.storage(name))?.is_some()
-        {
-            let result: Stmt = parse_quote!(let __query_result = #expr;);
-            block.stmts.pop();
-            block.stmts.push(result);
-            block
-                .stmts
-                .push(Stmt::Expr(parse_quote!(__query_result), None));
-        }
         let mut statements = std::mem::take(&mut block.stmts).into_iter().peekable();
-        let mut queries = Vec::new();
+        let mut steps = Vec::new();
         while let Some(stmt) = statements.next() {
             let stmt = match &stmt {
                 Stmt::Expr(Expr::ForLoop(walk), _) => stages::expand(walk, self)?.unwrap_or(stmt),
@@ -958,107 +945,89 @@ impl Compiler<'_> {
                 }
                 _ => None,
             };
-            let query = match inferred {
+            match inferred {
                 Some(query) => {
                     statements.next();
-                    Some(query)
+                    steps.push(Step::query(query, &stmt));
                 }
-                None => self.query(&stmt)?,
-            };
-            block.stmts.push(stmt);
-            queries.push(query);
+                None if matches!(plan, Plan::Inherited)
+                    && statements.peek().is_none()
+                    && let Stmt::Expr(expr @ Expr::MethodCall(call), None) = &stmt
+                    && call.method != "for_each"
+                    && let Some(chain) = Chain::parse(expr, |name| self.sources.storage(name))? =>
+                {
+                    let name: Ident = parse_quote!(__query_result);
+                    let query = Query::build(name.clone(), self.sources.indexed(chain))?;
+                    steps.push(Step::query(query, &stmt));
+                    steps.push(Step::statement(Stmt::Expr(parse_quote!(#name), None)));
+                }
+                None => match self.query(&stmt)? {
+                    Some(query) => steps.push(Step::query(query, &stmt)),
+                    None => steps.push(Step::statement(stmt)),
+                },
+            }
         }
-        let last = queries
-            .iter()
-            .zip(&block.stmts)
-            .rposition(|(query, stmt)| query.is_some() || Delegate::present(stmt));
-        let end = block.stmts.len().saturating_sub(1);
+        let sequence = Sequence::analyze(&steps, plan, &self.sources.sparse);
+        let Sequence {
+            plan,
+            last,
+            execution,
+            delegation,
+        } = sequence;
+        if matches!(plan, Plan::Cooperative) {
+            if execution == Execution::Whole {
+                self.schedule = Schedule::Whole;
+            }
+            if delegation.present() {
+                self.work = None;
+            }
+        }
+        let end = steps.len().saturating_sub(1);
         let mut result = Vec::new();
         let mut pending = Vec::new();
         let mut tail = Vec::new();
-        let independent = queries.iter().flatten().all(Query::independent)
-            && block
-                .stmts
-                .iter()
-                .zip(&queries)
-                .take(last.unwrap_or(end))
-                .all(|(stmt, query)| match stmt {
-                    Stmt::Local(local) => {
-                        query.is_some()
-                            || local
-                                .init
-                                .as_ref()
-                                .is_some_and(|init| Reads::accepts(&init.expr))
-                    }
-                    _ => false,
-                });
-        let writes_result = block.stmts.iter().any(|stmt| {
-            matches!(stmt, Stmt::Expr(Expr::Assign(_) | Expr::Binary(_), _))
-                && Delegate::present(stmt)
-        });
-        let execution = queries
-            .iter()
-            .zip(&block.stmts)
-            .filter_map(|(query, stmt)| match query {
-                Some(query) => Some(Execution::estimate(&query.chain, &self.sources)),
-                None => Delegate::present(stmt).then_some(Execution::Search),
-            })
-            .max()
-            .unwrap_or(Execution::Search);
-        let plan = match plan {
-            Plan::Inherited => Plan::Inherited,
-            Plan::Cooperative
-                if independent && execution != Execution::Serial && !writes_result =>
-            {
-                if execution == Execution::Whole {
-                    self.schedule = Schedule::Whole;
-                }
-                if block.stmts.iter().any(Delegate::present) {
-                    self.work = None;
-                }
-                Plan::Cooperative
-            }
-            _ => Plan::Serial,
-        };
-        for (at, (mut stmt, query)) in std::mem::take(&mut block.stmts)
-            .into_iter()
-            .zip(queries)
-            .enumerate()
-        {
-            if query.as_ref().is_none_or(|next| !next.compatible(&pending)) {
+        for (at, step) in steps.into_iter().enumerate() {
+            if !step.compatible(&pending) {
                 self.flush(&mut pending, plan, &mut result)?;
             }
-            match (&mut stmt, query) {
-                (_, Some(query)) => pending.push(query),
-                _ if matches!(plan, Plan::Cooperative) && last.is_some_and(|last| at > last) => {
-                    self.nested(&mut stmt, Plan::Serial)?;
-                    tail.push(stmt);
-                }
-                (Stmt::Expr(Expr::If(branch), _), _)
-                    if last.is_none()
-                        && at == end
-                        && branch.else_branch.is_none()
-                        && Reads::accepts(&branch.cond) =>
-                {
-                    self.lower(&mut branch.then_branch, plan)?;
-                    result.push(stmt);
-                }
-                (Stmt::Expr(Expr::Call(call), _), _)
-                    if matches!(call.args.first(), Some(Expr::Closure(_))) =>
-                {
-                    match self.workflow(call, plan)? {
-                        Some(workflow) => result.push(workflow),
-                        None => result.push(stmt),
+            match step {
+                Step::Query { query, .. } => pending.push(*query),
+                Step::Statement { source, .. } => {
+                    let mut stmt = *source;
+                    match &mut stmt {
+                        _ if matches!(plan, Plan::Cooperative)
+                            && last.is_some_and(|last| at > last) =>
+                        {
+                            self.nested(&mut stmt, Plan::Serial)?;
+                            tail.push(stmt);
+                        }
+                        Stmt::Expr(Expr::If(branch), _)
+                            if last.is_none()
+                                && at == end
+                                && branch.else_branch.is_none()
+                                && Reads::accepts(&branch.cond) =>
+                        {
+                            self.lower(&mut branch.then_branch, plan)?;
+                            result.push(stmt);
+                        }
+                        Stmt::Expr(Expr::Call(call), _)
+                            if matches!(call.args.first(), Some(Expr::Closure(_))) =>
+                        {
+                            match self.workflow(call, plan)? {
+                                Some(workflow) => result.push(workflow),
+                                None => result.push(stmt),
+                            }
+                        }
+                        _ => {
+                            let nested = match plan {
+                                Plan::Inherited => Plan::Inherited,
+                                _ => Plan::Serial,
+                            };
+                            self.nested(&mut stmt, nested)?;
+                            Delegate::apply(&mut stmt, plan, self.inputs)?;
+                            result.push(stmt);
+                        }
                     }
-                }
-                _ => {
-                    let nested = match plan {
-                        Plan::Inherited => Plan::Inherited,
-                        _ => Plan::Serial,
-                    };
-                    self.nested(&mut stmt, nested)?;
-                    Delegate::apply(&mut stmt, plan, self.inputs)?;
-                    result.push(stmt);
                 }
             }
         }
@@ -1079,10 +1048,10 @@ impl Compiler<'_> {
         if let Some(first) = pending.first() {
             if matches!(plan, Plan::Cooperative) {
                 for query in pending.iter().filter(|query| {
-                    Execution::estimate(&query.chain, &self.sources) == Execution::Search
+                    Execution::estimate(query, &self.sources.sparse) == Execution::Search
                 }) {
                     self.work = self.work.take().and_then(|mut work| {
-                        work.push(Execution::runtime(&query.chain, &self.sources)?);
+                        work.push(cost::runtime(query, &self.sources)?);
                         Some(work)
                     });
                 }
@@ -1099,28 +1068,7 @@ impl Compiler<'_> {
             };
             let scan = Scan::compile(pending, self.inputs, &self.sources, sample)?;
             let first = &pending[0];
-            let iter = match (&first.chain.reduction, &first.chain.candidates) {
-                (
-                    Reduction::Fold(_)
-                    | Reduction::Sequential
-                    | Reduction::Vector(_)
-                    | Reduction::Collect(_),
-                    _,
-                ) if first.chain.pulls() => Traversal::PullFold,
-                _ if first.chain.pulls() => Traversal::Pull,
-                (Reduction::Each, Some(source)) => Traversal::Candidates(source),
-                (Reduction::Each | Reduction::Reduce(_), _) if !first.chain.ordered.is_empty() => {
-                    Traversal::Rounds(&first.chain.ordered)
-                }
-                (
-                    Reduction::Fold(_)
-                    | Reduction::Sequential
-                    | Reduction::Vector(_)
-                    | Reduction::Collect(_),
-                    _,
-                ) => Traversal::Ordered,
-                _ => Traversal::Independent,
-            };
+            let iter = first.chain.traversal();
             result.extend(self.expand(plan, read, scan, iter)?.stmts);
             pending.clear();
         }
@@ -1204,7 +1152,7 @@ impl Compiler<'_> {
                         "pack sparse rows before ordered scans",
                     ))?;
                 }
-                let rounds = ordered.expand(self.inputs, &element, &update);
+                let rounds = ordered::expand(ordered, self.inputs, &element, &update);
                 quote! { let __query_count = #count; #rounds }
             }
             traversal => {

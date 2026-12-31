@@ -108,7 +108,7 @@ impl Fold {
                         }
                     }
                     Reduction::Accumulate(ref op) => {
-                        use super::accumulate::Accumulator;
+                        use super::chain::Accumulator;
                         let (initial, update, finish) = match op {
                             Accumulator::Sum32 => (
                                 quote!(0u32),

@@ -1,16 +1,13 @@
 mod relationships;
-use super::{Derivation, Derived, Optimizer, Scalar, field, population, slice};
+use super::{Derivation, Derived, Functions, Optimizer, Scalar, population, slice};
 use crate::{
     columns::argument,
-    model::ir::{Aggregate, Call, Op, Target, Value, member},
+    model::ir::{Aggregate, Call, Op, Value, member},
 };
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};
-use syn::{
-    Expr, FnArg, Ident, ImplItem, Item, ItemImpl, Member, Pat, Result,
-    visit::{self, Visit},
-};
+use syn::{Expr, FnArg, Ident, ImplItem, Item, ItemImpl, Member, Pat, Result};
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Column {
@@ -184,7 +181,12 @@ impl Inputs<'_> {
 
     fn read(&mut self, value: &Value<'_>) -> Option<()> {
         match value.op {
-            Op::Literal | Op::Load(_) | Op::Helper(_) => Some(()),
+            Op::Literal | Op::Load(_) => Some(()),
+            Op::Helper(_) => value
+                .inputs
+                .iter()
+                .skip(1)
+                .try_for_each(|arg| self.read(arg)),
             Op::Name(id) if !self.slices.contains_key(id) => Some(()),
             Op::Group | Op::Cast | Op::Unary | Op::Binary(_) => {
                 value.inputs.iter().try_for_each(|input| self.read(input))
@@ -205,24 +207,10 @@ impl Inputs<'_> {
     }
 
     fn direct_sum(&mut self, derived: &Derived<'_>) -> Option<GroupSum> {
-        let (store, locals) = derived.program.steps.split_last()?;
-        let Target::Column(name) = store.target else {
-            None?
-        };
-        let value = store.value.as_ref()?;
-        let source = match locals {
-            [] => value,
-            [binding]
-                if let Target::Local(id) = binding.target
-                    && matches!(value.op, Op::Name(name) if name == id) =>
-            {
-                binding.value.as_ref()?
-            }
-            _ => None?,
-        };
-        let target = Column::new(self.owner, name);
+        let output = derived.program.output()?;
+        let target = Column::new(self.owner, output.field);
         (self.schema.scalar(&target)?.wide()
-            && matches!(source.source, Expr::MethodCall(call) if call.method == "sum"))
+            && matches!(output.expression, Expr::MethodCall(call) if call.method == "sum"))
         .then_some(())?;
         self.sum.take()
     }
@@ -252,31 +240,6 @@ impl Inputs<'_> {
             }
         }
         (!self.routes.is_empty()).then_some(())
-    }
-}
-
-struct Writes<'a> {
-    table: &'a Ident,
-    conditional: usize,
-    sparse: &'a mut BTreeSet<Column>,
-}
-
-impl<'ast> Visit<'ast> for Writes<'_> {
-    fn visit_expr(&mut self, expr: &'ast Expr) {
-        let branch = usize::from(matches!(expr, Expr::If(_) | Expr::Match(_)));
-        self.conditional += branch;
-        let lhs = match expr {
-            Expr::Assign(assign) => Some(&assign.left),
-            Expr::Binary(b) if super::super::ir::assignment(&b.op) => Some(&b.left),
-            _ => None,
-        };
-        if self.conditional > 0
-            && let Some(name) = lhs.and_then(|lhs| field(lhs))
-        {
-            self.sparse.insert(Column::new(self.table, name));
-        }
-        visit::visit_expr(self, expr);
-        self.conditional -= branch;
     }
 }
 
@@ -319,6 +282,7 @@ impl Graph {
                 _ => None,
             })
             .collect();
+        let functions = Functions::collect(items);
         let mut optimizers = blocks
             .iter()
             .map(|(owner, block)| {
@@ -328,6 +292,7 @@ impl Graph {
                         block,
                         &settings,
                         schema.types.get(owner).cloned().unwrap_or_default(),
+                        &functions,
                     ),
                 )
             })
@@ -357,20 +322,13 @@ impl Graph {
                 );
                 for member in &mut block.items {
                     if let ImplItem::Fn(method) = member {
+                        let sparse = layout.usage(&owner).record(method, &optimizer.symbols);
                         if method.attrs.iter().all(|attr| attr.path().is_ident("doc")) {
-                            Writes {
-                                table: &owner,
-                                conditional: 0,
-                                sparse: &mut graph.sparse,
-                            }
-                            .visit_block(&method.block);
+                            graph
+                                .sparse
+                                .extend(sparse.iter().map(|name| Column::new(&owner, name)));
                         }
-                        super::scalar::optimize(
-                            optimizer,
-                            &method.sig,
-                            &mut method.block,
-                            Some(layout.usage(&owner)),
-                        );
+                        super::scalar::optimize(optimizer, &method.sig, &mut method.block);
                         if let Some(derived) = optimizer.plan(method, &block.self_ty) {
                             let mut inputs = Inputs {
                                 schema: &schema,

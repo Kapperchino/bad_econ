@@ -1,5 +1,5 @@
 use super::{
-    ir::{Effect, Helper, Program, Scalar, Symbols, Target as Store},
+    ir::{Effect, Functions, Helper, Program, Scalar, Symbols, Target as Store},
     population::{self, Population},
 };
 mod graph;
@@ -213,6 +213,16 @@ impl VisitMut for Reuse<'_> {
         }
     }
 
+    fn visit_block_mut(&mut self, block: &mut Block) {
+        if block
+            .stmts
+            .iter()
+            .all(|stmt| matches!(stmt, Stmt::Expr(_, _)))
+        {
+            visit_mut::visit_block_mut(self, block);
+        }
+    }
+
     fn visit_expr_closure_mut(&mut self, _: &mut syn::ExprClosure) {}
 }
 
@@ -246,9 +256,13 @@ impl Optimizer {
         block: &ItemImpl,
         settings: &BTreeSet<Ident>,
         fields: BTreeMap<Ident, Scalar>,
+        functions: &Functions,
     ) -> Self {
         let mut plan = Self {
-            symbols: Symbols::inline(fields),
+            symbols: Symbols {
+                functions: functions.clone(),
+                ..Symbols::inline(fields)
+            },
             settings: settings.clone(),
             ..Self::default()
         };
@@ -280,13 +294,10 @@ impl Optimizer {
         let mut count = None;
         while count != Some(plan.symbols.helpers.len()) {
             count = Some(plan.symbols.helpers.len());
-            for method in helpers
-                .clone()
-                .filter(|method| method.sig.inputs.len() == 1)
-            {
+            for method in helpers.clone() {
                 if !plan.symbols.helpers.contains_key(&method.sig.ident)
-                    && let ReturnType::Type(_, result) = &method.sig.output
-                    && let Some(helper) = Helper::summarize(&plan.symbols, &method.block, result)
+                    && let Some(helper) =
+                        Helper::summarize(&plan.symbols, &method.sig, &method.block)
                 {
                     plan.symbols
                         .helpers

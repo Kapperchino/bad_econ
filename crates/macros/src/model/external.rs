@@ -320,14 +320,8 @@ struct Relations(BTreeSet<(Ident, Ident)>);
 
 impl<'ast> syn::visit::Visit<'ast> for Relations {
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        if call.method == "related"
-            && let Expr::Path(list) = &*call.receiver
-            && let Some(name) = list.path.get_ident()
-            && let Some(Expr::Closure(relation)) = call.args.first()
-            && let Expr::Field(field) = &*relation.body
-            && let Member::Named(column) = &field.member
-        {
-            self.0.insert((name.clone(), column.clone()));
+        if let Some(link) = super::ir::Relation::of(call) {
+            self.0.insert((link.list, link.column));
         }
         syn::visit::visit_expr_method_call(self, call);
     }

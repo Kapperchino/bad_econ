@@ -76,6 +76,16 @@ impl Unsigned {
         })
     }
 
+    pub fn intersect(self, low: u64, high: u64) -> Option<Self> {
+        let low = self.low.max(low);
+        let high = self.high.min(high);
+        (low <= high).then_some(Self {
+            width: self.width,
+            low,
+            high,
+        })
+    }
+
     pub fn width(self) -> Width {
         self.width
     }

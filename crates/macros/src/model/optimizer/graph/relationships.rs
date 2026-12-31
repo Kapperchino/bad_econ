@@ -1,4 +1,5 @@
 use super::{Column, Scalar, Schema, member, population, slice};
+use crate::model::ir::Relation;
 use std::collections::BTreeMap;
 use syn::{
     BinOp, Expr, FnArg, Ident, ImplItemFn, Pat, parse_quote,
@@ -33,21 +34,6 @@ pub(super) fn infer(schema: &Schema, owner: &Ident, method: &mut ImplItemFn) {
     }
 }
 
-fn equality(expr: &Expr, row: &Ident) -> Option<Ident> {
-    let Expr::Binary(eq) = expr else { None? };
-    matches!(eq.op, BinOp::Eq(_)).then_some(())?;
-    let owner: Expr = parse_quote!(self.index());
-    let candidate = match (&*eq.left, &*eq.right) {
-        (key, index) | (index, key) if *index == owner => key,
-        _ => None?,
-    };
-    let Expr::MethodCall(call) = candidate else {
-        None?
-    };
-    (call.method == "row" && call.args.is_empty()).then_some(())?;
-    member(&call.receiver, row)
-}
-
 impl Relationships<'_> {
     fn index(&self, expr: &Expr) -> Option<Expr> {
         let Expr::MethodCall(filter) = expr else {
@@ -79,10 +65,10 @@ impl Relationships<'_> {
                     let field = member(gate, row)?;
                     (self.schema.scalar(&Column::new(table, &field)) == Some(Scalar::Bool))
                         .then_some(())?;
-                    Some((equality(eq, row)?, Some(field)))
+                    Some((member(Relation::key(eq)?, row)?, Some(field)))
                 })?
             }
-            value => (equality(value, row)?, None),
+            value => (member(Relation::key(value)?, row)?, None),
         };
         (self.schema.links.get(&Column::new(table, &link)) == Some(self.owner)).then_some(())?;
         Some(match flag {

@@ -1002,6 +1002,7 @@ mod attendance {
         pub visits: u32,
         pub checksum: u32,
         pub doubled: u32,
+        pub paired: u32,
     }
     pub struct Visitor {
         pub place: Ref<Place>,
@@ -1023,6 +1024,14 @@ mod attendance {
             self.doubled = formulas::double(self.checksum);
         }
 
+        fn pair(&mut self, visitors: &[Visitor]) {
+            let members = visitors.related(|visitor| visitor.place);
+            self.paired = members
+                .zip(0u32..512u32)
+                .map(|(visitor, offset)| visitor.index() + offset)
+                .sum::<u32>();
+        }
+
         fn admit(&mut self, visitors: &[Visitor]) {
             let count = visitors
                 .related(|visitor| visitor.place)
@@ -1042,6 +1051,7 @@ fn profiled_queries_compare_plans_on_real_ticks_without_replaying_side_effects_o
         visits: 0,
         checksum: 0,
         doubled: 0,
+        paired: 0,
     })
     .create(512, |i| Visitor {
         place: if i < 480 { 0 } else { 1 },
@@ -1059,6 +1069,10 @@ fn profiled_queries_compare_plans_on_real_ticks_without_replaying_side_effects_o
         "{automatic}"
     );
     crate::world::Profile::of(&mut world, 1)?;
+    assert_eq!(
+        projection!(Place, |paired| paired).read(&world)?,
+        [229920, 16352, 0, 0, 0, 0, 0, 0]
+    );
     assert_eq!(world.entities::<Place>()?[7].checksum, 28);
     assert_eq!(world.entities::<Place>()?[7].doubled, 56);
     assert!(
@@ -1748,15 +1762,30 @@ mod gauges {
         pub limited: bool,
         pub packed: u64,
         pub full: u64,
+        pub guarded: u64,
+        pub position: u64,
         pub total: u32,
         pub quotient: u32,
         pub residue: u32,
     }
 
+    fn low_bits(input: u32) -> u64 {
+        let bits = input & 65535u32;
+        bits as u64
+    }
+
     impl Gauge {
         fn low(&self) -> u64 {
-            let bits = self.reading & 65535u32;
-            bits as u64
+            low_bits(self.reading)
+        }
+
+        fn bound(&self, value: u64) -> u64 {
+            if value < 65536u64 {
+                let scaled = value * 65537u64;
+                scaled
+            } else {
+                self.low()
+            }
         }
 
         fn adjust(&mut self) {
@@ -1778,7 +1807,19 @@ mod gauges {
                 (self.reading % 1009u32) as u64
             };
             self.packed = sample * 65537u64;
-            self.full = (self.reading as u64) * 65537u64;
+            self.guarded = self.bound(65535u64 + self.unit as u64);
+            self.full = if self.limited {
+                let sample = self.reading as u64;
+                sample * 65537u64
+            } else {
+                sample * 65537u64
+            };
+        }
+
+        fn locate(&mut self) {
+            for rank in 0u32..3u32 {
+                self.position = (rank as u64) * 2147483647u64;
+            }
         }
 
         fn divide(&mut self) {
@@ -1807,6 +1848,8 @@ fn inferred_widths_and_sparse_inputs_preserve_boundary_values_on_gpu() -> Result
     let layout = &world.table(gauge::packed::ID.table).layout;
     assert_eq!(layout.span(gauge::packed::ID).width, Width::Narrow);
     assert_eq!(layout.span(gauge::full::ID).width, Width::Whole);
+    assert_eq!(layout.span(gauge::guarded::ID).width, Width::Narrow);
+    assert_eq!(layout.span(gauge::position::ID).width, Width::Narrow);
     world.run(3)?;
     let plan = world.execution_plan()?;
     for name in ["offset", "scale", "bias", "unit", "reading"] {
@@ -1820,7 +1863,17 @@ fn inferred_widths_and_sparse_inputs_preserve_boundary_values_on_gpu() -> Result
             value % 1009
         };
         assert_eq!(row.packed, u64::from(sample) * 65537);
-        assert_eq!(row.full, u64::from(value) * 65537);
+        let full = match row.limited {
+            true => value,
+            false => sample,
+        };
+        assert_eq!(row.full, u64::from(full) * 65537);
+        let guarded = match i {
+            0 => u32::MAX,
+            _ => value & 65535,
+        };
+        assert_eq!(row.guarded, u64::from(guarded));
+        assert_eq!(row.position, u64::from(u32::MAX - 1));
         assert_eq!(
             row.total,
             9 + i as u32 + (value & 255) + 3 * u32::from(i % 13 == 0)

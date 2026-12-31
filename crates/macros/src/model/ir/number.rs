@@ -1,4 +1,4 @@
-use super::{Effect, Value};
+use super::{Effect, Value, block};
 use crate::columns::type_name;
 use bad_econ_ir::{Binary, Unsigned, Width};
 use syn::{BinOp, Expr, Lit, Type};
@@ -97,13 +97,13 @@ impl Scalar {
             (Expr::Cast(c), [value]) => value.scalar.cast(&c.ty),
             (Expr::Paren(_) | Expr::Group(_), [inner]) => inner.scalar,
             (Expr::Binary(binary), [a, b]) => Self::binary(&binary.op, a.scalar, b.scalar),
-            (Expr::Block(b), [v]) if matches!(&b.block.stmts[..], [syn::Stmt::Expr(_, None)]) => {
+            (Expr::Block(b), [.., v]) if block::expression(&b.block) && b.label.is_none() => {
                 v.scalar
             }
-            (Expr::If(b), [condition, yes, no])
+            (Expr::If(b), [condition, .., yes, no])
                 if condition.effect < Effect::Dynamic
                     && b.else_branch.is_some()
-                    && matches!(&b.then_branch.stmts[..], [syn::Stmt::Expr(_, None)]) =>
+                    && block::expression(&b.then_branch) =>
             {
                 yes.scalar.combine(Binary::Select, no.scalar)
             }

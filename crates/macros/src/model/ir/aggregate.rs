@@ -1,4 +1,4 @@
-use super::Scalar;
+use super::{Pipeline, Scalar};
 use crate::columns::type_name;
 use syn::{Expr, ExprMethodCall, Ident, Member, Pat};
 
@@ -39,29 +39,52 @@ fn projection(call: &ExprMethodCall) -> Option<Ident> {
     member(body, &binding.ident)
 }
 
+pub(in crate::model) struct Relation {
+    pub list: Ident,
+    pub column: Ident,
+}
+
+impl Relation {
+    pub fn key(expr: &Expr) -> Option<&Expr> {
+        let Expr::Binary(eq) = expr else { None? };
+        matches!(eq.op, syn::BinOp::Eq(_)).then_some(())?;
+        let owner: Expr = syn::parse_quote!(self.index());
+        let key = match (&*eq.left, &*eq.right) {
+            (key, index) | (index, key) if *index == owner => key,
+            _ => None?,
+        };
+        let Expr::MethodCall(call) = key else { None? };
+        (call.method == "row" && call.args.is_empty() && call.turbofish.is_none())
+            .then_some(&call.receiver)
+    }
+
+    pub fn of(call: &ExprMethodCall) -> Option<Self> {
+        (call.method == "related").then_some(())?;
+        let Expr::Path(path) = &*call.receiver else {
+            None?
+        };
+        Some(Self {
+            list: path.path.get_ident()?.clone(),
+            column: projection(call)?,
+        })
+    }
+}
+
 impl Aggregate {
     pub fn of(sum: &ExprMethodCall) -> Option<Self> {
         (sum.method == "sum" && sum.args.is_empty()).then_some(())?;
-        let Expr::MethodCall(map) = &*sum.receiver else {
+        let pipeline = Pipeline::read(&sum.receiver);
+        let Expr::MethodCall(root) = pipeline.root else {
             None?
+        };
+        let Relation { list, column: link } = Relation::of(root)?;
+        let (map, predicate) = match pipeline.calls.as_slice() {
+            [map] => (map, None),
+            [map, filter] if filter.method == "filter" => (map, Some(projection(filter)?)),
+            _ => None?,
         };
         (map.method == "map").then_some(())?;
         let value = projection(map)?;
-        let Expr::MethodCall(next) = &*map.receiver else {
-            None?
-        };
-        let (related, predicate) = match &*next.receiver {
-            Expr::MethodCall(related) if next.method == "filter" => {
-                (related, Some(projection(next)?))
-            }
-            _ => (next, None),
-        };
-        (related.method == "related").then_some(())?;
-        let link = projection(related)?;
-        let Expr::Path(list) = &*related.receiver else {
-            None?
-        };
-        let list = list.path.get_ident()?.clone();
         let result = match sum.turbofish.as_ref().and_then(|args| args.args.first()) {
             Some(syn::GenericArgument::Type(ty)) => Scalar::declared(ty),
             _ => Scalar::Unknown,

@@ -1,8 +1,4 @@
-use super::{
-    super::external::Domain,
-    lazy::{Adapter, Cursor},
-    ordered::Ordered,
-};
+use super::{super::external::Domain, Adapter, Cursor, Pipeline, Relation, ordered::Ordered};
 use quote::format_ident;
 use syn::{
     Error, Expr, ExprClosure, ExprMethodCall, GenericArgument, Ident, Pat, Result, Type,
@@ -11,14 +7,14 @@ use syn::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) enum Storage {
+pub(in crate::model) enum Storage {
     Population,
     Records,
     Pair { left: Element, right: Element },
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Element {
+pub(in crate::model) enum Element {
     Entity,
     Record,
 }
@@ -32,8 +28,17 @@ impl Storage {
     }
 }
 
-pub(super) enum Reduction {
-    Accumulate(super::accumulate::Accumulator),
+pub(in crate::model) enum Accumulator {
+    Sum32,
+    Sum64,
+    Any,
+    All,
+    Minimum,
+    Maximum,
+}
+
+pub(in crate::model) enum Reduction {
+    Accumulate(Accumulator),
     Ranked { order: Ranking, limit: Box<Expr> },
     Count,
     Any,
@@ -52,19 +57,19 @@ pub(super) enum Reduction {
     Reduce(Box<Expr>),
 }
 
-pub(super) enum Ranking {
+pub(in crate::model) enum Ranking {
     Sorted,
     Top,
     Bottom,
 }
 
-pub(super) struct Grouping {
+pub(in crate::model) struct Grouping {
     pub key: Expr,
     pub count: Expr,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum JoinKind {
+pub(in crate::model) enum JoinKind {
     Pairs,
     Left,
     Semi,
@@ -72,7 +77,7 @@ pub(super) enum JoinKind {
 }
 
 #[derive(PartialEq)]
-pub(super) enum Source {
+pub(in crate::model) enum Source {
     Rows(Ident),
     Full {
         left: Ident,
@@ -127,7 +132,7 @@ pub(super) enum Source {
     },
 }
 
-pub(super) struct Chain {
+pub(in crate::model) struct Chain {
     pub source: Source,
     pub ordered: Ordered,
     pub candidates: Option<ExprMethodCall>,
@@ -140,7 +145,23 @@ pub(super) struct Chain {
     pub reduction: Reduction,
 }
 
+pub(in crate::model) enum Traversal<'a> {
+    Independent,
+    Pull,
+    PullFold,
+    Ordered,
+    Rounds(&'a Ordered),
+    Candidates(&'a syn::ExprMethodCall),
+}
+
 impl Reduction {
+    pub fn serial(&self) -> bool {
+        matches!(
+            self,
+            Self::Fold(_) | Self::Sequential | Self::Vector(_) | Self::Collect(_)
+        )
+    }
+
     pub fn isolated(&self) -> bool {
         matches!(
             self,
@@ -226,7 +247,7 @@ fn expression(arg: &Expr, storage: Storage) -> Result<Expr> {
     closure(arg, storage, &["__query_entry"])
 }
 
-pub(super) fn closure(arg: &Expr, storage: Storage, bindings: &[&str]) -> Result<Expr> {
+pub(in crate::model) fn closure(arg: &Expr, storage: Storage, bindings: &[&str]) -> Result<Expr> {
     let closure: &ExprClosure = match arg {
         Expr::Closure(closure) if closure.inputs.len() == bindings.len() => Ok(closure),
         _ => Err(Error::new_spanned(
@@ -273,7 +294,7 @@ pub(super) fn closure(arg: &Expr, storage: Storage, bindings: &[&str]) -> Result
     Ok(body)
 }
 
-pub(super) struct Collection {
+pub(in crate::model) struct Collection {
     pub source: Source,
     pub storage: Storage,
 }
@@ -291,6 +312,16 @@ impl Collection {
                     }),
                     _ => None,
                 }
+            }
+            Expr::MethodCall(call) if let Some(relation) = Relation::of(call) => {
+                let storage = lookup(&relation.list)?;
+                matches!(storage, Storage::Population).then_some(Self {
+                    source: Source::Related {
+                        list: relation.list,
+                        column: relation.column,
+                    },
+                    storage,
+                })
             }
             Expr::Paren(paren) => Self::read(&paren.expr, lookup),
             Expr::Range(syn::ExprRange {
@@ -468,44 +499,24 @@ impl Chain {
             )
     }
 
-    pub fn parse(expr: &Expr, source: impl Fn(&Ident) -> Option<Storage>) -> Result<Option<Self>> {
-        let mut calls = Vec::new();
-        let mut receiver = expr;
-        while let Expr::MethodCall(call) = receiver
-            && call.method != "iter"
-        {
-            calls.push(call);
-            receiver = &call.receiver;
+    pub fn traversal(&self) -> Traversal<'_> {
+        match (&self.reduction, &self.candidates) {
+            (reduction, _) if reduction.serial() && self.pulls() => Traversal::PullFold,
+            _ if self.pulls() => Traversal::Pull,
+            (Reduction::Each, Some(source)) => Traversal::Candidates(source),
+            (Reduction::Each | Reduction::Reduce(_), _) if !self.ordered.is_empty() => {
+                Traversal::Rounds(&self.ordered)
+            }
+            (reduction, _) if reduction.serial() => Traversal::Ordered,
+            _ => Traversal::Independent,
         }
-        let supported = calls.first().is_some_and(|terminal| {
-            matches!(
-                terminal.method.to_string().as_str(),
-                "count"
-                    | "collect"
-                    | "sum"
-                    | "min"
-                    | "max"
-                    | "any"
-                    | "all"
-                    | "first"
-                    | "last"
-                    | "nth"
-                    | "next"
-                    | "find"
-                    | "min_by"
-                    | "max_by"
-                    | "min_by_key"
-                    | "max_by_key"
-                    | "for_each"
-                    | "fold"
-                    | "reduce"
-                    | "sorted_by"
-                    | "top_k_by"
-                    | "bottom_k_by"
-                    | "distinct_by"
-            )
-        });
-        match Collection::read(receiver, &source) {
+    }
+
+    pub fn parse(expr: &Expr, source: impl Fn(&Ident) -> Option<Storage>) -> Result<Option<Self>> {
+        let pipeline = Pipeline::read(expr);
+        let supported = pipeline.terminal();
+        let mut calls = pipeline.calls;
+        match Collection::read(pipeline.root, &source) {
             Some(mut collection) if supported => {
                 let mut before_join = Vec::new();
                 if let Some(at) = calls.iter().rposition(|call| {

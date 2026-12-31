@@ -2,26 +2,11 @@ use super::{Input, Plan};
 use std::collections::BTreeSet;
 use syn::{
     Block, Error, Expr, ExprCall, Result, Stmt, parse_quote,
-    visit::{self, Visit},
     visit_mut::{self, VisitMut},
 };
 
 fn delegates(call: &ExprCall) -> bool {
     matches!(&*call.func, Expr::Path(path) if path.path.is_ident("query"))
-}
-
-#[derive(Default)]
-struct Detection {
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for Detection {
-    fn visit_block(&mut self, _: &'ast Block) {}
-
-    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        self.found |= delegates(call);
-        visit::visit_expr_call(self, call);
-    }
 }
 
 pub(super) struct Delegate<'a> {
@@ -31,12 +16,6 @@ pub(super) struct Delegate<'a> {
 }
 
 impl Delegate<'_> {
-    pub fn present(stmt: &Stmt) -> bool {
-        let mut detection = Detection::default();
-        detection.visit_stmt(stmt);
-        detection.found
-    }
-
     pub fn apply(stmt: &mut Stmt, plan: Plan, inputs: &mut BTreeSet<Input>) -> Result<()> {
         let mut delegate = Delegate {
             plan,
@@ -203,7 +182,7 @@ impl Workflow {
             let target = self.target(stmt);
             let inferred = target.is_some();
             self.targets.extend(target);
-            let delegated = inferred || Delegate::present(stmt);
+            let delegated = inferred || super::Delegation::of(stmt).present();
             match stmt {
                 Stmt::Local(local)
                     if local
@@ -292,7 +271,7 @@ impl Workflow {
 
 fn uniform(stmt: &Stmt) -> bool {
     matches!(stmt, Stmt::Local(local) if local.init.as_ref().is_some_and(|init| super::Reads::accepts(&init.expr)))
-        && !Delegate::present(stmt)
+        && !super::Delegation::of(stmt).present()
 }
 
 fn post(input: &syn::FnArg) -> Option<syn::Ident> {
