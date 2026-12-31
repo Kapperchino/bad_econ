@@ -52,6 +52,14 @@ impl Population {
         }
     }
 
+    pub fn entity(&self) -> &Ident {
+        &self.entity
+    }
+
+    pub fn named(&self, name: &Ident) -> bool {
+        self.name == *name
+    }
+
     pub fn matches(&self, receiver: &Expr) -> bool {
         matches!(receiver, Expr::Path(path) if path.path.is_ident(&self.name))
     }
@@ -95,6 +103,9 @@ impl Population {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Input {
+    Partition { entity: Ident, column: Ident },
+    QueryGroup,
+    QueryFaults,
     Clock,
     Random,
     Neighbors,
@@ -107,6 +118,9 @@ pub(super) enum Input {
 impl Input {
     pub fn binding(&self) -> Ident {
         match self {
+            Self::Partition { entity, column } => format_ident!("__by_{}_{column}", snake(entity)),
+            Self::QueryGroup => format_ident!("__query_group"),
+            Self::QueryFaults => format_ident!("__query_faults"),
             Self::Clock => format_ident!("__clock"),
             Self::Random => format_ident!("__draw"),
             Self::Neighbors => format_ident!("__neighbors"),
@@ -120,6 +134,12 @@ impl Input {
     pub fn parameter(&self, owner: &Ident) -> TokenStream {
         let binding = self.binding();
         match self {
+            Self::Partition { entity, column } => {
+                let module = snake(entity);
+                quote!(#binding: ::bad_econ_core::index::Partition<#module::#column>)
+            }
+            Self::QueryGroup => quote!(#binding: ::bad_econ_core::system::Group),
+            Self::QueryFaults => quote!(mut #binding: ::bad_econ_core::fault::Faults),
             Self::Clock => quote!(#binding: Clock),
             Self::Random => quote!(#binding: Draw<::bad_econ_core::model::Chance>),
             Self::Neighbors => {

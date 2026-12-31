@@ -3,7 +3,7 @@ use crate::*;
 use bad_econ_core::{
     list::{List, Listing, Packed},
     model, record,
-    system::{Clock, Group},
+    system::Clock,
     table::{Reading, Ref},
 };
 use bad_econ_domain::{Good, enterprise::MerchantSite};
@@ -62,7 +62,7 @@ fn list_rival_offers(
     }
 }
 
-#[model(Firm, together)]
+#[model(Firm)]
 fn compare_rivals(
     row: &Actor,
     retail: &mut Firm,
@@ -70,7 +70,6 @@ fn compare_rivals(
     profiles: Profiles<Reading>,
     offers: Packed<RivalOffers>,
     clock: Clock,
-    group: Group,
 ) {
     let site = row.view();
     let profile = profiles.at(Ref::beside(site.id()));
@@ -79,45 +78,30 @@ fn compare_rivals(
         && merchant(&site)
         && turn.is_multiple_of(const { MerchantSite::MARGIN_REVIEW_DAYS })
     {
-        let mut rivals = Rivals::unseen();
-        for slot in group.split(0u32, offers.count()) {
-            let offer = offers.at(slot);
-            if offer.seller != site.id().row() {
-                rivals.consider(&config, &profile.location(), &offer);
-            }
-        }
+        let cheapest = offers
+            .iter()
+            .filter(|offer| offer.seller != site.id().row())
+            .group_by(|offer| offer.good, Good::COUNT + 1)
+            .min_by(|offer| offer.landed(&config, &profile.location()));
         for good in 1..const { Good::COUNT as u32 } + 1 {
-            let delivered = group.minimum(rivals.delivered[good as usize]);
-            if group.leader() {
-                let contested = delivered < u32::MAX;
-                retail.retail_rival[each_good(good)] = ticks(select(contested, delivered, 0u32), 0);
-            }
+            let delivered = cheapest.at(good).key;
+            retail.retail_rival[each_good(good)] =
+                ticks(select(delivered < u32::MAX, delivered, 0u32), 0);
         }
     }
-}
-
-#[value]
-struct Rivals {
-    delivered: Scratch<u32>,
 }
 
 #[calculation]
-impl Rivals {
-    fn unseen() -> Rivals {
-        Rivals {
-            delivered: filled::<u32>(u32::MAX, const { Good::COUNT + 1 }),
-        }
-    }
-
-    fn consider(&mut self, config: &EconomyConfig, site: &Location, offer: &RivalOffer) {
+impl RivalOffer {
+    fn landed(&self, config: &EconomyConfig, site: &Location) -> u32 {
         let distance = site.distance(&Location {
-            x: offer.x,
-            y: offer.y,
+            x: self.x,
+            y: self.y,
         });
+        let mut price = const { u32::MAX };
         if distance <= config.search_radius {
-            let landed = offer.ask + cartage::trip_rate(config, offer.good, distance);
-            let held = self.delivered[offer.good as usize];
-            self.delivered[offer.good as usize] = min(landed, held);
+            price = self.ask + cartage::trip_rate(config, self.good, distance);
         }
+        price
     }
 }

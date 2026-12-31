@@ -1,3 +1,5 @@
+pub mod query;
+
 use crate::{system::Purpose, table::Table};
 use cubecl::prelude::*;
 

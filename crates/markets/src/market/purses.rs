@@ -1250,35 +1250,18 @@ fn largest_budget(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets) ->
 }
 
 #[calculation]
-fn least_price(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets, group: &Group) -> u64 {
-    let mut least = const { u32::MAX as u64 };
-    for errand in group.split(0u32, errands.count()) {
-        let cell = shopper.cell[At::<Errand>::new(errand)];
-        if cell.is_some() {
-            let budget = budgets.at(cell.target());
-            let wanted = max(native(budget.wanted()), 1u64);
-            least = min(least, max(quotient(native(budget.cost()), wanted), 1u64));
-        }
+fn unit_cost(shopper: &ShopperRow, budgets: &Budgets, errand: u32) -> u32 {
+    let cell = shopper.cell[At::<Errand>::new(errand)];
+    let mut price = const { u32::MAX };
+    if cell.is_some() {
+        let budget = budgets.at(cell.target());
+        let wanted = max(native(budget.wanted()), 1u64);
+        price = min(
+            max(quotient(native(budget.cost()), wanted), 1u64),
+            u32::MAX as u64,
+        ) as u32;
     }
-    group.minimum(least as u32) as u64
-}
-
-#[calculation]
-fn spendable_cash(
-    crew: &Crew,
-    actors: &Actors,
-    means: &Means,
-    row: u32,
-    price: u64,
-    group: &Group,
-    control: &mut [u32],
-) -> u64 {
-    let mut spendable = 0u64;
-    for seat in group.split(crew.first(row), crew.past(row)) {
-        let member = actors.at(Ref::<Actor>::new(crew.nth(seat)));
-        spendable = checked_sum(spendable, means.look(&member).spendable(price), control);
-    }
-    group.checked_sum64(spendable, control)
+    price
 }
 
 #[model]
@@ -1311,29 +1294,22 @@ fn share_purses(
     actors: Actors,
     means: Means,
     splitting: Splitting,
-    group: Group,
 ) {
-    let price = least_price(&shopper, &errands, &budgets, &group);
-    let held = spendable_cash(
-        &crew,
-        &actors,
-        &means,
-        shopper.id().row(),
-        price,
-        &group,
+    let cheapest = (0u32..errands.count()).min_by(|errand| unit_cost(&shopper, &budgets, errand));
+    let row = shopper.id().row();
+    let price = cheapest.key as u64;
+    let held = (crew.first(row)..crew.past(row))
+        .map(|seat| means.look(&actors.at(crew.member(seat))).spendable(price))
+        .sum::<u64>();
+    distribute_budget(
+        &shopper,
+        &errands,
+        &budgets,
+        held,
+        const { splitting.budgeting },
+        const { crew.stall.purse },
         &mut control.words,
     );
-    if group.leader() {
-        distribute_budget(
-            &shopper,
-            &errands,
-            &budgets,
-            held,
-            const { splitting.budgeting },
-            const { crew.stall.purse },
-            &mut control.words,
-        );
-    }
 }
 
 #[calculation]

@@ -19,6 +19,7 @@ mod runs;
 mod shared;
 mod store;
 mod strips;
+mod summary;
 mod tables;
 mod timeline;
 mod totals;
@@ -37,7 +38,7 @@ pub use launch::{Offer, StreamSet};
 pub use lifecycle::{Despawn, DespawnHost};
 pub(crate) use partition::Partition;
 pub use partition::{Rewound, Shortfall};
-pub use profile::{Profile, ProfiledStep};
+pub use profile::{Profile, ProfiledStep, Steps};
 pub use reading::{Readings, Version};
 pub use recording::{
     Author, Difference, Divergence, Entry, Event, Lens, Outcome, Place, Recording, Tally, Watch,
@@ -48,6 +49,7 @@ pub use runs::CellRun;
 pub use shared::{Plot, Store};
 pub use store::{Derived, Hosting, Scratch, TableShape, TableStore, World};
 pub use strips::Strip;
+pub use summary::{SummaryMode, SummaryPlan, SummarySource};
 pub use tables::Tables;
 pub use timeline::{Timeline, TraceEvent};
 pub use totals::ColumnSums;

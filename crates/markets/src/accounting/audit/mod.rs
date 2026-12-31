@@ -4,11 +4,10 @@ mod metrics;
 mod rings;
 
 use crate::*;
-use bad_econ_core::Buffer;
-use bad_econ_core::{Device, gpu::ledger::Scope};
 use bad_econ_core::{
+    Buffer, Device,
     table::{ColumnMarker, TableName},
-    world::TableStore,
+    world::{SummaryMode, TableStore},
 };
 use bad_econ_world::{host::Control, tables::Actor, world::World};
 use histograms::{HistogramBin, histogram_bin};
@@ -30,35 +29,19 @@ pub fn histograms(world: &World) -> Buffer {
 }
 
 pub fn summarize(world: &World, rings: &RingValidation<'_>) {
-    check(world, rings, Measurement::Report);
-    world.device.within(
-        Scope::Step,
-        || "report_histograms".into(),
-        || {
-            world.clear::<HistogramBin>();
-            world.play().run(histograms::count_households);
-        },
-    );
-}
-
-enum Measurement {
-    Report,
-    Balances,
+    check(world, rings, SummaryMode::Report);
+    world.steps().run("report_histograms", || {
+        world.clear::<HistogramBin>();
+        world.play().run(histograms::count_households);
+    });
 }
 
 pub fn balances(world: &World, rings: &RingValidation<'_>) {
-    check(world, rings, Measurement::Balances);
+    check(world, rings, SummaryMode::Incremental);
 }
 
-fn check(world: &World, rings: &RingValidation<'_>, measurement: Measurement) {
-    let audited = world.device.within(
-        Scope::Step,
-        || "check_ledgers".into(),
-        || ledgers::Audited::collect(world, rings),
-    );
-    world.device.within(
-        Scope::Step,
-        || "sum_accounts".into(),
-        || metrics::measure(audited, measurement),
-    );
+fn check(world: &World, rings: &RingValidation<'_>, measurement: SummaryMode) {
+    let steps = world.steps();
+    let audited = steps.run("check_ledgers", || ledgers::Audited::collect(world, rings));
+    steps.run("sum_accounts", || metrics::measure(audited, measurement));
 }

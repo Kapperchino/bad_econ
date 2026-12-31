@@ -57,6 +57,7 @@ Run these commands from the repository root.
 
 | Example | Game mechanics | Command |
 | --- | --- | --- |
+| [Colony](examples/colony.rs) | Convert ore into batteries and supply the rover with the lowest charge at each depot | `cargo run --locked --profile gpu -p bad_econ_core --example colony` |
 | [Village](examples/village.rs) | Farm levies, shared stores, weather and periodic distribution | `cargo run --locked --profile gpu -p bad_econ_core --example village` |
 | [Life](examples/life.rs) | Simultaneous updates on a wrapping grid | `cargo run --locked --profile gpu -p bad_econ_core --example life -- 128` |
 | [Groundwater](examples/groundwater.rs) | Integer water flow, conservation and daily totals | `cargo run --locked --profile gpu -p bad_econ_core --example groundwater` |
@@ -76,7 +77,8 @@ A method with no return value defines a rule. The scheduler applies it to each e
 | Read another population | `sites: &[Site]` and `sites[i].weight` | The engine checks the index. An invalid read fails the turn. |
 | Send resources | `sites: &mut [Site]` and `sites[i].stock += amount;` | All contributions are summed before a dependent rule runs. Direct assignment to another entity is rejected. |
 | Transfer a conserved amount | `self.cash.transfer(&mut banks[i].balance, amount);` | The compiler checks that both fields conserve the same quantity. The engine evaluates the destination and amount once before making the debit. |
-| Claim an available link | `flock[i].hunter.claim();` | When many entities claim the same vacant link, the lowest claimant index wins. Read the result in a subsequent rule. |
+| Produce or consume stock | `self.batteries.produce(3);` or `self.ore.consume(2);` | Change the conserved stock and its matching production or consumption counter by the same amount. |
+| Claim an available link | `flock[i].hunter.claim();` | The engine chooses a winner with a deterministic draw among claimants. Read the result in a subsequent rule. |
 | Look up a grid cell | `let i = land.cell(x, y);` | Use the result to read or contribute to a cell in another population. |
 | Find grid neighbors | `for other in self.neighbors()` | Read the eight surrounding cells as they were when the rule began. |
 | Find nearby entities | `for other in self.nearby(self.position, radius)` | Mark the position with `#[sight(1.0)]`. The loop skips the current entity and provides `other.offset()` and `other.distance_squared()`. |
@@ -87,6 +89,57 @@ A method with no return value defines a rule. The scheduler applies it to each e
 | Remove an entity | `self.despawn();` | The engine compacts the population at the turn boundary. |
 
 The scheduler respects declaration order for conflicting rules and can combine independent work. Methods containing a spawn or removal run after ordinary rules. Each such method can issue one spawn or removal per source entity, outside loops. New entities join the next turn. Use `self.day()` for timing inside these methods. See the [grove example and replay test](src/model/tests.rs).
+
+## Searching and summarizing collections
+
+In [Colony](examples/colony.rs), each depot chooses one of its own rovers. A `Ref<Depot>` links each rover to its base. The query returns the original rover index so the depot can use it directly for the transfer.
+
+```rust
+use bad_econ_core::model::model;
+
+#[model]
+mod supply {
+    pub struct Depot {
+        #[conserved(charge)]
+        pub batteries: u32,
+    }
+
+    pub struct Rover {
+        pub base: Ref<Depot>,
+        #[conserved(charge)]
+        pub batteries: u32,
+    }
+
+    impl Depot {
+        fn supply(&mut self, rovers: &mut [Rover]) {
+            let next = rovers.iter()
+                .filter(|r| r.base.row() == self.index())
+                .min_by(|r| r.batteries);
+            if next.found() {
+                self.batteries.transfer(&mut rovers[next.index].batteries, self.batteries);
+            }
+        }
+    }
+}
+```
+
+Bind each query to an immutable local with `let`. Start with `rows.iter()` for an entity slice or a packed list, or use a half-open `u32` range such as `(start..end)`. Apply any filters before grouping or mapping. Keep predicates, keys and mapped calculations free of writes. The engine can evaluate every candidate, including those after the first match.
+
+- **Count** with `.filter(|r| r.ready).count()` for a `u32` result.
+- **Sum** with `.map(|r| r.stock).sum::<u64>()`. The checked total uses the same width as the mapped values, either `u32` or `u64`.
+- **Check a condition** with `.any(|r| r.ready)` or `.all(|r| r.ready)`. Empty inputs give false for `any` and true for `all`.
+- **Find the first match** with `.find(|r| r.ready)`.
+- **Choose a minimum or maximum** with `.min_by(|r| r.cost)`, `.max_by(|r| r.score)`, `.map(|r| r.cost).min()` or `.map(|r| r.score).max()`. Keys are `u32`. The lowest original index wins ties.
+- **Select per group** with `.group_by(|r| r.item, ITEMS).min_by(|r| r.price)`. Use `winners.at(item)` for a match.
+- **Total per group** with `.group_by(|r| r.item, ITEMS).map(|r| r.units).sum::<u64>()`. Use `totals.at(item)` for a `u64` total. Grouped `count()` also returns `u64` per item.
+
+Selections return a match. Check `found()` before reading `index` or `key`, or use `index_or(fallback)` and `key_or(fallback)`. A range passes its actual values to the closure and reports indices relative to its start. Group counts are positive compile-time constants. A row with a key outside `0..ITEMS` or a sum that overflows fails the turn. The engine restores the previous state.
+
+The compiler can share one traversal between consecutive independent queries over the same source. A query that reads an earlier result gets a separate traversal. The engine distributes eligible searches across lanes and performs dependent writes once. It can also execute a query serially inside a rule with earlier writes. In inline models, make the first filter a direct comparison like `r.base.row() == self.index()` to use a relationship index. Either operand order works. Changing a link invalidates the index. Other predicates can still filter the matching rows.
+
+## Resource accounting
+
+For `stock.produce(amount)`, declare one integer `#[produced(resource)]` field on the same entity as the `#[conserved(resource)]` stock. For `stock.consume(amount)`, use `#[consumed(resource)]`. Use the same integer width. The compiler resolves the counter by resource and direction. It rejects a missing or ambiguous counter. The method evaluates the amount once, changes the stock and records the flow. In Colony, a depot with enough ore consumes two units and produces three batteries. Guard the inputs before making the changes when a shortage should skip the recipe. A failed turn rolls back both sides of a transfer and all changes to the counters.
 
 ## Model rules and engine decisions
 
@@ -176,6 +229,14 @@ The [railway search](../freight/src/transport/railway/rail_network.rs) keeps rou
 ## What the engine compiles
 
 The [model compiler](../macros/src/model.rs) translates the methods into the same table and system operations used by the economy. Rule bodies support scalar and vector arithmetic, field access, branches, loops and model calculations. Keep file access, allocation, strings, rendering and arbitrary library calls in the surrounding Rust game loop. For custom sorted pipelines and specialized settlement protocols, combine named rules with the engine's table, list and transaction APIs. The engine provides the macros and the generated code's dependencies through `bad_econ_core` alone.
+
+## Reusable operations for named rules
+
+Use `let steps = world.steps();` and `steps.run("choose_routes", || ...)` to label an operation in a profile. The operation returns its usual result. Labels are collected only while tracing.
+
+- For small collections of temporary records, add `#[ranked(Bands, CAPACITY)]` to a `#[value]` struct. The compiler creates one array per field. Use `Bands::empty()`, initialize slots with `set(slot, &value)` and read initialized slots with `get(slot)`. `insert(at, end, &value)` shifts the records in `at..end` right by one. `remove(at, end)` shifts the records in `at + 1..=end` left by one. The caller tracks the live length and supplies valid slots with `at <= end < CAPACITY`. The last slot after removal is scratch space. Nested records use `#[columns(Name)]` on their type and `#[nested(Name)]` on the field. See [household bands](../world/src/purses/cohorts.rs).
+- For routes, implement [Graph](src/graph.rs) to provide edges and read or store tentative paths. `SearchPlan::for_nodes` selects local or table storage. `shortest_paths` minimizes nonnegative penalty first and distance second, with node index as the tie breaker. Costs reaching the supplied limit or overflowing are unreachable. Stored predecessors use edge ID plus one, with zero for no edge. See [railway access and costs](../freight/src/transport/railway/rail_network.rs).
+- For repeated totals, define a static [SummaryPlan](src/world/summary.rs) with the destination column and one source per output row. `Report` rows refresh on full reports, `Always` rows on every call and `Columns` rows after writes to any listed dependency. A full report refreshes every row. The measurement callback receives one refresh flag per row. Route changes through the engine's write tracking for cache invalidation. See [ledger measurements](../markets/src/accounting/audit/metrics.rs).
 
 The [planner](src/filter.rs) can pack qualifying entities for expensive conditional updates. It can also [split a rule](../../examples/metal-replay.md#automatic-kernel-splitting) that updates every entity and ends in an expensive `if`. When the access checks and cost estimate allow a split, the first pass saves qualifying indices and intermediate values. The second pass uses the original indices for table access and random draws. Give locals used in both passes explicit scalar types, such as `let initial: u64 = self.surface;`. Unsupported captures and lane-dependent operations keep the original rule in one pass.
 

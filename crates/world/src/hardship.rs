@@ -11,6 +11,7 @@ const FINENESS: u64 = 4;
 const PERSISTENCE: (u32, u32) = (7, 4);
 
 #[value(mutable)]
+#[columns(OrdealColumns)]
 #[derive(Clone, Copy)]
 pub struct Ordeal {
     pub people: u32,

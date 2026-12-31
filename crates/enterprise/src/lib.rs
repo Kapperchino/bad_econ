@@ -563,14 +563,18 @@ pub fn propose(world: &World) -> StreamStore {
     );
     let stage = world.beside([surveys]);
     let day = stage.play().tune(FoundingTerms::of(world));
-    day.run(mobility::describe_workplaces)
-        .run(mobility::survey_openings)
-        .run(seek_openings)
-        .run(mobility::list_movers)
-        .pack::<mobility::Movers>()
-        .run(mobility::plan_moves)
-        .run(mobility::follow_openings);
-    match regrouping::regrouping(world) {
+    let steps = world.steps();
+    steps.run("search_workplaces", || {
+        day.run(mobility::describe_workplaces)
+            .run(mobility::survey_openings)
+            .run(seek_openings)
+            .run(mobility::list_movers)
+            .pack::<mobility::Movers>()
+            .run(mobility::plan_moves)
+            .run(mobility::follow_openings);
+    });
+    let regrouping = regrouping::regrouping(world);
+    steps.run("settle_household_groups", || match regrouping {
         Regrouping::Never => {
             if world.scenario.purses(world.scenario.actors()) > 0 {
                 day.run(regrouping::settle_households);
@@ -581,9 +585,13 @@ pub fn propose(world: &World) -> StreamStore {
                 .run(regrouping::settle_households)
                 .run(regrouping::weigh_divisions);
         }
-    }
-    regroup::<People>(&day, regrouping::regrouping(world));
-    day.run(propose_enterprises).list::<Petitions>()
+    });
+    steps.run("match_household_groups", || {
+        regroup::<People>(&day, regrouping)
+    });
+    steps.run("propose_enterprises", || {
+        day.run(propose_enterprises).list::<Petitions>()
+    })
 }
 
 pub fn allocate_households(world: &World, petitions: StreamStore) -> StreamStore {

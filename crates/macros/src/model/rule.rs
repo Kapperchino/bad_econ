@@ -1,5 +1,5 @@
-use super::lifecycle::Stage;
 use super::population::{self, Input, Population, Target};
+use super::{Flow, lifecycle::Stage};
 use crate::{syntax::attribute, table::snake};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -61,6 +61,18 @@ impl Rule {
                 None => inputs.push(arg),
             }
         }
+        super::query::compile(
+            model,
+            &entity,
+            &mut method.block,
+            &body.populations,
+            inputs.iter().copied(),
+            &mut body.inputs,
+        )?;
+        let lanes = body
+            .inputs
+            .contains(&Input::QueryGroup)
+            .then(|| quote!(, lanes = Search));
         body.visit_block_mut(&mut method.block);
         super::calculation::Calculation.visit_block_mut(&mut method.block);
         if let Some(error) = body.error {
@@ -76,7 +88,7 @@ impl Rule {
             ReturnType::Default => Ok(Self {
                 stage: body.stage,
                 definition: quote! {
-                    #[::bad_econ_core::system(over = #owner)]
+                    #[::bad_econ_core::system(over = #owner #lanes)]
                     fn #name(#mutable __entity: #row, #(#inputs,)* #(#extra,)* #events) #block
                 },
                 step,
@@ -105,7 +117,7 @@ impl Rule {
     }
 }
 
-pub(super) fn slices(rule: &mut syn::ItemFn) -> Result<()> {
+pub(super) fn slices(rule: &mut syn::ItemFn) -> Result<Option<Ident>> {
     let model = super::Model::default();
     let mut body = Body::new(&model, &rule.sig.ident);
     for input in std::mem::take(&mut rule.sig.inputs) {
@@ -114,6 +126,18 @@ pub(super) fn slices(rule: &mut syn::ItemFn) -> Result<()> {
             None => rule.sig.inputs.push(input),
         }
     }
+    super::query::compile(
+        &model,
+        &body.owner,
+        &mut rule.block,
+        &body.populations,
+        rule.sig.inputs.iter(),
+        &mut body.inputs,
+    )?;
+    let lanes = body
+        .inputs
+        .contains(&Input::QueryGroup)
+        .then(|| parse_quote!(Search));
     if !body.populations.is_empty() {
         body.visit_block_mut(&mut rule.block);
     }
@@ -125,7 +149,7 @@ pub(super) fn slices(rule: &mut syn::ItemFn) -> Result<()> {
             .inputs
             .push(syn::parse2(input.parameter(&body.owner))?);
     }
-    Ok(())
+    Ok(lanes)
 }
 
 enum Neighborhood {
@@ -236,6 +260,26 @@ impl<'a> Body<'a> {
         let mut value = value.clone();
         self.visit_expr_mut(&mut value);
         parse_quote!(__entity.#method(#value))
+    }
+
+    fn flow(&mut self, call: &syn::ExprMethodCall, field: &Ident) -> Result<Expr> {
+        let (flow, change) = match call.method.to_string().as_str() {
+            "produce" => (Flow::Production, "add"),
+            _ => (Flow::Consumption, "sub"),
+        };
+        let counter = self.model.counter(&self.owner, field, flow)?;
+        let mut amount = match call.args.len() {
+            1 => Ok(call.args[0].clone()),
+            _ => Err(Error::new_spanned(call, "supply one amount")),
+        }?;
+        self.visit_expr_mut(&mut amount);
+        let adjust = self.update(field, change, &parse_quote!(__amount));
+        let record = self.update(counter, "add", &parse_quote!(__amount));
+        Ok(parse_quote!({
+            let __amount = #amount;
+            #adjust;
+            #record;
+        }))
     }
 
     fn transfer(&mut self, call: &syn::ExprMethodCall, field: &Ident) -> Result<Expr> {
@@ -350,6 +394,11 @@ impl<'a> Body<'a> {
                         target.read(&mut self.inputs)
                     }),
                 }
+            }
+            Expr::MethodCall(call) if call.method == "produce" || call.method == "consume" => {
+                own(&call.receiver)
+                    .map(|field| self.flow(call, field))
+                    .transpose()?
             }
             Expr::MethodCall(call) if call.method == "transfer" => own(&call.receiver)
                 .map(|field| self.transfer(call, field))

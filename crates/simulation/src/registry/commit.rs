@@ -92,14 +92,18 @@ const FORESEEN_ENTRIES: usize = 4_096;
 
 pub(crate) fn commit_enterprises(simulation: &mut Simulation) -> Result<()> {
     let petitions = bad_econ_enterprise::propose(&simulation.world);
-    let petitions = bad_econ_enterprise::allocate_households(&simulation.world, petitions);
+    let petitions = simulation.world.steps().run("allocate_households", || {
+        bad_econ_enterprise::allocate_households(&simulation.world, petitions)
+    });
     simulation.world.device.flush()?;
     let rows = simulation
         .world
         .metadata
         .actors
         .clone_for_growth(FORESEEN_ENTRIES);
-    let records = PendingRecord::read(&simulation.world.device, &petitions)?;
+    let records = simulation.world.steps().run("read_registry_changes", || {
+        PendingRecord::read(&simulation.world.device, &petitions)
+    })?;
     simulation.world.check()?;
     match (request_count(&records), newborn_count(&records)) {
         (0, 0) => {

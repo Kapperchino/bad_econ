@@ -1,6 +1,60 @@
 # Metal replay at one billion people
 
-The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded two measured trials of days 5–24. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
+The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
+
+## Collection queries and audit timing
+
+[Price comparisons](../crates/markets/src/market/rivals.rs) and [household spending power](../crates/markets/src/market/purses.rs) now use [collection queries](../crates/core/README.md#searching-and-summarizing-collections). The engine generates the lane assignments and reductions. It also generates temporary storage for [household bands](../crates/world/src/purses/cohorts.rs) and chooses the storage for [shortest paths](../crates/core/src/graph.rs).
+
+Each build ran one primed 20-day trial. The starting state, phase events, frontier depths, audit schedule and final state hash matched. Each trial read back 246,191,936 bytes. The final build includes the shared profiling API and compile-time checks for group sizes.
+
+| Build | Median ms/day | Mean ms/day | Peak bytes in use |
+| --- | ---: | ---: | ---: |
+| Reference `e0822def` | 758.16 | 737.24 | 7,488,460,704 |
+| Initial query planner | 744.40 | 723.84 | 7,488,460,704 |
+| Final query planner | 745.61 | 724.37 | 7,488,460,192 |
+
+Separate traces of days 16 and 17 show 11,581 compute dispatches and 49,038,251 workgroups in both the reference and initial query planner builds. GPU busy time rose from 746.12 to 755.71 ms/day. The measurements do not establish an end-to-end speedup. Delivery alone used 159.37 ms/day in the second trace.
+
+The second trace took 780.16 ms/day including 24.45 ms/day of GPU idle time. The following rows split elapsed time by phase using the top-level entries in `places`. The remaining busy time is the difference between total GPU busy time and the sum of those entries. Passes labeled only with the day account for 14.55 ms/day, almost entirely in `pack_blocks` and writes batched with it. Some passes span multiple phases.
+
+| Source | ms/day |
+| --- | ---: |
+| Provision purchase | 477.58 |
+| Work payment | 84.07 |
+| Audit | 67.31 |
+| Commitment | 31.66 |
+| Opening | 24.64 |
+| Observation | 24.23 |
+| Physical close | 19.42 |
+| Accounts decisions | 5.87 |
+| Proposal | 4.98 |
+| Remaining GPU busy time | 15.96 |
+| GPU idle time | 24.45 |
+| Total before rounding | 780.16 |
+
+The audit phase includes the enterprise registry. These are GPU times per day on two incremental audit days. Host work overlaps GPU work. The parent row includes its children.
+
+| Scope | GPU ms/day |
+| --- | ---: |
+| Entire audit phase | 67.31 |
+| Search workplaces | 11.64 |
+| Settle household groups | 23.12 |
+| Match household groups | 25.66 |
+| Propose enterprises | 2.25 |
+| Allocate households | 0.29 |
+| Read registry changes | 0.10 |
+| Check ledgers | 2.52 |
+| Sum accounts | 2.08 |
+
+An experiment stored a permutation of household bands to avoid copying fields on insertion and removal. Delivery rose from 154.17 to 209.92 ms/day and payroll banking from 23.32 to 37.18 ms/day in that comparison. The generated layout keeps the fields in rank order.
+
+To reproduce the two measurements, run the following commands for each release build and keep the output files separate.
+
+```sh
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 1 --workgroup 64 --prime --output target/queries-replay.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/queries-trace.json
+```
 
 ## Automatic kernel splitting
 

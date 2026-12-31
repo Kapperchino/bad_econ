@@ -1,15 +1,15 @@
 use super::*;
 use bad_econ_core::{
     bundle,
+    graph::*,
     index::Partition,
-    table::{DirtyRows, Link, Ref},
+    table::{Link, Ref},
 };
 use bad_econ_world::{
     tables::{Actor, Actors},
     transport::rail::{
-        Carriers, Crossings, Junctions, RailRegions, RailRoute, RailRouteRow, RailRouteView,
-        RailRoutes, Segment, Segments, Station, Stations, Stop, Stops, TrackRight, TrackRights,
-        junction, stop,
+        Carriers, Crossings, Junctions, RailRegions, RailRoute, RailRouteRow, RailRoutes, Segment,
+        Segments, Station, Stations, Stop, Stops, TrackRight, TrackRights, junction, stop,
     },
 };
 
@@ -142,114 +142,20 @@ impl<'a> RouteTree<'a> {
         self.routes.claim_at(self.seat(node))
     }
 
-    pub(super) fn draw(&self, survey: &Survey, group: &Group) {
-        for node in group.split(0u32, self.stations) {
-            self.reset(node);
-        }
-        let mut remaining = self.stations;
-        while remaining > 0 {
-            let nearest = self.nearest(group);
-            remaining = select(nearest.node < self.stations, remaining - 1, 0);
-            if nearest.node < self.stations {
-                if group.owns(nearest.node) {
-                    let mut settled = self.route(nearest.node);
-                    settled.set_visits(1);
-                }
-                for target in group.split(0u32, self.stations) {
-                    let pair = nearest.node * self.stations + target;
-                    for at in 0..survey.met.count(pair) {
-                        let edge = survey.junctions.at(survey.met.nth(pair, at)).segment();
-                        self.relax(survey, &nearest, edge, target);
-                    }
-                }
-            }
-        }
-    }
-
-    pub(super) fn propagate(&self, survey: &Survey, group: &Group, #[fixed] slots: usize) {
-        let mut paths = LocalRoutes::new(self, group, slots);
-        let mut nearest = RouteCandidate {
-            node: self.origin,
-            distance: 0u32,
-            foreign: 0u32,
-        };
-        let mut remaining = self.stations;
-        while remaining > 0 && nearest.node < self.stations {
-            remaining -= 1;
-            if group.owns(nearest.node) {
-                paths.rows.settle(group.local_index(nearest.node));
-            }
-            for target in group.split(0u32, self.stations) {
-                let slot = group.local_index(target);
-                let pair = nearest.node * self.stations + target;
-                let count = select(paths.rows.settled(slot), 0, survey.met.count(pair));
-                for at in 0..count {
-                    let edge = survey.junctions.at(survey.met.nth(pair, at)).segment();
-                    let proposed = self.propose(survey, &nearest, edge, target);
-                    paths.relax(slot, edge, &proposed);
-                }
-            }
-            nearest = paths.nearest(self.stations, group);
-        }
-        paths.store(self, group);
+    pub(super) fn draw(&self, survey: &Survey, group: &Group, plan: &SearchPlan) {
+        let graph = CarrierGraph::new(self, survey);
+        plan.shortest_paths::<CarrierGraph<'_, '_>>(
+            &graph,
+            group,
+            self.stations,
+            self.origin,
+            UNREACHABLE,
+        );
     }
 
     pub(super) fn price(&self, map: &RailMap, group: &Group) {
         for node in group.split(0u32, self.stations) {
             self.finish(map, node);
-        }
-    }
-
-    fn nearest(&self, group: &Group) -> RouteCandidate {
-        let mut candidate = RouteCandidate::none(self.stations);
-        for node in group.split(0u32, self.stations) {
-            candidate.consider(&self.routes.live(self.seat(node)), node);
-        }
-        candidate.across(group)
-    }
-
-    fn reset(&self, node: u32) {
-        let distance = select(node == self.origin, 0, UNREACHABLE);
-        let mut route = self.route(node);
-        route.set_distance(distance);
-        route.set_foreign(distance);
-        route.set_edge(Link::<Segment>::none());
-        route.set_fee(0);
-        route.set_visits(0);
-    }
-
-    fn propose(
-        &self,
-        survey: &Survey,
-        nearest: &RouteCandidate,
-        edge: Ref<Segment>,
-        target: u32,
-    ) -> RouteCandidate {
-        let segment = survey.segments.at(edge);
-        let owner = segment.owner();
-        let track = survey.carriers.at(owner);
-        let owner = owner.row();
-        let connected = shares_track(&survey.carriers, &survey.rights, self.carrier, owner)
-            && segment.ordinal() < track.operating()
-            && (nearest.node != self.origin || owner == self.carrier);
-        let length = segment.length();
-        let distance = nearest.distance + length;
-        let foreign =
-            nearest.foreign + select(foreign(&survey.carriers, owner, self.carrier), length, 0);
-        RouteCandidate {
-            node: target,
-            distance: select(connected, distance, UNREACHABLE),
-            foreign: select(connected, foreign, UNREACHABLE),
-        }
-    }
-
-    fn relax(&self, survey: &Survey, nearest: &RouteCandidate, edge: Ref<Segment>, target: u32) {
-        let proposed = self.propose(survey, nearest, edge, target);
-        let mut route = self.route(target);
-        if proposed.beats(route.foreign(), route.distance()) {
-            route.set_distance(proposed.distance);
-            route.set_edge(Link::<Segment>::some(edge));
-            route.set_foreign(proposed.foreign);
         }
     }
 
@@ -272,116 +178,65 @@ impl<'a> RouteTree<'a> {
 }
 
 #[value]
-struct LocalRoutes {
-    rows: DirtyRows,
-    distance: Scratch<u32>,
-    foreign: Scratch<u32>,
-    edges: Scratch<u32>,
+struct CarrierGraph<'a, 'b> {
+    tree: &'a RouteTree<'b>,
+    survey: &'a Survey,
 }
 
 #[calculation]
-impl LocalRoutes {
-    fn new(tree: &RouteTree<'_>, group: &Group, #[fixed] slots: usize) -> LocalRoutes {
-        let mut paths = LocalRoutes {
-            rows: DirtyRows::empty(),
-            distance: Scratch::<u32>::new(const { slots }),
-            foreign: Scratch::<u32>::new(const { slots }),
-            edges: Scratch::<u32>::new(const { slots }),
-        };
-        for node in group.split(0u32, tree.stations) {
-            let slot = group.local_index(node) as usize;
-            let initial = select(node == tree.origin, 0, UNREACHABLE);
-            paths.distance[slot] = initial;
-            paths.foreign[slot] = initial;
-            paths.edges[slot] = 0u32;
-        }
-        paths
+impl<'a, 'b> CarrierGraph<'a, 'b> {
+    fn new(tree: &'a RouteTree<'b>, survey: &'a Survey) -> Self {
+        CarrierGraph::<'a, 'b> { tree, survey }
     }
-
-    fn relax(&mut self, slot: u32, edge: Ref<Segment>, proposed: &RouteCandidate) {
-        if proposed.beats(self.foreign[slot as usize], self.distance[slot as usize]) {
-            self.distance[slot as usize] = proposed.distance;
-            self.foreign[slot as usize] = proposed.foreign;
-            self.edges[slot as usize] = edge.row() + 1;
-            self.rows.mark(slot);
-        }
-    }
-
-    fn nearest(&self, stations: u32, group: &Group) -> RouteCandidate {
-        let mut best = RouteCandidate::none(stations);
-        let mut pending = self.rows.pending();
-        while !pending.is_empty() {
-            let slot = pending.take_first();
-            let candidate = RouteCandidate {
-                node: group.global_index(slot),
-                foreign: self.foreign[slot as usize],
-                distance: self.distance[slot as usize],
-            };
-            if candidate.beats(best.foreign, best.distance) {
-                best = candidate;
-            }
-        }
-        best.across(group)
-    }
-
-    fn store(&self, tree: &RouteTree<'_>, group: &Group) {
-        for node in group.split(0u32, tree.stations) {
-            let slot = group.local_index(node);
-            let mut route = tree.route(node);
-            route.set_distance(self.distance[slot as usize]);
-            route.set_foreign(self.foreign[slot as usize]);
-            route.set_edge(Link::<Segment>::stored(self.edges[slot as usize]));
-            route.set_fee(0);
-            route.set_visits(self.rows.settled(slot) as u32);
-        }
-    }
-}
-
-#[value(mutable)]
-#[derive(Clone, Copy)]
-struct RouteCandidate {
-    node: u32,
-    distance: u32,
-    foreign: u32,
 }
 
 #[calculation]
-impl RouteCandidate {
-    fn none(stations: u32) -> RouteCandidate {
-        RouteCandidate {
-            node: (stations as u32),
-            distance: const { UNREACHABLE },
-            foreign: const { UNREACHABLE },
-        }
+impl<'a, 'b> Graph for CarrierGraph<'a, 'b> {
+    fn edges(&self, from: u32, to: u32) -> u32 {
+        self.survey.met.count(from * self.tree.stations + to)
     }
 
-    fn beats(&self, foreign: u32, distance: u32) -> bool {
-        self.foreign < foreign || self.foreign == foreign && self.distance < distance
-    }
-
-    fn consider(&mut self, route: &RailRouteView, node: u32) {
-        let foreign = route.foreign;
-        let distance = route.distance;
-        let improve = route.visits == 0
-            && (foreign < self.foreign || foreign == self.foreign && distance < self.distance);
-        self.node = select(improve, node, self.node);
-        self.distance = select(improve, distance, self.distance);
-        self.foreign = select(improve, foreign, self.foreign);
-    }
-
-    fn across(&self, group: &Group) -> RouteCandidate {
-        let foreign = group.minimum(self.foreign);
-        let distance = group.minimum(select(self.foreign == foreign, self.distance, u32::MAX));
-        let node = group.minimum(select(
-            self.foreign == foreign && self.distance == distance,
-            self.node,
-            u32::MAX,
-        ));
-        RouteCandidate {
-            node,
+    fn edge(&self, from: u32, to: u32, ordinal: u32) -> Edge {
+        let pair = from * self.tree.stations + to;
+        let survey = self.survey;
+        let id = survey.junctions.at(survey.met.nth(pair, ordinal)).segment();
+        let segment = survey.segments.at(id);
+        let track = survey.carriers.at(segment.owner());
+        let owner = segment.owner().row();
+        let carrier = self.tree.carrier;
+        let open = shares_track(&survey.carriers, &survey.rights, carrier, owner)
+            && segment.ordinal() < track.operating()
+            && (from != self.tree.origin || owner == carrier);
+        let distance = segment.length();
+        Edge {
+            id: id.row(),
+            penalty: select(foreign(&survey.carriers, owner, carrier), distance, 0),
             distance,
-            foreign,
+            open,
         }
+    }
+
+    fn tentative(&self, node: u32) -> Path {
+        let route = self.tree.routes.live(self.tree.seat(node));
+        let pending = route.visits() == 0;
+        Path::new(
+            select(pending, node, self.tree.stations),
+            select(pending, route.foreign(), UNREACHABLE),
+            select(pending, route.distance(), UNREACHABLE),
+        )
+    }
+
+    fn settle(&self, node: u32) {
+        self.tree.route(node).set_visits(1);
+    }
+
+    fn store(&self, path: &Path, predecessor: u32, visits: u32) {
+        let mut route = self.tree.route(path.node);
+        route.set_distance(path.distance);
+        route.set_foreign(path.penalty);
+        route.set_edge(Link::<Segment>::stored(predecessor));
+        route.set_fee(0);
+        route.set_visits(visits);
     }
 }
 

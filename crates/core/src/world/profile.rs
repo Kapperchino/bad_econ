@@ -1,7 +1,20 @@
 use super::World;
 use anyhow::Result;
-use bad_econ_compute::gpu::profiling::Metering;
+use bad_econ_compute::gpu::{
+    ledger::Scope,
+    profiling::{LaunchMeter, Metering},
+};
 use std::{fmt, time::Duration};
+
+pub struct Steps {
+    pub(super) meter: LaunchMeter,
+}
+
+impl Steps {
+    pub fn run<T>(&self, name: &str, work: impl FnOnce() -> T) -> T {
+        self.meter.within(Scope::Step, || name.to_owned(), work)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfiledStep {

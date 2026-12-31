@@ -5,8 +5,9 @@ use crate::*;
 use anyhow::Result;
 use bad_econ_core::storage::codes::{Code, code_word};
 use bad_econ_core::{
+    graph::SearchPlan,
     model,
-    system::{Clock, Group, LaneMode, Lanes, RowId},
+    system::{Clock, Group, RowId},
     table::{Link, Ref},
 };
 use bad_econ_domain::enterprise::EnterpriseState;
@@ -84,33 +85,6 @@ fn flag_dirty_carriers(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum RouteStorage {
-    Local(usize),
-    Table,
-}
-
-#[bad_econ_core::parameters]
-struct SearchPlan {
-    #[fixed]
-    storage: RouteStorage,
-}
-
-impl SearchPlan {
-    fn of(world: &World) -> Self {
-        let width = match world.lane_mode(Lanes::Search) {
-            LaneMode::Plane => bad_econ_core::capabilities::SIMDGROUP_WIDTH,
-            LaneMode::Single | LaneMode::Shared => 1,
-        };
-        let count = world.rows::<Station>().div_ceil(width as usize);
-        let storage = match count {
-            1..=8 => RouteStorage::Local(count),
-            _ => RouteStorage::Table,
-        };
-        Self { storage }
-    }
-}
-
 #[model]
 fn draw_carrier_routes(
     stop: &Stop,
@@ -121,10 +95,7 @@ fn draw_carrier_routes(
 ) {
     let tree = RouteTree::of(&routes, &stop, survey.terms.stations);
     if tree.dirty(&survey.carriers) {
-        match const { plan.storage } {
-            RouteStorage::Local(slots) => tree.propagate(&survey, &group, const { slots }),
-            RouteStorage::Table => tree.draw(&survey, &group),
-        }
+        tree.draw(&survey, &group, &plan);
     }
 }
 
@@ -219,7 +190,7 @@ pub fn run(world: &World, stage: RailStage) {
         (_, RailStage::Infrastructure) => day.run(operate_railways),
         (_, RailStage::Access) => day.run(locate_nearest_stations),
         (_, RailStage::Routes) => day
-            .lend::<SearchPlan>(|| SearchPlan::of(world).launch())
+            .lend::<SearchPlan>(|| SearchPlan::for_nodes(world, world.rows::<Station>()).launch())
             .run(flag_dirty_carriers)
             .run(note_operating_track)
             .run(draw_carrier_routes)
@@ -255,7 +226,11 @@ pub fn close_trade(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bad_econ_core::testing::device;
+    use bad_econ_core::{
+        graph::RouteStorage,
+        system::{LaneMode, Lanes},
+        testing::device,
+    };
     use bad_econ_domain::{Experiment, Position, Scenario, railway::RailSegment};
     use bad_econ_world::{configuration::Configured, transport::rail::RailRoute, world::Opening};
 
@@ -293,9 +268,9 @@ mod tests {
                 state,
             },
         )?;
-        let plan = SearchPlan::of(&world);
+        let plan = SearchPlan::for_nodes(&world, world.rows::<Station>());
         if world.lane_mode(Lanes::Search) == LaneMode::Plane {
-            assert_eq!(plan.storage, RouteStorage::Local(3));
+            assert_eq!(plan.storage(), RouteStorage::Local(3));
         }
         world
             .play()
@@ -311,9 +286,7 @@ mod tests {
         assert_eq!(routes.edge(64), None);
         world
             .play()
-            .tune(SearchPlan {
-                storage: RouteStorage::Table,
-            })
+            .tune(SearchPlan::table())
             .run(draw_carrier_routes);
         world.check()?;
         assert_eq!(routes, world.read::<RailRoute>()?);

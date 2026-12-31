@@ -1,6 +1,6 @@
 use super::{Budget, HOUSEHOLD_CASH, mix, store, stored};
 use crate::{
-    hardship::{COLD, HUNGER, Ordeal, Strain},
+    hardship::{COLD, HUNGER, Ordeal, OrdealColumns, Strain},
     kinds::good_word,
     policy::{POLICY_SCALE, REVIEW_DAYS},
     stock::each_good,
@@ -19,6 +19,7 @@ use bad_econ_domain::{Good, HOUSEHOLD_BANDS, TRIALS};
 pub(super) const BANDS: u32 = HOUSEHOLD_BANDS as u32;
 
 #[value(mutable)]
+#[ranked(Cohorts, HOUSEHOLD_BANDS + 1)]
 #[derive(Clone, Copy)]
 pub(super) struct Cohort {
     pub people: u32,
@@ -30,7 +31,9 @@ pub(super) struct Cohort {
     pub wood: u64,
     pub income: u64,
     pub arrears: u64,
+    #[nested(OrdealColumns)]
     pub hunger: Ordeal,
+    #[nested(OrdealColumns)]
     pub cold: Ordeal,
 }
 
@@ -249,98 +252,15 @@ impl Cohort {
     }
 }
 
-#[value]
-pub(super) struct Cohorts {
-    people: Scratch<u32>,
-    working: Scratch<u32>,
-    eaten: Scratch<u32>,
-    warmed: Scratch<u32>,
-    bread: Scratch<u64>,
-    coal: Scratch<u64>,
-    wood: Scratch<u64>,
-    income: Scratch<u64>,
-    arrears: Scratch<u64>,
-    affected: Scratch<u32>,
-    days: Scratch<u64>,
-    squares: Scratch<u64>,
-}
-
 #[calculation]
 impl Cohorts {
-    pub fn empty() -> Cohorts {
-        Cohorts {
-            people: Scratch::<u32>::new(const { HOUSEHOLD_BANDS + 1 }),
-            working: Scratch::<u32>::new(const { HOUSEHOLD_BANDS + 1 }),
-            eaten: Scratch::<u32>::new(const { HOUSEHOLD_BANDS + 1 }),
-            warmed: Scratch::<u32>::new(const { HOUSEHOLD_BANDS + 1 }),
-            bread: Scratch::<u64>::new(const { HOUSEHOLD_BANDS + 1 }),
-            coal: Scratch::<u64>::new(const { HOUSEHOLD_BANDS + 1 }),
-            wood: Scratch::<u64>::new(const { HOUSEHOLD_BANDS + 1 }),
-            income: Scratch::<u64>::new(const { HOUSEHOLD_BANDS + 1 }),
-            arrears: Scratch::<u64>::new(const { HOUSEHOLD_BANDS + 1 }),
-            affected: Scratch::<u32>::new(const { (HOUSEHOLD_BANDS + 1) * TRIALS }),
-            days: Scratch::<u64>::new(const { (HOUSEHOLD_BANDS + 1) * TRIALS }),
-            squares: Scratch::<u64>::new(const { (HOUSEHOLD_BANDS + 1) * TRIALS }),
-        }
-    }
-
-    fn ordeal(&self, at: u32) -> Ordeal {
-        Ordeal {
-            people: self.affected[at as usize],
-            days: self.days[at as usize],
-            squares: self.squares[at as usize],
-        }
-    }
-
-    fn record(&mut self, at: u32, ordeal: &Ordeal) {
-        self.affected[at as usize] = ordeal.people;
-        self.days[at as usize] = ordeal.days;
-        self.squares[at as usize] = ordeal.squares;
-    }
-
-    pub fn get(&self, rank: u32) -> Cohort {
-        Cohort {
-            people: self.people[rank as usize],
-            working: self.working[rank as usize],
-            eaten: self.eaten[rank as usize],
-            warmed: self.warmed[rank as usize],
-            bread: self.bread[rank as usize],
-            coal: self.coal[rank as usize],
-            wood: self.wood[rank as usize],
-            income: self.income[rank as usize],
-            arrears: self.arrears[rank as usize],
-            hunger: self.ordeal(trial(rank, const { HUNGER })),
-            cold: self.ordeal(trial(rank, const { COLD })),
-        }
-    }
-
-    pub fn set(&mut self, rank: u32, cohort: &Cohort) {
-        self.people[rank as usize] = cohort.people;
-        self.working[rank as usize] = cohort.working;
-        self.eaten[rank as usize] = cohort.eaten;
-        self.warmed[rank as usize] = cohort.warmed;
-        self.bread[rank as usize] = cohort.bread;
-        self.coal[rank as usize] = cohort.coal;
-        self.wood[rank as usize] = cohort.wood;
-        self.income[rank as usize] = cohort.income;
-        self.arrears[rank as usize] = cohort.arrears;
-        self.record(trial(rank, const { HUNGER }), &cohort.hunger);
-        self.record(trial(rank, const { COLD }), &cohort.cold);
-    }
-
     pub fn admit(&mut self, cash: &mut Spread, layer: &Layer, cohort: &Cohort) {
         let at = cash.insert(layer);
         if at == 0 {
             let both = self.get(0u32).joined(cohort);
             self.set(0u32, &both);
         } else {
-            let mut dest = cash.bands() - 1;
-            while dest > at {
-                let previous = self.get(dest - 1);
-                self.set(dest, &previous);
-                dest -= 1;
-            }
-            self.set(at, cohort);
+            self.insert(at, cash.bands() - 1, cohort);
         }
         if cash.overfull() {
             let mut joined = 1u32;
@@ -356,10 +276,7 @@ impl Cohorts {
             cash.combine(joined - 1);
             let both = self.get(joined).joined(&self.get(joined + 1));
             self.set(joined, &both);
-            for dest in joined + 1..const { BANDS } {
-                let next = self.get(dest + 1);
-                self.set(dest, &next);
-            }
+            self.remove(joined + 1, const { BANDS });
         }
     }
 

@@ -1,7 +1,6 @@
 use super::{ProfileChanges, RegistrySource, holdings};
 use crate::{Simulation, World};
 use anyhow::Result;
-use bad_econ_core::gpu::ledger::Scope;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::storage::{layout::LOW_WORD, words::ticks};
 use bad_econ_core::{
@@ -225,55 +224,29 @@ fn read_firms(world: &World, ledger: &LedgerMap<'_>) -> Result<State> {
 
 pub(super) fn apply(simulation: &mut Simulation) -> Result<()> {
     let world = &simulation.world;
-    let meter = world.device.meter.clone();
+    let steps = world.steps();
     let ledger = LedgerMap::of(world, Version::Live)?;
-    let state = meter.within(
-        Scope::Step,
-        || "read_firms".into(),
-        || read_firms(world, &ledger),
-    )?;
-    let mergers = meter.within(
-        Scope::Step,
-        || "find_mergers".into(),
-        || Mergers::of(&world.scenario, &state),
-    );
+    let state = steps.run("read_firms", || read_firms(world, &ledger))?;
+    let mergers = steps.run("find_mergers", || Mergers::of(&world.scenario, &state));
     match mergers.is_empty() {
         true => Ok(()),
         false => {
             let sites = mergers.sites();
-            let held = meter.within(
-                Scope::Step,
-                || "read_sites".into(),
-                || ledger.site_values(world, &sites),
-            )?;
+            let held = steps.run("read_sites", || ledger.site_values(world, &sites))?;
             let mut balances = held.clone();
-            let links = meter.within(
-                Scope::Step,
-                || "read_connections".into(),
-                || connections(world, &mergers),
-            )?;
-            let next = meter.within(
-                Scope::Step,
-                || "settle_firms".into(),
-                || mergers.settle_sites(&mut balances),
-            );
-            let patches = meter.within(
-                Scope::Step,
-                || "prepare_firm_changes".into(),
-                || {
-                    let mut patches = ledger.site_changes(&sites, &held, &balances);
-                    let first_link = patches.len();
-                    patches.extend(mergers.changed_links(links).map(amendment));
-                    patches[first_link..].sort_unstable_by_key(|patch| patch.column);
-                    patches
-                },
-            );
-            meter
-                .within(
-                    Scope::Step,
-                    || "commit_firm_changes".into(),
-                    || commit(simulation, next, sites, &patches),
-                )
+            let links = steps.run("read_connections", || connections(world, &mergers))?;
+            let next = steps.run("settle_firms", || mergers.settle_sites(&mut balances));
+            let patches = steps.run("prepare_firm_changes", || {
+                let mut patches = ledger.site_changes(&sites, &held, &balances);
+                let first_link = patches.len();
+                patches.extend(mergers.changed_links(links).map(amendment));
+                patches[first_link..].sort_unstable_by_key(|patch| patch.column);
+                patches
+            });
+            steps
+                .run("commit_firm_changes", || {
+                    commit(simulation, next, sites, &patches)
+                })
                 .or_else(|error| {
                     simulation.rewind()?;
                     Err(error)

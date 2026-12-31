@@ -2,10 +2,12 @@ pub(crate) mod calculation;
 mod external;
 mod lifecycle;
 mod population;
+mod query;
 mod rule;
+mod storage;
 
 use crate::{
-    columns::{type_name, value_type},
+    columns::{argument, type_name, value_type},
     syntax::{attribute, marked, named_fields},
     table,
 };
@@ -14,10 +16,25 @@ use quote::{format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{Error, Ident, ImplItem, Item, ItemMod, ItemStruct, Result, parse_quote, parse2};
 
+#[derive(Clone, Copy, PartialEq)]
+enum Flow {
+    Production,
+    Consumption,
+}
+
+struct Counter {
+    entity: Ident,
+    field: Ident,
+    quantity: Ident,
+    flow: Flow,
+}
+
 #[derive(Default)]
 struct Model {
     quantities: BTreeSet<Ident>,
+    links: BTreeMap<Ident, BTreeMap<Ident, Ident>>,
     stocks: BTreeMap<Ident, BTreeMap<Ident, Ident>>,
+    counters: Vec<Counter>,
     metrics: BTreeSet<Ident>,
     spawned: BTreeSet<Ident>,
     types: Vec<TokenStream>,
@@ -27,6 +44,14 @@ struct Model {
 
 impl Model {
     fn column(&mut self, entity: &Ident, field: &mut syn::Field) -> Result<()> {
+        if let Some(target) = argument(&field.ty, "Ref")
+            && let Some(name) = &field.ident
+        {
+            self.links
+                .entry(entity.clone())
+                .or_default()
+                .insert(name.clone(), population::name(target)?);
+        }
         let ty = type_name(&field.ty);
         let counted = matches!(ty.as_str(), "u32" | "u64" | "bool");
         let mut account = None;
@@ -53,14 +78,26 @@ impl Model {
                 "conserved" | "produced" | "consumed" if counted => {
                     let quantity = attr.parse_args::<Ident>()?;
                     let marker = format_ident!("__quantity_{quantity}");
-                    if key == "conserved"
+                    if let Some(name) = &field.ident
                         && ty != "bool"
-                        && let Some(name) = &field.ident
                     {
-                        self.stocks
-                            .entry(entity.clone())
-                            .or_default()
-                            .insert(name.clone(), quantity.clone());
+                        match key.as_str() {
+                            "conserved" => {
+                                self.stocks
+                                    .entry(entity.clone())
+                                    .or_default()
+                                    .insert(name.clone(), quantity.clone());
+                            }
+                            _ => self.counters.push(Counter {
+                                entity: entity.clone(),
+                                field: name.clone(),
+                                quantity: quantity.clone(),
+                                flow: match key.as_str() {
+                                    "produced" => Flow::Production,
+                                    _ => Flow::Consumption,
+                                },
+                            }),
+                        }
                     }
                     self.quantities.insert(quantity);
                     let policy: syn::Attribute = match key.as_str() {
@@ -103,6 +140,26 @@ impl Model {
                     "transfers need an integer field with #[conserved(quantity)]",
                 )
             })
+    }
+
+    fn counter(&self, entity: &Ident, column: &Ident, flow: Flow) -> Result<&Ident> {
+        let quantity = self.stock(entity, column)?;
+        let mut counters = self.counters.iter().filter(|counter| {
+            counter.entity == *entity && counter.quantity == *quantity && counter.flow == flow
+        });
+        match (counters.next(), counters.next()) {
+            (Some(counter), None) => Ok(&counter.field),
+            _ => {
+                let role = match flow {
+                    Flow::Production => "produced",
+                    Flow::Consumption => "consumed",
+                };
+                Err(Error::new_spanned(
+                    column,
+                    format!("declare one integer #[{role}({quantity})] counter on {entity}"),
+                ))
+            }
+        }
     }
 
     fn entity(&mut self, mut storage: ItemStruct) -> Result<()> {

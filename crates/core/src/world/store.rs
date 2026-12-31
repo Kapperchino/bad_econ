@@ -449,8 +449,8 @@ impl SurveyStore {
 }
 
 #[derive(Default)]
-struct DerivedStores {
-    summed: BTreeSet<ColumnId>,
+pub(super) struct DerivedStores {
+    summed: super::summary::CachedSums,
     indexes: BTreeMap<IndexId, Arc<IndexStore>>,
     surveys: BTreeMap<Survey, Arc<SurveyStore>>,
     active: BTreeMap<&'static str, Arc<ActiveSet>>,
@@ -495,8 +495,19 @@ pub struct Derived {
 }
 
 impl Derived {
-    pub fn replace_sums(&self, columns: BTreeSet<ColumnId>) -> BTreeSet<ColumnId> {
-        std::mem::replace(&mut self.keeping().summed, columns)
+    pub(super) fn take_summary(
+        &self,
+        plan: &'static super::SummaryPlan,
+        output: &TableStore,
+    ) -> BTreeSet<ColumnId> {
+        self.keeping()
+            .summed
+            .take(plan, Arc::downgrade(&output.derived.stores))
+    }
+
+    pub(super) fn store_summary(&self, plan: &'static super::SummaryPlan, output: &TableStore) {
+        self.keeping().summed =
+            super::summary::CachedSums::new(plan, Arc::downgrade(&output.derived.stores));
     }
 
     fn stores(&self) -> MutexGuard<'_, DerivedStores> {
@@ -629,7 +640,7 @@ impl Derived {
     fn wrote(&self, columns: &BTreeSet<ColumnId>) {
         if self.used.load(Ordering::Acquire) {
             let mut stores = self.stores();
-            stores.summed.retain(|column| !columns.contains(column));
+            stores.summed.wrote(columns);
             stores
                 .pasts
                 .iter_mut()
@@ -712,6 +723,12 @@ impl World {
         };
         world.adopt(tables);
         world
+    }
+
+    pub fn steps(&self) -> super::Steps {
+        super::Steps {
+            meter: self.device.meter.clone(),
+        }
     }
 
     pub fn play(&self) -> Play<'_> {

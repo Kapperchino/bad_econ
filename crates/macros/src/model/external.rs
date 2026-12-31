@@ -78,7 +78,7 @@ impl Domain {
     }
 
     fn compile(mut self, mut item: ItemFn) -> Result<TokenStream> {
-        super::rule::slices(&mut item)?;
+        self.group = super::rule::slices(&mut item)?.or(self.group);
         self.visit_block_mut(&mut item.block);
         super::calculation::Calculation.visit_signature_mut(&mut item.sig);
         super::calculation::Calculation.visit_block_mut(&mut item.block);

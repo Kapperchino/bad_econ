@@ -211,15 +211,14 @@ impl Party {
     }
 
     fn clear_together(parties: &[Self], crowds: &Groups, markets: &mut Markets<'_>) -> Result<()> {
-        let meter = markets.world.device.meter.clone();
-        let step = |name: &'static str| move || name.to_string();
-        let opened = meter.within(Scope::Step, step("open the stalls"), || {
+        let steps = markets.world.steps();
+        let opened = steps.run("open the stalls", || {
             parties
                 .iter()
                 .map(|party| party.open(crowds, markets))
                 .collect::<Result<Vec<_>>>()
         })?;
-        let stalls = meter.within(Scope::Step, step("fill the purses"), || {
+        let stalls = steps.run("fill the purses", || {
             let shoppings = opened.iter().map(|stalls| &stalls.purses);
             let shoppings = shoppings.collect::<Vec<_>>();
             let customers = Shopping::customers(&markets.world.device, &shoppings)?;
@@ -229,17 +228,15 @@ impl Party {
             });
             anyhow::Ok(funded.collect::<Vec<_>>())
         })?;
-        let assignments = meter.within(Scope::Step, step("match buyers and sellers"), || {
-            assign(markets, &stalls)
-        })?;
+        let assignments = steps.run("match buyers and sellers", || assign(markets, &stalls))?;
         let prepared = || parties.iter().zip(&stalls);
-        let sales = meter.within(Scope::Step, step("settle the trades"), || {
+        let sales = steps.run("settle the trades", || {
             prepared()
                 .zip(assignments)
                 .map(|((party, stalls), assignments)| party.settle(markets, stalls, assignments))
                 .collect::<Result<Vec<_>>>()
         })?;
-        meter.within(Scope::Step, step("report and restock"), || {
+        steps.run("report and restock", || {
             prepared()
                 .zip(&sales)
                 .try_for_each(|((party, stalls), sales)| {

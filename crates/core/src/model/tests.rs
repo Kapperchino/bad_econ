@@ -131,10 +131,8 @@ mod canal {
     impl Basin {
         fn flow(&mut self, sources: &[Source]) {
             let amount = sources[self.source as usize].flow;
-            self.inflow += amount;
-            self.held += amount;
-            self.outflow += 1;
-            self.held -= 1;
+            self.held.produce(amount);
+            self.held.consume(1);
         }
     }
 }
@@ -207,5 +205,264 @@ fn model_transfers_read_once_and_rewind_both_sides_on_overdraft_on_gpu() -> Resu
     assert!(world.advance().is_err());
     assert_eq!(world.entities::<Account>()?, accounts);
     assert_eq!(world.entities::<Client>()?, clients);
+    Ok(())
+}
+
+#[model]
+mod auctions {
+    pub struct Offer {
+        pub market: u32,
+        pub price: u32,
+        pub units: u64,
+    }
+
+    #[derive(Default, Debug, PartialEq)]
+    pub struct Buyer {
+        pub market: u32,
+        pub seller: u32,
+        pub first: u32,
+        pub highest: u32,
+        pub stock: u64,
+        pub seen: u32,
+        pub total: u32,
+        pub local: bool,
+        pub supplied: bool,
+    }
+
+    impl Buyer {
+        fn compare(&mut self, offers: &[Offer]) {
+            let best = offers
+                .iter()
+                .filter(|o| o.market == self.market)
+                .min_by(|o| o.price);
+            let first = offers.iter().find(|o| o.market == self.market);
+            let stock = offers
+                .iter()
+                .filter(|o| o.market == self.market)
+                .map(|o| o.units)
+                .sum::<u64>();
+            let seen = offers.iter().filter(|o| o.market == self.market).count();
+            let total = offers
+                .iter()
+                .filter(|o| o.market == self.market)
+                .map(|o| o.price)
+                .sum::<u32>();
+            let local = offers.iter().any(|o| o.market == self.market);
+            let supplied = offers
+                .iter()
+                .filter(|o| o.market == self.market)
+                .all(|o| o.units > 0);
+            self.seller = best.index_or(u32::MAX);
+            self.first = first.index_or(u32::MAX);
+            self.stock = stock;
+            self.seen = seen;
+            self.total = total;
+            self.local = local;
+            self.supplied = supplied;
+            if local {
+                let highest = offers
+                    .iter()
+                    .filter(|o| o.market == self.market)
+                    .max_by(|o| o.price);
+                self.highest = highest.key_or(0);
+            }
+        }
+    }
+
+    #[derive(Default, Debug, PartialEq)]
+    pub struct Exchange {
+        pub first: u32,
+        pub units: u64,
+        pub vacant: bool,
+    }
+
+    impl Exchange {
+        fn clear(&mut self, offers: &[Offer]) {
+            let cheapest = offers.iter().group_by(|o| o.market, 3).min_by(|o| o.price);
+            let totals = offers
+                .iter()
+                .group_by(|o| o.market, 3)
+                .map(|o| o.units)
+                .sum::<u64>();
+            self.first = cheapest.at(1).index_or(u32::MAX);
+            self.vacant = !cheapest.at(2).found();
+            self.units = totals.at(1);
+        }
+    }
+}
+
+#[test]
+fn model_queries_handle_empty_groups_ties_and_wide_totals_on_gpu() -> Result<()> {
+    use auctions::{Buyer, Exchange, Offer};
+    let mut builder = auctions::builder();
+    builder
+        .create(67, |index| Offer {
+            market: (index % 2) as u32,
+            price: if matches!(index, 31 | 33) { 1 } else { 7 },
+            units: 1u64 << 33,
+        })
+        .create(3, |market| Buyer {
+            market: market as u32,
+            ..Buyer::default()
+        })
+        .create(1, |_| Exchange::default());
+    let mut world = builder.open(5)?;
+    world.advance()?;
+    let buyers = world.entities::<Buyer>()?;
+    assert_eq!(
+        buyers[1],
+        Buyer {
+            market: 1,
+            seller: 31,
+            first: 1,
+            highest: 7,
+            stock: 33 << 33,
+            seen: 33,
+            total: 219,
+            local: true,
+            supplied: true
+        }
+    );
+    assert_eq!(
+        buyers[2],
+        Buyer {
+            market: 2,
+            seller: u32::MAX,
+            first: u32::MAX,
+            supplied: true,
+            ..Buyer::default()
+        }
+    );
+    assert_eq!(
+        world.entities::<Exchange>()?,
+        [Exchange {
+            first: 31,
+            units: 33 << 33,
+            vacant: true
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn model_query_faults_rewind_the_entire_turn_on_gpu() -> Result<()> {
+    use auctions::{Buyer, Exchange, Offer};
+    for (market, units, fault) in [
+        (1, u64::MAX, "ArithmeticOverflow"),
+        (3, 1, "DanglingReference"),
+    ] {
+        let mut builder = auctions::builder();
+        builder
+            .create(2, move |index| Offer {
+                market,
+                price: 3,
+                units: if index == 0 { units } else { 1 },
+            })
+            .create(1, |_| Buyer::default())
+            .create(1, |_| Exchange::default());
+        let mut world = builder.open(5)?;
+        assert_eq!(
+            world.advance().unwrap_err().to_string(),
+            format!("day 0 raised {fault}")
+        );
+        assert_eq!(world.entities::<Buyer>()?, [Buyer::default()]);
+        assert_eq!(world.entities::<Exchange>()?, [Exchange::default()]);
+    }
+    Ok(())
+}
+
+#[model]
+mod services {
+    pub struct Worker {
+        pub office: Ref<Office>,
+        pub wage: u32,
+    }
+
+    #[derive(Debug, Default, PartialEq)]
+    pub struct Office {
+        pub payroll: u32,
+        pub first: u32,
+        pub below: u32,
+    }
+
+    impl Office {
+        fn settle(&mut self, workers: &[Worker]) {
+            let payroll = workers
+                .iter()
+                .filter(|w| w.office.row() == self.index())
+                .map(|w| w.wage)
+                .sum::<u32>();
+            let cheapest = workers
+                .iter()
+                .filter(|w| self.index() == w.office.row())
+                .min_by(|w| w.wage);
+            let below = workers
+                .iter()
+                .filter(|w| w.office.row() == self.index())
+                .filter(|w| w.wage < payroll)
+                .count();
+            self.payroll = payroll;
+            self.first = cheapest.index_or(u32::MAX);
+            self.below = below;
+        }
+    }
+
+    impl Worker {
+        fn rotate(&mut self) {
+            self.office = Ref::<Office>::new((self.office.row() + 1) % 3);
+        }
+    }
+}
+
+#[test]
+fn model_relationship_queries_follow_changed_links_and_keep_original_indices_on_gpu() -> Result<()>
+{
+    use services::{Office, Worker};
+    let mut builder = services::builder();
+    builder
+        .create(3, |_| Office::default())
+        .create(67, |row| Worker {
+            office: (row % 2) as u32,
+            wage: 7,
+        });
+    let mut world = builder.open(13)?;
+    world.advance()?;
+    let offices = world.entities::<Office>()?;
+    assert_eq!(
+        offices[1],
+        Office {
+            payroll: 231,
+            first: 1,
+            below: 33
+        }
+    );
+    assert_eq!(
+        offices[2],
+        Office {
+            first: u32::MAX,
+            ..Office::default()
+        }
+    );
+    world.advance()?;
+    let next = world.entities::<Office>()?;
+    assert_eq!(
+        next,
+        [
+            Office {
+                first: u32::MAX,
+                ..Office::default()
+            },
+            Office {
+                payroll: 238,
+                first: 0,
+                below: 34
+            },
+            Office {
+                payroll: 231,
+                first: 1,
+                below: 33
+            }
+        ]
+    );
     Ok(())
 }

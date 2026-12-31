@@ -8,7 +8,7 @@ use bad_econ_core::{
     policy::{PolicyPlan, Quantity},
     table,
     table::{At, Extents, Key, KeyCount, Strand, Table, TableName},
-    world::TableStore,
+    world::{SummaryPlan, SummarySource, TableStore},
 };
 use bad_econ_domain::{
     ColumnIndex, Economy, HousingState, codes::word_codes, enterprise::EnterpriseModel,
@@ -19,7 +19,7 @@ use bad_econ_world::{
     stock::each_good,
     tables::{ActorView, Actors, Cash, Crew, FirmView, Firms, LedgerCell},
 };
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 const HOUSING_BUSINESS_TYPE: u32 = 3;
 
@@ -349,43 +349,44 @@ fn add_cash(group: &Group, part: &Section, actors: &Actors, lane: &mut Folded) {
     }
 }
 
-pub(super) fn measure(audited: super::ledgers::Audited<'_>, measurement: Measurement) {
-    let world = audited.into_world();
+static TOTALS: LazyLock<SummaryPlan> = LazyLock::new(|| {
     use SummaryLayout as S;
-    let column = |row| LedgerCell::of(MetricDefinition::of(row).column).column;
-    let reusable = (S::PUBLIC_FUNDS..=S::PUBLIC_WAGES)
-        .chain(S::TRANSIT..S::PRODUCED)
-        .chain(S::USED..S::CONSUMED)
-        .chain(S::CONSUMPTION..S::MINIMUM_WAGE);
-    let previous = world
-        .table(Actor::NAME)
-        .derived
-        .replace_sums(reusable.clone().map(column).collect());
-    let refresh = match measurement {
-        Measurement::Report => vec![1u32; S::METRICS],
-        Measurement::Balances => {
-            let mut needed = vec![0u32; S::METRICS];
-            needed[S::CASH as usize] = 1;
-            needed[S::INVENTORIES as usize..S::TRANSIT as usize].fill(1);
-            needed[S::PRODUCED as usize..S::USED as usize].fill(1);
-            for row in reusable {
-                needed[row as usize] = u32::from(!previous.contains(&column(row)));
-            }
-            needed
-        }
-    };
-    let flags = world.table(Metric::NAME).column(metric::refresh::ID);
-    world.device.write(&flags, &refresh);
-    match world.config().actors {
-        0..=65_536 => world
-            .play()
-            .run(measure_parts::<16>::default())
-            .run(total_metrics::<16>::default()),
-        _ => world
-            .play()
-            .run(measure_parts::<MAX_PARTS>::default())
-            .run(total_metrics::<MAX_PARTS>::default()),
-    };
+    let schema = Actor::schema();
+    let policies = PolicyPlan::of([&schema]);
+    SummaryPlan::new(
+        metric::total::ID,
+        (0..S::METRICS as u32).map(|row| match row {
+            S::CASH => SummarySource::Columns(policies.conserved[Cash::NAME].held.clone()),
+            S::PUBLIC_FUNDS..=S::PUBLIC_WAGES
+            | S::TRANSIT..S::PRODUCED
+            | S::USED..S::CONSUMED
+            | S::CONSUMPTION..S::MINIMUM_WAGE => SummarySource::Columns(vec![
+                LedgerCell::of(MetricDefinition::of(row).column).column,
+            ]),
+            S::INVENTORIES..S::TRANSIT | S::PRODUCED..S::USED => SummarySource::Always,
+            _ => SummarySource::Report,
+        }),
+    )
+});
+
+pub(super) fn measure(audited: super::ledgers::Audited<'_>, mode: SummaryMode) {
+    let world = audited.into_world();
+    let actors = world.table(Actor::NAME);
+    let metrics = world.table(Metric::NAME);
+    TOTALS.refresh(actors, metrics, mode, |refresh| {
+        let flags = metrics.column(metric::refresh::ID);
+        world.device.write(&flags, refresh);
+        match world.config().actors {
+            0..=65_536 => world
+                .play()
+                .run(measure_parts::<16>::default())
+                .run(total_metrics::<16>::default()),
+            _ => world
+                .play()
+                .run(measure_parts::<MAX_PARTS>::default())
+                .run(total_metrics::<MAX_PARTS>::default()),
+        };
+    });
 }
 
 #[bad_econ_core::model(collective)]
@@ -400,15 +401,14 @@ fn measure_parts<const N: u32>(
     mut control: Control,
     group: Group,
 ) {
-    let section = Section {
-        index: part.index(),
-        count: const { N },
-    };
-    let measure = Measure::of(&metric);
-    let column = actors.strand(measure.ordinal);
-    let mut lane = Folded::none(measure.operation);
-    let refresh = metric.refresh != 0;
-    if refresh {
+    if metric.refresh != 0 {
+        let section = Section {
+            index: part.index(),
+            count: const { N },
+        };
+        let measure = Measure::of(&metric);
+        let column = actors.strand(measure.ordinal);
+        let mut lane = Folded::none(measure.operation);
         match measure.source.bits() {
             Source::COLUMN | Source::INVENTORY | Source::PRODUCED => {
                 add_column(&group, &section, &column, &mut lane);
@@ -435,24 +435,26 @@ fn measure_parts<const N: u32>(
                 measure.add_resale(&measured, &mut lane);
             }
         }
-    }
-    let measured = group.folded(&lane).record(&mut control.words);
-    if group.leader() && refresh {
-        metric.parts[At::<Part>::new(part.index())] = measured;
+        let measured = group.folded(&lane).record(&mut control.words);
+        if group.leader() {
+            metric.parts[At::<Part>::new(part.index())] = measured;
+        }
     }
 }
 
 #[bad_econ_core::model(collective)]
 fn total_metrics<const N: u32>(metric: &mut Metric, mut control: Control, group: Group) {
-    let operation = metric.operation;
-    let mut parts = Folded::none(operation);
-    for part in group.split(0u32, const { N }) {
-        parts.add(native(metric.parts[At::<Part>::new(part)]));
-    }
-    let total = group.folded(&parts).record(&mut control.words);
-    let unmeasured = operation.is(Reduction::Minimum) && native(total) == u64::MAX;
-    if group.leader() {
-        metric.total = select(unmeasured, zero(), total);
+    if metric.refresh != 0 {
+        let operation = metric.operation;
+        let mut parts = Folded::none(operation);
+        for part in group.split(0u32, const { N }) {
+            parts.add(native(metric.parts[At::<Part>::new(part)]));
+        }
+        let total = group.folded(&parts).record(&mut control.words);
+        let unmeasured = operation.is(Reduction::Minimum) && native(total) == u64::MAX;
+        if group.leader() {
+            metric.total = select(unmeasured, zero(), total);
+        }
     }
 }
 

@@ -84,6 +84,7 @@ fn definition(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let mut item: ItemStruct = parse2(item)?;
     fields(&mut item);
     let deref = deref(&mut item)?;
+    let storage = super::storage::generate(&mut item)?;
     let mut expanded = Vec::<Ident>::new();
     for derive in item
         .attrs
@@ -115,6 +116,7 @@ fn definition(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         #[derive(CubeType, #(#derives),*)]
         #item
         #deref
+        #storage
     })
 }
 
