@@ -979,7 +979,7 @@ fn estimate_costs(
 ) {
     if customers.holds(id.row) {
         let row = customers.at(id.row).row;
-        let tip = query_one(outing.tip(row, &mut control.words));
+        let tip = outing.tip(row, &mut control.words);
         let limit = outing.limit(row, &tip);
         let mut demand = Demand::none();
         let purchases = (outing.crew.first(row)..outing.crew.past(row))

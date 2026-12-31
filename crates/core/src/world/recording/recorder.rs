@@ -416,6 +416,10 @@ impl Recorder {
                 .filter(|cast| mark.names(cast.spec.name));
             let named = named.cloned().collect::<Vec<_>>();
             let found = named.first().map(|cast| Witnesses {
+                locations: named
+                    .iter()
+                    .map(|cast| cast.spec.location.to_string())
+                    .collect(),
                 systems: named
                     .iter()
                     .map(|cast| cast.spec.name.to_string())

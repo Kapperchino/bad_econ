@@ -104,7 +104,9 @@ To let entities start work at different times, declare a `#[timer]` field of typ
 
 A `#[when(launch)]` method takes `&mut self`. It runs when the timer is due or overdue and clears it before executing the body, so the handler can schedule another event. A zero delay fires at the next invocation of that handler, which can be later in the same turn. Give independent events separate fields. For a construction or delivery queue, store each job as an entity with its own timer, payload and links. The [Shipyard](examples/shipyard.rs) uses this pattern for projects. Checkpoints and rollback include pending work.
 
-Use `#[when_changed(cost)]` on a mutable rule to react on each row’s first visit and subsequently only when its cost differs from the previous visit. Watch an integer or boolean field. The engine stores that value before running the body, so changes made by the handler are visible on the following visit. This checks the field on the GPU each turn. It can skip the work inside the handler even when another row changed.
+Use `#[when_changed(cost)]` on a mutable rule to react on each row’s first visit and subsequently only when its cost differs from the previous visit. Watch an integer or boolean field. The engine stores that value before running the body, so changes made by the handler are visible on the following visit. Use `#[when_changed(station.cost)]` to watch a field through a `Ref<Station>`. The handler compares values, so reassignment to another station with the same cost does not trigger it.
+
+For single-lane update rules the compiler records writes to watched fields on the GPU. Multiple writes to a row occupy one slot per subscription. The next handler can use that list directly or expand it through the reverse relationship index. The handler checks the final value against its last observation, so writing and then restoring the original value has no effect. The first visit, a change in relationship layout, a restore or an untracked write can require a full pass. Cooperative handlers use the value check on each row.
 
 ### Several deadlines per entity
 
@@ -113,6 +115,59 @@ Use `#[queue] pub arrivals: [u32; 4]` for up to four pending deadlines handled b
 A `#[when(arrivals)]` rule clears all currently due slots and runs once per expired deadline. The handler can enqueue new work, including a zero-delay event, without reentering itself during that drain. An overfull queue raises `SeatsExhausted` and rolls back the turn. Use separate job entities for distinct payloads or for jobs that spawn or remove entities. See the [queue and replay scenarios](src/model/tests/timing.rs).
 
 Use `#[queue] pub freight: [Scheduled<u64>; 3]` to carry an integer with each deadline. The supported payloads are `u32`, `i32` and `u64`. Initialize an empty queue with `[Scheduled::default(); 3]`. Call `self.freight.schedule(delay, cargo)`, read `self.freight.payload()` in the corresponding `#[when(freight)]` handler, and cancel pending events with `self.freight.cancel(cargo)`. The handler processes a snapshot of due events in slot order. Cancellation and rescheduling inside it affect the next drain. For a variable number of jobs, use a job population with its own timer and a link to the recipient.
+
+### Structured messages
+
+Use an `#[event]` population for a queue that grows as senders create messages. The event can carry ordinary model fields and typed references. A delay of zero or one delivers on the next turn. Larger delays count from the sending turn. The engine adds `deliver_on` and `cancelled` fields, so leave those names free.
+
+```rust
+use bad_econ_core::model::model;
+
+#[model]
+mod deliveries {
+    #[event]
+    pub struct Shipment {
+        pub recipient: Ref<Port>,
+        pub cargo: u64,
+        pub order: u32,
+    }
+
+    pub struct Fleet {
+        pub destination: Ref<Port>,
+    }
+
+    pub struct Port {
+        pub inventory: u64,
+    }
+
+    impl Fleet {
+        fn sail(&self) {
+            self.send(2u32, Shipment {
+                recipient: self.destination,
+                cargo: 40u64,
+                order: self.index(),
+            });
+        }
+    }
+
+    impl Shipment {
+        fn recall(&mut self) {
+            if self.order == 3 {
+                self.cancelled = true;
+            }
+        }
+    }
+
+    impl Port {
+        #[on(recipient)]
+        fn unload(&mut self, shipment: Shipment) {
+            self.inventory += shipment.cargo;
+        }
+    }
+}
+```
+
+Declare cancellation rules before the receivers that should see them. Every subscribed method sees the due, uncancelled messages for its recipient. The engine removes expired and cancelled messages at the lifecycle boundary and includes outstanding deliveries in checkpoints. Each send site uses the same restrictions as a spawn. To send several messages from a row, use separate statements in a read-only method, optionally inside a shared guard.
 
 ## Searching and summarizing collections
 
@@ -252,6 +307,14 @@ Use `semi_join_by` with the same arguments to select each left row with a match 
 
 Use `rows.iter().flat_map(|row| 0u32..row.count)` to expand each row into a variable-length integer range. Subsequent filters, maps and consumers receive the integers. A cursor can pause within a range. As with joins, the match index refers to the source row.
 
+Use `left_join_by` with the same keys as `join_by` to retain every left row. The closure receives `(left, matched)`. Use `matched.found()` or `matched.index_or(fallback)` to handle a missing partner. A missing partner produces exactly one entry. Duplicate keys produce one entry per matching right row. Reversing the two inputs gives a right outer join.
+
+Use `(2u32..4u32).chain(7u32..9u32)` to traverse consecutive ranges. You can also concatenate collection iterators with matching element types. A nested expression such as `parents.iter().flat_map(|p| children.iter().filter(|c| c.key == p.key).map(|c| c.price))` visits the child collection in order for each parent. Prefer an indexed join for a large equality search.
+
+Use `let entries = prices.collect::<[u32; 64]>();` to materialize a variable number of numeric values locally. Only the collected prefix is available from `entries.iter()`. Exceeding the capacity faults the turn. Keeping the iterator lazy avoids this storage when a single pass is enough.
+
+Use `events.iter().window_sum_by(8, 3, |event| event.group, |event| event.amount)` to emit a running sum for each event over its group's last three values, including the current one. The group and window capacities are positive compile-time constants. The group key is a zero-based `u32`, and the amount and running sum are `u64`. Groups can be interleaved.
+
 Use `players.iter().join(clubs.iter(), |p| p.club).max_by(|(p, c)| p.score * c.multiplier)` to follow a typed `Ref<Club>` for each player. This is a direct lookup per player. The match index identifies the player. Inside the closure, `p.index()` and `c.index()` address their respective populations. An invalid link fails the turn.
 
 Use `orders.iter().zip(prices.iter()).map(|(order, price)| order.units * price.amount).sum::<u32>()` to combine two collections by position. The shorter collection sets the length. You can zip two ranges or a range and a collection. A sparse `Listed` source keeps its original slot positions and skips unoccupied slots. Use `Packed` when you need consecutive positions.
@@ -260,7 +323,7 @@ Use `.filter_map(|x| if x.active { Some(x.stock) } else { None })` to compute a 
 
 ### Calculations that search a collection
 
-Call free calculations inside an inline model directly. The compiler follows calls between those functions and supplies the query context and fault tracking. It does the same for local functions declared inside a named rule. Keep explicit `query(...)` for query helpers declared separately with `#[calculation]` when their definitions are outside the macro’s scope.
+Call free calculations inside an inline model directly. The compiler follows calls between those functions and supplies the query context and fault tracking. It does the same for local functions declared inside a named rule. Inside a `#[calculation]` implementation, calls to other methods on `self` inherit the caller’s context. A separately compiled calculation can be called directly from a model rule across a module or crate boundary. That entry point runs serially on the calling lane and keeps fault attribution. An explicit `query(...)` selects the cooperative entry point when the caller can provide a uniform execution context. For free functions use the module-qualified path with this form.
 
 ```rust
 use bad_econ_core::model::model;
@@ -343,6 +406,8 @@ The compiler selects a serial traversal for ordered folds and estimates the work
 
 For a sequence of related queries with shared control flow, use `query(|| { ... })`. Every participant follows the same decisions. Place a side effect that must occur once in `once(|| { ... })`. When a following iteration needs to see the writes, use `commit(|| { ... })` at a uniform point in the model rule. See [farm consolidation](../agents/src/property/enclosure.rs). For a named rule where each owner processes a group of members, `#[members(Basket)]` describes the member population. The planner uses the single-lane strategy when the member count is no greater than the owner count. [Individual and pooled shopping](../markets/src/market/purses.rs) now use one search rule. The optional attribute `#[draws_with(Standing, find_crowds)]` preserves a previous random stream when that table or its index is supplied. It keys draws to the simulation configuration independently of lane selection.
 
+When you run `bad_econ_core::world::Profile::of(&mut world, days)?`, eligible integer reductions try single-lane and parallel execution on successive turns. The planner compares three GPU measurements of each mode for a population size range. It uses the faster median on later turns. Each turn executes once. Growing into a different power-of-two size range discards those samples. The normal size estimate applies until profiling has collected enough measurements. Timing includes the effect of filtering and uneven partitions. The engine does not time every normal frame.
+
 ## Resource accounting
 
 For `stock.produce(amount)`, declare one integer `#[produced(resource)]` field on the same entity as the `#[conserved(resource)]` stock. For `stock.consume(amount)`, use `#[consumed(resource)]`. Use the same integer width. The compiler resolves the counter by resource and direction. It rejects a missing or ambiguous counter. The method evaluates the amount once, changes the stock and records the flow. In Colony, a depot with enough ore consumes two units and produces three batteries. Guard the inputs before making the changes when a shortage should skip the recipe. A failed turn rolls back both sides of a transfer and all changes to the counters.
@@ -365,6 +430,10 @@ A batch can debit several partner populations. The first partner debited in the 
 
 Use `let lots = self.batch_lots(requested, || { ... });` for a partial fill. Supply a `u32` upper bound. Each transfer in the closure gives the amount **per lot**. Repeated debits of a field share one balance. The engine fills the largest whole number of lots affordable by every party and returns zero on an unmet requirement or a lost reservation. A request for nine lots at five coins and three goods per lot with sixteen coins and thirteen goods fills three lots. See the [multi-supplier and partial-fill scenarios](src/model/tests/engine.rs).
 
+Use `reserve(banks[self.bank.row()].funds, 2u32);` inside a transaction to protect the first two units of a debited balance. The floor applies once across repeated debits and is excluded from the available lot count. The compiler checks that the reserved account is actually debited through the same link.
+
+For stable lowest-key-first ordering use `self.batch_transaction_by(self.priority, || { ... })` or `self.batch_lots_by(limit, self.priority, || { ... })`. Ties follow the original customer order. With a single supplier population the engine sorts by supplier and priority, then processes suppliers in parallel. When several supplier populations share stock, one ordered pass arbitrates all orders. This preserves priority across competing suppliers and can limit throughput. The rotating batch is still available for independent supplier groups.
+
 ## Model rules and engine decisions
 
 Declare a `#[settings]` struct in the model. Add it as a method parameter wherever a rule needs it. Set the initial value with `game.parameters(...)` before opening the world. For example, a player action can change the weather in [Village](examples/village.rs) with `world.tune(harvest::Season { rain: 0.8 })` before the next `world.advance()?`.
@@ -376,7 +445,7 @@ Declare a `#[settings]` struct in the model. Add it as a method parameter wherev
 
 ## Derived values and game views
 
-The compiler recognizes daily assignments with a read-only calculation and disjoint input and output fields. It can reuse a previously computed field for adjacent assignments of the same pure method. For a rule that ends with a single assignment, the scheduler can skip the entire dispatch while the input columns, output column and population sizes remain current. This includes simple immutable reductions. A write invalidates the column even when the new value is equal. Stateful updates, random draws, settings and elapsed time keep their normal schedule. Restore, rollback and population changes invalidate affected cached data.
+The compiler recognizes daily assignments with a read-only calculation and disjoint input and output fields. It can reuse a previously computed field in later expressions across unrelated assignments, until a dependency or that field changes. The scheduler can fuse a producer with its row-local consumers and track the combined inputs and outputs. For a rule that ends with a single assignment, the scheduler can skip the entire dispatch while the input columns, output column and population sizes remain current. This includes simple immutable reductions. A write invalidates the column even when the new value is equal. Stateful updates, random draws, settings and elapsed time keep their normal schedule. Restore, rollback and population changes invalidate affected cached data.
 
 Use `rows.related(|row| row.owner)` on a slice to traverse an indexed reverse relationship. The selected field must be a `Ref` to the current population. The example below exposes only the persistent station ID and total passengers to the UI.
 
@@ -430,13 +499,21 @@ fn main() -> Result<()> {
 - `#[identified]` adds an engine-managed `stable_id` column. Its `u64` values survive row compaction and checkpoint replay. Use `world.find::<Station>(id)?` to locate a surviving entity. For multiple IDs use `world.find_many::<Station>(&ids)?` or `display.by_id(&world, &ids)?`. GPU binary searches keep request order and return `None` for removed entities.
 - `projection!` takes a population and a capture-free expression with field names as parameters. Use `read` for every row, `range` for a contiguous subset, or `request` and `wait` to overlap GPU readback with other work. The asynchronous snapshot is taken when requested.
 - `changed` returns `Some(rows)` on first use and after invalidation. An unchanged projection returns `None` without a GPU download.
-- `world.execution_plan()?` shows stage dependencies, fusion, execution modes, thresholds and skipped dispatches. `world.inspect_turn()?` advances one turn with timing and fault collection. Check the recording’s `outcome` and `culprit()` for a failed turn. Its witnesses can identify the responsible system, first row and recorded cell values.
+- `changed_rows` compares raw projected values on the GPU and downloads the changed records in index order. Its result contains the new row count and a list of `ChangedRow { index, value }`. Resize the host copy to the new length and apply the changes by index. Include `stable_id` to identify moves after compaction. This cursor is independent of `changed`.
+- `visible_buffer(&world, "visible")` filters on a nonzero single-word column and returns a GPU `Frame`. Word zero holds the instance count. Each record occupies `frame.stride` words, beginning with the row index followed by the selected fields in projection order. The host expression is only applied for downloads. Use `frame.metal()?` on native Metal or `frame.wgpu()?` with a shared wgpu device. Keep the managed resource alive until the draw completes and respect its offset. Synchronize before consuming it from a different queue.
+- `world.execution_plan()?` shows stage dependencies, fusion, execution modes, thresholds and skipped dispatches. `world.inspect_turn()?` advances one turn with timing and fault collection. Check the recording’s `outcome` and `culprit()` for a failed turn. Its witnesses can identify the responsible system, source file and line, first row and recorded cell values.
 
 ## Spatial and road searches
 
 Use `let next = self.nearest(self.position, radius);` with a `#[sight]` field to search the engine’s spatial index. The result excludes the current row. It provides `found()`, `index_or(fallback)` and `distance_squared`. Equal distances favor the lower row.
 
 For a small directed graph, use `roads.shortest_path(NODES, start, goal, |road| road.from, |road| road.to, |road| road.cost)`. Supply a positive compile-time node count and zero-based endpoints with unsigned costs. The engine relaxes edges in source order until distances settle. `route.next` identifies the first hop and `route.distance_or(fallback)` supplies the total. Unreachable paths and costs reaching or exceeding `u32::MAX` have no result. Invalid node IDs fail the turn. The engine allocates two local arrays per search. For larger graphs see the shared graph facilities below.
+
+For a box around an entity, use `for other in self.in_region(self.position, Vec2::new(4.0f32, 1.0f32)) { ... }`. The vector supplies the inclusive half extents along each axis. The spatial index narrows the search before checking each offset.
+
+For directed reachability use `roads.reachable(NODES, start, goal, |e| e.from, |e| e.to)`. The smallest node ID in a weakly connected component is `roads.component(NODES, start, |e| e.from, |e| e.to)`. For a small capacity network, `roads.max_flow(NODES, start, goal, |e| e.from, |e| e.to, |e| e.capacity)` computes the maximum directed flow as a `u64`. It combines parallel edges and stores a square residual matrix locally.
+
+For larger routing queries from game code use `Network::<road::from, road::to, road::cost>::new(nodes)?` from `bad_econ_core::model` with three `u32` column markers. `network.route(&world, start, goal)?` returns an optional path with `next` and `distance`. A search stores its tree in a device buffer. Later destinations for the same origin reuse that tree. The cache limits resident origins to about 64 MiB of trees, retaining at least one. A write to any edge column in the network invalidates the cached trees. This interface computes a new origin in one GPU lane and suits repeated destination lookups better than bulk searches over many origins.
 
 ## A separate Cargo project
 

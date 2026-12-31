@@ -75,11 +75,107 @@ impl Paths {
         improves
     }
 
+    pub fn component(&self) -> u32 {
+        let mut least = self.start;
+        for node in 0u32..comptime!(self.nodes as u32) {
+            if self.distances[node as usize] < u32::MAX {
+                least = min(least, node);
+            }
+        }
+        least
+    }
+
     pub fn to(&self, target: u32, faults: &mut Faults) -> Route {
         let at = super::query::bucket(target, comptime!(self.nodes), faults) as usize;
         Route {
             next: self.hops[at],
             distance: self.distances[at],
         }
+    }
+}
+
+#[derive(CubeType)]
+pub struct Flow {
+    remaining: Array<u64>,
+    parent: Array<u32>,
+    queue: Array<u32>,
+    #[cube(comptime)]
+    nodes: usize,
+}
+
+pub const fn matrix(nodes: usize) -> usize {
+    assert!(nodes > 0 && nodes <= 65535);
+    nodes * nodes
+}
+
+#[cube]
+impl Flow {
+    pub fn new(#[comptime] nodes: usize) -> Flow {
+        Flow {
+            remaining: super::filled::<u64>(0u64, comptime!(matrix(nodes))),
+            parent: Array::<u32>::new(nodes),
+            queue: Array::<u32>::new(nodes),
+            nodes: comptime!(nodes),
+        }
+    }
+
+    pub fn connect(&mut self, from: u32, to: u32, capacity: u32, faults: &mut Faults) {
+        let a = super::query::bucket(from, comptime!(self.nodes), faults);
+        let b = super::query::bucket(to, comptime!(self.nodes), faults);
+        let slot = a * comptime!(self.nodes as u32) + b;
+        self.remaining[slot as usize] += u64::cast_from(capacity);
+    }
+
+    fn augment(&mut self, start: u32, end: u32) -> u64 {
+        let size = comptime!(self.nodes as u32);
+        for row in 0u32..size {
+            self.parent[row as usize] = size;
+        }
+        self.parent[start as usize] = start;
+        self.queue[0] = start;
+        let mut first = 0u32;
+        let mut past = 1u32;
+        while first < past && self.parent[end as usize] == size {
+            let a = self.queue[first as usize];
+            first += 1;
+            for b in 0u32..size {
+                let fresh = self.parent[b as usize] == size;
+                if fresh && self.remaining[(a * size + b) as usize] > 0u64 {
+                    self.parent[b as usize] = a;
+                    self.queue[past as usize] = b;
+                    past += 1;
+                }
+            }
+        }
+        let mut amount = 0u64;
+        if start != end && self.parent[end as usize] < size {
+            amount = u64::MAX;
+            let mut b = end;
+            while b != start {
+                let a = self.parent[b as usize];
+                amount = min(amount, self.remaining[(a * size + b) as usize]);
+                b = a;
+            }
+            b = end;
+            while b != start {
+                let a = self.parent[b as usize];
+                self.remaining[(a * size + b) as usize] -= amount;
+                self.remaining[(b * size + a) as usize] += amount;
+                b = a;
+            }
+        }
+        amount
+    }
+
+    pub fn maximum(&mut self, start: u32, end: u32, faults: &mut Faults) -> u64 {
+        let a = super::query::bucket(start, comptime!(self.nodes), faults);
+        let b = super::query::bucket(end, comptime!(self.nodes), faults);
+        let mut amount = self.augment(a, b);
+        let mut total = 0u64;
+        while amount > 0u64 {
+            total += amount;
+            amount = self.augment(a, b);
+        }
+        total
     }
 }

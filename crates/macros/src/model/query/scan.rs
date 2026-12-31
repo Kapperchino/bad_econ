@@ -48,7 +48,18 @@ impl Reads {
                 self.source(left);
                 self.visit_expr(link);
             }
-            Source::Zip { left, right } => {
+            Source::Flat {
+                left,
+                inner,
+                adapters,
+            } => {
+                self.source(left);
+                self.source(inner);
+                for step in adapters {
+                    self.visit_expr(step.expression());
+                }
+            }
+            Source::Zip { left, right } | Source::Concat { left, right } => {
                 self.source(left);
                 self.source(right);
             }
@@ -76,6 +87,8 @@ impl<'ast> Visit<'ast> for Reads {
                 "transaction"
                     | "batch_transaction"
                     | "batch_lots"
+                    | "batch_lots_by"
+                    | "batch_transaction_by"
                     | "schedule"
                     | "cancel"
                     | "spawn"
@@ -133,6 +146,8 @@ impl<'ast> Visit<'ast> for Updates {
                     "transaction"
                         | "batch_transaction"
                         | "batch_lots"
+                        | "batch_lots_by"
+                        | "batch_transaction_by"
                         | "schedule"
                         | "cancel"
                         | "spawn"
@@ -187,6 +202,9 @@ impl Query {
         }
         for adapter in &chain.adapters {
             reads.visit_expr(adapter.expression());
+            if let super::lazy::Adapter::Window { key, .. } = adapter {
+                reads.visit_expr(key);
+            }
         }
         for expression in chain.before_join.iter().chain(&chain.filters) {
             reads.visit_expr(expression);
@@ -258,6 +276,14 @@ impl Scan {
                     }
                     scan.begin.extend(quote!(__query_pos = #cursor;));
                     scan.finish.extend(quote!(#cursor = __query_pos;));
+                }
+                if query
+                    .chain
+                    .adapters
+                    .iter()
+                    .any(|a| matches!(a, super::lazy::Adapter::Window { .. }))
+                {
+                    inputs.insert(Input::QueryFaults);
                 }
                 let fold = Fold::compile(&query.chain, &query.result, inputs)?;
                 scan.begin.extend(fold.begin);

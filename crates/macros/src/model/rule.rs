@@ -43,8 +43,14 @@ impl Rule {
         let timing = Timing::parse(&method.attrs)?;
         let entity = population::name(owner)?;
         let row = format_ident!("{entity}Row");
-        let name =
-            label.unwrap_or_else(|| format_ident!("{}_{}", snake(&entity), method.sig.ident));
+        let name = label.unwrap_or_else(|| {
+            format_ident!(
+                "{}_{}",
+                snake(&entity),
+                method.sig.ident,
+                span = method.sig.ident.span()
+            )
+        });
         let receiver = method
             .sig
             .receiver()
@@ -74,6 +80,10 @@ impl Rule {
             inputs.iter().copied(),
             &mut body.inputs,
         )?;
+        let changed = match lanes.lanes {
+            None => model.changes.filter(&entity, &method.sig.ident, &name),
+            Some(_) => None,
+        };
         let hint = lanes.hint;
         let lanes = lanes.lanes.map(|mode| quote!(, lanes = #mode));
         body.visit_block_mut(&mut method.block);
@@ -101,8 +111,10 @@ impl Rule {
                                 input,
                                 Input::Clock
                                     | Input::Population(_)
+                                    | Input::Journal { .. }
                                     | Input::QueryFaults
                                     | Input::Partition { .. }
+                                    | Input::Sorted { .. }
                                     | Input::Sum { .. }
                             )
                     })
@@ -128,6 +140,8 @@ impl Rule {
                 definition: quote! {
                     #producers
                     #[::bad_econ_core::system(over = #owner #lanes)]
+                    #[model_context]
+                    #changed
                     #hint
                     fn #name(#mutable __entity: #row, #(#inputs,)* #(#extra,)* #events) #block
                 },
@@ -266,6 +280,20 @@ impl<'a> Body<'a> {
                 walk.expr = parse_quote!(__neighbors.around(__entity.id()));
                 Neighborhood::Grid
             }
+            "in_region" if call.args.len() == 2 => {
+                let field = own(&call.args[0]).ok_or_else(|| {
+                    Error::new_spanned(call, "use a position field with #[sight]")
+                })?;
+                let mut extent = call.args[1].clone();
+                self.visit_expr_mut(&mut extent);
+                let input = Input::Near(field.clone());
+                let near = input.binding();
+                self.inputs.insert(input);
+                walk.expr = parse_quote!(#near.within(__entity.#field(), (#extent).length()).except(__entity.id()));
+                let body = &walk.body;
+                walk.body = parse_quote!({ if #name.offset().inside(#extent) #body });
+                Neighborhood::Spatial
+            }
             "nearby" if call.args.len() == 2 => {
                 let field = own(&call.args[0]).ok_or_else(|| {
                     Error::new_spanned(call, "use a position field with #[sight]")
@@ -300,7 +328,16 @@ impl<'a> Body<'a> {
         let method = format_ident!("{op}_{field}");
         let mut value = value.clone();
         self.visit_expr_mut(&mut value);
-        parse_quote!(__entity.#method(#value))
+        let mut record = TokenStream::new();
+        for journal in self.model.changes.watchers(&self.owner, field) {
+            let log = journal.binding();
+            self.inputs.insert(journal);
+            record.extend(quote!(#log.mark(__entity.id().row());));
+        }
+        match record.is_empty() {
+            true => parse_quote!(__entity.#method(#value)),
+            false => parse_quote!({ #record __entity.#method(#value) }),
+        }
     }
 
     fn flow(&mut self, call: &syn::ExprMethodCall, field: &Ident) -> Result<Expr> {
@@ -440,7 +477,11 @@ impl<'a> Body<'a> {
                 if named(&call.receiver, "self")
                     && matches!(
                         call.method.to_string().as_str(),
-                        "transaction" | "batch_transaction" | "batch_lots"
+                        "transaction"
+                            | "batch_transaction"
+                            | "batch_lots"
+                            | "batch_lots_by"
+                            | "batch_transaction_by"
                     ) =>
             {
                 let mut transaction = transaction::Transaction::default().plan(self, call)?;
@@ -517,6 +558,14 @@ impl<'a> Body<'a> {
                         self.inputs.insert(near);
                         Some(super::search::nearest(&binding, field, &args[1]))
                     }
+                    "event_deadline" if args.len() == 1 => {
+                        self.inputs.insert(Input::Clock);
+                        self.inputs.insert(Input::QueryFaults);
+                        let delay = &args[0];
+                        Some(
+                            parse_quote!(::bad_econ_core::model::query::length(__clock.day(),max(#delay,1u32),&mut __query_faults)),
+                        )
+                    }
                     "index" if args.is_empty() => Some(parse_quote!(__entity.id().row())),
                     "day" if args.is_empty() => {
                         self.inputs.insert(Input::Clock);
@@ -551,7 +600,12 @@ impl<'a> Body<'a> {
                     .iter()
                     .find(|population| population.matches(&call.receiver));
                 match query {
-                    Some(population) if call.method == "shortest_path" => {
+                    Some(population)
+                        if matches!(
+                            call.method.to_string().as_str(),
+                            "shortest_path" | "component" | "reachable" | "max_flow"
+                        ) =>
+                    {
                         let binding = population.reader(&mut self.inputs);
                         let mut route = super::search::route(&binding, call, &mut self.inputs)?;
                         self.visit_expr_mut(&mut route);

@@ -20,6 +20,12 @@ struct Key {
 }
 
 #[derive(Default)]
+pub(super) struct Preparation {
+    pub definition: TokenStream,
+    pub steps: TokenStream,
+}
+
+#[derive(Default)]
 pub(super) struct Keys(Vec<Key>);
 
 struct Orders<'a> {
@@ -50,6 +56,8 @@ fn scalar(expr: &Expr, row: &Ident) -> Option<Expr> {
                     | syn::BinOp::BitAnd(_)
                     | syn::BinOp::BitOr(_)
                     | syn::BinOp::BitXor(_)
+                    | syn::BinOp::Shl(_)
+                    | syn::BinOp::Shr(_)
             ) =>
         {
             let left = scalar(&binary.left, row)?;
@@ -61,57 +69,42 @@ fn scalar(expr: &Expr, row: &Ident) -> Option<Expr> {
     }
 }
 
-impl VisitMut for Orders<'_> {
-    fn visit_expr_method_call_mut(&mut self, call: &mut syn::ExprMethodCall) {
-        visit_mut::visit_expr_method_call_mut(self, call);
-        if call.method == "sort_by_key"
-            && call.args.len() == 1
-            && let Expr::MethodCall(iter) = &*call.receiver
-            && iter.method == "iter"
-            && iter.args.is_empty()
-            && let Some(source) = self.sources.iter().find(|p| p.matches(&iter.receiver))
-            && let Expr::Closure(key) = &mut call.args[0]
-            && key.inputs.len() == 1
-            && let Some(Pat::Ident(binding)) = key.inputs.first()
-            && !matches!(*key.body, Expr::Field(_) | Expr::Tuple(_))
-            && let Some(value) = scalar(&key.body, &binding.ident)
-        {
-            let entity = source.entity();
-            let width: Type = match &*key.body {
-                Expr::Cast(cast) => (*cast.ty).clone(),
-                _ => parse_quote!(u32),
-            };
-            let found = self
-                .keys
-                .0
-                .iter()
-                .find(|key| &key.entity == entity && key.value == value && key.width == width);
-            let column = match found {
-                Some(key) => key.column.clone(),
-                None => {
-                    let column = format_ident!("__sort_key_{}", self.keys.0.len());
-                    self.keys.0.push(Key {
-                        entity: entity.clone(),
-                        column: column.clone(),
-                        value,
-                        width,
-                    });
-                    column
-                }
-            };
-            let row = &binding.ident;
-            key.body = parse_quote!(#row.#column);
+impl Keys {
+    fn materialize(&mut self, entity: &Ident, row: &Ident, expr: &mut Expr) {
+        match expr {
+            Expr::Tuple(tuple) => tuple
+                .elems
+                .iter_mut()
+                .for_each(|item| self.materialize(entity, row, item)),
+            Expr::Field(_) => (),
+            _ if let Some(value) = scalar(expr, row) => {
+                let width: Type = match expr {
+                    Expr::Cast(cast) => (*cast.ty).clone(),
+                    _ => parse_quote!(u32),
+                };
+                let found = self
+                    .0
+                    .iter()
+                    .find(|key| &key.entity == entity && key.value == value && key.width == width);
+                let column = match found {
+                    Some(key) => key.column.clone(),
+                    None => {
+                        let column = format_ident!("__sort_key_{}", self.0.len());
+                        self.0.push(Key {
+                            entity: entity.clone(),
+                            column: column.clone(),
+                            value,
+                            width,
+                        });
+                        column
+                    }
+                };
+                *expr = parse_quote!(#row.#column);
+            }
+            _ => (),
         }
     }
-}
 
-#[derive(Default)]
-pub(super) struct Preparation {
-    pub definition: TokenStream,
-    pub steps: TokenStream,
-}
-
-impl Keys {
     pub fn collect(items: &mut [Item]) -> Result<Self> {
         let mut keys = Self::default();
         for item in items {
@@ -162,11 +155,7 @@ impl Keys {
             ..
         } in &self.0
         {
-            if inputs.contains(&Input::Sorted {
-                entity: entity.clone(),
-                column: column.clone(),
-                tie: None,
-            }) {
+            if inputs.iter().any(|input| matches!(input,Input::Sorted {entity: owner,column:primary,tie} if owner == entity && (primary == column || tie.as_ref() == Some(column)))) {
                 let name = format_ident!("{consumer}_{column}");
                 let rule = Rule::compile(
                     model,
@@ -181,5 +170,29 @@ impl Keys {
             }
         }
         Ok(result)
+    }
+}
+
+impl VisitMut for Orders<'_> {
+    fn visit_expr_method_call_mut(&mut self, call: &mut syn::ExprMethodCall) {
+        visit_mut::visit_expr_method_call_mut(self, call);
+        let key = match (call.method.to_string().as_str(), call.args.len()) {
+            ("sort_by_key", 1) => Some((&*call.receiver, 0)),
+            ("join_by" | "semi_join_by" | "anti_join_by" | "left_join_by", 3) => {
+                Some((&call.args[0], 2))
+            }
+            _ => None,
+        };
+        if let Some((Expr::MethodCall(iter), at)) = key
+            && iter.method == "iter"
+            && iter.args.is_empty()
+            && let Some(source) = self.sources.iter().find(|p| p.matches(&iter.receiver))
+            && let Expr::Closure(key) = &mut call.args[at]
+            && key.inputs.len() == 1
+            && let Some(Pat::Ident(binding)) = key.inputs.first()
+        {
+            self.keys
+                .materialize(source.entity(), &binding.ident, &mut key.body);
+        }
     }
 }

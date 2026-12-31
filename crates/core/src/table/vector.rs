@@ -34,6 +34,10 @@ macro_rules! vector {
                 sum
             }
 
+            pub fn inside(self, extent: $vector) -> bool {
+                true $(&& self.$axis.abs() <= extent.$axis)+
+            }
+
             pub fn length_squared(self) -> f32 {
                 self.dot(self)
             }

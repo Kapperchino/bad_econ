@@ -26,7 +26,7 @@ pub struct SavingsPlan {
 #[value]
 pub(super) struct Orders {
     pub savers: Savers,
-    claims: Scratch<u64>,
+    claims: [u64; HOUSEHOLD_BANDS],
     threshold: u64,
 }
 
@@ -51,7 +51,7 @@ impl SavingsPlan {
             held += native(purse.bread[At::<Band>::new(rank)]);
         }
         let mut meals = Adjustment::new(held, native(self.stock), people);
-        let mut claims = Scratch::<u64>::new(const { HOUSEHOLD_BANDS });
+        let mut claims = [0u64; HOUSEHOLD_BANDS];
         let mut savers = Savers::empty();
         let bands = (0u32..cash.bands()).scan(|rank| cash.band(rank).members as u64);
         for (rank, before) in bands {

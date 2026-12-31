@@ -413,14 +413,14 @@ impl Homes {
             let haul = budgets.at(cell.target());
             if !equal(haul.bought(), zero()) {
                 match const { step } {
-                    HaulStep::Quote => query(self.quote(row, &haul)),
-                    HaulStep::Divide(delivery) => query(self.unpack(
+                    HaulStep::Quote => self.quote(row, &haul),
+                    HaulStep::Divide(delivery) => self.unpack(
                         row,
                         &errands.at(Ref::<Errand>::new(errand)),
                         &haul,
                         const { delivery },
                         control,
-                    )),
+                    ),
                 }
             }
         }
@@ -638,20 +638,20 @@ impl Homes {
                 let haul = budgets.at(cell.target());
                 if !equal(haul.bought(), zero()) {
                     if const { company == Company::Alone } {
-                        query(self.unpack(
+                        self.unpack(
                             row,
                             &errands.at(Ref::<Errand>::new(errand)),
                             &haul,
                             const { Delivery::Individual },
                             control,
-                        ));
+                        );
                     }
                     owed = plus(owed, haul.paid()).record(control);
                 }
             }
         }
         if !equal(owed, zero()) {
-            query(self.pay(row, native(owed), control));
+            self.pay(row, native(owed), control);
         }
     }
 }
@@ -665,13 +665,13 @@ fn take_home(
     budgets: Budgets,
     mut control: Control,
 ) {
-    query_one(homes.receive(
+    homes.receive(
         &shopper,
         &errands,
         &budgets,
         const { Company::Alone },
         &mut control.words,
-    ));
+    );
 }
 
 #[model]

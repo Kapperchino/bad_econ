@@ -8,33 +8,67 @@ pub(super) fn route(
     inputs: &mut BTreeSet<Input>,
 ) -> Result<Expr> {
     let args = call.args.iter().collect::<Vec<_>>();
-    let [nodes, start, end, from, to, weight] = args.as_slice() else {
-        Err(Error::new_spanned(
+    let method = call.method.to_string();
+    let one = parse_quote!(1u32);
+    let (nodes, start, end, from, to, weight) = match (method.as_str(), args.as_slice()) {
+        ("reachable", [nodes, start, end, from, to]) => (nodes, start, end, from, to, None),
+        ("component", [nodes, start, from, to]) => (nodes, start, start, from, to, None),
+        ("shortest_path" | "max_flow", [nodes, start, end, from, to, weight]) => {
+            (nodes, start, end, from, to, Some(weight))
+        }
+        _ => Err(Error::new_spanned(
             call,
-            "use edges.shortest_path(NODES, start, end, |e| e.from, |e| e.to, |e| e.cost)",
-        ))?
+            "supply node count, origin, destination (except component), endpoints and cost or capacity for weighted edges",
+        ))?,
     };
     let from = query::edge(from)?;
     let to = query::edge(to)?;
-    let weight = query::edge(weight)?;
+    let weight = weight
+        .map(|value| query::edge(value))
+        .transpose()?
+        .unwrap_or(one);
     inputs.insert(Input::QueryFaults);
-    Ok(parse_quote!({
-        let mut __paths = ::bad_econ_core::model::search::Paths::from(
-            #start, comptime!(const { ::bad_econ_core::model::query::capacity(#nodes) }), &mut __query_faults);
-        let __goal = #end;
-        let mut __changed = true;
-        let mut __round = 0u32;
-        while __changed && __round < const { #nodes as u32 } {
-            __changed = false;
+    let mut reverse = quote::quote!();
+    let finish = match method.as_str() {
+        "reachable" => quote::quote!(__paths.to(__goal, &mut __query_faults).found()),
+        "component" => {
+            reverse = quote::quote! {
+                let __back = __paths.relax(#to, #from, 1u32, &mut __query_faults);
+                __changed = __changed || __back;
+            };
+            quote::quote!(__paths.component())
+        }
+        _ => quote::quote!(__paths.to(__goal, &mut __query_faults)),
+    };
+    match method.as_str() {
+        "max_flow" => Ok(parse_quote!({
+            let mut __flow = ::bad_econ_core::model::search::Flow::new(
+                comptime!(const { ::bad_econ_core::model::query::capacity(#nodes) }));
             for __query_index in 0u32..#reader.count() {
                 let __query_entry = #reader.indexed(__query_index);
-                let __better = __paths.relax(#from, #to, #weight, &mut __query_faults);
-                __changed = __changed || __better;
+                __flow.connect(#from,#to,#weight,&mut __query_faults);
             }
-            __round += 1;
-        }
-        __paths.to(__goal, &mut __query_faults)
-    }))
+            __flow.maximum(#start,#end,&mut __query_faults)
+        })),
+        _ => Ok(parse_quote!({
+            let mut __paths = ::bad_econ_core::model::search::Paths::from(
+                #start, comptime!(const { ::bad_econ_core::model::query::capacity(#nodes) }), &mut __query_faults);
+            let __goal = #end;
+            let mut __changed = true;
+            let mut __round = 0u32;
+            while __changed && __round < const { #nodes as u32 } {
+                __changed = false;
+                for __query_index in 0u32..#reader.count() {
+                    let __query_entry = #reader.indexed(__query_index);
+                    let __better = __paths.relax(#from, #to, #weight, &mut __query_faults);
+                    __changed = __changed || __better;
+                    #reverse
+                }
+                __round += 1;
+            }
+            #finish
+        })),
+    }
 }
 
 pub(super) fn nearest(binding: &Ident, field: &Ident, radius: &Expr) -> Expr {

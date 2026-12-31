@@ -152,7 +152,7 @@ impl Survey {
         let mut high = reach;
         while low < high {
             let middle = low + (high - low) / 2;
-            let short = query(self.plots_within(farm, middle)) < required;
+            let short = self.plots_within(farm, middle) < required;
             low = select(short, middle + 1, low);
             high = select(short, high, middle);
         }

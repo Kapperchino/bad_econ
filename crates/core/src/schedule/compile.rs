@@ -40,11 +40,24 @@ struct CompiledPass {
     systems: Vec<SystemInstance>,
     origins: Vec<Origin>,
     configs: Vec<ConfigId>,
+    adaptive: Option<super::adaptive::Adaptive>,
 }
 
 impl CompiledPass {
     fn of(placed: Vec<Placed>, configs: Vec<ConfigId>) -> Self {
         Self {
+            adaptive: match placed.as_slice() {
+                [one]
+                    if !one.instance.work.is_empty()
+                        && one.instance.spec.lanes == Lanes::Search
+                        && one.instance.work.iter().all(|work| {
+                            work.tuning == bad_econ_compute::system::QueryTuning::Measured
+                        }) =>
+                {
+                    Some(Default::default())
+                }
+                _ => None,
+            },
             origins: placed.iter().map(|placed| placed.origin).collect(),
             systems: placed.into_iter().map(|placed| placed.instance).collect(),
             configs,
@@ -97,6 +110,24 @@ impl Reuse {
                 previous: Default::default(),
                 skips: Default::default(),
             }
+        })
+    }
+
+    fn group<C>(
+        stages: &[usize],
+        declarations: &[StageDeclaration<C>],
+        graph: &Graph<'_, C>,
+    ) -> Option<Self> {
+        let mut columns = BTreeSet::new();
+        for &stage in stages {
+            let declared = declarations[stage].derived.as_ref()?;
+            let next = Self::for_stage(declared, graph.access(stage))?;
+            columns.extend(next.columns);
+        }
+        Some(Self {
+            columns: columns.into_iter().collect(),
+            previous: Default::default(),
+            skips: Default::default(),
         })
     }
 
@@ -235,8 +266,22 @@ fn joins<C>(
     let first = &declarations[group[0]];
     let next = &declarations[stage];
     let same_extent = same_rows(&instances[group[0]], &instances[stage]);
-    let same_gate = first.derived.is_none()
-        && next.derived.is_none()
+    let cacheable = match (&first.derived, &next.derived) {
+        (None, None) => true,
+        (Some(_), Some(_)) => {
+            let written = graph.access(stage).written();
+            let prior = group.iter().map(|&index| graph.access(index));
+            let forward = prior.clone().all(|access| {
+                access.read().is_disjoint(&written) && access.written().is_disjoint(&written)
+            });
+            let consumes = prior
+                .flat_map(StageAccess::written)
+                .any(|column| graph.access(stage).reads(column).next().is_some());
+            forward && consumes
+        }
+        _ => false,
+    };
+    let same_gate = cacheable
         && first.cadence == next.cadence
         && first.phase == next.phase
         && first.gate.map(|gate| gate as usize) == next.gate.map(|gate| gate as usize);
@@ -315,7 +360,7 @@ fn instance<C>(
     world: &World,
 ) -> SystemInstance {
     let pass = &stages[origin.stage].node.passes()[origin.pass];
-    (pass.instantiate)(world, &|config| offered(configs, config))
+    (pass.instantiate)(world, &|config| offered(configs, config), None)
 }
 
 impl<C> Schedule<C> {
@@ -483,10 +528,7 @@ impl<C> Schedule<C> {
                 let first = &self.stages[stages[0]];
                 Ok(PlannedStep {
                     step: self.step(&stages, &instances, world)?,
-                    reuse: first
-                        .derived
-                        .as_ref()
-                        .and_then(|columns| Reuse::for_stage(columns, graph.access(stages[0]))),
+                    reuse: Reuse::group(&stages, &self.stages, &graph),
                     cadence: first.cadence,
                     phase: first.phase,
                     gate: first.gate,
@@ -617,11 +659,20 @@ impl<C: Driver> CompiledSchedule<C> {
     ) -> std::borrow::Cow<'a, [SystemInstance]> {
         let mut systems = std::borrow::Cow::Borrowed(pass.systems.as_slice());
         for (at, system) in pass.systems.iter().enumerate() {
-            if !system.work.is_empty()
-                && world.query_mode(system.spec.lanes, system.work) != system.lane_mode
-            {
-                systems.to_mut()[at] =
-                    instance(&self.stages, &self.configs, pass.origins[at], world);
+            if !system.work.is_empty() {
+                let mode = match &pass.adaptive {
+                    Some(planner) => planner.mode(system, world),
+                    None => world.query_mode(system.spec.lanes, system.work),
+                };
+                if mode != system.lane_mode {
+                    let origin = pass.origins[at];
+                    let spec = &self.stages[origin.stage].node.passes()[origin.pass];
+                    systems.to_mut()[at] = (spec.instantiate)(
+                        world,
+                        &|config| offered(&self.configs, config),
+                        Some(mode),
+                    );
+                }
             }
         }
         systems
@@ -646,12 +697,22 @@ impl<C: Driver> CompiledSchedule<C> {
                                 .needed(systems)
                                 .map(|config| self.configs[&config](context))
                                 .collect::<Result<_>>()?;
+                            let start = pass
+                                .adaptive
+                                .as_ref()
+                                .and_then(|_| context.world().device.meter.measured());
                             context.world().launch_stage(StageLaunch {
                                 systems,
                                 configs,
                                 tiling: declared.tiling(context),
                                 totals: &totals,
                             });
+                            if let Some(start) = start
+                                && let Some(tuner) = &pass.adaptive
+                                && let Some(end) = context.world().device.meter.measured()
+                            {
+                                tuner.record(systems[0].lane_mode, end.saturating_sub(start));
+                            }
                             Ok(())
                         })
                     })
@@ -672,7 +733,7 @@ impl<C: Driver> CompiledSchedule<C> {
                 let _ = writeln!(
                     text,
                     "{} derived, skipped {skips} times, watching {}",
-                    self.stages[step.stages[0]].name,
+                    self.name(step),
                     reuse
                         .columns
                         .iter()
@@ -683,6 +744,9 @@ impl<C: Driver> CompiledSchedule<C> {
             }
             if let CompiledStep::Passes(passes) = &step.step {
                 for pass in passes {
+                    if let Some(planner) = &pass.adaptive {
+                        let _ = writeln!(text, "{}", planner.explanation());
+                    }
                     for system in self.systems(pass, world).iter() {
                         let spec = &system.spec;
                         let _ = writeln!(
@@ -695,6 +759,7 @@ impl<C: Driver> CompiledSchedule<C> {
                             spec.writes.len(),
                             spec.indexes.len()
                         );
+                        let _ = writeln!(text, "    defined at {}", spec.location);
                         for work in system.work {
                             let rows = world.table(work.source).rows;
                             let owners = work

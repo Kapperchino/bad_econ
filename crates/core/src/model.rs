@@ -1,8 +1,12 @@
+mod network;
+pub use network::{Network, Path};
+mod frame;
+pub use frame::Frame;
 mod projection;
 pub mod query;
 pub mod search;
 pub use bad_econ_macros::projection;
-pub use projection::{PendingProjection, Projection, decode};
+pub use projection::{ChangedRow, Delta, PendingProjection, Projection, decode};
 
 use crate::{system::Purpose, table::Table};
 use cubecl::prelude::*;

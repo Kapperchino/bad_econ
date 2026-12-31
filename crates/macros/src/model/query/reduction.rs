@@ -142,6 +142,16 @@ impl Fold {
                             finish: quote!(let mut #result = #finish;),
                         }
                     }
+                    Reduction::Collect(ref array) => {
+                        let ty = &array.elem;
+                        let size = &array.len;
+                        inputs.insert(Input::QueryFaults);
+                        Self {
+                            begin: quote!(let mut #result = #engine::Collection::<#ty>::new(comptime!(const { #engine::capacity(#size) }));),
+                            update: quote!(#result.push(#value, &mut __query_faults);),
+                            finish: quote!(),
+                        }
+                    }
                     Reduction::Each | Reduction::Sequential => Self {
                         begin: quote!(),
                         update: quote!(#value;),
@@ -163,7 +173,9 @@ impl Fold {
                     Reduction::Count
                         if matches!(
                             chain.source,
-                            super::Source::Matching { .. } | super::Source::Expand { .. }
+                            super::Source::Matching { .. }
+                                | super::Source::Expand { .. }
+                                | super::Source::Flat { .. }
                         ) =>
                     {
                         inputs.insert(Input::QueryFaults);

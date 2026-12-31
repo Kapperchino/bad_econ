@@ -60,7 +60,7 @@ impl Calls {
                     calls.visit_block_mut(&mut probe.block);
                     super::calculation(&mut probe.sig, &mut probe.block)?;
                     let name = match prefix {
-                        Some(prefix) => format_ident!("__{prefix}_{source}"),
+                        Some(prefix) => format_ident!("local_{prefix}_{source}"),
                         None => source.clone(),
                     };
                     if probe.sig.inputs.len() > function.sig.inputs.len() {
@@ -76,7 +76,7 @@ impl Calls {
                 calls
                     .0
                     .entry(name.clone())
-                    .or_insert_with(|| Helper::Scalar(format_ident!("__{prefix}_{name}")));
+                    .or_insert_with(|| Helper::Scalar(format_ident!("local_{prefix}_{name}")));
             }
         }
         Ok(calls)
@@ -108,7 +108,7 @@ pub(in crate::model) fn helpers(rule: &mut ItemFn) -> Result<TokenStream> {
     let definitions = functions
         .iter_mut()
         .map(|function| {
-            function.sig.ident = format_ident!("__{prefix}_{}", function.sig.ident);
+            function.sig.ident = format_ident!("local_{prefix}_{}", function.sig.ident);
             calls.visit_block_mut(&mut function.block);
             quote!(#[::bad_econ_core::calculation] #function)
         })
@@ -117,4 +117,47 @@ pub(in crate::model) fn helpers(rule: &mut ItemFn) -> Result<TokenStream> {
         calls.visit_block_mut(&mut rule.block);
     }
     Ok(definitions)
+}
+
+#[derive(Default)]
+struct Methods(std::collections::BTreeSet<Ident>);
+
+impl VisitMut for Methods {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        match expr {
+            Expr::Call(call) if matches!(&*call.func, Expr::Path(p) if p.path.is_ident("query") || p.path.is_ident("query_one")) =>
+                {}
+            _ => {
+                visit_mut::visit_expr_mut(self, expr);
+                if let Expr::MethodCall(call) = expr
+                    && matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident("self"))
+                    && self.0.contains(&call.method)
+                {
+                    *expr = parse_quote!(query(#call));
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn methods(implementation: &mut syn::ItemImpl) -> Result<()> {
+    let mut calls = Methods::default();
+    let mut previous = None;
+    while previous != Some(calls.0.len()) {
+        previous = Some(calls.0.len());
+        for item in &implementation.items {
+            if let syn::ImplItem::Fn(method) = item
+                && !calls.0.contains(&method.sig.ident)
+            {
+                let mut probe = method.clone();
+                calls.visit_block_mut(&mut probe.block);
+                super::calculation(&mut probe.sig, &mut probe.block)?;
+                if probe.sig.inputs.len() > method.sig.inputs.len() {
+                    calls.0.insert(method.sig.ident.clone());
+                }
+            }
+        }
+    }
+    calls.visit_item_impl_mut(implementation);
+    Ok(())
 }

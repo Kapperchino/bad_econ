@@ -41,6 +41,18 @@ struct Sources<'a> {
 }
 
 impl Sources<'_> {
+    fn collections(&mut self, block: &Block) {
+        for stmt in &block.stmts {
+            if let Stmt::Local(local) = stmt
+                && let Pat::Ident(binding) = &local.pat
+                && let Some(init) = &local.init
+                && matches!(&*init.expr,Expr::MethodCall(call) if call.method == "collect")
+            {
+                self.lists.insert(binding.ident.clone());
+            }
+        }
+    }
+
     fn list(&mut self, name: &Ident, ty: &syn::Type) {
         self.lists.insert(name.clone());
         if type_name(ty) == "Listed" {
@@ -88,6 +100,35 @@ impl Sources<'_> {
 
     fn read(&self, source: &Source, inputs: &mut BTreeSet<Input>, name: &str) -> Read {
         match source {
+            Source::Concat { left, right } => {
+                let a = self.read(left, inputs, &format!("{name}_a"));
+                let b = self.read(right, inputs, &format!("{name}_b"));
+                let first = &a.count;
+                let last = &b.count;
+                let mut setup = a.setup.clone();
+                setup.extend(b.setup.clone());
+                let bound = quote::format_ident!("__{name}_both");
+                setup.extend(quote!(let #bound = ::bad_econ_core::model::query::length(#first, #last, &mut __query_faults);));
+                inputs.insert(Input::QueryFaults);
+                Read {
+                    setup,
+                    count: parse_quote!(#bound),
+                    index: parse_quote!(__query_pos),
+                    element: parse_quote!(__query_pos),
+                    present: Vec::new(),
+                    other: Second::Concat(Box::new(a), Box::new(b)),
+                }
+            }
+            Source::Flat {
+                left,
+                inner,
+                adapters,
+            } => {
+                let mut primary = self.read(left, inputs, "left");
+                let child = self.read(inner, inputs, "inner");
+                primary.other = Second::Flat(Box::new(child), adapters.clone());
+                primary
+            }
             Source::Rows(list) => match self.population(list) {
                 Some(population) => {
                     let reader = population.reader(inputs);
@@ -239,6 +280,8 @@ fn sorted(
 }
 
 enum Second {
+    Concat(Box<Read>, Box<Read>),
+    Flat(Box<Read>, Vec<lazy::Adapter>),
     None,
     One(proc_macro2::TokenStream),
     Expand {
@@ -256,7 +299,7 @@ enum Second {
 
 impl Second {
     fn visit(
-        self,
+        &self,
         traversal: &Traversal<'_>,
         update: &proc_macro2::TokenStream,
         resume: Option<&Ident>,
@@ -268,6 +311,43 @@ impl Second {
         let restore = resume.map(|cursor| quote!(__low = max(__low, #cursor);));
         let save = resume.map(|cursor| quote!(#cursor = select(__pull, 0u32, __low);));
         match self {
+            Self::Concat(a, b) => {
+                let first = a.count.clone();
+                let left = a.bind(traversal, update);
+                let right = b.bind(traversal, update);
+                quote! {
+                    if __query_pos < #first { #left } else {
+                        let __query_pos = __query_pos - (#first);
+                        #right
+                    }
+                }
+            }
+            Self::Flat(child, adapters) => {
+                let setup = &child.setup;
+                let count = &child.count;
+                let step = adapters
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .fold(update.clone(), |body, (i, adapter)| {
+                        adapter.wrap(i, None, &mut quote!(), body)
+                    });
+                let body = child.bind(traversal, &step);
+                quote! {
+                    let __outer_index = __query_index;
+                    let __outer = __query_entry;
+                    #setup
+                    let mut __low = 0u32;
+                    let __length = #count;
+                    #restore
+                    while #active && __low < __length {
+                        let __query_pos = __low;
+                        #body
+                        __low += 1;
+                    }
+                    #save
+                }
+            }
             Self::None => update.clone(),
             Self::One(binding) => quote!(#binding #update),
             Self::Expand { first, past } => quote! {
@@ -289,6 +369,35 @@ impl Second {
                 column,
             } => {
                 let consume = match kind {
+                    chain::JoinKind::Left => {
+                        let unmatched = resume.map(|c| quote!(#c == 0)).unwrap_or(quote!(true));
+                        let end = resume.map(|c| quote!(#c = 0u32;));
+                        quote! {
+                            let mut __matched = false;
+                            if __low < __length {
+                                __matched = #reader.indexed(#order.position(__low)).#column() == __key;
+                            }
+                            if __matched {
+                                #restore
+                                while #active && __low < __length {
+                                    let __query_other_index = #order.position(__low);
+                                    if #reader.indexed(__query_other_index).#column() == __key {
+                                        let __query_other = ::bad_econ_core::model::query::Match { index: __query_other_index, key: __key };
+                                        #update
+                                        __low += 1;
+                                    } else {
+                                        __low = __length;
+                                    }
+                                }
+                                #save
+                            } else if #unmatched {
+                                let __query_other_index = const { u32::MAX };
+                                let __query_other = ::bad_econ_core::model::query::Match { index: __query_other_index, key: __key };
+                                #update
+                                #end
+                            }
+                        }
+                    }
                     chain::JoinKind::Pairs => quote! {
                         #restore
                         while #active && __low < __length {
@@ -343,6 +452,23 @@ struct Read {
     element: Expr,
 }
 
+impl Read {
+    fn bind(
+        &self,
+        traversal: &Traversal<'_>,
+        update: &proc_macro2::TokenStream,
+    ) -> proc_macro2::TokenStream {
+        let index = &self.index;
+        let element = &self.element;
+        let update = self.other.visit(traversal, update, None);
+        let body = self.present.iter().rev().fold(
+            quote!(let __query_entry = #element; #update),
+            |body, test| quote!(if #test { #body }),
+        );
+        quote!(let __query_index = #index; #body)
+    }
+}
+
 enum Traversal<'a> {
     Independent,
     Pull,
@@ -395,6 +521,7 @@ pub(super) fn compile<'a>(
             }
         }
     }
+    sources.collections(block);
     lazy::Deferred::expand(&sources, block)?;
     let mut compiler = Compiler {
         sources,
@@ -419,19 +546,55 @@ pub(super) fn compile<'a>(
     Ok(Launch { lanes, hint })
 }
 
-pub(super) fn calculations(item: &mut syn::Item) -> Result<()> {
+fn lower_calculation(
+    sig: &mut syn::Signature,
+    block: &mut Block,
+) -> Result<Option<syn::Signature>> {
+    let original = sig.clone();
+    calculation(sig, block)?;
+    Ok((sig.inputs.len() != original.inputs.len()).then(|| {
+        sig.ident = quote::format_ident!("query_with_{}", sig.ident);
+        original
+    }))
+}
+
+fn serial(block: &Block) -> Block {
+    let mut body = block.clone();
+    body.stmts.insert(
+        0,
+        parse_quote!(let __context = ::bad_econ_core::model::query::serial();),
+    );
+    body
+}
+
+pub(super) fn calculations(item: &mut syn::Item) -> Result<Option<syn::Item>> {
     match item {
-        syn::Item::Fn(f) => calculation(&mut f.sig, &mut f.block)?,
+        syn::Item::Fn(f) => Ok(lower_calculation(&mut f.sig, &mut f.block)?.map(|sig| {
+            let mut wrapper = f.clone();
+            wrapper.attrs.push(parse_quote!(#[allow(dead_code)]));
+            wrapper.sig = sig;
+            *wrapper.block = serial(&f.block);
+            syn::Item::Fn(wrapper)
+        })),
         syn::Item::Impl(implementation) => {
+            helpers::methods(implementation)?;
+            let mut wrappers = Vec::new();
             for item in &mut implementation.items {
-                if let syn::ImplItem::Fn(f) = item {
-                    calculation(&mut f.sig, &mut f.block)?;
+                if let syn::ImplItem::Fn(f) = item
+                    && let Some(sig) = lower_calculation(&mut f.sig, &mut f.block)?
+                {
+                    let mut wrapper = f.clone();
+                    wrapper.attrs.push(parse_quote!(#[allow(dead_code)]));
+                    wrapper.sig = sig;
+                    wrapper.block = serial(&f.block);
+                    wrappers.push(syn::ImplItem::Fn(wrapper));
                 }
             }
+            implementation.items.extend(wrappers);
+            Ok(None)
         }
-        _ => (),
+        _ => Ok(None),
     }
-    Ok(())
 }
 
 fn calculation(sig: &mut syn::Signature, block: &mut Block) -> Result<()> {
@@ -456,6 +619,7 @@ fn calculation(sig: &mut syn::Signature, block: &mut Block) -> Result<()> {
             }
         }
     }
+    sources.collections(block);
     lazy::Deferred::expand(&sources, block)?;
     let mut inputs = BTreeSet::new();
     Compiler {
@@ -799,7 +963,9 @@ impl Compiler<'_> {
             }
             let scan = Scan::compile(pending, self.inputs)?;
             let iter = match (&first.chain.reduction, &first.chain.candidates) {
-                (Reduction::Fold(_) | Reduction::Sequential, _) if first.chain.pulls() => {
+                (Reduction::Fold(_) | Reduction::Sequential | Reduction::Collect(_), _)
+                    if first.chain.pulls() =>
+                {
                     Traversal::PullFold
                 }
                 _ if first.chain.pulls() => Traversal::Pull,
@@ -807,7 +973,9 @@ impl Compiler<'_> {
                 (Reduction::Each | Reduction::Reduce(_), _) if !first.chain.ordered.is_empty() => {
                     Traversal::Rounds(&first.chain.ordered)
                 }
-                (Reduction::Fold(_) | Reduction::Sequential, _) => Traversal::Ordered,
+                (Reduction::Fold(_) | Reduction::Sequential | Reduction::Collect(_), _) => {
+                    Traversal::Ordered
+                }
                 _ => Traversal::Independent,
             };
             result.extend(self.expand(plan, read, scan, iter)?.stmts);

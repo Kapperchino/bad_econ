@@ -112,8 +112,16 @@ pub struct DrawAlias {
     pub name: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Journal {
+    pub column: ColumnId,
+    pub watcher: &'static str,
+}
+
 #[derive(Clone, Debug)]
 pub struct SystemSpec {
+    pub journals: Vec<Journal>,
+    pub location: &'static str,
     pub draws_with: Option<DrawAlias>,
     pub name: &'static str,
     pub form: Form,
@@ -307,6 +315,13 @@ pub struct QueryWork {
     pub source: &'static str,
     pub owners: Option<&'static str>,
     pub serial_through: u32,
+    pub tuning: QueryTuning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryTuning {
+    Population,
+    Measured,
 }
 
 impl QueryWork {

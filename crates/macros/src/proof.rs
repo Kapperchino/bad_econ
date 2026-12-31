@@ -6,7 +6,7 @@ use syn::{
     ext::IdentExt, parse::Parser, parse_quote, punctuated::Punctuated,
 };
 
-#[derive(Clone, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq, Ord, PartialOrd)]
 struct Sum(BTreeMap<String, i64>);
 
 impl Sum {
@@ -69,6 +69,7 @@ struct Capacity {
 struct Proof {
     values: BTreeMap<String, Sum>,
     bounds: Vec<Sum>,
+    limits: BTreeMap<Sum, std::collections::BTreeSet<Sum>>,
     prefixes: Vec<Prefix>,
     words: std::collections::BTreeSet<String>,
     capacities: Vec<Capacity>,
@@ -165,6 +166,18 @@ impl Proof {
             .ok_or_else(|| Error::new_spanned(id, "unknown tick value in proof"))
     }
 
+    fn limited_by(&mut self, value: &Sum, limit: Sum) -> Result<()> {
+        let mut limits = self.limits.get(&limit).cloned().unwrap_or_default();
+        limits.insert(limit);
+        let known = self.limits.entry(value.clone()).or_default();
+        for cap in limits {
+            if known.insert(cap.clone()) {
+                self.bounds.push(cap.combine(value, -1)?);
+            }
+        }
+        Ok(())
+    }
+
     fn holds(&self, lower: &Sum, upper: &Sum) -> Result<bool> {
         let difference = upper.combine(lower, -1)?;
         let direct = difference.nonnegative() || self.bounds.contains(&difference);
@@ -223,8 +236,7 @@ impl Proof {
                 Ok(value)
             }
             ("capped", [available]) => {
-                self.bounds
-                    .push(self.lookup(available)?.combine(&result, -1)?);
+                self.limited_by(&result, self.lookup(available)?)?;
                 self.words.insert(id.unraw().to_string());
                 *call.func = parse_quote!(::bad_econ_core::proof::capped);
                 Ok(result)
@@ -271,7 +283,7 @@ impl Proof {
             }
             ("minimum" | "funded" | "least", [a, b]) => {
                 for limit in [a, b] {
-                    self.bounds.push(self.lookup(limit)?.combine(&result, -1)?);
+                    self.limited_by(&result, self.lookup(limit)?)?;
                 }
                 *call.func = match op.as_str() {
                     "least" => {
@@ -303,7 +315,7 @@ impl Proof {
                         self.bounds.push(result.combine(&earlier.reached, -1)?);
                     }
                 }
-                self.bounds.push(amount.combine(&result, -1)?);
+                self.limited_by(&result, amount.clone())?;
                 self.prefixes.push(Prefix {
                     weight,
                     amount,

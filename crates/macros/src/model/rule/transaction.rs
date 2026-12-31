@@ -74,7 +74,14 @@ impl Partner {
     }
 }
 
+enum Order {
+    Rotate,
+    Ranked(Ident),
+    Shared(Ident),
+}
+
 pub(super) struct Batch {
+    order: Order,
     entity: Ident,
     partner: Partner,
     additional: BTreeMap<Ident, Partner>,
@@ -83,6 +90,7 @@ pub(super) struct Batch {
 impl Batch {
     pub fn serves(&self, entity: &Ident) -> bool {
         self.additional.contains_key(entity)
+            || matches!(self.order, Order::Shared(_)) && self.entity == *entity
     }
 
     pub fn definition(
@@ -96,16 +104,54 @@ impl Batch {
         let supplier = format_ident!("{entity}Row");
         let customers = format_ident!("{owner}s");
         let Partner { index, row, .. } = &self.partner;
-        quote! {
-            #[::bad_econ_core::system(over = #entity)]
-            fn #name(mut #row: #supplier, __customers: #customers, #inputs) {
-                let __key = #row.id().row();
-                let __count = #index.count(__key);
-                let mut __place = __clock.day() % max(__count, 1u32);
-                for _ in 0u32..__count {
-                    let mut __entity = __customers.claim(#index.own(#row.own(), __place));
-                    #block
-                    __place = (__place + 1u32) % max(__count, 1u32);
+        match &self.order {
+            Order::Shared(sorted) => {
+                let partners = std::iter::once(&self.partner)
+                    .chain(self.additional.values())
+                    .map(|partner| {
+                        let Partner {
+                            table, field, row, ..
+                        } = partner;
+                        quote!(let mut #row = #table.claim_at(__entity.#field());)
+                    });
+                quote! {
+                    #[::bad_econ_core::system(over = #owner)]
+                    #[model_context]
+                    fn #name(__id: ::bad_econ_core::system::RowId, __customers: #customers, #inputs) {
+                        if __id.row == 0 {
+                            for __place in 0u32..#sorted.count() {
+                                let mut __entity = __customers.claim_at(#sorted.nth(__place));
+                                #(#partners)*
+                                #block
+                            }
+                        }
+                    }
+                }
+            }
+            order => {
+                let (first, customer) = match order {
+                    Order::Ranked(sorted) => (
+                        quote!(0u32),
+                        quote!(__customers.claim_at(#sorted.nth(#index.first(__key) + __place))),
+                    ),
+                    _ => (
+                        quote!(__clock.day() % max(__count, 1u32)),
+                        quote!(__customers.claim(#index.own(#row.own(), __place))),
+                    ),
+                };
+                quote! {
+                    #[::bad_econ_core::system(over = #entity)]
+                    #[model_context]
+                    fn #name(mut #row: #supplier, __customers: #customers, #inputs) {
+                        let __key = #row.id().row();
+                        let __count = #index.count(__key);
+                        let mut __place = #first;
+                        for _ in 0u32..__count {
+                            let mut __entity = #customer;
+                            #block
+                            __place = (__place + 1u32) % max(__count, 1u32);
+                        }
+                    }
                 }
             }
         }
@@ -119,6 +165,7 @@ pub(super) struct Transaction {
     checks: Vec<Expr>,
     balances: BTreeMap<Ident, Account>,
     requested: Option<Expr>,
+    reserves: BTreeMap<Ident, Expr>,
     rates: BTreeMap<Ident, Vec<Ident>>,
     scale: TokenStream,
     prepare: TokenStream,
@@ -266,8 +313,15 @@ impl Transaction {
     }
 
     pub fn plan(mut self, body: &mut Body<'_>, call: &ExprMethodCall) -> Result<Expr> {
-        let batch = call.method == "batch_transaction" || call.method == "batch_lots";
-        if call.method == "batch_lots" {
+        let batch = call.method != "transaction";
+        let ranked = matches!(
+            call.method.to_string().as_str(),
+            "batch_transaction_by" | "batch_lots_by"
+        );
+        if matches!(
+            call.method.to_string().as_str(),
+            "batch_lots" | "batch_lots_by"
+        ) {
             let request = call
                 .args
                 .first()
@@ -277,9 +331,22 @@ impl Transaction {
                 })?;
             self.requested = Some(request.clone());
         }
+        let priority = match ranked {
+            true => Some(
+                call.args
+                    .get(usize::from(self.requested.is_some()))
+                    .and_then(own)
+                    .cloned()
+                    .ok_or_else(|| {
+                        Error::new_spanned(call, "order by a priority field on self, lowest first")
+                    })?,
+            ),
+            false => None,
+        };
         let block = match call.args.last() {
             Some(Expr::Closure(action))
-                if call.args.len() == 1 + usize::from(self.requested.is_some())
+                if call.args.len()
+                    == 1 + usize::from(self.requested.is_some()) + usize::from(ranked)
                     && action.inputs.is_empty()
                     && body.loops == 0 =>
             {
@@ -293,6 +360,7 @@ impl Transaction {
         .ok_or_else(|| {
             Error::new_spanned(call, "use self.transaction(|| { ... }) outside loops")
         })?;
+        let mut floors = Vec::new();
         for (pos, stmt) in block.stmts.iter().enumerate() {
             match stmt {
                 Stmt::Expr(Expr::Call(check), _)
@@ -301,6 +369,13 @@ impl Transaction {
                         && Reads::accepts(&check.args[0]) =>
                 {
                     self.checks.push(check.args[0].clone());
+                }
+                Stmt::Expr(Expr::Call(reserve), _)
+                    if named(&reserve.func, "reserve")
+                        && reserve.args.len() == 2
+                        && Reads::accepts(&reserve.args[1]) =>
+                {
+                    floors.push(reserve);
                 }
                 Stmt::Expr(Expr::MethodCall(transfer), _)
                     if transfer.method == "transfer"
@@ -315,6 +390,23 @@ impl Transaction {
                 ))?,
             }
         }
+        for reserve in floors {
+            let source = &reserve.args[0];
+            let key = match own(source) {
+                Some(field) => format_ident!("__entity_{field}_left"),
+                None => {
+                    let target = body
+                        .target(source)
+                        .filter(|target| self.partners.contains_key(&target.entity))
+                        .ok_or_else(|| Error::new_spanned(source, "reserve a debited stock"))?;
+                    let account = self.partner(body, target)?;
+                    format_ident!("{}_{}_left", account.row, account.column)
+                }
+            };
+            if self.reserves.insert(key, reserve.args[1].clone()).is_some() {
+                Err(Error::new_spanned(reserve, "reserve each balance once"))?;
+            }
+        }
         if self.balances.is_empty() {
             Err(Error::new_spanned(
                 block,
@@ -323,6 +415,7 @@ impl Transaction {
         }
         let Self {
             mut partners,
+            mut reserves,
             first,
             checks,
             balances,
@@ -343,14 +436,38 @@ impl Transaction {
                         "a batch requires a partner population and one batch per rule",
                     )
                 })?;
-            body.inputs.remove(&Input::Participants(entity.clone()));
+            let order = match priority {
+                Some(key) => {
+                    let sorted = Input::Sorted {
+                        entity: body.owner.clone(),
+                        column: if partners.is_empty() {
+                            partner.field.clone()
+                        } else {
+                            key.clone()
+                        },
+                        tie: partners.is_empty().then_some(key),
+                    };
+                    let name = sorted.binding();
+                    body.inputs.insert(sorted);
+                    match partners.is_empty() {
+                        true => Order::Ranked(name),
+                        false => Order::Shared(name),
+                    }
+                }
+                None => Order::Rotate,
+            };
+            if !matches!(order, Order::Shared(_)) {
+                body.inputs.remove(&Input::Participants(entity.clone()));
+            }
             body.batch = Some(Batch {
+                order,
                 entity,
                 partner,
                 additional: std::mem::take(&mut partners),
             });
         }
         let participants = match &body.batch {
+            Some(driver) if matches!(driver.order, Order::Shared(_)) => Vec::new(),
             Some(driver) if batch => driver
                 .additional
                 .values()
@@ -366,8 +483,27 @@ impl Transaction {
         for (balance, account) in balances {
             let Account { row, column, .. } = account;
             let set = format_ident!("set_{column}");
-            opening.extend(quote!(let mut #balance = #row.#column();));
-            debits.extend(quote!(#row.#set(#balance);));
+            match reserves.remove(&balance) {
+                None => {
+                    opening.extend(quote!(let mut #balance = #row.#column();));
+                    debits.extend(quote!(#row.#set(#balance);));
+                }
+                Some(floor) => {
+                    let saved = format_ident!("{balance}_reserved");
+                    opening.extend(quote! {
+                        let mut #balance = #row.#column();
+                        let #saved = min(#balance, #floor);
+                        #balance -= #saved;
+                    });
+                    debits.extend(quote!(#row.#set(#balance + #saved);));
+                }
+            }
+        }
+        if let Some(unused) = reserves.values().next() {
+            Err(Error::new_spanned(
+                unused,
+                "reserve only a balance debited by this transaction",
+            ))?;
         }
         let limits = rates.iter().map(|(balance, rates)| {
             quote! {

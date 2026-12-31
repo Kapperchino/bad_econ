@@ -301,7 +301,7 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
     fn luxury_price(&self, good: u32, #[fixed] quotes: QuoteSource, control: &mut [u32]) -> u32 {
         let mut price = 0u32;
         if scaled_luxury(self.market.config, good) {
-            price = query(self.quoted_price(good, const { quotes }, control));
+            price = self.quoted_price(good, const { quotes }, control);
         }
         price
     }

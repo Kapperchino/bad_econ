@@ -56,8 +56,18 @@ impl Delegate<'_> {
             _ => Err(Error::new_spanned(call, "query takes one calculation")),
         }?;
         let args = match &mut helper {
-            Expr::Call(call) => Ok(&mut call.args),
-            Expr::MethodCall(call) => Ok(&mut call.args),
+            Expr::Call(call) => {
+                let Expr::Path(path) = &mut *call.func else {
+                    Err(Error::new_spanned(call, "call a named calculation"))?
+                };
+                let name = &mut path.path.segments.last_mut().expect("function").ident;
+                *name = quote::format_ident!("query_with_{name}");
+                Ok(&mut call.args)
+            }
+            Expr::MethodCall(call) => {
+                call.method = quote::format_ident!("query_with_{}", call.method);
+                Ok(&mut call.args)
+            }
             other => Err(Error::new_spanned(other, "call a calculation inside query")),
         }?;
         let plan = match &*call.func {

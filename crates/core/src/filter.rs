@@ -1,3 +1,4 @@
+mod changes;
 use crate::{
     pipeline::{CompiledPipeline, Pipeline},
     stream::{Counts, Emitting, FieldSpan, Record, RecordLoad, StreamStore, Words},
@@ -6,6 +7,8 @@ use crate::{
     world::{StreamSet, World},
 };
 use bad_econ_compute::system::{AsBufferArg, BoundArgument, Standings, SystemSpec, Tiling, Unit};
+pub(crate) use changes::Log;
+pub use changes::{Changes, Notify};
 use cubecl::prelude::*;
 use std::{any::TypeId, sync::Arc};
 
@@ -57,6 +60,7 @@ impl<T: TableName> Record for Active<T> {
 }
 
 pub enum FilterPlan {
+    Changed(Changes),
     Cached(fn() -> CompiledPipeline),
     Prepared(fn() -> CompiledPipeline),
 }

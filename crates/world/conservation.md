@@ -304,7 +304,23 @@ An atomic addition to the low word returns its previous value. If the sum crosse
 
 ## Amounts and rounding
 
-`#[proven]` normalizes sums of immutable tick amounts and matches the result fields actually returned. It accepts equalities and upper or lower bounds. Each input is nonnegative. A minimum or funded payment is bounded by both operands. For the same budget and denominator, a larger bounded prefix cannot receive less. Subtracting successive prefixes therefore yields nonnegative shares. Adjacent shares telescope to the full budget when the intervals cover a positive total exactly once.
+`#[proven]` normalizes sums of immutable tick amounts and matches the result fields actually returned. It accepts equalities and upper or lower bounds. Each input is nonnegative. A minimum or funded payment is bounded by both operands. The checker follows those bounds through successive minima and caps. For example, a payment limited by a request, a policy limit and a budget leaves a nonnegative remainder.
+
+```no_run
+# fn main() {}
+# use bad_econ_core::{Ticks, proof::Funding, proven};
+# use bad_econ_core::model::prelude::*;
+#[proven(result.paid <= budget, result.paid <= requested, budget == result.paid + result.remaining)]
+fn limited(budget: Ticks, requested: Ticks, daily: Ticks, policy: Ticks) -> Funding {
+    let permitted = minimum(budget, policy);
+    let allowed = minimum(permitted, daily);
+    let paid = minimum(allowed, requested);
+    let remaining = minus(budget, paid);
+    Funding { paid, remaining }
+}
+```
+
+For the same budget and denominator, a larger bounded prefix cannot receive less. Subtracting successive prefixes therefore yields nonnegative shares. Adjacent shares telescope to the full budget when the intervals cover a positive total exactly once.
 
 ```no_run
 # fn main() {}

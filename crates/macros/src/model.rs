@@ -1,6 +1,7 @@
 mod aggregate;
 pub(crate) mod calculation;
 mod changes;
+mod events;
 mod external;
 mod lifecycle;
 mod materialize;
@@ -414,6 +415,7 @@ fn inline(arguments: TokenStream, module: ItemMod) -> Result<TokenStream> {
     let mut model = Model::default();
     match module.content {
         Some((_, mut items)) if arguments.is_empty() => {
+            events::expand(&mut items)?;
             query::infer(&mut items)?;
             model.changes = changes::Changes::collect(&mut items)?;
             model.keys = materialize::Keys::collect(&mut items)?;

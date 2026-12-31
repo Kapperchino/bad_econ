@@ -111,6 +111,10 @@ pub trait SystemParam: CubeType {
         Vec::new()
     }
 
+    fn journals() -> Vec<super::Journal> {
+        Vec::new()
+    }
+
     fn indexes() -> Vec<IndexId> {
         Vec::new()
     }

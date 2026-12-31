@@ -45,6 +45,7 @@ pub(super) enum Reduction {
     WideSum,
     Each,
     Sequential,
+    Collect(Box<syn::TypeArray>),
     Fold(Box<Expr>),
     Reduce(Box<Expr>),
 }
@@ -63,6 +64,7 @@ pub(super) struct Grouping {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum JoinKind {
     Pairs,
+    Left,
     Semi,
     Anti,
 }
@@ -70,6 +72,15 @@ pub(super) enum JoinKind {
 #[derive(PartialEq)]
 pub(super) enum Source {
     Rows(Ident),
+    Concat {
+        left: Box<Source>,
+        right: Box<Source>,
+    },
+    Flat {
+        left: Box<Source>,
+        inner: Box<Source>,
+        adapters: Vec<Adapter>,
+    },
     Sorted {
         list: Ident,
         column: Ident,
@@ -123,7 +134,7 @@ impl Reduction {
     pub fn isolated(&self) -> bool {
         matches!(
             self,
-            Self::Each | Self::Sequential | Self::Fold(_) | Self::Reduce(_)
+            Self::Each | Self::Sequential | Self::Collect(_) | Self::Fold(_) | Self::Reduce(_)
         )
     }
 }
@@ -153,9 +164,10 @@ impl VisitMut for Parameter {
                     && call.args.is_empty()
                     && matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident(&self.name)) =>
             {
-                *expr = match element == "__query_other" {
-                    true => parse_quote!(__query_other_index),
-                    false => parse_quote!(__query_index),
+                *expr = match element.to_string().as_str() {
+                    "__query_other" => parse_quote!(__query_other_index),
+                    "__outer" => parse_quote!(__outer_index),
+                    _ => parse_quote!(__query_index),
                 };
             }
             _ => visit_mut::visit_expr_mut(self, expr),
@@ -327,9 +339,10 @@ impl Chain {
         matches!(
             self.source,
             Source::Matching {
-                kind: JoinKind::Pairs,
+                kind: JoinKind::Pairs | JoinKind::Left,
                 ..
             } | Source::Expand { .. }
+                | Source::Flat { .. }
         )
     }
 
@@ -355,6 +368,7 @@ impl Chain {
             matches!(
                 terminal.method.to_string().as_str(),
                 "count"
+                    | "collect"
                     | "sum"
                     | "min"
                     | "max"
@@ -381,7 +395,12 @@ impl Chain {
                 if let Some(at) = calls.iter().rposition(|call| {
                     matches!(
                         call.method.to_string().as_str(),
-                        "join" | "join_by" | "semi_join_by" | "anti_join_by" | "flat_map"
+                        "join"
+                            | "join_by"
+                            | "left_join_by"
+                            | "semi_join_by"
+                            | "anti_join_by"
+                            | "flat_map"
                     )
                 }) {
                     for guard in calls.drain(at + 1..).rev() {
@@ -390,6 +409,27 @@ impl Chain {
                         }
                         before_join.push(expression(&guard.args[0], collection.storage)?);
                     }
+                }
+                while let Some(concat) = calls.last()
+                    && concat.method == "chain"
+                    && concat.args.len() == 1
+                {
+                    let right = Collection::read(&concat.args[0], &source).ok_or_else(|| {
+                        Error::new_spanned(concat, "chain takes a range or an iterator")
+                    })?;
+                    if std::mem::discriminant(&collection.storage)
+                        != std::mem::discriminant(&right.storage)
+                    {
+                        Err(Error::new_spanned(
+                            concat,
+                            "chain requires matching element types",
+                        ))?;
+                    }
+                    collection.source = Source::Concat {
+                        left: Box::new(collection.source),
+                        right: Box::new(right.source),
+                    };
+                    calls.pop();
                 }
                 if let Some(sort) = calls.last()
                     && sort.method == "sort_by_key"
@@ -431,15 +471,75 @@ impl Chain {
                             collection.storage = Storage::Records;
                             calls.pop();
                         }
-                        _ => Err(Error::new_spanned(
-                            expand,
-                            "expand each row into a half-open u32 range",
-                        ))?,
+                        _ => {
+                            let mut nested =
+                                closure(&expand.args[0], collection.storage, &["__outer"])?;
+                            let mut domain = Domain::default();
+                            if matches!(collection.storage, Storage::Population) {
+                                domain.entities.insert(parse_quote!(__outer));
+                            }
+                            domain.visit_expr_mut(&mut nested);
+                            let mut inner = match &nested {
+                                Expr::Block(block)
+                                    if let [syn::Stmt::Expr(value, None)] =
+                                        block.block.stmts.as_slice() =>
+                                {
+                                    value
+                                }
+                                _ => &nested,
+                            };
+                            let mut transforms = Vec::new();
+                            while let Expr::MethodCall(step) = inner
+                                && matches!(
+                                    step.method.to_string().as_str(),
+                                    "map" | "filter" | "filter_map"
+                                )
+                                && step.args.len() == 1
+                            {
+                                transforms.push(step);
+                                inner = &step.receiver;
+                            }
+                            let child = Collection::read(inner, &source).ok_or_else(|| {
+                                Error::new_spanned(
+                                    inner,
+                                    "flat_map needs a range or a collection iterator",
+                                )
+                            })?;
+                            let mut adapters = Vec::new();
+                            let mut storage = child.storage;
+                            for step in transforms.into_iter().rev() {
+                                let expr = expression(&step.args[0], storage)?;
+                                match step.method.to_string().as_str() {
+                                    "filter" => adapters.push(Adapter::Filter(expr)),
+                                    "filter_map" => {
+                                        let (test, value) = filter_map(expr)?;
+                                        adapters
+                                            .extend([Adapter::Filter(test), Adapter::Map(value)]);
+                                        storage = Storage::Records;
+                                    }
+                                    _ => {
+                                        adapters.push(Adapter::Map(expr));
+                                        storage = Storage::Records;
+                                    }
+                                }
+                            }
+                            collection.source = Source::Flat {
+                                left: Box::new(collection.source),
+                                inner: Box::new(child.source),
+                                adapters,
+                            };
+                            collection.storage = storage;
+                            calls.pop();
+                        }
                     }
                 } else if let Some(join) = calls.last()
                     && matches!(
                         (join.method.to_string().as_str(), join.args.len()),
-                        ("join", 2) | ("join_by" | "semi_join_by" | "anti_join_by", 3)
+                        ("join", 2)
+                            | (
+                                "join_by" | "left_join_by" | "semi_join_by" | "anti_join_by",
+                                3
+                            )
                     )
                 {
                     let right = match Collection::read(&join.args[0], &source) {
@@ -456,6 +556,7 @@ impl Chain {
                     let left = Box::new(collection.source);
                     let link = Box::new(link);
                     let kind = match join.method.to_string().as_str() {
+                        "left_join_by" => JoinKind::Left,
                         "semi_join_by" => JoinKind::Semi,
                         "anti_join_by" => JoinKind::Anti,
                         _ => JoinKind::Pairs,
@@ -470,10 +571,13 @@ impl Chain {
                         },
                         None => Source::Join { left, right, link },
                     };
-                    if kind == JoinKind::Pairs {
+                    if matches!(kind, JoinKind::Pairs | JoinKind::Left) {
                         collection.storage = Storage::Pair {
                             left: collection.storage.element(),
-                            right: Element::Entity,
+                            right: match kind {
+                                JoinKind::Left => Element::Record,
+                                _ => Element::Entity,
+                            },
                         };
                     }
                     calls.pop();
@@ -553,6 +657,8 @@ impl Chain {
                                 | Source::Sorted { .. }
                                 | Source::Matching { .. }
                                 | Source::Expand { .. }
+                                | Source::Concat { .. }
+                                | Source::Flat { .. }
                                 | Source::Zip { .. }
                                 | Source::Join { .. }
                         ) =>
@@ -597,6 +703,15 @@ impl Chain {
                 "map" if call.args.len() == 1 && value.is_none() => {
                     value = Some(expression(&call.args[0], storage)?);
                 }
+                "window_sum_by" if call.args.len() == 4 && grouping.is_none() => {
+                    adapters.push(Adapter::Window {
+                        groups: Box::new(call.args[0].clone()),
+                        width: Box::new(call.args[1].clone()),
+                        key: Box::new(expression(&call.args[2], storage)?),
+                        amount: Box::new(expression(&call.args[3], storage)?),
+                    });
+                    storage = Storage::Records;
+                }
                 "partition" if call.args.len() == 1 && grouping.is_none() && value.is_none() => {
                     let condition = expression(&call.args[0], storage)?;
                     grouping = Some(Grouping {
@@ -621,6 +736,18 @@ impl Chain {
             value = Some(parse_quote!(__query_entry));
         }
         let reduction = match (method.as_str(), terminal.args.len(), value.as_ref()) {
+            ("collect", 0, None) if grouping.is_none() => {
+                match terminal.turbofish.as_ref().and_then(|t| t.args.first()) {
+                    Some(GenericArgument::Type(Type::Array(array))) => {
+                        value = Some(parse_quote!(__query_entry));
+                        Reduction::Collect(Box::new(array.clone()))
+                    }
+                    _ => Err(Error::new_spanned(
+                        terminal,
+                        "use collect::<[T; CAPACITY]>() to store a variable number of values",
+                    ))?,
+                }
+            }
             ("for_each", 1, None) if grouping.is_none() => {
                 value = Some(ordered.expression(&terminal.args[0], storage)?);
                 Reduction::Each

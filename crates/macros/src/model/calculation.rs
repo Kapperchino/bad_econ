@@ -83,6 +83,18 @@ pub(crate) fn value(arguments: TokenStream, item: TokenStream) -> Result<TokenSt
 fn definition(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let mut item: ItemStruct = parse2(item)?;
     fields(&mut item);
+    for field in &mut item.fields {
+        if let Type::Array(array) = &field.ty
+            && !crate::syntax::marked(&field.attrs, "cube")
+            && matches!(
+                type_name(&array.elem).as_str(),
+                "u32" | "u64" | "i32" | "f32"
+            )
+        {
+            let ty = &array.elem;
+            field.ty = parse_quote!(cubecl::prelude::Array<#ty>);
+        }
+    }
     let deref = deref(&mut item)?;
     let aggregate = super::aggregate::generate(&mut item)?;
     let storage = super::storage::generate(&mut item)?;
@@ -209,6 +221,15 @@ impl VisitMut for Calculation {
 
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
         match expr {
+            Expr::Repeat(repeat)
+                if let Expr::Lit(lit) = &*repeat.expr
+                    && let syn::Lit::Int(value) = &lit.lit
+                    && matches!(value.suffix(), "u32" | "u64" | "i32") =>
+            {
+                let ty = format_ident!("{}", value.suffix());
+                let size = &repeat.len;
+                *expr = parse_quote!(::bad_econ_core::model::filled::<#ty>(#value,comptime!(const {#size})));
+            }
             Expr::ForLoop(walk) => {
                 if let Expr::Const(iteration) = &*walk.expr
                     && let [syn::Stmt::Expr(items @ (Expr::Range(_) | Expr::Array(_)), None)] =
@@ -289,7 +310,10 @@ pub(crate) fn lower(item: &mut Item) {
 
 pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     let mut item = parse2(input)?;
-    super::query::calculations(&mut item)?;
+    let wrapper = super::query::calculations(&mut item)?.map(|mut wrapper| {
+        lower(&mut wrapper);
+        quote!(#[cube] #wrapper)
+    });
     lower(&mut item);
-    Ok(quote!(#[cube] #item))
+    Ok(quote!(#[cube] #item #wrapper))
 }

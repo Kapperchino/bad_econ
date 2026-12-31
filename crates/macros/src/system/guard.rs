@@ -87,7 +87,9 @@ impl Guard {
             ) if branch.else_branch.is_none()
                 && branch.attrs.is_empty()
                 && item.sig.generics.params.is_empty()
-                && item.attrs.iter().all(|a| a.path().is_ident("transition")) =>
+                && item.attrs.iter().all(|a| {
+                    a.path().is_ident("transition") || a.path().is_ident("model_context")
+                }) =>
             {
                 match prefix {
                     [] => Self::lift(item, table, branch, plan.clone()),

@@ -96,9 +96,11 @@ impl Domain {
                     source: <#members as ::bad_econ_core::table::TableName>::NAME,
                     owners: Some(<#source as ::bad_econ_core::table::TableName>::NAME),
                     serial_through: 1,
+                    tuning: bad_econ_compute::system::QueryTuning::Population,
                 }])]),
             );
         }
+        item.attrs.push(parse_quote!(#[model_context]));
         let rule = system::expand(quote!(over = #source #per #group), quote!(#item))?;
         Ok(quote!(#helpers #rule))
     }

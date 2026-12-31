@@ -72,14 +72,31 @@ impl<'ast> Visit<'ast> for Effects {
                     && call.method != "index"
                     && !matches!(
                         call.method.to_string().as_str(),
-                        "transaction" | "batch_transaction" | "batch_lots" | "spawn" | "despawn"
+                        "transaction"
+                            | "batch_transaction"
+                            | "batch_lots"
+                            | "batch_lots_by"
+                            | "batch_transaction_by"
+                            | "spawn"
+                            | "despawn"
                     ) =>
             {
                 self.dynamic = true;
             }
             Expr::MethodCall(call) => match call.method.to_string().as_str() {
-                "transaction" | "batch_transaction" | "batch_lots" | "transfer" | "consume"
-                | "produce" | "claim" | "spawn" | "despawn" | "schedule" | "cancel" => {
+                "transaction"
+                | "batch_transaction"
+                | "batch_lots"
+                | "batch_lots_by"
+                | "batch_transaction_by"
+                | "transfer"
+                | "consume"
+                | "produce"
+                | "claim"
+                | "spawn"
+                | "despawn"
+                | "schedule"
+                | "cancel" => {
                     self.write = Some(Error::new_spanned(
                         call,
                         "perform mutations in a rule after the calculation",
@@ -89,7 +106,7 @@ impl<'ast> Visit<'ast> for Effects {
                 | "take" | "skip" | "take_while" | "skip_while" | "sum" | "count" | "any"
                 | "all" | "find" | "max_by" | "min_by" | "index_or" | "key_or" | "found"
                 | "join" | "join_by" | "semi_join_by" | "anti_join_by" | "sort_by_key"
-                | "flat_map" | "shortest_path" => (),
+                | "flat_map" | "shortest_path" | "max_flow" | "component" | "reachable" => (),
                 _ => self.dynamic = true,
             },
             Expr::Path(_)
@@ -214,13 +231,37 @@ impl VisitMut for Inline<'_> {
 pub(super) struct Optimizer {
     helpers: BTreeMap<Ident, ImplItemFn>,
     pure: BTreeMap<Ident, BTreeSet<Ident>>,
-    previous: Option<Computed>,
+    available: Vec<Computed>,
 }
 
 struct Computed {
     value: Expr,
     target: Ident,
     dependencies: BTreeSet<Ident>,
+}
+
+impl Computed {
+    fn worth_storing(&self) -> bool {
+        match &self.value {
+            Expr::MethodCall(_) => true,
+            Expr::Binary(_) => !self.dependencies.is_empty(),
+            _ => false,
+        }
+    }
+}
+
+struct Reuse<'a>(&'a [Computed]);
+
+impl VisitMut for Reuse<'_> {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        match self.0.iter().rev().find(|cached| cached.value == *expr) {
+            Some(cached) => {
+                let field = &cached.target;
+                *expr = parse_quote!(self.#field);
+            }
+            None => visit_mut::visit_expr_mut(self, expr),
+        }
+    }
 }
 
 impl Optimizer {
@@ -348,18 +389,24 @@ impl Optimizer {
         if let Some(error) = inline.error {
             Err(error)?;
         }
-        let computed = self.computed(method);
-        if let Some(current) = &computed
-            && let Some(previous) = &self.previous
-            && current.value == previous.value
-            && previous.target != current.target
-            && matches!(current.value, Expr::MethodCall(_))
-            && let [Stmt::Expr(Expr::Assign(assign), _)] = method.block.stmts.as_mut_slice()
-        {
-            let source = &previous.target;
-            assign.right = parse_quote!(self.#source);
+        if matches!(method.sig.output, ReturnType::Default) {
+            match self.computed(method) {
+                Some(current) => {
+                    self.available.retain(|cached| {
+                        cached.target != current.target
+                            && !cached.dependencies.contains(&current.target)
+                    });
+                    if let [Stmt::Expr(Expr::Assign(assign), _)] = method.block.stmts.as_mut_slice()
+                    {
+                        Reuse(&self.available).visit_expr_mut(&mut assign.right);
+                    }
+                    if current.worth_storing() {
+                        self.available.push(current);
+                    }
+                }
+                None => self.available.clear(),
+            }
         }
-        self.previous = computed;
         let tracked = self
             .computed(method)
             .map(|mut value| {

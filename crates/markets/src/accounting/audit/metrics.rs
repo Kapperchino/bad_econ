@@ -1,7 +1,7 @@
 use super::*;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
-    model::query::measure as measured_total,
+    model::query::measure as query_with_measured_total,
     parallel::{reduction::Folded, workgroup::Reduction},
 };
 use bad_econ_core::{

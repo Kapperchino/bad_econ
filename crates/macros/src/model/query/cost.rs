@@ -24,7 +24,11 @@ fn constant(expr: &Expr) -> Option<u32> {
 fn bound(source: &Source) -> Option<u32> {
     match source {
         Source::Range { first, past } => Some(constant(past)?.saturating_sub(constant(first)?)),
-        Source::Sorted { .. } | Source::Matching { .. } | Source::Expand { .. } => None,
+        Source::Concat { .. }
+        | Source::Flat { .. }
+        | Source::Sorted { .. }
+        | Source::Matching { .. }
+        | Source::Expand { .. } => None,
         Source::Join { left, .. } => bound(left),
         Source::Zip { left, right } => bound(left).into_iter().chain(bound(right)).min(),
         Source::Related { .. } | Source::Rows(_) => None,
@@ -82,7 +86,16 @@ impl Execution {
         let serial = (4u32..=32)
             .rev()
             .find(|rows| Self::for_size(query, sources, Some(*rows)) == Self::Serial)?;
+        let tuning = match query.reduction {
+            Reduction::Count
+            | Reduction::Sum
+            | Reduction::WideSum
+            | Reduction::Minimum
+            | Reduction::Maximum => quote!(Measured),
+            _ => quote!(Population),
+        };
         Some(quote!(bad_econ_compute::system::QueryWork {
+            tuning: bad_econ_compute::system::QueryTuning::#tuning,
             source: <#entity as ::bad_econ_core::table::TableName>::NAME,
             owners: #owners,
             serial_through: #serial,
@@ -92,7 +105,9 @@ impl Execution {
     fn for_size(query: &Chain, sources: &Sources<'_>, size: Option<u32>) -> Self {
         match (&query.reduction, &query.source, size) {
             _ if query.pulls() => Self::Serial,
-            (Reduction::Fold(_) | Reduction::Sequential, _, _) => Self::Serial,
+            (Reduction::Fold(_) | Reduction::Sequential | Reduction::Collect(_), _, _) => {
+                Self::Serial
+            }
             (_, Source::Rows(list), _) if sources.sparse.contains(list) => Self::Whole,
             (_, _, None) => Self::Search,
             (_, _, Some(rows)) => {

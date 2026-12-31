@@ -431,6 +431,9 @@ impl World {
         match instance.spec.extent {
             Extent::Rows { table, .. } => match &instance.spec.filter {
                 Some(filter) => match FilterPlan::of(filter) {
+                    FilterPlan::Changed(changes) => {
+                        changes.prepare(filter, self, crew.width, configs)
+                    }
                     FilterPlan::Cached(plan) => self.cached(filter, *plan).tiling(crew.width),
                     FilterPlan::Prepared(plan) => {
                         let rows = ActiveSet::build(filter, self, plan());
@@ -513,7 +516,7 @@ impl World {
             .filter_map(|cast| cast.spec.filter.as_ref())
             .filter_map(|filter| match FilterPlan::of(filter) {
                 FilterPlan::Cached(plan) => Some(self.cached(filter, *plan).argument(filter)),
-                FilterPlan::Prepared(_) => None,
+                FilterPlan::Prepared(_) | FilterPlan::Changed(_) => None,
             })
             .collect()
     }
@@ -580,7 +583,12 @@ impl World {
         streams: &StreamSet,
         mut configs: Vec<BoundArgument>,
     ) {
-        if let Some(first) = instances.first() {
+        let idle = |instance: &&SystemInstance| {
+            instance.spec.filter.as_ref().is_some_and(|filter| {
+            matches!(FilterPlan::of(filter), FilterPlan::Changed(changes) if changes.idle(filter,self))
+        })
+        };
+        if let Some(first) = instances.first().filter(|first| !idle(first)) {
             let tiling = self.tiling(first, streams, &mut configs);
             self.launch_with(instances, streams, tiling, configs);
             let casts = instances
@@ -754,9 +762,15 @@ impl ProgramHost for World {
             .and_then(|recorder| recorder.witness(self));
         let plan = self.admitted(casts);
         let gifts = OpenGift::all(self, gifts(casts));
+        let journals = casts
+            .iter()
+            .flat_map(|cast| cast.spec.journals.iter().copied())
+            .map(|id| (id, self.table(id.column.table).derived.journal(id, self)))
+            .collect::<BTreeMap<_, _>>();
         let standing = self
             .standing_arguments(casts, &plan, writers)
             .into_iter()
+            .chain(journals.iter().map(|(id, log)| log.argument(*id)))
             .chain(gifts.iter().map(OpenGift::argument))
             .chain(self.supplied(casts))
             .chain(witness)
@@ -764,6 +778,19 @@ impl ProgramHost for World {
         self.tracked(casts, || launch(standing));
         gifts.into_iter().for_each(|gift| gift.settle(self));
         self.wrote(&plan.written);
+        for (id, log) in journals {
+            let complete = casts.iter().all(|cast| {
+                cast.spec.journals.contains(&id)
+                    || !cast
+                        .spec
+                        .writes
+                        .iter()
+                        .any(|write| write.column == id.column)
+            });
+            if complete {
+                self.table(id.column.table).derived.written_log(id, log);
+            }
+        }
         if let Some(recorder) = &recorder {
             recorder.hosted(self);
         }

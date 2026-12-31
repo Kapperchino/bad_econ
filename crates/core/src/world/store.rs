@@ -451,6 +451,7 @@ impl SurveyStore {
 #[derive(Default)]
 pub(super) struct DerivedStores {
     revisions: BTreeMap<ColumnId, Arc<()>>,
+    journals: BTreeMap<bad_econ_compute::system::Journal, Arc<crate::filter::Log>>,
     summed: super::summary::CachedSums,
     indexes: BTreeMap<IndexId, Arc<IndexStore>>,
     surveys: BTreeMap<Survey, Arc<SurveyStore>>,
@@ -496,6 +497,28 @@ pub struct Derived {
 }
 
 impl Derived {
+    pub(crate) fn journal(
+        &self,
+        id: bad_econ_compute::system::Journal,
+        world: &World,
+    ) -> Arc<crate::filter::Log> {
+        let rows = world.table(id.column.table).rows;
+        self.known(
+            |stores| &mut stores.journals,
+            id,
+            |log| log.rows == rows,
+            || crate::filter::Log::new(world, rows),
+        )
+    }
+
+    pub(super) fn written_log(
+        &self,
+        id: bad_econ_compute::system::Journal,
+        log: Arc<crate::filter::Log>,
+    ) {
+        self.keeping().journals.insert(id, log);
+    }
+
     pub(super) fn revision(&self, column: ColumnId) -> Arc<()> {
         self.keeping().revisions.entry(column).or_default().clone()
     }
@@ -646,6 +669,9 @@ impl Derived {
         if self.used.load(Ordering::Acquire) {
             let mut stores = self.stores();
             stores.summed.wrote(columns);
+            stores
+                .journals
+                .retain(|id, _| !columns.contains(&id.column));
             stores
                 .revisions
                 .retain(|column, _| !columns.contains(column));

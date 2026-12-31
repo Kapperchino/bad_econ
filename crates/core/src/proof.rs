@@ -63,6 +63,10 @@ pub struct Reservation {
 
 #[proven(
     result.count <= requested,
+    result.count <= slots,
+    result.cost <= cash,
+    result.slots_left <= slots,
+    result.cash_left <= cash,
     result.work == minutes * result.count,
     result.cost == result.work * wage,
     cash == result.cash_left + result.cost,

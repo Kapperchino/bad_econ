@@ -1,4 +1,7 @@
-use super::Entity;
+use super::{
+    Entity,
+    frame::{Frame, Packed, Selection, Snapshot},
+};
 use crate::{
     table::{Column, ColumnId, ColumnSpan},
     world::{CellRun, Revisions, World},
@@ -33,11 +36,24 @@ impl<T> PendingProjection<T> {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub struct ChangedRow<T> {
+    pub index: usize,
+    pub value: T,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Delta<T> {
+    pub rows: usize,
+    pub changes: Vec<ChangedRow<T>>,
+}
+
 pub struct Projection<E, T> {
     entity: PhantomData<E>,
     columns: Vec<ColumnId>,
     render: fn(&[Vec<u32>], usize) -> T,
     previous: Revisions,
+    snapshot: Option<Snapshot>,
 }
 
 impl<E: Entity, T> Projection<E, T> {
@@ -54,6 +70,7 @@ impl<E: Entity, T> Projection<E, T> {
                 .collect(),
             render,
             previous: Revisions::default(),
+            snapshot: None,
         }
     }
 
@@ -140,6 +157,62 @@ impl<E: Entity, T> Projection<E, T> {
                 row.map(|_| (self.render)(values.next().expect("one result per live row"), 0))
             })
             .collect())
+    }
+
+    pub fn visible_buffer(&self, world: &World, field: &str) -> Result<Frame> {
+        let id = world
+            .table(E::NAME)
+            .schema
+            .columns
+            .iter()
+            .find(|column| column.id.name == field)
+            .ok_or_else(|| anyhow!("{} has no visibility field {field}", E::NAME))?
+            .id;
+        Ok(Packed::new(world, &self.columns, Selection::Visible(id))?.frame)
+    }
+
+    pub fn changed_rows(&mut self, world: &World) -> Result<Delta<T>> {
+        let rows = world.rows::<E>();
+        let unchanged = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|old| old.revisions.matches(world, &self.columns));
+        let changes = match unchanged {
+            true => Vec::new(),
+            false => {
+                let packed = Packed::new(
+                    world,
+                    &self.columns,
+                    Selection::Changes(self.snapshot.as_ref()),
+                )?;
+                let frame = packed.frame;
+                let data = world.device.read_counted(&frame.buffer, frame.stride, 0)?;
+                let mut words = self
+                    .columns
+                    .iter()
+                    .map(|&id| {
+                        let width = world.table(E::NAME).layout.span(id).value_words();
+                        vec![0; width as usize]
+                    })
+                    .collect::<Vec<_>>();
+                self.snapshot = packed.snapshot;
+                data.chunks_exact(frame.stride)
+                    .map(|row| {
+                        let mut values = &row[1..];
+                        for field in &mut words {
+                            let (first, rest) = values.split_at(field.len());
+                            field.copy_from_slice(first);
+                            values = rest;
+                        }
+                        ChangedRow {
+                            index: row[0] as usize,
+                            value: (self.render)(&words, 0),
+                        }
+                    })
+                    .collect()
+            }
+        };
+        Ok(Delta { rows, changes })
     }
 
     pub fn changed(&mut self, world: &World) -> Result<Option<Vec<T>>> {

@@ -236,6 +236,11 @@ impl<E: WordCode> ColumnLoad for Code<E> {
     }
 }
 
+impl<T: TableName> crate::index::Sortable for Ref<T> {
+    const KEY: bad_econ_compute::system::NumericKey =
+        bad_econ_compute::system::NumericKey::Unsigned;
+}
+
 impl<T: TableName> Column for Ref<T> {
     const WORDS: usize = 1;
     const LINK_BIAS: u32 = 0;

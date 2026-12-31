@@ -409,6 +409,10 @@ impl Choice {
     }
 
     pub fn minimum(&self, context: Context) -> Minimum {
+        self.query_with_minimum(context)
+    }
+
+    pub fn query_with_minimum(&self, context: Context) -> Minimum {
         let group = context.group();
         let key = group.least(self.score);
         let leads = crate::storage::words::equal(self.score, key);
@@ -420,6 +424,10 @@ impl Choice {
     }
 
     pub fn selected(&self, context: Context) -> u32 {
+        self.query_with_selected(context)
+    }
+
+    pub fn query_with_selected(&self, context: Context) -> u32 {
         let group = context.group();
         let leads = crate::storage::words::equal(self.score, group.least(self.score));
         let first = group.minimum(select(leads, self.order, u32::MAX));
@@ -433,4 +441,128 @@ pub fn measure(
     context: Context,
 ) -> crate::storage::words::CheckedTicks {
     context.group.folded(values)
+}
+
+thread_local! {
+    static CALLER: std::cell::RefCell<Option<crate::fault::FaultsExpand>> = const { std::cell::RefCell::new(None) };
+}
+
+#[doc(hidden)]
+pub struct Binding(Option<crate::fault::FaultsExpand>);
+
+impl Binding {
+    pub fn new(unit: &bad_econ_compute::system::Unit<'_>) -> Self {
+        Self(CALLER.replace(Some(Faults::of(unit))))
+    }
+}
+
+impl Drop for Binding {
+    fn drop(&mut self) {
+        CALLER.replace(self.0.take());
+    }
+}
+
+#[doc(hidden)]
+pub fn serial() -> Context {
+    unreachable!()
+}
+
+#[doc(hidden)]
+pub mod serial {
+    use super::*;
+
+    pub fn expand(scope: &Scope) -> ContextExpand {
+        ContextExpand {
+            group: Group::__expand_alone(scope),
+            faults: CALLER.with_borrow(|caller| {
+                caller
+                    .clone()
+                    .expect("call this calculation from a model rule")
+            }),
+        }
+    }
+}
+
+#[cube]
+pub fn length(left: u32, right: u32, faults: &mut Faults) -> u32 {
+    let count = left + right;
+    faults.raise(comptime!(FaultId::of::<ArithmeticOverflow>()), count < left);
+    count
+}
+
+#[derive(CubeType)]
+pub struct Collection<T: Numeric> {
+    data: Array<T>,
+    used: u32,
+    #[cube(comptime)]
+    capacity: usize,
+}
+
+#[cube]
+impl<T: Numeric> Collection<T> {
+    pub fn new(#[comptime] capacity: usize) -> Self {
+        Collection::<T> {
+            data: Array::<T>::new(capacity),
+            used: 0u32,
+            capacity: comptime!(capacity),
+        }
+    }
+
+    pub fn push(&mut self, value: T, faults: &mut Faults) {
+        let fits = self.used < comptime!(self.capacity as u32);
+        faults.raise(comptime!(FaultId::of::<ArithmeticOverflow>()), !fits);
+        if fits {
+            self.data[self.used as usize] = value;
+            self.used += 1;
+        }
+    }
+
+    pub fn count(&self) -> u32 {
+        self.used
+    }
+
+    pub fn at(&self, index: u32) -> T {
+        self.data[index as usize]
+    }
+}
+
+pub const fn window_slots(groups: usize, width: usize) -> usize {
+    capacity(capacity(groups) * capacity(width))
+}
+
+#[derive(CubeType)]
+pub struct Windows {
+    heads: Array<u32>,
+    totals: Array<u64>,
+    values: Array<u64>,
+    #[cube(comptime)]
+    width: usize,
+    #[cube(comptime)]
+    groups: usize,
+}
+
+#[cube]
+impl Windows {
+    pub fn new(#[comptime] groups: usize, #[comptime] width: usize) -> Windows {
+        Windows {
+            heads: super::filled::<u32>(0u32, comptime!(groups)),
+            totals: super::filled::<u64>(0u64, comptime!(groups)),
+            values: super::filled::<u64>(0u64, comptime!(window_slots(groups, width))),
+            width: comptime!(width),
+            groups: comptime!(groups),
+        }
+    }
+
+    pub fn include(&mut self, key: u32, amount: u64, faults: &mut Faults) -> u64 {
+        let group = bucket(key, comptime!(self.groups), faults);
+        let head = self.heads[group as usize];
+        let width = comptime!(self.width as u32);
+        let slot = group * width + head;
+        let kept = self.totals[group as usize] - self.values[slot as usize];
+        let next = add(kept, amount, faults);
+        self.values[slot as usize] = amount;
+        self.heads[group as usize] = (head + 1) % width;
+        self.totals[group as usize] = next;
+        next
+    }
 }

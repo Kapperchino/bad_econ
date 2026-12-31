@@ -68,7 +68,7 @@ fn difference(here: f32, own: &Living, there: f32, other: &Living) -> f32 {
 
 #[value]
 pub(crate) struct Work {
-    workers: Scratch<f32>,
+    workers: [f32; KINDS_OF_WORK],
     disrupted: f32,
 }
 

@@ -255,6 +255,17 @@ impl SearchPlan {
         limit: u32,
         context: crate::model::query::Context,
     ) {
+        self.query_with_routes::<G>(graph, nodes, start, limit, context);
+    }
+
+    pub fn query_with_routes<G: Graph>(
+        &self,
+        graph: &G,
+        nodes: u32,
+        start: u32,
+        limit: u32,
+        context: crate::model::query::Context,
+    ) {
         self.shortest_paths::<G>(graph, &context.group(), nodes, start, limit);
     }
 

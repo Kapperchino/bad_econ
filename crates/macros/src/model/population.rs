@@ -119,6 +119,10 @@ pub(super) enum Input {
     Neighbors,
     Near(Ident),
     Population(Ident),
+    Journal {
+        column: Ident,
+        watcher: Ident,
+    },
     Participants(Ident),
     Claim {
         entity: Ident,
@@ -150,6 +154,7 @@ impl Input {
             Self::Random => format_ident!("__draw"),
             Self::Neighbors => format_ident!("__neighbors"),
             Self::Near(field) => format_ident!("__near_{field}"),
+            Self::Journal { watcher, .. } => format_ident!("__notify_{watcher}"),
             Self::Participants(entity) => format_ident!("__partners_{}", snake(entity)),
             Self::Population(entity) => format_ident!("__read_{}", snake(entity)),
             Self::Claim { entity, column } => format_ident!("__claim_{}_{column}", snake(entity)),
@@ -189,6 +194,10 @@ impl Input {
             Self::Near(field) => {
                 let module = snake(owner);
                 quote!(#binding: Near<#module::#field>)
+            }
+            Self::Journal { column, watcher } => {
+                let module = snake(owner);
+                quote!(#binding: ::bad_econ_core::filter::Notify<#module::#column,#watcher>)
             }
             Self::Participants(entity) => {
                 let rows = format_ident!("{entity}s");

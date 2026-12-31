@@ -34,6 +34,8 @@ impl fmt::Display for Author {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Witnesses {
+    #[serde(default)]
+    pub locations: Vec<String>,
     pub systems: Vec<String>,
     pub rows_of: String,
     pub first: u32,
@@ -56,6 +58,9 @@ impl fmt::Display for Witnesses {
         match self.count {
             0 | 1 => {}
             count => write!(formatter, " first, {count} times in all")?,
+        }
+        if !self.locations.is_empty() {
+            write!(formatter, " in {}", self.locations.join(" or "))?;
         }
         self.cells
             .iter()

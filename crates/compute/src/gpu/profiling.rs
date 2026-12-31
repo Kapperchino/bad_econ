@@ -95,6 +95,7 @@ pub trait Observer: Any + Send + Sync {
 struct Metered {
     metering: Metering,
     costs: BTreeMap<String, LaunchCost>,
+    total: Duration,
     observer: Option<Arc<dyn Observer>>,
     ledger: Option<Arc<Ledger>>,
 }
@@ -165,8 +166,19 @@ impl LaunchMeter {
     pub fn start(&self, metering: Metering) {
         self.change(|metered| {
             metered.metering = metering;
+            metered.total = Duration::ZERO;
             metered.costs = BTreeMap::new();
         });
+    }
+
+    pub fn measured(&self) -> Option<Duration> {
+        match self.attention() {
+            Attention::Idle => None,
+            Attention::Attentive => {
+                let metered = self.metered();
+                (metered.metering == Metering::Durations).then_some(metered.total)
+            }
+        }
     }
 
     pub fn costs(&self) -> BTreeMap<String, LaunchCost> {
@@ -331,6 +343,7 @@ impl LaunchMeter {
 
     fn charge(&self, label: String, groups: usize, elapsed: Duration) {
         let mut metered = self.metered();
+        metered.total += elapsed;
         let cost = metered.costs.entry(label).or_default();
         cost.launches += 1;
         cost.groups += groups as u64;

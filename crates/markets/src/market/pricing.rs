@@ -596,7 +596,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                     > 0;
             let orders = !equal(firm.sales(), zero()) || !equal(firm.unfilled(), zero());
             if !stocked || orders {
-                quote = query(self.quote(buyer, good, const { QuoteSource::Posted }, control));
+                quote = self.quote(buyer, good, const { QuoteSource::Posted }, control);
             }
         }
         quote

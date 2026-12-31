@@ -32,6 +32,7 @@ macro_rules! checked_series {
     }};
 }
 
+mod adaptive;
 mod compile;
 mod graph;
 
@@ -105,7 +106,11 @@ impl Driver for World {
 }
 
 pub type Gate<C> = fn(&C) -> Gating;
-type Instantiate = Box<dyn Fn(&World, &dyn Fn(ConfigId) -> Offer) -> SystemInstance + Send + Sync>;
+type Instantiate = Box<
+    dyn Fn(&World, &dyn Fn(ConfigId) -> Offer, Option<crate::system::LaneMode>) -> SystemInstance
+        + Send
+        + Sync,
+>;
 type HostRun<C> = Box<dyn Fn(&mut C) -> Result<()> + Send + Sync>;
 type TilingSource<C> = Box<dyn Fn(&C) -> Tiling + Send + Sync>;
 type ConfigSource<C> = Box<dyn Fn(&mut C) -> Result<BoundArgument> + Send + Sync>;
@@ -120,8 +125,15 @@ impl<C> Pass<C> {
     fn of<S: System>(system: S, tiling: Option<TilingSource<C>>) -> Self {
         Self {
             spec: system.spec(),
-            instantiate: Box::new(move |world, offered| {
-                world.instance_offered(system.clone(), StreamBindings::default(), offered)
+            instantiate: Box::new(move |world, offered, mode| match mode {
+                None => world.instance_offered(system.clone(), StreamBindings::default(), offered),
+                Some(mode) => SystemInstance::new(
+                    system.clone(),
+                    world.standings(&system, offered),
+                    &world.extents,
+                    mode,
+                    StreamBindings::default(),
+                ),
             }),
             tiling,
         }

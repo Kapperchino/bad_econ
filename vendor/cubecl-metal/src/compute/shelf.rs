@@ -125,6 +125,7 @@ enum Namespace {
     Kernels,
     Sources,
     Sessions,
+    Hints,
     Sweeps,
 }
 
@@ -134,6 +135,7 @@ impl Namespace {
             Self::Kernels => "kernels",
             Self::Sources => "sources",
             Self::Sessions => "sessions",
+            Self::Hints => "hints",
             Self::Sweeps => "sweeps",
         };
         compilation_store(ArtifactRoot::Metal, format!("{name}_{device}"))
@@ -320,6 +322,7 @@ impl Builders {
 pub(crate) struct Shelf {
     pipelines: Arc<Pipelines>,
     labels: Labels,
+    hints: Option<Store<StableHash, SourceHash>>,
     sessions: Sessions,
     builders: Builders,
     built_by: BuildStamp,
@@ -330,22 +333,34 @@ impl Shelf {
         let device = pipelines.builder.device_name();
         let labels = Labels::open(&device)?;
         let sessions = Sessions::open(&device)?;
+        let hints = Namespace::Hints.open(&device);
         std::thread::spawn(move || sweep_hourly(&device));
         Some(Self {
             pipelines: pipelines.clone(),
             labels,
             sessions,
+            hints,
             builders: Builders::new(pipelines, threads),
             built_by: BuildStamp::current(),
         })
     }
 
     pub(crate) fn take(&mut self, kernel: &KernelId) -> Option<MetalCompiledKernel> {
-        let label = self
-            .labels
-            .get(&KernelCacheKey::new(kernel, self.built_by))?;
-        self.prepare_after(label.source);
-        self.pipelines.stored(label.source)?.ok()
+        let key = KernelCacheKey::new(kernel, self.built_by);
+        match self.labels.get(&key) {
+            Some(label) => {
+                self.prepare_after(label.source);
+                self.pipelines.stored(label.source)?.ok()
+            }
+            None => {
+                if let Some(hints) = &mut self.hints
+                    && let Some(source) = hints.get_mut(&key.id)
+                {
+                    self.builders.ask(*source);
+                }
+                None
+            }
+        }
     }
 
     pub(crate) fn keep(&mut self, kernel: &KernelId, entry: MslCacheEntry) -> bool {
@@ -356,9 +371,16 @@ impl Shelf {
             used: Day::today(),
         };
         self.prepare_after(source);
-        self.labels
-            .put(KernelCacheKey::new(kernel, self.built_by), label)
-            && self.pipelines.keep(source, entry)
+        let key = KernelCacheKey::new(kernel, self.built_by);
+        let kept = self.labels.put(key, label) && self.pipelines.keep(source, entry);
+        if kept
+            && let Some(hints) = &mut self.hints
+            && hints.get_mut(&key.id).copied() != Some(source)
+        {
+            hints.purge_key(&key.id);
+            store_compiled(hints, key.id, source);
+        }
+        kept
     }
 
     fn prepare_after(&mut self, source: SourceHash) {
@@ -427,6 +449,18 @@ fn sweep(device: &str) -> Option<()> {
     surplus.sources.iter().for_each(|source| {
         sources.purge_key(source);
     });
+
+    if let Some(mut hints) = Namespace::Hints.open::<StableHash, SourceHash>(device) {
+        let mut stale = Vec::new();
+        hints.scan(|key, source| {
+            if surplus.sources.contains(&source) {
+                stale.push(key);
+            }
+        });
+        stale.into_iter().for_each(|key| {
+            hints.purge_key(&key);
+        });
+    }
 
     let mut recorded = BTreeSet::new();
     sessions.scan(|session, _| {

@@ -145,6 +145,7 @@ fn a_recording_names_the_rule_and_the_row_that_raised_a_fault_on_gpu() -> Result
         panic!("{culprit}");
     };
     let Witnesses {
+        locations,
         systems,
         rows_of,
         first,
@@ -153,6 +154,7 @@ fn a_recording_names_the_rule_and_the_row_that_raised_a_fault_on_gpu() -> Result
     } = witnesses;
     assert_eq!(fault, "Overdrawn");
     assert_eq!(systems, &["pay"]);
+    assert!(locations[0].contains("recording/tests.rs"));
     assert_eq!(
         (rows_of.as_str(), *first, *count),
         ("Purse", POOREST as u32, 10)

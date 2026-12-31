@@ -61,12 +61,15 @@ impl<'a, 'm> Deferred<'a, 'm> {
                     | "take_while"
                     | "skip_while"
                     | "zip"
+                    | "chain"
+                    | "left_join_by"
                     | "join"
                     | "join_by"
                     | "semi_join_by"
                     | "anti_join_by"
                     | "flat_map"
                     | "sort_by_key"
+                    | "window_sum_by"
                     | "group_by"
                     | "partition"
                     | "scan"
@@ -245,8 +248,14 @@ impl Cursor {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone)]
 pub(super) enum Adapter {
+    Window {
+        groups: Box<Expr>,
+        width: Box<Expr>,
+        key: Box<Expr>,
+        amount: Box<Expr>,
+    },
     Filter(Expr),
     Map(Expr),
     Take(Expr),
@@ -258,6 +267,7 @@ pub(super) enum Adapter {
 impl Adapter {
     pub fn expression(&self) -> &Expr {
         match self {
+            Self::Window { amount, .. } => amount,
             Self::Filter(expr)
             | Self::Map(expr)
             | Self::Take(expr)
@@ -273,6 +283,12 @@ impl Adapter {
 
     fn setup(&self, state: &Ident) -> TokenStream {
         match self {
+            Self::Window { groups, width, .. } => quote! {
+                let mut #state = ::bad_econ_core::model::query::Windows::new(
+                    comptime!(const { ::bad_econ_core::model::query::capacity(#groups) }),
+                    comptime!(const { ::bad_econ_core::model::query::capacity(#width) })
+                );
+            },
             Self::Filter(_) | Self::Map(_) => quote!(),
             Self::TakeWhile(_) | Self::SkipWhile(_) => quote!(let mut #state = true;),
             Self::Take(limit) | Self::Skip(limit) => {
@@ -297,6 +313,10 @@ impl Adapter {
             }
         };
         match self {
+            Self::Window { key, amount, .. } => quote!({
+                let __query_entry = #state.include(#key, #amount, &mut __query_faults);
+                #next
+            }),
             Self::Filter(predicate) => quote!(if #predicate { #next }),
             Self::Map(value) => quote!({ let __query_entry = #value; #next }),
             Self::Take(_) => {

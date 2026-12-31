@@ -693,6 +693,19 @@ pub(crate) fn partition_row(item: &ItemFn) -> Result<Option<Ident>> {
 pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let arguments = parse2(arguments)?;
     let item: ItemFn = parse2(item)?;
+    let context = crate::syntax::marked(&item.attrs, "model_context");
+    let binding = context.then(|| {
+        quote! {
+            let _context = ::bad_econ_core::model::query::Binding::new(unit);
+        }
+    });
+    let expose = context.then(|| {
+        quote! {
+            bad_econ_compute::system::Exposure::of::<::bad_econ_core::fault::Faults>(
+                bad_econ_compute::system::Grasp::Shared,
+            ),
+        }
+    });
     let endpoint = Endpoint::of(&item, &arguments)?;
     let draws_with = match attribute::<DrawAlias>(&item.attrs, "draws_with")? {
         Some(DrawAlias { table, name }) => quote!(Some(bad_econ_compute::system::DrawAlias {
@@ -750,6 +763,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         ))?,
     };
     let label = kinds.label(name);
+    let location = quote::quote_spanned!(name.span()=> concat!(file!(),":",line!(),":",column!()));
     let (parameters_of, arguments_of, bounds_of) = item.sig.generics.split_for_impl();
     let exactly = arguments_of.as_turbofish();
     let body_name = format_ident!("{name}_body");
@@ -889,6 +903,10 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         || quote!(None),
         |filter| quote!(Some(<#filter as ::bad_econ_core::filter::Filter>::touch())),
     );
+    let filter = match attribute::<Expr>(&item.attrs, "model_changes")? {
+        Some(changes) => quote!(Some(#changes)),
+        None => filter,
+    };
     let form = match form {
         Form::Rows => quote!(bad_econ_compute::system::Form::Rows),
         Form::Threads => quote!(bad_econ_compute::system::Form::Threads),
@@ -902,6 +920,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                     self,
                     declared,
                     [
+                        #expose
                         #(bad_econ_compute::system::Exposure::of::<#walked>(
                             bad_econ_compute::system::Grasp::Shared,
                         ),)*
@@ -948,6 +967,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             pub fn expand #parameters_of (
                 unit: &bad_econ_compute::system::Unit<'_>,
             ) #bounds_of {
+                #binding
                 body::expand #exactly (
                     unit.scope,
                     #selection
@@ -967,6 +987,8 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             ) -> bad_econ_compute::system::SystemSpec {
                 let declared = bad_econ_compute::system::SystemSpec {
                     name: #label,
+                    location: #location,
+                    journals: [#(<#owned as bad_econ_compute::system::SystemParam>::journals()),*].concat(),
                     draws_with: #draws_with,
                     form: Self::FORM,
                     extent: #extent,
