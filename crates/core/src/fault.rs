@@ -591,6 +591,41 @@ mod tests {
         stool.set_sides(At::<Side>::new(1u32), id.row);
     }
 
+    #[crate::calculation]
+    fn update_beside(stools: &Stools, current: &StoolRow) {
+        let mut stool = stools.edit(Ref::<Stool>::beside(current.id()));
+        update_top(&mut stool, current.id().row() + 1);
+    }
+
+    #[crate::model]
+    fn aligned_rows(current: &mut Stool, stools: Stools) {
+        if current.id().row() & 1 == 0 {
+            update_beside(&stools, &current);
+        }
+    }
+
+    #[crate::model(Stool)]
+    fn conditional_rows(id: RowId, stools: Stools) {
+        let mut stool = stools.edit(Ref::<Stool>::new(id.row / 2));
+        if id.row & 1 == 0 {
+            update_top(&mut stool, id.row + 1);
+            for side in 0u32..2u32 {
+                stool.set_sides(At::<Side>::new(side), id.row);
+            }
+        }
+    }
+
+    #[crate::model(Stool)]
+    fn colliding_branches(id: RowId, stools: Stools) {
+        let mut stool = stools.edit(Ref::<Stool>::new(id.row / 2));
+        if id.row & 1 == 0 {
+            update_top(&mut stool, id.row);
+        } else {
+            stool.set_sides(At::<Side>::new(1u32), id.row);
+            update_top(&mut stool, id.row);
+        }
+    }
+
     #[crate::model(Stool)]
     fn mixed_rows(id: RowId, stools: Stools) {
         let row = Ref::<Stool>::new(id.row / 2);
@@ -614,6 +649,24 @@ mod tests {
         assert_eq!(world.instance(same_row).spec.claimed_writes().count(), 1);
         assert_eq!(world.instance(whole_rows).spec.whole_rows, ["Stool"]);
         assert!(world.instance(mixed_rows).spec.whole_rows.is_empty());
+        assert_eq!(
+            world.instance(conditional_rows).spec.deferred_rows,
+            ["Stool"]
+        );
+        assert_eq!(
+            world.instance(colliding_branches).spec.deferred_rows,
+            ["Stool"]
+        );
+        assert_eq!(world.instance(aligned_rows).spec.aligned_rows, ["Stool"]);
+        world.play().run(aligned_rows);
+        world.check()?;
+        assert_eq!(world.read::<Stool>()?.top(2), 3);
+        world.play().run(conditional_rows);
+        world.check()?;
+        let prepared = world.read::<Stool>()?;
+        for row in 0..SEATS / 2 {
+            assert_eq!(prepared.top(row), 2 * row as u32 + 1);
+        }
         world.play().run(independent_slots);
         world.check()?;
         let slots = world.read::<Stool>()?;
@@ -643,6 +696,8 @@ mod tests {
         world.play().run(hidden_alias);
         check();
         world.play().run(whole_rows);
+        check();
+        world.play().run(colliding_branches);
         check();
         Ok(())
     }

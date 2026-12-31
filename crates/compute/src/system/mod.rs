@@ -150,6 +150,8 @@ pub struct SystemSpec {
     pub lanes: Lanes,
     pub key_writes: KeyWrites,
     pub whole_rows: Vec<&'static str>,
+    pub aligned_rows: Vec<&'static str>,
+    pub deferred_rows: Vec<&'static str>,
     pub scope: AccessScope,
     pub reads: Vec<Touch>,
     pub writes: Vec<Touch>,

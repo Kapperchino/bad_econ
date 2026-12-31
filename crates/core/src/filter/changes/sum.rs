@@ -1,0 +1,206 @@
+use super::*;
+use crate::{
+    fault::{ArithmeticOverflow, FaultId, Faults},
+    gift::add_limbs,
+};
+
+const TOTALS: &str = "changes/totals";
+
+#[derive(CubeType)]
+pub struct RunningSum {
+    pub words: ComptimeOption<Words>,
+}
+
+impl SystemParam for RunningSum {
+    fn resources() -> Vec<ResourceTouch> {
+        vec![ResourceTouch {
+            bindings: 1,
+            ..ResourceTouch::standing(TOTALS, Sharing::Commute)
+        }]
+    }
+
+    fn stand_ins() -> StandIns {
+        StandIns::Known(Vec::new())
+    }
+
+    fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
+        RunningSumExpand {
+            words: match unit.arguments.find::<Words>(TOTALS) {
+                Some(words) => ComptimeOptionExpand::Some(words.clone()),
+                None => ComptimeOptionExpand::None,
+            },
+        }
+    }
+}
+
+#[cube]
+impl RunningSum {
+    pub fn total(words: &Words, row: u32, faults: &mut Faults) -> u64 {
+        let at = row * 3;
+        faults.raise(
+            comptime!(FaultId::of::<ArithmeticOverflow>()),
+            words.get(at + 2) != 0,
+        );
+        u64::cast_from(words.get(at)) | (u64::cast_from(words.get(at + 1)) << 32)
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+pub(super) struct Contributions {
+    cache: AtomicWords,
+    first: u32,
+    predicate: u32,
+    previous: u32,
+    #[cube(comptime)]
+    width: u32,
+}
+
+#[cube]
+impl Contributions {
+    fn value(&self, table: &Words, row: u32) -> u64 {
+        let mut amount = 0u64;
+        if self.predicate == u32::MAX || table.get(self.predicate + row) != 0 {
+            amount = match comptime!(self.width) {
+                1 => u64::cast_from(table.get(self.first + row)),
+                _ => table.wide(self.first + 2 * row),
+            };
+        }
+        amount
+    }
+
+    fn remember(&self, at: u32, amount: u64) {
+        self.cache[at as usize].store(u32::cast_from(amount));
+        self.cache[(at + 1) as usize].store(u32::cast_from(amount >> 32));
+    }
+
+    pub(super) fn update(&self, table: &Words, row: u32, owner: u32) {
+        let at = self.previous + 2 * row;
+        let old = u64::cast_from(self.cache[at as usize].load())
+            | (u64::cast_from(self.cache[(at + 1) as usize].load()) << 32);
+        let amount = self.value(table, row);
+        if amount != old {
+            self.remember(at, amount);
+            let difference = amount - old;
+            add_limbs(
+                &self.cache,
+                owner * 3,
+                u32::cast_from(difference),
+                u32::cast_from(difference >> 32),
+                select(amount < old, u32::MAX, 0u32),
+            );
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct Opening {
+    contributions: Contributions,
+    source: Words,
+    output: Words,
+    start: u32,
+    rows: u32,
+    owners: u32,
+}
+
+#[system(threads)]
+fn remember_totals(input: Config<Opening>, members: Members) {
+    let data = input.value;
+    let row = members.item;
+    if row < data.rows {
+        let amount = data.contributions.value(&data.source, row);
+        data.contributions
+            .remember(data.contributions.previous + row * 2, amount);
+    }
+    if row < data.owners {
+        let total = data.output.wide(data.start + row * 2);
+        data.contributions.remember(row * 3, total);
+        data.contributions.cache[(row * 3 + 2) as usize].store(0u32);
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Sum {
+    pub value: ColumnId,
+    pub predicate: Option<ColumnId>,
+    pub output: ColumnId,
+}
+
+impl Sum {
+    pub fn worthwhile(&self, world: &World) -> bool {
+        let owners = world.table(self.output.table);
+        let source = world.table(self.value.table);
+        owners.rows > 0
+            && source.rows / owners.rows >= world.device.workgroup() as usize
+            && owners.layout.span(self.output).words == 2
+            && source.rows * 2 + owners.rows * 3 <= u32::MAX as usize
+    }
+
+    fn log(&self, filter: &FilterTouch, world: &World) -> std::sync::Arc<Log> {
+        let id = Journal {
+            column: self.value,
+            watcher: filter.name,
+        };
+        world.table(self.value.table).derived.journal(id, world)
+    }
+
+    pub fn reset(&self, filter: &FilterTouch, world: &World) {
+        *self.log(filter, world).totals.lock().expect("sum cache") = None;
+    }
+
+    pub fn observe(&self, filter: &FilterTouch, world: &World) {
+        if self.worthwhile(world) {
+            self.log(filter, world)
+                .totals
+                .lock()
+                .expect("sum cache")
+                .get_or_insert_with(|| {
+                    let source = world.table(self.value.table);
+                    let owners = world.table(self.output.table);
+                    let cache = world.device.empty(source.rows * 2 + owners.rows * 3);
+                    dispatch(
+                        &world.device,
+                        remember_totals,
+                        Tiling::whole(source.rows, world.device.workgroup()),
+                        OpeningLaunch {
+                            contributions: self.contributions(world, &cache),
+                            source: source.buffer.buffer_arg(),
+                            output: owners.buffer.buffer_arg(),
+                            start: owners.strip(self.output, 0).start as u32,
+                            rows: source.rows as u32,
+                            owners: owners.rows as u32,
+                        },
+                    );
+                    cache
+                });
+        }
+    }
+
+    pub fn contributions(&self, world: &World, cache: &Buffer) -> ContributionsLaunch {
+        let table = world.table(self.value.table);
+        ContributionsLaunch {
+            cache: cache.buffer_arg(),
+            first: table.strip(self.value, 0).start as u32,
+            predicate: self
+                .predicate
+                .map_or(u32::MAX, |flag| table.strip(flag, 0).start as u32),
+            previous: world.table(self.output.table).rows as u32 * 3,
+            width: table.layout.span(self.value).words,
+        }
+    }
+
+    pub fn bind(
+        &self,
+        filter: &FilterTouch,
+        world: &World,
+        configs: &mut Vec<BoundArgument>,
+    ) -> Option<Buffer> {
+        let cache = self
+            .log(filter, world)
+            .totals
+            .lock()
+            .expect("sum cache")
+            .clone()?;
+        configs.push(BoundArgument::new::<Words>(TOTALS, cache.buffer_arg()));
+        Some(cache)
+    }
+}

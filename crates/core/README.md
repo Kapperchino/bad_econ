@@ -58,6 +58,7 @@ Run these commands from the repository root.
 | Example | Game mechanics | Command |
 | --- | --- | --- |
 | [Shipyard](examples/shipyard.rs) | Buy kits from shared warehouses, queue construction and launch ships on their due dates | `cargo run --locked --profile gpu -p bad_econ_core --example shipyard` |
+| [Metering](examples/metering.rs) | Time one changed reading per day across a million meters | `cargo run --release --locked -p bad_econ_core --example metering` |
 | [Microgrid](examples/microgrid.rs) | Install solar panels in pairs and recalculate local power after a storm or a change in demand | `cargo run --locked --profile gpu -p bad_econ_core --example microgrid` |
 | [Irrigation](examples/irrigation.rs) | Distribute a finite water supply among plots by demand and account for every unit | `cargo run --locked --profile gpu -p bad_econ_core --example irrigation` |
 | [Colony](examples/colony.rs) | Convert ore into batteries and supply the rover with the lowest charge at each depot | `cargo run --locked --profile gpu -p bad_econ_core --example colony` |
@@ -464,6 +465,49 @@ Declare a `#[settings]` struct in the model. Add it as a method parameter wherev
 
 The compiler recognizes daily assignments with a read-only calculation and disjoint input and output fields. It can reuse a previously computed field in later expressions across unrelated assignments, until a dependency or that field changes. The scheduler can fuse a producer with its row-local consumers and track the combined inputs and outputs. The compiler follows dependencies through pure helpers, immutable locals and multiple assignments. The scheduler can skip the dispatch while all input columns, output columns and population sizes remain current. This includes simple immutable reductions. A write invalidates the column even when the new value is equal. Stateful updates, random draws, settings and elapsed time keep their normal schedule. Restore, rollback and population changes invalidate affected cached data.
 
+### Following changes through a model
+
+In the [tariff scenario](src/model/tests/engine.rs), each home has a link to its provider. A rate change affects the homes served by that provider, their bills and the totals of the towns where they live. The rules are ordinary assignments.
+
+```rust,ignore
+impl Home {
+    fn price(&mut self, providers: &[Provider]) {
+        self.charge = providers[self.provider.row()].rate * 3;
+    }
+
+    fn invoice(&mut self) {
+        self.bill = self.charge as u64 + 1u64;
+    }
+}
+
+impl Town {
+    fn subtotal(&self, homes: &[Home]) -> u64 {
+        homes.related(|home| home.town)
+            .filter(|home| home.active)
+            .map(|home| home.bill)
+            .sum::<u64>()
+    }
+
+    fn total(&mut self, homes: &[Home]) {
+        self.revenue = self.subtotal(homes) * 2u64;
+    }
+
+    fn reserve(&mut self, residents: &[Home]) {
+        self.reserve = self.subtotal(residents) / 2u64;
+    }
+}
+```
+
+When a daily rule writes a field conditionally, the compiler follows that field through eligible assignments. It records the affected row numbers on the GPU, follows required references in reverse and combines overlapping changes. In this example both town rules use one subtotal. The compiler can reuse a field that already stores the result or introduce an internal column when sharing a calculation saves enough work. A conflicting write ends that reuse.
+
+For a direct `sum::<u64>()` of an unsigned or boolean field grouped by a required reference, the engine can remember each member’s previous contribution. An optional boolean filter counts an excluded member as zero. When the average group has at least one GPU workgroup of members, the engine uses eight extra bytes per member and twelve per group to update the total by the difference. It checks overflow after combining all edits. Smaller groups recalculate the affected totals from their members. A change to the links, a write to the result from elsewhere or a restore forces a fresh calculation.
+
+Use `world.execution_plan()?` to see which fields are followed locally, through links or by group. The compiler currently infers up to four distinct input fields per rule, each reached by a single path. More complex expressions can still reuse an unchanged whole result. Use `#[when_changed(...)]` when changes themselves have gameplay effects, such as charging a fee once when a price changes.
+
+The [metering benchmark](examples/metering.rs) compares an ordinary assignment with an explicitly scheduled daily recount using `#[every(1)]`. All one million meters belong to a single network. Half are active and one reading changes per day. After four warmup days, the example alternates which model runs first, reads the total once per 12-day batch and checks it against the expected amount. The reported medians include that readback. This example measures sparse edits to a single large group. The benefit depends on group sizes and how many contributions change.
+
+### Reading results
+
 Use `rows.related(|row| row.owner)` on a slice to traverse an indexed reverse relationship. The selected field must be a `Ref` to the current population. The example below exposes only the persistent station ID and total passengers to the UI.
 
 ```rust
@@ -591,7 +635,16 @@ fn camps() -> WorldBuilder {
 }
 ```
 
-For access through a generated table handle, use `let mut item = items.edit(id);`. The same edit accepts a required reference or a unique reference. The engine checks the reference and selects a claim strategy from the way the handle is used. During compilation the engine follows each edit through helper calls. When every edited row receives an unconditional write to a common field and key in the same block, a single claim can protect that row. The compiler can also establish this through a second table indexed by the same expression. It follows a local copy only if it has one assignment in that block. Conditional writes and updates to independent keys keep separate cell claims. Mixed access falls back to checking individual cells. A conflicting write raises `DoubleClaim`. Use `items.at(id)` to read an opening snapshot when the same field is also written.
+For access through a generated table handle, use `let mut item = items.edit(id);`. The edit accepts a required reference or a unique reference. The engine checks bounds and follows the reference through helpers and single-assignment locals. Use `items.at(id)` to read an opening snapshot when the same field is also written.
+
+| What the compiler can establish | How the engine protects writes |
+| --- | --- |
+| One writer per row, with edits at the current row index | No ownership buffer is needed for that table in a single-part launch. |
+| Every edit writes a common field and key, possibly through another table at the same index | One claim protects the row. |
+| Every branch that writes a row also writes a common field and key | Claim the row on the first write. Read-only branches leave it available. |
+| Different branches may write independent keys, or the accesses are mixed | Check individual cells. |
+
+A competing writer to the same cell raises `DoubleClaim`. The execution plan reports the inferred row strategy. Combined systems and multipart launches can require additional checks.
 
 Declare a domain error by implementing `bad_econ_core::fault::Fault` on a unit struct. In a rule or calculation use `if requested > available { bad_econ_core::fault::reject::<CapacityExceeded>(); }`. The engine discovers the fault during tracing and includes it in turn rollback and inspection. Use `bad_econ_core::fault::checked(amount)` to consume a checked arithmetic result and report overflow. For a sequence of speculative amounts, create a `fault::CheckedAmounts::empty()` and use `amounts.take(expression)` to collect each checked result. Use `amounts.is_valid()` to choose a fallback locally. Use `amounts.finish()` when a failure must also invalidate the turn. See [loan decisions](../finance/src/bank.rs) and [commission estimates](../markets/src/market/exchange/desks.rs).
 

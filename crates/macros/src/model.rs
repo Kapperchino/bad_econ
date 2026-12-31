@@ -47,6 +47,7 @@ struct Counter {
 struct Model {
     imports: query::Imports,
     changes: changes::Changes,
+    graph: optimizer::Graph,
     keys: materialize::Keys,
     quantities: BTreeSet<Ident>,
     cascades: BTreeMap<Ident, BTreeSet<Ident>>,
@@ -324,6 +325,7 @@ impl Model {
         let decoders = decoders.collect::<Vec<_>>();
         self.changes.columns(&mut storage)?;
         self.keys.columns(&mut storage);
+        self.graph.columns(&mut storage);
         let table = table::entity(&storage, quote!(#host), percent)?;
         self.types.push(quote! {
             #table
@@ -374,19 +376,16 @@ impl Model {
             Item::Struct(entity) => self.entity(entity)?,
             Item::Impl(block) if block.trait_.is_none() => {
                 let owner = &block.self_ty;
-                let mut optimizer = optimizer::Optimizer::new(&block);
+                let entity = population::name(owner)?;
                 for item in block.items {
                     let method = match item {
                         ImplItem::Fn(method) => Ok(method),
                         other => Err(Error::new_spanned(other, "expected a model method")),
                     }?;
-                    if optimizer.helper(&method) {
-                        continue;
-                    }
                     let origin = method.sig.ident.clone();
-                    for mut method in lifecycle::split(method) {
+                    for method in lifecycle::split(method) {
                         let stream = (method.sig.ident != origin).then_some(&origin);
-                        let derived = optimizer.plan(&mut method, owner)?;
+                        let derived = self.graph.derived(&entity, &method.sig.ident);
                         let rule = rule::Rule::compile(self, owner, method, derived, stream)?;
                         if let lifecycle::Stage::Spawn(target) = rule.stage {
                             self.spawned.insert(target);
@@ -477,6 +476,7 @@ fn inline(arguments: TokenStream, module: ItemMod) -> Result<TokenStream> {
             query::infer(&mut items)?;
             model.changes = changes::Changes::collect(&mut items)?;
             model.keys = materialize::Keys::collect(&mut items)?;
+            model.graph = optimizer::Graph::compile(&mut items)?;
             let (methods, declarations): (Vec<_>, Vec<_>) = items
                 .iter()
                 .cloned()

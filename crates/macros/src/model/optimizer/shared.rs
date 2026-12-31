@@ -1,0 +1,217 @@
+use super::{Optimizer, Substitute, expression, slice};
+use crate::columns::type_name;
+use quote::format_ident;
+use std::collections::{BTreeMap, BTreeSet};
+use syn::{
+    Expr, FnArg, Ident, ImplItem, ImplItemFn, ItemImpl, Pat, ReturnType, Stmt, Type, parse_quote,
+    visit_mut::VisitMut,
+};
+
+#[derive(Default)]
+pub(super) struct Shared {
+    columns: BTreeMap<Ident, Vec<Column>>,
+}
+
+struct Column {
+    name: Ident,
+    ty: Type,
+}
+
+struct Candidate {
+    value: Expr,
+    inputs: Vec<FnArg>,
+    ty: Type,
+    cost: usize,
+}
+
+impl Candidate {
+    fn same(&self, other: &Self) -> bool {
+        self.value == other.value && self.inputs == other.inputs && self.ty == other.ty
+    }
+
+    fn of(value: &Expr, method: &ImplItemFn, optimizer: &Optimizer) -> Option<Self> {
+        let Expr::MethodCall(call) = value else { None? };
+        let mut inputs = Vec::new();
+        let mut value = value.clone();
+        let (ty, cost) = match call.method.to_string().as_str() {
+            "sum" | "count" => {
+                let ty = match &call.turbofish {
+                    Some(args) if let Some(syn::GenericArgument::Type(ty)) = args.args.first() => {
+                        ty.clone()
+                    }
+                    None if call.method == "count" => parse_quote!(u32),
+                    _ => None?,
+                };
+                let mut args = BTreeMap::new();
+                for (slot, input) in method.sig.inputs.iter().skip(1).enumerate() {
+                    let FnArg::Typed(binding) = input else { None? };
+                    let Pat::Ident(old) = &*binding.pat else {
+                        None?
+                    };
+                    let name = format_ident!("__source_{slot}");
+                    let ty = slice(input)?;
+                    inputs.push(parse_quote!(#name: &[#ty]));
+                    args.insert(old.ident.clone(), name);
+                }
+                let mut change = Substitute { args, error: None };
+                change.visit_expr_mut(&mut value);
+                change.error.is_none().then_some(())?;
+                (ty, 64)
+            }
+            _ if matches!(&*call.receiver,Expr::Path(p) if p.path.is_ident("self"))
+                && call.args.is_empty() =>
+            {
+                let helper = optimizer.scalars.get(&call.method)?;
+                let ReturnType::Type(_, ty) = &helper.sig.output else {
+                    None?
+                };
+                let cost = super::super::query::expression_cost(expression(&helper.block)?);
+                ((**ty).clone(), cost)
+            }
+            _ => None?,
+        };
+        matches!(type_name(&ty).as_str(), "u32" | "u64" | "i32" | "bool").then_some(())?;
+        Some(Self {
+            value,
+            inputs,
+            ty,
+            cost,
+        })
+    }
+}
+
+struct Uses {
+    candidate: Candidate,
+    rules: BTreeSet<usize>,
+    output: Option<Ident>,
+}
+
+fn operands(value: &mut Expr, apply: &mut impl FnMut(&mut Expr)) {
+    match value {
+        Expr::Paren(paren) => operands(&mut paren.expr, apply),
+        Expr::Cast(cast) => operands(&mut cast.expr, apply),
+        Expr::Unary(unary) => operands(&mut unary.expr, apply),
+        Expr::Binary(binary) if !matches!(binary.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) => {
+            operands(&mut binary.left, apply);
+            operands(&mut binary.right, apply);
+        }
+        Expr::MethodCall(_) => apply(value),
+        _ => (),
+    }
+}
+
+impl Shared {
+    pub fn fields(&self, owner: &Ident) -> impl Iterator<Item = (&Ident, &Type)> {
+        self.columns
+            .get(owner)
+            .into_iter()
+            .flatten()
+            .map(|c| (&c.name, &c.ty))
+    }
+
+    pub fn plan(&mut self, owner: &Ident, block: &mut ItemImpl, optimizer: &Optimizer) {
+        let mut written = BTreeSet::new();
+        let mut group = Vec::<Uses>::new();
+        let mut groups = Vec::new();
+        for (slot, item) in block.items.iter().enumerate() {
+            let rule = match item {
+                ImplItem::Fn(method)
+                    if let [Stmt::Expr(Expr::Assign(assign), _)] =
+                        method.block.stmts.as_slice()
+                        && let Some(graph) = optimizer.derivation(method, &block.self_ty) =>
+                {
+                    Some((method, assign, graph))
+                }
+                _ => None,
+            };
+            if !rule.as_ref().is_some_and(|(_, _, graph)| {
+                graph.inputs.is_disjoint(&written) && graph.outputs.is_disjoint(&written)
+            }) {
+                groups.append(&mut group);
+                written.clear();
+            }
+            if let Some((method, assign, graph)) = rule {
+                written.extend(graph.outputs);
+                let mut value = *assign.right.clone();
+                let direct = matches!(value, Expr::MethodCall(_)).then(|| {
+                    super::field(&assign.left)
+                        .expect("derived assignment")
+                        .clone()
+                });
+                operands(&mut value, &mut |expr| {
+                    if let Some(candidate) = Candidate::of(expr, method, optimizer) {
+                        match group
+                            .iter_mut()
+                            .find(|uses| uses.candidate.same(&candidate))
+                        {
+                            Some(uses) => {
+                                uses.rules.insert(slot);
+                            }
+                            None => group.push(Uses {
+                                candidate,
+                                rules: BTreeSet::from([slot]),
+                                output: direct.clone(),
+                            }),
+                        }
+                    }
+                });
+            }
+        }
+        groups.append(&mut group);
+        let mut insertions = BTreeMap::<usize, Vec<ImplItem>>::new();
+        for Uses {
+            candidate,
+            mut rules,
+            output,
+        } in groups
+        {
+            let saved = candidate.cost * rules.len().saturating_sub(1);
+            if (output.is_some() || saved > 3 + rules.len())
+                && rules.len() > 1
+                && let Some(&first) = rules.first()
+            {
+                let fields = self.columns.entry(owner.clone()).or_default();
+                let column = match output {
+                    Some(column) => {
+                        rules.remove(&first);
+                        column
+                    }
+                    None => {
+                        let column = format_ident!("__shared_{}", fields.len());
+                        let Candidate {
+                            value, inputs, ty, ..
+                        } = &candidate;
+                        let name = format_ident!("compute_shared_{}", fields.len());
+                        insertions.entry(first).or_default().push(parse_quote!(
+                            fn #name(&mut self, #(#inputs),*) { self.#column = #value; }
+                        ));
+                        fields.push(Column {
+                            name: column.clone(),
+                            ty: ty.clone(),
+                        });
+                        column
+                    }
+                };
+                for slot in rules {
+                    if let ImplItem::Fn(method) = &mut block.items[slot] {
+                        let signature = method.clone();
+                        if let [Stmt::Expr(Expr::Assign(assign), _)] =
+                            method.block.stmts.as_mut_slice()
+                        {
+                            operands(&mut assign.right, &mut |expr| {
+                                if Candidate::of(expr, &signature, optimizer)
+                                    .is_some_and(|other| other.same(&candidate))
+                                {
+                                    *expr = parse_quote!(self.#column);
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        for (at, methods) in insertions.into_iter().rev() {
+            block.items.splice(at..at, methods);
+        }
+    }
+}

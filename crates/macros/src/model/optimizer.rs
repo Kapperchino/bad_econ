@@ -1,6 +1,7 @@
 use super::population::{self, Population};
-use proc_macro2::TokenStream;
-use quote::quote;
+mod graph;
+mod shared;
+pub(super) use graph::Graph;
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{
     Block, Error, Expr, FnArg, Ident, ImplItem, ImplItemFn, ItemImpl, Member, Pat, Result,
@@ -229,6 +230,7 @@ impl VisitMut for Inline<'_> {
 
 #[derive(Default)]
 pub(super) struct Optimizer {
+    scalars: BTreeMap<Ident, ImplItemFn>,
     helpers: BTreeMap<Ident, ImplItemFn>,
     pure: BTreeMap<Ident, BTreeSet<Ident>>,
     available: Vec<Computed>,
@@ -293,12 +295,6 @@ struct Derivation {
     inputs: BTreeSet<Ident>,
 }
 
-impl Derivation {
-    fn columns(self) -> BTreeSet<Ident> {
-        self.outputs.into_iter().chain(self.inputs).collect()
-    }
-}
-
 fn local(stmt: &Stmt) -> Option<&syn::LocalInit> {
     match stmt {
         Stmt::Local(binding)
@@ -351,6 +347,9 @@ impl Optimizer {
                 if let Some(fields) = expression(&method.block).and_then(|value| plan.reads(value))
                 {
                     plan.pure.insert(method.sig.ident.clone(), fields);
+                    plan.scalars
+                        .entry(method.sig.ident.clone())
+                        .or_insert_with(|| method.clone());
                 }
             }
         }
@@ -499,7 +498,7 @@ impl Optimizer {
         self.helpers.contains_key(&method.sig.ident)
     }
 
-    pub fn plan(&mut self, method: &mut ImplItemFn, owner: &Type) -> Result<Option<TokenStream>> {
+    fn expand(&self, method: &mut ImplItemFn) -> Result<()> {
         let mut inline = Inline {
             helpers: &self.helpers,
             parameters: &method.sig,
@@ -510,10 +509,14 @@ impl Optimizer {
         if let Some(error) = inline.error {
             Err(error)?;
         }
-        let tracked = match self.derivation(method, owner) {
+        Ok(())
+    }
+
+    fn plan(&mut self, method: &mut ImplItemFn, owner: &Type) -> Option<Derivation> {
+        match self.derivation(method, owner) {
             Some(graph) => {
                 self.reuse(method, &graph);
-                self.derivation(method, owner).map(Derivation::columns)
+                self.derivation(method, owner)
             }
             None => {
                 if matches!(method.sig.output, ReturnType::Default) {
@@ -521,13 +524,6 @@ impl Optimizer {
                 }
                 None
             }
-        };
-        Ok(tracked.map(|targets| {
-            let fields = targets.into_iter();
-            quote!(vec![#(::bad_econ_core::table::ColumnId {
-                table: <#owner as ::bad_econ_core::table::TableName>::NAME,
-                name: stringify!(#fields),
-            }),*])
-        }))
+        }
     }
 }

@@ -95,16 +95,44 @@ impl Rule {
             inputs.iter().copied(),
             &mut body.inputs,
         )?;
-        let changed = model.changes.filter(&entity, &method.sig.ident, &name);
+        let changed = model
+            .changes
+            .filter(&entity, &method.sig.ident, &name)
+            .or_else(|| model.graph.filter(&entity, &method.sig.ident, &name));
         let hint = lanes.hint;
         let lanes = lanes.lanes.map(|mode| quote!(, lanes = #mode));
         body.visit_block_mut(&mut method.block);
         super::calculation::Calculation.visit_block_mut(&mut method.block);
-        if let Some(error) = body.error {
+        if let Some(error) = body.error.take() {
             Err(error)?;
         }
-        let extra = body.inputs.iter().map(|input| input.parameter(&entity));
         let block = &method.block;
+        let running = model.graph.total(&entity, &method.sig.ident).map(|field| {
+            let record = body.update(field,"set",&parse_quote!(__new_sum));
+            let store = quote! {
+                let __new_sum = ::bad_econ_core::filter::RunningSum::total(__totals,__entity.id().row(),&mut __query_faults);
+                #record;
+            };
+            let store = match lanes {
+                Some(_) => quote!(if __query_group.leader() { #store }),
+                None => store,
+            };
+            quote! {
+                #[comptime]
+                match &__running.words {
+                    ComptimeOption::Some(__totals) => { #store }
+                    ComptimeOption::None => #block
+                }
+            }
+        });
+        let cached = running
+            .as_ref()
+            .map(|_| quote!(__running: ::bad_econ_core::filter::RunningSum,));
+        let block = match running {
+            Some(sum) => quote!({ #sum }),
+            None => quote!(#block),
+        };
+        let extra = body.inputs.iter().map(|input| input.parameter(&entity));
         let step = match derived {
             Some(columns) => quote!(builder.derived_step(#name, #columns);),
             None => body.stage.step(&entity, &name, &timing)?,
@@ -150,7 +178,7 @@ impl Rule {
                         &name,
                         quote!(#(#inputs,)* #(#extra,)*),
                         &body.inputs,
-                        block,
+                        &method.block,
                     ),
                     step,
                 })
@@ -165,7 +193,7 @@ impl Rule {
                     #delegation
                     #draws
                     #hint
-                    fn #name(#mutable __entity: #row, #(#inputs,)* #(#extra,)* #events) #block
+                    fn #name(#mutable __entity: #row, #(#inputs,)* #(#extra,)* #cached #events) #block
                 },
                 step: quote!(#prepared #step),
             }),
@@ -354,7 +382,12 @@ impl<'a> Body<'a> {
         let mut value = value.clone();
         self.visit_expr_mut(&mut value);
         let mut record = TokenStream::new();
-        for journal in self.model.changes.watchers(&self.owner, field) {
+        for journal in self
+            .model
+            .changes
+            .watchers(&self.owner, field)
+            .chain(self.model.graph.watchers(&self.owner, field))
+        {
             let log = journal.binding();
             self.inputs.insert(journal);
             record.extend(quote!(#log.mark(__entity.id().row());));

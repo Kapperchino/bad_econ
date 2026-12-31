@@ -51,6 +51,10 @@ impl<'ast> Visit<'ast> for Work {
     }
 }
 
+pub(in crate::model) fn expression_cost(expr: &Expr) -> usize {
+    Work::of(expr) as usize
+}
+
 impl Work {
     fn of(expr: &Expr) -> u128 {
         let mut work = Self::default();

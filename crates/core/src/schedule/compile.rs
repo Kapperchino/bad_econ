@@ -756,6 +756,32 @@ impl<C: Driver> CompiledSchedule<C> {
                             spec.indexes.len()
                         );
                         let _ = writeln!(text, "    defined at {}", spec.location);
+                        if let Some(filter) = &spec.filter
+                            && let FilterPlan::Changed(plan) = FilterPlan::of(filter)
+                        {
+                            let _ = writeln!(text, "    {}", plan.description(world));
+                        }
+                        if !spec.aligned_rows.is_empty() {
+                            let _ = writeln!(
+                                text,
+                                "    one writer per row for {}",
+                                spec.aligned_rows.join(", ")
+                            );
+                        }
+                        if !spec.whole_rows.is_empty() {
+                            let _ = writeln!(
+                                text,
+                                "    row ownership for {}",
+                                spec.whole_rows.join(", ")
+                            );
+                        }
+                        if !spec.deferred_rows.is_empty() {
+                            let _ = writeln!(
+                                text,
+                                "    first write claims {}",
+                                spec.deferred_rows.join(", ")
+                            );
+                        }
                         for work in system.work {
                             let rows = world.table(work.source).rows;
                             let owners = work

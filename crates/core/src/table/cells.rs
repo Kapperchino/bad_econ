@@ -33,7 +33,9 @@ pub struct Storage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Marking {
     Cells,
+    Aligned,
     WholeRow,
+    OnWrite,
 }
 
 #[derive(CubeType, CubeLaunch, Clone)]
@@ -360,6 +362,7 @@ pub struct PartCells {
 pub struct Cells {
     #[cube(comptime)]
     edit: Option<RowEdit>,
+    admitted: bool,
     ground: Ground,
     faults: Faults,
     parts: Sequence<PartCells>,
@@ -427,6 +430,7 @@ impl Cells {
     fn placed(&self, row: u32, #[comptime] holding: Holding, #[comptime] reach: Reach) -> Cells {
         Cells {
             edit: comptime!(None),
+            admitted: false,
             ground: self.ground.clone(),
             faults: self.faults.clone(),
             parts: self.parts.clone(),
@@ -441,6 +445,7 @@ impl Cells {
     fn seated(&self, part: &PartCells, seat: u32, #[comptime] reach: Reach) -> Cells {
         Cells {
             edit: comptime!(None),
+            admitted: false,
             ground: part.ground.clone(),
             faults: self.faults.clone(),
             parts: Sequence::<PartCells>::new(),
@@ -527,6 +532,9 @@ impl Cells {
         match comptime!((self.ground.layout.assumes(), self.ground.marking)) {
             (true, _) => self.held(row, comptime!(Holding::WholeRow)),
             (false, Marking::Cells) => self.claimed(row),
+            (false, Marking::Aligned | Marking::OnWrite) => {
+                self.checked_row(row, comptime!(Holding::WholeRow))
+            }
             (false, Marking::WholeRow) => {
                 let mut cells = self.claimed(row);
                 let mut admitted = false;
@@ -672,6 +680,25 @@ impl Cells {
         if comptime!(self.edit.is_some()) {
             self.note_edit(column, key);
         }
+        #[comptime]
+        if comptime!(self.ground.marking == Marking::OnWrite && self.holding == Holding::WholeRow) {
+            if !self.admitted && self.row < self.ground.rows {
+                self.admitted = claim(
+                    &self.ground.claims,
+                    self.ground.mark_base,
+                    self.row,
+                    &mut self.faults,
+                );
+            }
+            if self.admitted {
+                self.assign_cell::<C>(column, key, value);
+            }
+        } else {
+            self.assign_cell::<C>(column, key, value);
+        }
+    }
+
+    fn assign_cell<C: Column>(&mut self, #[comptime] column: ColumnId, key: u32, value: C) {
         match comptime!(Homes::of(&self.parted, column)) {
             Homes::Alone(home) => self.write::<C>(home, column, key, value),
             Homes::Shared { part, keys } => {
@@ -771,6 +798,10 @@ impl Cells {
 
     pub fn run_set<C: Column>(&mut self, #[comptime] run: Run, index: u32, value: C) {
         let first = comptime!(run.first());
+        #[comptime]
+        if comptime!(self.edit.is_some()) {
+            comptime!(address(first));
+        }
         let home = comptime!(Homes::of(&self.parted, first).alone(first));
         let mut cells = self.occupied::<C>(home, &value);
         comptime!(
@@ -1317,6 +1348,7 @@ impl CellsExpand {
         );
         Self {
             edit: None,
+            admitted: false.into_expand(unit.scope),
             ground: ground(T::NAME),
             faults: Faults::of(unit),
             parts,

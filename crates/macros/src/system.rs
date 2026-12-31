@@ -1019,6 +1019,8 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                     lanes: #lanes,
                     key_writes: #partitioned,
                     whole_rows: Vec::new(),
+                    aligned_rows: Vec::new(),
+                    deferred_rows: Vec::new(),
                     scope: [#(<#owned as bad_econ_compute::system::SystemParam>::scope(
                         &|view: bad_econ_compute::system::View| {
                             view.scope(bad_econ_compute::system::Grasp::#grasps)

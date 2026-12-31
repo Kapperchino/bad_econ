@@ -1,6 +1,7 @@
 mod accumulate;
 mod chain;
 mod cost;
+pub(super) use cost::expression_cost;
 mod delegate;
 mod helpers;
 mod lazy;

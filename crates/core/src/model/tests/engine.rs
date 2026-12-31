@@ -1431,3 +1431,187 @@ fn a_bounded_spawn_loop_consumes_its_input_once_after_issuing_parts_on_gpu() -> 
     assert_eq!(projection!(Factory, |stock| stock).read(&world)?, [0, 1]);
     Ok(())
 }
+
+#[model]
+mod tariffs {
+    pub struct Provider {
+        pub rate: u32,
+    }
+
+    pub struct Home {
+        pub provider: Ref<Provider>,
+        pub charge: u32,
+        pub bill: u64,
+        pub active: bool,
+        pub town: Ref<Town>,
+    }
+
+    #[derive(Default)]
+    pub struct Town {
+        pub revenue: u64,
+        pub reserve: u64,
+    }
+
+    impl Provider {
+        fn change(&mut self) {
+            if self.day() == 1 && self.index() == 2 {
+                self.rate += 4;
+            }
+        }
+    }
+
+    impl Home {
+        fn price(&mut self, providers: &[Provider]) {
+            self.charge = providers[self.provider.row()].rate * 3;
+        }
+
+        fn invoice(&mut self) {
+            self.bill = self.charge as u64 + 1u64;
+        }
+
+        fn cancel(&mut self) {
+            if self.day() == 2 && self.index() == 2 {
+                self.active = false;
+            }
+        }
+    }
+
+    impl Town {
+        fn subtotal(&self, homes: &[Home]) -> u64 {
+            homes
+                .related(|home| home.town)
+                .filter(|home| home.active)
+                .map(|home| home.bill)
+                .sum::<u64>()
+        }
+
+        fn total(&mut self, homes: &[Home]) {
+            self.revenue = self.subtotal(homes) * 2u64;
+        }
+
+        fn reserve(&mut self, residents: &[Home]) {
+            self.reserve = self.subtotal(residents) / 2u64;
+        }
+    }
+}
+
+#[test]
+fn inferred_changes_cross_links_and_group_totals_after_restore_on_gpu() -> Result<()> {
+    use tariffs::{Home, Provider, Town};
+    let mut game = tariffs::builder();
+    game.create(512, |_| Provider { rate: 1 })
+        .create(1024, |i| Home {
+            provider: (i % 512) as u32,
+            charge: 0,
+            bill: 0,
+            active: true,
+            town: (i / 256) as u32,
+        })
+        .create(4, |_| Town::default());
+    let mut world = game.open(12)?;
+    let revenue = projection!(Town, |revenue| revenue);
+    world.advance()?;
+    assert_eq!(revenue.read(&world)?, [2048; 4]);
+    let plan = world.execution_plan()?;
+    for relation in [
+        "town_compute_shared_0",
+        "update totals by difference",
+        "linked Provider::rate",
+        "local Home::charge",
+        "group Home::active",
+        "group Home::bill",
+    ] {
+        assert!(plan.contains(relation), "{plan}");
+    }
+    let opening = world.checkpoint()?;
+    world.advance()?;
+    let mut expected = [2072u64, 2048, 2072, 2048];
+    assert_eq!(revenue.read(&world)?, expected);
+    world.run(2)?;
+    expected[0] = 2040;
+    assert_eq!(revenue.read(&world)?, expected);
+    let reserve = projection!(Town, |reserve| reserve);
+    assert_eq!(
+        reserve.read(&world)?,
+        expected.iter().map(|value| value / 4).collect::<Vec<_>>()
+    );
+    world.restore(&opening)?;
+    world.run(3)?;
+    assert_eq!(revenue.read(&world)?, expected);
+    Ok(())
+}
+
+#[model]
+mod balances {
+    pub struct Deposit {
+        pub owner: Ref<Bank>,
+        pub amount: u64,
+        pub cleared: bool,
+    }
+
+    #[derive(Default)]
+    pub struct Bank {
+        pub total: u64,
+        pub available: u64,
+    }
+
+    impl Deposit {
+        fn settle(&mut self) {
+            if self.day() == 1 && self.index() < 128 {
+                self.amount += 1u64;
+                self.cleared = true;
+            }
+            if self.day() == 2 && self.index() == 255 {
+                self.amount += 1u64;
+            }
+        }
+    }
+
+    impl Bank {
+        fn funds(&self, deposits: &[Deposit]) -> u64 {
+            deposits
+                .related(|row| row.owner)
+                .filter(|row| row.cleared)
+                .map(|row| row.amount)
+                .sum::<u64>()
+        }
+
+        fn total(&mut self, deposits: &[Deposit]) {
+            self.total = self.funds(deposits);
+        }
+
+        fn available(&mut self, holdings: &[Deposit]) {
+            self.available = self.funds(holdings) / 2u64;
+        }
+    }
+}
+
+#[test]
+fn simultaneous_edits_to_group_contributions_detect_overflow_and_rollback_on_gpu() -> Result<()> {
+    use balances::{Bank, Deposit};
+    let mut game = balances::builder();
+    game.create(1, |_| Bank::default())
+        .create(256, |row| Deposit {
+            owner: 0,
+            amount: match row {
+                255 => u64::MAX - 128,
+                _ => 0,
+            },
+            cleared: row >= 128,
+        });
+    let mut world = game.open(11)?;
+    let totals = projection!(Bank, |total, available| (total, available));
+    world.run(2)?;
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.contains("update totals by difference") && plan.contains("local Bank::total"),
+        "{plan}"
+    );
+    assert_eq!(totals.read(&world)?, [(u64::MAX, u64::MAX / 2)]);
+    assert_eq!(
+        world.advance().unwrap_err().to_string(),
+        "day 2 raised ArithmeticOverflow"
+    );
+    assert_eq!(totals.read(&world)?, [(u64::MAX, u64::MAX / 2)]);
+    Ok(())
+}

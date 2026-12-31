@@ -317,16 +317,20 @@ impl Trace {
         let arguments = Arguments::standing(stand_ins, &mut builder);
         let scope = &builder.scope;
         let members = thread_members::expand(scope, TRACE_WIDTH);
+        let mut place = Place::__expand_of(scope, &members, declared.lanes.under(LaneMode::Shared));
+        if declared.lanes == super::Lanes::Single {
+            place.row = thread_members::expand(scope, TRACE_WIDTH).item;
+        }
         let unit = Unit {
             scope,
             arguments: &arguments,
             streams: &StreamBindings::named(declared),
-            place: Place::__expand_of(scope, &members, declared.lanes.under(LaneMode::Shared)),
+            place,
             lane_mode: LaneMode::Shared,
             spec: declared,
         };
         let setup = S::MEASURE_ROW_WORK.then(|| Instructions::of(scope));
-        let mut trace = watching(|| system.expand(&unit));
+        let mut trace = watching(scope, unit.place.row, || system.expand(&unit));
         trace.row_ops = trace
             .row_ops
             .and(setup)
@@ -385,29 +389,50 @@ impl Trace {
     }
 
     fn completed(&self, declared: SystemSpec) -> SystemSpec {
-        let whole_rows = self
+        let lanes = match self.delegation {
+            Delegation::Candidate => super::Lanes::Single,
+            _ => declared.lanes,
+        };
+        let one_per_row = matches!(
+            (lanes, declared.extent),
+            (
+                super::Lanes::Single,
+                super::Extent::Rows {
+                    keys: super::KeyCount::Fixed(1),
+                    ..
+                }
+            )
+        );
+        let (aligned_rows, remaining): (Vec<_>, Vec<_>) = self
             .seen(Access::Write)
             .filter(|write| write.standpoint == Standpoint::WholeRow)
             .map(|write| write.column.table)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .filter(|&table| {
-                Edit::share_row(&self.edits, table)
-                    && self
-                        .seen(Access::Write)
-                        .filter(|write| write.column.table == table)
-                        .all(|write| write.standpoint == Standpoint::WholeRow)
+                self.seen(Access::Write)
+                    .filter(|write| write.column.table == table)
+                    .all(|write| write.standpoint == Standpoint::WholeRow)
                     && declared
                         .writes
                         .iter()
                         .all(|write| write.column.table != table)
             })
+            .partition(|&table| one_per_row && Edit::aligned(&self.edits, table));
+        let (whole_rows, conditional): (Vec<_>, Vec<_>) = remaining
+            .into_iter()
+            .partition(|&table| Edit::share_row(&self.edits, table));
+        let deferred_rows = conditional
+            .into_iter()
+            .filter(|&table| {
+                !self.addresses.iter().any(|col| col.table == table)
+                    && Edit::on_write(&self.edits, table)
+            })
             .collect();
         SystemSpec {
-            lanes: match self.delegation {
-                Delegation::Candidate => super::Lanes::Single,
-                _ => declared.lanes,
-            },
+            aligned_rows,
+            deferred_rows,
+            lanes,
             whole_rows,
             reads: self.consulted(),
             writes: [self.touches(self.seen(Access::Write)), declared.writes].concat(),

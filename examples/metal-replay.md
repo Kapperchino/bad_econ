@@ -2,6 +2,23 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Inferred row ownership
+
+The [execution tracer](../crates/compute/src/system/declared.rs) follows row indices through helpers and nested control flow. In `finish_work`, each worker updates its own crew and purse, so the engine can omit ownership marks for those tables. In `take_home`, read-only visits share a table with updates. The compiler found a common cell written on each update path and deferred the row claim until the first write. These changes required no edits to the economy rules.
+
+| Build | Peak ownership marks through day 11 | Largest reservation | Peak GPU bytes in use during replay | Median ms/day | Mean ms/day |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Reference `1b9e4fb5` | 654,703,616 | `take_home` | 7,991,776,160 | 774.99 | 748.56 |
+| With nested ownership analysis | 142,796,608 | `deliver_bookings` | 7,329,076,128 | 756.49 | 730.31 |
+
+Each build ran one primed 20-day trial using the [replay command below](#collection-queries-and-audit-timing). The revised build was faster on 19 of 20 paired days. Both runs matched on starting state, daily audit schedule, phase event counts, frontier depths, readback volume and final state hash. The ownership buffer shrank by 78%. Total memory in use also includes other allocations, whose peaks can occur on different days.
+
+To measure the ownership reservation separately, run the following command and inspect `claim_peak` in the resulting file.
+
+```sh
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --audit-every 10 --skip 10 --days 1 --submissions target/ownership.json
+```
+
 ## Iterator migration
 
 The [query compiler](../crates/macros/src/model/query.rs) chooses how to traverse a collection and combines compatible reductions. [Order counting](../crates/markets/src/settlement/evidence.rs) uses two queries over one sparse list. [Household checkout](../crates/markets/src/market/posting.rs) uses ordered allocations to share purchases, split bills and collect payments. The [irrigation example](../crates/core/examples/irrigation.rs) uses the same allocation method.

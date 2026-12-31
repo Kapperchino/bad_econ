@@ -1,3 +1,4 @@
+mod sum;
 use super::{ActiveInput, ActiveInputLaunch, FilterPlan};
 use crate::{
     Buffer,
@@ -18,9 +19,14 @@ use bad_econ_compute::{
 };
 use cubecl::prelude::*;
 use std::{marker::PhantomData, sync::Mutex};
+pub use sum::RunningSum;
 
 #[derive(Clone)]
-pub struct Changes(Vec<Dependency>);
+pub struct Changes {
+    inputs: Vec<Dependency>,
+    outputs: Vec<ColumnId>,
+    sum: Option<sum::Sum>,
+}
 
 #[derive(Clone)]
 pub struct Dependency {
@@ -114,6 +120,7 @@ pub(crate) struct Log {
     span: u32,
     layout: Mutex<Revisions>,
     last: Mutex<Revisions>,
+    totals: Mutex<Option<Buffer>>,
 }
 
 impl Log {
@@ -126,6 +133,7 @@ impl Log {
             span: world.device.workgroup(),
             layout: Mutex::default(),
             last: Mutex::default(),
+            totals: Mutex::default(),
         }
     }
 
@@ -143,6 +151,7 @@ impl Log {
 
 #[derive(CubeType, CubeLaunch)]
 struct Owners {
+    contributions: ComptimeOption<sum::Contributions>,
     table: Words,
     first: u32,
     flags: AtomicWords,
@@ -199,10 +208,16 @@ fn propagate(input: Config<Propagation>, members: Members) {
                 match &input.owners {
                     ComptimeOption::Some(owners) => {
                         let target = owners.table.get(owners.first + row);
-                        if target < owners.rows && owners.flags[target as usize].fetch_or(1u32) == 0
-                        {
-                            let first = allocate(&input.counts, 1u32, input.span);
-                            input.output.set(first, target);
+                        if target < owners.rows {
+                            #[comptime]
+                            match &owners.contributions {
+                                ComptimeOption::Some(sum) => sum.update(&owners.table, row, target),
+                                ComptimeOption::None => (),
+                            }
+                            if owners.flags[target as usize].fetch_or(1u32) == 0 {
+                                let first = allocate(&input.counts, 1u32, input.span);
+                                input.output.set(first, target);
+                            }
                         }
                     }
                     ComptimeOption::None => {
@@ -297,10 +312,52 @@ impl Changes {
     }
 
     pub fn watch(name: &'static str, table: &'static str, inputs: Vec<Dependency>) -> FilterTouch {
+        Self::derived(name, table, inputs, Vec::new())
+    }
+
+    pub fn derived(
+        name: &'static str,
+        table: &'static str,
+        inputs: Vec<Dependency>,
+        outputs: Vec<ColumnId>,
+    ) -> FilterTouch {
+        Self {
+            inputs,
+            outputs,
+            sum: None,
+        }
+        .filter_touch(name, table)
+    }
+
+    pub fn sum(
+        name: &'static str,
+        value: ColumnId,
+        owner: ColumnId,
+        predicate: Option<ColumnId>,
+        output: ColumnId,
+    ) -> FilterTouch {
+        let inputs = std::iter::once(value)
+            .chain(predicate)
+            .map(|column| Dependency::aggregate(column, owner))
+            .collect();
+        Self {
+            inputs,
+            outputs: vec![output],
+            sum: Some(sum::Sum {
+                value,
+                predicate,
+                output,
+            }),
+        }
+        .filter_touch(name, output.table)
+    }
+
+    fn filter_touch(self, name: &'static str, table: &'static str) -> FilterTouch {
         FilterTouch {
             name,
             table,
-            reads: inputs
+            reads: self
+                .inputs
                 .iter()
                 .flat_map(|input| {
                     std::iter::once(input.source)
@@ -312,12 +369,52 @@ impl Changes {
                     reach: Reach::Any,
                 })
                 .collect(),
-            plan: std::sync::Arc::new(FilterPlan::Changed(Self(inputs))),
+            plan: std::sync::Arc::new(FilterPlan::Changed(self)),
         }
     }
 
     pub(crate) fn idle(&self, filter: &FilterTouch, world: &World) -> bool {
-        self.0.iter().all(|input| input.idle(filter, world))
+        self.inputs
+            .iter()
+            .all(|input| input.idle(filter, world, &self.outputs))
+    }
+
+    pub(crate) fn observed(&self, filter: &FilterTouch, world: &World) {
+        if let Some(sum) = &self.sum {
+            sum.observe(filter, world);
+        }
+        if !self.outputs.is_empty() {
+            for input in &self.inputs {
+                let log = input.log(filter, world);
+                *log.layout.lock().expect("derived layout") =
+                    Revisions::of(world, &input.layout(filter, &self.outputs));
+            }
+        }
+    }
+
+    pub(crate) fn description(&self, world: &World) -> String {
+        let mode = match self.outputs.is_empty() {
+            true => "explicit",
+            false => "inferred",
+        };
+        let paths = self
+            .inputs
+            .iter()
+            .map(|input| {
+                let route = match (input.owner, input.links.len()) {
+                    (Some(_), _) => "group",
+                    (None, 0) => "local",
+                    _ => "linked",
+                };
+                format!("{route} {}", input.source)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let strategy = match &self.sum {
+            Some(sum) if sum.worthwhile(world) => ", update totals by difference",
+            _ => "",
+        };
+        format!("{mode} changes from {paths}{strategy}")
     }
 
     pub(crate) fn prepare(
@@ -330,9 +427,9 @@ impl Changes {
     ) -> Tiling {
         let mut lists = Vec::new();
         let mut ready = true;
-        for input in &self.0 {
+        for input in &self.inputs {
             let log = input.log(filter, world);
-            let layout = input.layout(filter);
+            let layout = input.layout(filter, &self.outputs);
             let mut observed = log.layout.lock().expect("watch layout");
             let stable = observed.matches(world, &layout);
             let mut last = log.last.lock().expect("watch source");
@@ -347,15 +444,29 @@ impl Changes {
         }
         match ready && !lists.is_empty() {
             false => {
-                for input in &self.0 {
+                if let Some(sum) = &self.sum {
+                    sum.reset(filter, world);
+                }
+                for input in &self.inputs {
                     world.device.clear(&input.log(filter, world).words);
                 }
                 tiling
             }
             true => {
+                let cache = self
+                    .sum
+                    .as_ref()
+                    .and_then(|sum| sum.bind(filter, world, configs));
                 let lists = lists
                     .into_iter()
-                    .map(|input| input.propagate(filter, world, span))
+                    .map(|input| {
+                        let updates = self
+                            .sum
+                            .as_ref()
+                            .zip(cache.as_ref())
+                            .map(|(sum, cache)| sum.contributions(world, cache));
+                        input.propagate(filter, world, span, updates)
+                    })
                     .collect();
                 let active = Active::union(lists, world, world.table(filter.table).rows, span);
                 configs.push(BoundArgument::new::<ActiveInput>(
@@ -397,11 +508,12 @@ impl Dependency {
         world.table(self.source.table).derived.journal(id, world)
     }
 
-    fn layout(&self, filter: &FilterTouch) -> Vec<ColumnId> {
+    fn layout(&self, filter: &FilterTouch, outputs: &[ColumnId]) -> Vec<ColumnId> {
         self.links
             .iter()
             .copied()
             .chain(self.owner)
+            .chain(outputs.iter().copied())
             .chain([
                 ColumnId {
                     table: filter.table,
@@ -415,13 +527,13 @@ impl Dependency {
             .collect()
     }
 
-    pub(crate) fn idle(&self, filter: &FilterTouch, world: &World) -> bool {
+    fn idle(&self, filter: &FilterTouch, world: &World, outputs: &[ColumnId]) -> bool {
         let log = self.log(filter, world);
         let stable = log
             .layout
             .lock()
             .expect("watch layout")
-            .matches(world, &self.layout(filter));
+            .matches(world, &self.layout(filter, outputs));
         stable
             && log
                 .last
@@ -430,7 +542,13 @@ impl Dependency {
                 .matches(world, &[self.source])
     }
 
-    fn propagate(&self, filter: &FilterTouch, world: &World, span: u32) -> Active {
+    fn propagate(
+        &self,
+        filter: &FilterTouch,
+        world: &World,
+        span: u32,
+        mut updates: Option<sum::ContributionsLaunch>,
+    ) -> Active {
         let target = world.table(filter.table);
         let device = &world.device;
         let log = self.log(filter, world);
@@ -478,6 +596,10 @@ impl Dependency {
                         (Some(link), Some(flags)) => {
                             let table = world.table(link.table);
                             ComptimeOptionArgs::Some(OwnersLaunch {
+                                contributions: match updates.take() {
+                                    Some(input) => ComptimeOptionArgs::Some(input),
+                                    None => ComptimeOptionArgs::None,
+                                },
                                 table: table.buffer.buffer_arg(),
                                 first: table.strip(link, 0).start as u32,
                                 flags: flags.buffer_arg(),

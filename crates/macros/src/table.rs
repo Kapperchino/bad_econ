@@ -574,7 +574,7 @@ fn views(
                 }
 
                 pub fn claim_row(&self, id: ::bad_econ_core::table::Ref<#name>) -> #row<A> {
-                    #row::<A>::of(self.cells.claim_row(id.row()))
+                    #row::<A>::of(self.cells.edited::<#name>(id.row()))
                 }
 
                 pub fn claim_at(&self, id: ::bad_econ_core::table::Ref<#name>) -> #row<A> {

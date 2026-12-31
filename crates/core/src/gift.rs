@@ -118,10 +118,15 @@ fn add_wide(words: &AtomicWords, at: u32, low: u32, high: u32) {
 #[cube]
 pub(crate) fn add_decimal(words: &AtomicWords, at: u32, value: f32) {
     let limbs = Limbs::of(value);
-    let sum = words[at as usize].fetch_add(limbs.low) + limbs.low;
-    let carry = u32::cast_from(sum < limbs.low);
-    let middle = limbs.middle + carry;
-    let mut high = limbs.high + u32::cast_from(middle < carry);
+    add_limbs(words, at, limbs.low, limbs.middle, limbs.high);
+}
+
+#[cube]
+pub(crate) fn add_limbs(words: &AtomicWords, at: u32, low: u32, middle: u32, high: u32) {
+    let sum = words[at as usize].fetch_add(low) + low;
+    let carry = u32::cast_from(sum < low);
+    let middle = middle + carry;
+    let mut high = high + u32::cast_from(middle < carry);
     if middle != 0 {
         let sum = words[(at + 1) as usize].fetch_add(middle) + middle;
         high += u32::cast_from(sum < middle);

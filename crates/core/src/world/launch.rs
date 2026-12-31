@@ -352,32 +352,32 @@ impl World {
             .iter()
             .flat_map(|spec| spec.scope.loose(spec.loose.clone()))
             .collect::<BTreeSet<_>>();
-        let whole = match specs.as_slice() {
-            [spec] => spec.whole_rows.as_slice(),
-            _ => &[],
+        let marking = |name: &str| match specs.as_slice() {
+            [spec] if spec.aligned_rows.contains(&name) => Marking::Aligned,
+            [spec] if spec.whole_rows.contains(&name) => Marking::WholeRow,
+            [spec] if spec.deferred_rows.contains(&name) => Marking::OnWrite,
+            _ => Marking::Cells,
         };
         LaunchPlan {
             tables: tables
                 .iter()
                 .map(|&name| {
                     let layout = layout(name, &columns);
-                    let marking = match whole.contains(&name) {
-                        true => Marking::WholeRow,
-                        false => Marking::Cells,
-                    };
                     let shared = layout.retain(|column| {
-                        written.contains(&column) && !whole.contains(&column.table)
+                        written.contains(&column)
+                            && matches!(marking(column.table), Marking::Cells | Marking::Aligned)
                     });
                     let contested = self.table(name).schema.together(&claimed);
                     let marks = shared.retain(|column| {
-                        loose.contains(column.table) || contested.contains(&column)
+                        marking(column.table) == Marking::Cells
+                            && (loose.contains(column.table) || contested.contains(&column))
                     });
                     PlannedTable {
                         name,
                         layout,
                         marks,
                         shared,
-                        marking,
+                        marking: marking(name),
                         parts: self
                             .tables
                             .partitions(name)
@@ -673,8 +673,8 @@ impl World {
             };
             let base = reserved as u32;
             let slots = match planned.marking {
-                Marking::WholeRow => 1,
-                Marking::Cells => marks
+                Marking::WholeRow | Marking::OnWrite => 1,
+                Marking::Aligned | Marking::Cells => marks
                     .spans()
                     .iter()
                     .map(|span| span.keys() as usize)
@@ -794,6 +794,11 @@ impl ProgramHost for World {
         self.tracked(casts, || launch(standing));
         gifts.into_iter().for_each(|gift| gift.settle(self));
         self.wrote(&plan.written);
+        for filter in casts.iter().filter_map(|cast| cast.spec.filter.as_ref()) {
+            if let FilterPlan::Changed(changes) = FilterPlan::of(filter) {
+                changes.observed(filter, self);
+            }
+        }
         for (id, log) in journals {
             let complete = casts.iter().all(|cast| {
                 cast.spec.journals.contains(&id)

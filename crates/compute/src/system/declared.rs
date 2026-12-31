@@ -55,14 +55,116 @@ struct CellWrite {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Edit {
+    alignment: Alignment,
     tables: Vec<&'static str>,
     required: Vec<CellWrite>,
+    anchors: Vec<Anchor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Anchor {
+    table: &'static str,
+    cells: Vec<CellWrite>,
+}
+
+struct WriteBlock {
+    table: &'static str,
+    block: Ptr<BasicBlock>,
+    cells: Vec<CellWrite>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Alignment {
+    Current,
+    Indirect,
+}
+
+struct Tracked {
+    index: RowIndex,
+    writes: Vec<WriteBlock>,
+}
+
+impl Tracked {
+    fn write(&mut self, table: &'static str, block: Ptr<BasicBlock>) -> &mut WriteBlock {
+        let index = self
+            .writes
+            .iter()
+            .position(|site| site.table == table && site.block == block)
+            .unwrap_or_else(|| {
+                self.writes.push(WriteBlock {
+                    table,
+                    block,
+                    cells: Vec::new(),
+                });
+                self.writes.len() - 1
+            });
+        &mut self.writes[index]
+    }
+
+    fn anchor(&self, ctx: &Context, table: &'static str) -> Option<Anchor> {
+        let writes = self.writes.iter().filter(|write| write.table == table);
+        let mut roots = writes.clone().filter(|site| {
+            let mut ancestors =
+                std::iter::successors(Some(site.block), |&at| match Some(at) == self.index.block {
+                    true => None,
+                    false => at.deref(ctx).get_parent_block(ctx),
+                })
+                .skip(1);
+            !ancestors.any(|at| writes.clone().any(|other| other.block == at))
+        });
+        let mut cells = roots.next()?.cells.clone();
+        cells.retain(|cell| roots.clone().all(|site| site.cells.contains(cell)));
+        Some(Anchor { table, cells })
+    }
+}
+
+struct Tracking {
+    current: Value,
+    rows: Vec<Tracked>,
+}
+
+impl Tracking {
+    fn finish(self, scope: &Scope, mut trace: Trace) -> Trace {
+        for (edit, row) in trace.edits.iter_mut().zip(self.rows) {
+            edit.alignment = match row.index.original(scope.ctx()) == self.current {
+                true => Alignment::Current,
+                false => Alignment::Indirect,
+            };
+            edit.anchors = edit
+                .tables
+                .iter()
+                .filter_map(|table| row.anchor(scope.ctx(), table))
+                .collect();
+        }
+        trace
+    }
 }
 
 impl Edit {
+    pub fn aligned(edits: &[Self], table: &str) -> bool {
+        let mut rows = edits.iter().filter(|edit| edit.tables.contains(&table));
+        rows.next().is_some_and(|first| {
+            first.alignment == Alignment::Current
+                && rows.all(|row| row.alignment == Alignment::Current)
+        })
+    }
+
+    pub fn on_write(edits: &[Self], table: &str) -> bool {
+        let mut anchors = edits
+            .iter()
+            .flat_map(|edit| &edit.anchors)
+            .filter(|site| site.table == table);
+        anchors.next().is_some_and(|first| {
+            first
+                .cells
+                .iter()
+                .any(|cell| anchors.clone().all(|site| site.cells.contains(cell)))
+        })
+    }
+
     pub fn share_row(edits: &[Self], table: &str) -> bool {
         let mut rows = edits.iter().filter(|edit| edit.tables.contains(&table));
-        rows.next().is_none_or(|first| {
+        rows.next().is_some_and(|first| {
             first
                 .required
                 .iter()
@@ -91,33 +193,52 @@ impl RowIndex {
         let write = writes.next()?;
         (writes.next().is_none() && Operation::is_op::<StoreOp>(write, ctx)).then_some(())?;
         let store = write.deref(ctx);
-        (store.get_operand(0) == local
-            && store.get_parent_block() == read.deref(ctx).get_parent_block())
-        .then(|| store.get_operand(1))
+        let block = store.get_parent_block()?;
+        let use_site = std::iter::successors(Some(read), |&op| op.deref(ctx).get_parent_op(ctx))
+            .find(|op| op.deref(ctx).get_parent_block() == Some(block))?;
+        let earlier = block
+            .iter(ctx)
+            .take_while(|&op| op != use_site)
+            .any(|op| op == write);
+        (store.get_operand(0) == local && earlier).then(|| store.get_operand(1))
     }
 
     fn of(scope: &Scope, row: NativeExpand<u32>) -> Self {
         let block = scope.inserter().get_insertion_block(scope.ctx());
-        let value = row.expand.read_value(scope);
-        let row = Self::stored(scope.ctx(), value).unwrap_or(value);
-        Self { block, row }
+        Self {
+            block,
+            row: row.expand.read_value(scope),
+        }
+    }
+
+    fn original(&self, ctx: &Context) -> Value {
+        std::iter::successors(Some(self.row), |&at| Self::stored(ctx, at))
+            .last()
+            .expect("initial row")
     }
 }
 
 impl RowEdit {
     pub fn open(scope: &Scope, table: &'static str, row: NativeExpand<u32>) -> Option<Self> {
         EXPANDING.with_borrow_mut(|expanding| match expanding {
-            Expanding::Watching(trace, rows) => {
-                let key = RowIndex::of(scope, row);
+            Expanding::Watching(trace, tracking) => {
+                let rows = &mut tracking.rows;
+                let mut key = RowIndex::of(scope, row);
+                key.row = key.original(scope.ctx());
                 let block = key.block;
                 let index = rows
                     .iter()
-                    .position(|existing| existing == &key)
+                    .position(|existing| existing.index == key)
                     .unwrap_or_else(|| {
-                        rows.push(key);
+                        rows.push(Tracked {
+                            index: key,
+                            writes: Vec::new(),
+                        });
                         trace.edits.push(Edit {
+                            alignment: Alignment::Indirect,
                             tables: Vec::new(),
                             required: Vec::new(),
+                            anchors: Vec::new(),
                         });
                         rows.len() - 1
                     });
@@ -135,27 +256,33 @@ impl RowEdit {
     }
 
     pub fn write(&self, scope: &Scope, column: ColumnId, key: NativeExpand<u32>) {
-        if key.constant().is_some()
-            && scope.inserter().get_insertion_block(scope.ctx()) == Some(self.block)
-        {
-            let key = key.__expand_into_lit_unchecked_method(scope);
-            EXPANDING.with_borrow_mut(|expanding| {
-                if let Expanding::Watching(trace, _) = expanding {
-                    let edit = &mut trace.edits[self.index];
-                    let cell = CellWrite { column, key };
-                    if edit.tables.contains(&column.table) && !edit.required.contains(&cell) {
+        EXPANDING.with_borrow_mut(|expanding| {
+            if let Expanding::Watching(trace, tracking) = expanding
+                && let Some(block) = scope.inserter().get_insertion_block(scope.ctx())
+            {
+                let edit = &mut trace.edits[self.index];
+                let site = tracking.rows[self.index].write(column.table, block);
+                if key.constant().is_some() {
+                    let cell = CellWrite {
+                        column,
+                        key: key.__expand_into_lit_unchecked_method(scope),
+                    };
+                    if !site.cells.contains(&cell) {
+                        site.cells.push(cell);
+                    }
+                    if block == self.block && !edit.required.contains(&cell) {
                         edit.required.push(cell);
                     }
                 }
-            });
-        }
+            }
+        });
     }
 }
 
 enum Expanding {
     Idle,
     Checking(SystemSpec),
-    Watching(Trace, Vec<RowIndex>),
+    Watching(Trace, Tracking),
 }
 
 struct Expansion {
@@ -181,11 +308,15 @@ pub(super) fn expanding<T>(spec: &SystemSpec, expand: impl FnOnce() -> T) -> T {
     expand()
 }
 
-pub(super) fn watching(expand: impl FnOnce()) -> Trace {
-    let _expansion = Expansion::begin(Expanding::Watching(Trace::new(), Vec::new()));
+pub(super) fn watching(scope: &Scope, current: NativeExpand<u32>, expand: impl FnOnce()) -> Trace {
+    let tracking = Tracking {
+        current: RowIndex::of(scope, current).original(scope.ctx()),
+        rows: Vec::new(),
+    };
+    let _expansion = Expansion::begin(Expanding::Watching(Trace::new(), tracking));
     expand();
     match EXPANDING.replace(Expanding::Idle) {
-        Expanding::Watching(trace, _) => trace,
+        Expanding::Watching(trace, tracking) => tracking.finish(scope, trace),
         Expanding::Idle | Expanding::Checking(_) => Trace::default(),
     }
 }
