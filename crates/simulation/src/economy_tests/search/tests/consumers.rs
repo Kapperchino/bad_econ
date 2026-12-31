@@ -1,6 +1,6 @@
 use super::*;
 use bad_econ_core::{
-    parameters, system,
+    model, parameters,
     system::Config,
     table,
     table::{At, Key, KeyCount, Ref},
@@ -29,18 +29,18 @@ pub struct Rotation {
     rotated: Indexed<Sample, u32>,
 }
 
-#[system(over = Rotation)]
-fn rotate_samples(mut rotation: RotationRow) {
-    let length = rotation.length();
-    let day = rotation.day();
-    let household = rotation.household();
+#[model]
+fn rotate_samples(rotation: &mut Rotation) {
+    let length = rotation.length;
+    let day = rotation.day;
+    let household = rotation.household;
     let rotated = QuoteSamples::new(length, day + household);
     let samples = min(length, HOUSEHOLD_SEARCH_SAMPLES);
     for sample in 0..samples {
         let offset = sample * (length / samples) + sample * (length % samples) / samples;
         let at = At::<Sample>::new(sample);
-        rotation.set_direct(at, (offset + day + household) % length);
-        rotation.set_rotated(at, rotated.member(sample));
+        rotation.direct[at] = (offset + day + household) % length;
+        rotation.rotated[at] = rotated.member(sample);
     }
 }
 
@@ -121,13 +121,13 @@ pub struct Search {
 #[parameters]
 struct Sampling {
     origin: u32,
-    #[cube(comptime)]
+    #[fixed]
     source: QuoteSource,
 }
 
-#[system(over = Offer)]
+#[model]
 fn firm_offers(
-    mut offer: OfferRow,
+    offer: &mut Offer,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -136,27 +136,16 @@ fn firm_offers(
     parameters: Config<EconomyParameters>,
 ) {
     let market = Marketplace::new(&tables, &config, &profiles);
-    let seller = Trader::at(&actors, &firms, offer.firm().row());
-    match comptime!(parameters.value.market) {
+    let seller = Trader::at(&actors, &firms, offer.firm.row());
+    match const { parameters.value.market } {
         MarketFlag::Consumer(ConsumerMarket::Fuel) => {
-            offer.set_primary(pricing::offered_price(
-                &market,
-                &seller,
-                good_word(Good::Coal),
-            ));
-            offer.set_secondary(pricing::offered_price(
-                &market,
-                &seller,
-                good_word(Good::Wood),
-            ));
+            offer.primary = pricing::offered_price(&market, &seller, good_word(Good::Coal));
+            offer.secondary = pricing::offered_price(&market, &seller, good_word(Good::Wood));
         }
         _ => {
-            offer.set_primary(pricing::offered_price(
-                &market,
-                &seller,
-                parameters.value.traded_good(),
-            ));
-            offer.set_secondary(0u32);
+            offer.primary =
+                pricing::offered_price(&market, &seller, parameters.value.traded_good());
+            offer.secondary = 0u32;
         }
     }
 }
@@ -212,20 +201,20 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
     Ok(())
 }
 
-#[system(over = Search)]
-fn sampled_offers(mut search: SearchRow, quotes: ShopQuotes, sampling: Sampling) {
+#[model]
+fn sampled_offers(search: &mut Search, quotes: ShopQuotes, sampling: Sampling) {
     let rotation = QuoteSamples::new(quotes.count(), sampling.origin);
     let samples = rotation.count();
-    let mut next = rotation.next(&quotes, search.id().row(), comptime!(sampling.source));
+    let mut next = rotation.next(&quotes, search.id().row(), const { sampling.source });
     let mut found = samples;
     while next < samples && found == samples {
         let quote = quotes.at(Ref::<ShopQuote>::new(rotation.member(next)));
         if quote.primary() | quote.secondary() > 0 {
             found = next;
         }
-        next = rotation.next(&quotes, next + 1, comptime!(sampling.source));
+        next = rotation.next(&quotes, next + 1, const { sampling.source });
     }
-    search.set_found(found);
+    search.found = found;
 }
 
 #[test]

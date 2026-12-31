@@ -11,16 +11,13 @@ workspace = true
 testing = ["bad_econ_world/testing"]
 
 [dependencies]
-bad_econ_compute.workspace = true
 bad_econ_core.workspace = true
 bad_econ_domain.workspace = true
 bad_econ_world.workspace = true
-burn-wgpu.workspace = true
-cubecl.workspace = true
 bytemuck.workspace = true
 anyhow.workspace = true
 
 [dev-dependencies]
-bad_econ_compute = { workspace = true, features = ["testing"] }
+bad_econ_core = { workspace = true, features = ["testing"] }
 bad_econ_domain = { workspace = true, features = ["testing"] }
 bad_econ_world = { workspace = true, features = ["testing"] }

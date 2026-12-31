@@ -1,8 +1,8 @@
 use super::stall::Stall;
+use bad_econ_core::model::prelude::*;
 use bad_econ_core::{bundle, groups::GroupMembers, table::Ref};
 use bad_econ_world::crowds::Standing;
 use bad_econ_world::tables::Actor;
-use cubecl::prelude::*;
 
 #[bundle]
 pub struct Crew {
@@ -10,7 +10,7 @@ pub struct Crew {
     crowd: GroupMembers<Standing>,
 }
 
-#[cube]
+#[calculation]
 impl Crew {
     pub fn first(&self, row: u32) -> u32 {
         self.crowd.first(row)

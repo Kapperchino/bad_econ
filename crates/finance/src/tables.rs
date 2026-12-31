@@ -1,11 +1,11 @@
-use bad_econ_compute::storage::codes::Code;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::codes::Code;
 use bad_econ_core::{
     Ticks, table,
     table::{Ref, Unique},
 };
 use bad_econ_domain::{codes::word_codes, finance::Consent, ledger::Decision};
 use bad_econ_world::tables::Actor;
-use cubecl::prelude::*;
 
 word_codes! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

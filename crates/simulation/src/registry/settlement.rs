@@ -7,12 +7,12 @@ use super::{
     staging::{Settling, StagedRows},
 };
 use anyhow::{Context, Result};
-use bad_econ_compute::{parallel::sparse::resident_zeros, storage::layout::NO_ACTOR};
 use bad_econ_core::{
     operator::{RowMask, TickPatch},
     stream::StreamStore,
     world::TableStore,
 };
+use bad_econ_core::{parallel::sparse::resident_zeros, storage::layout::NO_ACTOR};
 use bad_econ_domain::{
     Actor, ActorRows, Identity, Row, Scenario, State, company::Company, enterprise::Ownership,
 };

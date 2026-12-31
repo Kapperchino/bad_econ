@@ -1,35 +1,36 @@
 use crate::{configuration::EconomyConfig, policy::MAXIMUM_WAGE};
-use bad_econ_compute::storage::{codes::Code, flags::KernelFaults, layout::LOW_WORD, words::*};
+use bad_econ_core::model::prelude::*;
 use bad_econ_core::parameters;
+use bad_econ_core::storage::{codes::Code, flags::KernelFaults, layout::LOW_WORD, words::*};
 use bad_econ_domain::{
     PAYROLL_SCALE, Statute,
     bargaining::{BargainingPolicy, REFUSAL_SCALE},
     codes::word_codes,
 };
-use cubecl::prelude::*;
 
 const BARGAINING_SCALE: u32 = 1000;
 const UNFUNDED_REFUSAL: u32 = 42_000;
 const BASE_REFUSAL: u32 = 21_000;
 const MAXIMUM_COVER_MILLIDAYS: u32 = 10_500;
 
-#[cube]
+#[calculation]
 fn ceil_ratio(value: Ticks, numerator: u32, denominator: u32, faults: &mut KernelFaults) -> Ticks {
     CheckedTicks::ceiling_ratio(value, numerator, denominator).accumulate(faults)
 }
 
-#[cube]
+#[calculation]
 fn grid_floor(value: Ticks, quantum: u32, faults: &mut KernelFaults) -> Ticks {
     times(divide(value, quantum), quantum).accumulate(faults)
 }
 
-#[cube]
+#[calculation]
 fn grid_ceil(value: Ticks, quantum: u32, faults: &mut KernelFaults) -> Ticks {
     let ceiling = ceil_ratio(value, 1, quantum, faults);
     times(ceiling, quantum).accumulate(faults)
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 struct KernelWageBounds {
     legal: Ticks,
     gross_needed: Ticks,
@@ -38,13 +39,14 @@ struct KernelWageBounds {
     quantum: u32,
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 struct WageQuote {
     minimum: Ticks,
     maximum: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl KernelWageBounds {
     fn quote(&self, faults: &mut KernelFaults) -> WageQuote {
         let hourly = ceil_ratio(self.gross_needed, 1, self.payable_hours, faults);
@@ -60,7 +62,7 @@ impl KernelWageBounds {
     }
 }
 
-#[cube]
+#[calculation]
 impl WageQuote {
     fn second_offer(
         &self,
@@ -93,7 +95,7 @@ pub enum WageSetting {
 #[parameters]
 #[derive(Default)]
 pub struct BargainingConfig {
-    #[cube(comptime)]
+    #[fixed]
     wages: WageSetting,
     legal_minimum: u32,
     quantum: u32,
@@ -133,7 +135,7 @@ impl BargainingConfig {
     }
 }
 
-#[cube]
+#[calculation]
 impl BargainingConfig {
     fn weight(&self) -> u32 {
         let positive_score =
@@ -146,7 +148,8 @@ impl BargainingConfig {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub struct NegotiationRequest {
     pub prior_gross: Ticks,
     pub household_cash: Ticks,
@@ -163,19 +166,21 @@ pub enum NegotiationStatus {
 }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub struct NegotiationQuote {
     pub wage: Ticks,
     pub status: Code<NegotiationStatus>,
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 struct NetAmount {
     whole: Ticks,
     remainder: u32,
 }
 
-#[cube]
+#[calculation]
 impl NetAmount {
     fn ratio(numerator: Ticks, denominator: u32) -> Self {
         let whole = divide(numerator, denominator);
@@ -204,7 +209,7 @@ impl NetAmount {
     }
 
     fn deduct(&mut self, other: &NetAmount, denominator: u32) {
-        let borrow = u32::cast_from(self.remainder < other.remainder);
+        let borrow = (self.remainder < other.remainder) as u32;
         self.whole = minus(minus(self.whole, other.whole), ticks(borrow, 0));
         self.remainder = select(
             self.remainder < other.remainder,
@@ -222,10 +227,7 @@ impl NetAmount {
         let residual = minus(numerator.value, times(fraction, coefficient).value);
         let product = times(units, denominator);
         let sum = plus(product.value, fraction);
-        let result = plus(
-            sum.value,
-            ticks(u32::cast_from(!equal(residual, zero())), 0),
-        );
+        let result = plus(sum.value, ticks((!equal(residual, zero())) as u32, 0));
         numerator
             .faults
             .union(product.faults)
@@ -244,7 +246,7 @@ enum IncomeSearch {
 }
 }
 
-#[cube]
+#[calculation]
 fn required_gross(
     prior: Ticks,
     mut need: NetAmount,
@@ -257,8 +259,7 @@ fn required_gross(
     let mut rate = config.tax_base_rate;
     let charge = config.employee_charge;
     let mut status = Code::<IncomeSearch>::of(IncomeSearch::Pending);
-    #[unroll]
-    for bracket in 0..config.tax_brackets.len() {
+    for bracket in const { 0..config.tax_brackets.len() } {
         let bracket = config.tax_brackets.index(bracket);
         let upper = ticks(bracket.low, bracket.high);
         let start = maximum(prior, lower);
@@ -287,13 +288,13 @@ fn required_gross(
     result
 }
 
-#[cube]
+#[calculation]
 pub fn legal_grid_rate(config: &EconomyConfig) -> u32 {
     let quantum = config.bargaining.quantum;
     ceildiv(legal_minimum(config), quantum) * quantum
 }
 
-#[cube]
+#[calculation]
 fn legal_minimum(config: &EconomyConfig) -> u32 {
     max(
         config.bargaining.legal_minimum,
@@ -301,14 +302,14 @@ fn legal_minimum(config: &EconomyConfig) -> u32 {
     )
 }
 
-#[cube]
+#[calculation]
 pub fn negotiate(
     request: NegotiationRequest,
     config: &EconomyConfig,
     control: &mut [u32],
 ) -> NegotiationQuote {
     let cash_cost = config.bargaining.daily_cash_cost;
-    let mut cover = u32::new(comptime!(MAXIMUM_COVER_MILLIDAYS as i64));
+    let mut cover = const { MAXIMUM_COVER_MILLIDAYS };
     if cash_cost > 0 {
         let bounded_cash = minimum(request.household_cash, times32(cash_cost, 11));
         let scaled = ratio(bounded_cash, 1000, cash_cost).record(control);
@@ -324,7 +325,7 @@ pub fn negotiate(
     let displayed = plus(
         rate.whole,
         ticks(
-            u32::cast_from(rate.remainder > 0) + config.bargaining.work_cost_per_minute,
+            ((rate.remainder > 0) as u32) + config.bargaining.work_cost_per_minute,
             0,
         ),
     );
@@ -396,8 +397,8 @@ mod tests {
         world::{Opening, World},
     };
     use anyhow::Result;
-    use bad_econ_compute::{Device, storage::flags::FaultFlags};
-    use bad_econ_core::{system, table, testing::run_cases, world::TableStore};
+    use bad_econ_core::{Device, storage::flags::FaultFlags};
+    use bad_econ_core::{model, table, testing::run_cases, world::TableStore};
 
     #[derive(Debug)]
     struct IncomeCase {
@@ -416,20 +417,20 @@ mod tests {
         gross: Ticks,
     }
 
-    #[system(over = Income)]
-    fn gross_up(mut income: IncomeRow, config: EconomyConfig, mut control: Control) {
+    #[model]
+    fn gross_up(income: &mut Income, config: EconomyConfig, mut control: Control) {
         let need = NetAmount {
-            whole: income.whole(),
-            remainder: income.remainder(),
+            whole: income.whole,
+            remainder: income.remainder,
         };
         let gross = required_gross(
-            income.prior(),
+            income.prior,
             need,
-            income.denominator(),
+            income.denominator,
             &config,
             &mut control.words,
         );
-        income.set_gross(gross);
+        income.gross = gross;
     }
 
     struct TaxFixture {
@@ -493,7 +494,7 @@ mod tests {
 
     #[test]
     fn exact_bracket_and_fraction_inversion_on_gpu() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let fixture = TaxFixture {
             thresholds: [100, 500, u64::from(u32::MAX) + 100, u64::MAX - 1000],
             rates: [100, 300, 200, 900, 100],
@@ -560,25 +561,25 @@ mod tests {
         faults: u32,
     }
 
-    #[system(over = Wage)]
-    fn quote_wage(mut wage: WageRow) {
+    #[model]
+    fn quote_wage(wage: &mut Wage) {
         let mut faults = KernelFaults::none();
         let quote = KernelWageBounds {
-            legal: wage.legal(),
-            gross_needed: wage.gross(),
-            funded: wage.funded(),
-            payable_hours: wage.hours(),
-            quantum: wage.quantum(),
+            legal: wage.legal,
+            gross_needed: wage.gross,
+            funded: wage.funded,
+            payable_hours: wage.hours,
+            quantum: wage.quantum,
         }
         .quote(&mut faults);
-        wage.set_minimum(quote.minimum);
-        wage.set_maximum(quote.maximum);
-        wage.set_faults(faults.bits());
+        wage.minimum = quote.minimum;
+        wage.maximum = quote.maximum;
+        wage.faults = faults.bits();
     }
 
     #[test]
     fn wage_caps_divide_funding_by_payable_minutes_without_overflow_on_gpu() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let cases = [
             WageCase {
                 legal: 10,

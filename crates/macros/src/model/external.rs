@@ -1,0 +1,189 @@
+use crate::{
+    columns::{argument, type_name},
+    system,
+};
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use std::collections::BTreeSet;
+use syn::{
+    BinOp, Error, Expr, FnArg, Ident, ItemFn, Member, Pat, Result, Token, Type,
+    parse::Parser,
+    parse_quote,
+    punctuated::Punctuated,
+    visit_mut::{self, VisitMut},
+};
+
+#[derive(Default)]
+pub(super) struct Domain {
+    source: Option<Type>,
+    partition: Option<Ident>,
+    pub(super) entities: BTreeSet<Ident>,
+    key: Option<Type>,
+    group: Option<Ident>,
+}
+
+impl Domain {
+    fn of(options: TokenStream, item: &mut ItemFn) -> Result<Self> {
+        let mut domain = Self {
+            partition: system::partition_row(item)?,
+            ..Self::default()
+        };
+        let options = Punctuated::<Type, Token![,]>::parse_terminated.parse2(options)?;
+        for option in options {
+            match type_name(&option).as_str() {
+                "collective" => domain.group = Some(parse_quote!(Workgroup)),
+                "together" => domain.group = Some(parse_quote!(Plane)),
+                _ if domain.source.is_none() => domain.source = Some(option),
+                _ => Err(Error::new_spanned(
+                    option,
+                    "a rule operates on one population",
+                ))?,
+            }
+        }
+        for arg in &mut item.sig.inputs {
+            if let FnArg::Typed(input) = arg {
+                domain.bind(input)?;
+            }
+        }
+        Ok(domain)
+    }
+
+    fn bind(&mut self, input: &mut syn::PatType) -> Result<()> {
+        let ty = &mut *input.ty;
+        super::calculation::optional(ty);
+        match ty {
+            Type::Reference(reference) if matches!(*reference.elem, Type::Slice(_)) => {}
+            Type::Reference(reference) => {
+                let entity = &*reference.elem;
+                let row = format_ident!("{}Row", super::population::name(entity)?);
+                let name = match &mut *input.pat {
+                    Pat::Ident(binding) => Ok(binding),
+                    other => Err(Error::new_spanned(other, "name the entity being updated")),
+                }?;
+                name.mutability = reference.mutability;
+                self.entities.insert(name.ident.clone());
+                self.source.get_or_insert_with(|| entity.clone());
+                *ty = parse_quote!(#row);
+            }
+            _ if type_name(ty) == "Group" => {
+                self.group.get_or_insert_with(|| parse_quote!(Search));
+            }
+            _ => {
+                if let Some(key) = argument(ty, "At") {
+                    self.key = Some(key.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn compile(mut self, mut item: ItemFn) -> Result<TokenStream> {
+        super::rule::slices(&mut item)?;
+        self.visit_block_mut(&mut item.block);
+        super::calculation::Calculation.visit_signature_mut(&mut item.sig);
+        super::calculation::Calculation.visit_block_mut(&mut item.block);
+        let source = self.source.ok_or_else(|| {
+            Error::new_spanned(&item.sig, "name the population or take an entity reference")
+        })?;
+        let per = self.key.map(|key| quote!(, per = #key));
+        let group = self.group.map(|group| quote!(, lanes = #group));
+        system::expand(quote!(over = #source #per #group), quote!(#item))
+    }
+
+    fn field(&self, expr: &Expr) -> Option<Field> {
+        match expr {
+            Expr::Field(field) => match (&*field.base, &field.member) {
+                (Expr::Path(path), Member::Named(name)) => path
+                    .path
+                    .get_ident()
+                    .filter(|id| self.entities.contains(id))
+                    .map(|id| Field {
+                        owner: id.clone(),
+                        name: name.clone(),
+                        keys: Vec::new(),
+                    }),
+                _ => None,
+            },
+            Expr::Index(index) => self.field(&index.expr).map(|mut field| {
+                field.keys.push((*index.index).clone());
+                field
+            }),
+            _ => None,
+        }
+    }
+}
+
+struct Field {
+    owner: Ident,
+    name: Ident,
+    keys: Vec<Expr>,
+}
+
+impl Field {
+    fn access(self, domain: &mut Domain, update: Option<Update>) -> Expr {
+        let Self {
+            owner,
+            name,
+            mut keys,
+        } = self;
+        for key in &mut keys {
+            domain.visit_expr_mut(key);
+        }
+        match update {
+            None if domain.partition.as_ref() == Some(&owner) => {
+                parse_quote!(#owner.view().#name(#(#keys),*))
+            }
+            None => parse_quote!(#owner.#name(#(#keys),*)),
+            Some(Update {
+                operation,
+                mut value,
+            }) => {
+                domain.visit_expr_mut(&mut value);
+                let method = format_ident!("{operation}_{name}");
+                parse_quote!(#owner.#method(#(#keys,)* #value))
+            }
+        }
+    }
+}
+
+struct Update {
+    operation: &'static str,
+    value: Expr,
+}
+
+impl Update {
+    fn new(operation: &'static str, value: &Expr) -> Self {
+        Self {
+            operation,
+            value: value.clone(),
+        }
+    }
+}
+
+impl VisitMut for Domain {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        let changed = match &*expr {
+            Expr::Assign(assign) => self
+                .field(&assign.left)
+                .map(|field| field.access(self, Some(Update::new("set", &assign.right)))),
+            Expr::Binary(binary) => match binary.op {
+                BinOp::AddAssign(_) => self
+                    .field(&binary.left)
+                    .map(|field| field.access(self, Some(Update::new("add", &binary.right)))),
+                BinOp::SubAssign(_) => self
+                    .field(&binary.left)
+                    .map(|field| field.access(self, Some(Update::new("sub", &binary.right)))),
+                _ => None,
+            },
+            _ => self.field(expr).map(|field| field.access(self, None)),
+        };
+        match changed {
+            Some(value) => *expr = value,
+            None => visit_mut::visit_expr_mut(self, expr),
+        }
+    }
+}
+
+pub(super) fn expand(options: TokenStream, mut item: ItemFn) -> Result<TokenStream> {
+    Domain::of(options, &mut item)?.compile(item)
+}

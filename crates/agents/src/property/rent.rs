@@ -11,46 +11,46 @@ use bad_econ_world::{
     tables::{Actor, ActorRow, ActorView, Actors, Crew},
 };
 
-#[cube]
+#[calculation]
 pub fn landlord_of(actors: &Actors, household: &ActorView) -> ActorView {
     actors.at(Ref::<Actor>::new(assigned_row(
-        household.landlord().extract(LOW_WORD),
+        household.landlord.extract(LOW_WORD),
     )))
 }
 
-#[cube]
+#[calculation]
 fn household_quote(config: &EconomyConfig, household: &ActorView, landlord: &ActorView) -> u32 {
     let quote = config.household_rent;
     select(
-        quote > 0 && household.landlord().extract(LOW_WORD) > 0,
-        landlord.price().extract(LOW_WORD),
+        quote > 0 && household.landlord.extract(LOW_WORD) > 0,
+        landlord.price.extract(LOW_WORD),
         quote,
     )
 }
 
-#[cube]
+#[calculation]
 pub fn current_quote(config: &EconomyConfig, actors: &Actors, household: &ActorView) -> u32 {
     household_quote(config, household, &landlord_of(actors, household))
 }
 
-#[cube]
+#[calculation]
 fn assigned(config: &EconomyConfig, tenant: &ActorView) -> bool {
-    config.rental_businesses == 0 || tenant.landlord().extract(LOW_WORD) > 0
+    config.rental_businesses == 0 || tenant.landlord.extract(LOW_WORD) > 0
 }
 
-#[cube]
+#[calculation]
 fn rented_units(config: &EconomyConfig, household: &ActorView) -> u32 {
     select(
         config.rental_businesses > 0,
-        household.housing_available().extract(LOW_WORD),
+        household.housing_available.extract(LOW_WORD),
         households::consumers(config, household),
     )
 }
 
-#[cube]
+#[calculation]
 fn daily_rent(config: &EconomyConfig, household: &ActorView, quote: u32) -> Ticks {
-    let charged = household.living_members().extract(LOW_WORD) > 0
-        && household.land_plots().extract(LOW_WORD) == 0
+    let charged = household.living_members.extract(LOW_WORD) > 0
+        && household.land_plots.extract(LOW_WORD) == 0
         && assigned(config, household);
     select(
         charged,
@@ -59,31 +59,28 @@ fn daily_rent(config: &EconomyConfig, household: &ActorView, quote: u32) -> Tick
     )
 }
 
-#[cube]
+#[calculation]
 pub fn household_due(config: &EconomyConfig, household: &ActorView, landlord: &ActorView) -> Ticks {
     let quote = household_quote(config, household, landlord);
-    plus(
-        household.rent_arrears(),
-        daily_rent(config, household, quote),
-    )
-    .value
+    plus(household.rent_arrears, daily_rent(config, household, quote)).value
 }
 
-#[cube]
+#[calculation]
 fn rent_budget(
     config: &EconomyConfig,
     household: &ActorView,
     quote: u32,
     control: &mut [u32],
 ) -> Ticks {
-    let uncommitted = positive(household.cash(), unfunded_freight(config, household));
+    let uncommitted = positive(household.cash, unfunded_freight(config, household));
     let mut budget = uncommitted;
-    if comptime!(config.food.income == FoodIncome::PurchasingPower) && quote > config.household_rent
+    if (const { config.food.income == FoodIncome::PurchasingPower })
+        && quote > config.household_rent
     {
         let ration = food::HouseholdRation::of(household);
         let next_order = times(
             times32(ration.minimum(), config.coverage),
-            household.food_price().extract(LOW_WORD),
+            household.food_price.extract(LOW_WORD),
         )
         .record(control);
         let base_rent = times32(config.household_rent, rented_units(config, household));
@@ -95,17 +92,17 @@ fn rent_budget(
     budget
 }
 
-#[cube]
+#[calculation]
 fn pay_rent(tenant: &mut ActorRow, daily: Ticks, budget: Ticks, control: &mut [u32]) -> Ticks {
-    let due = plus(tenant.rent_arrears(), daily).record(control);
+    let due = plus(tenant.rent_arrears, daily).record(control);
     let paid = minimum(budget, due);
     let remaining = minus(due, paid);
     bad_econ_world::posting::rent(tenant, paid);
-    tenant.set_rent_arrears(remaining);
+    tenant.rent_arrears = remaining;
     remaining
 }
 
-#[cube]
+#[calculation]
 pub fn settle_firm_rent(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -124,17 +121,17 @@ pub fn settle_firm_rent(
             premises_rent(config, profiles, &firm.view()),
             zero(),
         );
-        let budget = select(assigned, firm.cash(), zero());
-        firm.set_premises_rent(daily);
+        let budget = select(assigned, firm.cash, zero());
+        firm.premises_rent = daily;
         let remaining = pay_rent(firm, daily, budget, control);
-        let overdue = firm.rent_overdue_days().extract(LOW_WORD);
+        let overdue = firm.rent_overdue_days.extract(LOW_WORD);
         let days = select(
             equal(remaining, zero()),
             0,
             min(overdue + 1, FIRM_RENT_GRACE_DAYS),
         );
         let evicted = days == FIRM_RENT_GRACE_DAYS && status.before(EnterpriseState::Liquidating);
-        firm.set_rent_overdue_days(ticks(days, 0));
+        firm.rent_overdue_days = ticks(days, 0);
         firm.set_code(Code::<EnterpriseState>::select(
             evicted,
             Code::<EnterpriseState>::of(EnterpriseState::Liquidating),
@@ -143,7 +140,7 @@ pub fn settle_firm_rent(
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Lodging {
     people: u32,
     quote: u64,
@@ -154,7 +151,7 @@ struct Lodging {
     exempt: bool,
 }
 
-#[cube]
+#[calculation]
 impl Lodging {
     fn afforded(
         config: &EconomyConfig,
@@ -166,29 +163,22 @@ impl Lodging {
         let people = households::consumers(config, tenant);
         let housed = min(rented_units(config, tenant), people);
         let settled = tenant.code::<HousingState>().is(HousingState::Housed);
-        let owed = quotient_up(
-            native(tenant.rent_arrears()),
-            u64::cast_from(max(people, 1)),
-        );
-        let each = u64::cast_from(quote) + select(settled && housed < people, 0u64, owed);
-        let affordable = select(
-            each == 0,
-            u64::cast_from(housed),
-            fortune.able_to_pay(each, budget),
-        );
+        let owed = quotient_up(native(tenant.rent_arrears), max(people, 1) as u64);
+        let each = (quote as u64) + select(settled && housed < people, 0u64, owed);
+        let affordable = select(each == 0, housed as u64, fortune.able_to_pay(each, budget));
         let lodged = select(
             assigned(config, tenant),
-            u32::cast_from(min(affordable, u64::cast_from(housed))),
+            min(affordable, housed as u64) as u32,
             0,
         );
         let exempt = config.household_rent == 0
-            || tenant.land_plots().extract(LOW_WORD) > 0
-            || tenant.living_members().extract(LOW_WORD) == 0;
+            || tenant.land_plots.extract(LOW_WORD) > 0
+            || tenant.living_members.extract(LOW_WORD) == 0;
         let staying = select(settled && assigned(config, tenant), housed, lodged);
         Lodging {
             people,
-            quote: u64::cast_from(quote),
-            arrears: native(tenant.rent_arrears()),
+            quote: (quote as u64),
+            arrears: native(tenant.rent_arrears),
             each,
             lodged,
             billed: select(exempt, 0, staying),
@@ -197,38 +187,36 @@ impl Lodging {
     }
 
     fn turned_out(&self, workers: u32) -> u32 {
-        let leaving = u64::cast_from(self.people - self.lodged) * u64::cast_from(workers);
+        let leaving = ((self.people - self.lodged) as u64) * (workers as u64);
         select(
             self.exempt || self.lodged == 0,
             0,
-            u32::cast_from(quotient(leaving, u64::cast_from(max(self.people, 1)))),
+            quotient(leaving, max(self.people, 1) as u64) as u32,
         )
     }
 }
 
-#[cube]
+#[calculation]
 fn shared_quote(roster: &Roster, actors: &Actors, tenant: &ActorView, quote: u32) -> u32 {
-    #[comptime]
     match &roster.crews {
-        ComptimeOption::None => quote,
-        ComptimeOption::Some(crews) => {
+        None => quote,
+        Some(crews) => {
             let crew = crews.at(Ref::<Crew>::new(tenant.id().row()));
             average_rent(&crew, actors, quote)
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn own_share(roster: &Roster, lodging: &Lodging, fortune: &Fortune, budget: Ticks) -> Ticks {
-    #[comptime]
     match &roster.crews {
-        ComptimeOption::None => budget,
-        ComptimeOption::Some(_) => {
+        None => budget,
+        Some(_) => {
             let unable = lodging.billed - min(lodging.lodged, lodging.billed);
-            let paying = u64::cast_from(max(lodging.billed - unable, 1));
+            let paying = max(lodging.billed - unable, 1) as u64;
             let scraped = fortune.held_below(lodging.each, unable);
             let current = lodging.each * paying + scraped;
-            let homeless = u64::cast_from(lodging.people - min(lodging.billed, lodging.people));
+            let homeless = (lodging.people - min(lodging.billed, lodging.people)) as u64;
             let theirs = min(homeless * lodging.quote, lodging.arrears);
             let old_debt = select(
                 lodging.each == lodging.quote,
@@ -240,7 +228,7 @@ fn own_share(roster: &Roster, lodging: &Lodging, fortune: &Fortune, budget: Tick
     }
 }
 
-#[cube]
+#[calculation]
 pub fn settle_household_rent(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -270,25 +258,24 @@ pub fn settle_household_rent(
         );
         let mut fortune = wallets.open(&tenant);
         let lodging = Lodging::afforded(config, &tenant, &fortune, quote, budget);
-        let before = household.cash();
+        let before = household.cash;
         let daily = times32(quote, lodging.billed);
         let budget = own_share(roster, &lodging, &fortune, budget);
         pay_rent(household, daily, budget, control);
-        let paid = minus(before, household.cash());
+        let paid = minus(before, household.cash);
         fortune.pay(paid);
         wallets.close(&fortune);
-        if comptime!(config.household_members == HouseholdMembers::Multiple) {
-            #[comptime]
+        if const { config.household_members == HouseholdMembers::Multiple } {
             match &roster.crews {
-                ComptimeOption::None => {
+                None => {
                     let team = households::team(config, &household.view());
                     let leaving = lodging.turned_out(team);
-                    if leaving > 0 && equal(household.parting_workers(), zero()) {
-                        household.set_parting_workers(ticks(leaving, 0));
+                    if leaving > 0 && equal(household.parting_workers, zero()) {
+                        household.parting_workers = ticks(leaving, 0);
                         household.set_code(Code::<Parting>::of(Parting::Unhoused));
                     }
                 }
-                ComptimeOption::Some(crews) => {
+                Some(crews) => {
                     let mut crew = crews.claim(Unique::<Crew>::beside(household.own()));
                     owe_landlords(&mut crew, actors, paid);
                     if config.rental_businesses > 0 && !lodging.exempt {
@@ -298,7 +285,7 @@ pub fn settle_household_rent(
             }
         }
         if config.rental_businesses > 0 && !lodging.exempt {
-            household.set_housing_available(ticks(lodging.lodged, 0));
+            household.housing_available = ticks(lodging.lodged, 0);
         }
         household.set_code(Code::<HousingState>::select(
             lodging.exempt || lodging.lodged > 0,
@@ -313,8 +300,8 @@ mod tests {
     use super::*;
     use crate::configuration::Configured;
     use anyhow::{Context, Result};
-    use bad_econ_compute::testing::device;
-    use bad_econ_core::{system, world::Version};
+    use bad_econ_core::testing::device;
+    use bad_econ_core::{model, world::Version};
     use bad_econ_domain::{
         Detail, Economy, Experiment, GroupTarget, PURSE_WORDS, RentPolicy, Scenario, State,
     };
@@ -323,9 +310,9 @@ mod tests {
         world::{Opening, World},
     };
 
-    #[system(over = Actor)]
+    #[model]
     fn rent_collection(
-        mut row: ActorRow,
+        row: &mut Actor,
         config: EconomyConfig,
         profiles: Profiles<Reading>,
         actors: Actors,

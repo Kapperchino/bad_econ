@@ -23,9 +23,9 @@ pub fn form_wallets(world: &World, formations: &[HouseholdFormation]) {
     }
 }
 
-#[system(over = Formation)]
+#[bad_econ_core::model]
 fn divide_wallet(
-    formation: FormationRow,
+    formation: &Formation,
     actors: Actors,
     wallets: Wallets,
     profiles: Profiles<Reading>,
@@ -34,8 +34,8 @@ fn divide_wallet(
     clock: Clock,
     mut control: Control,
 ) {
-    let mut parent = actors.claim_at(Ref::new(formation.parent()));
-    let mut household = actors.claim_at(Ref::new(formation.household()));
+    let mut parent = actors.claim_at(Ref::new(formation.parent));
+    let mut household = actors.claim_at(Ref::new(formation.household));
     let residents = parent.living_members();
     let bread = each_good(good_word(Good::Bread));
     let coal = each_good(good_word(Good::Coal));
@@ -51,10 +51,9 @@ fn divide_wallet(
         Code::<Leavers>::of(Leavers::Anybody),
         Code::<Leavers>::of(Leavers::Wealthiest),
     );
-    let lot = selection(&config, &clock, &profiles, formation.parent());
+    let lot = selection(&config, &clock, &profiles, formation.parent);
     let moved = wallets.transfer(&mut parent, &mut household, 1, reason, lot);
-    #[comptime]
-    if let ComptimeOption::Some(crews) = &roster.crews {
+    if let Some(crews) = &roster.crews {
         let mut leaving = crews.claim(Unique::<Crew>::beside(parent.own()));
         let mut joining = crews.claim(Unique::<Crew>::beside(household.own()));
         let staff = seated_workers(&leaving.view());

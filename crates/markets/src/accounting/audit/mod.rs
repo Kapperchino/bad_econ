@@ -4,14 +4,13 @@ mod metrics;
 mod rings;
 
 use crate::*;
-use bad_econ_compute::{Device, gpu::ledger::Scope};
+use bad_econ_core::Buffer;
+use bad_econ_core::{Device, gpu::ledger::Scope};
 use bad_econ_core::{
-    system,
     table::{ColumnMarker, TableName},
     world::TableStore,
 };
 use bad_econ_world::{host::Control, tables::Actor, world::World};
-use burn_wgpu::CubeTensor;
 use histograms::{HistogramBin, histogram_bin};
 use metrics::{Metric, metric};
 pub use rings::{RingValidation, Suspect};
@@ -20,11 +19,11 @@ pub fn tables(device: &Device) -> [TableStore; 2] {
     [metrics::metric_table(device), histograms::bin_table(device)]
 }
 
-pub fn summary(world: &World) -> CubeTensor {
+pub fn summary(world: &World) -> Buffer {
     world.table(Metric::NAME).column(metric::total::ID)
 }
 
-pub fn histograms(world: &World) -> CubeTensor {
+pub fn histograms(world: &World) -> Buffer {
     world
         .table(HistogramBin::NAME)
         .column(histogram_bin::count::ID)

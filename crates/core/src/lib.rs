@@ -30,10 +30,14 @@ pub mod tally;
 pub mod testing;
 pub mod world;
 
-pub use bad_econ_compute::storage::words::Ticks;
+pub use bad_econ_compute::{
+    Device, MemoryBudget, capabilities, gpu, parallel, storage, storage::words::Ticks, threads,
+};
 #[cfg(feature = "economy-ledger")]
 pub use bad_econ_macros::balanced;
 pub use bad_econ_macros::{
-    bitwise, bundle, extension, filter, model, parameters, proven, record, relation, states,
-    system, table,
+    bitwise, bundle, calculation, extension, filter, model, parameters, proven, record, relation,
+    states, system, table, value,
 };
+pub use burn_wgpu::CubeTensor as Buffer;
+pub use cubecl::{MemoryScope, MemoryUsage};

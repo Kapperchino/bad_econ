@@ -1,13 +1,13 @@
 use anyhow::Result;
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
+use bad_econ_core::model::prelude::*;
 use bad_econ_core::{
-    system,
+    model,
     system::RowId,
     table,
     table::{At, Key, KeyCount, Ref},
     world::{TableStore, World},
 };
-use cubecl::prelude::*;
 use std::time::Instant;
 
 const ROWS: usize = 1_000_000;
@@ -25,26 +25,26 @@ pub struct Account {
     entries: Indexed<Field, u32>,
 }
 
-#[cube]
+#[calculation]
 fn record(account: &mut AccountRow) {
     let row = account.id().row();
-    for field in 0..comptime!(FIELDS) {
-        account.set_entries(At::<Field>::new(field), row + field + 1);
+    for field in 0..const { FIELDS } {
+        account.entries[At::<Field>::new(field)] = row + field + 1;
     }
 }
 
-#[system(over = Account)]
-fn direct(mut account: AccountRow) {
+#[model]
+fn direct(account: &mut Account) {
     record(&mut account);
 }
 
-#[system(over = Account)]
+#[model(Account)]
 fn by_cell(id: RowId, accounts: Accounts) {
     let mut account = accounts.claim_at(Ref::new(id.row));
     record(&mut account);
 }
 
-#[system(over = Account)]
+#[model(Account)]
 fn by_row(id: RowId, accounts: Accounts) {
     let mut account = accounts.claim_row(Ref::new(id.row));
     record(&mut account);

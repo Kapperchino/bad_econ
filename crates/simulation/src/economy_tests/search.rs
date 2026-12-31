@@ -5,7 +5,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
     use anyhow::Result;
-    use bad_econ_compute::testing::device;
+    use bad_econ_core::testing::device;
     use bad_econ_domain::{Experiment, Market, Phase, Scenario};
 
     mod consumers;

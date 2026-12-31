@@ -8,17 +8,17 @@ use super::{
 use crate::market::eligibility::{Marketplace, Trader};
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
-use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::gpu::random::mix;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
     list::{List, Listed, Listing},
+    model,
     operator::{
         Bazaar, Fare, LOT_BITS, Ladder, Level, MatchedTrades, Places, PriceOrder, Purchases, Room,
         RoomView, Sharing, Stand, Supply, Want, Welcome,
     },
     play::Play,
     stream::StreamStore,
-    system,
     system::{Config, ResMut, RowId},
 };
 use bad_econ_domain::{Economy, Market, codes::word_codes, enterprise::EnterpriseModel};
@@ -127,7 +127,7 @@ impl SellerKind {
     const EVERYONE: u32 = Self::FIRMS | 1 << Self::Home as u32;
 }
 
-#[cube]
+#[calculation]
 fn seller_kind(profiles: &Profiles<Reading>, seller: &ActorView) -> u32 {
     let mut kind = Code::<SellerKind>::of(SellerKind::Factory);
     if profiles.at(Ref::beside(seller.id())).kind().is_household() {
@@ -142,7 +142,7 @@ fn seller_kind(profiles: &Profiles<Reading>, seller: &ActorView) -> u32 {
     kind.bits()
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct BuyerTerms {
     pub access: u32,
     pub limit: u32,
@@ -150,20 +150,20 @@ pub struct BuyerTerms {
     keenness: u32,
 }
 
-#[cube]
+#[calculation]
 impl BuyerTerms {
     pub fn new(
         config: &EconomyConfig,
         profiles: &Profiles<Reading>,
         buyer: &Trader,
         parameters: &EconomyParameters,
-        #[comptime] buyers: Buyers,
+        #[fixed] buyers: Buyers,
         control: &mut [u32],
     ) -> BuyerTerms {
-        match comptime!(buyers) {
+        match const { buyers } {
             Buyers::Shoppers => BuyerTerms {
-                access: comptime!(SellerKind::EVERYONE),
-                limit: comptime!(LIMITLESS),
+                access: const { SellerKind::EVERYONE },
+                limit: const { LIMITLESS },
                 rate: 0u32,
                 keenness: 0u32,
             },
@@ -181,25 +181,25 @@ impl BuyerTerms {
         let good = parameters.traded_good();
         let mut terms = BuyerTerms {
             access: permitted(config, profiles, &buyer.actor, good),
-            limit: comptime!(LIMITLESS),
+            limit: const { LIMITLESS },
             rate: cartage::rate(config, good, 1),
             keenness: 0u32,
         };
         if good == good_word(Good::Construction) {
-            terms.access = comptime!(SellerKind::PRODUCERS);
+            terms.access = const { SellerKind::PRODUCERS };
             terms.rate = 0;
         } else if merchant(&buyer.actor) {
             let ceiling = market::distribution::resale_ceiling(profiles, buyer, good);
             terms.limit = ceiling - min(ceiling, 1);
             terms.access |= select(
                 distributor(&buyer.actor),
-                comptime!(Welcome::exempt(SellerKind::EVERYONE & !SellerKind::DEALERS)),
+                const { Welcome::exempt(SellerKind::EVERYONE & !SellerKind::DEALERS) },
                 0u32,
             );
         } else {
             terms.limit = processing_limit(config, profiles, &buyer.actor, parameters, control);
         }
-        terms.keenness = min(terms.limit, comptime!(HIGHEST_PRICE));
+        terms.keenness = min(terms.limit, const { HIGHEST_PRICE });
         terms
     }
 }
@@ -226,7 +226,7 @@ fn listed_kinds(
     }
 }
 
-#[cube]
+#[calculation]
 fn permitted(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -235,42 +235,44 @@ fn permitted(
 ) -> u32 {
     let dealer = distributor(buyer);
     let grain = good == good_word(Good::Grain);
-    match comptime!(config.store_network) {
+    match const { config.store_network } {
         StoreNetwork::Separate => {
             let large = shop(buyer)
                 && profiles.at(Ref::beside(buyer.id())).typical_capacity()
-                    >= comptime!(EnterpriseModel::FACTORY_PURCHASE_CAPACITY);
+                    >= const { EnterpriseModel::FACTORY_PURCHASE_CAPACITY };
             let restocking = select(
                 grain,
-                comptime!(SellerKind::DEALERS),
-                comptime!(SellerKind::DEALERS | SellerKind::PRODUCERS),
+                const { SellerKind::DEALERS },
+                const { SellerKind::DEALERS | SellerKind::PRODUCERS },
             );
             let using = select(
                 large,
-                comptime!(SellerKind::DEALERS | SellerKind::PRODUCERS),
-                comptime!(SellerKind::OUTLETS),
+                const { SellerKind::DEALERS | SellerKind::PRODUCERS },
+                const { SellerKind::OUTLETS },
             );
             select(dealer, restocking, using)
         }
         StoreNetwork::Combined => {
-            let anyone = comptime!(match config.home_production {
-                HomeProduction::Unavailable => SellerKind::EVERYONE,
-                HomeProduction::Available => SellerKind::FIRMS,
-            });
+            let anyone = const {
+                match config.home_production {
+                    HomeProduction::Unavailable => SellerKind::EVERYONE,
+                    HomeProduction::Available => SellerKind::FIRMS,
+                }
+            };
             let milling =
                 profiles.at(Ref::beside(buyer.id())).kind().bits() == good_word(Good::Flour);
             let grain_sellers = select(
                 milling,
-                comptime!(SellerKind::OUTLETS),
-                comptime!(SellerKind::DEALERS),
+                const { SellerKind::OUTLETS },
+                const { SellerKind::DEALERS },
             );
-            let restocking = select(grain, 0u32, anyone & comptime!(!SellerKind::DEALERS));
+            let restocking = select(grain, 0u32, anyone & const { !SellerKind::DEALERS });
             select(dealer, restocking, select(grain, grain_sellers, anyone))
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn processing_limit(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -280,26 +282,26 @@ fn processing_limit(
 ) -> u32 {
     let output = profiles.at(Ref::beside(buyer.id())).kind().bits();
     let processor = output == good_word(Good::Flour) || output == good_word(Good::Bread);
-    let mut limit = u32::new(comptime!(LIMITLESS as i64));
-    if comptime!(config.economy == Economy::Industrial)
+    let mut limit = const { LIMITLESS };
+    if (const { config.economy == Economy::Industrial })
         && config.price_response > 0
         && processor
         && buyer
             .code::<EnterpriseModel>()
             .is(EnterpriseModel::Producer)
-        && buyer.first_input().extract(LOW_WORD) == parameters.traded_good()
+        && buyer.first_input.extract(LOW_WORD) == parameters.traded_good()
     {
-        let inputs = buyer.first_input_ticks().extract(LOW_WORD);
+        let inputs = buyer.first_input_ticks.extract(LOW_WORD);
         let stock = stock_with_transit(buyer, parameters.traded_good()).record(control);
         if !lt(stock, ticks(inputs, 0)) {
             let labor = batch_payroll(buyer);
             let revenue = times32(
-                buyer.price().extract(LOW_WORD),
-                buyer.output_ticks().extract(LOW_WORD),
+                buyer.price.extract(LOW_WORD),
+                buyer.output_ticks.extract(LOW_WORD),
             );
             limit = min(
                 whole(divide(positive(revenue, labor), max(inputs, 1))),
-                comptime!(LIMITLESS),
+                const { LIMITLESS },
             );
         }
     }
@@ -491,18 +493,18 @@ impl Assignment {
     }
 }
 
-#[cube]
+#[calculation]
 fn place_in_line(actor: u32, parameters: &EconomyParameters) -> u32 {
-    mix(actor ^ mix(parameters.market_lot)) >> comptime!(u32::BITS - TURN_BITS)
+    mix(actor ^ mix(parameters.market_lot)) >> const { u32::BITS - TURN_BITS }
 }
 
-#[cube]
+#[calculation]
 fn circle(actor: u32, parameters: &EconomyParameters) -> u32 {
     mix(actor ^ mix(parameters.day ^ mix(parameters.traded_good())))
-        >> comptime!(u32::BITS - LOT_BITS)
+        >> const { u32::BITS - LOT_BITS }
 }
 
-#[cube]
+#[calculation]
 fn home(
     pitch: &Pitch,
     towns: &HomeTowns,
@@ -511,13 +513,13 @@ fn home(
     actor: u32,
     regular: u32,
 ) -> u32 {
-    match comptime!(pitch.homes) {
+    match const { pitch.homes } {
         Homes::Towns => towns.of(profiles.at(Ref::new(actor)).location()),
         Homes::Circles => circle(profiles.at(Ref::new(regular)).sequence(), parameters),
     }
 }
 
-#[system(over = Listed<Customers>)]
+#[model(Listed<Customers>)]
 fn list_buyers(
     id: RowId,
     customers: Listed<Customers>,
@@ -545,7 +547,7 @@ fn list_buyers(
             &profiles,
             &shopper,
             &terms.value,
-            comptime!(crew.stall.side),
+            const { crew.stall.side },
             &mut control.words,
         );
         let shop = shopper.actor.bread_shop().extract(LOW_WORD);
@@ -555,7 +557,7 @@ fn list_buyers(
             owner: row,
             home: home(&pitch, &towns, &profiles, &terms.value, buyer, regular),
             node: 0u32,
-            rank: buying.keenness << comptime!(TURN_BITS)
+            rank: buying.keenness << const { TURN_BITS }
                 | place_in_line(profiles.at(Ref::new(buyer)).sequence(), &terms.value),
             access: buying.access,
             limit: min(buying.limit, budget.limit()),
@@ -568,7 +570,7 @@ fn list_buyers(
     }
 }
 
-#[cube]
+#[calculation]
 fn funded(
     stall: &Stall,
     shoppers: &Shoppers,
@@ -581,7 +583,7 @@ fn funded(
     !equal(budgets.at(cell.target()).power(), zero())
 }
 
-#[derive(CubeType)]
+#[value]
 struct Shop {
     row: u32,
     seller: u32,
@@ -590,7 +592,7 @@ struct Shop {
     quote: u32,
 }
 
-#[cube]
+#[calculation]
 impl Shop {
     fn offer(
         &self,
@@ -604,10 +606,10 @@ impl Shop {
             kind: self.kind,
             home: self.home,
             node: 0u32,
-            rank: min(self.quote, comptime!(HIGHEST_PRICE)) << comptime!(TURN_BITS)
-                | self.kind << comptime!(TURN_BITS - KIND_BITS)
+            rank: min(self.quote, const { HIGHEST_PRICE }) << const { TURN_BITS }
+                | self.kind << const { TURN_BITS - KIND_BITS }
                 | place_in_line(profiles.at(Ref::new(self.seller)).sequence(), parameters)
-                    >> comptime!(KIND_BITS),
+                    >> const { KIND_BITS },
             price: self.quote,
             x: place.x,
             y: place.y,
@@ -616,7 +618,7 @@ impl Shop {
     }
 }
 
-#[system(over = Seller)]
+#[model(Seller)]
 fn list_shops(
     id: RowId,
     config: EconomyConfig,
@@ -639,12 +641,14 @@ fn list_shops(
         let good = terms.value.traded_good();
         let stock = Stock::new(&market, &trader, good);
         let kind = seller_kind(&profiles, &trader.actor);
-        let listed = comptime!(listed_kinds(
-            stall.side,
-            terms.value.market,
-            config.store_network,
-            config.home_production,
-        ));
+        let listed = const {
+            listed_kinds(
+                stall.side,
+                terms.value.market,
+                config.store_network,
+                config.home_production,
+            )
+        };
         if stock.quote > 0 && (listed >> kind) & 1 == 1 {
             let shop = Shop {
                 row: id.row,
@@ -660,8 +664,8 @@ fn list_shops(
                 good,
                 stall.goods,
                 stock.available,
-                comptime!(stall.side),
-                comptime!(pitch.start),
+                const { stall.side },
+                const { pitch.start },
             );
             if stock.offered && !equal(minimum(opening.stock, opening.capacity), zero()) {
                 counters.list(shop.offer(&profiles, &terms.value, opening.offered));

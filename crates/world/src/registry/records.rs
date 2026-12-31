@@ -2,7 +2,8 @@ use super::request::{KernelRequest, RequestWord};
 #[cfg(any(test, feature = "testing"))]
 use anyhow::Context;
 use anyhow::Result;
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
+use bad_econ_core::model::prelude::*;
 use bad_econ_core::{
     list::{List, Listed},
     operator::harvest,
@@ -10,7 +11,6 @@ use bad_econ_core::{
     stream::{Placed, StreamStore},
 };
 use bad_econ_domain::demography::Sex;
-use cubecl::prelude::*;
 
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,7 +46,7 @@ impl List for Petitions {
     type Row = Petition;
 }
 
-#[cube]
+#[calculation]
 pub fn requested(petitions: &Listed<Petitions>, actor: u32) -> KernelRequest {
     let mut request = 0u32;
     if petitions.holds(actor) {
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn pending_records_return_from_the_gpu_in_actor_order() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         for actors in [1usize, 65, 4097] {
             let word = |actor: usize, period: usize| match actor % period {
                 1 => actor as u32 % 2 + 1,

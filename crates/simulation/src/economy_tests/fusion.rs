@@ -1,6 +1,6 @@
 use crate::Simulation;
 use anyhow::Result;
-use bad_econ_compute::testing::device;
+use bad_econ_core::testing::device;
 use bad_econ_core::{
     schedule::{StageLaunch, StageTiling},
     tally::Totals,

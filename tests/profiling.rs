@@ -1,6 +1,6 @@
 use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::gpu::ledger::Scope;
+use bad_econ_core::gpu::ledger::Scope;
 use bad_econ_core::world::DayProfile;
 use bad_econ_domain::*;
 use bad_econ_simulation::Simulation;

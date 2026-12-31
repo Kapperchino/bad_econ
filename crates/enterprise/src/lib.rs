@@ -1,9 +1,8 @@
 use bad_econ_core::{
     groups::{Engagements, Regrouping, Transfers, binomial, regroup},
     list::Listing,
-    parameters,
+    model, parameters,
     stream::StreamStore,
-    system,
     system::Clock,
     table::{Reading, Ref},
     tally::Sums,
@@ -48,9 +47,10 @@ pub use transitions::{transitions, transitions_in_rows};
 use vacancies::Ventures;
 
 use bad_econ_agents::{households::moving_fare, property};
-use bad_econ_compute::gpu::random::mix;
-use bad_econ_compute::storage::words::*;
-use bad_econ_compute::storage::{codes::code_word, layout::LOW_WORD};
+use bad_econ_core::gpu::random::mix;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::words::*;
+use bad_econ_core::storage::{codes::code_word, layout::LOW_WORD};
 use bad_econ_domain::{
     ActorKind, Good, GroupTarget,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},
@@ -59,13 +59,12 @@ use bad_econ_domain::{
 use bad_econ_world::configuration::{
     EconomyConfig, HomeProduction, HouseholdMembers, MarketTables,
 };
-use bad_econ_world::kinds::{KernelActorKind, Kind, KindExpand, Trading, TradingExpand};
+use bad_econ_world::kinds::*;
 use bad_econ_world::policy::{POLICY_SCALE, REVIEW_DAYS};
 use bad_econ_world::registry::{
     records::{Petition, Petitions},
     request::{HouseholdSplit, KernelRequest, RequestKind},
 };
-use cubecl::prelude::*;
 
 const ENTRY_CAPITAL: u32 = 10_000;
 const FOUNDING_STREAM: u32 = 0x464f_554e;
@@ -77,7 +76,7 @@ fn reserve_floor(site: &bad_econ_domain::Actor, reserve: u64) -> u64 {
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn firm_reserve(
     config: &EconomyConfig,
     kind: KernelActorKind,
@@ -95,18 +94,18 @@ pub(crate) fn firm_reserve(
     )
 }
 
-#[cube]
+#[calculation]
 fn pooled(config: &EconomyConfig, household: &ActorView) -> bool {
-    comptime!(config.household_members == HouseholdMembers::Multiple)
-        && household.living_members().extract(LOW_WORD) > 1
+    (const { config.household_members == HouseholdMembers::Multiple })
+        && household.living_members.extract(LOW_WORD) > 1
 }
 
-#[derive(CubeType)]
+#[value]
 struct FoundingInterest {
     founders: u32,
 }
 
-#[cube]
+#[calculation]
 impl FoundingInterest {
     fn new(
         config: &EconomyConfig,
@@ -119,25 +118,24 @@ impl FoundingInterest {
         let pooled = pooled(config, household);
         let adults = select(
             pooled,
-            household.young_adults().extract(LOW_WORD) + household.older_adults().extract(LOW_WORD),
+            household.young_adults.extract(LOW_WORD) + household.older_adults.extract(LOW_WORD),
             0u32,
         );
-        let cycle = (day + row) / comptime!(REVIEW_DAYS);
-        let salt = mix(row ^ mix(cycle ^ mix(config.checkout_seed ^ comptime!(FOUNDING_STREAM))));
+        let cycle = (day + row) / const { REVIEW_DAYS };
+        let salt = mix(row ^ mix(cycle ^ mix(config.checkout_seed ^ const { FOUNDING_STREAM })));
         let drawn = binomial::sample(
             adults,
-            u64::cast_from(per_mille),
-            comptime!(POLICY_SCALE as u64).runtime(),
+            per_mille as u64,
+            const { POLICY_SCALE as u64 },
             mix(salt),
         );
-        let individual = u32::cast_from(
-            profiles
-                .at(Ref::beside(household.id()))
-                .entrepreneurial_interest()
-                == code_word::<EntrepreneurialInterest>(EntrepreneurialInterest::Interested),
-        );
+        let individual = (profiles
+            .at(Ref::beside(household.id()))
+            .entrepreneurial_interest()
+            == code_word::<EntrepreneurialInterest>(EntrepreneurialInterest::Interested))
+            as u32;
         FoundingInterest {
-            founders: min(select(pooled, drawn, individual), comptime!(REVIEW_DAYS)),
+            founders: min(select(pooled, drawn, individual), const { REVIEW_DAYS }),
         }
     }
 
@@ -146,14 +144,14 @@ impl FoundingInterest {
     }
 
     fn reviews(&self, household: u32, day: u32) -> bool {
-        (day + household) % comptime!(REVIEW_DAYS) * self.founders % comptime!(REVIEW_DAYS)
+        (day + household) % const { REVIEW_DAYS } * self.founders % const { REVIEW_DAYS }
             < self.founders
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn founder_shares(config: &EconomyConfig, household: &ActorView) -> u32 {
-    let living = household.living_members().extract(LOW_WORD);
+    let living = household.living_members.extract(LOW_WORD);
     select(pooled(config, household), max(living, 1), 1)
 }
 
@@ -176,27 +174,27 @@ impl FoundingTerms {
     }
 }
 
-#[cube]
+#[calculation]
 fn awaits_investment(config: &EconomyConfig, household: &ActorView) -> bool {
-    let investment = KernelRequest::load(household.investment_good().extract(0usize));
-    comptime!(config.household_members == HouseholdMembers::Multiple)
+    let investment = KernelRequest::load(household.investment_good.extract(0usize));
+    (const { config.household_members == HouseholdMembers::Multiple })
         && investment.is(RequestKind::Invest)
         && investment.target() < config.actors
 }
 
-#[cube]
+#[calculation]
 fn capital(config: &EconomyConfig, household: &ActorView) -> Ticks {
-    divide(household.cash(), founder_shares(config, household))
+    divide(household.cash, founder_shares(config, household))
 }
 
-#[cube]
+#[calculation]
 fn pays_rent(household: &ActorView) -> bool {
-    let alone = household.living_members().extract(LOW_WORD) <= 1;
-    let housed = !equal(household.housing_available(), zero());
-    equal(household.rent_arrears(), zero()) || (!alone && housed)
+    let alone = household.living_members.extract(LOW_WORD) <= 1;
+    let housed = !equal(household.housing_available, zero());
+    equal(household.rent_arrears, zero()) || (!alone && housed)
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn reviewing(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -205,25 +203,25 @@ pub(crate) fn reviewing(
     entrepreneurship: u32,
 ) -> bool {
     let interest = FoundingInterest::new(config, profiles, household, day, entrepreneurship);
-    let planning = !equal(household.investment_good(), zero());
-    let pooled = comptime!(config.household_members == HouseholdMembers::Multiple);
-    comptime!(config.home_production == HomeProduction::Available)
+    let planning = !equal(household.investment_good, zero());
+    let pooled = const { config.household_members == HouseholdMembers::Multiple };
+    (const { config.home_production == HomeProduction::Available })
         && profiles
             .at(Ref::beside(household.id()))
             .kind()
             .is_household()
         && !awaits_investment(config, household)
         && (interest.interested() || (pooled && planning))
-        && !equal(household.living_members(), zero())
-        && equal(household.investment_firm(), zero())
+        && !equal(household.living_members, zero())
+        && equal(household.investment_firm, zero())
         && pays_rent(household)
         && !lt(capital(config, household), ticks(ENTRY_CAPITAL, 0))
         && (planning || interest.reviews(profiles.at(Ref::beside(household.id())).sequence(), day))
 }
 
-#[system(over = Actor)]
+#[model]
 fn seek_openings(
-    mut founder: ActorRow,
+    founder: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -260,11 +258,11 @@ fn seek_openings(
         ));
     }
     if !awaits_investment(&config, &household) {
-        founder.set_investment_good(ticks(plan.bits(), 0));
+        founder.investment_good = ticks(plan.bits(), 0);
     }
 }
 
-#[cube]
+#[calculation]
 fn may_build(
     traders: &Traders<'_>,
     regions: &Regions,
@@ -281,9 +279,9 @@ fn may_build(
     !founding.is_none() && located && property::authorized(traders.config, regions, &site, founder)
 }
 
-#[system(over = Actor)]
+#[model]
 fn propose_enterprises(
-    mut petitioner: ActorRow,
+    petitioner: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -303,12 +301,12 @@ fn propose_enterprises(
     let source = transfers.first(row);
     let host = transfers.second(row);
     let mut request = 0u32;
-    petitioner.set_splits_from(ticks(source, 0));
-    petitioner.set_joins_group(ticks(host, 0));
+    petitioner.splits_from = ticks(source, 0);
+    petitioner.joins_group = ticks(host, 0);
     if source > 0 {
         let home = profiles.at(Ref::new(source - 1)).location();
-        petitioner.set_move_x(ticks(home.x, 0));
-        petitioner.set_move_y(ticks(home.y, 0));
+        petitioner.move_x = ticks(home.x, 0);
+        petitioner.move_y = ticks(home.y, 0);
         request = KernelRequest::targeting(RequestKind::Part, source - 1).bits();
     }
     if source + host + engagements.first(row) == 0 {
@@ -327,28 +325,28 @@ fn propose_enterprises(
     }
 }
 
-#[cube]
+#[calculation]
 fn needs_living_household(request: &KernelRequest) -> bool {
-    request.bits() <= comptime!(Good::COUNT as u32)
+    request.bits() <= (const { Good::COUNT as u32 })
         || request.is_sourced_entry()
         || request.is(RequestKind::Join)
         || request.is(RequestKind::WageDependency)
         || request.is(RequestKind::Purchase)
 }
 
-#[cube]
+#[calculation]
 fn changes_ownership(request: &KernelRequest) -> bool {
     request.enters_enterprise() || request.is(RequestKind::Join) || request.is(RequestKind::Invest)
 }
 
-#[cube]
+#[calculation]
 fn closure(profiles: &Profiles<Reading>, firm: &ActorView) -> KernelRequest {
     let profile = profiles.at(Ref::beside(firm.id()));
     let firms = profile.firms();
     let crew = unit_crew(firm);
-    let units = u64::cast_from(profile.capacity() / crew);
-    let surviving = quotient(units * u64::cast_from(firms / 2), u64::cast_from(firms));
-    let kept = max(u32::cast_from(surviving), 1) * crew;
+    let units = (profile.capacity() / crew) as u64;
+    let surviving = quotient(units * ((firms / 2) as u64), firms as u64);
+    let kept = max(surviving as u32, 1) * crew;
     let lost = profile.capacity() - min(kept, profile.capacity());
     KernelRequest::load(select(
         firms > 1,
@@ -357,41 +355,38 @@ fn closure(profiles: &Profiles<Reading>, firm: &ActorView) -> KernelRequest {
     ))
 }
 
-#[cube]
+#[calculation]
 fn seeks_business(plan: &KernelRequest) -> bool {
     plan.is(RequestKind::Purchase) && plan.payload() == 0
 }
 
-#[cube]
+#[calculation]
 fn pools_savings(buyer: &ActorView, people: u32) -> bool {
-    people > 1 && equal(buyer.investment_firm(), zero())
+    people > 1 && equal(buyer.investment_firm, zero())
 }
 
-#[cube]
+#[calculation]
 fn affords_each(traders: &Traders<'_>, target: u32, funds: Ticks, buyers: u32) -> bool {
     let ask = opportunities::lowest_ask(traders, target);
     let firms = traders.profiles.at(Ref::new(target)).firms();
     !lt(funds, ask) && !lt(divide(funds, buyers), divide(ask, firms))
 }
 
-#[cube]
+#[calculation]
 fn finished_places(kind: KernelActorKind, firms: u32, site: &ActorView) -> u32 {
-    let pending = site.pending_capacity().extract(LOW_WORD);
-    let left = site.construction_remaining().extract(LOW_WORD);
-    let building = max(
-        unit_building(site, site.plant_method().extract(LOW_WORD)),
-        1,
-    );
+    let pending = site.pending_capacity.extract(LOW_WORD);
+    let left = site.construction_remaining.extract(LOW_WORD);
+    let building = max(unit_building(site, site.plant_method.extract(LOW_WORD)), 1);
     let unfinished = ceildiv(left, building) * unit_crew(site);
     let finished = pending - min(unfinished, pending);
     let open = firms > 1
         && !kind.produces(Good::Grain)
-        && site.construction_days_remaining().extract(LOW_WORD) == 0
+        && site.construction_days_remaining.extract(LOW_WORD) == 0
         && finished * firms >= pending;
     select(open, finished, 0)
 }
 
-#[cube]
+#[calculation]
 fn petition(
     traders: &Traders<'_>,
     companies: &Companies<'_>,
@@ -403,30 +398,30 @@ fn petition(
     let actor = petitioner.id().row();
     let kind = profiles.at(Ref::beside(petitioner.id())).kind();
     let household = kind.is_household();
-    let cash = petitioner.cash();
+    let cash = petitioner.cash;
     let people = founder_shares(config, &petitioner.view());
     let capital = capital(config, &petitioner.view());
-    let plan = KernelRequest::load(petitioner.investment_good().extract(0usize));
+    let plan = KernelRequest::load(petitioner.investment_good.extract(0usize));
     let pending_investment = awaits_investment(config, &petitioner.view());
     let mut proposal = select(pending_investment, 0, plan.bits());
     let firms = profiles.at(Ref::beside(petitioner.id())).firms();
-    let reserve = firm_reserve(config, kind, firms, petitioner.operating_reserve());
+    let reserve = firm_reserve(config, kind, firms, petitioner.operating_reserve);
     let funds = select(household, divide(cash, 2), positive(cash, reserve));
     if seeks_business(&plan) {
         proposal = opportunities::purchase(traders, companies, &petitioner.view(), day, funds);
     }
     let mut action = KernelRequest::load(proposal);
-    petitioner.set_investment_good(ticks(proposal, 0));
-    let split = petitioner.split_person();
+    petitioner.investment_good = ticks(proposal, 0);
+    let split = petitioner.split_person;
     if !equal(split, zero()) && !lt(cash, ticks(5000, 0)) {
         action = KernelRequest::household(HouseholdSplit::Form);
     }
     let home = profiles.at(Ref::beside(petitioner.id())).location();
-    let moving = petitioner.move_due().extract(LOW_WORD);
-    let destination = petitioner.move_target().extract(LOW_WORD);
+    let moving = petitioner.move_due.extract(LOW_WORD);
+    let destination = petitioner.move_target.extract(LOW_WORD);
     if destination > 0 && moving == 0 {
         let distance = home.distance(&traders.location(destination - 1));
-        let rural = !equal(petitioner.land_plots(), zero());
+        let rural = !equal(petitioner.land_plots, zero());
         let nearby = rural && distance <= config.commute_speed;
         let migration = select(
             !lt(cash, moving_fare(config, &petitioner.view())),
@@ -443,11 +438,11 @@ fn petition(
         action = KernelRequest::bare(RequestKind::Arrive);
     }
     let status = petitioner.code::<EnterpriseState>();
-    let living = petitioner.living_members().extract(LOW_WORD);
+    let living = petitioner.living_members.extract(LOW_WORD);
     if household && living == 0 && needs_living_household(&action) {
         action = KernelRequest::none();
     }
-    let estate = petitioner.estate_settled().extract(LOW_WORD);
+    let estate = petitioner.estate_settled.extract(LOW_WORD);
     if !household && status.is(EnterpriseState::Liquidating) {
         action = closure(profiles, &petitioner.view());
     }
@@ -460,7 +455,7 @@ fn petition(
     {
         action = KernelRequest::bare(RequestKind::Estate);
     }
-    let pending = petitioner.pending_capacity().extract(LOW_WORD);
+    let pending = petitioner.pending_capacity.extract(LOW_WORD);
     let building = petitioner
         .code::<ProjectStatus>()
         .is(ProjectStatus::Building);
@@ -472,7 +467,7 @@ fn petition(
     if !household && status.is(EnterpriseState::Operating) && finished > 0 {
         action = KernelRequest::new(RequestKind::Expand, finished);
     }
-    let invested = petitioner.equity_invested();
+    let invested = petitioner.equity_invested;
     let turn = select(people > 1, actor, 0);
     if action.is_none()
         && household
@@ -543,13 +538,13 @@ fn petition(
                 select(household, people, firms),
             ))
     {
-        petitioner.set_investment_good(zero());
+        petitioner.investment_good = zero();
         action = KernelRequest::none();
     }
     if people > 1 && changes_ownership(&action) {
-        petitioner.set_investment_good(ticks(action.bits(), 0));
-        let person = petitioner.cohort_delegate();
-        petitioner.set_split_person(person);
+        petitioner.investment_good = ticks(action.bits(), 0);
+        let person = petitioner.cohort_delegate;
+        petitioner.split_person = person;
         action = KernelRequest::load(select(
             equal(person, zero()),
             0,

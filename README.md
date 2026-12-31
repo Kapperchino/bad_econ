@@ -219,7 +219,7 @@ A crate depends only on crates listed above it.
 | Crate | What it holds |
 | --- | --- |
 | `words` | Number layouts and coded enums shared by the engine and the economy. |
-| `macros` | The engine's macros, such as `#[table]` and `#[system]`. |
+| `macros` | The model compiler, table declarations and compile-time proofs. |
 | `schedule` | Finds GPU launches that can run side by side, for the patched CubeCL in `vendor/`. |
 | `timing` | Notes when GPU work ran, for the profiler and the patched CubeCL in `vendor/`. |
 | `compute` | The GPU device, kernel launching and parallel building blocks. |
@@ -244,6 +244,8 @@ A crate depends only on crates listed above it.
 ## Using the engine for another simulation
 
 Start with the [model API](crates/core/README.md). Define entities as Rust structs in a `#[model]` module and write their turn rules as methods. The engine builds the GPU kernels, schedules updates and handles simultaneous contributions to shared destinations. The [complete example](crates/core/README.md#a-complete-turn) runs 10,000 farms with one direct Cargo dependency.
+
+Bad Econ uses [named rules](crates/core/README.md#named-rules-for-larger-games) to keep its phases and seeded random choices stable across crates. See [how rivals compare offers](crates/markets/src/market/rivals.rs) and [how the compiler checks a settlement](crates/world/conservation.md). The economy, viewer and command line use the engine for simulation work. GPU code lives in the engine.
 
 [Village](crates/core/examples/village.rs) demonstrates shared stores and periodic rules. [Groundwater](crates/core/examples/groundwater.rs) tracks water conservation. [Life](crates/core/examples/life.rs) and [Flock](crates/core/examples/flock.rs) show grid and spatial interactions. The [predator–prey model](crates/core/examples/savanna.rs) uses the lower-level interface for competing claims.
 

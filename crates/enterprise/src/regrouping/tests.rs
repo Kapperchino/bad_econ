@@ -1,8 +1,9 @@
 use super::{Actor, ActorRow, Code, LOW_WORD, Living, People, Work, loss, move_people, ticks};
 use crate::habits::order_loss;
 use anyhow::Result;
-use bad_econ_compute::testing::device;
-use bad_econ_core::system;
+use bad_econ_core::model;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::testing::device;
 use bad_econ_core::world::Version;
 use bad_econ_domain::{
     ActorKind, BAND_WORDS, CASH_WORDS, CREW_WORDS, Detail, Economy, Experiment, Field, Good,
@@ -20,10 +21,9 @@ use bad_econ_world::{
     stock::each_good,
     world::{Opening, World},
 };
-use cubecl::prelude::*;
 
-#[system(over = Actor)]
-fn forecast_shortages(mut row: ActorRow, people: People) {
+#[model]
+fn forecast_shortages(row: &mut Actor, people: People) {
     let id = row.id().row();
     if id < 16 {
         let group = row.view();
@@ -43,7 +43,7 @@ fn forecast_shortages(mut row: ActorRow, people: People) {
             .means
             .outlook(&group, &fortune, &plan, &heating, &prices);
         let living = Living::of(&group, 0, 0, 0);
-        let batch = u64::cast_from(people.config.batch_output(good_word(Good::Wood)));
+        let batch = people.config.batch_output(good_word(Good::Wood)) as u64;
         let units = select(id == 0, 0u64, select(id == 1, 1u64, batch));
         let score = order_loss(
             &people.config,
@@ -54,14 +54,14 @@ fn forecast_shortages(mut row: ActorRow, people: People) {
             &living,
             1.0f32,
         );
-        row.set_demand(ticks(orders.buyers.members, 0));
-        row.set_sales(ticks(orders.luxury.members, 0));
-        row.set_due(ticks(u32::cast_from(orders.coal), 0));
-        row.set_purchased(ticks(u32::cast_from(orders.wood), 0));
-        row.set_shortage(ticks(u32::cast_from(orders.unmet), 0));
-        row.set_plan(ticks(u32::cast_from(orders.burned_coal), 0));
-        row.set_slots(ticks(u32::cast_from(orders.burned_wood), 0));
-        row.set_parting_workers(ticks(u32::cast_from(score * 100.0f32), 0));
+        row.demand = ticks(orders.buyers.members, 0);
+        row.sales = ticks(orders.luxury.members, 0);
+        row.due = ticks(orders.coal as u32, 0);
+        row.purchased = ticks(orders.wood as u32, 0);
+        row.shortage = ticks(orders.unmet as u32, 0);
+        row.plan = ticks(orders.burned_coal as u32, 0);
+        row.slots = ticks(orders.burned_wood as u32, 0);
+        row.parting_workers = ticks((score * 100.0f32) as u32, 0);
     }
 }
 
@@ -218,11 +218,11 @@ fn shortages_preserve_fuel_choices_joint_savings_and_batch_boundaries_on_gpu() -
     Ok(())
 }
 
-#[system(over = Actor)]
-fn compare_identical_groups(mut row: ActorRow) {
-    let people = row.living_members().extract(LOW_WORD);
+#[model]
+fn compare_identical_groups(row: &mut Actor) {
+    let people = row.living_members.extract(LOW_WORD);
     let own = Living::of(&row.view(), 0, people, people);
-    row.set_parting_workers(ticks(u32::cast_from(loss(&own, &own)), 0));
+    row.parting_workers = ticks(loss(&own, &own) as u32, 0);
 }
 
 #[test]
@@ -269,19 +269,19 @@ fn the_cost_of_sharing_searches_falls_as_food_and_heat_recover_on_gpu() -> Resul
     Ok(())
 }
 
-#[system(over = Actor)]
-fn compare_production(mut row: ActorRow, people: People) {
+#[model]
+fn compare_production(row: &mut Actor, people: People) {
     let id = row.id().row();
     if id < 9 {
         let living = Living::of(&row.view(), 0, 0, 0);
         let mut own = Work::none();
         let mut other = Work::none();
-        let cloth = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Cloth)));
-        let cotton = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Cotton)));
-        let railway = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Railway)));
-        let wood = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Wood)));
-        let engine = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Locomotives)));
-        let luxury = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::LuxuryClothes)));
+        let cloth = Code::<ActorKind>::of(const { ActorKind::Firm(Good::Cloth) });
+        let cotton = Code::<ActorKind>::of(const { ActorKind::Firm(Good::Cotton) });
+        let railway = Code::<ActorKind>::of(const { ActorKind::Firm(Good::Railway) });
+        let wood = Code::<ActorKind>::of(const { ActorKind::Firm(Good::Wood) });
+        let engine = Code::<ActorKind>::of(const { ActorKind::Firm(Good::Locomotives) });
+        let luxury = Code::<ActorKind>::of(const { ActorKind::Firm(Good::LuxuryClothes) });
         let product = Code::<ActorKind>::select(id == 7, engine, luxury);
         let transport = Code::<ActorKind>::select(id < 7, railway, product);
         let goods = Code::<ActorKind>::select(id < 2, cloth, wood);
@@ -292,7 +292,7 @@ fn compare_production(mut row: ActorRow, people: People) {
             &row.view(),
             1,
             1,
-            u32::cast_from(id == 3),
+            (id == 3) as u32,
         );
         if id < 4 {
             let rival = Code::<ActorKind>::select(id == 1, cotton, industry);
@@ -303,9 +303,9 @@ fn compare_production(mut row: ActorRow, people: People) {
         let orders = people.purchases(id, lot);
         let same = people.purchases(0, lot);
         let demand = orders.loss(&people.config, &living, &same, &living);
-        row.set_parting_workers(ticks(u32::cast_from(jobs * 100.0f32), 0));
-        row.set_shortage(ticks(u32::cast_from(demand * 100.0f32), 0));
-        row.set_demand(ticks(u32::cast_from(orders.clothes), 0));
+        row.parting_workers = ticks((jobs * 100.0f32) as u32, 0);
+        row.shortage = ticks((demand * 100.0f32) as u32, 0);
+        row.demand = ticks(orders.clothes as u32, 0);
     }
 }
 
@@ -379,14 +379,14 @@ fn regrouping_prices_distinct_industries_lost_shifts_and_joint_purchasing_power_
     Ok(())
 }
 
-#[system(over = Actor)]
-fn compare_grain_markets(mut row: ActorRow, people: People) {
+#[model]
+fn compare_grain_markets(row: &mut Actor, people: People) {
     let id = row.id().row();
     if id < 4 {
         let nearby = people.displaced_grain(id, 1, 1);
         let elsewhere = people.displaced_grain(id, 1, 2);
-        row.set_demand(ticks(u32::cast_from(nearby), 0));
-        row.set_shortage(ticks(u32::cast_from(elsewhere), 0));
+        row.demand = ticks(nearby as u32, 0);
+        row.shortage = ticks(elsewhere as u32, 0);
     }
 }
 
@@ -426,15 +426,15 @@ fn moving_a_farm_between_markets_counts_sales_and_unreserved_grain_on_gpu() -> R
     Ok(())
 }
 
-#[system(over = Actor)]
-fn compare_mills(mut row: ActorRow, people: People) {
+#[model]
+fn compare_mills(row: &mut Actor, people: People) {
     if row.id().row() < 6 {
-        let steel = Code::<ActorKind>::of(comptime!(ActorKind::Firm(Good::Steel)));
+        let steel = Code::<ActorKind>::of(const { ActorKind::Firm(Good::Steel) });
         let living = Living::of(&row.view(), 0, 0, 0);
         let mut mill = Work::none();
         mill.employ(&people.config, &steel, &row.view(), 2, 1, 0);
         let jobs = mill.loss(&living, &Work::none(), &living);
-        row.set_parting_workers(ticks(u32::cast_from(jobs * 100.0f32), 0));
+        row.parting_workers = ticks((jobs * 100.0f32) as u32, 0);
     }
 }
 
@@ -483,18 +483,18 @@ fn steel_jobs_reflect_trial_batches_after_stock_and_pipeline_on_gpu() -> Result<
     Ok(())
 }
 
-#[system(over = Actor)]
-fn compare_commutes(mut row: ActorRow, people: People) {
+#[model]
+fn compare_commutes(row: &mut Actor, people: People) {
     let id = row.id().row();
     if id < 3 {
         let living = Living::of(&row.view(), 0, 0, 0);
         let home = Location::new(0, 0);
-        let destination = Location::new(people.config.search_radius, u32::cast_from(id == 1));
+        let destination = Location::new(people.config.search_radius, (id == 1) as u32);
         let capacity = select(id == 2, 1u32, 1000u32);
         let stay = people.work(id, &home, 1000);
         let moved = people.work(id, &destination, capacity);
         let penalty = stay.loss(&living, &moved, &living);
-        row.set_demand(ticks(u32::cast_from(penalty * 100.0f32), 0));
+        row.demand = ticks((penalty * 100.0f32) as u32, 0);
     }
 }
 

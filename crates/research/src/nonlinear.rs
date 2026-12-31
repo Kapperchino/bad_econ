@@ -1,9 +1,9 @@
 use crate::tables::{Hazard, HazardMirror, Hazards};
-use bad_econ_compute::Device;
-pub use bad_econ_compute::storage::words::{divide, times32};
+use bad_econ_core::Device;
+use bad_econ_core::model::prelude::*;
+pub use bad_econ_core::storage::words::{divide, times32};
 use bad_econ_core::{table::Ref, world::TableStore};
 use bad_econ_domain::research::HAZARD_LIMIT;
-use cubecl::prelude::*;
 
 pub const PROBABILITY_SCALE: u32 = 1_000_000;
 pub const HAZARD_TABLE: [u32; 257] = [
@@ -35,7 +35,7 @@ pub fn hazards(device: &Device) -> TableStore {
     TableStore::filled::<Hazard, HazardMirror, _>(device, HAZARD_TABLE, HazardMirror::set_chance)
 }
 
-#[cube]
+#[calculation]
 pub fn hazard(exposure: u32, hazards: &Hazards) -> u32 {
     let position = min(exposure, HAZARD_LIMIT) * 16;
     let index = min(position / 1000, 255);
@@ -45,9 +45,9 @@ pub fn hazard(exposure: u32, hazards: &Hazards) -> u32 {
     lower + (upper - lower) * remainder / 1000
 }
 
-#[cube]
+#[calculation]
 pub fn sigmoid(score: i32, hazards: &Hazards) -> u32 {
-    let magnitude = u32::cast_from(max(score, -score));
+    let magnitude = max(score, -score) as u32;
     let exponential = PROBABILITY_SCALE - hazard(magnitude, hazards);
     let denominator = PROBABILITY_SCALE + exponential;
     let numerator = select(score >= 0, PROBABILITY_SCALE, exponential);
@@ -58,7 +58,7 @@ pub fn sigmoid(score: i32, hazards: &Hazards) -> u32 {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_core::{play::Play, system, table, world::World};
+    use bad_econ_core::{model, play::Play, table, world::World};
     use bad_econ_domain::{arithmetic::hex, research::RESEARCH_TABLE_HASH};
     use sha2::{Digest, Sha256};
 
@@ -75,21 +75,21 @@ mod tests {
         chance: u32,
     }
 
-    #[system(over = Exposure)]
-    fn expose(mut exposure: ExposureRow, hazards: Hazards) {
+    #[model]
+    fn expose(exposure: &mut Exposure, hazards: Hazards) {
         let level = exposure.id().row();
-        exposure.set_chance(hazard(level, &hazards));
+        exposure.chance = hazard(level, &hazards);
     }
 
-    #[system(over = Score)]
-    fn weigh_score(mut score: ScoreRow, hazards: Hazards) {
-        let centered = i32::cast_from(score.id().row()) - 4500;
-        score.set_chance(sigmoid(centered, &hazards));
+    #[model]
+    fn weigh_score(score: &mut Score, hazards: Hazards) {
+        let centered = (score.id().row() as i32) - 4500;
+        score.chance = sigmoid(centered, &hazards);
     }
 
     #[test]
     fn nonlinear_table_bounds_on_gpu() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         assert_eq!(
             hex(&Sha256::digest(bytemuck::cast_slice(&HAZARD_TABLE))),
             RESEARCH_TABLE_HASH

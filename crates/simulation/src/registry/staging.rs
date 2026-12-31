@@ -1,6 +1,6 @@
 use super::{PendingRecord, RegistrySource, request::RequestKind, rows::RowSlots};
 use anyhow::Result;
-use bad_econ_compute::{
+use bad_econ_core::{
     Device,
     parallel::sparse::{AwaitedTicks, SparseTicks},
 };

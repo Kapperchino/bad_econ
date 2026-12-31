@@ -1,8 +1,8 @@
 use super::{distribution, news::Sourcing};
 use crate::*;
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_core::{
-    system,
+    model,
     system::Config,
     table::{Ref, Unique},
     world::{TableStore, World as CoreWorld},
@@ -15,7 +15,7 @@ use bad_econ_world::{
     world::World,
 };
 
-#[cube]
+#[calculation]
 pub(super) fn turn_away(refusals: &Refusals, seller: Unique<Actor>, units: u32, orders: u32) {
     let mut refusal = refusals.claim(Unique::<Refusal>::beside(seller));
     let refused = plus(refusal.units(), ticks(units, 0)).value;
@@ -23,7 +23,7 @@ pub(super) fn turn_away(refusals: &Refusals, seller: Unique<Actor>, units: u32, 
     refusal.add_orders(orders);
 }
 
-#[cube]
+#[calculation]
 pub fn serve(refusals: &Refusals, seller: Unique<Actor>, orders: u32) {
     refusals
         .claim(Unique::<Refusal>::beside(seller))
@@ -56,15 +56,15 @@ pub fn record_orders(world: &World, parameters: &EconomyParameters) {
     world.play().tune(*parameters).run(record_retail_orders);
 }
 
-#[system(over = Actor)]
-fn apply_feedback(mut actor: ActorRow, refusals: Refusals) {
+#[model]
+fn apply_feedback(actor: &mut Actor, refusals: Refusals) {
     let refused = refusals.at(Ref::<Refusal>::beside(actor.id())).units();
-    actor.set_unfilled(refused);
+    actor.unfilled = refused;
 }
 
-#[system(over = LaterActor)]
+#[model(LaterActor)]
 fn record_retail_orders(
-    mut seller: ActorRow,
+    seller: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     firms: Firms,

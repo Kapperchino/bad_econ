@@ -55,7 +55,7 @@ pub(crate) mod tests {
     }
 
     fn expansion_draws(scenario: Scenario) -> Result<Vec<u32>> {
-        let simulation = Simulation::new(scenario.clone(), bad_econ_compute::testing::device(64)?)?;
+        let simulation = Simulation::new(scenario.clone(), bad_econ_core::testing::device(64)?)?;
         let world = &simulation.world;
         let profiles = ProfileMirror::from(world.table(Profile::NAME).download(&world.device)?);
         OWNERS

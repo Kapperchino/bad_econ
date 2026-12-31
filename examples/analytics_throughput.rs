@@ -3,7 +3,7 @@ use bad_econ::cli::{Trials, record_each};
 use bad_econ_analytics::{
     Coefficient, Contraction, DeviceOperator, DeviceVector, Diagnostic, SolveBudget, SparseMatrix,
 };
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use clap::Parser;
 use serde::Serialize;
 use std::{num::NonZeroU32, path::PathBuf};

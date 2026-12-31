@@ -4,7 +4,8 @@ use super::{
     store, stored,
 };
 use crate::tables::{ActorRow, Band, PurseRow, PurseView};
-use bad_econ_compute::storage::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{
     codes::Code,
     words::{narrowed, quotient},
 };
@@ -12,10 +13,9 @@ use bad_econ_core::{
     groups::{Layer, Parted, Spread},
     table::{At, Reading},
 };
-use cubecl::prelude::*;
 
-#[derive(CubeType, CubeTypeMut, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value(mutable)]
+#[derive(Clone, Copy)]
 pub struct Departure {
     pub cash: u64,
     pub bread: u64,
@@ -28,7 +28,7 @@ pub struct Departure {
     pub cold: u32,
 }
 
-#[cube]
+#[calculation]
 impl Departure {
     pub fn empty() -> Departure {
         Departure {
@@ -57,7 +57,7 @@ impl Departure {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Selection {
     leavers: Code<Leavers>,
     wanted: u32,
@@ -69,16 +69,16 @@ struct Selection {
     lot: u32,
 }
 
-#[cube]
+#[calculation]
 fn sample(count: u32, seen: u32, people: u32, lot: u32) -> u32 {
     let start = u32::mul_hi(lot, max(people, 1));
-    u32::cast_from(quotient(
-        u64::cast_from(count) * u64::cast_from(seen) + u64::cast_from(start),
-        u64::cast_from(max(people, 1)),
-    ))
+    quotient(
+        (count as u64) * (seen as u64) + (start as u64),
+        max(people, 1) as u64,
+    ) as u32
 }
 
-#[cube]
+#[calculation]
 impl Selection {
     fn new(leavers: Code<Leavers>, wanted: u32, people: u32, jobs: u32, lot: u32) -> Selection {
         Selection {
@@ -122,12 +122,12 @@ impl Selection {
     fn money(&self, cash: &Layer, count: u32) -> Parted {
         let mut split = cash.sample(count);
         if self.leavers.is(Leavers::Poorest) && count > 0 && count < cash.members {
-            let poor = cash.poorest(count, comptime!(HOUSEHOLD_CASH.shape));
+            let poor = cash.poorest(count, const { HOUSEHOLD_CASH.shape });
             split.poorer = poor.poorer;
             split.richer = poor.richer;
         }
         if self.leavers.is(Leavers::Wealthiest) && count > 0 && count < cash.members {
-            let part = cash.poorest(cash.members - count, comptime!(HOUSEHOLD_CASH.shape));
+            let part = cash.poorest(cash.members - count, const { HOUSEHOLD_CASH.shape });
             split.poorer = part.richer;
             split.richer = part.poorer;
         }
@@ -144,7 +144,7 @@ impl Selection {
     }
 }
 
-#[cube]
+#[calculation]
 pub(super) fn preview(
     purse: &PurseView<Reading>,
     count: u32,
@@ -153,12 +153,12 @@ pub(super) fn preview(
 ) -> Departure {
     let cash = stored(purse);
     let mut jobs = 0u32;
-    for rank in 0..comptime!(BANDS) {
-        jobs += purse.working(At::<Band>::new(rank));
+    for rank in 0..const { BANDS } {
+        jobs += purse.working[At::<Band>::new(rank)];
     }
     let mut selection = Selection::new(leavers, count, cash.members(), jobs, lot);
     let mut moving = Departure::empty();
-    for rank in 0..comptime!(BANDS) {
+    for rank in 0..const { BANDS } {
         let band = Cohort::at(purse, rank);
         let taking = selection.next(&band);
         let money = selection.money(&cash.band(rank), taking);
@@ -167,14 +167,14 @@ pub(super) fn preview(
     moving
 }
 
-#[cube]
+#[calculation]
 fn exposures(row: &mut ActorRow, bands: &Cohorts) {
     let total = bands.total();
-    row.set_cohort_famine_exposure(narrowed(u64::cast_from(total.hunger.mean(total.people))));
-    row.set_cohort_cold_exposure(narrowed(u64::cast_from(total.cold.mean(total.people))));
+    row.cohort_famine_exposure = narrowed(total.hunger.mean(total.people) as u64);
+    row.cohort_cold_exposure = narrowed(total.cold.mean(total.people) as u64);
 }
 
-#[cube]
+#[calculation]
 pub(super) fn transfer(
     giver: &mut ActorRow,
     host: &mut ActorRow,
@@ -187,15 +187,15 @@ pub(super) fn transfer(
     let cash = stored(&source.view());
     let mut joined = stored(&destination.view());
     let mut arrivals = Cohorts::aligned(&destination.view(), &joined);
-    let mut left = Spread::empty(comptime!(HOUSEHOLD_CASH));
+    let mut left = Spread::empty(const { HOUSEHOLD_CASH });
     let mut staying = Cohorts::empty();
     let mut moving = Departure::empty();
     let mut jobs = 0u32;
-    for rank in 0..comptime!(BANDS) {
-        jobs += source.working(At::<Band>::new(rank));
+    for rank in 0..const { BANDS } {
+        jobs += source.working[At::<Band>::new(rank)];
     }
     let mut selection = Selection::new(leavers, count, cash.members(), jobs, lot);
-    for rank in 0..comptime!(BANDS) {
+    for rank in 0..const { BANDS } {
         let band = Cohort::at(&source.view(), rank);
         let taking = selection.next(&band);
         let money = selection.money(&cash.band(rank), taking);

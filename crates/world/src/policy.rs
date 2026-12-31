@@ -8,10 +8,11 @@ pub const REVIEW_DAYS: u32 = 30;
 pub const PRICE_SCALE: u32 = 1_000_000;
 pub const MINIMUM_WAGE: u32 = 1;
 pub const MAXIMUM_WAGE: u32 = 10_000;
-use bad_econ_compute::storage::words::*;
-use cubecl::prelude::*;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::words::*;
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub struct KernelStarts {
     pub coverage: u32,
     pub demand: Ticks,
@@ -19,7 +20,7 @@ pub struct KernelStarts {
     pub pipeline: Ticks,
 }
 
-#[cube]
+#[calculation]
 pub fn proposed_starts(request: KernelStarts, control: &mut [u32]) -> Ticks {
     let target = times(request.demand, request.coverage);
     let available = plus(request.finished, request.pipeline);

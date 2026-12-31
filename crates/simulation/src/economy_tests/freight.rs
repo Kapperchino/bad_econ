@@ -1,6 +1,6 @@
 use bad_econ_core::{
+    model,
     operator::Excerpt,
-    system,
     system::System,
     table,
     table::{ColumnMarker, Ref, TableName},
@@ -78,7 +78,7 @@ pub(crate) mod tests {
             }
         }
         let scenario = Scenario::new(config)?;
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let mut reused = Simulation::new(scenario.clone(), device.clone())?;
         let mut rebuilt = Simulation::new(scenario.clone(), device.clone())?;
         reused.advance()?;
@@ -118,7 +118,7 @@ pub(crate) mod tests {
         multiplicity: u32,
     }
 
-    #[cube]
+    #[calculation]
     fn grain_path(
         config: &EconomyConfig,
         profiles: &Profiles<Reading>,
@@ -136,7 +136,7 @@ pub(crate) mod tests {
             good_word(Good::Grain),
         );
         let origin = timetable.terminal(seller).station().row();
-        let mut called = u32::new(comptime!(i64::from(ROAD)));
+        let mut called = const { ROAD };
         for stop in 0..rail.map.stops.count() {
             let call = rail.map.stops.at(Ref::<Stop>::new(stop));
             let serves = call.station().row() == origin && call.carrier().row() == carrier;
@@ -145,13 +145,13 @@ pub(crate) mod tests {
         rail.candidate(config, &request, called)
     }
 
-    #[derive(CubeType)]
+    #[value]
     struct RouteSpan {
         regions: u32,
         multiplicity: u32,
     }
 
-    #[cube]
+    #[calculation]
     impl RouteSpan {
         fn of(path: &FreightRoute, map: &RailMap) -> RouteSpan {
             let mut walk = RouteWalk::new(path);
@@ -170,9 +170,9 @@ pub(crate) mod tests {
         }
     }
 
-    #[system(over = Parcel)]
+    #[model]
     fn measure_room(
-        mut parcel: ParcelRow,
+        parcel: &mut Parcel,
         config: EconomyConfig,
         profiles: Profiles<Reading>,
         rail: Rail,
@@ -182,17 +182,10 @@ pub(crate) mod tests {
         let path = grain_path(&config, &profiles, &rail, config.actors - 9, 0);
         let span = RouteSpan::of(&path, map);
         let route = path.stop * map.terms.stations + path.destination;
-        parcel.set_room(room(
-            &config,
-            map,
-            &limits,
-            &path,
-            parcel.load(),
-            ticks(1, 0),
-        ));
-        parcel.set_regions(span.regions);
-        parcel.set_visits(map.routes.at(Ref::<RailRoute>::new(route)).visits());
-        parcel.set_multiplicity(span.multiplicity);
+        parcel.room = room(&config, map, &limits, &path, parcel.load, ticks(1, 0));
+        parcel.regions = span.regions;
+        parcel.visits = map.routes.at(Ref::<RailRoute>::new(route)).visits();
+        parcel.multiplicity = span.multiplicity;
     }
 
     #[table]
@@ -204,15 +197,10 @@ pub(crate) mod tests {
         owners: u32,
     }
 
-    #[system(over = Haul)]
-    fn walk_haul(
-        mut haul: HaulRow,
-        config: EconomyConfig,
-        profiles: Profiles<Reading>,
-        rail: Rail,
-    ) {
+    #[model]
+    fn walk_haul(haul: &mut Haul, config: EconomyConfig, profiles: Profiles<Reading>, rail: Rail) {
         let map = &rail.map;
-        let path = grain_path(&config, &profiles, &rail, config.actors - 9, haul.company());
+        let path = grain_path(&config, &profiles, &rail, config.actors - 9, haul.company);
         let mut walk = RouteWalk::new(&path);
         let mut record = walk.next_region(map);
         let mut regions = 0u32;
@@ -222,13 +210,13 @@ pub(crate) mod tests {
             owners |= 1u32 << map.owner(record);
             record = walk.next_region(map);
         }
-        haul.set_carrier(ROAD);
+        haul.carrier = ROAD;
         if path.railed() {
-            haul.set_carrier(map.stops.at(Ref::<Stop>::new(path.stop)).carrier().row());
+            haul.carrier = map.stops.at(Ref::<Stop>::new(path.stop)).carrier().row();
         }
-        haul.set_regions(regions);
-        haul.set_fee(path.fee);
-        haul.set_owners(owners);
+        haul.regions = regions;
+        haul.fee = path.fee;
+        haul.owners = owners;
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -317,40 +305,40 @@ pub(crate) mod tests {
 
     impl Sheet for Violations {}
 
-    #[system(over = Segment)]
-    fn check_segment(segment: SegmentRow, map: RailMap, mut violations: Fill<Violations>) {
-        let start = segment.first_crossing();
+    #[model]
+    fn check_segment(segment: &Segment, map: RailMap, mut violations: Fill<Violations>) {
+        let start = segment.first_crossing;
         let mut violated = false;
-        for position in 0..segment.crossings() {
+        for position in 0..segment.crossings {
             let region = map
                 .crossings
                 .at(Ref::<Crossing>::new(start + position))
                 .region();
-            violated = violated || map.regions.at(region).owner().row() != segment.owner().row();
+            violated = violated || map.regions.at(region).owner().row() != segment.owner.row();
             for earlier in 0..position {
                 let visited = map.crossings.at(Ref::<Crossing>::new(start + earlier));
                 violated = violated || visited.region().row() == region.row();
             }
         }
-        violations.fill(0u32, ticks(u32::cast_from(violated), 0));
+        violations.fill(0u32, ticks(violated as u32, 0));
     }
 
-    #[system(over = RailRoute)]
-    fn check_route(route: RailRouteRow, map: RailMap, mut violations: Fill<Violations>) {
+    #[model]
+    fn check_route(route: &RailRoute, map: RailMap, mut violations: Fill<Violations>) {
         let row = route.id().row();
         let stop = row / map.terms.stations;
         let mut violated = false;
-        if route.edge().is_some() {
+        if route.edge.is_some() {
             let path = FreightRoute {
                 days: 0,
-                fee: route.fee(),
+                fee: route.fee,
                 origin: map.stops.at(Ref::<Stop>::new(stop)).station().row(),
                 destination: row % map.terms.stations,
                 stop,
-                foreign_distance: route.foreign(),
+                foreign_distance: route.foreign,
             };
             let span = RouteSpan::of(&path, &map);
-            let bound = route.visits();
+            let bound = route.visits;
             let traversal = path.traverse(&map);
             violated = bound == 0
                 || bound < span.multiplicity
@@ -358,13 +346,13 @@ pub(crate) mod tests {
                 || traversal.visits != span.regions
                 || traversal.segments < span.multiplicity;
         }
-        violations.fill(0u32, ticks(u32::cast_from(violated), 0));
+        violations.fill(0u32, ticks(violated as u32, 0));
     }
 
     impl FitFixture {
         fn new(route: FitRoute, workgroup: u32) -> Result<Self> {
             let scenario = route.scenario()?;
-            let device = bad_econ_compute::testing::device(workgroup)?;
+            let device = bad_econ_core::testing::device(workgroup)?;
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
             let mut state = scenario.initial()?;
             open_every_line(&scenario, &mut state);
@@ -718,7 +706,7 @@ pub(crate) mod tests {
             let road =
                 bad_econ_domain::railway::Carting::of(config.shifts).fare(FREIGHT_WAGE, good, 9);
             let scenario = Scenario::new(config)?;
-            let device = bad_econ_compute::testing::device(workgroup)?;
+            let device = bad_econ_core::testing::device(workgroup)?;
             let mut simulation = Simulation::new(scenario.clone(), device.clone())?;
             let mut state = scenario.initial()?;
             state.set(Field::Cash, seller, load.budget(charge));
@@ -1105,7 +1093,7 @@ pub(crate) mod tests {
         config.households = population.households.len() as u32;
         add_bread_shops(&mut config, 500..524, Position { x: 900, y: 0 }, 0)?;
         let scenario = Scenario::new(config)?;
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let mut warmup = Simulation::new(scenario.clone(), device.clone())?;
         warmup.advance()?;
         let mut state = warmup.download()?;

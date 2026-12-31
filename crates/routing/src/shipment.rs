@@ -1,16 +1,16 @@
 use crate::modes;
 use bad_econ_cartage::route_fare;
+use bad_econ_core::model::prelude::*;
 use bad_econ_world::configuration::EconomyConfig;
 use bad_econ_world::transport::{Delivery, Route, Timetables};
-use cubecl::prelude::*;
 
-#[derive(CubeType)]
+#[value]
 pub struct Shipment {
     pub route: Route,
     pub fare: u32,
 }
 
-#[cube]
+#[calculation]
 impl Shipment {
     pub fn new(config: &EconomyConfig, timetables: &Timetables, delivery: &Delivery) -> Self {
         let route = modes::route(config, timetables, delivery);

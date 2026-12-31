@@ -2,7 +2,8 @@ use super::{
     credit::{CreditCapacity, CreditTerms},
     tables::*,
 };
-use bad_econ_compute::storage::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{
     codes::{Code, code_word},
     flags::{FaultFlags, KernelFaults},
     layout::{HIGH_WORD, LOW_WORD},
@@ -11,33 +12,32 @@ use bad_econ_compute::storage::{
 use bad_econ_core::{
     fault::Faults,
     index::Partition,
-    system,
+    model,
     system::Clock,
     table::{Ref, Unique},
 };
 use bad_econ_domain::finance::{Consent, FINANCE_SCALE, LoanStatus};
 use bad_econ_world::institutions::{lend, repay};
 use bad_econ_world::{host::raise, tables::Actors};
-use cubecl::prelude::*;
 
-#[derive(CubeType)]
+#[value]
 struct BankBook {
     equity: Ticks,
     risk_assets: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl BankBook {
     fn of(row: &BankRow) -> BankBook {
         BankBook {
-            equity: row.equity(),
-            risk_assets: row.risk_assets(),
+            equity: row.equity,
+            risk_assets: row.risk_assets,
         }
     }
 
     fn post(&self, row: &mut BankRow) {
-        row.set_equity(self.equity);
-        row.set_risk_assets(self.risk_assets);
+        row.equity = self.equity;
+        row.risk_assets = self.risk_assets;
     }
 
     fn settle(&mut self, equity: Ticks, released: Ticks) {
@@ -46,9 +46,9 @@ impl BankBook {
     }
 }
 
-#[system(over = Bank)]
+#[model]
 pub fn issue_loans(
-    mut row: BankRow,
+    row: &mut Bank,
     rules: BankRules,
     loans: Loans,
     terms: LoanTerms,
@@ -83,7 +83,7 @@ pub fn issue_loans(
                 minimum_capital: rule.minimum_capital(),
                 risk_assets: book.risk_assets,
                 risk_weight: rule.risk_weight(),
-                liquidity: row.reserve(),
+                liquidity: row.reserve,
             };
             let credit = CreditTerms {
                 requested,
@@ -103,9 +103,7 @@ pub fn issue_loans(
             plus(cash, amount).accumulate(&mut lending);
             let due = day + credit.term;
             if due < day {
-                lending.insert(KernelFaults::new(comptime!(
-                    FaultFlags::ARITHMETIC_OVERFLOW
-                )));
+                lending.insert(KernelFaults::new(const { FaultFlags::ARITHMETIC_OVERFLOW }));
             }
             if lending.is_empty() && !equal(amount, zero()) {
                 decision.set(LoanDecision::Accepted);
@@ -125,9 +123,9 @@ pub fn issue_loans(
     raise(&mut faults, raised);
 }
 
-#[system(over = Bank)]
+#[model]
 pub fn collect_loans(
-    mut row: BankRow,
+    row: &mut Bank,
     loans: Loans,
     terms: LoanTerms,
     actors: Actors,
@@ -171,12 +169,12 @@ pub fn collect_loans(
             let cash = borrower.cash();
             let due = loan.due().extract(LOW_WORD);
             let repayment = day >= due && !lt(cash, total);
-            plus(row.reserve(), select(repayment, total, zero())).accumulate(&mut accrual);
+            plus(row.reserve, select(repayment, total, zero())).accumulate(&mut accrual);
             let equity =
                 plus(book.equity, select(repayment, interest, zero())).accumulate(&mut accrual);
             let risk = loan.risk_assets();
             if last > day || lt(book.risk_assets, risk) {
-                accrual.insert(KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)));
+                accrual.insert(KernelFaults::new(const { FaultFlags::INVALID_COORDINATE }));
             }
             if accrual.is_empty() {
                 loan.set_interest(interest);
@@ -204,7 +202,7 @@ pub fn collect_loans(
     raise(&mut faults, raised);
 }
 
-#[derive(CubeType)]
+#[value]
 struct BankAudit {
     principal: Ticks,
     interest: Ticks,
@@ -214,7 +212,7 @@ struct BankAudit {
     faults: KernelFaults,
 }
 
-#[cube]
+#[calculation]
 impl BankAudit {
     fn new() -> Self {
         BankAudit {
@@ -237,14 +235,14 @@ impl BankAudit {
         self.principal = plus(self.principal, principal).accumulate(&mut self.faults);
         self.interest = plus(self.interest, interest).accumulate(&mut self.faults);
         self.risk = plus(self.risk, risk).accumulate(&mut self.faults);
-        self.active += u32::cast_from(status.is(LoanStatus::Active));
-        self.overdue += u32::cast_from(status.is(LoanStatus::Overdue));
+        self.active += status.is(LoanStatus::Active) as u32;
+        self.overdue += status.is(LoanStatus::Overdue) as u32;
     }
 }
 
-#[system(over = Bank)]
+#[model]
 pub fn audit_banks(
-    row: BankRow,
+    row: &Bank,
     rules: BankRules,
     reports: BankReports,
     loans: Loans,
@@ -311,19 +309,19 @@ pub fn audit_banks(
             || !lt(remainder, ticks(FINANCE_SCALE, 0));
         audit.faults.insert(KernelFaults::when(
             broken,
-            KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)),
+            KernelFaults::new(const { FaultFlags::INVALID_COORDINATE }),
         ));
     }
     let mut balancing = KernelFaults::none();
-    let assets = plus(row.reserve(), audit.principal).accumulate(&mut balancing);
+    let assets = plus(row.reserve, audit.principal).accumulate(&mut balancing);
     audit.faults.insert(balancing);
-    let unbalanced = !equal(assets, row.equity()) || !equal(audit.risk, row.risk_assets());
+    let unbalanced = !equal(assets, row.equity) || !equal(audit.risk, row.risk_assets);
     audit.faults.insert(KernelFaults::when(
         unbalanced,
-        KernelFaults::new(comptime!(FaultFlags::INVALID_COORDINATE)),
+        KernelFaults::new(const { FaultFlags::INVALID_COORDINATE }),
     ));
     let mut report = reports.claim(Unique::<BankReport>::beside::<Bank>(bank));
-    report.set_reserve(row.reserve());
+    report.set_reserve(row.reserve);
     report.set_principal(audit.principal);
     report.set_interest(audit.interest);
     report.set_active(ticks(audit.active, 0));

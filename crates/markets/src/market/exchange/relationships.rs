@@ -12,17 +12,19 @@ pub enum Connection {
     Broker,
 }
 
-#[cube]
+#[calculation]
 impl Connection {
-    pub fn code(good: u32, #[comptime] connection: Connection) -> u32 {
-        good + comptime!(match connection {
-            Connection::Supplier => 0,
-            Connection::Broker => Good::COUNT as u32,
-        })
+    pub fn code(good: u32, #[fixed] connection: Connection) -> u32 {
+        good + const {
+            match connection {
+                Connection::Supplier => 0,
+                Connection::Broker => Good::COUNT as u32,
+            }
+        }
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Trade {
     pub buyer: u32,
     pub peer: u32,
@@ -30,7 +32,7 @@ pub struct Trade {
     pub value: Ticks,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Relationship {
     peer: u32,
     code: u32,
@@ -39,8 +41,8 @@ struct Relationship {
     importance: Ticks,
 }
 
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
+#[value]
+#[derive(Clone)]
 struct Entry {
     key: u32,
     peer: u32,
@@ -49,7 +51,7 @@ struct Entry {
     weight: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl Entry {
     fn hold(&mut self, next: &Entry) {
         self.key = next.key;
@@ -61,11 +63,11 @@ impl Entry {
 
     fn of(contact: &ContactView) -> Entry {
         Entry {
-            key: contact.key(),
-            peer: contact.peer(),
-            last_trade: contact.last_trade(),
-            volume: contact.volume(),
-            weight: contact.weight(),
+            key: contact.key,
+            peer: contact.peer,
+            last_trade: contact.last_trade,
+            volume: contact.volume,
+            weight: contact.weight,
         }
     }
 
@@ -86,7 +88,7 @@ impl Entry {
         self.peer < config.actors
             && self.peer != buyer
             && self.last_trade <= day
-            && day - min(day, self.last_trade) < comptime!(CommercialNetworks::RELATIONSHIP_DAYS)
+            && day - min(day, self.last_trade) < (const { CommercialNetworks::RELATIONSHIP_DAYS })
             && !equal(self.volume, zero())
     }
 
@@ -107,7 +109,7 @@ impl Entry {
         if self.current(config, buyer, day) {
             let age = day - self.last_trade;
             let importance = if equal(self.weight, zero()) {
-                let good = (self.key - 1) % comptime!(Good::COUNT as u32);
+                let good = (self.key - 1) % const { Good::COUNT as u32 };
                 times(self.volume, tables.opening_price(good)).value
             } else {
                 self.weight
@@ -122,19 +124,19 @@ impl Entry {
     }
 }
 
-#[cube]
+#[calculation]
 fn saturating_sum(left: Ticks, right: Ticks) -> Ticks {
     let sum = plus(left, right);
     select(sum.faults.is_empty(), sum.value, ticks(u32::MAX, u32::MAX))
 }
 
-#[cube]
+#[calculation]
 fn decayed(amount: Ticks, age: u32) -> Ticks {
-    let days = comptime!(CommercialNetworks::RELATIONSHIP_DAYS);
+    let days = const { CommercialNetworks::RELATIONSHIP_DAYS };
     ratio_fixed(amount, days - age, days).value
 }
 
-#[cube]
+#[calculation]
 pub(super) fn knows_supplier(
     config: &EconomyConfig,
     contacts: &Contacts,
@@ -144,7 +146,7 @@ pub(super) fn knows_supplier(
 ) -> bool {
     let good = parameters.traded_good();
     let mut known = false;
-    for slot in 0..comptime!(PORTFOLIO_SLOTS as u32) {
+    for slot in 0..const { PORTFOLIO_SLOTS as u32 } {
         let at = contact_of(config, buyer, slot);
         if contacts.at(at).key() == good {
             let contact = Entry::of(&contacts.at(at));
@@ -155,13 +157,13 @@ pub(super) fn knows_supplier(
     known
 }
 
-#[derive(CubeType)]
+#[value]
 struct Weakest {
     slot: u32,
     importance: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl Weakest {
     fn none() -> Weakest {
         Weakest {
@@ -189,7 +191,7 @@ impl Weakest {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct AddressBook {
     buyer: u32,
     day: u32,
@@ -197,7 +199,7 @@ pub struct AddressBook {
     group: Group,
 }
 
-#[cube]
+#[calculation]
 impl AddressBook {
     pub fn open(
         config: &EconomyConfig,
@@ -209,13 +211,9 @@ impl AddressBook {
         AddressBook {
             buyer,
             day,
-            first: Entry::live(contacts, contact_of(config, buyer, group.lane())),
+            first: Entry::live(contacts, contact_of(config, buyer, group.global_index(0))),
             group: group.clone(),
         }
-    }
-
-    fn slot(&self, at: u32) -> u32 {
-        self.group.lane() + at * self.group.width()
     }
 
     fn contact(&self, config: &EconomyConfig, contacts: &Contacts, at: u32) -> Entry {
@@ -223,7 +221,7 @@ impl AddressBook {
         if at > 0 {
             contact.hold(&Entry::live(
                 contacts,
-                contact_of(config, self.buyer, self.slot(at)),
+                contact_of(config, self.buyer, self.group.global_index(at)),
             ));
         }
         contact
@@ -246,7 +244,7 @@ impl AddressBook {
         trade: &Trade,
         key: u32,
     ) -> bool {
-        let held = comptime!(PORTFOLIO_SLOTS as u32) / self.group.width();
+        let held = self.group.local_index(const { PORTFOLIO_SLOTS as u32 });
         let mut known = 0u32;
         let mut same = 0u32;
         let mut returning = 0u32;
@@ -258,17 +256,17 @@ impl AddressBook {
                 if relation.code == key {
                     same += 1;
                     if relation.peer == trade.peer {
-                        known = self.slot(at) + 1;
-                        returning = u32::cast_from(relation.last_trade < self.day);
+                        known = self.group.global_index(at) + 1;
+                        returning = (relation.last_trade < self.day) as u32;
                     }
-                    weakest.consider(self.slot(at), relation.importance);
+                    weakest.consider(self.group.global_index(at), relation.importance);
                 }
             }
         }
         known = self.group.maximum(known);
         same = self.group.sum(same);
         returning = self.group.maximum(returning);
-        if known == 0 && same < comptime!(RELATIONSHIPS_PER_GOOD) {
+        if known == 0 && same < const { RELATIONSHIPS_PER_GOOD } {
             weakest.forget();
             for at in 0..held {
                 let contact = self.contact(config, contacts, at);
@@ -276,17 +274,17 @@ impl AddressBook {
                 if contact.key > 0 {
                     importance = self.standing(config, tables, &contact).importance;
                 }
-                weakest.consider(self.slot(at), importance);
+                weakest.consider(self.group.global_index(at), importance);
             }
         }
         weakest.agree(&self.group);
         let target = select(known > 0, known - 1, weakest.slot);
         let writes = known > 0 || !lt(trade.value, weakest.importance);
-        if writes && target % self.group.width() == self.group.lane() {
+        if writes && self.group.owns(target) {
             let mut volume = zero();
             let mut importance = zero();
             if known > 0 {
-                let contact = self.contact(config, contacts, target / self.group.width());
+                let contact = self.contact(config, contacts, self.group.local_index(target));
                 let relation = self.standing(config, tables, &contact);
                 volume = relation.volume;
                 importance = relation.importance;
@@ -299,7 +297,7 @@ impl AddressBook {
                 weight: saturating_sum(importance, trade.value),
             };
             contact.store(contacts, contact_of(config, self.buyer, target));
-            if target < self.group.width() {
+            if self.group.local_index(target) == 0 {
                 self.first.hold(&contact);
             }
         }

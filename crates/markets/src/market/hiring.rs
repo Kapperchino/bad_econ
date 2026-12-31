@@ -5,14 +5,14 @@ use crate::{
     *,
 };
 use anyhow::Result;
-use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::gpu::random::mix;
 use bad_econ_core::{
     groups::GroupMembers,
     list::{List, Listed, Listing},
+    model,
     operator::{Fare, Ladder, PriceOrder, Sharing, Supply, Trade, TradeBook, Want},
     play::Play,
     stream::StreamStore,
-    system,
     system::{Config, Draw, Purpose, RowId},
     table,
     table::{At, Key, KeyCount, Link, Ref, TableName},
@@ -59,59 +59,58 @@ impl Key for Gate {
     const COUNT: KeyCount = KeyCount::Fixed(Self::COUNT as u32);
 }
 
-#[cube]
+#[calculation]
 fn passable(
     config: &EconomyConfig,
     roster: &Roster,
     worker: &ActorView,
     draw: &Draw<Loyalty>,
 ) -> u32 {
-    #[comptime]
     match &roster.crews {
-        ComptimeOption::Some(crews) => {
+        Some(crews) => {
             let crew = crews.at(Ref::<Crew>::new(worker.id().row()));
             let jobless = Jobless::of(worker, &crew, households::team(config, worker));
             select(
                 jobless.members_among(draw.word(0)),
-                comptime!(Gate::OPEN),
-                comptime!(Gate::EVERY),
+                const { Gate::OPEN },
+                const { Gate::EVERY },
             )
         }
-        ComptimeOption::None => crosses(config, worker, draw),
+        None => crosses(config, worker, draw),
     }
 }
 
-#[cube]
+#[calculation]
 fn crosses(config: &EconomyConfig, worker: &ActorView, draw: &Draw<Loyalty>) -> u32 {
-    match comptime!(config.labor) {
-        LaborOrganization::Individual => u32::new(comptime!(i64::from(Gate::OPEN))),
+    match const { config.labor } {
+        LaborOrganization::Individual => const { Gate::OPEN },
         LaborOrganization::Unions => {
             let spokesman = draw.below(0, households::team(config, worker));
             select(
                 worker.code::<UnionStanding>().is(UnionStanding::Working)
-                    && spokesman >= worker.union_members().extract(LOW_WORD),
-                comptime!(Gate::EVERY),
-                comptime!(Gate::OPEN),
+                    && spokesman >= worker.union_members.extract(LOW_WORD),
+                const { Gate::EVERY },
+                const { Gate::OPEN },
             )
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn gate(config: &EconomyConfig, firm: &ActorView, firms: u32) -> u32 {
-    match comptime!(config.labor) {
-        LaborOrganization::Individual => u32::new(comptime!(Gate::Open as i64)),
+    match const { config.labor } {
+        LaborOrganization::Individual => const { Gate::Open as u32 },
         LaborOrganization::Unions => select(
             Workplace::of(firm).picketed(firms),
-            comptime!(Gate::Picketed as u32),
-            comptime!(Gate::Open as u32),
+            const { Gate::Picketed as u32 },
+            const { Gate::Open as u32 },
         ),
     }
 }
 
-#[cube]
+#[calculation]
 fn recruits(config: &EconomyConfig, firm: &ActorView, firms: u32) -> bool {
-    match comptime!(config.labor) {
+    match const { config.labor } {
         LaborOrganization::Individual => true,
         LaborOrganization::Unions => !Workplace::of(firm).idled(firms),
     }
@@ -123,23 +122,23 @@ impl TableName for Team {
     const NAME: &'static str = "Team";
 }
 
-#[derive(CubeType)]
+#[value]
 struct Lane {
     crowd: u32,
     gate: u32,
 }
 
-#[cube]
+#[calculation]
 impl Lane {
     fn of(team: u32) -> Lane {
         Lane {
-            crowd: team / comptime!(Gate::COUNT as u32),
-            gate: team % comptime!(Gate::COUNT as u32),
+            crowd: team / const { Gate::COUNT as u32 },
+            gate: team % const { Gate::COUNT as u32 },
         }
     }
 
     fn team(&self) -> u32 {
-        self.crowd * comptime!(Gate::COUNT as u32) + self.gate
+        self.crowd * const { Gate::COUNT as u32 } + self.gate
     }
 
     fn admits(&self, passes: u32) -> bool {
@@ -227,9 +226,9 @@ pub fn offer_jobs(world: &World, day: &Play<'_>) -> Result<()> {
     Ok(())
 }
 
-#[system(over = Candidate)]
+#[model]
 fn seek_work(
-    mut candidate: CandidateRow,
+    candidate: &mut Candidate,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -251,24 +250,23 @@ fn seek_work(
         let hands = seeker.seekers(&roster, &worker, &terms.value, &mut control.words);
         if hands > 0 {
             passes = passable(&config, &roster, &worker, &draw);
-            candidate.set_hands(hands);
+            candidate.hands = hands;
         }
     }
-    candidate.set_passes(passes);
-    #[unroll]
-    for gate in 0..Gate::COUNT as u32 {
+    candidate.passes = passes;
+    for gate in const { 0..Gate::COUNT as u32 } {
         let lane = Lane {
             crowd: crowds.household(candidate.id().row()),
             gate,
         };
-        candidate.set_offered(At::<Gate>::new(gate), Link::<LaterActor>::none());
+        candidate.offered[At::<Gate>::new(gate)] = Link::<LaterActor>::none();
         if lane.admits(passes) {
-            hands.post(lane.team(), candidate.hands(), 0u32);
+            hands.post(lane.team(), candidate.hands, 0u32);
         }
     }
 }
 
-#[system(over = Team)]
+#[model(Team)]
 fn list_seekers(
     id: RowId,
     config: EconomyConfig,
@@ -289,35 +287,35 @@ fn list_seekers(
             home: towns.of(place),
             node: 0u32,
             rank: mix(profiles.at(Ref::beside(leader)).sequence() ^ mix(terms.value.market_lot))
-                >> comptime!(u32::BITS - LOTTERY_BITS),
+                >> const { u32::BITS - LOTTERY_BITS },
             access: 1 << lane.gate,
-            limit: comptime!(u32::MAX / 2),
+            limit: const { u32::MAX / 2 },
             rate: max(
-                config.starting_wage * comptime!(PAY_SCALE * crate::policy::COMMUTE_LEGS)
-                    / comptime!(USUAL_SHIFT_MINUTES),
+                config.starting_wage * const { PAY_SCALE * crate::policy::COMMUTE_LEGS }
+                    / const { USUAL_SHIFT_MINUTES },
                 1,
             ),
             x: place.x,
             y: place.y,
             amount: ticks(wanted, 0),
-            budget: ticks(0u32, comptime!(u32::MAX / 2)),
+            budget: ticks(0u32, const { u32::MAX / 2 }),
         });
     }
 }
 
-#[cube]
+#[calculation]
 fn advertised_pay(config: &EconomyConfig, firm: &ActorView) -> u32 {
-    let pay = firm.wage().extract(LOW_WORD) * comptime!(PAY_SCALE);
-    match comptime!(config.home_production) {
+    let pay = firm.wage.extract(LOW_WORD) * const { PAY_SCALE };
+    match const { config.home_production } {
         HomeProduction::Available => pay * working_conditions(firm) / 1000,
         HomeProduction::Unavailable => pay,
     }
 }
 
-#[system(over = LaterActor)]
+#[model(LaterActor)]
 fn list_vacancies(
     id: RowId,
-    firm: ActorRow,
+    firm: &Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     towns: HomeTowns,
@@ -325,20 +323,20 @@ fn list_vacancies(
     mut vacancies: Listing<Vacancies>,
 ) {
     let firm = firm.view();
-    let slots = firm.slots().extract(LOW_WORD);
+    let slots = firm.slots.extract(LOW_WORD);
     let firms = profiles.at(Ref::beside(firm.id())).firms();
     if slots > 0 && recruits(&config, &firm, firms) {
-        let pay = min(advertised_pay(&config, &firm), comptime!(HIGHEST_PAY));
-        let asked = comptime!(HIGHEST_PAY) - pay;
+        let pay = min(advertised_pay(&config, &firm), const { HIGHEST_PAY });
+        let asked = const { HIGHEST_PAY } - pay;
         let place = profiles.at(Ref::beside(firm.id())).location();
         vacancies.list(Supply {
             owner: id.row,
             kind: gate(&config, &firm, firms),
             home: towns.of(place),
             node: 0u32,
-            rank: asked << comptime!(TURN_BITS)
+            rank: asked << const { TURN_BITS }
                 | mix(profiles.at(Ref::beside(firm.id())).sequence() ^ mix(terms.value.market_lot))
-                    >> comptime!(u32::BITS - TURN_BITS),
+                    >> const { u32::BITS - TURN_BITS },
             price: asked,
             x: place.x,
             y: place.y,
@@ -347,7 +345,7 @@ fn list_vacancies(
     }
 }
 
-#[system(over = Listed<Hires>)]
+#[model(Listed<Hires>)]
 fn share_jobs(
     id: RowId,
     crowds: GroupMembers<Standing>,
@@ -385,9 +383,9 @@ fn share_jobs(
     }
 }
 
-#[system(over = Crew)]
+#[model]
 fn allocate_shifts(
-    mut crew: CrewRow,
+    crew: &mut Crew,
     candidates: Candidates,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
@@ -396,8 +394,8 @@ fn allocate_shifts(
     mut control: Control,
 ) {
     let candidate = candidates.at(Ref::beside(crew.id()));
-    let open = candidate.offered(At::<Gate>::new(comptime!(Gate::Open as u32)));
-    let picketed = candidate.offered(At::<Gate>::new(comptime!(Gate::Picketed as u32)));
+    let open = candidate.offered(At::<Gate>::new(const { Gate::Open as u32 }));
+    let picketed = candidate.offered(At::<Gate>::new(const { Gate::Picketed as u32 }));
     if open.is_some() || picketed.is_some() {
         let worker = actors.at(Ref::<Actor>::beside(crew.id()));
         let seeker = Seeker::new(&config, &profiles, &actors);
@@ -411,8 +409,8 @@ fn allocate_shifts(
         }
         let gate = At::<Gate>::new(select(
             choose_open,
-            comptime!(Gate::Open as u32),
-            comptime!(Gate::Picketed as u32),
+            const { Gate::Open as u32 },
+            const { Gate::Picketed as u32 },
         ));
         let trades = hires.trades();
         let mut row = candidate.first(gate);
@@ -428,11 +426,11 @@ fn allocate_shifts(
             let offer = seeker.offer_to(&worker, &party, &firm, &mut control.words);
             if offer.eligible {
                 let seat = Berth::newcomers(employer + 1, 1).seat_in(&crew.view());
-                if seat < comptime!(SEATS) {
+                if seat < const { SEATS } {
                     let at = At::<Seat>::new(seat);
-                    crew.set_employer(at, employer + 1);
-                    crew.set_wage(at, offer.wage);
-                    crew.set_fresh(at, crew.fresh(at) + offer.shifts);
+                    crew.employer[at] = employer + 1;
+                    crew.wage[at] = offer.wage;
+                    crew.fresh[at] = crew.fresh[at] + offer.shifts;
                 }
             }
             row += 1;
@@ -443,10 +441,10 @@ fn allocate_shifts(
     }
 }
 
-#[system(over = Crew, per = Seat)]
+#[model]
 #[partitioned(crew, seat)]
 fn apply_for_shifts(
-    mut crew: CrewRow,
+    crew: &mut Crew,
     seat: At<Seat>,
     config: EconomyConfig,
     mut applications: Listing<Applications>,
@@ -461,21 +459,21 @@ fn apply_for_shifts(
             shifts,
             trip: 0u32,
         });
-        crew.set_fresh(seat, 0);
+        crew.fresh[seat] = 0;
     }
 }
 
-#[system(over = Candidate)]
+#[model]
 fn apply_for_jobs(
-    candidate: CandidateRow,
+    candidate: &Candidate,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
     mut control: Control,
     mut applications: Listing<Applications>,
 ) {
-    let open = candidate.offered(At::<Gate>::new(comptime!(Gate::Open as u32)));
-    let picketed = candidate.offered(At::<Gate>::new(comptime!(Gate::Picketed as u32)));
+    let open = candidate.offered[At::<Gate>::new(const { Gate::Open as u32 })];
+    let picketed = candidate.offered[At::<Gate>::new(const { Gate::Picketed as u32 })];
     if open.is_some() || picketed.is_some() {
         let seeker = Seeker::new(&config, &profiles, &actors);
         let worker = actors.at(Ref::<Actor>::beside(candidate.id()));
@@ -508,7 +506,7 @@ fn apply_for_jobs(
     }
 }
 
-#[cube]
+#[calculation]
 fn preferred(
     seeker: &Seeker<'_>,
     worker: &ActorView,

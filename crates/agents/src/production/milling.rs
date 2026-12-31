@@ -6,9 +6,9 @@ use bad_econ_world::{
     tables::{ActorRow, ActorView},
 };
 
-#[cube]
+#[calculation]
 pub fn historical(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
-    comptime!(config.mills == MillModel::Historical)
+    (const { config.mills == MillModel::Historical })
         && profiles
             .at(Ref::beside(firm.id()))
             .kind()
@@ -16,55 +16,52 @@ pub fn historical(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &A
         && !merchant(firm)
 }
 
-#[cube]
+#[calculation]
 fn installed_shifts(firm: &ActorView) -> u32 {
     let crew = unit_crew(firm);
     select(
-        crew >= comptime!(FlourMill::Watermill.crew()),
-        comptime!(FlourMill::Watermill.weekly_shifts()),
+        crew >= const { FlourMill::Watermill.crew() },
+        const { FlourMill::Watermill.weekly_shifts() },
         select(
-            crew >= comptime!(FlourMill::TowerWindmill.crew()),
-            comptime!(FlourMill::TowerWindmill.weekly_shifts()),
-            comptime!(FlourMill::TraditionalWindmill.weekly_shifts()),
+            crew >= const { FlourMill::TowerWindmill.crew() },
+            const { FlourMill::TowerWindmill.weekly_shifts() },
+            const { FlourMill::TraditionalWindmill.weekly_shifts() },
         ),
     )
 }
 
-#[cube]
+#[calculation]
 fn weekly_shifts(firm: &ActorView) -> u32 {
     select(
         firm.code::<ProductionMethod>()
             .is(ProductionMethod::SteamMilling),
-        comptime!(FlourMill::SteamMill.weekly_shifts()),
+        const { FlourMill::SteamMill.weekly_shifts() },
         installed_shifts(firm),
     )
 }
 
-#[cube]
+#[calculation]
 pub fn unit_output(firm: &ActorView) -> u32 {
-    ceildiv(
-        weekly_shifts(firm) * firm.output_ticks().extract(LOW_WORD),
-        7,
-    )
+    ceildiv(weekly_shifts(firm) * firm.output_ticks.extract(LOW_WORD), 7)
 }
 
-#[cube]
+#[calculation]
 fn scheduled_shifts(weekday: u32, days: u32, weekly: u32) -> u32 {
     (weekday + days) * weekly / 7 - weekday * weekly / 7
 }
 
-#[cube]
+#[calculation]
 fn weekday(profiles: &Profiles<Reading>, firm: &ActorView, day: u32) -> u32 {
     (day % 7 + profiles.at(Ref::beside(firm.id())).x() % 7) % 7
 }
 
-#[cube]
+#[calculation]
 pub fn steam_eligible(firm: &ActorView) -> bool {
-    unit_crew(firm) >= comptime!(FlourMill::TowerWindmill.crew())
-        && firm.mill_steam_access().extract(LOW_WORD) > 0
+    unit_crew(firm) >= (const { FlourMill::TowerWindmill.crew() })
+        && firm.mill_steam_access.extract(LOW_WORD) > 0
 }
 
-#[cube]
+#[calculation]
 pub fn select_method(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -74,7 +71,7 @@ pub fn select_method(
     let mut steam = false;
     let steam_method = code_word::<ProductionMethod>(ProductionMethod::SteamMilling);
     let eligible = steam_eligible(&firm.view());
-    firm.set_plant_method(ticks(select(eligible, steam_method, 0), 0));
+    firm.plant_method = ticks(select(eligible, steam_method, 0), 0);
     if eligible {
         let mill = firm.view();
         let equipped = fitted(config, profiles, &mill, steam_method);
@@ -84,41 +81,41 @@ pub fn select_method(
         let mills = installed_units(profiles, &mill);
         let wind_or_water = mills * scheduled_shifts(start, 1, installed_shifts(&mill));
         let steam_shifts =
-            mills * scheduled_shifts(start, 1, comptime!(FlourMill::SteamMill.weekly_shifts()));
+            mills * scheduled_shifts(start, 1, const { FlourMill::SteamMill.weekly_shifts() });
         let basic_batches = minimum(
             divide(
                 grain,
-                comptime!(FlourMill::TraditionalWindmill.grain_per_batch()),
+                const { FlourMill::TraditionalWindmill.grain_per_batch() },
             ),
             ticks(wind_or_water, 0),
         );
         let steam_batches = minimum(
             divide(
                 minimum(grain, fuel),
-                comptime!(FlourMill::SteamMill.grain_per_batch()),
+                const { FlourMill::SteamMill.grain_per_batch() },
             ),
             ticks(steam_shifts, 0),
         );
         steam = equipped
             && !equal(steam_batches, zero())
-            && steam_batches.extract(LOW_WORD) * comptime!(FlourMill::STEAM_BATCH_KG)
-                >= basic_batches.extract(LOW_WORD) * comptime!(FlourMill::BASIC_BATCH_KG);
+            && steam_batches.extract(LOW_WORD) * const { FlourMill::STEAM_BATCH_KG }
+                >= basic_batches.extract(LOW_WORD) * const { FlourMill::BASIC_BATCH_KG };
     }
     let output = select(
         steam,
-        comptime!(FlourMill::STEAM_BATCH_KG),
-        comptime!(FlourMill::BASIC_BATCH_KG),
+        const { FlourMill::STEAM_BATCH_KG },
+        const { FlourMill::BASIC_BATCH_KG },
     );
-    firm.set_active_method(ticks(select(steam, steam_method, 0), 0));
-    let minutes = firm.basic_labor_minutes().extract(LOW_WORD);
-    firm.set_labor_minutes(ticks(minutes, 0));
-    firm.set_output_ticks(ticks(output, 0));
-    firm.set_first_input_ticks(ticks(output * 5 / 4, 0));
-    firm.set_second_input_ticks(ticks(output * 5 / 4, 0));
-    firm.set_second_input(ticks(select(steam, good_word(Good::Coal), 0), 0));
+    firm.active_method = ticks(select(steam, steam_method, 0), 0);
+    let minutes = firm.basic_labor_minutes.extract(LOW_WORD);
+    firm.labor_minutes = ticks(minutes, 0);
+    firm.output_ticks = ticks(output, 0);
+    firm.first_input_ticks = ticks(output * 5 / 4, 0);
+    firm.second_input_ticks = ticks(output * 5 / 4, 0);
+    firm.second_input = ticks(select(steam, good_word(Good::Coal), 0), 0);
 }
 
-#[cube]
+#[calculation]
 fn scheduled_batches(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -134,7 +131,7 @@ fn scheduled_batches(
     )
 }
 
-#[cube]
+#[calculation]
 pub fn positions(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &ActorView) -> u32 {
     select(
         historical(config, profiles, firm),
@@ -143,7 +140,7 @@ pub fn positions(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &Ac
     )
 }
 
-#[cube]
+#[calculation]
 pub fn daily_batches(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -157,7 +154,7 @@ pub fn daily_batches(
     )
 }
 
-#[cube]
+#[calculation]
 pub fn input_limit(
     profiles: &Profiles<Reading>,
     firm: &ActorView,
@@ -171,13 +168,13 @@ pub fn input_limit(
         || (good == good_word(Good::Coal) && steam_eligible(firm));
     let weekly = select(
         steam,
-        comptime!(FlourMill::SteamMill.weekly_shifts()),
+        const { FlourMill::SteamMill.weekly_shifts() },
         installed_shifts(firm),
     );
     let input = select(
         steam,
-        comptime!(FlourMill::SteamMill.grain_per_batch()),
-        comptime!(FlourMill::TraditionalWindmill.grain_per_batch()),
+        const { FlourMill::SteamMill.grain_per_batch() },
+        const { FlourMill::TraditionalWindmill.grain_per_batch() },
     );
     times32(
         installed_units(profiles, firm)

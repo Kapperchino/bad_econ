@@ -14,15 +14,15 @@ const TURNOVER: u32 = 15;
 const LOTS: u32 = 1 << 16;
 const STEP: u32 = 0x9e37_79b9;
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 pub(crate) struct Staff {
     pub workers: u32,
     counters: u32,
     crew: u32,
 }
 
-#[cube]
+#[calculation]
 impl Staff {
     pub fn of(profile: &ProfileView<Reading>, firm: &ActorView, workers: u32) -> Self {
         let capacity = profile.typical_capacity();
@@ -44,8 +44,8 @@ impl Staff {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 pub(crate) struct Local {
     pub firms: u32,
     pub staff: Staff,
@@ -55,32 +55,29 @@ pub(crate) struct Local {
     pub endurance: u32,
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub(crate) struct Site {
     pub draw_key: u32,
     pub firms: u32,
     pub staff: u32,
 }
 
-#[cube]
+#[calculation]
 fn row_of(rules: &LaborRules, firm: u32, place: u32) -> Ref<Chapter> {
     Ref::<Chapter>::new(firm * rules.chapters + place)
 }
 
-#[cube]
+#[calculation]
 impl Site {
     pub fn of(rules: &LaborRules, actor: u32, staff: &Staff, firms: u32, place: u32) -> Self {
         let sites = min(firms, rules.chapters);
         let larger = firms % sites;
         let before = place * (firms / sites) + min(place, larger);
-        let own = select(
-            place < sites,
-            firms / sites + u32::cast_from(place < larger),
-            0,
-        );
+        let own = select(place < sites, firms / sites + ((place < larger) as u32), 0);
         let first = min(before, firms);
         Site {
-            draw_key: actor + place * comptime!(STEP),
+            draw_key: actor + place * const { STEP },
             firms: own,
             staff: staff.within(first + own, firms) - staff.within(first, firms),
         }
@@ -88,14 +85,15 @@ impl Site {
 
     pub fn quorum(&self, share: u32) -> u32 {
         let needed = quotient_up(
-            u64::cast_from(self.staff) * u64::cast_from(share),
-            u64::cast_from(max(self.firms, 1)) * u64::cast_from(POLICY_SCALE),
+            (self.staff as u64) * (share as u64),
+            (max(self.firms, 1) as u64) * (POLICY_SCALE as u64),
         );
-        max(u32::cast_from(needed), 1) * self.firms
+        max(needed as u32, 1) * self.firms
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub(crate) struct Standing {
     pub members: u32,
     pub dispute: u32,
@@ -105,7 +103,7 @@ pub(crate) struct Standing {
     pub notoriety: u32,
 }
 
-#[cube]
+#[calculation]
 impl Standing {
     pub fn load(chapters: &Chapters, rules: &LaborRules, firm: u32, place: u32) -> Self {
         let chapter = chapters.claim_at(row_of(rules, firm, place));
@@ -137,7 +135,7 @@ impl Standing {
         chapter.set_notoriety(self.notoriety);
     }
 
-    pub fn is(&self, #[comptime] dispute: Dispute) -> bool {
+    pub fn is(&self, #[fixed] dispute: Dispute) -> bool {
         Code::<Dispute>::load(self.dispute).is(dispute)
     }
 
@@ -160,7 +158,7 @@ impl Standing {
     }
 
     pub fn demand(&self, firm: &ActorView, rules: &LaborRules) -> u32 {
-        let wage = firm.wage().extract(LOW_WORD);
+        let wage = firm.wage.extract(LOW_WORD);
         select(
             self.struck(),
             self.wage,
@@ -172,19 +170,19 @@ impl Standing {
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn hunted(chapters: &Chapters, rules: &LaborRules, firm: u32, place: u32) -> u32 {
     chapters.claim_at(row_of(rules, firm, place)).hunted()
 }
 
-#[derive(CubeType)]
+#[value]
 struct Pull {
     stay: u32,
     room: u32,
     weight: u64,
 }
 
-#[derive(CubeType)]
+#[value]
 pub(crate) struct Roster {
     seat: u32,
     actor: u32,
@@ -200,7 +198,7 @@ pub(crate) struct Roster {
     weight: u64,
 }
 
-#[cube]
+#[calculation]
 impl Roster {
     pub fn open(
         chapters: &Chapters,
@@ -215,7 +213,7 @@ impl Roster {
             seat,
             actor: firm.id().row(),
             local,
-            leaving: comptime!(TURNOVER * (MILLION / POLICY_SCALE))
+            leaving: const { TURNOVER * (MILLION / POLICY_SCALE) }
                 + select(busting, rules.informers, 0) * (MILLION / POLICY_SCALE),
             struck_firms: 0u32,
             striking: 0u32,
@@ -293,7 +291,7 @@ impl Roster {
         let hired = select(
             standing.struck(),
             0,
-            comptime!(TURNOVER) * density(self.local.members, self.local.staff.workers),
+            const { TURNOVER } * density(self.local.members, self.local.staff.workers),
         );
         let joining = rules.joining(
             self.local.grievance,
@@ -303,7 +301,7 @@ impl Roster {
         Pull {
             stay,
             room,
-            weight: u64::cast_from(room) * u64::cast_from(joining + hired + 1),
+            weight: (room as u64) * ((joining + hired + 1) as u64),
         }
     }
 
@@ -318,12 +316,9 @@ impl Roster {
         let key = self.site(rules, place).draw_key;
         let draw = rules.draw(config, key, Chance::Gathering);
         let elsewhere = self.room - room;
-        let odds = quotient(
-            weight * u64::cast_from(comptime!(LOTS)),
-            max(self.weight, 1u64),
-        );
+        let odds = quotient(weight * (const { LOTS } as u64), max(self.weight, 1u64));
         let came = clamp(
-            turnout(draw, self.arrivals, u32::cast_from(odds), comptime!(LOTS)),
+            turnout(draw, self.arrivals, odds as u32, const { LOTS }),
             self.arrivals - min(self.arrivals, elsewhere),
             min(self.arrivals, room),
         );
@@ -337,7 +332,7 @@ impl Roster {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub(crate) struct Muster {
     pub struck_firms: u32,
     pub struck_members: u32,
@@ -354,7 +349,7 @@ pub(crate) struct Muster {
     defeat_days: u32,
 }
 
-#[cube]
+#[calculation]
 impl Muster {
     pub fn none() -> Self {
         Muster {
@@ -377,10 +372,9 @@ impl Muster {
     pub fn count(&mut self, site: &Site, standing: &Standing) {
         let outsiders = site.staff - min(standing.members, site.staff);
         self.outsiders += outsiders;
-        self.fears += u64::cast_from(standing.fear) * u64::cast_from(site.firms);
-        self.rumors += u64::cast_from(standing.notoriety) * u64::cast_from(site.firms);
-        self.contacts +=
-            u64::cast_from(outsiders) * u64::cast_from(density(standing.members, site.staff));
+        self.fears += (standing.fear as u64) * (site.firms as u64);
+        self.rumors += (standing.notoriety as u64) * (site.firms as u64);
+        self.contacts += (outsiders as u64) * (density(standing.members, site.staff) as u64);
         match standing.dispute {
             Dispute::STRIKE_WORD => {
                 self.struck_firms += site.firms;
@@ -390,7 +384,7 @@ impl Muster {
             }
             Dispute::AGREEMENT_WORD => {
                 self.agreed_firms += site.firms;
-                self.wages += u64::cast_from(standing.wage) * u64::cast_from(site.firms);
+                self.wages += (standing.wage as u64) * (site.firms as u64);
                 self.agreement_days = max(self.agreement_days, standing.days);
             }
             Dispute::DEFEAT_WORD => {
@@ -402,19 +396,16 @@ impl Muster {
     }
 
     pub fn wage_floor(&self, wage: u32, firms: u32) -> u32 {
-        let others = u64::cast_from(firms - min(self.agreed_firms, firms));
-        u32::cast_from(quotient(
-            self.wages + u64::cast_from(wage) * others,
-            u64::cast_from(firms),
-        ))
+        let others = (firms - min(self.agreed_firms, firms)) as u64;
+        quotient(self.wages + (wage as u64) * others, firms as u64) as u32
     }
 
     pub fn fear(&self, firms: u32) -> u32 {
-        u32::cast_from(quotient(self.fears, u64::cast_from(firms)))
+        quotient(self.fears, firms as u64) as u32
     }
 
     pub fn notoriety(&self, firms: u32) -> u32 {
-        u32::cast_from(quotient(self.rumors, u64::cast_from(firms)))
+        quotient(self.rumors, firms as u64) as u32
     }
 
     pub fn asked(&self) -> u32 {
@@ -423,10 +414,7 @@ impl Muster {
 
     pub fn clustering(&self, members: u32, workforce: u32) -> u32 {
         let even = density(members, workforce);
-        let met = u32::cast_from(quotient(
-            self.contacts,
-            u64::cast_from(max(self.outsiders, 1)),
-        ));
+        let met = quotient(self.contacts, max(self.outsiders, 1) as u64) as u32;
         select(self.outsiders > 0, even - min(met, even), 0)
     }
 

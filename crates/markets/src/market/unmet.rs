@@ -10,15 +10,15 @@ use super::{
 };
 use crate::market::eligibility::{Marketplace, Trader};
 use crate::*;
-use bad_econ_compute::{Device, gpu::random::mix};
+use bad_econ_core::{Device, gpu::random::mix};
 use bad_econ_core::{
     list::{Invoices, List, Listed, Listing, Packed},
+    model,
     operator::Unmet,
     parameters,
     play::Play,
     record,
     stream::StreamStore,
-    system,
     system::{Config, RowId},
     table,
     table::{At, Ref},
@@ -205,7 +205,7 @@ impl<'a> Shortfall<'a> {
     }
 }
 
-#[system(over = Seller)]
+#[model(Seller)]
 fn arrange_displays(
     id: RowId,
     config: EconomyConfig,
@@ -230,7 +230,7 @@ fn arrange_displays(
             displays.list(Display {
                 seller,
                 kind: shelf.kind,
-                opened: u32::cast_from(!equal(shelf.amount, zero())),
+                opened: ((!equal(shelf.amount, zero())) as u32),
                 quote: stock.quote,
                 available: select(stock.offered, stock.available, zero()),
             });
@@ -238,7 +238,7 @@ fn arrange_displays(
     }
 }
 
-#[system(over = Listed<Deals>)]
+#[model(Listed<Deals>)]
 fn count_turned_away(
     id: RowId,
     config: EconomyConfig,
@@ -275,13 +275,13 @@ fn count_turned_away(
             turned_away.post(
                 deal.offer - stall.first_seller,
                 units,
-                orders_in(&profiles, comptime!(stall.side), deal.claim, units),
+                orders_in(&profiles, const { stall.side }, deal.claim, units),
             );
         }
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct NamedSeller {
     seller: u32,
     shelf: u32,
@@ -299,7 +299,7 @@ enum Shelf {
 }
 }
 
-#[cube]
+#[calculation]
 impl NamedSeller {
     fn unseen() -> NamedSeller {
         NamedSeller {
@@ -339,14 +339,14 @@ impl NamedSeller {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Visitor {
     buyer: u32,
     at: Location,
     purse: Ticks,
 }
 
-#[cube]
+#[calculation]
 fn look(
     display: &Display,
     config: &EconomyConfig,
@@ -378,7 +378,7 @@ fn look(
     }
 }
 
-#[cube]
+#[calculation]
 fn browse(
     displays: &Packed<Displays>,
     config: &EconomyConfig,
@@ -386,13 +386,13 @@ fn browse(
     buying: &BuyerTerms,
     visitor: &Visitor,
     rotation: u32,
-    #[comptime] compared: u32,
+    #[fixed] compared: u32,
 ) -> NamedSeller {
     let mut named = NamedSeller::unseen();
     let length = displays.count();
     let start =
         mix(profiles.at(Ref::new(visitor.buyer)).sequence() ^ mix(rotation)) % max(length, 1);
-    let window = min(length, comptime!(SHELF_WINDOW));
+    let window = min(length, const { SHELF_WINDOW });
     let mut step = 0u32;
     while step < window && named.compared < compared {
         let display = displays.at((start + step) % max(length, 1));
@@ -402,7 +402,7 @@ fn browse(
     named
 }
 
-#[cube]
+#[calculation]
 fn visited(deals: &Invoices, buyer: u32, seller: u32) -> bool {
     let mut visited = false;
     let mut row = deals.first(buyer);
@@ -413,7 +413,7 @@ fn visited(deals: &Invoices, buyer: u32, seller: u32) -> bool {
     visited
 }
 
-#[cube]
+#[calculation]
 fn seekers(
     config: &EconomyConfig,
     crew: &Crew,
@@ -421,7 +421,7 @@ fn seekers(
     baskets: &Baskets,
     row: u32,
 ) -> u32 {
-    match comptime!(crew.stall.side) {
+    match const { crew.stall.side } {
         Buyers::Firms => crew.members(row),
         Buyers::Shoppers => {
             let errand = At::<Errand>::new(crew.stall.errand);
@@ -436,7 +436,7 @@ fn seekers(
     }
 }
 
-#[system(over = Listed<Lacking>)]
+#[model(Listed<Lacking>)]
 fn name_unmet(
     id: RowId,
     config: EconomyConfig,
@@ -469,7 +469,7 @@ fn name_unmet(
             &profiles,
             &trader,
             &terms.value,
-            comptime!(crew.stall.side),
+            const { crew.stall.side },
             &mut control.words,
         );
         let owner = crew.stall.first_buyer + lacking.owner;
@@ -487,9 +487,9 @@ fn name_unmet(
             &buying,
             &visitor,
             terms.value.market_lot,
-            comptime!(compared_shops(crew.stall.side, terms.value.market)),
+            const { compared_shops(crew.stall.side, terms.value.market) },
         );
-        if comptime!(terms.value.market == MarketFlag::Household) {
+        if const { terms.value.market == MarketFlag::Household } {
             trips.list(Trip {
                 shopper: lacking.owner,
                 access: named.access().bits(),
@@ -497,10 +497,10 @@ fn name_unmet(
         }
         let affordable = minimum(wanted, divide(purse, max(named.cost, 1)));
         let mut counted = false;
-        if comptime!(
+        if const {
             staples(crew.stall.side, config.store_network, terms.value.market)
                 == StapleRequests::Observed
-        ) {
+        } {
             let shopper = crew.stall.first_buyer + lacking.owner;
             counted = visited(&deals.invoices(), shopper, named.seller);
         }
@@ -510,7 +510,7 @@ fn name_unmet(
                 whole(affordable),
                 orders_in(
                     &profiles,
-                    comptime!(crew.stall.side),
+                    const { crew.stall.side },
                     buyer,
                     whole(affordable),
                 ),
@@ -531,7 +531,7 @@ fn name_unmet(
     }
 }
 
-#[system(over = Settlement)]
+#[model(Settlement)]
 fn note_town(
     id: RowId,
     terms: Config<EconomyParameters>,
@@ -545,7 +545,7 @@ fn note_town(
     market.add_unserved(ticks(unserved.first(id.row), 0));
 }
 
-#[system(over = Listed<Trips>)]
+#[model(Listed<Trips>)]
 fn note_food_access(id: RowId, actors: Actors, crew: Crew, baskets: Baskets, trips: Listed<Trips>) {
     if trips.holds(id.row) {
         let trip = trips.at(id.row);
@@ -564,7 +564,7 @@ struct Reporting {
     first_seller: u32,
 }
 
-#[system(over = Seller)]
+#[model(Seller)]
 fn report_unmet(
     id: RowId,
     config: EconomyConfig,
@@ -594,7 +594,7 @@ fn report_unmet(
                 select(sideline, 0u32, missed.first(shortage.missed() + shelf)),
                 select(sideline, 0u32, missed.second(shortage.missed() + shelf)),
             );
-            if refused != comptime!(UNOBSERVED) && !sideline {
+            if refused != (const { UNOBSERVED }) && !sideline {
                 turn_away(
                     &refusals,
                     seat,

@@ -107,7 +107,7 @@ fn household_formation_and_inheritance_preserve_assets_and_pending_deliveries() 
 
 #[test]
 fn exhausted_person_growth_budget_restores_the_complete_audited_day() -> Result<()> {
-    use bad_econ_compute::MemoryBudget;
+    use bad_econ_core::MemoryBudget;
     use bad_econ_simulation::Trace;
     let mut config = ScenarioFixture::baseline(3000, 19, Experiment::Concentrated)?
         .without_background_deaths()

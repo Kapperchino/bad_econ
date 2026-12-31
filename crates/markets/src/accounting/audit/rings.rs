@@ -44,48 +44,48 @@ impl RingValidation<'_> {
     }
 }
 
-#[cube]
+#[calculation]
 fn add_booked(config: &EconomyConfig, actor: &ActorView, good: u32, total: &mut TransitTotal) {
     let shelf = At::<EachGood>::new(good);
     for slot in 0u32..config.ring {
         let at = At::<RingSlot>::new(slot);
-        let amount = actor.shipments(shelf, at);
-        let waiting = actor.awaiting_cartage(shelf, at);
+        let amount = actor.shipments[shelf][at];
+        let waiting = actor.awaiting_cartage[shelf][at];
         total.add(amount);
         total.add(waiting);
     }
 }
 
-#[cube]
+#[calculation]
 fn audit(config: &EconomyConfig, actor: &ActorView, good: u32, control: &mut [u32]) {
     let mut total = TransitTotal::new();
     add_booked(config, actor, good, &mut total);
     total.check(goods_in_transit(actor, good), control);
 }
 
-#[cube]
+#[calculation]
 fn track(rings: &RingGoods, actor: &ActorView) {
     let mut goods = 0u32;
     for good in 0u32..Good::COUNT as u32 {
         let held = goods_in_transit(actor, good);
-        goods |= u32::cast_from(!equal(held, zero())) << good;
+        goods |= ((!equal(held, zero())) as u32) << good;
     }
     rings.mark(actor.id().row(), goods);
 }
 
-#[system(over = Actor)]
-fn track_rings(actor: ActorRow, mut rings: RingGoods) {
+#[bad_econ_core::model]
+fn track_rings(actor: &Actor, mut rings: RingGoods) {
     track(&rings, &actor.view());
 }
 
-#[system(over = Actor, per = EachGood)]
-fn audit_rings(actor: ActorRow, good: At<EachGood>, config: EconomyConfig, mut control: Control) {
+#[bad_econ_core::model]
+fn audit_rings(actor: &Actor, good: At<EachGood>, config: EconomyConfig, mut control: Control) {
     audit(&config, &actor.view(), good.index(), &mut control.words);
 }
 
-#[system(over = Actor, per = EachGood)]
+#[bad_econ_core::model]
 fn audit_occupied_rings(
-    actor: ActorRow,
+    actor: &Actor,
     good: At<EachGood>,
     config: EconomyConfig,
     mut control: Control,
@@ -100,7 +100,7 @@ fn audit_occupied_rings(
     total.check(goods_in_transit(&actor, good), &mut control.words);
 }
 
-#[system(over = Suspect)]
-fn track_suspects(suspect: SuspectRow, actors: Actors, mut rings: RingGoods) {
-    track(&rings, &actors.at(suspect.actor()));
+#[bad_econ_core::model]
+fn track_suspects(suspect: &Suspect, actors: Actors, mut rings: RingGoods) {
+    track(&rings, &actors.at(suspect.actor));
 }

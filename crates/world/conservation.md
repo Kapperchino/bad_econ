@@ -1,6 +1,6 @@
 # Compile-time checks for settlements
 
-The `#[balanced]` attribute checks the entries in a settlement before CubeCL builds GPU code. Use it on one function when the kernel holds both rows. For a transfer split across kernels, put the roles in one annotated implementation and refer to immutable fields of the transaction. A separate implementation can construct the transaction. Compute rounded quantities before entering the checked settlement.
+The `#[balanced]` attribute checks the entries in a settlement before the engine builds GPU code. Use it on one function when the rule holds both rows. For a transfer split across rules, put the roles in one annotated implementation and refer to immutable fields of the transaction. A separate implementation can construct the transaction. Compute rounded quantities before entering the checked settlement.
 
 The `world` and `enterprise` crates enable `bad_econ_core`'s `economy-ledger` feature for these settlement rules. Other simulations can define their own [conserved quantities](../core/README.md#model-rules-and-engine-decisions) without this feature.
 
@@ -19,7 +19,7 @@ For example, an escrow deposit preserves cash for every value of `amount`.
 ```no_run
 # fn main() {}
 use bad_econ_core::{Ticks, balanced, table};
-use cubecl::prelude::*;
+use bad_econ_core::model::prelude::*;
 
 #[table]
 pub struct Wallet {
@@ -31,8 +31,8 @@ pub struct Wallet {
 
 #[balanced]
 fn reserve(row: &mut WalletRow, amount: Ticks) {
-    row.sub_cash(amount);
-    row.add_escrow(amount);
+    row.cash -= amount;
+    row.escrow += amount;
 }
 ```
 
@@ -43,12 +43,12 @@ A credit without a debit creates cash.
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, balanced, table};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 # #[table]
 # pub struct Wallet { #[ledger] cash: Ticks }
 #[balanced]
 fn mint(row: &mut WalletRow, amount: Ticks) {
-    row.add_cash(amount);
+    row.cash += amount;
 }
 ```
 
@@ -57,10 +57,10 @@ The compiler treats two independently computed amounts as different even if a pa
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, balanced, table};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 # #[table]
 # pub struct Wallet { #[ledger] cash: Ticks }
-#[derive(CubeType)]
+#[value]
 pub struct Order {
     price: Ticks,
     cost: Ticks,
@@ -69,11 +69,11 @@ pub struct Order {
 #[balanced]
 impl Order {
     fn pay(&self, buyer: &mut WalletRow) {
-        buyer.sub_cash(self.price);
+        buyer.cash -= self.price;
     }
 
     fn receive(&self, seller: &mut WalletRow) {
-        seller.add_cash(self.cost);
+        seller.cash += self.cost;
     }
 }
 ```
@@ -84,13 +84,13 @@ Moving units between different goods leaves two nonzero balances.
 # fn main() {}
 # use bad_econ_core::{Ticks, balanced, table, table::At};
 # use bad_econ_world::tables::EachGood;
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 # #[table]
 # pub struct Warehouse { #[ledger] inventory: Indexed<EachGood, Ticks> }
 #[balanced]
 fn swap(row: &mut WarehouseRow, wheat: At<EachGood>, flour: At<EachGood>, units: Ticks) {
-    row.sub_inventory(wheat, units);
-    row.add_inventory(flour, units);
+    row.inventory[wheat] -= units;
+    row.inventory[flour] += units;
 }
 ```
 
@@ -99,14 +99,14 @@ A one-sided condition could apply only half of a transfer.
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, balanced, table};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 # #[table]
 # pub struct Wallet { #[ledger] cash: Ticks }
 #[balanced]
 fn conditional(a: &mut WalletRow, b: &mut WalletRow, amount: Ticks, count: u32) {
-    a.sub_cash(amount);
+    a.cash -= amount;
     if count > 0 {
-        b.add_cash(amount);
+        b.cash += amount;
     }
 }
 ```
@@ -136,7 +136,7 @@ For example, removing a scheduled delivery from transit without clearing the slo
 # fn main() {}
 # use bad_econ_core::{Ticks, balanced, table, table::At};
 # use bad_econ_world::tables::{EachGood, RingSlot};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 # #[table]
 # pub struct Warehouse {
 #     #[ledger] inventory: Indexed<EachGood, Ticks>,
@@ -146,9 +146,9 @@ For example, removing a scheduled delivery from transit without clearing the slo
 # }
 #[balanced]
 fn deliver(row: &mut WarehouseRow, good: At<EachGood>, slot: At<RingSlot>, amount: Ticks) {
-    row.sub_transit(amount);
-    row.sub_goods_transit(good, amount);
-    row.add_inventory(good, amount);
+    row.transit -= amount;
+    row.goods_transit[good] -= amount;
+    row.inventory[good] += amount;
 }
 ```
 
@@ -158,7 +158,7 @@ Both branches must account for the goods they remove from the waiting list.
 # fn main() {}
 # use bad_econ_core::{Ticks, balanced, table, table::At};
 # use bad_econ_world::tables::{EachGood, RingSlot};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 # #[table]
 # pub struct Warehouse {
 #     #[ledger] road_freight: Ticks,
@@ -167,10 +167,10 @@ Both branches must account for the goods they remove from the waiting list.
 # }
 #[balanced]
 fn dispatch(row: &mut WarehouseRow, good: At<EachGood>, slot: At<RingSlot>, units: Ticks, mode: u32) {
-    row.sub_awaiting_cartage(good, slot, units);
-    row.sub_road_freight(units);
+    row.awaiting_cartage[good][slot] -= units;
+    row.road_freight -= units;
     if mode == 0 {
-        row.add_shipments(good, slot, units);
+        row.shipments[good][slot] += units;
     } else {
     }
 }
@@ -178,25 +178,26 @@ fn dispatch(row: &mut WarehouseRow, good: At<EachGood>, slot: At<RingSlot>, unit
 
 ## Payments across kernels
 
-A route specifies its debit rows, credit rows and tally keys. `#[system]` checks the iteration domain of each endpoint. A debit adds the same amount it withdrew to the outgoing tally. A credit binds the incoming tally value once and deposits it. The receiver must call `collect` once in a top-level statement. The engine schedules the two endpoints together in order via `Play::settle` or `Series::settlement`. This applies to migration fares, cartage and rents.
+A route specifies its debit rows, credit rows and tally keys. `#[model]` checks the iteration domain of each endpoint. A debit adds the same amount it withdrew to the outgoing tally. A credit binds the incoming tally value once and deposits it. The receiver must call `collect` once in a top-level statement. The engine schedules the two endpoints together in order via `Play::settle` or `Series::settlement`. This applies to migration fares, cartage and rents.
 
 ```no_run
 # fn main() {}
-use bad_econ_core::{play::Play, system};
+# use bad_econ_core::model::prelude::*;
+use bad_econ_core::{play::Play, model};
 use bad_econ_world::{
     clearing::{Arrivals, Incoming, Outgoing, pay_move},
     tables::{Actor, ActorRow},
 };
 
-#[system(over = Actor)]
-fn send(mut row: ActorRow, mut fares: Outgoing<Arrivals<Actor>>) {
+#[model(Actor)]
+fn send(row: &mut Actor, mut fares: Outgoing<Arrivals<Actor>>) {
     let key = row.id().row();
-    let amount = row.cash();
+    let amount = row.cash;
     pay_move(&mut row, &mut fares, key, amount);
 }
 
-#[system(over = Actor)]
-fn receive(mut row: ActorRow, fares: Incoming<Arrivals<Actor>>) {
+#[model(Actor)]
+fn receive(row: &mut Actor, fares: Incoming<Arrivals<Actor>>) {
     let key = row.id().row();
     fares.collect(&mut row, key);
 }
@@ -227,24 +228,26 @@ fn mixed(day: &Play<'_>, pay: Debit<Arrivals<Actor>, impl System>, rent: Credit<
 }
 ```
 
-A kernel iterating over landlords cannot stand in for one over all actors.
+A rule iterating over landlords cannot stand in for one over all actors.
 
 ```compile_fail,E0271
 # fn main() {}
-# use bad_econ_core::system;
+# use bad_econ_core::model::prelude::*;
+# use bad_econ_core::model;
 # use bad_econ_world::{clearing::{Outgoing, Arrivals}, tables::{Actor, Landlord}};
-#[system(over = Landlord)]
+#[model(Landlord)]
 fn wrong_rows(fares: Outgoing<Arrivals<Actor>>) {}
 ```
 
-The receiving kernel cannot collect twice or skip collection on some rows.
+The receiving rule cannot collect twice or skip collection on some rows.
 
 ```compile_fail
 # fn main() {}
-# use bad_econ_core::system;
+# use bad_econ_core::model::prelude::*;
+# use bad_econ_core::model;
 # use bad_econ_world::{clearing::{Incoming, Arrivals}, tables::{Actor, ActorRow}};
-#[system(over = Actor)]
-fn duplicate(mut row: ActorRow, fares: Incoming<Arrivals<Actor>>) {
+#[model(Actor)]
+fn duplicate(row: &mut Actor, fares: Incoming<Arrivals<Actor>>) {
     let key = row.id().row();
     fares.collect(&mut row, key);
     fares.collect(&mut row, key);
@@ -253,10 +256,11 @@ fn duplicate(mut row: ActorRow, fares: Incoming<Arrivals<Actor>>) {
 
 ```compile_fail
 # fn main() {}
-# use bad_econ_core::system;
+# use bad_econ_core::model::prelude::*;
+# use bad_econ_core::model;
 # use bad_econ_world::{clearing::{Incoming, Arrivals}, tables::{Actor, ActorRow}};
-#[system(over = Actor)]
-fn partial(mut row: ActorRow, fares: Incoming<Arrivals<Actor>>) {
+#[model(Actor)]
+fn partial(row: &mut Actor, fares: Incoming<Arrivals<Actor>>) {
     let key = row.id().row();
     if key == 0 {
         fares.collect(&mut row, key);
@@ -270,11 +274,11 @@ A payer cannot withdraw one amount and post another. The compiler compares each 
 # fn main() {}
 # use bad_econ_core::{Ticks, balanced};
 # use bad_econ_world::{clearing::{Outgoing, Arrivals}, tables::{Actor, ActorRow}};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[balanced]
 fn wrong_fare(payer: &mut ActorRow, fares: &mut Outgoing<Arrivals<Actor>>, key: u32,
               charge: Ticks, sent: Ticks) {
-    payer.sub_cash(charge);
+    payer.cash -= charge;
     fares.add_payment(key, sent);
 }
 ```
@@ -283,11 +287,12 @@ Renaming a payment parameter type cannot turn it into an ordinary system paramet
 
 ```compile_fail,E0277
 # fn main() {}
-# use bad_econ_core::system;
+# use bad_econ_core::model::prelude::*;
+# use bad_econ_core::model;
 # use bad_econ_world::{clearing::{Outgoing, Arrivals}, tables::Actor};
 type Fares = Outgoing<Arrivals<Actor>>;
 
-#[system(over = Actor)]
+#[model(Actor)]
 fn unpaired(fares: Fares) {}
 ```
 
@@ -295,7 +300,7 @@ fn unpaired(fares: Fares) {}
 
 Each payment occupies two 32-bit words. Compile-time assertions pin the size and word order to the tick layout. Let `B = 2^32`. A payment with words `low` and `high` represents `low + B × high`.
 
-An atomic addition to the low word returns its previous value. If the sum crosses `B`, the posting adds one carry to the high word. Each wrap subtracts exactly `B` from the low sum and contributes exactly `B` through the high word. Atomic operations on the low word are ordered, so each wrap is counted once. The high additions commute. After all writers finish, the two words encode the exact total whenever it fits in 64 bits. The receiving kernel must run after the posting kernel finishes.
+An atomic addition to the low word returns its previous value. If the sum crosses `B`, the posting adds one carry to the high word. Each wrap subtracts exactly `B` from the low sum and contributes exactly `B` through the high word. Atomic operations on the low word are ordered, so each wrap is counted once. The high additions commute. After all writers finish, the two words encode the exact total whenever it fits in 64 bits. The receiving rule must run after the posting kernel finishes.
 
 ## Amounts and rounding
 
@@ -304,7 +309,7 @@ An atomic addition to the low word returns its previous value. If the sum crosse
 ```no_run
 # fn main() {}
 use bad_econ_core::{Ticks, proof::Funding, proven};
-use cubecl::prelude::*;
+use bad_econ_core::model::prelude::*;
 
 #[proven(available == result.paid + result.remaining, result.paid <= claim)]
 fn settle(available: Ticks, claim: Ticks) -> Funding {
@@ -319,7 +324,7 @@ Returning a different amount from the one that was subtracted breaks the equatio
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, proof::Funding, proven};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[proven(available == result.paid + result.remaining)]
 fn misdirect(available: Ticks, claim: Ticks) -> Funding {
     let paid = funded(available, claim);
@@ -333,7 +338,7 @@ Even a balanced equation must show a plain subtraction is safe.
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, proof::Funding, proven};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[proven(available == result.paid + result.remaining)]
 fn overdraw(available: Ticks, claim: Ticks) -> Funding {
     let remaining = minus(available, claim);
@@ -346,7 +351,7 @@ A prefix needs a bound on its weight.
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, proof::Funding, proven};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[proven(available == result.paid + result.remaining)]
 fn split(available: Ticks, weight: Ticks, total: Ticks) -> Funding {
     let paid = prefix(weight, available, total);
@@ -362,7 +367,7 @@ The checker compares the budget, denominator and order of the weights before acc
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, proof::Allocation, proven};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[proven(result.before + result.share == result.through)]
 fn reversed(first: Ticks, last: Ticks, amount: Ticks, total: Ticks) -> Allocation {
     let end = minimum(last, total);
@@ -382,10 +387,10 @@ Regrouping balances each age band, female age band, recovering mother count, res
 # fn main() {}
 # use bad_econ_core::{Ticks, balanced};
 # use bad_econ_world::tables::ActorRow;
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[balanced]
 fn duplicate(host: &mut ActorRow, people: Ticks) {
-    host.add_living_members(people);
+    host.living_members += people;
 }
 ```
 
@@ -395,13 +400,13 @@ One amount cannot serve as money and as a count of people, goods or homes in the
 # fn main() {}
 # use bad_econ_core::{Ticks, balanced};
 # use bad_econ_world::tables::ActorRow;
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[balanced]
 fn confused(giver: &mut ActorRow, host: &mut ActorRow, amount: Ticks) {
-    giver.sub_cash(amount);
-    host.add_cash(amount);
-    giver.sub_living_members(amount);
-    host.add_living_members(amount);
+    giver.cash -= amount;
+    host.cash += amount;
+    giver.living_members -= amount;
+    host.living_members += amount;
 }
 ```
 
@@ -413,7 +418,7 @@ On a `#[table(ledger)]` table, a conserved column requires ledger write protecti
 # fn main() {}
 # use bad_econ_core::{Ticks, table, policy::Conserved};
 # use bad_econ_world::tables::Cash;
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 type Held = Conserved<Cash>;
 
 #[table(ledger)]
@@ -427,7 +432,7 @@ pub struct Wallet {
 # fn main() {}
 # use bad_econ_core::{Ticks, table, policy::{Conserved, Daily, Reset}};
 # use bad_econ_world::tables::Cash;
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[table(ledger)]
 pub struct Wallet {
     #[policy(Conserved<Cash>)]
@@ -442,7 +447,7 @@ A writable run of adjacent columns cannot include a ledger column.
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, table};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[table]
 pub struct Wallet {
     #[run(Funds, 2)]
@@ -476,16 +481,17 @@ fn skip_sort<M, L, K, F: FnOnce(&Play<'_>), G: FnOnce(&Play<'_>)>(
 }
 ```
 
-In a `#[partitioned]` system, direct writes to the named row must use the current per-key parameter. This check covers the annotated row. Indirect accesses through other tables or references still depend on the engine's ownership rules.
+In a `#[partitioned]` model, direct writes to the named row must use the current per-key parameter. This check covers the annotated row. Indirect accesses through other tables or references still depend on the engine's ownership rules.
 
 ```compile_fail
 # fn main() {}
-# use bad_econ_core::{system, table::At};
+# use bad_econ_core::model::prelude::*;
+# use bad_econ_core::{model, table::At};
 # use bad_econ_world::tables::{Crew, CrewRow, Seat};
-#[system(over = Crew, per = Seat)]
+#[model(Crew)]
 #[partitioned(crew, seat)]
-fn overwrite(mut crew: CrewRow, seat: At<Seat>) {
-    crew.set_owed(At::<Seat>::new(0), crew.view().pay(seat));
+fn overwrite(crew: &mut Crew, seat: At<Seat>) {
+    crew.owed[At::<Seat>::new(0)] = crew.pay[seat];
 }
 ```
 
@@ -493,13 +499,14 @@ Rebinding the key would let different threads overwrite the same seat.
 
 ```compile_fail
 # fn main() {}
-# use bad_econ_core::{system, table::At};
+# use bad_econ_core::model::prelude::*;
+# use bad_econ_core::{model, table::At};
 # use bad_econ_world::tables::{Crew, CrewRow, Seat};
-#[system(over = Crew, per = Seat)]
+#[model(Crew)]
 #[partitioned(crew, seat)]
-fn redirect(mut crew: CrewRow, seat: At<Seat>) {
+fn redirect(crew: &mut Crew, seat: At<Seat>) {
     let seat = At::<Seat>::new(0);
-    crew.set_owed(seat, crew.view().pay(seat));
+    crew.owed[seat] = crew.pay[seat];
 }
 ```
 
@@ -524,7 +531,7 @@ The build checks the material slots, output and retained value of built-in build
 ```no_run
 # fn main() {}
 # use bad_econ_core::{Ticks, proof::Funding, proven};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[proven(stock == result.remaining + result.paid, result.paid == count * rate)]
 fn use_stock(stock: Ticks, rate: u32) -> Funding {
     let count = capacity(stock, rate);
@@ -539,7 +546,7 @@ Changing the rate after calculating capacity can overdraw the input.
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, proof::Funding, proven};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[proven(stock == result.remaining + result.paid)]
 fn changed(stock: Ticks, rate: u32, other: u32) -> Funding {
     let count = capacity(stock, rate);
@@ -554,7 +561,7 @@ A sum without headroom needs a fault check.
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, proof::Funding, proven};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[proven(result.paid == a + b)]
 fn overflow(a: Ticks, b: Ticks) -> Funding {
     let paid = plus(a, b);
@@ -568,11 +575,11 @@ The time budget for a new job splits into work, travel and remaining minutes. Re
 # fn main() {}
 # use bad_econ_core::{Ticks, balanced};
 # use bad_econ_world::tables::{ActorRow, Employee};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[balanced]
 fn lost_time(one: &mut ActorRow<Employee>, two: &mut ActorRow<Employee>, minutes: Ticks) {
-    one.sub_time(minutes);
-    two.add_research_minutes(minutes);
+    one.time -= minutes;
+    two.research_minutes += minutes;
 }
 ```
 
@@ -583,7 +590,7 @@ In the demographic loop each age band splits survivors plus arrivals into retain
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, proof::Funding, proven};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[proven(survivors + arrivals == result.paid + result.remaining)]
 fn drop_arrivals(survivors: u32, arrivals: u32) -> Funding {
     let people = widen(survivors);
@@ -599,8 +606,8 @@ For research, `#[bitwise]` checks every valid input combination for one bit. The
 ```no_run
 # fn main() {}
 # use bad_econ_core::bitwise;
-# use cubecl::prelude::*;
-#[derive(CubeType)]
+# use bad_econ_core::model::prelude::*;
+#[value]
 struct Discovery { known: u32, permitted: u32, adopted: u32 }
 
 #[bitwise(adopted <= known, adopted <= permitted)]
@@ -612,8 +619,8 @@ fn progress(known: u32, permitted: u32, adopted: u32) -> Discovery {
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::bitwise;
-# use cubecl::prelude::*;
-# #[derive(CubeType)]
+# use bad_econ_core::model::prelude::*;
+# #[value]
 # struct Discovery { known: u32, permitted: u32, adopted: u32 }
 #[bitwise(adopted <= known, adopted <= permitted)]
 fn premature(known: u32, permitted: u32, adopted: u32) -> Discovery {
@@ -629,11 +636,11 @@ The per-good use entries on each actor must change by exactly the same amount as
 # fn main() {}
 # use bad_econ_core::{Ticks, balanced, table::At};
 # use bad_econ_world::tables::{ActorRow, EachGood};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[balanced]
 fn incomplete_use(row: &mut ActorRow, good: At<EachGood>, amount: Ticks) {
-    row.sub_inventory(good, amount);
-    row.add_goods_used(good, amount);
+    row.inventory[good] -= amount;
+    row.goods_used[good] += amount;
 }
 ```
 
@@ -642,7 +649,7 @@ The engine generates a single closing test for every scalar tick marked `#[commi
 ```compile_fail,E0080
 # fn main() {}
 # use bad_econ_core::{Ticks, table, policy::{Daily, Reset}};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[table]
 pub struct Order {
     #[commitment]
@@ -657,10 +664,10 @@ Payroll, withholding and spending accept rows with a restricted set of writable 
 # fn main() {}
 # use bad_econ_core::Ticks;
 # use bad_econ_world::tables::{ActorRow, Employee};
-# use cubecl::prelude::*;
-#[cube]
+# use bad_econ_core::model::prelude::*;
+#[calculation]
 fn wrong_access(row: &mut ActorRow<Employee>, value: Ticks) {
-    row.set_pipeline(value);
+    row.pipeline = value;
 }
 ```
 
@@ -705,16 +712,17 @@ fn reverse(waiting: Waiting) -> Arrival {
 
 ```no_run
 # fn main() {}
-# use bad_econ_core::{checked_series, system, schedule::Series, tally::{Enter, Roll, Shares}};
+# use bad_econ_core::model::prelude::*;
+# use bad_econ_core::{checked_series, model, schedule::Series, tally::{Enter, Roll, Shares}};
 # use bad_econ_world::tables::Actor;
 struct Income;
 impl Roll for Income {}
 
-#[system(over = Actor)]
+#[model(Actor)]
 #[dataflow]
 fn provision(mut income: Enter<Income>) {}
 
-#[system(over = Actor)]
+#[model(Actor)]
 #[dataflow]
 fn distribute(income: Shares<Income>) {}
 
@@ -728,11 +736,12 @@ fn plan() -> Series<()> {
 
 ```compile_fail,E0119
 # fn main() {}
-# use bad_econ_core::{checked_series, system, schedule::Series, tally::{Enter, Roll}};
+# use bad_econ_core::model::prelude::*;
+# use bad_econ_core::{checked_series, model, schedule::Series, tally::{Enter, Roll}};
 # use bad_econ_world::tables::Actor;
 # struct Income;
 # impl Roll for Income {}
-# #[system(over = Actor)]
+# #[model(Actor)]
 # #[dataflow]
 # fn provision(mut income: Enter<Income>) {}
 fn duplicate_writer() -> Series<()> {
@@ -745,14 +754,15 @@ fn duplicate_writer() -> Series<()> {
 
 ```compile_fail,E0425
 # fn main() {}
-# use bad_econ_core::{checked_series, system, schedule::Series, tally::{Enter, Roll, Shares}};
+# use bad_econ_core::model::prelude::*;
+# use bad_econ_core::{checked_series, model, schedule::Series, tally::{Enter, Roll, Shares}};
 # use bad_econ_world::tables::Actor;
 # struct Income;
 # impl Roll for Income {}
-# #[system(over = Actor)]
+# #[model(Actor)]
 # #[dataflow]
 # fn provision(mut income: Enter<Income>) {}
-# #[system(over = Actor)]
+# #[model(Actor)]
 # #[dataflow]
 # fn distribute(income: Shares<Income>) {}
 fn uninitialized() -> Series<()> {
@@ -770,8 +780,8 @@ Counter sales, shipped receipts and seller proceeds use one invoice calculation.
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, proven};
-# use cubecl::prelude::*;
-# #[derive(CubeType)]
+# use bad_econ_core::model::prelude::*;
+# #[value]
 # struct Invoice { quantity: Ticks, amount: Ticks }
 #[proven(result.quantity == units, result.amount == result.quantity * price)]
 fn wrong_price(units: u32, price: u32, other: u32) -> Invoice {
@@ -786,7 +796,7 @@ A household pays its own bill first and contributes to the remaining group bill 
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, proof::Allocation, proven};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[proven(result.through <= cash)]
 fn double_spend(cash: Ticks, bill: Ticks, fee: Ticks, control: &mut [u32]) -> Allocation {
     let before = minimum(bill, cash);
@@ -803,7 +813,7 @@ A shift price is the product of minutes and wages per minute. It may need all 64
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, proof::Funding, proven};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 #[proven(cash == result.remaining + result.paid)]
 fn unbounded(cash: Ticks, minutes: u32, wage: u32, requested: u32) -> Funding {
     let price = product(minutes, wage);
@@ -826,9 +836,9 @@ At each step the same `posting` computes the increment of the buyer charge and t
 ```no_run
 # fn main() {}
 # use bad_econ_core::{Ticks, proven};
-# use bad_econ_compute::storage::flags::KernelFaults;
-# use cubecl::prelude::*;
-# #[derive(CubeType)]
+# use bad_econ_core::storage::flags::KernelFaults;
+# use bad_econ_core::model::prelude::*;
+# #[value]
 # struct Entry { charge: Ticks, proceeds: Ticks }
 #[proven(result.charge == prior + result.proceeds, result.proceeds == units * price)]
 fn include(prior: Ticks, units: u32, price: u32, faults: &mut KernelFaults) -> Entry {
@@ -843,9 +853,9 @@ Adding the same invoice twice to the charge breaks the induction.
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, proven};
-# use bad_econ_compute::storage::flags::KernelFaults;
-# use cubecl::prelude::*;
-# #[derive(CubeType)]
+# use bad_econ_core::storage::flags::KernelFaults;
+# use bad_econ_core::model::prelude::*;
+# #[value]
 # struct Entry { charge: Ticks, proceeds: Ticks }
 #[proven(result.charge == prior + result.proceeds, result.proceeds == units * price)]
 fn duplicate(prior: Ticks, units: u32, price: u32, faults: &mut KernelFaults) -> Entry {
@@ -865,8 +875,8 @@ The following unchecked addition has the same symbolic equality as the valid exa
 ```compile_fail
 # fn main() {}
 # use bad_econ_core::{Ticks, proven};
-# use cubecl::prelude::*;
-# #[derive(CubeType)]
+# use bad_econ_core::model::prelude::*;
+# #[value]
 # struct Entry { charge: Ticks, proceeds: Ticks }
 #[proven(result.charge == prior + result.proceeds, result.proceeds == units * price)]
 fn wrap(prior: Ticks, units: u32, price: u32) -> Entry {
@@ -886,9 +896,9 @@ The system macro requires one direct use of the collected amount at the top leve
 
 ```no_run
 # fn main() {}
-# use bad_econ_core::{Ticks, table, system, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Receipts, Issued, Paid}};
+# use bad_econ_core::{Ticks, table, model, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Receipts, Issued, Paid}};
 # use bad_econ_world::host::Control;
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 # #[table]
 # pub struct Account { paid: Ticks, earned: Ticks }
 # struct Trades;
@@ -896,7 +906,7 @@ The system macro requires one direct use of the collected amount at the top leve
 # struct Bills;
 # impl List for Bills { type Row = Invoice; }
 # impl Exchange for Bills { type Source = Trades; type Seller = Account; type Account = Account; }
-#[system(over = Listed<Bills>)]
+#[model(Listed<Bills>)]
 #[transition(Issued<Bills> -> Paid<Bills>)]
 fn pay(port: Invoiced<Bills>, accounts: Accounts, mut control: Control) {
     let run = port.collect(&mut control.words);
@@ -906,18 +916,18 @@ fn pay(port: Invoiced<Bills>, accounts: Accounts, mut control: Control) {
     }
 }
 
-#[system(over = Account)]
-fn receive(mut account: AccountRow, port: Receipts<Bills>) {
+#[model(Account)]
+fn receive(account: &mut Account, port: Receipts<Bills>) {
     let sale = port.collect();
-    account.set_earned(sale.amount());
+    account.earned = sale.amount();
 }
 ```
 
 ```compile_fail
 # fn main() {}
-# use bad_econ_core::{Ticks, table, system, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Receipts, Issued, Paid}};
+# use bad_econ_core::{Ticks, table, model, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Receipts, Issued, Paid}};
 # use bad_econ_world::host::Control;
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 # #[table]
 # pub struct Account { paid: Ticks, earned: Ticks }
 # struct Trades;
@@ -925,7 +935,7 @@ fn receive(mut account: AccountRow, port: Receipts<Bills>) {
 # struct Bills;
 # impl List for Bills { type Row = Invoice; }
 # impl Exchange for Bills { type Source = Trades; type Seller = Account; type Account = Account; }
-#[system(over = Listed<Bills>)]
+#[model(Listed<Bills>)]
 #[transition(Issued<Bills> -> Paid<Bills>)]
 fn pay(port: Invoiced<Bills>, accounts: Accounts, mut control: Control) {
     let run = port.collect(&mut control.words);
@@ -939,9 +949,9 @@ fn pay(port: Invoiced<Bills>, accounts: Accounts, mut control: Control) {
 
 ```compile_fail
 # fn main() {}
-# use bad_econ_core::{Ticks, table, system, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Receipts, Issued, Paid}};
+# use bad_econ_core::{Ticks, table, model, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Receipts, Issued, Paid}};
 # use bad_econ_world::host::Control;
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 # #[table]
 # pub struct Account { paid: Ticks, earned: Ticks }
 # struct Trades;
@@ -949,11 +959,11 @@ fn pay(port: Invoiced<Bills>, accounts: Accounts, mut control: Control) {
 # struct Bills;
 # impl List for Bills { type Row = Invoice; }
 # impl Exchange for Bills { type Source = Trades; type Seller = Account; type Account = Account; }
-#[system(over = Account)]
-fn receive(mut account: AccountRow, port: Receipts<Bills>) {
+#[model(Account)]
+fn receive(account: &mut Account, port: Receipts<Bills>) {
     let sale = port.collect();
     if sale.units() > 0 {
-        account.set_earned(sale.amount());
+        account.earned = sale.amount();
     }
 }
 ```
@@ -989,15 +999,15 @@ The issuer has to post exactly once in an unconditional statement. A second call
 
 ```compile_fail
 # fn main() {}
-# use bad_econ_core::{system, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Issuer, Receipts, Issued, Paid}, system::RowId};
+# use bad_econ_core::{model, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Issuer, Receipts, Issued, Paid}, system::RowId};
 # use bad_econ_world::{host::Control, tables::Actor};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 # struct Trades;
 # impl List for Trades { type Row = Trade; }
 # struct Bills;
 # impl List for Bills { type Row = Invoice; }
 # impl Exchange for Bills { type Source = Trades; type Seller = Actor; type Account = Actor; }
-#[system(over = Listed<Trades>)]
+#[model(Listed<Trades>)]
 fn duplicate(matched: bad_econ_core::settlement::Matched<Bills>, mut port: Issuer<Bills>, mut control: Control) {
     let first = matched.direct(&mut control.words);
     let again = matched.direct(&mut control.words);
@@ -1010,15 +1020,15 @@ Each seller row collects its own totals unconditionally.
 
 ```compile_fail
 # fn main() {}
-# use bad_econ_core::{system, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Issuer, Receipts, Issued, Paid}, system::RowId};
+# use bad_econ_core::{model, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Issuer, Receipts, Issued, Paid}, system::RowId};
 # use bad_econ_world::{host::Control, tables::Actor};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 # struct Trades;
 # impl List for Trades { type Row = Trade; }
 # struct Bills;
 # impl List for Bills { type Row = Invoice; }
 # impl Exchange for Bills { type Source = Trades; type Seller = Actor; type Account = Actor; }
-#[system(over = Actor)]
+#[model(Actor)]
 fn skip(id: RowId, port: Receipts<Bills>) {
     if id.row > 0 {
         let sale = port.collect();
@@ -1030,15 +1040,15 @@ Only the leading invoice in each run may process the buyer's account. The compil
 
 ```compile_fail
 # fn main() {}
-# use bad_econ_core::{system, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Issuer, Receipts, Issued, Paid}, system::RowId};
+# use bad_econ_core::{model, list::{List, Listed}, operator::Trade, settlement::{Exchange, Invoice, Invoiced, Issuer, Receipts, Issued, Paid}, system::RowId};
 # use bad_econ_world::{host::Control, tables::Actor};
-# use cubecl::prelude::*;
+# use bad_econ_core::model::prelude::*;
 # struct Trades;
 # impl List for Trades { type Row = Trade; }
 # struct Bills;
 # impl List for Bills { type Row = Invoice; }
 # impl Exchange for Bills { type Source = Trades; type Seller = Actor; type Account = Actor; }
-#[system(over = Listed<Bills>)]
+#[model(Listed<Bills>)]
 #[transition(Issued<Bills> -> Paid<Bills>)]
 fn unguarded(port: Invoiced<Bills>, mut control: Control) {
     let run = port.collect(&mut control.words);
@@ -1150,24 +1160,26 @@ For a single lane and partition, direct row iteration gives distinct rows. A fix
 
 ```no_run
 # fn main() {}
-# use bad_econ_core::{system, table::At};
+# use bad_econ_core::model::prelude::*;
+# use bad_econ_core::{model, table::At};
 # use bad_econ_world::tables::{Crew, CrewRow, Seat};
-#[system(over = Crew, per = Seat)]
+#[model(Crew)]
 #[partitioned(crew, seat)]
-fn assign(mut crew: CrewRow, seat: At<Seat>) {
-    crew.set_owed(seat, crew.view().pay(seat));
+fn assign(crew: &mut Crew, seat: At<Seat>) {
+    crew.owed[seat] = crew.pay[seat];
 }
 ```
 
 ```compile_fail
 # fn main() {}
-# use bad_econ_core::{system, table::At};
+# use bad_econ_core::model::prelude::*;
+# use bad_econ_core::{model, table::At};
 # use bad_econ_world::tables::{Crew, CrewRow, Seat};
-#[system(over = Crew, per = Seat)]
+#[model(Crew)]
 #[partitioned(crew, seat)]
-fn alias(mut crew: CrewRow, mut other: CrewRow, seat: At<Seat>) {
-    crew.set_owed(seat, crew.view().pay(seat));
-    other.set_owed(At::<Seat>::new(0), crew.view().pay(seat));
+fn alias(crew: &mut Crew, other: &mut Crew, seat: At<Seat>) {
+    crew.owed[seat] = crew.pay[seat];
+    other.owed[At::<Seat>::new(0)] = crew.pay[seat];
 }
 ```
 
@@ -1179,7 +1191,7 @@ Thread coordinates can be copied and edited. They identify a row for a checked c
 
 ```compile_fail,E0599
 # fn main() {}
-# use bad_econ_compute::system::Members;
+# use bad_econ_core::model::backend::bad_econ_compute::system::Members;
 # use bad_econ_core::table::{Ref, Unique};
 # use bad_econ_world::tables::Actor;
 fn forged(members: &Members) -> Unique<Actor> {

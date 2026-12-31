@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{Simulation, World, reporting::observation::DayAudit};
 use anyhow::Result;
-use bad_econ_compute::threads::hurried;
+use bad_econ_core::threads::hurried;
 use bad_econ_core::{operator::append_rows, table::TableName};
 use bad_econ_domain::ActorRows;
 use bad_econ_economy::{

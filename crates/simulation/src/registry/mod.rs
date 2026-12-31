@@ -11,7 +11,7 @@ mod systems;
 pub(crate) mod tests;
 pub(super) mod transitions;
 use anyhow::{Context, Result};
-use bad_econ_compute::{Device, threads::hurried};
+use bad_econ_core::{Device, threads::hurried};
 use bad_econ_core::{
     operator::{RowChanges, RowRevision},
     stream::StreamStore,

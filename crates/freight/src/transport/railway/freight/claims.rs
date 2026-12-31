@@ -4,14 +4,14 @@ use super::{
     booking::{Shipment, booking},
     *,
 };
-use bad_econ_compute::parallel::group::key_bits;
+use bad_econ_core::parallel::group::key_bits;
 use bad_econ_core::{
     gift::Raise,
     list::{List, ListMany, Listed},
+    model,
     operator::{Allocation, FillMode, Precedence},
     record,
     stream::{FieldSpan, Granted, StreamStore},
-    system,
     table::{ColumnMarker, TableName},
 };
 use bad_econ_world::host::Control;
@@ -36,18 +36,18 @@ impl List for Served {
     type Row = Granted<Claim>;
 }
 
-#[derive(CubeType)]
+#[value]
 struct Queue {
     booking: Ref<Booking>,
     place: u32,
 }
 
-#[cube]
+#[calculation]
 impl Queue {
     fn of(booking: &BookingRow) -> Queue {
         Queue {
             booking: booking.id(),
-            place: booking.place(),
+            place: booking.place,
         }
     }
 
@@ -65,9 +65,9 @@ impl Queue {
     }
 }
 
-#[system(over = Booking)]
+#[model]
 pub(super) fn file_claims(
-    booking: BookingRow,
+    booking: &Booking,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -76,15 +76,15 @@ pub(super) fn file_claims(
     limits: Limits,
     mut claims: ListMany<Claims>,
 ) {
-    if booking.state().is(BookingState::Ready) {
+    if booking.state.is(BookingState::Ready) {
         let map = &rail.map;
         let shipment = Shipment::of(
             &config,
             &profiles,
             &rail,
-            &actors.at(booking.buyer()),
+            &actors.at(booking.buyer),
             &booking.view(),
-            booking.quantity(),
+            booking.quantity,
             &mut control.words,
         );
         let queue = Queue::of(&booking);
@@ -131,7 +131,7 @@ pub(super) fn serve(yard: &CoreWorld, claims: &StreamStore) -> StreamStore {
     )
 }
 
-#[system(over = Listed<Served>)]
+#[model(Listed<Served>)]
 pub(super) fn turn_away(
     position: RowId,
     served: Listed<Served>,

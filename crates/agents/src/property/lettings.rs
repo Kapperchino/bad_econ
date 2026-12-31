@@ -1,11 +1,12 @@
 use super::{landlords::rental_units, rent::current_quote};
 use crate::*;
 use anyhow::Result;
-use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::gpu::random::mix;
 use bad_econ_core::{
     list::{List, Listed, Listing},
+    model,
     operator::{Fare, Ladder, PriceOrder, Sharing, Supply, Trade, TradeBook, TradeRows, Want},
-    parameters, system,
+    parameters,
     system::Clock,
     table::{At, Ref, Unique},
     tally::{Columns, Fill, Post, Sheet, Sums, Tally},
@@ -121,43 +122,43 @@ fn commute_reach(speed: u32) -> u32 {
     speed.saturating_mul(COMMUTE_LIMIT_MINUTES)
 }
 
-#[cube]
+#[calculation]
 fn turn(actor: u32, seed: u32, day: u32) -> u32 {
-    mix(actor ^ mix(seed ^ day)) >> comptime!(u32::BITS - TURN_BITS)
+    mix(actor ^ mix(seed ^ day)) >> const { u32::BITS - TURN_BITS }
 }
 
-#[cube]
+#[calculation]
 fn job_site(household: &ActorView) -> u32 {
-    let employer = household.employer().extract(LOW_WORD);
+    let employer = household.employer.extract(LOW_WORD);
     select(employer > 0, employer - 1, household.id().row())
 }
 
-#[cube]
+#[calculation]
 fn within_reach(config: &EconomyConfig, profiles: &Profiles<Reading>, from: u32, to: u32) -> bool {
     let speed = config.commute_speed;
     let origin = profiles.at(Ref::new(from)).location();
     origin.distance(&profiles.at(Ref::new(to)).location())
         <= select(
-            speed > u32::MAX / comptime!(COMMUTE_LIMIT_MINUTES),
+            speed > u32::MAX / const { COMMUTE_LIMIT_MINUTES },
             u32::MAX,
-            speed * comptime!(COMMUTE_LIMIT_MINUTES),
+            speed * const { COMMUTE_LIMIT_MINUTES },
         )
 }
 
-#[cube]
+#[calculation]
 fn rent_budget(config: &EconomyConfig, household: &ActorView) -> Ticks {
     positive(
-        positive(household.cash(), unfunded_freight(config, household)),
-        household.rent_arrears(),
+        positive(household.cash, unfunded_freight(config, household)),
+        household.rent_arrears,
     )
 }
 
-#[cube]
+#[calculation]
 fn landlord_key(config: &EconomyConfig, landlord: u32) -> u32 {
     landlord - config.first_firm
 }
 
-#[derive(CubeType)]
+#[value]
 struct Tenancy {
     landlord: u32,
     kept: u32,
@@ -165,7 +166,7 @@ struct Tenancy {
     sought: u32,
 }
 
-#[cube]
+#[calculation]
 impl Tenancy {
     fn kept(
         config: &EconomyConfig,
@@ -173,7 +174,7 @@ impl Tenancy {
         actors: &Actors,
         household: &ActorView,
     ) -> Tenancy {
-        let landlord = household.landlord().extract(LOW_WORD);
+        let landlord = household.landlord.extract(LOW_WORD);
         let firm = select(landlord > 0, landlord - 1, household.id().row());
         let open = landlord > 0
             && !equal(
@@ -186,7 +187,7 @@ impl Tenancy {
         let need = rental_units(config, profiles, household);
         let kept = select(
             open,
-            min(need, household.housing_available().extract(LOW_WORD)),
+            min(need, household.housing_available.extract(LOW_WORD)),
             0u32,
         );
         Tenancy {
@@ -205,12 +206,12 @@ impl Tenancy {
         household: &ActorView,
         lot: u32,
     ) -> Tenancy {
-        let kept = household.housing_available().extract(LOW_WORD);
+        let kept = household.housing_available.extract(LOW_WORD);
         let need = rental_units(config, profiles, household);
         let rent = current_quote(config, actors, household);
         let able = means.renters(household, rent, lot);
         Tenancy {
-            landlord: household.landlord().extract(LOW_WORD),
+            landlord: household.landlord.extract(LOW_WORD),
             kept,
             need,
             sought: max(kept, min(able, need)),
@@ -218,9 +219,9 @@ impl Tenancy {
     }
 }
 
-#[system(over = Actor)]
+#[model]
 fn keep_tenancies(
-    mut row: ActorRow,
+    row: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -228,12 +229,11 @@ fn keep_tenancies(
     mut kept: Post<Kept>,
 ) {
     if profiles.at(Ref::beside(row.id())).kind().is_household() {
-        #[comptime]
         match &roster.crews {
-            ComptimeOption::None => {
+            None => {
                 let tenancy = Tenancy::kept(&config, &profiles, &actors, &row.view());
-                row.set_housing_available(ticks(tenancy.kept, 0));
-                row.set_landlord(ticks(tenancy.landlord, 0));
+                row.housing_available = ticks(tenancy.kept, 0);
+                row.landlord = ticks(tenancy.landlord, 0);
                 if tenancy.kept > 0 {
                     kept.post(
                         landlord_key(&config, tenancy.landlord - 1),
@@ -242,10 +242,10 @@ fn keep_tenancies(
                     );
                 }
             }
-            ComptimeOption::Some(crews) => {
+            Some(crews) => {
                 let mut crew = crews.claim(Unique::<Crew>::beside::<Actor>(row.own()));
                 keep_homes(&config, &profiles, &actors, &row.view(), &mut crew);
-                for seat in 0..comptime!(LODGES) {
+                for seat in 0..const { LODGES } {
                     let home = lodgings::Tenancy::at(&crew.view(), seat);
                     if home.homes > 0 {
                         kept.post(landlord_key(&config, home.landlord - 1), home.homes, 0u32);
@@ -257,7 +257,7 @@ fn keep_tenancies(
     }
 }
 
-#[cube]
+#[calculation]
 fn lets(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -272,7 +272,7 @@ fn lets(
     ) && within_reach(config, profiles, landlord, job_site(household))
 }
 
-#[cube]
+#[calculation]
 fn keep_homes(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -280,7 +280,7 @@ fn keep_homes(
     household: &ActorView,
     crew: &mut CrewRow,
 ) {
-    for seat in 0..comptime!(LODGES) {
+    for seat in 0..const { LODGES } {
         let home = lodgings::Tenancy::at(&crew.view(), seat);
         if home.homes > 0 && !lets(config, profiles, actors, household, home.landlord - 1) {
             lodgings::Tenancy {
@@ -294,9 +294,9 @@ fn keep_homes(
     trim_homes(crew, min(held, rental_units(config, profiles, household)));
 }
 
-#[system(over = Actor)]
+#[model]
 fn list_seekers(
-    row: ActorRow,
+    row: &Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -329,7 +329,7 @@ fn list_seekers(
                 clock.day(),
             ),
             access: 1u32,
-            limit: comptime!(HIGHEST_RENT),
+            limit: const { HIGHEST_RENT },
             rate: 0u32,
             x: place.x,
             y: place.y,
@@ -339,18 +339,17 @@ fn list_seekers(
     }
 }
 
-#[cube]
+#[calculation]
 fn standing_homes(roster: &Roster, tenancy: &Tenancy) -> u32 {
-    #[comptime]
     match &roster.crews {
-        ComptimeOption::None => 0u32.runtime(),
-        ComptimeOption::Some(_) => tenancy.kept,
+        None => 0u32,
+        Some(_) => tenancy.kept,
     }
 }
 
-#[system(over = Landlord)]
+#[model]
 fn list_vacancies(
-    landlord: LandlordRow,
+    landlord: &Landlord,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -360,7 +359,7 @@ fn list_vacancies(
     kept: Sums<Kept>,
     mut vacancies: Listing<Vacancies>,
 ) {
-    let firm = actors.at(landlord.firm().target());
+    let firm = actors.at(landlord.firm.target());
     let supply = firm
         .inventory(each_good(good_word(Good::Housing)))
         .extract(LOW_WORD);
@@ -386,19 +385,19 @@ fn list_vacancies(
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Offer {
     landlord: u32,
     units: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Choice {
     own: Offer,
     best: Offer,
 }
 
-#[cube]
+#[calculation]
 impl Choice {
     fn among(landlords: &Landlords, trades: &TradeRows, household: u32, incumbent: u32) -> Choice {
         let first = trades.first(household);
@@ -449,7 +448,7 @@ impl Choice {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Settled {
     landlord: u32,
     housed: u32,
@@ -457,7 +456,7 @@ struct Settled {
     released: u32,
 }
 
-#[cube]
+#[calculation]
 impl Settled {
     fn of(choice: &Choice, tenancy: &Tenancy) -> Settled {
         let shortfall = tenancy.sought - min(tenancy.sought, tenancy.kept);
@@ -489,9 +488,9 @@ impl Settled {
     }
 }
 
-#[system(over = Actor)]
+#[model]
 fn book_lettings(
-    mut row: ActorRow,
+    row: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -514,9 +513,8 @@ fn book_lettings(
             &row.view(),
             mix(terms.seed ^ clock.day()),
         );
-        #[comptime]
         match &roster.crews {
-            ComptimeOption::None => {
+            None => {
                 let choice = Choice::among(
                     &landlords,
                     &trades.trades(),
@@ -524,8 +522,8 @@ fn book_lettings(
                     tenancy.landlord,
                 );
                 let settled = Settled::of(&choice, &tenancy);
-                row.set_housing_available(ticks(settled.housed, 0));
-                row.set_landlord(ticks(settled.landlord, 0));
+                row.housing_available = ticks(settled.housed, 0);
+                row.landlord = ticks(settled.landlord, 0);
                 if settled.booked > 0 {
                     booked.post(
                         landlord_key(&config, settled.landlord - 1),
@@ -541,7 +539,7 @@ fn book_lettings(
                     );
                 }
             }
-            ComptimeOption::Some(crews) => {
+            Some(crews) => {
                 let own = row.id().row();
                 let mut crew = crews.claim(Unique::<Crew>::beside::<Actor>(row.own()));
                 let trades = trades.trades();
@@ -562,15 +560,15 @@ fn book_lettings(
                 report_homes(&mut row, &crew.view());
             }
         }
-        let housed = row.housing_available().extract(LOW_WORD);
+        let housed = row.housing_available.extract(LOW_WORD);
         census.fill(HOUSED, ticks(housed, 0));
         census.fill(UNHOUSED, ticks(tenancy.need - min(tenancy.need, housed), 0));
     }
 }
 
-#[system(over = Landlord)]
+#[model]
 fn close_lettings(
-    landlord: LandlordRow,
+    landlord: &Landlord,
     config: EconomyConfig,
     actors: Actors,
     mut control: Control,
@@ -579,7 +577,7 @@ fn close_lettings(
     released: Sums<Released>,
     census: Columns<Census>,
 ) {
-    let mut firm = actors.claim(landlord.firm());
+    let mut firm = actors.claim(landlord.firm);
     let key = landlord_key(&config, firm.id().row());
     let housing = good_word(Good::Housing);
     let supply = firm.inventory(each_good(housing));
@@ -601,25 +599,24 @@ fn close_lettings(
     use_input(&mut firm, housing, let_units);
 }
 
-#[system(over = Actor)]
+#[model]
 pub(super) fn gather_rents(
-    mut row: ActorRow,
+    row: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     roster: Roster,
     mut rents: Outgoing<Rents>,
 ) {
     let occupants = rental_units(&config, &profiles, &row.view());
-    let landlord = row.landlord().extract(LOW_WORD);
+    let landlord = row.landlord.extract(LOW_WORD);
     if profiles.at(Ref::beside(row.id())).kind().is_household() {
-        let housed = row.housing_available().extract(LOW_WORD);
-        row.set_housing_available(ticks(min(housed, occupants), 0));
-        #[comptime]
+        let housed = row.housing_available.extract(LOW_WORD);
+        row.housing_available = ticks(min(housed, occupants), 0);
         match &roster.crews {
-            ComptimeOption::None => (),
-            ComptimeOption::Some(crews) => {
+            None => (),
+            Some(crews) => {
                 let mut crew = crews.claim(Unique::<Crew>::beside::<Actor>(row.own()));
-                for seat in 0..comptime!(LODGES) {
+                for seat in 0..const { LODGES } {
                     let home = lodgings::Tenancy::at(&crew.view(), seat);
                     let at = At::<Lodge>::new(seat);
                     let due = crew.rent(at);
@@ -633,12 +630,12 @@ pub(super) fn gather_rents(
                         crew.set_rent(at, zero());
                     }
                 }
-                trim_homes(&mut crew, row.housing_available().extract(LOW_WORD));
+                trim_homes(&mut crew, row.housing_available.extract(LOW_WORD));
             }
         }
     }
     if landlord > 0 {
-        let pending = row.rent_pending();
+        let pending = row.rent_pending;
         bad_econ_world::clearing::assign_rent(
             &mut row,
             &mut rents,
@@ -652,7 +649,7 @@ pub(super) fn gather_rents(
 mod tests {
     use super::*;
     use anyhow::Context;
-    use bad_econ_compute::testing::device;
+    use bad_econ_core::testing::device;
     use bad_econ_core::world::Version;
     use bad_econ_domain::{
         ActorKind, Detail, Economy, Experiment, Field, GroupTarget, HousingState, PURSE_WORDS,

@@ -8,7 +8,7 @@ pub use support::{debit_treasury, pay_support, request_support, support_househol
 pub use tables::{Bank, BankReport, BankRule, Claimant, Loan, LoanDecision, LoanTerm, Treasury};
 
 use anyhow::{Context, Result};
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_core::{
     schedule::{HostStage, Schedule},
     table::{ColumnMarker, Extents},

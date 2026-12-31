@@ -4,7 +4,7 @@ use crate::*;
 use bad_econ_core::table::{ColumnMarker, Pick, Reading};
 use bad_econ_domain::food::WheatHusbandry;
 
-#[cube]
+#[calculation]
 pub fn by_product(output: u32) -> u32 {
     select(
         output == good_word(Good::Grain),
@@ -13,15 +13,15 @@ pub fn by_product(output: u32) -> u32 {
     )
 }
 
-#[cube]
+#[calculation]
 pub fn fodder_price(wheat: u32) -> u32 {
     max(
-        wheat * comptime!(WheatHusbandry::FODDER_PRICE_THIRDS) / 3,
+        wheat * const { WheatHusbandry::FODDER_PRICE_THIRDS } / 3,
         1u32,
     )
 }
 
-#[cube]
+#[calculation]
 pub fn cost_cell(buyer: &ActorView, retail: &FirmView, output: u32, good: u32) -> Pick {
     retail.pick(firm::retail_cost::ID, good - 1).or(
         output == good,
@@ -29,7 +29,7 @@ pub fn cost_cell(buyer: &ActorView, retail: &FirmView, output: u32, good: u32) -
     )
 }
 
-#[cube]
+#[calculation]
 pub fn replacement_cell(buyer: &ActorView, input: u32) -> Pick {
     buyer
         .pick(actor::replacement_cost::ID, 0u32)
@@ -37,14 +37,14 @@ pub fn replacement_cell(buyer: &ActorView, input: u32) -> Pick {
         .or(input == 1, &buyer.pick(actor::second_input_cost::ID, 0u32))
 }
 
-#[cube]
+#[calculation]
 pub fn quote_cell(seller: &ActorView, retail: &FirmView, output: u32, good: u32) -> Pick {
     retail
         .pick(firm::retail_quote::ID, good - 1)
         .or(good == output, &seller.pick(actor::price::ID, 0u32))
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct TradeCells {
     stock: Pick,
     quote: Pick,
@@ -52,7 +52,7 @@ pub struct TradeCells {
     home_fodder: bool,
 }
 
-#[cube]
+#[calculation]
 impl TradeCells {
     pub fn of(
         profiles: &Profiles<Reading>,
@@ -102,12 +102,12 @@ impl TradeCells {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn stock_on_hand(seller: &ActorView, good: u32) -> Ticks {
     stock_cell(seller, good).get::<Ticks>()
 }
 
-#[cube]
+#[calculation]
 fn stock_cell(seller: &ActorView, good: u32) -> Pick {
     seller.pick(actor::inventory::ID, good - 1).or(
         good == good_word(Good::Construction),

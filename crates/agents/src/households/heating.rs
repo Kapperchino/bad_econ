@@ -7,23 +7,23 @@ use bad_econ_world::{
     tables::{ActorRow, ActorView},
 };
 
-#[derive(CubeType)]
+#[value]
 pub struct HeatingDemand {
     comfort: u32,
     freezing: u32,
 }
 
-#[cube]
+#[calculation]
 pub fn freezing_need(config: &EconomyConfig, living: u32) -> u32 {
     living * (max(config.heating_per_person, 2) - 2)
 }
 
-#[cube]
+#[calculation]
 impl HeatingDemand {
     pub fn of(config: &EconomyConfig, household: &ActorView) -> Self {
         HeatingDemand {
-            comfort: household.heating_need().extract(LOW_WORD),
-            freezing: freezing_need(config, household.living_members().extract(LOW_WORD)),
+            comfort: household.heating_need.extract(LOW_WORD),
+            freezing: freezing_need(config, household.living_members.extract(LOW_WORD)),
         }
     }
 
@@ -39,7 +39,7 @@ impl HeatingDemand {
 
     pub fn purchase_need(&self, config: &EconomyConfig, parameters: &EconomyParameters) -> u32 {
         select(
-            comptime!(config.food.income == FoodIncome::PurchasingPower)
+            (const { config.food.income == FoodIncome::PurchasingPower })
                 && parameters.early_round(),
             self.freezing,
             self.comfort,
@@ -69,12 +69,12 @@ impl HeatingDemand {
 
     pub fn schedule(&self, config: &EconomyConfig) -> Heating {
         Heating {
-            comfort: u64::cast_from(self.comfort),
-            minimum: u64::cast_from(select(
-                comptime!(config.food.income == FoodIncome::PurchasingPower),
+            comfort: (self.comfort as u64),
+            minimum: (select(
+                const { config.food.income == FoodIncome::PurchasingPower },
                 self.freezing,
                 self.comfort,
-            )),
+            ) as u64),
             days: food::HouseholdRation::shopping_days(config) - 1,
         }
     }
@@ -82,12 +82,12 @@ impl HeatingDemand {
     pub fn serve(&self, config: &EconomyConfig, household: &mut ActorRow, wallets: &Wallets) {
         let coal = good_word(Good::Coal);
         let wood = good_word(Good::Wood);
-        let coal_stock = household.inventory(each_good(coal));
-        let wood_stock = household.inventory(each_good(wood));
+        let coal_stock = household.inventory[each_good(coal)];
+        let wood_stock = household.inventory[each_good(wood)];
         let heating = self.schedule(config);
         let used = wallets.heat(household.id().row(), coal_stock, wood_stock, &heating);
         consume_final(household, coal, narrowed(used.coal));
         consume_final(household, wood, narrowed(used.wood));
-        household.set_heating_served(narrowed(used.served));
+        household.heating_served = narrowed(used.served);
     }
 }

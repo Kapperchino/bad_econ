@@ -3,7 +3,7 @@ use crate::{
     settlement::labor::Application,
     *,
 };
-use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::gpu::random::mix;
 use bad_econ_core::groups::picked;
 use bad_econ_core::{
     proof::advance,
@@ -27,7 +27,7 @@ use bad_econ_world::{
 const UNION_DRAW: u32 = 0x5eed_0b1d;
 const UNION_RESERVE_DAYS: u32 = 30;
 
-#[derive(CubeType)]
+#[value]
 struct StandingJob {
     employer: u32,
     days: u32,
@@ -43,19 +43,19 @@ word_codes! {
     }
 }
 
-#[cube]
+#[calculation]
 fn job_site(actors: &Actors, worker: &ActorView) -> ActorView {
     actors.at(Ref::<Actor>::new(assigned_row(
-        worker.job().extract(LOW_WORD),
+        worker.job.extract(LOW_WORD),
     )))
 }
 
-#[cube]
+#[calculation]
 impl StandingJob {
     fn load(worker: &ActorView, site: &ActorView) -> Self {
         StandingJob::of(
-            worker.job().extract(LOW_WORD),
-            worker.job_days_remaining().extract(LOW_WORD),
+            worker.job.extract(LOW_WORD),
+            worker.job_days_remaining.extract(LOW_WORD),
             site,
         )
     }
@@ -77,7 +77,7 @@ impl StandingJob {
         control: &mut [u32],
     ) -> Code<OutsideWork> {
         let mut work = code_word::<OutsideWork>(OutsideWork::NewContract);
-        if self.active && site.plan().extract(LOW_WORD) == 0 {
+        if self.active && site.plan.extract(LOW_WORD) == 0 {
             let budget = ShiftBudget::of(config, site, control);
             let seasonal = config.home.seasonal()
                 && farming::is_farm(site, profiles.at(Ref::beside(site.id())).kind().bits());
@@ -92,27 +92,27 @@ impl StandingJob {
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn working_conditions(firm: &ActorView) -> u32 {
-    500 + firm.equipment_condition().extract(LOW_WORD) / 2
-        + firm.safety_provision().extract(LOW_WORD) / 4
+    500 + firm.equipment_condition.extract(LOW_WORD) / 2
+        + firm.safety_provision.extract(LOW_WORD) / 4
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 pub(crate) struct Party {
     pub hands: u32,
     pub capacity: u32,
     pub team: u32,
 }
 
-#[cube]
+#[calculation]
 impl Party {
     pub fn everyone(config: &EconomyConfig, worker: &ActorView) -> Party {
         let team = households::team(config, worker);
         Party {
             hands: team,
-            capacity: worker.time().extract(LOW_WORD) / team,
+            capacity: worker.time.extract(LOW_WORD) / team,
             team,
         }
     }
@@ -121,7 +121,7 @@ impl Party {
         let team = households::team(config, worker);
         Party {
             hands,
-            capacity: (worker.time().extract(LOW_WORD) + crew.away()) / team,
+            capacity: (worker.time.extract(LOW_WORD) + crew.away) / team,
             team,
         }
     }
@@ -134,16 +134,16 @@ impl Party {
     ) -> Party {
         let mut prior = zero();
         for index in 0..seat.index() {
-            let workers = crew.workers(At::<Seat>::new(index));
+            let workers = crew.workers[At::<Seat>::new(index)];
             prior = plus(prior, ticks(workers, 0)).value;
         }
         let team = households::team(config, worker);
-        let allocation = advance(prior, ticks(crew.workers(seat), 0), ticks(team, 0));
+        let allocation = advance(prior, ticks(crew.workers[seat], 0), ticks(team, 0));
         Party::some(config, worker, crew, allocation.share.extract(LOW_WORD))
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub(crate) struct LaborOffer {
     pub eligible: bool,
     pub wage: u32,
@@ -152,7 +152,7 @@ pub(crate) struct LaborOffer {
     pub trip: u32,
 }
 
-#[cube]
+#[calculation]
 impl LaborOffer {
     pub fn application(
         &self,
@@ -182,14 +182,14 @@ impl LaborOffer {
     ) {
         let shift = day.shift;
         let mut eligible = true;
-        let mut wage = firm.wage().extract(LOW_WORD);
-        if comptime!(config.bargaining.wages == WageSetting::Bargained) {
+        let mut wage = firm.wage.extract(LOW_WORD);
+        if const { config.bargaining.wages == WageSetting::Bargained } {
             let members = max(households::consumers(config, worker), 1);
             let negotiation = negotiate(
                 NegotiationRequest {
-                    prior_gross: divide(worker.gross_income(), members),
-                    household_cash: divide(worker.cash(), members),
-                    funded_per_packet: divide(firm.cash(), max(firm.slots().extract(LOW_WORD), 1)),
+                    prior_gross: divide(worker.gross_income, members),
+                    household_cash: divide(worker.cash, members),
+                    funded_per_packet: divide(firm.cash, max(firm.slots.extract(LOW_WORD), 1)),
                     candidate_wage: wage,
                     payable_minutes: shift,
                 },
@@ -200,35 +200,33 @@ impl LaborOffer {
             wage = negotiation.wage.extract(LOW_WORD);
         }
         let crew = party.team;
-        let slots = firm.slots().extract(LOW_WORD);
+        let slots = firm.slots.extract(LOW_WORD);
         let shifts = min(slots, party.hands);
         let duration = day.duration();
         eligible = eligible && slots > 0;
         let mut score = divide(times32(wage * shift, POLICY_SCALE), duration);
-        if comptime!(config.home_production == HomeProduction::Available) {
+        if const { config.home_production == HomeProduction::Available } {
             score = ratio(score, working_conditions(firm), 1000).record(control);
-            let need = worker.food_need().extract(LOW_WORD);
-            let bread = worker
-                .inventory(each_good(good_word(Good::Bread)))
-                .extract(LOW_WORD);
+            let need = worker.food_need.extract(LOW_WORD);
+            let bread = worker.inventory[each_good(good_word(Good::Bread))].extract(LOW_WORD);
             let missing = max(need, bread) - bread;
             let flour =
                 food::HomeKitchen::of(config, worker).flour_for_bread(control, ticks(missing, 0));
             let minutes = times(flour, config.home.baking_minutes).record(control);
             let remaining =
-                day.left_for(shifts, crew - shifts) + worker.home_time().extract(LOW_WORD);
+                day.left_for(shifts, crew - shifts) + worker.home_time.extract(LOW_WORD);
             let self_provision = food::HomeKitchen::available(config, worker)
                 && missing > 0
-                && !lt(worker.inventory(each_good(good_word(Good::Flour))), flour);
+                && !lt(worker.inventory[each_good(good_word(Good::Flour))], flour);
             let paid = times32(wage, shift * shifts);
-            let food_cost = times32(missing, worker.food_price().extract(LOW_WORD));
+            let food_cost = times32(missing, worker.food_price.extract(LOW_WORD));
             eligible = eligible
                 && !(self_provision && lt(ticks(remaining, 0), minutes) && lt(paid, food_cost));
         }
-        let incumbent = worker.job().extract(LOW_WORD) == firm.id().row() + 1;
+        let incumbent = worker.job.extract(LOW_WORD) == firm.id().row() + 1;
         let doubled = plus(score, score).record(control);
         score = ticks(
-            doubled.extract(LOW_WORD) | u32::cast_from(incumbent),
+            doubled.extract(LOW_WORD) | (incumbent as u32),
             doubled.extract(HIGH_WORD),
         );
         self.eligible = eligible;
@@ -238,14 +236,14 @@ impl LaborOffer {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub(crate) struct Seeker<'a> {
     pub config: &'a EconomyConfig,
     pub profiles: &'a Profiles<Reading>,
     pub actors: &'a Actors,
 }
 
-#[cube]
+#[calculation]
 impl<'a> Seeker<'a> {
     pub fn new(
         config: &'a EconomyConfig,
@@ -266,8 +264,8 @@ impl<'a> Seeker<'a> {
         control: &mut [u32],
     ) -> bool {
         let config = self.config;
-        let rural = worker.land_plots().extract(LOW_WORD) > 0;
-        let industrial = comptime!(config.economy == Economy::Industrial);
+        let rural = worker.land_plots.extract(LOW_WORD) > 0;
+        let industrial = const { config.economy == Economy::Industrial };
         let mut seeking = false;
         if available_worker(config, self.profiles, worker)
             && (!industrial || !rural || parameters.matching_round + 1 == MATCHING_ROUNDS as u32)
@@ -296,21 +294,20 @@ impl<'a> Seeker<'a> {
         parameters: &EconomyParameters,
         control: &mut [u32],
     ) -> u32 {
-        #[comptime]
         match &roster.crews {
-            ComptimeOption::None => select(
+            None => select(
                 self.seeks_work(worker, parameters, control),
                 households::team(self.config, worker),
                 0,
             ),
-            ComptimeOption::Some(crews) => {
+            Some(crews) => {
                 let crew = crews.at(Ref::<Crew>::new(worker.id().row()));
-                let rural = worker.land_plots().extract(LOW_WORD) > 0;
-                let waits = comptime!(self.config.economy == Economy::Industrial)
+                let rural = worker.land_plots.extract(LOW_WORD) > 0;
+                let waits = (const { self.config.economy == Economy::Industrial })
                     && rural
                     && parameters.matching_round + 1 != MATCHING_ROUNDS as u32;
                 select(
-                    waits || worker.time().extract(LOW_WORD) == 0,
+                    waits || worker.time.extract(LOW_WORD) == 0,
                     0,
                     self.idle(&crew, worker, control),
                 )
@@ -321,10 +318,10 @@ impl<'a> Seeker<'a> {
     fn idle(&self, crew: &CrewView, worker: &ActorView, control: &mut [u32]) -> u32 {
         let mut busy = 0u32;
         let limit = crew.seats();
-        let mut free = comptime!(SEATS).runtime() - limit;
+        let mut free = const { SEATS } - limit;
         for seat in 0..limit {
             let berth = Berth::at(crew, seat);
-            let hired = crew.hired(At::<Seat>::new(seat));
+            let hired = crew.hired[At::<Seat>::new(seat)];
             let mut bound = 0u32;
             if berth.workers > 0 && hired < berth.workers {
                 let site = self
@@ -352,7 +349,7 @@ impl<'a> Seeker<'a> {
         berth.workers > 0
             && StandingJob::of(berth.employer, berth.days, &site).active
             && Code::<UnionStanding>::load(berth.standing).is(UnionStanding::Working)
-            && worker.time().extract(LOW_WORD) > 0
+            && worker.time.extract(LOW_WORD) > 0
             && site.slots().extract(LOW_WORD) > 0
     }
 
@@ -386,21 +383,21 @@ impl<'a> Seeker<'a> {
     }
 }
 
-#[cube]
+#[calculation]
 fn available_worker(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
     worker: &ActorView,
 ) -> bool {
     profiles.at(Ref::beside(worker.id())).kind().is_household()
-        && worker.employed().extract(LOW_WORD) == 0
-        && worker.time().extract(LOW_WORD) > 0
+        && worker.employed.extract(LOW_WORD) == 0
+        && worker.time.extract(LOW_WORD) > 0
         && !blacklisted(config, worker)
 }
 
-#[cube]
+#[calculation]
 fn blacklisted(config: &EconomyConfig, worker: &ActorView) -> bool {
-    match comptime!(config.labor) {
+    match const { config.labor } {
         LaborOrganization::Individual => false,
         LaborOrganization::Unions => worker
             .code::<UnionStanding>()
@@ -408,25 +405,25 @@ fn blacklisted(config: &EconomyConfig, worker: &ActorView) -> bool {
     }
 }
 
-#[cube]
+#[calculation]
 fn union_wage(config: &EconomyConfig, firm: &ActorView) -> u32 {
-    match comptime!(config.labor) {
+    match const { config.labor } {
         LaborOrganization::Individual => 0,
         LaborOrganization::Unions => agreed_wage(firm),
     }
 }
 
-#[cube]
+#[calculation]
 fn unionized(config: &EconomyConfig, firm: &ActorView) -> bool {
-    match comptime!(config.labor) {
+    match const { config.labor } {
         LaborOrganization::Individual => true,
-        LaborOrganization::Unions => firm.union_members().extract(LOW_WORD) > 0,
+        LaborOrganization::Unions => firm.union_members.extract(LOW_WORD) > 0,
     }
 }
 
-#[cube]
+#[calculation]
 fn picketed(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &ActorView) -> bool {
-    match comptime!(config.labor) {
+    match const { config.labor } {
         LaborOrganization::Individual => false,
         LaborOrganization::Unions => {
             Workplace::of(firm).picketed(profiles.at(Ref::beside(firm.id())).firms())
@@ -434,7 +431,7 @@ fn picketed(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &ActorVi
     }
 }
 
-#[cube]
+#[calculation]
 fn rest_workers(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -442,19 +439,19 @@ fn rest_workers(
     employer: u32,
 ) {
     let crew = households::team(config, &worker.view());
-    let hired = worker.employed().extract(LOW_WORD);
+    let hired = worker.employed.extract(LOW_WORD);
     let worker_at = profiles.at(Ref::beside(worker.id())).location();
     let workplace_at = profiles.at(Ref::new(max(employer, 1) - 1)).location();
     let trip = worker_at.distance(&workplace_at);
-    let shift = worker.hours().extract(LOW_WORD) / max(hired, 1);
+    let shift = worker.hours.extract(LOW_WORD) / max(hired, 1);
     let commute = WorkerDay::commute_minutes(config, trip);
-    let capacity = (worker.time().extract(LOW_WORD) + hired * (shift + commute)) / crew;
+    let capacity = (worker.time.extract(LOW_WORD) + hired * (shift + commute)) / crew;
     let day = WorkerDay::at(config, capacity, shift, trip);
     let left = day.left_for(hired, crew - hired);
-    worker.set_time(ticks(left, 0));
+    worker.time = ticks(left, 0);
 }
 
-#[cube]
+#[calculation]
 fn contract_days(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -464,7 +461,7 @@ fn contract_days(
     let good = profiles.at(Ref::beside(firm.id())).kind().bits();
     let producer = firm.code::<EnterpriseModel>().is(EnterpriseModel::Producer);
     let farm_term = select(
-        worker.land_plots().extract(LOW_WORD) > 0,
+        worker.land_plots.extract(LOW_WORD) > 0,
         HiringTerm::Day as u32,
         HiringTerm::Year as u32,
     );
@@ -481,7 +478,7 @@ fn contract_days(
     )
 }
 
-#[cube]
+#[calculation]
 pub fn finish_day(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -490,15 +487,14 @@ pub fn finish_day(
     worker: &mut ActorRow,
     control: &mut [u32],
 ) {
-    #[comptime]
     match &roster.crews {
-        ComptimeOption::None => finish_household(config, profiles, actors, worker, control),
-        ComptimeOption::Some(crews) => {
+        None => finish_household(config, profiles, actors, worker, control),
+        Some(crews) => {
             let mut crew = crews.claim_row(Ref::<Crew>::beside(worker.id()));
             rest_crews(config, profiles, actors, worker, &crew.view());
             let team = select(
-                worker.living_members().extract(LOW_WORD) > 0,
-                worker.eligible_workers().extract(LOW_WORD),
+                worker.living_members.extract(LOW_WORD) > 0,
+                worker.eligible_workers.extract(LOW_WORD),
                 0,
             );
             let visitors = visitors(config, profiles, actors, &crew.view(), team, control);
@@ -511,20 +507,20 @@ pub fn finish_day(
                 visitors,
                 control,
             );
-            trim_crews(&mut crew, team, worker.union_members().extract(LOW_WORD));
+            trim_crews(&mut crew, team, worker.union_members.extract(LOW_WORD));
             report_job(worker, &crew.view());
-            let everyone = min(worker.union_members().extract(LOW_WORD), team);
-            worker.set_union_members(ticks(max(everyone, union_members(&crew.view())), 0));
+            let everyone = min(worker.union_members.extract(LOW_WORD), team);
+            worker.union_members = ticks(max(everyone, union_members(&crew.view())), 0);
             let idle = team - min(team, seated_workers(&crew.view()));
-            if seats_taken(&crew.view()) == comptime!(SEATS) && idle > 0 {
-                worker.set_parting_workers(ticks(idle, 0));
+            if seats_taken(&crew.view()) == (const { SEATS }) && idle > 0 {
+                worker.parting_workers = ticks(idle, 0);
                 worker.set_code(Code::<Parting>::of(Parting::Crowded));
             }
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn rest_crews(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -533,12 +529,12 @@ fn rest_crews(
     crew: &CrewView,
 ) {
     let team = households::team(config, &worker.view());
-    let capacity = (worker.time().extract(LOW_WORD) + crew.away()) / team;
+    let capacity = (worker.time.extract(LOW_WORD) + crew.away) / team;
     let home = profiles.at(Ref::beside(worker.id())).location();
     let mut left = 0u32;
     let mut hired = 0u32;
     for seat in 0..crew.seats() {
-        let working = crew.hired(At::<Seat>::new(seat));
+        let working = crew.hired[At::<Seat>::new(seat)];
         if working > 0 {
             let site = assigned_row(Berth::at(crew, seat).employer);
             let trip = home.distance(&profiles.at(Ref::new(site)).location());
@@ -550,10 +546,10 @@ fn rest_crews(
     }
     let idle = WorkerDay::at(config, capacity, 0, 0);
     left += idle.left_for(0, team - min(team, hired));
-    worker.set_time(ticks(left, 0));
+    worker.time = ticks(left, 0);
 }
 
-#[cube]
+#[calculation]
 fn earned(berth: &Berth, pay: Ticks, control: &mut [u32]) -> u32 {
     let each = ratio(pay, POLICY_SCALE, max(berth.workers, 1)).record(control);
     households::blend(
@@ -565,7 +561,7 @@ fn earned(berth: &Berth, pay: Ticks, control: &mut [u32]) -> u32 {
     .extract(LOW_WORD)
 }
 
-#[cube]
+#[calculation]
 fn visitors(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -579,7 +575,7 @@ fn visitors(
     let mut leaving = 0u32;
     for seat in 0..crew.seats() {
         let berth = Berth::at(crew, seat);
-        let idle = berth.workers - min(crew.hired(At::<Seat>::new(seat)), berth.workers);
+        let idle = berth.workers - min(crew.hired[At::<Seat>::new(seat)], berth.workers);
         if idle > 0 {
             let site = actors.at(Ref::<Actor>::new(assigned_row(berth.employer)));
             let work = StandingJob::of(berth.employer, berth.days, &site)
@@ -593,7 +589,7 @@ fn visitors(
     picked(lot, surplus, returning, max(returning + leaving, 1))
 }
 
-#[cube]
+#[calculation]
 fn renew_contracts(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -608,7 +604,7 @@ fn renew_contracts(
         let berth = Berth::at(&crew.view(), seat);
         if berth.workers > 0 && berth.employer > 0 {
             let site = actors.at(Ref::<Actor>::new(assigned_row(berth.employer)));
-            let hired = crew.hired(At::<Seat>::new(seat));
+            let hired = crew.hired[At::<Seat>::new(seat)];
             let open = site
                 .code::<EnterpriseState>()
                 .before(EnterpriseState::Liquidating);
@@ -619,7 +615,7 @@ fn renew_contracts(
                 berth.days,
             );
             let remaining = max(signed, 1) - 1;
-            let visiting = min(visitors, crew.newcomers(At::<Seat>::new(seat)));
+            let visiting = min(visitors, crew.newcomers[At::<Seat>::new(seat)]);
             visitors -= visiting;
             let kept = select(ending, hired, berth.workers) - visiting;
             Berth {
@@ -634,7 +630,7 @@ fn renew_contracts(
                 ),
                 standing: berth.standing,
                 grievance: berth.grievance,
-                earnings: earned(&berth, crew.pay(At::<Seat>::new(seat)), control),
+                earnings: earned(&berth, crew.pay[At::<Seat>::new(seat)], control),
                 spent: berth.spent,
             }
             .settle(crew, seat);
@@ -642,7 +638,7 @@ fn renew_contracts(
     }
 }
 
-#[cube]
+#[calculation]
 fn finish_household(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -650,11 +646,11 @@ fn finish_household(
     worker: &mut ActorRow,
     control: &mut [u32],
 ) {
-    let employer = worker.employer().extract(LOW_WORD);
+    let employer = worker.employer.extract(LOW_WORD);
     rest_workers(config, profiles, worker, employer);
     let site = job_site(actors, &worker.view());
     let job = StandingJob::load(&worker.view(), &site);
-    let living = worker.living_members().extract(LOW_WORD) > 0;
+    let living = worker.living_members.extract(LOW_WORD) > 0;
     let continuing = job.active
         && (employer == 0
             || employer == job.employer
@@ -665,29 +661,29 @@ fn finish_household(
     if employer > 0 && !continuing {
         let firm = actors.at(Ref::<Actor>::new(employer - 1));
         days = contract_days(config, profiles, &worker.view(), &firm);
-        let hired = worker.employed().extract(LOW_WORD);
+        let hired = worker.employed.extract(LOW_WORD);
         let unhired = households::team(config, &worker.view()) - hired;
         if unhired > 0 {
-            worker.set_parting_workers(ticks(unhired, 0));
+            worker.parting_workers = ticks(unhired, 0);
             worker.set_code(Code::<Parting>::of(Parting::Unhired));
         }
     }
     let remaining = select(living, max(days, 1) - 1, 0);
     let renewal = living && continuing;
     let current = select(continuing, job.employer, employer);
-    worker.set_job(ticks(select(remaining > 0 || renewal, current, 0), 0));
-    worker.set_job_days_remaining(ticks(remaining, 0));
+    worker.job = ticks(select(remaining > 0 || renewal, current, 0), 0);
+    worker.job_days_remaining = ticks(remaining, 0);
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn payroll_members(
     profiles: &Profiles<Reading>,
     config: &EconomyConfig,
     actor: Ref<Actor>,
 ) -> u32 {
-    match comptime!(config.household_members) {
+    match const { config.household_members } {
         HouseholdMembers::Multiple => max(profiles.at(Ref::beside(actor)).capacity(), 1),
-        HouseholdMembers::Single => u32::new(1),
+        HouseholdMembers::Single => 1u32,
     }
 }
 
@@ -700,36 +696,36 @@ word_codes! {
     }
 }
 
-#[cube]
+#[calculation]
 fn spendable_cash(firm: &ActorView, control: &mut [u32]) -> Ticks {
-    positive(firm.cash(), obligation(firm, control))
+    positive(firm.cash, obligation(firm, control))
 }
 
-#[cube]
+#[calculation]
 fn standing_wage(firm: &ActorView) -> u32 {
     max(
-        firm.uncapped_wage().extract(LOW_WORD),
-        firm.wage().extract(LOW_WORD),
+        firm.uncapped_wage.extract(LOW_WORD),
+        firm.wage.extract(LOW_WORD),
     )
 }
 
-#[cube]
+#[calculation]
 fn offer_wage(config: &EconomyConfig, firm: &mut ActorRow, proposed: u32, cap: Ticks) {
     let rate = max(proposed, union_wage(config, &firm.view()));
     let offered = max(
         minimum(ticks(rate, 0), cap).extract(LOW_WORD),
         wage_floor(config),
     );
-    if comptime!(config.economy == Economy::Industrial) {
-        firm.set_uncapped_wage(ticks(select(offered < rate, rate, 0), 0));
+    if const { config.economy == Economy::Industrial } {
+        firm.uncapped_wage = ticks(select(offered < rate, rate, 0), 0);
     }
-    firm.set_wage(ticks(offered, 0));
+    firm.wage = ticks(offered, 0);
 }
 
-#[cube]
+#[calculation]
 pub fn post_wage(config: &EconomyConfig, firm: &mut ActorRow, control: &mut [u32]) {
     let minutes = shift_minutes(config, &firm.view());
-    if comptime!(config.economy == Economy::Industrial) && config.wage_increment > 0 && minutes > 0
+    if (const { config.economy == Economy::Industrial }) && config.wage_increment > 0 && minutes > 0
     {
         let cash = spendable_cash(&firm.view(), control);
         let rate = standing_wage(&firm.view());
@@ -737,23 +733,23 @@ pub fn post_wage(config: &EconomyConfig, firm: &mut ActorRow, control: &mut [u32
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct PlannedCrew {
     plan: u32,
     vacancies: u32,
 }
 
-#[cube]
+#[calculation]
 impl PlannedCrew {
     pub fn of(firm: &ActorView) -> Self {
         PlannedCrew {
-            plan: firm.plan().extract(LOW_WORD),
-            vacancies: firm.slots().extract(LOW_WORD),
+            plan: firm.plan.extract(LOW_WORD),
+            vacancies: firm.slots.extract(LOW_WORD),
         }
     }
 }
 
-#[cube]
+#[calculation]
 pub fn bid_for_vacancies(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -762,9 +758,9 @@ pub fn bid_for_vacancies(
     previous: &PlannedCrew,
     control: &mut [u32],
 ) {
-    let plan = firm.plan().extract(LOW_WORD);
+    let plan = firm.plan.extract(LOW_WORD);
     let increment = config.wage_increment;
-    if comptime!(config.economy == Economy::Industrial)
+    if (const { config.economy == Economy::Industrial })
         && increment > 0
         && previous.vacancies > 0
         && plan > previous.plan - previous.vacancies
@@ -778,15 +774,15 @@ pub fn bid_for_vacancies(
         let date = farming::CropCalendar::new(config).on(day);
         let funded = date.funded_shifts(config, &firm.view(), good, &budget, control);
         let rise = times32(increment * minutes, plan);
-        let spare = positive(firm.cash(), firm.operating_reserve());
+        let spare = positive(firm.cash, firm.operating_reserve);
         if !lt(spare, rise) && !lt(funded, ticks(plan, 0)) {
-            firm.set_uncapped_wage(zero());
-            firm.set_wage(ticks(wage, 0));
+            firm.uncapped_wage = zero();
+            firm.wage = ticks(wage, 0);
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn organised(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -798,16 +794,16 @@ fn organised(
     draw < config.statutes.setting(Statute::UnionProtection) && unionized(config, firm)
 }
 
-#[cube]
+#[calculation]
 fn affords_premium(config: &EconomyConfig, firm: &ActorView, increment: u32) -> bool {
     let rise = times32(
         increment * shift_minutes(config, firm),
-        max(firm.plan().extract(LOW_WORD), 1) * UNION_RESERVE_DAYS,
+        max(firm.plan.extract(LOW_WORD), 1) * UNION_RESERVE_DAYS,
     );
-    !lt(positive(firm.cash(), firm.operating_reserve()), rise)
+    !lt(positive(firm.cash, firm.operating_reserve), rise)
 }
 
-#[cube]
+#[calculation]
 pub fn adjust_wage(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -817,27 +813,27 @@ pub fn adjust_wage(
 ) {
     let increment = config.wage_increment;
     if increment > 0 {
-        let plan = firm.plan().extract(LOW_WORD);
-        let industrial = comptime!(config.economy == Economy::Industrial);
+        let plan = firm.plan.extract(LOW_WORD);
+        let industrial = const { config.economy == Economy::Industrial };
         let organised = organised(config, profiles, &firm.view(), day);
         let premium = organised && affords_premium(config, &firm.view(), increment);
-        let mut cash = firm.cash();
+        let mut cash = firm.cash;
         let mut cut = !organised;
-        if comptime!(config.economy == Economy::Industrial) {
+        if const { config.economy == Economy::Industrial } {
             cash = positive(cash, obligation(&firm.view(), control));
-            cut = cut && plan > 0 && firm.slots().extract(LOW_WORD) == 0;
+            cut = cut && plan > 0 && firm.slots.extract(LOW_WORD) == 0;
         }
         let cap = divide(
             divide(cash, shift_minutes(config, &firm.view())),
             select(industrial, 1, max(plan, 1)),
         );
-        let wage = if comptime!(config.economy == Economy::Industrial) {
+        let wage = if const { config.economy == Economy::Industrial } {
             standing_wage(&firm.view())
         } else {
-            firm.wage().extract(LOW_WORD)
+            firm.wage.extract(LOW_WORD)
         };
         let change = Code::<WageChange>::select(
-            (!industrial && firm.slots().extract(LOW_WORD) > 0) || premium,
+            (!industrial && firm.slots.extract(LOW_WORD) > 0) || premium,
             Code::<WageChange>::of(WageChange::Raise),
             Code::<WageChange>::select(
                 cut,

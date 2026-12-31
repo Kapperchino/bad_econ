@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::Result;
 use bad_econ_compute::Device;
+pub use bad_econ_compute::testing::device;
 
 pub fn run_cases<T: Table, C>(
     device: &Device,

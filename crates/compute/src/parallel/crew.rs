@@ -25,8 +25,12 @@ pub struct Chunk {
 #[cube]
 impl Chunk {
     pub fn of(count: u32, members: &Members) -> Chunk {
-        let span = ceildiv(count, members.width);
-        let start = min(members.unit * span, count);
+        Self::partition(count, members.unit, members.width)
+    }
+
+    pub fn partition(count: u32, unit: u32, width: u32) -> Chunk {
+        let span = ceildiv(count, width);
+        let start = min(unit * span, count);
         Chunk {
             start,
             end: min(start + span, count),

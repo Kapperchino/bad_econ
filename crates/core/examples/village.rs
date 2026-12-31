@@ -32,9 +32,8 @@ mod harvest {
         fn contribute(&mut self, villages: &mut [Village], season: Season) {
             if self.random(0) < season.rain {
                 let due = villages[self.home as usize].levy;
-                let amount = self.share(due);
-                self.reserves -= amount;
-                villages[self.home as usize].stores += amount;
+                self.reserves
+                    .transfer(&mut villages[self.home as usize].stores, self.share(due));
             }
         }
     }

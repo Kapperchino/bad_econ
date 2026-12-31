@@ -24,18 +24,18 @@ word_codes! {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Growers {
     growing: u64,
     firms: u64,
 }
 
-#[cube]
+#[calculation]
 impl Growers {
     fn of(config: &EconomyConfig, profiles: &Profiles<Reading>, firm: &ActorView) -> Self {
         Growers {
-            growing: u64::cast_from(expanding_firms(config, profiles, firm)),
-            firms: u64::cast_from(profiles.at(Ref::beside(firm.id())).firms()),
+            growing: (expanding_firms(config, profiles, firm) as u64),
+            firms: (profiles.at(Ref::beside(firm.id())).firms() as u64),
         }
     }
 
@@ -53,13 +53,13 @@ impl Growers {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Expansion {
     pub units: u32,
     pub work: u32,
 }
 
-#[cube]
+#[calculation]
 impl Expansion {
     pub fn plan(
         tables: &MarketTables,
@@ -70,8 +70,8 @@ impl Expansion {
         control: &mut [u32],
     ) -> Self {
         let installed = installed_units(profiles, firm);
-        let planned = plant_units(profiles, firm) + firm.requested_plots().extract(LOW_WORD);
-        let batch = firm.output_ticks().extract(LOW_WORD);
+        let planned = plant_units(profiles, firm) + firm.requested_plots.extract(LOW_WORD);
+        let batch = firm.output_ticks.extract(LOW_WORD);
         let merchant = merchant(firm);
         let handling = divide(
             daily_handling_capacity(config, profiles, firm),
@@ -87,14 +87,14 @@ impl Expansion {
         let demand = select(
             merchant,
             handling_demand(profiles, firm, retail, control),
-            firm.demand(),
+            firm.demand,
         );
         let throughput = divide_up(demand, max(output, 1), control);
         let room = positive(
             storage_capacity(profiles, firm),
             storage_used(config, firm, control),
         );
-        let cramped = merchant && lt(room, firm.storage_wanted());
+        let cramped = merchant && lt(room, firm.storage_wanted);
         let stored = ticks(select(cramped, installed + 1, 0u32), 0);
         let needed = maximum(throughput, stored);
         let growers = Growers::of(config, profiles, firm);
@@ -102,25 +102,21 @@ impl Expansion {
             profiles.at(Ref::beside(firm.id())).opening_capacity(),
             unit_crew(firm),
         );
-        let missing = growers.missing(
-            native(needed),
-            u64::cast_from(opening),
-            u64::cast_from(planned),
-        );
-        let method = firm.plant_method().extract(LOW_WORD);
+        let missing = growers.missing(native(needed), opening as u64, planned as u64);
+        let method = firm.plant_method.extract(LOW_WORD);
         let work = unit_building(firm, method);
         let machines = machine_tools(config, profiles, firm, 1, method);
         let price = max(
             native(plus(cost(config, work), tools_cost(tables, machines)).record(control)),
             1,
         );
-        let spare = growers.share(native(positive(firm.cash(), firm.operating_reserve())));
-        let units = u32::cast_from(min(missing, quotient(spare, price)));
+        let spare = growers.share(native(positive(firm.cash, firm.operating_reserve)));
+        let units = min(missing, quotient(spare, price)) as u32;
         Expansion { units, work }
     }
 }
 
-#[cube]
+#[calculation]
 pub fn expand(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -138,12 +134,12 @@ pub fn expand(
         && property::authorized(config, regions, &firm.view(), owner)
     {
         property::extend_construction(config, profiles, firm, units, units * growth.work);
-        let granted = match comptime!(config.property) {
+        let granted = match const { config.property } {
             PropertyModel::Implicit => units * unit_crew(&firm.view()),
             PropertyModel::Regional => 0u32,
         };
-        let pending = firm.pending_capacity().extract(LOW_WORD);
-        firm.set_pending_capacity(ticks(pending + granted, 0));
+        let pending = firm.pending_capacity.extract(LOW_WORD);
+        firm.pending_capacity = ticks(pending + granted, 0);
     }
 }
 
@@ -162,19 +158,18 @@ impl ProductionRecipe {
     const CREW: u32 = 6;
 }
 
-#[cube]
-fn recipe_cell(firm: &ActorView, #[comptime] recipe: ProductionRecipe, offset: u32) -> Ticks {
-    match comptime!(recipe) {
+#[calculation]
+fn recipe_cell(firm: &ActorView, #[fixed] recipe: ProductionRecipe, offset: u32) -> Ticks {
+    match const { recipe } {
         ProductionRecipe::Basic => firm.basic_recipe(At::<BasicRecipe>::new(offset)),
         ProductionRecipe::Active => firm.recipe(At::<Recipe>::new(offset)),
     }
 }
 
-#[cube]
+#[calculation]
 fn replacement_cost(firm: &ActorView, output: u32, control: &mut [u32]) -> Ticks {
     let mut cost = zero();
-    #[unroll]
-    for input in 0..INPUT_SLOTS {
+    for input in const { 0..INPUT_SLOTS } {
         if firm.inputs(At::<Inputs>::new(input)).extract(LOW_WORD) > 0 {
             cost = plus(
                 cost,
@@ -189,12 +184,12 @@ fn replacement_cost(firm: &ActorView, output: u32, control: &mut [u32]) -> Ticks
         }
     }
     if merchant(firm) {
-        cost = times32(output, firm.replacement_cost().extract(LOW_WORD));
+        cost = times32(output, firm.replacement_cost.extract(LOW_WORD));
     }
     cost
 }
 
-#[cube]
+#[calculation]
 pub fn maintain_equipment(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -204,19 +199,19 @@ pub fn maintain_equipment(
     let firms = profiles.at(Ref::beside(firm.id())).firms();
     let needed = ticks(firms, 0);
     let status = firm.code::<EnterpriseState>();
-    let condition = firm.equipment_condition().extract(LOW_WORD);
+    let condition = firm.equipment_condition.extract(LOW_WORD);
     let wear = min(packets / firms, POLICY_SCALE);
     let worn = max(condition, wear) - wear;
     let tools_at = each_good(good_word(Good::Tools));
-    let tools = firm.inventory(tools_at);
+    let tools = firm.inventory[tools_at];
     let maintenance = worn < 700 && !lt(tools, needed) && status.is(EnterpriseState::Operating);
     if maintenance {
         use_input(firm, good_word(Good::Tools), needed);
     }
-    firm.set_equipment_condition(ticks(select(maintenance, POLICY_SCALE, worn), 0));
-    let safety = firm.safety_provision().extract(LOW_WORD);
-    let spare = firm.inventory(tools_at);
-    let funded = !lt(firm.cash(), times32(firms, 5000));
+    firm.equipment_condition = ticks(select(maintenance, POLICY_SCALE, worn), 0);
+    let safety = firm.safety_provision.extract(LOW_WORD);
+    let spare = firm.inventory[tools_at];
+    let funded = !lt(firm.cash, times32(firms, 5000));
     let mandate = config.statutes.setting(Statute::LaborProtection);
     let duty = Code::<SafetyDuty>::select(
         safety < mandate,
@@ -229,18 +224,18 @@ pub fn maintain_equipment(
     );
     if duty.is_not(SafetyDuty::Met) && !lt(spare, needed) {
         use_input(firm, good_word(Good::Tools), needed);
-        firm.set_safety_provision(ticks(
+        firm.safety_provision = ticks(
             select(
                 duty.is(SafetyDuty::Mandated),
                 max(mandate, VOLUNTARY_SAFETY),
                 VOLUNTARY_SAFETY,
             ),
             0,
-        ));
+        );
     }
 }
 
-#[cube]
+#[calculation]
 pub fn advance_lifecycle(
     tables: &MarketTables,
     config: &EconomyConfig,
@@ -250,11 +245,11 @@ pub fn advance_lifecycle(
     control: &mut [u32],
 ) {
     let status = firm.code::<EnterpriseState>();
-    let cash = firm.cash();
+    let cash = firm.cash;
     let profile = profiles.at(Ref::beside(firm.id()));
     let payroll = times(
         times32(
-            firm.wage().extract(LOW_WORD),
+            firm.wage.extract(LOW_WORD),
             shift_minutes(config, &firm.view()),
         ),
         profile.firms(),
@@ -267,11 +262,11 @@ pub fn advance_lifecycle(
         zero(),
         payroll,
     );
-    let carrying = crop
-        && (!equal(firm.crop_work(), zero()) || !equal(firm.inventory(each_good(good)), zero()));
-    let arrears = firm.rent_arrears();
+    let carrying =
+        crop && (!equal(firm.crop_work, zero()) || !equal(firm.inventory[each_good(good)], zero()));
+    let arrears = firm.rent_arrears;
     let current = equal(arrears, zero());
-    let rent = firm.premises_rent();
+    let rent = firm.premises_rent;
     let funded = current && !lt(cash, plus(payroll, rent).value);
     let financed = current
         && !lt(
@@ -282,10 +277,10 @@ pub fn advance_lifecycle(
             )
             .value,
         );
-    let sales = !equal(firm.sales(), zero());
+    let sales = !equal(firm.sales, zero());
     let established = sales || funded || carrying;
     let viable = select(status.is(EnterpriseState::Forming), financed, established);
-    let inactive = firm.idle_days().extract(LOW_WORD);
+    let inactive = firm.idle_days.extract(LOW_WORD);
     let days = select(viable && current, 0, min(inactive + 1, 365));
     let funded_state = Code::select(
         funded,
@@ -299,16 +294,16 @@ pub fn advance_lifecycle(
         active_state,
     );
     let next = Code::select(status.at_least(EnterpriseState::Liquidating), status, next);
-    firm.set_idle_days(ticks(days, 0));
+    firm.idle_days = ticks(days, 0);
     firm.set_code(next);
 }
 
-#[cube]
+#[calculation]
 fn method_output(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
     firm: &ActorView,
-    #[comptime] recipe: ProductionRecipe,
+    #[fixed] recipe: ProductionRecipe,
     control: &mut [u32],
 ) -> Ticks {
     let crew = max(
@@ -322,10 +317,10 @@ fn method_output(
     );
     let desired = proposed_starts(
         KernelStarts {
-            coverage: u32::cast_from(config.coverage),
-            demand: firm.demand(),
-            finished: firm.inventory(each_good(profiles.at(Ref::beside(firm.id())).kind().bits())),
-            pipeline: firm.pipeline(),
+            coverage: (config.coverage as u32),
+            demand: firm.demand,
+            finished: firm.inventory[each_good(profiles.at(Ref::beside(firm.id())).kind().bits())],
+            pipeline: firm.pipeline,
         },
         control,
     );
@@ -333,15 +328,14 @@ fn method_output(
         divide_up(desired, output, control),
         ticks(staffing_at(profiles, firm, output) / crew, 0),
     );
-    #[unroll]
-    for input in 0..INPUT_SLOTS {
+    for input in const { 0..INPUT_SLOTS } {
         let good =
             recipe_cell(firm, recipe, ProductionRecipe::FIRST_INPUT + input).extract(LOW_WORD);
         if good > 0 {
             packets = minimum(
                 packets,
                 divide(
-                    firm.inventory(each_good(good)),
+                    firm.inventory[each_good(good)],
                     max(
                         recipe_cell(firm, recipe, ProductionRecipe::INPUT_TICKS + input)
                             .extract(LOW_WORD),
@@ -353,28 +347,27 @@ fn method_output(
     }
     packets = minimum(
         packets,
-        divide(firm.cash(), max(labor * firm.wage().extract(LOW_WORD), 1)),
+        divide(firm.cash, max(labor * firm.wage.extract(LOW_WORD), 1)),
     );
     minimum(times(packets, output).record(control), desired)
 }
 
-#[cube]
+#[calculation]
 pub fn select_method(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
     firm: &mut ActorRow,
     control: &mut [u32],
 ) {
-    let method = firm.active_method().extract(LOW_WORD);
-    firm.set_plant_method(ticks(method, 0));
+    let method = firm.active_method.extract(LOW_WORD);
+    firm.plant_method = ticks(method, 0);
     let mut available = true;
-    #[unroll]
-    for input in 0..INPUT_SLOTS {
+    for input in const { 0..INPUT_SLOTS } {
         let good = firm.inputs(At::<Inputs>::new(input)).extract(LOW_WORD);
         if good > 0 {
             available = available
                 && !lt(
-                    firm.inventory(each_good(good)),
+                    firm.inventory[each_good(good)],
                     firm.input_ticks(At::<InputTicks>::new(input)),
                 );
         }
@@ -386,14 +379,14 @@ pub fn select_method(
             config,
             profiles,
             &firm.view(),
-            comptime!(ProductionRecipe::Active),
+            const { ProductionRecipe::Active },
             control,
         );
         let basic = method_output(
             config,
             profiles,
             &firm.view(),
-            comptime!(ProductionRecipe::Basic),
+            const { ProductionRecipe::Basic },
             control,
         );
         constrained = lt(upgraded, basic);
@@ -403,11 +396,11 @@ pub fn select_method(
             let basic = firm.basic_recipe(At::<BasicRecipe>::new(field));
             firm.set_recipe(At::<Recipe>::new(field), basic);
         }
-        firm.set_active_method(zero());
+        firm.active_method = zero();
     }
 }
 
-#[cube]
+#[calculation]
 pub fn reserve_operating_costs(
     tables: &MarketTables,
     config: &EconomyConfig,
@@ -417,21 +410,21 @@ pub fn reserve_operating_costs(
 ) {
     let output_good = profiles.at(Ref::beside(firm.id())).kind().bits();
     let distributor = merchant(&firm.view());
-    if comptime!(config.home_production == HomeProduction::Available)
+    if (const { config.home_production == HomeProduction::Available })
         || distributor
         || config.firm_rent > 0
     {
-        let labor = firm.wage().extract(LOW_WORD) * batch_labor(&firm.view());
-        let output = max(firm.output_ticks().extract(LOW_WORD), 1);
+        let labor = firm.wage.extract(LOW_WORD) * batch_labor(&firm.view());
+        let output = max(firm.output_ticks.extract(LOW_WORD), 1);
         let input_cost = replacement_cost(&firm.view(), output, control);
-        let demand = firm.demand();
+        let demand = firm.demand;
         let least = ticks(profiles.at(Ref::beside(firm.id())).firms(), 0);
         let forecast_packets = maximum(divide_up(demand, output, control), least);
         let capacity = ticks(batches_staffed(config, profiles, &firm.view()), 0);
         let packets = minimum(forecast_packets, capacity);
         let coverage = select(
             distributor,
-            firm.stock_coverage().extract(LOW_WORD),
+            firm.stock_coverage.extract(LOW_WORD),
             config.coverage,
         ) + config.ring;
         let replacement = times(input_cost, coverage).record(control);
@@ -454,11 +447,11 @@ pub fn reserve_operating_costs(
             obligation(&firm.view(), control),
         )
         .record(control);
-        firm.set_operating_reserve(reserve);
+        firm.operating_reserve = reserve;
     }
 }
 
-#[cube]
+#[calculation]
 pub fn purchasing_power(
     tables: &MarketTables,
     config: &EconomyConfig,
@@ -472,7 +465,7 @@ pub fn purchasing_power(
     )
 }
 
-#[cube]
+#[calculation]
 pub fn construction_budget(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -480,14 +473,14 @@ pub fn construction_budget(
     control: &mut [u32],
 ) -> Ticks {
     let kind = profiles.at(Ref::beside(firm.id())).kind();
-    let cash = firm.cash();
+    let cash = firm.cash;
     let distributor = merchant(firm);
     let mut available = cash;
     if !kind.is_household()
-        && (comptime!(config.home_production == HomeProduction::Available) || distributor)
+        && ((const { config.home_production == HomeProduction::Available }) || distributor)
     {
         let labor = batch_payroll(firm);
-        let output = max(firm.output_ticks().extract(LOW_WORD), 1);
+        let output = max(firm.output_ticks.extract(LOW_WORD), 1);
         let replacement = replacement_cost(firm, output, control);
         let packet_cost = plus(labor, replacement).record(control);
         let affordable = if packet_cost.extract(HIGH_WORD) > 0 {
@@ -495,7 +488,7 @@ pub fn construction_budget(
         } else {
             divide(cash, max(packet_cost.extract(LOW_WORD), 1))
         };
-        let demand = firm.demand();
+        let demand = firm.demand;
         let least = ticks(profiles.at(Ref::beside(firm.id())).firms(), 0);
         let forecast = maximum(divide_up(demand, output, control), least);
         let funded = maximum(affordable, least);
@@ -510,7 +503,7 @@ pub fn construction_budget(
             let shifts = maximum(handling, times(planned, days).record(control));
             payroll = plus(
                 times(shifts, labor.extract(LOW_WORD)).record(control),
-                times(firm.premises_rent(), days - 1).record(control),
+                times(firm.premises_rent, days - 1).record(control),
             )
             .record(control);
         }
@@ -526,8 +519,8 @@ pub fn construction_budget(
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_compute::testing::device;
-    use bad_econ_core::{system, table, testing::run_cases};
+    use bad_econ_core::testing::device;
+    use bad_econ_core::{model, table, testing::run_cases};
 
     const OPENING: u32 = 4;
     const MONTH: u32 = 30;
@@ -540,20 +533,20 @@ mod tests {
         planned: u32,
     }
 
-    #[system(over = Works)]
-    fn build_for_a_month(mut works: WorksRow) {
+    #[model]
+    fn build_for_a_month(works: &mut Works) {
         let growers = Growers {
-            growing: u64::cast_from(works.growing()),
-            firms: u64::cast_from(works.firms()),
+            growing: (works.growing as u64),
+            firms: (works.firms as u64),
         };
-        let needed = u64::cast_from(works.needed());
-        let opening = works.firms() * comptime!(OPENING);
+        let needed = works.needed as u64;
+        let opening = works.firms * const { OPENING };
         let mut planned = opening;
-        for _ in 0..comptime!(MONTH) {
-            let missing = growers.missing(needed, u64::cast_from(opening), u64::cast_from(planned));
-            planned += u32::cast_from(missing);
+        for _ in 0..const { MONTH } {
+            let missing = growers.missing(needed, opening as u64, planned as u64);
+            planned += missing as u32;
         }
-        works.set_planned(planned);
+        works.planned = planned;
     }
 
     #[test]

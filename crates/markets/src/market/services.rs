@@ -1,7 +1,7 @@
 use crate::*;
 use bad_econ_core::{
+    model,
     schedule::{Schedule, Series},
-    system,
     system::Group,
     table::{At, Ref},
 };
@@ -18,23 +18,19 @@ use bad_econ_world::{
     world::World,
 };
 
-#[cube]
+#[calculation]
 pub fn construction_book(builder: &ActorView) -> ServiceBook {
-    ServiceBook::new(
-        builder.finished_today(),
-        builder.sales(),
-        builder.unfilled(),
-    )
+    ServiceBook::new(builder.finished_today, builder.sales, builder.unfilled)
 }
 
-#[derive(CubeType)]
+#[value]
 struct Quotes {
     lowest: u32,
     value: Ticks,
     orders: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl Quotes {
     fn none() -> Quotes {
         Quotes {
@@ -51,8 +47,8 @@ impl Quotes {
     }
 
     fn offer(firm: &ActorView, control: &mut [u32]) -> Quotes {
-        let price = firm.price().extract(LOW_WORD);
-        let orders = firm.demand();
+        let price = firm.price.extract(LOW_WORD);
+        let orders = firm.demand;
         Quotes {
             lowest: price,
             value: times(orders, price).record(control),
@@ -60,10 +56,10 @@ impl Quotes {
         }
     }
 
-    fn of(providers: &Providers, #[comptime] provision: Provision, control: &mut [u32]) -> Quotes {
-        let provider = providers.at(Ref::<Provider>::new(comptime!(provision as u32)));
+    fn of(providers: &Providers, #[fixed] provision: Provision, control: &mut [u32]) -> Quotes {
+        let provider = providers.at(Ref::<Provider>::new(const { provision as u32 }));
         let mut quotes = Quotes::none();
-        for stretch in 0..comptime!(Stretch::ALL) {
+        for stretch in 0..const { Stretch::ALL } {
             let stretch = At::<Stretch>::new(stretch);
             quotes.add(
                 &Quotes {
@@ -78,7 +74,7 @@ impl Quotes {
     }
 
     fn going_price(&self, unquoted: u32, control: &mut [u32]) -> u32 {
-        let scale = comptime!(PRICE_LIMIT + 1);
+        let scale = const { PRICE_LIMIT + 1 };
         let average = bounded_product_ratio(
             self.value,
             ticks(scale, 0),
@@ -93,14 +89,14 @@ impl Quotes {
     }
 }
 
-#[cube]
+#[calculation]
 fn offers_service(firm: &ActorView) -> bool {
     firm.code::<EnterpriseModel>().is(EnterpriseModel::Producer) && eligibility::operating(firm)
 }
 
-#[system(over = Provider, per = Stretch, lanes = Workgroup)]
+#[model(collective)]
 fn survey_providers(
-    mut provider: ProviderRow,
+    provider: &mut Provider,
     stretch: At<Stretch>,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
@@ -108,12 +104,12 @@ fn survey_providers(
     mut control: Control,
     group: Group,
 ) {
-    let length = ceildiv(config.actors - config.first_firm, comptime!(Stretch::ALL));
+    let length = ceildiv(config.actors - config.first_firm, const { Stretch::ALL });
     let first = min(config.first_firm + stretch.index() * length, config.actors);
     let mut quotes = Quotes::none();
     for firm in group.split(first, min(first + length, config.actors)) {
         let seller = actors.at(Ref::<Actor>::new(firm));
-        if profiles.at(Ref::beside(seller.id())).kind().bits() == provider.good()
+        if profiles.at(Ref::beside(seller.id())).kind().bits() == provider.good
             && offers_service(&seller)
         {
             let offer = Quotes::offer(&seller, &mut control.words);
@@ -124,13 +120,13 @@ fn survey_providers(
     let value = group.total(quotes.value).record(&mut control.words);
     let orders = group.total(quotes.orders).record(&mut control.words);
     if group.leader() {
-        provider.set_lowest(stretch, lowest);
-        provider.set_value(stretch, value);
-        provider.set_orders(stretch, orders);
+        provider.lowest[stretch] = lowest;
+        provider.value[stretch] = value;
+        provider.orders[stretch] = orders;
     }
 }
 
-#[system(over = Nation)]
+#[model(Nation)]
 fn quote_services(
     config: EconomyConfig,
     mut terms: MarketTerms,
@@ -139,22 +135,22 @@ fn quote_services(
     providers: Providers,
 ) {
     let control = &mut control.words;
-    let construction = Quotes::of(&providers, comptime!(Provision::Construction), control);
-    let haulage = Quotes::of(&providers, comptime!(Provision::Haulage), control);
-    let tools = Quotes::of(&providers, comptime!(Provision::Tools), control);
+    let construction = Quotes::of(&providers, const { Provision::Construction }, control);
+    let haulage = Quotes::of(&providers, const { Provision::Haulage }, control);
+    let tools = Quotes::of(&providers, const { Provision::Tools }, control);
     let opening = prices
-        .live(Ref::<GoodPrice>::new(comptime!(
-            Good::Construction.index() as u32
-        )))
+        .live(Ref::<GoodPrice>::new(
+            const { Good::Construction.index() as u32 },
+        ))
         .price();
     post_going_price(
         &terms,
-        comptime!(Service::Construction),
+        const { Service::Construction },
         construction.going_price(opening, control),
     );
     post_going_price(
         &terms,
-        comptime!(Service::Haulage),
+        const { Service::Haulage },
         haulage.going_price(nominal_fare(&config), control),
     );
     post_tools_quote(&prices, tools.lowest);

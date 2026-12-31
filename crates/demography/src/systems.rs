@@ -1,10 +1,11 @@
 use super::{DemographyParameters, LIVING, cohorts, kernels::HouseholdDay, tables::*};
 use bad_econ_agents::public::earner::NO_WORKER;
-use bad_econ_compute::storage::{layout::LOW_WORD, words::*};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{layout::LOW_WORD, words::*};
 use bad_econ_core::{
     list::{List, Listed, Listing},
     lookup::Lookup,
-    record, system,
+    model, record,
     system::{Draw, Purpose, Res},
     table::{Reading, Ref},
     tally::{Fill, Sheet},
@@ -15,26 +16,25 @@ use bad_econ_world::{
     purses::Wallets,
     tables::{Actor, ActorRow, Actors, Profiles, Residences},
 };
-use cubecl::prelude::*;
 
-#[system(over = Actor)]
-pub(super) fn observe_households(row: ActorRow, homes: Homes) {
+#[model]
+pub(super) fn observe_households(row: &Actor, homes: Homes) {
     HouseholdDay::new(&homes, row).observe();
 }
 
-#[system(over = Actor)]
-pub(super) fn plan_household_diets(row: ActorRow, homes: Homes) {
+#[model]
+pub(super) fn plan_household_diets(row: &Actor, homes: Homes) {
     HouseholdDay::new(&homes, row).plan_diet();
 }
 
-#[system(over = Actor)]
-pub(super) fn assess_food_requirements(row: ActorRow, homes: Homes) {
+#[model]
+pub(super) fn assess_food_requirements(row: &Actor, homes: Homes) {
     HouseholdDay::new(&homes, row).require_food();
 }
 
-#[system(over = Actor)]
+#[model]
 pub(super) fn age_residents(
-    row: ActorRow,
+    row: &Actor,
     homes: Homes,
     profiles: Profiles<Reading>,
     mut control: Control,
@@ -49,10 +49,10 @@ impl Purpose for Life {
     const NAME: &'static str = "cohort life events";
 }
 
-#[system(over = Actor)]
+#[model]
 pub(super) fn age_cohorts(
     life: Draw<Life>,
-    mut row: ActorRow,
+    row: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -85,16 +85,16 @@ impl List for Employees {
     type Row = Employee;
 }
 
-#[system(over = Actor)]
+#[model]
 pub(super) fn name_workers(
-    row: ActorRow,
+    row: &Actor,
     residents: Residents,
     residences: Residences,
     mut workers: Listing<Employees>,
 ) {
     let household = row.id().row();
     if household < residences.count() {
-        let worker = row.worker().extract(LOW_WORD);
+        let worker = row.worker.extract(LOW_WORD);
         if MemberSpan::of(&residences, household).holds(worker) {
             workers.list(Employee {
                 identity: residents.at(Ref::<Resident>::new(worker)).identity(),
@@ -103,9 +103,9 @@ pub(super) fn name_workers(
     }
 }
 
-#[system(over = Actor)]
+#[model]
 pub(super) fn reseat_workers(
-    mut row: ActorRow,
+    row: &mut Actor,
     residents: Residents,
     residences: Residences,
     parameters: DemographyParameters,
@@ -114,15 +114,15 @@ pub(super) fn reseat_workers(
     let household = row.id().row();
     let members = MemberSpan::of(&residences, household);
     let inhabited = members.count > 0 || workers.holds(household);
-    if inhabited && row.worker().extract(LOW_WORD) != NO_WORKER {
-        let mut worker = u32::new(comptime!(i64::from(NO_WORKER)));
+    if inhabited && row.worker.extract(LOW_WORD) != NO_WORKER {
+        let mut worker = const { NO_WORKER };
         if workers.holds(household) {
             worker = members.find(&residents, workers.at(household).identity);
         }
         if worker == NO_WORKER {
             worker = members.first_eligible(&residents, &parameters);
         }
-        row.set_worker(ticks(worker, 0));
+        row.worker = ticks(worker, 0);
     }
 }
 
@@ -130,19 +130,19 @@ pub(super) struct Departed;
 
 impl Sheet for Departed {}
 
-#[system(over = Departure)]
+#[model]
 pub(super) fn leave_home(
-    departure: DepartureRow,
+    departure: &Departure,
     residents: Residents,
     residences: Residences,
     mut departed: Fill<Departed>,
 ) {
-    let home = MemberSpan::of(&residences, departure.parent().row());
+    let home = MemberSpan::of(&residences, departure.parent.row());
     let mut left = 0u32;
     for offset in 0..home.count {
         let mut resident = member(&residents, home.start + offset);
-        if equal(resident.identity(), departure.person()) && resident.cause() == LIVING {
-            resident.set_household(departure.household());
+        if equal(resident.identity(), departure.person) && resident.cause() == LIVING {
+            resident.set_household(departure.household);
             left += 1;
         }
     }

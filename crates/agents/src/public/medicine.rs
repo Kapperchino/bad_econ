@@ -4,9 +4,8 @@ use super::{
 };
 use crate::*;
 use bad_econ_core::{
-    checked_series,
+    checked_series, model,
     schedule::{Gating, Schedule},
-    system,
     tally::{Columns, Enter, Fill, Roll, Shares},
 };
 use bad_econ_domain::{
@@ -20,20 +19,20 @@ use bad_econ_world::{
     tables::{Actor, ActorRow, ActorView, Actors},
 };
 
-#[cube]
+#[calculation]
 pub fn practice_day(config: &EconomyConfig, capacity: u32) -> u32 {
     min(
         capacity,
-        min(workday_limit(config), comptime!(Trade::Practice.minutes())),
+        min(workday_limit(config), const { Trade::Practice.minutes() }),
     )
 }
 
-#[cube]
+#[calculation]
 pub fn care_needed(config: &EconomyConfig, household: &ActorView, control: &mut [u32]) -> Ticks {
     ratio(
         times32(
             CARE_MINUTES_PER_HEAD,
-            household.living_members().extract(LOW_WORD),
+            household.living_members.extract(LOW_WORD),
         ),
         config.statutes.setting(Statute::Healthcare),
         SETTING_SCALE,
@@ -41,22 +40,22 @@ pub fn care_needed(config: &EconomyConfig, household: &ActorView, control: &mut 
     .record(control)
 }
 
-#[cube]
+#[calculation]
 pub fn officers_in_post(config: &EconomyConfig, household: &ActorView, workers: u32) -> u32 {
     select(
         config.statutes.setting(Statute::Healthcare) > 0,
-        min(household.medical_officers().extract(LOW_WORD), workers),
+        min(household.medical_officers.extract(LOW_WORD), workers),
         0,
     )
 }
 
-#[derive(CubeType)]
+#[value]
 struct Establishment {
     vacancies: Ticks,
     dismissals: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl Establishment {
     fn review(census: &Census, config: &EconomyConfig, control: &mut [u32]) -> Self {
         let patients = census.total(Return::Patients);
@@ -86,10 +85,10 @@ struct Staff;
 impl Roll for Applicants {}
 impl Roll for Staff {}
 
-#[system(over = Actor)]
+#[model]
 #[dataflow]
 fn call_applicants(
-    row: ActorRow,
+    row: &Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -101,14 +100,14 @@ fn call_applicants(
         let wage = Census::of(returns).going_wage(&config);
         let willing = willing_applicants(&config, &actors, &row.view(), wage);
         applicants.enter(ticks(willing, 0));
-        staff.enter(row.medical_officers());
+        staff.enter(row.medical_officers);
     }
 }
 
-#[system(over = Actor)]
+#[model]
 #[dataflow]
 fn appoint_officers(
-    mut row: ActorRow,
+    row: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     mut control: Control,
@@ -121,8 +120,8 @@ fn appoint_officers(
         let posts = Establishment::review(&Census::of(returns), &config, &mut control.words);
         let hired = applicants.share(household, minimum(posts.vacancies, applicants.total()));
         let dismissed = staff.share(household, minimum(posts.dismissals, staff.total()));
-        let officers = plus(row.medical_officers(), hired).value;
-        row.set_medical_officers(minus(officers, dismissed));
+        let officers = plus(row.medical_officers, hired).value;
+        row.medical_officers = minus(officers, dismissed);
     }
 }
 

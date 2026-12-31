@@ -3,9 +3,9 @@ use crate::*;
 use anyhow::Result;
 use bad_econ_core::{
     list::{Invoices, List, Listed, Listing},
+    model,
     operator::{join, sort_whole},
     stream::{FieldSpan, StreamStore},
-    system,
     system::{Config, RowId},
 };
 use bad_econ_world::{
@@ -32,7 +32,7 @@ pub fn manifest(world: &World, shipped: &[StreamStore]) -> Result<Option<StreamS
     }))
 }
 
-#[cube]
+#[calculation]
 fn bought(deals: &Invoices, row: u32, buyer: u32, control: &mut [u32]) -> u32 {
     let mut at = row;
     while at > 0 && deals.holds(at - 1, buyer) {
@@ -40,16 +40,16 @@ fn bought(deals: &Invoices, row: u32, buyer: u32, control: &mut [u32]) -> u32 {
     }
     let mut bought = 0u64;
     while deals.holds(at, buyer) {
-        bought += u64::cast_from(deals.at(at).units);
+        bought += deals.at(at).units as u64;
         at += 1;
     }
-    if bought > u64::cast_from(u32::MAX) {
-        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
+    if bought > (u32::MAX as u64) {
+        KernelFaults::new(const { FaultFlags::ARITHMETIC_OVERFLOW }).record(control);
     }
-    u32::cast_from(bought)
+    bought as u32
 }
 
-#[system(over = Listed<Deals>)]
+#[model(Listed<Deals>)]
 pub fn consign_deals(
     mut control: Control,
     id: RowId,

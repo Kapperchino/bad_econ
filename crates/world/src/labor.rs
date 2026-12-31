@@ -8,7 +8,8 @@ pub enum LaborOrganization {
     Unions,
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub struct Workplace {
     pub tactic: Code<EmployerTactic>,
     pub struck: u32,
@@ -16,14 +17,14 @@ pub struct Workplace {
     pub beaten: u32,
 }
 
-#[cube]
+#[calculation]
 impl Workplace {
     pub fn of(firm: &ActorView) -> Self {
         Workplace {
             tactic: firm.code::<EmployerTactic>(),
-            struck: firm.struck_firms().extract(LOW_WORD),
-            agreed: firm.agreed_firms().extract(LOW_WORD),
-            beaten: firm.beaten_firms().extract(LOW_WORD),
+            struck: firm.struck_firms.extract(LOW_WORD),
+            agreed: firm.agreed_firms.extract(LOW_WORD),
+            beaten: firm.beaten_firms.extract(LOW_WORD),
         }
     }
 

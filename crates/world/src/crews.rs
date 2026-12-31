@@ -1,10 +1,18 @@
-use crate::kinds::{Kind, KindExpand};
+use crate::kinds::*;
 use crate::tables::{
     Actor, ActorRow, ActorView, Actors, Crew, CrewMirror, CrewRow, CrewView, Crews, INLINE_SEATS,
     Profiles, Seat, crew,
 };
 use anyhow::Result;
-use bad_econ_compute::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::{
+    bundle,
+    groups::picked,
+    model,
+    table::{At, ColumnMarker, Mirror, Reading, Ref, TableName},
+    world::{TableStore, Version, World as CoreWorld},
+};
+use bad_econ_core::{
     gpu::random::mix,
     storage::{
         codes::Code,
@@ -12,18 +20,10 @@ use bad_econ_compute::{
         words::{narrowed, native, quotient, ticks},
     },
 };
-use bad_econ_core::{
-    bundle,
-    groups::picked,
-    system,
-    table::{At, ColumnMarker, Mirror, Reading, Ref, TableName},
-    world::{TableStore, Version, World as CoreWorld},
-};
 use bad_econ_domain::{
     CREW_DUTIES, CREW_SEATS, CREW_WORDS, Field, HOME_SEATS, HOME_WORDS, MILL_SEATS, SEAT_WORDS,
     Scenario, State, labor::UnionStanding,
 };
-use cubecl::prelude::*;
 
 pub const SEATS: u32 = CREW_SEATS as u32;
 pub const SHARED_SEATS: u32 = SEATS - 2;
@@ -52,11 +52,11 @@ impl Staffing {
 
 #[bundle]
 pub struct Roster {
-    pub crews: ComptimeOption<Crews>,
+    pub crews: Option<Crews>,
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 pub struct Berth {
     pub employer: u32,
     pub workers: u32,
@@ -68,22 +68,18 @@ pub struct Berth {
     pub spent: u32,
 }
 
-#[cube]
+#[calculation]
 fn portion(amount: u32, part: u32, whole: u32) -> u32 {
-    u32::cast_from(quotient(
-        u64::cast_from(amount) * u64::cast_from(part),
-        u64::cast_from(max(whole, 1)),
-    ))
+    quotient((amount as u64) * (part as u64), max(whole, 1) as u64) as u32
 }
 
-#[cube]
+#[calculation]
 fn averaged(one: u32, workers: u32, other: u32, others: u32) -> u32 {
-    let total = u64::cast_from(one) * u64::cast_from(workers)
-        + u64::cast_from(other) * u64::cast_from(others);
-    u32::cast_from(quotient(total, u64::cast_from(max(workers + others, 1))))
+    let total = (one as u64) * (workers as u64) + (other as u64) * (others as u64);
+    quotient(total, max(workers + others, 1) as u64) as u32
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Jobless {
     people: u32,
     members: u32,
@@ -91,24 +87,24 @@ pub struct Jobless {
     earnings: u32,
 }
 
-#[cube]
+#[calculation]
 impl Jobless {
     pub fn of(group: &ActorView, crew: &CrewView, team: u32) -> Jobless {
         let mut earned = 0u64;
         for seat in 0..crew.seats() {
             let berth = Berth::at(crew, seat);
-            earned += u64::cast_from(berth.earnings) * u64::cast_from(berth.workers);
+            earned += (berth.earnings as u64) * (berth.workers as u64);
         }
         let people = team - min(team, seated_workers(crew));
-        let everyone = group.union_members().extract(LOW_WORD);
-        let income = native(group.income_forecast());
+        let everyone = group.union_members.extract(LOW_WORD);
+        let income = native(group.income_forecast);
         Jobless {
             people,
             members: min(everyone - min(everyone, union_members(crew)), people),
-            grievance: group.grievance().extract(LOW_WORD),
+            grievance: group.grievance.extract(LOW_WORD),
             earnings: narrowed(quotient(
                 income - min(income, earned),
-                u64::cast_from(max(people, 1)),
+                max(people, 1) as u64,
             ))
             .extract(LOW_WORD),
         }
@@ -123,26 +119,24 @@ impl Jobless {
     }
 
     pub fn members_among(&self, draw: u32) -> bool {
-        u32::cast_from(
-            (u64::cast_from(draw) * u64::cast_from(max(self.people, 1)))
-                >> comptime!(u32::BITS as u64),
-        ) < self.members
+        ((((draw as u64) * (max(self.people, 1) as u64)) >> const { u32::BITS as u64 }) as u32)
+            < self.members
     }
 }
 
-#[cube]
+#[calculation]
 impl Berth {
     pub fn at(crew: &CrewView, seat: u32) -> Berth {
         let seat = At::<Seat>::new(seat);
         Berth {
-            employer: crew.employer(seat),
-            workers: crew.workers(seat),
-            days: crew.days(seat),
-            members: crew.members(seat),
-            standing: crew.standing(seat),
-            grievance: crew.grievance(seat),
-            earnings: crew.earnings(seat),
-            spent: crew.spent(seat),
+            employer: crew.employer[seat],
+            workers: crew.workers[seat],
+            days: crew.days[seat],
+            members: crew.members[seat],
+            standing: crew.standing[seat],
+            grievance: crew.grievance[seat],
+            earnings: crew.earnings[seat],
+            spent: crew.spent[seat],
         }
     }
 
@@ -205,14 +199,14 @@ impl Berth {
     pub fn settle(&self, crew: &mut CrewRow, seat: u32) {
         let seat = At::<Seat>::new(seat);
         let kept = select(self.workers > 0, 1u32, 0u32);
-        crew.set_employer(seat, self.employer * kept);
-        crew.set_workers(seat, self.workers);
-        crew.set_days(seat, self.days * kept);
-        crew.set_members(seat, self.members * kept);
-        crew.set_standing(seat, self.standing * kept);
-        crew.set_grievance(seat, self.grievance * kept);
-        crew.set_earnings(seat, self.earnings * kept);
-        crew.set_spent(seat, self.spent * kept);
+        crew.employer[seat] = self.employer * kept;
+        crew.workers[seat] = self.workers;
+        crew.days[seat] = self.days * kept;
+        crew.members[seat] = self.members * kept;
+        crew.standing[seat] = self.standing * kept;
+        crew.grievance[seat] = self.grievance * kept;
+        crew.earnings[seat] = self.earnings * kept;
+        crew.spent[seat] = self.spent * kept;
     }
 
     fn matches(&self, other: &Berth) -> bool {
@@ -223,14 +217,14 @@ impl Berth {
     }
 
     pub fn seat_in(&self, crew: &CrewView) -> u32 {
-        let none = comptime!(SEATS).runtime();
+        let none: u32 = const { SEATS };
         let mut own = none;
         let mut free = none;
         let limit = crew.seats();
         for seat in 0..limit {
             let held = Berth::at(crew, seat);
             own = select(own == none && held.matches(self), seat, own);
-            let pending = crew.fresh(At::<Seat>::new(seat));
+            let pending = crew.fresh[At::<Seat>::new(seat)];
             free = select(
                 free == none && held.workers == 0 && pending == 0,
                 seat,
@@ -286,11 +280,11 @@ impl Berth {
     }
 
     pub fn join(&self, crew: &mut CrewRow) {
-        let mut seat = comptime!(SEATS).runtime();
+        let mut seat = const { SEATS };
         if self.workers > 0 {
             seat = self.seat_in(&crew.view());
         }
-        if seat < comptime!(SEATS) {
+        if seat < const { SEATS } {
             let held = Berth::at(&crew.view(), seat);
             Berth {
                 employer: self.employer,
@@ -307,7 +301,7 @@ impl Berth {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn main_job(crew: &CrewView) -> Berth {
     let mut main = Berth::newcomers(0, 0);
     for seat in 0..crew.seats() {
@@ -321,15 +315,15 @@ pub fn main_job(crew: &CrewView) -> Berth {
     main
 }
 
-#[cube]
+#[calculation]
 pub fn report_job(worker: &mut ActorRow, crew: &CrewView) {
     let main = main_job(crew);
-    worker.set_job(ticks(main.employer, 0));
-    worker.set_job_days_remaining(ticks(main.days, 0));
+    worker.job = ticks(main.employer, 0);
+    worker.job_days_remaining = ticks(main.days, 0);
     worker.set_code(Code::<UnionStanding>::load(main.standing));
 }
 
-#[cube]
+#[calculation]
 pub fn union_members(crew: &CrewView) -> u32 {
     let mut members = 0u32;
     for seat in 0..crew.seats() {
@@ -338,7 +332,7 @@ pub fn union_members(crew: &CrewView) -> u32 {
     members
 }
 
-#[cube]
+#[calculation]
 pub fn organized_workers(crew: &CrewView) -> u32 {
     let mut workers = 0u32;
     for seat in 0..crew.seats() {
@@ -347,13 +341,13 @@ pub fn organized_workers(crew: &CrewView) -> u32 {
     workers
 }
 
-#[cube]
+#[calculation]
 pub fn mostly_organized(crew: &CrewView) -> bool {
     let organized = organized_workers(crew);
     organized > seated_workers(crew) - organized
 }
 
-#[cube]
+#[calculation]
 pub fn seats_taken(crew: &CrewView) -> u32 {
     let mut taken = 0u32;
     for seat in 0..crew.seats() {
@@ -362,7 +356,7 @@ pub fn seats_taken(crew: &CrewView) -> u32 {
     taken
 }
 
-#[cube]
+#[calculation]
 pub fn seated_workers(crew: &CrewView) -> u32 {
     let mut workers = 0u32;
     for seat in 0..crew.seats() {
@@ -371,12 +365,12 @@ pub fn seated_workers(crew: &CrewView) -> u32 {
     workers
 }
 
-#[cube]
+#[calculation]
 pub fn part_of(amount: u32, part: u32, whole: u32) -> u32 {
     portion(amount, min(part, whole), whole)
 }
 
-#[cube]
+#[calculation]
 pub fn seats_wanted(host: &CrewView, guest: &CrewView) -> u32 {
     let mut wanted = 0u32;
     let host_seats = host.seats();
@@ -394,7 +388,7 @@ pub fn seats_wanted(host: &CrewView, guest: &CrewView) -> u32 {
     wanted
 }
 
-#[cube]
+#[calculation]
 pub fn trim_crews(crew: &mut CrewRow, team: u32, union: u32) {
     let present = seated_workers(&crew.view());
     let mut surplus = present - min(present, team);
@@ -404,7 +398,7 @@ pub fn trim_crews(crew: &mut CrewRow, team: u32, union: u32) {
     while turn < limit || (surplus > 0 && turn < 2 * limit) {
         let seat = select(turn < limit, turn, turn - limit);
         let berth = Berth::at(&crew.view(), seat);
-        let hired = min(crew.hired(At::<Seat>::new(seat)), berth.workers);
+        let hired = min(crew.hired[At::<Seat>::new(seat)], berth.workers);
         let spared = select(turn < limit, hired, 0);
         let gone = min(surplus, berth.workers - spared);
         surplus -= gone;
@@ -418,16 +412,16 @@ pub fn trim_crews(crew: &mut CrewRow, team: u32, union: u32) {
     let mut seat = 0u32;
     while excess > 0 && seat < limit {
         let at = At::<Seat>::new(seat);
-        let members = crew.members(at);
+        let members = crew.members[at];
         let gone = min(excess, members);
         excess -= gone;
-        crew.set_members(at, members - gone);
+        crew.members[at] = members - gone;
         seat += 1;
     }
 }
 
-#[system(over = Crew)]
-pub fn settle_crews(mut crew: CrewRow, actors: Actors, profiles: Profiles<Reading>) {
+#[model]
+pub fn settle_crews(crew: &mut Crew, actors: Actors, profiles: Profiles<Reading>) {
     let group = actors.at(Ref::<Actor>::new(crew.id().row()));
     if profiles.at(Ref::beside(group.id())).kind().is_household() {
         trim_crews(
@@ -438,7 +432,7 @@ pub fn settle_crews(mut crew: CrewRow, actors: Actors, profiles: Profiles<Readin
     }
 }
 
-#[cube]
+#[calculation]
 pub fn share_crews(giver: &mut CrewRow, host: &mut CrewRow, movers: u32, team: u32) {
     let mut seen = 0u32;
     for seat in 0..giver.view().seats() {
@@ -451,7 +445,7 @@ pub fn share_crews(giver: &mut CrewRow, host: &mut CrewRow, movers: u32, team: u
     }
 }
 
-#[cube]
+#[calculation]
 pub fn share_organized(giver: &mut CrewRow, host: &mut CrewRow) {
     for seat in 0..giver.view().seats() {
         let held = Berth::at(&giver.view(), seat);
@@ -699,8 +693,8 @@ mod tests {
         configuration::Configured,
         world::{Opening, World},
     };
-    use bad_econ_compute::{Device, testing::device};
-    use bad_econ_core::{parameters, system, system::RowId, table::Ref, world::WorldBuilder};
+    use bad_econ_core::{Device, testing::device};
+    use bad_econ_core::{model, parameters, system::RowId, table::Ref, world::WorldBuilder};
     use bad_econ_domain::{Detail, Economy, Experiment, GroupTarget};
     use std::collections::BTreeMap;
 
@@ -731,13 +725,13 @@ mod tests {
 
     const TEAM: u32 = 1_000;
 
-    #[system(over = Crew)]
+    #[model(Crew)]
     fn move_some(id: RowId, crews: Crews, share: Share) {
         if id.row.is_multiple_of(2) {
             let mut giver = crews.claim_at(Ref::<Crew>::new(id.row));
             let mut host = crews.claim_at(Ref::<Crew>::new(id.row + 1));
-            if seats_wanted(&host.view(), &giver.view()) <= comptime!(SEATS) {
-                share_crews(&mut giver, &mut host, share.movers, comptime!(TEAM));
+            if seats_wanted(&host.view(), &giver.view()) <= const { SEATS } {
+                share_crews(&mut giver, &mut host, share.movers, const { TEAM });
             }
         }
     }
@@ -764,16 +758,16 @@ mod tests {
             })
     }
 
-    #[system(over = Crew)]
-    fn extend_and_trim(mut crew: CrewRow) {
+    #[model]
+    fn extend_and_trim(crew: &mut Crew) {
         let start = crew.view().seats();
-        crew.set_away(start);
+        crew.away = start;
         let mut extra = Berth::newcomers(99, 2);
         extra.members = 2;
         extra.join(&mut crew);
-        crew.set_hired(At::<Seat>::new(comptime!(INLINE_SEATS as u32)), 2u32);
+        crew.hired[At::<Seat>::new(const { INLINE_SEATS as u32 })] = 2u32;
         trim_crews(&mut crew, 3u32, 1u32);
-        crew.set_crossing(crew.view().seats());
+        crew.crossing = crew.view().seats();
     }
 
     #[test]
@@ -803,15 +797,12 @@ mod tests {
         Ok(())
     }
 
-    #[system(over = Crew)]
-    fn hire_extra(mut crew: CrewRow) {
+    #[model]
+    fn hire_extra(crew: &mut Crew) {
         let row = crew.id().row();
-        let seat = comptime!(SEATS - 1);
+        let seat = const { SEATS - 1 };
         Berth::newcomers(row + 1, row + 2).settle(&mut crew, seat);
-        crew.set_pay(
-            At::<Seat>::new(seat),
-            bad_econ_compute::storage::words::ticks(row, 1),
-        );
+        crew.pay[At::<Seat>::new(seat)] = bad_econ_core::storage::words::ticks(row, 1);
     }
 
     #[test]

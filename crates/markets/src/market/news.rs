@@ -1,11 +1,11 @@
 use super::eligibility::{Marketplace, Stock, Trader, makes, opened};
 use crate::*;
-use bad_econ_compute::{Device, gpu::random::mix};
+use bad_econ_core::{Device, gpu::random::mix};
 use bad_econ_core::{
     bundle,
     gift::Give,
+    model,
     schedule::{Schedule, Series},
-    system,
     system::{Clock, RowId},
     table::{At, Flags, Reading, Ref, Unique},
     world::TableStore,
@@ -35,7 +35,7 @@ pub fn sourcings(device: &Device, actors: usize, first_firm: usize) -> TableStor
     TableStore::cleared::<Sourcing>(device, actors - first_firm).from_row(first_firm)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn note_supplier(
     config: &EconomyConfig,
     sourcings: &Sourcings,
@@ -59,7 +59,7 @@ pub fn schedule_news<C: Hosted>(schedule: &mut Schedule<C>) {
         .within(Phase::ProvisionPurchase, Slot::Close);
 }
 
-#[system(over = Actor)]
+#[model(Actor)]
 fn survey_sellers(
     id: RowId,
     config: EconomyConfig,
@@ -73,13 +73,13 @@ fn survey_sellers(
     mut asking: Give<local_market::asking>,
 ) {
     let profile = profiles.at(Ref::new(id.row));
-    let shopkeeping = comptime!(config.store_network == StoreNetwork::Separate);
+    let shopkeeping = const { config.store_network == StoreNetwork::Separate };
     if !(shopkeeping && profile.kind().is_household()) {
         let market = Marketplace::new(&tables, &config, &profiles);
         let trader = Trader::at(&actors, &firms, id.row);
         let town = homes.of(profile.location());
         let open = opened(&market, &trader);
-        for good in 1..comptime!(Good::COUNT as u32 + 1) {
+        for good in 1..const { Good::COUNT as u32 + 1 } {
             let stock = Stock::new(&market, &trader, good);
             let at = homes.market(town, good);
             let handmade = sells_handmade(&profiles, &trader.actor, good);
@@ -95,9 +95,9 @@ fn survey_sellers(
     }
 }
 
-#[system(over = Sourcing)]
+#[model]
 fn record_dealings(
-    sourcing: SourcingRow,
+    sourcing: &Sourcing,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     homes: HomeTowns,
@@ -105,8 +105,8 @@ fn record_dealings(
 ) {
     let firm = config.first_firm + sourcing.id().row();
     let home = homes.of(profiles.at(Ref::new(firm)).location());
-    for good in 1..comptime!(Good::COUNT as u32 + 1) {
-        let supplier = sourcing.supplier(each_good(good));
+    for good in 1..const { Good::COUNT as u32 + 1 } {
+        let supplier = sourcing.supplier[each_good(good)];
         if supplier > 0 {
             let away = homes.of(profiles.at(Ref::new(supplier - 1)).location());
             if away != home {
@@ -117,17 +117,17 @@ fn record_dealings(
     }
 }
 
-#[cube]
+#[calculation]
 fn note_partner(homes: &HomeTowns, dealings: &mut Give<dealing::partners>, home: u32, away: u32) {
     dealings.give(
-        homes.page(home, away / comptime!(Flags::COUNT)),
-        Flags::only(away % comptime!(Flags::COUNT)),
+        homes.page(home, away / const { Flags::COUNT }),
+        Flags::only(away % const { Flags::COUNT }),
     );
 }
 
-#[system(over = Bulletin, per = EachGood)]
+#[model]
 fn hear_news(
-    mut bulletin: BulletinRow,
+    bulletin: &mut Bulletin,
     good: At<EachGood>,
     homes: HomeTowns,
     dealings: Dealings,
@@ -144,40 +144,40 @@ fn hear_news(
         &homes,
         &dealings,
         home,
-        homes.at(bulletin.shortage_at(good)),
+        homes.at(bulletin.shortage_at[good]),
     ) {
-        bulletin.set_shortage_seen(good, 0u32);
+        bulletin.shortage_seen[good] = 0u32;
     }
-    if dealt(&homes, &dealings, home, homes.at(bulletin.seller_at(good))) {
-        bulletin.set_seller_seen(good, 0u32);
+    if dealt(&homes, &dealings, home, homes.at(bulletin.seller_at[good])) {
+        bulletin.seller_seen[good] = 0u32;
     }
     report.spread(&homes, &markets, &settlements, home, &mut bulletin);
     for page in 0..homes.pages() {
         let mut partners = dealings.at(homes.page(home, page)).partners();
         while !partners.is_empty() {
-            let away = page * comptime!(Flags::COUNT) + partners.take_first();
+            let away = page * const { Flags::COUNT } + partners.take_first();
             report.spread(&homes, &markets, &settlements, away, &mut bulletin);
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn dealt(homes: &HomeTowns, dealings: &Dealings, home: u32, away: u32) -> bool {
-    let page = homes.page(home, away / comptime!(Flags::COUNT));
+    let page = homes.page(home, away / const { Flags::COUNT });
     home == away
         || dealings
             .at(page)
             .partners()
-            .has(away % comptime!(Flags::COUNT))
+            .has(away % const { Flags::COUNT })
 }
 
-#[derive(CubeType)]
+#[value]
 struct Report {
     good: u32,
     day: u32,
 }
 
-#[cube]
+#[calculation]
 impl Report {
     fn spread(
         &self,
@@ -195,63 +195,63 @@ impl Report {
             recalled_shortage(&bulletin.view(), self.good, self.day),
             missing,
         ) {
-            bulletin.set_shortage(at, missing);
-            bulletin.set_shortage_at(at, seat);
-            bulletin.set_shortage_seen(at, dated(self.day));
+            bulletin.shortage[at] = missing;
+            bulletin.shortage_at[at] = seat;
+            bulletin.shortage_seen[at] = dated(self.day);
         }
         let seller = Supplier::posted(&market);
         if seller.beats(&Supplier::recalled(&bulletin.view(), self.good, self.day)) {
-            bulletin.set_price(at, seller.price);
-            bulletin.set_seller_at(at, seat);
-            bulletin.set_seller_seen(at, dated(self.day));
+            bulletin.price[at] = seller.price;
+            bulletin.seller_at[at] = seat;
+            bulletin.seller_seen[at] = dated(self.day);
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn dated(day: u32) -> u32 {
     day + 1
 }
 
-#[cube]
+#[calculation]
 fn freshness(seen: u32, day: u32) -> u32 {
     let age = dated(day) - min(dated(day), seen);
-    let left = comptime!(MEMORY_DAYS) - min(age, comptime!(MEMORY_DAYS));
+    let left = const { MEMORY_DAYS } - min(age, const { MEMORY_DAYS });
     select(seen == 0, 0u32, left)
 }
 
-#[cube]
+#[calculation]
 fn recalled_shortage(bulletin: &BulletinView, good: u32, day: u32) -> Ticks {
     let at = each_good(good);
     ratio_fixed(
-        bulletin.shortage(at),
-        freshness(bulletin.shortage_seen(at), day),
-        comptime!(MEMORY_DAYS),
+        bulletin.shortage[at],
+        freshness(bulletin.shortage_seen[at], day),
+        const { MEMORY_DAYS },
     )
     .value
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Supplier {
     pub known: bool,
     pub price: u32,
 }
 
-#[cube]
+#[calculation]
 impl Supplier {
     fn posted(market: &LocalMarketView) -> Supplier {
-        let average = divide(market.asking(), max(market.sellers(), 1));
+        let average = divide(market.asking, max(market.sellers, 1));
         Supplier {
-            known: market.sellers() > 0,
+            known: market.sellers > 0,
             price: average.extract(LOW_WORD),
         }
     }
 
     fn recalled(bulletin: &BulletinView, good: u32, day: u32) -> Supplier {
-        let known = freshness(bulletin.seller_seen(each_good(good)), day) > 0;
+        let known = freshness(bulletin.seller_seen[each_good(good)], day) > 0;
         Supplier {
             known,
-            price: select(known, bulletin.price(each_good(good)), 0u32),
+            price: select(known, bulletin.price[each_good(good)], 0u32),
         }
     }
 
@@ -267,13 +267,13 @@ pub struct Board {
     bulletins: Bulletins,
 }
 
-#[cube]
+#[calculation]
 impl Board {
     fn of(&self, town: u32) -> BulletinView {
         self.bulletins.at(Ref::<Bulletin>::new(town))
     }
 
-    pub fn names_seller(&self, at: Location, #[comptime] good: Good, day: u32) -> bool {
+    pub fn names_seller(&self, at: Location, #[fixed] good: Good, day: u32) -> bool {
         Supplier::recalled(&self.of(self.homes.of(at)), good_word(good), day).known
     }
 }
@@ -294,17 +294,17 @@ enum Standing {
 }
 }
 
-#[cube]
+#[calculation]
 pub fn hears_customers(actors: &Actors, person: &ActorView) -> bool {
-    let employer = person.employer().extract(LOW_WORD);
-    let mut trades = !equal(person.cartage_income(), zero());
+    let employer = person.employer.extract(LOW_WORD);
+    let mut trades = !equal(person.cartage_income, zero());
     if employer > 0 {
         trades = trades || merchant(&actors.at(Ref::<Actor>::new(employer - 1)));
     }
     trades
 }
 
-#[cube]
+#[calculation]
 impl Standing {
     fn of(actors: &Actors, consultations: &Consultations, person: &ActorView) -> Code<Standing> {
         let consulted = consultations.at(Ref::<Consultation>::beside(person.id()));
@@ -316,18 +316,18 @@ impl Standing {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Wants {
     bread: bool,
     fuel: bool,
 }
 
-#[cube]
+#[calculation]
 impl Wants {
     fn of(person: &ActorView) -> Wants {
         Wants {
-            bread: !equal(person.shortage(), zero()),
-            fuel: lt(person.heating_served(), person.heating_need()),
+            bread: !equal(person.shortage, zero()),
+            fuel: lt(person.heating_served, person.heating_need),
         }
     }
 
@@ -337,7 +337,7 @@ impl Wants {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Hearsay<'a> {
     news: &'a News,
     standing: Code<Standing>,
@@ -348,7 +348,7 @@ pub struct Hearsay<'a> {
     day: u32,
 }
 
-#[cube]
+#[calculation]
 impl<'a> Hearsay<'a> {
     pub fn of(
         news: &'a News,
@@ -375,7 +375,7 @@ impl<'a> Hearsay<'a> {
     }
 
     fn draw(&self, stream: u32) -> u32 {
-        mix(self.listener ^ mix(self.day ^ mix(stream ^ comptime!(GOSSIP_STREAM))))
+        mix(self.listener ^ mix(self.day ^ mix(stream ^ const { GOSSIP_STREAM })))
     }
 
     pub fn supplier(&self, good: u32) -> Supplier {
@@ -407,16 +407,16 @@ impl<'a> Hearsay<'a> {
                 .at(Ref::<Settlement>::new(self.town))
                 .residents();
             let salt = self.draw(good);
-            let mut lacking = u32::cast_from(self.wants.include(good));
-            for neighbour in 0..comptime!(NEIGHBOURS) {
-                let drawn = u64::cast_from(mix(neighbour ^ salt)) * u64::cast_from(residents);
-                lacking += u32::cast_from(u32::cast_from(drawn >> 32u64) < seekers);
+            let mut lacking = self.wants.include(good) as u32;
+            for neighbour in 0..const { NEIGHBOURS } {
+                let drawn = (mix(neighbour ^ salt) as u64) * (residents as u64);
+                lacking += (((drawn >> 32u64) as u32) < seekers) as u32;
             }
             let each = divide(market.unserved(), seekers);
             shortage = ratio_fixed(
                 times(each, residents).value,
                 lacking,
-                comptime!(NEIGHBOURS + 1),
+                const { NEIGHBOURS + 1 },
             )
             .value;
         }
@@ -424,7 +424,7 @@ impl<'a> Hearsay<'a> {
     }
 
     pub fn outing(&self) -> u32 {
-        let good = each_good(self.draw(0u32) % comptime!(Good::COUNT as u32) + 1);
+        let good = each_good(self.draw(0u32) % const { Good::COUNT as u32 } + 1);
         let bulletin = self.news.board.of(self.town);
         let heard = self.standing.is(Standing::Trade)
             && freshness(bulletin.seller_seen(good), self.day) > 0;
@@ -435,6 +435,6 @@ impl<'a> Hearsay<'a> {
         self.news
             .board
             .homes
-            .stop(patch, (self.draw(1u32) + stop) % comptime!(Stop::ALL))
+            .stop(patch, (self.draw(1u32) + stop) % const { Stop::ALL })
     }
 }

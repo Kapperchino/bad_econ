@@ -1,10 +1,11 @@
 use super::{DemographyParameters, kernels::*, systems::Life, tables::*};
 use bad_econ_agents::households::freezing_need;
-use bad_econ_compute::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::table::{At, Reading, Ref};
+use bad_econ_core::{
     gpu::random::mix,
     storage::{codes::code_word, layout::LOW_WORD, words::*},
 };
-use bad_econ_core::table::{At, Reading, Ref};
 use bad_econ_core::{groups::binomial, lookup::Lookup, proven, system::Draw};
 use bad_econ_domain::{
     Economy, HousingState,
@@ -17,7 +18,6 @@ use bad_econ_world::{
     purses::{Fortune, Wallets},
     tables::{Actor, ActorRow, ActorView, Actors, Ages, Deaths, FemaleAges, Profiles},
 };
-use cubecl::prelude::*;
 
 const CAUSES: usize = 4;
 const _: () = {
@@ -27,7 +27,7 @@ const _: () = {
     assert!(AgeBand::Elder as u32 + 1 == AGE_BANDS);
 };
 
-#[derive(CubeType)]
+#[value]
 struct CohortFlow {
     staying: Ticks,
     onward: Ticks,
@@ -50,92 +50,91 @@ fn cohort_flow(
     CohortFlow { staying, onward }
 }
 
-#[cube]
+#[calculation]
 fn lot(seed: u32, stream: u32) -> u32 {
     mix(seed + stream * 0x9e3779b9u32)
 }
 
-#[cube]
+#[calculation]
 fn rounded(count: u32, probability: u64, seed: u32, stream: u32) -> u32 {
     let draw = lot(seed, stream);
-    let scale = comptime!(PROBABILITY_SCALE);
-    let threshold = (u64::cast_from(draw) * (scale >> 16)) >> 16;
-    let expected = u64::cast_from(count) * min(probability, scale);
+    let scale = const { PROBABILITY_SCALE };
+    let threshold = ((draw as u64) * (scale >> 16)) >> 16;
+    let expected = (count as u64) * min(probability, scale);
     let mut certain = 0u64;
     if expected >= scale {
         certain = quotient(expected, scale);
     }
-    u32::cast_from(certain) + u32::cast_from(threshold < expected - certain * scale)
+    (certain as u32) + ((threshold < expected - certain * scale) as u32)
 }
 
-#[cube]
+#[calculation]
 fn events(fortune: &Fortune, count: u32, probability: u64, seed: u32, stream: u32) -> u32 {
-    #[comptime]
     match &fortune.spread {
-        ComptimeOption::None => rounded(count, probability, seed, stream),
-        ComptimeOption::Some(_) => binomial::sample(
+        None => rounded(count, probability, seed, stream),
+        Some(_) => binomial::sample(
             count,
             probability,
-            comptime!(PROBABILITY_SCALE),
+            const { PROBABILITY_SCALE },
             lot(seed, stream),
         ),
     }
 }
 
-#[cube]
+#[calculation]
 fn share(amount: u32, subgroup: u32, population: u32, seed: u32, stream: u32) -> u32 {
     let fewest = amount - min(amount, population - subgroup);
     let most = min(amount, subgroup);
     let mut shared = fewest;
     if fewest < most {
-        let whole = u64::cast_from(population);
-        let expected = u64::cast_from(amount) * u64::cast_from(subgroup);
+        let whole = population as u64;
+        let expected = (amount as u64) * (subgroup as u64);
         let certain = quotient(expected, whole);
-        let draw = (u64::cast_from(lot(seed, stream)) * whole) >> comptime!(u32::BITS as u64);
-        shared = u32::cast_from(certain) + u32::cast_from(draw < expected - certain * whole);
+        let draw = ((lot(seed, stream) as u64) * whole) >> const { u32::BITS as u64 };
+        shared = (certain as u32) + ((draw < expected - certain * whole) as u32);
     }
     shared
 }
 
-#[cube]
+#[calculation]
 fn dithered(people: u32, days: u32, dither: u64, span: u32) -> u32 {
-    let span = u64::cast_from(span);
-    let days = u64::cast_from(people) * u64::cast_from(days);
-    u32::cast_from(quotient(days + remainder(dither, span), span))
+    let span = span as u64;
+    let days = (people as u64) * (days as u64);
+    quotient(days + remainder(dither, span), span) as u32
 }
 
-#[cube]
+#[calculation]
 fn spread(hazard: Ticks, affected: u32, count: u32) -> u64 {
     native(ratio(hazard, affected, max(count, 1)).value)
 }
 
-#[derive(CubeType)]
+#[value]
 pub(super) struct CohortWorkforce {
     children: u32,
     young: u32,
     older: u32,
 }
 
-#[cube]
+#[calculation]
 impl CohortWorkforce {
     pub fn of(household: &ActorView, parameters: &DemographyParameters) -> Self {
-        let adolescence = comptime!(ADOLESCENCE_DAYS);
+        let adolescence = const { ADOLESCENCE_DAYS };
         let middle = min(FERTILITY_END, parameters.retirement_age);
         let early = adolescence - min(parameters.working_age, adolescence);
         let late = min(
             max(parameters.working_age, adolescence) - adolescence,
             middle - adolescence,
         );
-        let children = household.children().extract(LOW_WORD);
-        let young = household.young_adults().extract(LOW_WORD);
-        let child_span = comptime!(ADOLESCENCE_DAYS - DAYS_PER_YEAR);
+        let children = household.children.extract(LOW_WORD);
+        let young = household.young_adults.extract(LOW_WORD);
+        let child_span = const { ADOLESCENCE_DAYS - DAYS_PER_YEAR };
         let adult_span = max(middle - adolescence, 1);
-        let dither = u64::cast_from(household.id().row()) * comptime!(WORKFORCE_DITHER);
+        let dither = (household.id().row() as u64) * const { WORKFORCE_DITHER };
         let excluded = dithered(young, late, dither, adult_span);
         CohortWorkforce {
             children: dithered(children, early, dither, child_span),
             young: young - excluded,
-            older: household.older_adults().extract(LOW_WORD),
+            older: household.older_adults.extract(LOW_WORD),
         }
     }
 
@@ -158,7 +157,7 @@ impl CohortWorkforce {
     }
 }
 
-#[cube]
+#[calculation]
 fn secure_members(
     config: &EconomyConfig,
     actors: &Actors,
@@ -168,18 +167,17 @@ fn secure_members(
     food: u32,
     sick: u32,
 ) -> u32 {
-    let living = household.living_members().extract(LOW_WORD);
+    let living = household.living_members.extract(LOW_WORD);
     let infant = config.household_need;
-    #[comptime]
     match &fortune.spread {
-        ComptimeOption::Some(_) => match comptime!(config.economy) {
+        Some(_) => match const { config.economy } {
             Economy::Agrarian => living,
             Economy::Industrial => {
                 let upkeep = family_budget(config, actors, household, food + infant * living);
                 let housed = household.code::<HousingState>().is(HousingState::Housed);
                 let homes = select(
-                    config.rental_businesses > 0 && native(household.land_plots()) == 0,
-                    household.housing_available().extract(LOW_WORD),
+                    config.rental_businesses > 0 && native(household.land_plots) == 0,
+                    household.housing_available.extract(LOW_WORD),
                     living,
                 );
                 select(
@@ -189,7 +187,7 @@ fn secure_members(
                 )
             }
         },
-        ComptimeOption::None => {
+        None => {
             let support = family_support(config, actors, household, food + infant);
             select(
                 support.is(FamilySupport::Secure),
@@ -200,14 +198,14 @@ fn secure_members(
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Affliction {
     people: u32,
     severity: u32,
     mean: u32,
 }
 
-#[cube]
+#[calculation]
 impl Affliction {
     fn shared(exposure: u32, living: u32) -> Affliction {
         Affliction {
@@ -234,15 +232,14 @@ impl Affliction {
         recovery: u32,
         seed: u32,
     ) -> Affliction {
-        let living = household.living_members().extract(LOW_WORD);
-        #[comptime]
+        let living = household.living_members.extract(LOW_WORD);
         match &fortune.spread {
-            ComptimeOption::None => {
-                let before = household.cohort_famine_exposure().extract(LOW_WORD);
+            None => {
+                let before = household.cohort_famine_exposure.extract(LOW_WORD);
                 let deficit = deficit_per_mille(food, eaten);
                 Affliction::shared(famine_exposure(before, deficit, recovery), living)
             }
-            ComptimeOption::Some(_) => {
+            Some(_) => {
                 let ordeal = wallets.hunger(household.id().row(), food, eaten, recovery, seed);
                 Affliction::carried(&ordeal, living)
             }
@@ -258,15 +255,14 @@ impl Affliction {
         recovery: u32,
         seed: u32,
     ) -> Affliction {
-        let living = household.living_members().extract(LOW_WORD);
-        #[comptime]
+        let living = household.living_members.extract(LOW_WORD);
         match &fortune.spread {
-            ComptimeOption::None => {
-                let before = household.cohort_cold_exposure().extract(LOW_WORD);
+            None => {
+                let before = household.cohort_cold_exposure.extract(LOW_WORD);
                 let deficit = deficit_per_mille(heat, supplied);
                 Affliction::shared(cold_exposure(before, deficit, recovery), living)
             }
-            ComptimeOption::Some(_) => {
+            Some(_) => {
                 let ordeal = wallets.cold(household.id().row(), heat, supplied, recovery, seed);
                 Affliction::carried(&ordeal, living)
             }
@@ -278,7 +274,7 @@ impl Affliction {
     }
 }
 
-#[cube]
+#[calculation]
 pub(super) fn advance(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -291,24 +287,23 @@ pub(super) fn advance(
     control: &mut [u32],
 ) {
     let row = household.id().row();
-    let living = household.living_members().extract(LOW_WORD);
+    let living = household.living_members.extract(LOW_WORD);
     if living > 0 {
         let fortune = wallets.look(&household.view());
-        let seed = #[comptime]
-        match &fortune.spread {
-            ComptimeOption::None => u32::cast_from(samples.at(row) * DRAW_SCALE),
-            ComptimeOption::Some(_) => {
+        let seed = match &fortune.spread {
+            None => (samples.at(row) * DRAW_SCALE) as u32,
+            Some(_) => {
                 let identity = profiles.at(Ref::beside(household.id())).identity();
                 life.for_subject(
                     identity.extract(LOW_WORD) ^ mix(config.checkout_seed),
-                    identity.extract(bad_econ_compute::storage::layout::HIGH_WORD),
+                    identity.extract(bad_econ_core::storage::layout::HIGH_WORD),
                 )
             }
         };
-        let food = household.nutrition_need().extract(LOW_WORD);
+        let food = household.nutrition_need.extract(LOW_WORD);
         let eaten = consumed_food(&household.view(), control);
         let heat = freezing_need(config, living);
-        let supplied = household.heating_served().extract(LOW_WORD);
+        let supplied = household.heating_served.extract(LOW_WORD);
         let recovery = policy.parameters.recovery;
         let hunger = Affliction::of_hunger(
             &household.view(),
@@ -328,19 +323,19 @@ pub(super) fn advance(
             recovery,
             lot(seed, 61),
         );
-        household.set_cohort_famine_exposure(ticks(hunger.mean, 0));
-        household.set_cohort_cold_exposure(ticks(cold.mean, 0));
+        household.cohort_famine_exposure = ticks(hunger.mean, 0);
+        household.cohort_cold_exposure = ticks(cold.mean, 0);
 
-        let paid = household.employed().extract(LOW_WORD);
-        let employer = household.employer().extract(LOW_WORD);
+        let paid = household.employed.extract(LOW_WORD);
+        let employer = household.employer.extract(LOW_WORD);
         let adults =
-            household.young_adults().extract(LOW_WORD) + household.older_adults().extract(LOW_WORD);
+            household.young_adults.extract(LOW_WORD) + household.older_adults.extract(LOW_WORD);
         let workforce = CohortWorkforce::of(&household.view(), &policy.parameters);
         let care = medical_care(&household.view());
-        let fatigue = household.fatigue().extract(LOW_WORD);
+        let fatigue = household.fatigue.extract(LOW_WORD);
         let mut workplace = 0u64;
         if employer > 0 && paid > 0 {
-            let shift = household.hours().extract(LOW_WORD) / paid;
+            let shift = household.hours.extract(LOW_WORD) / paid;
             let firm = actors.at(Ref::<Actor>::new(employer - 1));
             workplace = spread(
                 policy.workplace_risk(profiles, &firm, shift, fatigue),
@@ -348,19 +343,19 @@ pub(super) fn advance(
                 workforce.total(),
             );
         }
-        let officers = household.medical_officers().extract(LOW_WORD);
-        let practice = household.medical_minutes().extract(LOW_WORD) / max(officers, 1);
+        let officers = household.medical_officers.extract(LOW_WORD);
+        let practice = household.medical_minutes.extract(LOW_WORD) / max(officers, 1);
         workplace += spread(
             policy.medical_risk(practice, fatigue),
             officers,
             workforce.total(),
         );
-        let home = household.home_minutes().extract(LOW_WORD) / max(adults, 1);
-        let cartage = household.cartage_minutes().extract(LOW_WORD) / max(adults, 1);
+        let home = household.home_minutes.extract(LOW_WORD) / max(adults, 1);
+        let cartage = household.cartage_minutes.extract(LOW_WORD) / max(adults, 1);
         let domestic = native(policy.cartage_risk(cartage, fatigue))
             + native(policy.household_risk(home, fatigue));
         let sick = select(
-            comptime!(config.economy == Economy::Agrarian),
+            const { config.economy == Economy::Agrarian },
             0,
             max(hunger.people, cold.people),
         );
@@ -377,18 +372,15 @@ pub(super) fn advance(
         let mut births = 0u32;
         let mut incoming = zero();
         let mut incoming_female = zero();
-        let minimum = comptime!(ADOLESCENCE_DAYS);
+        let minimum = const { ADOLESCENCE_DAYS };
         let retirement = policy.parameters.retirement_age;
         let middle = min(FERTILITY_END, retirement);
         let young_adults = code_word::<AgeBand>(AgeBand::YoungAdult);
         let older_adults = code_word::<AgeBand>(AgeBand::OlderAdult);
         let elders = code_word::<AgeBand>(AgeBand::Elder);
-        let mut marked = household.marked_workers().extract(LOW_WORD);
-        let mut dead = Array::<u32>::new(CAUSES);
+        let mut marked = household.marked_workers.extract(LOW_WORD);
+        let mut dead = filled::<u32>(0, const { CAUSES });
         let mut violent = 0u32;
-        for cause in 0..CAUSES {
-            dead[cause] = 0u32;
-        }
         for band in 0..AGE_BANDS {
             let ages = At::<Ages>::new(band);
             let count = household.ages(ages).extract(LOW_WORD);
@@ -421,16 +413,15 @@ pub(super) fn advance(
                         living,
                     ),
                 };
-                let died = #[comptime]
-                match &fortune.spread {
-                    ComptimeOption::None => {
+                let died = match &fortune.spread {
+                    None => {
                         let total = rounded(count, cumulative + probability, seed, band);
                         total - allocated
                     }
-                    ComptimeOption::Some(_) => {
-                        let scale = comptime!(PROBABILITY_SCALE);
+                    Some(_) => {
+                        let scale = const { PROBABILITY_SCALE };
                         let surviving = scale - min(cumulative, scale);
-                        let stream = 32u32 + band * comptime!(CAUSES as u32) + cause;
+                        let stream = 32u32 + band * const { CAUSES as u32 } + cause;
                         binomial::sample(
                             remaining,
                             probability,
@@ -462,7 +453,7 @@ pub(super) fn advance(
                 events(
                     &fortune,
                     remaining,
-                    quotient(comptime!(PROBABILITY_SCALE), u64::cast_from(duration)),
+                    quotient(const { PROBABILITY_SCALE }, duration as u64),
                     seed,
                     band + 5,
                 ),
@@ -471,14 +462,14 @@ pub(super) fn advance(
             let aging_female = share(aging, surviving_female, remaining, seed, band + 17);
             let retained_female = surviving_female - aging_female;
             if band == young_adults {
-                let recovering = household.recovering_mothers().extract(LOW_WORD);
+                let recovering = household.recovering_mothers.extract(LOW_WORD);
                 let retained = share(retained_female, recovering, female, seed, 22);
                 let recovered = events(
                     &fortune,
                     retained,
                     quotient(
-                        comptime!(PROBABILITY_SCALE),
-                        u64::cast_from(policy.parameters.spacing),
+                        const { PROBABILITY_SCALE },
+                        policy.parameters.spacing as u64,
                     ),
                     seed,
                     23,
@@ -486,12 +477,12 @@ pub(super) fn advance(
                 let waiting = retained - recovered;
                 let fertile_days = middle - max(minimum, ADULTHOOD);
                 let fertility = quotient(
-                    native(rate(policy.parameters.births)) * u64::cast_from(fertile_days),
-                    u64::cast_from(middle - minimum),
+                    native(rate(policy.parameters.births)) * (fertile_days as u64),
+                    (middle - minimum) as u64,
                 );
                 let able = share(retained_female - waiting, secure, living, seed, 29);
                 births = events(&fortune, able, fertility, seed, 11);
-                household.set_recovering_mothers(ticks(waiting + births, 0));
+                household.recovering_mothers = ticks(waiting + births, 0);
             }
             let bypass = band == older_adults && retirement == middle;
             let everyone = ticks(u32::MAX, u32::MAX);
@@ -518,20 +509,20 @@ pub(super) fn advance(
             let total = plus(household.deaths(deaths), ticks(dead[cause as usize], 0)).value;
             household.set_deaths(deaths, total);
         }
-        let killed = plus(household.violent_deaths(), ticks(violent, 0)).value;
-        household.set_violent_deaths(killed);
+        let killed = plus(household.violent_deaths, ticks(violent, 0)).value;
+        household.violent_deaths = killed;
         let born = ticks(births, 0);
-        household.add_infants(born);
-        let daughters = events(&fortune, births, comptime!(PROBABILITY_SCALE / 2), seed, 24);
-        household.add_female_infants(ticks(daughters, 0));
-        household.add_cohort_births(born);
+        household.infants += born;
+        let daughters = events(&fortune, births, const { PROBABILITY_SCALE / 2 }, seed, 24);
+        household.female_infants += ticks(daughters, 0);
+        household.cohort_births += born;
         let lost = living - survivors.extract(LOW_WORD);
         let [starved, frozen] = [dead[2], dead[3]];
-        wallets.mourn(row, comptime!(HUNGER), starved, lost - starved, living);
-        wallets.mourn(row, comptime!(COLD), frozen, lost - frozen, living);
-        household.set_living_members(plus(survivors, born).record(control));
+        wallets.mourn(row, const { HUNGER }, starved, lost - starved, living);
+        wallets.mourn(row, const { COLD }, frozen, lost - frozen, living);
+        household.living_members = plus(survivors, born).record(control);
         let workers = CohortWorkforce::of(&household.view(), &policy.parameters).total();
-        household.set_cohort_delegate(ticks(u32::cast_from(workers > 0), 0));
+        household.cohort_delegate = ticks((workers > 0) as u32, 0);
         Bereavement {
             workers: workforce.total(),
             lost: workforce.total() - min(workforce.total(), workers),
@@ -545,8 +536,8 @@ pub(super) fn advance(
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_compute::testing::device;
-    use bad_econ_core::{system, table, testing::run_cases};
+    use bad_econ_core::testing::device;
+    use bad_econ_core::{model, table, testing::run_cases};
 
     #[table]
     pub struct Population {
@@ -557,13 +548,13 @@ mod tests {
         hazard: Ticks,
     }
 
-    #[system(over = Population)]
-    fn assess(mut row: PopulationRow) {
-        let living = row.living();
-        let affected = row.affected();
-        let risk = narrowed(comptime!(PROBABILITY_SCALE));
-        row.set_hazard(narrowed(spread(risk, affected, living)));
-        row.set_selected(share(row.chosen(), affected, living, 42, 0));
+    #[model]
+    fn assess(row: &mut Population) {
+        let living = row.living;
+        let affected = row.affected;
+        let risk = narrowed(const { PROBABILITY_SCALE });
+        row.hazard = narrowed(spread(risk, affected, living));
+        row.selected = share(row.chosen, affected, living, 42, 0);
     }
 
     #[test]

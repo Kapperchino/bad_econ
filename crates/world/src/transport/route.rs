@@ -1,7 +1,7 @@
-use bad_econ_compute::storage::words::ceildiv;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::words::ceildiv;
 use bad_econ_core::{Ticks, record};
 use bad_econ_domain::codes::word_codes;
-use cubecl::prelude::*;
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +23,8 @@ pub struct Consignment {
     pub amount: Ticks,
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub struct Delivery {
     pub buyer: u32,
     pub seller: u32,
@@ -31,7 +32,7 @@ pub struct Delivery {
     pub good: u32,
 }
 
-#[cube]
+#[calculation]
 impl Delivery {
     pub fn new(buyer: u32, seller: u32, trip: u32, good: u32) -> Delivery {
         Delivery {
@@ -43,14 +44,15 @@ impl Delivery {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub struct Route {
     pub mode: u32,
     pub days: u32,
     pub fee: u32,
 }
 
-#[cube]
+#[calculation]
 impl Route {
     pub fn road(days: u32) -> Route {
         Route {
@@ -71,7 +73,7 @@ impl Route {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn travel_days(distance: u32, speed: u32) -> u32 {
     max(ceildiv(distance, speed), 1)
 }

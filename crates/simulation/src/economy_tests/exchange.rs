@@ -1,6 +1,6 @@
 use crate::Simulation;
 use bad_econ_core::{
-    parameters, system,
+    model, parameters,
     system::{Clock, Config, Group},
     table,
     table::Ref,
@@ -139,11 +139,11 @@ pub(crate) mod tests {
     #[parameters]
     struct Remembering {
         buyer: u32,
-        #[cube(comptime)]
+        #[fixed]
         reading: Reading,
     }
 
-    #[system(over = Nation, lanes = Search)]
+    #[model(Nation)]
     fn remember_purchases(
         config: EconomyConfig,
         tables: MarketTables,
@@ -153,7 +153,7 @@ pub(crate) mod tests {
         purchases: Purchases,
         group: Group,
     ) {
-        match comptime!(remembering.reading) {
+        match const { remembering.reading } {
             Reading::Alone => {
                 if group.leader() {
                     remember_each(
@@ -179,7 +179,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[cube]
+    #[calculation]
     fn remember_each(
         config: &EconomyConfig,
         tables: &MarketTables,
@@ -202,7 +202,7 @@ pub(crate) mod tests {
                     quantity: ticks(1, 0),
                     value: purchase.value(),
                 },
-                Connection::code(purchase.good(), comptime!(Connection::Supplier)),
+                Connection::code(purchase.good(), const { Connection::Supplier }),
             );
         }
     }
@@ -239,7 +239,7 @@ pub(crate) mod tests {
             expected[slot * RELATIONSHIP_WORDS..(slot + 1) * RELATIONSHIP_WORDS]
                 .copy_from_slice(&words);
         }
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let purchases = TableStore::filled::<Purchase, PurchaseMirror, _>(
             &device,
             [
@@ -284,7 +284,7 @@ pub(crate) mod tests {
     -> anyhow::Result<()> {
         use bad_econ_domain::commerce::{EXPECTED_FEES, REQUESTED_ORDERS, REQUESTED_UNITS};
         let scenario = tools_market()?;
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let Row(broker) = scenario.row_of(Identity(10)).unwrap();
         let first = scenario.population_rows();
         for (cash, fees, hires) in [(10_000, 1000, true), (10_000, 10, false), (0, 1000, false)] {
@@ -319,7 +319,7 @@ pub(crate) mod tests {
 
     #[test]
     fn broker_rates_reflect_labor_costs_and_survive_a_move_on_gpu() -> anyhow::Result<()> {
-        use bad_econ_compute::gpu::tensor::same_buffer;
+        use bad_econ_core::gpu::tensor::same_buffer;
         use bad_econ_domain::RetailAccount;
         let scenario = tools_market()?;
         let first = scenario.population_rows();
@@ -343,7 +343,7 @@ pub(crate) mod tests {
                 2400,
             );
         }
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let mut simulation =
             Simulation::from_state(scenario.clone(), state.clone(), device.clone())?;
         open_desks(&simulation.world);
@@ -386,7 +386,7 @@ pub(crate) mod tests {
 
     #[test]
     fn steady_broker_costs_converge_and_idle_days_preserve_the_rate_on_gpu() -> anyhow::Result<()> {
-        use bad_econ_compute::gpu::tensor::word_slice;
+        use bad_econ_core::gpu::tensor::word_slice;
         let mut config = tools_market()?.config().clone();
         config.distributors[0].handling_minutes = 3;
         config.distributors[0].units_per_shift = 2;
@@ -397,7 +397,7 @@ pub(crate) mod tests {
         state.set(Field::Wage, broker, 10);
         state.set(Field::RetailMargin, broker, 100);
         state.set(Field::RetailOpen, broker, 100);
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let simulation = Simulation::from_state(scenario, state, device.clone())?;
         let firms = simulation.world.table(Firm::NAME);
         let account = CommercialAccount::BrokerageUnits as u32;
@@ -436,16 +436,16 @@ pub(crate) mod tests {
         units: u32,
     }
 
-    #[system(over = Desk)]
+    #[model]
     fn measure_desk(
-        mut desk: DeskRow,
+        desk: &mut Desk,
         config: EconomyConfig,
         actors: Actors,
         firms: Firms,
         portfolios: Portfolios,
         clock: Clock,
     ) {
-        let broker = desk.broker();
+        let broker = desk.broker;
         let trader = Trader::at(&actors, &firms, broker);
         let units = BrokerLabor::of(&config, &portfolios, &trader).units(
             &config,
@@ -453,7 +453,7 @@ pub(crate) mod tests {
             broker,
             clock.day(),
         );
-        desk.set_units(units);
+        desk.units = units;
     }
 
     fn desk_units(simulation: &Simulation, broker: usize) -> anyhow::Result<u32> {
@@ -478,7 +478,7 @@ pub(crate) mod tests {
         initial.commercial_history = vec![0; (initial.actors.len() - first) * PORTFOLIO_WORDS];
         initial.commercial_history[row * PORTFOLIO_WORDS + PREVIOUS_ORDERS] = 1;
         initial.set(Field::RetailOpen, broker, 100);
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let mut simulation = Simulation::from_state(scenario, initial, device.clone())?;
         for _ in 0..14 {
             open_desks(&simulation.world);
@@ -504,22 +504,22 @@ pub(crate) mod tests {
         administration: u32,
     }
 
-    #[system(over = Workload)]
-    fn administer(mut workload: WorkloadRow) {
+    #[model]
+    fn administer(workload: &mut Workload) {
         let labor = BrokerLabor {
             capacity: 100,
-            prior_orders: workload.prior_orders(),
-            minutes: workload.minutes(),
+            prior_orders: workload.prior_orders,
+            minutes: workload.minutes,
             output: 1,
         };
-        let administration = labor.administration(workload.orders()) as u32;
-        workload.set_administration(administration);
+        let administration = labor.administration(workload.orders) as u32;
+        workload.administration = administration;
     }
 
     #[test]
     fn the_first_order_opens_the_desk_and_later_rounds_share_the_setup_on_gpu() -> anyhow::Result<()>
     {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let workloads = run_cases::<Workload, _>(
             &device,
             [[0, 1, 1], [1, 60, 44], [1, 60, 45]],

@@ -122,7 +122,7 @@ impl Proof {
                     }
                     ty if *ty == parse_quote!(&mut KernelFaults) && self.faults.is_none() => {
                         *input.ty =
-                            parse_quote!(&mut ::bad_econ_compute::storage::flags::KernelFaults);
+                            parse_quote!(&mut bad_econ_compute::storage::flags::KernelFaults);
                         self.faults = Some(id.clone());
                         Ok(())
                     }
@@ -214,12 +214,12 @@ impl Proof {
                         "unproved addition: result can overflow",
                     ))?;
                 }
-                *expr = parse_quote!(::bad_econ_compute::storage::words::plus(#a, #b).value);
+                *expr = parse_quote!(bad_econ_compute::storage::words::plus(#a, #b).value);
                 Ok(sum)
             }
             ("widen", [word]) => {
                 let value = self.lookup(word)?;
-                *expr = parse_quote!(::bad_econ_compute::storage::words::ticks(#word, 0));
+                *expr = parse_quote!(bad_econ_compute::storage::words::ticks(#word, 0));
                 Ok(value)
             }
             ("capped", [available]) => {
@@ -255,7 +255,7 @@ impl Proof {
                 }
                 match op.as_str() {
                     "product" => {
-                        *call.func = parse_quote!(::bad_econ_compute::storage::words::times32)
+                        *call.func = parse_quote!(bad_econ_compute::storage::words::times32)
                     }
                     _ => {
                         if !bounded {
@@ -264,8 +264,7 @@ impl Proof {
                                 "unproved product: count can exceed capacity",
                             ))?;
                         }
-                        *expr =
-                            parse_quote!(::bad_econ_compute::storage::words::times(#b, #a).value);
+                        *expr = parse_quote!(bad_econ_compute::storage::words::times(#b, #a).value);
                     }
                 }
                 Ok(value)
@@ -280,7 +279,7 @@ impl Proof {
                         parse_quote!(::bad_econ_core::proof::least)
                     }
                     "minimum" => {
-                        parse_quote!(::bad_econ_compute::storage::words::minimum)
+                        parse_quote!(bad_econ_compute::storage::words::minimum)
                     }
                     _ => parse_quote!(::bad_econ_core::proof::funded),
                 };
@@ -323,12 +322,12 @@ impl Proof {
                         "unproved subtraction: amount can exceed balance",
                     ))?;
                 }
-                *call.func = parse_quote!(::bad_econ_compute::storage::words::minus);
+                *call.func = parse_quote!(bad_econ_compute::storage::words::minus);
                 from.combine(&taken, -1)
             }
             ("accumulate", [a, b, faults]) if self.faults.as_ref() == Some(name(faults)?) => {
                 let sum = self.lookup(a)?.combine(&self.lookup(b)?, 1)?;
-                *expr = parse_quote!(::bad_econ_compute::storage::words::plus(#a, #b).accumulate(#faults));
+                *expr = parse_quote!(bad_econ_compute::storage::words::plus(#a, #b).accumulate(#faults));
                 Ok(sum)
             }
             ("checked_add", [a, b, buffer]) if self.control.as_ref() == Some(name(buffer)?) => {
@@ -342,7 +341,7 @@ impl Proof {
                 let difference = self.lookup(a)?.combine(&self.lookup(b)?, -1)?;
                 let flag = name(fault)?;
                 *expr = parse_quote!(::bad_econ_core::proof::checked_sub(#a, #b, #buffer,
-                    comptime!(::bad_econ_compute::storage::flags::FaultFlags::#flag)));
+                    comptime!(bad_econ_compute::storage::flags::FaultFlags::#flag)));
                 Ok(difference)
             }
             _ => Err(Error::new_spanned(

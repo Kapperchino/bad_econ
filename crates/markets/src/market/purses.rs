@@ -12,17 +12,18 @@ use crate::households::consumption::{Allowance, HouseholdPurchase, Tip};
 use crate::market::eligibility::{Marketplace, Trader};
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
-use bad_econ_compute::{Device, gpu::random::mix, parallel::reduction::checked_sum};
+use bad_econ_core::Buffer;
 use bad_econ_core::table::Reading;
+use bad_econ_core::{Device, gpu::random::mix, parallel::reduction::checked_sum};
 use bad_econ_core::{
     bundle,
     groups::Groups,
     list::{List, Listed},
+    model,
     operator::{Holder, NumberedList, Numbering, Pairs, Pool, Precision, Purse, Room, Unspent},
     parameters,
     play::Play,
     stream::StreamStore,
-    system,
     system::{Config, Group, RowId, System},
     table,
     table::{At, ColumnMarker, Extents, Key, KeyCount, Link, Reads, Ref, Table, TableName, Unique},
@@ -37,7 +38,6 @@ use bad_econ_world::{
     tables::{Actor, Actors, BidTrays, EachGood, Firms, InputCosts, Inputs, Purse as Wallet},
     world::World,
 };
-use burn_wgpu::CubeTensor;
 use std::sync::Arc;
 
 const WHOLE: u32 = 1_000_000;
@@ -192,7 +192,7 @@ pub struct Saver {
     goal: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl<A: 'static> BasketView<A> {
     fn allowance(&self) -> Allowance
     where
@@ -221,14 +221,14 @@ impl<A: 'static> BasketView<A> {
     }
 }
 
-#[cube]
+#[calculation]
 pub(super) fn cell_of(stall: &Stall, shoppers: &Shoppers, buyer: u32) -> Link<Budget> {
     shoppers
         .at(Ref::<Shopper>::new(buyer - stall.first_buyer))
         .cell(At::<Errand>::new(stall.errand))
 }
 
-#[cube]
+#[calculation]
 pub(super) fn spendable(
     stall: &Stall,
     shoppers: &Shoppers,
@@ -236,7 +236,7 @@ pub(super) fn spendable(
     buyer: u32,
     power: Ticks,
 ) -> Ticks {
-    match comptime!(stall.purse) {
+    match const { stall.purse } {
         PurseRule::Earmarked => power,
         PurseRule::Shared | PurseRule::SetAside => {
             let cell = cell_of(stall, shoppers, buyer);
@@ -300,13 +300,13 @@ impl BuyerRows {
 
 #[parameters]
 struct Quoting {
-    #[cube(comptime)]
+    #[fixed]
     source: QuoteSource,
 }
 
 #[parameters]
 struct Splitting {
-    #[cube(comptime)]
+    #[fixed]
     budgeting: Budgeting,
 }
 
@@ -431,11 +431,11 @@ impl Shopping {
 pub struct Purses {
     shopping: Shopping,
     customers: Vec<StreamStore>,
-    cells: CubeTensor,
-    shares: CubeTensor,
-    floors: CubeTensor,
-    reserves: CubeTensor,
-    gates: CubeTensor,
+    cells: Buffer,
+    shares: Buffer,
+    floors: Buffer,
+    reserves: Buffer,
+    gates: Buffer,
 }
 
 impl Lent for Purses {
@@ -568,9 +568,9 @@ pub fn shop_quotes(device: &Device, config: &Configuration) -> TableStore {
     )
 }
 
-#[system(over = ShopQuote)]
+#[model]
 pub fn index_shop_prices(
-    mut quote: ShopQuoteRow,
+    quote: &mut ShopQuote,
     places: FirmsByCell,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
@@ -588,28 +588,28 @@ pub fn index_shop_prices(
     );
 }
 
-#[system(over = ShopQuote)]
-pub fn mask_shop_prices(mut quote: ShopQuoteRow, quotes: ShopQuotes) {
+#[model]
+pub fn mask_shop_prices(quote: &mut ShopQuote, quotes: ShopQuotes) {
     quotes::index_quote_masks(&quotes, &mut quote);
 }
 
-#[cube]
-fn joins(profiles: &Profiles<Reading>, buyer: u32, #[comptime] side: Buyers) -> bool {
-    profiles.at(Ref::new(buyer)).kind().is_household() == comptime!(side == Buyers::Shoppers)
+#[calculation]
+fn joins(profiles: &Profiles<Reading>, buyer: u32, #[fixed] side: Buyers) -> bool {
+    profiles.at(Ref::new(buyer)).kind().is_household() == const { side == Buyers::Shoppers }
 }
 
-#[cube]
-fn can_pay(allowance: &Allowance, #[comptime] market: MarketFlag) -> bool {
+#[calculation]
+fn can_pay(allowance: &Allowance, #[fixed] market: MarketFlag) -> bool {
     let mut able = true;
-    if comptime!(Fund::of(market) == Fund::Savings) {
+    if const { Fund::of(market) == Fund::Savings } {
         able = !equal(allowance.spare, zero());
     }
     able
 }
 
-#[system(over = Saver)]
+#[model]
 fn count_savings(
-    mut saver: SaverRow,
+    saver: &mut Saver,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -626,23 +626,23 @@ fn count_savings(
             &means,
             &mut control.words,
         );
-        saver.set_stocked_bands(allowance.stocked_bands);
-        saver.set_savers(allowance.savers);
-        saver.set_spare(allowance.spare);
-        saver.set_goal(allowance.goal);
+        saver.stocked_bands = allowance.stocked_bands;
+        saver.savers = allowance.savers;
+        saver.spare = allowance.spare;
+        saver.goal = allowance.goal;
     }
 }
 
-#[system(over = Basket)]
-fn set_allowances(mut basket: BasketRow, crew: Crew, savers: Savers) {
+#[model]
+fn set_allowances(basket: &mut Basket, crew: Crew, savers: Savers) {
     let saver = savers.at(Ref::<Saver>::new(crew.nth(basket.id().row())));
-    basket.set_stocked_bands(saver.stocked_bands());
-    basket.set_savers(saver.savers());
-    basket.set_spare(saver.spare());
-    basket.set_goal(saver.goal());
+    basket.stocked_bands = saver.stocked_bands();
+    basket.savers = saver.savers();
+    basket.spare = saver.spare();
+    basket.goal = saver.goal();
 }
 
-#[derive(CubeType)]
+#[value]
 struct Demand {
     buyers: u32,
     wanted: u64,
@@ -652,7 +652,7 @@ struct Demand {
     fresh: u64,
 }
 
-#[cube]
+#[calculation]
 impl Demand {
     fn none() -> Demand {
         Demand {
@@ -674,15 +674,10 @@ impl Demand {
         self.fresh = checked_sum(self.fresh, native(fresh), control);
     }
 
-    fn across(
-        &self,
-        group: &Group,
-        #[comptime] precision: Precision,
-        control: &mut [u32],
-    ) -> Demand {
+    fn across(&self, group: &Group, #[fixed] precision: Precision, control: &mut [u32]) -> Demand {
         let mut all = Demand::none();
         all.buyers = group.sum(self.buyers);
-        match comptime!(precision) {
+        match const { precision } {
             Precision::Flagged => {
                 all.wanted = group.sum64(self.wanted);
                 all.needed = group.sum64(self.needed);
@@ -724,7 +719,7 @@ struct Outing {
     terms: Config<EconomyParameters>,
 }
 
-#[cube]
+#[calculation]
 impl Outing {
     fn errand(&self) -> At<Errand> {
         At::<Errand>::new(self.crew.stall.errand)
@@ -746,23 +741,23 @@ impl Outing {
         let asker = Trader::at(&self.actors, &self.firms, self.crew.richest(row));
         Tip::from(
             &HouseholdPurchase::new(&market, &shops, &self.terms.value, &asker),
-            comptime!(self.crew.stall.purse),
-            comptime!(self.quoting.source),
+            const { self.crew.stall.purse },
+            const { self.quoting.source },
             group,
             control,
         )
     }
 
     fn limit(&self, row: u32, tip: &Tip) -> u32 {
-        let mut limit = u32::new(comptime!(LIMITLESS as i64));
-        if comptime!(
+        let mut limit = const { LIMITLESS };
+        if const {
             self.crew.stall.purse == PurseRule::SetAside
                 && Fund::of(self.terms.value.market) == Fund::Savings
-        ) {
+        } {
             let good = self.terms.value.traded_good();
             let subject = self.profiles.at(Ref::new(self.crew.leader(row))).sequence();
             let lot = mix(subject ^ mix(self.terms.value.day ^ mix(good)));
-            let dearest = tip.price + u32::mul_hi(lot, tip.price >> comptime!(HAGGLING));
+            let dearest = tip.price + u32::mul_hi(lot, tip.price >> const { HAGGLING });
             limit = select(tip.good == good && tip.price > 0, dearest, limit);
         }
         limit
@@ -786,7 +781,7 @@ impl Outing {
             &self.firms,
         );
         let sources = Sources::new(&market, &shops, &self.networks);
-        let mut order = match comptime!(self.crew.stall.side) {
+        let mut order = match const { self.crew.stall.side } {
             Buyers::Shoppers => PurchaseRequest::of_household(
                 &sources,
                 &self.terms.value,
@@ -800,17 +795,17 @@ impl Outing {
                 &sources,
                 &self.terms.value,
                 buyer,
-                comptime!(PurseRule::Shared),
+                const { PurseRule::Shared },
                 control,
             ),
         };
-        let members = purse_holders(&self.config, buyer, comptime!(self.crew.stall.side));
+        let members = purse_holders(&self.config, buyer, const { self.crew.stall.side });
         let shared = self.crew.members(row) > 1 || members > 1;
         order.limit = limit;
-        if comptime!(self.crew.stall.side == Buyers::Shoppers) {
+        if const { self.crew.stall.side == Buyers::Shoppers } {
             order.wait_to_restock(&self.means, &buyer.actor);
         }
-        if comptime!(self.crew.stall.side == Buyers::Shoppers) && order.search && shared {
+        if (const { self.crew.stall.side == Buyers::Shoppers }) && order.search && shared {
             order.keep_change(
                 &market,
                 &self.terms.value,
@@ -821,7 +816,7 @@ impl Outing {
                 control,
             );
         }
-        if comptime!(self.crew.stall.side == Buyers::Shoppers)
+        if (const { self.crew.stall.side == Buyers::Shoppers })
             && self.crew.members(row) > 1
             && order.price > 0
         {
@@ -845,10 +840,10 @@ impl Outing {
             buyer,
             &self.terms.value,
             order,
-            comptime!(self.crew.stall.side),
+            const { self.crew.stall.side },
             control,
         );
-        let fresh = match comptime!((self.crew.stall.purse, Fund::of(self.terms.value.market))) {
+        let fresh = match const { (self.crew.stall.purse, Fund::of(self.terms.value.market)) } {
             (PurseRule::SetAside, Fund::Savings) => order.purchasing_power,
             (PurseRule::SetAside, Fund::Income) => {
                 let untouched = basket.untouched(order, self.crew.stall.urgent);
@@ -876,32 +871,34 @@ impl Outing {
         tip: &Tip,
         limit: u32,
         group: &Group,
-        #[comptime] precision: Precision,
+        #[fixed] precision: Precision,
         control: &mut [u32],
     ) -> Demand {
         let mut demand = Demand::none();
         for seat in group.split(self.crew.first(row), self.crew.past(row)) {
             let mut basket = self.baskets.claim_at(Ref::<Basket>::new(seat));
             let allowance = basket.view().allowance();
-            if can_pay(&allowance, comptime!(self.terms.value.market))
+            if can_pay(&allowance, const { self.terms.value.market })
                 && joins(
                     &self.profiles,
                     self.crew.nth(seat),
-                    comptime!(self.crew.stall.side),
+                    const { self.crew.stall.side },
                 )
             {
                 let buyer = self.trader(seat);
                 let order = self.order(row, &buyer, tip, limit, &allowance, control);
                 if order.search {
                     basket.set_wanted(self.errand(), whole(order.wanted));
-                    if comptime!(self.terms.value.market == MarketFlag::Household) {
+                    if const { self.terms.value.market == MarketFlag::Household } {
                         basket.set_bread_target(order.restock.target);
                         basket.set_bread_cycle(order.restock.cycle);
                     }
-                    if comptime!(matches!(
-                        self.terms.value.market,
-                        MarketFlag::Consumer(ConsumerMarket::Fuel)
-                    )) {
+                    if const {
+                        matches!(
+                            self.terms.value.market,
+                            MarketFlag::Consumer(ConsumerMarket::Fuel)
+                        )
+                    } {
                         if self.terms.value.traded_good() == good_word(Good::Coal) {
                             basket.set_coal_target(order.restock.target);
                         } else {
@@ -909,7 +906,7 @@ impl Outing {
                         }
                     }
                     demand.buyers += 1;
-                    match comptime!(precision) {
+                    match const { precision } {
                         Precision::Flagged => {
                             self.book(&mut demand, &basket.view(), &buyer, &order, control);
                         }
@@ -922,7 +919,7 @@ impl Outing {
     }
 }
 
-#[cube]
+#[calculation]
 fn sign_up(
     shopper: &mut ShopperRow,
     outing: &Outing,
@@ -940,27 +937,27 @@ fn sign_up(
             &tip,
             limit,
             group,
-            comptime!(numbering.precision),
+            const { numbering.precision },
             control,
         )
-        .across(group, comptime!(numbering.precision), control);
+        .across(group, const { numbering.precision }, control);
     if group.leader() {
         let mut cell = Link::<Budget>::none();
         if demand.buyers > 0 {
             let place = Ref::<Budget>::new(numbering.first + row);
             cell = Link::<Budget>::some(place);
-            match comptime!(numbering.precision) {
+            match const { numbering.precision } {
                 Precision::Flagged => demand.settle(budgets, place, limit),
                 Precision::Exact => {}
             }
         }
-        shopper.set_cell(outing.errand(), cell);
+        shopper.cell[outing.errand()] = cell;
     }
 }
 
-#[system(over = Shopper)]
+#[model]
 fn find_customers(
-    mut shopper: ShopperRow,
+    shopper: &mut Shopper,
     outing: Outing,
     budgets: Budgets,
     numbering: Numbering,
@@ -976,9 +973,9 @@ fn find_customers(
     );
 }
 
-#[system(over = Shopper, lanes = Search)]
+#[model]
 fn find_crowds(
-    mut shopper: ShopperRow,
+    shopper: &mut Shopper,
     outing: Outing,
     budgets: Budgets,
     numbering: Numbering,
@@ -995,7 +992,7 @@ fn find_crowds(
     );
 }
 
-#[system(over = Listed<Customers>)]
+#[model(Listed<Customers>)]
 fn assign_budget(
     id: RowId,
     customers: Listed<Customers>,
@@ -1011,7 +1008,7 @@ fn assign_budget(
     }
 }
 
-#[system(over = Listed<Customers>)]
+#[model(Listed<Customers>)]
 fn estimate_costs(
     id: RowId,
     customers: Listed<Customers>,
@@ -1052,25 +1049,25 @@ fn estimate_costs(
     }
 }
 
-#[cube]
-fn purse_holders(config: &EconomyConfig, buyer: &Trader, #[comptime] side: Buyers) -> u32 {
-    match comptime!(side) {
+#[calculation]
+fn purse_holders(config: &EconomyConfig, buyer: &Trader, #[fixed] side: Buyers) -> u32 {
+    match const { side } {
         Buyers::Shoppers => max(households::consumers(config, &buyer.actor), 1),
-        Buyers::Firms => 1u32.runtime(),
+        Buyers::Firms => 1u32,
     }
 }
 
-#[cube]
+#[calculation]
 fn expected_cost(
     market: &Marketplace<'_>,
     buyer: &Trader,
     parameters: &EconomyParameters,
     order: &PurchaseRequest,
-    #[comptime] side: Buyers,
+    #[fixed] side: Buyers,
     control: &mut [u32],
 ) -> u64 {
     let quoted = native(times(order.wanted, order.price).record(control));
-    let booked = match comptime!(side) {
+    let booked = match const { side } {
         Buyers::Shoppers => {
             let opening = market.tables.opening_price(parameters.traded_good() - 1);
             native(times(order.wanted, opening).record(control))
@@ -1080,7 +1077,7 @@ fn expected_cost(
     select(order.price > 0, quoted, booked)
 }
 
-#[cube]
+#[calculation]
 fn booked_cost(
     market: &Marketplace<'_>,
     buyer: &Trader,
@@ -1089,7 +1086,7 @@ fn booked_cost(
     control: &mut [u32],
 ) -> u64 {
     let good = parameters.traded_good();
-    if comptime!(parameters.market != MarketFlag::Input(InputMarket::Construction))
+    if (const { parameters.market != MarketFlag::Input(InputMarket::Construction) })
         && merchant(&buyer.actor)
     {
         earmarks::restocking_cost(
@@ -1115,23 +1112,20 @@ fn booked_cost(
     }
 }
 
-#[cube]
+#[calculation]
 fn fraction(part: u64, whole: u64) -> u64 {
-    let shift = select(whole > comptime!(PRECISE), 20u64, 0u64);
-    quotient(
-        (part >> shift) * u64::cast_from(WHOLE),
-        max(whole >> shift, 1u64),
-    )
+    let shift = select(whole > const { PRECISE }, 20u64, 0u64);
+    quotient((part >> shift) * (WHOLE as u64), max(whole >> shift, 1u64))
 }
 
-#[cube]
+#[calculation]
 fn scaled(amount: u64, fraction: u64) -> u64 {
-    let whole = u64::cast_from(WHOLE);
+    let whole = WHOLE as u64;
     let units = quotient(amount, whole);
     units * fraction + quotient((amount - units * whole) * fraction, whole)
 }
 
-#[cube]
+#[calculation]
 fn past(errands: &Errands, first: u32) -> u32 {
     let tier = errands.at(Ref::<Errand>::new(first)).tier();
     let mut past = first + 1;
@@ -1141,18 +1135,18 @@ fn past(errands: &Errands, first: u32) -> u32 {
     past
 }
 
-#[cube]
-fn need_cost(budget: &BudgetView, #[comptime] budgeting: Budgeting) -> u64 {
-    match comptime!(budgeting) {
+#[calculation]
+fn need_cost(budget: &BudgetView, #[fixed] budgeting: Budgeting) -> u64 {
+    match const { budgeting } {
         Budgeting::ByCost => 0u64,
         Budgeting::NeedsFirst => scaled(
-            native(budget.cost()),
-            fraction(native(budget.needed()), native(budget.wanted())),
+            native(budget.cost),
+            fraction(native(budget.needed), native(budget.wanted)),
         ),
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Split {
     past: u32,
     fresh: u64,
@@ -1161,7 +1155,7 @@ struct Split {
     urgent: u64,
 }
 
-#[cube]
+#[calculation]
 impl Split {
     fn of(
         shopper: &ShopperRow,
@@ -1169,8 +1163,8 @@ impl Split {
         budgets: &Budgets,
         cash: u64,
         first: u32,
-        #[comptime] budgeting: Budgeting,
-        #[comptime] purse: PurseRule,
+        #[fixed] budgeting: Budgeting,
+        #[fixed] purse: PurseRule,
         control: &mut [u32],
     ) -> Split {
         let past = past(errands, first);
@@ -1179,12 +1173,12 @@ impl Split {
         let mut cost = 0u64;
         let mut needs = 0u64;
         for errand in first..past {
-            let cell = shopper.cell(At::<Errand>::new(errand));
+            let cell = shopper.cell[At::<Errand>::new(errand)];
             if cell.is_some() {
                 let budget = budgets.at(cell.target());
                 let fresh = native(budget.fresh());
                 let fund = Code::<Fund>::load(errands.at(Ref::<Errand>::new(errand)).fund());
-                if comptime!(purse == PurseRule::SetAside) && fund.is(Fund::Income) {
+                if (const { purse == PurseRule::SetAside }) && fund.is(Fund::Income) {
                     income = checked_sum(income, fresh, control);
                 } else {
                     savings = max(savings, fresh);
@@ -1205,19 +1199,19 @@ impl Split {
         }
     }
 
-    fn share(&self, budget: &BudgetView, #[comptime] budgeting: Budgeting) -> u32 {
-        let whole = u64::cast_from(WHOLE);
+    fn share(&self, budget: &BudgetView, #[fixed] budgeting: Budgeting) -> u32 {
+        let whole = WHOLE as u64;
         let need = need_cost(budget, budgeting);
-        let extra = native(budget.cost()) - need;
+        let extra = native(budget.cost) - need;
         let urgent = self.urgent * fraction(need, self.needs);
-        u32::cast_from(quotient(
+        quotient(
             urgent + (whole - self.urgent) * fraction(extra, self.extras),
             whole,
-        ))
+        ) as u32
     }
 }
 
-#[cube]
+#[calculation]
 fn settle(
     budgets: &Budgets,
     cell: Ref<Budget>,
@@ -1238,16 +1232,16 @@ fn settle(
     settled.set_opening(opening);
     settled.set_floor(narrowed(cash - native(budget.power())));
     settled.set_reserve(reserve);
-    settled.set_gate(u32::cast_from(min(spare, comptime!(u64::from(u32::MAX)))));
+    settled.set_gate(min(spare, const { u64::from(u32::MAX) }) as u32);
     settled.set_bought(zero());
     settled.set_paid(zero());
 }
 
-#[cube]
+#[calculation]
 fn largest_budget(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets) -> u64 {
     let mut largest = 0u64;
     for errand in 0..errands.count() {
-        let cell = shopper.cell(At::<Errand>::new(errand));
+        let cell = shopper.cell[At::<Errand>::new(errand)];
         if cell.is_some() {
             largest = max(largest, native(budgets.at(cell.target()).power()));
         }
@@ -1255,21 +1249,21 @@ fn largest_budget(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets) ->
     largest
 }
 
-#[cube]
+#[calculation]
 fn least_price(shopper: &ShopperRow, errands: &Errands, budgets: &Budgets, group: &Group) -> u64 {
-    let mut least = u64::new(comptime!(i64::from(u32::MAX)));
+    let mut least = const { u32::MAX as u64 };
     for errand in group.split(0u32, errands.count()) {
-        let cell = shopper.cell(At::<Errand>::new(errand));
+        let cell = shopper.cell[At::<Errand>::new(errand)];
         if cell.is_some() {
             let budget = budgets.at(cell.target());
             let wanted = max(native(budget.wanted()), 1u64);
             least = min(least, max(quotient(native(budget.cost()), wanted), 1u64));
         }
     }
-    u64::cast_from(group.minimum(u32::cast_from(least)))
+    group.minimum(least as u32) as u64
 }
 
-#[cube]
+#[calculation]
 fn spendable_cash(
     crew: &Crew,
     actors: &Actors,
@@ -1287,10 +1281,10 @@ fn spendable_cash(
     group.checked_sum64(spendable, control)
 }
 
-#[system(over = Shopper)]
+#[model]
 fn share_budgets(
     mut control: Control,
-    shopper: ShopperRow,
+    shopper: &Shopper,
     errands: Errands,
     budgets: Budgets,
     stall: Stall,
@@ -1301,16 +1295,16 @@ fn share_budgets(
         &errands,
         &budgets,
         0u64,
-        comptime!(splitting.budgeting),
-        comptime!(stall.purse),
+        const { splitting.budgeting },
+        const { stall.purse },
         &mut control.words,
     );
 }
 
-#[system(over = Shopper, lanes = Search)]
+#[model]
 fn share_purses(
     mut control: Control,
-    shopper: ShopperRow,
+    shopper: &Shopper,
     errands: Errands,
     budgets: Budgets,
     crew: Crew,
@@ -1335,21 +1329,21 @@ fn share_purses(
             &errands,
             &budgets,
             held,
-            comptime!(splitting.budgeting),
-            comptime!(crew.stall.purse),
+            const { splitting.budgeting },
+            const { crew.stall.purse },
             &mut control.words,
         );
     }
 }
 
-#[cube]
+#[calculation]
 fn distribute_budget(
     shopper: &ShopperRow,
     errands: &Errands,
     budgets: &Budgets,
     held: u64,
-    #[comptime] budgeting: Budgeting,
-    #[comptime] purse: PurseRule,
+    #[fixed] budgeting: Budgeting,
+    #[fixed] purse: PurseRule,
     control: &mut [u32],
 ) {
     let cash = largest_budget(shopper, errands, budgets);
@@ -1359,16 +1353,16 @@ fn distribute_budget(
         let mut split = Split::of(
             shopper, errands, budgets, cash, first, budgeting, purse, control,
         );
-        if comptime!(purse == PurseRule::SetAside) {
+        if const { purse == PurseRule::SetAside } {
             split.fresh = min(split.fresh, held - min(pooled, held));
         }
         pooled = checked_sum(pooled, split.fresh, control);
         for errand in first..split.past {
-            let cell = shopper.cell(At::<Errand>::new(errand));
+            let cell = shopper.cell[At::<Errand>::new(errand)];
             if cell.is_some() {
                 let budget = budgets.at(cell.target());
                 let share = split.share(&budget, budgeting);
-                let whole = match comptime!(purse) {
+                let whole = match const { purse } {
                     PurseRule::SetAside => native(budget.power()),
                     PurseRule::Shared | PurseRule::Earmarked => max(cash, pooled),
                 };

@@ -1,8 +1,9 @@
-use bad_econ_compute::storage::{flags::KernelFaults, words::*};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{flags::KernelFaults, words::*};
 use bad_econ_domain::finance::FINANCE_SCALE;
-use cubecl::prelude::*;
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub(super) struct CreditTerms {
     pub requested: Ticks,
     pub term: u32,
@@ -15,7 +16,8 @@ pub(super) struct CreditTerms {
     pub secured: Ticks,
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub(super) struct CreditCapacity {
     pub equity: Ticks,
     pub minimum_capital: u32,
@@ -24,7 +26,7 @@ pub(super) struct CreditCapacity {
     pub liquidity: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl CreditTerms {
     pub(super) fn limit(&self, capacity: &CreditCapacity, faults: &mut KernelFaults) -> Ticks {
         let service = positive(

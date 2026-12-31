@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{households::daily_capacity, *};
 use bad_econ_core::{
-    system,
+    model,
     tally::{Columns, Fill, Sheet},
 };
 use bad_econ_domain::codes::word_codes;
@@ -36,10 +36,10 @@ impl Sheet for Parish {
     const COLUMNS: usize = Return::ALL.len();
 }
 
-#[system(over = Actor)]
+#[model]
 #[dataflow]
 pub fn survey_parish(
-    row: ActorRow,
+    row: &Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     mut control: Control,
@@ -77,23 +77,23 @@ pub fn survey_parish(
     returns.fill(column(Return::Claims), resident.public_claims());
 }
 
-#[cube]
-fn column(#[comptime] entry: Return) -> u32 {
-    u32::new(comptime!(i64::from(entry as u32)))
+#[calculation]
+fn column(#[fixed] entry: Return) -> u32 {
+    const { entry as u32 }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Census {
     returns: Columns<Parish>,
 }
 
-#[cube]
+#[calculation]
 impl Census {
     pub fn of(returns: Columns<Parish>) -> Census {
         Census { returns }
     }
 
-    pub fn total(&self, #[comptime] entry: Return) -> Ticks {
+    pub fn total(&self, #[fixed] entry: Return) -> Ticks {
         self.returns.total(column(entry))
     }
 
@@ -101,10 +101,10 @@ impl Census {
         let hours = native(self.total(Return::Hours));
         let paid = min(
             quotient_up(native(self.total(Return::Wages)), max(hours, 1)),
-            comptime!(MAXIMUM_WAGE as u64),
+            const { MAXIMUM_WAGE as u64 },
         );
         max(
-            select(hours == 0, config.starting_wage, u32::cast_from(paid)),
+            select(hours == 0, config.starting_wage, paid as u32),
             wage_floor(config),
         )
     }

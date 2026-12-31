@@ -1,6 +1,7 @@
 use super::census::{self, Births, Census, count_cohorts, count_residents};
 use super::*;
-use bad_econ_compute::{gpu::tensor::same_buffer, storage::layout::decode};
+use bad_econ_core::Buffer;
+use bad_econ_core::{gpu::tensor::same_buffer, storage::layout::decode};
 use bad_econ_core::{
     lookup::{Lookup, LookupLaunch},
     schedule::Schedule,
@@ -10,7 +11,6 @@ use bad_econ_core::{
 use bad_econ_world::registry::HouseholdFormation;
 use bad_econ_world::subsystem::{Hosts, Placed, Slot};
 use bad_econ_world::world::World;
-use burn_wgpu::CubeTensor;
 use std::sync::Arc;
 
 struct Newborn {
@@ -96,11 +96,11 @@ impl DemographyRuntime {
     }
 
     fn mortality(&self, world: &World) -> Result<LookupLaunch<Fates>> {
-        let samples = bad_econ_compute::gpu::random::samples(
+        let samples = bad_econ_core::gpu::random::samples(
             &world.device,
             self.seed,
             u64::from(world.moment.day),
-            bad_econ_compute::gpu::random::Stream::Demography,
+            bad_econ_core::gpu::random::Stream::Demography,
             self.model
                 .mortality_draws(world.rows::<Resident>(), self.members.len()),
         )?;
@@ -141,11 +141,11 @@ impl DemographyRuntime {
             .collect()
     }
 
-    pub fn observation_totals(&self, world: &World) -> CubeTensor {
+    pub fn observation_totals(&self, world: &World) -> Buffer {
         self.count(world, world)
     }
 
-    fn count(&self, world: &World, stage: &CoreWorld) -> CubeTensor {
+    fn count(&self, world: &World, stage: &CoreWorld) -> Buffer {
         let count = stage
             .play()
             .tune(self.parameters(&world.config().legislation));

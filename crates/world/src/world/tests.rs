@@ -1,6 +1,6 @@
 use super::*;
 use crate::{ledger::FIRM_ALIGNMENT, tables::LaterActor};
-use bad_econ_compute::testing::device;
+use bad_econ_core::testing::device;
 use bad_econ_domain::{Detail, Economy, Experiment, GroupTarget, labor::CHAPTER_WORDS};
 
 #[derive(Debug, PartialEq)]

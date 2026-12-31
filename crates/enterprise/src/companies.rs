@@ -1,4 +1,5 @@
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
+use bad_econ_core::model::prelude::*;
 use bad_econ_core::{
     index::Partition,
     table,
@@ -11,10 +12,9 @@ use bad_econ_domain::{
     enterprise::{EnterpriseModel, EnterpriseState},
 };
 use bad_econ_world::{
-    kinds::{Kind, KindExpand},
+    kinds::*,
     tables::{Actor, Actors, Profiles},
 };
-use cubecl::prelude::*;
 use std::collections::BTreeMap;
 
 pub struct Company;
@@ -75,14 +75,14 @@ fn site_rows(actors: &ActorRows, companies: &[company::Company]) -> BTreeMap<Ide
         .collect()
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Companies<'a> {
     sites: &'a Sites,
     by_firm: &'a SitesByFirm,
     by_company: &'a SitesByCompany,
 }
 
-#[cube]
+#[calculation]
 impl<'a> Companies<'a> {
     pub fn new(sites: &'a Sites, by_firm: &'a SitesByFirm, by_company: &'a SitesByCompany) -> Self {
         Companies::<'a> {
@@ -93,7 +93,7 @@ impl<'a> Companies<'a> {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct CompanyMembers {
     group: u32,
     first: u32,
@@ -101,7 +101,7 @@ struct CompanyMembers {
     site: u32,
 }
 
-#[cube]
+#[calculation]
 impl CompanyMembers {
     fn of(companies: &Companies<'_>, site: u32) -> CompanyMembers {
         let mut members = CompanyMembers {
@@ -136,7 +136,7 @@ impl CompanyMembers {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct CompanyHoldings {
     group: u32,
     site: u32,
@@ -146,7 +146,7 @@ pub struct CompanyHoldings {
     retail: u32,
 }
 
-#[cube]
+#[calculation]
 impl CompanyHoldings {
     pub fn of(
         companies: &Companies<'_>,
@@ -168,7 +168,7 @@ impl CompanyHoldings {
             let profile = profiles.at(Ref::beside(firm.id()));
             let line = select(open, 1u32 << profile.kind().bits(), 0u32);
             workers += select(open, profile.typical_capacity(), 0u32);
-            sites += u32::cast_from(open);
+            sites += open as u32;
             production |= select(model.is(EnterpriseModel::Producer), line, 0u32);
             distribution |= select(model.is(EnterpriseModel::Distributor), line, 0u32);
             retail |= select(model.is(EnterpriseModel::Store), line, 0u32);
@@ -177,8 +177,8 @@ impl CompanyHoldings {
             group: members.group,
             site: site_row,
             diversified: profiles.at(Ref::beside(site)).kind().is_household()
-                || workers >= comptime!(DIVERSIFYING_WORKERS)
-                || sites >= comptime!(DIVERSIFYING_SITES),
+                || workers >= (const { DIVERSIFYING_WORKERS })
+                || sites >= const { DIVERSIFYING_SITES },
             production,
             distribution,
             retail,

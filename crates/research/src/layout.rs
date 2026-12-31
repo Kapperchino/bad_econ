@@ -1,6 +1,6 @@
 use super::encoding::actor_index;
 use anyhow::Result;
-use bad_econ_compute::storage::{layout::TICK_WORDS, rows::row_layout};
+use bad_econ_core::storage::{layout::TICK_WORDS, rows::row_layout};
 use bad_econ_domain::ledger::TickLayout;
 use bad_econ_domain::{
     Good, ProductionMethod, Scenario, State,

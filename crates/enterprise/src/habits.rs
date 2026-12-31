@@ -1,16 +1,16 @@
 use bad_econ_agents::households::food::HouseholdRation;
-use bad_econ_compute::storage::{layout::LOW_WORD, words::*};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{layout::LOW_WORD, words::*};
 use bad_econ_domain::{Good, codes::WordCode, railway::RailMaterials};
 use bad_econ_markets::market::demand::trial_packet;
 use bad_econ_world::{
     POLICY_SCALE,
     business::{batch_crew, merchant},
     configuration::EconomyConfig,
-    kinds::{KernelActorKind, Kind, KindExpand, good_word},
+    kinds::*,
     stock::each_good,
     tables::ActorView,
 };
-use cubecl::prelude::*;
 
 const OUTLOOKS: u32 = 5;
 const TURNS: u32 = 3;
@@ -31,22 +31,21 @@ fn customers(input: Good) -> u32 {
     recipes + u32::from(RailMaterials::GOODS.contains(&input))
 }
 
-#[cube]
+#[calculation]
 fn exposure(config: &EconomyConfig, kind: &KernelActorKind, firm: &ActorView, firms: u32) -> f32 {
     let mut linked = 0u32;
-    #[unroll]
-    for index in 0..comptime!(Good::ALL.len()) {
+    for index in const { 0..const { Good::ALL.len() } } {
         linked = select(
-            kind.bits() == comptime!(Good::ALL[index].word()),
-            comptime!(customers(Good::ALL[index])),
+            kind.bits() == const { Good::ALL[index].word() },
+            const { customers(Good::ALL[index]) },
             linked,
         );
     }
-    let crew = f32::cast_from(batch_crew(firm));
-    let batch = number(firm.output_ticks()) / crew;
-    let workers = max(number(positive(firm.plan(), firm.slots())), 1.0f32);
-    let service = number(firm.sales()) / workers;
-    let sales = max(number(firm.sales()), number(firm.foreign_orders())) / workers;
+    let crew = batch_crew(firm) as f32;
+    let batch = number(firm.output_ticks) / crew;
+    let workers = max(number(positive(firm.plan, firm.slots)), 1.0f32);
+    let service = number(firm.sales) / workers;
+    let sales = max(number(firm.sales), number(firm.foreign_orders)) / workers;
     let volume = select(
         merchant(firm),
         sales,
@@ -55,33 +54,29 @@ fn exposure(config: &EconomyConfig, kind: &KernelActorKind, firm: &ActorView, fi
     let mut depleted = 0.0f32;
     if linked > 0 && kind.is_trading_firm() {
         let trials = trial_packet(config, firm, kind.bits(), firms);
-        depleted = number(trials) / f32::cast_from(max(firms, 1));
+        depleted = number(trials) / (max(firms, 1) as f32);
     }
-    (1.0f32 + volume).ln() + f32::cast_from(linked) * (1.0f32 + depleted)
+    (1.0f32 + volume).ln() + (linked as f32) * (1.0f32 + depleted)
 }
 
-#[cube]
+#[calculation]
 fn difference(here: f32, own: &Living, there: f32, other: &Living) -> f32 {
     let shared = (here + there) / max(own.people + other.people, 1.0f32);
     own.weight() * (here / max(own.people, 1.0f32) - shared).abs()
         + other.weight() * (there / max(other.people, 1.0f32) - shared).abs()
 }
 
-#[derive(CubeType)]
+#[value]
 pub(crate) struct Work {
-    workers: Array<f32>,
+    workers: Scratch<f32>,
     disrupted: f32,
 }
 
-#[cube]
+#[calculation]
 impl Work {
     pub fn none() -> Work {
-        let mut workers = Array::<f32>::new(comptime!(KINDS_OF_WORK));
-        for kind in 0..comptime!(KINDS_OF_WORK as u32) {
-            workers[kind as usize] = 0.0f32;
-        }
         Work {
-            workers,
+            workers: filled::<f32>(0.0, const { KINDS_OF_WORK }),
             disrupted: 0.0f32,
         }
     }
@@ -95,16 +90,16 @@ impl Work {
         workers: u32,
         lost: u32,
     ) {
-        let trade = select(merchant(firm), comptime!(Good::COUNT as u32), 0u32);
+        let trade = select(merchant(firm), const { Good::COUNT as u32 }, 0u32);
         let kind = (trade + employer.bits()) as usize;
-        let weight = comptime!(WORK).runtime() + exposure(config, employer, firm, firms);
-        self.workers[kind] += weight * f32::cast_from(workers);
-        self.disrupted += weight * f32::cast_from(lost);
+        let weight = const { WORK } + exposure(config, employer, firm, firms);
+        self.workers[kind] += weight * (workers as f32);
+        self.disrupted += weight * (lost as f32);
     }
 
     pub fn loss(&self, own: &Living, others: &Work, other: &Living) -> f32 {
         let mut total = self.disrupted + others.disrupted;
-        for kind in 0..comptime!(KINDS_OF_WORK as u32) {
+        for kind in 0..const { KINDS_OF_WORK as u32 } {
             total += difference(
                 self.workers[kind as usize],
                 own,
@@ -116,7 +111,7 @@ impl Work {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub(crate) struct Purchases {
     pub bread: u64,
     pub wood: u64,
@@ -128,30 +123,30 @@ pub(crate) struct Purchases {
     pub unmet: f32,
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn order_loss(
     config: &EconomyConfig,
-    #[comptime] good: Good,
+    #[fixed] good: Good,
     here: u64,
     own: &Living,
     there: u64,
     other: &Living,
     days: f32,
 ) -> f32 {
-    let batch = u64::cast_from(config.batch_output(good_word(good)));
-    let local = difference(f32::cast_from(here), own, f32::cast_from(there), other);
-    let first = f32::cast_from((here == 0) != (there == 0));
+    let batch = config.batch_output(good_word(good)) as u64;
+    let local = difference(here as f32, own, there as f32, other);
+    let first = ((here == 0) != (there == 0)) as f32;
     let batches = difference(
-        f32::cast_from(quotient_up(here, batch)),
+        quotient_up(here, batch) as f32,
         own,
-        f32::cast_from(quotient_up(there, batch)),
+        quotient_up(there, batch) as f32,
         other,
     );
-    let steps = comptime!(stages(good) as f32).runtime();
+    let steps = const { stages(good) as f32 };
     steps * (local / days + first + select(local > 0.0f32, batches, 0.0f32))
 }
 
-#[cube]
+#[calculation]
 impl Purchases {
     pub fn loss(
         &self,
@@ -160,7 +155,7 @@ impl Purchases {
         others: &Purchases,
         other: &Living,
     ) -> f32 {
-        let days = f32::cast_from(max(HouseholdRation::shopping_days(config), 1));
+        let days = max(HouseholdRation::shopping_days(config), 1) as f32;
         order_loss(
             config,
             Good::Bread,
@@ -191,8 +186,7 @@ impl Purchases {
             )
             + difference(self.burned_coal, own, others.burned_coal, other)
             + difference(self.burned_wood, own, others.burned_wood, other)
-            + difference(self.unmet, own, others.unmet, other)
-                * comptime!(Habit::Cold.weight()).runtime()
+            + difference(self.unmet, own, others.unmet, other) * const { Habit::Cold.weight() }
     }
 }
 
@@ -246,8 +240,8 @@ impl Habit {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 pub(crate) struct Living {
     pub people: f32,
     pub cash: f32,
@@ -262,36 +256,36 @@ pub(crate) struct Living {
     pub homeless: f32,
 }
 
-#[cube]
+#[calculation]
 fn number(amount: Ticks) -> f32 {
-    f32::cast_from(native(amount))
+    native(amount) as f32
 }
 
-#[cube]
+#[calculation]
 fn reaching(amount: f32, level: f32) -> f32 {
     let share = max(amount, 0.0f32) / level;
     share / (1.0f32 + share)
 }
 
-#[cube]
+#[calculation]
 impl Living {
     pub fn of(group: &ActorView, jobless: u32, hungry: u32, cold: u32) -> Living {
-        let people = group.living_members().extract(LOW_WORD);
-        let housed = min(group.housing_available().extract(LOW_WORD), people);
-        let price = max(group.food_price().extract(LOW_WORD), 1);
+        let people = group.living_members.extract(LOW_WORD);
+        let housed = min(group.housing_available.extract(LOW_WORD), people);
+        let price = max(group.food_price.extract(LOW_WORD), 1);
         Living {
-            people: f32::cast_from(people),
-            cash: number(group.cash()),
-            income: number(group.income_forecast()) / comptime!(POLICY_SCALE as f32).runtime(),
-            bread: number(group.inventory(each_good(good_word(Good::Bread)))),
-            hungry: f32::cast_from(hungry),
-            cold: f32::cast_from(cold),
-            fuel: 2.0f32 * number(group.inventory(each_good(good_word(Good::Coal))))
-                + number(group.inventory(each_good(good_word(Good::Wood)))),
-            heating: number(group.heating_need()),
-            food: f32::cast_from(people) * f32::cast_from(price),
-            jobless: f32::cast_from(jobless),
-            homeless: f32::cast_from(people - housed),
+            people: (people as f32),
+            cash: number(group.cash),
+            income: number(group.income_forecast) / const { POLICY_SCALE as f32 },
+            bread: number(group.inventory[each_good(good_word(Good::Bread))]),
+            hungry: (hungry as f32),
+            cold: (cold as f32),
+            fuel: 2.0f32 * number(group.inventory[each_good(good_word(Good::Coal))])
+                + number(group.inventory[each_good(good_word(Good::Wood))]),
+            heating: number(group.heating_need),
+            food: (people as f32) * (price as f32),
+            jobless: (jobless as f32),
+            homeless: ((people - housed) as f32),
         }
     }
 
@@ -342,11 +336,11 @@ impl Living {
     }
 
     fn weight(&self) -> f32 {
-        let fortune = self.food_days(0.0f32) / comptime!(FORTUNE_DAYS).runtime();
+        let fortune = self.food_days(0.0f32) / const { FORTUNE_DAYS };
         self.people * (1.0f32 + fortune)
     }
 
-    fn act(&self, #[comptime] habit: Habit, days: f32, price: f32, wage: f32) -> f32 {
+    fn act(&self, #[fixed] habit: Habit, days: f32, price: f32, wage: f32) -> f32 {
         let people = max(self.people, 1.0f32);
         let cost = max(self.food * price, 1.0f32);
         let left = max(self.cash + (self.income * wage - cost) * days, 0.0f32) / cost;
@@ -354,7 +348,7 @@ impl Living {
         let exposed = min(self.hungry / people, 1.0f32);
         let idle = min(self.jobless / people, 1.0f32);
         let poor = 1.0f32 - reaching(left, 6.0f32);
-        match comptime!(habit) {
+        match const { habit } {
             Habit::Hungry => poor * (1.0f32 - reaching(meals, 3.0f32)),
             Habit::Cold => {
                 let need = self.heating * (days + 1.0f32);
@@ -365,7 +359,7 @@ impl Living {
             Habit::Migration => idle * poor * (1.0f32 + min(self.homeless / people, 1.0f32)),
             Habit::Jobless => poor * idle,
             Habit::Homeless => min(self.homeless / people, 1.0f32),
-            _ => 1.0f32 - reaching(left, comptime!(habit.days_of_food()).runtime()),
+            _ => 1.0f32 - reaching(left, const { habit.days_of_food() }),
         }
     }
 
@@ -374,7 +368,7 @@ impl Living {
         let wealth = reaching(self.food_days(0.0f32), 30.0f32);
         let later = reaching(self.food_days(28.0f32), 30.0f32);
         let mixed = (wealth + min(self.jobless / people, 1.0f32)) / 2.0f32;
-        match turn % comptime!(TURNS) {
+        match turn % const { TURNS } {
             0 => wealth,
             1 => later,
             _ => mixed,
@@ -382,18 +376,18 @@ impl Living {
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn union_loss(organized: &Living, others: &Living) -> f32 {
     let people = max(organized.people + others.people, 1.0f32);
     let apart = organized.weight() * others.people + others.weight() * organized.people;
-    apart / people * comptime!(UNION).runtime()
+    apart / people * const { UNION }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn loss(one: &Living, other: &Living) -> f32 {
     let both = one.joined(other);
     let mut total = 0.0f32;
-    for outlook in 0..comptime!(OUTLOOKS) {
+    for outlook in 0..const { OUTLOOKS } {
         let days = select(outlook == 0, 0.0f32, select(outlook == 2, 28.0f32, 7.0f32));
         let price = select(outlook == 3, 1.5f32, 1.0f32);
         let wage = select(outlook == 4, 0.75f32, 1.0f32);
@@ -403,11 +397,11 @@ pub(crate) fn loss(one: &Living, other: &Living) -> f32 {
             let others = other.weight() * (other.act(habit, days, price, wage) - shared);
             let nationwide = (own + others).abs();
             let local = own.abs() + others.abs();
-            total += (nationwide + local) * comptime!(habit.weight()).runtime();
+            total += (nationwide + local) * const { habit.weight() };
         }
     }
     let food = one.without_food() * other.without_food();
     let heat = one.without_heat() * other.without_heat();
     let shared_risk = (food + heat) / max(both.people, 1.0f32);
-    total * 3.0f32 / comptime!(OUTLOOKS as f32).runtime() + shared_risk
+    total * 3.0f32 / const { OUTLOOKS as f32 } + shared_risk
 }

@@ -32,9 +32,9 @@ impl List for Assigned {
     type Row = Petition;
 }
 
-#[system(over = Actor)]
+#[bad_econ_core::model]
 fn list_places(
-    household: ActorRow,
+    household: &Actor,
     profiles: Profiles<Reading>,
     requests: Listed<Petitions>,
     mut owners: Listing<Owners>,
@@ -53,7 +53,7 @@ fn list_places(
             .kind()
             .is_household()
         && vacant(&household.view())
-        && equal(household.splits_from(), zero())
+        && equal(household.splits_from, zero())
     {
         vacancies.list(Place {
             household: household.own(),
@@ -61,7 +61,7 @@ fn list_places(
     }
 }
 
-#[system(over = Listed<Packed<Owners>>)]
+#[bad_econ_core::model(Listed<Packed<Owners>>)]
 fn reserve_places(
     id: RowId,
     owners: Packed<Owners>,
@@ -89,28 +89,28 @@ fn reserve_places(
     }
 }
 
-#[system(over = Actor)]
+#[bad_econ_core::model]
 fn issue_requests(
-    mut household: ActorRow,
+    household: &mut Actor,
     requests: Listed<Petitions>,
     mut assigned: Listing<Assigned>,
 ) {
     let row = household.id().row();
-    let source = household.splits_from().extract(LOW_WORD);
+    let source = household.splits_from.extract(LOW_WORD);
     let mut request = requested(&requests, row);
     let mut birth = 0u32;
     if requests.holds(row) {
         birth = requests.at(row).birth;
     }
     if request.is(RequestKind::Part) {
-        household.set_parent_household(zero());
+        household.parent_household = zero();
     }
     if request.is_none() && source > 0 {
         request = KernelRequest::targeting(RequestKind::Rehouse, source - 1);
     }
     if request.bits() == KernelRequest::household(HouseholdSplit::SeparateOwner).bits() {
         request = KernelRequest::none();
-        household.set_split_person(zero());
+        household.split_person = zero();
     }
     if !request.is_none() || birth > 0 {
         assigned.list(Petition {

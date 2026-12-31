@@ -1,7 +1,7 @@
 use super::lifecycle::PhaseChecks;
 use crate::{Simulation, registry::commit::commit_enterprises};
 use anyhow::Result;
-use bad_econ_compute::system::Sharing;
+use bad_econ_core::system::Sharing;
 use bad_econ_core::{
     schedule::{CompiledSchedule, ConflictRule, HostStage, Schedule, StageAccess},
     world::World as CoreWorld,

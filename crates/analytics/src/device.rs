@@ -9,7 +9,8 @@ use super::systems::{
 };
 use super::tables::*;
 use anyhow::{Context, Result};
-use bad_econ_compute::{
+use bad_econ_core::Buffer;
+use bad_econ_core::{
     Device,
     gpu::{floats, tensor},
 };
@@ -18,11 +19,10 @@ use bad_econ_core::{
     table::Table,
     world::{TableStore, World},
 };
-use burn_wgpu::CubeTensor;
 
 #[derive(Clone)]
 pub struct DeviceVector {
-    data: CubeTensor,
+    data: Buffer,
     pub(super) length: usize,
 }
 
@@ -71,7 +71,7 @@ impl DeviceVector {
         copied
     }
 
-    fn column(&self) -> CubeTensor {
+    fn column(&self) -> Buffer {
         floats::reshape(&self.data, [2, self.length, 1])
     }
 
@@ -183,7 +183,7 @@ impl DeviceVector {
 }
 
 pub struct DeviceOperator {
-    data: CubeTensor,
+    data: Buffer,
     pub(super) rows: usize,
     columns: usize,
 }

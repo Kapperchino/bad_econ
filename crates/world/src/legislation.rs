@@ -1,9 +1,10 @@
 use crate::configuration::EconomyConfig;
 use crate::policy::MINIMUM_WAGE;
+use bad_econ_core::model::prelude::*;
 use bad_econ_domain::{Legislation, Statute};
-use cubecl::prelude::*;
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[value(settings)]
+#[derive(Clone)]
 pub struct Statutes {
     settings: Sequence<u32>,
 }
@@ -16,19 +17,19 @@ impl Statutes {
     }
 }
 
-#[cube]
+#[calculation]
 impl Statutes {
-    pub fn setting(&self, #[comptime] statute: Statute) -> u32 {
-        *self.settings.index(comptime!(statute.index()))
+    pub fn setting(&self, #[fixed] statute: Statute) -> u32 {
+        *self.settings.index(const { statute.index() })
     }
 }
 
-#[cube]
+#[calculation]
 pub fn wage_floor(config: &EconomyConfig) -> u32 {
     max(MINIMUM_WAGE, config.statutes.setting(Statute::MinimumWage))
 }
 
-#[cube]
+#[calculation]
 pub fn workday_limit(config: &EconomyConfig) -> u32 {
     config.statutes.setting(Statute::WorkdayLimit)
 }

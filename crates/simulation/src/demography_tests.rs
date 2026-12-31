@@ -22,9 +22,9 @@ mod tests {
 
     #[test]
     fn mortality_reads_whole_shortages_and_faults_shortages_above_food_need_on_gpu() -> Result<()> {
-        use bad_econ_compute::storage::flags::FaultFlags;
+        use bad_econ_core::storage::flags::FaultFlags;
         use bad_econ_domain::{Economy, GroupTarget};
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         for scenario in [
             Scenario::baseline(4, 42, Experiment::Baseline)?,
             Scenario::for_people(
@@ -75,15 +75,13 @@ mod tests {
 
     #[test]
     fn grown_and_formed_households_are_saved_and_rewound_with_the_world_on_gpu() -> Result<()> {
-        use bad_econ_compute::MemoryBudget;
+        use bad_econ_core::MemoryBudget;
         use bad_econ_economy::registry::HouseholdFormation;
 
         let scenario = Scenario::baseline(97, 42, Experiment::Baseline)?;
         for workgroup in [32, 256] {
-            let mut simulation = Simulation::new(
-                scenario.clone(),
-                bad_econ_compute::testing::device(workgroup)?,
-            )?;
+            let mut simulation =
+                Simulation::new(scenario.clone(), bad_econ_core::testing::device(workgroup)?)?;
             let actors = simulation.actors().len();
             let records = [(0, 1), (31, 2), (96, 1)].map(|(actor, birth)| PendingRecord {
                 actor,
@@ -181,10 +179,8 @@ mod remapping_tests {
                     })
             })
             .collect();
-        let mut simulation = Simulation::new(
-            Scenario::new(config)?,
-            bad_econ_compute::testing::device(64)?,
-        )?;
+        let mut simulation =
+            Simulation::new(Scenario::new(config)?, bad_econ_core::testing::device(64)?)?;
         simulation.advance()?;
         Ok(simulation)
     }

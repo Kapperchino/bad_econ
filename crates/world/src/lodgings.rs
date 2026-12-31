@@ -1,48 +1,48 @@
 use crate::tables::{ActorRow, Actors, CrewRow, CrewView, Lodge};
-use bad_econ_compute::storage::{layout::LOW_WORD, words::*};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{layout::LOW_WORD, words::*};
 use bad_econ_core::table::{At, Ref};
 use bad_econ_domain::HOME_SEATS;
-use cubecl::prelude::*;
 
 pub const LODGES: u32 = HOME_SEATS as u32;
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 pub struct Tenancy {
     pub landlord: u32,
     pub homes: u32,
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn share(amount: u32, part: u32, whole: u32) -> u32 {
-    u32::cast_from(quotient(
-        u64::cast_from(amount) * u64::cast_from(min(part, whole)),
-        u64::cast_from(max(whole, 1)),
-    ))
+    quotient(
+        (amount as u64) * (min(part, whole) as u64),
+        max(whole, 1) as u64,
+    ) as u32
 }
 
-#[cube]
+#[calculation]
 impl Tenancy {
     pub fn at(crew: &CrewView, seat: u32) -> Tenancy {
         let seat = At::<Lodge>::new(seat);
         Tenancy {
-            landlord: crew.landlord(seat),
-            homes: crew.homes(seat),
+            landlord: crew.landlord[seat],
+            homes: crew.homes[seat],
         }
     }
 
     pub fn settle(&self, crew: &mut CrewRow, seat: u32) {
         let seat = At::<Lodge>::new(seat);
-        let held = self.homes > 0 || !equal(crew.rent(seat), zero());
-        crew.set_landlord(seat, select(held, self.landlord, 0));
-        crew.set_homes(seat, self.homes);
+        let held = self.homes > 0 || !equal(crew.rent[seat], zero());
+        crew.landlord[seat] = select(held, self.landlord, 0);
+        crew.homes[seat] = self.homes;
     }
 
     fn seat_in(&self, crew: &CrewView) -> u32 {
-        let none = comptime!(LODGES).runtime();
+        let none: u32 = const { LODGES };
         let mut own = none;
         let mut free = none;
-        for seat in 0..comptime!(LODGES) {
+        for seat in 0..const { LODGES } {
             let held = Tenancy::at(crew, seat);
             own = select(own == none && held.landlord == self.landlord, seat, own);
             free = select(free == none && held.landlord == 0, seat, free);
@@ -52,7 +52,7 @@ impl Tenancy {
 
     pub fn join(&self, crew: &mut CrewRow) -> u32 {
         let seat = self.seat_in(&crew.view());
-        let admitted = self.homes > 0 && seat < comptime!(LODGES);
+        let admitted = self.homes > 0 && seat < const { LODGES };
         if admitted {
             let held = Tenancy::at(&crew.view(), seat);
             Tenancy {
@@ -66,26 +66,26 @@ impl Tenancy {
 
     fn rent(&self, actors: &Actors) -> u64 {
         let landlord = Ref::new(max(self.landlord, 1) - 1);
-        u64::cast_from(self.homes) * u64::cast_from(actors.at(landlord).price().extract(LOW_WORD))
+        (self.homes as u64) * (actors.at(landlord).price().extract(LOW_WORD) as u64)
     }
 }
 
-#[cube]
+#[calculation]
 pub fn homes_held(crew: &CrewView) -> u32 {
     let mut homes = 0u32;
-    for seat in 0..comptime!(LODGES) {
+    for seat in 0..const { LODGES } {
         homes += Tenancy::at(crew, seat).homes;
     }
     homes
 }
 
-#[cube]
+#[calculation]
 pub fn main_landlord(crew: &CrewView) -> u32 {
     let mut main = Tenancy {
         landlord: 0u32,
         homes: 0u32,
     };
-    for seat in 0..comptime!(LODGES) {
+    for seat in 0..const { LODGES } {
         let held = Tenancy::at(crew, seat);
         let larger = held.homes > main.homes;
         main.landlord = select(larger, held.landlord, main.landlord);
@@ -94,11 +94,11 @@ pub fn main_landlord(crew: &CrewView) -> u32 {
     main.landlord
 }
 
-#[cube]
+#[calculation]
 pub fn trim_homes(crew: &mut CrewRow, homes: u32) {
     let held = homes_held(&crew.view());
     let mut seen = 0u32;
-    for seat in 0..comptime!(LODGES) {
+    for seat in 0..const { LODGES } {
         let tenancy = Tenancy::at(&crew.view(), seat);
         let past = seen + tenancy.homes;
         Tenancy {
@@ -110,11 +110,11 @@ pub fn trim_homes(crew: &mut CrewRow, homes: u32) {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn share_homes(giver: &mut CrewRow, host: &mut CrewRow, moving: u32) {
     let held = homes_held(&giver.view());
     let mut seen = 0u32;
-    for seat in 0..comptime!(LODGES) {
+    for seat in 0..const { LODGES } {
         let tenancy = Tenancy::at(&giver.view(), seat);
         let past = seen + tenancy.homes;
         let leaving = share(past, moving, held) - share(seen, moving, held);
@@ -132,55 +132,55 @@ pub fn share_homes(giver: &mut CrewRow, host: &mut CrewRow, moving: u32) {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn lodges_wanted(host: &CrewView, guest: &CrewView) -> u32 {
     let mut wanted = 0u32;
-    for seat in 0..comptime!(LODGES) {
+    for seat in 0..const { LODGES } {
         let arriving = Tenancy::at(guest, seat);
         let mut met = 0u32;
-        for other in 0..comptime!(LODGES) {
+        for other in 0..const { LODGES } {
             let held = Tenancy::at(host, other);
-            met += u32::cast_from(held.homes > 0 && held.landlord == arriving.landlord);
+            met += (held.homes > 0 && held.landlord == arriving.landlord) as u32;
         }
-        wanted += u32::cast_from(Tenancy::at(host, seat).homes > 0);
-        wanted += u32::cast_from(arriving.homes > 0 && met == 0);
+        wanted += (Tenancy::at(host, seat).homes > 0) as u32;
+        wanted += (arriving.homes > 0 && met == 0) as u32;
     }
     wanted
 }
 
-#[cube]
+#[calculation]
 pub fn average_rent(crew: &CrewView, actors: &Actors, otherwise: u32) -> u32 {
     let mut rent = 0u64;
-    for seat in 0..comptime!(LODGES) {
+    for seat in 0..const { LODGES } {
         rent += Tenancy::at(crew, seat).rent(actors);
     }
     let homes = homes_held(crew);
     select(
         homes > 0,
-        u32::cast_from(quotient_up(rent, u64::cast_from(max(homes, 1)))),
+        quotient_up(rent, max(homes, 1) as u64) as u32,
         otherwise,
     )
 }
 
-#[cube]
+#[calculation]
 pub fn owe_landlords(crew: &mut CrewRow, actors: &Actors, paid: Ticks) {
     let mut whole = 0u64;
-    for seat in 0..comptime!(LODGES) {
+    for seat in 0..const { LODGES } {
         whole += Tenancy::at(&crew.view(), seat).rent(actors);
     }
     let whole = max(whole, 1u64);
     let paid = native(paid);
     let mut seen = 0u64;
-    for seat in 0..comptime!(LODGES) {
+    for seat in 0..const { LODGES } {
         let past = seen + Tenancy::at(&crew.view(), seat).rent(actors);
         let due = quotient(paid * past, whole) - quotient(paid * seen, whole);
-        crew.add_rent(At::<Lodge>::new(seat), narrowed(due));
+        crew.rent[At::<Lodge>::new(seat)] += narrowed(due);
         seen = past;
     }
 }
 
-#[cube]
+#[calculation]
 pub fn report_homes(group: &mut ActorRow, crew: &CrewView) {
-    group.set_housing_available(ticks(homes_held(crew), 0));
-    group.set_landlord(ticks(main_landlord(crew), 0));
+    group.housing_available = ticks(homes_held(crew), 0);
+    group.landlord = ticks(main_landlord(crew), 0);
 }

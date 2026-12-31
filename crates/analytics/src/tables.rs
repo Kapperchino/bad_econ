@@ -1,7 +1,7 @@
 use super::model::Diagnostic;
 use anyhow::Result;
+use bad_econ_core::model::prelude::*;
 use bad_econ_core::{states, table, world::World};
-use cubecl::prelude::*;
 
 #[states]
 pub enum AnalyticStatus {

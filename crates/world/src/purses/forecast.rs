@@ -8,7 +8,8 @@ use crate::{
     stock::each_good,
     tables::{ActorView, Band, PurseView},
 };
-use bad_econ_compute::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::{
     gpu::random::mix,
     storage::words::{native, quotient, quotient_up},
 };
@@ -17,9 +18,8 @@ use bad_econ_core::{
     table::{At, Reading},
 };
 use bad_econ_domain::Good;
-use cubecl::prelude::*;
 
-#[derive(CubeType)]
+#[value]
 pub struct FuelPrices {
     pub coal: u64,
     pub wood: u64,
@@ -30,7 +30,7 @@ pub struct FuelPrices {
     pub luxury: u64,
 }
 
-#[derive(CubeType, CubeTypeMut)]
+#[value(mutable)]
 pub struct Outlook {
     pub coal: u64,
     pub wood: u64,
@@ -41,7 +41,7 @@ pub struct Outlook {
     pub luxury: Savers,
 }
 
-#[cube]
+#[calculation]
 impl Outlook {
     fn empty() -> Outlook {
         Outlook {
@@ -68,11 +68,11 @@ impl Outlook {
         goal: u64,
         lot: u32,
     ) {
-        let people = u64::cast_from(max(money.members, 1));
+        let people = max(money.members, 1) as u64;
         let food = target - min(bread, target);
         let meals = select(bread == 0 || food > target / 2, food, 0u64);
         let cash = money.amount - min(meals, quotient(money.amount, loaf)) * loaf;
-        let reserve = heating.comfort * (u64::cast_from(heating.days) + 1);
+        let reserve = heating.comfort * ((heating.days as u64) + 1);
         let heat = 2 * coal + wood;
         let missing = reserve - min(heat, reserve);
         let balance = Layer {
@@ -84,9 +84,9 @@ impl Outlook {
         let mut wood_budget = 0u64;
         if missing > 0 && cash > 0 {
             coal_budget =
-                balance.spendable(max(prices.coal, 1u64), lot, comptime!(HOUSEHOLD_CASH.shape));
+                balance.spendable(max(prices.coal, 1u64), lot, const { HOUSEHOLD_CASH.shape });
             wood_budget =
-                balance.spendable(max(prices.wood, 1u64), lot, comptime!(HOUSEHOLD_CASH.shape));
+                balance.spendable(max(prices.wood, 1u64), lot, const { HOUSEHOLD_CASH.shape });
         }
         let wood_available =
             prices.wood > 0 && self.wood < prices.logs && wood_budget >= prices.wood;
@@ -121,7 +121,7 @@ impl Outlook {
     }
 }
 
-#[cube]
+#[calculation]
 pub(super) fn single(
     household: &ActorView,
     fortune: &Fortune,
@@ -139,18 +139,18 @@ pub(super) fn single(
         &money,
         heating,
         prices,
-        native(household.inventory(each_good(good_word(Good::Coal)))),
-        native(household.inventory(each_good(good_word(Good::Wood)))),
+        native(household.inventory[each_good(good_word(Good::Coal))]),
+        native(household.inventory[each_good(good_word(Good::Wood))]),
         native(plan.stock),
         native(plan.target),
-        max(native(household.food_price()), 1u64),
+        max(native(household.food_price), 1u64),
         native(plan.goal),
         fortune.lot,
     );
     result
 }
 
-#[cube]
+#[calculation]
 pub(super) fn forecast(
     household: &ActorView,
     purse: &PurseView<Reading>,
@@ -161,30 +161,30 @@ pub(super) fn forecast(
 ) -> Outlook {
     let cash = stored(purse);
     let people = cash.members();
-    let goal = quotient_up(native(plan.goal), u64::cast_from(max(people, 1)));
+    let goal = quotient_up(native(plan.goal), max(people, 1) as u64);
     let mut bread = 0u64;
     let mut coal = 0u64;
     let mut wood = 0u64;
-    for rank in 0..comptime!(BANDS) {
+    for rank in 0..const { BANDS } {
         let at = At::<Band>::new(rank);
-        bread += native(purse.bread(at));
-        coal += native(purse.coal(at));
-        wood += native(purse.wood(at));
+        bread += native(purse.bread[at]);
+        coal += native(purse.coal[at]);
+        wood += native(purse.wood[at]);
     }
     let mut meals = Adjustment::new(bread, native(plan.stock), people);
     let mut lumps = Adjustment::new(
         coal,
-        native(household.inventory(each_good(good_word(Good::Coal)))),
+        native(household.inventory[each_good(good_word(Good::Coal))]),
         people,
     );
     let mut logs = Adjustment::new(
         wood,
-        native(household.inventory(each_good(good_word(Good::Wood)))),
+        native(household.inventory[each_good(good_word(Good::Wood))]),
         people,
     );
     let mut result = Outlook::empty();
     let mut seen = 0u32;
-    for rank in 0..comptime!(BANDS) {
+    for rank in 0..const { BANDS } {
         let at = At::<Band>::new(rank);
         let money = cash.band(rank);
         if money.members > 0 {
@@ -202,11 +202,11 @@ pub(super) fn forecast(
                 &money,
                 &home,
                 prices,
-                lumps.next(native(purse.coal(at)), money.members),
-                logs.next(native(purse.wood(at)), money.members),
-                meals.next(native(purse.bread(at)), money.members),
+                lumps.next(native(purse.coal[at]), money.members),
+                logs.next(native(purse.wood[at]), money.members),
+                meals.next(native(purse.bread[at]), money.members),
                 target,
-                max(native(household.food_price()), 1u64),
+                max(native(household.food_price), 1u64),
                 goal,
                 mix(fortune.lot + rank),
             );

@@ -1,44 +1,41 @@
 use crate::policy::POLICY_SCALE;
 use crate::tables::{PurseRow, PurseView, Trial, purse};
-use bad_econ_compute::storage::words::{narrowed, native, quotient, ratio};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::words::{narrowed, native, quotient, ratio};
 use bad_econ_core::table::{At, Reads};
 use bad_econ_domain::demography::LONGEST_EXPOSURE;
-use cubecl::prelude::*;
 
 pub const HUNGER: u32 = 0;
 pub const COLD: u32 = 1;
 const FINENESS: u64 = 4;
 const PERSISTENCE: (u32, u32) = (7, 4);
 
-#[derive(CubeType, CubeTypeMut, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value(mutable)]
+#[derive(Clone, Copy)]
 pub struct Ordeal {
     pub people: u32,
     pub(crate) days: u64,
     pub(crate) squares: u64,
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 pub struct Strain {
     pub affected: u32,
     pub rise: u32,
     pub relief: u32,
 }
 
-#[cube]
+#[calculation]
 impl Strain {
     pub fn shortage(living: u32, need: u32, received: u32, recovery: u32) -> Strain {
         let units = need - min(need, received);
         let people = min(units, living);
         let unmet = select(people > 0, min(max(units, living), need), 0);
-        let each = quotient(
-            u64::cast_from(unmet) * u64::cast_from(POLICY_SCALE),
-            u64::cast_from(max(need, 1)),
-        );
+        let each = quotient((unmet as u64) * (POLICY_SCALE as u64), max(need, 1) as u64);
         Strain {
             affected: people,
-            rise: u32::cast_from(each),
+            rise: (each as u32),
             relief: recovery,
         }
     }
@@ -53,23 +50,23 @@ impl Strain {
     }
 }
 
-#[cube]
+#[calculation]
 fn square(days: u64) -> u64 {
-    (days * days) >> comptime!(2 * FINENESS)
+    (days * days) >> const { 2 * FINENESS }
 }
 
-#[cube]
+#[calculation]
 fn share(amount: u64, part: u32, whole: u32) -> u64 {
     let denominator = max(whole, 1);
     native(ratio(narrowed(amount), min(part, denominator), denominator).value)
 }
 
-#[cube]
+#[calculation]
 fn less(amount: u64, taken: u64) -> u64 {
     amount - min(amount, taken)
 }
 
-#[cube]
+#[calculation]
 impl Ordeal {
     pub fn none() -> Ordeal {
         Ordeal {
@@ -85,18 +82,18 @@ impl Ordeal {
     {
         let at = At::<Trial>::new(trial);
         Ordeal {
-            people: purse.sufferers(at),
-            days: native(purse.suffered(at)),
-            squares: native(purse.squared(at)),
+            people: purse.sufferers[at],
+            days: native(purse.suffered[at]),
+            squares: native(purse.squared[at]),
         }
     }
 
     pub fn settle(&self, purse: &mut PurseRow, trial: u32) {
         let at = At::<Trial>::new(trial);
-        let kept = u64::cast_from(self.people > 0 && self.days > 0);
-        purse.set_sufferers(at, self.people * u32::cast_from(kept));
-        purse.set_suffered(at, narrowed(self.days * kept));
-        purse.set_squared(at, narrowed(self.squares * kept));
+        let kept = (self.people > 0 && self.days > 0) as u64;
+        purse.sufferers[at] = self.people * (kept as u32);
+        purse.suffered[at] = narrowed(self.days * kept);
+        purse.squared[at] = narrowed(self.squares * kept);
     }
 
     pub fn joined(&self, other: &Ordeal) -> Ordeal {
@@ -108,7 +105,7 @@ impl Ordeal {
     }
 
     pub fn part(&self, people: u32, of: u32) -> Ordeal {
-        let affected = u32::cast_from(share(u64::cast_from(self.people), people, of));
+        let affected = share(self.people as u64, people, of) as u32;
         let mut part = Ordeal::none();
         if affected > 0 {
             part = Ordeal {
@@ -129,66 +126,65 @@ impl Ordeal {
     }
 
     pub fn mean(&self, living: u32) -> u32 {
-        u32::cast_from(quotient(self.days, u64::cast_from(max(living, 1))))
+        quotient(self.days, max(living, 1) as u64) as u32
     }
 
     pub fn severity(&self) -> u32 {
         let mean = self.mean(self.people);
-        let square = quotient(self.squares, u64::cast_from(max(self.people, 1)));
-        let rms =
-            u32::cast_from(f32::cast_from(square).sqrt() * comptime!((1u64 << FINENESS) as f32));
+        let square = quotient(self.squares, max(self.people, 1) as u64);
+        let rms = ((square as f32).sqrt() * const { (1u64 << FINENESS) as f32 }) as u32;
         select(self.people == 1, mean, max(mean, rms))
     }
 
     fn unevenness(&self) -> f32 {
-        let mean = f32::cast_from(self.days) / max(f32::cast_from(self.people), 1.0f32);
-        let square = f32::cast_from(self.squares) * comptime!((1u64 << (2 * FINENESS)) as f32)
-            / max(f32::cast_from(self.people), 1.0f32);
+        let mean = (self.days as f32) / max(self.people as f32, 1.0f32);
+        let square = (self.squares as f32) * const { (1u64 << (2 * FINENESS)) as f32 }
+            / max(self.people as f32, 1.0f32);
         clamp(square / max(mean * mean, 1.0f32) - 1.0f32, 0.0f32, 1.0f32)
     }
 
     fn worsened(&self, rise: u32) -> Ordeal {
-        let people = u64::cast_from(self.people);
-        let rise = u64::cast_from(rise);
+        let people = self.people as u64;
+        let rise = rise as u64;
         let increase = rise * (2 * self.days + people * rise);
         Ordeal {
             people: self.people,
             days: self.days + people * rise,
-            squares: self.squares + (increase >> comptime!(2 * FINENESS)),
+            squares: self.squares + (increase >> const { 2 * FINENESS }),
         }
     }
 
     fn eased(&self, relief: u32) -> Ordeal {
-        let healed = self.days <= u64::cast_from(self.people) * u64::cast_from(relief);
-        let people = max(f32::cast_from(self.people), 1.0f32);
-        let mean = f32::cast_from(self.days) / people;
-        let relief = f32::cast_from(relief);
+        let healed = self.days <= (self.people as u64) * (relief as u64);
+        let people = max(self.people as f32, 1.0f32);
+        let mean = (self.days as f32) / people;
+        let relief = relief as f32;
         let leaving = people * self.unevenness() * relief / (mean + relief);
         let staying = people - leaving;
-        let days = f32::cast_from(self.days) - leaving * relief / 2.0f32;
-        let scale = comptime!((1u64 << (2 * FINENESS)) as f32);
-        let squares = f32::cast_from(self.squares) - leaving * relief * relief / 3.0f32 / scale;
+        let days = (self.days as f32) - leaving * relief / 2.0f32;
+        let scale = const { (1u64 << (2 * FINENESS)) as f32 };
+        let squares = (self.squares as f32) - leaving * relief * relief / 3.0f32 / scale;
         let left = days - staying * relief;
         let squared = squares - (2.0f32 * relief * days - staying * relief * relief) / scale;
         Ordeal {
-            people: select(healed, 0, u32::cast_from(max(staying, 0.0f32) + 0.5f32)),
-            days: select(healed, 0u64, u64::cast_from(max(left, 0.0f32))),
-            squares: select(healed, 0u64, u64::cast_from(max(squared, 0.0f32))),
+            people: select(healed, 0, (max(staying, 0.0f32) + 0.5f32) as u32),
+            days: select(healed, 0u64, max(left, 0.0f32) as u64),
+            squares: select(healed, 0u64, max(squared, 0.0f32) as u64),
         }
     }
 
     fn repeated(&self, affected: u32, living: u32, draw: u32) -> u32 {
-        let unit = comptime!(1u64 << u32::BITS);
-        let count = u64::cast_from(affected);
-        let rate = quotient(count * unit, u64::cast_from(max(living, 1)));
+        let unit = const { 1u64 << u32::BITS };
+        let count = affected as u64;
+        let rate = quotient(count * unit, max(living, 1) as u64);
         let persistent = min(
             unit,
-            rate * comptime!(PERSISTENCE.0 as u64) / comptime!(PERSISTENCE.1 as u64),
+            rate * const { PERSISTENCE.0 as u64 } / const { PERSISTENCE.1 as u64 },
         );
-        let expected = max(rate * u64::cast_from(self.people), persistent * count);
-        let overlap = (expected + u64::cast_from(draw)) >> comptime!(u32::BITS as u64);
+        let expected = max(rate * (self.people as u64), persistent * count);
+        let overlap = (expected + (draw as u64)) >> const { u32::BITS as u64 };
         let fewest = affected - min(affected, living - min(self.people, living));
-        clamp(u32::cast_from(overlap), fewest, min(affected, self.people))
+        clamp(overlap as u32, fewest, min(affected, self.people))
     }
 
     pub fn endured(&self, strain: &Strain, living: u32, draw: u32) -> Ordeal {
@@ -209,11 +205,11 @@ impl Ordeal {
 
     fn bearable(&self, living: u32) -> Ordeal {
         let people = min(self.people, living);
-        let longest = comptime!(LONGEST_EXPOSURE as u64);
+        let longest = const { LONGEST_EXPOSURE as u64 };
         Ordeal {
             people,
-            days: min(self.days, u64::cast_from(people) * longest),
-            squares: min(self.squares, u64::cast_from(people) * square(longest)),
+            days: min(self.days, (people as u64) * longest),
+            squares: min(self.squares, (people as u64) * square(longest)),
         }
     }
 
@@ -224,10 +220,10 @@ impl Ordeal {
             let days = max(self.days, 1u64);
             let whole = quotient(self.squares, days);
             let rest = self.squares - whole * days;
-            worst = (whole << comptime!(2 * FINENESS))
-                + quotient(rest << comptime!(2 * FINENESS), days);
+            worst =
+                (whole << const { 2 * FINENESS }) + quotient(rest << const { 2 * FINENESS }, days);
         }
-        let gone = u64::cast_from(dead);
+        let gone = dead as u64;
         Ordeal {
             people: self.people - dead,
             days: less(self.days, gone * worst),
@@ -240,8 +236,8 @@ impl Ordeal {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_compute::testing::device;
-    use bad_econ_core::{system, table, testing::run_cases};
+    use bad_econ_core::testing::device;
+    use bad_econ_core::{model, table, testing::run_cases};
 
     const LIVING: u32 = 1_000;
 
@@ -257,33 +253,29 @@ mod tests {
         severity: u32,
     }
 
-    #[system(over = Famine)]
-    fn live_through(mut famine: FamineRow) {
+    #[model]
+    fn live_through(famine: &mut Famine) {
         let mut ordeal = Ordeal::none();
-        for day in 0..famine.hungry_days() + famine.fed_days() {
-            let affected = select(day < famine.hungry_days(), famine.affected(), 0);
+        for day in 0..famine.hungry_days + famine.fed_days {
+            let affected = select(day < famine.hungry_days, famine.affected, 0);
             let strain = Strain {
                 affected,
                 rise: 1_000u32,
                 relief: 1_000u32,
             };
-            ordeal = ordeal.endured(
-                &strain,
-                famine.living(),
-                bad_econ_compute::gpu::random::mix(day),
-            );
+            ordeal = ordeal.endured(&strain, famine.living, bad_econ_core::gpu::random::mix(day));
         }
-        famine.set_people(ordeal.people);
-        famine.set_severity(ordeal.severity());
+        famine.people = ordeal.people;
+        famine.severity = ordeal.severity();
     }
 
-    #[system(over = Famine)]
-    fn second_day(mut famine: FamineRow) {
+    #[model]
+    fn second_day(famine: &mut Famine) {
         let strain = Strain::shortage(2, 2, 1, 1_000);
         let first = Ordeal::none().endured(&strain, 2, 0);
-        let second = first.endured(&strain, 2, famine.affected());
-        famine.set_people(second.people);
-        famine.set_severity(second.severity());
+        let second = first.endured(&strain, 2, famine.affected);
+        famine.people = second.people;
+        famine.severity = second.severity();
     }
 
     #[test]
@@ -324,11 +316,11 @@ mod tests {
         Ok(())
     }
 
-    #[system(over = Famine)]
-    fn shortage(mut famine: FamineRow) {
-        let strain = Strain::shortage(famine.living(), famine.need(), famine.served(), 0);
-        famine.set_people(strain.affected);
-        famine.set_severity(strain.rise);
+    #[model]
+    fn shortage(famine: &mut Famine) {
+        let strain = Strain::shortage(famine.living, famine.need, famine.served, 0);
+        famine.people = strain.affected;
+        famine.severity = strain.rise;
     }
 
     #[test]
@@ -369,17 +361,17 @@ mod tests {
         Ok(())
     }
 
-    #[system(over = Famine)]
-    fn survive_famine(mut famine: FamineRow) {
-        let people = famine.living();
+    #[model]
+    fn survive_famine(famine: &mut Famine) {
+        let people = famine.living;
         let ordeal = Ordeal {
             people,
-            days: 300_000u64 * u64::cast_from(people),
-            squares: square(300_000) * u64::cast_from(people),
+            days: 300_000u64 * (people as u64),
+            squares: square(300_000) * (people as u64),
         };
         let survivors = ordeal.bury(people / 2);
-        famine.set_people(survivors.people);
-        famine.set_severity(survivors.severity());
+        famine.people = survivors.people;
+        famine.severity = survivors.severity();
     }
 
     #[test]

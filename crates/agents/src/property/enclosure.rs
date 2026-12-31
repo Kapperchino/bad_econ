@@ -3,9 +3,8 @@ use crate::*;
 use anyhow::Result;
 use bad_econ_core::{
     list::{List, Listing, Packed},
-    record,
+    model, record,
     schedule::{HostStage, Schedule},
-    system,
     system::Group,
     table::{Reading, Ref},
 };
@@ -70,9 +69,9 @@ fn consolidate(world: &World) -> Result<()> {
     Ok(())
 }
 
-#[system(over = GrainFarm)]
+#[model]
 fn list_expansions(
-    farm: GrainFarmRow,
+    farm: &GrainFarm,
     config: EconomyConfig,
     actors: Actors,
     mut control: Control,
@@ -94,10 +93,10 @@ fn list_expansions(
     }
 }
 
-#[system(over = Actor)]
-fn list_holdings(site: ActorRow, profiles: Profiles<Reading>, mut holdings: Listing<Holdings>) {
+#[model]
+fn list_holdings(site: &Actor, profiles: Profiles<Reading>, mut holdings: Listing<Holdings>) {
     let profile = profiles.at(Ref::beside(site.id()));
-    let plots = site.land_plots().extract(LOW_WORD);
+    let plots = site.land_plots.extract(LOW_WORD);
     if profile.kind().is_household() && plots > 0 {
         let place = profile.location();
         holdings.list(Holding {
@@ -108,14 +107,14 @@ fn list_holdings(site: ActorRow, profiles: Profiles<Reading>, mut holdings: List
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Offer {
     household: u32,
     plots: u64,
     trip: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Survey {
     actors: Actors,
     holdings: Packed<Holdings>,
@@ -124,32 +123,32 @@ struct Survey {
     means: Means,
 }
 
-#[cube]
+#[calculation]
 impl Survey {
     fn offer(&self, farm: &Location, at: u32) -> Offer {
         let holding = self.holdings.at(at);
         let held = self.actors.live(Ref::<Actor>::new(holding.household));
         Offer {
             household: holding.household,
-            plots: u64::cast_from(held.land_plots().extract(LOW_WORD)),
+            plots: (held.land_plots().extract(LOW_WORD) as u64),
             trip: farm.distance(&Location::new(holding.x, holding.y)),
         }
     }
 
     fn plots_within(&self, farm: &Location, radius: u32) -> u64 {
-        let mut plots = u64::new(0);
+        let mut plots = 0u64;
         for at in self.first..self.past {
             let offer = self.offer(farm, at);
-            plots += select(offer.trip <= radius, offer.plots, u64::new(0));
+            plots += select(offer.trip <= radius, offer.plots, 0u64);
         }
         plots
     }
 
     fn plots_at(&self, farm: &Location, radius: u32) -> u64 {
-        let mut plots = u64::new(0);
+        let mut plots = 0u64;
         for at in self.first..self.past {
             let offer = self.offer(farm, at);
-            plots += select(offer.trip == radius, offer.plots, u64::new(0));
+            plots += select(offer.trip == radius, offer.plots, 0u64);
         }
         plots
     }
@@ -170,15 +169,15 @@ impl Survey {
         let within = self.plots_within(farm, radius);
         let edge = self.plots_at(farm, radius);
         let mut reached = group.sum64(within - edge) + group.before64(edge);
-        let mut taken = u64::new(0);
+        let mut taken = 0u64;
         for at in self.first..self.past {
             let offer = self.offer(farm, at);
             let nearer = offer.trip < radius;
             let last = offer.trip == radius && reached < required;
-            if offer.plots > u64::new(0) && (nearer || last) {
+            if offer.plots > 0u64 && (nearer || last) {
                 let needed = select(nearer, offer.plots, min(offer.plots, required - reached));
-                taken += self.acquire(offer.household, u32::cast_from(needed));
-                reached += select(last, offer.plots, u64::new(0));
+                taken += self.acquire(offer.household, needed as u32);
+                reached += select(last, offer.plots, 0u64);
             }
         }
         group.sum64(taken)
@@ -196,11 +195,11 @@ impl Survey {
         holder.set_land_plots(ticks(plots - taken, 0));
         holder.set_crop_work(work);
         use_input(&mut holder, good_word(Good::Grain), removed);
-        u64::cast_from(taken)
+        taken as u64
     }
 }
 
-#[system(over = Nation, lanes = Workgroup)]
+#[model(Nation, collective)]
 fn consolidate_farms(
     config: EconomyConfig,
     profiles: Profiles<Reading>,
@@ -210,26 +209,25 @@ fn consolidate_farms(
     means: Means,
     group: Group,
 ) {
-    let share = ceildiv(holdings.count(), group.width());
-    let first = min(group.lane() * share, holdings.count());
+    let section = group.block(holdings.count());
     let survey = Survey {
-        past: min(first + share, holdings.count()),
+        past: section.end,
         actors,
         holdings,
-        first,
+        first: section.start,
         means,
     };
     for turn in 0..expansions.count() {
         let expansion = expansions.at(turn);
         if expansion.plots > 0 {
             let farm = profiles.at(Ref::new(expansion.farm)).location();
-            let required = u64::cast_from(expansion.plots);
+            let required = expansion.plots as u64;
             let radius = survey.radius(&farm, config.search_radius, required, &group);
             let taken = survey.take(&farm, radius, required, &group);
             group.settle();
             if group.leader() {
                 landholder(&survey.actors, expansion.farm)
-                    .add_occupied_plots(ticks(u32::cast_from(taken), u32::cast_from(taken >> 32)));
+                    .add_occupied_plots(ticks(taken as u32, (taken >> 32) as u32));
             }
             group.settle();
         }

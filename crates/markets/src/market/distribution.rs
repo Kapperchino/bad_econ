@@ -11,7 +11,7 @@ use bad_econ_world::{
 };
 use eligibility::{Marketplace, Trader};
 
-#[cube]
+#[calculation]
 pub(crate) fn profitable_resale(
     market: &Marketplace<'_>,
     timetables: &routing::Timetables,
@@ -30,7 +30,7 @@ pub(crate) fn profitable_resale(
         && cost < resale_ceiling(market.profiles, buyer, good)
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn resale_ceiling(profiles: &Profiles<Reading>, buyer: &Trader, good: u32) -> u32 {
     let actor = &buyer.actor;
     let ask = pricing::posted_price(profiles, buyer, good);
@@ -41,16 +41,16 @@ pub(crate) fn resale_ceiling(profiles: &Profiles<Reading>, buyer: &Trader, good:
     ask - min(ask, handling)
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn flour_reserve(market: &Marketplace<'_>, trader: &Trader, good: u32) -> Ticks {
     let config = market.config;
     let firm = &trader.actor;
     let mut reserve = zero();
-    if comptime!(
+    if (const {
         config.economy == Economy::Industrial
             && config.home_production == HomeProduction::Available
             && config.store_network == StoreNetwork::Separate
-    ) && good == good_word(Good::Flour)
+    }) && good == good_word(Good::Flour)
     {
         let at = each_good(good);
         let output = market.kind(firm).bits();
@@ -91,7 +91,7 @@ word_codes! {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct RetailVolumes {
     orders: Ticks,
     sold: Ticks,
@@ -102,17 +102,17 @@ struct RetailVolumes {
     season: u32,
 }
 
-#[cube]
+#[calculation]
 impl RetailVolumes {
     fn of(firm: &ActorView, retail: &FirmView, good: u32, target: Ticks, season: u32) -> Self {
         let at = each_good(good);
         RetailVolumes {
-            orders: retail.retail_orders(at),
-            sold: retail.retail_sold(at),
-            stock: firm.inventory(at),
-            arriving: firm.goods_transit(at),
+            orders: retail.retail_orders[at],
+            sold: retail.retail_sold[at],
+            stock: firm.inventory[at],
+            arriving: firm.goods_transit[at],
             target,
-            demand: retail.retail_demand(at),
+            demand: retail.retail_demand[at],
             season,
         }
     }
@@ -130,16 +130,10 @@ impl RetailVolumes {
     fn discovering(&self, tables: &MarketTables, response: u32, price: u32, going: u32) -> u32 {
         let reach = PRICE_INDEX_LIMIT * response / POLICY_SCALE;
         let ratio = min(
-            quotient(
-                u64::cast_from(going) * u64::cast_from(PRICE_SCALE),
-                u64::cast_from(max(price, 1)),
-            ),
-            u64::cast_from(tables.multiplier(PRICE_INDEX_LIMIT + reach)),
+            quotient((going as u64) * (PRICE_SCALE as u64), max(price, 1) as u64),
+            tables.multiplier(PRICE_INDEX_LIMIT + reach) as u64,
         );
-        let bounded = max(
-            u32::cast_from(ratio),
-            tables.multiplier(PRICE_INDEX_LIMIT - reach),
-        );
+        let bounded = max(ratio as u32, tables.multiplier(PRICE_INDEX_LIMIT - reach));
         select(going > 0, bounded, PRICE_SCALE)
     }
 
@@ -166,13 +160,13 @@ impl RetailVolumes {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct RetailTerms {
     output: u32,
     handling: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl RetailTerms {
     fn new(profiles: &Profiles<Reading>, firm: &ActorView, control: &mut [u32]) -> Self {
         RetailTerms {
@@ -180,20 +174,20 @@ impl RetailTerms {
             handling: CheckedTicks::ceiling_ratio(
                 business::batch_payroll(firm),
                 1,
-                max(firm.output_ticks().extract(LOW_WORD), 1),
+                max(firm.output_ticks.extract(LOW_WORD), 1),
             )
             .record(control),
         }
     }
 
     fn going(&self, tables: &MarketTables, firm: &ActorView, retail: &FirmView, good: u32) -> u32 {
-        let rival = retail.retail_rival(each_good(good)).extract(LOW_WORD);
+        let rival = retail.retail_rival[each_good(good)].extract(LOW_WORD);
         let booked = cost_cell(firm, retail, self.output, good)
             .get::<Ticks>()
             .extract(LOW_WORD);
         let supply = select(booked > 0, booked, tables.opening_price(good - 1));
-        let handling = minimum(self.handling, ticks(comptime!(PRICE_LIMIT), 0)).extract(LOW_WORD);
-        max(rival, min(supply + handling, comptime!(PRICE_LIMIT)))
+        let handling = minimum(self.handling, ticks(const { PRICE_LIMIT }, 0)).extract(LOW_WORD);
+        max(rival, min(supply + handling, const { PRICE_LIMIT }))
     }
 
     fn reprice(
@@ -206,27 +200,24 @@ impl RetailTerms {
         volumes: &RetailVolumes,
     ) {
         let at = each_good(good);
-        let price = retail.retail_quote(at).extract(LOW_WORD);
+        let price = retail.retail_quote[at].extract(LOW_WORD);
         let multiplier = volumes.multiplier(
             tables,
             config.price_response,
             price,
             self.going(tables, firm, &retail.view(), good),
         );
-        let scaled = u64::cast_from(price) * u64::cast_from(multiplier);
-        let scale = u64::cast_from(PRICE_SCALE);
+        let scaled = (price as u64) * (multiplier as u64);
+        let scale = PRICE_SCALE as u64;
         let next = quotient(
             select(multiplier >= PRICE_SCALE, scaled + scale - 1, scaled),
             scale,
         );
         let bounded = min(
-            max(next, u64::cast_from(config.minimum_price)),
-            u64::cast_from(comptime!(PRICE_LIMIT)),
+            max(next, config.minimum_price as u64),
+            const { PRICE_LIMIT } as u64,
         );
-        retail.set_retail_quote(
-            at,
-            ticks(select(price > 0, u32::cast_from(bounded), 0u32), 0),
-        );
+        retail.retail_quote[at] = ticks(select(price > 0, bounded as u32, 0u32), 0);
     }
 
     fn reprice_primary(
@@ -238,7 +229,7 @@ impl RetailTerms {
         volumes: &RetailVolumes,
         control: &mut [u32],
     ) {
-        let price = firm.price().extract(LOW_WORD);
+        let price = firm.price.extract(LOW_WORD);
         let going = self.going(tables, &firm.view(), retail, self.output);
         let multiplier = volumes.multiplier(tables, config.price_response, price, going);
         let quote = PriceQuote::of(&firm.view());
@@ -246,7 +237,7 @@ impl RetailTerms {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn open_trading(
     tables: &MarketTables,
     profiles: &Profiles<Reading>,
@@ -255,11 +246,11 @@ pub fn open_trading(
     control: &mut [u32],
 ) {
     let terms = RetailTerms::new(profiles, &firm.view(), control);
-    retail.set_prior_unfilled(zero());
-    firm.set_business_revenue(zero());
-    firm.set_primary_retail_unfilled(zero());
+    retail.prior_unfilled = zero();
+    firm.business_revenue = zero();
+    firm.primary_retail_unfilled = zero();
     for good in 1..Good::COUNT as u32 + 1 {
-        retail.set_retail_orders(each_good(good), zero());
+        retail.retail_orders[each_good(good)] = zero();
         let mut quote = quote_cell(&firm.view(), &retail.view(), terms.output, good);
         let posted = quote.get::<Ticks>().extract(LOW_WORD);
         let going = terms.going(tables, &firm.view(), &retail.view(), good);
@@ -267,7 +258,7 @@ pub fn open_trading(
     }
 }
 
-#[cube]
+#[calculation]
 pub fn record(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -286,7 +277,7 @@ pub fn record(
     }
 }
 
-#[cube]
+#[calculation]
 fn record_sales(
     profiles: &Profiles<Reading>,
     seller: &mut ActorRow,
@@ -295,16 +286,16 @@ fn record_sales(
 ) -> Ticks {
     let selling = business::merchant(&seller.view())
         || profiles.at(Ref::beside(seller.id())).kind().bits() == good;
-    let sales = seller.sales();
-    let units = minus(sales, retail.prior_sales());
-    retail.set_prior_sales(sales);
+    let sales = seller.sales;
+    let units = minus(sales, retail.prior_sales);
+    retail.prior_sales = sales;
     if selling {
-        retail.add_retail_sold(each_good(good), units);
+        retail.retail_sold[each_good(good)] += units;
     }
     units
 }
 
-#[cube]
+#[calculation]
 fn record_orders(
     profiles: &Profiles<Reading>,
     refusals: &Refusals,
@@ -316,19 +307,19 @@ fn record_orders(
 ) {
     let output = profiles.at(Ref::beside(seller.id())).kind().bits();
     let unfilled = refusals.live(Ref::<Refusal>::beside(seller.id())).units();
-    let rejected = minus(unfilled, retail.prior_unfilled());
+    let rejected = minus(unfilled, retail.prior_unfilled);
     if good == output {
-        seller.add_primary_retail_unfilled(rejected);
+        seller.primary_retail_unfilled += rejected;
     }
-    retail.set_prior_unfilled(unfilled);
+    retail.prior_unfilled = unfilled;
     let ordered = plus(units, rejected).record(control);
-    retail.add_retail_orders(each_good(good), ordered);
+    retail.retail_orders[each_good(good)] += ordered;
     let price = TradeCells::of(profiles, &seller.view(), &retail.view(), good).price();
     let revenue = times(units, price).record(control);
-    seller.add_business_revenue(revenue);
+    seller.business_revenue += revenue;
 }
 
-#[cube]
+#[calculation]
 pub fn plan_shifts(
     portfolios: &Portfolios,
     config: &EconomyConfig,
@@ -340,7 +331,7 @@ pub fn plan_shifts(
 ) -> Ticks {
     let batch = HandlingBatch::of(config, &firm.view());
     let mut demand = business::handling_demand(profiles, &firm.view(), retail, control);
-    if comptime!(config.commercial_networks == CommercialNetworks::Enabled)
+    if (const { config.commercial_networks == CommercialNetworks::Enabled })
         && business::distributor(&firm.view())
     {
         let service =
@@ -354,22 +345,22 @@ pub fn plan_shifts(
         business::batches_apart(firms, units, batch.units, control),
         divide_up(capacity, batch.units, control),
     );
-    firm.set_labor_minutes(ticks(batch.minutes, 0));
+    firm.labor_minutes = ticks(batch.minutes, 0);
     employment::post_wage(config, firm, control);
     let workers = max(profiles.at(Ref::beside(firm.id())).capacity(), 1);
     let budget = ShiftBudget::of(config, &firm.view(), control);
     let funded = divide(budget.cash, budget.pay);
     let batches = minimum(needed, funded).extract(LOW_WORD);
     let per_worker = clamp(ceildiv(batches, workers), 1, batch.longest);
-    firm.set_labor_minutes(ticks(batch.minutes * per_worker, 0));
-    firm.set_output_ticks(ticks(batch.units * per_worker, 0));
+    firm.labor_minutes = ticks(batch.minutes * per_worker, 0);
+    firm.output_ticks = ticks(batch.units * per_worker, 0);
     minimum(
         ticks(ceildiv(batches, per_worker), 0),
         divide(funded, per_worker),
     )
 }
 
-#[cube]
+#[calculation]
 pub fn close_trading(
     tables: &MarketTables,
     config: &EconomyConfig,
@@ -385,25 +376,25 @@ pub fn close_trading(
     let mut wanted = zero();
     for good in 1..Good::COUNT as u32 + 1 {
         let at = each_good(good);
-        let requested = retail.retail_orders(at);
-        let sold = retail.retail_sold(at);
-        let stock = firm.inventory(at);
+        let requested = retail.retail_orders[at];
+        let sold = retail.retail_sold[at];
+        let stock = firm.inventory[at];
         let observed = minimum(
             pricing::sensed_demand(config, requested, sold, stock, control),
             capacity,
         );
-        let prior = retail.retail_demand(at);
+        let prior = retail.retail_demand[at];
         let forecast = blend(prior, observed, max(config.forecast_weight, 1), control);
         let demand = maximum(observed, forecast);
-        retail.set_retail_demand(at, demand);
+        retail.retail_demand[at] = demand;
         if good != terms.output {
             let evidence = market::positions::PositionEvidence {
                 demand,
                 stock: stock_with_transit(&firm.view(), good).record(control),
                 sold,
-                price: retail.retail_quote(at).extract(LOW_WORD),
-                cost: retail.retail_cost(at).extract(LOW_WORD),
-                handling: minimum(terms.handling, ticks(comptime!(PRICE_LIMIT), 0))
+                price: retail.retail_quote[at].extract(LOW_WORD),
+                cost: retail.retail_cost[at].extract(LOW_WORD),
+                handling: minimum(terms.handling, ticks(const { PRICE_LIMIT }, 0))
                     .extract(LOW_WORD),
                 review: market::positions::reviewing(
                     profiles.at(Ref::beside(firm.id())).sequence(),
@@ -432,7 +423,7 @@ pub fn close_trading(
             }
         }
     }
-    let demand = retail.retail_demand(each_good(terms.output));
+    let demand = retail.retail_demand[each_good(terms.output)];
     let target = pricing::inventory_target(
         config,
         profiles,
@@ -456,5 +447,5 @@ pub fn close_trading(
         business::storage_decilitres(config, terms.output),
     )
     .record(control);
-    firm.set_storage_wanted(plus(wanted, primary).record(control));
+    firm.storage_wanted = plus(wanted, primary).record(control);
 }

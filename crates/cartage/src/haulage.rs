@@ -3,15 +3,15 @@ use crate::road::{
     haul_minutes, kilogram_rate, load_day_value, worth,
 };
 use anyhow::Result;
-use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::gpu::random::mix;
 use bad_econ_core::{
     list::{List, Listed, Listing},
+    model,
     operator::{
         Cleared, Fare, Ladder, PriceOrder, Sharing, Supply, Trade, TradeBook, TradeRows, Want,
     },
     parameters,
     stream::StreamStore,
-    system,
     system::{Clock, RowId},
     table::{At, Reading, Ref},
     tally::{Columns, Fill, Post, Sheet, Sums, Tally},
@@ -113,14 +113,14 @@ fn assign(world: &World, loads: &StreamStore, carts: &StreamStore) -> Result<Cle
     .run(&world.device, loads, &[carts])
 }
 
-#[cube]
+#[calculation]
 fn turn(actor: u32, seed: u32, day: u32) -> u32 {
-    mix(actor ^ mix(seed ^ day)) >> comptime!(u32::BITS - TURN_BITS)
+    mix(actor ^ mix(seed ^ day)) >> const { u32::BITS - TURN_BITS }
 }
 
-#[system(over = Actor)]
+#[model]
 fn list_loads(
-    client: ActorRow,
+    client: &Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     firms: Firms,
@@ -157,21 +157,21 @@ fn list_loads(
             x: place.x,
             y: place.y,
             amount: ticks(consignment.minutes, 0),
-            budget: ticks(0u32, comptime!(HIGHEST_FEE)),
+            budget: ticks(0u32, const { HIGHEST_FEE }),
         });
-        if consignment.bid >= going_price(&config, comptime!(Service::Haulage)) {
+        if consignment.bid >= going_price(&config, const { Service::Haulage }) {
             needed.fill(0u32, ticks(consignment.minutes, 0));
         }
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Consignment {
     minutes: u32,
     bid: u32,
 }
 
-#[cube]
+#[calculation]
 impl Consignment {
     fn waiting(
         tables: &MarketTables,
@@ -182,8 +182,8 @@ impl Consignment {
         retail: &FirmView,
         control: &mut [u32],
     ) -> Consignment {
-        let funds = plus(client.delivery_escrow(), client.cash()).record(control);
-        let waiting = client.road_freight();
+        let funds = plus(client.delivery_escrow, client.cash).record(control);
+        let waiting = client.road_freight;
         let mut effort = zero();
         let mut value = zero();
         if !equal(waiting, zero()) {
@@ -192,7 +192,7 @@ impl Consignment {
                 let mut goods = candidates;
                 while goods != 0 {
                     let good = goods.trailing_zeros() + 1;
-                    let units = client.awaiting_cartage(each_good(good), At::<RingSlot>::new(days));
+                    let units = client.awaiting_cartage[each_good(good)][At::<RingSlot>::new(days)];
                     let unit_days = times(units, days).record(control);
                     effort = plus(effort, freight_load(config, good, unit_days, control))
                         .record(control);
@@ -212,41 +212,41 @@ impl Consignment {
     }
 
     fn rank(&self, turn: u32) -> u32 {
-        (comptime!(PRICE_LIMIT) - min(self.bid, comptime!(PRICE_LIMIT))) << comptime!(BID_TURN_BITS)
-            | turn >> comptime!(TURN_BITS - BID_TURN_BITS)
+        (const { PRICE_LIMIT } - min(self.bid, const { PRICE_LIMIT })) << const { BID_TURN_BITS }
+            | turn >> const { TURN_BITS - BID_TURN_BITS }
     }
 }
 
-#[cube]
+#[calculation]
 fn spare_minutes(household: &ActorView) -> u32 {
     select(
-        household.worker().extract(LOW_WORD) == NO_ACTOR,
+        household.worker.extract(LOW_WORD) == NO_ACTOR,
         0u32,
-        household.time().extract(LOW_WORD),
+        household.time.extract(LOW_WORD),
     )
 }
 
-#[cube]
+#[calculation]
 fn free_minutes(driver: &ActorView, crewed: bool) -> u32 {
     select(
         crewed,
-        driver.crew_minutes().extract(LOW_WORD),
+        driver.crew_minutes.extract(LOW_WORD),
         spare_minutes(driver),
     )
 }
 
-#[cube]
+#[calculation]
 fn carter_price(config: &EconomyConfig, driver: &ActorView, crewed: bool) -> u32 {
     select(
         crewed,
-        driver.price().extract(LOW_WORD),
-        going_price(config, comptime!(Service::Haulage)),
+        driver.price.extract(LOW_WORD),
+        going_price(config, const { Service::Haulage }),
     )
 }
 
-#[system(over = Carter)]
+#[model]
 fn list_carts(
-    carter: CarterRow,
+    carter: &Carter,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -257,7 +257,7 @@ fn list_carts(
     mut neighbours: Listing<Neighbours>,
 ) {
     let row = carter.id().row();
-    let driver = actors.at(carter.actor().target());
+    let driver = actors.at(carter.actor.target());
     let crewed = row < terms.firms;
     let minutes = min(free_minutes(&driver, crewed), fed_minutes(&config, &driver));
     if minutes > 0 {
@@ -282,7 +282,7 @@ fn list_carts(
     }
 }
 
-#[system(over = Listed<Trades>)]
+#[model(Listed<Trades>)]
 fn load_carts(
     id: RowId,
     config: EconomyConfig,
@@ -322,7 +322,7 @@ fn load_carts(
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Haul {
     goods: u32,
     firms: u32,
@@ -331,14 +331,14 @@ struct Haul {
     trades: TradeRows,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Drivers<'a> {
     actors: &'a Actors,
     carters: &'a Carters,
     profiles: &'a Profiles<Reading>,
 }
 
-#[cube]
+#[calculation]
 impl<'a> Drivers<'a> {
     fn new(actors: &'a Actors, carters: &'a Carters, profiles: &'a Profiles<Reading>) -> Self {
         Drivers::<'a> {
@@ -359,21 +359,21 @@ impl<'a> Drivers<'a> {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct FreightPurse {
     cash: Ticks,
     escrow: Ticks,
     obligation: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl FreightPurse {
     fn load(client: &ActorView, control: &mut [u32]) -> FreightPurse {
-        let escrow = client.delivery_escrow();
+        let escrow = client.delivery_escrow;
         FreightPurse {
-            cash: client.cash(),
+            cash: client.cash,
             escrow,
-            obligation: plus(escrow, client.cartage_payable()).record(control),
+            obligation: plus(escrow, client.cartage_payable).record(control),
         }
     }
 
@@ -392,11 +392,11 @@ impl FreightPurse {
     }
 
     fn store(&self, client: &mut ActorRow) {
-        client.set_cartage_payable(minus(self.obligation, self.escrow));
+        client.cartage_payable = minus(self.obligation, self.escrow);
     }
 }
 
-#[cube]
+#[calculation]
 impl Haul {
     fn carry(
         &self,
@@ -464,9 +464,9 @@ impl Haul {
             first_day = min(pending, days);
             let worked = offered - minutes;
             let trip = drivers.trip(&driver, &client.view());
-            let travel = ceildiv(trip, config.commute_speed) * comptime!(COMMUTE_LEGS);
+            let travel = ceildiv(trip, config.commute_speed) * const { COMMUTE_LEGS };
             trips.post(trade.offer, select(worked > 0, worked + travel, 0u32), 0u32);
-            let released = minus(client.delivery_escrow(), purse.escrow);
+            let released = minus(client.delivery_escrow, purse.escrow);
             posting::release_delivery(client, released);
             pay_carter(client, fares, trade.offer, income);
             crewed_minutes += select(crewed, worked, 0u32);
@@ -477,9 +477,9 @@ impl Haul {
     }
 }
 
-#[system(over = Carter)]
+#[model]
 fn pay_carters(
-    carter: CarterRow,
+    carter: &Carter,
     config: EconomyConfig,
     actors: Actors,
     terms: HaulTerms,
@@ -489,7 +489,7 @@ fn pay_carters(
     needed: Columns<Needed>,
 ) {
     let row = carter.id().row();
-    let mut driver = actors.claim(carter.actor());
+    let mut driver = actors.claim(carter.actor);
     let crewed = row < terms.firms;
     let free = free_minutes(&driver.view(), crewed);
     let offered = min(free, fed_minutes(&config, &driver.view()));

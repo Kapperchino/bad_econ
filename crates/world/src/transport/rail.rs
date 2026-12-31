@@ -1,7 +1,8 @@
 mod network;
 
 use crate::tables::Actor;
-use bad_econ_compute::storage::codes::Code;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::codes::Code;
 use bad_econ_core::{
     bundle,
     index::Partition,
@@ -9,7 +10,6 @@ use bad_econ_core::{
     table::{Ref, TableName, Unique},
 };
 use bad_econ_domain::codes::word_codes;
-use cubecl::prelude::*;
 
 pub use network::{Companies, Network};
 
@@ -132,7 +132,7 @@ pub struct Timetable {
     pub terms: RailTerms,
 }
 
-#[cube]
+#[calculation]
 impl Timetable {
     pub fn serves(&self) -> bool {
         self.terms.open > 0 && self.terms.stations > 0
@@ -160,12 +160,14 @@ pub struct Tracks {
     pub terms: RailTerms,
 }
 
-#[cube]
+#[calculation]
 impl Tracks {
     pub fn firm(&self, carrier: u32) -> u32 {
         self.carriers.at(Ref::<Carrier>::new(carrier)).firm().row()
     }
 }
 
-pub type Timetables = ComptimeOption<Timetable>;
-pub type Networks = ComptimeOption<Tracks>;
+#[value]
+pub type Timetables = Option<Timetable>;
+#[value]
+pub type Networks = Option<Tracks>;

@@ -19,7 +19,7 @@ pub(crate) mod tests {
         use bad_econ_economy::accounting::audit::RingValidation;
         use bad_econ_world::tables::Actor as ActorTable;
 
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let mut config = Scenario::baseline(29, 42, Experiment::Transport)?
             .config()
             .clone();
@@ -86,7 +86,7 @@ pub(crate) mod tests {
             tables::{Contact, Portfolio},
             world::{Opening, World},
         };
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let mut config = Scenario::baseline(4, 42, Experiment::Baseline)?
             .config()
             .clone();
@@ -139,7 +139,7 @@ pub(crate) mod tests {
     #[test]
     fn cached_rental_configuration_matches_rebuilt_assignments_on_gpu() -> Result<()> {
         let scenario = Scenario::industrial(128, 42, Experiment::Baseline)?;
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let mut state = scenario.initial()?;
         let mut cached = Configured::new(&device, &scenario, &state).config;
         for change in [

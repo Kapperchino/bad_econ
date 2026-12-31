@@ -8,9 +8,10 @@ use bad_econ::{
     query::{self, Answer, Trait},
 };
 use bad_econ_analytics::AnalysisRequest;
-use bad_econ_compute::gpu::profiling::{LaunchCost, Metering};
-use bad_econ_compute::{Device, MemoryBudget, threads};
+use bad_econ_core::MemoryUsage;
+use bad_econ_core::gpu::profiling::{LaunchCost, Metering};
 use bad_econ_core::world::{Lens, Recording, Watch};
+use bad_econ_core::{Device, MemoryBudget, threads};
 use bad_econ_domain::{arithmetic, labor::LaborRelations, property::PropertySnapshot, *};
 use bad_econ_simulation::{
     MemoryEstimate, Simulation, affordable_groups,
@@ -18,7 +19,6 @@ use bad_econ_simulation::{
     runtime::{Audit, PhaseTiming},
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use cubecl::MemoryUsage;
 use mimalloc::MiMalloc;
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;

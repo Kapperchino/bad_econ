@@ -6,7 +6,8 @@ use bad_econ_world::transport::rail::{
     Crossing, RailQuoteView, RailRoute, RailRouteView, RailRoutes, Timetable,
 };
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub struct FreightRoute {
     pub days: u32,
     pub fee: u32,
@@ -16,7 +17,7 @@ pub struct FreightRoute {
     pub foreign_distance: u32,
 }
 
-#[cube]
+#[calculation]
 impl FreightRoute {
     pub fn replace(&mut self, path: &FreightRoute) {
         self.days = path.days;
@@ -48,7 +49,7 @@ impl FreightRoute {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct FreightRequest {
     pub(super) animal_days: u32,
     good: u32,
@@ -57,7 +58,7 @@ pub struct FreightRequest {
     access_days: u32,
 }
 
-#[cube]
+#[calculation]
 impl FreightRequest {
     pub fn new(
         profiles: &Profiles<Reading>,
@@ -166,7 +167,7 @@ impl FreightRequest {
     }
 
     pub(super) fn quoted_stop(&self, timetable: &Timetable) -> u32 {
-        let mut stop = u32::new(comptime!(i64::from(ROAD)));
+        let mut stop = const { ROAD };
         if timetable.serves() {
             let quoted = self.quote(timetable).stop();
             stop = select(quoted.is_some(), quoted.target().row(), ROAD);
@@ -175,7 +176,7 @@ impl FreightRequest {
     }
 }
 
-#[cube]
+#[calculation]
 pub(super) fn route_to(
     routes: &RailRoutes,
     terms: &RailTerms,
@@ -185,7 +186,7 @@ pub(super) fn route_to(
     routes.at(Ref::<RailRoute>::new(stop * terms.stations + destination))
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct RouteTraversal {
     pub(super) fee: u32,
     pub visits: u32,
@@ -202,14 +203,14 @@ word_codes! {
 enum WalkStep { Entry = 0 => ENTRY, Segment = 1 => SEGMENT, Closing = 2 => CLOSING, Done = 3 }
 }
 
-#[derive(CubeType)]
+#[value]
 pub(super) struct TrackAccess {
     pub(super) owner: u32,
     region: u32,
     pub(super) units: u32,
 }
 
-#[cube]
+#[calculation]
 impl TrackAccess {
     fn on(owner: u32) -> Self {
         TrackAccess {
@@ -226,7 +227,7 @@ impl TrackAccess {
     }
 
     fn visit(&mut self, region: u32) {
-        self.units += u32::cast_from(self.region != region);
+        self.units += (self.region != region) as u32;
         self.region = region;
     }
 
@@ -240,7 +241,7 @@ impl TrackAccess {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct RouteWalk {
     node: u32,
     origin: u32,
@@ -257,7 +258,7 @@ pub struct RouteWalk {
     pub(super) closed: TrackAccess,
 }
 
-#[cube]
+#[calculation]
 impl RouteWalk {
     pub fn new(path: &FreightRoute) -> Self {
         RouteWalk {
@@ -369,7 +370,7 @@ impl RouteWalk {
     }
 }
 
-#[cube]
+#[calculation]
 impl FreightRoute {
     pub fn traverse(&self, map: &RailMap) -> RouteTraversal {
         let carrier = map.carrier(self.stop);
@@ -378,7 +379,7 @@ impl FreightRoute {
         let mut toll = 0u32;
         let mut event = walk.step(map);
         while event != RouteEvent::DONE {
-            units += u32::cast_from(event == RouteEvent::REGION);
+            units += (event == RouteEvent::REGION) as u32;
             if event == RouteEvent::TOLL {
                 toll += walk.closed.fare(map, carrier);
             }
@@ -412,7 +413,7 @@ impl FreightRoute {
         let mut place = 0u32;
         let mut total = 0u32;
         while place < end && record < map.regions.count() {
-            total += u32::cast_from(record == target);
+            total += (record == target) as u32;
             place += 1;
             record = walk.next_region(map);
         }

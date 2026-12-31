@@ -2,11 +2,11 @@ use super::{
     nonlinear::{PROBABILITY_SCALE, sigmoid},
     tables::*,
 };
-use bad_econ_compute::storage::{codes::Code, words::zero};
-use bad_econ_core::{lookup::Lookup, system, system::Res, table::Ref};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{codes::Code, words::zero};
+use bad_econ_core::{lookup::Lookup, model, system::Res, table::Ref};
 use bad_econ_domain::research::RESEARCH_SCALE;
 use bad_econ_world::tables::Actors;
-use cubecl::prelude::*;
 
 const STRIKE_BIAS: u32 = 1500;
 const STRIKE_PRESSURE_WEIGHT: u32 = 6;
@@ -16,9 +16,9 @@ pub(super) const STRIKE_SCORE_SPAN: u32 =
     STRIKE_SCORE_OFFSET as u32 + STRIKE_PRESSURE_WEIGHT * RESEARCH_SCALE - STRIKE_BIAS;
 const _: () = assert!(STRIKE_SCORE_OFFSET == 4500 && STRIKE_SCORE_SPAN == 9000);
 
-#[system(over = Strike)]
+#[model]
 pub fn call_strikes(
-    mut row: StrikeRow,
+    row: &mut Strike,
     rules: StrikeRules,
     actors: Actors,
     hazards: Hazards,
@@ -28,16 +28,16 @@ pub fn call_strikes(
     let positive =
         2 * rule.grievance() + rule.solidarity() + rule.trust() + rule.efficacy() + rule.peers();
     let negative = 2 * rule.cost() + rule.risk() + STRIKE_BIAS;
-    let score = i32::cast_from(positive) - i32::cast_from(negative);
+    let score = (positive as i32) - (negative as i32);
     let probability = sigmoid(score, &hazards);
     let participation = Code::<StrikeParticipation>::select(
         samples.get().at(row.id().row()) < probability as f32 / PROBABILITY_SCALE as f32,
         Code::<StrikeParticipation>::of(StrikeParticipation::Striking),
         Code::<StrikeParticipation>::of(StrikeParticipation::Working),
     );
-    row.set_score(u32::cast_from(score + STRIKE_SCORE_OFFSET));
-    row.set_probability(probability);
-    row.set_participation(participation);
+    row.score = (score + STRIKE_SCORE_OFFSET) as u32;
+    row.probability = probability;
+    row.participation = participation;
     if participation.is(StrikeParticipation::Striking) {
         actors.claim(rule.household()).set_time(zero());
     }

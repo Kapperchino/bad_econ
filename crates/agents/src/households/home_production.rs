@@ -14,85 +14,82 @@ use bad_econ_world::{
 const QUOTE_STEPS: u32 = 20;
 const SEED_RETURN: u32 = WheatHusbandry::GROSS_PARTS;
 
-#[cube]
+#[calculation]
 fn seed_required(control: &mut [u32], work: Ticks, minutes: u32) -> Ticks {
-    divide_up(work, minutes * comptime!(SEED_RETURN), control)
+    divide_up(work, minutes * const { SEED_RETURN }, control)
 }
 
-#[cube]
+#[calculation]
 pub fn seed_reserve(config: &EconomyConfig, household: &ActorView, control: &mut [u32]) -> Ticks {
-    let plots = household.land_plots().extract(LOW_WORD);
+    let plots = household.land_plots.extract(LOW_WORD);
     let minutes = config.home.cultivation_minutes;
     let annual = times32(plots, config.home.annual_yield_per_plot * minutes);
     positive(
         seed_required(control, annual, minutes),
-        seed_required(control, household.crop_work(), minutes),
+        seed_required(control, household.crop_work, minutes),
     )
 }
 
-#[cube]
+#[calculation]
 pub fn wages_earned(household: &ActorView) -> Ticks {
-    plus(private_wages(household), household.public_pay()).value
+    plus(private_wages(household), household.public_pay).value
 }
 
-#[cube]
+#[calculation]
 fn works_land(household: &ActorView) -> bool {
-    household.land_plots().extract(LOW_WORD) > 0
+    household.land_plots.extract(LOW_WORD) > 0
         && !equal(
-            household.inventory(each_good(good_word(Good::Tools))),
+            household.inventory[each_good(good_word(Good::Tools))],
             zero(),
         )
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct PaidWork {
     pub earnings: Ticks,
     pub minutes: u32,
 }
 
-#[cube]
+#[calculation]
 impl PaidWork {
     pub fn of(household: &ActorView, control: &mut [u32]) -> Self {
         PaidWork {
-            earnings: plus(wages_earned(household), household.cartage_income()).record(control),
-            minutes: household.hours().extract(LOW_WORD)
-                + household.cartage_minutes().extract(LOW_WORD)
-                + household.medical_minutes().extract(LOW_WORD),
+            earnings: plus(wages_earned(household), household.cartage_income).record(control),
+            minutes: household.hours.extract(LOW_WORD)
+                + household.cartage_minutes.extract(LOW_WORD)
+                + household.medical_minutes.extract(LOW_WORD),
         }
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct GrainReview {
     earnings: Ticks,
     minutes: Ticks,
     sales: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl GrainReview {
     fn observe(household: &ActorView, control: &mut [u32]) -> Self {
         let work = PaidWork::of(household, control);
         GrainReview {
-            earnings: plus(household.grain_review_earnings(), work.earnings).record(control),
-            minutes: plus(household.grain_review_minutes(), ticks(work.minutes, 0)).record(control),
-            sales: plus(household.grain_review_sales(), household.grain_sales()).record(control),
+            earnings: plus(household.grain_review_earnings, work.earnings).record(control),
+            minutes: plus(household.grain_review_minutes, ticks(work.minutes, 0)).record(control),
+            sales: plus(household.grain_review_sales, household.grain_sales).record(control),
         }
     }
     fn markdown_floor(&self, config: &EconomyConfig) -> u32 {
         let minutes = native(self.minutes);
         let earnings = native(self.earnings);
-        let denominator = max(minutes * comptime!(u64::from(SEED_RETURN - 1)), 1);
-        let cultivation = u64::cast_from(config.home.cultivation_minutes * comptime!(SEED_RETURN));
-        let whole = min(
-            earnings / denominator,
-            u64::cast_from(comptime!(PRICE_LIMIT)),
-        );
+        let denominator = max(minutes * const { u64::from(SEED_RETURN - 1) }, 1);
+        let cultivation = (config.home.cultivation_minutes * const { SEED_RETURN }) as u64;
+        let whole = min(earnings / denominator, const { PRICE_LIMIT } as u64);
         let remainder = (earnings % denominator) * cultivation;
         let cost = whole * cultivation
             + remainder / denominator
-            + u64::cast_from(!remainder.is_multiple_of(denominator));
-        let floor = u32::cast_from(min(cost, u64::cast_from(comptime!(PRICE_LIMIT))));
+            + ((!remainder.is_multiple_of(denominator)) as u64);
+        let floor = min(cost, const { PRICE_LIMIT } as u64) as u32;
         select(
             minutes == 0,
             config.minimum_price,
@@ -101,32 +98,32 @@ impl GrainReview {
     }
 }
 
-#[cube]
+#[calculation]
 fn daily_meals(household: &ActorView) -> u32 {
     max(
-        household.food_need().extract(LOW_WORD),
-        household.nutrition_need().extract(LOW_WORD),
+        household.food_need.extract(LOW_WORD),
+        household.nutrition_need.extract(LOW_WORD),
     )
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct HomeFarm {
     day: u32,
     date: farming::CropDay,
 }
 
-#[cube]
+#[calculation]
 fn quote_step(config: &EconomyConfig, quote: u32) -> u32 {
     max(
         ceildiv(
             quote * config.price_response,
-            comptime!(QUOTE_STEPS) * POLICY_SCALE,
+            const { QUOTE_STEPS } * POLICY_SCALE,
         ),
         1,
     )
 }
 
-#[cube]
+#[calculation]
 impl HomeFarm {
     pub fn on(config: &EconomyConfig, day: u32) -> Self {
         HomeFarm {
@@ -150,9 +147,9 @@ impl HomeFarm {
             stock_with_transit(household, good_word(Good::Flour)).record(control),
         );
         let loaves = positive(missing, kitchen.bread_from_flour(flour));
-        let quote = max(household.grain_quote().extract(LOW_WORD), 1);
-        let cost = times(loaves, household.food_price().extract(LOW_WORD)).record(control);
-        let available = household.cash();
+        let quote = max(household.grain_quote.extract(LOW_WORD), 1);
+        let cost = times(loaves, household.food_price.extract(LOW_WORD)).record(control);
+        let available = household.cash;
         CheckedTicks::ceiling_ratio(positive(cost, available), 1, quote).record(control)
     }
 
@@ -163,7 +160,7 @@ impl HomeFarm {
         control: &mut [u32],
     ) -> Ticks {
         let meals = times32(
-            household.nutrition_need().extract(LOW_WORD),
+            household.nutrition_need.extract(LOW_WORD),
             food::HouseholdRation::shopping_days(config) + 1,
         );
         let meals = times(meals, 2).record(control);
@@ -179,10 +176,10 @@ impl HomeFarm {
         control: &mut [u32],
     ) -> u32 {
         let offered = positive(
-            household.inventory(each_good(good_word(Good::Grain))),
-            household.grain_reserve(),
+            household.inventory[each_good(good_word(Good::Grain))],
+            household.grain_reserve,
         );
-        let stranded = equal(household.grain_sales(), zero())
+        let stranded = equal(household.grain_sales, zero())
             && !equal(offered, zero())
             && !equal(
                 self.grain_to_fund_orders(config, household, control),
@@ -194,9 +191,9 @@ impl HomeFarm {
     }
 
     pub fn open_grain_quote(&self, config: &EconomyConfig, household: &mut ActorRow) {
-        let quote = household.grain_quote().extract(LOW_WORD);
+        let quote = household.grain_quote.extract(LOW_WORD);
         if quote == 0 {
-            household.set_grain_quote(ticks(config.home.grain_price, 0));
+            household.grain_quote = ticks(config.home.grain_price, 0);
         }
     }
 
@@ -207,8 +204,8 @@ impl HomeFarm {
         control: &mut [u32],
     ) {
         let seed = seed_reserve(config, &household.view(), control);
-        let reserve = if comptime!(config.food.income == FoodIncome::PurchasingPower) {
-            let stock = household.inventory(each_good(good_word(Good::Grain)));
+        let reserve = if const { config.food.income == FoodIncome::PurchasingPower } {
+            let stock = household.inventory[each_good(good_word(Good::Grain))];
             let daily_lot =
                 CheckedTicks::ceiling_ratio(positive(stock, seed), 1, self.date.days_to_harvest())
                     .record(control);
@@ -217,7 +214,7 @@ impl HomeFarm {
         } else {
             seed
         };
-        household.set_grain_reserve(reserve);
+        household.grain_reserve = reserve;
     }
 
     pub fn close_grain_sales(
@@ -227,25 +224,25 @@ impl HomeFarm {
         control: &mut [u32],
     ) {
         let actor = household.id().row();
-        let sales = household.grain_sales();
-        let previous = household.expected_grain_sales();
+        let sales = household.grain_sales;
+        let previous = household.expected_grain_sales;
         let forecast = plus(
-            ratio(previous, comptime!(REVIEW_DAYS - 1), comptime!(REVIEW_DAYS)).record(control),
-            ratio(sales, 365, comptime!(REVIEW_DAYS)).record(control),
+            ratio(previous, const { REVIEW_DAYS - 1 }, const { REVIEW_DAYS }).record(control),
+            ratio(sales, 365, const { REVIEW_DAYS }).record(control),
         )
         .record(control);
-        household.set_expected_grain_sales(forecast);
-        let quote = household.grain_quote().extract(LOW_WORD);
-        let scheduled = self.day % comptime!(REVIEW_DAYS)
-            == comptime!(REVIEW_DAYS - 1) - actor % comptime!(REVIEW_DAYS);
+        household.expected_grain_sales = forecast;
+        let quote = household.grain_quote.extract(LOW_WORD);
+        let scheduled = self.day % const { REVIEW_DAYS }
+            == const { REVIEW_DAYS - 1 } - actor % const { REVIEW_DAYS };
         let review = GrainReview::observe(&household.view(), control);
-        household.set_grain_review_earnings(select(scheduled, zero(), review.earnings));
-        household.set_grain_review_minutes(select(scheduled, zero(), review.minutes));
-        household.set_grain_review_sales(select(scheduled, zero(), review.sales));
+        household.grain_review_earnings = select(scheduled, zero(), review.earnings);
+        household.grain_review_minutes = select(scheduled, zero(), review.minutes);
+        household.grain_review_sales = select(scheduled, zero(), review.sales);
         if scheduled && config.price_response > 0 && quote > 0 {
             let grain = each_good(good_word(Good::Grain));
             let surplus = positive(
-                household.inventory(grain),
+                household.inventory[grain],
                 seed_reserve(config, &household.view(), control),
             );
             let days = self.date.days_to_harvest();
@@ -260,23 +257,24 @@ impl HomeFarm {
                 ),
             );
             let step = quote_step(config, quote);
-            let offered = positive(household.inventory(grain), household.grain_reserve());
+            let offered = positive(household.inventory[grain], household.grain_reserve);
             let floor = min(quote, review.markdown_floor(config));
             let cheaper = max(quote, step + floor) - step;
-            let dearer = min(quote + step, comptime!(PRICE_LIMIT));
+            let dearer = min(quote + step, const { PRICE_LIMIT });
             let sold = !equal(review.sales, zero());
             let next = select(
                 lt(expected, for_sale) && !equal(offered, zero()) && !sold,
                 cheaper,
                 select(lt(surplus, expected) && sold, dearer, quote),
             );
-            household.set_grain_quote(ticks(next, 0));
+            household.grain_quote = ticks(next, 0);
         }
-        if comptime!(config.food.income == FoodIncome::PurchasingPower) && !scheduled && quote > 0 {
-            let quote = household.grain_quote().extract(LOW_WORD);
+        if (const { config.food.income == FoodIncome::PurchasingPower }) && !scheduled && quote > 0
+        {
+            let quote = household.grain_quote.extract(LOW_WORD);
             let floor = review.markdown_floor(config);
             let next = self.distress_quote(config, &household.view(), quote, floor, control);
-            household.set_grain_quote(ticks(next, 0));
+            household.grain_quote = ticks(next, 0);
         }
     }
 
@@ -289,20 +287,20 @@ impl HomeFarm {
         control: &mut [u32],
     ) -> u32 {
         let minutes = config.home.cultivation_minutes;
-        let standing = household.crop_work();
+        let standing = household.crop_work;
         let annual = times32(plots, config.home.annual_yield_per_plot);
-        let grain = household.inventory(each_good(good_word(Good::Grain)));
-        let paid_minutes = household.hours().extract(LOW_WORD)
-            + household.home_minutes().extract(LOW_WORD)
-            + household.medical_minutes().extract(LOW_WORD);
+        let grain = household.inventory[each_good(good_word(Good::Grain))];
+        let paid_minutes = household.hours.extract(LOW_WORD)
+            + household.home_minutes.extract(LOW_WORD)
+            + household.medical_minutes.extract(LOW_WORD);
         let wage = divide(wages_earned(&household.view()), max(paid_minutes, 1));
-        let price = household.grain_quote().extract(LOW_WORD);
+        let price = household.grain_quote.extract(LOW_WORD);
         let profitable = paid_minutes == 0
             || !lt(
-                times32(price, comptime!(SEED_RETURN - 1)),
-                times(wage, minutes * comptime!(SEED_RETURN)).record(control),
+                times32(price, const { SEED_RETURN - 1 }),
+                times(wage, minutes * const { SEED_RETURN }).record(control),
             );
-        let sales = household.expected_grain_sales();
+        let sales = household.expected_grain_sales;
         let horizon = self.date.days_to_harvest() + 365;
         let demand = maximum(
             self.grain_to_fund_meals(
@@ -326,11 +324,11 @@ impl HomeFarm {
         );
         let target = minimum(
             annual,
-            ratio(needed, comptime!(SEED_RETURN), comptime!(SEED_RETURN - 1)).record(control),
+            ratio(needed, const { SEED_RETURN }, const { SEED_RETURN - 1 }).record(control),
         );
         let seed_funded_work = times(
             plus(sown_seed, minimum(grain, seed)).record(control),
-            minutes * comptime!(SEED_RETURN),
+            minutes * const { SEED_RETURN },
         )
         .record(control);
         let remaining = positive(
@@ -344,7 +342,7 @@ impl HomeFarm {
         let work = minimum(minimum(ticks(time, 0), times32(plots, pace)), remaining);
         let planted = plus(standing, work).record(control);
         let spent = minus(seed_required(control, planted, minutes), sown_seed);
-        household.set_crop_work(planted);
+        household.crop_work = planted;
         use_input(household, good_word(Good::Grain), spent);
         work.extract(LOW_WORD)
     }
@@ -356,22 +354,21 @@ impl HomeFarm {
         plots: u32,
         control: &mut [u32],
     ) {
-        let crop = household.crop_work();
+        let crop = household.crop_work;
         let yield_ticks = minimum(
             divide(crop, max(config.home.cultivation_minutes, 1)),
             times32(plots, config.home.annual_yield_per_plot),
         );
         produce_at_home(household, good_word(Good::Grain), yield_ticks);
-        let carried = household.inventory(each_good(good_word(Good::Fodder)));
+        let carried = household.inventory[each_good(good_word(Good::Fodder))];
         use_input(household, good_word(Good::Fodder), carried);
-        let fodder =
-            times(yield_ticks, comptime!(WheatHusbandry::FODDER_PER_WHEAT)).record(control);
+        let fodder = times(yield_ticks, const { WheatHusbandry::FODDER_PER_WHEAT }).record(control);
         produce_at_home(household, good_word(Good::Fodder), fodder);
-        household.set_crop_work(minus(
+        household.crop_work = minus(
             crop,
             times(yield_ticks, config.home.cultivation_minutes).record(control),
-        ));
-        household.set_harvest_year(ticks(self.date.year, 0));
+        );
+        household.harvest_year = ticks(self.date.year, 0);
     }
 
     fn bake_bread(
@@ -381,30 +378,32 @@ impl HomeFarm {
         time: u32,
         control: &mut [u32],
     ) -> u32 {
-        let surplus_days = comptime!(match config.economy {
-            Economy::Agrarian => 2u32,
-            Economy::Industrial => 0u32,
-        });
+        let surplus_days = const {
+            match config.economy {
+                Economy::Agrarian => 2u32,
+                Economy::Industrial => 0u32,
+            }
+        };
         let target = ticks(
-            household.food_need().extract(LOW_WORD)
+            household.food_need.extract(LOW_WORD)
                 * (food::HouseholdRation::shopping_days(config) + 1 + surplus_days),
             0,
         );
         let flour_at = each_good(good_word(Good::Flour));
         let bread_needed = positive(
             target,
-            household.inventory(each_good(good_word(Good::Bread))),
+            household.inventory[each_good(good_word(Good::Bread))],
         );
         let kitchen = food::HomeKitchen::of(config, &household.view());
         let baked = minimum(
             minimum(
                 kitchen.flour_for_bread(control, bread_needed),
-                household.inventory(flour_at),
+                household.inventory[flour_at],
             ),
             ticks(time / max(config.home.baking_minutes, 1), 0),
         );
         let bread_output = kitchen.bake(control, baked);
-        household.set_baking_remainder(ticks(bread_output.remainder, 0));
+        household.baking_remainder = ticks(bread_output.remainder, 0);
         let left = time - baked.extract(LOW_WORD) * config.home.baking_minutes;
         use_input(household, good_word(Good::Flour), baked);
         produce_at_home(household, good_word(Good::Bread), bread_output.quantity);
@@ -428,7 +427,7 @@ impl HomeFarm {
             ),
             wood,
         );
-        let minutes = comptime!(HouseholdProduction::FIREWOOD_MINUTES);
+        let minutes = const { HouseholdProduction::FIREWOOD_MINUTES };
         let gathered = select(
             works_land(&household.view()),
             minimum(needed, ticks(time / minutes, 0)),
@@ -442,12 +441,11 @@ impl HomeFarm {
         let spare = SpareTime::of(&household.view());
         let mut time = spare.minutes();
         if works_land(&household.view()) {
-            let plots = household.land_plots().extract(LOW_WORD);
+            let plots = household.land_plots.extract(LOW_WORD);
             if self.date.cultivating() {
                 time -= self.cultivate(config, household, plots, time, control);
             }
-            if self.date.harvesting()
-                && household.harvest_year().extract(LOW_WORD) != self.date.year
+            if self.date.harvesting() && household.harvest_year.extract(LOW_WORD) != self.date.year
             {
                 self.harvest(config, household, plots, control);
             }
@@ -458,18 +456,18 @@ impl HomeFarm {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct SpareTime {
     paid_hours: u32,
     home_hours: u32,
 }
 
-#[cube]
+#[calculation]
 impl SpareTime {
     pub fn of(household: &ActorView) -> SpareTime {
         SpareTime {
-            paid_hours: household.time().extract(LOW_WORD),
-            home_hours: household.home_time().extract(LOW_WORD),
+            paid_hours: household.time.extract(LOW_WORD),
+            home_hours: household.home_time.extract(LOW_WORD),
         }
     }
 
@@ -478,25 +476,24 @@ impl SpareTime {
     }
 
     pub fn keep(&self, household: &mut ActorRow, left: u32) {
-        let worked = household.home_minutes().extract(LOW_WORD);
-        household.set_home_minutes(ticks(worked + self.minutes() - left, 0));
-        household.set_time(ticks(min(left, self.paid_hours), 0));
-        household.set_home_time(ticks(max(left, self.paid_hours) - self.paid_hours, 0));
+        let worked = household.home_minutes.extract(LOW_WORD);
+        household.home_minutes = ticks(worked + self.minutes() - left, 0);
+        household.time = ticks(min(left, self.paid_hours), 0);
+        household.home_time = ticks(max(left, self.paid_hours) - self.paid_hours, 0);
     }
 }
 
-#[cube]
+#[calculation]
 pub fn adjust_bread_quote(config: &EconomyConfig, household: &mut ActorRow, control: &mut [u32]) {
     let reserve = ticks(
-        household.food_need().extract(LOW_WORD)
-            * (food::HouseholdRation::shopping_days(config) + 1),
+        household.food_need.extract(LOW_WORD) * (food::HouseholdRation::shopping_days(config) + 1),
         0,
     );
     let excess = positive(
-        household.inventory(each_good(good_word(Good::Bread))),
+        household.inventory[each_good(good_word(Good::Bread))],
         reserve,
     );
-    let sales = household.sales();
+    let sales = household.sales;
     let multiplier = select(
         lt(excess, sales),
         PRICE_SCALE + PRICE_SCALE / 20,

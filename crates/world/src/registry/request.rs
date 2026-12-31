@@ -1,7 +1,7 @@
-use bad_econ_compute::storage::layout::NO_ACTOR;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::layout::NO_ACTOR;
 use bad_econ_domain::Good;
 use bad_econ_domain::enumerated;
-use cubecl::prelude::*;
 
 enumerated! {
     #[repr(u32)]
@@ -200,30 +200,31 @@ impl RequestWord {
     }
 }
 
-#[derive(CubeType, CubeTypeMut, Clone, Copy)]
+#[value(mutable)]
+#[derive(Clone, Copy)]
 pub struct KernelRequest {
     bits: u32,
 }
 
-#[cube]
+#[calculation]
 impl KernelRequest {
-    pub fn new(#[comptime] kind: RequestKind, payload: u32) -> KernelRequest {
+    pub fn new(#[fixed] kind: RequestKind, payload: u32) -> KernelRequest {
         KernelRequest {
-            bits: comptime!(kind.bits()) + payload,
+            bits: const { kind.bits() } + payload,
         }
     }
 
-    pub fn targeting(#[comptime] kind: RequestKind, row: u32) -> KernelRequest {
+    pub fn targeting(#[fixed] kind: RequestKind, row: u32) -> KernelRequest {
         KernelRequest::new(kind, row + 1)
     }
 
-    pub fn bare(#[comptime] kind: RequestKind) -> KernelRequest {
+    pub fn bare(#[fixed] kind: RequestKind) -> KernelRequest {
         KernelRequest::new(kind, 0u32)
     }
 
-    pub fn household(#[comptime] split: HouseholdSplit) -> KernelRequest {
+    pub fn household(#[fixed] split: HouseholdSplit) -> KernelRequest {
         KernelRequest {
-            bits: comptime!(RequestWord::household(split).bits()),
+            bits: const { RequestWord::household(split).bits() },
         }
     }
 
@@ -240,11 +241,11 @@ impl KernelRequest {
     }
 
     pub fn places(&self) -> u32 {
-        self.bits - comptime!(RequestKind::Expand.bits())
+        self.bits - const { RequestKind::Expand.bits() }
     }
 
     pub fn produces_good(&self) -> bool {
-        self.bits > 0 && self.bits <= comptime!(Good::COUNT as u32)
+        self.bits > 0 && self.bits <= const { Good::COUNT as u32 }
     }
 
     pub fn is_sourced_entry(&self) -> bool {
@@ -262,11 +263,11 @@ impl KernelRequest {
     }
 
     pub fn kind(&self) -> u32 {
-        self.bits >> comptime!(RequestWord::KIND_SHIFT)
+        self.bits >> const { RequestWord::KIND_SHIFT }
     }
 
     pub fn payload(&self) -> u32 {
-        self.bits & comptime!(RequestWord::PAYLOAD_MASK)
+        self.bits & const { RequestWord::PAYLOAD_MASK }
     }
 
     pub fn target(&self) -> u32 {
@@ -283,15 +284,15 @@ impl KernelRequest {
         )
     }
 
-    pub fn is(&self, #[comptime] kind: RequestKind) -> bool {
-        self.kind() == comptime!(kind.code())
+    pub fn is(&self, #[fixed] kind: RequestKind) -> bool {
+        self.kind() == const { kind.code() }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bad_econ_core::{system, table, testing::run_cases};
+    use bad_econ_core::{model, table, testing::run_cases};
 
     #[test]
     fn request_words_round_trip_kind_payload_and_targets() {
@@ -393,24 +394,24 @@ mod tests {
         arrives: bool,
     }
 
-    #[system(over = Encoding)]
-    fn encode_requests(mut encoding: EncodingRow) {
-        let row = encoding.row();
-        encoding.set_invest(KernelRequest::targeting(RequestKind::Invest, row).bits());
-        encoding.set_expand(KernelRequest::new(RequestKind::Expand, row).bits());
-        encoding.set_close(KernelRequest::bare(RequestKind::Close).bits());
-        encoding.set_separate(KernelRequest::household(HouseholdSplit::SeparateOwner).bits());
+    #[model]
+    fn encode_requests(encoding: &mut Encoding) {
+        let row = encoding.row;
+        encoding.invest = KernelRequest::targeting(RequestKind::Invest, row).bits();
+        encoding.expand = KernelRequest::new(RequestKind::Expand, row).bits();
+        encoding.close = KernelRequest::bare(RequestKind::Close).bits();
+        encoding.separate = KernelRequest::household(HouseholdSplit::SeparateOwner).bits();
         let decoded = KernelRequest::load(KernelRequest::targeting(RequestKind::Move, row).bits());
-        encoding.set_kind(decoded.kind());
-        encoding.set_payload(decoded.payload());
-        encoding.set_target(decoded.target());
-        encoding.set_moves(decoded.is(RequestKind::Move));
-        encoding.set_arrives(decoded.is(RequestKind::Arrive));
+        encoding.kind = decoded.kind();
+        encoding.payload = decoded.payload();
+        encoding.target = decoded.target();
+        encoding.moves = decoded.is(RequestKind::Move);
+        encoding.arrives = decoded.is(RequestKind::Arrive);
     }
 
     #[test]
     fn kernel_requests_encode_the_host_request_words_on_gpu() -> anyhow::Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let rows = [0u32, 1, 63, 0x00ff_fffe];
         let encodings = run_cases::<Encoding, _>(
             &device,

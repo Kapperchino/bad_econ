@@ -1,4 +1,4 @@
-use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::gpu::random::mix;
 use bad_econ_core::{groups, parameters};
 use bad_econ_domain::{Statute, labor::LaborRelations, legislation::SETTING_SCALE};
 use bad_econ_world::*;
@@ -63,15 +63,15 @@ impl LaborRules {
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn below(draw: u32, limit: u32) -> u32 {
-    u32::cast_from((u64::cast_from(draw) * u64::cast_from(limit)) >> 32u64)
+    (((draw as u64) * (limit as u64)) >> 32u64) as u32
 }
 
-#[cube]
+#[calculation]
 impl LaborRules {
-    pub fn draw(&self, config: &EconomyConfig, actor: u32, #[comptime] chance: Chance) -> u32 {
-        mix(actor ^ mix(self.day ^ mix(config.checkout_seed ^ comptime!(chance as u32))))
+    pub fn draw(&self, config: &EconomyConfig, actor: u32, #[fixed] chance: Chance) -> u32 {
+        mix(actor ^ mix(self.day ^ mix(config.checkout_seed ^ const { chance as u32 })))
     }
 
     pub fn happens(
@@ -79,7 +79,7 @@ impl LaborRules {
         config: &EconomyConfig,
         actor: u32,
         per_million: u32,
-        #[comptime] chance: Chance,
+        #[fixed] chance: Chance,
     ) -> bool {
         below(self.draw(config, actor, chance), MILLION) < per_million
     }
@@ -90,7 +90,7 @@ impl LaborRules {
         worker: u32,
         people: u32,
         per_million: u32,
-        #[comptime] chance: Chance,
+        #[fixed] chance: Chance,
     ) -> u32 {
         groups::turnout(
             self.draw(config, worker, chance),
@@ -106,13 +106,13 @@ impl LaborRules {
         worker: u32,
         crew: u32,
         per_million: u32,
-        #[comptime] chance: Chance,
+        #[fixed] chance: Chance,
     ) -> u32 {
-        let expected = u64::cast_from(crew) * u64::cast_from(per_million);
-        let million = u64::cast_from(MILLION);
-        let least = u32::cast_from(quotient_up(expected, million));
-        let party = max(max(crew / comptime!(PARTIES_PER_CREW), least), 1);
-        let odds = u32::cast_from(quotient(expected, u64::cast_from(party)));
+        let expected = (crew as u64) * (per_million as u64);
+        let million = MILLION as u64;
+        let least = quotient_up(expected, million) as u32;
+        let party = max(max(crew / const { PARTIES_PER_CREW }, least), 1);
+        let odds = quotient(expected, party as u64) as u32;
         select(
             below(self.draw(config, worker, chance), MILLION) < odds,
             party,
@@ -131,7 +131,7 @@ impl LaborRules {
 
     pub fn temper(&self, config: &EconomyConfig, owner: u32) -> u32 {
         below(
-            mix(owner ^ mix(config.checkout_seed ^ comptime!(Chance::Temper as u32))),
+            mix(owner ^ mix(config.checkout_seed ^ const { Chance::Temper as u32 })),
             POLICY_SCALE,
         )
     }
@@ -148,7 +148,7 @@ impl LaborRules {
 
     pub fn exposure(&self, config: &EconomyConfig, density: u32, notoriety: u32) -> u32 {
         let pursued =
-            comptime!(UNPROMPTED_JUSTICE) + config.statutes.setting(Statute::LaborProtection);
+            const { UNPROMPTED_JUSTICE } + config.statutes.setting(Statute::LaborProtection);
         let watched = pursued * (POLICY_SCALE + notoriety) / POLICY_SCALE;
         min(
             watched * (POLICY_SCALE + density) / (2 * POLICY_SCALE),

@@ -1,12 +1,13 @@
 use crate::{configuration::EconomyConfig, tables::profile};
 use bad_econ_core::index::Partition;
+use bad_econ_core::model::prelude::*;
 use bad_econ_domain::{OccupiedGround, Position, ScenarioConfig};
-use cubecl::prelude::*;
 
 pub type FirmsByCell = Partition<profile::trade_cell>;
 pub type FirmsByPatch = Partition<profile::patch>;
 
-#[derive(CubeType, Clone, Copy, Debug, PartialEq, Eq)]
+#[value]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpatialGrid {
     pub side: u32,
     pub tile: u32,
@@ -37,7 +38,7 @@ impl SpatialGrid {
     }
 }
 
-#[cube]
+#[calculation]
 impl SpatialGrid {
     pub fn trading(config: &EconomyConfig) -> SpatialGrid {
         SpatialGrid {
@@ -55,7 +56,7 @@ impl SpatialGrid {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_core::{system, table, testing::run_cases};
+    use bad_econ_core::{model, table, testing::run_cases};
 
     #[table]
     pub struct Placement {
@@ -66,19 +67,19 @@ mod tests {
         cell: u32,
     }
 
-    #[system(over = Placement)]
-    fn place(mut placement: PlacementRow) {
+    #[model]
+    fn place(placement: &mut Placement) {
         let grid = SpatialGrid {
-            side: placement.side(),
-            tile: placement.tile(),
+            side: placement.side,
+            tile: placement.tile,
         };
-        let cell = grid.cell_at(placement.x(), placement.y());
-        placement.set_cell(cell);
+        let cell = grid.cell_at(placement.x, placement.y);
+        placement.cell = cell;
     }
 
     #[test]
     fn kernel_cells_match_their_host_twins_on_gpu() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let cases = [
             [1, 1, 0, 0],
             [1, 4096, 4095, 17],

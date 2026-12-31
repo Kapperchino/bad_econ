@@ -15,8 +15,8 @@ pub(crate) mod tests {
         tests::observed,
     };
     use anyhow::{Context, Result};
-    use bad_econ_compute::Device;
-    use bad_econ_compute::testing::device;
+    use bad_econ_core::Device;
+    use bad_econ_core::testing::device;
     use bad_econ_core::world::Version;
     use bad_econ_domain::{
         Experiment, FirmSeed, HouseholdLiquidity, HouseholdSeed, PerGood, Population, Position,
@@ -186,7 +186,7 @@ pub(crate) mod tests {
             MissingHeat,
         }
 
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let scenario = migration_scenario()?;
         for day in [1, 20, 30, 120] {
             for supplies in [
@@ -274,7 +274,7 @@ pub(crate) mod tests {
             Unaffordable,
         }
 
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let scenario = migration_scenario()?;
         let households = scenario.config().households as usize;
         let landlord = households - 1;
@@ -336,7 +336,7 @@ pub(crate) mod tests {
 
     #[test]
     fn about_as_many_migrants_set_off_as_there_are_openings_on_gpu() -> anyhow::Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let scenario = migration_scenario()?;
         let households = scenario.config().households as usize;
         let setting_off = |slots: u64| -> anyhow::Result<Vec<u64>> {
@@ -381,7 +381,7 @@ pub(crate) mod tests {
             Absent,
         }
 
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         for interest in [Interest::Universal, Interest::Absent] {
             let mut config = Scenario::for_people(
                 3000,
@@ -512,7 +512,7 @@ pub(crate) mod tests {
             Refused,
         }
 
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let scenario = entry_scenario()?;
         for (builders, entry) in [
             (Builders::Cheap, Entry::Admitted),
@@ -563,7 +563,7 @@ pub(crate) mod tests {
     #[test]
     fn founders_copy_a_trade_only_with_unserved_customers_inputs_and_tools_on_gpu()
     -> anyhow::Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let scenario = entry_scenario()?;
         for (day, outlook) in [1, 20, 30, 120].into_iter().flat_map(|day| {
             [

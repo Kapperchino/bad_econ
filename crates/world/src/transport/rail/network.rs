@@ -4,7 +4,7 @@ use super::{
     Carrier, CarrierMirror, RailQuote, RailRoute, RailTerms, Terminal, TrackRight, TrackRightMirror,
 };
 use crate::transport::NetworkActivity;
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_core::world::{Store, TableStore};
 use bad_econ_domain::{
     Identity, Row, Scenario, State,

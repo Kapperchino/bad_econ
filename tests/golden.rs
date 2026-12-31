@@ -128,7 +128,7 @@ fn trajectory(simulation: &mut Simulation, days: u32, stepping: Stepping) -> Res
 }
 
 fn opened(origin: Origin) -> Result<Simulation> {
-    Simulation::new(origin.scenario()?, bad_econ_compute::testing::device(64)?)
+    Simulation::new(origin.scenario()?, bad_econ_core::testing::device(64)?)
 }
 
 fn simulate(origin: Origin, days: u32, stepping: Stepping) -> Result<Vec<Day>> {
@@ -227,7 +227,7 @@ fn industrial_people_match_golden_trajectory_when_resumed_or_recorded_on_gpu() -
         serde_json::from_slice(&serde_json::to_vec(&simulation.checkpoint()?)?)?;
     let after = trajectory(&mut simulation, 49, Stepping::Advance)?;
     let mut restored =
-        Simulation::from_checkpoint(checkpoint, bad_econ_compute::testing::device(64)?)?;
+        Simulation::from_checkpoint(checkpoint, bad_econ_core::testing::device(64)?)?;
     let resumed = trajectory(&mut restored, 13, Stepping::Advance)?;
     agree("checkpoint resume", &after[..13], &resumed)?;
     let days = [before, after].concat();
@@ -363,6 +363,6 @@ fn analysis_report_matches_golden_on_gpu() -> Result<()> {
     let request: AnalysisRequest = serde_json::from_slice(&std::fs::read(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios/analysis.json"),
     )?)?;
-    let report = serde_json::to_value(request.run(&bad_econ_compute::testing::device(64)?)?)?;
+    let report = serde_json::to_value(request.run(&bad_econ_core::testing::device(64)?)?)?;
     Golden::current().settle("analysis", &report)
 }

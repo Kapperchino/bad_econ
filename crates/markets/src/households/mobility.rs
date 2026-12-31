@@ -4,14 +4,14 @@ use crate::market::{
     search::quotes::{MaskWord, QUOTE_MASK_WORDS, QuoteSamples},
 };
 use crate::*;
-use bad_econ_compute::{
+use bad_econ_core::{
     gpu::random::mix,
     storage::codes::{Code, code_word},
 };
 use bad_econ_core::{
     groups::binomial,
     list::{List, Listed, Listing, Packed},
-    record, system,
+    model, record,
     system::{Clock, RowId},
     table,
     table::{At, Reading, Ref},
@@ -42,7 +42,7 @@ word_codes! {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct LocalNeeds {
     bread: u32,
     coal: u32,
@@ -70,7 +70,7 @@ impl List for Workplaces {
     type Row = Workplace;
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Traders<'a> {
     pub tables: &'a MarketTables,
     pub config: &'a EconomyConfig,
@@ -80,7 +80,7 @@ pub struct Traders<'a> {
     pub listed: &'a FirmsByCell,
 }
 
-#[cube]
+#[calculation]
 impl<'a> Traders<'a> {
     pub fn new(
         tables: &'a MarketTables,
@@ -124,7 +124,7 @@ impl<'a> Traders<'a> {
     }
 }
 
-#[cube]
+#[calculation]
 impl LocalNeeds {
     fn around(traders: &Traders<'_>, site: &ActorView, day: u32) -> LocalNeeds {
         let config = traders.config;
@@ -134,17 +134,16 @@ impl LocalNeeds {
         let market = traders.market();
         let samples = QuoteSamples::new(traders.listed.total(), day + destination);
         let mut needs = LocalNeeds {
-            bread: comptime!(PRICE_LIMIT) + 1,
-            coal: 2 * comptime!(PRICE_LIMIT) + 1,
-            wood: comptime!(PRICE_LIMIT) + 1,
+            bread: const { PRICE_LIMIT } + 1,
+            coal: 2 * const { PRICE_LIMIT } + 1,
+            wood: const { PRICE_LIMIT } + 1,
         };
         for sample in 0..samples.count() {
             let row = traders.listed.listed(samples.member(sample)).row();
             let seller = traders.quoting(traders.at(row));
             let output = profiles.at(Ref::new(row)).kind().bits();
             let dealer = merchant(&seller.actor);
-            #[unroll]
-            for good in [Good::Bread as u32, Good::Coal as u32, Good::Wood as u32] {
+            for good in const { [Good::Bread as u32, Good::Coal as u32, Good::Wood as u32] } {
                 let relevant =
                     household_seller(config, &seller.actor) && (output == good || dealer);
                 if relevant {
@@ -175,7 +174,7 @@ impl LocalNeeds {
     }
 }
 
-#[cube]
+#[calculation]
 impl Workplace {
     fn of(traders: &Traders<'_>, firm: &ActorView, day: u32) -> Workplace {
         let config = traders.config;
@@ -188,7 +187,7 @@ impl Workplace {
             && good != good_word(Good::Dye)
             && good != good_word(Good::Housing)
             && good != good_word(Good::Railway);
-        let slots = firm.slots().extract(LOW_WORD);
+        let slots = firm.slots.extract(LOW_WORD);
         let at = profile.location();
         let needs = LocalNeeds::around(traders, firm, day);
         Workplace {
@@ -208,10 +207,10 @@ impl Workplace {
             )
             .bits(),
             slots,
-            wage: firm.wage().extract(LOW_WORD),
+            wage: firm.wage.extract(LOW_WORD),
             shift: shift_minutes(config, firm),
             rent: rent::current_quote(config, traders.actors, firm),
-            cash: firm.cash(),
+            cash: firm.cash,
         }
     }
 
@@ -220,9 +219,9 @@ impl Workplace {
     }
 }
 
-#[system(over = LaterActor)]
+#[model(LaterActor)]
 pub fn describe_workplaces(
-    site: ActorRow,
+    site: &Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -232,7 +231,7 @@ pub fn describe_workplaces(
     clock: Clock,
     mut workplaces: Listing<Workplaces>,
 ) {
-    if comptime!(config.home_production == HomeProduction::Available)
+    if (const { config.home_production == HomeProduction::Available })
         && !profiles.at(Ref::beside(site.id())).kind().is_household()
     {
         let traders = Traders::new(&tables, &config, &profiles, &actors, &retail, &firms);
@@ -245,34 +244,33 @@ pub struct Survey {
     hiring: Indexed<MaskWord, u32>,
 }
 
-#[system(over = Survey)]
+#[model]
 pub fn survey_openings(
-    mut survey: SurveyRow,
+    survey: &mut Survey,
     workplaces: Listed<Workplaces>,
     firms: FirmsByCell,
     config: EconomyConfig,
 ) {
     let rotation = survey.id().row();
-    if comptime!(
-        config.home_production == HomeProduction::Available
-            && config.economy == Economy::Industrial
-    ) && rotation < firms.total()
+    if (const {
+        config.home_production == HomeProduction::Available && config.economy == Economy::Industrial
+    }) && rotation < firms.total()
     {
         let samples = QuoteSamples::new(firms.total(), rotation);
-        for word in 0..comptime!(QUOTE_MASK_WORDS) {
+        for word in 0..const { QUOTE_MASK_WORDS } {
             let mut hiring = 0u32;
             for index in word * 32..min(samples.count(), word * 32 + 32) {
                 let firm = firms.listed(samples.member(index)).row();
                 let site = workplaces.at(firm - config.first_firm);
                 let open = site.staffing == code_word::<Staffing>(Staffing::Short);
-                hiring |= u32::cast_from(open) << (index % 32);
+                hiring |= (open as u32) << (index % 32);
             }
-            survey.set_hiring(At::<MaskWord>::new(word), hiring);
+            survey.hiring[At::<MaskWord>::new(word)] = hiring;
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn next_opening(
     surveys: &Surveys<Reading>,
     samples: &QuoteSamples,
@@ -301,7 +299,7 @@ fn next_opening(
     next
 }
 
-#[derive(CubeType)]
+#[value]
 struct Mover {
     nutrition: u32,
     heat: u32,
@@ -310,14 +308,14 @@ struct Mover {
     cash: Ticks,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Relocation {
     daily: Ticks,
     budget: Ticks,
     supplied: bool,
 }
 
-#[cube]
+#[calculation]
 impl Mover {
     fn relocation(&self, config: &EconomyConfig, workplace: &Workplace, trip: u32) -> Relocation {
         let food = times32(self.nutrition, max(self.bread_budget, workplace.bread));
@@ -337,9 +335,8 @@ impl Mover {
         Relocation {
             daily,
             budget: plus(times(daily, days).value, fare).value,
-            supplied: workplace.bread <= comptime!(PRICE_LIMIT)
-                && (self.heat == 0
-                    || min(workplace.coal, workplace.wood) <= comptime!(PRICE_LIMIT)),
+            supplied: workplace.bread <= (const { PRICE_LIMIT })
+                && (self.heat == 0 || min(workplace.coal, workplace.wood) <= const { PRICE_LIMIT }),
         }
     }
 
@@ -348,13 +345,13 @@ impl Mover {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Opening {
     site: u32,
     party: u32,
 }
 
-#[cube]
+#[calculation]
 impl Opening {
     fn nowhere(crew: u32) -> Self {
         Opening {
@@ -364,7 +361,7 @@ impl Opening {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct WorkPlan {
     review: Code<WorkReview>,
     employer: u32,
@@ -373,7 +370,7 @@ struct WorkPlan {
     mover: Mover,
 }
 
-#[cube]
+#[calculation]
 impl WorkPlan {
     fn of(traders: &Traders<'_>, household: &ActorView, day: u32) -> WorkPlan {
         let config = traders.config;
@@ -381,19 +378,19 @@ impl WorkPlan {
         let actors = traders.actors;
         let row = profiles.at(Ref::beside(household.id())).sequence();
         let consumers = households::consumers(config, household);
-        let employer = household.employer().extract(LOW_WORD);
-        let plots = household.land_plots().extract(LOW_WORD);
+        let employer = household.employer.extract(LOW_WORD);
+        let plots = household.land_plots.extract(LOW_WORD);
         let rural = plots > 0;
-        let expected = divide(household.income_forecast(), POLICY_SCALE);
+        let expected = divide(household.income_forecast, POLICY_SCALE);
         let rent = times32(rent::current_quote(config, actors, household), consumers);
         let bread_budget = select(
             rural,
-            household.food_price().extract(LOW_WORD),
+            household.food_price.extract(LOW_WORD),
             config.minimum_price,
         );
-        let nutrition = household.nutrition_need().extract(LOW_WORD);
+        let nutrition = household.nutrition_need.extract(LOW_WORD);
         let minimum_daily = plus(times32(nutrition, bread_budget), rent).value;
-        let posted = household.medical_officers().extract(LOW_WORD) > 0;
+        let posted = household.medical_officers.extract(LOW_WORD) > 0;
         let household_at = profiles.at(Ref::beside(household.id())).location();
         let workplace_at = traders.location(assigned_row(employer));
         let commutes = employer > 0 && household_at.distance(&workplace_at) <= config.commute_speed;
@@ -405,12 +402,12 @@ impl WorkPlan {
             max(farming::CropCalendar::new(config).on(day).growing_days, 1),
         )
         .value;
-        let remaining = positive(household.household_budget(), household.hours());
+        let remaining = positive(household.household_budget, household.hours);
         let displaced = lt(remaining, cultivation);
         let needed = select(rural, scheduled && displaced, !nearby);
         let sustainable = !rural || (employer > 0 && lt(minimum_daily, expected));
         let fare = select(nearby, zero(), households::moving_fare(config, household));
-        let funded = !lt(household.cash(), fare);
+        let funded = !lt(household.cash, fare);
         let review = Code::<WorkReview>::select(
             needed && sustainable && funded,
             Code::<WorkReview>::select(
@@ -427,16 +424,16 @@ impl WorkPlan {
             expected,
             mover: Mover {
                 nutrition,
-                heat: household.heating_need().extract(LOW_WORD),
+                heat: household.heating_need.extract(LOW_WORD),
                 consumers,
                 bread_budget,
-                cash: household.cash(),
+                cash: household.cash,
             },
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn work_opening(
     traders: &Traders<'_>,
     workplaces: &Listed<Workplaces>,
@@ -466,7 +463,7 @@ fn work_opening(
     let fortune = means.look(household);
     let mut opening = Opening::nowhere(crew);
     let mut earnings = zero();
-    let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
+    let mut nearest = const { u32::MAX };
     let mut sample = next_opening(surveys, &samples, 0, employer);
     while sample < reviews {
         let site = select(
@@ -475,13 +472,13 @@ fn work_opening(
             traders.listed.listed(samples.member(sample)).row(),
         );
         let workplace = workplaces.at(site - config.first_firm);
-        let shifts = match comptime!(config.household_members) {
+        let shifts = match const { config.household_members } {
             HouseholdMembers::Multiple => select(
                 employer > 0,
-                household.employed().extract(LOW_WORD),
+                household.employed.extract(LOW_WORD),
                 min(crew, workplace.slots),
             ),
-            HouseholdMembers::Single => u32::new(1),
+            HouseholdMembers::Single => 1u32,
         };
         let paid = times32(workplace.wage, workplace.shift * shifts);
         let trip = workplace.trip(&household_at);
@@ -508,7 +505,7 @@ fn work_opening(
     opening
 }
 
-#[cube]
+#[calculation]
 fn food_opening(traders: &Traders<'_>, household: &ActorView, day: u32) -> u32 {
     let config = traders.config;
     let profiles = traders.profiles;
@@ -516,7 +513,7 @@ fn food_opening(traders: &Traders<'_>, household: &ActorView, day: u32) -> u32 {
     let market = traders.market();
     let household_at = profiles.at(Ref::beside(household.id())).location();
     let mut target = 0u32;
-    let mut nearest = u32::new(comptime!(i64::from(u32::MAX)));
+    let mut nearest = const { u32::MAX };
     let subject = profiles.at(Ref::beside(household.id())).sequence();
     for sample in 0..16u32 {
         let candidate = (subject + day * 17 + sample * 31) % config.actors;
@@ -529,12 +526,12 @@ fn food_opening(traders: &Traders<'_>, household: &ActorView, day: u32) -> u32 {
         let trip = household_at.distance(&traders.location(candidate));
         let days = max(ceildiv(trip, config.shipment_speed), 1) + config.coverage;
         let food = times32(
-            household.food_need().extract(LOW_WORD),
+            household.food_need.extract(LOW_WORD),
             seller.actor.price().extract(LOW_WORD),
         );
         let fare = households::moving_fare(config, household);
         let moving_budget = plus(fare, times(food, days).value).value;
-        let affordable = !lt(household.cash(), moving_budget);
+        let affordable = !lt(household.cash, moving_budget);
         if accessible && affordable && candidate != row && trip < nearest {
             target = candidate + 1;
             nearest = trip;
@@ -573,49 +570,49 @@ impl Tally for Callers {
     type By = Actor;
 }
 
-#[cube]
+#[calculation]
 fn called(slots: u32, callers: Ticks, draw: u32) -> bool {
-    let callers = min(native(callers), u64::new(comptime!(i64::from(u32::MAX))));
-    let turn = (u64::cast_from(draw) * callers) >> comptime!(u64::from(u32::BITS));
-    turn < u64::cast_from(slots)
+    let callers = min(native(callers), const { u32::MAX as u64 });
+    let turn = ((draw as u64) * callers) >> const { u64::from(u32::BITS) };
+    turn < (slots as u64)
 }
 
-#[cube]
+#[calculation]
 fn set_out(household: &mut ActorRow, opening: &Opening, crew: u32) {
     let idle = Restlessness::of(&household.view()).idle;
     let together = opening.party >= crew;
-    household.set_move_target(ticks(select(together, opening.site, 0), 0));
-    if !together && idle && equal(household.parting_workers(), zero()) {
-        household.set_parting_workers(ticks(opening.party, 0));
+    household.move_target = ticks(select(together, opening.site, 0), 0);
+    if !together && idle && equal(household.parting_workers, zero()) {
+        household.parting_workers = ticks(opening.party, 0);
         household.set_code(Code::<Parting>::of(Parting::Migrating));
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Restlessness {
     settled: bool,
     hungry: bool,
     idle: bool,
 }
 
-#[cube]
+#[calculation]
 impl Restlessness {
     fn of(household: &ActorView) -> Restlessness {
-        let landless = household.land_plots().extract(LOW_WORD) == 0;
+        let landless = household.land_plots.extract(LOW_WORD) == 0;
         Restlessness {
-            settled: household.move_due().extract(LOW_WORD) == 0
-                && household.living_members().extract(LOW_WORD) > 0,
+            settled: household.move_due.extract(LOW_WORD) == 0
+                && household.living_members.extract(LOW_WORD) > 0,
             hungry: landless
-                && household.shortage().extract(LOW_WORD) > 0
+                && household.shortage.extract(LOW_WORD) > 0
                 && household.code::<FoodAccess>().is(FoodAccess::MissingSupply),
-            idle: household.employed().extract(LOW_WORD) == 0,
+            idle: household.employed.extract(LOW_WORD) == 0,
         }
     }
 }
 
-#[system(over = Actor)]
+#[model]
 pub fn list_movers(
-    mut household: ActorRow,
+    household: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -625,16 +622,16 @@ pub fn list_movers(
     clock: Clock,
     mut movers: Listing<Movers>,
 ) {
-    if comptime!(config.home_production == HomeProduction::Available)
+    if (const { config.home_production == HomeProduction::Available })
         && profiles
             .at(Ref::beside(household.id()))
             .kind()
             .is_household()
     {
-        household.set_move_target(zero());
+        household.move_target = zero();
         let restlessness = Restlessness::of(&household.view());
         let mut moving = restlessness.hungry && restlessness.idle;
-        if comptime!(config.economy == Economy::Industrial) {
+        if const { config.economy == Economy::Industrial } {
             let traders = Traders::new(&tables, &config, &profiles, &actors, &retail, &firms);
             let plan = WorkPlan::of(&traders, &household.view(), clock.day());
             moving = moving || plan.review.is_not(WorkReview::Inactive);
@@ -647,7 +644,7 @@ pub fn list_movers(
     }
 }
 
-#[system(over = Listed<Packed<Movers>>)]
+#[model(Listed<Packed<Movers>>)]
 pub fn plan_moves(
     id: RowId,
     movers: Packed<Movers>,
@@ -672,7 +669,7 @@ pub fn plan_moves(
         let crew = households::team(&config, &household.view());
         let Restlessness { hungry, idle, .. } = Restlessness::of(&household.view());
         let mut opening = Opening::nowhere(crew);
-        if comptime!(config.economy == Economy::Industrial) {
+        if const { config.economy == Economy::Industrial } {
             let found = work_opening(
                 &traders,
                 &workplaces,
@@ -702,7 +699,7 @@ pub fn plan_moves(
     }
 }
 
-#[system(over = Listed<Ventures>)]
+#[model(Listed<Ventures>)]
 pub fn follow_openings(
     id: RowId,
     ventures: Listed<Ventures>,

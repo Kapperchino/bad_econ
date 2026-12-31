@@ -1,7 +1,7 @@
 mod tests {
     use crate::{Simulation, Trace};
     use anyhow::Result;
-    use bad_econ_compute::testing::device;
+    use bad_econ_core::testing::device;
     use bad_econ_domain::{
         Detail, Economy, Experiment, Field, GroupTarget, Market, Phase, Scenario, ScenarioConfig,
         State, ledger::Decision,

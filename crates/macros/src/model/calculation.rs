@@ -1,0 +1,290 @@
+use super::external::Domain;
+use crate::columns::type_name;
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use syn::{
+    Attribute, Error, Expr, FnArg, Ident, Item, ItemStruct, Pat, Result, Token, Type,
+    parse::Parser,
+    parse_quote, parse2,
+    punctuated::Punctuated,
+    visit_mut::{self, VisitMut},
+};
+
+pub(crate) fn deref(item: &mut ItemStruct) -> Result<TokenStream> {
+    let name = &item.ident;
+    let expanded = format_ident!("{name}Expand");
+    let (parameters, arguments, bounds) = item.generics.split_for_impl();
+    let mut members = item
+        .fields
+        .iter_mut()
+        .filter(|field| crate::syntax::marked(&field.attrs, "deref"));
+    match (members.next(), members.next()) {
+        (None, _) => Ok(TokenStream::new()),
+        (_, Some(second)) => Err(Error::new_spanned(
+            second,
+            "choose one field to dereference",
+        )),
+        (Some(field), None) => {
+            field.attrs.retain(|attr| !attr.path().is_ident("deref"));
+            let member = &field.ident;
+            let target = crate::columns::argument(&field.ty, "Res").unwrap_or(&field.ty);
+            Ok(quote! {
+                impl #parameters ::std::ops::Deref for #name #arguments #bounds {
+                    type Target = #target;
+
+                    fn deref(&self) -> &Self::Target {
+                        &self.#member
+                    }
+                }
+
+                impl #parameters ::std::ops::Deref for #expanded #arguments #bounds {
+                    type Target = <#target as cubecl::prelude::CubeType>::ExpandType;
+
+                    fn deref(&self) -> &Self::Target {
+                        &self.#member
+                    }
+                }
+            })
+        }
+    }
+}
+
+pub(crate) fn fields(item: &mut ItemStruct) {
+    for field in &mut item.fields {
+        optional(&mut field.ty);
+        for attr in &mut field.attrs {
+            if attr.path().is_ident("fixed") {
+                *attr = parse_quote!(#[cube(comptime)]);
+            }
+        }
+    }
+}
+
+pub(crate) fn optional(ty: &mut Type) {
+    if let Type::Path(path) = ty
+        && path.path.segments.len() == 1
+        && let Some(segment) = path.path.segments.first_mut()
+        && segment.ident == "Option"
+    {
+        segment.ident = parse_quote!(ComptimeOption);
+    }
+}
+
+pub(crate) fn value(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
+    match parse2::<syn::ItemType>(item.clone()) {
+        Ok(mut alias) if arguments.is_empty() => {
+            optional(&mut alias.ty);
+            Ok(quote!(#alias))
+        }
+        _ => definition(arguments, item),
+    }
+}
+
+fn definition(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
+    let mut item: ItemStruct = parse2(item)?;
+    fields(&mut item);
+    let deref = deref(&mut item)?;
+    let mut expanded = Vec::<Ident>::new();
+    for derive in item
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("derive"))
+    {
+        expanded.extend(
+            derive
+                .parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)?
+                .into_iter()
+                .filter_map(|path| path.get_ident().cloned())
+                .filter(|ident| ident == "Clone" || ident == "Copy"),
+        );
+    }
+    if !expanded.is_empty() {
+        item.attrs
+            .push(parse_quote!(#[expand(derive(#(#expanded),*))]));
+    }
+    let options = Punctuated::<Ident, Token![,]>::parse_terminated.parse2(arguments)?;
+    let derives = options
+        .iter()
+        .map(|option| match option.to_string().as_str() {
+            "mutable" => Ok(quote!(CubeTypeMut)),
+            "settings" => Ok(quote!(CubeLaunch)),
+            _ => Err(Error::new_spanned(option, "expected mutable or settings")),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(quote! {
+        #[derive(CubeType, #(#derives),*)]
+        #item
+        #deref
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Calculation;
+
+impl Calculation {
+    fn method(&mut self, sig: &mut syn::Signature, block: &mut syn::Block) {
+        self.visit_signature_mut(sig);
+        let mut domain = Domain::default();
+        for arg in &sig.inputs {
+            if let FnArg::Typed(arg) = arg {
+                let ty = match &*arg.ty {
+                    Type::Reference(reference) => &*reference.elem,
+                    ty => ty,
+                };
+                let name = type_name(ty);
+                if let Pat::Ident(binding) = &*arg.pat
+                    && (name.ends_with("Row") || name.ends_with("View"))
+                {
+                    domain.entities.insert(binding.ident.clone());
+                }
+            }
+        }
+        domain.visit_block_mut(block);
+        self.visit_block_mut(block);
+    }
+}
+
+fn constant_result(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(value) => match &value.lit {
+            syn::Lit::Int(number) => !number.suffix().is_empty(),
+            syn::Lit::Float(number) => !number.suffix().is_empty(),
+            syn::Lit::Bool(_) => true,
+            _ => false,
+        },
+        Expr::Const(_) => true,
+        _ => false,
+    }
+}
+
+fn optional_pattern(pat: &Pat) -> bool {
+    match pat {
+        Pat::TupleStruct(some) => some.path.is_ident("Some"),
+        Pat::Ident(binding) => binding.ident == "None",
+        _ => false,
+    }
+}
+
+impl VisitMut for Calculation {
+    fn visit_attribute_mut(&mut self, attr: &mut Attribute) {
+        if attr.path().is_ident("fixed") {
+            *attr = parse_quote!(#[comptime]);
+        }
+    }
+
+    fn visit_pat_mut(&mut self, pat: &mut Pat) {
+        match pat {
+            Pat::TupleStruct(some) if some.path.is_ident("Some") => {
+                some.path = parse_quote!(ComptimeOption::Some);
+            }
+            Pat::Ident(binding) if binding.ident == "None" => {
+                *pat = parse_quote!(ComptimeOption::None)
+            }
+            _ => visit_mut::visit_pat_mut(self, pat),
+        }
+    }
+
+    fn visit_local_mut(&mut self, local: &mut syn::Local) {
+        let scalar = match &local.pat {
+            Pat::Ident(binding) => binding.mutability.is_some(),
+            Pat::Type(binding) => matches!(
+                type_name(&binding.ty).as_str(),
+                "u32" | "u64" | "i32" | "f32" | "bool"
+            ),
+            _ => false,
+        };
+        if scalar
+            && let Some(init) = &mut local.init
+            && matches!(*init.expr, Expr::Const(_))
+        {
+            let initial = &init.expr;
+            init.expr = parse_quote!(#initial.runtime());
+        }
+        visit_mut::visit_local_mut(self, local);
+    }
+
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        match expr {
+            Expr::ForLoop(walk) => {
+                if let Expr::Const(iteration) = &*walk.expr
+                    && let [syn::Stmt::Expr(items @ (Expr::Range(_) | Expr::Array(_)), None)] =
+                        iteration.block.stmts.as_slice()
+                {
+                    *walk.expr = items.clone();
+                    walk.attrs.push(parse_quote!(#[unroll]));
+                }
+                visit_mut::visit_expr_for_loop_mut(self, walk);
+            }
+            Expr::Match(branch) => {
+                if branch.arms.iter().any(|arm| optional_pattern(&arm.pat)) {
+                    branch.attrs.push(parse_quote!(#[comptime]));
+                }
+                if matches!(*branch.expr, Expr::Const(_))
+                    || branch
+                        .attrs
+                        .iter()
+                        .any(|a| a.path().is_ident("comptime") || a.path().is_ident("fixed"))
+                {
+                    for arm in &mut branch.arms {
+                        if constant_result(&arm.body) {
+                            let result = &arm.body;
+                            arm.body = parse_quote!(#result.runtime());
+                        }
+                    }
+                }
+                visit_mut::visit_expr_match_mut(self, branch);
+            }
+            Expr::If(branch) => {
+                if let Expr::Let(test) = &*branch.cond
+                    && optional_pattern(&test.pat)
+                {
+                    branch.attrs.push(parse_quote!(#[comptime]));
+                }
+                visit_mut::visit_expr_if_mut(self, branch);
+            }
+            Expr::Call(call) if matches!(&*call.func, Expr::Path(path) if path.path.is_ident("Some")) =>
+            {
+                call.func = parse_quote!(ComptimeOption::new_Some);
+                visit_mut::visit_expr_call_mut(self, call);
+            }
+            Expr::Path(path) if path.path.is_ident("None") => {
+                *expr = parse_quote!(ComptimeOption::new_None());
+            }
+            Expr::Cast(cast)
+                if matches!(&*cast.ty, Type::Path(path) if !path.path.is_ident("usize"))
+                    && !matches!(&*cast.expr, Expr::Path(path) if path.path.segments.len() > 1) =>
+            {
+                self.visit_expr_mut(&mut cast.expr);
+                let ty = &cast.ty;
+                let value = match &*cast.expr {
+                    Expr::Paren(paren) => &paren.expr,
+                    operand => operand,
+                };
+                *expr = parse_quote!(#ty::cast_from(#value));
+            }
+            Expr::Const(value) => {
+                let statements = &value.block.stmts;
+                *expr = parse_quote!(comptime!(#(#statements)*));
+            }
+            _ => visit_mut::visit_expr_mut(self, expr),
+        }
+    }
+
+    fn visit_item_fn_mut(&mut self, item: &mut syn::ItemFn) {
+        self.method(&mut item.sig, &mut item.block);
+    }
+
+    fn visit_impl_item_fn_mut(&mut self, item: &mut syn::ImplItemFn) {
+        self.method(&mut item.sig, &mut item.block);
+    }
+}
+
+pub(crate) fn lower(item: &mut Item) {
+    Calculation.visit_item_mut(item);
+}
+
+pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
+    let mut item = parse2(input)?;
+    lower(&mut item);
+    Ok(quote!(#[cube] #item))
+}

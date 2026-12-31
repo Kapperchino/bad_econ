@@ -4,9 +4,7 @@ pub use super::configuration::{
 };
 pub use super::parameters::EconomyParameters;
 pub use super::policy::*;
-pub use crate::kinds::{
-    KernelActorKind, Kind, KindExpand, Trading, TradingExpand, good_word, good_word_at,
-};
+pub use crate::kinds::*;
 pub use crate::{
     bargaining::{NegotiationRequest, NegotiationStatus, WageSetting, legal_grid_rate, negotiate},
     flags::{ConsumerMarket, InputMarket, MarketFlag},
@@ -17,7 +15,8 @@ pub use crate::{
     spatial::*,
     tables::{Profile, ProfileView, Profiles},
 };
-pub use bad_econ_compute::{
+pub use bad_econ_core::model::prelude::*;
+pub use bad_econ_core::{
     parallel::{self, Reduction},
     storage::{
         codes::{Code, assigned_row, code_word, max_word, no_actor},
@@ -36,4 +35,3 @@ pub use bad_econ_domain::{
     ActorKind, BASE_FIELDS, Field, Good, GoodAccount, MillModel, PRODUCTION_FIELDS, Phase, Statute,
     StoreNetwork, TRANSIT_FIELDS, arithmetic::PRICE_LIMIT, enterprise::EnterpriseState,
 };
-pub use cubecl::prelude::*;

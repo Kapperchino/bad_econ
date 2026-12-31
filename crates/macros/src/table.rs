@@ -304,7 +304,7 @@ fn row_view(
 
         const _: () = {
             #[allow(unused_imports)]
-            use cubecl::prelude::*;
+            use cubecl::prelude::{AddExpand, CloneExpand, SubExpand, comptime};
 
             #[cubecl::prelude::cube]
             #[allow(dead_code)]
@@ -490,7 +490,7 @@ fn views(
 
         const _: () = {
             #[allow(unused_imports)]
-            use cubecl::prelude::*;
+            use cubecl::prelude::{AddExpand, CloneExpand, SubExpand, comptime};
 
             #[cubecl::prelude::cube]
             #[allow(dead_code)]
@@ -521,7 +521,7 @@ fn views(
 
         const _: () = {
             #[allow(unused_imports)]
-            use cubecl::prelude::*;
+            use cubecl::prelude::{AddExpand, CloneExpand, SubExpand, comptime};
 
             #[cubecl::prelude::cube]
             #[allow(dead_code)]
@@ -726,8 +726,12 @@ fn declared_table(
     })
 }
 
-pub fn entity(item: &ItemStruct, declaration: TokenStream) -> Result<TokenStream> {
-    declared_table(item, TableArguments::default(), quote!(None), declaration)
+pub fn entity(item: &ItemStruct, declaration: TokenStream, percent: u32) -> Result<TokenStream> {
+    let arguments = TableArguments {
+        percent,
+        ..TableArguments::default()
+    };
+    declared_table(item, arguments, quote!(None), declaration)
 }
 
 pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {

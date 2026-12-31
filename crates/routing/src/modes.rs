@@ -5,12 +5,11 @@ use bad_econ_world::tables::{ActorRow, ActorView, Actors};
 use bad_econ_world::transport::{Delivery, Networks, Route, Timetables, travel_days};
 use bad_econ_world::*;
 
-#[cube]
+#[calculation]
 pub fn route(config: &EconomyConfig, timetables: &Timetables, delivery: &Delivery) -> Route {
     let mut best = Route::road(travel_days(delivery.trip, config.shipment_speed));
-    #[comptime]
     match timetables {
-        ComptimeOption::Some(timetable) => {
+        Some(timetable) => {
             if timetable.serves() {
                 let rail = FreightRequest::delivery(config, timetable, delivery)
                     .quoted(timetable)
@@ -24,18 +23,19 @@ pub fn route(config: &EconomyConfig, timetables: &Timetables, delivery: &Deliver
                 }
             }
         }
-        ComptimeOption::None => (),
+        None => (),
     }
     best
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub struct OperatorDemand {
     pub wanted: Ticks,
     pub needed: Ticks,
 }
 
-#[cube]
+#[calculation]
 pub fn operator_demand(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -46,26 +46,25 @@ pub fn operator_demand(
 ) -> OperatorDemand {
     let needed = feed_demand(config, profiles, firm, good);
     let mut wanted = needed;
-    #[comptime]
     match networks {
-        ComptimeOption::Some(tracks) => {
+        Some(tracks) => {
             let materials = railway::demand(config, profiles, actors, tracks, firm, good);
             wanted = plus(needed, materials).value;
         }
-        ComptimeOption::None => (),
+        None => (),
     }
     OperatorDemand { wanted, needed }
 }
 
-#[cube]
+#[calculation]
 pub fn operator_revenue(firm: &ActorView, control: &mut [u32]) -> Ticks {
-    plus(firm.cartage_income(), firm.rail_revenue()).record(control)
+    plus(firm.cartage_income, firm.rail_revenue).record(control)
 }
 
-#[cube]
+#[calculation]
 pub fn operator_workload(firm: &ActorView, firms: u32) -> u32 {
-    let minutes = plus(firm.cartage_minutes(), firm.unfilled()).value;
-    let shift = max(firm.labor_minutes().extract(LOW_WORD), 1);
+    let minutes = plus(firm.cartage_minutes, firm.unfilled).value;
+    let shift = max(firm.labor_minutes.extract(LOW_WORD), 1);
     minimum(
         CheckedTicks::ceiling_ratio(minutes, 1, shift).value,
         ticks(most_crews(firms), 0),
@@ -73,7 +72,7 @@ pub fn operator_workload(firm: &ActorView, firms: u32) -> u32 {
     .extract(LOW_WORD)
 }
 
-#[cube]
+#[calculation]
 pub fn offer_crew_jobs(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -109,10 +108,7 @@ pub fn offer_crew_jobs(
         ticks(most_crews(firms), 0),
     )
     .extract(LOW_WORD);
-    firm.set_pending_capacity(ticks(
-        select(operating, max(affordable, limit) - limit, 0),
-        0,
-    ));
-    firm.set_plan(jobs);
-    firm.set_slots(jobs);
+    firm.pending_capacity = ticks(select(operating, max(affordable, limit) - limit, 0), 0);
+    firm.plan = jobs;
+    firm.slots = jobs;
 }

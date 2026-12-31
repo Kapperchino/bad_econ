@@ -26,7 +26,7 @@ pub struct RailMap {
     pub terms: RailTerms,
 }
 
-#[cube]
+#[calculation]
 impl RailMap {
     pub(super) fn carrier(&self, stop: u32) -> u32 {
         self.stops.at(Ref::<Stop>::new(stop)).carrier().row()
@@ -55,13 +55,13 @@ impl RailMap {
     }
 }
 
-#[cube]
+#[calculation]
 fn foreign(carriers: &Carriers, owner: u32, carrier: u32) -> bool {
     carriers.at(Ref::<Carrier>::new(owner)).founder().row()
         != carriers.at(Ref::<Carrier>::new(carrier)).founder().row()
 }
 
-#[cube]
+#[calculation]
 pub(super) fn shares_track(
     carriers: &Carriers,
     rights: &TrackRights,
@@ -73,12 +73,12 @@ pub(super) fn shares_track(
         .granted()
 }
 
-#[cube]
+#[calculation]
 pub(super) fn operating_track(actors: &Actors, firm: Ref<Actor>) -> u32 {
     actors.at(firm).rail_operating().extract(LOW_WORD)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn track_changed(
     carriers: &Carriers,
     rights: &TrackRights,
@@ -93,7 +93,7 @@ pub(super) fn track_changed(
             || track.operating() != operating_track(actors, track.firm().target())
                 && shares_track(carriers, rights, carrier, owner);
     }
-    group.maximum(u32::cast_from(changed)) > 0
+    group.maximum(changed as u32) > 0
 }
 
 #[bundle]
@@ -106,7 +106,7 @@ pub(super) struct Survey {
     pub terms: RailTerms,
 }
 
-#[derive(CubeType)]
+#[value]
 pub(super) struct RouteTree<'a> {
     routes: &'a RailRoutes,
     stop: u32,
@@ -115,14 +115,14 @@ pub(super) struct RouteTree<'a> {
     stations: u32,
 }
 
-#[cube]
+#[calculation]
 impl<'a> RouteTree<'a> {
     pub(super) fn of(routes: &'a RailRoutes, stop: &StopRow, stations: u32) -> RouteTree<'a> {
         RouteTree::<'a> {
             routes,
             stop: stop.id().row(),
-            carrier: stop.carrier().row(),
-            origin: stop.station().row(),
+            carrier: stop.carrier.row(),
+            origin: stop.station.row(),
             stations,
         }
     }
@@ -151,7 +151,7 @@ impl<'a> RouteTree<'a> {
             let nearest = self.nearest(group);
             remaining = select(nearest.node < self.stations, remaining - 1, 0);
             if nearest.node < self.stations {
-                if nearest.node % group.width() == group.lane() {
+                if group.owns(nearest.node) {
                     let mut settled = self.route(nearest.node);
                     settled.set_visits(1);
                 }
@@ -166,7 +166,7 @@ impl<'a> RouteTree<'a> {
         }
     }
 
-    pub(super) fn propagate(&self, survey: &Survey, group: &Group, #[comptime] slots: usize) {
+    pub(super) fn propagate(&self, survey: &Survey, group: &Group, #[fixed] slots: usize) {
         let mut paths = LocalRoutes::new(self, group, slots);
         let mut nearest = RouteCandidate {
             node: self.origin,
@@ -176,11 +176,11 @@ impl<'a> RouteTree<'a> {
         let mut remaining = self.stations;
         while remaining > 0 && nearest.node < self.stations {
             remaining -= 1;
-            if nearest.node % group.width() == group.lane() {
-                paths.rows.settle(nearest.node / group.width());
+            if group.owns(nearest.node) {
+                paths.rows.settle(group.local_index(nearest.node));
             }
             for target in group.split(0u32, self.stations) {
-                let slot = target / group.width();
+                let slot = group.local_index(target);
                 let pair = nearest.node * self.stations + target;
                 let count = select(paths.rows.settled(slot), 0, survey.met.count(pair));
                 for at in 0..count {
@@ -271,25 +271,25 @@ impl<'a> RouteTree<'a> {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct LocalRoutes {
     rows: DirtyRows,
-    distance: Array<u32>,
-    foreign: Array<u32>,
-    edges: Array<u32>,
+    distance: Scratch<u32>,
+    foreign: Scratch<u32>,
+    edges: Scratch<u32>,
 }
 
-#[cube]
+#[calculation]
 impl LocalRoutes {
-    fn new(tree: &RouteTree<'_>, group: &Group, #[comptime] slots: usize) -> LocalRoutes {
+    fn new(tree: &RouteTree<'_>, group: &Group, #[fixed] slots: usize) -> LocalRoutes {
         let mut paths = LocalRoutes {
             rows: DirtyRows::empty(),
-            distance: Array::<u32>::new(comptime!(slots)),
-            foreign: Array::<u32>::new(comptime!(slots)),
-            edges: Array::<u32>::new(comptime!(slots)),
+            distance: Scratch::<u32>::new(const { slots }),
+            foreign: Scratch::<u32>::new(const { slots }),
+            edges: Scratch::<u32>::new(const { slots }),
         };
         for node in group.split(0u32, tree.stations) {
-            let slot = (node / group.width()) as usize;
+            let slot = group.local_index(node) as usize;
             let initial = select(node == tree.origin, 0, UNREACHABLE);
             paths.distance[slot] = initial;
             paths.foreign[slot] = initial;
@@ -313,7 +313,7 @@ impl LocalRoutes {
         while !pending.is_empty() {
             let slot = pending.take_first();
             let candidate = RouteCandidate {
-                node: group.lane() + slot * group.width(),
+                node: group.global_index(slot),
                 foreign: self.foreign[slot as usize],
                 distance: self.distance[slot as usize],
             };
@@ -326,31 +326,32 @@ impl LocalRoutes {
 
     fn store(&self, tree: &RouteTree<'_>, group: &Group) {
         for node in group.split(0u32, tree.stations) {
-            let slot = node / group.width();
+            let slot = group.local_index(node);
             let mut route = tree.route(node);
             route.set_distance(self.distance[slot as usize]);
             route.set_foreign(self.foreign[slot as usize]);
             route.set_edge(Link::<Segment>::stored(self.edges[slot as usize]));
             route.set_fee(0);
-            route.set_visits(u32::cast_from(self.rows.settled(slot)));
+            route.set_visits(self.rows.settled(slot) as u32);
         }
     }
 }
 
-#[derive(CubeType, CubeTypeMut, Clone, Copy)]
+#[value(mutable)]
+#[derive(Clone, Copy)]
 struct RouteCandidate {
     node: u32,
     distance: u32,
     foreign: u32,
 }
 
-#[cube]
+#[calculation]
 impl RouteCandidate {
     fn none(stations: u32) -> RouteCandidate {
         RouteCandidate {
-            node: u32::cast_from(stations),
-            distance: u32::new(comptime!(i64::from(UNREACHABLE))),
-            foreign: u32::new(comptime!(i64::from(UNREACHABLE))),
+            node: (stations as u32),
+            distance: const { UNREACHABLE },
+            foreign: const { UNREACHABLE },
         }
     }
 
@@ -359,9 +360,9 @@ impl RouteCandidate {
     }
 
     fn consider(&mut self, route: &RailRouteView, node: u32) {
-        let foreign = route.foreign();
-        let distance = route.distance();
-        let improve = route.visits() == 0
+        let foreign = route.foreign;
+        let distance = route.distance;
+        let improve = route.visits == 0
             && (foreign < self.foreign || foreign == self.foreign && distance < self.distance);
         self.node = select(improve, node, self.node);
         self.distance = select(improve, distance, self.distance);
@@ -384,10 +385,10 @@ impl RouteCandidate {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn nearest_station(stations: &Stations, x: u32, y: u32) -> u32 {
     let mut chosen = 0;
-    let mut distance = u32::new(comptime!(i64::from(u32::MAX)));
+    let mut distance = const { u32::MAX };
     for node in 0..stations.count() {
         let trip = station_distance(stations, x, y, node);
         chosen = select(trip < distance, node, chosen);
@@ -396,7 +397,7 @@ pub fn nearest_station(stations: &Stations, x: u32, y: u32) -> u32 {
     chosen
 }
 
-#[cube]
+#[calculation]
 pub fn station_distance(stations: &Stations, x: u32, y: u32, node: u32) -> u32 {
     let station = stations.at(Ref::<Station>::new(node));
     let nx = station.x();
@@ -404,7 +405,7 @@ pub fn station_distance(stations: &Stations, x: u32, y: u32, node: u32) -> u32 {
     max(x, nx) - min(x, nx) + max(y, ny) - min(y, ny)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn requoted(carriers: &Carriers, stops: &Stops, served: &StopsAt, origin: u32) -> bool {
     let mut stale = false;
     for at in 0..served.count(origin) {

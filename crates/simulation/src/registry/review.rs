@@ -1,14 +1,16 @@
 use super::{ProfileChanges, RegistrySource, holdings};
 use crate::{Simulation, World};
 use anyhow::Result;
-use bad_econ_compute::gpu::ledger::Scope;
-use bad_econ_compute::storage::{layout::LOW_WORD, words::ticks};
+use bad_econ_core::gpu::ledger::Scope;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{layout::LOW_WORD, words::ticks};
 use bad_econ_core::{
     list::{List, ListMany},
+    model,
     operator::TickPatch,
     record,
     stream::Record,
-    system, table,
+    table,
     table::{At, ColumnMarker, Reading, Ref, TableName},
     world::{TableStore, Version},
 };
@@ -24,7 +26,6 @@ use bad_econ_world::{
         Actor, ActorRow, Actors, Crew, CrewRow, Crews, Grinder, LedgerCell, Profile, Seat, crew,
     },
 };
-use cubecl::prelude::*;
 use std::sync::Arc;
 
 #[table]
@@ -50,7 +51,7 @@ const SHOP: u32 = SEATS + ROUNDS;
 const EMPLOYER: u32 = SHOP + 1;
 const INVESTMENT: u32 = EMPLOYER + 1;
 
-#[cube]
+#[calculation]
 fn connected(
     sites: &ReviewedSites<Reading>,
     links: &mut ListMany<Connections>,
@@ -69,35 +70,35 @@ fn connected(
     }
 }
 
-#[system(over = Crew)]
+#[model]
 fn find_connections(
-    crew: CrewRow,
+    crew: &Crew,
     actors: Actors,
     sites: ReviewedSites<Reading>,
     mut links: ListMany<Connections>,
 ) {
     let row = crew.id().row();
     let home = actors.at(Ref::<Actor>::new(row));
-    for slot in 0..comptime!(SEATS) {
+    for slot in 0..const { SEATS } {
         let seat = At::<Seat>::new(slot);
         connected(
             &sites,
             &mut links,
             row,
             slot,
-            crew.employer(seat),
-            crew.workers(seat),
+            crew.employer[seat],
+            crew.workers[seat],
         );
     }
-    for slot in 0..comptime!(ROUNDS) {
+    for slot in 0..const { ROUNDS } {
         let grinder = At::<Grinder>::new(slot);
         connected(
             &sites,
             &mut links,
             row,
-            comptime!(SEATS) + slot,
-            crew.mill(grinder),
-            crew.farmers(grinder),
+            const { SEATS } + slot,
+            crew.mill[grinder],
+            crew.farmers[grinder],
         );
     }
     let people = max(home.living_members().extract(LOW_WORD), 1);
@@ -105,7 +106,7 @@ fn find_connections(
         &sites,
         &mut links,
         row,
-        comptime!(SHOP),
+        const { SHOP },
         home.bread_shop().extract(LOW_WORD),
         people,
     );
@@ -113,7 +114,7 @@ fn find_connections(
         &sites,
         &mut links,
         row,
-        comptime!(EMPLOYER),
+        const { EMPLOYER },
         home.employer().extract(LOW_WORD),
         people,
     );
@@ -121,21 +122,21 @@ fn find_connections(
         &sites,
         &mut links,
         row,
-        comptime!(INVESTMENT),
+        const { INVESTMENT },
         home.investment_firm().extract(LOW_WORD),
         people,
     );
 }
 
-#[system(over = Actor)]
-fn report_connections(mut home: ActorRow, crews: Crews, config: EconomyConfig) {
+#[model]
+fn report_connections(home: &mut Actor, crews: Crews, config: EconomyConfig) {
     let row = home.id().row();
     if row < config.first_firm {
         let crew = crews.at(Ref::<Crew>::new(row));
         let main = main_job(&crew);
-        home.set_job(ticks(main.employer, 0));
-        home.set_job_days_remaining(ticks(main.days, 0));
-        home.set_miller(report_mill(&crew));
+        home.job = ticks(main.employer, 0);
+        home.job_days_remaining = ticks(main.days, 0);
+        home.miller = report_mill(&crew);
     }
 }
 

@@ -1,5 +1,5 @@
 use anyhow::Result;
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_domain::*;
 use bad_econ_simulation::Simulation;
 use clap::{Parser, ValueEnum};

@@ -9,10 +9,10 @@ use anyhow::Result;
 use bad_econ_core::{
     bundle,
     list::{List, Listed, Listing, Packed},
+    model,
     proof::cover,
     record,
     settlement::{Closed, Open, Ordered, Pending},
-    system,
     system::RowId,
     table::{At, Reading, Ref, Unique},
     tally::{Post, Sums, Tally},
@@ -96,10 +96,10 @@ struct ClaimDesk {
     claimed: Post<Claimed>,
 }
 
-#[cube]
+#[calculation]
 impl ClaimDesk {
     fn claim(&mut self, firm: u32, amount: Ticks) {
-        let vast = u32::cast_from(amount.extract(HIGH_WORD) > 0);
+        let vast = (amount.extract(HIGH_WORD) > 0) as u32;
         self.claimants.post(firm, 1u32, vast);
         self.claimed.post_amount(firm, amount);
     }
@@ -111,7 +111,7 @@ struct ClaimTotals {
     claimed: Sums<Claimed>,
 }
 
-#[cube]
+#[calculation]
 impl ClaimTotals {
     fn claimants(&self, firm: u32) -> u32 {
         self.claimants.first(firm)
@@ -160,31 +160,31 @@ pub fn pay_wages(world: &World, start: u32, trace: Trace) -> Result<Decisions> {
     }
 }
 
-#[cube]
+#[calculation]
 fn paymaster(config: &EconomyConfig, crew: &CrewView, seat: At<Seat>) -> Ref<LaterActor> {
-    Ref::<LaterActor>::new(assigned_row(crew.employer(seat)) - config.first_firm)
+    Ref::<LaterActor>::new(assigned_row(crew.employer[seat]) - config.first_firm)
 }
 
-#[system(over = Crew, per = Seat)]
+#[model]
 #[transition(Open -> Claims<Crew>)]
-fn claim_crew_pay(crew: CrewRow, seat: At<Seat>, config: EconomyConfig, mut claims: ClaimDesk) {
-    let due = crew.pay(seat);
+fn claim_crew_pay(crew: &Crew, seat: At<Seat>, config: EconomyConfig, mut claims: ClaimDesk) {
+    let due = crew.pay[seat];
     if !equal(due, zero()) {
         claims.claim(paymaster(&config, &crew.view(), seat).row(), due);
     }
 }
 
-#[system(over = Crew, per = Seat)]
+#[model]
 #[transition(Approved<Crew> -> Pending<Crew, Arrears, arrear::employer>)]
 #[partitioned(crew, seat)]
 fn pay_crews(
-    mut crew: CrewRow,
+    crew: &mut Crew,
     seat: At<Seat>,
     config: EconomyConfig,
     in_turn: Sums<InTurn>,
     mut arrears: Listing<Arrears>,
 ) {
-    let due = crew.view().pay(seat);
+    let due = crew.pay[seat];
     if !equal(due, zero()) {
         let employer = paymaster(&config, &crew.view(), seat);
         if in_turn.first(employer.row()) > 0 {
@@ -195,23 +195,23 @@ fn pay_crews(
                 due,
             });
         } else {
-            crew.set_owed(seat, due);
+            crew.owed[seat] = due;
         }
     }
 }
 
-#[system(over = LaterActor)]
+#[model(LaterActor)]
 #[transition(Ordered<Crew, Arrears, arrear::employer> -> Disbursed<Crew>)]
 fn pay_crews_in_turn(
     id: RowId,
-    mut employer: ActorRow,
+    employer: &mut Actor,
     crews: Crews,
     rotation: Rotation,
     arrears: Packed<Arrears>,
 ) {
     let staff = arrears.queue::<arrear::employer, arrear::worker>(id.row, rotation.start);
     if staff.length() > 0 {
-        let mut escrow = employer.escrow();
+        let mut escrow = employer.escrow;
         for turn in 0..staff.length() {
             let arrear = arrears.at(staff.place(turn));
             let payment = cover(escrow, arrear.due);
@@ -224,24 +224,24 @@ fn pay_crews_in_turn(
             }
         }
         Wages {
-            gross: minus(employer.escrow(), escrow),
+            gross: minus(employer.escrow, escrow),
         }
         .pay(&mut employer.employer_account());
     }
 }
 
-#[system(over = Crew)]
+#[model]
 #[transition(Disbursed<Crew> -> Closed)]
-fn bank_crew_pay(mut crew: CrewRow, actors: Actors, wallets: Wallets, mut control: Control) {
+fn bank_crew_pay(crew: &mut Crew, actors: Actors, wallets: Wallets, mut control: Control) {
     let mut received: Ticks = zero();
     let mut short: Ticks = zero();
     for seat in 0..crew.view().seats() {
         let at = At::<Seat>::new(seat);
-        let paid = crew.owed(at);
-        let unpaid = minus(crew.pay(at), paid);
+        let paid = crew.owed[at];
+        let unpaid = minus(crew.pay[at], paid);
         received = plus(received, paid).record(&mut control.words);
-        crew.set_pay(at, paid);
-        crew.set_owed(at, zero());
+        crew.pay[at] = paid;
+        crew.owed[at] = zero();
         short = plus(short, unpaid).record(&mut control.words);
     }
     if !equal(received, zero()) {
@@ -253,30 +253,30 @@ fn bank_crew_pay(mut crew: CrewRow, actors: Actors, wallets: Wallets, mut contro
     }
 }
 
-#[system(over = Crew)]
-fn confirm_crew_pay(crew: CrewRow, actors: Actors, mut verdicts: Listing<Verdicts>) {
+#[model]
+fn confirm_crew_pay(crew: &Crew, actors: Actors, mut verdicts: Listing<Verdicts>) {
     let worker = Ref::<Actor>::new(crew.id().row());
     let account = actors.at(worker);
     if account.employed().extract(LOW_WORD) > 0 {
         verdicts.list(Verdict {
             worker,
-            accepted: u32::cast_from(equal(account.due(), zero())),
+            accepted: (equal(account.due(), zero()) as u32),
         });
     }
 }
 
-#[system(over = Actor)]
+#[model]
 #[transition(Open -> Claims<Paychecks>)]
 fn draw_paychecks(
-    worker: ActorRow,
+    worker: &Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     mut control: Control,
     mut claims: ClaimDesk,
     mut paychecks: Listing<Paychecks>,
 ) {
-    let employer = worker.employer().extract(LOW_WORD);
-    if employer > 0 && !equal(worker.due(), zero()) {
+    let employer = worker.employer.extract(LOW_WORD);
+    if employer > 0 && !equal(worker.due, zero()) {
         let paycheck = Paycheck::drawn(
             &config,
             &profiles,
@@ -292,7 +292,7 @@ fn draw_paychecks(
     }
 }
 
-#[cube]
+#[calculation]
 impl Paycheck {
     fn drawn(
         config: &EconomyConfig,
@@ -302,10 +302,10 @@ impl Paycheck {
         control: &mut [u32],
     ) -> Paycheck {
         let worker = payee.own();
-        let due = payee.due();
-        let earned = payee.gross_income();
+        let due = payee.due;
+        let earned = payee.gross_income;
         let gross_income = plus(earned, due).record(control);
-        match comptime!(config.payroll) {
+        match const { config.payroll } {
             PayrollTax::Untaxed => Paycheck {
                 employer,
                 worker,
@@ -320,11 +320,11 @@ impl Paycheck {
                 let members = employment::payroll_members(profiles, config, payee.id());
                 let before = PayrollAccrual::new(earned, members, config, control);
                 let after = PayrollAccrual::new(gross_income, members, config, control);
-                let reserve = payee.payroll_reserve();
+                let reserve = payee.payroll_reserve;
                 Paycheck {
                     employer,
                     worker,
-                    sound: u32::cast_from(equal(reserve, before.reserve)),
+                    sound: (equal(reserve, before.reserve) as u32),
                     due,
                     gross_income,
                     reserve: after.reserve,
@@ -340,11 +340,11 @@ impl Paycheck {
     }
 
     fn cash_in(&self, config: &EconomyConfig, worker: &mut ActorRow) {
-        worker.set_due(zero());
-        worker.set_gross_income(self.gross_income);
+        worker.due = zero();
+        worker.gross_income = self.gross_income;
         Wages { gross: self.due }.receive(&mut worker.employee());
-        if comptime!(config.payroll == PayrollTax::Withheld) {
-            let previous = worker.payroll_reserve();
+        if const { config.payroll == PayrollTax::Withheld } {
+            let previous = worker.payroll_reserve;
             withhold(
                 &mut worker.employee(),
                 previous,
@@ -356,19 +356,19 @@ impl Paycheck {
     }
 }
 
-#[system(over = LaterActor)]
+#[model(LaterActor)]
 #[transition(for<M> Claims<M> -> Approved<M>)]
 fn pay_everyone(
     id: RowId,
-    mut employer: ActorRow,
+    employer: &mut Actor,
     claims: ClaimTotals,
     mut in_turn: Post<InTurn>,
     mut turnouts: Listing<Turnouts>,
 ) {
     let orders = claims.claimants(id.row);
-    let escrow = employer.escrow();
+    let escrow = employer.escrow;
     let met = claims.met_by(id.row, escrow);
-    in_turn.post(id.row, u32::cast_from(!met), 0u32);
+    in_turn.post(id.row, (!met) as u32, 0u32);
     if orders > 0 {
         turnouts.list(Turnout { orders });
     }
@@ -380,7 +380,7 @@ fn pay_everyone(
     }
 }
 
-#[system(over = Listed<Paychecks>)]
+#[model(Listed<Paychecks>)]
 #[transition(Approved<Paychecks> -> Pending<Paychecks, DeferredWages, deferred_wage::employer>)]
 fn cash_paychecks(
     id: RowId,
@@ -407,11 +407,11 @@ fn cash_paychecks(
     }
 }
 
-#[system(over = LaterActor)]
+#[model(LaterActor)]
 #[transition(Ordered<Paychecks, DeferredWages, deferred_wage::employer> -> Disbursed<Paychecks>)]
 fn pay_in_turn(
     id: RowId,
-    mut employer: ActorRow,
+    employer: &mut Actor,
     actors: Actors,
     rotation: Rotation,
     arrears: Packed<DeferredWages>,
@@ -419,7 +419,7 @@ fn pay_in_turn(
     let staff =
         arrears.queue::<deferred_wage::employer, deferred_wage::worker>(id.row, rotation.start);
     if staff.length() > 0 {
-        let mut escrow = employer.escrow();
+        let mut escrow = employer.escrow;
         for turn in 0..staff.length() {
             let arrear = arrears.at(staff.place(turn));
             let payment = cover(escrow, arrear.due);
@@ -429,13 +429,13 @@ fn pay_in_turn(
             }
         }
         Wages {
-            gross: minus(employer.escrow(), escrow),
+            gross: minus(employer.escrow, escrow),
         }
         .pay(&mut employer.employer_account());
     }
 }
 
-#[system(over = Listed<DeferredWages>)]
+#[model(Listed<DeferredWages>)]
 #[transition(Disbursed<Paychecks> -> Closed)]
 fn cash_arrears(
     id: RowId,
@@ -453,7 +453,7 @@ fn cash_arrears(
     }
 }
 
-#[system(over = Listed<Paychecks>)]
+#[model(Listed<Paychecks>)]
 fn confirm_pay(
     id: RowId,
     actors: Actors,
@@ -464,7 +464,7 @@ fn confirm_pay(
         let worker = paychecks.at(id.row).worker.target();
         verdicts.list(Verdict {
             worker,
-            accepted: u32::cast_from(equal(actors.at(worker).due(), zero())),
+            accepted: (equal(actors.at(worker).due(), zero()) as u32),
         });
     }
 }
@@ -472,22 +472,22 @@ fn confirm_pay(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bad_econ_compute::testing::device;
+    use bad_econ_core::testing::device;
     use bad_econ_core::world::Version;
     use bad_econ_domain::{Economy, Experiment, GroupTarget, Scenario};
     use bad_econ_world::{configuration::Configured, world::Opening};
 
-    #[system(over = Crew)]
-    fn assign_claims(mut crew: CrewRow, config: EconomyConfig) {
+    #[model]
+    fn assign_claims(crew: &mut Crew, config: EconomyConfig) {
         let row = crew.id().row();
         let first = At::<Seat>::new(0);
         let second = At::<Seat>::new(1);
-        crew.set_employer(first, config.first_firm + 1);
-        crew.set_employer(second, config.first_firm + 2);
-        crew.set_hired(first, 1);
-        crew.set_hired(second, 1);
-        crew.set_pay(first, ticks(select(row % 64 == 1, row + 1, 0), 0));
-        crew.set_pay(second, ticks(7, 0));
+        crew.employer[first] = config.first_firm + 1;
+        crew.employer[second] = config.first_firm + 2;
+        crew.hired[first] = 1;
+        crew.hired[second] = 1;
+        crew.pay[first] = ticks(select(row % 64 == 1, row + 1, 0), 0);
+        crew.pay[second] = ticks(7, 0);
     }
 
     #[test]

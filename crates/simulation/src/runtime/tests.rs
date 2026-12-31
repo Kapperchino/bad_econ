@@ -1,7 +1,7 @@
 use crate::runtime::RuntimeState;
 use crate::{Simulation, Trace};
 use anyhow::{Context, Result};
-use bad_econ_compute::testing::device;
+use bad_econ_core::testing::device;
 use bad_econ_domain::*;
 
 #[test]

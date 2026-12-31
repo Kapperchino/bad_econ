@@ -1,6 +1,6 @@
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_core::{
-    bundle, system,
+    bundle, model,
     system::RowId,
     table::{Ref, TableName},
     tally::{Fill, Sheet},
@@ -24,7 +24,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
     use anyhow::{Context, Result};
-    use bad_econ_compute::testing::device;
+    use bad_econ_core::testing::device;
     use bad_econ_domain::{
         Checkpoint, Experiment, Identity, PerMille, Row, Scenario, ScenarioConfig, State,
         company::Company, railway::RailCapacityField,
@@ -380,7 +380,7 @@ pub(crate) mod tests {
                 (&before.companies.rights, &after.companies.rights),
             ]
             .map(|(before, after)| {
-                bad_econ_compute::gpu::tensor::same_buffer(&before.buffer, &after.buffer)
+                bad_econ_core::gpu::tensor::same_buffer(&before.buffer, &after.buffer)
             })
         };
         assert_eq!(shared(&original, &retained), [true; 2]);
@@ -603,7 +603,7 @@ pub(crate) mod tests {
                 .iter()
                 .zip(&kept(after))
                 .all(
-                    |(original, retained)| bad_econ_compute::gpu::tensor::same_buffer(
+                    |(original, retained)| bad_econ_core::gpu::tensor::same_buffer(
                         original, retained
                     )
                 )
@@ -792,7 +792,7 @@ pub(crate) mod tests {
 
     impl Sheet for Mismatches {}
 
-    #[cube]
+    #[calculation]
     fn same_quote(quoted: &Route, wanted: &Route) -> bool {
         quoted.mode == wanted.mode && quoted.days == wanted.days && quoted.fee == wanted.fee
     }
@@ -803,7 +803,7 @@ pub(crate) mod tests {
         stations: Stations,
     }
 
-    #[cube]
+    #[calculation]
     impl Railway {
         fn agrees(
             &self,
@@ -842,13 +842,13 @@ pub(crate) mod tests {
         }
     }
 
-    #[system(over = Trip)]
+    #[model(Trip)]
     fn check_quote(
         id: RowId,
         config: EconomyConfig,
         profiles: Profiles<Reading>,
         timetables: Timetables,
-        railway: ComptimeOption<Railway>,
+        railway: Option<Railway>,
         mut mismatches: Fill<Mismatches>,
     ) {
         let buyer = id.row / config.actors;
@@ -860,14 +860,13 @@ pub(crate) mod tests {
                 bad_econ_routing::Delivery::new(buyer, seller, trip, good_word(Good::Grain));
             let actual = bad_econ_routing::route(&config, &timetables, &delivery);
             let mut equal = !actual.networked();
-            #[comptime]
             match railway {
-                ComptimeOption::Some(railway) => {
+                Some(railway) => {
                     equal = railway.agrees(&config, &profiles, buyer, seller, &actual);
                 }
-                ComptimeOption::None => (),
+                None => (),
             }
-            mismatches.fill(0u32, ticks(u32::cast_from(!equal), 0));
+            mismatches.fill(0u32, ticks((!equal) as u32, 0));
         }
     }
 

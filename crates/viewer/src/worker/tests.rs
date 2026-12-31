@@ -5,7 +5,7 @@ use crate::{
     theme::Theme,
     ui::{FirmMarker, MapMarkers},
 };
-use bad_econ_compute::testing as support;
+use bad_econ_core::testing as support;
 use bad_econ_domain::*;
 use bevy::prelude::{App, Assets, ColorMaterial, Image, Mesh, MinimalPlugins};
 

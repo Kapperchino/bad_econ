@@ -1,6 +1,6 @@
 use super::tables::{Equation, EquationMirror};
 use anyhow::{Context, Result};
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_core::world::TableStore;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;

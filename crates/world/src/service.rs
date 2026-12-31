@@ -2,7 +2,7 @@ use crate::business::PriceQuote;
 use crate::configuration::SERVICE_QUOTES_START;
 use crate::tables::{ActorRow, ActorView, MarketTerm, MarketTerms, Provider, ProviderMirror};
 use crate::*;
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_core::{table::Ref, world::TableStore};
 pub use bad_econ_domain::service::Service;
 
@@ -37,49 +37,49 @@ pub const fn quote_word(service: Service) -> usize {
     SERVICE_QUOTES_START + service as usize
 }
 
-#[cube]
-fn quote_index(#[comptime] service: Service) -> u32 {
-    comptime!(quote_word(service) as u32)
+#[calculation]
+fn quote_index(#[fixed] service: Service) -> u32 {
+    const { quote_word(service) as u32 }
 }
 
-#[cube]
-pub fn going_price(config: &EconomyConfig, #[comptime] service: Service) -> u32 {
+#[calculation]
+pub fn going_price(config: &EconomyConfig, #[fixed] service: Service) -> u32 {
     config.market.at(Ref::new(quote_index(service))).value()
 }
 
-#[cube]
+#[calculation]
 pub fn nominal_fare(config: &EconomyConfig) -> u32 {
     config.cart_minutes * 3 / 2 * config.starting_wage
 }
 
-#[cube]
+#[calculation]
 pub fn unfunded_freight(config: &EconomyConfig, client: &ActorView) -> Ticks {
-    let escrow = client.delivery_escrow();
-    let nominal = plus(escrow, client.cartage_payable()).value;
+    let escrow = client.delivery_escrow;
+    let nominal = plus(escrow, client.cartage_payable).value;
     let going = CheckedTicks::ceiling_ratio(
         nominal,
-        going_price(config, comptime!(Service::Haulage)),
+        going_price(config, const { Service::Haulage }),
         max(nominal_fare(config), 1),
     )
     .value;
     positive(going, escrow)
 }
 
-#[cube]
-pub fn post_going_price(terms: &MarketTerms, #[comptime] service: Service, price: u32) {
+#[calculation]
+pub fn post_going_price(terms: &MarketTerms, #[fixed] service: Service, price: u32) {
     let row = Ref::<MarketTerm>::new(quote_index(service));
     let mut quote = terms.claim_at(row);
     quote.set_value(price);
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct ServiceBook {
     pub offered: Ticks,
     pub served: Ticks,
     pub turned_away: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl ServiceBook {
     pub fn new(offered: Ticks, served: Ticks, turned_away: Ticks) -> Self {
         ServiceBook {

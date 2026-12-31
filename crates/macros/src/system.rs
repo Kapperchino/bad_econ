@@ -667,6 +667,13 @@ fn dataflow(item: &ItemFn) -> Result<TokenStream> {
     })
 }
 
+pub(crate) fn partition_row(item: &ItemFn) -> Result<Option<Ident>> {
+    Ok(
+        attribute::<partition::Partition>(&item.attrs, "partitioned")?
+            .map(|partition| partition.row),
+    )
+}
+
 pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let arguments = parse2(arguments)?;
     let item: ItemFn = parse2(item)?;

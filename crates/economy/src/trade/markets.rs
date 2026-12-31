@@ -14,11 +14,11 @@ use crate::{
     world::World,
 };
 use anyhow::{Context, Result};
-use bad_econ_compute::{
+use bad_econ_core::stream::StreamStore;
+use bad_econ_core::{
     gpu::ledger::Scope,
     storage::flags::{COMPLETED_WORD, PROGRESS_WORD},
 };
-use bad_econ_core::stream::StreamStore;
 use bad_econ_domain::{
     Good, Market, Phase, PhaseEvidence,
     arithmetic::{DrawKey, DrawPurpose, DrawSubject},

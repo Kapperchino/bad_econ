@@ -312,7 +312,7 @@ impl Scope {
                 if matches!(&*call.func, Expr::Path(path) if path.path.is_ident("minus"))
                     && call.args.len() == 2 =>
             {
-                call.func = syn::parse_quote!(::bad_econ_compute::storage::words::minus);
+                call.func = syn::parse_quote!(bad_econ_compute::storage::words::minus);
                 self.amount(&mut call.args[0], sign, terms)?;
                 self.amount(&mut call.args[1], -sign, terms)
             }
@@ -347,6 +347,7 @@ impl Scope {
 
 pub fn expand(arguments: TokenStream, input: TokenStream) -> Result<TokenStream> {
     let mut item = syn::parse2::<Item>(input)?;
+    crate::model::calculation::lower(&mut item);
     let mut equation = Equation {
         implicit: syn::parse2::<Option<syn::Ident>>(arguments)?,
         ..Equation::default()

@@ -6,7 +6,7 @@ use super::{
     write_output,
 };
 use anyhow::{Context, Result};
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_domain::{Checkpoint, Restored, STATE_HASH_VERSION, arithmetic};
 use bad_econ_simulation::{
     Simulation,

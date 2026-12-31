@@ -13,16 +13,16 @@ use crate::{
     },
 };
 use anyhow::Result;
-use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::gpu::random::mix;
 use bad_econ_core::{
     list::{Invoices, List, Listed, Listing},
+    model,
     operator::{
         self, Fare, Ladder, Level, Places, PriceOrder, Sharing, Stand, Supply, TradeBook,
         TradeRows, Unmet, Want,
     },
     play::Play,
     stream::StreamStore,
-    system,
     system::{Config, Group, RowId},
     table::{At, Reading, Ref},
     tally::{Columns, Fill, Post, Sheet, Sums, Tally},
@@ -198,7 +198,7 @@ impl<'a> IntroductionStand<'a> {
     }
 }
 
-#[system(over = Listed<Deals>)]
+#[model(Listed<Deals>)]
 fn find_strangers(
     id: RowId,
     config: EconomyConfig,
@@ -228,9 +228,9 @@ fn find_strangers(
             home,
             node: 0u32,
             rank: mix(buyer_profile.sequence() ^ terms.value.market_lot)
-                >> comptime!(u32::BITS - LOT_BITS),
+                >> const { u32::BITS - LOT_BITS },
             access: 1u32,
-            limit: comptime!(FEE_LIMIT),
+            limit: const { FEE_LIMIT },
             rate: 0u32,
             x: buyer_at.x,
             y: buyer_at.y,
@@ -240,7 +240,7 @@ fn find_strangers(
     }
 }
 
-#[system(over = Listed<Strangers>)]
+#[model(Listed<Strangers>)]
 fn fund_introductions(
     id: RowId,
     actors: Actors,
@@ -259,19 +259,19 @@ fn fund_introductions(
         let orders = deals.first(buyer + 1) - deals.first(buyer);
         let cash = actors.at(Ref::<Actor>::new(buyer)).cash();
         let cash = spendable(&stall, &shoppers, &budgets, buyer, cash);
-        want.budget = divide(cash, orders * comptime!(CASH_SHARE));
+        want.budget = divide(cash, orders * const { CASH_SHARE });
         asked.fill(0u32, ticks(want.amount.extract(LOW_WORD), 0));
         introductions.list(want);
     }
 }
 
-#[system(over = Nation)]
+#[model(Nation)]
 fn count_requests(errands: Errands, stall: Stall, asked: Columns<Asked>) {
     let mut errand = errands.claim_at(Ref::<Errand>::new(stall.errand));
     errand.set_requested(asked.total(0u32));
 }
 
-#[cube]
+#[calculation]
 fn requested_share(errands: &Errands, errand: u32, units: u32) -> u32 {
     let mut all = zero();
     for other in 0..errands.count() {
@@ -281,7 +281,7 @@ fn requested_share(errands: &Errands, errand: u32, units: u32) -> u32 {
     bounded_product_ratio(ticks(units, 0), own, maximum(all, ticks(1, 0))).extract(LOW_WORD)
 }
 
-#[cube]
+#[calculation]
 fn desk_fee(market: &Marketplace<'_>, portfolios: &Portfolios, broker: &Trader, good: u32) -> u32 {
     let posted = pricing::posted_price(market.profiles, broker, good);
     let price = select(posted > 0, posted, market.tables.opening_price(good - 1));
@@ -290,12 +290,12 @@ fn desk_fee(market: &Marketplace<'_>, portfolios: &Portfolios, broker: &Trader, 
             .at(portfolio_of(market.config, broker.row()))
             .commission_rate(),
     );
-    max(price * rate / comptime!(POLICY_SCALE), 1)
+    max(price * rate / const { POLICY_SCALE }, 1)
 }
 
-#[system(over = Broker)]
+#[model]
 fn list_desks(
-    desk: BrokerRow,
+    desk: &Broker,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -307,7 +307,7 @@ fn list_desks(
     terms: Config<EconomyParameters>,
     mut desks: Listing<Desks>,
 ) {
-    let broker = desk.firm().row();
+    let broker = desk.firm.row();
     let firm = Trader::at(&actors, &firms, broker);
     let labor = BrokerLabor::of(&config, &portfolios, &firm);
     let units = requested_share(
@@ -334,9 +334,9 @@ fn list_desks(
             kind: 0u32,
             home: 0u32,
             node: 0u32,
-            rank: min(fee, comptime!((1u32 << FEE_BITS) - 1)) << comptime!(LOT_BITS)
+            rank: min(fee, const { (1u32 << FEE_BITS) - 1 }) << const { LOT_BITS }
                 | mix(profiles.at(Ref::new(broker)).sequence() ^ terms.value.market_lot)
-                    >> comptime!(u32::BITS - LOT_BITS),
+                    >> const { u32::BITS - LOT_BITS },
             price: fee,
             x: place.x,
             y: place.y,
@@ -345,7 +345,7 @@ fn list_desks(
     }
 }
 
-#[system(over = Listed<Declined>)]
+#[model(Listed<Declined>)]
 fn count_unserved(id: RowId, declined: Listed<Declined>, mut waiting: Fill<Waiting>) {
     let units = declined.at(id.row).amount.extract(LOW_WORD);
     if units > 0 {
@@ -354,13 +354,13 @@ fn count_unserved(id: RowId, declined: Listed<Declined>, mut waiting: Fill<Waiti
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Served {
     services: TradeRows,
     deals: Invoices,
 }
 
-#[cube]
+#[calculation]
 impl Served {
     fn deal(&self, row: u32) -> operator::Trade {
         self.deals.trade(self.services.trade(row).claim)
@@ -383,7 +383,7 @@ impl Served {
     }
 }
 
-#[system(over = Listed<Services>, lanes = Search)]
+#[model(Listed<Services>)]
 fn pay_brokers(
     id: RowId,
     config: EconomyConfig,
@@ -444,7 +444,7 @@ fn pay_brokers(
                         quantity: volume,
                         value,
                     },
-                    Connection::code(good, comptime!(Connection::Broker)),
+                    Connection::code(good, const { Connection::Broker }),
                 );
                 volume = zero();
                 value = zero();
@@ -452,10 +452,10 @@ fn pay_brokers(
             let fee = desks.at(service.offer).price;
             if speaks {
                 let quantity = service.amount.extract(LOW_WORD);
-                let worth = native(times32(quantity, ask)) >> comptime!(VALUE_SHIFT as u64);
+                let worth = native(times32(quantity, ask)) >> const { VALUE_SHIFT as u64 };
                 fees.post(service.offer, quantity, 0u32);
-                orders.post(service.offer, 1u32, u32::cast_from(repeat));
-                turnover.post(service.offer, u32::cast_from(worth), 0u32);
+                orders.post(service.offer, 1u32, repeat as u32);
+                turnover.post(service.offer, worth as u32, 0u32);
             }
             owed = plus(owed, times(service.amount, fee).value).record(&mut control.words);
             units = plus(units, service.amount).value;
@@ -466,7 +466,7 @@ fn pay_brokers(
             let seat = payer.own();
             let cash = payer.cash();
             if lt(cash, owed) {
-                KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS))
+                KernelFaults::new(const { FaultFlags::UNSETTLED_COMMITMENTS })
                     .record(&mut control.words);
             }
             Commission { fee: owed }.charge(&mut payer);
@@ -475,14 +475,14 @@ fn pay_brokers(
                 &mut payer,
                 &firms.claim_of(seat).view(),
                 good,
-                u32::cast_from(quotient(native(owed), max(native(units), 1u64))),
+                quotient(native(owed), max(native(units), 1u64)) as u32,
                 &mut control.words,
             );
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn charge_inputs(
     profiles: &Profiles<Reading>,
     buyer: &mut ActorRow,
@@ -504,9 +504,9 @@ fn charge_inputs(
     }
 }
 
-#[system(over = Broker)]
+#[model]
 fn post_desks(
-    desk: BrokerRow,
+    desk: &Broker,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -534,7 +534,7 @@ fn post_desks(
     let units = fees.first(slot);
     let settled = orders.first(slot);
     let repeat = orders.second(slot);
-    let turnover = u64::cast_from(turnover.first(slot)) << comptime!(VALUE_SHIFT as u64);
+    let turnover = (turnover.first(slot) as u64) << const { VALUE_SHIFT as u64 };
     let unserved_units = CheckedTicks::ceiling_ratio(waiting.total(UNITS), 1, config.brokers);
     let unserved_orders = waiting.total(ORDERS).extract(LOW_WORD);
     let requested_units = plus(ticks(units, 0), unserved_units.value).value;
@@ -546,11 +546,11 @@ fn post_desks(
         broker.set_retail_open(positive(broker.retail_open(), ticks(admin, 0)));
         Commission { fee: earned }.earn(&mut broker);
         retail.add_brokerage(
-            At::<Brokerage>::new(comptime!(CommercialAccount::BrokerageUnits as u32)),
+            At::<Brokerage>::new(const { CommercialAccount::BrokerageUnits as u32 }),
             ticks(units, 0),
         );
         retail.add_brokerage(
-            At::<Brokerage>::new(comptime!(CommercialAccount::Commission as u32)),
+            At::<Brokerage>::new(const { CommercialAccount::Commission as u32 }),
             earned,
         );
     }

@@ -1,4 +1,5 @@
 use crate::{system::Purpose, table::Table};
+use cubecl::prelude::*;
 
 pub use crate::{
     model,
@@ -11,6 +12,24 @@ pub use anyhow::Result;
 pub mod backend {
     pub use bad_econ_compute;
     pub use cubecl;
+}
+
+pub mod prelude {
+    pub use super::{
+        backend::{bad_econ_compute, cubecl},
+        filled,
+    };
+    pub use crate::{calculation, value};
+    pub use cubecl::prelude::{Array as Scratch, *};
+}
+
+#[cube]
+pub fn filled<T: Numeric>(value: T, #[comptime] count: usize) -> Array<T> {
+    let mut values = Array::<T>::new(count);
+    for index in 0..count {
+        values[index] = value;
+    }
+    values
 }
 
 pub trait Entity: Table + Sized {

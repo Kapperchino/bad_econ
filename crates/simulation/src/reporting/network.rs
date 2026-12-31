@@ -1,6 +1,6 @@
 use crate::Simulation;
 use anyhow::Result;
-use bad_econ_compute::gpu::device::WordRange;
+use bad_econ_core::gpu::device::WordRange;
 use bad_econ_core::table::TableName;
 use bad_econ_domain::network::{Geometry, NetworkProbe, NetworkSample, Observation};
 use bad_econ_domain::railway::Carting;

@@ -4,7 +4,7 @@ use crate::runtime::{
 };
 use crate::{Simulation, Trace, registry::commit::review_firms};
 use anyhow::{Result, anyhow};
-use bad_econ_compute::gpu::ledger::Scope;
+use bad_econ_core::gpu::ledger::Scope;
 use bad_econ_core::world::Rewound;
 use bad_econ_domain::*;
 use bad_econ_economy::subsystem::phase_name;

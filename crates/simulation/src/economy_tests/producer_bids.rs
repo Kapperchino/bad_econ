@@ -14,7 +14,7 @@ mod tests {
             .config()
             .clone();
         config.commercial_networks = CommercialNetworks::Enabled;
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         config.firms = device.workgroup() + 1;
         let site = Position { x: 500, y: 500 };
         let technique = Technique::new(60, 1, 10)?;

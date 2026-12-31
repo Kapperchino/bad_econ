@@ -2,14 +2,15 @@ use super::{
     records::{Petitions, requested},
     request::RequestKind,
 };
-use bad_econ_compute::storage::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{
     layout::{LOW_WORD, NO_ACTOR},
     words::*,
 };
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
     list::Listed,
-    system,
+    model,
     system::Clock,
     table,
     table::{Ref, Unique},
@@ -22,14 +23,13 @@ use bad_econ_world::{
     location::Location,
     tables::{Actor, ActorRow, Actors, Profiles},
 };
-use cubecl::prelude::*;
 
 #[table]
 pub struct MoveAccount {
     actor: Unique<Actor>,
 }
 
-#[cube]
+#[calculation]
 fn remit_fare<T: 'static>(
     mover: &mut ActorRow,
     config: &EconomyConfig,
@@ -43,9 +43,9 @@ fn remit_fare<T: 'static>(
     }
 }
 
-#[system(over = Actor)]
+#[model]
 pub(super) fn pay_fares(
-    mut mover: ActorRow,
+    mover: &mut Actor,
     config: EconomyConfig,
     petitions: Listed<Petitions>,
     mut arrivals: Outgoing<Arrivals<Actor>>,
@@ -53,19 +53,19 @@ pub(super) fn pay_fares(
     remit_fare(&mut mover, &config, &petitions, &mut arrivals);
 }
 
-#[system(over = MoveAccount)]
+#[model]
 pub(super) fn pay_independent_fares(
-    account: MoveAccountRow,
+    account: &MoveAccount,
     actors: Actors,
     config: EconomyConfig,
     petitions: Listed<Petitions>,
     mut arrivals: Outgoing<Arrivals<MoveAccount>>,
 ) {
-    let mut mover = actors.claim(account.actor());
+    let mut mover = actors.claim(account.actor);
     remit_fare(&mut mover, &config, &petitions, &mut arrivals);
 }
 
-#[cube]
+#[calculation]
 fn arrival(actors: &Actors, destination: u32) -> Location {
     let settler = actors.live(Ref::<Actor>::new(destination));
     Location::new(
@@ -74,7 +74,7 @@ fn arrival(actors: &Actors, destination: u32) -> Location {
     )
 }
 
-#[cube]
+#[calculation]
 fn relocate(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -97,27 +97,26 @@ fn relocate(
             select(arrived, settled.y, there.y),
         );
         let duration = max(here.distance(&target).div_ceil(config.shipment_speed), 1);
-        mover.set_previous_x(ticks(here.x, 0));
-        mover.set_previous_y(ticks(here.y, 0));
-        mover.set_move_x(ticks(target.x, 0));
-        mover.set_move_y(ticks(target.y, 0));
-        mover.set_move_due(plus(ticks(day, 0), ticks(duration, 0)).value);
+        mover.previous_x = ticks(here.x, 0);
+        mover.previous_y = ticks(here.y, 0);
+        mover.move_x = ticks(target.x, 0);
+        mover.move_y = ticks(target.y, 0);
+        mover.move_due = plus(ticks(day, 0), ticks(duration, 0)).value;
     }
     if request.is(RequestKind::Arrive) || request.is(RequestKind::WageDependency) {
-        mover.set_move_due(zero());
-        mover.set_move_target(zero());
-        if comptime!(
-            config.property == PropertyModel::Regional || config.economy == Economy::Industrial
-        ) {
-            mover.set_land_plots(zero());
-            mover.set_crop_work(zero());
+        mover.move_due = zero();
+        mover.move_target = zero();
+        if const { config.property == PropertyModel::Regional || config.economy == Economy::Industrial }
+        {
+            mover.land_plots = zero();
+            mover.crop_work = zero();
         }
     }
 }
 
-#[system(over = Actor)]
+#[model]
 pub(super) fn apply_petitions(
-    mut row: ActorRow,
+    row: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -137,14 +136,14 @@ pub(super) fn apply_petitions(
     );
     let request = requested(&petitions, row.id().row());
     if request.is(RequestKind::Expand) {
-        let pending = row.pending_capacity();
-        row.set_pending_capacity(positive(pending, ticks(request.places(), 0)));
+        let pending = row.pending_capacity;
+        row.pending_capacity = positive(pending, ticks(request.places(), 0));
     }
 }
 
-#[system(over = MoveAccount)]
+#[model]
 pub(super) fn settle_moves(
-    account: MoveAccountRow,
+    account: &MoveAccount,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -152,7 +151,7 @@ pub(super) fn settle_moves(
     petitions: Listed<Petitions>,
     arrivals: Incoming<Arrivals<MoveAccount>>,
 ) {
-    let mut mover = actors.claim(account.actor());
+    let mut mover = actors.claim(account.actor);
     let key = mover.id().row();
     arrivals.collect(&mut mover, key);
     relocate(

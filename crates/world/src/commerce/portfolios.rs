@@ -3,22 +3,22 @@ use crate::{
     tables::{Contact, Portfolio, contact, portfolio},
 };
 use anyhow::Result;
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
+use bad_econ_core::model::prelude::*;
 use bad_econ_core::{
     table::{ColumnId, ColumnMarker, Mirror, Ref, Table},
     world::{TableStore, Version, World as CoreWorld},
 };
 use bad_econ_domain::commerce::*;
-use cubecl::prelude::*;
 
-#[cube]
+#[calculation]
 pub fn portfolio_of(config: &EconomyConfig, firm: u32) -> Ref<Portfolio> {
     Ref::<Portfolio>::new(firm - config.first_firm)
 }
 
-#[cube]
+#[calculation]
 pub fn contact_of(config: &EconomyConfig, firm: u32, slot: u32) -> Ref<Contact> {
-    Ref::<Contact>::new((firm - config.first_firm) * comptime!(PORTFOLIO_SLOTS as u32) + slot)
+    Ref::<Contact>::new((firm - config.first_firm) * const { PORTFOLIO_SLOTS as u32 } + slot)
 }
 
 struct SavedColumn {

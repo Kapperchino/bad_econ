@@ -1,70 +1,70 @@
-use bad_econ_compute::storage::codes::{Code, CodeExpand, code_word};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::codes::*;
 use bad_econ_domain::{ActorKind, Good, codes::WordCode, enterprise::EnterpriseState};
-use cubecl::prelude::*;
 
 pub type KernelActorKind = Code<ActorKind>;
 
-#[cube]
-pub fn good_word(#[comptime] good: Good) -> u32 {
-    comptime!(good.word())
+#[calculation]
+pub fn good_word(#[fixed] good: Good) -> u32 {
+    const { good.word() }
 }
 
-#[cube]
+#[calculation]
 pub fn good_word_at(index: usize) -> u32 {
-    index as u32 + comptime!(Good::ALL[0].word())
+    index as u32 + const { Good::ALL[0].word() }
 }
 
-#[cube]
+#[calculation]
 pub trait Trading {
-    fn before(&self, #[comptime] code: EnterpriseState) -> bool;
-    fn at_least(&self, #[comptime] code: EnterpriseState) -> bool;
+    fn before(&self, #[fixed] code: EnterpriseState) -> bool;
+    fn at_least(&self, #[fixed] code: EnterpriseState) -> bool;
     fn is_trading(&self) -> bool;
 }
 
-#[cube]
+#[calculation]
 impl Trading for Code<EnterpriseState> {
-    fn before(&self, #[comptime] code: EnterpriseState) -> bool {
-        self.bits() < comptime!(code.word())
+    fn before(&self, #[fixed] code: EnterpriseState) -> bool {
+        self.bits() < const { code.word() }
     }
 
-    fn at_least(&self, #[comptime] code: EnterpriseState) -> bool {
-        self.bits() >= comptime!(code.word())
+    fn at_least(&self, #[fixed] code: EnterpriseState) -> bool {
+        self.bits() >= const { code.word() }
     }
 
     fn is_trading(&self) -> bool {
         self.bits() > code_word::<EnterpriseState>(EnterpriseState::Forming)
-            && self.bits() < comptime!(EnterpriseState::Liquidating.word())
+            && self.bits() < const { EnterpriseState::Liquidating.word() }
     }
 }
 
-#[cube]
+#[calculation]
 pub trait Kind {
     fn is_household(&self) -> bool;
-    fn produces(&self, #[comptime] good: Good) -> bool;
+    fn produces(&self, #[fixed] good: Good) -> bool;
     fn is_trading_firm(&self) -> bool;
     fn produces_staple(&self) -> bool;
 }
 
-#[cube]
+#[calculation]
 impl Kind for Code<ActorKind> {
     fn is_household(&self) -> bool {
-        self.bits() == comptime!(ActorKind::HOUSEHOLD_WORD)
+        self.bits() == const { ActorKind::HOUSEHOLD_WORD }
     }
 
-    fn produces(&self, #[comptime] good: Good) -> bool {
-        self.bits() == comptime!(good.word())
+    fn produces(&self, #[fixed] good: Good) -> bool {
+        self.bits() == const { good.word() }
     }
 
     fn is_trading_firm(&self) -> bool {
-        self.bits() != comptime!(ActorKind::HOUSEHOLD_WORD)
-            && self.is_not(comptime!(ActorKind::Firm(Good::Housing)))
-            && self.is_not(comptime!(ActorKind::Firm(Good::Railway)))
+        self.bits() != (const { ActorKind::HOUSEHOLD_WORD })
+            && self.is_not(const { ActorKind::Firm(Good::Housing) })
+            && self.is_not(const { ActorKind::Firm(Good::Railway) })
     }
 
     fn produces_staple(&self) -> bool {
         let word = self.bits();
-        word == comptime!(Good::Grain.word())
-            || word == comptime!(Good::Flour.word())
-            || word == comptime!(Good::Bread.word())
+        word == (const { Good::Grain.word() })
+            || word == (const { Good::Flour.word() })
+            || word == const { Good::Bread.word() }
     }
 }

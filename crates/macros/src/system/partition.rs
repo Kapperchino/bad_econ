@@ -8,7 +8,7 @@ use syn::{
 };
 
 pub(super) struct Partition {
-    row: Ident,
+    pub(super) row: Ident,
     key: Ident,
     error: Option<Error>,
 }

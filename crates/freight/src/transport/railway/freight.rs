@@ -30,7 +30,7 @@ pub struct Rail {
     pub map: RailMap,
 }
 
-#[cube]
+#[calculation]
 impl Rail {
     pub fn candidate(
         &self,

@@ -9,13 +9,13 @@ use bad_econ_world::{
     tables::{Actor, ActorView, Actors, FirmView, Firms},
 };
 
-#[derive(CubeType)]
+#[value]
 pub struct Trader {
     pub actor: ActorView,
     pub retail: FirmView,
 }
 
-#[cube]
+#[calculation]
 impl Trader {
     pub fn new(actor: ActorView, retail: FirmView) -> Trader {
         Trader { actor, retail }
@@ -34,14 +34,14 @@ impl Trader {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Marketplace<'a> {
     pub tables: &'a MarketTables,
     pub config: &'a EconomyConfig,
     pub profiles: &'a Profiles<Reading>,
 }
 
-#[cube]
+#[calculation]
 impl<'a> Marketplace<'a> {
     pub fn new(
         tables: &'a MarketTables,
@@ -60,7 +60,7 @@ impl<'a> Marketplace<'a> {
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn reserve(market: &Marketplace<'_>, trader: &Trader, good: u32) -> Ticks {
     let config = market.config;
     let actor = &trader.actor;
@@ -87,12 +87,12 @@ pub(crate) fn reserve(market: &Marketplace<'_>, trader: &Trader, good: u32) -> T
     held
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn supplier(market: &Marketplace<'_>, trader: &Trader, good: u32) -> bool {
     let config = market.config;
     let actor = &trader.actor;
     let k = market.kind(actor);
-    let farming = comptime!(config.home_production == HomeProduction::Available)
+    let farming = (const { config.home_production == HomeProduction::Available })
         && actor.living_members().extract(LOW_WORD) > 0
         && actor.grain_quote().extract(LOW_WORD) > 0;
     let crop = good == good_word(Good::Grain) || good == good_word(Good::Fodder);
@@ -109,14 +109,15 @@ pub(crate) fn supplier(market: &Marketplace<'_>, trader: &Trader, good: u32) -> 
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub(crate) struct Stock {
     pub quote: u32,
     pub available: Ticks,
     pub offered: bool,
 }
 
-#[cube]
+#[calculation]
 impl Stock {
     pub fn new(market: &Marketplace<'_>, trader: &Trader, good: u32) -> Self {
         let cells = TradeCells::of(market.profiles, &trader.actor, &trader.retail, good);
@@ -129,7 +130,7 @@ impl Stock {
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn offers(market: &Marketplace<'_>, trader: &Trader, good: u32) -> bool {
     supplier(market, trader, good)
         && lt(
@@ -138,7 +139,7 @@ pub(crate) fn offers(market: &Marketplace<'_>, trader: &Trader, good: u32) -> bo
         )
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn counterparty(
     market: &Marketplace<'_>,
     timetables: &routing::Timetables,
@@ -158,7 +159,7 @@ pub(crate) fn counterparty(
         crate::market::distribution::profitable_resale(
             market, timetables, buyer, seller, good, quote, trip,
         )
-    } else if comptime!(market.config.store_network == StoreNetwork::Separate) {
+    } else if const { market.config.store_network == StoreNetwork::Separate } {
         let buyer_kind = profiles.at(Ref::beside(buyer.actor.id())).kind();
         let store = shop(&seller.actor);
         let factory = output > 0 && !merchant(&seller.actor);
@@ -172,7 +173,7 @@ pub(crate) fn counterparty(
                     && profiles
                         .at(Ref::beside(buyer.actor.id()))
                         .typical_capacity()
-                        >= comptime!(EnterpriseModel::FACTORY_PURCHASE_CAPACITY))
+                        >= const { EnterpriseModel::FACTORY_PURCHASE_CAPACITY })
         } else if buyer_is_dealer {
             !merchant(&seller.actor)
         } else {
@@ -185,7 +186,7 @@ pub(crate) fn counterparty(
             || (profiles.at(Ref::beside(buyer.actor.id())).kind().bits() == good_word(Good::Flour)
                 && farming::sells_direct(profiles, &seller.actor, output))
     } else {
-        output > 0 || comptime!(market.config.home_production == HomeProduction::Unavailable)
+        output > 0 || const { market.config.home_production == HomeProduction::Unavailable }
     }
 }
 
@@ -208,21 +209,21 @@ impl Listing {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn operating(actor: &ActorView) -> bool {
     actor
         .code::<EnterpriseState>()
         .is(EnterpriseState::Operating)
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn trading(actor: &ActorView) -> bool {
     actor
         .code::<EnterpriseState>()
         .before(EnterpriseState::Liquidating)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn makes(market: &Marketplace<'_>, trader: &Trader, good: u32) -> bool {
     let kind = market.kind(&trader.actor);
     trading(&trader.actor)
@@ -230,7 +231,7 @@ pub(super) fn makes(market: &Marketplace<'_>, trader: &Trader, good: u32) -> boo
         && (kind.bits() == good || by_product(kind.bits()) == good)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn opened(market: &Marketplace<'_>, trader: &Trader) -> bool {
     let actor = &trader.actor;
     market.kind(actor).is_household()
@@ -239,7 +240,7 @@ pub(super) fn opened(market: &Marketplace<'_>, trader: &Trader) -> bool {
             .is_not(EnterpriseState::Forming)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn discoverable(
     market: &Marketplace<'_>,
     parameters: &EconomyParameters,
@@ -253,7 +254,7 @@ pub(super) fn discoverable(
     let k = profile.kind();
     let trading = trading(actor);
     let producer = !k.is_household() && k.bits() == good && trading;
-    match comptime!(Listing::of(parameters.market, config.store_network)) {
+    match const { Listing::of(parameters.market, config.store_network) } {
         Listing::Shops => shop(actor) && trading,
         Listing::Producers => producer && !distributor,
         Listing::Suppliers => {
@@ -272,8 +273,8 @@ pub(super) fn discoverable(
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_compute::testing::device;
-    use bad_econ_core::{system, system::Config, world::Version};
+    use bad_econ_core::testing::device;
+    use bad_econ_core::{model, system::Config, world::Version};
     use bad_econ_domain::{
         Economy, Experiment, GroupTarget, LayoutColumn, RetailAccount, Scenario,
     };
@@ -283,9 +284,9 @@ mod tests {
         world::{Opening, World},
     };
 
-    #[system(over = Actor)]
+    #[model]
     fn list_suppliers(
-        mut actor: ActorRow,
+        actor: &mut Actor,
         config: EconomyConfig,
         tables: MarketTables,
         profiles: Profiles<Reading>,
@@ -296,7 +297,7 @@ mod tests {
             let market = Marketplace::new(&tables, &config, &profiles);
             let trader = Trader::new(actor.view(), firms.beside(&actor).view());
             let listed = discoverable(&market, &terms.value, &trader);
-            actor.set_demand(ticks(u32::cast_from(listed), 0));
+            actor.demand = ticks(listed as u32, 0);
         }
     }
 

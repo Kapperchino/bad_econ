@@ -1,7 +1,7 @@
 use crate::flags::{InputMarket, MarketFlag};
+use bad_econ_core::model::prelude::*;
 use bad_econ_core::parameters;
 use bad_econ_domain::Good;
-use cubecl::prelude::*;
 
 #[parameters]
 pub struct EconomyParameters {
@@ -9,7 +9,7 @@ pub struct EconomyParameters {
     matching_round: u32,
     settlement_rotation: u32,
     market_lot: u32,
-    #[cube(comptime)]
+    #[fixed]
     market: MarketFlag,
     good: u32,
 }
@@ -27,20 +27,20 @@ impl EconomyParameters {
     }
 }
 
-#[cube]
+#[calculation]
 impl EconomyParameters {
     pub fn early_round(&self) -> bool {
         self.matching_round + 1 < super::policy::MATCHING_ROUNDS as u32
     }
 
     pub fn traded_good(&self) -> u32 {
-        match comptime!(self.market) {
-            MarketFlag::Input(InputMarket::Grain) => u32::new(Good::Grain as i64),
-            MarketFlag::Input(InputMarket::Flour) => u32::new(Good::Flour as i64),
-            MarketFlag::Input(InputMarket::Construction) => u32::new(Good::Construction as i64),
+        match const { self.market } {
+            MarketFlag::Input(InputMarket::Grain) => const { Good::Grain as u32 },
+            MarketFlag::Input(InputMarket::Flour) => const { Good::Flour as u32 },
+            MarketFlag::Input(InputMarket::Construction) => const { Good::Construction as u32 },
             MarketFlag::Input(InputMarket::Other) | MarketFlag::Consumer(_) => self.good,
-            MarketFlag::Household => u32::new(Good::Bread as i64),
-            _ => u32::new(0),
+            MarketFlag::Household => const { Good::Bread as u32 },
+            _ => 0u32,
         }
     }
 }

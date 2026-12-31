@@ -1,12 +1,13 @@
 use super::{firm_reserve, shares::SHARE_UNITS};
 use anyhow::{Context, Result};
-use bad_econ_compute::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::{
     Device,
     storage::{codes::code_word, flags::KernelFaults, layout::LOW_WORD, words::*},
 };
 use bad_econ_core::{
     fault::{ArithmeticOverflow, ArithmeticUnderflow, Faults},
-    system,
+    model,
     table::Ref,
     world::TableStore,
 };
@@ -17,14 +18,13 @@ use bad_econ_domain::{
 };
 pub use bad_econ_world::clearing::{Share, ShareMirror, distribute_dividends};
 use bad_econ_world::clearing::{ShareRow, share};
-use bad_econ_world::kinds::{Kind, KindExpand};
+use bad_econ_world::kinds::*;
 use bad_econ_world::{
     configuration::EconomyConfig,
     host::{InvalidCoordinate, raise},
     policy::POLICY_SCALE,
     tables::{Actor, ActorRow, Actors, Profiles, actor, profile},
 };
-use cubecl::prelude::*;
 use std::collections::HashMap;
 
 enum IdentityIndex<'a> {
@@ -97,7 +97,7 @@ pub fn shares<'a>(
     ))
 }
 
-#[system(over = Share)]
+#[model]
 #[access(
     reads(
         firm,
@@ -115,13 +115,13 @@ pub fn shares<'a>(
     faults(ArithmeticOverflow, InvalidCoordinate)
 )]
 pub fn declare_dividends(
-    mut row: ShareRow,
+    row: &mut Share,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
     mut faults: Faults,
 ) {
-    let firm = actors.at(row.firm());
+    let firm = actors.at(row.firm);
     let mut raised = KernelFaults::none();
     let profile = profiles.at(Ref::beside(firm.id()));
     let reserve = firm_reserve(
@@ -137,31 +137,31 @@ pub fn declare_dividends(
         POLICY_SCALE,
     )
     .accumulate(&mut raised);
-    let payment = ratio(distributed, row.units(), SHARE_UNITS).accumulate(&mut raised);
-    let estate = actors.at(row.holder()).estate_settled().extract(LOW_WORD);
-    row.set_payment(select(
+    let payment = ratio(distributed, row.units, SHARE_UNITS).accumulate(&mut raised);
+    let estate = actors.at(row.holder).estate_settled().extract(LOW_WORD);
+    row.payment = select(
         estate == code_word::<EstateStatus>(EstateStatus::Unclaimed),
         zero(),
         payment,
-    ));
+    );
     raise(&mut faults, raised);
 }
 
-#[system(over = Actor)]
+#[model]
 #[access(
     reads(business_opening_cash, Profile::kind),
     writes(business_closing_cash, cash, public_funds, public_revenue),
     faults(ArithmeticOverflow, ArithmeticUnderflow)
 )]
 pub fn levy_corporate_tax(
-    mut row: ActorRow,
+    row: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     mut faults: Faults,
 ) {
     let mut raised = KernelFaults::none();
-    let closing = row.business_closing_cash();
-    let profit = positive(closing, row.business_opening_cash());
+    let closing = row.business_closing_cash;
+    let profit = positive(closing, row.business_opening_cash);
     let due = ratio(
         profit,
         config.statutes.setting(Statute::CorporateTax),
@@ -171,9 +171,9 @@ pub fn levy_corporate_tax(
     let tax = select(
         profiles.at(Ref::beside(row.id())).kind().is_household(),
         zero(),
-        minimum(due, row.cash()),
+        minimum(due, row.cash),
     );
     bad_econ_world::posting::tax(&mut row, tax);
-    row.set_business_closing_cash(minus(closing, tax));
+    row.business_closing_cash = minus(closing, tax);
     raise(&mut faults, raised);
 }

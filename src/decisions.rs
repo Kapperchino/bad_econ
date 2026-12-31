@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow};
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_domain::{
     ActorKind, ColumnIndex, Detail, Economy, Experiment, Field, Good, GroupTarget, Scenario,
     StateColumn, enterprise::ExpansionPolicy, labor::UnionStanding,

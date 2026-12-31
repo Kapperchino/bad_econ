@@ -1,8 +1,9 @@
 use crate::Simulation;
 use anyhow::{Context, Result};
-use bad_econ_compute::testing::device;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::testing::device;
 use bad_econ_core::{
-    system,
+    model,
     system::Clock,
     table,
     table::{Mirror, Reading, Ref, Table},
@@ -17,7 +18,6 @@ use bad_econ_world::{
     Ticks,
     tables::{Actor, Actors, Bulletin, LocalMarket, Profiles},
 };
-use cubecl::prelude::*;
 use std::collections::BTreeMap;
 
 const DAY: u64 = 40;
@@ -31,23 +31,23 @@ pub struct Question {
     shortage: Ticks,
 }
 
-#[system(over = Question)]
+#[model]
 fn answer(
-    mut question: QuestionRow,
+    question: &mut Question,
     profiles: Profiles<Reading>,
     actors: Actors,
     news: News,
     clock: Clock,
 ) {
-    let person = actors.at(Ref::<Actor>::new(question.person()));
+    let person = actors.at(Ref::<Actor>::new(question.person));
     let home = profiles.at(Ref::beside(person.id())).location();
     let hearsay = Hearsay::of(&news, &actors, &person, home, clock.day());
-    let good = question.good();
+    let good = question.good;
     let supplier = hearsay.supplier(good);
     let shortage = hearsay.shortage(good);
-    question.set_known(supplier.known);
-    question.set_price(supplier.price);
-    question.set_shortage(shortage);
+    question.known = supplier.known;
+    question.price = supplier.price;
+    question.shortage = shortage;
 }
 
 pub(crate) fn revise<T: Table>(

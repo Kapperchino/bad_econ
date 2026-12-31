@@ -13,7 +13,7 @@ pub(crate) mod tests {
         reporting::observation::{DayAudit, launch, observe_rings},
         runtime::Audit,
     };
-    use bad_econ_compute::testing::device;
+    use bad_econ_core::testing::device;
     use bad_econ_core::{operator::TickPatch, table::ColumnMarker, world::Version};
     use bad_econ_domain::{Experiment, Scenario};
     use bad_econ_economy::accounting::audit;
@@ -252,8 +252,7 @@ pub(crate) mod tests {
         requests[firm] = RequestWord::new(RequestKind::Expand, 1);
         let pending = Filed::requests(&simulation, &requests)?;
         let mut control = simulation.world.device.read(&simulation.world.faults)?;
-        control[bad_econ_compute::storage::flags::FAULT_WORD] =
-            FaultFlags::ARITHMETIC_OVERFLOW.bits();
+        control[bad_econ_core::storage::flags::FAULT_WORD] = FaultFlags::ARITHMETIC_OVERFLOW.bits();
         simulation
             .world
             .device

@@ -1,5 +1,5 @@
-use anyhow::Result;
-use bad_econ_core::prelude::*;
+use bad_econ_core::model::{LatticeShape, Result, Vec2, model};
+use bad_econ_core::system::Purpose;
 use std::time::Instant;
 
 pub struct Step;
@@ -13,161 +13,157 @@ impl Purpose for Litter {
     const NAME: &'static str = "litter";
 }
 
-#[table]
-pub struct Patch {
-    grass: f32,
-    grazers: u32,
-}
+#[model]
+mod land {
+    use super::{Litter, Step};
 
-#[table(spare_percent = 50)]
-pub struct Sheep {
-    #[sight(1.5)]
-    position: Vec2,
-    energy: f32,
-    hunter: Option<Ref<Wolf>>,
-}
+    pub struct Patch {
+        pub grass: f32,
+        pub grazers: u32,
+    }
 
-#[table(spare_percent = 50)]
-pub struct Wolf {
-    position: Vec2,
-    energy: f32,
-    prey: Option<Ref<Sheep>>,
-}
+    #[spare_percent(50)]
+    pub struct Sheep {
+        #[sight(1.5)]
+        pub position: Vec2,
+        pub energy: f32,
+        pub hunter: Option<Ref<Wolf>>,
+    }
 
-#[record]
-pub struct Lamb {
-    mother: Ref<Sheep>,
-}
+    #[spare_percent(50)]
+    pub struct Wolf {
+        pub position: Vec2,
+        pub energy: f32,
+        pub prey: Option<Ref<Sheep>>,
+    }
 
-#[record]
-pub struct Cub {
-    mother: Ref<Wolf>,
-}
+    #[settings]
+    pub struct Nature {
+        pub side: f32,
+        pub regrowth: f32,
+        pub bite: f32,
+        pub sheep_hunger: f32,
+        pub wolf_hunger: f32,
+        pub meal: f32,
+        pub sheep_litter: f32,
+        pub wolf_litter: f32,
+    }
 
-#[parameters]
-pub struct Nature {
-    side: f32,
-    regrowth: f32,
-    bite: f32,
-    sheep_hunger: f32,
-    wolf_hunger: f32,
-    meal: f32,
-    sheep_litter: f32,
-    wolf_litter: f32,
-}
-
-#[system(over = Patch)]
-fn regrow(mut patch: PatchRow, nature: Nature) {
-    patch.set_grass(min(patch.grass() + nature.regrowth, 1.0));
-    patch.set_grazers(0);
-}
-
-#[system(over = Sheep)]
-fn roam(mut sheep: SheepRow, draw: Draw<Step>, nature: Nature) {
-    let step = Vec2::new(draw.unit(0) - 0.5, draw.unit(1) - 0.5);
-    sheep.set_position((sheep.position() + step).wrapped(nature.side));
-}
-
-#[cube]
-fn under(patches: &Patchs, position: Vec2) -> Ref<Patch> {
-    patches.cell(u32::cast_from(position.x), u32::cast_from(position.y))
-}
-
-#[system(over = Sheep)]
-fn arrive(sheep: SheepRow, patches: Patchs, mut grazers: Give<patch::grazers>) {
-    grazers.give(under(&patches, sheep.position()), 1);
-}
-
-#[system(over = Sheep)]
-fn graze(mut sheep: SheepRow, patches: Patchs, mut grass: Give<patch::grass>, nature: Nature) {
-    let here = under(&patches, sheep.position());
-    let patch = patches.at(here);
-    let share = min(patch.grass() / f32::cast_from(patch.grazers()), nature.bite);
-    grass.give(here, -share);
-    sheep.add_energy(share - nature.sheep_hunger);
-}
-
-#[system(over = Wolf)]
-fn stalk(
-    mut wolf: WolfRow,
-    near: Near<sheep::position>,
-    draw: Draw<Step>,
-    mut hunter: Claim<sheep::hunter>,
-    nature: Nature,
-) {
-    let mut closest = 1000.0f32;
-    let mut prey = Link::<Sheep>::none();
-    let mut step = Vec2::new(draw.unit(0) - 0.5, draw.unit(1) - 0.5);
-    for other in near.within(wolf.position(), 1.5) {
-        if other.distance_squared < closest {
-            closest = other.distance_squared;
-            prey = Link::<Sheep>::some(other.id);
-            step = other.offset;
+    impl Patch {
+        fn regrow(&mut self, nature: Nature) {
+            self.grass = min(self.grass + nature.regrowth, 1.0);
+            self.grazers = 0;
         }
     }
-    if prey.is_some() {
-        hunter.claim(prey.target());
-    }
-    wolf.set_prey(prey);
-    wolf.set_position((wolf.position() + step).wrapped(nature.side));
-}
 
-#[system(over = Wolf)]
-fn feast(mut wolf: WolfRow, flock: Sheeps, nature: Nature) {
-    let prey = wolf.prey();
-    wolf.sub_energy(nature.wolf_hunger);
-    if prey.is_some() {
-        let hunter = flock.at(prey.target()).hunter();
-        if hunter.is_some() && hunter.target().row() == wolf.id().row() {
-            wolf.add_energy(nature.meal);
+    impl Sheep {
+        #[named(roam)]
+        fn roam(&mut self, draw: Draw<Step>, nature: Nature) {
+            let step = Vec2::new(draw.unit(0) - 0.5, draw.unit(1) - 0.5);
+            self.position = (self.position + step).wrapped(nature.side);
+        }
+
+        fn arrive(&self, patches: &mut [Patch]) {
+            let here = patches.cell(self.position.x as u32, self.position.y as u32);
+            patches[here].grazers += 1;
+        }
+
+        fn graze(&mut self, patches: &mut [Patch], nature: Nature) {
+            let here = patches.cell(self.position.x as u32, self.position.y as u32);
+            let share = min(
+                patches[here].grass / patches[here].grazers as f32,
+                nature.bite,
+            );
+            patches[here].grass += -share;
+            self.energy += share - nature.sheep_hunger;
         }
     }
-    wolf.set_prey(Link::<Sheep>::none());
-}
 
-#[system(over = Sheep)]
-fn fall(sheep: SheepRow, mut gone: Emit<Despawn<Sheep>>) {
-    if sheep.hunter().is_some() || sheep.energy() <= 0.0 {
-        gone.emit(Despawn::<Sheep>::new(sheep.id()));
+    impl Wolf {
+        #[named(stalk)]
+        fn stalk(
+            &mut self,
+            near: Near<sheep::position>,
+            draw: Draw<Step>,
+            flock: &mut [Sheep],
+            nature: Nature,
+        ) {
+            let mut closest = 1000.0f32;
+            let mut prey = Link::<Sheep>::none();
+            let mut step = Vec2::new(draw.unit(0) - 0.5, draw.unit(1) - 0.5);
+            for other in near.within(self.position, 1.5) {
+                if other.distance_squared < closest {
+                    closest = other.distance_squared;
+                    prey = Link::<Sheep>::some(other.id);
+                    step = other.offset;
+                }
+            }
+            if prey.is_some() {
+                flock[prey.target().row()].hunter.claim();
+            }
+            self.prey = prey;
+            self.position = (self.position + step).wrapped(nature.side);
+        }
+
+        fn feast(&mut self, flock: &[Sheep], nature: Nature) {
+            let prey = self.prey;
+            self.energy -= nature.wolf_hunger;
+            if prey.is_some() {
+                let hunter = flock[prey.target().row()].hunter;
+                if hunter.is_some() && hunter.target().row() == self.index() {
+                    self.energy += nature.meal;
+                }
+            }
+            self.prey = Link::<Sheep>::none();
+        }
+    }
+
+    impl Sheep {
+        fn fall(&self) {
+            if self.hunter.is_some() || self.energy <= 0.0 {
+                self.despawn();
+            }
+        }
+    }
+
+    impl Wolf {
+        fn starve(&self) {
+            if self.energy <= 0.0 {
+                self.despawn();
+            }
+        }
+    }
+
+    impl Sheep {
+        #[named(breed_sheep)]
+        fn breed(&mut self, draw: Draw<Litter>, nature: Nature) {
+            if draw.unit(0) < nature.sheep_litter * self.energy {
+                self.energy *= 0.5;
+                self.spawn(Self {
+                    position: self.position,
+                    energy: self.energy,
+                    hunter: Link::<Wolf>::none(),
+                });
+            }
+        }
+    }
+
+    impl Wolf {
+        #[named(breed_wolves)]
+        fn breed(&mut self, draw: Draw<Litter>, nature: Nature) {
+            if draw.unit(0) < nature.wolf_litter * self.energy {
+                self.energy *= 0.5;
+                self.spawn(Self {
+                    position: self.position,
+                    energy: self.energy,
+                    prey: Link::<Sheep>::none(),
+                });
+            }
+        }
     }
 }
 
-#[system(over = Wolf)]
-fn starve(wolf: WolfRow, mut gone: Emit<Despawn<Wolf>>) {
-    if wolf.energy() <= 0.0 {
-        gone.emit(Despawn::<Wolf>::new(wolf.id()));
-    }
-}
-
-#[system(over = Sheep)]
-fn breed_sheep(mut sheep: SheepRow, draw: Draw<Litter>, nature: Nature, mut lambs: Emit<Lamb>) {
-    if draw.unit(0) < nature.sheep_litter * sheep.energy() {
-        sheep.set_energy(sheep.energy() * 0.5);
-        lambs.emit(Lamb { mother: sheep.id() });
-    }
-}
-
-#[system(over = Stream<Lamb>)]
-fn raise_lamb(lamb: Lamb, mut child: SheepRow, flock: Sheeps) {
-    let mother = flock.at(lamb.mother);
-    child.set_position(mother.position());
-    child.set_energy(mother.energy());
-}
-
-#[system(over = Wolf)]
-fn breed_wolves(mut wolf: WolfRow, draw: Draw<Litter>, nature: Nature, mut cubs: Emit<Cub>) {
-    if draw.unit(0) < nature.wolf_litter * wolf.energy() {
-        wolf.set_energy(wolf.energy() * 0.5);
-        cubs.emit(Cub { mother: wolf.id() });
-    }
-}
-
-#[system(over = Stream<Cub>)]
-fn raise_cub(cub: Cub, mut child: WolfRow, pack: Wolfs) {
-    let mother = pack.at(cub.mother);
-    child.set_position(mother.position());
-    child.set_energy(mother.energy());
-}
+use land::{Nature, Patch, Sheep, Wolf};
 
 fn scattered(row: usize, salt: u32) -> f32 {
     let mixed = (row as u32 ^ salt.rotate_left(16)).wrapping_mul(0x9e37_79b1);
@@ -183,7 +179,7 @@ fn main() -> Result<()> {
         x: scattered(row, salt) * side as f32,
         y: scattered(row, salt + 1) * side as f32,
     };
-    let mut builder = WorldBuilder::default();
+    let mut builder = land::builder();
     builder
         .parameters(Nature {
             side: side as f32,
@@ -195,31 +191,24 @@ fn main() -> Result<()> {
             sheep_litter: 0.04,
             wolf_litter: 0.1,
         })
-        .lattice::<Patch>(LatticeShape::new(side, side), |patches, row| {
-            patches.set_grass(row, scattered(row, 1));
+        .grid(LatticeShape::new(side, side), |row| Patch {
+            grass: scattered(row, 1),
+            grazers: 0,
         })
-        .populate::<Sheep>(patches / 2, move |sheep, row| {
-            sheep.set_position(row, place(row, 2));
-            sheep.set_energy(row, 1.0);
+        .create(patches / 2, move |row| Sheep {
+            position: place(row, 2),
+            energy: 1.0,
+            hunter: None,
         })
-        .populate::<Wolf>(patches / 40, move |wolves, row| {
-            wolves.set_position(row, place(row, 4));
-            wolves.set_energy(row, 1.0);
-        })
-        .step(regrow)
-        .step(roam)
-        .step(arrive)
-        .step(graze)
-        .step(stalk)
-        .step(feast)
-        .despawn::<Sheep>(fall)
-        .despawn::<Wolf>(starve)
-        .spawn::<Sheep, _, _>(breed_sheep, raise_lamb)
-        .spawn::<Wolf, _, _>(breed_wolves, raise_cub);
+        .create(patches / 40, move |row| Wolf {
+            position: place(row, 4),
+            energy: 1.0,
+            prey: None,
+        });
     let mut world = builder.open(7)?;
     world.run(1)?;
     let started = Instant::now();
-    (0..15).try_for_each(|_| {
+    (0..15).try_for_each(|_| -> Result<()> {
         world.run(20)?;
         println!(
             "day {:>3}: {:>8} sheep, {:>8} wolves",
@@ -227,7 +216,7 @@ fn main() -> Result<()> {
             world.rows::<Sheep>(),
             world.rows::<Wolf>(),
         );
-        Ok::<_, anyhow::Error>(())
+        Ok(())
     })?;
     println!(
         "{patches} patches: {:.1} days/s",

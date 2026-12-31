@@ -82,22 +82,18 @@ viewer = ["dep:bad_econ_viewer"]
 
 [dependencies]
 bad_econ_analytics.workspace = true
-bad_econ_compute.workspace = true
 bad_econ_core.workspace = true
 bad_econ_domain.workspace = true
 bad_econ_simulation.workspace = true
 bad_econ_viewer = { workspace = true, optional = true }
 anyhow.workspace = true
 clap.workspace = true
-cubecl.workspace = true
 mimalloc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-burn-wgpu.workspace = true
 bytemuck.workspace = true
-bad_econ_compute = { workspace = true, features = ["testing"] }
 bad_econ_core = { workspace = true, features = ["testing"] }
 bad_econ_domain = { workspace = true, features = ["testing"] }
 bad_econ_finance.workspace = true

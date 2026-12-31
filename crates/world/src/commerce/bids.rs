@@ -1,6 +1,6 @@
 use super::directory::BrokerDirectory;
 use crate::tables::{Dealer, DealerMirror};
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_core::world::TableStore;
 use bad_econ_domain::{ActorRows, enterprise::CommercialNetworks};
 

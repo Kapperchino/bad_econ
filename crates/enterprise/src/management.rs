@@ -5,13 +5,14 @@ use bad_econ_agents::{
     },
     property,
 };
-use bad_econ_compute::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::{
     Device,
     storage::{codes::code_word, layout::LOW_WORD, words::*},
 };
 use bad_econ_core::{
     index::Partition,
-    system,
+    model,
     system::Clock,
     table,
     table::{Reading, Ref, Unique},
@@ -22,10 +23,9 @@ use bad_econ_markets::market::{eligibility::Marketplace, news::Board};
 use bad_econ_world::{
     configuration::{EconomyConfig, HomeProduction, MarketTables},
     host::Control,
-    kinds::{Kind, KindExpand},
+    kinds::*,
     tables::{Actor, ActorRow, ActorView, Actors, Firms, Profiles, Regions},
 };
-use cubecl::prelude::*;
 
 #[table]
 pub struct Owner {
@@ -74,16 +74,16 @@ pub fn holdings(device: &Device, actors: &ActorRows) -> [TableStore; 2] {
     ]
 }
 
-#[system(over = Owner)]
+#[model]
 pub fn assign_owner_firms(
-    row: OwnerRow,
+    row: &Owner,
     firms: OwnedFirms,
     actors: Actors,
     held: Partition<owned_firm::owner>,
     clock: Clock,
 ) {
     let owner = row.id().row();
-    let mut household = actors.claim(row.household());
+    let mut household = actors.claim(row.household);
     let count = held.count(owner);
     let mut active = 0;
     for offset in 0..count {
@@ -102,13 +102,13 @@ pub fn assign_owner_firms(
     household.set_investment_firm(ticks(select(equal(living, zero()), 0, active), 0));
 }
 
-#[cube]
+#[calculation]
 fn open(actors: &Actors, firm: Ref<Actor>) -> bool {
     actors.at(firm).enterprise_status().extract(LOW_WORD)
         != code_word::<EnterpriseState>(EnterpriseState::Closed)
 }
 
-#[derive(CubeType)]
+#[value]
 struct Neighbors<'a> {
     actors: &'a Actors,
     firms: &'a Firms,
@@ -117,7 +117,7 @@ struct Neighbors<'a> {
     crafts: &'a Crafts,
 }
 
-#[cube]
+#[calculation]
 impl<'a> Neighbors<'a> {
     fn new(
         actors: &'a Actors,
@@ -136,9 +136,9 @@ impl<'a> Neighbors<'a> {
     }
 }
 
-#[system(over = Owner)]
+#[model]
 pub fn manage_firms(
-    row: OwnerRow,
+    row: &Owner,
     owned: OwnedFirms,
     held: Partition<owned_firm::owner>,
     config: EconomyConfig,
@@ -155,7 +155,7 @@ pub fn manage_firms(
     let day = clock.day();
     let control = &mut control.words;
     let owner = row.id().row();
-    let mut household = actors.claim(row.household());
+    let mut household = actors.claim(row.household);
     let market = Marketplace::new(&tables, &config, &profiles);
     let neighbors = Neighbors::new(&actors, &firms, &regions, &board, &crafts);
     let count = held.count(owner);
@@ -164,7 +164,7 @@ pub fn manage_firms(
         let venture = owned.at(held.nth(owner, (offset + day) % count)).firm();
         if managers > 0 && open(&actors, venture.target()) {
             managers -= 1;
-            if comptime!(config.home_production == HomeProduction::Available) {
+            if const { config.home_production == HomeProduction::Available } {
                 expand_owned_firm(&market, &neighbors, &household.view(), venture, control);
                 equip_owned_firm(&market, &neighbors, &mut household, venture, day);
                 practise_crafts(&market, &neighbors, &mut household, venture, day);
@@ -174,7 +174,7 @@ pub fn manage_firms(
     }
 }
 
-#[cube]
+#[calculation]
 fn expand_owned_firm(
     market: &Marketplace<'_>,
     neighbors: &Neighbors<'_>,
@@ -201,7 +201,7 @@ fn expand_owned_firm(
     );
 }
 
-#[cube]
+#[calculation]
 fn equip_owned_firm(
     market: &Marketplace<'_>,
     neighbors: &Neighbors<'_>,
@@ -216,7 +216,7 @@ fn equip_owned_firm(
     }
 }
 
-#[cube]
+#[calculation]
 fn practise_crafts(
     market: &Marketplace<'_>,
     neighbors: &Neighbors<'_>,
@@ -225,13 +225,13 @@ fn practise_crafts(
     day: u32,
 ) {
     let turn = day + market.profiles.at(Ref::beside(farmer.id())).sequence();
-    if turn.is_multiple_of(comptime!(Handicraft::DAYS_APART)) {
+    if turn.is_multiple_of(const { Handicraft::DAYS_APART }) {
         let mut farm = neighbors.actors.claim(venture);
         handicrafts::practise(neighbors.crafts, market.profiles, &mut farm, farmer);
     }
 }
 
-#[cube]
+#[calculation]
 fn raise_own_workshop(
     market: &Marketplace<'_>,
     neighbors: &Neighbors<'_>,

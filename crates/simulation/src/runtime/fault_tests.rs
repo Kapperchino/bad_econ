@@ -4,11 +4,11 @@ use crate::{
     runtime::{RuntimeState, day},
 };
 use anyhow::{Context, Result, anyhow};
-use bad_econ_compute::testing::device;
+use bad_econ_core::testing::device;
 use bad_econ_core::{
     fault::{FaultId, Faults},
+    model,
     schedule::HostStage,
-    system,
     system::RowId,
     table::{Mirror, TableName},
     world::{Event, Lens, Outcome, Rewound},
@@ -39,20 +39,20 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[system(over = Nation)]
+#[model(Nation)]
 fn raise_alarm(nation: RowId, mut faults: Faults) {
     faults.raise(
-        comptime!(FaultId::of::<InvalidCoordinate>()),
+        const { FaultId::of::<InvalidCoordinate>() },
         nation.row == 0,
     );
 }
 
-#[system(over = Actor)]
-fn spoil_books(mut row: ActorRow) {
+#[model]
+fn spoil_books(row: &mut Actor) {
     let actor = row.id().row();
-    let amount = minimum(row.cash(), ticks(actor, 7));
+    let amount = minimum(row.cash, ticks(actor, 7));
     tax(&mut row, amount);
-    row.set_wage(ticks(3, actor));
+    row.wage = ticks(3, actor);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -385,26 +385,26 @@ fn a_fault_in_any_phase_leaves_cohorts_on_the_move_untouched_on_gpu() -> Result<
     Ok(())
 }
 
-#[system(over = Actor)]
-fn open_accounts(mut row: ActorRow) {
-    row.add_slots(ticks(1, 0));
+#[model]
+fn open_accounts(row: &mut Actor) {
+    row.slots += ticks(1, 0);
 }
 
-#[system(over = Actor)]
-fn close_accounts(mut row: ActorRow) {
-    let slots = row.slots();
-    row.set_slots(minus(slots, ticks(1, 0)));
+#[model]
+fn close_accounts(row: &mut Actor) {
+    let slots = row.slots;
+    row.slots = minus(slots, ticks(1, 0));
 }
 
-#[system(over = Actor)]
-fn swell_wages(mut row: ActorRow) {
-    row.add_wage(ticks(0, 1));
+#[model]
+fn swell_wages(row: &mut Actor) {
+    row.wage += ticks(0, 1);
 }
 
-#[system(over = Actor)]
-fn settle_wages(mut row: ActorRow) {
-    let wage = row.wage();
-    row.set_wage(minus(wage, ticks(0, 1)));
+#[model]
+fn settle_wages(row: &mut Actor) {
+    let wage = row.wage;
+    row.wage = minus(wage, ticks(0, 1));
 }
 
 fn strained_days(strain: fn(&Simulation), room: fn(&Simulation) -> usize) -> Result<()> {

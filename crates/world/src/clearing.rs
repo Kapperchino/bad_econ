@@ -1,13 +1,14 @@
 use crate::tables::{Actor, ActorRow, Carter, Landlord, LaterActor};
+use bad_econ_core::model::prelude::*;
 use bad_econ_core::{
     Ticks, balanced, bundle,
     index::Partition,
+    model,
     settlement::Route,
-    system, table,
+    table,
     table::Ref,
     tally::{Post, Sums, Tally},
 };
-use cubecl::prelude::*;
 use std::marker::PhantomData;
 
 struct Account<R>(PhantomData<R>);
@@ -26,7 +27,7 @@ pub struct Incoming<R: Route> {
     amounts: Sums<Account<R>>,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Remittance {
     amount: Ticks,
 }
@@ -34,22 +35,22 @@ struct Remittance {
 #[balanced]
 impl Remittance {
     fn charge(&self, row: &mut ActorRow) {
-        row.sub_cash(self.amount);
+        row.cash -= self.amount;
     }
 
     fn pay(&self, row: &mut ActorRow) {
-        row.add_cash(self.amount);
+        row.cash += self.amount;
     }
 }
 
-#[cube]
+#[calculation]
 impl<R: Route> Outgoing<R> {
     fn post_add_payment(&mut self, key: u32, amount: Ticks) {
         self.amounts.post_amount(key, amount);
     }
 }
 
-#[cube]
+#[calculation]
 impl<R: Route> Incoming<R> {
     fn post_payment(&self, key: u32) -> Ticks {
         self.amounts.amount(key)
@@ -78,7 +79,7 @@ pub fn pay_move<T: 'static>(
     destination: u32,
     fare: Ticks,
 ) {
-    mover.sub_cash(fare);
+    mover.cash -= fare;
     arrivals.add_payment(destination, fare);
 }
 
@@ -86,7 +87,7 @@ pub fn pay_move<T: 'static>(
 impl<T: 'static> Incoming<Arrivals<T>> {
     pub fn collect(&self, mover: &mut ActorRow, key: u32) {
         let fare = self.payment(key);
-        mover.add_cash(fare);
+        mover.cash += fare;
     }
 }
 
@@ -97,7 +98,7 @@ pub fn pay_carter<T: 'static>(
     offer: u32,
     amount: Ticks,
 ) {
-    client.sub_cash(amount);
+    client.cash -= amount;
     fares.add_payment(offer, amount);
 }
 
@@ -105,8 +106,8 @@ pub fn pay_carter<T: 'static>(
 impl<T: 'static> Incoming<Fares<T>> {
     pub fn collect(&self, driver: &mut ActorRow, key: u32) {
         let income = self.payment(key);
-        driver.add_cash(income);
-        driver.add_cartage_income(income);
+        driver.cash += income;
+        driver.cartage_income += income;
     }
 }
 
@@ -120,7 +121,7 @@ impl Route for Rents {
 
 #[balanced]
 pub fn assign_rent(tenant: &mut ActorRow, rents: &mut Outgoing<Rents>, key: u32, amount: Ticks) {
-    tenant.sub_rent_pending(amount);
+    tenant.rent_pending -= amount;
     rents.add_payment(key, amount);
 }
 
@@ -128,8 +129,8 @@ pub fn assign_rent(tenant: &mut ActorRow, rents: &mut Outgoing<Rents>, key: u32,
 impl Incoming<Rents> {
     pub fn collect(&self, firm: &mut ActorRow, key: u32) {
         let amount = self.payment(key);
-        firm.add_cash(amount);
-        firm.add_rental_income(amount);
+        firm.cash += amount;
+        firm.rental_income += amount;
     }
 }
 
@@ -141,9 +142,9 @@ pub struct Share {
     payment: Ticks,
 }
 
-#[system(over = Actor)]
+#[model]
 pub fn distribute_dividends(
-    mut row: ActorRow,
+    row: &mut Actor,
     shares: Shares,
     received: Partition<share::holder>,
     issued: Partition<share::firm>,

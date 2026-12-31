@@ -4,9 +4,9 @@ use crate::{
     world::{Opening, World},
 };
 use anyhow::Result;
-use bad_econ_compute::testing::device;
+use bad_econ_core::testing::device;
 use bad_econ_core::{
-    system,
+    model,
     table::{At, TableLayout},
     world::{TableStore, Version},
 };
@@ -420,14 +420,14 @@ pub struct Sample {
     sights: Indexed<Sight, u32>,
 }
 
-#[cube]
+#[calculation]
 fn note(sample: &mut SampleRow, held: Ticks) {
-    let at = sample.seen();
-    sample.set_sights(At::<Sight>::new(at), held.extract(LOW_WORD));
-    sample.set_seen(at + 1);
+    let at = sample.seen;
+    sample.sights[At::<Sight>::new(at)] = held.extract(LOW_WORD);
+    sample.seen = at + 1;
 }
 
-#[cube]
+#[calculation]
 fn note_runs(sample: &mut SampleRow, actor: &ActorView) {
     for at in 0..7u32 {
         note(sample, actor.recipe(At::<Recipe>::new(at)));
@@ -467,18 +467,18 @@ fn note_runs(sample: &mut SampleRow, actor: &ActorView) {
     }
 }
 
-#[system(over = Sample)]
-fn sample_ledger(mut sample: SampleRow, actors: Actors, firms: Firms) {
-    let actor = actors.at(sample.actor());
-    let firm = firms.of(sample.actor());
-    let good = At::<EachGood>::new(sample.good());
-    let slot = At::<RingSlot>::new(sample.slot());
-    let block = At::<RailBlock>::new(sample.block());
+#[model]
+fn sample_ledger(sample: &mut Sample, actors: Actors, firms: Firms) {
+    let actor = actors.at(sample.actor);
+    let firm = firms.of(sample.actor);
+    let good = At::<EachGood>::new(sample.good);
+    let slot = At::<RingSlot>::new(sample.slot);
+    let block = At::<RailBlock>::new(sample.block);
     for field in FIELDS {
-        let cell = comptime!(LedgerCell::of(field));
+        let cell = const { LedgerCell::of(field) };
         note(
             &mut sample,
-            actor.column::<Ticks>(comptime!(cell.column), comptime!(cell.key).runtime()),
+            actor.column::<Ticks>(const { cell.column }, const { cell.key }),
         );
     }
     note_runs(&mut sample, &actor);

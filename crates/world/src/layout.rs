@@ -1,6 +1,6 @@
 use crate::regions;
 use anyhow::{Context, Result};
-use bad_econ_compute::storage::rows::tick_layout;
+use bad_econ_core::storage::rows::tick_layout;
 use bad_econ_domain::{Good, labor::Dispute, ledger::TickLayout};
 
 tick_layout!(

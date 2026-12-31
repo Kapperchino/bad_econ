@@ -9,7 +9,8 @@ mod tables;
 
 use anyhow::{Context, Result, anyhow};
 use audit::*;
-use bad_econ_compute::{
+use bad_econ_core::Buffer;
+use bad_econ_core::{
     Device,
     gpu::random::{self, Stream},
 };
@@ -24,7 +25,6 @@ use bad_econ_world::{
     subsystem::{Hosts, Placed, Slot},
     world::World,
 };
-use burn_wgpu::CubeTensor;
 use encoding::{Definitions, EncodedResearch, actor_index};
 use equipment::*;
 use labs::*;
@@ -147,7 +147,7 @@ fn definitions(device: &Device, definitions: &Definitions) -> [TableStore; 7] {
     ]
 }
 
-fn held<T: Table>(state: &CubeTensor, first: u32, rows: u32) -> TableStore {
+fn held<T: Table>(state: &Buffer, first: u32, rows: u32) -> TableStore {
     TableStore::within(
         &TableShape::of::<T>(&Extents::default()),
         state.clone(),
@@ -157,7 +157,7 @@ fn held<T: Table>(state: &CubeTensor, first: u32, rows: u32) -> TableStore {
     )
 }
 
-fn ledger(state: &CubeTensor, layout: &ResearchTables) -> Store {
+fn ledger(state: &Buffer, layout: &ResearchTables) -> Store {
     Store::of(
         STATE,
         vec![
@@ -270,7 +270,7 @@ impl ResearchRuntime {
             .context("research checkpoint summary mismatch")
     }
 
-    fn samples(&self, device: &Device, day: u32, stream: Stream) -> Result<CubeTensor> {
+    fn samples(&self, device: &Device, day: u32, stream: Stream) -> Result<Buffer> {
         random::samples(device, self.seed, u64::from(day), stream, [self.draws])
     }
 
@@ -398,7 +398,7 @@ fn running<C: Hosts<Option<ResearchRuntime>>>(context: &mut C) -> Result<&mut Re
         .context("the scenario runs no research")
 }
 
-fn drawn<C: Hosts<Option<ResearchRuntime>>>(context: &mut C, stream: Stream) -> Result<CubeTensor> {
+fn drawn<C: Hosts<Option<ResearchRuntime>>>(context: &mut C, stream: Stream) -> Result<Buffer> {
     let device = context.economy().device.clone();
     let day = context.economy().moment.day;
     running(context)?.samples(&device, day, stream)
@@ -471,7 +471,7 @@ mod tests {
             }],
             ..ResearchConfig::default()
         };
-        let device = bad_econ_compute::testing::device(64)?.metered();
+        let device = bad_econ_core::testing::device(64)?.metered();
         let Fixture { world, runtime } =
             Fixture::new(&device, &scenario, &config, initial.clone())?;
         let expected = runtime.snapshot(&world, Version::Live)?;
@@ -542,7 +542,7 @@ mod tests {
             labs,
             ..ResearchConfig::default()
         };
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let [mut saved, _] =
             Fixture::new(&device, &scenario, &config, initial.clone())?.snapshots()?;
         let consumed = |lab: usize, good: usize| (100 * lab + good + 1) as u32;

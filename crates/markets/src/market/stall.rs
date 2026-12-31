@@ -4,7 +4,7 @@ use super::{
     purses::{Fund, Lent, PurseRule},
 };
 use crate::{configuration::Configuration, *};
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_core::world::World as CoreWorld;
 use bad_econ_core::{parameters, play::Play, table::TableName, world::TableStore};
 use bad_econ_domain::codes::WordCode;
@@ -25,9 +25,9 @@ impl Seller {
 
 #[parameters]
 pub struct Stall {
-    #[cube(comptime)]
+    #[fixed]
     side: Buyers,
-    #[cube(comptime)]
+    #[fixed]
     purse: PurseRule,
     errand: u32,
     tier: u32,
@@ -58,19 +58,19 @@ impl Delivery {
 
 #[parameters]
 pub struct Payment {
-    #[cube(comptime)]
+    #[fixed]
     delivery: Delivery,
 }
 
 #[parameters]
 pub struct Pitch {
-    #[cube(comptime)]
+    #[fixed]
     homes: Homes,
-    #[cube(comptime)]
+    #[fixed]
     start: Start,
 }
 
-#[cube]
+#[calculation]
 pub(super) fn whole(amount: Ticks) -> u32 {
     select(
         amount.extract(HIGH_WORD) > 0,

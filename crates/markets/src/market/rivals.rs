@@ -2,7 +2,7 @@ use crate::market::eligibility::Trader;
 use crate::*;
 use bad_econ_core::{
     list::{List, Listing, Packed},
-    record, system,
+    model, record,
     system::{Clock, Group},
     table::{Reading, Ref},
 };
@@ -37,10 +37,10 @@ pub fn survey_rivals(world: &World) {
         .run(compare_rivals);
 }
 
-#[system(over = Firm)]
+#[model(Firm)]
 fn list_rival_offers(
-    row: ActorRow,
-    retail: FirmRow,
+    row: &Actor,
+    retail: &Firm,
     profiles: Profiles<Reading>,
     mut offers: Listing<RivalOffers>,
 ) {
@@ -62,10 +62,10 @@ fn list_rival_offers(
     }
 }
 
-#[system(over = Firm, lanes = Plane)]
+#[model(Firm, together)]
 fn compare_rivals(
-    row: ActorRow,
-    mut retail: FirmRow,
+    row: &Actor,
+    retail: &mut Firm,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     offers: Packed<RivalOffers>,
@@ -77,45 +77,36 @@ fn compare_rivals(
     let turn = clock.day() + profile.sequence();
     if !profile.kind().is_household()
         && merchant(&site)
-        && turn.is_multiple_of(comptime!(MerchantSite::MARGIN_REVIEW_DAYS))
+        && turn.is_multiple_of(const { MerchantSite::MARGIN_REVIEW_DAYS })
     {
         let mut rivals = Rivals::unseen();
-        let mut slot = group.lane();
-        while slot < offers.count() {
+        for slot in group.split(0u32, offers.count()) {
             let offer = offers.at(slot);
             if offer.seller != site.id().row() {
                 rivals.consider(&config, &profile.location(), &offer);
             }
-            slot += group.width();
         }
-        for good in 1..comptime!(Good::COUNT as u32) + 1 {
+        for good in 1..const { Good::COUNT as u32 } + 1 {
             let delivered = group.minimum(rivals.delivered[good as usize]);
             if group.leader() {
                 let contested = delivered < u32::MAX;
-                retail.set_retail_rival(
-                    each_good(good),
-                    ticks(select(contested, delivered, 0u32), 0),
-                );
+                retail.retail_rival[each_good(good)] = ticks(select(contested, delivered, 0u32), 0);
             }
         }
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Rivals {
-    delivered: Array<u32>,
+    delivered: Scratch<u32>,
 }
 
-#[cube]
+#[calculation]
 impl Rivals {
     fn unseen() -> Rivals {
-        let mut rivals = Rivals {
-            delivered: Array::<u32>::new(comptime!(Good::COUNT + 1)),
-        };
-        for good in 0..comptime!(Good::COUNT + 1) {
-            rivals.delivered[good] = u32::MAX;
+        Rivals {
+            delivered: filled::<u32>(u32::MAX, const { Good::COUNT + 1 }),
         }
-        rivals
     }
 
     fn consider(&mut self, config: &EconomyConfig, site: &Location, offer: &RivalOffer) {

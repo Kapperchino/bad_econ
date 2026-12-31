@@ -1,7 +1,8 @@
 use crate::Simulation;
 use anyhow::Result;
-use bad_econ_compute::testing::device;
-use bad_econ_core::{system, table, world::TableStore};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::testing::device;
+use bad_econ_core::{model, table, world::TableStore};
 use bad_econ_domain::{Experiment, Field, Good, Scenario, enterprise::EnterpriseModel};
 use bad_econ_economy::market::{
     eligibility::Trader,
@@ -14,7 +15,6 @@ use bad_econ_world::{
     host::Control,
     tables::{Actor, ActorRow, Firms},
 };
-use cubecl::prelude::*;
 
 #[table]
 pub struct Takings {
@@ -24,16 +24,16 @@ pub struct Takings {
     counted: Ticks,
 }
 
-#[system(over = Takings)]
-fn count_orders(mut takings: TakingsRow, config: EconomyConfig, mut control: Control) {
+#[model]
+fn count_orders(takings: &mut Takings, config: EconomyConfig, mut control: Control) {
     let counted = sensed_demand(
         &config,
-        takings.ordered(),
-        takings.sold(),
-        takings.stock(),
+        takings.ordered,
+        takings.sold,
+        takings.stock,
         &mut control.words,
     );
-    takings.set_counted(counted);
+    takings.counted = counted;
 }
 
 #[test]
@@ -69,9 +69,9 @@ fn a_merchant_that_ran_short_counts_a_days_share_of_missed_orders_on_gpu() -> Re
     Ok(())
 }
 
-#[system(over = Actor)]
+#[model]
 fn record_wood_orders(
-    mut actor: ActorRow,
+    actor: &mut Actor,
     firms: Firms,
     config: EconomyConfig,
     mut control: Control,
@@ -79,7 +79,7 @@ fn record_wood_orders(
     if actor.id().row() >= config.first_firm {
         let trader = Trader::new(actor.view(), firms.beside(&actor).view());
         let orders = ProductOrders::of(&config, &trader, good_word(Good::Wood), &mut control.words);
-        actor.set_demand(orders.requested);
+        actor.demand = orders.requested;
     }
 }
 

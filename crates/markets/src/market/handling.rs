@@ -7,13 +7,14 @@ use crate::*;
 use bad_econ_core::operator::Opening;
 use bad_econ_world::{business::merchant, stock::each_good};
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 struct Load {
     expected: u64,
     stock: u64,
 }
 
-#[cube]
+#[calculation]
 impl Load {
     fn of(profiles: &Profiles<Reading>, seller: &Trader, good: u32) -> Load {
         let firm = &seller.actor;
@@ -34,7 +35,7 @@ impl Load {
             expected: 0u64,
             stock: 0u64,
         };
-        for index in 0..comptime!(Good::COUNT as u32) {
+        for index in 0..const { Good::COUNT as u32 } {
             let good = index + 1;
             if (goods >> good) & 1 == 1 {
                 let one = Load::of(profiles, seller, good);
@@ -61,17 +62,17 @@ impl Start {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn opening(
     market: &Marketplace<'_>,
     seller: &Trader,
     good: u32,
     goods: u32,
     available: Ticks,
-    #[comptime] side: Buyers,
-    #[comptime] start: Start,
+    #[fixed] side: Buyers,
+    #[fixed] start: Start,
 ) -> Opening {
-    let mut capacity = u64::MAX.runtime();
+    let mut capacity = const { u64::MAX };
     let mut expected = native(available);
     let mut offered = native(available);
     if merchant(&seller.actor) {
@@ -81,9 +82,9 @@ pub fn opening(
             &seller.actor,
             &seller.retail,
         ));
-        expected = match comptime!(side) {
+        expected = match const { side } {
             Buyers::Shoppers => min(expected, own.expected),
-            Buyers::Firms => 0u64.runtime(),
+            Buyers::Firms => 0u64,
         };
         offered = min(
             offered,
@@ -94,14 +95,14 @@ pub fn opening(
         capacity: narrowed(capacity),
         stock: available,
         expected: narrowed(expected),
-        offered: match comptime!(start) {
+        offered: match const { start } {
             Start::Now => narrowed(offered),
             Start::Later => zero(),
         },
     }
 }
 
-#[cube]
+#[calculation]
 fn shared(profiles: &Profiles<Reading>, seller: &Trader, goods: u32, own: &Load, room: u64) -> u64 {
     let all = Load::together(profiles, seller, goods);
     if all.stock <= room {

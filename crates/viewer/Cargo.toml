@@ -8,7 +8,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-bad_econ_compute.workspace = true
+bad_econ_core.workspace = true
 bad_econ_domain.workspace = true
 bad_econ_simulation.workspace = true
 accesskit.workspace = true
@@ -20,4 +20,4 @@ crossbeam-channel.workspace = true
 dark-light.workspace = true
 
 [dev-dependencies]
-bad_econ_compute = { workspace = true, features = ["testing"] }
+bad_econ_core = { workspace = true, features = ["testing"] }

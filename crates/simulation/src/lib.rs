@@ -12,8 +12,8 @@ pub mod runtime;
 
 use crate::runtime::{Audit, PhaseTiming, RuntimeState, SimulationCommand};
 use anyhow::{Context, Result};
-use bad_econ_compute::gpu::profiling::DeviceTimer;
-use bad_econ_compute::{Device, MemoryBudget};
+use bad_econ_core::gpu::profiling::DeviceTimer;
+use bad_econ_core::{Device, MemoryBudget};
 use bad_econ_core::{
     operator::Excerpt,
     schedule::Driver,
@@ -405,7 +405,7 @@ impl Simulation {
         &self.world.metadata.actors
     }
 
-    pub fn memory_usage(&self) -> cubecl::MemoryUsage {
+    pub fn memory_usage(&self) -> bad_econ_core::MemoryUsage {
         self.world.device.memory_usage()
     }
 

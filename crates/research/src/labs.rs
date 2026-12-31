@@ -2,12 +2,13 @@ use super::{
     nonlinear::{PROBABILITY_SCALE, hazard},
     tables::*,
 };
-use bad_econ_compute::storage::{codes::Code, layout::LOW_WORD, words::*};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{codes::Code, layout::LOW_WORD, words::*};
 use bad_econ_core::{
     bitwise,
     index::Partition,
     lookup::Lookup,
-    system,
+    model,
     system::Res,
     table::{At, Reading, Ref, Unique},
 };
@@ -20,38 +21,37 @@ use bad_econ_world::{
     business::Workday,
     tables::{ActorRow, ActorView, Actors, EachGood, Profiles},
 };
-use cubecl::prelude::*;
 
-#[cube]
+#[calculation]
 pub(super) fn cap_plan(firm: &mut ActorRow, capacity: Ticks) {
-    let capped = minimum(firm.plan(), capacity);
-    firm.set_plan(capped);
-    firm.set_slots(capped);
+    let capped = minimum(firm.plan, capacity);
+    firm.plan = capped;
+    firm.slots = capped;
 }
 
-#[cube]
+#[calculation]
 pub(super) fn cap_packets(firm: &mut ActorRow, law: &WorkdayRule, packets: Ticks) {
-    let crew = max(firm.batch_crew().extract(LOW_WORD), 1);
+    let crew = max(firm.batch_crew.extract(LOW_WORD), 1);
     let workers = Workday::within(
         law.limit,
-        firm.opening_minutes().extract(LOW_WORD),
-        firm.labor_minutes().extract(LOW_WORD),
+        firm.opening_minutes.extract(LOW_WORD),
+        firm.labor_minutes.extract(LOW_WORD),
         crew,
     )
-    .staff(divide(packets, crew), firm.batch_work());
+    .staff(divide(packets, crew), firm.batch_work);
     cap_plan(firm, workers);
 }
 
-#[cube]
+#[calculation]
 pub(super) fn packets_used(firm: &ActorView) -> Ticks {
     times(
-        firm.batches_finished(),
-        max(firm.batch_crew().extract(LOW_WORD), 1),
+        firm.batches_finished,
+        max(firm.batch_crew.extract(LOW_WORD), 1),
     )
     .value
 }
 
-#[derive(CubeType)]
+#[value]
 struct Knowledge {
     discovered: u32,
     mastered: u32,
@@ -69,14 +69,14 @@ fn automatic_adoption(discovered: u32, mastered: u32, permitted: u32, adopted: u
     }
 }
 
-#[cube]
+#[calculation]
 impl Knowledge {
     fn of(lab: &LabRow) -> Knowledge {
         Knowledge {
-            discovered: lab.discovered(),
-            mastered: lab.mastered(),
-            permitted: lab.permitted(),
-            adopted: lab.adopted(),
+            discovered: lab.discovered,
+            mastered: lab.mastered,
+            permitted: lab.permitted,
+            adopted: lab.adopted,
         }
     }
 
@@ -95,9 +95,9 @@ impl Knowledge {
     }
 }
 
-#[system(over = Lab)]
+#[model]
 pub fn apply_methods(
-    row: LabRow,
+    row: &Lab,
     rules: LabRules,
     methods: Methods,
     actors: Actors,
@@ -125,13 +125,13 @@ pub fn apply_methods(
     }
 }
 
-#[system(over = Project)]
-pub fn open_projects(mut row: ProjectRow) {
-    row.set_outcome(Code::<AttemptOutcome>::of(AttemptOutcome::Idle));
+#[model]
+pub fn open_projects(row: &mut Project) {
+    row.outcome = Code::<AttemptOutcome>::of(AttemptOutcome::Idle);
 }
 
-#[system(over = Lab)]
-pub fn require_mastered_methods(row: LabRow, rules: LabRules, actors: Actors) {
+#[model]
+pub fn require_mastered_methods(row: &Lab, rules: LabRules, actors: Actors) {
     let rule = rules.at(Ref::<LabRule>::beside::<Lab>(row.id()));
     let known = Knowledge::of(&row);
     if !known.grants(rule.production_requirements()) {
@@ -139,23 +139,23 @@ pub fn require_mastered_methods(row: LabRow, rules: LabRules, actors: Actors) {
     }
 }
 
-#[cube]
+#[calculation]
 fn discovery_probability(brief: &ProjectRuleView, exposure: u32, hazards: &Hazards) -> u32 {
     let correlated =
-        exposure * brief.capacity() * brief.relatedness() / (RESEARCH_SCALE * RESEARCH_SCALE);
-    let mut power = u32::new(comptime!(RESEARCH_SCALE as i64));
-    for _step in 0..brief.shape() {
+        exposure * brief.capacity * brief.relatedness / (RESEARCH_SCALE * RESEARCH_SCALE);
+    let mut power = const { RESEARCH_SCALE };
+    for _step in 0..brief.shape {
         power = power * (RESEARCH_SCALE - correlated) / RESEARCH_SCALE;
     }
-    let minimum = brief.minimum_effort();
-    let scale = minimum + (brief.pioneer_effort() - minimum) * power / RESEARCH_SCALE;
+    let minimum = brief.minimum_effort;
+    let scale = minimum + (brief.pioneer_effort - minimum) * power / RESEARCH_SCALE;
     hazard(
-        min(brief.labor_minutes() * RESEARCH_SCALE / scale, HAZARD_LIMIT),
+        min(brief.labor_minutes * RESEARCH_SCALE / scale, HAZARD_LIMIT),
         hazards,
     )
 }
 
-#[cube]
+#[calculation]
 fn feasibility(
     known: &Knowledge,
     consent: Code<Consent>,
@@ -163,46 +163,45 @@ fn feasibility(
     owner: &ActorRow,
     researcher: &ActorRow,
 ) -> Code<AttemptOutcome> {
-    let outcomes = brief.outcomes();
+    let outcomes = brief.outcomes;
     let mut outcome = Code::<AttemptOutcome>::of(AttemptOutcome::Failed);
-    if !known.grants(brief.prerequisites())
+    if !known.grants(brief.prerequisites)
         || known.discovered & outcomes == outcomes
         || consent.is(Consent::Withheld)
     {
         outcome.set(AttemptOutcome::Ineligible);
     }
-    for index in 0..comptime!(Good::COUNT as u32) {
+    for index in 0..const { Good::COUNT as u32 } {
         let good = At::<EachGood>::new(index);
         if outcome.is(AttemptOutcome::Failed)
-            && lt(owner.inventory(good), ticks(brief.inputs(good), 0))
+            && lt(owner.inventory[good], ticks(brief.inputs[good], 0))
         {
             outcome.set(AttemptOutcome::MissingResources);
         }
     }
-    if outcome.is(AttemptOutcome::Failed) && lt(researcher.time(), ticks(brief.labor_minutes(), 0))
-    {
+    if outcome.is(AttemptOutcome::Failed) && lt(researcher.time, ticks(brief.labor_minutes, 0)) {
         outcome.set(AttemptOutcome::NoTime);
     }
     outcome
 }
 
-#[cube]
+#[calculation]
 fn teams(brief: &ProjectRuleView, firms: u32, owner: &ActorRow, researcher: &ActorRow) -> u32 {
-    let effort = u64::cast_from(max(brief.labor_minutes(), 1));
-    let rested = quotient(native(researcher.time()), effort);
-    let mut teams = min(u64::cast_from(max(firms, 1)), rested);
-    for index in 0..comptime!(Good::COUNT as u32) {
+    let effort = max(brief.labor_minutes, 1) as u64;
+    let rested = quotient(native(researcher.time), effort);
+    let mut teams = min(max(firms, 1) as u64, rested);
+    for index in 0..const { Good::COUNT as u32 } {
         let good = At::<EachGood>::new(index);
-        let needed = u64::cast_from(max(brief.inputs(good), 1));
-        let supplied = quotient(native(owner.inventory(good)), needed);
-        teams = select(brief.inputs(good) > 0, min(teams, supplied), teams);
+        let needed = max(brief.inputs[good], 1) as u64;
+        let supplied = quotient(native(owner.inventory[good]), needed);
+        teams = select(brief.inputs[good] > 0, min(teams, supplied), teams);
     }
-    max(u32::cast_from(teams), 1)
+    max(teams as u32, 1)
 }
 
-#[system(over = Lab)]
+#[model]
 pub fn attempt_discoveries(
-    mut row: LabRow,
+    row: &mut Lab,
     rules: LabRules,
     projects: Projects,
     briefs: ProjectRules,
@@ -230,7 +229,7 @@ pub fn attempt_discoveries(
         if outcome.is(AttemptOutcome::Failed) {
             let firms = profiles.at(Ref::beside(owner.id())).firms();
             let teams = teams(&brief, firms, &owner, &researcher);
-            for index in 0..comptime!(Good::COUNT as u32) {
+            for index in 0..const { Good::COUNT as u32 } {
                 let good = At::<EachGood>::new(index);
                 let used = times32(brief.inputs(good), teams);
                 experiment(&mut owner, &mut row, good, used);
@@ -254,7 +253,7 @@ pub fn attempt_discoveries(
     if automatic {
         known.adopt();
     }
-    row.set_discovered(known.discovered);
-    row.set_mastered(known.mastered);
-    row.set_adopted(known.adopted);
+    row.discovered = known.discovered;
+    row.mastered = known.mastered;
+    row.adopted = known.adopted;
 }

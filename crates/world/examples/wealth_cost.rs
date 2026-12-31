@@ -1,5 +1,6 @@
 use anyhow::Result;
-use bad_econ_compute::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::{
     Device,
     gpu::random::mix,
     storage::words::{narrowed, native, quotient, ticks},
@@ -7,7 +8,7 @@ use bad_econ_compute::{
 use bad_econ_core::{
     Ticks,
     groups::{Layer, Spread},
-    system, table,
+    model, table,
     table::{At, Ref, TableName},
     world::{Store, TableStore, World},
 };
@@ -17,7 +18,6 @@ use bad_econ_world::{
     purses::{HOUSEHOLD_CASH, PurchaseDraw, SavingsPlan, Wallets, purse_plot},
     tables::{Band, Purse, PurseRow, Purses, Rank},
 };
-use cubecl::prelude::*;
 use std::time::Instant;
 
 const ROWS: usize = 1_000_000;
@@ -37,34 +37,34 @@ pub struct Sample {
     holdings: Ticks,
 }
 
-#[system(over = Purse)]
-fn prepare(mut wallet: PurseRow) {
+#[model]
+fn prepare(wallet: &mut Purse) {
     let seed = mix(wallet.id().row());
-    wallet.set_broke(0u32);
+    wallet.broke = 0u32;
     let empty = At::<Band>::new(0);
-    wallet.set_people(empty, 0u32);
-    wallet.set_bread(empty, ticks(0, 0));
-    wallet.set_coal(empty, ticks(0, 0));
-    wallet.set_working(empty, 0u32);
-    wallet.set_income(empty, ticks(0, 0));
-    for rank in 0..comptime!(Rank::ALL) {
+    wallet.people[empty] = 0u32;
+    wallet.bread[empty] = ticks(0, 0);
+    wallet.coal[empty] = ticks(0, 0);
+    wallet.working[empty] = 0u32;
+    wallet.income[empty] = ticks(0, 0);
+    for rank in 0..const { Rank::ALL } {
         let at = At::<Rank>::new(rank);
         let money = band(seed, rank);
         let people = money.members;
-        wallet.set_members(at, people);
-        wallet.set_amount(at, narrowed(money.amount));
-        wallet.set_height(at, money.height);
+        wallet.members[at] = people;
+        wallet.amount[at] = narrowed(money.amount);
+        wallet.height[at] = money.height;
         let band = At::<Band>::new(rank + 1);
-        wallet.set_people(band, people);
-        wallet.set_working(band, people / 2);
-        wallet.set_bread(band, ticks(people * 3, 0));
-        wallet.set_coal(band, ticks(people, 0));
-        wallet.set_income(band, ticks(people * 1_000_000, 0));
+        wallet.people[band] = people;
+        wallet.working[band] = people / 2;
+        wallet.bread[band] = ticks(people * 3, 0);
+        wallet.coal[band] = ticks(people, 0);
+        wallet.income[band] = ticks(people * 1_000_000, 0);
     }
 }
 
-#[system(over = Sample)]
-fn delivery(wallet: SampleRow, wallets: Wallets) {
+#[model]
+fn delivery(wallet: &Sample, wallets: Wallets) {
     let row = wallet.id().row();
     let plan = SavingsPlan {
         stock: ticks(1000, 0),
@@ -77,7 +77,7 @@ fn delivery(wallet: SampleRow, wallets: Wallets) {
         &plan,
         good_word(Good::Clothes),
         1 + seed % 535,
-        u64::cast_from(1 + seed % 125),
+        (1 + seed % 125) as u64,
         PurchaseDraw {
             savings: 452312,
             spending: 313423,
@@ -85,12 +85,12 @@ fn delivery(wallet: SampleRow, wallets: Wallets) {
     );
 }
 
-#[system(over = Sample)]
-fn balance(mut wallet: SampleRow, purses: Purses) {
+#[model]
+fn balance(wallet: &mut Sample, purses: Purses) {
     let purse = purses.at(Ref::<Purse>::new(wallet.id().row()));
     let mut members = 0u32;
     let mut amount = 0u64;
-    for rank in 0..comptime!(Rank::ALL + 1) {
+    for rank in 0..const { Rank::ALL + 1 } {
         let band = At::<Band>::new(rank);
         members += purse.people(band);
         amount += native(purse.bread(band))
@@ -98,69 +98,69 @@ fn balance(mut wallet: SampleRow, purses: Purses) {
             + native(purse.coal(band))
             + native(purse.wood(band));
     }
-    wallet.set_delivered_members(members);
-    wallet.set_holdings(narrowed(amount));
+    wallet.delivered_members = members;
+    wallet.holdings = narrowed(amount);
 }
 
-#[cube]
+#[calculation]
 fn band(seed: u32, rank: u32) -> Layer {
     let people = 1 + (mix(seed + rank) & 255);
     Layer {
         members: people,
-        amount: u64::cast_from(people * (rank + 1) * 48),
+        amount: ((people * (rank + 1) * 48) as u64),
         height: 262_144 + rank * 131_072,
     }
 }
 
-#[system(over = Sample)]
-fn allocate_bands(mut wallet: SampleRow) {
+#[model]
+fn allocate_bands(wallet: &mut Sample) {
     let seed = mix(wallet.id().row());
     let mut amount = 0u64;
     let mut members = 0u32;
-    for rank in 0..comptime!(Rank::ALL) {
+    for rank in 0..const { Rank::ALL } {
         let money = band(seed, rank);
         let rich = money
             .part(
-                u64::cast_from(seed % 400 + 1),
+                (seed % 400 + 1) as u64,
                 mix(seed + rank),
-                comptime!(HOUSEHOLD_CASH.shape),
+                const { HOUSEHOLD_CASH.shape },
             )
             .richer;
         amount += rich.amount;
         members += rich.members;
     }
-    wallet.set_buyers(members);
-    wallet.set_purchasing_power(narrowed(amount));
+    wallet.buyers = members;
+    wallet.purchasing_power = narrowed(amount);
 }
 
-#[system(over = Sample)]
-fn count_buyers(mut wallet: SampleRow) {
+#[model]
+fn count_buyers(wallet: &mut Sample) {
     let seed = mix(wallet.id().row());
-    let price = u64::cast_from(seed % 400 + 1);
+    let price = (seed % 400 + 1) as u64;
     let mut members = 0u32;
-    for rank in 0..comptime!(Rank::ALL) {
+    for rank in 0..const { Rank::ALL } {
         members +=
-            band(seed, rank).reaching(price, mix(seed + rank), comptime!(HOUSEHOLD_CASH.shape));
+            band(seed, rank).reaching(price, mix(seed + rank), const { HOUSEHOLD_CASH.shape });
     }
-    wallet.set_reached(members);
+    wallet.reached = members;
 }
 
-#[system(over = Sample)]
-fn make_change(mut wallet: SampleRow) {
+#[model]
+fn make_change(wallet: &mut Sample) {
     let seed = mix(wallet.id().row());
-    let mut cash = Spread::empty(comptime!(HOUSEHOLD_CASH));
-    for rank in 0..comptime!(Rank::ALL) {
+    let mut cash = Spread::empty(const { HOUSEHOLD_CASH });
+    for rank in 0..const { Rank::ALL } {
         cash.restore(&band(seed, rank));
     }
-    let price = u64::cast_from(seed % 200 + 1);
+    let price = (seed % 200 + 1) as u64;
     let held = cash.amount();
     let cost = quotient(held, price + 1) * price;
-    wallet.set_cash(narrowed(held));
-    wallet.set_cost(narrowed(cost));
-    wallet.set_members(cash.members());
+    wallet.cash = narrowed(held);
+    wallet.cost = narrowed(cost);
+    wallet.members = cash.members();
     cash.spend(cost, price, seed);
-    wallet.set_change(narrowed(cash.amount()));
-    wallet.set_paid_members(cash.members());
+    wallet.change = narrowed(cash.amount());
+    wallet.paid_members = cash.members();
 }
 
 fn main() -> Result<()> {

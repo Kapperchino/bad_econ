@@ -14,7 +14,9 @@ use bad_econ_agents::{
         medicine::{officers_in_post, practice_day},
     },
 };
-use bad_econ_compute::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::table::Reading;
+use bad_econ_core::{
     gpu::random::mix,
     storage::{
         codes::{Code, code_word},
@@ -23,7 +25,6 @@ use bad_econ_compute::{
         words::*,
     },
 };
-use bad_econ_core::table::Reading;
 use bad_econ_core::{
     groups::picked,
     lookup::Lookup,
@@ -43,7 +44,6 @@ use bad_econ_world::{
     stock::stock_with_transit,
     tables::{Actor, ActorRow, ActorView, Actors, Ages, Profiles, Residence, ResidenceRow},
 };
-use cubecl::prelude::*;
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,27 +71,27 @@ const MECHANIZED_RISK: u32 = 1250;
 const WIDE_SCALE: u64 = POLICY_SCALE as u64;
 pub(super) const AGE_BANDS: u32 = AgeBand::ALL.len() as u32;
 
-#[derive(CubeType)]
+#[value]
 pub(super) struct Bereavement {
     pub workers: u32,
     pub lost: u32,
     pub murdered: u32,
 }
 
-#[cube]
+#[calculation]
 impl Bereavement {
     pub fn leave_union(&self, household: &mut ActorRow, draw: u32) {
-        let members = min(household.union_members().extract(LOW_WORD), self.workers);
+        let members = min(household.union_members.extract(LOW_WORD), self.workers);
         let murdered = min(self.murdered, members);
         let workers = self.workers - murdered;
         let others = min(max(self.lost, murdered) - murdered, workers);
         let remaining = members - murdered;
         let gone = picked(draw, others, remaining, workers);
-        household.set_union_members(ticks(remaining - gone, 0));
+        household.union_members = ticks(remaining - gone, 0);
     }
 }
 
-#[cube]
+#[calculation]
 fn band(age: u32) -> u32 {
     let mut result = code_word::<AgeBand>(AgeBand::Elder);
     if age < OLD_AGE {
@@ -109,18 +109,18 @@ fn band(age: u32) -> u32 {
     result
 }
 
-#[cube]
+#[calculation]
 pub(super) fn deficit_per_mille(need: u32, received: u32) -> u32 {
     (need - min(need, received)) * POLICY_SCALE / max(need, 1)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn consumed_food(household: &ActorView, control: &mut [u32]) -> u32 {
-    let need = household.food_need();
-    let shortage = household.shortage();
+    let need = household.food_need;
+    let shortage = household.shortage;
     KernelFaults::when(
         lt(need, shortage),
-        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+        KernelFaults::new(const { FaultFlags::ARITHMETIC_OVERFLOW }),
     )
     .record(control);
     let consumed = positive(need, shortage);
@@ -131,15 +131,15 @@ pub(super) fn consumed_food(household: &ActorView, control: &mut [u32]) -> u32 {
     )
 }
 
-#[cube]
+#[calculation]
 pub(super) fn probability_draw(high: f32, low: f32) -> Ticks {
-    let high = u64::cast_from(high * DRAW_SCALE) * comptime!(PROBABILITY_SCALE);
-    let low = u64::cast_from(low * DRAW_SCALE) * comptime!(PROBABILITY_SCALE);
+    let high = ((high * DRAW_SCALE) as u64) * const { PROBABILITY_SCALE };
+    let low = ((low * DRAW_SCALE) as u64) * const { PROBABILITY_SCALE };
     let value = (high >> 24) + ((((high & 0xffffffu64) << 24) + low) >> 48);
     ticks(value as u32, (value >> 32) as u32)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn rate(annual_ppm: u32) -> Ticks {
     divide_fixed(times32(annual_ppm, 1_000_000), DAYS_PER_YEAR)
 }
@@ -156,15 +156,15 @@ pub(super) enum FamilySupport {
 
 const SAVED_DAYS: u32 = 90;
 
-#[cube]
+#[calculation]
 pub(super) fn family_budget(
     config: &EconomyConfig,
     actors: &Actors,
     household: &ActorView,
     food: u32,
 ) -> FamilyBudget {
-    let days = comptime!(SAVED_DAYS);
-    let plots = household.land_plots().extract(LOW_WORD);
+    let days = const { SAVED_DAYS };
+    let plots = household.land_plots.extract(LOW_WORD);
     let bread = stock_with_transit(household, good_word(Good::Bread)).value;
     let flour = minimum(
         times32(food, days),
@@ -177,19 +177,19 @@ pub(super) fn family_budget(
     );
     FamilyBudget {
         food,
-        price: max(household.food_price().extract(LOW_WORD), 1),
+        price: max(household.food_price.extract(LOW_WORD), 1),
         rent: times32(
             select(plots > 0, 0, rent::current_quote(config, actors, household)),
             consumers(config, household),
         ),
         bread: plus(minimum(bread, times32(food, days)), baked).value,
-        income: household.income_forecast(),
-        arrears: household.rent_arrears(),
-        days: comptime!(SAVED_DAYS).runtime(),
+        income: household.income_forecast,
+        arrears: household.rent_arrears,
+        days: const { SAVED_DAYS },
     }
 }
 
-#[cube]
+#[calculation]
 pub(super) fn family_support(
     config: &EconomyConfig,
     actors: &Actors,
@@ -197,13 +197,13 @@ pub(super) fn family_support(
     food: u32,
 ) -> Code<FamilySupport> {
     let mut support = code_word::<FamilySupport>(FamilySupport::Secure);
-    if comptime!(config.economy == Economy::Industrial) {
+    if const { config.economy == Economy::Industrial } {
         support = select(
-            family_budget(config, actors, household, food).covered(household.cash()),
+            family_budget(config, actors, household, food).covered(household.cash),
             support,
             code_word::<FamilySupport>(FamilySupport::Unfunded),
         );
-        let arrears = household.rent_arrears();
+        let arrears = household.rent_arrears;
         let housing = household.code::<HousingState>();
         let unsettled = !equal(arrears, zero()) || housing.is(HousingState::Homeless);
         support = select(
@@ -215,7 +215,7 @@ pub(super) fn family_support(
     Code::load(support)
 }
 
-#[derive(CubeType)]
+#[value]
 pub(super) struct OccupationalExposure {
     pub minutes: u32,
     pub condition: u32,
@@ -224,7 +224,7 @@ pub(super) struct OccupationalExposure {
     pub method: u32,
 }
 
-#[cube]
+#[calculation]
 impl OccupationalExposure {
     pub(super) fn unprotected(minutes: u32, fatigue: u32) -> Self {
         OccupationalExposure {
@@ -259,32 +259,32 @@ impl OccupationalExposure {
     }
 }
 
-#[cube]
+#[calculation]
 pub(super) fn medical_care(household: &ActorView) -> u32 {
     let full = times32(
         CARE_MINUTES_PER_HEAD,
-        max(household.living_members().extract(LOW_WORD), 1),
+        max(household.living_members.extract(LOW_WORD), 1),
     );
     let cover = minimum(
-        bounded_product_ratio(household.medical_care(), ticks(POLICY_SCALE, 0), full),
+        bounded_product_ratio(household.medical_care, ticks(POLICY_SCALE, 0), full),
         ticks(POLICY_SCALE, 0),
     )
     .extract(LOW_WORD);
     POLICY_SCALE - HEALTH_MORTALITY_EFFECT * cover / POLICY_SCALE
 }
 
-#[cube]
+#[calculation]
 pub(super) fn famine_exposure(prior: u32, deficit: u32, recovery: u32) -> u32 {
     let reduction = recovery * (POLICY_SCALE - deficit) / POLICY_SCALE;
     min(max(prior + deficit, reduction) - reduction, 365_000)
 }
 
-#[cube]
+#[calculation]
 fn prolonged_risk(
     severity: u32,
     daily_ppm: u32,
     vulnerability: u32,
-    #[comptime] reference: u32,
+    #[fixed] reference: u32,
 ) -> Ticks {
     let mut risk = zero();
     if severity > 0 {
@@ -295,12 +295,12 @@ fn prolonged_risk(
     risk
 }
 
-#[cube]
+#[calculation]
 pub(super) fn famine_risk(exposure: u32, daily_ppm: u32, vulnerability: u32) -> Ticks {
     prolonged_risk(min(exposure, 90_000), daily_ppm, vulnerability, 30_000u32)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn cold_exposure(prior: u32, deficit: u32, recovery: u32) -> u32 {
     select(
         deficit > 0,
@@ -309,12 +309,12 @@ pub(super) fn cold_exposure(prior: u32, deficit: u32, recovery: u32) -> u32 {
     )
 }
 
-#[cube]
+#[calculation]
 pub(super) fn cold_risk(exposure: u32, daily_ppm: u32, vulnerability: u32) -> Ticks {
     prolonged_risk(min(exposure, 28_000), daily_ppm, vulnerability, 7_000u32)
 }
 
-#[derive(CubeType)]
+#[value]
 struct MortalityRisks {
     background: Ticks,
     occupational: Ticks,
@@ -322,7 +322,7 @@ struct MortalityRisks {
     cold: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl MortalityRisks {
     fn cause(&self, draw: Ticks) -> u32 {
         let first = self.background;
@@ -331,8 +331,8 @@ impl MortalityRisks {
         let total = minimum(
             plus(third, self.cold).value,
             ticks(
-                comptime!(PROBABILITY_SCALE as u32),
-                comptime!((PROBABILITY_SCALE >> 32) as u32),
+                const { PROBABILITY_SCALE as u32 },
+                const { (PROBABILITY_SCALE >> 32) as u32 },
             ),
         );
         let mut cause = 0;
@@ -352,7 +352,7 @@ impl MortalityRisks {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct HouseholdProfile {
     living: u32,
     pensioners: u32,
@@ -371,7 +371,7 @@ enum LaborRecords {
     Kept,
 }
 
-#[derive(CubeType)]
+#[value]
 pub(super) struct HouseholdDay<'a> {
     config: &'a EconomyConfig,
     actors: &'a Actors,
@@ -385,7 +385,7 @@ pub(super) struct HouseholdDay<'a> {
     members: MemberSpan,
 }
 
-#[cube]
+#[calculation]
 impl<'a> HouseholdDay<'a> {
     pub fn new(homes: &'a Homes, row: ActorRow) -> Self {
         let household = row.id().row();
@@ -403,7 +403,7 @@ impl<'a> HouseholdDay<'a> {
         }
     }
 
-    fn profile(&mut self, #[comptime] labor: LaborRecords) -> HouseholdProfile {
+    fn profile(&mut self, #[fixed] labor: LaborRecords) -> HouseholdProfile {
         let config = self.config;
         let mut profile = HouseholdProfile {
             living: 0,
@@ -416,14 +416,13 @@ impl<'a> HouseholdDay<'a> {
             household_time: 0,
             household_work: 0,
         };
-        if comptime!(self.policy.population.model == PopulationModel::Cohorts) {
+        if const { self.policy.population.model == PopulationModel::Cohorts } {
             profile.living = self.row.living_members().extract(LOW_WORD);
             for band in 0..AGE_BANDS {
-                profile.demand +=
-                    u64::cast_from(self.row.ages(At::<Ages>::new(band)).extract(LOW_WORD))
-                        * u64::cast_from(self.policy.food(band));
+                profile.demand += (self.row.ages(At::<Ages>::new(band)).extract(LOW_WORD) as u64)
+                    * (self.policy.food(band) as u64);
             }
-            profile.demand *= u64::cast_from(config.household_need);
+            profile.demand *= config.household_need as u64;
             profile.workers =
                 super::cohorts::CohortWorkforce::of(&self.row.view(), &self.policy.parameters)
                     .total();
@@ -436,7 +435,7 @@ impl<'a> HouseholdDay<'a> {
         for offset in 0..self.members.count {
             let index = self.members.start
                 + (offset + self.day % max(self.members.count, 1)) % max(self.members.count, 1);
-            if comptime!(labor == LaborRecords::Cleared) {
+            if const { labor == LaborRecords::Cleared } {
                 let mut worker = member(self.residents, index);
                 worker.set_employer(Link::<Actor>::none());
                 worker.set_work(0);
@@ -445,9 +444,8 @@ impl<'a> HouseholdDay<'a> {
             if person.cause() == LIVING {
                 let age = person.age();
                 profile.living += 1;
-                profile.pensioners += u32::cast_from(age >= self.policy.parameters.retirement_age);
-                profile.demand +=
-                    u64::cast_from(self.policy.food(band(age)) * config.household_need);
+                profile.pensioners += (age >= self.policy.parameters.retirement_age) as u32;
+                profile.demand += (self.policy.food(band(age)) * config.household_need) as u64;
                 let eligible = self.policy.parameters.is_working_age(age);
                 let capacity = daily_capacity(config, person.fatigue());
                 profile.household_time += select(eligible, capacity, 0);
@@ -475,12 +473,12 @@ impl<'a> HouseholdDay<'a> {
             .set_heating_need(ticks(profile.living * config.heating_per_person, 0));
         self.row.set_heating_served(ticks(0, 0));
         self.row.set_worker(ticks(profile.worker, 0));
-        if comptime!(self.policy.population.model == PopulationModel::Individuals) {
+        if const { self.policy.population.model == PopulationModel::Individuals } {
             self.row.set_seniors(ticks(profile.pensioners, 0));
         }
-        let mut workers = u32::cast_from(profile.available > 0);
+        let mut workers = (profile.available > 0) as u32;
         let mut capacity = profile.available;
-        if comptime!(config.household_members == HouseholdMembers::Multiple) {
+        if const { config.household_members == HouseholdMembers::Multiple } {
             workers = profile.workers;
             capacity = profile.shortest_day;
         }
@@ -490,7 +488,7 @@ impl<'a> HouseholdDay<'a> {
         let work = working_capacity(capacity);
         let available = capacity * (workers - officers);
         self.row.set_medical_officers(ticks(officers, 0));
-        if comptime!(config.household_members == HouseholdMembers::Multiple) {
+        if const { config.household_members == HouseholdMembers::Multiple } {
             self.row.set_eligible_workers(ticks(workers - officers, 0));
         }
         let moving = self.row.move_due().extract(LOW_WORD) > 0;
@@ -529,14 +527,13 @@ impl<'a> HouseholdDay<'a> {
             + self.row.cartage_minutes().extract(LOW_WORD)
             + self.row.home_minutes().extract(LOW_WORD);
         let additional = quotient(
-            u64::cast_from(work)
-                * u64::cast_from(self.policy.parameters.work_food)
-                * u64::cast_from(config.household_need),
+            (work as u64)
+                * (self.policy.parameters.work_food as u64)
+                * (config.household_need as u64),
             WORK_DAY,
         );
-        let total = profile.demand
-            + additional
-            + u64::cast_from(self.row.food_fraction().extract(LOW_WORD));
+        let total =
+            profile.demand + additional + (self.row.food_fraction().extract(LOW_WORD) as u64);
         self.plan_nutrition(profile.living, quotient(total, WIDE_SCALE) as u32);
         self.row
             .set_food_fraction(ticks(remainder(total, WIDE_SCALE) as u32, 0));
@@ -589,12 +586,12 @@ impl<'a> HouseholdDay<'a> {
         if self.policy.parameters.births > 0 {
             let infant_food = config.food.rationed(
                 config.household_need,
-                (self.policy.food(comptime!(AgeBand::Infant as u32)) * config.household_need)
+                (self.policy.food(const { AgeBand::Infant as u32 }) * config.household_need)
                     .div_ceil(POLICY_SCALE),
             );
             let support = family_support(config, self.actors, &self.row.view(), need + infant_food);
             let support = Code::select(
-                comptime!(config.economy == Economy::Industrial) && max(deficit, cold_deficit) > 0,
+                (const { config.economy == Economy::Industrial }) && max(deficit, cold_deficit) > 0,
                 Code::of(FamilySupport::Deprived),
                 support,
             );
@@ -633,10 +630,10 @@ impl<'a> HouseholdDay<'a> {
                 let mut work = select(index == selected, minutes, 0);
                 let eligible = self.policy.parameters.is_working_age(age);
                 let capacity = daily_capacity(config, person.fatigue());
-                if comptime!(config.household_members == HouseholdMembers::Multiple) {
+                if const { config.household_members == HouseholdMembers::Multiple } {
                     let hired = paid_workers > 0 && shift > 0 && eligible && capacity >= shift;
                     work = select(hired, shift, 0);
-                    paid_workers -= u32::cast_from(hired);
+                    paid_workers -= hired as u32;
                 }
                 let medical = select(index == selected, practice, 0);
                 let duties = work + medical;
@@ -706,26 +703,26 @@ impl<'a> HouseholdDay<'a> {
                 }
                 .cause(draw);
                 let killed = eligible && natural == LIVING && marked > 0;
-                marked -= u32::cast_from(killed);
-                bereavement.workers += u32::cast_from(eligible);
-                bereavement.murdered += u32::cast_from(killed);
+                marked -= killed as u32;
+                bereavement.workers += eligible as u32;
+                bereavement.murdered += killed as u32;
                 let cause = select(
                     killed,
                     code_word::<DeathCause>(DeathCause::Violence),
                     natural,
                 );
                 person.set_cause(cause);
-                bereavement.lost += u32::cast_from(eligible && cause != LIVING);
+                bereavement.lost += (eligible && cause != LIVING) as u32;
                 officers = select(index == selected && cause > 0, 0, officers);
-                living -= u32::cast_from(cause > 0);
-                if comptime!(config.household_members == HouseholdMembers::Multiple)
+                living -= (cause > 0) as u32;
+                if (const { config.household_members == HouseholdMembers::Multiple })
                     && eligible
                     && cause == LIVING
                 {
                     delegate = person.identity();
                 }
                 let independent = age >= ADULTHOOD
-                    && age < comptime!(INDEPENDENCE_END)
+                    && age < (const { INDEPENDENCE_END })
                     && index != selected
                     && cause == LIVING;
                 if independent
@@ -742,25 +739,25 @@ impl<'a> HouseholdDay<'a> {
                 let cooldown = person.birth_cooldown();
                 person.set_birth_cooldown(max(cooldown, 1) - 1);
                 let fertile = age >= ADULTHOOD
-                    && age < comptime!(FERTILITY_END)
+                    && age < (const { FERTILITY_END })
                     && person.sex() == 0
                     && cooldown == 0
                     && cause == LIVING;
                 let birth_draw = fine_fate(samples, index, BIRTH_DRAW);
                 let fertility = select(
-                    comptime!(config.economy == Economy::Industrial)
+                    (const { config.economy == Economy::Industrial })
                         && max(exposure, cold_exposure) > 0,
                     zero(),
                     supported_births,
                 );
                 if fertile && lt(birth_draw, fertility) && self.residence.birth() == 0 {
                     self.residence
-                        .set_birth(1 + u32::cast_from(fate(samples, index, TWIN_DRAW) >= 0.5));
+                        .set_birth(1 + ((fate(samples, index, TWIN_DRAW) >= 0.5) as u32));
                     person.set_birth_cooldown(self.policy.parameters.spacing);
                 }
             }
         }
-        if comptime!(config.household_members == HouseholdMembers::Multiple) {
+        if const { config.household_members == HouseholdMembers::Multiple } {
             self.row.set_cohort_delegate(delegate);
             let draw = mix(self.row.id().row() ^ mix(self.day ^ mix(config.checkout_seed)));
             bereavement.leave_union(&mut self.row, draw);
@@ -774,7 +771,7 @@ impl<'a> HouseholdDay<'a> {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_core::{system, table, testing::run_cases};
+    use bad_econ_core::{model, table, testing::run_cases};
 
     #[table]
     pub struct Peril {
@@ -791,24 +788,24 @@ mod tests {
         daily: Ticks,
     }
 
-    #[system(over = Peril)]
-    fn assess_peril(mut peril: PerilRow) {
-        let annual = peril.annual();
+    #[model]
+    fn assess_peril(peril: &mut Peril) {
+        let annual = peril.annual;
         let risk = OccupationalExposure {
-            minutes: peril.minutes(),
-            condition: peril.condition(),
-            safety: peril.safety(),
-            fatigue: peril.fatigue(),
-            method: peril.method(),
+            minutes: peril.minutes,
+            condition: peril.condition,
+            safety: peril.safety,
+            fatigue: peril.fatigue,
+            method: peril.method,
         }
         .risk(annual, 144_000);
         let draw = probability_draw(
-            (peril.high() >> 8) as f32 / 16777216.0,
-            (peril.low() >> 8) as f32 / 16777216.0,
+            (peril.high >> 8) as f32 / 16777216.0,
+            (peril.low >> 8) as f32 / 16777216.0,
         );
-        peril.set_risk(risk);
-        peril.set_draw(draw);
-        peril.set_daily(rate(annual));
+        peril.risk = risk;
+        peril.draw = draw;
+        peril.daily = rate(annual);
     }
 
     #[table]
@@ -822,25 +819,25 @@ mod tests {
         cause: u32,
     }
 
-    #[system(over = Hunger)]
-    fn suffer_hunger(mut hunger: HungerRow) {
-        let exposure = famine_exposure(hunger.prior(), hunger.deficit(), 500);
-        let risk = famine_risk(exposure, 20_000, hunger.vulnerability());
+    #[model]
+    fn suffer_hunger(hunger: &mut Hunger) {
+        let exposure = famine_exposure(hunger.prior, hunger.deficit, 500);
+        let risk = famine_risk(exposure, 20_000, hunger.vulnerability);
         let cause = MortalityRisks {
             background: ticks(10, 0),
             occupational: ticks(20, 0),
             famine: ticks(30, 0),
             cold: zero(),
         }
-        .cause(ticks(hunger.draw(), 0));
-        hunger.set_exposure(exposure);
-        hunger.set_risk(risk);
-        hunger.set_cause(cause);
+        .cause(ticks(hunger.draw, 0));
+        hunger.exposure = exposure;
+        hunger.risk = risk;
+        hunger.cause = cause;
     }
 
     #[test]
     fn famine_duration_feeding_age_and_single_cause_boundaries_on_gpu() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let cases = [
             [0, 0, 1000, 0],
             [30_000, 0, 1000, 9],
@@ -882,7 +879,7 @@ mod tests {
 
     #[test]
     fn occupational_units_rare_risks_safety_and_cubek_draws_on_gpu() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let cases = [
             [100, 0, 1000, 0, 0, 0, 0, 0],
             [100, 1, 1000, 0, 0, 0, u32::MAX, u32::MAX],

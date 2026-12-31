@@ -1,6 +1,6 @@
 pub mod distributions;
 use anyhow::{Result, anyhow};
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_domain::{Detail, Economy, Experiment, Field, Good, GroupTarget, Scenario};
 use bad_econ_simulation::{
     Simulation,
@@ -769,7 +769,7 @@ impl Display for Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bad_econ_compute::testing::device;
+    use bad_econ_core::testing::device;
 
     fn gap(alone: f64, grouped: f64, error: f64) -> Gap {
         Gap {

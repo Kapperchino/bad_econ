@@ -7,7 +7,7 @@ use super::model::{
 };
 use super::valuation::{ValuationRecord, ValuationRequest};
 use anyhow::{Context, Result};
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

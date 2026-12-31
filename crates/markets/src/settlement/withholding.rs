@@ -1,8 +1,8 @@
 use crate::configuration::EconomyConfig;
-use bad_econ_compute::storage::{layout::*, words::*};
+use bad_econ_core::model::prelude::*;
 use bad_econ_core::proven;
+use bad_econ_core::storage::{layout::*, words::*};
 use bad_econ_domain::PAYROLL_SCALE;
-use cubecl::prelude::*;
 
 const _: () = {
     assert!(PAYROLL_SCALE > 0);
@@ -12,13 +12,14 @@ const _: () = {
     assert!((2 * largest_remainder).div_ceil(PAYROLL_SCALE as u64) <= 2);
 };
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 struct ScaledAmount {
     whole: Ticks,
     remainder: u32,
 }
 
-#[cube]
+#[calculation]
 impl ScaledAmount {
     fn new(amount: Ticks, rate: u32, control: &mut [u32]) -> Self {
         let whole = ratio(amount, rate, PAYROLL_SCALE);
@@ -41,7 +42,8 @@ impl ScaledAmount {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub struct PayrollAccrual {
     pub net: Ticks,
     pub tax: Ticks,
@@ -74,7 +76,7 @@ fn distribute(
     }
 }
 
-#[cube]
+#[calculation]
 impl PayrollAccrual {
     pub fn new(gross: Ticks, members: u32, config: &EconomyConfig, control: &mut [u32]) -> Self {
         let mut tax = ScaledAmount {
@@ -83,8 +85,7 @@ impl PayrollAccrual {
         };
         let mut lower = zero();
         let mut rate = config.tax_base_rate;
-        #[unroll]
-        for bracket in 0..config.tax_brackets.len() {
+        for bracket in const { 0..config.tax_brackets.len() } {
             let bracket = config.tax_brackets.index(bracket);
             let threshold = times(ticks(bracket.low, bracket.high), members);
             let upper = select(
@@ -114,7 +115,7 @@ mod tests {
     use crate::configuration::{Configured, TaxBracket};
     use crate::policy::{KernelStarts, proposed_starts};
     use anyhow::Result;
-    use bad_econ_core::{system, table, world::TableStore};
+    use bad_econ_core::{model, table, world::TableStore};
     use bad_econ_world::{
         host::Control,
         world::{Opening, World},
@@ -135,29 +136,29 @@ mod tests {
         starts: Ticks,
     }
 
-    #[system(over = Paycheck)]
-    fn withhold(mut paycheck: PaycheckRow, config: EconomyConfig, mut control: Control) {
-        let accrual = PayrollAccrual::new(paycheck.gross(), 1, &config, &mut control.words);
-        paycheck.set_net(accrual.net);
+    #[model]
+    fn withhold(paycheck: &mut Paycheck, config: EconomyConfig, mut control: Control) {
+        let accrual = PayrollAccrual::new(paycheck.gross, 1, &config, &mut control.words);
+        paycheck.net = accrual.net;
     }
 
-    #[system(over = Backlog)]
-    fn propose_starts(mut backlog: BacklogRow, mut control: Control) {
+    #[model]
+    fn propose_starts(backlog: &mut Backlog, mut control: Control) {
         let starts = proposed_starts(
             KernelStarts {
-                coverage: backlog.coverage(),
-                demand: backlog.demand(),
-                finished: backlog.finished(),
-                pipeline: backlog.pipeline(),
+                coverage: backlog.coverage,
+                demand: backlog.demand,
+                finished: backlog.finished,
+                pipeline: backlog.pipeline,
             },
             &mut control.words,
         );
-        backlog.set_starts(starts);
+        backlog.starts = starts;
     }
 
     #[test]
     fn lean_payroll_and_proposed_starts_teaching_values_on_gpu() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let scenario =
             bad_econ_domain::Scenario::baseline(1, 42, bad_econ_domain::Experiment::Baseline)?;
         let state = scenario.initial()?;

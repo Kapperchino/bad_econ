@@ -1,7 +1,7 @@
 use super::desks::{DESK_MINUTES, desk_of};
 use crate::*;
 use bad_econ_core::{
-    system,
+    model,
     table::{At, Ref},
 };
 use bad_econ_domain::{CommercialAccount, enterprise::CommercialNetworks};
@@ -14,41 +14,39 @@ use bad_econ_world::{
     },
 };
 
-#[cube]
+#[calculation]
 fn visit_time(config: &EconomyConfig, broker: &ActorView, visitors: u32) -> Ticks {
     let batch = HandlingBatch::of(config, broker);
     CheckedTicks::ceiling_ratio(
-        ticks(visitors * comptime!(DESK_MINUTES as u32), 0),
+        ticks(visitors * const { DESK_MINUTES as u32 }, 0),
         batch.units,
         max(batch.minutes, 1),
     )
     .value
 }
 
-#[cube]
+#[calculation]
 pub fn visit_fee(broker: &ActorView) -> u32 {
-    let margin = min(broker.retail_margin().extract(LOW_WORD), POLICY_SCALE);
+    let margin = min(broker.retail_margin.extract(LOW_WORD), POLICY_SCALE);
     ceildiv(
-        comptime!(DESK_MINUTES as u32)
-            * max(broker.wage().extract(LOW_WORD), 1)
+        const { DESK_MINUTES as u32 }
+            * max(broker.wage.extract(LOW_WORD), 1)
             * (POLICY_SCALE + margin),
         POLICY_SCALE,
     )
 }
 
-#[cube]
+#[calculation]
 pub fn receives_visitors(config: &EconomyConfig, firm: &ActorView) -> bool {
-    comptime!(matches!(
-        config.commercial_networks,
-        CommercialNetworks::Enabled
-    )) && distributor(firm)
+    (const { matches!(config.commercial_networks, CommercialNetworks::Enabled) })
+        && distributor(firm)
         && eligibility::operating(firm)
-        && !lt(firm.retail_open(), visit_time(config, firm, 1u32))
+        && !lt(firm.retail_open, visit_time(config, firm, 1u32))
 }
 
-#[system(over = Broker)]
+#[model]
 pub fn receive_visitors(
-    desk: BrokerRow,
+    desk: &Broker,
     config: EconomyConfig,
     actors: Actors,
     firms: Firms,
@@ -68,7 +66,7 @@ pub fn receive_visitors(
         broker.set_retail_open(positive(broker.retail_open(), time));
         Commission { fee: earned }.earn(&mut broker);
         retail.add_brokerage(
-            At::<Brokerage>::new(comptime!(CommercialAccount::Commission as u32)),
+            At::<Brokerage>::new(const { CommercialAccount::Commission as u32 }),
             earned,
         );
         portfolio.add_requested_units(time);

@@ -1,6 +1,7 @@
 use super::*;
 use crate::market::eligibility::{Marketplace, Trader};
 use bad_econ_core::{
+    parallel::search::*,
     table,
     table::{At, Key, KeyCount, Ref},
 };
@@ -28,7 +29,7 @@ pub struct ShopQuote {
     mask: Indexed<MaskWord, u32>,
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Shops<'a> {
     pub firms: &'a FirmsByCell,
     pub quotes: &'a ShopQuotes,
@@ -37,7 +38,7 @@ pub struct Shops<'a> {
     retail: &'a Firms,
 }
 
-#[cube]
+#[calculation]
 impl<'a> Shops<'a> {
     pub fn new(
         firms: &'a FirmsByCell,
@@ -64,38 +65,26 @@ impl<'a> Shops<'a> {
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn index_offer_price(
     market: &Marketplace<'_>,
     seller: &Trader,
     parameters: &EconomyParameters,
     quote: &mut ShopQuoteRow,
 ) {
-    match comptime!(parameters.market) {
+    match const { parameters.market } {
         MarketFlag::Consumer(ConsumerMarket::Fuel) => {
-            quote.set_primary(pricing::offered_price(
-                market,
-                seller,
-                good_word(Good::Coal),
-            ));
-            quote.set_secondary(pricing::offered_price(
-                market,
-                seller,
-                good_word(Good::Wood),
-            ));
+            quote.primary = pricing::offered_price(market, seller, good_word(Good::Coal));
+            quote.secondary = pricing::offered_price(market, seller, good_word(Good::Wood));
         }
         _ => {
-            quote.set_primary(pricing::offered_price(
-                market,
-                seller,
-                parameters.traded_good(),
-            ));
-            quote.set_secondary(0u32);
+            quote.primary = pricing::offered_price(market, seller, parameters.traded_good());
+            quote.secondary = 0u32;
         }
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn index_quote_masks(quotes: &ShopQuotes, quote: &mut ShopQuoteRow) {
     let firms = quotes.count();
     let rotation = quote.id().row();
@@ -108,20 +97,20 @@ pub(crate) fn index_quote_masks(quotes: &ShopQuotes, quote: &mut ShopQuoteRow) {
             let member = select(shifted < firms, shifted, shifted - firms);
             let offered = quotes.at(Ref::<ShopQuote>::new(member));
             let available = offered.primary() | offered.secondary();
-            mask |= u32::cast_from(available > 0) << (sample % 32);
+            mask |= ((available > 0) as u32) << (sample % 32);
         }
-        quote.set_mask(At::<MaskWord>::new(word), mask);
+        quote.mask[At::<MaskWord>::new(word)] = mask;
     }
 }
 
-#[cube]
+#[calculation]
 fn quote_sample_offset(length: u32, sample: u32) -> u32 {
-    let width = comptime!(HOUSEHOLD_SEARCH_SAMPLES);
+    let width = const { HOUSEHOLD_SEARCH_SAMPLES };
     let spaced = sample * (length / width) + sample * (length % width) / width;
     select(length < width, sample, spaced)
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct QuoteSamples {
     length: u32,
     origin: u32,
@@ -129,7 +118,7 @@ pub struct QuoteSamples {
     offset_fits: bool,
 }
 
-#[cube]
+#[calculation]
 impl QuoteSamples {
     pub fn new(length: u32, origin: u32) -> Self {
         let divisor = max(length, 1);
@@ -159,9 +148,9 @@ impl QuoteSamples {
         }
     }
 
-    pub fn next(&self, quotes: &ShopQuotes, start: u32, #[comptime] source: QuoteSource) -> u32 {
+    pub fn next(&self, quotes: &ShopQuotes, start: u32, #[fixed] source: QuoteSource) -> u32 {
         let mut next = start;
-        if comptime!(source == QuoteSource::Masked) && self.offset_fits {
+        if (const { source == QuoteSource::Masked }) && self.offset_fits {
             let masks = quotes.at(Ref::<ShopQuote>::new(self.rotation));
             let samples = self.count();
             let mut word = start / 32;
@@ -176,5 +165,35 @@ impl QuoteSamples {
             next = select(bits == 0, samples, (word - 1) * 32 + bits.trailing_zeros());
         }
         next
+    }
+}
+
+#[value]
+pub struct AvailableQuotes<'a> {
+    samples: &'a QuoteSamples,
+    quotes: &'a ShopQuotes,
+    #[fixed]
+    source: QuoteSource,
+}
+
+#[calculation]
+impl<'a> AvailableQuotes<'a> {
+    pub fn new(
+        samples: &'a QuoteSamples,
+        quotes: &'a ShopQuotes,
+        #[fixed] source: QuoteSource,
+    ) -> Self {
+        AvailableQuotes::<'a> {
+            samples,
+            quotes,
+            source: const { source },
+        }
+    }
+}
+
+#[calculation]
+impl<'a> Candidates for AvailableQuotes<'a> {
+    fn next(&self, start: u32) -> u32 {
+        self.samples.next(self.quotes, start, const { self.source })
     }
 }

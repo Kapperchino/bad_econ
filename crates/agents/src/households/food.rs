@@ -8,13 +8,13 @@ use bad_econ_world::{
 const BAKING_FLOUR_UNITS: u32 = 25;
 const BAKING_BREAD_UNITS: u32 = 64;
 
-#[derive(CubeType)]
+#[value]
 pub(crate) struct ConvertedFood {
     pub quantity: Ticks,
     pub remainder: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct BreadDemand {
     pub gross_income: Ticks,
     pub expected_income: Ticks,
@@ -25,18 +25,18 @@ pub struct BreadDemand {
     pub fortune: Fortune,
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct HouseholdRation {
     desired: u32,
     nutrition: u32,
 }
 
-#[cube]
+#[calculation]
 impl HouseholdRation {
     pub fn of(household: &ActorView) -> Self {
         HouseholdRation {
-            desired: household.food_need().extract(LOW_WORD),
-            nutrition: household.nutrition_need().extract(LOW_WORD),
+            desired: household.food_need.extract(LOW_WORD),
+            nutrition: household.nutrition_need.extract(LOW_WORD),
         }
     }
 
@@ -49,7 +49,7 @@ impl HouseholdRation {
     }
 
     pub fn reserve(&self, config: &EconomyConfig) -> u32 {
-        match comptime!(config.food.income) {
+        match const { config.food.income } {
             FoodIncome::PurchasingPower => self.minimum(),
             FoodIncome::Nominal => self.desired,
         }
@@ -57,7 +57,7 @@ impl HouseholdRation {
 
     pub fn purchase(&self, config: &EconomyConfig, parameters: &EconomyParameters) -> u32 {
         select(
-            comptime!(config.food.income == FoodIncome::PurchasingPower)
+            (const { config.food.income == FoodIncome::PurchasingPower })
                 && parameters.early_round(),
             self.minimum(),
             self.desired,
@@ -66,25 +66,25 @@ impl HouseholdRation {
 
     pub fn meals(&self, config: &EconomyConfig) -> Meals {
         Meals {
-            desired: u64::cast_from(self.desired),
-            nutrition: u64::cast_from(self.nutrition),
+            desired: (self.desired as u64),
+            nutrition: (self.nutrition as u64),
             days: Self::shopping_days(config),
         }
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct HomeKitchen {
     flour_units: u32,
     bread_units: u32,
     remainder: u32,
 }
 
-#[cube]
+#[calculation]
 impl HomeKitchen {
     pub fn available(config: &EconomyConfig, household: &ActorView) -> bool {
-        comptime!(config.home_production == HomeProduction::Available)
-            && household.land_plots().extract(LOW_WORD) > 0
+        (const { config.home_production == HomeProduction::Available })
+            && household.land_plots.extract(LOW_WORD) > 0
     }
 
     pub fn budget_days(config: &EconomyConfig, household: &ActorView, day: u32) -> u32 {
@@ -100,8 +100,8 @@ impl HomeKitchen {
     }
 
     pub fn flour_capacity(config: &EconomyConfig, household: &ActorView, days: u32) -> Ticks {
-        let budget = household.household_budget().extract(LOW_WORD);
-        let paid = household.hours().extract(LOW_WORD);
+        let budget = household.household_budget.extract(LOW_WORD);
+        let paid = household.hours.extract(LOW_WORD);
         times32(
             (max(budget, paid) - paid) / max(config.home.baking_minutes, 1),
             days,
@@ -113,7 +113,7 @@ impl HomeKitchen {
         HomeKitchen {
             flour_units: select(calibrated, BAKING_FLOUR_UNITS, 1u32),
             bread_units: select(calibrated, BAKING_BREAD_UNITS, 1u32),
-            remainder: household.baking_remainder().extract(LOW_WORD),
+            remainder: household.baking_remainder.extract(LOW_WORD),
         }
     }
 
@@ -147,11 +147,11 @@ impl HomeKitchen {
     }
 }
 
-#[cube]
+#[calculation]
 impl BreadDemand {
     pub fn target(&self, config: &EconomyConfig, means: &Means) -> u32 {
         let portion = self.members * config.household_need;
-        let desired = match comptime!(config.food.income) {
+        let desired = match const { config.food.income } {
             FoodIncome::PurchasingPower => max(portion, self.affordable(config, means)),
             FoodIncome::Nominal => portion * self.portions(config),
         };
@@ -164,26 +164,22 @@ impl BreadDemand {
             days: self.days,
             price: self.price,
             least: config.household_need,
-            most: config.household_need * comptime!(FoodPolicy::MAXIMUM_PORTIONS),
+            most: config.household_need * const { FoodPolicy::MAXIMUM_PORTIONS },
         };
         let loaves = self.fortune.daily_units(means, &budget);
-        max(self.minimum, u32::cast_from(loaves))
+        max(self.minimum, loaves as u32)
     }
 
     fn portions(&self, config: &EconomyConfig) -> u32 {
-        let earners = match comptime!(config.household_members) {
+        let earners = match const { config.household_members } {
             HouseholdMembers::Multiple => max(self.members, 1),
-            HouseholdMembers::Single => u32::new(1),
+            HouseholdMembers::Single => 1u32,
         };
-        let salary = quotient(native(self.gross_income), u64::cast_from(earners));
+        let salary = quotient(native(self.gross_income), earners as u64);
         select(
-            salary >= u64::cast_from(config.food.rich_salary),
+            salary >= (config.food.rich_salary as u64),
             10u32,
-            select(
-                salary >= u64::cast_from(config.food.medium_salary),
-                2u32,
-                1u32,
-            ),
+            select(salary >= (config.food.medium_salary as u64), 2u32, 1u32),
         )
     }
 }
@@ -192,8 +188,8 @@ impl BreadDemand {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use bad_econ_compute::testing::device;
-    use bad_econ_core::{system, world::Version};
+    use bad_econ_core::testing::device;
+    use bad_econ_core::{model, world::Version};
     use bad_econ_domain::{
         BAND_WORDS, CASH_WORDS, Detail, Economy, Experiment, Field, GroupTarget, PURSE_WORDS,
         Scenario, State,
@@ -258,8 +254,8 @@ mod tests {
         }
     }
 
-    #[system(over = Actor)]
-    fn plan_meals(mut group: ActorRow, config: EconomyConfig, means: Means) {
+    #[model]
+    fn plan_meals(group: &mut Actor, config: EconomyConfig, means: Means) {
         let household = group.view();
         let members = household.living_members().extract(LOW_WORD);
         let target = BreadDemand {
@@ -272,16 +268,16 @@ mod tests {
             fortune: means.look(&household),
         }
         .target(&config, &means);
-        group.set_food_need(ticks(target, 0));
+        group.food_need = ticks(target, 0);
     }
 
-    #[system(over = Actor)]
-    fn serve_meals(mut group: ActorRow, config: EconomyConfig, wallets: Wallets) {
+    #[model]
+    fn serve_meals(group: &mut Actor, config: EconomyConfig, wallets: Wallets) {
         let household = group.view();
         let bread = household.inventory(each_good(good_word(Good::Bread)));
         let meals = HouseholdRation::of(&household).meals(&config);
         let served = wallets.eat(&household, bread, &meals);
-        group.set_consumed(served);
+        group.consumed = served;
     }
 
     fn dining(groups: &[Diners]) -> Result<(World, State)> {

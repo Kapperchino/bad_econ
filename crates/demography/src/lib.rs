@@ -6,7 +6,8 @@ pub mod systems;
 pub mod tables;
 use anyhow::{Context, Result};
 use bad_econ_agents::public::earner::NO_WORKER;
-use bad_econ_compute::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::{
     Device,
     storage::{layout::WORD_BYTES, segments::Segment},
 };
@@ -24,7 +25,6 @@ use bad_econ_world::{
     registry::records::PendingRecord,
     tables::{Residence, ResidenceMirror},
 };
-use cubecl::prelude::*;
 pub use runtime::{DemographyRuntime, Populace};
 use std::collections::HashMap;
 use systems::*;
@@ -207,7 +207,7 @@ impl DemographyParameters {
     }
 }
 
-#[cube]
+#[calculation]
 impl DemographyParameters {
     pub(crate) fn is_working_age(&self, age: u32) -> bool {
         age >= self.working_age && age < self.retirement_age

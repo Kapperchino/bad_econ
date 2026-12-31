@@ -1,6 +1,7 @@
 pub mod columns;
 pub mod crew;
 pub mod group;
+pub mod packing;
 pub mod reduction;
 pub mod search;
 pub mod sparse;

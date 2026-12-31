@@ -1,8 +1,9 @@
 use crate::{ENTRY_CAPITAL, FoundingTerms, opportunities::VISITED_FIRMS, reviewing};
-use bad_econ_compute::storage::words::*;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::words::*;
 use bad_econ_core::{
     gift::Give,
-    system,
+    model,
     system::Clock,
     table::{Reading, Ref, Unique},
 };
@@ -17,15 +18,14 @@ use bad_econ_world::{
     tables::{Actor, ActorRow, Actors, Consultation, Consultations, Profiles, consultation},
     towns::{HomeTowns, Stop},
 };
-use cubecl::prelude::*;
 
-#[derive(CubeType)]
+#[value]
 struct Desk {
     broker: u32,
     fee: u32,
 }
 
-#[cube]
+#[calculation]
 impl Desk {
     fn cheapest(
         config: &EconomyConfig,
@@ -40,13 +40,13 @@ impl Desk {
         let patch = homes.patch(home);
         let mut desk = Desk {
             broker: u32::MAX,
-            fee: comptime!(ENTRY_CAPITAL),
+            fee: const { ENTRY_CAPITAL },
         };
         let mut seen = 0u32;
-        for step in 0..comptime!(Stop::ALL) {
+        for step in 0..const { Stop::ALL } {
             let stop = homes.stop(patch, step);
             let firms = select(stop.on_map, nearby.count(stop.patch), 0u32);
-            let visited = min(firms, comptime!(VISITED_FIRMS) - seen);
+            let visited = min(firms, const { VISITED_FIRMS } - seen);
             for index in 0..visited {
                 let row = nearby.nth(stop.patch, index).row();
                 let firm = actors.at(Ref::<Actor>::new(row));
@@ -67,9 +67,9 @@ impl Desk {
     }
 }
 
-#[system(over = Actor)]
+#[model]
 pub(crate) fn consult_brokers(
-    mut founder: ActorRow,
+    founder: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,

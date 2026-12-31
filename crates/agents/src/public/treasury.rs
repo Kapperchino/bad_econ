@@ -6,9 +6,8 @@ use super::{
 use crate::households::{food, heating};
 use crate::*;
 use bad_econ_core::{
-    checked_series,
+    checked_series, model,
     schedule::{Gating, Schedule},
-    system,
     system::RowId,
     table::Reading,
     tally::{Columns, Enter, Fill, Roll, Shares},
@@ -23,17 +22,17 @@ use bad_econ_world::{
     tables::{Actor, ActorRow, ActorView, Actors, FirmView, Firms, LaterActor},
 };
 
-#[derive(CubeType)]
+#[value]
 struct Grocer {
     seller: ActorView,
     retail: FirmView,
     known: bool,
 }
 
-#[cube]
+#[calculation]
 impl Grocer {
     fn of(actors: &Actors, firms: &Firms, household: &ActorView) -> Grocer {
-        let shop = household.bread_shop().extract(LOW_WORD);
+        let shop = household.bread_shop.extract(LOW_WORD);
         let known = shop > 0;
         let row = Ref::<Actor>::new(select(known, shop - 1, household.id().row()));
         Grocer {
@@ -60,22 +59,21 @@ impl Grocer {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Pauper {
     days: u32,
 }
 
-#[cube]
+#[calculation]
 impl Pauper {
     fn shortfall(&self, daily: u32, held: Ticks, fortune: &Fortune) -> Ticks {
         let missing = positive(times32(daily, self.days), held);
-        #[comptime]
         match &fortune.spread {
-            ComptimeOption::Some(_) => {
+            Some(_) => {
                 let eaten = select(fortune.is_alone(), 0u32, min(self.days, 1));
                 maximum(missing, times32(daily, eaten))
             }
-            ComptimeOption::None => missing,
+            None => missing,
         }
     }
 
@@ -88,7 +86,7 @@ impl Pauper {
         fuel_price: u32,
         control: &mut [u32],
     ) -> Ticks {
-        let living = household.living_members().extract(LOW_WORD);
+        let living = household.living_members.extract(LOW_WORD);
         let target = times32(food::HouseholdRation::of(household).minimum(), self.days);
         let bread = stock_with_transit(household, good_word(Good::Bread)).record(control);
         let heat = plus(
@@ -105,13 +103,13 @@ impl Pauper {
         let relief = Relief {
             target,
             stock: bread,
-            price: household.food_price(),
+            price: household.food_price,
             heating,
         }
         .settle(wallets, fortune, control);
         select(
             living > 0
-                && household.land_plots().extract(LOW_WORD) == 0
+                && household.land_plots.extract(LOW_WORD) == 0
                 && !on_strike(config, household),
             relief,
             zero(),
@@ -119,7 +117,7 @@ impl Pauper {
     }
 }
 
-#[cube]
+#[calculation]
 fn benefits_due(
     config: &EconomyConfig,
     actors: &Actors,
@@ -137,11 +135,11 @@ fn benefits_due(
     .need(config, household, fortune, wallets, fuel_price, control);
     let earnings = plus(private_wages(household), salary).record(control);
     let net = positive(earnings, income_tax(config, earnings, control));
-    let living = household.living_members().extract(LOW_WORD);
+    let living = household.living_members.extract(LOW_WORD);
     let floor = positive(times32(statutes.setting(Statute::IncomeFloor), living), net);
     let pension = times32(
         statutes.setting(Statute::Pensions),
-        household.seniors().extract(LOW_WORD),
+        household.seniors.extract(LOW_WORD),
     );
     let dole = times32(
         statutes.setting(Statute::UnemploymentBenefit),
@@ -154,12 +152,12 @@ fn benefits_due(
     .record(control)
 }
 
-#[cube]
+#[calculation]
 fn spare_cash(firm: &ActorView) -> Ticks {
-    positive(firm.cash(), firm.operating_reserve())
+    positive(firm.cash, firm.operating_reserve)
 }
 
-#[cube]
+#[calculation]
 pub fn rateable(config: &EconomyConfig, firm: &ActorView, control: &mut [u32]) -> Ticks {
     ratio(
         spare_cash(firm),
@@ -183,7 +181,8 @@ impl Roll for Funds {}
 impl Roll for Means {}
 impl Roll for Treasury {}
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 struct Budget {
     wage: u32,
     claims: Ticks,
@@ -191,7 +190,7 @@ struct Budget {
     funds: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl Budget {
     fn shortfall(&self, control: &mut [u32]) -> Ticks {
         let salaries = times(self.duty, self.wage).record(control);
@@ -211,10 +210,10 @@ impl Budget {
     }
 }
 
-#[system(over = Actor)]
+#[model]
 #[dataflow]
 fn assess_households(
-    mut row: ActorRow,
+    row: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -229,11 +228,11 @@ fn assess_households(
 ) {
     if profiles.at(Ref::beside(row.id())).kind().is_household() {
         let control = &mut control.words;
-        let cash = row.cash();
+        let cash = row.cash;
         let wages = private_wages(&row.view());
         let tax = minimum(income_tax(&config, wages, control), cash);
         bad_econ_world::posting::tax(&mut row, tax);
-        let duty = row.medical_minutes();
+        let duty = row.medical_minutes;
         let salary = times(duty, Census::of(returns).going_wage(&config)).record(control);
         let fuel_price = Grocer::of(&actors, &firms, &row.view()).fuel_price(&tables, &profiles);
         let fortune = wallets.open(&row.view());
@@ -248,23 +247,23 @@ fn assess_households(
             control,
         );
         let care = care_needed(&config, &row.view(), control);
-        row.set_public_claims(claim);
+        row.public_claims = claim;
         claims.enter(claim);
         duties.enter(duty);
         patients.enter(care);
     }
 }
 
-#[system(over = Actor)]
+#[model]
 #[dataflow]
-fn assess_funds(row: ActorRow, mut funds: Enter<Funds>) {
-    funds.enter(row.public_funds());
+fn assess_funds(row: &Actor, mut funds: Enter<Funds>) {
+    funds.enter(row.public_funds);
 }
 
-#[system(over = LaterActor)]
+#[model(LaterActor)]
 #[dataflow]
 fn assess_ratepayers(
-    row: ActorRow,
+    row: &Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     mut control: Control,
@@ -275,11 +274,11 @@ fn assess_ratepayers(
     }
 }
 
-#[system(over = LaterActor)]
+#[model(LaterActor)]
 #[dataflow]
 fn levy_poor_rate(
     id: RowId,
-    mut row: ActorRow,
+    row: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     mut control: Control,
@@ -302,20 +301,20 @@ fn levy_poor_rate(
             rateable(&config, &row.view(), control),
         );
         bad_econ_world::posting::tax(&mut row, paid);
-        row.add_poor_rate(paid);
+        row.poor_rate += paid;
     }
 }
 
-#[system(over = Actor)]
+#[model]
 #[dataflow]
-fn assess_treasury(row: ActorRow, mut treasury: Enter<Treasury>) {
-    treasury.enter(row.public_funds());
+fn assess_treasury(row: &Actor, mut treasury: Enter<Treasury>) {
+    treasury.enter(row.public_funds);
 }
 
-#[system(over = Actor)]
+#[model]
 #[dataflow]
 fn draw_treasury(
-    mut row: ActorRow,
+    row: &mut Actor,
     config: EconomyConfig,
     returns: Columns<Parish>,
     claims: Shares<Claims>,
@@ -337,10 +336,10 @@ fn draw_treasury(
     outlay.draw(&mut row.treasury_account());
 }
 
-#[system(over = Actor)]
+#[model]
 #[dataflow]
 fn pay_households(
-    mut row: ActorRow,
+    row: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     wallets: Wallets,
@@ -362,14 +361,14 @@ fn pay_households(
         };
         let benefit = claims.share(household, budget.benefits());
         let mut fortune = wallets.open(&row.view());
-        fortune.receive_help(benefit, row.food_price());
+        fortune.receive_help(benefit, row.food_price);
         wallets.close(&fortune);
         let funded = budget.funded_minutes();
         let minutes = duty.share(household, funded);
         let salary = times(minutes, budget.wage).record(control);
         let tax = income_tax(&config, salary, control);
-        row.set_medical_minutes(minutes);
-        row.set_public_pay(salary);
+        row.medical_minutes = minutes;
+        row.public_pay = salary;
         let spending = bad_econ_world::posting::Spending {
             total: plus(benefit, salary).record(control),
             wages: salary,
@@ -377,7 +376,7 @@ fn pay_households(
         spending.disburse(&mut row.employee());
         bad_econ_world::posting::tax(&mut row, tax);
         let care = patients.share(household, minimum(funded, patients.total()));
-        row.set_medical_care(care);
+        row.medical_care = care;
     }
 }
 

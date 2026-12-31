@@ -17,7 +17,7 @@ pub(super) struct Rule {
 }
 
 impl Rule {
-    pub fn compile(owner: &Type, mut method: ImplItemFn) -> Result<Self> {
+    pub fn compile(model: &super::Model, owner: &Type, mut method: ImplItemFn) -> Result<Self> {
         let sig = &method.sig;
         if sig.asyncness.is_some()
             || sig.unsafety.is_some()
@@ -29,7 +29,10 @@ impl Rule {
                 "a model method must be a concrete synchronous function",
             ))?;
         }
-        method.attrs.retain(|attr| !attr.path().is_ident("doc"));
+        let label = attribute::<Ident>(&method.attrs, "named")?;
+        method
+            .attrs
+            .retain(|attr| !attr.path().is_ident("doc") && !attr.path().is_ident("named"));
         match method.attrs.as_slice() {
             [] => Ok(()),
             [attr] if attr.path().is_ident("every") => Ok(()),
@@ -40,7 +43,8 @@ impl Rule {
         }?;
         let entity = population::name(owner)?;
         let row = format_ident!("{entity}Row");
-        let name = format_ident!("{}_{}", snake(&entity), method.sig.ident);
+        let name =
+            label.unwrap_or_else(|| format_ident!("{}_{}", snake(&entity), method.sig.ident));
         let receiver = method
             .sig
             .receiver()
@@ -49,7 +53,7 @@ impl Rule {
                 Error::new_spanned(&method.sig, "use &self or &mut self on a model method")
             })?;
         let mutable = receiver.mutability;
-        let mut body = Body::new(&entity);
+        let mut body = Body::new(model, &entity);
         let mut inputs = Vec::new();
         for arg in method.sig.inputs.iter().skip(1) {
             match Population::parse(arg)? {
@@ -58,6 +62,7 @@ impl Rule {
             }
         }
         body.visit_block_mut(&mut method.block);
+        super::calculation::Calculation.visit_block_mut(&mut method.block);
         if let Some(error) = body.error {
             Err(error)?;
         }
@@ -100,6 +105,29 @@ impl Rule {
     }
 }
 
+pub(super) fn slices(rule: &mut syn::ItemFn) -> Result<()> {
+    let model = super::Model::default();
+    let mut body = Body::new(&model, &rule.sig.ident);
+    for input in std::mem::take(&mut rule.sig.inputs) {
+        match Population::parse(&input)? {
+            Some(population) => body.populations.push(population),
+            None => rule.sig.inputs.push(input),
+        }
+    }
+    if !body.populations.is_empty() {
+        body.visit_block_mut(&mut rule.block);
+    }
+    if let Some(error) = body.error {
+        Err(error)?;
+    }
+    for input in body.inputs {
+        rule.sig
+            .inputs
+            .push(syn::parse2(input.parameter(&body.owner))?);
+    }
+    Ok(())
+}
+
 enum Neighborhood {
     Grid,
     Spatial,
@@ -110,7 +138,8 @@ struct Neighbor {
     kind: Neighborhood,
 }
 
-struct Body {
+struct Body<'a> {
+    model: &'a super::Model,
     owner: Ident,
     stage: Stage,
     loops: usize,
@@ -135,9 +164,10 @@ fn own(expr: &Expr) -> Option<&Ident> {
     }
 }
 
-impl Body {
-    fn new(entity: &Ident) -> Self {
+impl<'a> Body<'a> {
+    fn new(model: &'a super::Model, entity: &Ident) -> Self {
         Self {
+            model,
             owner: entity.clone(),
             stage: Stage::Update,
             loops: 0,
@@ -206,6 +236,43 @@ impl Body {
         let mut value = value.clone();
         self.visit_expr_mut(&mut value);
         parse_quote!(__entity.#method(#value))
+    }
+
+    fn transfer(&mut self, call: &syn::ExprMethodCall, field: &Ident) -> Result<Expr> {
+        let mut target = match call.args.first() {
+            Some(Expr::Reference(destination))
+                if destination.mutability.is_some() && call.args.len() == 2 =>
+            {
+                self.target(&destination.expr)
+            }
+            _ => None,
+        }
+        .ok_or_else(|| {
+            Error::new_spanned(
+                call,
+                "use field.transfer(&mut population[index].field, amount)",
+            )
+        })?;
+        let quantity = self.model.stock(&self.owner, field)?;
+        let receiving = self.model.stock(&target.entity, &target.column)?;
+        if quantity != receiving {
+            Err(Error::new_spanned(
+                &target.column,
+                format!("expected a deposit of {quantity}, found {receiving}"),
+            ))?;
+        }
+        let mut row = std::mem::replace(&mut target.row, parse_quote!(__destination));
+        let mut amount = call.args[1].clone();
+        self.visit_expr_mut(&mut row);
+        self.visit_expr_mut(&mut amount);
+        let take = self.update(field, "sub", &parse_quote!(__amount));
+        let give = target.contribute(&mut self.inputs, parse_quote!(__amount))?;
+        Ok(parse_quote!({
+            let __destination = #row;
+            let __amount = #amount;
+            #take;
+            #give;
+        }))
     }
 
     fn compound(&mut self, binary: &syn::ExprBinary) -> Result<Option<Expr>> {
@@ -284,6 +351,16 @@ impl Body {
                     }),
                 }
             }
+            Expr::MethodCall(call) if call.method == "transfer" => own(&call.receiver)
+                .map(|field| self.transfer(call, field))
+                .transpose()?,
+            Expr::MethodCall(call) if call.method == "claim" && call.args.is_empty() => self
+                .target(&call.receiver)
+                .map(|mut target| {
+                    self.visit_expr_mut(&mut target.row);
+                    target.claim(&mut self.inputs)
+                })
+                .transpose()?,
             Expr::MethodCall(call) if named(&call.receiver, "self") => {
                 let mut args = call.args.clone();
                 args.iter_mut().for_each(|arg| self.visit_expr_mut(arg));
@@ -321,29 +398,53 @@ impl Body {
                 let method = &call.method;
                 Some(parse_quote!(#other.#method))
             }
-            Expr::MethodCall(call) if call.method == "len" && call.args.is_empty() => self
-                .populations
-                .iter()
-                .find_map(|population| population.count(&call.receiver, &mut self.inputs)),
+            Expr::MethodCall(call) => {
+                let mut args = call.args.clone();
+                let query = self
+                    .populations
+                    .iter()
+                    .find(|population| population.matches(&call.receiver));
+                match query {
+                    Some(population) => {
+                        let binding = population.reader(&mut self.inputs);
+                        args.iter_mut().for_each(|arg| self.visit_expr_mut(arg));
+                        match call.method.to_string().as_str() {
+                            "len" if args.is_empty() => Some(parse_quote!(#binding.count())),
+                            "cell" if args.len() == 2 => {
+                                Some(parse_quote!(#binding.cell(#args).row()))
+                            }
+                            _ => Err(Error::new_spanned(
+                                call,
+                                "use len() or cell(x, y) on a population",
+                            ))?,
+                        }
+                    }
+                    None => None,
+                }
+            }
             Expr::ForLoop(walk) => match &*walk.expr {
+                Expr::MethodCall(call) if call.method == "transfer" => own(&call.receiver)
+                    .map(|field| self.transfer(call, field))
+                    .transpose()?,
+                Expr::MethodCall(call) if call.method == "claim" && call.args.is_empty() => self
+                    .target(&call.receiver)
+                    .map(|mut target| {
+                        self.visit_expr_mut(&mut target.row);
+                        target.claim(&mut self.inputs)
+                    })
+                    .transpose()?,
                 Expr::MethodCall(call) if named(&call.receiver, "self") => {
                     Some(self.neighborhood(call, walk)?)
                 }
                 _ => None,
             },
-            Expr::Cast(cast) => {
-                let ty = &cast.ty;
-                let mut value = cast.expr.clone();
-                self.visit_expr_mut(&mut value);
-                Some(parse_quote!(#ty::cast_from(#value)))
-            }
             _ => None,
         };
         Ok(changed)
     }
 }
 
-impl VisitMut for Body {
+impl VisitMut for Body<'_> {
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
         let nesting = self.loops;
         self.loops += usize::from(matches!(

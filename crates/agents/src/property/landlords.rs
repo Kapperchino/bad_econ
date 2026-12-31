@@ -4,8 +4,8 @@ use super::{
 };
 use crate::*;
 use bad_econ_core::{
+    model,
     schedule::{Gating, HostStage, Schedule, Series},
-    system,
 };
 use bad_econ_domain::property::CONSTRUCTION_WORK_PER_PLOT;
 use bad_econ_world::{
@@ -20,17 +20,17 @@ use bad_econ_world::{
     },
 };
 
-#[system(over = Actor)]
-fn reset_rentals(mut row: ActorRow, profiles: Profiles<Reading>) {
-    if !profiles.at(Ref::beside(row.id())).kind().is_household() {
-        row.set_housing_available(zero());
-        row.set_landlord(zero());
+#[model]
+fn reset_rentals(row: &mut Actor, profiles: &[Profile]) {
+    if !profiles[row.id().row()].kind.is_household() {
+        row.housing_available = zero();
+        row.landlord = zero();
     }
 }
 
-#[system(over = Landlord)]
-fn open_rentals(landlord: LandlordRow, config: EconomyConfig, actors: Actors) {
-    let mut firm = actors.claim(landlord.firm());
+#[model]
+fn open_rentals(landlord: &Landlord, config: EconomyConfig, actors: Actors) {
+    let mut firm = actors.claim(landlord.firm);
     let housing = good_word(Good::Housing);
     let expired = firm.inventory(each_good(housing));
     use_input(&mut firm, housing, expired);
@@ -42,15 +42,15 @@ fn open_rentals(landlord: LandlordRow, config: EconomyConfig, actors: Actors) {
     bad_econ_world::stock::open_service(&mut firm, each_good(housing), supply);
 }
 
-#[system(over = Tenant)]
-fn register_premises(tenant: TenantRow, actors: Actors) {
-    let mut occupant = actors.claim(tenant.actor());
-    occupant.set_landlord(ticks(tenant.landlord().row() + 1, 0));
+#[model]
+fn register_premises(tenant: &Tenant, actors: Actors) {
+    let mut occupant = actors.claim(tenant.actor);
+    occupant.set_landlord(ticks(tenant.landlord.row() + 1, 0));
 }
 
-#[system(over = Landlord)]
+#[model]
 fn settle_rentals(
-    landlord: LandlordRow,
+    landlord: &Landlord,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -59,7 +59,7 @@ fn settle_rentals(
     regions: Regions,
     rents: Incoming<Rents>,
 ) {
-    let mut firm = actors.claim(landlord.firm());
+    let mut firm = actors.claim(landlord.firm);
     let control = &mut control.words;
     let key = firm.id().row() - config.first_firm;
     rents.collect(&mut firm, key);
@@ -111,57 +111,57 @@ pub fn schedule_settlement<C: Hosted>(schedule: &mut Schedule<C>) {
         .when(letting);
 }
 
-#[cube]
+#[calculation]
 fn maintenance(config: &EconomyConfig, firm: &ActorView) -> Ticks {
-    let built = firm.occupied_plots().extract(LOW_WORD);
+    let built = firm.occupied_plots.extract(LOW_WORD);
     let rented = ceildiv(
-        firm.sales().extract(LOW_WORD),
-        max(firm.output_ticks().extract(LOW_WORD), 1),
+        firm.sales.extract(LOW_WORD),
+        max(firm.output_ticks.extract(LOW_WORD), 1),
     );
     let plots = select(config.household_rent > 0, min(built, rented), built);
-    times32(plots, firm.first_input_ticks().extract(LOW_WORD))
+    times32(plots, firm.first_input_ticks.extract(LOW_WORD))
 }
 
-#[cube]
+#[calculation]
 fn upkeep_cost(config: &EconomyConfig, firm: &ActorView, control: &mut [u32]) -> Ticks {
     times(maintenance(config, firm), construction_price(config)).record(control)
 }
 
-#[cube]
+#[calculation]
 pub fn maintenance_due(config: &EconomyConfig, firm: &ActorView) -> Ticks {
     select(
         premises::lapsed(firm),
-        positive(maintenance(config, firm), firm.maintenance_work()),
+        positive(maintenance(config, firm), firm.maintenance_work),
         zero(),
     )
 }
 
-#[cube]
+#[calculation]
 fn homes(firm: &ActorView) -> Ticks {
     times32(
-        firm.occupied_plots().extract(LOW_WORD),
-        firm.output_ticks().extract(LOW_WORD),
+        firm.occupied_plots.extract(LOW_WORD),
+        firm.output_ticks.extract(LOW_WORD),
     )
 }
 
-#[cube]
+#[calculation]
 fn turned_away(firm: &ActorView) -> Ticks {
-    positive(firm.demand(), firm.sales())
+    positive(firm.demand, firm.sales)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn rental_units(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
     tenant: &ActorView,
 ) -> u32 {
     let renter = profiles.at(Ref::beside(tenant.id())).kind().is_household()
-        && tenant.land_plots().extract(LOW_WORD) == 0
-        && tenant.living_members().extract(LOW_WORD) > 0;
+        && tenant.land_plots.extract(LOW_WORD) == 0
+        && tenant.living_members.extract(LOW_WORD) > 0;
     select(renter, households::consumers(config, tenant), 0)
 }
 
-#[cube]
+#[calculation]
 fn develop_homes(
     regions: &Regions,
     config: &EconomyConfig,
@@ -191,7 +191,7 @@ fn develop_homes(
         && property::authorized(config, regions, &built, owner);
     let plots = select(willing, affordable, 0u32);
     if plots > 0 {
-        let reserved = firm.reserved_plots().extract(LOW_WORD);
+        let reserved = firm.reserved_plots.extract(LOW_WORD);
         property::extend_construction(
             config,
             profiles,
@@ -199,8 +199,8 @@ fn develop_homes(
             plots,
             plots * CONSTRUCTION_WORK_PER_PLOT,
         );
-        if comptime!(config.property == PropertyModel::Implicit) {
-            firm.set_reserved_plots(ticks(reserved + plots, 0));
+        if const { config.property == PropertyModel::Implicit } {
+            firm.reserved_plots = ticks(reserved + plots, 0);
         }
     }
 }

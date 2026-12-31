@@ -5,7 +5,7 @@ use super::{
 };
 use crate::*;
 use bad_econ_core::{
-    system,
+    model,
     system::{Clock, Group},
     table,
     table::{At, Extents, Key, KeyCount, Ref, Table},
@@ -45,9 +45,9 @@ pub fn requote_inputs(world: &World) {
         .run(apply_input_quotes);
 }
 
-#[system(over = InputQuote, per = InputSlot, lanes = Search)]
+#[model]
 fn quote_inputs(
-    mut quote: InputQuoteRow,
+    quote: &mut InputQuote,
     slot: At<InputSlot>,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
@@ -73,18 +73,18 @@ fn quote_inputs(
             &mut control.words,
         );
     if speaks {
-        quote.set_price(slot, price);
+        quote.price[slot] = price;
     }
 }
 
-#[system(over = InputQuote, per = InputSlot)]
+#[model]
 fn apply_input_quotes(
-    quote: InputQuoteRow,
+    quote: &InputQuote,
     slot: At<InputSlot>,
     config: EconomyConfig,
     actors: Actors,
 ) {
-    let price = quote.price(slot);
+    let price = quote.price[slot];
     if price > 0 {
         let buyer = actors.claim_at(quoted_firm(&config, &quote));
         let mut cost = pricing::replacement_cell(&buyer.view(), slot.index());
@@ -92,7 +92,7 @@ fn apply_input_quotes(
     }
 }
 
-#[cube]
+#[calculation]
 fn quoted_firm(config: &EconomyConfig, quote: &InputQuoteRow) -> Ref<Actor> {
     Ref::<Actor>::new(quote.id().row() + config.first_firm)
 }

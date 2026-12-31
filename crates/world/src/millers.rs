@@ -3,49 +3,49 @@ use crate::{
     lodgings::share,
     tables::{ActorView, Crew, CrewRow, CrewView, Grinder},
 };
-use bad_econ_compute::storage::{layout::LOW_WORD, words::*};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{layout::LOW_WORD, words::*};
 use bad_econ_core::table::{At, Ref};
 use bad_econ_domain::MILL_SEATS;
-use cubecl::prelude::*;
 
 pub const ROUNDS: u32 = MILL_SEATS as u32;
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 pub struct Milling {
     pub mill: u32,
     pub farmers: u32,
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 pub struct Portion {
     before: u32,
     farmers: u32,
     whole: u32,
 }
 
-#[cube]
+#[calculation]
 impl Milling {
     pub fn at(crew: &CrewView, seat: u32) -> Milling {
         let seat = At::<Grinder>::new(seat);
         Milling {
-            mill: crew.mill(seat),
-            farmers: crew.farmers(seat),
+            mill: crew.mill[seat],
+            farmers: crew.farmers[seat],
         }
     }
 
     fn settle(&self, crew: &mut CrewRow, seat: u32) {
         let seat = At::<Grinder>::new(seat);
-        crew.set_mill(seat, select(self.farmers > 0, self.mill, 0));
-        crew.set_farmers(seat, self.farmers);
+        crew.mill[seat] = select(self.farmers > 0, self.mill, 0);
+        crew.farmers[seat] = self.farmers;
     }
 
     fn seat_in(&self, crew: &CrewView) -> u32 {
-        let none = comptime!(ROUNDS).runtime();
+        let none: u32 = const { ROUNDS };
         let mut own = none;
         let mut least = 0u32;
-        for seat in 0..comptime!(ROUNDS) {
+        for seat in 0..const { ROUNDS } {
             let held = Milling::at(crew, seat);
             let smallest = Milling::at(crew, least);
             own = select(own == none && held.mill == self.mill, seat, own);
@@ -67,16 +67,16 @@ impl Milling {
     }
 }
 
-#[cube]
+#[calculation]
 impl Portion {
     pub fn of(&self, amount: u64) -> u64 {
-        let whole = u64::cast_from(max(self.whole, 1));
-        let past = u64::cast_from(self.before + self.farmers);
-        quotient(amount * past, whole) - quotient(amount * u64::cast_from(self.before), whole)
+        let whole = max(self.whole, 1) as u64;
+        let past = (self.before + self.farmers) as u64;
+        quotient(amount * past, whole) - quotient(amount * (self.before as u64), whole)
     }
 }
 
-#[cube]
+#[calculation]
 fn farmers_among(crew: &CrewView, seats: u32) -> u32 {
     let mut farmers = 0u32;
     for seat in 0..seats {
@@ -85,13 +85,13 @@ fn farmers_among(crew: &CrewView, seats: u32) -> u32 {
     farmers
 }
 
-#[cube]
+#[calculation]
 fn main_mill(crew: &CrewView) -> u32 {
     let mut main = Milling {
         mill: 0u32,
         farmers: 0u32,
     };
-    for seat in 0..comptime!(ROUNDS) {
+    for seat in 0..const { ROUNDS } {
         let held = Milling::at(crew, seat);
         let larger = held.farmers > main.farmers;
         main.mill = select(larger, held.mill, main.mill);
@@ -100,72 +100,67 @@ fn main_mill(crew: &CrewView) -> u32 {
     main.mill
 }
 
-#[cube]
+#[calculation]
 pub fn rounds(roster: &Roster, row: u32) -> u32 {
-    #[comptime]
     match &roster.crews {
-        ComptimeOption::None => 1u32.runtime(),
-        ComptimeOption::Some(crews) => {
-            select(row < crews.count(), comptime!(ROUNDS).runtime(), 0u32)
-        }
+        None => 1u32,
+        Some(crews) => select(row < crews.count(), const { ROUNDS }, 0u32),
     }
 }
 
-#[cube]
+#[calculation]
 pub fn mill_of(roster: &Roster, household: &ActorView, seat: u32) -> u32 {
-    #[comptime]
     match &roster.crews {
-        ComptimeOption::None => household.miller().extract(LOW_WORD),
-        ComptimeOption::Some(crews) => {
+        None => household.miller.extract(LOW_WORD),
+        Some(crews) => {
             let crew = crews.at(Ref::<Crew>::new(household.id().row()));
             Milling::at(&crew, seat).mill
         }
     }
 }
 
-#[cube]
+#[calculation]
 pub fn portion_of(roster: &Roster, household: &ActorView, seat: u32) -> Portion {
-    #[comptime]
     match &roster.crews {
-        ComptimeOption::None => Portion {
+        None => Portion {
             before: 0u32,
             farmers: 1u32,
             whole: 1u32,
         },
-        ComptimeOption::Some(crews) => {
+        Some(crews) => {
             let crew = crews.at(Ref::<Crew>::new(household.id().row()));
             Portion {
                 before: farmers_among(&crew, seat),
                 farmers: Milling::at(&crew, seat).farmers,
-                whole: farmers_among(&crew, comptime!(ROUNDS)),
+                whole: farmers_among(&crew, const { ROUNDS }),
             }
         }
     }
 }
 
-#[cube]
+#[calculation]
 pub fn mills_wanted(host: &CrewView, guest: &CrewView) -> u32 {
     let mut wanted = 0u32;
-    for seat in 0..comptime!(ROUNDS) {
+    for seat in 0..const { ROUNDS } {
         let arriving = Milling::at(guest, seat);
         let mut shared = false;
-        for other in 0..comptime!(ROUNDS) {
+        for other in 0..const { ROUNDS } {
             let held = Milling::at(host, other);
             shared = shared || (held.farmers > 0 && held.mill == arriving.mill);
         }
-        wanted += u32::cast_from(Milling::at(host, seat).farmers > 0);
-        wanted += u32::cast_from(arriving.farmers > 0 && !shared);
+        wanted += (Milling::at(host, seat).farmers > 0) as u32;
+        wanted += (arriving.farmers > 0 && !shared) as u32;
     }
     wanted
 }
 
-#[cube]
+#[calculation]
 pub fn share_mills(giver: &mut CrewRow, host: &mut CrewRow, movers: u32, living: u32) {
-    let farmers = farmers_among(&giver.view(), comptime!(ROUNDS));
+    let farmers = farmers_among(&giver.view(), const { ROUNDS });
     let kept = share(farmers, living - min(movers, living), living);
     let moving = farmers - kept;
     let mut seen = 0u32;
-    for seat in 0..comptime!(ROUNDS) {
+    for seat in 0..const { ROUNDS } {
         let held = Milling::at(&giver.view(), seat);
         let past = seen + held.farmers;
         let leaving = share(past, moving, farmers) - share(seen, moving, farmers);
@@ -183,7 +178,7 @@ pub fn share_mills(giver: &mut CrewRow, host: &mut CrewRow, movers: u32, living:
     }
 }
 
-#[cube]
+#[calculation]
 pub fn report_mill(crew: &CrewView) -> Ticks {
     ticks(main_mill(crew), 0)
 }
@@ -193,8 +188,8 @@ mod tests {
     use super::*;
     use crate::tables::{CrewMirror, Crews};
     use anyhow::Result;
-    use bad_econ_compute::testing::device;
-    use bad_econ_core::{parameters, system, system::RowId, world::WorldBuilder};
+    use bad_econ_core::testing::device;
+    use bad_econ_core::{model, parameters, system::RowId, world::WorldBuilder};
     use std::collections::BTreeMap;
 
     const LIVING: u32 = 1_000;
@@ -204,12 +199,12 @@ mod tests {
         people: u32,
     }
 
-    #[system(over = Crew)]
+    #[model(Crew)]
     fn move_some(id: RowId, crews: Crews, movers: Movers) {
         if id.row.is_multiple_of(2) {
             let mut giver = crews.claim_at(Ref::<Crew>::new(id.row));
             let mut host = crews.claim_at(Ref::<Crew>::new(id.row + 1));
-            share_mills(&mut giver, &mut host, movers.people, comptime!(LIVING));
+            share_mills(&mut giver, &mut host, movers.people, const { LIVING });
         }
     }
 

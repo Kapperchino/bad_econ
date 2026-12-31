@@ -25,7 +25,7 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
     let expanded = format_ident!("{name}Expand");
     let count = variants.len();
     Ok(quote! {
-        #[derive(::cubecl::prelude::CubeType, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(cubecl::prelude::CubeType, Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[cube(runtime_variants)]
         #[expand(derive(Clone, Copy))]
         #(#attributes)*
@@ -42,7 +42,7 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
                 stream::{Words, WordsExpand},
                 table::{Column, ColumnLoad, Domain, Measure},
             };
-            use ::cubecl::{prelude::*, unexpanded};
+            use cubecl::{prelude::*, unexpanded};
 
             impl Default for #name {
                 fn default() -> Self {

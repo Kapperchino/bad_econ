@@ -11,16 +11,16 @@ use super::{
 use crate::market::eligibility::{Marketplace, Trader};
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
-use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::gpu::random::mix;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
     list::{List, Listed, Listing},
+    model,
     operator::{
         Fare, Ladder, MatchedTrades, PriceOrder, Purchases, Sharing, Stand, Supply, Unspent, Want,
     },
     play::Play,
     stream::StreamStore,
-    system,
     system::{Config, RowId},
     table::Ref,
 };
@@ -222,14 +222,14 @@ fn collection(config: &Configuration) -> Ladder<'_> {
     }
 }
 
-#[cube]
+#[calculation]
 fn dearest_first(price: u32, seed: u32) -> u32 {
-    let highest = comptime!((1u32 << PRICE_BITS) - 1);
-    (highest - min(price, highest)) << comptime!(LOT_BITS)
-        | mix(seed) >> comptime!(u32::BITS - LOT_BITS)
+    let highest = const { (1u32 << PRICE_BITS) - 1 };
+    (highest - min(price, highest)) << const { LOT_BITS }
+        | mix(seed) >> const { u32::BITS - LOT_BITS }
 }
 
-#[system(over = Seller)]
+#[model(Seller)]
 fn list_surplus(
     id: RowId,
     config: EconomyConfig,
@@ -252,7 +252,7 @@ fn list_surplus(
         let ask = Ask::for_seller(&market, &trader, terms.value.traded_good());
         if ask.price > 0 && !equal(ask.stock, zero()) {
             let need = surplus.need(&config, &trader.actor, &terms.value, &mut control.words);
-            let stock = min(whole(ask.stock), comptime!(VALUE_LIMIT) / ask.price);
+            let stock = min(whole(ask.stock), const { VALUE_LIMIT } / ask.price);
             let pressing = min(whole(need), stock);
             let home = towns.of(profiles.at(Ref::new(seller)).location());
             let rank = dearest_first(
@@ -269,9 +269,9 @@ fn list_surplus(
     }
 }
 
-#[system(over = Dealer)]
+#[model]
 fn list_orders(
-    dealer: DealerRow,
+    dealer: &Dealer,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -289,7 +289,7 @@ fn list_orders(
     terms: Config<EconomyParameters>,
     mut orders: Listing<Orders>,
 ) {
-    let buyer = dealer.firm().row();
+    let buyer = dealer.firm.row();
     let purchaser = Trader::at(&actors, &firms, buyer);
     if distributor(&purchaser.actor) && eligibility::operating(&purchaser.actor) {
         let market = Marketplace::new(&tables, &config, &profiles);
@@ -298,7 +298,7 @@ fn list_orders(
             &Sources::new(&market, &shops, &networks),
             &terms.value,
             &purchaser,
-            comptime!(stall.purse),
+            const { stall.purse },
             &mut control.words,
         );
         if order.search {
@@ -312,7 +312,7 @@ fn list_orders(
             );
             let amount = min(
                 min(whole(order.wanted), whole(divide(power, max(limit, 1)))),
-                comptime!(VALUE_LIMIT) / max(limit, 1),
+                const { VALUE_LIMIT } / max(limit, 1),
             );
             if limit > 0 && amount > 0 {
                 let place = profiles.at(Ref::new(buyer)).location();
@@ -334,14 +334,14 @@ fn list_orders(
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Ask {
     seller: u32,
     price: u32,
     stock: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl Ask {
     fn for_seller(market: &Marketplace<'_>, seller: &Trader, good: u32) -> Ask {
         let cells = TradeCells::of(market.profiles, &seller.actor, &seller.retail, good);
@@ -378,7 +378,7 @@ impl Ask {
     }
 }
 
-#[cube]
+#[calculation]
 fn surplus_offer(
     market: &Marketplace<'_>,
     seller: &Trader,
@@ -389,10 +389,12 @@ fn surplus_offer(
     let good = parameters.traded_good();
     let household = output == 0 && actor.land_plots().extract(LOW_WORD) > 0;
     let producer = (good == good_word(Good::Grain)
-        || comptime!(matches!(
-            market.config.commercial_networks,
-            CommercialNetworks::Enabled
-        )))
+        || const {
+            matches!(
+                market.config.commercial_networks,
+                CommercialNetworks::Enabled
+            )
+        })
         && (output == good || sells_on_the_side(market.profiles, actor, good))
         && !merchant(actor);
     SurplusOffer {
@@ -401,13 +403,13 @@ fn surplus_offer(
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct SurplusOffer {
     household: bool,
     eligible: bool,
 }
 
-#[cube]
+#[calculation]
 impl SurplusOffer {
     fn need(
         &self,
@@ -419,7 +421,7 @@ impl SurplusOffer {
         let mut need = zero();
         if self.household && parameters.traded_good() == good_word(Good::Grain) {
             let meals = times32(
-                seller.nutrition_need().extract(LOW_WORD),
+                seller.nutrition_need.extract(LOW_WORD),
                 food::HouseholdRation::shopping_days(config) + 1,
             );
             need = home_production::HomeFarm::on(config, parameters.day)
@@ -429,12 +431,12 @@ impl SurplusOffer {
     }
 }
 
-#[system(over = BidTray)]
-fn empty_trays(mut tray: BidTrayRow) {
-    tray.set_collected(0u32);
+#[model]
+fn empty_trays(tray: &mut BidTray) {
+    tray.collected = 0u32;
 }
 
-#[system(over = Listed<Deals>)]
+#[model(Listed<Deals>)]
 fn mark_collected(id: RowId, trays: BidTrays, deals: Listed<Deals>) {
     let deals = deals.invoices();
     if deals.leads(id.row) {

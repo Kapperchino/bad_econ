@@ -1,6 +1,6 @@
 use crate::tables::{ActorRow, EachGood};
+use bad_econ_core::model::prelude::*;
 use bad_econ_core::{Ticks, balanced, table, table::At};
-use cubecl::prelude::*;
 
 #[table]
 pub struct Bank {
@@ -12,14 +12,14 @@ pub struct Bank {
 
 #[balanced]
 pub fn lend(bank: &mut BankRow, borrower: &mut ActorRow, amount: Ticks) {
-    bank.sub_reserve(amount);
-    borrower.add_cash(amount);
+    bank.reserve -= amount;
+    borrower.cash += amount;
 }
 
 #[balanced]
 pub fn repay(bank: &mut BankRow, borrower: &mut ActorRow, amount: Ticks) {
-    borrower.sub_cash(amount);
-    bank.add_reserve(amount);
+    borrower.cash -= amount;
+    bank.reserve += amount;
 }
 
 #[table]
@@ -28,7 +28,7 @@ pub struct Treasury {
     balance: Ticks,
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Support {
     pub amount: Ticks,
 }
@@ -36,11 +36,11 @@ pub struct Support {
 #[balanced]
 impl Support {
     pub fn fund(&self, treasury: &mut TreasuryRow) {
-        treasury.sub_balance(self.amount);
+        treasury.balance -= self.amount;
     }
 
     pub fn grant(&self, household: &mut ActorRow) {
-        household.add_cash(self.amount);
+        household.cash += self.amount;
     }
 }
 
@@ -56,8 +56,8 @@ pub struct Lab {
 
 #[balanced]
 pub fn experiment(owner: &mut ActorRow, lab: &mut LabRow, good: At<EachGood>, amount: Ticks) {
-    owner.sub_inventory(good, amount);
-    lab.add_consumed(good, amount);
+    owner.inventory[good] -= amount;
+    lab.consumed[good] += amount;
 }
 
 #[table]
@@ -77,6 +77,6 @@ pub fn maintain(
     material: At<EachGood>,
     amount: Ticks,
 ) {
-    owner.sub_inventory(material, amount);
-    machine.add_consumed(amount);
+    owner.inventory[material] -= amount;
+    machine.consumed += amount;
 }

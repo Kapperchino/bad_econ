@@ -2,13 +2,13 @@ use super::*;
 use bad_econ_core::table::{At, Reading};
 use bad_econ_world::tables::{ActorRow, ActorView, EachGood};
 
-#[derive(CubeType)]
+#[value]
 pub(super) struct TransitTotal {
     amount: u64,
     overflow: bool,
 }
 
-#[cube]
+#[calculation]
 impl TransitTotal {
     pub fn new() -> Self {
         TransitTotal {
@@ -26,12 +26,10 @@ impl TransitTotal {
     pub fn check(&self, held: Ticks, control: &mut [u32]) {
         let mut faults = KernelFaults::none();
         if self.overflow {
-            faults.insert(KernelFaults::new(comptime!(
-                FaultFlags::ARITHMETIC_OVERFLOW
-            )));
+            faults.insert(KernelFaults::new(const { FaultFlags::ARITHMETIC_OVERFLOW }));
         }
         if self.amount != native(held) {
-            faults.insert(KernelFaults::new(comptime!(FaultFlags::TRANSIT_MISMATCH)));
+            faults.insert(KernelFaults::new(const { FaultFlags::TRANSIT_MISMATCH }));
         }
         faults.record(control);
     }
@@ -53,22 +51,22 @@ impl<'a> Audited<'a> {
     }
 }
 
-#[system(over = Actor)]
+#[bad_econ_core::model]
 fn audit_ledgers(
-    actor: ActorRow,
+    actor: &Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     mut control: Control,
 ) {
     let actor = actor.view();
-    if comptime!(config.payroll == PayrollTax::Withheld) {
+    if const { config.payroll == PayrollTax::Withheld } {
         check_payroll(&config, &profiles, &actor, &mut control.words);
     }
     check_commitments(&actor, &mut control.words);
     check_transit(&actor, &mut control.words);
 }
 
-#[cube]
+#[calculation]
 fn check_payroll(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -76,36 +74,36 @@ fn check_payroll(
     control: &mut [u32],
 ) {
     let accrued = PayrollAccrual::new(
-        actor.gross_income(),
+        actor.gross_income,
         employment::payroll_members(profiles, config, actor.id()),
         config,
         control,
     );
-    if !equal(actor.payroll_reserve(), accrued.reserve)
-        || !equal(actor.tax_treasury(), accrued.tax)
-        || !equal(actor.charge_treasury(), accrued.charge)
+    if !equal(actor.payroll_reserve, accrued.reserve)
+        || !equal(actor.tax_treasury, accrued.tax)
+        || !equal(actor.charge_treasury, accrued.charge)
     {
-        KernelFaults::new(comptime!(FaultFlags::PAYROLL_MISMATCH)).record(control);
+        KernelFaults::new(const { FaultFlags::PAYROLL_MISMATCH }).record(control);
     }
 }
 
-#[cube]
+#[calculation]
 fn check_commitments(actor: &ActorView, control: &mut [u32]) {
     if actor.unsettled() {
-        KernelFaults::new(comptime!(FaultFlags::UNSETTLED_COMMITMENTS)).record(control);
+        KernelFaults::new(const { FaultFlags::UNSETTLED_COMMITMENTS }).record(control);
     }
 }
 
-#[cube]
+#[calculation]
 fn check_transit(actor: &ActorView, control: &mut [u32]) {
     let mut transit = TransitTotal::new();
     for good in 0u32..Good::COUNT as u32 {
         transit.add(goods_in_transit(actor, good));
     }
-    transit.check(actor.transit(), control);
+    transit.check(actor.transit, control);
 }
 
-#[cube]
+#[calculation]
 pub(super) fn goods_in_transit(actor: &ActorView, good: u32) -> Ticks {
-    actor.goods_transit(At::<EachGood>::new(good))
+    actor.goods_transit[At::<EachGood>::new(good)]
 }

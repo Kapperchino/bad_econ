@@ -4,7 +4,8 @@ use quote::{format_ident, quote};
 use syn::{ItemStruct, Result, parse2};
 
 pub fn expand(item: TokenStream) -> Result<TokenStream> {
-    let item: ItemStruct = parse2(item)?;
+    let mut item: ItemStruct = parse2(item)?;
+    crate::model::calculation::fields(&mut item);
     let fields = named_fields(&item, "parameters need named fields")?;
     let attributes = &item.attrs;
     let visibility = &item.vis;

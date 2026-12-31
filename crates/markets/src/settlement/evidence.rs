@@ -2,10 +2,11 @@ use crate::*;
 use anyhow::Result;
 use bad_econ_core::{
     list::{List, Listed},
+    model,
     operator::harvest,
     parameters,
     play::Play,
-    record, system,
+    record,
     system::{Group, System},
     table::Ref,
 };
@@ -46,7 +47,7 @@ impl List for Verdicts {
     type Row = Verdict;
 }
 
-#[system(over = Nation, lanes = Workgroup)]
+#[model(Nation, collective)]
 pub(super) fn count_orders(mut control: Control, turnouts: Listed<Turnouts>, group: Group) {
     let mut orders = 0u32;
     let mut longest = 0u32;

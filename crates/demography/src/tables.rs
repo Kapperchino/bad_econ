@@ -1,8 +1,9 @@
 use super::kernels::{OccupationalExposure, probability_draw};
 use super::{DemographyParameters, LIVING, PERSON_DRAWS, PopulationModel};
 use bad_econ_agents::public::earner::NO_WORKER;
-use bad_econ_compute::storage::layout::LOW_WORD;
-use bad_econ_compute::storage::words::*;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::layout::LOW_WORD;
+use bad_econ_core::storage::words::*;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
     bundle,
@@ -18,7 +19,6 @@ use bad_econ_world::{
     purses::Means,
     tables::{Actor, ActorView, Actors, Profiles, Residence, Residences},
 };
-use cubecl::prelude::*;
 
 #[table]
 pub struct Resident {
@@ -43,14 +43,14 @@ pub struct Departure {
     person: Ticks,
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 pub(super) struct MemberSpan {
     pub start: u32,
     pub count: u32,
 }
 
-#[cube]
+#[calculation]
 impl MemberSpan {
     pub fn of(residences: &Residences, household: u32) -> MemberSpan {
         let residence = residences.at(Ref::<Residence>::new(household));
@@ -65,7 +65,7 @@ impl MemberSpan {
     }
 
     pub fn find(&self, residents: &Residents, identity: Ticks) -> u32 {
-        let mut worker = u32::new(comptime!(i64::from(NO_WORKER)));
+        let mut worker = const { NO_WORKER };
         for offset in 0..self.count {
             let person = self.start + offset;
             let held = residents.at(Ref::<Resident>::new(person)).identity();
@@ -75,7 +75,7 @@ impl MemberSpan {
     }
 
     pub fn first_eligible(&self, residents: &Residents, parameters: &DemographyParameters) -> u32 {
-        let mut worker = u32::new(comptime!(i64::from(NO_WORKER)));
+        let mut worker = const { NO_WORKER };
         for offset in 0..self.count {
             let resident = residents.at(Ref::<Resident>::new(self.start + offset));
             let eligible = parameters.is_working_age(resident.age()) && resident.cause() == LIVING;
@@ -85,7 +85,7 @@ impl MemberSpan {
     }
 }
 
-#[cube]
+#[calculation]
 pub(super) fn member(residents: &Residents, person: u32) -> ResidentRow {
     residents.claim_at(Ref::<Resident>::new(person))
 }
@@ -97,16 +97,16 @@ impl Numbers for Fates {
     type Number = f32;
 }
 
-#[cube]
-pub(super) fn fate(samples: &Lookup<Fates>, person: u32, #[comptime] draw: usize) -> f32 {
-    samples.at(person * comptime!(PERSON_DRAWS as u32) + comptime!(draw as u32))
+#[calculation]
+pub(super) fn fate(samples: &Lookup<Fates>, person: u32, #[fixed] draw: usize) -> f32 {
+    samples.at(person * const { PERSON_DRAWS as u32 } + const { draw as u32 })
 }
 
-#[cube]
-pub(super) fn fine_fate(samples: &Lookup<Fates>, person: u32, #[comptime] draw: usize) -> Ticks {
+#[calculation]
+pub(super) fn fine_fate(samples: &Lookup<Fates>, person: u32, #[fixed] draw: usize) -> Ticks {
     probability_draw(
         fate(samples, person, draw),
-        fate(samples, person, comptime!(draw + 1)),
+        fate(samples, person, const { draw + 1 }),
     )
 }
 
@@ -125,7 +125,7 @@ pub struct TradeRisk {
 
 #[parameters]
 pub struct Population {
-    #[cube(comptime)]
+    #[fixed]
     pub model: PopulationModel,
 }
 
@@ -148,7 +148,7 @@ pub(super) struct Homes {
     pub clock: Clock,
 }
 
-#[cube]
+#[calculation]
 impl PolicyTables {
     fn age(&self, band: u32) -> AgeRiskView {
         self.ages.at(Ref::<AgeRisk>::new(band))
@@ -183,10 +183,10 @@ impl PolicyTables {
     ) -> Ticks {
         OccupationalExposure {
             minutes,
-            condition: firm.equipment_condition().extract(LOW_WORD),
-            safety: firm.safety_provision().extract(LOW_WORD),
+            condition: firm.equipment_condition.extract(LOW_WORD),
+            safety: firm.safety_provision.extract(LOW_WORD),
             fatigue,
-            method: firm.active_method().extract(LOW_WORD),
+            method: firm.active_method.extract(LOW_WORD),
         }
         .risk(
             self.occupational(profiles.at(Ref::beside(firm.id())).kind().bits() - 1),
@@ -194,9 +194,9 @@ impl PolicyTables {
         )
     }
 
-    fn unprotected_risk(&self, #[comptime] good: Good, minutes: u32, fatigue: u32) -> Ticks {
+    fn unprotected_risk(&self, #[fixed] good: Good, minutes: u32, fatigue: u32) -> Ticks {
         OccupationalExposure::unprotected(minutes, fatigue).risk(
-            self.occupational(comptime!(good.index() as u32)),
+            self.occupational(const { good.index() as u32 }),
             self.parameters.reference_minutes,
         )
     }

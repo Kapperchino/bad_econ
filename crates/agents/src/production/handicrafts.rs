@@ -1,5 +1,5 @@
 use crate::{households::home_production::SpareTime, *};
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_core::{table, world::TableStore};
 use bad_econ_domain::{Scenario, handicrafts::Handicraft};
 use bad_econ_world::{
@@ -28,33 +28,33 @@ pub fn table(device: &Device, scenario: &Scenario) -> TableStore {
     })
 }
 
-#[cube]
+#[calculation]
 fn supplied(craft: &CraftView, farm: &ActorView) -> bool {
     let mut supplied = true;
-    if craft.material() > 0 {
+    if craft.material > 0 {
         supplied = !lt(
-            farm.inventory(each_good(craft.material())),
-            ticks(craft.material_units(), 0),
+            farm.inventory[each_good(craft.material())],
+            ticks(craft.material_units, 0),
         );
     }
     supplied
 }
 
-#[cube]
+#[calculation]
 fn spend_material(craft: &CraftView, farm: &mut ActorRow) {
-    if craft.material() > 0 {
-        use_input(farm, craft.material(), ticks(craft.material_units(), 0));
+    if craft.material > 0 {
+        use_input(farm, craft.material, ticks(craft.material_units, 0));
     }
 }
 
-#[cube]
+#[calculation]
 fn wanted(profiles: &Profiles<Reading>, craft: &CraftView, farm: &ActorView) -> bool {
-    let kept = kept_back(profiles, farm, craft.good());
-    let lot = plus(kept, ticks(craft.output(), 0)).value;
-    lt(farm.inventory(each_good(craft.good())), lot)
+    let kept = kept_back(profiles, farm, craft.good);
+    let lot = plus(kept, ticks(craft.output, 0)).value;
+    lt(farm.inventory[each_good(craft.good())], lot)
 }
 
-#[cube]
+#[calculation]
 pub fn practise(
     crafts: &Crafts,
     profiles: &Profiles<Reading>,
@@ -62,7 +62,7 @@ pub fn practise(
     farmer: &mut ActorRow,
 ) {
     if practises_crafts(profiles, &farm.view()) {
-        let tools = comptime!(Handicraft::Toolmaking as u32);
+        let tools = const { Handicraft::Toolmaking as u32 };
         let toolmaking = crafts.at(Ref::<Craft>::new(tools));
         let first = select(supplied(&toolmaking, &farm.view()), tools, 0u32);
         for turn in 0..crafts.count() {
@@ -81,7 +81,7 @@ pub fn practise(
     }
 }
 
-#[cube]
+#[calculation]
 pub fn open_quotes(
     tables: &MarketTables,
     profiles: &Profiles<Reading>,
@@ -89,16 +89,16 @@ pub fn open_quotes(
     retail: &mut FirmRow,
 ) {
     if practises_crafts(profiles, farm) {
-        for good in [Good::Wood as u32, Good::Tools as u32] {
+        for good in const { [Good::Wood as u32, Good::Tools as u32] } {
             let at = each_good(good);
-            let quote = retail.retail_quote(at);
+            let quote = retail.retail_quote[at];
             let opening = ticks(tables.opening_price(good - 1), 0);
-            retail.set_retail_quote(at, select(equal(quote, zero()), opening, quote));
+            retail.retail_quote[at] = select(equal(quote, zero()), opening, quote);
         }
     }
 }
 
-#[cube]
+#[calculation]
 pub fn reprice(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -107,22 +107,22 @@ pub fn reprice(
     day: u32,
 ) {
     let review = (day + profiles.at(Ref::beside(farm.id())).sequence())
-        .is_multiple_of(comptime!(Handicraft::DAYS_APART));
+        .is_multiple_of(const { Handicraft::DAYS_APART });
     if practises_crafts(profiles, farm) {
-        for good in [Good::Wood as u32, Good::Tools as u32] {
+        for good in const { [Good::Wood as u32, Good::Tools as u32] } {
             let at = each_good(good);
-            let quote = retail.retail_quote(at).extract(LOW_WORD);
-            let sold = !equal(retail.retail_sold(at), zero());
-            let left = lt(kept_back(profiles, farm, good), farm.inventory(at));
+            let quote = retail.retail_quote[at].extract(LOW_WORD);
+            let sold = !equal(retail.retail_sold[at], zero());
+            let left = lt(kept_back(profiles, farm, good), farm.inventory[at]);
             let step = max(ceildiv(quote * config.price_response, 20 * POLICY_SCALE), 1);
-            let dearer = min(quote + step, comptime!(PRICE_LIMIT));
+            let dearer = min(quote + step, const { PRICE_LIMIT });
             let cheaper = max(quote, step + config.minimum_price) - step;
             let next = select(
                 sold && !left,
                 dearer,
                 select(review && left && !sold, cheaper, quote),
             );
-            retail.set_retail_quote(at, ticks(next, 0));
+            retail.retail_quote[at] = ticks(next, 0);
         }
     }
 }

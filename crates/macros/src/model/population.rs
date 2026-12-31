@@ -52,13 +52,15 @@ impl Population {
         }
     }
 
-    pub fn count(&self, receiver: &Expr, inputs: &mut BTreeSet<Input>) -> Option<Expr> {
-        matches!(receiver, Expr::Path(path) if path.path.is_ident(&self.name)).then(|| {
-            let input = Input::Population(self.entity.clone());
-            let binding = input.binding();
-            inputs.insert(input);
-            parse_quote!(#binding.count())
-        })
+    pub fn matches(&self, receiver: &Expr) -> bool {
+        matches!(receiver, Expr::Path(path) if path.path.is_ident(&self.name))
+    }
+
+    pub fn reader(&self, inputs: &mut BTreeSet<Input>) -> Ident {
+        let input = Input::Population(self.entity.clone());
+        let binding = input.binding();
+        inputs.insert(input);
+        binding
     }
 
     pub fn field(&self, expr: &Expr) -> Option<Target> {
@@ -98,6 +100,7 @@ pub(super) enum Input {
     Neighbors,
     Near(Ident),
     Population(Ident),
+    Claim { entity: Ident, column: Ident },
     Sum { entity: Ident, column: Ident },
 }
 
@@ -109,6 +112,7 @@ impl Input {
             Self::Neighbors => format_ident!("__neighbors"),
             Self::Near(field) => format_ident!("__near_{field}"),
             Self::Population(entity) => format_ident!("__read_{}", snake(entity)),
+            Self::Claim { entity, column } => format_ident!("__claim_{}_{column}", snake(entity)),
             Self::Sum { entity, column } => format_ident!("__sum_{}_{column}", snake(entity)),
         }
     }
@@ -130,17 +134,21 @@ impl Input {
                 let rows = format_ident!("{entity}s");
                 quote!(#binding: #rows<::bad_econ_core::table::Reading>)
             }
+            Self::Claim { entity, column } => {
+                let module = snake(entity);
+                quote!(mut #binding: ::bad_econ_core::gift::Claim<#module::#column>)
+            }
             Self::Sum { entity, column } => {
                 let module = snake(entity);
-                quote!(mut #binding: Give<#module::#column>)
+                quote!(mut #binding: ::bad_econ_core::gift::Give<#module::#column>)
             }
         }
     }
 }
 
 pub(super) struct Target {
-    entity: Ident,
-    column: Ident,
+    pub entity: Ident,
+    pub column: Ident,
     pub row: Expr,
     access: Access,
 }
@@ -157,6 +165,30 @@ impl Target {
         let binding = input.binding();
         inputs.insert(input);
         parse_quote!(#binding.indexed(#row).#column())
+    }
+
+    pub fn claim(self, inputs: &mut BTreeSet<Input>) -> Result<Expr> {
+        let Self {
+            entity,
+            column,
+            row,
+            access,
+        } = self;
+        match access {
+            Access::Read => Err(Error::new_spanned(
+                column,
+                "use a mutable slice to claim a link",
+            )),
+            Access::Contribute => {
+                let input = Input::Claim {
+                    entity: entity.clone(),
+                    column,
+                };
+                let binding = input.binding();
+                inputs.insert(input);
+                Ok(parse_quote!(#binding.claim(::bad_econ_core::table::Ref::<#entity>::new(#row))))
+            }
+        }
     }
 
     pub fn contribute(self, inputs: &mut BTreeSet<Input>, amount: Expr) -> Result<Expr> {
@@ -178,7 +210,9 @@ impl Target {
                 };
                 let binding = input.binding();
                 inputs.insert(input);
-                Ok(parse_quote!(#binding.give(Ref::<#entity>::new(#row), #amount)))
+                Ok(
+                    parse_quote!(#binding.give(::bad_econ_core::table::Ref::<#entity>::new(#row), #amount)),
+                )
             }
         }
     }

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use bad_econ_analytics::{Coefficient, SparseMatrix};
-use bad_econ_compute::testing::device;
+use bad_econ_core::testing::device;
 use bad_econ_domain::{
     enterprise::{ExpansionPolicy, HouseholdProduction, LandAccess, LandGrant, MerchantSite},
     finance::{

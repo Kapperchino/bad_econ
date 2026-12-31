@@ -164,3 +164,48 @@ fn model_flows_reset_each_turn_and_invalid_reads_rewind_on_gpu() -> Result<()> {
     assert_eq!(world.entities::<Basin>()?, [basin(0), basin(1)]);
     Ok(())
 }
+
+#[model]
+mod deposits {
+    #[derive(Debug, PartialEq)]
+    pub struct Account {
+        #[conserved(credits)]
+        pub balance: u64,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Client {
+        pub account: u32,
+        #[conserved(credits)]
+        pub cash: u64,
+    }
+
+    impl Client {
+        fn deposit(&mut self, accounts: &mut [Account]) {
+            self.cash
+                .transfer(&mut accounts[self.account].balance, self.cash / 2 + 1);
+        }
+    }
+}
+
+#[test]
+fn model_transfers_read_once_and_rewind_both_sides_on_overdraft_on_gpu() -> Result<()> {
+    use deposits::{Account, Client};
+    let mut builder = deposits::builder();
+    builder
+        .create(1, |_| Account { balance: 1 })
+        .create(257, |_| Client {
+            account: 0,
+            cash: 4,
+        });
+    let mut world = builder.open(3)?;
+    world.run(2)?;
+    let accounts = world.entities::<Account>()?;
+    let clients = world.entities::<Client>()?;
+    assert_eq!(accounts, [Account { balance: 1029 }]);
+    assert!(clients.iter().all(|client| client.cash == 0));
+    assert!(world.advance().is_err());
+    assert_eq!(world.entities::<Account>()?, accounts);
+    assert_eq!(world.entities::<Client>()?, clients);
+    Ok(())
+}

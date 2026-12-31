@@ -18,7 +18,7 @@ use super::{
     },
 };
 use anyhow::{Context, Result};
-use bad_econ_compute::{
+use bad_econ_core::{
     Device,
     storage::{flags::CONTROL_WORDS, layout::decode},
 };

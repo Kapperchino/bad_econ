@@ -1,7 +1,8 @@
-use bad_econ_compute::storage::flags::{
+pub use bad_econ_core::fault::FaultWords as Control;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::flags::{
     FAULT_KINDS, FAULT_WORD, FaultFlags, KernelFaults, OUTGROWN_WORD,
 };
-pub use bad_econ_core::fault::FaultWords as Control;
 use bad_econ_core::{
     fault::{
         ArithmeticOverflow, ArithmeticUnderflow, ColumnOutgrown, DanglingReference, DoubleClaim,
@@ -10,7 +11,6 @@ use bad_econ_core::{
     gift::GiftOutOfRange,
     table::SeatsExhausted,
 };
-use cubecl::prelude::*;
 
 macro_rules! faults {
     ($($fault:ident),+ $(,)?) => {
@@ -60,16 +60,16 @@ faults!(
     PropertyCapacity,
 );
 
-#[cube]
+#[calculation]
 pub fn raise(faults: &mut Faults, raised: KernelFaults) {
-    let overflow = comptime!(FaultFlags::ARITHMETIC_OVERFLOW.bits());
-    let invalid = comptime!(FaultFlags::INVALID_COORDINATE.bits());
+    let overflow = const { FaultFlags::ARITHMETIC_OVERFLOW.bits() };
+    let invalid = const { FaultFlags::INVALID_COORDINATE.bits() };
     faults.raise(
-        comptime!(FaultId::of::<ArithmeticOverflow>()),
+        const { FaultId::of::<ArithmeticOverflow>() },
         raised.bits() & overflow != 0,
     );
     faults.raise(
-        comptime!(FaultId::of::<InvalidCoordinate>()),
+        const { FaultId::of::<InvalidCoordinate>() },
         raised.bits() & invalid != 0,
     );
 }

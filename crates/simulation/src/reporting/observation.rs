@@ -1,13 +1,13 @@
 use crate::{Simulation, runtime::Audit};
 use anyhow::Result;
-use bad_econ_compute::{gpu::device::WordRange, storage::flags::CONTROL_WORDS};
+use bad_econ_core::Buffer;
+use bad_econ_core::{gpu::device::WordRange, storage::flags::CONTROL_WORDS};
 use bad_econ_demography::tables::Resident;
 use bad_econ_domain::{arithmetic::add, ledger::TickLayout, *};
 use bad_econ_economy::{
     accounting::audit::{self, RingValidation},
     layout::{HistogramLayout, SummaryLayout},
 };
-use burn_wgpu::CubeTensor;
 
 struct QuoteTotals {
     count: TickLayout,
@@ -47,7 +47,7 @@ pub(crate) fn observe_with_control(
     collect(simulation, launch(simulation, rings))
 }
 
-pub(crate) fn launch(simulation: &Simulation, rings: RingValidation<'_>) -> CubeTensor {
+pub(crate) fn launch(simulation: &Simulation, rings: RingValidation<'_>) -> Buffer {
     let Simulation {
         world, demography, ..
     } = simulation;
@@ -56,8 +56,8 @@ pub(crate) fn launch(simulation: &Simulation, rings: RingValidation<'_>) -> Cube
 }
 
 pub(crate) enum DayAudit {
-    Balances(CubeTensor),
-    Report(CubeTensor),
+    Balances(Buffer),
+    Report(Buffer),
 }
 
 impl DayAudit {
@@ -139,10 +139,7 @@ fn balances(
     Ok(snapshot)
 }
 
-pub(crate) fn collect(
-    simulation: &Simulation,
-    population: CubeTensor,
-) -> Result<ObservationSnapshot> {
+pub(crate) fn collect(simulation: &Simulation, population: Buffer) -> Result<ObservationSnapshot> {
     let world = &simulation.world;
     let actors = &world.metadata.actors;
     let [summary, histograms] = [audit::summary(world), audit::histograms(world)];

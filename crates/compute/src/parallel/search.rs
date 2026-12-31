@@ -1,6 +1,11 @@
 use cubecl::prelude::*;
 
 #[cube]
+pub trait Candidates: CubeType {
+    fn next(&self, start: u32) -> u32;
+}
+
+#[cube]
 pub trait SortedProbe: CubeType {
     fn precedes(&self, index: u32) -> bool;
 }

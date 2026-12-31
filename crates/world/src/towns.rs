@@ -7,7 +7,8 @@ use crate::{
     world::World,
 };
 use anyhow::Result;
-use bad_econ_compute::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::{
     Device,
     storage::segments::{Member, Segmented},
 };
@@ -21,7 +22,6 @@ use bad_econ_core::{
 use bad_econ_domain::{
     ActorRows, DemographicRecords, Field, Good, GroundSurvey, OccupiedGround, Position, State,
 };
-use cubecl::prelude::*;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -424,7 +424,7 @@ pub struct HomeTowns {
     grid: TownGrid,
 }
 
-#[cube]
+#[calculation]
 impl HomeTowns {
     pub fn of(&self, location: Location) -> u32 {
         self.at(self.patch(location))
@@ -443,7 +443,7 @@ impl HomeTowns {
     }
 
     pub fn market(&self, town: u32, good: u32) -> Ref<LocalMarket> {
-        Ref::<LocalMarket>::new(town * comptime!(Good::COUNT as u32) + good - 1)
+        Ref::<LocalMarket>::new(town * const { Good::COUNT as u32 } + good - 1)
     }
 
     pub fn patch(&self, location: Location) -> u32 {
@@ -452,26 +452,26 @@ impl HomeTowns {
 
     pub fn stop(&self, patch: u32, stop: u32) -> Stop {
         let side = self.grid.side;
-        let x = patch % side + stop % comptime!(Stop::SPAN);
-        let y = patch / side + stop / comptime!(Stop::SPAN);
+        let x = patch % side + stop % const { Stop::SPAN };
+        let y = patch / side + stop / const { Stop::SPAN };
         let on_map = on_side(x, side) && on_side(y, side);
         Stop {
             on_map,
             patch: select(
                 on_map,
-                (y - comptime!(WALK)) * side + x - comptime!(WALK),
+                (y - const { WALK }) * side + x - const { WALK },
                 patch,
             ),
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn on_side(at: u32, side: u32) -> bool {
-    at >= comptime!(WALK) && at < side + comptime!(WALK)
+    at >= (const { WALK }) && at < side + const { WALK }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Stop {
     pub on_map: bool,
     pub patch: u32,

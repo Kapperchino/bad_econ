@@ -5,7 +5,7 @@ use crate::{
 };
 use bad_econ_core::{
     groups::turnout,
-    system,
+    model,
     system::RowId,
     tally::{Post, Sums, Tally},
 };
@@ -75,15 +75,12 @@ impl Tally for Watch {
     type By = LaterActor;
 }
 
-#[cube]
+#[calculation]
 fn fraction(amount: u32, part: u32, whole: u32) -> u32 {
-    u32::cast_from(quotient_up(
-        u64::cast_from(amount) * u64::cast_from(part),
-        u64::cast_from(whole),
-    ))
+    quotient_up((amount as u64) * (part as u64), whole as u64) as u32
 }
 
-#[cube]
+#[calculation]
 fn tallied(
     profile: &ProfileView<Reading>,
     firm: &ActorView,
@@ -104,18 +101,19 @@ fn tallied(
     }
 }
 
-#[cube]
+#[calculation]
 fn term(days: u32, firms: u32, all: u32) -> u32 {
     max(fraction(days, min(firms, all), all), 1)
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 struct Owner {
     hostile: bool,
     ruthless: bool,
 }
 
-#[cube]
+#[calculation]
 impl Owner {
     fn of(config: &EconomyConfig, rules: &LaborRules, household: u32) -> Self {
         let temper = rules.temper(config, household);
@@ -126,7 +124,8 @@ impl Owner {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 struct Stakes {
     ask: u32,
     leverage: u32,
@@ -135,7 +134,7 @@ struct Stakes {
     affordable: bool,
 }
 
-#[cube]
+#[calculation]
 impl Stakes {
     fn weigh(
         config: &EconomyConfig,
@@ -147,32 +146,29 @@ impl Stakes {
         owner: &Owner,
     ) -> Self {
         let local = roster.local;
-        let wage = max(firm.wage().extract(LOW_WORD), 1);
+        let wage = max(firm.wage.extract(LOW_WORD), 1);
         let ask = standing.demand(firm, rules);
         let raise = (max(ask, wage) - wage) * POLICY_SCALE / wage;
         let elapsed = select(standing.struck(), standing.days, 0);
         let missing = select(
             standing.struck(),
             portion(
-                firm.slots().extract(LOW_WORD),
+                firm.slots.extract(LOW_WORD),
                 site.firms,
                 max(roster.struck_firms, 1),
             ),
-            portion(firm.plan().extract(LOW_WORD), site.firms, local.firms),
+            portion(firm.plan.extract(LOW_WORD), site.firms, local.firms),
         );
         let expected = select(owner.hostile, elapsed, max(elapsed, local.endurance));
         let leverage = min(missing, standing.members);
-        let payroll = u64::cast_from(ask)
-            * u64::cast_from(shift_minutes(config, firm))
-            * u64::cast_from(local.staff.workers);
+        let payroll =
+            (ask as u64) * (shift_minutes(config, firm) as u64) * (local.staff.workers as u64);
         Stakes {
             ask,
             leverage,
-            concession: u64::cast_from(raise * rules.agreement_days) * u64::cast_from(site.staff),
-            holdout: u64::cast_from(leverage)
-                * u64::cast_from(POLICY_SCALE)
-                * u64::cast_from(expected),
-            affordable: native(firm.cash()) >= payroll,
+            concession: ((raise * rules.agreement_days) as u64) * (site.staff as u64),
+            holdout: (leverage as u64) * (POLICY_SCALE as u64) * (expected as u64),
+            affordable: native(firm.cash) >= payroll,
         }
     }
 
@@ -181,11 +177,10 @@ impl Stakes {
     }
 
     fn worth_killing_for(&self, rules: &LaborRules, exposure: u32, firms: u32) -> bool {
-        let penalty = u64::cast_from(comptime!(GALLOWS_DAYS) + rules.compensation_days)
-            * u64::cast_from(POLICY_SCALE)
-            * u64::cast_from(firms);
-        self.concession * u64::cast_from(POLICY_SCALE - exposure)
-            > penalty * u64::cast_from(exposure)
+        let penalty = ((const { GALLOWS_DAYS } + rules.compensation_days) as u64)
+            * (POLICY_SCALE as u64)
+            * (firms as u64);
+        self.concession * ((POLICY_SCALE - exposure) as u64) > penalty * (exposure as u64)
     }
 
     fn development(
@@ -252,7 +247,7 @@ impl Stakes {
             }
             Development::COLLAPSE => {
                 dispute = code_word::<Dispute>(Dispute::Defeat);
-                days = comptime!(COOLING_DAYS);
+                days = const { COOLING_DAYS };
                 wage = 0;
             }
             Development::EXPIRY => {
@@ -274,10 +269,10 @@ impl Stakes {
     }
 }
 
-#[system(over = LaterActor)]
+#[model(LaterActor)]
 pub(crate) fn settle_disputes(
     id: RowId,
-    mut firm: ActorRow,
+    firm: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     chapters: Chapters,
@@ -333,8 +328,8 @@ pub(crate) fn settle_disputes(
             ),
         );
         let hostile = owner.hostile && local.members > 0;
-        firm.set_workforce(ticks(local.staff.workers, 0));
-        firm.set_union_members(ticks(local.members, 0));
+        firm.workforce = ticks(local.staff.workers, 0);
+        firm.union_members = ticks(local.members, 0);
         firm.set_code(Code::<EmployerTactic>::select(
             hostile,
             fought,
@@ -352,10 +347,10 @@ impl Tally for Hangings {
     type By = Actor;
 }
 
-#[system(over = LaterActor)]
+#[model(LaterActor)]
 pub(crate) fn hold_inquests(
     id: RowId,
-    mut firm: ActorRow,
+    firm: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     chapters: Chapters,
@@ -372,14 +367,14 @@ pub(crate) fn hold_inquests(
     let profile = profiles.at(Ref::beside(firm.id()));
     if !profile.kind().is_household() {
         let tolerant = firm.code::<EmployerTactic>().is(EmployerTactic::Tolerate);
-        let union = firm.union_members().extract(LOW_WORD);
+        let union = firm.union_members.extract(LOW_WORD);
         bad_econ_world::posting::settle_strike_fund(
             &mut firm,
             dues.amount(row),
             strike_pay.amount(row),
         );
-        let workforce = firm.workforce().extract(LOW_WORD);
-        let wage = firm.wage().extract(LOW_WORD);
+        let workforce = firm.workforce.extract(LOW_WORD);
+        let wage = firm.wage.extract(LOW_WORD);
         let firms = profile.firms();
         let view = firm.view();
         let mut strikers = toll.first(row);
@@ -394,7 +389,7 @@ pub(crate) fn hold_inquests(
         for place in 0..rules.chapters {
             let site = Site::of(&rules, firm.id().row(), &staff, firms, place);
             let mut standing = Standing::load(&chapters, &rules, row, place);
-            let pressure = select(tolerant, 0, comptime!(PRESSURE));
+            let pressure = select(tolerant, 0, const { PRESSURE });
             let calmer = (standing.fear * (PRESSURE_MEMORY - 1) + pressure) / PRESSURE_MEMORY;
             let faded = max(standing.notoriety, RUMOR_FADES) - RUMOR_FADES;
             if hunted(&chapters, &rules, row, place) > 0 {
@@ -427,13 +422,13 @@ pub(crate) fn hold_inquests(
                 struck_down += shocked;
                 solved += caught;
                 let shaken = min(
-                    standing.fear + fraction(comptime!(TERROR), shocked - caught, site.firms),
+                    standing.fear + fraction(const { TERROR }, shocked - caught, site.firms),
                     POLICY_SCALE,
                 );
                 let relieved = shaken - portion(shaken, caught, site.firms);
                 standing.fear = select(shocked > 0, relieved, calmer);
                 let rumor = min(
-                    standing.notoriety + fraction(comptime!(RUMOR), shocked - caught, site.firms),
+                    standing.notoriety + fraction(const { RUMOR }, shocked - caught, site.firms),
                     POLICY_SCALE,
                 );
                 let known = rumor + portion(POLICY_SCALE - rumor, caught, site.firms);
@@ -465,31 +460,28 @@ pub(crate) fn hold_inquests(
             let pay = wage * shift_minutes(&config, &firm.view());
             compensation = minimum(
                 times32(pay, portion(rules.compensation_days, solved, struck_down)),
-                divide(firm.cash(), max(victims, 1)),
+                divide(firm.cash, max(victims, 1)),
             );
             firm.set_code(Code::<EmployerTactic>::of(EmployerTactic::Tolerate));
             hangings.post(profile.owner().row(), 1u32, 0u32);
         }
-        let agreed = firm.agreed_firms().extract(LOW_WORD);
+        let agreed = firm.agreed_firms.extract(LOW_WORD);
         let renegotiated = muster.agreed_firms != agreed || solved > 0;
         let held = select(
             renegotiated,
             muster.wage_floor(wage, firms),
-            firm.agreed_wage().extract(LOW_WORD),
+            firm.agreed_wage.extract(LOW_WORD),
         );
-        firm.set_agreed_wage(ticks(
-            select(muster.agreed_firms > 0, held, muster.asked()),
-            0,
-        ));
-        firm.set_intimidation(ticks(muster.fear(firms), 0));
-        firm.set_notoriety(ticks(muster.notoriety(firms), 0));
+        firm.agreed_wage = ticks(select(muster.agreed_firms > 0, held, muster.asked()), 0);
+        firm.intimidation = ticks(muster.fear(firms), 0);
+        firm.notoriety = ticks(muster.notoriety(firms), 0);
         firm.set_code(muster.dispute());
-        firm.set_dispute_days(ticks(muster.days(), 0));
-        firm.set_struck_firms(ticks(muster.struck_firms, 0));
-        firm.set_struck_members(ticks(muster.struck_members, 0));
-        firm.set_agreed_firms(ticks(muster.agreed_firms, 0));
-        firm.set_beaten_firms(ticks(muster.beaten_firms(), 0));
-        firm.set_union_clustering(ticks(muster.clustering(union, workforce), 0));
+        firm.dispute_days = ticks(muster.days(), 0);
+        firm.struck_firms = ticks(muster.struck_firms, 0);
+        firm.struck_members = ticks(muster.struck_members, 0);
+        firm.agreed_firms = ticks(muster.agreed_firms, 0);
+        firm.beaten_firms = ticks(muster.beaten_firms(), 0);
+        firm.union_clustering = ticks(muster.clustering(union, workforce), 0);
         Damages {
             award: times(compensation, victims).value,
         }
@@ -497,7 +489,7 @@ pub(crate) fn hold_inquests(
         verdicts.post(
             row,
             verdict.bits(),
-            fraction(comptime!(OUTRAGE), solved, firms),
+            fraction(const { OUTRAGE }, solved, firms),
         );
         compensations.post(
             row,

@@ -1,7 +1,7 @@
 use crate::policy::POLICY_SCALE;
+use bad_econ_core::model::prelude::*;
 use bad_econ_core::parameters;
 use bad_econ_domain::ScenarioConfig;
-use cubecl::prelude::*;
 
 pub use bad_econ_domain::shifts::{DAY_MINUTES, MAXIMUM_WORKDAY};
 
@@ -16,7 +16,7 @@ pub enum FatigueRule {
 
 #[parameters]
 pub struct FatigueConfig {
-    #[cube(comptime)]
+    #[fixed]
     rule: FatigueRule,
     work: u32,
     recovery: u32,
@@ -49,10 +49,10 @@ impl FatigueConfig {
     }
 }
 
-#[cube]
+#[calculation]
 impl FatigueConfig {
     pub fn next(&self, previous: u32, work: u32, exertion: u32) -> u32 {
-        match comptime!(self.rule) {
+        match const { self.rule } {
             FatigueRule::Daily => select(
                 work == 0,
                 max(previous, self.recovery) - self.recovery,

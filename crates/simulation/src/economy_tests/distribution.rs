@@ -151,7 +151,7 @@ pub(crate) mod tests {
         warehouse.employ(&mut initial, worker);
         warehouse.set(&mut initial, RetailAccount::Cost, BOOKED);
         warehouse.set(&mut initial, RetailAccount::Quote, BOOKED + HANDLING);
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let mut simulation =
             Simulation::from_checkpoint(Checkpoint::new(&scenario, &initial)?, device.clone())?;
         simulation.advance()?;

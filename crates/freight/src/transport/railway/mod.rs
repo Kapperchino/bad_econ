@@ -3,9 +3,9 @@ use crate::world::World;
 
 use crate::*;
 use anyhow::Result;
-use bad_econ_compute::storage::codes::{Code, code_word};
+use bad_econ_core::storage::codes::{Code, code_word};
 use bad_econ_core::{
-    system,
+    model,
     system::{Clock, Group, LaneMode, Lanes, RowId},
     table::{Link, Ref},
 };
@@ -50,37 +50,37 @@ pub enum RailStage {
     Close,
 }
 
-#[system(over = Terminal)]
-fn locate_nearest_stations(mut terminal: TerminalRow, profiles: Profiles, stations: Stations) {
+#[model]
+fn locate_nearest_stations(terminal: &mut Terminal, profiles: Profiles, stations: Stations) {
     let profile = profiles.at(Ref::<Profile>::new(terminal.id().row()));
     let x = profile.x();
     let y = profile.y();
-    if terminal.beyond_x() != x + 1 || terminal.y() != y {
+    if terminal.beyond_x != x + 1 || terminal.y != y {
         let station = rail_network::nearest_station(&stations, x, y);
-        terminal.set_station(Ref::<Station>::new(station));
-        terminal.set_distance(rail_network::station_distance(&stations, x, y, station));
-        terminal.set_beyond_x(x + 1);
-        terminal.set_y(y);
+        terminal.station = Ref::<Station>::new(station);
+        terminal.distance = rail_network::station_distance(&stations, x, y, station);
+        terminal.beyond_x = x + 1;
+        terminal.y = y;
     }
 }
 
-#[system(over = Carrier, lanes = Search)]
+#[model]
 fn flag_dirty_carriers(
-    mut carrier: CarrierRow,
+    carrier: &mut Carrier,
     carriers: Carriers,
     rights: TrackRights,
     actors: Actors,
     group: Group,
 ) {
-    let unknown = carrier.routes().is(RouteCacheState::Unknown);
+    let unknown = carrier.routes.is(RouteCacheState::Unknown);
     let own = carrier.id().row();
     let changed = rail_network::track_changed(&carriers, &rights, &actors, own, &group);
     if group.leader() {
-        carrier.set_routes(Code::<RouteCacheState>::select(
+        carrier.routes = Code::<RouteCacheState>::select(
             unknown || changed,
             Code::<RouteCacheState>::of(RouteCacheState::Dirty),
             Code::<RouteCacheState>::of(RouteCacheState::Clean),
-        ));
+        );
     }
 }
 
@@ -92,14 +92,14 @@ enum RouteStorage {
 
 #[bad_econ_core::parameters]
 struct SearchPlan {
-    #[cube(comptime)]
+    #[fixed]
     storage: RouteStorage,
 }
 
 impl SearchPlan {
     fn of(world: &World) -> Self {
         let width = match world.lane_mode(Lanes::Search) {
-            LaneMode::Plane => bad_econ_compute::capabilities::SIMDGROUP_WIDTH,
+            LaneMode::Plane => bad_econ_core::capabilities::SIMDGROUP_WIDTH,
             LaneMode::Single | LaneMode::Shared => 1,
         };
         let count = world.rows::<Station>().div_ceil(width as usize);
@@ -111,9 +111,9 @@ impl SearchPlan {
     }
 }
 
-#[system(over = Stop, lanes = Search)]
+#[model]
 fn draw_carrier_routes(
-    stop: StopRow,
+    stop: &Stop,
     survey: Survey,
     mut routes: RailRoutes,
     group: Group,
@@ -121,33 +121,33 @@ fn draw_carrier_routes(
 ) {
     let tree = RouteTree::of(&routes, &stop, survey.terms.stations);
     if tree.dirty(&survey.carriers) {
-        match comptime!(plan.storage) {
-            RouteStorage::Local(slots) => tree.propagate(&survey, &group, comptime!(slots)),
+        match const { plan.storage } {
+            RouteStorage::Local(slots) => tree.propagate(&survey, &group, const { slots }),
             RouteStorage::Table => tree.draw(&survey, &group),
         }
     }
 }
 
-#[system(over = Stop, lanes = Search)]
-fn price_carrier_routes(stop: StopRow, map: RailMap, mut routes: RailRoutes, group: Group) {
+#[model]
+fn price_carrier_routes(stop: &Stop, map: RailMap, mut routes: RailRoutes, group: Group) {
     let tree = RouteTree::of(&routes, &stop, map.terms.stations);
     if tree.dirty(&map.carriers) {
         tree.price(&map, &group);
     }
 }
 
-#[system(over = Carrier)]
-fn note_operating_track(mut carrier: CarrierRow, actors: Actors) {
-    let operating = rail_network::operating_track(&actors, carrier.firm().target());
-    carrier.set_operating(operating);
-    if carrier.routes().is(RouteCacheState::Dirty) {
-        carrier.set_quotes(Code::<RouteCacheState>::of(RouteCacheState::Dirty));
+#[model]
+fn note_operating_track(carrier: &mut Carrier, actors: Actors) {
+    let operating = rail_network::operating_track(&actors, carrier.firm.target());
+    carrier.operating = operating;
+    if carrier.routes.is(RouteCacheState::Dirty) {
+        carrier.quotes = Code::<RouteCacheState>::of(RouteCacheState::Dirty);
     }
 }
 
-#[system(over = RailQuote)]
+#[model]
 fn quote_rail_routes(
-    mut quote: RailQuoteRow,
+    quote: &mut RailQuote,
     carriers: Carriers,
     stops: Stops,
     served: StopsAt,
@@ -183,20 +183,16 @@ fn quote_rail_routes(
                 selected.replace(&path);
             }
         }
-        quote.set_stop(Link::<Stop>::stored(select(
-            selected.railed(),
-            selected.stop + 1,
-            0,
-        )));
-        quote.set_days(selected.days);
-        quote.set_fee(selected.fee);
-        quote.set_foreign(selected.foreign_distance);
+        quote.stop = Link::<Stop>::stored(select(selected.railed(), selected.stop + 1, 0));
+        quote.days = selected.days;
+        quote.fee = selected.fee;
+        quote.foreign = selected.foreign_distance;
     }
 }
 
-#[system(over = Carrier)]
-fn complete_rail_quotes(mut carrier: CarrierRow) {
-    carrier.set_quotes(Code::<RouteCacheState>::of(RouteCacheState::Clean));
+#[model]
+fn complete_rail_quotes(carrier: &mut Carrier) {
+    carrier.quotes = Code::<RouteCacheState>::of(RouteCacheState::Clean);
 }
 
 enum Track {
@@ -259,7 +255,7 @@ pub fn close_trade(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bad_econ_compute::testing::device;
+    use bad_econ_core::testing::device;
     use bad_econ_domain::{Experiment, Position, Scenario, railway::RailSegment};
     use bad_econ_world::{configuration::Configured, transport::rail::RailRoute, world::Opening};
 

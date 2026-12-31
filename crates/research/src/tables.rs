@@ -1,4 +1,5 @@
-use bad_econ_compute::storage::codes::Code;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::codes::Code;
 use bad_econ_core::{
     Ticks,
     lookup::Numbers,
@@ -11,7 +12,6 @@ use bad_econ_domain::{
     research::{AdoptionPolicy, Consent},
 };
 use bad_econ_world::tables::{Actor, EachGood};
-use cubecl::prelude::*;
 
 word_codes! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

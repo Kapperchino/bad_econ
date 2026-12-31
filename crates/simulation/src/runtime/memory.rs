@@ -1,4 +1,4 @@
-use bad_econ_compute::MemoryBudget;
+use bad_econ_core::MemoryBudget;
 use bad_econ_core::{
     table::{Extents, Table},
     world::Plot,
@@ -158,8 +158,8 @@ impl<'a> MemoryEstimate<'a> {
 mod tests {
     use crate::Simulation;
     use anyhow::Result;
-    use bad_econ_compute::testing::device;
     use bad_econ_core::table::TableName;
+    use bad_econ_core::testing::device;
     use bad_econ_domain::{Economy, Experiment, GroupTarget, Scenario};
     use bad_econ_world::tables::{Actor, Broker, Crew, Firm, MarketTerm, PricePoint, Purse};
 

@@ -1,7 +1,7 @@
 use super::fixtures::*;
 use anyhow::{Context, Result};
-use bad_econ_compute::MemoryBudget;
-use bad_econ_compute::testing as support;
+use bad_econ_core::MemoryBudget;
+use bad_econ_core::testing as support;
 use bad_econ_domain::*;
 use bad_econ_simulation::{MemoryEstimate, Simulation};
 
@@ -13,7 +13,7 @@ fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
     #[cfg(target_os = "macos")]
     assert_eq!(
         device.capabilities.backend,
-        bad_econ_compute::capabilities::Backend::Metal
+        bad_econ_core::capabilities::Backend::Metal
     );
     eprintln!("{} memory budget: {:?}", device.name, device.memory_budget);
     assert!(matches!(
@@ -26,7 +26,7 @@ fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
     };
     let client = device.client.clone();
     let reserved = client
-        .memory_report(cubecl::MemoryScope::Device)
+        .memory_report(bad_econ_core::MemoryScope::Device)
         .usage()
         .reserved_bytes;
     let error = Simulation::new(scenario, device)
@@ -39,7 +39,7 @@ fn gpu_memory_budget_rejects_scenarios_before_allocation() -> Result<()> {
     );
     assert_eq!(
         client
-            .memory_report(cubecl::MemoryScope::Device)
+            .memory_report(bad_econ_core::MemoryScope::Device)
             .usage()
             .reserved_bytes,
         reserved
@@ -114,7 +114,7 @@ fn growing_gpu_readbacks_preserve_ranges_and_bound_cached_staging() -> Result<()
     let device = support::device(64)?;
     let before = device
         .client
-        .memory_report(cubecl::MemoryScope::Device)
+        .memory_report(bad_econ_core::MemoryScope::Device)
         .usage();
     for generation in 0..8usize {
         let count = 4 * 1024 * 1024 + generation * 101 + 17;
@@ -134,7 +134,7 @@ fn growing_gpu_readbacks_preserve_ranges_and_bound_cached_staging() -> Result<()
     device.client.memory_cleanup()?;
     let after = device
         .client
-        .memory_report(cubecl::MemoryScope::Device)
+        .memory_report(bad_econ_core::MemoryScope::Device)
         .usage();
     assert!(
         after.reserved_bytes <= before.reserved_bytes + 96 * 1024 * 1024,

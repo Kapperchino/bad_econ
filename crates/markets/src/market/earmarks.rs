@@ -9,7 +9,7 @@ use bad_econ_world::{
 
 const SHARE_SCALE: u32 = 1_000_000;
 
-#[cube]
+#[calculation]
 pub fn stock_target(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -36,7 +36,7 @@ pub fn stock_target(
     }
 }
 
-#[cube]
+#[calculation]
 fn claim(
     market: &Marketplace<'_>,
     trader: &Trader,
@@ -49,7 +49,7 @@ fn claim(
     restocking_cost(market, trader, good, positive(target, held), 1u32, control)
 }
 
-#[cube]
+#[calculation]
 pub fn restocking_cost(
     market: &Marketplace<'_>,
     trader: &Trader,
@@ -65,10 +65,10 @@ pub fn restocking_cost(
         .get::<Ticks>()
         .extract(LOW_WORD);
     let price = pricing::posted_price(market.profiles, trader, good);
-    let expected = u32::cast_from(quotient(
-        u64::cast_from(price) * u64::cast_from(POLICY_SCALE),
-        u64::cast_from(POLICY_SCALE + firm.retail_margin().extract(LOW_WORD)),
-    ));
+    let expected = quotient(
+        (price as u64) * (POLICY_SCALE as u64),
+        (POLICY_SCALE + firm.retail_margin().extract(LOW_WORD)) as u64,
+    ) as u32;
     let quoted = select(price == 0, market.tables.opening_price(good - 1), expected);
     let cost = max(select(booked == 0, quoted, booked), 1);
     let daily = select(
@@ -77,11 +77,11 @@ pub fn restocking_cost(
         retail.retail_demand(each_good(good)),
     );
     let gap = native(times(want, cost).record(control));
-    let turnover = native(times(daily, cost).record(control)) * u64::cast_from(visits);
+    let turnover = native(times(daily, cost).record(control)) * (visits as u64);
     min(gap, turnover)
 }
 
-#[cube]
+#[calculation]
 pub fn earmark_restocking(
     market: &Marketplace<'_>,
     trader: &Trader,
@@ -94,17 +94,17 @@ pub fn earmark_restocking(
         let good = Good::COUNT as u32 - step;
         let own = claim(market, trader, good, day, control);
         let total = own + later;
-        let shift = select(total > comptime!(1u64 << 40), 20u64, 0u64);
+        let shift = select(total > const { 1u64 << 40 }, 20u64, 0u64);
         let share = quotient(
-            (later >> shift) * u64::cast_from(SHARE_SCALE),
+            (later >> shift) * (SHARE_SCALE as u64),
             max(total >> shift, 1),
         );
-        retail.set_retail_earmarked(each_good(good), ticks(u32::cast_from(share), 0));
+        retail.retail_earmarked[each_good(good)] = ticks(share as u32, 0);
         later += own;
     }
 }
 
-#[cube]
+#[calculation]
 pub fn spendable(
     retail: &FirmView,
     good: u32,
@@ -113,7 +113,7 @@ pub fn spendable(
     control: &mut [u32],
 ) -> Ticks {
     let share = min(
-        retail.retail_earmarked(each_good(good)).extract(LOW_WORD),
+        retail.retail_earmarked[each_good(good)].extract(LOW_WORD),
         SHARE_SCALE,
     );
     let mut kept = power;
@@ -123,7 +123,7 @@ pub fn spendable(
     positive(power, kept)
 }
 
-#[cube]
+#[calculation]
 pub fn restocking_visits(parameters: &EconomyParameters) -> u32 {
     let good = parameters.traded_good();
     let staple = good == good_word(Good::Grain)
@@ -133,7 +133,7 @@ pub fn restocking_visits(parameters: &EconomyParameters) -> u32 {
         || good == good_word(Good::Wood);
     select(
         staple && parameters.matching_round == 0,
-        comptime!(MATCHING_ROUNDS as u32 - 1),
+        const { MATCHING_ROUNDS as u32 - 1 },
         1u32,
     )
 }

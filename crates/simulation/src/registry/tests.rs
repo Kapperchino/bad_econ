@@ -11,8 +11,8 @@ use crate::{
     },
 };
 use anyhow::{Context, Result};
-use bad_econ_compute::testing::device;
-use bad_econ_compute::{
+use bad_econ_core::testing::device;
+use bad_econ_core::{
     MemoryBudget,
     gpu::tensor,
     storage::{flags::FaultFlags, layout::TICK_WORDS},

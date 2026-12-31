@@ -5,7 +5,7 @@ use super::solver::DeviceSolution;
 use super::systems::{Comparing, Pivot, compare, judge_divisor};
 use super::tables::*;
 use anyhow::{Context, Result};
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use bad_econ_core::{
     play::Play,
     world::{TableStore, World},

@@ -6,7 +6,7 @@ use super::{
 use crate::reporting::observation::{DayAudit, observe_with_control};
 use crate::{Simulation, runtime::day::admit_memory};
 use anyhow::{Context, Result};
-use bad_econ_compute::gpu::ledger::Scope;
+use bad_econ_core::gpu::ledger::Scope;
 use bad_econ_core::{stream::StreamStore, world::TableStore};
 use bad_econ_demography::Populace;
 use bad_econ_domain::{

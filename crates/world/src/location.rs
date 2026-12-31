@@ -1,13 +1,13 @@
-use cubecl::prelude::*;
+use bad_econ_core::model::prelude::*;
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 pub struct Location {
     pub x: u32,
     pub y: u32,
 }
 
-#[cube]
+#[calculation]
 impl Location {
     pub fn new(x: u32, y: u32) -> Location {
         Location { x, y }

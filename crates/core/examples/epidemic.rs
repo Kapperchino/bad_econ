@@ -1,5 +1,5 @@
-use anyhow::Result;
-use bad_econ_core::prelude::*;
+use bad_econ_core::model::{Result, Vec2, model};
+use bad_econ_core::system::Purpose;
 use std::time::Instant;
 
 pub struct Walk;
@@ -13,86 +13,87 @@ impl Purpose for Exposure {
     const NAME: &'static str = "exposure";
 }
 
-#[states]
-pub enum Health {
-    Susceptible,
-    Sick,
-    Immune,
-}
+#[model]
+mod outbreak {
+    use super::{Exposure, Walk};
 
-#[table]
-pub struct Person {
-    #[sight(1.0)]
-    position: Vec2,
-    health: Health,
-    days_left: u32,
-}
+    pub enum Health {
+        Susceptible,
+        Sick,
+        Immune,
+    }
 
-#[table]
-pub struct Town {
-    susceptible: u32,
-    sick: u32,
-    immune: u32,
-}
+    pub struct Person {
+        #[sight(1.0)]
+        pub position: Vec2,
+        pub health: Health,
+        pub days_left: u32,
+    }
 
-#[parameters]
-pub struct Disease {
-    contagion: f32,
-    lasting: u32,
-    stride: f32,
-    field: f32,
-}
+    #[derive(Default)]
+    pub struct Town {
+        pub susceptible: u32,
+        pub sick: u32,
+        pub immune: u32,
+    }
 
-#[system(over = Person)]
-fn wander(mut person: PersonRow, draw: Draw<Walk>, disease: Disease) {
-    let step = Vec2::new(draw.unit(0) - 0.5, draw.unit(1) - 0.5) * disease.stride;
-    person.set_position((person.position() + step).wrapped(disease.field));
-}
+    #[settings]
+    pub struct Disease {
+        pub contagion: f32,
+        pub lasting: u32,
+        pub stride: f32,
+        pub field: f32,
+    }
 
-#[system(over = Person)]
-fn catch(
-    mut person: PersonRow,
-    people: Persons,
-    near: Near<person::position>,
-    draw: Draw<Exposure>,
-    disease: Disease,
-) {
-    match person.health() {
-        Health::Susceptible => {
-            let mut spared = 1.0f32;
-            for other in near.within(person.position(), 1.0) {
-                if people.at(other.id).health() == Health::Sick {
-                    spared *= 1.0 - disease.contagion;
+    impl Person {
+        #[named(wander)]
+        fn wander(&mut self, draw: Draw<Walk>, disease: Disease) {
+            let step = Vec2::new(draw.unit(0) - 0.5, draw.unit(1) - 0.5) * disease.stride;
+            self.position = (self.position + step).wrapped(disease.field);
+        }
+
+        #[named(catch)]
+        fn catch(&mut self, draw: Draw<Exposure>, disease: Disease) {
+            match self.health {
+                Health::Susceptible => {
+                    let mut spared = 1.0f32;
+                    for other in self.nearby(self.position, 1.0) {
+                        if other.health == Health::Sick {
+                            spared *= 1.0 - disease.contagion;
+                        }
+                    }
+                    if draw.unit(0) > spared {
+                        self.health = Health::Sick;
+                        self.days_left = disease.lasting;
+                    }
                 }
-            }
-            if draw.unit(0) > spared {
-                person.set_health(Health::Sick);
-                person.set_days_left(disease.lasting);
-            }
-        }
-        Health::Sick => {
-            person.sub_days_left(1);
-            if person.days_left() == 0 {
-                person.set_health(Health::Immune);
+                Health::Sick => {
+                    self.days_left -= 1;
+                    if self.days_left == 0 {
+                        self.health = Health::Immune;
+                    }
+                }
+                Health::Immune => {}
             }
         }
-        Health::Immune => {}
+    }
+
+    impl Town {
+        fn report(&mut self, people: Census<person::health>) {
+            self.susceptible = people.of(Health::Susceptible);
+            self.sick = people.of(Health::Sick);
+            self.immune = people.of(Health::Immune);
+        }
     }
 }
-
-#[system(over = Town)]
-fn report(mut town: TownRow, people: Census<person::health>) {
-    town.set_susceptible(people.of(Health::Susceptible));
-    town.set_sick(people.of(Health::Sick));
-    town.set_immune(people.of(Health::Immune));
-}
+use outbreak::{Disease, Health, Person, Town};
 
 fn main() -> Result<()> {
     let people = std::env::args()
         .nth(1)
         .map_or(Ok(1_000_000), |count| count.parse::<usize>())?;
     let field = (people as f32 / 2.0).sqrt();
-    let mut builder = WorldBuilder::default();
+    let mut builder = outbreak::builder();
     builder
         .parameters(Disease {
             contagion: 0.05,
@@ -100,38 +101,33 @@ fn main() -> Result<()> {
             stride: 0.5,
             field,
         })
-        .populate::<Person>(people, move |persons, row| {
+        .create(people, move |row| {
             let column = row as f32 * 0.618_034;
-            persons.set_position(
-                row,
-                Vec2 {
+            let (health, days_left) = match row.is_multiple_of(10_000) {
+                true => (Health::Sick, 14),
+                false => (Health::Susceptible, 0),
+            };
+            Person {
+                position: Vec2 {
                     x: column.fract() * field,
                     y: row as f32 / people as f32 * field,
                 },
-            );
-            if row.is_multiple_of(10_000) {
-                persons.set_health(row, Health::Sick);
-                persons.set_days_left(row, 14);
+                health,
+                days_left,
             }
         })
-        .populate::<Town>(1, |_, _| {})
-        .step(wander)
-        .step(catch)
-        .step(report);
+        .create(1, |_| Town::default());
     let mut world = builder.open(7)?;
     world.run(1)?;
     let started = Instant::now();
-    (0..10).try_for_each(|_| {
+    (0..10).try_for_each(|_| -> Result<()> {
         world.run(20)?;
-        let town = world.read::<Town>()?;
+        let town = &world.entities::<Town>()?[0];
         println!(
             "day {:>3}: {:>9} susceptible, {:>9} sick, {:>9} immune",
-            world.moment.day,
-            town.susceptible(0),
-            town.sick(0),
-            town.immune(0)
+            world.moment.day, town.susceptible, town.sick, town.immune
         );
-        Ok::<_, anyhow::Error>(())
+        Ok(())
     })?;
     println!(
         "{people} people: {:.1} days/s",

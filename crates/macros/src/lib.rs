@@ -39,6 +39,16 @@ pub fn balanced(arguments: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 #[proc_macro_attribute]
+pub fn calculation(_arguments: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(model::calculation::expand(item.into()))
+}
+
+#[proc_macro_attribute]
+pub fn value(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(model::calculation::value(arguments.into(), item.into()))
+}
+
+#[proc_macro_attribute]
 pub fn model(arguments: TokenStream, item: TokenStream) -> TokenStream {
     expanded(model::expand(arguments.into(), item.into()))
 }

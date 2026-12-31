@@ -1,6 +1,6 @@
 use crate::tables::{Actor, Firm, LedgerCell, extents, logical_cells};
 use anyhow::{Result, anyhow};
-use bad_econ_compute::storage::layout::{TICK_WORDS, decode};
+use bad_econ_core::storage::layout::{TICK_WORDS, decode};
 use bad_econ_core::{
     operator::{Excerpt, TickPatch},
     table::{ColumnId, Table, TableName},

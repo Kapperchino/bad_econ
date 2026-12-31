@@ -4,7 +4,7 @@ use bad_econ_world::tables::{Actor, ActorView, Actors};
 
 pub const NO_WORKER: u32 = u32::MAX;
 
-#[cube]
+#[calculation]
 pub fn income_tax(config: &EconomyConfig, earnings: Ticks, control: &mut [u32]) -> Ticks {
     ratio(
         earnings,
@@ -14,49 +14,47 @@ pub fn income_tax(config: &EconomyConfig, earnings: Ticks, control: &mut [u32]) 
     .record(control)
 }
 
-#[cube]
+#[calculation]
 pub fn private_wages(household: &ActorView) -> Ticks {
-    positive(household.gross_income(), household.opening_gross_income())
+    positive(household.gross_income, household.opening_gross_income)
 }
 
-#[cube]
+#[calculation]
 pub fn able_workers(config: &EconomyConfig, household: &ActorView) -> u32 {
-    match comptime!(config.household_members) {
-        HouseholdMembers::Multiple => household.eligible_workers().extract(LOW_WORD),
-        HouseholdMembers::Single => u32::cast_from(
-            household.worker().extract(LOW_WORD) != NO_WORKER
-                && household.medical_officers().extract(LOW_WORD) == 0,
-        ),
+    match const { config.household_members } {
+        HouseholdMembers::Multiple => household.eligible_workers.extract(LOW_WORD),
+        HouseholdMembers::Single => {
+            (household.worker.extract(LOW_WORD) != NO_WORKER
+                && household.medical_officers.extract(LOW_WORD) == 0) as u32
+        }
     }
 }
 
-#[cube]
+#[calculation]
 fn proprietors(actors: &Actors, household: &ActorView) -> u32 {
-    let investment = household.investment_firm().extract(LOW_WORD);
-    u32::cast_from(
-        investment > 0
-            && actors
-                .at(Ref::<Actor>::new(assigned_row(investment)))
-                .code::<EnterpriseState>()
-                .before(EnterpriseState::Closed),
-    )
+    let investment = household.investment_firm.extract(LOW_WORD);
+    (investment > 0
+        && actors
+            .at(Ref::<Actor>::new(assigned_row(investment)))
+            .code::<EnterpriseState>()
+            .before(EnterpriseState::Closed)) as u32
 }
 
-#[cube]
+#[calculation]
 fn landless(household: &ActorView) -> bool {
-    household.land_plots().extract(LOW_WORD) == 0
+    household.land_plots.extract(LOW_WORD) == 0
 }
 
-#[cube]
+#[calculation]
 pub fn idle_workers(config: &EconomyConfig, actors: &Actors, household: &ActorView) -> u32 {
     let workers = able_workers(config, household);
-    let occupied = proprietors(actors, household) + household.employed().extract(LOW_WORD);
+    let occupied = proprietors(actors, household) + household.employed.extract(LOW_WORD);
     select(landless(household), workers - min(workers, occupied), 0)
 }
 
-#[cube]
+#[calculation]
 pub fn on_strike(config: &EconomyConfig, household: &ActorView) -> bool {
-    match comptime!(config.labor) {
+    match const { config.labor } {
         LaborOrganization::Individual => false,
         LaborOrganization::Unions => household
             .code::<UnionStanding>()
@@ -64,7 +62,7 @@ pub fn on_strike(config: &EconomyConfig, household: &ActorView) -> bool {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn unemployed_workers(config: &EconomyConfig, actors: &Actors, household: &ActorView) -> u32 {
     select(
         on_strike(config, household),
@@ -73,7 +71,7 @@ pub fn unemployed_workers(config: &EconomyConfig, actors: &Actors, household: &A
     )
 }
 
-#[cube]
+#[calculation]
 pub fn willing_applicants(
     config: &EconomyConfig,
     actors: &Actors,
@@ -81,13 +79,13 @@ pub fn willing_applicants(
     rate: u32,
 ) -> u32 {
     let workers = able_workers(config, household);
-    let offered = times32(household.hours().extract(LOW_WORD), rate);
+    let offered = times32(household.hours.extract(LOW_WORD), rate);
     let tempted = select(
         lt(offered, private_wages(household)),
         0,
-        household.employed().extract(LOW_WORD),
+        household.employed.extract(LOW_WORD),
     );
-    let settled = landless(household) && household.move_due().extract(LOW_WORD) == 0;
+    let settled = landless(household) && household.move_due.extract(LOW_WORD) == 0;
     select(
         settled,
         min(

@@ -16,13 +16,14 @@ use crate::{
     },
     towns::{TownIndex, TownMap},
 };
-use bad_econ_compute::capabilities::{Backend, PlaneProfile};
-use bad_econ_compute::{
+use bad_econ_core::capabilities::{Backend, PlaneProfile};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::table::Reading;
+use bad_econ_core::{
     Device,
     storage::layout::WORD_BITS,
     system::{Res, Resource},
 };
-use bad_econ_core::table::Reading;
 use bad_econ_core::{
     bundle, parameters,
     parameters::Parameters,
@@ -39,7 +40,6 @@ use bad_econ_domain::{
     landlords::RentalRegistry,
     railway,
 };
-use cubecl::prelude::*;
 use std::{
     ops::{Deref, DerefMut},
     sync::Arc,
@@ -122,7 +122,7 @@ impl HomeProductionTerms {
         }
     }
 }
-#[cube]
+#[calculation]
 impl HomeProductionTerms {
     pub fn seasonal(&self) -> bool {
         self.harvest_days < DAYS_PER_YEAR
@@ -137,14 +137,14 @@ pub enum FoodRationing {
 
 #[parameters]
 pub struct FoodConfig {
-    #[cube(comptime)]
+    #[fixed]
     rationing: FoodRationing,
-    #[cube(comptime)]
+    #[fixed]
     income: FoodIncome,
     medium_salary: u32,
     rich_salary: u32,
     wheat_kg_per_hectare: u32,
-    #[cube(comptime)]
+    #[fixed]
     commercial_wheat: WheatHusbandry,
 }
 
@@ -171,10 +171,10 @@ impl FoodConfig {
     }
 }
 
-#[cube]
+#[calculation]
 impl FoodConfig {
     pub fn rationed(&self, tiered: u32, subsistence: u32) -> u32 {
-        match comptime!(self.rationing) {
+        match const { self.rationing } {
             FoodRationing::Tiered => tiered,
             FoodRationing::Subsistence => subsistence,
         }
@@ -189,7 +189,7 @@ pub struct MarketTables {
 
 #[bundle]
 pub struct RingGoods {
-    marks: ComptimeOption<RingMarks>,
+    marks: Option<RingMarks>,
 }
 
 impl Resource for EconomyTerms {
@@ -200,30 +200,15 @@ impl Resource for EconomyTerms {
 #[bundle]
 pub struct EconomyConfig {
     pub market: MarketTerms<Reading>,
+    #[deref]
     terms: Res<EconomyTerms>,
 }
 
-#[cube]
+#[calculation]
 impl EconomyConfig {
     pub fn batch_output(&self, good: u32) -> u32 {
-        let row = comptime!(FREIGHT_TABLE_END as u32) + good - 1;
+        let row = const { FREIGHT_TABLE_END as u32 } + good - 1;
         max(self.market.at(Ref::<MarketTerm>::new(row)).value(), 1)
-    }
-}
-
-impl Deref for EconomyConfig {
-    type Target = EconomyTerms;
-
-    fn deref(&self) -> &EconomyTerms {
-        &self.terms
-    }
-}
-
-impl Deref for EconomyConfigExpand {
-    type Target = EconomyTermsExpand;
-
-    fn deref(&self) -> &EconomyTermsExpand {
-        &self.terms
     }
 }
 
@@ -234,11 +219,11 @@ pub struct CommonTerms {
     ring: u32,
     first_firm: u32,
     retail_rotation: u32,
-    #[cube(comptime)]
+    #[fixed]
     store_network: StoreNetwork,
-    #[cube(comptime)]
+    #[fixed]
     mills: MillModel,
-    #[cube(comptime)]
+    #[fixed]
     units: UnitSizing,
     search_radius: u32,
     map_size: u32,
@@ -246,11 +231,11 @@ pub struct CommonTerms {
     commute_speed: u32,
     shipment_speed: u32,
     household_need: u32,
-    #[cube(comptime)]
+    #[fixed]
     economy: Economy,
-    #[cube(comptime)]
+    #[fixed]
     household_members: HouseholdMembers,
-    #[cube(comptime)]
+    #[fixed]
     commercial_networks: CommercialNetworks,
     work_cap: u32,
     reserved_minutes: u32,
@@ -267,17 +252,17 @@ pub struct CommonTerms {
     building_minutes: u32,
     price_response: u32,
     shop_discovery: u32,
-    #[cube(comptime)]
+    #[fixed]
     payroll: PayrollTax,
     tax_base_rate: u32,
     employee_charge: u32,
     household_rent: u32,
     firm_rent: u32,
-    #[cube(comptime)]
+    #[fixed]
     home_production: HomeProduction,
-    #[cube(comptime)]
+    #[fixed]
     labor: LaborOrganization,
-    #[cube(comptime)]
+    #[fixed]
     property: PropertyModel,
     rental_businesses: u32,
     small_business_expansion: u32,
@@ -285,8 +270,9 @@ pub struct CommonTerms {
     chapters: u32,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 pub struct EconomyTerms {
+    #[deref]
     common: CommonTerms,
     pub brokers: u32,
     pub food: FoodConfig,
@@ -296,22 +282,6 @@ pub struct EconomyTerms {
     pub statutes: Statutes,
     pub bargaining: BargainingConfig,
     pub tax_brackets: Sequence<TaxBracket>,
-}
-
-impl Deref for EconomyTerms {
-    type Target = CommonTerms;
-
-    fn deref(&self) -> &CommonTerms {
-        &self.common
-    }
-}
-
-impl Deref for EconomyTermsExpand {
-    type Target = CommonTermsExpand;
-
-    fn deref(&self) -> &CommonTermsExpand {
-        &self.common
-    }
 }
 
 struct CartageAccounts {
@@ -422,7 +392,7 @@ impl Configured {
     }
 }
 
-#[cube]
+#[calculation]
 impl MarketTables {
     pub fn multiplier(&self, index: u32) -> u32 {
         self.points.at(Ref::<PricePoint>::new(index)).value()
@@ -433,44 +403,42 @@ impl MarketTables {
     }
 
     pub fn tools_quote(&self) -> u32 {
-        self.opening_price(comptime!(TOOLS_QUOTE_ROW))
+        self.opening_price(const { TOOLS_QUOTE_ROW })
     }
 }
 
-#[cube]
+#[calculation]
 pub fn post_tools_quote(prices: &GoodPrices, price: u32) {
-    let row = Ref::<GoodPrice>::new(comptime!(TOOLS_QUOTE_ROW));
+    let row = Ref::<GoodPrice>::new(const { TOOLS_QUOTE_ROW });
     let mut quote = prices.claim_at(row);
     quote.set_price(price);
 }
 
-#[cube]
+#[calculation]
 impl RingGoods {
     pub fn holds(&self, actor: u32, good: u32) -> bool {
         self.of(actor) & (1u32 << good) != 0
     }
 
     pub fn of(&self, actor: u32) -> u32 {
-        let mut goods = u32::new(comptime!((1i64 << Good::COUNT) - 1));
-        #[comptime]
+        let mut goods = const { (1u32 << Good::COUNT) - 1 };
         match &self.marks {
-            ComptimeOption::Some(marks) => goods = marks.at(Ref::<RingMark>::new(actor)).goods(),
-            ComptimeOption::None => (),
+            Some(marks) => goods = marks.at(Ref::<RingMark>::new(actor)).goods(),
+            None => (),
         }
         goods
     }
 
     pub fn mark(&self, actor: u32, goods: u32) {
-        #[comptime]
         match &self.marks {
-            ComptimeOption::Some(marks) => {
+            Some(marks) => {
                 let mut mark = marks.claim_at(Ref::<RingMark>::new(actor));
                 let held = mark.goods();
                 if held & goods != goods {
                     mark.set_goods(held | goods);
                 }
             }
-            ComptimeOption::None => (),
+            None => (),
         }
     }
 }

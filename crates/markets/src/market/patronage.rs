@@ -16,25 +16,25 @@ impl Visits {
     pub const KINDS: u32 = 3;
 }
 
-#[cube]
+#[calculation]
 pub fn firms_reached(firms: u32, orders: u32) -> u32 {
-    let pairs = u64::cast_from(firms) * u64::cast_from(orders);
-    let ways = max(u64::cast_from(firms) + u64::cast_from(orders), u64::new(2)) - 1;
-    u32::cast_from(quotient(pairs + ways / 2, ways))
+    let pairs = (firms as u64) * (orders as u64);
+    let ways = max((firms as u64) + (orders as u64), 2u64) - 1;
+    quotient(pairs + ways / 2, ways) as u32
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Patronage {
     pub firms: u32,
     visited: u32,
     short: u32,
 }
 
-#[cube]
+#[calculation]
 impl Patronage {
     pub fn of(firms: u32, orders: &ProductOrders, refusal: &RefusalView) -> Self {
-        let refused = refusal.orders();
-        let visited = max(firms_reached(firms, refusal.served() + refused), 1);
+        let refused = refusal.orders;
+        let visited = max(firms_reached(firms, refusal.served + refused), 1);
         let short = max(min(firms_reached(firms, refused), visited), 1);
         let visited = select(equal(orders.requested, zero()), 0, visited);
         Patronage {

@@ -3,7 +3,7 @@ use crate::{
     reporting::steps::{Step, StepTotal},
 };
 use anyhow::Result;
-use bad_econ_compute::testing::device;
+use bad_econ_core::testing::device;
 use bad_econ_domain::{
     BAND_WORDS, CASH_WORDS, Detail, Economy, Experiment, Field, GroupTarget, ObservationSnapshot,
     PURSE_WORDS, Position, Scenario, State,

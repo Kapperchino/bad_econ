@@ -11,17 +11,14 @@ workspace = true
 testing = ["bad_econ_markets/testing"]
 
 [dependencies]
-bad_econ_compute.workspace = true
 bad_econ_core = { workspace = true, features = ["economy-ledger"] }
 bad_econ_domain.workspace = true
 bad_econ_world.workspace = true
 bad_econ_agents.workspace = true
 bad_econ_markets.workspace = true
 anyhow.workspace = true
-burn-wgpu.workspace = true
-cubecl.workspace = true
 
 [dev-dependencies]
-bad_econ_compute = { workspace = true, features = ["testing"] }
+bad_econ_core = { workspace = true, features = ["testing"] }
 bad_econ_domain = { workspace = true, features = ["testing"] }
 bad_econ_world = { workspace = true, features = ["testing"] }

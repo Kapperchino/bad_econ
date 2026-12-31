@@ -1,58 +1,58 @@
 use super::cohorts::{Adjustment, BANDS, portion};
 use crate::tables::{Band, PurseRow, PurseView};
-use bad_econ_compute::storage::words::{narrowed, native, quotient};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::words::{narrowed, native, quotient};
 use bad_econ_core::table::At;
-use cubecl::prelude::*;
 
-#[cube]
+#[calculation]
 fn missing(purse: &PurseView, rank: u32, target: u64) -> u64 {
     let at = At::<Band>::new(rank);
-    let wanted = target * u64::cast_from(purse.people(at));
-    let heat = native(purse.wood(at)) + 2 * native(purse.coal(at));
+    let wanted = target * (purse.people[at] as u64);
+    let heat = native(purse.wood[at]) + 2 * native(purse.coal[at]);
     wanted - min(wanted, heat)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn gather(purse: &mut PurseRow, gathered: u64, target: u64, people: u64) {
     let each = quotient(gathered, people);
     let mut covered = 0u64;
     let mut equal_shares = true;
-    for rank in 0..comptime!(BANDS) {
-        let members = u64::cast_from(purse.people(At::<Band>::new(rank)));
+    for rank in 0..const { BANDS } {
+        let members = purse.people[At::<Band>::new(rank)] as u64;
         let due = missing(&purse.view(), rank, target);
         let base = each * members;
         equal_shares = equal_shares && due >= base && due <= base + members;
         covered += due;
     }
     if equal_shares && gathered == covered {
-        for rank in 0..comptime!(BANDS) {
+        for rank in 0..const { BANDS } {
             let at = At::<Band>::new(rank);
-            let held = native(purse.wood(at));
+            let held = native(purse.wood[at]);
             let share = missing(&purse.view(), rank, target);
-            purse.set_wood(at, narrowed(held + share));
+            purse.wood[at] = narrowed(held + share);
         }
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Heating {
     pub comfort: u64,
     pub minimum: u64,
     pub days: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Fire {
     pub coal: u64,
     pub wood: u64,
     pub served: u64,
 }
 
-#[cube]
+#[calculation]
 impl Heating {
     pub(super) fn burn(&self, coal: u64, wood: u64, members: u32) -> Fire {
-        let people = u64::cast_from(max(members, 1));
-        let reserve = self.minimum * u64::cast_from(self.days);
+        let people = max(members, 1) as u64;
+        let reserve = self.minimum * (self.days as u64);
         let available = min(coal, self.comfort + reserve) * 2 + min(wood, self.comfort + reserve);
         let need = min(
             self.comfort,
@@ -76,11 +76,11 @@ impl Heating {
         let mut members = 0u32;
         let mut held_coal = 0u64;
         let mut held_wood = 0u64;
-        for rank in 0..comptime!(BANDS) {
+        for rank in 0..const { BANDS } {
             let at = At::<Band>::new(rank);
-            members += purse.people(at);
-            held_coal += native(purse.coal(at));
-            held_wood += native(purse.wood(at));
+            members += purse.people[at];
+            held_coal += native(purse.coal[at]);
+            held_wood += native(purse.wood[at]);
         }
         let mut coal_share = Adjustment::new(held_coal, coal, members);
         let mut wood_share = Adjustment::new(held_wood, wood, members);
@@ -90,11 +90,11 @@ impl Heating {
             wood: 0u64,
             served: 0u64,
         };
-        for rank in 0..comptime!(BANDS) {
+        for rank in 0..const { BANDS } {
             let at = At::<Band>::new(rank);
-            let people = purse.people(at);
-            let own_coal = coal_share.next(native(purse.coal(at)), people);
-            let own_wood = wood_share.next(native(purse.wood(at)), people);
+            let people = purse.people[at];
+            let own_coal = coal_share.next(native(purse.coal[at]), people);
+            let own_wood = wood_share.next(native(purse.wood[at]), people);
             let home = Heating {
                 comfort: portion(self.comfort, seen + people, members)
                     - portion(self.comfort, seen, members),
@@ -104,9 +104,9 @@ impl Heating {
             };
             let used = home.burn(own_coal, own_wood, people);
             seen += people;
-            purse.set_coal(at, narrowed(own_coal - used.coal));
-            purse.set_wood(at, narrowed(own_wood - used.wood));
-            purse.set_warmed(at, u32::cast_from(used.served));
+            purse.coal[at] = narrowed(own_coal - used.coal);
+            purse.wood[at] = narrowed(own_wood - used.wood);
+            purse.warmed[at] = used.served as u32;
             total.coal += used.coal;
             total.wood += used.wood;
             total.served += used.served;

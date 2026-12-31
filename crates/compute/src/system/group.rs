@@ -3,8 +3,11 @@ use crate::{
     Device,
     capabilities::{PlaneOps, PlaneWidth, SIMDGROUP_WIDTH},
     parallel::{
-        Reduction, prefix_sum, reduce,
+        Reduction,
+        crew::Chunk,
+        prefix_sum, reduce,
         reduction::Folded,
+        search::{Candidates, CandidatesExpand},
         workgroup::{TickTree, WorkgroupTree},
     },
     storage::{
@@ -228,6 +231,47 @@ impl Group {
         sync_storage();
     }
 
+    fn seek<C: Candidates>(&self, choices: &C, start: u32) -> u32 {
+        let mut next = start;
+        if self.width() == 1 {
+            next = choices.next(start);
+        }
+        next
+    }
+
+    pub fn first<C: Candidates>(&self, choices: &C) -> u32 {
+        self.seek::<C>(choices, self.lane())
+    }
+
+    pub fn following<C: Candidates>(&self, choices: &C, current: u32) -> u32 {
+        self.seek::<C>(choices, current + self.width())
+    }
+
+    pub fn block(&self, count: u32) -> Chunk {
+        Chunk::partition(count, self.lane(), self.width())
+    }
+
+    pub fn owns(&self, index: u32) -> bool {
+        index % self.width() == self.lane()
+    }
+
+    pub fn local_index(&self, index: u32) -> u32 {
+        index / self.width()
+    }
+
+    pub fn global_index(&self, local: u32) -> u32 {
+        self.lane() + local * self.width()
+    }
+
+    pub fn rounds(&self, start: u32, end: u32) -> Rounds {
+        Rounds {
+            start,
+            end,
+            offset: self.lane(),
+            stride: self.width(),
+        }
+    }
+
     pub fn split(&self, start: u32, end: u32) -> Split {
         Split {
             first: start + self.lane(),
@@ -268,6 +312,55 @@ impl Iterable for SplitExpand {
 
     fn expand(self, scope: &Scope, body: &mut dyn FnMut(&Scope, Self::Item)) {
         range_stepped::expand(scope, self.first, self.end, self.stride).expand(scope, body);
+    }
+
+    fn expand_unroll(self, scope: &Scope, body: &mut dyn FnMut(&Scope, Self::Item)) {
+        self.expand(scope, body);
+    }
+}
+
+#[derive(CubeType)]
+pub struct Round {
+    pub index: u32,
+    pub active: bool,
+}
+
+#[derive(CubeType)]
+#[allow(dead_code)]
+pub struct Rounds {
+    start: u32,
+    end: u32,
+    offset: u32,
+    stride: u32,
+}
+
+#[cube]
+impl Rounds {
+    pub fn at(&self, first: u32) -> Round {
+        Round {
+            index: first + self.offset,
+            active: self.offset < self.end - first,
+        }
+    }
+}
+
+impl IntoIterator for Rounds {
+    type Item = Round;
+    type IntoIter = std::vec::IntoIter<Round>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        unexpanded!()
+    }
+}
+
+impl Iterable for RoundsExpand {
+    type Item = RoundExpand;
+
+    fn expand(self, scope: &Scope, body: &mut dyn FnMut(&Scope, Self::Item)) {
+        range_stepped::expand(scope, self.start, self.end, self.stride)
+            .expand(scope, &mut |scope, first| {
+                body(scope, self.__expand_at_method(scope, first))
+            });
     }
 
     fn expand_unroll(self, scope: &Scope, body: &mut dyn FnMut(&Scope, Self::Item)) {

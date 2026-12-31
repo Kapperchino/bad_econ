@@ -4,7 +4,7 @@ use super::device::DeviceVector;
 use super::model::{ContextVersion, Diagnostic, Estimate, SparseMatrix};
 use super::request::AnalysisRequest;
 use anyhow::{Context, Result};
-use bad_econ_compute::Device;
+use bad_econ_core::Device;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

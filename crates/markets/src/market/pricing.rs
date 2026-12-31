@@ -1,6 +1,6 @@
 use crate::market::{
     patronage::{Patronage, Visits},
-    search::quotes::{QuoteSamples, QuoteSource, Shops},
+    search::quotes::{AvailableQuotes, QuoteSamples, QuoteSource, Shops},
 };
 use bad_econ_core::{
     system::Group,
@@ -8,7 +8,7 @@ use bad_econ_core::{
 };
 
 use crate::*;
-use bad_econ_compute::storage::codes::code_word;
+use bad_econ_core::storage::codes::code_word;
 use bad_econ_domain::{
     Economy, calendar::DAYS_PER_YEAR, codes::word_codes, enterprise::EnterpriseState,
 };
@@ -48,14 +48,14 @@ word_codes! {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct ProductOrders {
     pub good: u32,
     pub requested: Ticks,
     pub unfilled: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl ProductOrders {
     pub fn of(config: &EconomyConfig, trader: &Trader, good: u32, control: &mut [u32]) -> Self {
         let firm = &trader.actor;
@@ -78,7 +78,7 @@ impl ProductOrders {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn sensed_demand(
     config: &EconomyConfig,
     ordered: Ticks,
@@ -96,12 +96,12 @@ pub fn sensed_demand(
     )
 }
 
-#[cube]
+#[calculation]
 pub(super) fn secondary_coverage(config: &EconomyConfig, firm: &ActorView) -> u32 {
-    min(config.coverage, firm.stock_coverage().extract(LOW_WORD))
+    min(config.coverage, firm.stock_coverage.extract(LOW_WORD))
 }
 
-#[derive(CubeType)]
+#[value]
 pub(crate) struct MerchantCoverage {
     primary: u32,
     secondary: u32,
@@ -109,18 +109,18 @@ pub(crate) struct MerchantCoverage {
     delivery: u32,
 }
 
-#[cube]
+#[calculation]
 impl MerchantCoverage {
     pub fn new(config: &EconomyConfig, firm: &ActorView, day: u32) -> Self {
-        let reserve = firm.stock_coverage().extract(LOW_WORD);
+        let reserve = firm.stock_coverage.extract(LOW_WORD);
         let harvest = if reserve > 1 && business::distributor(firm) {
-            let date = day % comptime!(DAYS_PER_YEAR);
+            let date = day % const { DAYS_PER_YEAR };
             min(
                 reserve,
                 config
                     .market
                     .at(Ref::new(
-                        comptime!(configuration::HARVEST_CALENDAR_START as u32) + date,
+                        const { configuration::HARVEST_CALENDAR_START as u32 } + date,
                     ))
                     .value(),
             )
@@ -156,7 +156,7 @@ impl MerchantCoverage {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn pressure_multiplier(
     tables: &MarketTables,
     unfilled: Ticks,
@@ -174,7 +174,7 @@ pub fn pressure_multiplier(
     ))
 }
 
-#[cube]
+#[calculation]
 fn packet_cost(config: &EconomyConfig, firm: &ActorView, good: u32, control: &mut [u32]) -> Ticks {
     let payroll = business::batch_payroll(firm);
     let mut cost = select(
@@ -203,8 +203,8 @@ fn packet_cost(config: &EconomyConfig, firm: &ActorView, good: u32, control: &mu
         cost = plus(
             cost,
             times32(
-                firm.output_ticks().extract(LOW_WORD),
-                firm.replacement_cost().extract(LOW_WORD),
+                firm.output_ticks.extract(LOW_WORD),
+                firm.replacement_cost.extract(LOW_WORD),
             ),
         )
         .record(control);
@@ -212,7 +212,7 @@ fn packet_cost(config: &EconomyConfig, firm: &ActorView, good: u32, control: &mu
     cost
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn covers_batch(
     config: &EconomyConfig,
     firm: &ActorView,
@@ -220,13 +220,13 @@ pub(crate) fn covers_batch(
     control: &mut [u32],
 ) -> bool {
     let revenue = times32(
-        firm.price().extract(LOW_WORD),
-        firm.output_ticks().extract(LOW_WORD),
+        firm.price.extract(LOW_WORD),
+        firm.output_ticks.extract(LOW_WORD),
     );
     !lt(revenue, packet_cost(config, firm, good, control))
 }
 
-#[cube]
+#[calculation]
 fn quote_rule(firm: &ActorView, orders: &ProductOrders, excess: Ticks) -> Code<QuoteRule> {
     let rule = if equal(excess, zero()) {
         let fulfilled = equal(orders.unfilled, zero())
@@ -238,10 +238,9 @@ fn quote_rule(firm: &ActorView, orders: &ProductOrders, excess: Ticks) -> Code<Q
         )
     } else {
         let dealer = business::merchant(firm);
-        let stale_retail = dealer
-            && equal(orders.requested, zero())
-            && lt(firm.demand(), firm.basic_output_ticks());
-        let operating = (firm.first_input().extract(LOW_WORD) > 0 || dealer)
+        let stale_retail =
+            dealer && equal(orders.requested, zero()) && lt(firm.demand, firm.basic_output_ticks);
+        let operating = (firm.first_input.extract(LOW_WORD) > 0 || dealer)
             && !stale_retail
             && eligibility::operating(firm);
         select(
@@ -253,7 +252,7 @@ fn quote_rule(firm: &ActorView, orders: &ProductOrders, excess: Ticks) -> Code<Q
     Code::<QuoteRule>::load(rule)
 }
 
-#[cube]
+#[calculation]
 fn price_response(
     config: &EconomyConfig,
     firm: &ActorView,
@@ -264,8 +263,8 @@ fn price_response(
 ) -> u32 {
     let mut response = inventory_response;
     let repricing = quote_rule(firm, orders, excess);
-    if comptime!(config.economy == Economy::Industrial)
-        && comptime!(config.home_production == HomeProduction::Available)
+    if (const { config.economy == Economy::Industrial })
+        && (const { config.home_production == HomeProduction::Available })
         && config.price_response > 0
         && repricing.is_not(QuoteRule::Market)
     {
@@ -273,7 +272,7 @@ fn price_response(
         let labor = business::batch_payroll(firm);
         let margin_base = select(
             orders.good <= good_word(Good::Bread)
-                && (firm.first_input().extract(LOW_WORD) > 0 || business::merchant(firm)),
+                && (firm.first_input.extract(LOW_WORD) > 0 || business::merchant(firm)),
             labor,
             cost,
         );
@@ -282,12 +281,12 @@ fn price_response(
             cost,
             plus(cost, divide(margin_base, 4)).record(control),
         );
-        let output = max(firm.output_ticks().extract(LOW_WORD), 1);
+        let output = max(firm.output_ticks.extract(LOW_WORD), 1);
         let quote = minimum(
             divide_up(target, output, control),
-            ticks(comptime!(PRICE_LIMIT), 0),
+            ticks(const { PRICE_LIMIT }, 0),
         );
-        let price = max(firm.price().extract(LOW_WORD), 1);
+        let price = max(firm.price.extract(LOW_WORD), 1);
         let next = plus(
             times32(price, POLICY_SCALE - config.price_response),
             times(quote, config.price_response).record(control),
@@ -317,24 +316,24 @@ fn price_response(
     response
 }
 
-#[cube]
+#[calculation]
 fn finished_stock_policy(
     config: &EconomyConfig,
     firm: &ActorView,
     firms: u32,
     orders: &ProductOrders,
 ) -> Code<FinishedStockPolicy> {
-    let stock = firm.inventory(each_good(orders.good));
-    let policy = if comptime!(config.economy == Economy::Industrial)
-        && firm.first_input().extract(LOW_WORD) > 0
+    let stock = firm.inventory[each_good(orders.good)];
+    let policy = if (const { config.economy == Economy::Industrial })
+        && firm.first_input.extract(LOW_WORD) > 0
         && !equal(stock, zero())
         && equal(orders.requested, zero())
         && lt(
-            firm.demand(),
-            times32(firm.output_ticks().extract(LOW_WORD), firms),
+            firm.demand,
+            times32(firm.output_ticks.extract(LOW_WORD), firms),
         ) {
         select(
-            equal(stock, firm.finished_today()),
+            equal(stock, firm.finished_today),
             code_word::<FinishedStockPolicy>(FinishedStockPolicy::FirstOffer),
             code_word::<FinishedStockPolicy>(FinishedStockPolicy::Clearance),
         )
@@ -344,14 +343,14 @@ fn finished_stock_policy(
     Code::<FinishedStockPolicy>::load(policy)
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Balance {
     pub excess: Ticks,
     pub shortage: Ticks,
     pub demand: Ticks,
 }
 
-#[cube]
+#[calculation]
 fn output_response(
     tables: &MarketTables,
     config: &EconomyConfig,
@@ -369,7 +368,7 @@ fn output_response(
         config.price_response,
     );
     match finished_stock_policy(config, firm, firms, orders).bits() {
-        FinishedStockPolicy::FIRST_OFFER_WORD => u32::new(comptime!(i64::from(PRICE_SCALE))),
+        FinishedStockPolicy::FIRST_OFFER_WORD => const { PRICE_SCALE },
         FinishedStockPolicy::CLEARANCE_WORD => {
             PRICE_SCALE
                 - (PRICE_SCALE - tables.multiplier(0u32)) * config.price_response / POLICY_SCALE
@@ -385,7 +384,7 @@ fn output_response(
     }
 }
 
-#[cube]
+#[calculation]
 pub fn reprice_output(
     tables: &MarketTables,
     config: &EconomyConfig,
@@ -396,7 +395,7 @@ pub fn reprice_output(
     control: &mut [u32],
 ) {
     let mut total = 0u64;
-    for kind in 0..comptime!(Visits::KINDS) {
+    for kind in 0..const { Visits::KINDS } {
         let visits = Code::<Visits>::load(kind);
         let firms = patronage.count(visits);
         if firms > 0 {
@@ -409,15 +408,15 @@ pub fn reprice_output(
                 balance,
                 control,
             );
-            total += u64::cast_from(response) * u64::cast_from(firms);
+            total += (response as u64) * (firms as u64);
         }
     }
-    let response = u32::cast_from(quotient(total, u64::cast_from(max(patronage.firms, 1))));
+    let response = quotient(total, max(patronage.firms, 1) as u64) as u32;
     let quote = PriceQuote::of(&firm.view());
     quote.adjust(config, firm, response, control);
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn distributor_target(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -437,7 +436,7 @@ pub(crate) fn distributor_target(
         coverage.days(good, coverage.primary)
     };
     let daily = if good == good_word(Good::Grain) {
-        let units = firm.basic_output_ticks().extract(LOW_WORD);
+        let units = firm.basic_output_ticks.extract(LOW_WORD);
         let capacity = business::daily_handling_capacity(config, profiles, firm);
         minimum(capacity, maximum(demand, ticks(units, 0)))
     } else {
@@ -446,7 +445,7 @@ pub(crate) fn distributor_target(
     times(daily, days).record(control)
 }
 
-#[cube]
+#[calculation]
 pub fn inventory_target(
     config: &EconomyConfig,
     profiles: &Profiles<Reading>,
@@ -472,7 +471,7 @@ pub fn inventory_target(
                 farming::production_target(control, demand),
                 demand,
             );
-            let batch = firm.output_ticks().extract(LOW_WORD);
+            let batch = firm.output_ticks.extract(LOW_WORD);
             let firms = profiles.at(Ref::beside(firm.id())).firms();
             plus(
                 times(daily, config.coverage).record(control),
@@ -489,14 +488,14 @@ pub fn inventory_target(
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn stocked(actor: &ActorView, good: u32) -> bool {
     good == good_word(Good::Housing)
         || good == good_word(Good::Railway)
-        || !equal(actor.inventory(each_good(good)), zero())
+        || !equal(actor.inventory[each_good(good)], zero())
 }
 
-#[cube]
+#[calculation]
 pub fn offered_price(market: &Marketplace<'_>, seller: &Trader, good: u32) -> u32 {
     let status = seller.actor.code::<EnterpriseState>();
     let offered = if good == good_word(Good::Construction) {
@@ -515,7 +514,7 @@ pub fn offered_price(market: &Marketplace<'_>, seller: &Trader, good: u32) -> u3
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn posted_price(profiles: &Profiles<Reading>, seller: &Trader, good: u32) -> u32 {
     TradeCells::of(profiles, &seller.actor, &seller.retail, good).price()
 }
@@ -524,13 +523,13 @@ pub const REPLACEMENT_QUOTES: usize = 3;
 
 pub use bad_econ_world::columns::replacement_cell;
 
-#[derive(CubeType)]
+#[value]
 struct NearbyCells {
     first: u32,
     last: u32,
 }
 
-#[cube]
+#[calculation]
 impl NearbyCells {
     fn around(position: u32, config: &EconomyConfig) -> Self {
         let center = position / config.search_radius;
@@ -541,7 +540,7 @@ impl NearbyCells {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct ReplacementMarket<'a, 'b> {
     market: &'a Marketplace<'b>,
     shops: &'a Shops<'b>,
@@ -550,7 +549,7 @@ pub struct ReplacementMarket<'a, 'b> {
     group: Group,
 }
 
-#[cube]
+#[calculation]
 impl<'a, 'b> ReplacementMarket<'a, 'b> {
     pub fn new(
         market: &'a Marketplace<'b>,
@@ -591,7 +590,7 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                 ),
                 1,
             );
-            let stocked = comptime!(self.market.config.economy == Economy::Industrial)
+            let stocked = (const { self.market.config.economy == Economy::Industrial })
                 && input < 2
                 && !lt(stock, ticks(batch, 0))
                 && replacement_cell(firm, input)
@@ -600,25 +599,17 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                     > 0;
             let orders = !equal(firm.sales(), zero()) || !equal(firm.unfilled(), zero());
             if !stocked || orders {
-                quote = self.quote(buyer, good, comptime!(QuoteSource::Posted), control);
+                quote = self.quote(buyer, good, const { QuoteSource::Posted }, control);
             }
         }
         quote
-    }
-
-    fn next(&self, samples: &QuoteSamples, start: u32, #[comptime] quotes: QuoteSource) -> u32 {
-        let mut next = start;
-        if self.group.width() == 1 {
-            next = samples.next(self.shops.quotes, start, comptime!(quotes));
-        }
-        next
     }
 
     pub(crate) fn quote(
         &self,
         buyer: &Trader,
         good: u32,
-        #[comptime] quotes: QuoteSource,
+        #[fixed] quotes: QuoteSource,
         control: &mut [u32],
     ) -> u32 {
         let market = self.market;
@@ -641,11 +632,12 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                 let begin = shops.firms.first(cell);
                 let length = shops.firms.past(cell) - begin;
                 let samples = QuoteSamples::new(length, self.day + profile.sequence());
-                let mut sample = self.next(&samples, self.group.lane(), comptime!(quotes));
+                let choices = AvailableQuotes::new(&samples, shops.quotes, const { quotes });
+                let mut sample = self.group.first::<AvailableQuotes<'_>>(&choices);
                 while sample < samples.count() {
                     let place = begin + samples.member(sample);
                     let seller = shops.keeper(place);
-                    let price = match comptime!(quotes) {
+                    let price = match const { quotes } {
                         QuoteSource::Indexed | QuoteSource::Masked => shops.quote(place).primary(),
                         QuoteSource::Posted => offered_price(market, &seller, good),
                     };
@@ -694,9 +686,11 @@ impl<'a, 'b> ReplacementMarket<'a, 'b> {
                             }
                         }
                     }
-                    sample = self.next(&samples, sample + self.group.width(), comptime!(quotes));
+                    sample = self
+                        .group
+                        .following::<AvailableQuotes<'_>>(&choices, sample);
                 }
-                visited += comptime!(HOUSEHOLD_SEARCH_SAMPLES);
+                visited += const { HOUSEHOLD_SEARCH_SAMPLES };
                 column += 1;
             }
             row += 1;

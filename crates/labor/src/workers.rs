@@ -6,9 +6,9 @@ use bad_econ_agents::{
     households::{food::HouseholdRation, team},
     public::earner::able_workers,
 };
-use bad_econ_compute::gpu::random::mix;
+use bad_econ_core::gpu::random::mix;
 use bad_econ_core::{
-    groups, system,
+    groups, model,
     table::{At, Unique},
     tally::{Post, Sums, Tally},
 };
@@ -30,8 +30,8 @@ const STRIKE_TERM: u32 = 2;
 const GRIEVANCE_MEMORY: u32 = 7;
 const LIVING_COST: u32 = 1600;
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 struct Stint {
     job: u32,
     crew: u32,
@@ -41,17 +41,17 @@ struct Stint {
     grievance: u32,
 }
 
-#[cube]
+#[calculation]
 impl Stint {
     fn whole(config: &EconomyConfig, household: &ActorView) -> Stint {
         let crew = team(config, household);
         Stint {
-            job: household.job().extract(LOW_WORD),
+            job: household.job.extract(LOW_WORD),
             crew,
             members: members_in(household, crew),
             standing: household.code::<UnionStanding>(),
             lot: household.id().row(),
-            grievance: household.grievance().extract(LOW_WORD),
+            grievance: household.grievance.extract(LOW_WORD),
         }
     }
 
@@ -72,7 +72,7 @@ impl Stint {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Hand {
     household: ActorView,
     employer: ActorView,
@@ -88,39 +88,36 @@ struct Hand {
     past: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Canvass {
     standing: Code<UnionStanding>,
     members: u32,
     pardoned: u32,
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn portion(amount: u32, part: u32, whole: u32) -> u32 {
-    u32::cast_from(quotient(
-        u64::cast_from(amount) * u64::cast_from(part),
-        u64::cast_from(whole),
-    ))
+    quotient((amount as u64) * (part as u64), whole as u64) as u32
 }
 
-#[cube]
+#[calculation]
 fn members_in(household: &ActorView, crew: u32) -> u32 {
     match household.code::<UnionStanding>().bits() {
         UnionStanding::STRIKING_WORD => crew,
         UnionStanding::BLACKLISTED_WORD => 0u32,
-        _ => min(household.union_members().extract(LOW_WORD), crew),
+        _ => min(household.union_members.extract(LOW_WORD), crew),
     }
 }
 
-#[cube]
+#[calculation]
 fn heads(config: &EconomyConfig, household: &ActorView) -> u32 {
-    match comptime!(config.household_members) {
-        HouseholdMembers::Multiple => max(household.living_members().extract(LOW_WORD), 1),
-        HouseholdMembers::Single => u32::new(1),
+    match const { config.household_members } {
+        HouseholdMembers::Multiple => max(household.living_members.extract(LOW_WORD), 1),
+        HouseholdMembers::Single => 1u32,
     }
 }
 
-#[cube]
+#[calculation]
 impl Hand {
     fn at(
         config: &EconomyConfig,
@@ -185,7 +182,7 @@ impl Hand {
     }
 
     fn share_of(&self, amount: u64, workers: u32) -> u64 {
-        quotient(amount, u64::cast_from(self.heads)) * u64::cast_from(workers)
+        quotient(amount, self.heads as u64) * (workers as u64)
     }
 
     fn key(&self, config: &EconomyConfig) -> u32 {
@@ -193,8 +190,8 @@ impl Hand {
     }
 
     fn daily_bread(&self) -> u64 {
-        u64::cast_from(HouseholdRation::of(&self.household).minimum())
-            * u64::cast_from(self.household.food_price().extract(LOW_WORD))
+        (HouseholdRation::of(&self.household).minimum() as u64)
+            * (self.household.food_price().extract(LOW_WORD) as u64)
     }
 
     fn members_bread(&self) -> u64 {
@@ -208,7 +205,7 @@ impl Hand {
     fn fund_share(&self) -> u64 {
         let own = self.organized_staff();
         let members = max(max(self.employer.union_members().extract(LOW_WORD), own), 1);
-        quotient(native(self.employer.strike_fund()), u64::cast_from(members)) * u64::cast_from(own)
+        quotient(native(self.employer.strike_fund()), members as u64) * (own as u64)
     }
 
     fn strike_pay(&self) -> u64 {
@@ -216,15 +213,15 @@ impl Hand {
     }
 
     fn daily_wages(&self, config: &EconomyConfig) -> u64 {
-        u64::cast_from(self.employer.wage().extract(LOW_WORD))
-            * u64::cast_from(shift_minutes(config, &self.employer))
-            * u64::cast_from(self.organized_staff())
+        (self.employer.wage().extract(LOW_WORD) as u64)
+            * (shift_minutes(config, &self.employer) as u64)
+            * (self.organized_staff() as u64)
     }
 
     fn endurance(&self) -> u32 {
         let bread = max(self.members_bread(), 1);
         let means = self.members_cash() + self.fund_share();
-        u32::cast_from(min(quotient(means, bread), u64::cast_from(LONGEST_HOLDOUT)))
+        min(quotient(means, bread), LONGEST_HOLDOUT as u64) as u32
     }
 
     fn danger(&self) -> u32 {
@@ -235,11 +232,11 @@ impl Hand {
     }
 
     fn grievance(&self, crew: u32, income: u64, danger: u32) -> u32 {
-        let scale = u64::cast_from(POLICY_SCALE);
+        let scale = POLICY_SCALE as u64;
         let bread = self.share_of(self.daily_bread(), crew);
-        let cost = quotient(bread * u64::cast_from(LIVING_COST), scale);
+        let cost = quotient(bread * (LIVING_COST as u64), scale);
         let income = quotient(income, scale);
-        let hardship = u32::cast_from(quotient((cost - min(cost, income)) * scale, max(cost, 1)));
+        let hardship = quotient((cost - min(cost, income)) * scale, max(cost, 1)) as u32;
         let felt = (2 * hardship + self.household.fatigue().extract(LOW_WORD) + danger) / 4;
         (self.past * (GRIEVANCE_MEMORY - 1) + felt) / GRIEVANCE_MEMORY
     }
@@ -291,7 +288,7 @@ impl Hand {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Front {
     tactic: Code<EmployerTactic>,
     struck: u32,
@@ -305,7 +302,7 @@ struct Front {
     hunted_workers: u32,
 }
 
-#[cube]
+#[calculation]
 impl Front {
     fn at(
         employer: &ActorView,
@@ -323,7 +320,7 @@ impl Front {
             pickets,
             out,
             beaten: calls.second(key),
-            at_work: employer.union_members().extract(LOW_WORD) - out,
+            at_work: employer.union_members.extract(LOW_WORD) - out,
             called: struck - out,
             watched: watch.first(key),
             hunted_strikers: hunts.first(key),
@@ -332,7 +329,7 @@ impl Front {
     }
 }
 
-#[cube]
+#[calculation]
 impl Hand {
     fn recalled(&self, config: &EconomyConfig, rules: &LaborRules, front: &Front) -> bool {
         self.standing.is(UnionStanding::Striking)
@@ -380,7 +377,7 @@ impl Hand {
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn density(members: u32, workforce: u32) -> u32 {
     min(members * POLICY_SCALE / max(workforce, 1), POLICY_SCALE)
 }
@@ -421,9 +418,9 @@ impl Tally for Toll {
     type By = LaterActor;
 }
 
-#[system(over = Actor)]
+#[model]
 pub(crate) fn canvass_workers(
-    mut worker: ActorRow,
+    worker: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -437,13 +434,13 @@ pub(crate) fn canvass_workers(
         let visited = Hand::at(&config, &profiles, &actors, worker.view());
         let grievance = visited.grievance(
             visited.crew,
-            native(worker.income_forecast()),
+            native(worker.income_forecast),
             visited.danger(),
         );
         let canvass = visited.canvassed(&config, &rules, grievance);
-        worker.set_grievance(ticks(grievance, 0));
+        worker.grievance = ticks(grievance, 0);
         worker.set_code(canvass.standing);
-        worker.set_union_members(ticks(canvass.members, 0));
+        worker.union_members = ticks(canvass.members, 0);
         if canvass.pardoned > 0 {
             part_with(&mut worker, canvass.pardoned, Parting::Pardoned);
         }
@@ -473,7 +470,7 @@ word_codes! {
     }
 }
 
-#[cube]
+#[calculation]
 impl Hand {
     fn strike(&self, walkers: u32) -> Code<Fate> {
         let fed = self.members_cash() + self.strike_pay() >= self.members_bread();
@@ -508,17 +505,17 @@ impl Hand {
     }
 
     fn beyond_strike_pay(&self) -> u32 {
-        let bread = quotient(self.daily_bread(), u64::cast_from(self.heads));
-        let help = quotient(self.strike_pay(), u64::cast_from(max(self.members, 1)));
-        u32::cast_from(bread - min(help, bread))
+        let bread = quotient(self.daily_bread(), self.heads as u64);
+        let help = quotient(self.strike_pay(), max(self.members, 1) as u64);
+        (bread - min(help, bread)) as u32
     }
 
     fn starving(&self, means: &Means, walkers: u32, spent: u32, today: u32, draw: u32) -> u32 {
         let mut hungry = 0u32;
         if walkers > 0 && today > 0 {
             let fortune = means.look(&self.household);
-            let lasted = max(fortune.people_with(u64::cast_from(spent)), 1);
-            let needed = u64::cast_from(spent) + u64::cast_from(today);
+            let lasted = max(fortune.people_with(spent as u64), 1);
+            let needed = (spent as u64) + (today as u64);
             let lasting = min(fortune.people_with(needed), lasted);
             let given_up = groups::turnout(draw, walkers, lasted - lasting, lasted);
             hungry = min(given_up, walkers);
@@ -532,8 +529,8 @@ impl Hand {
         let mut amount = 0u64;
         if action.is(Fate::Walkout) || action.is(Fate::Breakaway) {
             amount = quotient(
-                self.strike_pay() * u64::cast_from(walkers),
-                u64::cast_from(max(self.members, 1)),
+                self.strike_pay() * (walkers as u64),
+                max(self.members, 1) as u64,
             );
         }
         amount
@@ -541,12 +538,12 @@ impl Hand {
 
     fn dues(&self, config: &EconomyConfig, rules: &LaborRules) -> u64 {
         let dues = quotient(
-            self.daily_wages(config) * u64::cast_from(rules.dues),
-            u64::cast_from(POLICY_SCALE),
+            self.daily_wages(config) * (rules.dues as u64),
+            POLICY_SCALE as u64,
         );
         let bread = self.members_bread();
-        let spared = self.members_cash() >= dues + bread * u64::cast_from(SAVINGS_DAYS);
-        let wanting = self.fund_share() < bread * u64::cast_from(LONGEST_HOLDOUT);
+        let spared = self.members_cash() >= dues + bread * (SAVINGS_DAYS as u64);
+        let wanting = self.fund_share() < bread * (LONGEST_HOLDOUT as u64);
         select(spared && wanting, dues, 0u64)
     }
 
@@ -570,37 +567,37 @@ impl Hand {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Victims {
     strikers: u32,
     workers: u32,
 }
 
-#[cube]
-fn part_with(worker: &mut ActorRow, workers: u32, #[comptime] reason: Parting) {
-    worker.set_parting_workers(ticks(workers, 0));
+#[calculation]
+fn part_with(worker: &mut ActorRow, workers: u32, #[fixed] reason: Parting) {
+    worker.parting_workers = ticks(workers, 0);
     worker.set_code(Code::<Parting>::of(reason));
 }
 
-#[cube]
+#[calculation]
 fn lose_job(worker: &mut ActorRow) {
-    worker.set_job(ticks(0, 0));
-    worker.set_job_days_remaining(ticks(0, 0));
-    worker.set_union_members(ticks(0, 0));
+    worker.job = ticks(0, 0);
+    worker.job_days_remaining = ticks(0, 0);
+    worker.union_members = ticks(0, 0);
     worker.set_code(Code::<UnionStanding>::of(UnionStanding::Blacklisted));
 }
 
-#[cube]
+#[calculation]
 fn down_tools(worker: &mut ActorRow) {
-    let days = worker.job_days_remaining().extract(LOW_WORD);
-    worker.set_job_days_remaining(ticks(max(days, STRIKE_TERM), 0));
-    worker.set_time(ticks(0, 0));
+    let days = worker.job_days_remaining.extract(LOW_WORD);
+    worker.job_days_remaining = ticks(max(days, STRIKE_TERM), 0);
+    worker.time = ticks(0, 0);
     worker.set_code(Code::<UnionStanding>::of(UnionStanding::Striking));
 }
 
-#[system(over = Actor)]
+#[model]
 pub(crate) fn take_sides(
-    mut worker: ActorRow,
+    worker: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -644,7 +641,7 @@ pub(crate) fn take_sides(
             }
             Fate::SURRENDER => {
                 let gone = hand.walkers(&config, &rules, &front);
-                worker.set_union_members(ticks(hand.members - gone, 0));
+                worker.union_members = ticks(hand.members - gone, 0);
                 worker.set_code(Code::<UnionStanding>::of(UnionStanding::Working));
             }
             Fate::RETURN => {
@@ -664,7 +661,7 @@ pub(crate) fn take_sides(
         .member(&mut worker);
         let remaining = Hand::at(&config, &profiles, &actors, worker.view());
         let victims = remaining.victims(&config, &rules, &front);
-        worker.set_marked_workers(ticks(victims.strikers + victims.workers, 0));
+        worker.marked_workers = ticks(victims.strikers + victims.workers, 0);
         if hand.organized() {
             toll.post(key, victims.strikers, victims.workers);
             dues.post_amount(key, narrowed(paid));
@@ -673,9 +670,9 @@ pub(crate) fn take_sides(
     }
 }
 
-#[system(over = Actor)]
+#[model]
 pub(crate) fn mourn(
-    mut household: ActorRow,
+    household: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -692,7 +689,7 @@ pub(crate) fn mourn(
         let hand = Hand::at(&config, &profiles, &actors, household.view());
         let key = hand.key(&config);
         let outraged = hand.hired && Code::<Verdict>::load(verdicts.first(key)).is(Verdict::Hanged);
-        let killed = household.marked_workers().extract(LOW_WORD);
+        let killed = household.marked_workers.extract(LOW_WORD);
         if outraged {
             let awarded = ticks(compensations.first(key), compensations.second(key));
             let compensation = times(awarded, killed).record(&mut control.words);
@@ -700,34 +697,31 @@ pub(crate) fn mourn(
                 award: compensation,
             }
             .receive(&mut household);
-            let grievance = household.grievance().extract(LOW_WORD);
-            household.set_grievance(ticks(
-                min(grievance + verdicts.second(key), POLICY_SCALE),
-                0,
-            ));
+            let grievance = household.grievance.extract(LOW_WORD);
+            household.grievance = ticks(min(grievance + verdicts.second(key), POLICY_SCALE), 0);
         }
         let hanged = min(hangings.first(household.id().row()), 1);
-        household.set_marked_workers(ticks(killed + hanged, 0));
+        household.marked_workers = ticks(killed + hanged, 0);
     }
 }
 
-#[cube]
+#[calculation]
 fn seated(crew: &CrewRow, seat: u32) -> Berth {
     Berth::at(&crew.view(), seat)
 }
 
-#[cube]
+#[calculation]
 fn move_to(crew: &mut CrewRow, seat: u32, left: &Berth, moved: &Berth) {
-    let open = moved.seat_in(&crew.view()) < comptime!(SEATS);
+    let open = moved.seat_in(&crew.view()) < const { SEATS };
     if open || left.workers == 0 {
         left.settle(crew, seat);
         moved.join(crew);
     }
 }
 
-#[system(over = Crew)]
+#[model]
 pub(crate) fn canvass_crews(
-    mut crew: CrewRow,
+    crew: &mut Crew,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -754,7 +748,7 @@ pub(crate) fn canvass_crews(
                 let hand = Hand::with(&config, &profiles, &actors, worker.view(), &stint);
                 let grievance = hand.grievance(
                     berth.workers,
-                    u64::cast_from(berth.earnings) * u64::cast_from(berth.workers),
+                    (berth.earnings as u64) * (berth.workers as u64),
                     hand.danger(),
                 );
                 let canvass = hand.canvassed(&config, &rules, grievance);
@@ -767,7 +761,7 @@ pub(crate) fn canvass_crews(
                 let mut settled =
                     berth.becoming(berth.employer, canvass.members, canvass.standing.bits());
                 settled.grievance = grievance;
-                felt += u64::cast_from(grievance) * u64::cast_from(berth.workers);
+                felt += (grievance as u64) * (berth.workers as u64);
                 present += berth.workers;
                 settled.departing(freed, 0).settle(&mut crew, seat);
                 let stint = Stint::of(household, seat, &seated(&crew, seat));
@@ -786,16 +780,16 @@ pub(crate) fn canvass_crews(
             }
         }
         let resting = team - min(team, present);
-        let everybody = felt + u64::cast_from(jobless) * u64::cast_from(resting);
-        let average = quotient(everybody, u64::cast_from(max(present + resting, 1)));
-        worker.set_grievance(ticks(u32::cast_from(average), 0));
+        let everybody = felt + (jobless as u64) * (resting as u64);
+        let average = quotient(everybody, max(present + resting, 1) as u64);
+        worker.set_grievance(ticks(average as u32, 0));
         worker.set_union_members(ticks(min(members + unattached, team), 0));
     }
 }
 
-#[system(over = Crew)]
+#[model]
 pub(crate) fn take_crews_sides(
-    mut crew: CrewRow,
+    crew: &mut Crew,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -949,7 +943,7 @@ pub(crate) fn take_crews_sides(
                 toll.post(key, victims.strikers, victims.workers);
                 killed = victims.strikers + victims.workers;
             }
-            crew.set_marked(At::<Seat>::new(seat), killed);
+            crew.marked[At::<Seat>::new(seat)] = killed;
             marked += killed;
         }
         worker.set_union_members(ticks(union_members(&crew.view()) + unattached, 0));
@@ -962,9 +956,9 @@ pub(crate) fn take_crews_sides(
     }
 }
 
-#[system(over = Crew)]
+#[model]
 pub(crate) fn mourn_crews(
-    crew: CrewRow,
+    crew: &Crew,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -987,7 +981,7 @@ pub(crate) fn mourn_crews(
                 && Code::<Verdict>::load(verdicts.first(key)).is(Verdict::Hanged)
             {
                 let awarded = ticks(compensations.first(key), compensations.second(key));
-                let killed = crew.marked(At::<Seat>::new(seat));
+                let killed = crew.marked[At::<Seat>::new(seat)];
                 Damages {
                     award: times(awarded, killed).record(&mut control.words),
                 }

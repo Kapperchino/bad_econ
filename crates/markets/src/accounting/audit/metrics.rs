@@ -1,9 +1,9 @@
 use super::*;
-use bad_econ_compute::{
+use bad_econ_core::table::Reading;
+use bad_econ_core::{
     parallel::{reduction::Folded, workgroup::Reduction},
     system::Group,
 };
-use bad_econ_core::table::Reading;
 use bad_econ_core::{
     policy::{PolicyPlan, Quantity},
     table,
@@ -319,7 +319,7 @@ fn conserved_ordinals<Q: Quantity>() -> Arc<[u32]> {
         .collect()
 }
 
-#[cube]
+#[calculation]
 fn add_column(group: &Group, part: &Section, column: &Strand, lane: &mut Folded) {
     let cells = part.within(0u32, column.count());
     for cell in group.split(cells.first, cells.end) {
@@ -327,7 +327,7 @@ fn add_column(group: &Group, part: &Section, column: &Strand, lane: &mut Folded)
     }
 }
 
-#[cube]
+#[calculation]
 fn add_households(
     group: &Group,
     part: &Section,
@@ -341,12 +341,11 @@ fn add_households(
     }
 }
 
-#[cube]
+#[calculation]
 fn add_cash(group: &Group, part: &Section, actors: &Actors, lane: &mut Folded) {
-    let ordinals = comptime!(conserved_ordinals::<Cash>());
-    #[unroll]
-    for at in 0..comptime!(ordinals.len()) {
-        add_column(group, part, &actors.strand(comptime!(ordinals[at])), lane);
+    let ordinals = const { conserved_ordinals::<Cash>() };
+    for at in const { 0..const { ordinals.len() } } {
+        add_column(group, part, &actors.strand(const { ordinals[at] }), lane);
     }
 }
 
@@ -389,9 +388,9 @@ pub(super) fn measure(audited: super::ledgers::Audited<'_>, measurement: Measure
     };
 }
 
-#[system(over = Metric, per = Part<N>, lanes = Workgroup)]
+#[bad_econ_core::model(collective)]
 fn measure_parts<const N: u32>(
-    mut metric: MetricRow,
+    metric: &mut Metric,
     part: At<Part<N>>,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
@@ -403,12 +402,12 @@ fn measure_parts<const N: u32>(
 ) {
     let section = Section {
         index: part.index(),
-        count: comptime!(N),
+        count: const { N },
     };
     let measure = Measure::of(&metric);
     let column = actors.strand(measure.ordinal);
     let mut lane = Folded::none(measure.operation);
-    let refresh = metric.refresh() != 0;
+    let refresh = metric.refresh != 0;
     if refresh {
         match measure.source.bits() {
             Source::COLUMN | Source::INVENTORY | Source::PRODUCED => {
@@ -439,41 +438,42 @@ fn measure_parts<const N: u32>(
     }
     let measured = group.folded(&lane).record(&mut control.words);
     if group.leader() && refresh {
-        metric.set_parts(At::<Part>::new(part.index()), measured);
+        metric.parts[At::<Part>::new(part.index())] = measured;
     }
 }
 
-#[system(over = Metric, lanes = Workgroup)]
-fn total_metrics<const N: u32>(mut metric: MetricRow, mut control: Control, group: Group) {
-    let operation = metric.operation();
+#[bad_econ_core::model(collective)]
+fn total_metrics<const N: u32>(metric: &mut Metric, mut control: Control, group: Group) {
+    let operation = metric.operation;
     let mut parts = Folded::none(operation);
-    for part in group.split(0u32, comptime!(N).runtime()) {
-        parts.add(native(metric.parts(At::<Part>::new(part))));
+    for part in group.split(0u32, const { N }) {
+        parts.add(native(metric.parts[At::<Part>::new(part)]));
     }
     let total = group.folded(&parts).record(&mut control.words);
     let unmeasured = operation.is(Reduction::Minimum) && native(total) == u64::MAX;
     if group.leader() {
-        metric.set_total(select(unmeasured, zero(), total));
+        metric.total = select(unmeasured, zero(), total);
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 struct Stretch {
     first: u32,
     end: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Section {
     index: u32,
-    #[cube(comptime)]
+    #[fixed]
     count: u32,
 }
 
-#[cube]
+#[calculation]
 impl Section {
     fn within(&self, first: u32, end: u32) -> Stretch {
-        let length = ceildiv(end - first, comptime!(self.count));
+        let length = ceildiv(end - first, const { self.count });
         let start = min(first + self.index * length, end);
         Stretch {
             first: start,
@@ -482,7 +482,8 @@ impl Section {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 struct Measure {
     ordinal: u32,
     subject: u32,
@@ -491,14 +492,14 @@ struct Measure {
     source: Code<Source>,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Measured {
     actor: ActorView,
     retail: FirmView,
     kind: u32,
 }
 
-#[cube]
+#[calculation]
 fn railway_workers(
     roster: &Roster,
     config: &EconomyConfig,
@@ -506,53 +507,46 @@ fn railway_workers(
     actor: &ActorView,
     employed: u64,
 ) -> u64 {
-    #[comptime]
     match &roster.crews {
-        ComptimeOption::Some(crews) => {
+        Some(crews) => {
             let crew = crews.at(Ref::<Crew>::new(actor.id().row()));
-            u64::cast_from(crew.railway())
+            crew.railway() as u64
         }
-        ComptimeOption::None => {
-            let employer = actor.employer().extract(LOW_WORD);
+        None => {
+            let employer = actor.employer.extract(LOW_WORD);
             employed
-                * u64::cast_from(
-                    employer > 0
-                        && employer <= config.actors
-                        && profiles
-                            .at(Ref::new(min(max(employer, 1), config.actors) - 1))
-                            .kind()
-                            .produces(Good::Railway),
-                )
+                * ((employer > 0
+                    && employer <= config.actors
+                    && profiles
+                        .at(Ref::new(min(max(employer, 1), config.actors) - 1))
+                        .kind()
+                        .produces(Good::Railway)) as u64)
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn strikebreakers(roster: &Roster, actors: &Actors, actor: &ActorView, employed: u64) -> u64 {
-    #[comptime]
     match &roster.crews {
-        ComptimeOption::Some(crews) => {
+        Some(crews) => {
             let crew = crews.at(Ref::<Crew>::new(actor.id().row()));
-            u64::cast_from(crew.crossing())
+            crew.crossing() as u64
         }
-        ComptimeOption::None => {
-            let employer = actor.employer().extract(LOW_WORD);
+        None => {
+            let employer = actor.employer.extract(LOW_WORD);
             employed
-                * u64::cast_from(
-                    employer > 0
-                        && employer != actor.job().extract(LOW_WORD)
-                        && Workplace::of(&actors.at(Ref::<Actor>::new(assigned_row(employer))))
-                            .struck(),
-                )
+                * ((employer > 0
+                    && employer != actor.job.extract(LOW_WORD)
+                    && Workplace::of(&actors.at(Ref::<Actor>::new(assigned_row(employer))))
+                        .struck()) as u64)
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn blacklisted(roster: &Roster, actor: &ActorView, workers: u64) -> u64 {
-    #[comptime]
     match &roster.crews {
-        ComptimeOption::Some(crews) => {
+        Some(crews) => {
             let crew = crews.at(Ref::<Crew>::new(actor.id().row()));
             let mut barred = 0u32;
             for seat in 0..crew.seats() {
@@ -560,31 +554,30 @@ fn blacklisted(roster: &Roster, actor: &ActorView, workers: u64) -> u64 {
                 let standing = Code::<UnionStanding>::load(berth.standing);
                 barred += select(standing.is(UnionStanding::Blacklisted), berth.workers, 0u32);
             }
-            u64::cast_from(barred)
+            barred as u64
         }
-        ComptimeOption::None => {
-            max(workers, 1)
-                * u64::cast_from(actor.code::<UnionStanding>().is(UnionStanding::Blacklisted))
+        None => {
+            max(workers, 1) * (actor.code::<UnionStanding>().is(UnionStanding::Blacklisted) as u64)
         }
     }
 }
 
-#[cube]
+#[calculation]
 fn resells(firm: &ActorView) -> bool {
     firm.code::<EnterpriseModel>()
         .is_not(EnterpriseModel::Producer)
         && firm.code::<EnterpriseState>().is_trading()
 }
 
-#[cube]
+#[calculation]
 impl Measure {
     fn of(metric: &MetricRow) -> Measure {
         Measure {
-            ordinal: metric.ordinal(),
-            subject: metric.subject(),
-            kind: metric.kind(),
-            operation: metric.operation(),
-            source: metric.source(),
+            ordinal: metric.ordinal,
+            subject: metric.subject,
+            kind: metric.kind,
+            operation: metric.operation,
+            source: metric.source,
         }
     }
 
@@ -600,7 +593,7 @@ impl Measure {
     }
 
     fn counts_households(&self) -> bool {
-        self.kind == comptime!(ActorKind::HOUSEHOLD_WORD)
+        self.kind == const { ActorKind::HOUSEHOLD_WORD }
     }
 
     fn includes(&self, measured: &Measured) -> bool {
@@ -615,7 +608,7 @@ impl Measure {
     }
 
     fn includes_kind(&self, kind: u32) -> bool {
-        self.kind == kind || (self.kind == comptime!(MetricScope::FIRMS_WORD) && kind > 0)
+        self.kind == kind || (self.kind == (const { MetricScope::FIRMS_WORD }) && kind > 0)
     }
 
     fn needs_stock(&self) -> bool {
@@ -633,9 +626,9 @@ impl Measure {
     }
 
     fn add_resale(&self, measured: &Measured, lane: &mut Folded) {
-        let everything = self.kind == comptime!(MetricScope::FIRMS_WORD);
+        let everything = self.kind == const { MetricScope::FIRMS_WORD };
         let first = select(everything, 1, self.kind);
-        let last = select(everything, comptime!(Good::COUNT as u32), self.kind);
+        let last = select(everything, const { Good::COUNT as u32 }, self.kind);
         for good in first..last + 1 {
             let stock = measured.actor.inventory(each_good(good));
             if good != measured.kind && !equal(stock, zero()) {
@@ -644,7 +637,7 @@ impl Measure {
                     .retail_quote(each_good(good))
                     .extract(LOW_WORD);
                 if quote > 0 {
-                    let price = u64::cast_from(quote);
+                    let price = quote as u64;
                     lane.add(match self.source.bits() {
                         Source::PRICED_FIRM => 1u64,
                         Source::PRICE_SQUARE => price * price,
@@ -666,7 +659,7 @@ impl Measure {
     ) -> u64 {
         let actor = &measured.actor;
         let actor_kind = measured.kind;
-        let firms = u64::cast_from(profiles.at(Ref::beside(actor.id())).firms());
+        let firms = profiles.at(Ref::beside(actor.id())).firms() as u64;
         let mut amount = native(column.of(actor.id().row()));
         match self.source.bits() {
             Source::INVENTORY => amount = native(actor.pipeline()),
@@ -674,18 +667,16 @@ impl Measure {
             Source::QUOTED_FIRM | Source::PRICED_FIRM => amount = 1,
             Source::DISTRIBUTOR => {
                 amount = firms
-                    * u64::cast_from(
-                        actor
-                            .code::<EnterpriseModel>()
-                            .is(EnterpriseModel::Distributor)
-                            && actor
-                                .code::<EnterpriseState>()
-                                .is_not(EnterpriseState::Closed),
-                    )
+                    * ((actor
+                        .code::<EnterpriseModel>()
+                        .is(EnterpriseModel::Distributor)
+                        && actor
+                            .code::<EnterpriseState>()
+                            .is_not(EnterpriseState::Closed)) as u64)
             }
             Source::CLOSURE => {
-                amount = firms
-                    * u64::cast_from(actor.code::<EnterpriseState>().is(EnterpriseState::Closed))
+                amount =
+                    firms * (actor.code::<EnterpriseState>().is(EnterpriseState::Closed) as u64)
             }
             Source::QUOTE_SQUARE | Source::PRICE_SQUARE => {
                 amount &= 0xffff_ffff;
@@ -694,7 +685,7 @@ impl Measure {
             Source::LABOR => {
                 let working = actor.worker().extract(LOW_WORD) != NO_ACTOR
                     && actor.living_members().extract(LOW_WORD) > 0;
-                let subsistence = comptime!(config.economy == Economy::Industrial)
+                let subsistence = (const { config.economy == Economy::Industrial })
                     && actor.land_plots().extract(LOW_WORD) > 0;
                 let category = Code::<LaborCategory>::select(
                     working,
@@ -706,37 +697,33 @@ impl Measure {
                     Code::<LaborCategory>::of(LaborCategory::Inactive),
                 )
                 .bits();
-                amount = u64::cast_from(category == self.subject);
-                if comptime!(config.household_members == HouseholdMembers::Multiple) {
+                amount = (category == self.subject) as u64;
+                if const { config.household_members == HouseholdMembers::Multiple } {
                     let living = actor.living_members().extract(LOW_WORD);
                     let workers = min(
                         living,
                         actor.eligible_workers().extract(LOW_WORD)
                             + actor.medical_officers().extract(LOW_WORD),
                     );
-                    amount = u64::cast_from(select(
+                    amount = select(
                         self.subject == code_word::<LaborCategory>(LaborCategory::Inactive),
                         living - workers,
                         select(category == self.subject, workers, 0),
-                    ));
+                    ) as u64;
                 }
             }
             Source::TRANSPORT_EMPLOYMENT => {
                 amount = railway_workers(roster, config, profiles, actor, amount);
             }
             Source::RURAL_EMPLOYED => {
-                amount *= u64::cast_from(
-                    comptime!(config.economy == Economy::Industrial)
-                        && actor.land_plots().extract(LOW_WORD) > 0,
-                );
+                amount *= ((const { config.economy == Economy::Industrial })
+                    && actor.land_plots().extract(LOW_WORD) > 0) as u64;
             }
             Source::ACTIVE_FIRM => {
                 amount = firms
-                    * u64::cast_from(
-                        actor
-                            .code::<EnterpriseState>()
-                            .before(EnterpriseState::Closed),
-                    );
+                    * (actor
+                        .code::<EnterpriseState>()
+                        .before(EnterpriseState::Closed) as u64);
             }
             Source::BUSINESS_TYPE => {
                 let category = select(
@@ -745,32 +732,28 @@ impl Measure {
                     actor.code::<EnterpriseModel>().bits(),
                 );
                 amount = firms
-                    * u64::cast_from(
-                        category == self.subject
-                            && actor
-                                .code::<EnterpriseState>()
-                                .before(EnterpriseState::Closed),
-                    );
+                    * ((category == self.subject
+                        && actor
+                            .code::<EnterpriseState>()
+                            .before(EnterpriseState::Closed)) as u64);
             }
             Source::BUSINESS_STATE => {
-                amount = firms
-                    * u64::cast_from(actor.enterprise_status().extract(LOW_WORD) == self.subject);
+                amount =
+                    firms * ((actor.enterprise_status().extract(LOW_WORD) == self.subject) as u64);
             }
             Source::STRIKEBREAKERS => {
                 amount = strikebreakers(roster, actors, actor, amount);
             }
             Source::BLACKLISTED => amount = blacklisted(roster, actor, amount),
             Source::DISPUTE => {
-                amount = u64::cast_from(
-                    Workplace::of(actor).disputing(self.subject, u32::cast_from(firms)),
-                );
+                amount = Workplace::of(actor).disputing(self.subject, firms as u32) as u64;
             }
             Source::HOMELESS => {
                 let people = households::consumers(config, actor);
                 let housed = min(people, actor.housing_available().extract(LOW_WORD));
                 let renting = housed > 0 || actor.code::<HousingState>().is(HousingState::Homeless);
-                amount = u64::cast_from(people - housed)
-                    * u64::cast_from(renting && actor.living_members().extract(LOW_WORD) > 0);
+                amount = ((people - housed) as u64)
+                    * ((renting && actor.living_members().extract(LOW_WORD) > 0) as u64);
             }
             _ => (),
         }

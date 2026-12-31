@@ -1,20 +1,23 @@
+pub(crate) mod calculation;
+mod external;
 mod lifecycle;
 mod population;
 mod rule;
 
 use crate::{
-    columns::type_name,
-    syntax::{marked, named_fields},
+    columns::{type_name, value_type},
+    syntax::{attribute, marked, named_fields},
     table,
 };
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use syn::{Error, Ident, ImplItem, Item, ItemMod, ItemStruct, Result, parse_quote, parse2};
 
 #[derive(Default)]
 struct Model {
     quantities: BTreeSet<Ident>,
+    stocks: BTreeMap<Ident, BTreeMap<Ident, Ident>>,
     metrics: BTreeSet<Ident>,
     spawned: BTreeSet<Ident>,
     types: Vec<TokenStream>,
@@ -23,7 +26,7 @@ struct Model {
 }
 
 impl Model {
-    fn column(&mut self, field: &mut syn::Field) -> Result<()> {
+    fn column(&mut self, entity: &Ident, field: &mut syn::Field) -> Result<()> {
         let ty = type_name(&field.ty);
         let counted = matches!(ty.as_str(), "u32" | "u64" | "bool");
         let mut account = None;
@@ -50,6 +53,15 @@ impl Model {
                 "conserved" | "produced" | "consumed" if counted => {
                     let quantity = attr.parse_args::<Ident>()?;
                     let marker = format_ident!("__quantity_{quantity}");
+                    if key == "conserved"
+                        && ty != "bool"
+                        && let Some(name) = &field.ident
+                    {
+                        self.stocks
+                            .entry(entity.clone())
+                            .or_default()
+                            .insert(name.clone(), quantity.clone());
+                    }
                     self.quantities.insert(quantity);
                     let policy: syn::Attribute = match key.as_str() {
                         "conserved" => parse_quote!(#[policy(Conserved<#marker>)]),
@@ -81,15 +93,38 @@ impl Model {
         Ok(())
     }
 
+    fn stock(&self, entity: &Ident, column: &Ident) -> Result<&Ident> {
+        self.stocks
+            .get(entity)
+            .and_then(|fields| fields.get(column))
+            .ok_or_else(|| {
+                Error::new_spanned(
+                    column,
+                    "transfers need an integer field with #[conserved(quantity)]",
+                )
+            })
+    }
+
     fn entity(&mut self, mut storage: ItemStruct) -> Result<()> {
+        let percent = attribute::<syn::LitInt>(&storage.attrs, "spare_percent")?
+            .map(|value| value.base10_parse::<u32>())
+            .transpose()?
+            .unwrap_or_default();
+        storage
+            .attrs
+            .retain(|attr| !attr.path().is_ident("spare_percent"));
         let mut host = storage.clone();
         for field in &mut host.fields {
             field.attrs.retain(|attr| attr.path().is_ident("doc"));
+            let value = value_type(&field.ty);
+            if matches!(type_name(&value).as_str(), "Ref" | "Link" | "Unique") {
+                field.ty = parse_quote!(<#value as ::bad_econ_core::table::Column>::Host);
+            }
         }
         storage
             .fields
             .iter_mut()
-            .try_for_each(|field| self.column(field))?;
+            .try_for_each(|field| self.column(&storage.ident, field))?;
         let fields = named_fields(&host, "an entity needs named fields")?;
         let names = fields
             .iter()
@@ -97,7 +132,7 @@ impl Model {
             .collect::<Vec<_>>();
         let setters = names.iter().map(|name| format_ident!("set_{name}"));
         let name = &host.ident;
-        let table = table::entity(&storage, quote!(#host))?;
+        let table = table::entity(&storage, quote!(#host), percent)?;
         self.types.push(quote! {
             #table
 
@@ -132,7 +167,7 @@ impl Model {
                         ImplItem::Fn(method) => Ok(method),
                         other => Err(Error::new_spanned(other, "expected a model method")),
                     }?;
-                    let rule = rule::Rule::compile(owner, method)?;
+                    let rule = rule::Rule::compile(self, owner, method)?;
                     if let lifecycle::Stage::Spawn(target) = rule.stage {
                         self.spawned.insert(target);
                     }
@@ -140,7 +175,10 @@ impl Model {
                     self.steps.push(rule.step);
                 }
             }
-            Item::Fn(function) => self.types.push(quote!(#[cube] #function)),
+            Item::Enum(states) => self.types.push(quote!(#[::bad_econ_core::states] #states)),
+            Item::Fn(function) => self
+                .types
+                .push(quote!(#[::bad_econ_core::calculation] #function)),
             Item::Use(_) | Item::Const(_) => self.types.push(quote!(#item)),
             other => Err(Error::new_spanned(
                 other,
@@ -195,14 +233,28 @@ impl Model {
 }
 
 pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
-    let module: ItemMod = parse2(item)?;
+    match parse2::<Item>(item)? {
+        Item::Fn(rule) => external::expand(arguments, rule),
+        Item::Mod(module) => inline(arguments, module),
+        other => Err(Error::new_spanned(other, "expected a model module or rule")),
+    }
+}
+
+fn inline(arguments: TokenStream, module: ItemMod) -> Result<TokenStream> {
     let attrs = module.attrs;
     let visibility = module.vis;
     let name = module.ident;
     let mut model = Model::default();
     match module.content {
         Some((_, items)) if arguments.is_empty() => {
-            items.iter().cloned().try_for_each(|item| model.add(item))?;
+            let (methods, declarations): (Vec<_>, Vec<_>) = items
+                .iter()
+                .cloned()
+                .partition(|item| matches!(item, Item::Impl(_)));
+            declarations
+                .into_iter()
+                .chain(methods)
+                .try_for_each(|item| model.add(item))?;
             model.spawned.iter().try_for_each(|name| {
                 let target = items
                     .iter()

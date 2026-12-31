@@ -56,7 +56,7 @@ pub(crate) mod tests {
                 .values
                 .set((retail + Good::Bread.index()) * actors + shop, 20);
         }
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let mut simulation = Simulation::new(scenario, device)?;
         simulation.world.write_state(&initial.values);
         let pooled = provision(&mut simulation, Market::Household, Provisioning::Minimum)?;
@@ -73,7 +73,7 @@ pub(crate) mod tests {
 mod seller_feedback_canary {
     use super::{tests::provision, *};
     use crate::Simulation;
-    use bad_econ_compute::Device;
+    use bad_econ_core::Device;
     use bad_econ_core::table::TableName;
     use bad_econ_domain::{
         Experiment, Field, FirmSeed, HouseholdSeed, Identity, LayoutColumn, PerGood, PerMille,
@@ -468,7 +468,7 @@ mod dormant_rail {
 
     #[test]
     fn dormant_rail_markets_restore_route_availability_on_gpu() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let scenario = Scenario::industrial(4097, 42, Experiment::Baseline)?;
         let mut simulation = Simulation::new(scenario, device)?;
         for _ in 0..2 {
@@ -506,7 +506,7 @@ mod shop_knowledge {
     use super::tests::provision;
     use super::*;
     use crate::Simulation;
-    use bad_econ_compute::Device;
+    use bad_econ_core::Device;
     use bad_econ_domain::{Field, ShopDiscovery, State};
 
     const HOUSEHOLDS: usize = 4096;
@@ -566,7 +566,7 @@ mod shop_knowledge {
 
     #[test]
     fn households_compare_bread_prices_only_at_shops_they_know_on_gpu() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         for information in [Information::Unaware, Information::Informed] {
             let checkout = shop(&device, information)?;
             let repeated = shop(&device, information)?;

@@ -1,5 +1,5 @@
 use crate::*;
-use bad_econ_core::{schedule::Schedule, system, system::Group, table::Reading};
+use bad_econ_core::{model, schedule::Schedule, system::Group, table::Reading};
 use bad_econ_world::{
     business::merchant,
     host::Control,
@@ -8,14 +8,14 @@ use bad_econ_world::{
     tables::{Actor, ActorRow, ActorView, Actors, FirmRow, Firms, LaterActor},
 };
 
-#[derive(CubeType)]
+#[value]
 struct Carriage {
     merchant: u32,
     good: u32,
     sites: u32,
 }
 
-#[cube]
+#[calculation]
 impl Carriage {
     fn from(
         &self,
@@ -26,7 +26,7 @@ impl Carriage {
         works: u32,
     ) -> u32 {
         let site = profiles.at(Ref::new(works));
-        let mut carriage = u32::MAX.runtime();
+        let mut carriage = const { u32::MAX };
         if site.kind().bits() == self.good {
             let merchant_at = profiles.at(Ref::new(self.merchant)).location();
             let trip = merchant_at.distance(&site.location());
@@ -56,7 +56,7 @@ impl Carriage {
         timetables: &routing::Timetables,
         group: &Group,
     ) -> u32 {
-        let mut carriage = u32::MAX.runtime();
+        let mut carriage = const { u32::MAX };
         for works in group.split(config.first_firm, self.sites) {
             carriage = min(
                 carriage,
@@ -67,19 +67,19 @@ impl Carriage {
     }
 }
 
-#[cube]
+#[calculation]
 fn asking_price(config: &EconomyConfig, merchant: &ActorView, cost: u64) -> u32 {
-    let units = u64::cast_from(max(merchant.basic_output_ticks().extract(LOW_WORD), 1));
-    let handling = u64::cast_from(config.starting_wage)
-        * u64::cast_from(merchant.basic_labor_minutes().extract(LOW_WORD));
+    let units = max(merchant.basic_output_ticks.extract(LOW_WORD), 1) as u64;
+    let handling =
+        (config.starting_wage as u64) * (merchant.basic_labor_minutes.extract(LOW_WORD) as u64);
     let marked = (cost * units + handling)
-        * u64::cast_from(comptime!(POLICY_SCALE) + merchant.retail_margin().extract(LOW_WORD));
-    let divisor = units * comptime!(POLICY_SCALE as u64);
-    let price = min(quotient_up(marked, divisor), comptime!(PRICE_LIMIT as u64));
-    max(u32::cast_from(price), config.minimum_price)
+        * ((const { POLICY_SCALE } + merchant.retail_margin.extract(LOW_WORD)) as u64);
+    let divisor = units * const { POLICY_SCALE as u64 };
+    let price = min(quotient_up(marked, divisor), const { PRICE_LIMIT as u64 });
+    max(price as u32, config.minimum_price)
 }
 
-#[derive(CubeType)]
+#[value]
 struct ForeignOrder {
     good: u32,
     units: Ticks,
@@ -88,15 +88,15 @@ struct ForeignOrder {
     open: bool,
 }
 
-#[cube]
+#[calculation]
 impl ForeignOrder {
     fn load(firm: &ActorView, good: u32, ceiling: u32) -> ForeignOrder {
-        let price = firm.price().extract(LOW_WORD);
+        let price = firm.price.extract(LOW_WORD);
         ForeignOrder {
             good,
-            units: firm.foreign_orders(),
+            units: firm.foreign_orders,
             price,
-            credit: firm.foreign_credit(),
+            credit: firm.foreign_credit,
             open: price > 0 && price <= ceiling && eligibility::operating(firm),
         }
     }
@@ -115,22 +115,22 @@ impl ForeignOrder {
     fn ship(&self, merchant: &mut ActorRow, retail: &mut FirmRow, control: &mut [u32]) {
         let good = each_good(self.good);
         let placed = self.placed();
-        let stock = merchant.inventory(good);
+        let stock = merchant.inventory[good];
         let sold = self.filled(stock);
         let paid = times(sold, self.price).record(control);
         consume_final(merchant, self.good, sold);
         bad_econ_world::posting::export_receipt(merchant, paid);
-        merchant.add_sales(sold);
-        merchant.add_primary_retail_unfilled(minus(placed, sold));
-        retail.add_prior_sales(sold);
-        retail.add_retail_orders(good, placed);
-        retail.add_retail_sold(good, sold);
+        merchant.sales += sold;
+        merchant.primary_retail_unfilled += minus(placed, sold);
+        retail.prior_sales += sold;
+        retail.retail_orders[good] += placed;
+        retail.retail_sold[good] += sold;
     }
 }
 
-#[system(over = LaterActor, lanes = Workgroup)]
+#[model(LaterActor, collective)]
 fn ship_exports(
-    mut merchant: ActorRow,
+    merchant: &mut Actor,
     config: EconomyConfig,
     profiles: Profiles<Reading>,
     actors: Actors,
@@ -151,12 +151,8 @@ fn ship_exports(
     .cheapest(&config, &profiles, &actors, &timetables, &group);
     if buying && group.leader() && carriage < u32::MAX {
         let works = tables.opening_price(good - 1);
-        let ceiling = asking_price(
-            &config,
-            &view,
-            u64::cast_from(works) + u64::cast_from(carriage),
-        );
-        merchant.set_foreign_price(ticks(ceiling, 0));
+        let ceiling = asking_price(&config, &view, (works as u64) + (carriage as u64));
+        merchant.foreign_price = ticks(ceiling, 0);
         let order = ForeignOrder::load(&merchant.view(), good, ceiling);
         if !equal(order.placed(), zero()) {
             let mut retail = firms.beside(&merchant);

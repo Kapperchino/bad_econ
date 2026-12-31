@@ -1,7 +1,7 @@
 use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::{Device, system::System, testing as support};
 use bad_econ_core::world::Version;
+use bad_econ_core::{Device, system::System, testing as support};
 use bad_econ_domain::{Experiment, Field, Identity, Scenario, StateValues, finance::*};
 use bad_econ_finance::*;
 use bad_econ_world::{

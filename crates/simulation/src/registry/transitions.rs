@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{Simulation, World, reporting::observation::DayAudit};
 use anyhow::Result;
-use bad_econ_compute::threads::hurried;
+use bad_econ_core::threads::hurried;
 use bad_econ_core::{stream::StreamStore, table::TableName, world::TableStore};
 use bad_econ_domain::{ObservationSnapshot, State, landlords::RentalRegistry};
 use bad_econ_economy::{

@@ -4,7 +4,7 @@ use super::{
     *,
 };
 
-#[cube]
+#[calculation]
 pub fn room(
     config: &EconomyConfig,
     map: &RailMap,

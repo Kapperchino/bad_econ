@@ -1,7 +1,7 @@
 mod tests {
     use crate::{Simulation, Trace, economy_tests::phases::tests::hold_large_values};
     use anyhow::Result;
-    use bad_econ_compute::{
+    use bad_econ_core::{
         storage::flags::{COMPLETED_WORD, PROGRESS_WORD},
         testing::device,
     };

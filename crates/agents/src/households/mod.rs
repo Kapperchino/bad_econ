@@ -6,12 +6,12 @@ pub use bad_econ_world::fatigue::*;
 pub use heating::{HeatingDemand, freezing_need};
 
 use crate::*;
-use bad_econ_compute::storage::words::*;
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::words::*;
 use bad_econ_domain::MOVING_FARE;
 use bad_econ_world::tables::ActorView;
-use cubecl::prelude::*;
 
-#[cube]
+#[calculation]
 pub fn blend(previous: Ticks, observed: Ticks, weight: u32, control: &mut [u32]) -> Ticks {
     let baseline = minimum(previous, observed);
     let difference = minus(maximum(previous, observed), baseline);
@@ -22,20 +22,20 @@ pub fn blend(previous: Ticks, observed: Ticks, weight: u32, control: &mut [u32])
     increased.value
 }
 
-#[cube]
+#[calculation]
 pub fn consumers(config: &EconomyConfig, household: &ActorView) -> u32 {
-    match comptime!(config.household_members) {
-        HouseholdMembers::Multiple => household.living_members().extract(LOW_WORD),
-        HouseholdMembers::Single => u32::new(1),
+    match const { config.household_members } {
+        HouseholdMembers::Multiple => household.living_members.extract(LOW_WORD),
+        HouseholdMembers::Single => 1u32,
     }
 }
 
-#[cube]
+#[calculation]
 pub fn moving_fare(config: &EconomyConfig, household: &ActorView) -> Ticks {
     times32(consumers(config, household), MOVING_FARE)
 }
 
-#[cube]
+#[calculation]
 pub fn daily_capacity(config: &EconomyConfig, fatigue: u32) -> u32 {
     min(
         config.work_cap * (POLICY_SCALE - fatigue) / POLICY_SCALE,
@@ -43,12 +43,12 @@ pub fn daily_capacity(config: &EconomyConfig, fatigue: u32) -> u32 {
     )
 }
 
-#[cube]
+#[calculation]
 pub fn working_capacity(capacity: u32) -> u32 {
     min(capacity, MAXIMUM_WORKDAY)
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct WorkerDay {
     capacity: u32,
     pub shift: u32,
@@ -56,7 +56,7 @@ pub struct WorkerDay {
     in_range: bool,
 }
 
-#[cube]
+#[calculation]
 impl WorkerDay {
     pub fn commute_minutes(config: &EconomyConfig, trip: u32) -> u32 {
         ceildiv(trip, config.commute_speed) * COMMUTE_LEGS
@@ -91,10 +91,10 @@ impl WorkerDay {
     }
 }
 
-#[cube]
+#[calculation]
 pub fn team(config: &EconomyConfig, household: &ActorView) -> u32 {
-    match comptime!(config.household_members) {
-        HouseholdMembers::Multiple => max(household.eligible_workers().extract(LOW_WORD), 1),
-        HouseholdMembers::Single => u32::new(1),
+    match const { config.household_members } {
+        HouseholdMembers::Multiple => max(household.eligible_workers.extract(LOW_WORD), 1),
+        HouseholdMembers::Single => 1u32,
     }
 }

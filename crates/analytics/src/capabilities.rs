@@ -1,17 +1,18 @@
 use anyhow::{Context, Result};
-use bad_econ_compute::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::{
     Device,
     storage::{layout::decode, words::ticks},
 };
 use bad_econ_core::{
     index::Partition,
+    model,
     play::Play,
-    system, table,
+    table,
     table::Ref,
     tally::{Fill, Sheet},
     world::{TableStore, World},
 };
-use cubecl::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,23 +36,23 @@ struct Changes;
 
 impl Sheet for Changes {}
 
-#[system(over = Holder)]
+#[model]
 fn inherit_labels(
-    mut holder: HolderRow,
+    holder: &mut Holder,
     holders: Holders,
     dependences: Dependences,
     needs: Partition<dependence::dependent>,
     mut changes: Fill<Changes>,
 ) {
     let row = holder.id().row();
-    let held = holder.labels();
+    let held = holder.labels;
     let mut labels = held;
     for at in 0..needs.count(row) {
         let prerequisite = dependences.at(needs.nth(row, at)).prerequisite();
         labels |= holders.at(prerequisite).labels();
     }
-    holder.set_labels(labels);
-    changes.fill(0u32, ticks(u32::cast_from(labels != held), 0));
+    holder.labels = labels;
+    changes.fill(0u32, ticks((labels != held) as u32, 0));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,7 +150,7 @@ mod tests {
 
     #[test]
     fn labels_spread_along_every_path_of_a_graph_on_gpu() -> Result<()> {
-        let device = bad_econ_compute::testing::device(64)?;
+        let device = bad_econ_core::testing::device(64)?;
         let chain = (1..200).map(|node| edge(node - 1, node));
         let scattered = (0..300).map(|at| edge(at * 37 % 200, at * 91 % 200));
         let graphs = [

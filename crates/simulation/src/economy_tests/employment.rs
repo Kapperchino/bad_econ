@@ -4,7 +4,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::Simulation;
     use anyhow::{Context, Result};
-    use bad_econ_compute::testing::device;
+    use bad_econ_core::testing::device;
     use bad_econ_domain::{Checkpoint, Experiment, Scenario};
 
     #[derive(Clone, Copy, Debug)]

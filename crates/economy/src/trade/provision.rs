@@ -8,7 +8,7 @@ use crate::{
     routing::{cartage, railway},
 };
 use anyhow::Result;
-use bad_econ_compute::gpu::ledger::Scope;
+use bad_econ_core::gpu::ledger::Scope;
 use bad_econ_domain::{Good, Market, PhaseEvidence, StoreNetwork};
 use bad_econ_world::crowds::{self, Gathering};
 

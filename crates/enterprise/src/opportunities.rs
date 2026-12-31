@@ -7,7 +7,8 @@ use bad_econ_agents::production::{
     farming::{CropCalendar, harvested_crop},
     outlets,
 };
-use bad_econ_compute::storage::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{
     codes::code_word,
     layout::{LOW_WORD, NO_ACTOR},
     words::*,
@@ -33,7 +34,6 @@ use bad_econ_world::spatial::{FirmsByCell, FirmsByPatch};
 use bad_econ_world::stock::each_good;
 use bad_econ_world::tables::{ActorRow, ActorView};
 use bad_econ_world::towns::Stop;
-use cubecl::prelude::*;
 
 pub(crate) const NO_QUOTE: u32 = u32::MAX;
 pub(crate) const VISITED_FIRMS: u32 = 32;
@@ -245,12 +245,12 @@ impl EntryPlan {
     }
 }
 
-#[cube]
+#[calculation]
 fn firm_at(firms: &FirmsByCell, offset: u32) -> u32 {
     firms.listed(offset % max(firms.total(), 1)).row()
 }
 
-#[cube]
+#[calculation]
 pub(super) fn purchase(
     traders: &Traders<'_>,
     companies: &Companies<'_>,
@@ -266,7 +266,7 @@ pub(super) fn purchase(
     let holdings = CompanyHoldings::of(companies, profiles, actors, buyer.id());
     let draw = profile.expansion_draw();
     let product = profile.kind().bits();
-    let model = buyer.enterprise_model().extract(LOW_WORD);
+    let model = buyer.enterprise_model.extract(LOW_WORD);
     let mut related = 0u32;
     let mut fallback = 0u32;
     let start = profile.sequence() + draw + (day / REVIEW_DAYS) * 17;
@@ -292,7 +292,7 @@ pub(super) fn purchase(
     select(related > 0, related, fallback)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn lowest_ask(traders: &Traders<'_>, target: u32) -> Ticks {
     let site = traders.at(target);
     let profile = traders.profiles.at(Ref::new(target));
@@ -310,7 +310,7 @@ pub(super) fn lowest_ask(traders: &Traders<'_>, target: u32) -> Ticks {
     maximum(ticks(1, 0), divide(assets, 2))
 }
 
-#[derive(CubeType)]
+#[value]
 pub(crate) struct Prospect {
     pub request: u32,
     pub margin: Ticks,
@@ -318,7 +318,7 @@ pub(crate) struct Prospect {
     pub second_cost: u32,
 }
 
-#[cube]
+#[calculation]
 impl Prospect {
     fn none() -> Prospect {
         Prospect {
@@ -330,13 +330,13 @@ impl Prospect {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Line {
     product: u32,
     model: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 pub(crate) struct Founder<'a, 'b> {
     pub traders: &'a Traders<'b>,
     hearsay: Hearsay<'a>,
@@ -345,7 +345,7 @@ pub(crate) struct Founder<'a, 'b> {
     investment: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl<'a, 'b> Founder<'a, 'b> {
     pub fn new(
         traders: &'a Traders<'b>,
@@ -357,8 +357,8 @@ impl<'a, 'b> Founder<'a, 'b> {
             traders,
             hearsay,
             home: traders.location(household.id().row()),
-            tools: household.inventory(each_good(good_word(Good::Tools))),
-            investment: divide(divide(household.cash(), members), 2),
+            tools: household.inventory[each_good(good_word(Good::Tools))],
+            investment: divide(divide(household.cash, members), 2),
         }
     }
 
@@ -370,34 +370,34 @@ impl<'a, 'b> Founder<'a, 'b> {
         let mut price = 0u32;
         if good > 0 {
             let heard = self.hearsay.supplier(good).price;
-            price = select(heard > 0, heard, comptime!(NO_QUOTE));
+            price = select(heard > 0, heard, const { NO_QUOTE });
         }
         price
     }
 
-    fn expected_price(&self, #[comptime] good: Good) -> u32 {
+    fn expected_price(&self, #[fixed] good: Good) -> u32 {
         let heard = self.hearsay.supplier(good_word(good)).price;
         let opening = self
             .traders
             .tables
-            .opening_price(comptime!(good.index() as u32));
+            .opening_price(const { good.index() as u32 });
         select(heard > 0, heard, opening)
     }
 
     pub fn founding_cost(&self, crew: u32) -> Ticks {
         let config = self.traders.config;
-        let staffed = match comptime!(config.units) {
+        let staffed = match const { config.units } {
             UnitSizing::Crews => crew,
-            UnitSizing::Establishments => u32::new(1),
+            UnitSizing::Establishments => 1u32,
         };
         let tools = select(
-            comptime!(config.home_production == HomeProduction::Available),
-            staffed * comptime!(Plant::HANDICRAFT.tools),
+            const { config.home_production == HomeProduction::Available },
+            staffed * const { Plant::HANDICRAFT.tools },
             0,
         );
         plus(
             times32(
-                staffed * comptime!(Plant::HANDICRAFT.building_work),
+                staffed * const { Plant::HANDICRAFT.building_work },
                 self.expected_price(Good::Construction),
             ),
             times32(tools, self.expected_price(Good::Tools)),
@@ -409,7 +409,7 @@ impl<'a, 'b> Founder<'a, 'b> {
         self.hearsay.supplier(good_word(Good::Tools)).known
             || !lt(
                 self.tools,
-                ticks(crew * comptime!(Plant::HANDICRAFT.tools), 0),
+                ticks(crew * const { Plant::HANDICRAFT.tools }, 0),
             )
     }
 
@@ -421,11 +421,11 @@ impl<'a, 'b> Founder<'a, 'b> {
         let config = self.traders.config;
         let profile = self.traders.profiles.at(Ref::beside(source.id()));
         let kind = profile.kind().bits();
-        let first = self.input_price(source.basic_first_input().extract(LOW_WORD));
-        let second = self.input_price(source.basic_second_input().extract(LOW_WORD));
-        if first < comptime!(NO_QUOTE) && second < comptime!(NO_QUOTE) {
-            let labor = source.basic_labor_minutes().extract(LOW_WORD)
-                * max(source.basic_batch_crew().extract(LOW_WORD), 1);
+        let first = self.input_price(source.basic_first_input.extract(LOW_WORD));
+        let second = self.input_price(source.basic_second_input.extract(LOW_WORD));
+        if first < (const { NO_QUOTE }) && second < const { NO_QUOTE } {
+            let labor = source.basic_labor_minutes.extract(LOW_WORD)
+                * max(source.basic_batch_crew.extract(LOW_WORD), 1);
             let work_days = select(
                 config.home.seasonal() && harvested_crop(kind),
                 CropCalendar::new(config).paid_days(kind),
@@ -434,19 +434,19 @@ impl<'a, 'b> Founder<'a, 'b> {
             let cost = batch_cost(
                 config,
                 divide(times32(labor * config.starting_wage, work_days), 365),
-                times32(source.basic_first_input_ticks().extract(LOW_WORD), first),
-                times32(source.basic_second_input_ticks().extract(LOW_WORD), second),
+                times32(source.basic_first_input_ticks.extract(LOW_WORD), first),
+                times32(source.basic_second_input_ticks.extract(LOW_WORD), second),
             );
-            let output = ticks(source.basic_output_ticks().extract(LOW_WORD), 0);
+            let output = ticks(source.basic_output_ticks.extract(LOW_WORD), 0);
             let revenue = times(
-                minimum(source.unfilled(), output),
-                source.price().extract(LOW_WORD),
+                minimum(source.unfilled, output),
+                source.price.extract(LOW_WORD),
             )
             .value;
             let margin = minus(revenue, minimum(revenue, cost));
             let crew = select(
-                kind == good_word(Good::Flour) && comptime!(config.mills == MillModel::Historical),
-                comptime!(FlourMill::TraditionalWindmill.crew()),
+                kind == good_word(Good::Flour) && const { config.mills == MillModel::Historical },
+                const { FlourMill::TraditionalWindmill.crew() },
                 unit_crew(source),
             );
             let needed = plus(
@@ -476,21 +476,21 @@ impl<'a, 'b> Founder<'a, 'b> {
             .of(source.id())
             .retail_quote(each_good(good_word(Good::Bread)))
             .extract(LOW_WORD);
-        let price = select(staple_store, bread_quote, source.price().extract(LOW_WORD));
-        let stock = source.inventory(each_good(merchandise));
+        let price = select(staple_store, bread_quote, source.price.extract(LOW_WORD));
+        let stock = source.inventory[each_good(merchandise)];
         let traded = kind == good_word(Good::Grain)
             || kind == good_word(Good::Bread)
             || kind == good_word(Good::Wood)
             || kind == good_word(Good::Coal)
-            || (comptime!(config.economy == bad_econ_domain::Economy::Industrial)
+            || ((const { config.economy == bad_econ_domain::Economy::Industrial })
                 && config.market.at(Ref::new(kind - 1)).value() > 1);
         let outlet_needed = !producer || !outlets::sells_direct(profiles, source);
         if traded && outlet_needed && !lt(stock, ticks(24, 0)) {
-            let consumer = (comptime!(Good::CONSUMER_MASK) >> kind) & 1 == 1;
+            let consumer = (const { Good::CONSUMER_MASK } >> kind) & 1 == 1;
             let entry_margin = select(
                 consumer,
-                comptime!(MerchantSite::RETAIL_MARGIN),
-                comptime!(MerchantSite::BULK_MARGIN),
+                const { MerchantSite::RETAIL_MARGIN },
+                const { MerchantSite::BULK_MARGIN },
             );
             let wage = config.starting_wage;
             let quote =
@@ -504,8 +504,8 @@ impl<'a, 'b> Founder<'a, 'b> {
             let margin = minus(revenue, minimum(revenue, cost));
             let crew = select(
                 producer,
-                comptime!(EnterpriseModel::DISTRIBUTOR_CREW),
-                comptime!(EnterpriseModel::STORE_CREW),
+                const { EnterpriseModel::DISTRIBUTOR_CREW },
+                const { EnterpriseModel::STORE_CREW },
             );
             let needed = plus(
                 plus(
@@ -516,7 +516,7 @@ impl<'a, 'b> Founder<'a, 'b> {
                 times32(config.firm_rent, 3 + config.ring),
             )
             .value;
-            if lt(best.margin, margin) && self.affords(needed) && quote <= comptime!(PRICE_LIMIT) {
+            if lt(best.margin, margin) && self.affords(needed) && quote <= const { PRICE_LIMIT } {
                 best.request = select(
                     producer,
                     KernelRequest::bare(RequestKind::DistributorEntry).bits(),
@@ -538,7 +538,7 @@ impl<'a, 'b> Founder<'a, 'b> {
             .code::<EnterpriseModel>()
             .is(EnterpriseModel::Producer);
         let imitable = producer
-            || (comptime!(config.store_network == StoreNetwork::Separate) && distributor(&source));
+            || ((const { config.store_network == StoreNetwork::Separate }) && distributor(&source));
         if imitable
             && source
                 .code::<EnterpriseState>()
@@ -555,10 +555,10 @@ impl<'a, 'b> Founder<'a, 'b> {
     fn look_around(&self, nearby: &FirmsByPatch, best: &mut Prospect) {
         let patch = self.hearsay.outing();
         let mut seen = 0u32;
-        for step in 0..comptime!(Stop::ALL) {
+        for step in 0..const { Stop::ALL } {
             let stop = self.hearsay.stop(patch, step);
             let firms = select(stop.on_map, nearby.count(stop.patch), 0u32);
-            let visited = min(firms, comptime!(VISITED_FIRMS) - seen);
+            let visited = min(firms, const { VISITED_FIRMS } - seen);
             for index in 0..visited {
                 self.consider(nearby.nth(stop.patch, index).row(), best);
             }
@@ -567,7 +567,7 @@ impl<'a, 'b> Founder<'a, 'b> {
     }
 }
 
-#[cube]
+#[calculation]
 impl<'a, 'b> Founder<'a, 'b> {
     pub fn joining(&self, nearby: &FirmsByPatch, founding: &KernelRequest) -> KernelRequest {
         let source = founding.target();
@@ -616,8 +616,8 @@ impl<'a, 'b> Founder<'a, 'b> {
 
     fn nearest_of(&self, line: &Line) -> u32 {
         let config = self.traders.config;
-        let mut host = u32::new(comptime!(i64::from(NO_ACTOR)));
-        let mut closest = comptime!(u32::MAX).runtime();
+        let mut host = const { NO_ACTOR };
+        let mut closest = const { u32::MAX };
         for row in config.first_firm..config.actors {
             if self.runs(row, line) {
                 let distance = self.home.distance(&self.traders.location(row));
@@ -636,11 +636,11 @@ impl<'a, 'b> Founder<'a, 'b> {
     fn colleague(&self, nearby: &FirmsByPatch, line: &Line) -> u32 {
         let patch = self.hearsay.outing();
         let mut seen = 0u32;
-        let mut host = u32::new(comptime!(i64::from(NO_ACTOR)));
-        for step in 0..comptime!(Stop::ALL) {
+        let mut host = const { NO_ACTOR };
+        for step in 0..const { Stop::ALL } {
             let stop = self.hearsay.stop(patch, step);
             let firms = select(stop.on_map, nearby.count(stop.patch), 0u32);
-            let visited = min(firms, comptime!(VISITED_FIRMS) - seen);
+            let visited = min(firms, const { VISITED_FIRMS } - seen);
             for index in 0..visited {
                 let row = nearby.nth(stop.patch, index).row();
                 let alike = self.runs(row, line);
@@ -652,7 +652,7 @@ impl<'a, 'b> Founder<'a, 'b> {
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn batch_cost(
     config: &EconomyConfig,
     payroll: Ticks,
@@ -666,7 +666,7 @@ pub(crate) fn batch_cost(
     .value
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn discover(
     founder: &Founder<'_, '_>,
     ventures: &Ventures,
@@ -677,8 +677,8 @@ pub(crate) fn discover(
     fill_gaps(founder, ventures, &mut best);
     founder.look_around(nearby, &mut best);
     if best.request > 0 {
-        owner.set_replacement_cost(ticks(best.first_cost, 0));
-        owner.set_second_input_cost(ticks(best.second_cost, 0));
+        owner.replacement_cost = ticks(best.first_cost, 0);
+        owner.second_input_cost = ticks(best.second_cost, 0);
     }
     best.request
 }

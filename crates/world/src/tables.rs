@@ -1,5 +1,6 @@
 use crate::{host::TransitUnderflow, kinds::KernelActorKind, location::Location};
-use bad_econ_compute::storage::{
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::storage::{
     codes::Code,
     layout::{HIGH_WORD, LOW_WORD},
     words::ticks,
@@ -19,7 +20,6 @@ use bad_econ_domain::{
     HOUSEHOLD_BANDS, HomeUse, MILL_SEATS, RetailAccount, SHARED_FIELDS, StateLayout, TRIALS,
     codes::StateCode, railway::RailCapacityField,
 };
-use cubecl::prelude::*;
 use std::sync::OnceLock;
 
 const RING: &str = "ring";
@@ -138,7 +138,7 @@ pub struct Profile {
     patch: Option<Ref<Ground>>,
 }
 
-#[cube]
+#[calculation]
 impl<A: 'static> ProfileView<A> {
     pub fn sequence(&self) -> u32
     where
@@ -483,11 +483,11 @@ pub struct Crew {
     crossing: u32,
 }
 
-#[cube]
+#[calculation]
 impl CrewView {
     pub fn seats(&self) -> u32 {
         self.cells
-            .key_limit(comptime!(crew::workers::ID), comptime!(CREW_SEATS as u32))
+            .key_limit(const { crew::workers::ID }, const { CREW_SEATS as u32 })
     }
 }
 
@@ -993,18 +993,18 @@ pub struct Firm {
     prior_unfilled: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl<A: 'static> ActorView<A> {
     pub fn code<E: StateCode>(&self) -> Code<E> {
-        let cell = comptime!(LedgerCell::of(E::FIELD));
+        let cell = const { LedgerCell::of(E::FIELD) };
         Code::<E>::load(
-            self.column::<Ticks>(comptime!(cell.column), comptime!(cell.key).runtime())
+            self.column::<Ticks>(const { cell.column }, const { cell.key })
                 .extract(LOW_WORD),
         )
     }
 }
 
-#[cube]
+#[calculation]
 impl<A: 'static> ActorRow<A> {
     pub fn code<E: StateCode>(&self) -> Code<E> {
         self.view().code::<E>()
@@ -1017,7 +1017,7 @@ bad_econ_core::write_role!(pub Employee, actor::cash, actor::payroll_reserve, ac
 bad_econ_core::write_role!(pub Employer, actor::cash, actor::escrow);
 bad_econ_core::write_role!(pub PublicFund, actor::public_funds);
 
-#[cube]
+#[calculation]
 impl ActorRow {
     pub fn employee(&self) -> ActorRow<Employee> {
         ActorRow::<Employee>::of(self.cells())
@@ -1032,16 +1032,16 @@ impl ActorRow {
     }
 
     pub fn set_code<E: StateCode>(&mut self, code: Code<E>) {
-        let cell = comptime!(LedgerCell::of(E::FIELD));
+        let cell = const { LedgerCell::of(E::FIELD) };
         self.set_column::<Ticks>(
-            comptime!(cell.column),
-            comptime!(cell.key).runtime(),
+            const { cell.column },
+            const { cell.key },
             ticks(code.bits(), 0u32),
         );
     }
 }
 
-#[cube]
+#[calculation]
 impl ActorRow {
     pub(crate) fn post_sub_stock(&mut self, good: At<EachGood>, units: Ticks) {
         if good.index() + 1 == crate::good_word(Good::Construction) {
@@ -1053,39 +1053,32 @@ impl ActorRow {
 
     pub fn inherit(&mut self, giver: &ActorView) {
         for field in COMMON_FIELDS {
-            let cell = comptime!(LedgerCell::of(field));
-            let key = comptime!(cell.key).runtime();
-            let value = giver.column::<Ticks>(comptime!(cell.column), key);
-            self.set_column::<Ticks>(comptime!(cell.column), key, value);
+            let cell = const { LedgerCell::of(field) };
+            let key = const { cell.key };
+            let value = giver.column::<Ticks>(const { cell.column }, key);
+            self.set_column::<Ticks>(const { cell.column }, key, value);
         }
     }
 
-    pub fn set_average(&mut self, #[comptime] field: Field, value: u32) {
-        let cell = comptime!(LedgerCell::averaged(field));
-        self.set_column::<Ticks>(
-            comptime!(cell.column),
-            comptime!(cell.key).runtime(),
-            ticks(value, 0),
-        );
+    pub fn set_average(&mut self, #[fixed] field: Field, value: u32) {
+        let cell = const { LedgerCell::averaged(field) };
+        self.set_column::<Ticks>(const { cell.column }, const { cell.key }, ticks(value, 0));
     }
 
-    fn post_sub_share(&mut self, #[comptime] field: Field, amount: Ticks) {
-        let cell = comptime!(LedgerCell::shared(field));
+    fn post_sub_share(&mut self, #[fixed] field: Field, amount: Ticks) {
+        let cell = const { LedgerCell::shared(field) };
         self.cells.subtract(
-            comptime!(cell.column),
-            comptime!(cell.key).runtime(),
+            const { cell.column },
+            const { cell.key },
             amount,
-            comptime!(FaultId::of::<ArithmeticUnderflow>()),
+            const { FaultId::of::<ArithmeticUnderflow>() },
         );
     }
 
-    fn post_add_share(&mut self, #[comptime] field: Field, amount: Ticks) {
-        let cell = comptime!(LedgerCell::shared(field));
-        self.cells.add(
-            comptime!(cell.column),
-            comptime!(cell.key).runtime(),
-            amount,
-        );
+    fn post_add_share(&mut self, #[fixed] field: Field, amount: Ticks) {
+        let cell = const { LedgerCell::shared(field) };
+        self.cells
+            .add(const { cell.column }, const { cell.key }, amount);
     }
 }
 
@@ -1093,7 +1086,7 @@ impl ActorRow {
 pub fn transfer_share(
     giver: &mut ActorRow,
     recipient: &mut ActorRow,
-    #[comptime] field: Field,
+    #[fixed] field: Field,
     amount: Ticks,
 ) {
     giver.sub_share(field, amount);

@@ -1,6 +1,6 @@
 use super::fixtures::*;
 use anyhow::Result;
-use bad_econ_compute::testing as support;
+use bad_econ_core::testing as support;
 use bad_econ_domain::network::{Depth, Observation};
 use bad_econ_domain::{
     enterprise::{Distributor, HouseholdProduction},

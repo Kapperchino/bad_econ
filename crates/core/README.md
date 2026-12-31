@@ -26,8 +26,7 @@ mod valley {
     impl Farm {
         fn contribute(&mut self, villages: &mut [Village]) {
             if self.grain > 2 {
-                self.grain -= 1;
-                villages[self.home as usize].stores += 1;
+                self.grain.transfer(&mut villages[self.home as usize].stores, 1u64);
             }
         }
     }
@@ -62,11 +61,12 @@ Run these commands from the repository root.
 | [Life](examples/life.rs) | Simultaneous updates on a wrapping grid | `cargo run --locked --profile gpu -p bad_econ_core --example life -- 128` |
 | [Groundwater](examples/groundwater.rs) | Integer water flow, conservation and daily totals | `cargo run --locked --profile gpu -p bad_econ_core --example groundwater` |
 | [Flock](examples/flock.rs) | Local searches, motion and steering | `cargo run --locked --profile gpu -p bad_econ_core --example flock -- 4096` |
-| [Savanna](examples/savanna.rs) | Predator–prey simulation using the lower-level interface for competing claims | `cargo run --locked --profile gpu -p bad_econ_core --example savanna -- 128` |
+| [Savanna](examples/savanna.rs) | Competing claims, grazing, hunting, births and deaths | `cargo run --locked --profile gpu -p bad_econ_core --example savanna -- 128` |
+| [Epidemic](examples/epidemic.rs) | Movement, exposure, health states and a census | `cargo run --locked --profile gpu -p bad_econ_core --example epidemic -- 10000` |
 
 ## Writing rules
 
-Each ordinary struct in a model defines an entity type. Use named fields with `bool`, `u32`, `i32`, `u64`, `f32`, `Vec2` or `Vec3`. Use `create` to set the initial population, or `grid(LatticeShape::new(width, height), ...)` for a grid. The initializer receives a zero-based index.
+Each ordinary struct in a model defines an entity type. Use named fields with `bool`, `u32`, `i32`, `u64`, `f32`, `Vec2` or `Vec3`. An enum of plain variants defines a state column. A link to another population is a `Ref<T>` or `Option<Ref<T>>`. When creating entities and reading them back, these fields hold a row number or an optional row number. Use `create` to set the initial population, or `grid(LatticeShape::new(width, height), ...)` for a grid. The initializer receives a zero-based index.
 
 A method with no return value defines a rule. The scheduler applies it to each entity of that type. Use `&mut self` to change the entity. A method taking `&self` and returning a value is a calculation you can call from a rule, such as `self.share(due)` in Village. Keep such calculations local to the entity and their explicit arguments.
 
@@ -75,6 +75,9 @@ A method with no return value defines a rule. The scheduler applies it to each e
 | Update the current entity | `self.energy -= cost;` | Subsequent statements see the updated field. |
 | Read another population | `sites: &[Site]` and `sites[i].weight` | The engine checks the index. An invalid read fails the turn. |
 | Send resources | `sites: &mut [Site]` and `sites[i].stock += amount;` | All contributions are summed before a dependent rule runs. Direct assignment to another entity is rejected. |
+| Transfer a conserved amount | `self.cash.transfer(&mut banks[i].balance, amount);` | The compiler checks that both fields conserve the same quantity. The engine evaluates the destination and amount once before making the debit. |
+| Claim an available link | `flock[i].hunter.claim();` | When many entities claim the same vacant link, the lowest claimant index wins. Read the result in a subsequent rule. |
+| Look up a grid cell | `let i = land.cell(x, y);` | Use the result to read or contribute to a cell in another population. |
 | Find grid neighbors | `for other in self.neighbors()` | Read the eight surrounding cells as they were when the rule began. |
 | Find nearby entities | `for other in self.nearby(self.position, radius)` | Mark the position with `#[sight(1.0)]`. The loop skips the current entity and provides `other.offset()` and `other.distance_squared()`. |
 | Make a seeded choice | `self.random(0) < probability` | The draw depends on seed, turn, rule, entity index and draw number. Change the number for a separate draw. |
@@ -117,9 +120,62 @@ cubecl-wgpu = { path = "../bad_econ/vendor/cubecl-wgpu" }
 
 Run `cargo run --release`. Inside this workspace, use `bad_econ_core.workspace = true` in the new crate's dependencies.
 
+## Named rules for larger games
+
+A game can spread its rules across crates and register them with an existing schedule. Use a free function with `#[model]` for each rule. The first entity reference supplies the population. A mutable reference gives the rule permission to update that row. The function name identifies the rule to the scheduler, profiler and seeded random draws. Inline methods normally use a name derived from the entity and method. Use `#[named(roam)]` on a method to preserve an existing name when moving it into a model.
+
+```rust
+use bad_econ_core::{model, table, world::WorldBuilder};
+use bad_econ_core::model::prelude::*;
+
+#[table]
+pub struct Camp {
+    supplies: u32,
+    population: u32,
+}
+
+#[calculation]
+fn ration(supplies: u32, people: u32) -> u32 {
+    min(supplies, people)
+}
+
+#[model]
+fn eat(camp: &mut Camp) {
+    camp.supplies -= ration(camp.supplies, camp.population);
+}
+
+fn camps() -> WorldBuilder {
+    let mut game = WorldBuilder::default();
+    game.populate::<Camp>(10, |rows, i| {
+        rows.set_supplies(i, 50);
+        rows.set_population(i, 4);
+    }).step(eat);
+    game
+}
+```
+
+A named rule also accepts slices such as `profiles: &[Profile]`. The [rental rule](../agents/src/property/landlords.rs) uses a profile lookup to decide which actors to reset. For a slice, import the generated collection type, such as `Profiles`. Keep generated row types in scope when importing a table from another module. For example, import both `Camp` and `CampRow`. The [claim benchmark](../../examples/claim_cost.rs) demonstrates named rules with indexed fields.
+
+| Goal | Engine API |
+| --- | --- |
+| Select a different population or process a list | `#[model(Firm)]` or `#[model(Listed<Trades>)]` |
+| Run once per key | Add an `At<Good>` parameter and access `row.stock[good]`. Multiple keys use `row.shipments[good][day]`. |
+| Share a calculation | Use `#[calculation]` on a function or an implementation and `#[value]` on an intermediate struct. |
+| Select optional data | Declare an `Option<T>` member in a `#[bundle]` and use `if let Some(value)` or `match`. The engine specializes the rule for the available tables. |
+| Share configuration | Mark a field with `#[deref]` inside a bundle or a value. The engine generates the forwarding implementations for both representations. |
+| Initialize temporary values | `let mut dead = filled::<u32>(0, const { CAUSES });` creates one counter per cause. The length must be known when the rule is compiled. |
+| Divide a search | Add `group: Group` and iterate with `group.split(start, end)`. Use `group.minimum`, `group.sum` or `group.min_by` to combine results. |
+| Share a contiguous block | `group.block(count)` gives the start and end of the current portion. |
+| Divide a payment with a prefix sum | Use `group.rounds(start, end)` and supply zero for inactive items. Every participant reaches each sum, even in the last partial round. |
+| Choose an execution strategy | Ordinary rules work one row at a time. A `Group` enables the engine's search strategy. The economy also uses `collective` and `together` for rules that require a particular group scope. |
+
+Use `#[fixed]` for a setting that determines the shape of the calculation. The compiler resolves `const { ... }` using those settings. A loop over a fixed range such as `for input in const { 0..INPUT_SLOTS }` can use the input number in other constant expressions. Ordinary ranges work for counts that change as the game runs.
+
+The [railway search](../freight/src/transport/railway/rail_network.rs) keeps route choices in the game and uses engine methods for the distribution of work. The [checkout rules](../markets/src/market/posting.rs) use the same primitives to split a purchase among shoppers. Use `#[balanced]` for the economy's checked settlements. Field updates in those settlements pass through the [same ledger proofs](../world/conservation.md) before scheduling.
+
 ## What the engine compiles
 
-The [model compiler](../macros/src/model.rs) translates the methods into the same table and system operations used by the economy. Rule bodies support scalar and vector arithmetic, field access, branches, loops and model calculations. Keep file access, allocation, strings, rendering and arbitrary library calls in the surrounding Rust game loop. Use the lower-level `#[table]` and `#[system]` interface for operations such as exclusive claims, custom sorted pipelines and specialized settlement protocols. That interface also uses `bad_econ_compute` and `cubecl` directly.
+The [model compiler](../macros/src/model.rs) translates the methods into the same table and system operations used by the economy. Rule bodies support scalar and vector arithmetic, field access, branches, loops and model calculations. Keep file access, allocation, strings, rendering and arbitrary library calls in the surrounding Rust game loop. For custom sorted pipelines and specialized settlement protocols, combine named rules with the engine's table, list and transaction APIs. The engine provides the macros and the generated code's dependencies through `bad_econ_core` alone.
 
 The [planner](src/filter.rs) can pack qualifying entities for expensive conditional updates. It can also [split a rule](../../examples/metal-replay.md#automatic-kernel-splitting) that updates every entity and ends in an expensive `if`. When the access checks and cost estimate allow a split, the first pass saves qualifying indices and intermediate values. The second pass uses the original indices for table access and random draws. Give locals used in both passes explicit scalar types, such as `let initial: u64 = self.surface;`. Unsupported captures and lane-dependent operations keep the original rule in one pass.
 

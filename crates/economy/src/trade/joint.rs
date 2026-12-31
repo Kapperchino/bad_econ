@@ -16,7 +16,7 @@ use crate::{
     transport::NetworkActivity,
 };
 use anyhow::Result;
-use bad_econ_compute::gpu::ledger::Scope;
+use bad_econ_core::gpu::ledger::Scope;
 use bad_econ_core::groups::Groups;
 use bad_econ_core::{
     operator::{Room, Unspent},

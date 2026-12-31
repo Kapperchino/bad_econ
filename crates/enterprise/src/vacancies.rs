@@ -1,6 +1,7 @@
 use crate::opportunities::{EntryPlan, Founder, NO_QUOTE, Prospect, batch_cost};
 use anyhow::Result;
-use bad_econ_compute::{Device, storage::words::*};
+use bad_econ_core::model::prelude::*;
+use bad_econ_core::{Device, storage::words::*};
 use bad_econ_core::{table, table::Ref, world::TableStore};
 use bad_econ_domain::{
     Good, Scenario, SiteArea, enterprise::EnterpriseModel, industry::Recipe, shifts::Trade,
@@ -9,7 +10,6 @@ use bad_econ_world::{
     configuration::{EconomyConfig, PropertyModel},
     location::Location,
 };
-use cubecl::prelude::*;
 
 #[table]
 pub struct Venture {
@@ -91,20 +91,20 @@ pub fn table(device: &Device, scenario: &Scenario) -> Result<TableStore> {
     ))
 }
 
-#[cube]
+#[calculation]
 fn site_in_reach(config: &EconomyConfig, venture: &VentureView, home: &Location) -> bool {
     let site = Location::new(
-        clamp(home.x, venture.lower_x(), venture.upper_x() - 1),
-        clamp(home.y, venture.lower_y(), venture.upper_y() - 1),
+        clamp(home.x, venture.lower_x, venture.upper_x - 1),
+        clamp(home.y, venture.lower_y, venture.upper_y - 1),
     );
-    let reach = match comptime!(config.property) {
+    let reach = match const { config.property } {
         PropertyModel::Regional => 0u32,
         PropertyModel::Implicit => config.search_radius,
     };
     home.distance(&site) <= reach
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn fill_gaps(founder: &Founder<'_, '_>, ventures: &Ventures, best: &mut Prospect) {
     let config = founder.traders.config;
     for row in 0..ventures.count() {
@@ -117,7 +117,7 @@ pub(crate) fn fill_gaps(founder: &Founder<'_, '_>, ventures: &Ventures, best: &m
         {
             let first = founder.input_price(venture.first_good());
             let second = founder.input_price(venture.second_good());
-            if first < comptime!(NO_QUOTE) && second < comptime!(NO_QUOTE) {
+            if first < (const { NO_QUOTE }) && second < const { NO_QUOTE } {
                 let cost = batch_cost(
                     config,
                     times32(venture.labor(), config.starting_wage),
