@@ -2,7 +2,9 @@ mod accumulate;
 mod chain;
 mod cost;
 mod delegate;
+mod helpers;
 mod lazy;
+pub(super) use helpers::{helpers, infer};
 mod ordered;
 mod reduction;
 mod scan;
@@ -18,10 +20,17 @@ use cost::Execution;
 use delegate::Delegate;
 use quote::quote;
 use reduction::Fold;
-pub(super) use scan::Reads;
 use scan::{Query, Scan};
+pub(super) use scan::{Reads, assignment};
 use std::collections::BTreeSet;
 use syn::{Block, Expr, FnArg, Ident, Pat, Result, Stmt, parse_quote, parse2, visit_mut::VisitMut};
+
+pub(super) fn edge(expr: &Expr) -> Result<Expr> {
+    let value = chain::closure(expr, Storage::Population, &["__query_entry"])?;
+    Reads::accepts(&value)
+        .then_some(value)
+        .ok_or_else(|| syn::Error::new_spanned(expr, "edge calculations must be read-only"))
+}
 
 struct Sources<'a> {
     model: &'a Model,
@@ -108,10 +117,10 @@ impl Sources<'_> {
                     element: parse_quote!(#list.at(__query_index)),
                 },
             },
-            Source::Sorted { list, column } => {
+            Source::Sorted { list, column, tie } => {
                 let population = self.population(list).expect("sorted population");
                 let reader = population.reader(inputs);
-                let order = sorted(population, column, inputs);
+                let order = sorted(population, column, tie.clone(), inputs);
                 Read {
                     other: Second::None,
                     present: Vec::new(),
@@ -121,7 +130,16 @@ impl Sources<'_> {
                     element: parse_quote!(#reader.indexed(__query_index)),
                 }
             }
+            Source::Expand { left, first, past } => {
+                let mut primary = self.read(left, inputs, "left");
+                primary.other = Second::Expand {
+                    first: first.clone(),
+                    past: past.clone(),
+                };
+                primary
+            }
             Source::Matching {
+                kind,
                 left,
                 right,
                 key,
@@ -130,7 +148,8 @@ impl Sources<'_> {
                 let mut primary = self.read(left, inputs, "left");
                 let population = self.population(right).expect("join target");
                 primary.other = Second::Matching {
-                    order: sorted(population, column, inputs),
+                    kind: *kind,
+                    order: sorted(population, column, None, inputs),
                     reader: population.reader(inputs),
                     key: key.clone(),
                     column: column.clone(),
@@ -203,8 +222,14 @@ impl Sources<'_> {
     }
 }
 
-fn sorted(population: &Population, column: &Ident, inputs: &mut BTreeSet<Input>) -> Ident {
+fn sorted(
+    population: &Population,
+    column: &Ident,
+    tie: Option<Ident>,
+    inputs: &mut BTreeSet<Input>,
+) -> Ident {
     let input = Input::Sorted {
+        tie,
         entity: population.entity().clone(),
         column: column.clone(),
     };
@@ -216,7 +241,12 @@ fn sorted(population: &Population, column: &Ident, inputs: &mut BTreeSet<Input>)
 enum Second {
     None,
     One(proc_macro2::TokenStream),
+    Expand {
+        first: Box<Expr>,
+        past: Box<Expr>,
+    },
     Matching {
+        kind: chain::JoinKind,
         reader: Ident,
         order: Ident,
         key: Box<Expr>,
@@ -229,19 +259,63 @@ impl Second {
         self,
         traversal: &Traversal<'_>,
         update: &proc_macro2::TokenStream,
+        resume: Option<&Ident>,
     ) -> proc_macro2::TokenStream {
+        let active = match traversal {
+            Traversal::Pull | Traversal::PullFold => quote!(__pull),
+            _ => quote!(true),
+        };
+        let restore = resume.map(|cursor| quote!(__low = max(__low, #cursor);));
+        let save = resume.map(|cursor| quote!(#cursor = select(__pull, 0u32, __low);));
         match self {
             Self::None => update.clone(),
             Self::One(binding) => quote!(#binding #update),
+            Self::Expand { first, past } => quote! {
+                let mut __low = 0u32; __low += #first;
+                let __length: u32 = #past;
+                #restore
+                while #active && __low < __length {
+                    let __query_entry = __low;
+                    #update
+                    __low += 1;
+                }
+                #save
+            },
             Self::Matching {
+                kind,
                 reader,
                 order,
                 key,
                 column,
             } => {
-                let active = match traversal {
-                    Traversal::Pull | Traversal::PullFold => quote!(__pull),
-                    _ => quote!(true),
+                let consume = match kind {
+                    chain::JoinKind::Pairs => quote! {
+                        #restore
+                        while #active && __low < __length {
+                            let __query_other_index = #order.position(__low);
+                            let __query_other = #reader.indexed(__query_other_index);
+                            if __query_other.#column() == __key {
+                                #update
+                                __low += 1;
+                            } else {
+                                __low = __length;
+                            }
+                        }
+                        #save
+                    },
+                    chain::JoinKind::Semi | chain::JoinKind::Anti => {
+                        let present = match kind {
+                            chain::JoinKind::Semi => quote!(__matched),
+                            _ => quote!(!__matched),
+                        };
+                        quote! {
+                            let mut __matched = false;
+                            if __low < __length {
+                                __matched = #reader.indexed(#order.position(__low)).#column() == __key;
+                            }
+                            if #present { #update }
+                        }
+                    }
                 };
                 quote! {
                     let __key: u32 = #key;
@@ -253,16 +327,7 @@ impl Second {
                         let __test = #reader.indexed(#order.position(__middle)).#column();
                         if __test < __key { __low = __middle + 1; } else { __high = __middle; }
                     }
-                    while #active && __low < __length {
-                        let __query_other_index = #order.position(__low);
-                        let __query_other = #reader.indexed(__query_other_index);
-                        if __query_other.#column() == __key {
-                            #update
-                            __low += 1;
-                        } else {
-                            __low = __length;
-                        }
-                    }
+                    #consume
                 }
             }
         }
@@ -330,7 +395,7 @@ pub(super) fn compile<'a>(
             }
         }
     }
-    lazy::Deferred::expand(&sources, block);
+    lazy::Deferred::expand(&sources, block)?;
     let mut compiler = Compiler {
         sources,
         inputs,
@@ -391,7 +456,7 @@ fn calculation(sig: &mut syn::Signature, block: &mut Block) -> Result<()> {
             }
         }
     }
-    lazy::Deferred::expand(&sources, block);
+    lazy::Deferred::expand(&sources, block)?;
     let mut inputs = BTreeSet::new();
     Compiler {
         sources,
@@ -761,6 +826,7 @@ impl Compiler<'_> {
             element,
         } = read;
         let Scan {
+            resume,
             before_join,
             begin,
             update,
@@ -776,7 +842,7 @@ impl Compiler<'_> {
         };
 
         let joined = before_join.iter().rev().fold(
-            other.visit(&iter, &update),
+            other.visit(&iter, &update, resume.as_ref()),
             |inner, condition| quote!(if #condition { #inner }),
         );
         let body = present.iter().rev().fold(
@@ -793,13 +859,17 @@ impl Compiler<'_> {
                     Traversal::Pull => quote!(__query_group.leader()),
                     _ => quote!(true),
                 };
+                let advance = match resume {
+                    Some(inner) => quote!(if #inner == 0 { __query_pos += 1; }),
+                    None => quote!(__query_pos += 1;),
+                };
                 begin = quote! { let mut __query_pos = 0u32; let mut __pull = #active; #begin };
                 quote! {
                     let __query_count = #count;
                     while __pull && __query_pos < __query_count {
                         let __query_index = #index;
                         #body
-                        __query_pos += 1;
+                        #advance
                     }
                 }
             }

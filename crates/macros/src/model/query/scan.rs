@@ -7,7 +7,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-fn assignment(op: &syn::BinOp) -> bool {
+pub(in crate::model) fn assignment(op: &syn::BinOp) -> bool {
     matches!(
         op,
         syn::BinOp::AddAssign(_)
@@ -33,6 +33,11 @@ impl Reads {
     fn source(&mut self, source: &Source) {
         match source {
             Source::Range { first, past } => {
+                self.visit_expr(first);
+                self.visit_expr(past);
+            }
+            Source::Expand { left, first, past } => {
+                self.source(left);
                 self.visit_expr(first);
                 self.visit_expr(past);
             }
@@ -70,6 +75,7 @@ impl<'ast> Visit<'ast> for Reads {
                 call.method.to_string().as_str(),
                 "transaction"
                     | "batch_transaction"
+                    | "batch_lots"
                     | "schedule"
                     | "cancel"
                     | "spawn"
@@ -126,6 +132,7 @@ impl<'ast> Visit<'ast> for Updates {
                     call.method.to_string().as_str(),
                     "transaction"
                         | "batch_transaction"
+                        | "batch_lots"
                         | "schedule"
                         | "cancel"
                         | "spawn"
@@ -226,6 +233,7 @@ impl Query {
 
 #[derive(Default)]
 pub(super) struct Scan {
+    pub resume: Option<Ident>,
     pub before_join: Vec<Expr>,
     pub begin: TokenStream,
     pub update: TokenStream,
@@ -245,6 +253,9 @@ impl Scan {
             for query in same {
                 if let Some(cursor) = &query.chain.cursor {
                     let cursor = &cursor.position;
+                    if query.chain.nested_cursor() {
+                        scan.resume = Some(quote::format_ident!("{cursor}_inner"));
+                    }
                     scan.begin.extend(quote!(__query_pos = #cursor;));
                     scan.finish.extend(quote!(#cursor = __query_pos;));
                 }

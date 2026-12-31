@@ -60,14 +60,28 @@ pub(super) struct Grouping {
     pub count: Expr,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum JoinKind {
+    Pairs,
+    Semi,
+    Anti,
+}
+
 #[derive(PartialEq)]
 pub(super) enum Source {
     Rows(Ident),
     Sorted {
         list: Ident,
         column: Ident,
+        tie: Option<Ident>,
+    },
+    Expand {
+        left: Box<Source>,
+        first: Box<Expr>,
+        past: Box<Expr>,
     },
     Matching {
+        kind: JoinKind,
         left: Box<Source>,
         right: Ident,
         key: Box<Expr>,
@@ -150,7 +164,10 @@ impl VisitMut for Parameter {
 }
 
 fn column(arg: &Expr) -> Result<Ident> {
-    let key = expression(arg, Storage::Population)?;
+    direct(expression(arg, Storage::Population)?)
+}
+
+fn direct(key: Expr) -> Result<Ident> {
     match key {
         Expr::MethodCall(call)
             if matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident("__query_entry"))
@@ -158,7 +175,10 @@ fn column(arg: &Expr) -> Result<Ident> {
         {
             Ok(call.method)
         }
-        _ => Err(Error::new_spanned(arg, "index a single u32 field")),
+        value => Err(Error::new_spanned(
+            value,
+            "index a direct field or sort on a pair of fields",
+        )),
     }
 }
 
@@ -303,6 +323,16 @@ fn filter_map(body: Expr) -> Result<(Expr, Expr)> {
 }
 
 impl Chain {
+    pub fn nested_cursor(&self) -> bool {
+        matches!(
+            self.source,
+            Source::Matching {
+                kind: JoinKind::Pairs,
+                ..
+            } | Source::Expand { .. }
+        )
+    }
+
     pub fn pulls(&self) -> bool {
         self.cursor.is_some()
             || self.adapters.iter().any(Adapter::ordered)
@@ -348,10 +378,12 @@ impl Chain {
         match Collection::read(receiver, &source) {
             Some(mut collection) if supported => {
                 let mut before_join = Vec::new();
-                if let Some(at) = calls
-                    .iter()
-                    .rposition(|call| call.method == "join" || call.method == "join_by")
-                {
+                if let Some(at) = calls.iter().rposition(|call| {
+                    matches!(
+                        call.method.to_string().as_str(),
+                        "join" | "join_by" | "semi_join_by" | "anti_join_by" | "flat_map"
+                    )
+                }) {
                     for guard in calls.drain(at + 1..).rev() {
                         if guard.method != "filter" || guard.args.len() != 1 {
                             Err(Error::new_spanned(guard, "only filters can precede a join"))?;
@@ -365,15 +397,49 @@ impl Chain {
                     && let Source::Rows(list) = &collection.source
                     && matches!(collection.storage, Storage::Population)
                 {
+                    let key = expression(&sort.args[0], Storage::Population)?;
+                    let (column, tie) = match key {
+                        Expr::Tuple(pair) if pair.elems.len() == 2 => (
+                            direct(pair.elems[0].clone())?,
+                            Some(direct(pair.elems[1].clone())?),
+                        ),
+                        key => (direct(key)?, None),
+                    };
                     collection.source = Source::Sorted {
                         list: list.clone(),
-                        column: column(&sort.args[0])?,
+                        column,
+                        tie,
                     };
                     calls.pop();
+                } else if let Some(expand) = calls.last()
+                    && expand.method == "flat_map"
+                    && expand.args.len() == 1
+                {
+                    let range = expression(&expand.args[0], collection.storage)?;
+                    match range {
+                        Expr::Range(syn::ExprRange {
+                            start: Some(first),
+                            end: Some(past),
+                            limits: syn::RangeLimits::HalfOpen(_),
+                            ..
+                        }) => {
+                            collection.source = Source::Expand {
+                                left: Box::new(collection.source),
+                                first,
+                                past,
+                            };
+                            collection.storage = Storage::Records;
+                            calls.pop();
+                        }
+                        _ => Err(Error::new_spanned(
+                            expand,
+                            "expand each row into a half-open u32 range",
+                        ))?,
+                    }
                 } else if let Some(join) = calls.last()
                     && matches!(
                         (join.method.to_string().as_str(), join.args.len()),
-                        ("join", 2) | ("join_by", 3)
+                        ("join", 2) | ("join_by" | "semi_join_by" | "anti_join_by", 3)
                     )
                 {
                     let right = match Collection::read(&join.args[0], &source) {
@@ -389,8 +455,14 @@ impl Chain {
                     let link = expression(&join.args[1], collection.storage)?;
                     let left = Box::new(collection.source);
                     let link = Box::new(link);
+                    let kind = match join.method.to_string().as_str() {
+                        "semi_join_by" => JoinKind::Semi,
+                        "anti_join_by" => JoinKind::Anti,
+                        _ => JoinKind::Pairs,
+                    };
                     collection.source = match join.args.get(2) {
                         Some(key) => Source::Matching {
+                            kind,
                             left,
                             right,
                             key: link,
@@ -398,10 +470,12 @@ impl Chain {
                         },
                         None => Source::Join { left, right, link },
                     };
-                    collection.storage = Storage::Pair {
-                        left: collection.storage.element(),
-                        right: Element::Entity,
-                    };
+                    if kind == JoinKind::Pairs {
+                        collection.storage = Storage::Pair {
+                            left: collection.storage.element(),
+                            right: Element::Entity,
+                        };
+                    }
                     calls.pop();
                 } else if let Some(zip) = calls.last()
                     && zip.method == "zip"
@@ -441,12 +515,6 @@ impl Chain {
         for call in calls.drain(1..).rev() {
             match call.method.to_string().as_str() {
                 "__resume" if cursor.is_none() && ordered.is_empty() && candidates.is_none() => {
-                    if matches!(source, Source::Matching { .. }) {
-                        Err(Error::new_spanned(
-                            call,
-                            "use immutable plans for many-to-many joins",
-                        ))?;
-                    }
                     cursor = match call.args.first() {
                         Some(Expr::Path(path)) => {
                             path.path.get_ident().cloned().map(|position| Cursor {
@@ -484,6 +552,7 @@ impl Chain {
                             Source::Related { .. }
                                 | Source::Sorted { .. }
                                 | Source::Matching { .. }
+                                | Source::Expand { .. }
                                 | Source::Zip { .. }
                                 | Source::Join { .. }
                         ) =>

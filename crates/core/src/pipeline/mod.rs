@@ -492,16 +492,24 @@ impl<R: Record> Pipeline<R> {
     }
 
     fn sorted(mut self, field: FieldSpan, width: KeyWidth) -> Self {
-        let input = self.current;
-        let output = self.declare::<R>(StreamCapacity::Like(input));
-        self.steps.push(PipelineStep::Sort {
-            input,
-            output,
-            field,
-            width,
-            run: sort::<R>,
-        });
-        self.cast(output)
+        let ordered = matches!(self.steps.last(), Some(PipelineStep::Sort { field: key, width: bits, output, .. })
+            if *key == field && *bits == width && *output == self.current);
+        match width {
+            KeyWidth::Bits(0) => self,
+            _ if ordered => self,
+            _ => {
+                let input = self.current;
+                let output = self.declare::<R>(StreamCapacity::Like(input));
+                self.steps.push(PipelineStep::Sort {
+                    input,
+                    output,
+                    field,
+                    width,
+                    run: sort::<R>,
+                });
+                self.cast(output)
+            }
+        }
     }
 
     pub fn sort_by<F: FieldMarker>(self, width: KeyWidth) -> Self {

@@ -406,8 +406,18 @@ impl Linked {
     }
 
     pub fn new<S: System>(device: &Device, system: S, cast: Cast, work: Work) -> Self {
-        let lanes = cast.spec.lanes;
-        let (lane_mode, work) = match (lanes, lanes.mode(device), work) {
+        let mode = cast.spec.lanes.mode(device);
+        Self::planned(device, system, cast, work, mode)
+    }
+
+    pub fn planned<S: System>(
+        device: &Device,
+        system: S,
+        cast: Cast,
+        work: Work,
+        mode: LaneMode,
+    ) -> Self {
+        let (lane_mode, work) = match (cast.spec.lanes, mode, work) {
             (Lanes::Search, LaneMode::Plane, Work::Items) => (LaneMode::Plane, Work::Teams),
             (Lanes::Search, mode, work) => (mode, work),
             (_, _, Work::Teams) => (LaneMode::of(device), work),
@@ -734,6 +744,10 @@ pub(super) struct Planned {
 }
 
 pub trait ProgramHost {
+    fn query_mode(&self, lanes: Lanes, _work: &[super::QueryWork]) -> LaneMode {
+        lanes.mode(self.device())
+    }
+
     fn device(&self) -> &Device;
 
     fn host(&self, casts: &[Cast], writers: Writers, launch: impl FnOnce(Vec<BoundArgument>));

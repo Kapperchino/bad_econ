@@ -103,8 +103,15 @@ impl Population {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Input {
-    Partition { entity: Ident, column: Ident },
-    Sorted { entity: Ident, column: Ident },
+    Partition {
+        entity: Ident,
+        column: Ident,
+    },
+    Sorted {
+        entity: Ident,
+        column: Ident,
+        tie: Option<Ident>,
+    },
     QueryGroup,
     QueryFaults,
     Clock,
@@ -113,15 +120,30 @@ pub(super) enum Input {
     Near(Ident),
     Population(Ident),
     Participants(Ident),
-    Claim { entity: Ident, column: Ident },
-    Sum { entity: Ident, column: Ident },
+    Claim {
+        entity: Ident,
+        column: Ident,
+    },
+    Sum {
+        entity: Ident,
+        column: Ident,
+    },
 }
 
 impl Input {
     pub fn binding(&self) -> Ident {
         match self {
             Self::Partition { entity, column } => format_ident!("__by_{}_{column}", snake(entity)),
-            Self::Sorted { entity, column } => format_ident!("__sorted_{}_{column}", snake(entity)),
+            Self::Sorted {
+                entity,
+                column,
+                tie: None,
+            } => format_ident!("__sorted_{}_{column}", snake(entity)),
+            Self::Sorted {
+                entity,
+                column,
+                tie: Some(tie),
+            } => format_ident!("__paired_{}_{column}_{tie}", snake(entity)),
             Self::QueryGroup => format_ident!("__query_group"),
             Self::QueryFaults => format_ident!("__query_faults"),
             Self::Clock => format_ident!("__clock"),
@@ -142,9 +164,19 @@ impl Input {
                 let module = snake(entity);
                 quote!(#binding: ::bad_econ_core::index::Partition<#module::#column>)
             }
-            Self::Sorted { entity, column } => {
+            Self::Sorted {
+                entity,
+                column,
+                tie,
+            } => {
                 let module = snake(entity);
-                quote!(#binding: ::bad_econ_core::index::SortedBy<#module::#column>)
+                let key = match tie {
+                    Some(second) => {
+                        quote!(::bad_econ_core::index::Then<#module::#column, #module::#second>)
+                    }
+                    None => quote!(#module::#column),
+                };
+                quote!(#binding: ::bad_econ_core::index::SortedBy<#key>)
             }
             Self::QueryGroup => quote!(#binding: ::bad_econ_core::system::Group),
             Self::QueryFaults => quote!(mut #binding: ::bad_econ_core::fault::Faults),

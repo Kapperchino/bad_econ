@@ -112,11 +112,22 @@ impl<P: Purpose> SystemParam for Draw<P> {
     }
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
+        let name = unit
+            .spec
+            .draws_with
+            .as_ref()
+            .filter(|alias| {
+                unit.arguments.holds(alias.table)
+                    || unit.spec.indexes.iter().any(|index| {
+                        index.column.table == alias.table && unit.arguments.holds(&index.label())
+                    })
+            })
+            .map_or(unit.spec.name, |alias| alias.name);
         Draw::<P>::__expand_over(
             unit.scope,
             &unit.arguments.read::<ClockInput>(""),
             unit.place().item,
-            name_seed(unit.spec.name),
+            name_seed(name),
         )
     }
 }

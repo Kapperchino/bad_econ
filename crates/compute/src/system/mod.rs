@@ -18,7 +18,8 @@ mod unit;
 
 pub use access::{
     AccessScope, ColumnId, Domain, Fault, FaultId, FilterTouch, Gathering, Gift, GiftKind, Grasp,
-    IndexId, KeyCount, Reach, Settling, Survey, SurveyKind, TallyId, TallyUse, Touch, View,
+    IndexId, KeyCount, NumericKey, Reach, Settling, Survey, SurveyKind, TallyId, TallyUse, TieKey,
+    Touch, View,
 };
 pub use argument::{ArgumentKey, Arguments, BoundArgument, StandIn};
 pub use bad_econ_macros::FrameArg;
@@ -106,7 +107,14 @@ pub enum KeyWrites {
 }
 
 #[derive(Clone, Debug)]
+pub struct DrawAlias {
+    pub table: &'static str,
+    pub name: &'static str,
+}
+
+#[derive(Clone, Debug)]
 pub struct SystemSpec {
+    pub draws_with: Option<DrawAlias>,
     pub name: &'static str,
     pub form: Form,
     pub extent: Extent,
@@ -253,10 +261,15 @@ impl SystemSpec {
         self.reads
             .iter()
             .copied()
-            .chain(self.indexes.iter().map(|index| Touch {
-                column: index.column,
-                reach: Reach::Any,
-            }))
+            .chain(
+                self.indexes
+                    .iter()
+                    .flat_map(IndexId::columns)
+                    .map(|column| Touch {
+                        column,
+                        reach: Reach::Any,
+                    }),
+            )
             .chain(self.surveys.iter().map(|survey| Touch {
                 column: survey.column,
                 reach: Reach::Any,
@@ -289,6 +302,7 @@ impl Cast {
     }
 }
 
+#[derive(Debug)]
 pub struct QueryWork {
     pub source: &'static str,
     pub owners: Option<&'static str>,

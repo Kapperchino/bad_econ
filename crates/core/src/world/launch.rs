@@ -62,6 +62,7 @@ struct Standing {
 
 #[derive(Default)]
 pub(super) struct LaunchPlans {
+    streams: Mutex<Vec<crate::Buffer>>,
     plans: Memo<PlanKey, LaunchPlan>,
     loads: Memo<PlanKey, Vec<Range<usize>>>,
     written: Memo<BTreeSet<ColumnId>, BTreeSet<ColumnId>>,
@@ -149,8 +150,53 @@ impl Crew {
 }
 
 impl World {
+    pub(crate) fn with_stream_buffers<T>(
+        &self,
+        sizes: &[usize],
+        run: impl FnOnce(&[crate::Buffer]) -> T,
+    ) -> T {
+        let pool = &self.plans.streams;
+        let mut spare = std::mem::take(&mut *pool.lock().expect("stream buffers"));
+        let buffers = sizes
+            .iter()
+            .map(|&words| {
+                let best = spare
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, buffer)| (slot, bad_econ_compute::system::word_count(buffer)))
+                    .filter(|(_, capacity)| (words..=words.saturating_mul(2)).contains(capacity))
+                    .min_by_key(|(_, capacity)| *capacity);
+                match best {
+                    Some((slot, _)) => spare.swap_remove(slot),
+                    None => self.device.empty(words),
+                }
+            })
+            .collect::<Vec<_>>();
+        drop(spare);
+        let result = run(&buffers);
+        *pool.lock().expect("stream buffers") = buffers;
+        result
+    }
+
     pub fn lane_mode(&self, lanes: Lanes) -> LaneMode {
         lanes.mode(&self.device)
+    }
+
+    pub(crate) fn query_mode(
+        &self,
+        lanes: Lanes,
+        work: &[bad_econ_compute::system::QueryWork],
+    ) -> LaneMode {
+        match (lanes, work) {
+            (Lanes::Search, [_, ..])
+                if work
+                    .iter()
+                    .all(|query| query.small(|name| self.table(name).rows)) =>
+            {
+                LaneMode::Single
+            }
+            _ => self.lane_mode(lanes),
+        }
     }
 
     pub fn instance<S: System>(&self, system: S) -> SystemInstance {
@@ -169,16 +215,7 @@ impl World {
     ) -> SystemInstance {
         let standings = self.standings(&system, offered);
         let lanes = SystemSpec::shared(&system).lanes;
-        let mode = match (lanes, S::QUERY_WORK) {
-            (Lanes::Search, [_, ..])
-                if S::QUERY_WORK
-                    .iter()
-                    .all(|work| work.small(|name| self.table(name).rows)) =>
-            {
-                LaneMode::Single
-            }
-            _ => self.lane_mode(lanes),
-        };
+        let mode = self.query_mode(lanes, S::QUERY_WORK);
         SystemInstance::new(system, standings, &self.extents, mode, streams)
     }
 
@@ -699,6 +736,10 @@ impl World {
 }
 
 impl ProgramHost for World {
+    fn query_mode(&self, lanes: Lanes, work: &[bad_econ_compute::system::QueryWork]) -> LaneMode {
+        World::query_mode(self, lanes, work)
+    }
+
     fn device(&self) -> &Device {
         &self.device
     }

@@ -1,4 +1,8 @@
+mod projection;
 pub mod query;
+pub mod search;
+pub use bad_econ_macros::projection;
+pub use projection::{PendingProjection, Projection, decode};
 
 use crate::{system::Purpose, table::Table};
 use cubecl::prelude::*;
@@ -47,6 +51,12 @@ pub fn deadline(day: u32, delay: u32, faults: &mut crate::fault::Faults) -> u32 
 pub trait Entity: Table + Sized {
     fn store(self, rows: &mut Self::Mirror, index: usize);
     fn load(rows: &Self::Mirror, index: usize) -> Self;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Scheduled<T> {
+    pub due: u32,
+    pub payload: T,
 }
 
 pub struct Chance;

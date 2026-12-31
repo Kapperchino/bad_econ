@@ -17,7 +17,24 @@ impl fmt::Display for ColumnId {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum NumericKey {
+    Unsigned,
+    Signed,
+    Wide,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TieKey {
+    pub column: ColumnId,
+    pub kind: NumericKey,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Domain {
+    Ordered {
+        key: NumericKey,
+        tie: Option<TieKey>,
+    },
     Unbounded,
     Codes(u32),
     Rows(&'static str),
@@ -31,6 +48,14 @@ pub struct IndexId {
 }
 
 impl IndexId {
+    pub fn columns(&self) -> impl Iterator<Item = ColumnId> {
+        let tie = match self.domain {
+            Domain::Ordered { tie, .. } => tie.map(|t| t.column),
+            _ => None,
+        };
+        std::iter::once(self.column).chain(tie)
+    }
+
     pub fn label(&self) -> String {
         format!("{} {:?}", self.column, self.domain)
     }

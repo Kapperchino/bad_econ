@@ -19,7 +19,12 @@ pub(super) struct Rule {
 }
 
 impl Rule {
-    pub fn compile(model: &super::Model, owner: &Type, mut method: ImplItemFn) -> Result<Self> {
+    pub fn compile(
+        model: &super::Model,
+        owner: &Type,
+        mut method: ImplItemFn,
+        derived: Option<TokenStream>,
+    ) -> Result<Self> {
         let sig = &method.sig;
         if sig.asyncness.is_some()
             || sig.unsafety.is_some()
@@ -56,6 +61,9 @@ impl Rule {
                 None => inputs.push(arg),
             }
         }
+        if let Timing::When(field) = &timing {
+            body.handler = Some(field.clone());
+        }
         timing.apply(model, &entity, &mut method.block)?;
         let lanes = super::query::compile(
             model,
@@ -75,21 +83,28 @@ impl Rule {
         }
         let extra = body.inputs.iter().map(|input| input.parameter(&entity));
         let block = &method.block;
-        let step = body.stage.step(&entity, &name, &timing)?;
+        let step = match derived {
+            Some(columns) => quote!(builder.derived_step(#name, #columns);),
+            None => body.stage.step(&entity, &name, &timing)?,
+        };
+        let prep = model.keys.prepare(model, &name, &body.inputs)?;
+        let prepared = prep.steps;
+        let producers = prep.definition;
         let events = body.stage.parameter(&entity);
         match &method.sig.output {
             ReturnType::Default if let Some(batch) = &body.batch => {
                 if !matches!(body.stage, Stage::Update)
                     || mutable.is_none()
                     || body.inputs.iter().any(|input| {
-                        !matches!(
-                            input,
-                            Input::Clock
-                                | Input::Population(_)
-                                | Input::QueryFaults
-                                | Input::Partition { .. }
-                                | Input::Sum { .. }
-                        )
+                        !matches!(input, Input::Participants(entity) if batch.serves(entity))
+                            && !matches!(
+                                input,
+                                Input::Clock
+                                    | Input::Population(_)
+                                    | Input::QueryFaults
+                                    | Input::Partition { .. }
+                                    | Input::Sum { .. }
+                            )
                     })
                 {
                     Err(Error::new_spanned(
@@ -111,11 +126,12 @@ impl Rule {
             ReturnType::Default => Ok(Self {
                 stage: body.stage,
                 definition: quote! {
+                    #producers
                     #[::bad_econ_core::system(over = #owner #lanes)]
                     #hint
                     fn #name(#mutable __entity: #row, #(#inputs,)* #(#extra,)* #events) #block
                 },
-                step,
+                step: quote!(#prepared #step),
             }),
             output
                 if mutable.is_none()
@@ -187,6 +203,7 @@ struct Body<'a> {
     model: &'a super::Model,
     owner: Ident,
     stage: Stage,
+    handler: Option<Ident>,
     batch: Option<transaction::Batch>,
     loops: usize,
     inputs: BTreeSet<Input>,
@@ -216,6 +233,7 @@ impl<'a> Body<'a> {
             model,
             owner: entity.clone(),
             stage: Stage::Update,
+            handler: None,
             batch: None,
             loops: 0,
             inputs: BTreeSet::new(),
@@ -422,7 +440,7 @@ impl<'a> Body<'a> {
                 if named(&call.receiver, "self")
                     && matches!(
                         call.method.to_string().as_str(),
-                        "transaction" | "batch_transaction"
+                        "transaction" | "batch_transaction" | "batch_lots"
                     ) =>
             {
                 let mut transaction = transaction::Transaction::default().plan(self, call)?;
@@ -433,6 +451,12 @@ impl<'a> Body<'a> {
                 if let Some(field) = own(&call.receiver)
                     && let Some(queue) = self.model.queue(&self.owner, field) =>
             {
+                if call.method == "payload" && self.handler.as_ref() != Some(field) {
+                    Err(Error::new_spanned(
+                        call,
+                        format!("read this payload inside #[when({field})]"),
+                    ))?;
+                }
                 let mut operation = queue.operation(call, &mut self.inputs)?;
                 self.visit_expr_mut(&mut operation);
                 Some(operation)
@@ -484,6 +508,15 @@ impl<'a> Body<'a> {
                         Some(self.stage.spawn(self.model, &self.owner, &args[0])?)
                     }
                     "despawn" if args.is_empty() => Some(self.stage.despawn(&self.owner, expr)?),
+                    "nearest" if args.len() == 2 => {
+                        let field = own(&call.args[0]).ok_or_else(|| {
+                            Error::new_spanned(call, "use a position field with #[sight]")
+                        })?;
+                        let near = Input::Near(field.clone());
+                        let binding = near.binding();
+                        self.inputs.insert(near);
+                        Some(super::search::nearest(&binding, field, &args[1]))
+                    }
                     "index" if args.is_empty() => Some(parse_quote!(__entity.id().row())),
                     "day" if args.is_empty() => {
                         self.inputs.insert(Input::Clock);
@@ -518,6 +551,12 @@ impl<'a> Body<'a> {
                     .iter()
                     .find(|population| population.matches(&call.receiver));
                 match query {
+                    Some(population) if call.method == "shortest_path" => {
+                        let binding = population.reader(&mut self.inputs);
+                        let mut route = super::search::route(&binding, call, &mut self.inputs)?;
+                        self.visit_expr_mut(&mut route);
+                        Some(route)
+                    }
                     Some(population) => {
                         let binding = population.reader(&mut self.inputs);
                         args.iter_mut().for_each(|arg| self.visit_expr_mut(arg));

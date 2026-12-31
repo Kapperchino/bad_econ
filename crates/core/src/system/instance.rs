@@ -147,6 +147,7 @@ impl<S: System> SystemBody for Scheduled<S> {
 
 #[derive(Clone, Debug)]
 pub struct SystemInstance {
+    pub(crate) work: &'static [bad_econ_compute::system::QueryWork],
     pub key: SpecKey,
     pub standings: Standings,
     pub spec: Arc<SystemSpec>,
@@ -190,6 +191,7 @@ impl SystemInstance {
             streams: streams.clone(),
         });
         Self {
+            work: S::QUERY_WORK,
             key: SpecKey::of::<S>(&standings),
             standings,
             spec,

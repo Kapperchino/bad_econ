@@ -20,6 +20,7 @@ use cubecl::prelude::*;
 use std::marker::PhantomData;
 
 pub use bad_econ_compute::system::IndexId;
+use bad_econ_compute::system::{NumericKey, TieKey};
 
 pub trait Index: 'static {
     fn id() -> IndexId;
@@ -28,7 +29,7 @@ pub trait Index: 'static {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum RangePass {
     Keys,
-    Half(u32),
+    Half { shift: u32, mask: u32 },
     Ranges,
 }
 
@@ -72,8 +73,8 @@ fn build_ranges(input: Config<RangeInput>, members: Members) {
     if item < input.items {
         match comptime!(input.pass) {
             RangePass::Keys => input.fill_key(item),
-            RangePass::Half(shift) => {
-                let key = input.table.half(item, comptime!(shift));
+            RangePass::Half { shift, mask } => {
+                let key = input.table.half(item, comptime!(shift), comptime!(mask));
                 input.keys.set(item, key);
             }
             RangePass::Ranges => input.fill_ranges(item),
@@ -96,6 +97,11 @@ impl From<GroupedOrder> for OrderPlace {
     }
 }
 
+struct Digit {
+    column: crate::table::ColumnId,
+    pass: RangePass,
+}
+
 pub struct IndexStore {
     pub(crate) order: CubeTensor,
     pub(crate) ranges: CubeTensor,
@@ -108,24 +114,24 @@ impl IndexStore {
         match id.domain {
             Domain::Rows(target) | Domain::Links(target) => world.table(target).rows.max(1),
             Domain::Codes(codes) => codes as usize,
-            Domain::Unbounded => 1,
+            Domain::Unbounded | Domain::Ordered { .. } => 1,
         }
     }
 
     pub fn build(device: &Device, table: &TableStore, id: IndexId, world: &World) -> Self {
         let domain = Self::domain(id, world);
         let bits = match id.domain {
-            Domain::Unbounded => u32::BITS,
+            Domain::Unbounded | Domain::Ordered { .. } => u32::BITS,
             Domain::Rows(_) | Domain::Links(_) | Domain::Codes(_) => key_bits(domain),
         };
         let items = table.rows.max(1);
         let groups = KeyGroups::new(device, items);
         let ranges = device.empty(2 * domain);
         device.clear(&ranges);
-        let launch = |pass, region| {
+        let launch = |column, pass, region| {
             dispatch(device, build_ranges, Tiling::items(items), {
                 RangeInputLaunch {
-                    table: KeyedRowsLaunch::of(table, id),
+                    table: KeyedRowsLaunch::of(table, IndexId { column, ..id }),
                     order: groups.buffer.buffer_arg(),
                     keys: groups.keys.buffer_arg(),
                     ranges: ranges.buffer_arg(),
@@ -137,13 +143,41 @@ impl IndexStore {
             });
         };
         let sorted = match id.domain {
-            Domain::Unbounded => groups.sort_words(device, &[16, 16], |word| {
-                launch(RangePass::Half(word as u32 * 16), 0);
-            }),
+            Domain::Unbounded | Domain::Ordered { .. } => {
+                let (key, tie) = match id.domain {
+                    Domain::Ordered { key, tie } => (key, tie),
+                    _ => (NumericKey::Unsigned, None),
+                };
+                let primary = TieKey {
+                    column: id.column,
+                    kind: key,
+                };
+                let keys = tie.into_iter().chain([primary]);
+                let digits = keys
+                    .flat_map(|key| {
+                        let words = table.layout.span(key.column).words;
+                        let mask = match key.kind {
+                            NumericKey::Signed => 1u32 << 31,
+                            NumericKey::Unsigned | NumericKey::Wide => 0,
+                        };
+                        (0..words * 2).map(move |half| Digit {
+                            column: key.column,
+                            pass: RangePass::Half {
+                                shift: half * 16,
+                                mask,
+                            },
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                groups.sort_words(device, &vec![16; digits.len()], |word| {
+                    let digit = &digits[word];
+                    launch(digit.column, digit.pass, 0);
+                })
+            }
             Domain::Rows(_) | Domain::Links(_) | Domain::Codes(_) => {
-                launch(RangePass::Keys, 0);
+                launch(id.column, RangePass::Keys, 0);
                 let sorted = groups.sort(device, bits);
-                launch(RangePass::Ranges, sorted.region);
+                launch(id.column, RangePass::Ranges, sorted.region);
                 sorted
             }
         };
@@ -302,6 +336,64 @@ where
     }
 }
 
+pub trait Sortable: Column {
+    const KEY: NumericKey;
+}
+
+impl Sortable for u32 {
+    const KEY: NumericKey = NumericKey::Unsigned;
+}
+
+impl Sortable for i32 {
+    const KEY: NumericKey = NumericKey::Signed;
+}
+
+impl Sortable for u64 {
+    const KEY: NumericKey = NumericKey::Wide;
+}
+
+pub trait SortColumns: 'static {
+    type Table: crate::table::TableName;
+    fn order() -> IndexId;
+}
+
+impl<C: ColumnMarker<Value: Sortable>> SortColumns for C {
+    type Table = C::Table;
+    fn order() -> IndexId {
+        let domain = match C::Value::KEY {
+            NumericKey::Unsigned => Domain::Unbounded,
+            key => Domain::Ordered { key, tie: None },
+        };
+        IndexId {
+            column: C::ID,
+            domain,
+        }
+    }
+}
+
+pub struct Then<A, B>(PhantomData<(A, B)>);
+
+impl<A, B> SortColumns for Then<A, B>
+where
+    A: ColumnMarker<Value: Sortable>,
+    B: ColumnMarker<Value: Sortable, Table = A::Table>,
+{
+    type Table = A::Table;
+
+    fn order() -> IndexId {
+        IndexId {
+            column: A::ID,
+            domain: Domain::Ordered {
+                key: A::Value::KEY,
+                tie: Some(TieKey {
+                    column: B::ID,
+                    kind: B::Value::KEY,
+                }),
+            },
+        }
+    }
+}
+
 #[derive(CubeType)]
 pub struct SortedBy<C: 'static> {
     input: IndexInput,
@@ -310,7 +402,7 @@ pub struct SortedBy<C: 'static> {
 }
 
 #[cube]
-impl<C: ColumnMarker> SortedBy<C> {
+impl<C: SortColumns> SortedBy<C> {
     pub fn over(input: &IndexInput) -> SortedBy<C> {
         SortedBy::<C> {
             input: input.clone(),
@@ -325,10 +417,7 @@ impl<C: ColumnMarker> SortedBy<C> {
     pub fn nth(&self, at: u32) -> Ref<C::Table> {
         Ref::<C::Table>::new(self.input.row(at))
     }
-}
 
-#[cube]
-impl<C: ColumnMarker<Value = u32>> SortedBy<C> {
     pub fn position(&self, at: u32) -> u32 {
         self.input.row(at)
     }
@@ -343,12 +432,9 @@ impl<C: ColumnMarker> Index for Partition<C> {
     }
 }
 
-impl<C: ColumnMarker> Index for SortedBy<C> {
+impl<C: SortColumns> Index for SortedBy<C> {
     fn id() -> IndexId {
-        IndexId {
-            column: C::ID,
-            domain: Domain::Unbounded,
-        }
+        C::order()
     }
 }
 
@@ -367,7 +453,7 @@ impl<C: ColumnMarker> SystemParam for Partition<C> {
     }
 }
 
-impl<C: ColumnMarker> SystemParam for SortedBy<C> {
+impl<C: SortColumns> SystemParam for SortedBy<C> {
     fn indexes() -> Vec<IndexId> {
         vec![Self::id()]
     }

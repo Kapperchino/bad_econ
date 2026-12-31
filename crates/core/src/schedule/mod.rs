@@ -284,6 +284,7 @@ impl<C> IntoNode<C> for HostStage<C> {
 }
 
 pub struct StageDeclaration<C> {
+    derived: Option<Vec<crate::table::ColumnId>>,
     pub name: &'static str,
     pub phase: Option<&'static str>,
     pub node: Node<C>,
@@ -319,6 +320,7 @@ impl<C> Schedule<C> {
 
     pub fn stage(&mut self, name: &'static str, node: impl IntoNode<C>) -> StageHandle<'_, C> {
         self.stages.push(StageDeclaration {
+            derived: None,
             name,
             phase: None,
             node: node.into_node(),
@@ -408,6 +410,10 @@ impl<'a, C> StageHandle<'a, C> {
     pub fn during(mut self, phase: &'static str) -> Self {
         self.declaration().phase = Some(phase);
         self
+    }
+
+    pub(crate) fn derived(mut self, columns: Vec<crate::table::ColumnId>) {
+        self.declaration().derived = Some(columns);
     }
 
     pub fn every(mut self, cadence: Cadence) -> Self {

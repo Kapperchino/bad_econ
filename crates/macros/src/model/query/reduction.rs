@@ -160,7 +160,12 @@ impl Fold {
                             finish: quote!(let #result = __query_acc.finish_query(&#group, &mut __query_faults);),
                         }
                     }
-                    Reduction::Count if matches!(chain.source, super::Source::Matching { .. }) => {
+                    Reduction::Count
+                        if matches!(
+                            chain.source,
+                            super::Source::Matching { .. } | super::Source::Expand { .. }
+                        ) =>
+                    {
                         inputs.insert(Input::QueryFaults);
                         Self {
                             begin: quote!(let mut #state = 0u64;),

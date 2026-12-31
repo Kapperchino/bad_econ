@@ -81,7 +81,7 @@ impl Stage {
     }
 }
 
-pub(super) fn initializer(item: &ItemStruct) -> Result<TokenStream> {
+pub(super) fn initializer(item: &ItemStruct, reset: TokenStream) -> Result<TokenStream> {
     let mut item = item.clone();
     super::queue::Queue::expand(&mut item)?;
     let entity = &item.ident;
@@ -104,6 +104,48 @@ pub(super) fn initializer(item: &ItemStruct) -> Result<TokenStream> {
         #[::bad_econ_core::system(over = Stream<#record>)]
         fn #create(value: #record, mut child: #row) {
             #(child.#setters(value.#names);)*
+            #reset
         }
     })
+}
+
+fn emission(stmt: &syn::Stmt) -> bool {
+    matches!(stmt, syn::Stmt::Expr(Expr::MethodCall(call), _)
+        if matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident("self"))
+            && matches!(call.method.to_string().as_str(), "spawn" | "despawn")
+            && call.args.iter().all(super::query::Reads::accepts))
+}
+
+pub(super) fn split(method: syn::ImplItemFn) -> Vec<syn::ImplItemFn> {
+    let (guard, events) = match method.block.stmts.as_slice() {
+        [syn::Stmt::Expr(Expr::If(branch), _)]
+            if branch.else_branch.is_none() && super::query::Reads::accepts(&branch.cond) =>
+        {
+            (Some(&branch.cond), branch.then_branch.stmts.as_slice())
+        }
+        body => (None, body),
+    };
+    let separate = method.attrs.iter().all(|attr| attr.path().is_ident("doc"))
+        && method
+            .sig
+            .receiver()
+            .is_some_and(|receiver| receiver.mutability.is_none())
+        && events.len() > 1
+        && events.iter().all(emission);
+    match separate {
+        false => vec![method],
+        true => events
+            .iter()
+            .enumerate()
+            .map(|(slot, event)| {
+                let mut part = method.clone();
+                part.sig.ident = format_ident!("{}_event_{slot}", method.sig.ident);
+                part.block = match guard {
+                    Some(test) => parse_quote!({ if #test { #event } }),
+                    None => parse_quote!({ #event }),
+                };
+                part
+            })
+            .collect(),
+    }
 }

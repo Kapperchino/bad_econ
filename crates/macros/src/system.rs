@@ -21,6 +21,22 @@ use syn::{
     spanned::Spanned,
 };
 
+struct DrawAlias {
+    table: Type,
+    name: Ident,
+}
+
+impl Parse for DrawAlias {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let table = input.parse()?;
+        input.parse::<Token![,]>()?;
+        Ok(Self {
+            table,
+            name: input.parse()?,
+        })
+    }
+}
+
 enum Over {
     Table(Path),
     Stream(Type),
@@ -678,6 +694,13 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     let arguments = parse2(arguments)?;
     let item: ItemFn = parse2(item)?;
     let endpoint = Endpoint::of(&item, &arguments)?;
+    let draws_with = match attribute::<DrawAlias>(&item.attrs, "draws_with")? {
+        Some(DrawAlias { table, name }) => quote!(Some(bad_econ_compute::system::DrawAlias {
+            table: <#table as ::bad_econ_core::table::TableName>::NAME,
+            name: stringify!(#name),
+        })),
+        None => quote!(None),
+    };
     let work = attribute::<Expr>(&item.attrs, "query_work")?.map(|expr| {
         quote! {
             const QUERY_WORK: &'static [bad_econ_compute::system::QueryWork] = &#expr;
@@ -944,6 +967,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             ) -> bad_econ_compute::system::SystemSpec {
                 let declared = bad_econ_compute::system::SystemSpec {
                     name: #label,
+                    draws_with: #draws_with,
                     form: Self::FORM,
                     extent: #extent,
                     filter: #filter,

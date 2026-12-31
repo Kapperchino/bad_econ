@@ -153,6 +153,15 @@ impl WorldBuilder {
         self.step_every(Cadence::Daily, system)
     }
 
+    #[doc(hidden)]
+    pub fn derived_step<S: System>(&mut self, system: S, columns: Vec<ColumnId>) {
+        let name = system.spec().name;
+        self.schedule
+            .resolve_conflicts(ConflictRule::Registration)
+            .stage(name, system)
+            .derived(columns);
+    }
+
     pub fn step_every<S: System>(&mut self, cadence: Cadence, system: S) -> &mut Self {
         let name = system.spec().name;
         self.schedule

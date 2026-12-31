@@ -492,7 +492,7 @@ mod freight {
 
     impl Depot {
         fn distribute(&self, shipments: &mut [Shipment]) {
-            let total = query(demand(self.count));
+            let total = demand(self.count);
             (0u32..self.count)
                 .scan(|i| weight(i))
                 .allocate(self.supply, total, |i, _| weight(i))
@@ -633,6 +633,7 @@ fn model_zip_stops_at_the_shorter_source_and_folds_in_order_on_gpu() -> Result<(
 }
 
 mod collections;
+mod engine;
 mod lazy;
 mod stages;
 mod timing;

@@ -19,6 +19,32 @@ struct Partner {
 }
 
 impl Partner {
+    fn assign(&self, primary: &Self, owner: &Ident) -> TokenStream {
+        let Self {
+            field,
+            table,
+            row,
+            index,
+        } = self;
+        let driver = &primary.field;
+        let supplier = &primary.row;
+        quote! {
+            let __link = __customers.at(__entity.id()).#field();
+            let mut #row = #table.claim_at(__link);
+            let mut __allocated = false;
+            if __link.row() < #table.count() {
+                let __count = #index.count(__link.row());
+                if __count > 0 {
+                    let __start = Ref::<#owner>::new(__clock.day() % max(#index.total(), 1u32));
+                    let __turn = #index.before(__link.row(), __start) % __count;
+                    let __winner = __customers.at(#index.nth(__link.row(), __turn));
+                    __allocated = __winner.#driver().row() == #supplier.id().row();
+                }
+            }
+            __accepted = __accepted && __allocated;
+        }
+    }
+
     fn reserve(&self, owner: &Ident, partners: usize) -> TokenStream {
         let Self {
             field,
@@ -51,9 +77,14 @@ impl Partner {
 pub(super) struct Batch {
     entity: Ident,
     partner: Partner,
+    additional: BTreeMap<Ident, Partner>,
 }
 
 impl Batch {
+    pub fn serves(&self, entity: &Ident) -> bool {
+        self.additional.contains_key(entity)
+    }
+
     pub fn definition(
         &self,
         owner: &Ident,
@@ -84,8 +115,12 @@ impl Batch {
 #[derive(Default)]
 pub(super) struct Transaction {
     partners: BTreeMap<Ident, Partner>,
+    first: Option<Ident>,
     checks: Vec<Expr>,
     balances: BTreeMap<Ident, Account>,
+    requested: Option<Expr>,
+    rates: BTreeMap<Ident, Vec<Ident>>,
+    scale: TokenStream,
     prepare: TokenStream,
     credits: TokenStream,
 }
@@ -136,6 +171,7 @@ impl Transaction {
                 let index = partition.binding();
                 body.inputs.insert(partition);
                 body.inputs.insert(Input::Clock);
+                self.first.get_or_insert_with(|| entity.clone());
                 self.partners.insert(
                     entity.clone(),
                     Partner {
@@ -205,19 +241,47 @@ impl Transaction {
             ))?;
         }
         let available = format_ident!("{}_{}_left", account.row, account.column);
+        match &self.requested {
+            Some(_) => {
+                let width = &body.model.account(&account.entity, &account.column)?.width;
+                let rate = format_ident!("__rate_{pos}");
+                self.rates
+                    .entry(available.clone())
+                    .or_default()
+                    .push(rate.clone());
+                self.prepare.extend(quote!(let #rate: #width = #value;));
+                self.scale.extend(quote! {
+                    let #amount = ((#rate as u64) * (__lots as u64)) as #width;
+                    #available -= #amount;
+                });
+            }
+            None => self.prepare.extend(quote! {
+                let #amount = #value;
+                __accepted = __accepted && #available >= #amount;
+                #available -= min(#available, #amount);
+            }),
+        }
         self.balances.entry(available.clone()).or_insert(account);
-        self.prepare.extend(quote! {
-            let #amount = #value;
-            __accepted = __accepted && #available >= #amount;
-            #available -= min(#available, #amount);
-        });
         Ok(())
     }
 
     pub fn plan(mut self, body: &mut Body<'_>, call: &ExprMethodCall) -> Result<Expr> {
-        let block = match call.args.first() {
+        let batch = call.method == "batch_transaction" || call.method == "batch_lots";
+        if call.method == "batch_lots" {
+            let request = call
+                .args
+                .first()
+                .filter(|expr| Reads::accepts(expr))
+                .ok_or_else(|| {
+                    Error::new_spanned(call, "supply the maximum lot count before the transaction")
+                })?;
+            self.requested = Some(request.clone());
+        }
+        let block = match call.args.last() {
             Some(Expr::Closure(action))
-                if call.args.len() == 1 && action.inputs.is_empty() && body.loops == 0 =>
+                if call.args.len() == 1 + usize::from(self.requested.is_some())
+                    && action.inputs.is_empty()
+                    && body.loops == 0 =>
             {
                 match &*action.body {
                     Expr::Block(block) => Some(&block.block),
@@ -258,30 +322,45 @@ impl Transaction {
             ))?;
         }
         let Self {
-            partners,
+            mut partners,
+            first,
             checks,
             balances,
+            requested,
+            rates,
+            scale,
             prepare,
             credits,
             ..
         } = self;
-        let mut partners = partners;
-        if call.method == "batch_transaction" {
-            let (entity, partner) = partners
-                .pop_first()
-                .filter(|_| partners.is_empty() && body.batch.is_none())
+        if batch {
+            let (entity, partner) = first
+                .and_then(|name| partners.remove_entry(&name))
+                .filter(|_| body.batch.is_none())
                 .ok_or_else(|| {
                     Error::new_spanned(
                         call,
-                        "a batch requires exactly one partner population and one batch per rule",
+                        "a batch requires a partner population and one batch per rule",
                     )
                 })?;
             body.inputs.remove(&Input::Participants(entity.clone()));
-            body.batch = Some(Batch { entity, partner });
+            body.batch = Some(Batch {
+                entity,
+                partner,
+                additional: std::mem::take(&mut partners),
+            });
         }
-        let participants = partners
-            .values()
-            .map(|partner| partner.reserve(&body.owner, partners.len()));
+        let participants = match &body.batch {
+            Some(driver) if batch => driver
+                .additional
+                .values()
+                .map(|partner| partner.assign(&driver.partner, &body.owner))
+                .collect::<Vec<_>>(),
+            _ => partners
+                .values()
+                .map(|partner| partner.reserve(&body.owner, partners.len()))
+                .collect(),
+        };
         let mut opening = TokenStream::new();
         let mut debits = TokenStream::new();
         for (balance, account) in balances {
@@ -290,19 +369,45 @@ impl Transaction {
             opening.extend(quote!(let mut #balance = #row.#column();));
             debits.extend(quote!(#row.#set(#balance);));
         }
+        let limits = rates.iter().map(|(balance, rates)| {
+            quote! {
+                let mut __per_lot = 0u64;
+                #(
+                    let __next = __per_lot + (#rates as u64);
+                    __accepted = __accepted && __next >= __per_lot;
+                    __per_lot = __next;
+                )*
+                if __per_lot > 0u64 {
+                    __lots = min(__lots as u64, (#balance as u64) / max(__per_lot, 1u64)) as u32;
+                }
+            }
+        });
+        let volume = requested.as_ref().map(|maximum| {
+            quote! {
+                let mut __lots = 0u32;
+                __lots += #maximum;
+            }
+        });
+        let outcome = match requested {
+            Some(_) => quote!(select(__accepted, __lots, 0u32)),
+            None => quote!(__accepted),
+        };
         Ok(parse_quote!({
+            #volume
             let mut __accepted = true;
             #(#participants)*
             #(__accepted = __accepted && (#checks);)*
             if __accepted {
                 #opening
                 #prepare
+                #(#limits)*
                 if __accepted {
+                    #scale
                     #debits
                     #credits
                 }
             }
-            __accepted
+            #outcome
         }))
     }
 }

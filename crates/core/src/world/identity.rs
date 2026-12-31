@@ -1,14 +1,15 @@
-use super::{TableStore, World};
+use super::World;
 use crate::{
     system,
     table::{Column, ColumnId, Identity, Mirror, TableName},
 };
 use anyhow::{Context, Result};
 use bad_econ_compute::{
+    parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
     storage::{
-        layout::{TICK_WORDS, decode},
+        layout::TICK_WORDS,
         tiles::Words,
-        words::{Ticks, plus, ticks},
+        words::{Ticks, equal, lt, plus, ticks},
     },
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
@@ -40,6 +41,57 @@ fn stamp_rows(input: Config<StampInput>, members: Members) {
             input.column + (input.first + members.item) * comptime!(TICK_WORDS as u32),
             identity,
         );
+    }
+}
+
+#[derive(CubeType)]
+struct Earlier {
+    words: Words,
+    column: u32,
+    target: Ticks,
+}
+
+#[cube]
+impl Earlier {
+    fn at(&self, row: u32) -> Ticks {
+        self.words
+            .amount(self.column + row * comptime!(TICK_WORDS as u32))
+    }
+}
+
+#[cube]
+impl SortedProbe for Earlier {
+    fn precedes(&self, row: u32) -> bool {
+        lt(self.at(row), self.target)
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct LookupInput {
+    words: Words,
+    column: u32,
+    rows: u32,
+    requested: Words,
+    results: Words,
+}
+
+#[system(threads)]
+fn locate_identities(input: Config<LookupInput>, members: Members) {
+    let mut input = input.value;
+    let at = members.item;
+    if at < input.results.len() {
+        let target = input.requested.amount(at * comptime!(TICK_WORDS as u32));
+        let probe = Earlier {
+            words: input.words.clone(),
+            column: input.column,
+            target,
+        };
+        let row = partition_point::<Earlier>(&probe, 0u32, input.rows);
+        let mut result = u32::MAX.runtime();
+        if row < input.rows && equal(probe.at(min(row, input.rows - 1)), target) {
+            result = row;
+        }
+        input.results.set(at, result);
     }
 }
 
@@ -113,21 +165,43 @@ impl World {
         mirror
     }
 
-    fn identities_of(&self, table: &TableStore, column: ColumnId) -> Result<Vec<u64>> {
-        let cells = table.strip(column, 0);
-        let words = self
-            .device
-            .read_range(&table.buffer, cells.start, cells.len())?;
-        Ok(decode(&words))
-    }
-
-    pub fn find<T: TableName>(&self, identity: u64) -> Result<Option<usize>> {
+    pub fn find_many<T: TableName>(&self, ids: &[u64]) -> Result<Vec<Option<usize>>> {
         let column = self
             .identity_column(T::NAME)
             .with_context(|| format!("{} has no #[identity] column", T::NAME))?;
-        Ok(self
-            .identities_of(self.table(T::NAME), column)?
-            .binary_search(&identity)
-            .ok())
+        let table = self.table(T::NAME);
+        match (ids.len(), table.rows) {
+            (0, _) | (_, 0) => Ok(vec![None; ids.len()]),
+            (count, rows) => {
+                let words = ids
+                    .iter()
+                    .flat_map(|&id| [id as u32, (id >> 32) as u32])
+                    .collect::<Vec<_>>();
+                let requested = self.device.tensor(&words);
+                let results = self.device.empty(count);
+                dispatch(
+                    &self.device,
+                    locate_identities,
+                    Tiling::items(count),
+                    LookupInputLaunch {
+                        words: table.buffer.buffer_arg(),
+                        column: table.strip(column, 0).start as u32,
+                        rows: rows as u32,
+                        requested: requested.buffer_arg(),
+                        results: results.buffer_arg(),
+                    },
+                );
+                Ok(self
+                    .device
+                    .read(&results)?
+                    .into_iter()
+                    .map(|row| (row != u32::MAX).then_some(row as usize))
+                    .collect())
+            }
+        }
+    }
+
+    pub fn find<T: TableName>(&self, identity: u64) -> Result<Option<usize>> {
+        Ok(self.find_many::<T>(&[identity])?.pop().flatten())
     }
 }

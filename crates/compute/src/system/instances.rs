@@ -480,10 +480,18 @@ impl<'a, H: ProgramHost> Chain<'a, H> {
         self
     }
 
-    pub fn rows_under<S: System>(self, system: S, standings: &Standings) -> Self {
+    pub fn rows_under<S: System>(mut self, system: S, standings: &Standings) -> Self {
         let cast = Cast::under(&system, standings);
         let work = Work::over_rows(cast.spec.lanes);
-        self.link(system, cast, work)
+        let mode = self.host.query_mode(cast.spec.lanes, S::QUERY_WORK);
+        self.links.push(Linked::planned(
+            self.host.device(),
+            system,
+            cast,
+            work,
+            mode,
+        ));
+        self
     }
 
     pub fn items<S: System>(self, system: S) -> Self {

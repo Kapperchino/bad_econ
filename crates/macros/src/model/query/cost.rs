@@ -24,7 +24,7 @@ fn constant(expr: &Expr) -> Option<u32> {
 fn bound(source: &Source) -> Option<u32> {
     match source {
         Source::Range { first, past } => Some(constant(past)?.saturating_sub(constant(first)?)),
-        Source::Sorted { .. } | Source::Matching { .. } => None,
+        Source::Sorted { .. } | Source::Matching { .. } | Source::Expand { .. } => None,
         Source::Join { left, .. } => bound(left),
         Source::Zip { left, right } => bound(left).into_iter().chain(bound(right)).min(),
         Source::Related { .. } | Source::Rows(_) => None,

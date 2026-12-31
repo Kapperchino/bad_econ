@@ -33,16 +33,19 @@ pub(super) struct Deferred<'a, 'm> {
     next: usize,
     sources: &'a Sources<'m>,
     bindings: BTreeMap<Ident, Expr>,
+    error: Option<syn::Error>,
 }
 
 impl<'a, 'm> Deferred<'a, 'm> {
-    pub fn expand(sources: &'a Sources<'m>, block: &mut Block) {
-        Self {
+    pub fn expand(sources: &'a Sources<'m>, block: &mut Block) -> syn::Result<()> {
+        let mut state = Self {
+            error: None,
             next: 0,
             sources,
             bindings: BTreeMap::new(),
-        }
-        .visit_block_mut(block);
+        };
+        state.visit_block_mut(block);
+        state.error.map_or(Ok(()), Err)
     }
 
     fn pipeline(&self, expr: &Expr) -> bool {
@@ -60,6 +63,9 @@ impl<'a, 'm> Deferred<'a, 'm> {
                     | "zip"
                     | "join"
                     | "join_by"
+                    | "semi_join_by"
+                    | "anti_join_by"
+                    | "flat_map"
                     | "sort_by_key"
                     | "group_by"
                     | "partition"
@@ -127,6 +133,10 @@ impl VisitMut for Deferred<'_, '_> {
                             if let Ok(Some(chain)) =
                                 Chain::parse(&probe, |name| self.sources.storage(name))
                             {
+                                if chain.nested_cursor() {
+                                    let inner = format_ident!("{position}_inner");
+                                    block.stmts.push(parse_quote!(let mut #inner = 0u32;));
+                                }
                                 for (at, adapter) in chain.adapters.iter().enumerate() {
                                     let state = Cursor::state(&position, at);
                                     let setup = adapter.setup(&state);
@@ -162,6 +172,42 @@ impl VisitMut for Deferred<'_, '_> {
 
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
         match expr {
+            Expr::MethodCall(call)
+                if call.method == "related"
+                    && let Expr::Path(path) = &*call.receiver
+                    && let Some(name) = path.path.get_ident()
+                    && let Some(source) = self.sources.population(name) =>
+            {
+                let target = self.sources.model.links.get(source.entity());
+                let field = match call.args.first() {
+                    Some(Expr::Closure(relation))
+                        if call.args.len() == 1
+                            && relation.inputs.len() == 1
+                            && let Some(Pat::Ident(row)) = relation.inputs.first()
+                            && let Expr::Field(field) = &*relation.body
+                            && let Expr::Path(path) = &*field.base
+                            && path.path.is_ident(&row.ident)
+                            && let syn::Member::Named(column) = &field.member =>
+                    {
+                        Some(column)
+                    }
+                    _ => None,
+                };
+                match field {
+                    Some(column)
+                        if target.and_then(|links| links.get(column))
+                            == Some(self.sources.owner) =>
+                    {
+                        *expr = parse_quote!(#name.iter().filter(|__related| __related.#column.row() == self.index()));
+                    }
+                    _ => {
+                        self.error = Some(syn::Error::new_spanned(
+                            call,
+                            "use rows.related(|r| r.link) with a Ref to the current population",
+                        ))
+                    }
+                }
+            }
             Expr::Path(path)
                 if let Some(name) = path.path.get_ident()
                     && let Some(plan) = self.bindings.get(name) =>

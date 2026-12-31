@@ -64,7 +64,52 @@ enum CompiledStep {
     Stage(usize),
 }
 
+struct Reuse {
+    columns: Vec<crate::table::ColumnId>,
+    previous: std::sync::Mutex<crate::world::Revisions>,
+    skips: std::sync::atomic::AtomicU64,
+}
+
+impl Reuse {
+    fn for_stage(declared: &[crate::table::ColumnId], access: &StageAccess) -> Option<Self> {
+        let writes = access
+            .writes
+            .iter()
+            .map(|touch| touch.column)
+            .collect::<BTreeSet<_>>();
+        let reads = access
+            .reads
+            .iter()
+            .map(|touch| touch.column)
+            .collect::<BTreeSet<_>>();
+        let stable =
+            access.scope == AccessScope::Listed && !writes.is_empty() && reads.is_disjoint(&writes);
+        stable.then(|| {
+            let mut columns = reads.union(&writes).copied().collect::<BTreeSet<_>>();
+            columns.extend(declared);
+            for &table in &access.tables {
+                if !columns.iter().any(|column| column.table == table) {
+                    columns.insert(crate::table::ColumnId { table, name: "" });
+                }
+            }
+            Self {
+                columns: columns.into_iter().collect(),
+                previous: Default::default(),
+                skips: Default::default(),
+            }
+        })
+    }
+
+    fn current(&self, world: &World) -> bool {
+        self.previous
+            .lock()
+            .expect("derived rule revisions")
+            .matches(world, &self.columns)
+    }
+}
+
 struct PlannedStep<C> {
+    reuse: Option<Reuse>,
     stages: Vec<usize>,
     step: CompiledStep,
     cadence: Cadence,
@@ -190,7 +235,9 @@ fn joins<C>(
     let first = &declarations[group[0]];
     let next = &declarations[stage];
     let same_extent = same_rows(&instances[group[0]], &instances[stage]);
-    let same_gate = first.cadence == next.cadence
+    let same_gate = first.derived.is_none()
+        && next.derived.is_none()
+        && first.cadence == next.cadence
         && first.phase == next.phase
         && first.gate.map(|gate| gate as usize) == next.gate.map(|gate| gate as usize);
     let access = graph.access(stage);
@@ -436,6 +483,10 @@ impl<C> Schedule<C> {
                 let first = &self.stages[stages[0]];
                 Ok(PlannedStep {
                     step: self.step(&stages, &instances, world)?,
+                    reuse: first
+                        .derived
+                        .as_ref()
+                        .and_then(|columns| Reuse::for_stage(columns, graph.access(stages[0]))),
                     cadence: first.cadence,
                     phase: first.phase,
                     gate: first.gate,
@@ -518,12 +569,27 @@ impl<C: Driver> CompiledSchedule<C> {
     fn run_planned(&self, planned: &PlannedStep<C>, context: &mut C) -> Result<()> {
         let gated = planned.gate.map_or(Gating::Run, |gate| gate(context));
         match (planned.cadence.runs_on(context.world().moment.day), gated) {
-            (Gating::Run, Gating::Run) => recorded(
-                context,
-                Scope::Stage,
-                || self.name(planned),
-                |context| self.run_step(planned, context),
-            ),
+            (Gating::Run, Gating::Run) => match &planned.reuse {
+                Some(reuse) if reuse.current(context.world()) => {
+                    reuse
+                        .skips
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Ok(())
+                }
+                reuse => {
+                    recorded(
+                        context,
+                        Scope::Stage,
+                        || self.name(planned),
+                        |context| self.run_step(planned, context),
+                    )?;
+                    if let Some(reuse) = reuse {
+                        *reuse.previous.lock().expect("derived rule revisions") =
+                            crate::world::Revisions::of(context.world(), &reuse.columns);
+                    }
+                    Ok(())
+                }
+            },
             _ => Ok(()),
         }
     }
@@ -544,6 +610,23 @@ impl<C: Driver> CompiledSchedule<C> {
             })
     }
 
+    fn systems<'a>(
+        &self,
+        pass: &'a CompiledPass,
+        world: &World,
+    ) -> std::borrow::Cow<'a, [SystemInstance]> {
+        let mut systems = std::borrow::Cow::Borrowed(pass.systems.as_slice());
+        for (at, system) in pass.systems.iter().enumerate() {
+            if !system.work.is_empty()
+                && world.query_mode(system.spec.lanes, system.work) != system.lane_mode
+            {
+                systems.to_mut()[at] =
+                    instance(&self.stages, &self.configs, pass.origins[at], world);
+            }
+        }
+        systems
+    }
+
     fn run_step(&self, planned: &PlannedStep<C>, context: &mut C) -> Result<()> {
         match &planned.step {
             CompiledStep::Passes(passes) => {
@@ -555,9 +638,10 @@ impl<C: Driver> CompiledSchedule<C> {
                     .try_for_each(|(pass, declared)| {
                         self.current(pass, context.world())?;
                         let world = context.world();
-                        let loads = world.loads(&pass.systems, || loads(&pass.systems, world));
+                        let current = self.systems(pass, world);
+                        let loads = world.loads(&current, || loads(&current, world));
                         loads.iter().try_for_each(|load| {
-                            let systems = &pass.systems[load.clone()];
+                            let systems = &current[load.clone()];
                             let configs = pass
                                 .needed(systems)
                                 .map(|config| self.configs[&config](context))
@@ -574,10 +658,61 @@ impl<C: Driver> CompiledSchedule<C> {
             }
             CompiledStep::Stage(stage) => match &self.stages[*stage].node {
                 Node::Passes(_) => Err(anyhow!("stage {stage} was never instantiated")),
-                Node::Pipeline { plan, .. } => plan.run(context.world()).map(drop),
+                Node::Pipeline { plan, .. } => plan.run_stage(context.world()),
                 Node::Host { run, .. } => run(context),
             },
         }
+    }
+
+    pub fn explain_execution(&self, world: &World) -> String {
+        let mut text = self.explain();
+        for step in &self.steps {
+            if let Some(reuse) = &step.reuse {
+                let skips = reuse.skips.load(std::sync::atomic::Ordering::Relaxed);
+                let _ = writeln!(
+                    text,
+                    "{} derived, skipped {skips} times, watching {}",
+                    self.stages[step.stages[0]].name,
+                    reuse
+                        .columns
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            if let CompiledStep::Passes(passes) = &step.step {
+                for pass in passes {
+                    for system in self.systems(pass, world).iter() {
+                        let spec = &system.spec;
+                        let _ = writeln!(
+                            text,
+                            "{} {:?} -> {:?}, {} reads, {} writes, {} indexes",
+                            spec.name,
+                            spec.lanes,
+                            spec.lanes.under(system.lane_mode),
+                            spec.reads.len(),
+                            spec.writes.len(),
+                            spec.indexes.len()
+                        );
+                        for work in system.work {
+                            let rows = world.table(work.source).rows;
+                            let owners = work
+                                .owners
+                                .map_or(1, |owner| world.table(owner).rows.max(1));
+                            let _ = writeln!(
+                                text,
+                                "    {} has {rows} rows, {} per owner, serial through {}",
+                                work.source,
+                                rows.div_ceil(owners),
+                                work.serial_through
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        text
     }
 
     pub fn explain(&self) -> String {

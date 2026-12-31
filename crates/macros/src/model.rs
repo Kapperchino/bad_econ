@@ -1,11 +1,15 @@
 mod aggregate;
 pub(crate) mod calculation;
+mod changes;
 mod external;
 mod lifecycle;
+mod materialize;
+mod optimizer;
 mod population;
 mod query;
 mod queue;
 mod rule;
+mod search;
 mod storage;
 mod timing;
 
@@ -25,6 +29,11 @@ enum Flow {
     Consumption,
 }
 
+struct Stock {
+    resource: Ident,
+    width: syn::Type,
+}
+
 struct Counter {
     entity: Ident,
     field: Ident,
@@ -34,9 +43,11 @@ struct Counter {
 
 #[derive(Default)]
 struct Model {
+    changes: changes::Changes,
+    keys: materialize::Keys,
     quantities: BTreeSet<Ident>,
     links: BTreeMap<Ident, BTreeMap<Ident, Ident>>,
-    stocks: BTreeMap<Ident, BTreeMap<Ident, Ident>>,
+    stocks: BTreeMap<Ident, BTreeMap<Ident, Stock>>,
     counters: Vec<Counter>,
     timers: BTreeMap<Ident, BTreeSet<Ident>>,
     queues: BTreeMap<Ident, BTreeMap<Ident, queue::Queue>>,
@@ -96,10 +107,13 @@ impl Model {
                     {
                         match key.as_str() {
                             "conserved" => {
-                                self.stocks
-                                    .entry(entity.clone())
-                                    .or_default()
-                                    .insert(name.clone(), quantity.clone());
+                                self.stocks.entry(entity.clone()).or_default().insert(
+                                    name.clone(),
+                                    Stock {
+                                        resource: quantity.clone(),
+                                        width: field.ty.clone(),
+                                    },
+                                );
                             }
                             _ => self.counters.push(Counter {
                                 entity: entity.clone(),
@@ -164,6 +178,10 @@ impl Model {
     }
 
     fn stock(&self, entity: &Ident, column: &Ident) -> Result<&Ident> {
+        Ok(&self.account(entity, column)?.resource)
+    }
+
+    fn account(&self, entity: &Ident, column: &Ident) -> Result<&Stock> {
         self.stocks
             .get(entity)
             .and_then(|fields| fields.get(column))
@@ -200,9 +218,10 @@ impl Model {
             .map(|value| value.base10_parse::<u32>())
             .transpose()?
             .unwrap_or_default();
-        storage
-            .attrs
-            .retain(|attr| !attr.path().is_ident("spare_percent"));
+        let identified = marked(&storage.attrs, "identified");
+        storage.attrs.retain(|attr| {
+            !attr.path().is_ident("spare_percent") && !attr.path().is_ident("identified")
+        });
         let mut host = storage.clone();
         let queues = queue::Queue::expand(&mut storage)?;
         for field in &mut host.fields {
@@ -233,9 +252,30 @@ impl Model {
             None => quote!(rows.#name(index)),
         });
         let name = &host.ident;
+        if identified && let syn::Fields::Named(fields) = &mut storage.fields {
+            fields
+                .named
+                .push(parse_quote!(#[identity] #[opening] pub stable_id: ::bad_econ_core::Ticks));
+        }
+        let decoders = storage.fields.iter().map(|field| {
+            let name = field.ident.as_ref().expect("named entity field");
+            let decoder = format_ident!("__project_{name}");
+            let ty = value_type(&field.ty);
+            let visibility = &field.vis;
+            quote! {
+                #[doc(hidden)]
+                #visibility fn #decoder(words: &[u32], index: usize) -> <#ty as ::bad_econ_core::table::Column>::Host {
+                    ::bad_econ_core::model::decode::<#ty>(words,index)
+                }
+            }
+        });
+        let decoders = decoders.collect::<Vec<_>>();
+        self.changes.columns(&mut storage)?;
+        self.keys.columns(&mut storage);
         let table = table::entity(&storage, quote!(#host), percent)?;
         self.types.push(quote! {
             #table
+            impl #name { #(#decoders)* }
 
             impl ::bad_econ_core::model::Entity for #name {
                 fn store(self, rows: &mut Self::Mirror, index: usize) {
@@ -281,17 +321,24 @@ impl Model {
             Item::Struct(entity) => self.entity(entity)?,
             Item::Impl(block) if block.trait_.is_none() => {
                 let owner = &block.self_ty;
+                let mut optimizer = optimizer::Optimizer::new(&block);
                 for item in block.items {
                     let method = match item {
                         ImplItem::Fn(method) => Ok(method),
                         other => Err(Error::new_spanned(other, "expected a model method")),
                     }?;
-                    let rule = rule::Rule::compile(self, owner, method)?;
-                    if let lifecycle::Stage::Spawn(target) = rule.stage {
-                        self.spawned.insert(target);
+                    if optimizer.helper(&method) {
+                        continue;
                     }
-                    self.types.push(rule.definition);
-                    self.steps.push(rule.step);
+                    for mut method in lifecycle::split(method) {
+                        let derived = optimizer.plan(&mut method, owner)?;
+                        let rule = rule::Rule::compile(self, owner, method, derived)?;
+                        if let lifecycle::Stage::Spawn(target) = rule.stage {
+                            self.spawned.insert(target);
+                        }
+                        self.types.push(rule.definition);
+                        self.steps.push(rule.step);
+                    }
                 }
             }
             Item::Enum(states) => self.types.push(quote!(#[::bad_econ_core::states] #states)),
@@ -336,6 +383,7 @@ impl Model {
         } = self;
         quote! {
             use ::bad_econ_core::prelude::*;
+            use ::bad_econ_core::model::Scheduled;
             use ::bad_econ_core::model::backend::{bad_econ_compute, cubecl};
             #(#quantities)*
             #(#metrics)*
@@ -365,7 +413,10 @@ fn inline(arguments: TokenStream, module: ItemMod) -> Result<TokenStream> {
     let name = module.ident;
     let mut model = Model::default();
     match module.content {
-        Some((_, items)) if arguments.is_empty() => {
+        Some((_, mut items)) if arguments.is_empty() => {
+            query::infer(&mut items)?;
+            model.changes = changes::Changes::collect(&mut items)?;
+            model.keys = materialize::Keys::collect(&mut items)?;
             let (methods, declarations): (Vec<_>, Vec<_>) = items
                 .iter()
                 .cloned()
@@ -388,7 +439,10 @@ fn inline(arguments: TokenStream, module: ItemMod) -> Result<TokenStream> {
                     .ok_or_else(|| {
                         Error::new_spanned(name, "spawn requires an entity in this model")
                     })?;
-                model.types.push(lifecycle::initializer(target)?);
+                model.types.push(lifecycle::initializer(
+                    target,
+                    model.changes.initialize(name),
+                )?);
                 Ok::<_, Error>(())
             })
         }

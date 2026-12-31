@@ -34,6 +34,28 @@ const FLAGGED_ROWS: usize = 1 << 16;
 
 type PendingBytes = std::result::Result<Vec<burn::tensor::Bytes>, cubecl::server::ServerError>;
 
+pub struct PendingRange {
+    chunks: Vec<Pin<Box<dyn Future<Output = PendingBytes> + Send>>>,
+    meter: LaunchMeter,
+}
+
+impl PendingRange {
+    pub fn wait(self) -> Result<Vec<u32>> {
+        self.chunks
+            .into_iter()
+            .try_fold(Vec::new(), |mut words, chunk| {
+                let transfer = |bytes: &PendingBytes| Transfer::Read {
+                    bytes: bytes.iter().flatten().map(|part| part.len() as u64).sum(),
+                };
+                let bytes = self
+                    .meter
+                    .transfer(transfer, || pollster::block_on(chunk))?;
+                words.extend(bytes.iter().flat_map(|part| little_endian(part)));
+                Ok(words)
+            })
+    }
+}
+
 pub struct PendingWord {
     bytes: Pin<Box<dyn Future<Output = PendingBytes> + Send>>,
     meter: LaunchMeter,
@@ -536,6 +558,37 @@ impl Device {
             .chain(remainder)
             .take(words)
             .collect())
+    }
+
+    pub fn request_range(
+        &self,
+        tensor: &CubeTensor,
+        start: usize,
+        words: usize,
+    ) -> Result<PendingRange> {
+        WordRange {
+            tensor,
+            start,
+            words,
+        }
+        .handle()?;
+        let mut requested = PendingRange {
+            chunks: Vec::new(),
+            meter: self.meter.clone(),
+        };
+        for offset in (0..words).step_by(MAX_READBACK_WORDS) {
+            let range = WordRange {
+                tensor,
+                start: start + offset,
+                words: (words - offset).min(MAX_READBACK_WORDS),
+            };
+            let handle = range.handle()?;
+            requested
+                .chunks
+                .push(Box::pin(self.client.read_async(vec![handle])));
+            self.readbacks.carry((range.words * WORD_BYTES) as u64);
+        }
+        Ok(requested)
     }
 
     pub fn request_word(&self, tensor: &CubeTensor, word: usize) -> PendingWord {

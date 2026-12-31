@@ -5,6 +5,7 @@ mod filter;
 mod frame;
 mod model;
 mod parameters;
+mod projection;
 mod proof;
 mod record;
 #[cfg(feature = "economy-ledger")]
@@ -101,4 +102,9 @@ pub fn system(arguments: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_derive(FrameArg, attributes(cube))]
 pub fn frame_arg(item: TokenStream) -> TokenStream {
     expanded(frame::expand(item.into()))
+}
+
+#[proc_macro]
+pub fn projection(input: TokenStream) -> TokenStream {
+    expanded(projection::expand(input.into()))
 }

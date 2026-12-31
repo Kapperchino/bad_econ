@@ -450,6 +450,7 @@ impl SurveyStore {
 
 #[derive(Default)]
 pub(super) struct DerivedStores {
+    revisions: BTreeMap<ColumnId, Arc<()>>,
     summed: super::summary::CachedSums,
     indexes: BTreeMap<IndexId, Arc<IndexStore>>,
     surveys: BTreeMap<Survey, Arc<SurveyStore>>,
@@ -495,6 +496,10 @@ pub struct Derived {
 }
 
 impl Derived {
+    pub(super) fn revision(&self, column: ColumnId) -> Arc<()> {
+        self.keeping().revisions.entry(column).or_default().clone()
+    }
+
     pub(super) fn take_summary(
         &self,
         plan: &'static super::SummaryPlan,
@@ -642,6 +647,9 @@ impl Derived {
             let mut stores = self.stores();
             stores.summed.wrote(columns);
             stores
+                .revisions
+                .retain(|column, _| !columns.contains(column));
+            stores
                 .pasts
                 .iter_mut()
                 .filter(|(kept, past)| {
@@ -650,7 +658,7 @@ impl Derived {
                 .for_each(|(_, past)| past.echo = Echo::Spoiled);
             stores
                 .indexes
-                .retain(|index, _| !columns.contains(&index.column));
+                .retain(|index, _| index.columns().all(|column| !columns.contains(&column)));
             stores
                 .surveys
                 .retain(|survey, _| !columns.contains(&survey.column));

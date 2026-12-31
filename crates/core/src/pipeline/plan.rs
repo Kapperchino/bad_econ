@@ -162,27 +162,51 @@ impl CompiledPipeline {
     }
 
     pub fn placement(&self, world: &World) -> Placement {
+        self.place(&self.capacities(world))
+    }
+
+    fn place(&self, capacities: &[usize]) -> Placement {
         let sizes = self
             .streams
             .iter()
-            .zip(self.capacities(world))
+            .zip(capacities.iter().copied())
             .map(|(stream, capacity)| StreamStore::raw_words(stream.record_words, capacity))
             .collect::<Vec<_>>();
         place(&self.lifetimes, &sizes)
     }
 
     pub fn run(&self, world: &World) -> Result<StreamSet> {
-        let placement = self.placement(world);
+        let capacities = self.capacities(world);
+        let placement = self.place(&capacities);
         let buffers = placement
             .words
             .iter()
             .map(|&words| world.device.empty(words))
             .collect::<Vec<CubeTensor>>();
+        self.execute(world, &capacities, &placement, &buffers)
+    }
+
+    pub(crate) fn run_stage(&self, world: &World) -> Result<()> {
+        let capacities = self.capacities(world);
+        let placement = self.place(&capacities);
+        world.with_stream_buffers(&placement.words, |buffers| {
+            self.execute(world, &capacities, &placement, buffers)
+                .map(drop)
+        })
+    }
+
+    fn execute(
+        &self,
+        world: &World,
+        capacities: &[usize],
+        placement: &Placement,
+        buffers: &[CubeTensor],
+    ) -> Result<StreamSet> {
         let counts = Counts::new(&world.device, self.streams.len());
         let stores = self
             .streams
             .iter()
-            .zip(self.capacities(world))
+            .zip(capacities.iter().copied())
             .enumerate()
             .map(|(at, (stream, capacity))| {
                 StreamStore::over(
@@ -287,7 +311,9 @@ impl CompiledPipeline {
             } => {
                 let round = || {
                     self.run_steps(body, world, streams)?;
-                    carry(device, counts, store(*output), store(*input));
+                    if input != output {
+                        carry(device, counts, store(*output), store(*input));
+                    }
                     Ok(())
                 };
                 match until {

@@ -398,10 +398,7 @@ impl Shopping {
             .chunk_by(|one, next| one == next)
             .for_each(|tier| {
                 let quests = quests.by_ref().take(tier.len()).collect();
-                match self.crowds {
-                    Some(Groups::Together { .. }) => Quest::run_all(quests, find_crowds),
-                    Some(Groups::Apart(_)) | None => Quest::run_all(quests, find_customers),
-                }
+                Quest::run_all(quests, find_customers);
             });
     }
 
@@ -910,14 +907,6 @@ struct Signup {
 }
 
 #[calculation]
-fn sign_up(row: u32, outing: &Outing, numbering: &Numbering, control: &mut [u32]) -> Signup {
-    let tip = query(outing.tip(row, control));
-    let limit = outing.limit(row, &tip);
-    let demand = query(outing.enlist(row, &tip, limit, const { numbering.precision }, control));
-    Signup { demand, limit }
-}
-
-#[calculation]
 impl Signup {
     fn settle(
         &self,
@@ -943,6 +932,8 @@ impl Signup {
 }
 
 #[model]
+#[members(Basket)]
+#[draws_with(bad_econ_world::crowds::Standing, find_crowds)]
 fn find_customers(
     shopper: &mut Shopper,
     outing: Outing,
@@ -950,29 +941,14 @@ fn find_customers(
     numbering: Numbering,
     mut control: Control,
 ) {
-    let signup = query_one(sign_up(
-        shopper.id().row(),
-        &outing,
-        &numbering,
-        &mut control.words,
-    ));
-    signup.settle(&mut shopper, &outing, &budgets, &numbering);
-}
+    fn sign_up(row: u32, outing: &Outing, numbering: &Numbering, control: &mut [u32]) -> Signup {
+        let tip = query(outing.tip(row, control));
+        let limit = outing.limit(row, &tip);
+        let demand = query(outing.enlist(row, &tip, limit, const { numbering.precision }, control));
+        Signup { demand, limit }
+    }
 
-#[model]
-fn find_crowds(
-    shopper: &mut Shopper,
-    outing: Outing,
-    budgets: Budgets,
-    numbering: Numbering,
-    mut control: Control,
-) {
-    let signup = query(sign_up(
-        shopper.id().row(),
-        &outing,
-        &numbering,
-        &mut control.words,
-    ));
+    let signup = sign_up(shopper.id().row(), &outing, &numbering, &mut control.words);
     signup.settle(&mut shopper, &outing, &budgets, &numbering);
 }
 

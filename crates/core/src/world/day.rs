@@ -165,6 +165,18 @@ impl World {
         Ok(())
     }
 
+    pub fn inspect_turn(&mut self) -> Result<super::Recording> {
+        super::Recording::of(self, super::Lens::default().faults().timed(), |world| {
+            world.advance().map(drop)
+        })
+    }
+
+    pub fn execution_plan(&self) -> Result<String> {
+        self.schedule()
+            .map(|schedule| schedule.explain_execution(self))
+            .context("open the world before inspecting it")
+    }
+
     pub fn advance(&mut self) -> Result<&DayReport> {
         let meter = self.device.meter.clone();
         let day = self.moment.day + 1;

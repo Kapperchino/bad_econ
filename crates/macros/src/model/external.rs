@@ -78,6 +78,7 @@ impl Domain {
     }
 
     fn compile(mut self, mut item: ItemFn) -> Result<TokenStream> {
+        let helpers = super::query::helpers(&mut item)?;
         let inferred = super::rule::slices(&mut item)?;
         self.group = self.group.or(inferred);
         self.visit_block_mut(&mut item.block);
@@ -88,7 +89,18 @@ impl Domain {
         })?;
         let per = self.key.map(|key| quote!(, per = #key));
         let group = self.group.map(|group| quote!(, lanes = #group));
-        system::expand(quote!(over = #source #per #group), quote!(#item))
+        if let Some(members) = crate::syntax::attribute::<Type>(&item.attrs, "members")? {
+            item.attrs.retain(|attr| !attr.path().is_ident("members"));
+            item.attrs.push(
+                parse_quote!(#[query_work([bad_econ_compute::system::QueryWork {
+                    source: <#members as ::bad_econ_core::table::TableName>::NAME,
+                    owners: Some(<#source as ::bad_econ_core::table::TableName>::NAME),
+                    serial_through: 1,
+                }])]),
+            );
+        }
+        let rule = system::expand(quote!(over = #source #per #group), quote!(#item))?;
+        Ok(quote!(#helpers #rule))
     }
 
     fn field(&self, expr: &Expr) -> Option<Field> {
