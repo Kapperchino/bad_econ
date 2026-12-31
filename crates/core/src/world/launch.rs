@@ -1,7 +1,8 @@
+mod derived;
 use super::{Recorder, World, audit::ClaimMarks, past::Past, store::Supply};
 use crate::{
     fault::{DoubleClaim, FaultId, Faults, FaultsLaunch},
-    filter::{ActiveSet, FilterPlan},
+    filter::{ActiveSet, FilterPlan, Observers},
     gift::OpenGift,
     schedule::{StageLaunch, StageTiling},
     stream::{Counts, Layout, StreamStore, Words},
@@ -21,6 +22,7 @@ use bad_econ_compute::{
         StandIn, Standings, Tiling, Tracing, Writers,
     },
 };
+use derived::{Derivation, Refresh};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -37,6 +39,7 @@ struct PlannedTable {
 }
 
 pub(super) struct LaunchPlan {
+    derivation: Option<Derivation>,
     tables: Vec<PlannedTable>,
     indexes: Vec<IndexId>,
     past: Vec<Past>,
@@ -359,6 +362,7 @@ impl World {
             _ => Marking::Cells,
         };
         LaunchPlan {
+            derivation: Derivation::of(self, &specs),
             tables: tables
                 .iter()
                 .map(|&name| {
@@ -593,24 +597,52 @@ impl World {
         streams: &StreamSet,
         mut configs: Vec<BoundArgument>,
     ) {
+        let casts = instances
+            .iter()
+            .map(SystemInstance::cast)
+            .collect::<Vec<_>>();
+        let plan = self.admitted(&casts);
+        let derived = plan.derivation.as_ref().filter(|_| configs.is_empty());
         let idle = |instance: &&SystemInstance| {
-            instance.spec.filter.as_ref().is_some_and(|filter| {
-            matches!(FilterPlan::of(filter), FilterPlan::Changed(changes) if changes.idle(filter,self))
-        })
+            derived.is_some_and(|rule| rule.idle(self))
+                || instance.spec.filter.as_ref().is_some_and(|filter| {
+                    matches!(FilterPlan::of(filter), FilterPlan::Changed(changes) if changes.idle(filter,self))
+                })
         };
         if let Some(first) = instances.first().filter(|first| !idle(first)) {
             let tiling = self.tiling(first, streams, &mut configs);
+            let tiling = match derived {
+                Some(rule) => rule.prepare(self, tiling, &mut configs),
+                None => tiling,
+            };
+            let refresh = match (derived, configs.is_empty()) {
+                (Some(_), false) => Refresh::Sparse,
+                _ => Refresh::Full,
+            };
+            let journals = match instances {
+                [system] => refresh.journals(self, &system.spec).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            configs.extend(Observers::argument(self, &journals));
             self.launch_with(instances, streams, tiling, configs);
-            let casts = instances
-                .iter()
-                .map(SystemInstance::cast)
-                .collect::<Vec<_>>();
-            self.admitted(&casts)
-                .past
+            for (id, log) in journals {
+                self.table(id.column.table).derived.written_log(id, log);
+            }
+            if let Some(rule) = derived {
+                rule.observed(self, refresh);
+            }
+            plan.past
                 .iter()
                 .filter(|past| past.echoing == Echoing::EveryRow)
                 .for_each(|past| past.close(self.table(past.table)));
         }
+    }
+
+    pub fn explain_rule(&self, system: &SystemInstance) -> Option<String> {
+        self.admitted(&[system.cast()])
+            .derivation
+            .as_ref()
+            .map(|rule| rule.description(self))
     }
 
     fn plan_key(&self, kinds: impl Iterator<Item = SpecKey>) -> PlanKey {
@@ -786,7 +818,7 @@ impl ProgramHost for World {
                     .flat_map(|cast| &cast.spec.temporaries)
                     .map(|space| crate::model::vector::bind(self, space)),
             )
-            .chain(journals.iter().map(|(id, log)| log.argument(*id)))
+            .chain(journals.iter().map(|(id, log)| log.argument(self, *id)))
             .chain(gifts.iter().map(OpenGift::argument))
             .chain(self.supplied(casts))
             .chain(witness)

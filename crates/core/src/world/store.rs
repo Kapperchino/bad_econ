@@ -36,7 +36,7 @@ use bad_econ_compute::{
     },
     parallel::columns::Places,
     storage::tiles::Words,
-    system::{AsBufferArg, BoundArgument, Echoing, Survey, SurveyKind},
+    system::{AsBufferArg, BoundArgument, Echoing, Journal, Survey, SurveyKind},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::LaunchArg;
@@ -513,6 +513,21 @@ impl Derived {
             |log| log.rows == rows,
             || crate::filter::Log::new(world, rows),
         )
+    }
+
+    pub(super) fn listeners(
+        &self,
+        columns: &[ColumnId],
+        rows: usize,
+    ) -> Vec<(Journal, Arc<crate::filter::Log>)> {
+        const MAX_LOGS: usize = 2;
+        self.stores()
+            .journals
+            .iter()
+            .filter(|(id, log)| columns.contains(&id.column) && log.rows == rows)
+            .take(MAX_LOGS)
+            .map(|(&id, log)| (id, log.clone()))
+            .collect()
     }
 
     pub(super) fn written_log(

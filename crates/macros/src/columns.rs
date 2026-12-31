@@ -454,13 +454,19 @@ impl ColumnField {
         let parameters = self.key_parameters();
         let index = self.key_index(&marker);
         let id = quote!(comptime!(<#marker as ::bad_econ_core::table::ColumnMarker>::ID));
+        let get = match (&self.keys, argument(value, "Ref")) {
+            (Keys::Single, Some(target)) => quote!(self.cells.reference::<#target>(#id)),
+            _ => quote! {
+                let key = #index;
+                self.cells.get::<#value>(#id, key)
+            },
+        };
         quote! {
             pub fn #name(&self, #parameters) -> #value
             where
                 A: ::bad_econ_core::table::Reads<#marker>,
             {
-                let key = #index;
-                self.cells.get::<#value>(#id, key)
+                #get
             }
         }
     }

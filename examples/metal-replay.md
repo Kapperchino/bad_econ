@@ -2,6 +2,17 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Named rule dependencies
+
+The [rule tracer](../crates/compute/src/system/trace.rs) can reuse an unchanged result and follow changed inputs through required references. This comparison used one primed 20-day replay per build with the same initial state. Daily audits, event counts, frontier depths, readback volume (246,191,936 bytes) and final state hash matched.
+
+| Build | Median ms/day | Mean ms/day | Peak GPU bytes in use | Day 11 GPU busy ms | Day 11 system launches |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reference `5567ff53` | 756.49 | 730.31 | 7,329,076,128 | 653.18 | 5,775 |
+| With named rule dependencies | 758.33 | 735.68 | 7,329,078,176 | 645.31 | 5,775 |
+
+The economy replay showed no speedup. Day 11 used the same number of launches and workgroups for every system. The market rewrote the inputs to `mask_shop_prices` before each of its 13 calls. A separate check of that rule on 40,000 shops skipped 80 consecutive calls with unchanged prices and refreshed the masks after a price upload. The main shopping costs on day 11 were still `deliver_baskets` (110.70 ms) and `find_customers` (61.31 ms). Delivery changes household balances and clears parcel units. Customer searches take different market settings across calls.
+
 ## Inferred row ownership
 
 The [execution tracer](../crates/compute/src/system/declared.rs) follows row indices through helpers and nested control flow. In `finish_work`, each worker updates its own crew and purse, so the engine can omit ownership marks for those tables. In `take_home`, read-only visits share a table with updates. The compiler found a common cell written on each update path and deferred the row claim until the first write. These changes required no edits to the economy rules.

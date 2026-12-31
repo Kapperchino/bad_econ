@@ -118,13 +118,42 @@ impl Tracked {
     }
 }
 
+struct RowTouch {
+    index: RowIndex,
+    column: ColumnId,
+}
+
+struct Reference {
+    link: ColumnId,
+    from: RowIndex,
+    to: RowIndex,
+}
+
 struct Tracking {
+    references: Vec<Reference>,
+    touches: Vec<RowTouch>,
     current: Value,
+    root: Option<Ptr<BasicBlock>>,
     rows: Vec<Tracked>,
 }
 
 impl Tracking {
+    fn path(&self, ctx: &Context, index: &RowIndex) -> Option<Vec<ColumnId>> {
+        let mut row = index.original(ctx);
+        let mut path = Vec::new();
+        for reference in self.references.iter().rev() {
+            if row != self.current && reference.to.original(ctx) == row {
+                path.push(reference.link);
+                row = reference.from.original(ctx);
+            }
+        }
+        (row == self.current).then_some(path)
+    }
+
     fn finish(self, scope: &Scope, mut trace: Trace) -> Trace {
+        for touch in &self.touches {
+            trace.route(touch.column, self.path(scope.ctx(), &touch.index));
+        }
         for (edit, row) in trace.edits.iter_mut().zip(self.rows) {
             edit.alignment = match row.index.original(scope.ctx()) == self.current {
                 true => Alignment::Current,
@@ -308,8 +337,16 @@ pub(super) fn expanding<T>(spec: &SystemSpec, expand: impl FnOnce() -> T) -> T {
     expand()
 }
 
-pub(super) fn watching(scope: &Scope, current: NativeExpand<u32>, expand: impl FnOnce()) -> Trace {
+pub(super) fn watching(
+    scope: &Scope,
+    table: Option<&'static str>,
+    current: NativeExpand<u32>,
+    expand: impl FnOnce(),
+) -> Trace {
     let tracking = Tracking {
+        references: Vec::new(),
+        touches: Vec::new(),
+        root: table.and_then(|_| scope.inserter().get_insertion_block(scope.ctx())),
         current: RowIndex::of(scope, current).original(scope.ctx()),
         rows: Vec::new(),
     };
@@ -348,6 +385,40 @@ pub fn address(column: ColumnId) {
     EXPANDING.with_borrow_mut(|expanding| {
         if let Expanding::Watching(trace, _) = expanding {
             trace.address(column);
+        }
+    });
+}
+
+pub fn reference(scope: &Scope, link: ColumnId, from: NativeExpand<u32>, to: NativeExpand<u32>) {
+    EXPANDING.with_borrow_mut(|expanding| {
+        if let Expanding::Watching(_, tracking) = expanding
+            && tracking.root.is_some()
+        {
+            tracking.references.push(Reference {
+                link,
+                from: RowIndex::of(scope, from),
+                to: RowIndex::of(scope, to),
+            });
+        }
+    });
+}
+
+pub fn row_access(scope: &Scope, row: NativeExpand<u32>, access: Glimpse) {
+    EXPANDING.with_borrow_mut(|expanding| match expanding {
+        Expanding::Idle => {}
+        Expanding::Checking(spec) => admit(spec, access.access, access.column),
+        Expanding::Watching(trace, tracking) => {
+            trace.saw_row(access);
+            if let Some(root) = tracking.root {
+                let index = RowIndex::of(scope, row);
+                if index.block == Some(root) && access.access == Access::Write {
+                    trace.dense.insert(access.column);
+                }
+                tracking.touches.push(RowTouch {
+                    index,
+                    column: access.column,
+                });
+            }
         }
     });
 }

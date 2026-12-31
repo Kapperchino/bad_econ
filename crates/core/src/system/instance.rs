@@ -183,7 +183,11 @@ impl SystemInstance {
             name: spec.name,
             form: spec.form,
             extent: spec.extent,
-            filter: spec.filter.as_ref().map(|filter| filter.name),
+            filter: spec
+                .filter
+                .as_ref()
+                .map(|filter| filter.name)
+                .or_else(|| spec.tracing.rule()?.derived),
             walk: spec.walk(),
             keys,
             lanes: spec.lanes,

@@ -26,8 +26,8 @@ pub use bad_econ_macros::FrameArg;
 pub use body::{SystemBody, SystemHandle};
 pub use config::{CONFIG_LABEL, Config, ConfigId};
 pub use declared::{
-    Access, Glimpse, RowEdit, Standpoint, address, delegation, glimpse, touch, touch_fault,
-    touch_read, touch_write,
+    Access, Glimpse, RowEdit, Standpoint, address, delegation, glimpse, reference, row_access,
+    touch, touch_fault, touch_read, touch_write,
 };
 pub use dispatch::dispatch;
 pub use frame::{FrameArg, FrameContents};
@@ -40,7 +40,7 @@ pub use resource::{Constant, Overlap, Res, ResMut, Resource, ResourceId, Resourc
 pub use stage::{Stage, StageInput};
 pub use streams::{StreamBinding, StreamBindings};
 pub use tiling::*;
-pub use trace::Delegation;
+pub use trace::{Delegation, RuleTrace};
 pub use trace::{Exposure, StandIns, Standings, Trace, Tracing, traced};
 pub use unit::{Place, PlaceExpand, RowId, Spare, SystemParam, Unit};
 
@@ -360,6 +360,7 @@ impl QueryWork {
 pub trait System: Clone + Debug + Eq + Hash + Send + Sync + 'static {
     const FORM: Form;
     const MEASURE_ROW_WORK: bool = false;
+    const RULE_INPUT: Option<fn(&StandIn) -> bool> = None;
     const QUERY_WORK: &'static [QueryWork] = &[];
 
     fn spec_under(&self, standings: &Standings) -> SystemSpec;

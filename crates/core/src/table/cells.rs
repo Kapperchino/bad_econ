@@ -11,6 +11,7 @@ use crate::fault::{
     ArithmeticOverflow, ArithmeticUnderflow, Claims, DanglingReference, DoubleClaim, FaultId,
     Faults, column_mark,
 };
+use crate::filter::Observers;
 use bad_econ_compute::{
     parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
     storage::{
@@ -314,6 +315,7 @@ impl Holding {
 #[expand(derive(Clone))]
 struct Ground {
     words: Words,
+    observers: ComptimeOption<Observers>,
     past: PastInput,
     claims: ComptimeOption<Claims>,
     mark_base: u32,
@@ -336,6 +338,7 @@ impl GroundExpand {
         let words = unit.arguments.read::<Words>(input.storage.owner);
         Self {
             past: PastInputExpand::kept(unit, table, &words),
+            observers: Observers::of(unit),
             words: words.clone(),
             claims: Claims::audited(unit),
             mark_base: input.mark_base,
@@ -633,8 +636,14 @@ impl Cells {
         }
     }
 
+    pub fn reference<T: TableName>(&self, #[comptime] column: ColumnId) -> Ref<T> {
+        let target = self.get::<Ref<T>>(column, 0u32);
+        self.note_reference(column, target.row());
+        target
+    }
+
     pub fn get<C: Column>(&self, #[comptime] column: ColumnId, key: u32) -> C {
-        comptime!(self.holding.sees(Access::Read, column));
+        self.note_access(comptime!(Access::Read), column);
         match comptime!(Homes::of(&self.parted, column)) {
             Homes::Alone(home) => self.read::<C>(home, column, key),
             Homes::Shared { part, keys } => {
@@ -676,6 +685,12 @@ impl Cells {
     }
 
     pub fn set<C: Column>(&mut self, #[comptime] column: ColumnId, key: u32, value: C) {
+        self.note_access(comptime!(Access::Write), column);
+        #[comptime]
+        match &self.ground.observers {
+            ComptimeOption::Some(observers) => observers.mark(column, self.row),
+            ComptimeOption::None => (),
+        }
         #[comptime]
         if comptime!(self.edit.is_some()) {
             self.note_edit(column, key);
@@ -725,7 +740,7 @@ impl Cells {
         value: C,
     ) {
         let mut cells = self.occupied::<C>(home, &value);
-        comptime!(cells.holding.writes(&cells.ground.layout, column));
+        comptime!(cells.holding.admit(cells.ground.layout.span(column)));
         cells.store::<C>(column, key, value);
     }
 
@@ -1308,6 +1323,10 @@ impl Cells {
         self.claim_row(row)
     }
 
+    fn note_reference(&self, _column: ColumnId, _to: u32) {}
+
+    fn note_access(&self, _access: Access, _column: ColumnId) {}
+
     fn note_edit(&self, _column: ColumnId, _key: u32) {}
 }
 
@@ -1320,6 +1339,27 @@ impl CellsExpand {
         let mut cells = self.__expand_claim_row_method(scope, row);
         cells.edit = RowEdit::open(scope, T::NAME, row);
         cells
+    }
+
+    fn __expand_note_reference_method(
+        &self,
+        scope: &Scope,
+        column: ColumnId,
+        to: NativeExpand<u32>,
+    ) {
+        bad_econ_compute::system::reference(scope, column, self.row, to);
+    }
+
+    fn __expand_note_access_method(&self, scope: &Scope, access: Access, column: ColumnId) {
+        bad_econ_compute::system::row_access(
+            scope,
+            self.row,
+            Glimpse {
+                access,
+                column,
+                standpoint: self.holding.standpoint(),
+            },
+        );
     }
 
     fn __expand_note_edit_method(&self, scope: &Scope, column: ColumnId, key: NativeExpand<u32>) {

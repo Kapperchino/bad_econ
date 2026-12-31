@@ -18,7 +18,10 @@ use bad_econ_compute::{
     system::{AsBufferArg, BoundArgument, Config, Journal, Members, Tiling, dispatch},
 };
 use cubecl::prelude::*;
-use std::{marker::PhantomData, sync::Mutex};
+use std::{
+    marker::PhantomData,
+    sync::{Arc, Mutex, OnceLock},
+};
 pub use sum::RunningSum;
 
 #[derive(Clone)]
@@ -63,12 +66,18 @@ pub struct Notify<C: 'static, S: 'static> {
 #[cube]
 impl<C: 'static, S: 'static> Notify<C, S> {
     pub fn mark(&self, row: u32) {
-        let entries = &self.entries;
-        if row < entries.rows {
-            let previous = entries.words[(row + 4) as usize].fetch_or(1u32);
+        self.entries.mark(row);
+    }
+}
+
+#[cube]
+impl Entries {
+    fn mark(&self, row: u32) {
+        if row < self.rows {
+            let previous = self.words[(row + 4) as usize].fetch_or(1u32);
             if previous == 0 {
-                let at = allocate(&entries.words, 1u32, entries.span);
-                entries.words[(at + entries.rows + 4) as usize].store(row);
+                let at = allocate(&self.words, 1u32, self.span);
+                self.words[(at + self.rows + 4) as usize].store(row);
             }
         }
     }
@@ -114,9 +123,54 @@ impl<C: ColumnMarker, S: 'static> SystemParam for Notify<C, S> {
     }
 }
 
+#[derive(CubeType, CubeLaunch, Clone)]
+#[expand(derive(Clone))]
+pub(crate) struct Observers {
+    #[cube(comptime)]
+    columns: Arc<[ColumnId]>,
+    logs: Sequence<Entries>,
+}
+
+impl Observers {
+    pub fn of(unit: &Unit<'_>) -> ComptimeOptionExpand<Self> {
+        match unit.arguments.find::<Self>("") {
+            Some(observers) => ComptimeOptionExpand::Some(observers.clone()),
+            None => ComptimeOptionExpand::None,
+        }
+    }
+
+    pub fn argument(world: &World, journals: &[(Journal, Arc<Log>)]) -> Option<BoundArgument> {
+        (!journals.is_empty()).then(|| {
+            let mut logs = SequenceArg::new();
+            for (_, log) in journals {
+                logs.push(log.entries(world));
+            }
+            BoundArgument::new::<Self>(
+                "",
+                ObserversLaunch {
+                    columns: journals.iter().map(|(id, _)| id.column).collect(),
+                    logs,
+                },
+            )
+        })
+    }
+}
+
+#[cube]
+impl Observers {
+    pub fn mark(&self, #[comptime] column: ColumnId, row: u32) {
+        #[unroll]
+        for index in 0..comptime!(self.columns.len()) {
+            if comptime!(self.columns[index] == column) {
+                self.logs.index(index).mark(row);
+            }
+        }
+    }
+}
+
 pub(crate) struct Log {
     pub rows: usize,
-    words: Buffer,
+    words: OnceLock<Buffer>,
     span: u32,
     layout: Mutex<Revisions>,
     last: Mutex<Revisions>,
@@ -125,11 +179,9 @@ pub(crate) struct Log {
 
 impl Log {
     pub fn new(world: &World, rows: usize) -> Self {
-        let words = world.device.empty(4 + 2 * rows);
-        world.device.clear(&words);
         Self {
             rows,
-            words,
+            words: OnceLock::new(),
             span: world.device.workgroup(),
             layout: Mutex::default(),
             last: Mutex::default(),
@@ -137,15 +189,24 @@ impl Log {
         }
     }
 
-    pub fn argument(&self, id: Journal) -> BoundArgument {
-        BoundArgument::new::<Entries>(
-            &label(id.watcher, id.column),
-            EntriesLaunch {
-                words: self.words.buffer_arg(),
-                span: self.span,
-                rows: self.rows as u32,
-            },
-        )
+    fn words(&self, world: &World) -> &Buffer {
+        self.words.get_or_init(|| {
+            let words = world.device.empty(4 + 2 * self.rows);
+            world.device.clear(&words);
+            words
+        })
+    }
+
+    fn entries(&self, world: &World) -> EntriesLaunch {
+        EntriesLaunch {
+            words: self.words(world).buffer_arg(),
+            span: self.span,
+            rows: self.rows as u32,
+        }
+    }
+
+    pub fn argument(&self, world: &World, id: Journal) -> BoundArgument {
+        BoundArgument::new::<Entries>(&label(id.watcher, id.column), self.entries(world))
     }
 }
 
@@ -448,7 +509,9 @@ impl Changes {
                     sum.reset(filter, world);
                 }
                 for input in &self.inputs {
-                    world.device.clear(&input.log(filter, world).words);
+                    if let Some(words) = input.log(filter, world).words.get() {
+                        world.device.clear(words);
+                    }
                 }
                 tiling
             }
@@ -552,7 +615,8 @@ impl Dependency {
         let target = world.table(filter.table);
         let device = &world.device;
         let log = self.log(filter, world);
-        let mut source = log.words.clone();
+        let entries = log.words(world);
+        let mut source = entries.clone();
         let mut domain = self.source.table;
         let mut previous: Option<Counts> = None;
         let steps = self.links.len().max(1);
@@ -586,7 +650,7 @@ impl Dependency {
                     .max(1)
                     .next_multiple_of(width as usize),
             );
-            let dispatches = previous.as_ref().map_or(&log.words, |prior| &prior.words);
+            let dispatches = previous.as_ref().map_or(entries, |prior| &prior.words);
             dispatch(
                 device,
                 propagate,
@@ -627,7 +691,7 @@ impl Dependency {
             previous = Some(counts);
         }
         let counts = previous.expect("at least one propagation step");
-        device.clear(&word_slice(&log.words, 0, 4));
+        device.clear(&word_slice(entries, 0, 4));
         Active {
             rows: source,
             counts,

@@ -17,7 +17,7 @@ use cubecl::{
     prelude::*,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     hash::{Hash, Hasher},
 };
 
@@ -145,10 +145,18 @@ impl Standings {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleTrace {
+    pub derived: Option<&'static str>,
+    pub paths: BTreeMap<ColumnId, Vec<ColumnId>>,
+    pub conditional: Vec<ColumnId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tracing {
     Listed,
     Traced {
         addresses: Vec<ColumnId>,
+        rule: Option<RuleTrace>,
         row_ops: Option<usize>,
     },
     Untraced,
@@ -156,6 +164,13 @@ pub enum Tracing {
 }
 
 impl Tracing {
+    pub fn rule(&self) -> Option<&RuleTrace> {
+        match self {
+            Self::Traced { rule, .. } => rule.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn row_ops(&self) -> Option<usize> {
         match self {
             Self::Traced { row_ops, .. } => *row_ops,
@@ -244,6 +259,8 @@ pub enum Delegation {
 pub struct Trace {
     pub(super) edits: Vec<Edit>,
     pub(super) delegation: Delegation,
+    pub(super) dense: BTreeSet<ColumnId>,
+    paths: BTreeMap<ColumnId, Option<Vec<ColumnId>>>,
     row_ops: Option<usize>,
     glimpses: Vec<Glimpse>,
     addresses: Vec<ColumnId>,
@@ -268,7 +285,23 @@ impl Trace {
         }
     }
 
+    pub(super) fn route(&mut self, column: ColumnId, path: Option<Vec<ColumnId>>) {
+        self.paths
+            .entry(column)
+            .and_modify(|known| {
+                if *known != path {
+                    *known = None;
+                }
+            })
+            .or_insert(path);
+    }
+
     pub(super) fn saw(&mut self, glimpse: Glimpse) {
+        self.route(glimpse.column, None);
+        self.saw_row(glimpse);
+    }
+
+    pub(super) fn saw_row(&mut self, glimpse: Glimpse) {
         if !self.glimpses.contains(&glimpse) {
             self.glimpses.push(glimpse);
         }
@@ -296,11 +329,15 @@ impl Trace {
     fn joined(mut self, other: Self) -> Self {
         self.delegation = self.delegation.max(other.delegation);
         self.edits.extend(other.edits);
+        self.dense.extend(other.dense);
+        for (column, path) in other.paths {
+            self.route(column, path);
+        }
         self.row_ops = self.row_ops.zip(other.row_ops).map(|(a, b)| a.max(b));
         other
             .glimpses
             .into_iter()
-            .for_each(|glimpse| self.saw(glimpse));
+            .for_each(|glimpse| self.saw_row(glimpse));
         other
             .addresses
             .into_iter()
@@ -329,8 +366,11 @@ impl Trace {
             lane_mode: LaneMode::Shared,
             spec: declared,
         };
-        let setup = S::MEASURE_ROW_WORK.then(|| Instructions::of(scope));
-        let mut trace = watching(scope, unit.place.row, || system.expand(&unit));
+        let table = S::RULE_INPUT.and_then(|_| declared.visits_all_rows());
+        let measurable =
+            table.is_some() && S::RULE_INPUT.is_some_and(|known| stand_ins.iter().all(known));
+        let setup = (S::MEASURE_ROW_WORK || measurable).then(|| Instructions::of(scope));
+        let mut trace = watching(scope, table, unit.place.row, || system.expand(&unit));
         trace.row_ops = trace
             .row_ops
             .and(setup)
@@ -338,7 +378,7 @@ impl Trace {
         trace
     }
 
-    fn seen(&self, access: Access) -> impl Iterator<Item = &Glimpse> {
+    fn seen(&self, access: Access) -> impl Iterator<Item = &Glimpse> + Clone {
         self.glimpses
             .iter()
             .filter(move |glimpse| glimpse.access == access)
@@ -388,7 +428,73 @@ impl Trace {
             .collect()
     }
 
-    fn completed(&self, declared: SystemSpec) -> SystemSpec {
+    fn rule<S: System>(&self, declared: &SystemSpec, inputs: &[StandIn]) -> Option<RuleTrace> {
+        let known = S::RULE_INPUT?;
+        let table = declared.visits_all_rows()?;
+        (declared.scope == AccessScope::Listed
+            && declared.writes.is_empty()
+            && declared.spare.tables.is_empty()
+            && declared.spare.configs.is_empty()
+            && declared.gifts.is_empty()
+            && declared.journals.is_empty())
+        .then_some(())?;
+        let local = |column: ColumnId| {
+            column.table == table
+                && matches!(self.paths.get(&column), Some(Some(path)) if path.is_empty())
+        };
+        let writes = self.seen(Access::Write);
+        let independent = writes.clone().next().is_some()
+            && writes
+                .clone()
+                .all(|write| write.standpoint == Standpoint::Own && local(write.column))
+            && self
+                .seen(Access::Read)
+                .all(|read| !self.writes(read.column))
+            && declared
+                .observed()
+                .iter()
+                .all(|read| !self.writes(read.column));
+        let stable = self.row_ops.is_some()
+            && inputs.iter().all(known)
+            && self.faults.is_empty()
+            && declared.faults.is_empty()
+            && declared.configs.is_empty()
+            && declared.resources.is_empty()
+            && declared.tallies.is_empty()
+            && declared.looks.is_empty()
+            && declared.emits.is_empty()
+            && declared.temporaries.is_empty()
+            && declared.surveys.is_empty();
+        Some(RuleTrace {
+            derived: (independent && stable).then(std::any::type_name::<S>),
+            paths: self
+                .consulted()
+                .into_iter()
+                .filter_map(|read| {
+                    let column = read.column;
+                    let links = self.paths.get(&column)?.as_ref()?;
+                    let indexed = declared
+                        .indexes
+                        .iter()
+                        .flat_map(super::IndexId::columns)
+                        .any(|index| index == column);
+                    (links.last().copied().unwrap_or(column).table == table && !indexed)
+                        .then(|| (column, links.clone()))
+                })
+                .collect(),
+            conditional: writes
+                .filter(|write| {
+                    write.standpoint == Standpoint::Own
+                        && local(write.column)
+                        && !self.dense.contains(&write.column)
+                })
+                .map(|write| write.column)
+                .collect(),
+        })
+    }
+
+    fn completed<S: System>(&self, declared: SystemSpec, inputs: &[StandIn]) -> SystemSpec {
+        let rule = self.rule::<S>(&declared, inputs);
         let lanes = match self.delegation {
             Delegation::Candidate => super::Lanes::Single,
             _ => declared.lanes,
@@ -440,6 +546,7 @@ impl Trace {
             faults: self.faults.clone(),
             tracing: Tracing::Traced {
                 addresses: self.addresses.clone(),
+                rule,
                 row_ops: self.row_ops,
             },
             ..declared
@@ -483,7 +590,7 @@ pub fn traced<S: System>(
             let trace = TRACES.get(SpecKey::traced::<S>(digest(&stand_ins)), || {
                 Trace::of(system, &declared, &stand_ins)
             });
-            trace.completed(declared)
+            trace.completed::<S>(declared, &stand_ins)
         }
     }
 }

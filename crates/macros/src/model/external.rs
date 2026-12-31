@@ -104,7 +104,7 @@ impl Domain {
                 }])]),
             );
         }
-        item.attrs.push(parse_quote!(#[model_context]));
+        item.attrs.push(parse_quote!(#[model_context(named)]));
         let rule = system::expand(quote!(over = #source #per #group), quote!(#item))?;
         Ok(quote!(#helpers #rule))
     }

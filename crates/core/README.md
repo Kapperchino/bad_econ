@@ -426,6 +426,32 @@ The optional attribute `#[draws_with(Standing, find_crowds)]` preserves a previo
 
 Eligible integer reductions over at least 64 source rows time real turns automatically on devices with subgroup support. The planner compares the medians of three single-lane and three parallel launches. It refreshes the measurements after 256 launches or when a population crosses a power-of-two size boundary. Each turn executes once. `bad_econ_core::world::Profile::of(&mut world, days)?` also measures smaller queries. The execution plan displays sample times and, for indexed reductions, the number of occupied partitions and size of the largest one. On the seventh launch, eligible filtered reductions count visited and accepted rows separately from the timing trials. Fused queries using the same filter count the traversal once.
 
+### Incremental execution for named rules
+
+A standalone `#[model]` function can use the same dependency tracking through `world.play().run(...)` and a compiled schedule. For example, a reading can feed several displays.
+
+```rust
+#[model]
+fn update_reading(gauge: &mut Gauge) {
+    if gauge.id().row() == 5 {
+        gauge.reading += 1;
+    }
+}
+
+#[model]
+fn refresh_display(dial: &mut Dial, gauges: Gauges) {
+    dial.value = gauges.at(dial.gauge).reading();
+}
+```
+
+Here `Dial.gauge` is a required `Ref<Gauge>`. The first refresh visits every dial. Repeating it with unchanged inputs and outputs skips the launch. After the update, the GPU uses a reverse index to find the dials connected to gauge 5. Several writes to the same gauge queue it once. A later rule can consume a sparse refresh in turn. The engine allocates a GPU change list when a compatible writer first needs it.
+
+The engine traces the compiled operations inside helpers. Each output must belong to the current row, and a rule that reads an output always runs. Clocks, draws, supplied settings, mutable resources, possible faults and settlement effects also keep their normal execution. Reuse applies to single rules that visit one row per thread. Fused launches, explicit filters, partitioned or narrow outputs and untraced accesses retain their existing plans.
+
+The engine follows current-row reads and unambiguous paths through scalar required references. Other inputs, including arbitrary neighbor lookups, can invalidate the entire result. Changing a link, replacing an output or restoring a checkpoint can require a full refresh. A writer can update up to two change lists per launch. Readers without a complete list refresh in full.
+
+Use `world.execution_plan()?` for a scheduled rule or `world.explain_rule(&world.instance(refresh_display))` for a direct call. The report lists dependencies and counts full refreshes, sparse refreshes and skipped launches. A direct call returns `None` when the engine cannot establish reuse.
+
 ## Resource accounting
 
 For `stock.produce(amount)`, declare one integer `#[produced(resource)]` field on the same entity as the `#[conserved(resource)]` stock. For `stock.consume(amount)`, use `#[consumed(resource)]`. Use the same integer width. The compiler resolves the counter by resource and direction. It rejects a missing or ambiguous counter. The method evaluates the amount once, changes the stock and records the flow. In Colony, a depot with enough ore consumes two units and produces three batteries. Guard the inputs before making the changes when a shortage should skip the recipe. A failed turn rolls back both sides of a transfer and all changes to the counters.

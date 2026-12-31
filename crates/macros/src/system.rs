@@ -965,6 +965,16 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         body: block,
         plan: learned,
     } = guard::Guard::of(&item, &arguments, learned);
+    let rule = item.attrs.iter().any(|a| {
+        a.path().is_ident("model_context")
+            && a.parse_args::<Ident>().is_ok_and(|kind| kind == "named")
+    });
+    let inputs = rule.then(|| {
+        quote! {
+            const RULE_INPUT: Option<fn(&bad_econ_compute::system::StandIn) -> bool> =
+                Some(::bad_econ_core::filter::rule_input);
+        }
+    });
     let measure = !definition.is_empty() || crate::syntax::marked(&item.attrs, "measure_row_work");
     let kernel = quote! {
         #definition
@@ -1001,6 +1011,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         impl #parameters_of bad_econ_compute::system::System for #name #arguments_of #bounds_of {
             const FORM: bad_econ_compute::system::Form = #form;
             const MEASURE_ROW_WORK: bool = #measure;
+            #inputs
             #work
 
             fn spec_under(

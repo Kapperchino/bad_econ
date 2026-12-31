@@ -756,6 +756,12 @@ impl<C: Driver> CompiledSchedule<C> {
                             spec.indexes.len()
                         );
                         let _ = writeln!(text, "    defined at {}", spec.location);
+                        if pass.systems.len() == 1
+                            && spec.tracing.rule().is_some()
+                            && let Some(report) = world.explain_rule(system)
+                        {
+                            let _ = writeln!(text, "    {report}");
+                        }
                         if let Some(filter) = &spec.filter
                             && let FilterPlan::Changed(plan) = FilterPlan::of(filter)
                         {

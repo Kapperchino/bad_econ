@@ -7,8 +7,8 @@ use crate::{
     world::{StreamSet, World},
 };
 use bad_econ_compute::system::{AsBufferArg, BoundArgument, Standings, SystemSpec, Tiling, Unit};
-pub(crate) use changes::Log;
 pub use changes::{Changes, Dependency, Notify, RunningSum};
+pub(crate) use changes::{Log, Observers};
 use cubecl::prelude::*;
 use std::{any::TypeId, sync::Arc};
 
@@ -57,6 +57,13 @@ impl<T: TableName> Record for Active<T> {
         words.resize(capacity, 0);
         words
     }
+}
+
+pub fn rule_input(input: &crate::system::StandIn) -> bool {
+    input.is::<crate::table::TableInput>()
+        || input.is::<Words>()
+        || input.is::<crate::fault::Faults>()
+        || input.is::<crate::index::IndexInput>()
 }
 
 pub enum FilterPlan {
