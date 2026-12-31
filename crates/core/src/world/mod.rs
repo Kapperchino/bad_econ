@@ -16,7 +16,7 @@ mod reading;
 mod recording;
 mod reset;
 mod revision;
-pub(crate) use revision::Revisions;
+pub(crate) use revision::{Revisions, RuleSnapshot};
 mod runs;
 mod shared;
 mod store;

@@ -1,3 +1,4 @@
+mod resident;
 use crate::{
     Buffer,
     gift::AtomicWords,
@@ -367,21 +368,25 @@ where
         let offset = |column| table.strip(column, 0).start as u32;
         let words = 2 * self.nodes as usize;
         let data = world.device.empty(words + 1);
-        dispatch(
-            &world.device,
-            search_network,
-            Tiling::items(1),
-            SearchLaunch {
-                edges: table.buffer.buffer_arg(),
-                paths: data.buffer_arg(),
-                origin: start,
-                nodes: self.nodes,
-                rows: table.rows as u32,
-                from: offset(From::ID),
-                to: offset(To::ID),
-                cost: offset(Cost::ID),
-            },
-        );
+        let launch = SearchLaunch {
+            edges: table.buffer.buffer_arg(),
+            paths: data.buffer_arg(),
+            origin: start,
+            nodes: self.nodes,
+            rows: table.rows as u32,
+            from: offset(From::ID),
+            to: offset(To::ID),
+            cost: offset(Cost::ID),
+        };
+        match resident::fits(world, self.nodes, table.rows) {
+            true => dispatch(
+                &world.device,
+                resident::explore,
+                Tiling::items(world.device.workgroup() as usize),
+                launch,
+            ),
+            false => dispatch(&world.device, search_network, Tiling::items(1), launch),
+        }
         let invalid = world.device.read_range(&data, words, 1)?[0];
         (invalid == 0)
             .then_some(Tree {
@@ -411,6 +416,9 @@ where
         self.trees.truncate(self.capacity - 1);
         let tree = match cached {
             Some(tree) if tree.state == State::Current => tree,
+            None if resident::fits(world, self.nodes, world.table(From::ID.table).rows) => {
+                self.build(world, start)?
+            }
             previous if self.parallel(world.table(From::ID.table).rows) => {
                 self.solve(world, start, previous)?
             }

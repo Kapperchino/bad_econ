@@ -34,6 +34,7 @@ const LISTED: usize = 12;
 
 #[derive(Clone, Debug)]
 pub struct DayProfile {
+    pub sources: Vec<bad_econ_compute::system::RuleSource>,
     pub trace: Trace,
     pub whole: Span,
     pub busy: Spans,
@@ -76,6 +77,7 @@ impl DayProfile {
         let device = context.world().device.clone();
         let (outcome, trace) = Trace::of(&device, || work(context))?;
         outcome.map(|()| Self {
+            sources: context.world().sources(),
             claims: context.world().plans.claims.peak(),
             ..Self::new(trace)
         })
@@ -96,6 +98,7 @@ impl DayProfile {
         let launched = Launched::all(&trace);
         Self {
             claims: None,
+            sources: Vec::new(),
             whole,
             gaps: Gap::all(&trace, &idle, &activity),
             compiled: Compiled::all(&trace),

@@ -1,7 +1,7 @@
 use super::{
     Despawn, Hosting, Plot, Store, TableShape,
     lifecycle::LifecycleStage,
-    store::{Supply, World},
+    store::{Source, Supply, World},
 };
 use crate::{
     fault::{Fault, FaultId, FaultKinds},
@@ -146,7 +146,9 @@ impl WorldBuilder {
     }
 
     pub fn parameters<P: Parameters>(&mut self, parameters: P) -> &mut Self {
-        self.source::<P>(move || parameters.launch())
+        self.supplies
+            .insert(ConfigId::of::<P>(), Source::fixed(parameters));
+        self
     }
 
     pub fn step<S: System>(&mut self, system: S) -> &mut Self {
@@ -221,10 +223,8 @@ impl WorldBuilder {
     where
         C::RuntimeArg: 'static,
     {
-        self.supplies.insert(
-            ConfigId::of::<C>(),
-            Arc::new(move || ConfigId::argument::<C>(argument())),
-        );
+        self.supplies
+            .insert(ConfigId::of::<C>(), Source::dynamic::<C>(argument));
         self
     }
 

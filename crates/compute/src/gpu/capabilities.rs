@@ -105,6 +105,14 @@ impl Capabilities {
         }
     }
 
+    pub fn live_columns(self) -> usize {
+        match (self.shared_memory, self.plane_ops, self.plane_width()) {
+            (SharedMemory::Separate, ..) => 12,
+            (SharedMemory::Reused, PlaneOps::Supported, PlaneWidth::Fixed(32)) => 24,
+            _ => 16,
+        }
+    }
+
     pub fn plane_width(self) -> PlaneWidth {
         self.planes.width()
     }

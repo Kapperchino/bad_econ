@@ -1098,6 +1098,7 @@ impl Compiler<'_> {
                 _ => None,
             };
             let scan = Scan::compile(pending, self.inputs, &self.sources, sample)?;
+            let first = &pending[0];
             let iter = match (&first.chain.reduction, &first.chain.candidates) {
                 (
                     Reduction::Fold(_)

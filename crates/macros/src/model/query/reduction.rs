@@ -300,6 +300,11 @@ impl Fold {
                             finish: quote!(let #result = #group.maximum(#state) #comparison 0;),
                         }
                     }
+                    Reduction::Last => Self {
+                        begin: quote!(let mut #index = const { u32::MAX };),
+                        update: quote!(#index = __query_index;),
+                        finish: quote!(let #result = #engine::first(&#group, #index);),
+                    },
                     Reduction::Find => Self {
                         begin: quote!(let mut #index = const { u32::MAX };),
                         update: quote!(if #value { #index = __query_index; __pull = false; }),

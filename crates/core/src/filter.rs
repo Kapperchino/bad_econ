@@ -60,7 +60,8 @@ impl<T: TableName> Record for Active<T> {
 }
 
 pub fn rule_input(input: &crate::system::StandIn) -> bool {
-    input.is::<crate::table::TableInput>()
+    input.supplied()
+        || input.is::<crate::table::TableInput>()
         || input.is::<Words>()
         || input.is::<crate::fault::Faults>()
         || input.is::<crate::index::IndexInput>()
@@ -183,7 +184,11 @@ impl Selection {
             && guard.surveys.is_empty()
             && guard.tallies.is_empty()
             && guard.indexes.is_empty();
-        match pure && (local >= 2 || consumed) && Self::worthwhile(system, guard) {
+        let cached = guard
+            .reads
+            .iter()
+            .any(|read| read.column.table == table && read.column.name.starts_with("__shared_"));
+        match pure && (local >= 2 || consumed || cached) && Self::worthwhile(system, guard) {
             true => Self::Packed,
             false => Self::Direct,
         }
@@ -220,22 +225,34 @@ pub trait Filter: System + Default {
     }
 }
 
+pub(crate) const DERIVED_ROWS: &str = "changes/derived";
+
 #[derive(CubeType, CubeLaunch, Clone)]
 #[expand(derive(Clone))]
 pub struct ActiveInput {
     rows: Words,
     counts: Words,
     count_word: u32,
+    population: u32,
 }
 
 #[cube]
 impl ActiveInput {
+    fn dense(&self, count: u32) -> bool {
+        self.population > 0 && count >= self.population - self.population / 4
+    }
+
     pub fn count(&self) -> u32 {
-        self.counts.get(self.count_word)
+        let count = self.counts.get(self.count_word);
+        select(self.dense(count), self.population, count)
     }
 
     pub fn row(&self, item: u32) -> u32 {
-        self.rows.get(item)
+        let mut row = item;
+        if !self.dense(self.counts.get(self.count_word)) {
+            row = self.rows.get(item);
+        }
+        row
     }
 }
 
@@ -298,6 +315,7 @@ impl ActiveSet {
                 rows: self.store().records().buffer_arg(),
                 counts: self.counts().words.buffer_arg(),
                 count_word: Counts::count_word(self.store().slot) as u32,
+                population: 0,
             },
         )
     }

@@ -361,8 +361,8 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     };
     let wrapper = super::query::calculations(&mut item)?.map(|mut wrapper| {
         lower(&mut wrapper);
-        quote!(#[cube] #wrapper)
+        quote!(#[cube(debug_symbols)] #wrapper)
     });
     lower(&mut item);
-    Ok(quote!(#[cube] #item #wrapper #rules))
+    Ok(quote!(#[cube(debug_symbols)] #item #wrapper #rules))
 }

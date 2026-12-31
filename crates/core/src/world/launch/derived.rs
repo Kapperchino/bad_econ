@@ -2,11 +2,11 @@ use super::{BoundArgument, ColumnId, FilterPlan, FilterTouch, SystemSpec, Tiling
 use crate::{
     filter::{Changes, Dependency, Log},
     table::{Domain, Width},
-    world::Revisions,
+    world::RuleSnapshot,
 };
-use bad_econ_compute::system::Journal;
+use bad_econ_compute::system::{ConfigId, Journal};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -14,9 +14,10 @@ use std::{
 };
 
 pub(super) struct Derivation {
+    settings: Vec<ConfigId>,
     columns: Vec<ColumnId>,
     rows: Option<FilterTouch>,
-    previous: Mutex<Revisions>,
+    previous: Mutex<RuleSnapshot>,
     full: AtomicU64,
     sparse: AtomicU64,
     skipped: AtomicU64,
@@ -30,42 +31,61 @@ pub(super) enum Refresh {
 
 impl Derivation {
     pub fn of(world: &World, specs: &[SystemSpec]) -> Option<Self> {
-        let spec = specs.first().filter(|_| specs.len() == 1)?;
-        let table = spec.visits_all_rows()?;
-        let rule = spec.tracing.rule()?;
+        let first = specs.first()?;
+        let table = first.rule_table()?;
+        let rule = first.tracing.rule()?;
         let name = rule.derived?;
         let outputs = &world.table(table).layout;
-        spec.writes
-            .iter()
-            .all(|write| {
+        let mut columns = BTreeSet::new();
+        let mut settings = BTreeSet::new();
+        let mut written = BTreeSet::new();
+        let mut paths = BTreeMap::new();
+        for spec in specs {
+            let rule = spec.tracing.rule()?;
+            rule.derived?;
+            (spec.extent == first.extent && spec.rule_table()? == table).then_some(())?;
+            for write in &spec.writes {
                 let column = write.column;
-                world.tables.partition(column).is_none()
+                (!columns.contains(&column)
+                    && world.tables.partition(column).is_none()
                     && outputs.lists(column)
-                    && outputs.span(column).width == Width::Whole
-            })
-            .then_some(())?;
-        let domains = spec.indexes.iter().filter_map(|index| match index.domain {
-            Domain::Rows(domain) | Domain::Links(domain) => Some(domain),
-            _ => None,
-        });
-        let shape = spec
-            .tables
-            .iter()
-            .copied()
-            .chain(domains)
-            .map(|table| ColumnId { table, name: "" });
-        let observed = spec.observed();
-        let columns = observed
-            .iter()
-            .chain(&spec.writes)
-            .map(|touch| touch.column)
-            .chain(shape)
-            .collect::<BTreeSet<_>>();
+                    && outputs.span(column).width == Width::Whole)
+                    .then_some(())?;
+                columns.insert(column);
+                written.insert(column);
+            }
+            for read in spec.observed() {
+                let path = rule.paths.get(&read.column);
+                paths
+                    .entry(read.column)
+                    .and_modify(|prior| {
+                        if *prior != path {
+                            *prior = None;
+                        }
+                    })
+                    .or_insert(path);
+            }
+            settings.extend(spec.configs.iter().copied());
+            columns.extend(spec.observed().iter().map(|touch| touch.column));
+            let domains = spec.indexes.iter().filter_map(|index| match index.domain {
+                Domain::Rows(domain) | Domain::Links(domain) => Some(domain),
+                _ => None,
+            });
+            columns.extend(
+                spec.tables
+                    .iter()
+                    .copied()
+                    .chain(domains)
+                    .map(|table| ColumnId { table, name: "" }),
+            );
+        }
         let mut stable = columns.clone();
-        let inputs = rule
-            .paths
-            .iter()
-            .filter_map(|(&source, links)| {
+        let inputs = paths
+            .into_iter()
+            .filter_map(|(source, path)| {
+                let links = path?;
+                (!written.contains(&source) && world.tables.partition(source).is_none())
+                    .then_some(())?;
                 let targets = std::iter::once(source).chain(links.iter().copied());
                 let valid = links.iter().zip(targets).all(|(&link, target)| {
                     world.tables.partition(link).is_none()
@@ -82,9 +102,10 @@ impl Derivation {
                 })
             })
             .collect::<Vec<_>>();
-        let rows = (!inputs.is_empty())
+        let rows = (settings.is_empty() && !inputs.is_empty())
             .then(|| Changes::derived(name, table, inputs, stable.into_iter().collect()));
         Some(Self {
+            settings: settings.into_iter().collect(),
             columns: columns.into_iter().collect(),
             rows,
             previous: Mutex::default(),
@@ -94,12 +115,16 @@ impl Derivation {
         })
     }
 
+    pub fn available(&self, world: &World) -> bool {
+        RuleSnapshot::available(world, &self.settings)
+    }
+
     pub fn idle(&self, world: &World) -> bool {
-        let current = self
-            .previous
-            .lock()
-            .expect("rule inputs")
-            .matches(world, &self.columns);
+        let current = self.previous.lock().expect("rule inputs").matches(
+            world,
+            &self.columns,
+            &self.settings,
+        );
         if current {
             self.skipped.fetch_add(1, Ordering::Relaxed);
         }
@@ -109,12 +134,24 @@ impl Derivation {
     pub fn prepare(
         &self,
         world: &World,
+        keys: u32,
         tiling: Tiling,
         configs: &mut Vec<BoundArgument>,
     ) -> Tiling {
         match &self.rows {
-            Some(filter) if let FilterPlan::Changed(changes) = FilterPlan::of(filter) => {
-                changes.prepare(filter, world, world.device.workgroup(), tiling, configs)
+            Some(filter)
+                if let FilterPlan::Changed(changes) = FilterPlan::of(filter)
+                    && keys != 0
+                    && world.device.workgroup().is_multiple_of(keys) =>
+            {
+                changes.prepare(
+                    filter,
+                    crate::filter::DERIVED_ROWS,
+                    world,
+                    world.device.workgroup() / keys,
+                    tiling,
+                    configs,
+                )
             }
             _ => tiling,
         }
@@ -126,7 +163,8 @@ impl Derivation {
         {
             changes.observed(filter, world);
         }
-        *self.previous.lock().expect("rule inputs") = Revisions::of(world, &self.columns);
+        *self.previous.lock().expect("rule inputs") =
+            RuleSnapshot::of(world, &self.columns, &self.settings);
         match refresh {
             Refresh::Full => &self.full,
             Refresh::Sparse => &self.sparse,
@@ -140,6 +178,7 @@ impl Derivation {
             .iter()
             .filter(|column| !column.name.is_empty())
             .map(ToString::to_string)
+            .chain(self.settings.iter().map(ToString::to_string))
             .collect::<Vec<_>>()
             .join(", ");
         let changes = match &self.rows {
@@ -162,10 +201,11 @@ impl Refresh {
         let rule = spec.tracing.rule()?;
         let table = spec.visits_all_rows()?;
         let store = world.table(table);
-        let columns = match self {
+        let mut columns = match self {
             Self::Full => rule.conditional.clone(),
             Self::Sparse => spec.writes.iter().map(|write| write.column).collect(),
         };
+        columns.retain(|&column| world.tables.partition(column).is_none());
         (!columns.is_empty() && store.rows <= (u32::MAX as usize - 4) / 2)
             .then(|| store.derived.listeners(&columns, store.rows))
     }
@@ -219,6 +259,128 @@ mod tests {
     #[model]
     fn synchronize(dial: &mut Dial, gauges: Gauges) {
         dial.value = gauges.at(dial.gauge).reading();
+    }
+
+    pub struct Side;
+
+    impl crate::table::Key for Side {
+        const COUNT: crate::table::KeyCount = crate::table::KeyCount::Fixed(2);
+    }
+
+    #[table]
+    pub struct Panel {
+        level: u32,
+        lamps: Indexed<Side, u32>,
+    }
+
+    #[model]
+    #[partitioned(panel, side)]
+    fn light(panel: &mut Panel, side: At<Side>) {
+        let value = panel.view().level();
+        panel.lamps[side] = value * 10 + side.index();
+    }
+
+    #[model]
+    fn adjust_panel(panel: &mut Panel) {
+        if panel.id().row() % 7 == 0 {
+            panel.level += 1;
+        }
+    }
+
+    #[test]
+    fn partitioned_outputs_refresh_all_keys_of_changed_rows_on_gpu() -> Result<()> {
+        let mut builder = WorldBuilder::default();
+        builder
+            .populate::<Panel>(1031, |r, i| r.set_level(i, i as u32))
+            .step(light);
+        let mut world = builder.open(21)?;
+        world.run(2)?;
+        world.play().run(adjust_panel);
+        world.advance()?;
+        let report = world.execution_plan()?;
+        assert!(report.contains("1 full, 1 sparse, 1 skipped"), "{report}");
+        let rows = world.read::<Panel>()?;
+        for i in 0..1031 {
+            let value = (i as u32 + u32::from(i % 7 == 0)) * 10;
+            assert_eq!(rows.lamps(i, 0), value);
+            assert_eq!(rows.lamps(i, 1), value + 1);
+        }
+        world.check()
+    }
+
+    #[test]
+    fn fused_rules_share_the_union_of_changed_rows_on_gpu() -> Result<()> {
+        let mut builder = WorldBuilder::default();
+        builder
+            .populate::<Gauge>(1025, |r, i| r.set_reading(i, i as u32))
+            .step(display_reading)
+            .step(alarm_level);
+        let mut world = builder.open(15)?;
+        world.run(2)?;
+        world.play().run(calibrate);
+        world.advance()?;
+        let plan = world.execution_plan()?;
+        assert!(
+            plan.contains("fused 2 rules") && plan.contains("1 full, 1 sparse, 1 skipped"),
+            "{plan}"
+        );
+        let rows = world.read::<Gauge>()?;
+        for i in 0..1025 {
+            let alarm = i as u32 + u32::from(i % 127 == 5) + 2 * u32::from(i % 13 == 5);
+            assert_eq!(rows.display(i), 2 * alarm);
+            assert_eq!(rows.alarm(i), alarm);
+        }
+        world.check()
+    }
+
+    #[parameters]
+    struct Scale {
+        factor: u32,
+    }
+
+    #[model]
+    fn scale_reading(gauge: &mut Gauge, scale: Scale) {
+        gauge.display = gauge.reading * scale.factor;
+    }
+
+    #[test]
+    fn named_reuse_tracks_tuning_overrides_and_dynamic_providers_on_gpu() -> Result<()> {
+        use crate::parameters::Parameters;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        };
+        let mut builder = WorldBuilder::default();
+        builder
+            .populate::<Gauge>(4, |r, i| r.set_reading(i, 2))
+            .parameters(Scale { factor: 3 })
+            .step(scale_reading);
+        let mut world = builder.open(8)?;
+        world.run(2)?;
+        let report = world.execution_plan()?;
+        assert!(report.contains("1 full, 0 sparse, 1 skipped"), "{report}");
+        assert_eq!(world.read::<Gauge>()?.display(0), 6);
+        world.tune(Scale { factor: 7 });
+        world.advance()?;
+        assert_eq!(world.read::<Gauge>()?.display(0), 14);
+        world.play().tune(Scale { factor: 11 }).run(scale_reading);
+        assert_eq!(world.read::<Gauge>()?.display(0), 22);
+        world.advance()?;
+        assert_eq!(world.read::<Gauge>()?.display(0), 14);
+        let factor = Arc::new(AtomicU32::new(13));
+        let current = factor.clone();
+        world.supply::<Scale>(move || {
+            Scale {
+                factor: current.load(Ordering::Relaxed),
+            }
+            .launch()
+        });
+        world.advance()?;
+        assert_eq!(world.read::<Gauge>()?.display(0), 26);
+        factor.store(17, Ordering::Relaxed);
+        world.advance()?;
+        assert_eq!(world.read::<Gauge>()?.display(0), 34);
+        world.check()
     }
 
     #[model]
@@ -302,6 +464,69 @@ mod tests {
         world.play().run(display_reading).run(alarm_level);
         world.check()?;
         assert_eq!(world.read::<Gauge>()?.alarm(5), 5);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod aggregation {
+    use crate::{model, prelude::*};
+    use anyhow::Result;
+
+    #[table]
+    pub struct Branch {
+        sales: u64,
+    }
+
+    #[table]
+    pub struct LineItem {
+        branch: Ref<Branch>,
+        amount: u32,
+        posted: bool,
+    }
+
+    #[model]
+    fn post(line_item: &mut LineItem) {
+        if line_item.id().row() % 4 == 0 {
+            line_item.posted = true;
+        }
+        if line_item.id().row() == 17 {
+            line_item.amount += 3;
+        }
+    }
+
+    #[model]
+    fn report(branch: &mut Branch, line_items: &[LineItem]) {
+        branch.sales = line_items
+            .related(|line_item| line_item.branch)
+            .filter(|r| r.posted)
+            .map(|r| r.amount as u64)
+            .sum::<u64>();
+    }
+
+    #[test]
+    fn named_filtered_totals_track_edits_without_duplicate_contributions_on_gpu() -> Result<()> {
+        let mut builder = WorldBuilder::default();
+        builder
+            .populate::<Branch>(2, |_, _| {})
+            .populate::<LineItem>(1024, |r, i| {
+                r.set_branch(i, (i % 2) as u32);
+                r.set_amount(i, 4);
+                r.set_posted(i, i % 2 == 1);
+            })
+            .step(report);
+        let mut world = builder.open(18)?;
+        world.advance()?;
+        world.play().run(post).run(report).run(post).run(report);
+        world.check()?;
+        let totals = world.read::<Branch>()?;
+        assert_eq!(totals.sales(0), 1024);
+        assert_eq!(totals.sales(1), 2054);
+        assert!(
+            world
+                .execution_plan()?
+                .contains("update totals by difference")
+        );
         Ok(())
     }
 }

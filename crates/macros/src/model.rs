@@ -48,6 +48,7 @@ struct Model {
     imports: query::Imports,
     changes: changes::Changes,
     graph: optimizer::Graph,
+    layout: optimizer::Layout,
     keys: materialize::Keys,
     quantities: BTreeSet<Ident>,
     cascades: BTreeMap<Ident, BTreeSet<Ident>>,
@@ -326,6 +327,7 @@ impl Model {
         self.changes.columns(&mut storage)?;
         self.keys.columns(&mut storage);
         self.graph.columns(&mut storage);
+        self.layout.place(&mut storage);
         let table = table::entity(&storage, quote!(#host), percent)?;
         self.types.push(quote! {
             #table
@@ -476,6 +478,7 @@ fn inline(arguments: TokenStream, module: ItemMod) -> Result<TokenStream> {
             query::infer(&mut items)?;
             model.changes = changes::Changes::collect(&mut items)?;
             model.keys = materialize::Keys::collect(&mut items)?;
+            model.layout = optimizer::Layout::of(&items);
             model.graph = optimizer::Graph::compile(&mut items)?;
             let (methods, declarations): (Vec<_>, Vec<_>) = items
                 .iter()

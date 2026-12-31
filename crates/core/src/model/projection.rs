@@ -86,6 +86,11 @@ impl<E: Entity, T> Projection<E, T> {
         }
     }
 
+    pub fn evaluate(&self, world: &mut World) -> Result<Vec<T>> {
+        world.evaluate(&self.columns)?;
+        self.read(world)
+    }
+
     pub fn read(&self, world: &World) -> Result<Vec<T>> {
         self.range(world, 0..world.rows::<E>())
     }

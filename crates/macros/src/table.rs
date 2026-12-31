@@ -737,6 +737,7 @@ fn declared_table(
 pub fn entity(item: &ItemStruct, declaration: TokenStream, percent: u32) -> Result<TokenStream> {
     let arguments = TableArguments {
         percent,
+        amounts: Width::Narrow,
         ..TableArguments::default()
     };
     declared_table(item, arguments, quote!(None), declaration)

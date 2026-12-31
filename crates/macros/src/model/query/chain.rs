@@ -39,6 +39,7 @@ pub(super) enum Reduction {
     Any,
     All,
     Find,
+    Last,
     Minimum,
     Maximum,
     Sum,
@@ -463,7 +464,7 @@ impl Chain {
             || self.adapters.iter().any(Adapter::ordered)
             || matches!(
                 self.reduction,
-                Reduction::Any | Reduction::All | Reduction::Find
+                Reduction::Any | Reduction::All | Reduction::Find | Reduction::Last
             )
     }
 
@@ -487,11 +488,14 @@ impl Chain {
                     | "any"
                     | "all"
                     | "first"
+                    | "last"
                     | "nth"
                     | "next"
                     | "find"
                     | "min_by"
                     | "max_by"
+                    | "min_by_key"
+                    | "max_by_key"
                     | "for_each"
                     | "fold"
                     | "reduce"
@@ -907,6 +911,7 @@ impl Chain {
                 value = Some(parse_quote!(true));
                 Reduction::Find
             }
+            ("last", 0, None) if grouping.is_none() => Reduction::Last,
             ("count", 0, None) => Reduction::Count,
             ("sum", 0, Some(_)) => match terminal.turbofish.as_ref().map(|t| t.args.first()) {
                 None => Reduction::Sum,
@@ -920,13 +925,17 @@ impl Chain {
             },
             ("min", 0, Some(_)) => Reduction::Minimum,
             ("max", 0, Some(_)) => Reduction::Maximum,
-            ("any" | "all" | "find" | "min_by" | "max_by", 1, None) => {
+            (
+                "any" | "all" | "find" | "min_by" | "max_by" | "min_by_key" | "max_by_key",
+                1,
+                None,
+            ) => {
                 value = Some(expression(&terminal.args[0], storage)?);
                 match method.as_str() {
                     "any" => Reduction::Any,
                     "all" => Reduction::All,
                     "find" => Reduction::Find,
-                    "min_by" => Reduction::Minimum,
+                    "min_by" | "min_by_key" => Reduction::Minimum,
                     _ => Reduction::Maximum,
                 }
             }

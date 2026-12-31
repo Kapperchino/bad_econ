@@ -78,12 +78,60 @@ impl Domain {
     }
 
     fn compile(mut self, mut item: ItemFn) -> Result<TokenStream> {
+        super::optimizer::Simplify.visit_block_mut(&mut item.block);
+        let table = self
+            .source
+            .as_ref()
+            .and_then(|ty| super::population::name(ty).ok());
+        let aggregate = match (&table, self.entities.first(), &self.group, &self.key) {
+            (Some(table), Some(owner), None, None) => {
+                super::optimizer::Group::infer(&mut item, owner, table)
+            }
+            _ => None,
+        };
         Ports::bind(&mut item);
         let helpers = super::query::helpers(&mut item)?;
         if self.group.is_none() {
             super::query::infer_workflow(&mut item);
         }
-        let inferred = super::rule::slices(&mut item)?;
+        let mut model = super::Model::default();
+        let mut checks = TokenStream::new();
+        if let (Some(owner), Some(table)) = (self.entities.first(), table.as_ref())
+            && item.sig.generics.params.is_empty()
+        {
+            let mut relations = Relations::default();
+            syn::visit::Visit::visit_block(&mut relations, &item.block);
+            for population in item
+                .sig
+                .inputs
+                .iter()
+                .filter_map(|a| super::population::Population::parse(a).ok().flatten())
+            {
+                let entity = population.entity();
+                let module = crate::table::snake(entity);
+                for (list, column) in &relations.0 {
+                    if population.named(list) {
+                        model
+                            .links
+                            .entry(entity.clone())
+                            .or_default()
+                            .insert(column.clone(), table.clone());
+                        checks.extend(quote! {
+                            const _: fn() = || {
+                                fn required<C: ::bad_econ_core::table::ColumnMarker<Value=::bad_econ_core::table::Ref<#table>>>() {}
+                                required::<#module::#column>();
+                            };
+                        });
+                    }
+                }
+            }
+            if !model.links.is_empty() && owner != "__entity" {
+                item.block
+                    .stmts
+                    .insert(0, parse_quote!(let __entity = #owner.view();));
+            }
+        }
+        let inferred = super::rule::slices(&mut item, &model, table.as_ref())?;
         self.group = self.group.or(inferred);
         self.visit_block_mut(&mut item.block);
         super::calculation::Calculation.visit_signature_mut(&mut item.sig);
@@ -91,6 +139,9 @@ impl Domain {
         let source = self.source.ok_or_else(|| {
             Error::new_spanned(&item.sig, "name the population or take an entity reference")
         })?;
+        if let (Some(aggregate), Some(table)) = (aggregate, table) {
+            aggregate.bind(&mut item, &table, self.group.as_ref());
+        }
         let per = self.key.map(|key| quote!(, per = #key));
         let group = self.group.map(|group| quote!(, lanes = #group));
         if let Some(members) = crate::syntax::attribute::<Type>(&item.attrs, "members")? {
@@ -106,7 +157,7 @@ impl Domain {
         }
         item.attrs.push(parse_quote!(#[model_context(named)]));
         let rule = system::expand(quote!(over = #source #per #group), quote!(#item))?;
-        Ok(quote!(#helpers #rule))
+        Ok(quote!(#checks #helpers #rule))
     }
 
     fn field(&self, expr: &Expr) -> Option<Field> {
@@ -261,5 +312,23 @@ impl VisitMut for Ports {
                 .get_or_insert_with(|| format_ident!("__settlement"));
             call.args.push(parse_quote!(&mut #name.words));
         }
+    }
+}
+
+#[derive(Default)]
+struct Relations(BTreeSet<(Ident, Ident)>);
+
+impl<'ast> syn::visit::Visit<'ast> for Relations {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if call.method == "related"
+            && let Expr::Path(list) = &*call.receiver
+            && let Some(name) = list.path.get_ident()
+            && let Some(Expr::Closure(relation)) = call.args.first()
+            && let Expr::Field(field) = &*relation.body
+            && let Member::Named(column) = &field.member
+        {
+            self.0.insert((name.clone(), column.clone()));
+        }
+        syn::visit::visit_expr_method_call(self, call);
     }
 }

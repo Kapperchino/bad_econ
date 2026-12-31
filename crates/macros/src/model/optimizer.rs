@@ -1,7 +1,13 @@
 use super::population::{self, Population};
 mod graph;
+mod group;
+pub(super) use group::Group;
+mod layout;
+pub(super) use layout::Layout;
+mod scalar;
 mod shared;
 pub(super) use graph::Graph;
+pub(super) use scalar::Simplify;
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{
     Block, Error, Expr, FnArg, Ident, ImplItem, ImplItemFn, ItemImpl, Member, Pat, Result,
@@ -105,9 +111,10 @@ impl<'ast> Visit<'ast> for Effects {
                 }
                 "len" | "index" | "related" | "row" | "iter" | "map" | "filter" | "filter_map"
                 | "take" | "skip" | "take_while" | "skip_while" | "sum" | "count" | "any"
-                | "all" | "find" | "max_by" | "min_by" | "index_or" | "key_or" | "found"
-                | "join" | "join_by" | "semi_join_by" | "anti_join_by" | "sort_by_key"
-                | "flat_map" | "shortest_path" | "max_flow" | "component" | "reachable" => (),
+                | "all" | "find" | "last" | "max_by" | "min_by" | "min_by_key" | "max_by_key"
+                | "index_or" | "key_or" | "found" | "join" | "join_by" | "semi_join_by"
+                | "anti_join_by" | "sort_by_key" | "flat_map" | "shortest_path" | "max_flow"
+                | "component" | "reachable" => (),
                 _ => self.dynamic = true,
             },
             Expr::Path(_)
@@ -230,6 +237,7 @@ impl VisitMut for Inline<'_> {
 
 #[derive(Default)]
 pub(super) struct Optimizer {
+    settings: BTreeSet<Ident>,
     scalars: BTreeMap<Ident, ImplItemFn>,
     helpers: BTreeMap<Ident, ImplItemFn>,
     pure: BTreeMap<Ident, BTreeSet<Ident>>,
@@ -310,8 +318,11 @@ fn local(stmt: &Stmt) -> Option<&syn::LocalInit> {
 }
 
 impl Optimizer {
-    pub fn new(block: &ItemImpl) -> Self {
-        let mut plan = Self::default();
+    pub fn new(block: &ItemImpl, settings: &BTreeSet<Ident>) -> Self {
+        let mut plan = Self {
+            settings: settings.clone(),
+            ..Self::default()
+        };
         let helpers = block.items.iter().filter_map(|item| match item {
             ImplItem::Fn(method)
                 if matches!(method.sig.output, ReturnType::Type(..))
@@ -379,12 +390,13 @@ impl Optimizer {
     }
 
     fn derivation(&self, method: &ImplItemFn, owner: &Type) -> Option<Derivation> {
-        let immutable = method
-            .sig
-            .inputs
-            .iter()
-            .skip(1)
-            .all(|arg| slice(arg).is_some_and(|ty| ty != owner));
+        let immutable = method.sig.inputs.iter().skip(1).all(|arg| match arg {
+            FnArg::Typed(input) if let Type::Path(path) = &*input.ty => path
+                .path
+                .get_ident()
+                .is_some_and(|name| self.settings.contains(name)),
+            _ => slice(arg).is_some_and(|ty| ty != owner),
+        });
         let daily = method.attrs.iter().all(|attr| attr.path().is_ident("doc"));
         (immutable && daily && matches!(method.sig.output, ReturnType::Default)).then_some(())?;
         let mut inputs = BTreeSet::new();
@@ -525,5 +537,29 @@ impl Optimizer {
                 None
             }
         }
+    }
+}
+
+impl Optimizer {
+    fn partition(&self, block: &mut ItemImpl) {
+        let mut stages = Vec::new();
+        for item in std::mem::take(&mut block.items) {
+            match item {
+                ImplItem::Fn(method) if method.block.stmts.len() > 12
+                    && self.derivation(&method, &block.self_ty).is_some()
+                    && method.block.stmts.iter().all(|stmt| matches!(stmt, Stmt::Expr(Expr::Assign(a),_) if self.reads(&a.right).is_some())) => {
+                    for (at, group) in method.block.stmts.chunks(8).enumerate() {
+                        let mut part = method.clone();
+                        if at > 0 {
+                            part.sig.ident = quote::format_ident!("{}_part_{at}",method.sig.ident, span = method.sig.ident.span());
+                        }
+                        part.block.stmts = group.to_vec();
+                        stages.push(ImplItem::Fn(part));
+                    }
+                }
+                item => stages.push(item),
+            }
+        }
+        block.items = stages;
     }
 }

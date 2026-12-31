@@ -120,6 +120,7 @@ fn remember_totals(input: Config<Opening>, members: Members) {
 
 #[derive(Clone)]
 pub(super) struct Sum {
+    pub owner: ColumnId,
     pub value: ColumnId,
     pub predicate: Option<ColumnId>,
     pub output: ColumnId,
@@ -130,6 +131,19 @@ impl Sum {
         let owners = world.table(self.output.table);
         let source = world.table(self.value.table);
         owners.rows > 0
+            && source
+                .schema
+                .column(self.value)
+                .is_some_and(|field| field.measure != crate::table::Measure::Reading)
+            && [
+                Some(self.value),
+                Some(self.owner),
+                self.predicate,
+                Some(self.output),
+            ]
+            .into_iter()
+            .flatten()
+            .all(|column| world.tables.partition(column).is_none())
             && source.rows / owners.rows >= world.device.workgroup() as usize
             && owners.layout.span(self.output).words == 2
             && source.rows * 2 + owners.rows * 3 <= u32::MAX as usize

@@ -115,10 +115,12 @@ fn member(expr: &Expr, row: &Ident) -> Option<Ident> {
     }
 }
 
-fn projection(call: &syn::ExprMethodCall) -> Option<Ident> {
+pub(super) fn projection(call: &syn::ExprMethodCall) -> Option<Ident> {
+    (call.args.len() == 1).then_some(())?;
     let Expr::Closure(closure) = call.args.first()? else {
         None?
     };
+    (closure.inputs.len() == 1).then_some(())?;
     let Pat::Ident(binding) = closure.inputs.first()? else {
         None?
     };
@@ -342,9 +344,18 @@ impl Graph {
                     .or_insert_with(|| block.clone());
             }
         }
+        let settings = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Struct(item) if crate::syntax::marked(&item.attrs, "settings") => {
+                    Some(item.ident.clone())
+                }
+                _ => None,
+            })
+            .collect();
         let mut optimizers = blocks
             .iter()
-            .map(|(owner, block)| (owner.clone(), Optimizer::new(block)))
+            .map(|(owner, block)| (owner.clone(), Optimizer::new(block, &settings)))
             .collect::<BTreeMap<_, _>>();
         let mut graph = Self::default();
         for item in items {
@@ -359,6 +370,8 @@ impl Graph {
                         optimizer.expand(method)?;
                     }
                 }
+                optimizer.partition(block);
+                graph.shared.isolate(&owner, block, optimizer);
                 graph.shared.plan(&owner, block, optimizer);
                 schema.scalars.extend(
                     graph
@@ -376,6 +389,7 @@ impl Graph {
                             }
                             .visit_block(&method.block);
                         }
+                        super::scalar::optimize(optimizer, &mut method.block);
                         if let Some(summary) = optimizer.plan(method, &block.self_ty) {
                             let mut inputs = Inputs {
                                 schema: &schema,

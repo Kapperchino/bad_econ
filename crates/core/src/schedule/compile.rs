@@ -6,7 +6,7 @@ use crate::{
     filter::FilterPlan,
     system::{ConfigId, Extent, Form, Lanes, Reach, SystemInstance},
     tally::Totals,
-    world::{Offer, Scope, World, recorded},
+    world::{Offer, RuleSnapshot, Scope, World, recorded},
 };
 use anyhow::{Result, anyhow};
 use bad_econ_compute::system::{AccessScope, Overlap, Settling, Standings, TallyUse};
@@ -79,12 +79,16 @@ enum CompiledStep {
 
 struct Reuse {
     columns: Vec<crate::table::ColumnId>,
-    previous: std::sync::Mutex<crate::world::Revisions>,
+    settings: Vec<ConfigId>,
+    previous: std::sync::Mutex<RuleSnapshot>,
     skips: std::sync::atomic::AtomicU64,
 }
 
 impl Reuse {
-    fn for_stage(declared: &[crate::table::ColumnId], access: &StageAccess) -> Option<Self> {
+    fn for_stage(
+        declared: &[crate::table::ColumnId],
+        access: &StageAccess,
+    ) -> Option<BTreeSet<crate::table::ColumnId>> {
         let writes = access
             .writes
             .iter()
@@ -105,11 +109,7 @@ impl Reuse {
                     columns.insert(crate::table::ColumnId { table, name: "" });
                 }
             }
-            Self {
-                columns: columns.into_iter().collect(),
-                previous: Default::default(),
-                skips: Default::default(),
-            }
+            columns
         })
     }
 
@@ -117,14 +117,28 @@ impl Reuse {
         stages: &[usize],
         declarations: &[StageDeclaration<C>],
         graph: &Graph<'_, C>,
+        step: &CompiledStep,
     ) -> Option<Self> {
+        let CompiledStep::Passes(passes) = step else {
+            None?
+        };
+        passes
+            .iter()
+            .all(|pass| pass.configs.is_empty())
+            .then_some(())?;
+        let settings = passes
+            .iter()
+            .flat_map(|pass| &pass.systems)
+            .flat_map(|system| system.spec.configs.iter().copied())
+            .collect::<BTreeSet<_>>();
         let mut columns = BTreeSet::new();
         for &stage in stages {
             let declared = declarations[stage].derived.as_ref()?;
             let next = Self::for_stage(declared, graph.access(stage))?;
-            columns.extend(next.columns);
+            columns.extend(next);
         }
         Some(Self {
+            settings: settings.into_iter().collect(),
             columns: columns.into_iter().collect(),
             previous: Default::default(),
             skips: Default::default(),
@@ -135,7 +149,7 @@ impl Reuse {
         self.previous
             .lock()
             .expect("derived rule revisions")
-            .matches(world, &self.columns)
+            .matches(world, &self.columns, &self.settings)
     }
 }
 
@@ -205,7 +219,9 @@ fn indexes(stages: &[&StageAccess]) -> usize {
 }
 
 fn bound_together(stages: &[&StageAccess], world: &World) -> bool {
-    tables(stages, world) + indexes(stages) + resources(stages) <= STAGE_BINDINGS
+    let bindings = world.device.client.properties().hardware.max_bindings as usize;
+    tables(stages, world) + indexes(stages) + resources(stages)
+        <= STAGE_BINDINGS.min(bindings.saturating_sub(6))
 }
 
 fn packed(systems: usize, fits: impl Fn(Range<usize>) -> bool) -> Vec<Range<usize>> {
@@ -297,7 +313,17 @@ fn joins<C>(
     let members = members
         .map(|&member| graph.access(member))
         .collect::<Vec<_>>();
-    same_extent && same_gate && independent && bound_together(&members, world)
+    let live = members
+        .iter()
+        .flat_map(|access| access.reads.iter().chain(&access.writes))
+        .map(|touch| touch.column)
+        .collect::<BTreeSet<_>>();
+    let budget = world.device.capabilities.live_columns();
+    same_extent
+        && same_gate
+        && independent
+        && live.len() <= budget
+        && bound_together(&members, world)
 }
 
 fn fuse<C>(
@@ -526,9 +552,10 @@ impl<C> Schedule<C> {
             .into_iter()
             .map(|stages| {
                 let first = &self.stages[stages[0]];
+                let step = self.step(&stages, &instances, world)?;
                 Ok(PlannedStep {
-                    step: self.step(&stages, &instances, world)?,
-                    reuse: Reuse::group(&stages, &self.stages, &graph),
+                    reuse: Reuse::group(&stages, &self.stages, &graph, &step),
+                    step,
                     cadence: first.cadence,
                     phase: first.phase,
                     gate: first.gate,
@@ -568,6 +595,50 @@ impl<C: Driver> CompiledSchedule<C> {
                     .collect()
             })
             .collect()
+    }
+
+    pub(crate) fn evaluate(
+        &self,
+        context: &mut C,
+        columns: &[crate::table::ColumnId],
+    ) -> Result<()> {
+        let mut needed = columns.iter().copied().collect::<BTreeSet<_>>();
+        let mut stages = Vec::new();
+        for step in self.steps.iter().rev() {
+            let CompiledStep::Passes(passes) = &step.step else {
+                let access = self.stages[step.stages[0]].node.access();
+                match access.scope {
+                    AccessScope::Everything => needed.clear(),
+                    _ => needed.retain(|column| !access.written().contains(column)),
+                }
+                continue;
+            };
+            let access = StageAccess::of(
+                passes
+                    .iter()
+                    .flat_map(|pass| &pass.systems)
+                    .map(|system| system.spec.as_ref()),
+            );
+            let writes = access.written();
+            let requested = !writes.is_disjoint(&needed);
+            needed.retain(|column| !writes.contains(column));
+            let automatic = matches!(passes.as_slice(), [pass] if pass.configs.is_empty()
+                && (step.reuse.as_ref().is_some_and(|reuse|RuleSnapshot::available(context.world(),&reuse.settings)) || context.world().reusable(&pass.systems)));
+            if requested
+                && automatic
+                && step.cadence == Cadence::Daily
+                && step.gate.is_none()
+                && step.phase.is_none()
+                && access.scope == AccessScope::Listed
+            {
+                needed.extend(access.read().difference(&writes).copied());
+                stages.push(step);
+            }
+        }
+        stages
+            .into_iter()
+            .rev()
+            .try_for_each(|step| self.run_planned(step, context))
     }
 
     pub fn run(&self, context: &mut C) -> Result<()> {
@@ -625,9 +696,11 @@ impl<C: Driver> CompiledSchedule<C> {
                         || self.name(planned),
                         |context| self.run_step(planned, context),
                     )?;
-                    if let Some(reuse) = reuse {
+                    if let Some(reuse) = reuse
+                        && RuleSnapshot::available(context.world(), &reuse.settings)
+                    {
                         *reuse.previous.lock().expect("derived rule revisions") =
-                            crate::world::Revisions::of(context.world(), &reuse.columns);
+                            RuleSnapshot::of(context.world(), &reuse.columns, &reuse.settings);
                     }
                     Ok(())
                 }
@@ -734,6 +807,7 @@ impl<C: Driver> CompiledSchedule<C> {
                         .columns
                         .iter()
                         .map(ToString::to_string)
+                        .chain(reuse.settings.iter().map(ToString::to_string))
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
@@ -743,7 +817,24 @@ impl<C: Driver> CompiledSchedule<C> {
                     if let Some(planner) = &pass.adaptive {
                         let _ = writeln!(text, "{}", planner.explanation());
                     }
-                    for system in self.systems(pass, world).iter() {
+                    let systems = self.systems(pass, world);
+                    if systems.len() > 1 {
+                        let _ = writeln!(
+                            text,
+                            "    fused {} rules, budget {} columns",
+                            systems.len(),
+                            world.device.capabilities.live_columns()
+                        );
+                    }
+                    let report = systems
+                        .iter()
+                        .all(|s| s.spec.tracing.rule().is_some())
+                        .then(|| world.reuse_report(&systems))
+                        .flatten();
+                    if let Some(reason) = &report {
+                        let _ = writeln!(text, "    {reason}");
+                    }
+                    for system in systems.iter() {
                         let spec = &system.spec;
                         let _ = writeln!(
                             text,
@@ -756,11 +847,18 @@ impl<C: Driver> CompiledSchedule<C> {
                             spec.indexes.len()
                         );
                         let _ = writeln!(text, "    defined at {}", spec.location);
-                        if pass.systems.len() == 1
-                            && spec.tracing.rule().is_some()
-                            && let Some(report) = world.explain_rule(system)
-                        {
-                            let _ = writeln!(text, "    {report}");
+                        if report.is_none() && step.reuse.is_none() {
+                            let _ = writeln!(text, "    {}", spec.execution_reason());
+                        }
+                        if let Some(source) = spec.tracing.source() {
+                            let counts = source.lines.values();
+                            let _ = writeln!(
+                                text,
+                                "    expanded IR, {} operations, {} global loads, {} global stores",
+                                counts.clone().map(|line| line.operations).sum::<usize>(),
+                                counts.clone().map(|line| line.global_loads).sum::<usize>(),
+                                counts.map(|line| line.global_stores).sum::<usize>()
+                            );
                         }
                         if let Some(filter) = &spec.filter
                             && let FilterPlan::Changed(plan) = FilterPlan::of(filter)

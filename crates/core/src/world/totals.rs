@@ -1,4 +1,4 @@
-use super::{TableStore, World};
+use super::{Revisions, TableStore, World};
 use crate::{
     fault::{ArithmeticOverflow, FaultId, Faults, FaultsLaunch},
     system,
@@ -18,6 +18,7 @@ use bad_econ_compute::{
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[derive(CubeType, CubeLaunch)]
 struct ColumnSumInput {
@@ -39,10 +40,10 @@ fn sum_column(input: Config<ColumnSumInput>, members: Members) {
     let mut partial = input.partial;
     let outer = members.group / input.groups;
     let block = members.group % input.groups;
-    let row = block * members.width + members.unit;
+    let mut row = block * members.width + members.unit;
     let mut tree = TickTree::new(zero(), &members);
     let mut total = zero();
-    if outer < comptime!(input.span.outer) && row < input.rows {
+    while outer < comptime!(input.span.outer) && row < input.rows {
         for inner in 0..comptime!(input.span.inner) {
             let key = outer * comptime!(input.span.inner) + inner;
             let at = cell_word(input.span, input.base, input.stride, row, key);
@@ -54,6 +55,8 @@ fn sum_column(input: Config<ColumnSumInput>, members: Members) {
             tree.faults.insert(sum.faults);
             total = sum.value;
         }
+        let stride = input.groups * members.width;
+        row += min(stride, input.rows - row);
     }
     tree.values[members.unit as usize] = total;
     WorkgroupTree::reduce::<TickTree>(&mut tree, &members);
@@ -108,6 +111,7 @@ fn sum_partials(input: Config<PartialSumInput>, members: Members) {
 }
 
 struct ColumnTotals {
+    version: Revisions,
     words: CubeTensor,
     start: usize,
     channels: usize,
@@ -127,7 +131,8 @@ impl ColumnTotals {
         let faults = || FaultsLaunch::bound(world.faults.buffer_arg(), world.fault_kinds.clone());
         let width = device.workgroup() as usize;
         let channels = span.outer as usize;
-        let mut blocks = table.rows.max(1).div_ceil(width);
+        let workers = (device.cores() * 16 / channels.max(1)).max(1);
+        let mut blocks = table.rows.max(1).div_ceil(width).min(workers);
         let levels = std::iter::successors(Some(blocks), |&blocks| {
             (blocks > 1).then(|| blocks.div_ceil(width))
         })
@@ -169,6 +174,7 @@ impl ColumnTotals {
             target
         });
         Self {
+            version: Revisions::of(world, &[span.column]),
             words,
             start,
             channels,
@@ -178,7 +184,7 @@ impl ColumnTotals {
 
 pub(super) struct Tally {
     day: u32,
-    totals: BTreeMap<ColumnId, ColumnTotals>,
+    totals: BTreeMap<ColumnId, Arc<ColumnTotals>>,
 }
 
 pub struct ColumnSums {
@@ -219,29 +225,58 @@ impl ColumnSums {
 
 impl World {
     pub(super) fn tally(&self, columns: impl IntoIterator<Item = ColumnId>) -> Tally {
+        self.tally_after(columns, None)
+    }
+
+    pub(super) fn tally_after(
+        &self,
+        columns: impl IntoIterator<Item = ColumnId>,
+        previous: Option<&Tally>,
+    ) -> Tally {
         let columns = columns.into_iter().collect::<BTreeSet<_>>();
+        let current = |column| {
+            let known = previous
+                .and_then(|tally| tally.totals.get(&column))
+                .filter(|total| {
+                    self.tables.partition(column).is_none()
+                        && total.version.matches(self, &[column])
+                });
+            known
+                .cloned()
+                .unwrap_or_else(|| Arc::new(self.column_totals(column)))
+        };
         Tally {
             day: self.moment.day,
             totals: columns
                 .into_iter()
-                .map(|column| (column, self.column_totals(column)))
+                .map(|column| (column, current(column)))
                 .collect(),
         }
     }
 
     pub(super) fn read_tallies(&self, tallies: &[Tally]) -> Result<Vec<ColumnSums>> {
-        let totals = tallies.iter().flat_map(|tally| tally.totals.values());
-        let ranges = totals.map(ColumnTotals::range);
-        let mut read = self.device.read_batch(ranges)?.into_iter();
+        let mut slots = BTreeMap::new();
+        let mut ranges = Vec::new();
+        for total in tallies.iter().flat_map(|tally| tally.totals.values()) {
+            slots.entry(Arc::as_ptr(total)).or_insert_with(|| {
+                ranges.push(total.range());
+                ranges.len() - 1
+            });
+        }
+        let read = self
+            .device
+            .read_batch(ranges)?
+            .into_iter()
+            .map(|words| decode(&words))
+            .collect::<Vec<_>>();
         Ok(tallies
             .iter()
             .map(|tally| ColumnSums {
                 day: tally.day,
                 sums: tally
                     .totals
-                    .keys()
-                    .copied()
-                    .zip(read.by_ref().map(|words| decode(&words)))
+                    .iter()
+                    .map(|(&id, total)| (id, read[slots[&Arc::as_ptr(total)]].clone()))
                     .collect(),
             })
             .collect())

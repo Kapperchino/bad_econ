@@ -39,6 +39,7 @@ struct PlannedTable {
 }
 
 pub(super) struct LaunchPlan {
+    sources: Vec<Arc<bad_econ_compute::system::RuleSource>>,
     derivation: Option<Derivation>,
     tables: Vec<PlannedTable>,
     indexes: Vec<IndexId>,
@@ -81,7 +82,7 @@ impl LaunchPlans {
             .filter(|standing| Arc::ptr_eq(&standing.supply, supply))
             .map(|standing| standing.stand_in.clone());
         held.unwrap_or_else(|| {
-            let stand_in = supply().stand_in();
+            let stand_in = supply.argument().stand_in();
             standings.insert(
                 config,
                 Standing {
@@ -362,6 +363,10 @@ impl World {
             _ => Marking::Cells,
         };
         LaunchPlan {
+            sources: casts
+                .iter()
+                .filter_map(|cast| cast.spec.tracing.source().cloned())
+                .collect(),
             derivation: Derivation::of(self, &specs),
             tables: tables
                 .iter()
@@ -442,6 +447,7 @@ impl World {
                         };
                         changes.prepare(
                             filter,
+                            filter.name,
                             self,
                             span,
                             crew.over(self.table(table).rows),
@@ -546,7 +552,7 @@ impl World {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .filter_map(|config| self.supplies.get(&config))
-            .map(|supply| supply())
+            .map(|supply| supply.argument())
             .collect()
     }
 
@@ -602,7 +608,10 @@ impl World {
             .map(SystemInstance::cast)
             .collect::<Vec<_>>();
         let plan = self.admitted(&casts);
-        let derived = plan.derivation.as_ref().filter(|_| configs.is_empty());
+        let derived = plan
+            .derivation
+            .as_ref()
+            .filter(|rule| configs.is_empty() && rule.available(self));
         let idle = |instance: &&SystemInstance| {
             derived.is_some_and(|rule| rule.idle(self))
                 || instance.spec.filter.as_ref().is_some_and(|filter| {
@@ -612,7 +621,7 @@ impl World {
         if let Some(first) = instances.first().filter(|first| !idle(first)) {
             let tiling = self.tiling(first, streams, &mut configs);
             let tiling = match derived {
-                Some(rule) => rule.prepare(self, tiling, &mut configs),
+                Some(rule) => rule.prepare(self, first.keys, tiling, &mut configs),
                 None => tiling,
             };
             let refresh = match (derived, configs.is_empty()) {
@@ -638,10 +647,35 @@ impl World {
         }
     }
 
+    pub(super) fn sources(&self) -> Vec<bad_econ_compute::system::RuleSource> {
+        let plans = self.plans.plans.values();
+        let mut seen = BTreeSet::new();
+        plans
+            .iter()
+            .flat_map(|plan| &plan.sources)
+            .filter(|source| seen.insert(Arc::as_ptr(source)))
+            .map(|source| source.as_ref().clone())
+            .collect()
+    }
+
     pub fn explain_rule(&self, system: &SystemInstance) -> Option<String> {
-        self.admitted(&[system.cast()])
+        self.reuse_report(std::slice::from_ref(system))
+    }
+
+    pub(crate) fn reusable(&self, systems: &[SystemInstance]) -> bool {
+        let casts = systems.iter().map(SystemInstance::cast).collect::<Vec<_>>();
+        self.admitted(&casts)
             .derivation
             .as_ref()
+            .is_some_and(|rule| rule.available(self))
+    }
+
+    pub(crate) fn reuse_report(&self, systems: &[SystemInstance]) -> Option<String> {
+        let casts = systems.iter().map(SystemInstance::cast).collect::<Vec<_>>();
+        self.admitted(&casts)
+            .derivation
+            .as_ref()
+            .filter(|rule| rule.available(self))
             .map(|rule| rule.description(self))
     }
 
@@ -816,7 +850,8 @@ impl ProgramHost for World {
                 casts
                     .iter()
                     .flat_map(|cast| &cast.spec.temporaries)
-                    .map(|space| crate::model::vector::bind(self, space)),
+                    .enumerate()
+                    .map(|(slot, space)| crate::model::vector::bind(self, space, slot)),
             )
             .chain(journals.iter().map(|(id, log)| log.argument(self, *id)))
             .chain(gifts.iter().map(OpenGift::argument))

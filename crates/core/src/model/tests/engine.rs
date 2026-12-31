@@ -294,6 +294,7 @@ mod matching {
         pub mean: u64,
         pub windows: u64,
         pub by_parity: u32,
+        pub ends: u32,
     }
     impl Report {
         fn collect(&mut self, parents: &[Parent], children: &[Child]) {
@@ -372,6 +373,14 @@ mod matching {
             self.lag = lag;
             self.mean = mean;
             self.windows = windows;
+            let final_parent = parents.iter().filter(|p| p.key == 2).last();
+            let lowest = parents.iter().min_by_key(|p| p.key);
+            let highest = parents.iter().max_by_key(|p| p.key);
+            let empty = parents.iter().filter(|p| p.key == 0).last();
+            self.ends = final_parent.index * 1000
+                + lowest.index * 100
+                + highest.index * 10
+                + empty.index_or(7u32);
             self.by_parity = by_parity;
             self.combined = combined;
             self.materialized = materialized;
@@ -417,6 +426,7 @@ fn lazy_indexed_joins_resume_in_duplicate_keys_and_expand_ranges_on_gpu() -> Res
         [13, 29, 3, 17]
     );
     assert_eq!(report.by_parity, 8);
+    assert_eq!(report.ends, 3127);
     assert_eq!(report.materialized, 13213);
     assert_eq!(report.outer, 139213);
     Ok(())
@@ -996,6 +1006,11 @@ mod attendance {
     pub struct Visitor {
         pub place: Ref<Place>,
         pub active: bool,
+    }
+    impl Visitor {
+        fn rotate(&mut self) {
+            self.active = !self.active;
+        }
     }
     impl Place {
         fn count_entries(&mut self) {
@@ -1613,5 +1628,110 @@ fn simultaneous_edits_to_group_contributions_detect_overflow_and_rollback_on_gpu
         "day 2 raised ArithmeticOverflow"
     );
     assert_eq!(totals.read(&world)?, [(u64::MAX, u64::MAX / 2)]);
+    Ok(())
+}
+
+#[model]
+mod workshops {
+    #[settings]
+    pub struct Tariff {
+        rate: u32,
+    }
+
+    #[derive(Default)]
+    pub struct Workshop {
+        pub cold: u64,
+        pub capacity: u32,
+        pub level: u32,
+        pub quote: u64,
+        pub tax: u64,
+        pub orders: u32,
+        pub served: u32,
+    }
+
+    pub struct Order {
+        pub paid: bool,
+    }
+
+    impl Workshop {
+        fn estimate(&mut self) {
+            self.quote = ((self.capacity & 255u32) as u64) * 3u64;
+        }
+
+        fn publish(&mut self, tariff: Tariff) {
+            self.tax = self.quote + tariff.rate as u64;
+        }
+
+        fn progress(&mut self) {
+            if self.index() % 5 != 0 {
+                self.level += 1;
+            }
+        }
+
+        fn serve(&mut self) {
+            if self.level >= 2 && self.capacity > 0 && self.level <= self.capacity {
+                self.served += 1;
+            }
+        }
+
+        fn order(&mut self, orders: &[Order]) {
+            let paid = orders.iter().filter(|o| o.paid).count();
+            self.orders += paid;
+        }
+    }
+}
+
+#[test]
+fn requested_quotes_and_reused_predicates_preserve_daily_actions_on_gpu() -> Result<()> {
+    use crate::table::{ColumnMarker, Width};
+    use workshops::{Order, Tariff, Workshop, workshop};
+    let mut builder = workshops::builder();
+    builder
+        .parameters(Tariff { rate: 2 })
+        .create(257, |row| Workshop {
+            capacity: row as u32,
+            cold: 1u64 << 40,
+            ..Workshop::default()
+        })
+        .create(64, |row| Order { paid: row % 2 == 0 });
+    let mut world = builder.open(15)?;
+    let layout = &world.table(workshop::quote::ID.table).layout;
+    assert_eq!(layout.span(workshop::quote::ID).width, Width::Narrow);
+    assert_eq!(layout.span(workshop::cold::ID).width, Width::Whole);
+    assert!(layout.span(workshop::capacity::ID).start < layout.span(workshop::cold::ID).start);
+    let quote = projection!(Workshop, |tax| tax);
+    let actions = projection!(Workshop, |level, served, orders| (level, served, orders));
+    assert_eq!(
+        quote.evaluate(&mut world)?,
+        (0..257).map(|i| (i & 255) * 3 + 2).collect::<Vec<u64>>()
+    );
+    world.tune(Tariff { rate: 5 });
+    assert_eq!(quote.evaluate(&mut world)?[255], 770);
+    assert_eq!(actions.read(&world)?, vec![(0, 0, 0); 257]);
+    world.advance()?;
+    let saved = world.checkpoint()?;
+    world.run(3)?;
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.contains("workshop_compute_shared_1 derived, skipped 3 times"),
+        "{plan}"
+    );
+    let result = actions.read(&world)?;
+    for (row, actual) in result.iter().enumerate() {
+        let level = if row % 5 == 0 { 0u32 } else { 4 };
+        assert_eq!(
+            *actual,
+            (level, level.min(row as u32).saturating_sub(1), 128)
+        );
+    }
+    world.restore(&saved)?;
+    world.run(3)?;
+    assert_eq!(actions.read(&world)?, result);
+    assert!(
+        world
+            .entities::<Workshop>()?
+            .iter()
+            .all(|r| r.cold == 1u64 << 40)
+    );
     Ok(())
 }

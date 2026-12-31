@@ -1,5 +1,7 @@
 # Building a game simulation
 
+See [Engine optimization and coverage](engine.md) for the 38 engine capabilities, their limits and how to inspect a decision on your GPU.
+
 Write the state as structs and the rules as methods inside `#[model]`. The engine generates the storage, schedules the rules and runs them on the GPU. Your game loop supplies input and decides when to advance the world, draw a frame or save a checkpoint.
 
 ## A complete turn
@@ -247,7 +249,7 @@ mod dispatch {
 
 - Chain `map`, `filter` and `filter_map` in evaluation order. A rejected row never reaches later adapters. Keep predicates, keys and mapped calculations free of writes.
 - `take(n)` and `skip(n)` count the elements reaching that stage. `take(0)` visits no elements. `take_while(test)` stops on the first failed test. `skip_while(test)` includes that first failing element and stops testing the remaining ones.
-- `first()`, `next()`, `nth(n)` and `find(test)` return a match with the original index. `nth(0)` selects the next element. With `let mut`, the cursor remembers its position and adapter state across calls, including exhaustion. Inspect the source row via the returned index.
+- `first()`, `last()`, `next()`, `nth(n)` and `find(test)` return a match with the original index. `last()` consumes the remaining iterator in order. `nth(0)` selects the next element. With `let mut`, the cursor remembers its position and adapter state across calls, including exhaustion. Inspect the source row via the returned index.
 - Ungrouped `find`, `any` and `all` stop as soon as the result is known. They use ordered traversal, so a later row cannot cause a fault in an unused predicate. A grouped query still needs to discover each row's group. Global sorting and allocation require their complete input when consumed.
 
 ### Reductions
@@ -256,7 +258,7 @@ mod dispatch {
 - **Sum** with `.map(|r| r.stock).sum::<u64>()`. The checked total uses the same width as the mapped values, either `u32` or `u64`.
 - **Check a condition** with `.any(|r| r.ready)` or `.all(|r| r.ready)`. Empty inputs give false for `any` and true for `all`.
 - **Find the first match** with `.find(|r| r.ready)`.
-- **Choose a minimum or maximum** with `.min_by(|r| r.cost)`, `.max_by(|r| r.score)`, `.map(|r| r.cost).min()` or `.map(|r| r.score).max()`. Keys are `u32`. The lowest original index wins ties.
+- **Choose a minimum or maximum** with `.min_by(|r| r.cost)`, `.max_by(|r| r.score)`, `.map(|r| r.cost).min()` or `.map(|r| r.score).max()`. `min_by_key` and `max_by_key` accept the same key closures as `min_by` and `max_by`. Keys are `u32`. The lowest original index wins ties.
 - **Select per group** with `.group_by(|r| r.item, ITEMS).min_by(|r| r.price)`. Use `winners.at(item)` for a match.
 - **Total per group** with `.group_by(|r| r.item, ITEMS).map(|r| r.units).sum::<u64>()`. Use `totals.at(item)` for a `u64` total. Grouped `count()` also returns `u64` per item.
 
@@ -446,7 +448,9 @@ fn refresh_display(dial: &mut Dial, gauges: Gauges) {
 
 Here `Dial.gauge` is a required `Ref<Gauge>`. The first refresh visits every dial. Repeating it with unchanged inputs and outputs skips the launch. After the update, the GPU uses a reverse index to find the dials connected to gauge 5. Several writes to the same gauge queue it once. A later rule can consume a sparse refresh in turn. The engine allocates a GPU change list when a compatible writer first needs it.
 
-The engine traces the compiled operations inside helpers. Each output must belong to the current row, and a rule that reads an output always runs. Clocks, draws, supplied settings, mutable resources, possible faults and settlement effects also keep their normal execution. Reuse applies to single rules that visit one row per thread. Fused launches, explicit filters, partitioned or narrow outputs and untraced accesses retain their existing plans.
+The engine traces the compiled operations inside helpers. Each output must belong to the current row, and a rule that reads an output always runs. Clocks, draws, dynamic settings, mutable resources, possible faults and settlement effects keep their normal execution. The engine can reuse compatible fused rules and partitioned per-key writers with proven independent outputs. A change to a row refreshes its keys together when the key count divides the workgroup width. Rules with explicit filters, narrow outputs or outputs stored in separate table partitions retain their own plans.
+
+A named rule can traverse `items.related(|item| item.owner)` when `owner` holds a required reference to the current entity. A direct sum such as `account.total = items.related(|item| item.owner).filter(|item| item.posted).map(|item| item.amount as u64).sum::<u64>();` can use the same incremental totals as a method in an inline model.
 
 The engine follows current-row reads and unambiguous paths through scalar required references. Other inputs, including arbitrary neighbor lookups, can invalidate the entire result. Changing a link, replacing an output or restoring a checkpoint can require a full refresh. A writer can update up to two change lists per launch. Readers without a complete list refresh in full.
 
@@ -489,7 +493,9 @@ Declare a `#[settings]` struct in the model. Add it as a method parameter wherev
 
 ## Derived values and game views
 
-The compiler recognizes daily assignments with a read-only calculation and disjoint input and output fields. It can reuse a previously computed field in later expressions across unrelated assignments, until a dependency or that field changes. The scheduler can fuse a producer with its row-local consumers and track the combined inputs and outputs. The compiler follows dependencies through pure helpers, immutable locals and multiple assignments. The scheduler can skip the dispatch while all input columns, output columns and population sizes remain current. This includes simple immutable reductions. A write invalidates the column even when the new value is equal. Stateful updates, random draws, settings and elapsed time keep their normal schedule. Restore, rollback and population changes invalidate affected cached data.
+The compiler recognizes daily assignments with a read-only calculation and disjoint input and output fields. It can reuse a previously computed field in later expressions across unrelated assignments, until a dependency or that field changes. The scheduler can fuse a producer with its row-local consumers and track the combined inputs and outputs. The compiler follows dependencies through pure helpers, immutable locals and multiple assignments. The scheduler can skip the dispatch while all input columns, output columns and population sizes remain current. This includes simple immutable reductions. A write invalidates the column revision. For subscribed named writers the GPU compares the old and new words and omits unchanged values from the row list. For inferred updates with at least three quarters of the rows active, the GPU visits all rows directly. Explicit change handlers still visit only the selected rows.
+
+A rule can reuse settings supplied with `parameters` until the next `world.tune(...)`. A closure supplied with `world.supply` is evaluated dynamically. A per-play override runs with its own settings. Stateful updates, random draws and elapsed time keep their normal schedule. The compiler can lift a leading expensive immutable calculation or a multi-field eligibility test into an internal derived column. The body still runs each turn for every eligible row. Restore, rollback and population changes invalidate affected cached data.
 
 ### Following changes through a model
 
@@ -585,6 +591,7 @@ fn main() -> Result<()> {
 
 - `#[identified]` adds an engine-managed `stable_id` column. Its `u64` values survive row compaction and checkpoint replay. Use `world.find::<Station>(id)?` to locate a surviving entity. For multiple IDs use `world.find_many::<Station>(&ids)?` or `display.by_id(&world, &ids)?`. GPU binary searches keep request order and return `None` for removed entities.
 - `projection!` takes a population and a capture-free expression with field names as parameters. Use `read` for every row, `range` for a contiguous subset, or `request` and `wait` to overlap GPU readback with other work. The asynchronous snapshot is taken when requested.
+- `display.evaluate(&mut world)?` runs the daily derived steps needed for the view and reads the result without advancing the clock. It leaves ordinary actions and timed or gated steps alone. A fused step can update additional derived columns. Use `read` for the currently stored values.
 - `changed` returns `Some(rows)` on first use and after invalidation. An unchanged projection returns `None` without a GPU download.
 - `changed_rows` compares raw projected values on the GPU and downloads the changed records in index order. Its result contains the new row count and a list of `ChangedRow { index, value }`. Resize the host copy to the new length and apply the changes by index. Include `stable_id` to identify moves after compaction. This cursor is independent of `changed`.
 - `frame(&world)?` follows the entity's `#[visible]` boolean or single-word integer field. Without a visibility field the engine writes all rows directly. Repeated requests reuse the frame until its columns change. New values with unchanged visibility reuse the packed row positions.
@@ -602,7 +609,7 @@ For a box around an entity, use `for other in self.in_region(self.position, Vec2
 
 For directed reachability use `roads.reachable(NODES, start, goal, |e| e.from, |e| e.to)`. The smallest node ID in a weakly connected component is `roads.component(NODES, start, |e| e.from, |e| e.to)`. For a small capacity network, `roads.max_flow(NODES, start, goal, |e| e.from, |e| e.to, |e| e.capacity)` computes the maximum directed flow as a `u64`. It combines parallel edges and stores a square residual matrix locally.
 
-For larger routing queries from game code use `Network::<road::from, road::to, road::cost>::new(nodes)?` from `bad_econ_core::model` with three `u32` column markers. `network.route(&world, start, goal)?` returns an optional path with `next` and `distance`. Use `network.routes(&world, start, &destinations)?` for one origin and many destinations. It gathers the results on the GPU in input order, including duplicates, and downloads them in batches. A search stores its tree in a device buffer. Later destinations for the same origin reuse that tree. The cache limits resident origins to about 64 MiB of trees, retaining at least one. The engine uses a single lane for small networks and edge-parallel relaxation at 512 nodes or 128 edges. Equal-cost paths favor the smaller first hop. When only costs decrease, the search reuses cached distances as upper bounds and recomputes first hops. Unchanged costs keep the cached paths. Cost increases, endpoint writes and changes to the number of edges rebuild the trees.
+For larger routing queries from game code use `Network::<road::from, road::to, road::cost>::new(nodes)?` from `bad_econ_core::model` with three `u32` column markers. `network.route(&world, start, goal)?` returns an optional path with `next` and `distance`. Use `network.routes(&world, start, &destinations)?` for one origin and many destinations. It gathers the results on the GPU in input order, including duplicates, and downloads them in batches. A search stores its tree in a device buffer. Later destinations for the same origin reuse that tree. The cache limits resident origins to about 64 MiB of trees, retaining at least one. With 32–512 edges, at most 512 nodes and enough shared memory, a fresh search fits into one workgroup. The GPU keeps edges and paths locally and decides when to stop. Other searches use a single lane on small graphs or edge-parallel relaxation at 512 nodes or 128 edges. Equal-cost paths favor the smaller first hop. When only costs decrease, the search reuses cached distances as upper bounds and recomputes first hops. Unchanged costs keep the cached paths. Cost increases, endpoint writes and changes to the number of edges rebuild the trees.
 
 ## A separate Cargo project
 

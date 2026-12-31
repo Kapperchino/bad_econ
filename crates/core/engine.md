@@ -1,0 +1,76 @@
+# Engine optimization and coverage
+
+The game defines entities, relationships and rules in a Rust `#[model]` module. See the [game guide](README.md) for examples. This page describes the supported forms of the 38 engine capabilities. **New** means this pass introduced the listed behavior. **Extended** means the engine already had a related capability. **Existing** identifies facilities that game code can already use.
+
+## Compiler and scheduler
+
+| # | Capability | Coverage and limits |
+| --- | --- | --- |
+| 1 | Common subexpression elimination | **Extended.** The [scalar pass](../macros/src/model/optimizer/scalar.rs) reuses identical field-based expressions in straight-line inline methods. Writes to a dependency prevent reuse in that region. |
+| 2 | Field caching | **Extended.** Repeated field reads can become locals. Compatible [reductions](../macros/src/model/query/scan.rs) can share a projected field while keeping their casts separate. |
+| 3 | Loop-invariant code motion | **New.** A simple range loop can move arithmetic on unchanged entity fields outside its body. Indexed reads, unknown calls and divisions keep their evaluation order. |
+| 4 | Iterator fusion | **Extended.** Independent reductions on a common lazy source can share a traversal. Cursor state, ordered adapters, data dependencies and scratch pressure can require separate traversals. |
+| 5 | Partial evaluation | **Extended.** The compiler resolves constant boolean conditions, including short-circuiting. It also uses literal range bounds when estimating query work. |
+| 6 | Dead work elimination | **Extended.** The compiler removes unreachable constant branches and unused immutable locals with simple arithmetic initializers. Calls and mutations are preserved. |
+| 7 | Kernel splitting | **Extended.** The [optimizer](../macros/src/model/optimizer.rs) splits eligible pure rules above 12 assignments into groups of at most eight. Rules with other effects keep their execution order. The scheduler can combine compatible groups again. |
+| 8 | Kernel fusion | **Extended.** The [scheduler](src/schedule/compile.rs) checks row ordering, dependencies, gates, cadence, device bindings and live columns before combining passes. |
+| 9 | Numeric range inference | **New.** Upper bounds from literals, unsigned casts, masks and remainders can prove that additions, products and bitwise ANDs fit in 32 bits. The result retains its declared type. |
+| 10 | Register pressure management | **New.** Fusion uses estimates of live accumulator words and distinct columns. The backend still assigns hardware registers. A budget cannot guarantee zero spills. |
+
+## Reusing work
+
+| # | Capability | Coverage and limits |
+| --- | --- | --- |
+| 11 | Value-based invalidation | **Extended.** For subscribed named writers, [cell stores](src/table/cells.rs) compare one or two stored words before and after an admitted write. Equal values skip row notifications. Column revisions remain conservative. |
+| 12 | Incremental subexpressions | **Extended.** The [compiler](../macros/src/model/optimizer/shared.rs) can lift a leading immutable count, sum or expensive pure helper into a derived field. Only that calculation is reused. An increment or other daily action still takes place each turn. |
+| 13 | Stable configuration | **New.** [Rule snapshots](src/world/revision.rs) track the identity of fixed settings in inline and named rules. Replacing a setting with `tune` invalidates its consumers, even for an equal value. Closure providers and per-play overrides run dynamically. |
+| 14 | Incremental grouped queries | **Extended.** Both named and inline rules can maintain a direct unsigned `sum::<u64>()` grouped by a required reference with an optional boolean filter. Large groups [update by difference](src/filter/changes/sum.rs). Small groups can recount affected owners. |
+| 15 | Incremental eligibility | **Extended.** A leading multi-field predicate in an eligible daily method can be cached as a derived boolean. Sparse producers can refresh only affected predicates. Keeping a predicate current does not suppress the action on rows that remain eligible. |
+| 16 | Adaptive sparse execution | **New.** Once an inferred row set reaches 75% occupancy, [GPU dispatch](src/filter/changes.rs) switches to direct row traversal. Explicit change handlers keep their selected row set. The threshold is a heuristic. |
+| 17 | Fused, partitioned and multi-key rules | **Extended.** Compatible [named rules](src/world/launch/derived.rs) share a union of changed inputs. Proven `#[partitioned]` writers refresh each selected row across its keys when the key count divides the workgroup width. Separate physical table partitions, uncertain paths and narrow outputs restrict reuse. |
+| 18 | Demand-driven execution | **New.** `view.evaluate(&mut world)?` walks dependencies backward, executes eligible daily derived steps in order, then reads the projection. Stateful, timed, gated and opaque steps form boundaries. A fused group runs as a unit. Ordinary reads never run the schedule. |
+
+## Memory and GPU execution
+
+| # | Capability | Coverage and limits |
+| --- | --- | --- |
+| 19 | Layout selection | **Extended.** The [layout pass](../macros/src/model/optimizer/layout.rs) chooses internal field order and widths for inline models. The public entity keeps its Rust field order. Treat changes to generated storage as schema changes when persisting checkpoints. |
+| 20 | Column packing | **Extended.** Eligible bounded `u64` assignments can use one word. Unproven amounts keep two words. The existing width checks handle oversized values and retry after widening when a turn outgrows its storage. |
+| 21 | Hot and cold fields | **New.** A static count of direct field references places frequently used columns first in the table, preserving declaration order on ties. This groups columns by estimated use within the same allocation. |
+| 22 | Shared-memory caching | **Extended.** The [network search](src/model/network/resident.rs) keeps edges, distances and first hops in shared memory when the whole problem fits. The device must offer at least 10,248 bytes per workgroup. |
+| 23 | Work distribution | **Extended.** Query plans choose lanes or workgroups using estimated work and live sizes. [Audit reductions](src/world/totals.rs) cap initial groups per channel using device core count and stride over the remaining rows. |
+| 24 | Persistent execution | **Extended.** For a fresh network with 32–512 edges and at most 512 nodes, one eligible workgroup can stay resident across relaxation rounds. Larger searches retain the parallel or serial fallback. |
+| 25 | GPU-resident control flow | **Extended.** The resident search tests convergence on the GPU, first for distances and then for first-hop ties. Row journals write indirect dispatch sizes on the GPU. Reading results and checking faults still involve the host. |
+| 26 | Temporary-buffer lifetimes | **Extended.** [Runtime vectors](src/model/vector.rs) in one launch get distinct slots. Ordered later launches can reuse a table's slot when its capacity is sufficient and at most twice the requested size. |
+| 27 | Workload specialization | **Extended.** The planner uses population sizes and relationship occupancy, and can time eligible reductions on actual turns. Extracted query producers keep this choice of execution plan. |
+| 28 | Incremental auditing | **Extended.** Within a checked batch, unchanged whole-column totals can share a reduction and download. Each day still has its own balance check. Changed or physically partitioned columns are reduced again. |
+
+## Game programming and inspection
+
+| # | Capability | Coverage and limits |
+| --- | --- | --- |
+| 29 | Ordinary collections | **Extended.** Slice and range iterators support lazy adapters, bounded arrays and runtime-sized GPU vectors. `last()`, `min_by_key` and `max_by_key` return engine matches with original indices. The [guide](README.md#lazy-iterators) lists the supported Rust subset. |
+| 30 | Relationship traversal | **Extended.** Follow typed references, join by keys, traverse reverse references with `related` in named or inline rules, or use nested `flat_map`. General traversals can run even when a unique reverse invalidation path cannot be proven. |
+| 31 | Transactions | **Existing.** [Transactions](README.md#transactions) combine requirements, transfers, protected balances, partial fills and ranked or rotating batches across suppliers. They operate on engine-managed resources. |
+| 32 | Automatic scheduling | **Existing.** The [dependency graph](src/schedule/graph.rs) orders readers and writers, resolves conflicts and schedules lifecycle work. Timing and event declarations express game-specific ordering. |
+| 33 | State machines | **Existing.** Plain enum variants define entity states. Methods implement transitions using timers, messages or ordinary conditions. See [Epidemic](examples/epidemic.rs). |
+| 34 | Spatial queries | **Existing.** Grids and indexed positions support neighboring cells, radius, rectangle and nearest-neighbor searches. See [Flock](examples/flock.rs). |
+| 35 | Graph algorithms | **Extended.** Small graphs support paths, reachability, weak components and maximum flow. The [network API](src/model/network.rs) also caches route trees, gathers batches of destinations and repairs cost decreases on eligible large graphs. |
+| 36 | Compiler diagnostics | **Extended.** `world.execution_plan()?` shows definitions, dependencies, fusion budgets, selection and reuse decisions. A named rule can also be inspected with `world.explain_rule`. |
+| 37 | Source-level profiling | **New.** Optional [source summaries](../compute/src/system/source.rs) group static operations, global load and store sites, and regions by source location. GPU time remains measured at submission or rule granularity. |
+| 38 | Hardware-independent optimization | **Extended.** [Capabilities](../compute/src/gpu/capabilities.rs) guide fusion, subgroup strategy, shared memory and binding budgets. Plans fall back when a device lacks the required facilities. Results from Metal establish behavior on the tested Mac only. |
+
+## Inspect a run
+
+Use `world.execution_plan()?` after several turns to see which rules reused work. The [GPU scenarios](src/model/tests/engine.rs) exercise tuning a tariff before a turn, keeping daily actions intact and restoring a checkpoint. The [named scenarios](src/world/launch/derived.rs) cover overrides, changing providers, overlapping updates, per-key writes and filtered sums.
+
+To inspect code generated for a particular workload, set the environment variable before starting the process.
+
+```sh
+cargo build --release --locked --bin bad_econ
+BAD_ECON_SOURCE_PROFILE=1 target/release/bad_econ profile --people 1000000 --groups 10000 --skip 1 --days 1 --submissions target/rules.json
+```
+
+Find a rule name in `systems` for measured launches and time. Its entries in `sources` describe the code expanded for cached variants. A variant may have been compiled before the measured day. Each entry has a definition and a map of source lines. Generated operations without a line use the definition. Counts describe the intermediate representation before backend optimization. A load inside a loop contributes one site regardless of trip count. Use a separate run without the environment variable for performance comparisons.
+
+The [metering example](examples/metering.rs) compares incremental updates with an explicit daily recount and verifies both totals. The [economy benchmark](../../examples/metal-replay.md) measures the full simulation.

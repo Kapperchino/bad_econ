@@ -50,7 +50,37 @@ use std::{
     },
 };
 
-pub(super) type Supply = Arc<dyn Fn() -> BoundArgument + Send + Sync>;
+type Provider = dyn Fn() -> BoundArgument + Send + Sync;
+
+pub(super) enum Source {
+    Fixed(Box<Provider>),
+    Dynamic(Box<Provider>),
+}
+
+pub(super) type Supply = Arc<Source>;
+
+impl Source {
+    pub fn fixed<P: Parameters>(value: P) -> Supply {
+        Arc::new(Self::Fixed(Box::new(move || {
+            ConfigId::argument::<P>(value.launch())
+        })))
+    }
+
+    pub fn dynamic<P: LaunchArg>(get: impl Fn() -> P::RuntimeArg + Send + Sync + 'static) -> Supply
+    where
+        P::RuntimeArg: 'static,
+    {
+        Arc::new(Self::Dynamic(Box::new(move || {
+            ConfigId::argument::<P>(get())
+        })))
+    }
+
+    pub fn argument(&self) -> BoundArgument {
+        match self {
+            Self::Fixed(get) | Self::Dynamic(get) => get(),
+        }
+    }
+}
 pub(super) type Supplies = Arc<BTreeMap<ConfigId, Supply>>;
 
 #[derive(Clone)]
@@ -466,7 +496,7 @@ pub(super) struct DerivedStores {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Scratch {
     Gift(ColumnId),
-    Collection(&'static str),
+    Temporary(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -624,10 +654,12 @@ impl Derived {
 
     pub(crate) fn scratch(&self, device: &Device, held: Scratch, words: usize) -> CubeTensor {
         let mut stores = self.stores();
-        let known = stores
-            .scratch
-            .remove(&held)
-            .filter(|buffer| buffer.meta.num_elements() == words);
+        let known = stores.scratch.remove(&held).filter(|buffer| match held {
+            Scratch::Gift(_) => buffer.meta.num_elements() == words,
+            Scratch::Temporary(_) => {
+                (words..=words.saturating_mul(2)).contains(&buffer.meta.num_elements())
+            }
+        });
         let buffer = known.unwrap_or_else(|| device.empty(words));
         stores.scratch.insert(held, buffer.clone());
         buffer
@@ -824,10 +856,7 @@ impl World {
     where
         P::RuntimeArg: 'static,
     {
-        self.source(
-            ConfigId::of::<P>(),
-            Arc::new(move || ConfigId::argument::<P>(source())),
-        )
+        self.source(ConfigId::of::<P>(), Source::dynamic::<P>(source))
     }
 
     fn source(&mut self, config: ConfigId, supply: Supply) -> &mut Self {
@@ -836,7 +865,7 @@ impl World {
     }
 
     pub fn tune<P: Parameters>(&mut self, parameters: P) {
-        self.supply::<P>(move || parameters.launch());
+        self.source(ConfigId::of::<P>(), Source::fixed(parameters));
     }
 
     pub fn schedule(&self) -> Option<&CompiledSchedule> {
@@ -1359,6 +1388,9 @@ impl World {
     }
 
     pub fn clear_faults(&self) {
+        for table in self.tables.values() {
+            table.derived.stores().journals.clear();
+        }
         self.device.clear(&self.faults);
     }
 

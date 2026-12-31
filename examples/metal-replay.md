@@ -2,6 +2,25 @@
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Compiler and incremental execution
+
+The [engine coverage guide](../crates/core/engine.md) describes the optimizations and their fallbacks. This comparison used one primed 20-day replay per build. The new run was faster on all 20 paired days. The median fell by 18.41 ms (2.43%) and the mean by 15.18 ms (2.06%). The fastest measured day took 566.81 ms, so the 500 ms target remains open.
+
+| Build | Median ms/day | Mean ms/day | Peak GPU bytes in use | Day 11 GPU busy ms | Day 11 system launches |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reference `743d886e` | 758.33 | 735.68 | 7,329,078,176 | 645.31 | 5,775 |
+| Compiler and incremental execution | 739.91 | 720.50 | 7,329,079,200 | 607.49 | 5,774 |
+
+Starting state, daily audit modes, phase events, frontier depths and readback volume (246,191,936 bytes) matched. Both runs finished with state hash `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518`.
+
+The separate day 11 profile took 626.58 ms, including 607.49 ms busy and 19.09 ms idle. The strided column and partial reductions used 1,000 workgroups combined, down from 9,153. These two reductions together took less than 0.1 ms in both profiles. The larger differences were in rules with unchanged workgroup counts. For example, `deliver_baskets` took 102.33 ms and `find_customers` took 59.60 ms. One trial per build cannot establish how much of that timing change came from the compiler.
+
+Across the full replay, provision purchases averaged 417.29 ms/day and auditing averaged 115.87 ms/day. These phase times include multiple systems and host activity. The day 11 system times are part of those phases.
+
+A second day 11 profile with `BAD_ECON_SOURCE_PROFILE=1` recorded 306 cached variants of 198 named systems at 9,353 source locations. The four `deliver_baskets` variants contained 50,939–107,553 expanded operations each. The largest single attribution was 44,353 operations at [the call to spread.sell](../crates/world/src/purses.rs#L411). The eleven `find_customers` variants contained 13,759–44,028 operations each, including [proportional shares](../crates/world/src/purses/cohorts.rs#L43) and [affordability checks](../crates/world/src/purses/cohorts.rs#L526). These are static counts before backend optimization. Dynamic execution depends on loop counts and branches. Some low-level launches, including `seek_stall`, have timing data only.
+
+The separate [metering example](../crates/core/examples/metering.rs) used one million meters in one group, half active, with one change per day. Over six alternating batches of 12 days, inferred changes took a median 0.070 ms/day and an explicit daily recount took 190.453 ms/day. Each batch verified the total. This compares two execution strategies on the same build. The economy changes many more rows and cannot expect the same savings.
+
 ## Named rule dependencies
 
 The [rule tracer](../crates/compute/src/system/trace.rs) can reuse an unchanged result and follow changed inputs through required references. This comparison used one primed 20-day replay per build with the same initial state. Daily audits, event counts, frontier depths, readback volume (246,191,936 bytes) and final state hash matched.

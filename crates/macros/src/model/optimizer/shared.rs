@@ -25,6 +25,26 @@ struct Candidate {
 }
 
 impl Candidate {
+    fn stateful(method: &ImplItemFn, optimizer: &Optimizer) -> Option<Self> {
+        let first = method.block.stmts.first()?;
+        match first {
+            Stmt::Expr(Expr::If(branch), _)
+                if method.sig.inputs.len() == 1
+                    && branch.attrs.is_empty()
+                    && optimizer.reads(&branch.cond)?.len() >= 2
+                    && super::super::query::expression_cost(&branch.cond) >= 5 =>
+            {
+                Some(Self {
+                    value: *branch.cond.clone(),
+                    inputs: Vec::new(),
+                    ty: parse_quote!(bool),
+                    cost: super::super::query::expression_cost(&branch.cond),
+                })
+            }
+            _ => Self::of(&super::local(first)?.expr, method, optimizer).filter(|c| c.cost >= 8),
+        }
+    }
+
     fn same(&self, other: &Self) -> bool {
         self.value == other.value && self.inputs == other.inputs && self.ty == other.ty
     }
@@ -183,7 +203,7 @@ impl Shared {
                         } = &candidate;
                         let name = format_ident!("compute_shared_{}", fields.len());
                         insertions.entry(first).or_default().push(parse_quote!(
-                            fn #name(&mut self, #(#inputs),*) { self.#column = #value; }
+                            fn #name(&mut self, #(#inputs),*) { let __calculated = #value; self.#column = __calculated; }
                         ));
                         fields.push(Column {
                             name: column.clone(),
@@ -213,5 +233,49 @@ impl Shared {
         for (at, methods) in insertions.into_iter().rev() {
             block.items.splice(at..at, methods);
         }
+    }
+
+    pub fn isolate(&mut self, owner: &Ident, block: &mut ItemImpl, optimizer: &Optimizer) {
+        let mut lowered = Vec::new();
+        for mut item in std::mem::take(&mut block.items) {
+            if let ImplItem::Fn(method) = &mut item
+                && matches!(method.sig.output, ReturnType::Default)
+                && method
+                    .sig
+                    .receiver()
+                    .is_some_and(|receiver| receiver.mutability.is_some())
+                && method.attrs.iter().all(|attr| attr.path().is_ident("doc"))
+                && optimizer.derivation(method, &block.self_ty).is_none()
+                && let Some(candidate) = Candidate::stateful(method, optimizer)
+            {
+                let fields = self.columns.entry(owner.clone()).or_default();
+                let column = format_ident!("__shared_{}", fields.len());
+                let name = format_ident!(
+                    "compute_shared_{}",
+                    fields.len(),
+                    span = method.sig.ident.span()
+                );
+                let Candidate {
+                    value, inputs, ty, ..
+                } = candidate;
+                let producer: ImplItemFn = parse_quote!(
+                    fn #name(&mut self, #(#inputs),*) { let __calculated = #value; self.#column = __calculated; }
+                );
+                if optimizer.derivation(&producer, &block.self_ty).is_some() {
+                    let replacement = parse_quote!(self.#column);
+                    match &mut method.block.stmts[0] {
+                        Stmt::Local(binding) => {
+                            *binding.init.as_mut().expect("initialized local").expr = replacement
+                        }
+                        Stmt::Expr(Expr::If(branch), _) => *branch.cond = replacement,
+                        _ => unreachable!(),
+                    }
+                    fields.push(Column { name: column, ty });
+                    lowered.push(ImplItem::Fn(producer));
+                }
+            }
+            lowered.push(item);
+        }
+        block.items = lowered;
     }
 }

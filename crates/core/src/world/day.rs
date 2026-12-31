@@ -171,6 +171,22 @@ impl World {
         })
     }
 
+    pub(crate) fn evaluate(&mut self, columns: &[crate::table::ColumnId]) -> Result<()> {
+        let schedule = self
+            .schedule
+            .take()
+            .context("open the world before evaluating a projection")?;
+        let outcome = schedule.evaluate(self, columns).and_then(|()| self.check());
+        self.schedule = Some(schedule);
+        match outcome {
+            Ok(()) => Ok(()),
+            Err(error) => match self.rewind()? {
+                Rewound::Roomier => self.evaluate(columns),
+                Rewound::Alike => Err(error),
+            },
+        }
+    }
+
     pub fn execution_plan(&self) -> Result<String> {
         self.schedule()
             .map(|schedule| schedule.explain_execution(self))
@@ -240,23 +256,22 @@ impl World {
 
     fn unchecked_days(&mut self, schedule: &CompiledSchedule, days: u32) -> Result<DayReport> {
         let meter = self.device.meter.clone();
-        let tallies = (0..days)
-            .map(|_| {
-                let day = self.moment.day + 1;
-                let ran = meter.within(
-                    ledger::Scope::Day,
-                    || format!("day {day}"),
-                    || {
-                        self.reset();
-                        schedule.run(self)
-                    },
-                );
-                ran?;
-                let tally = self.tally(self.policies.tallied());
-                self.moment.day += 1;
-                Ok(tally)
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let tallies = (0..days).try_fold(Vec::with_capacity(days as usize), |mut tallies, _| {
+            let day = self.moment.day + 1;
+            let ran = meter.within(
+                ledger::Scope::Day,
+                || format!("day {day}"),
+                || {
+                    self.reset();
+                    schedule.run(self)
+                },
+            );
+            ran?;
+            let tally = self.tally_after(self.policies.tallied(), tallies.last());
+            self.moment.day += 1;
+            tallies.push(tally);
+            Ok::<_, anyhow::Error>(tallies)
+        })?;
         self.check()?;
         self.settle(&tallies)
     }

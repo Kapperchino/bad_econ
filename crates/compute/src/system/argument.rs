@@ -547,6 +547,10 @@ impl Hash for StandIn {
 }
 
 impl StandIn {
+    pub fn supplied(&self) -> bool {
+        self.label() == super::CONFIG_LABEL
+    }
+
     pub fn is<P: 'static>(&self) -> bool {
         self.key().kind == type_name::<P>()
     }

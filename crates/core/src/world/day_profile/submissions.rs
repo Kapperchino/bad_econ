@@ -8,6 +8,8 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct SubmissionReport {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<bad_econ_compute::system::RuleSource>,
     device: String,
     backend: String,
     workgroup: u32,
@@ -212,6 +214,7 @@ impl SubmissionReport {
                 .sum()
         };
         Self {
+            sources: profile.sources.clone(),
             device: device.name.clone(),
             backend: format!("{:?}", device.capabilities.backend),
             workgroup: device.workgroup(),

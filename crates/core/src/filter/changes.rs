@@ -47,9 +47,11 @@ pub struct Entries {
 }
 
 #[cube]
-fn allocate(words: &AtomicWords, count: u32, span: u32) -> u32 {
+fn allocate(words: &AtomicWords, count: u32, span: u32, population: u32) -> u32 {
     let start = words[0].fetch_add(count);
-    let groups = ceildiv(start + count, span);
+    let end = start + count;
+    let dense = population > 0 && end >= population - population / 4;
+    let groups = ceildiv(select(dense, population, end), span);
     words[1].fetch_max(min(groups, comptime!(DISPATCH_GROUPS)));
     words[2].fetch_max(ceildiv(groups, comptime!(DISPATCH_GROUPS)));
     words[3].fetch_max(1u32);
@@ -76,7 +78,7 @@ impl Entries {
         if row < self.rows {
             let previous = self.words[(row + 4) as usize].fetch_or(1u32);
             if previous == 0 {
-                let at = allocate(&self.words, 1u32, self.span);
+                let at = allocate(&self.words, 1u32, self.span, 0u32);
                 self.words[(at + self.rows + 4) as usize].store(row);
             }
         }
@@ -127,7 +129,7 @@ impl<C: ColumnMarker, S: 'static> SystemParam for Notify<C, S> {
 #[expand(derive(Clone))]
 pub(crate) struct Observers {
     #[cube(comptime)]
-    columns: Arc<[ColumnId]>,
+    pub(crate) columns: Arc<[ColumnId]>,
     logs: Sequence<Entries>,
 }
 
@@ -221,6 +223,7 @@ struct Owners {
 
 #[derive(CubeType, CubeLaunch)]
 struct Propagation {
+    population: u32,
     owners: ComptimeOption<Owners>,
     source: Words,
     output: Words,
@@ -255,7 +258,7 @@ fn propagate(input: Config<Propagation>, members: Members) {
             ComptimeOption::Some(index) => {
                 let count = index.held(row);
                 if count > 0 {
-                    let first = allocate(&input.counts, count, input.span);
+                    let first = allocate(&input.counts, count, input.span, input.population);
                     for item in 0u32..count {
                         input
                             .output
@@ -276,13 +279,14 @@ fn propagate(input: Config<Propagation>, members: Members) {
                                 ComptimeOption::None => (),
                             }
                             if owners.flags[target as usize].fetch_or(1u32) == 0 {
-                                let first = allocate(&input.counts, 1u32, input.span);
+                                let first =
+                                    allocate(&input.counts, 1u32, input.span, input.population);
                                 input.output.set(first, target);
                             }
                         }
                     }
                     ComptimeOption::None => {
-                        let first = allocate(&input.counts, 1u32, input.span);
+                        let first = allocate(&input.counts, 1u32, input.span, input.population);
                         input.output.set(first, row);
                     }
                 }
@@ -293,6 +297,7 @@ fn propagate(input: Config<Propagation>, members: Members) {
 
 #[derive(CubeType, CubeLaunch)]
 struct Union {
+    population: u32,
     source: Words,
     count: Words,
     flags: AtomicWords,
@@ -307,7 +312,7 @@ fn merge(input: Config<Union>, members: Members) {
     if members.item < input.count.get(0) {
         let row = input.source.get(members.item);
         if input.flags[row as usize].fetch_or(1u32) == 0 {
-            let at = allocate(&input.counts, 1u32, input.span);
+            let at = allocate(&input.counts, 1u32, input.span, input.population);
             input.rows.set(at, row);
         }
     }
@@ -319,7 +324,7 @@ struct Active {
 }
 
 impl Active {
-    fn union(mut lists: Vec<Self>, world: &World, rows: usize, span: u32) -> Self {
+    fn union(mut lists: Vec<Self>, world: &World, rows: usize, span: u32, population: u32) -> Self {
         match lists.len() {
             1 => lists.pop().expect("one changed set"),
             _ => {
@@ -335,6 +340,7 @@ impl Active {
                         Tiling::whole(rows, span)
                             .indirect(&input.counts.words, Counts::dispatch_word(0)),
                         UnionLaunch {
+                            population,
                             source: input.rows.buffer_arg(),
                             count: input.counts.words.buffer_arg(),
                             flags: flags.buffer_arg(),
@@ -405,6 +411,7 @@ impl Changes {
             inputs,
             outputs: vec![output],
             sum: Some(sum::Sum {
+                owner,
                 value,
                 predicate,
                 output,
@@ -481,6 +488,7 @@ impl Changes {
     pub(crate) fn prepare(
         &self,
         filter: &FilterTouch,
+        binding: &str,
         world: &World,
         span: u32,
         tiling: Tiling,
@@ -520,6 +528,15 @@ impl Changes {
                     .sum
                     .as_ref()
                     .and_then(|sum| sum.bind(filter, world, configs));
+                let rows = world.table(filter.table).rows;
+                let population = match self.outputs.is_empty() {
+                    true => 0,
+                    false => rows as u32,
+                };
+                let single = match lists.len() {
+                    1 => population,
+                    _ => 0,
+                };
                 let lists = lists
                     .into_iter()
                     .map(|input| {
@@ -528,16 +545,17 @@ impl Changes {
                             .as_ref()
                             .zip(cache.as_ref())
                             .map(|(sum, cache)| sum.contributions(world, cache));
-                        input.propagate(filter, world, span, updates)
+                        input.propagate(filter, world, span, single, updates)
                     })
                     .collect();
-                let active = Active::union(lists, world, world.table(filter.table).rows, span);
+                let active = Active::union(lists, world, rows, span, population);
                 configs.push(BoundArgument::new::<ActiveInput>(
-                    filter.name,
+                    binding,
                     ActiveInputLaunch {
                         rows: active.rows.buffer_arg(),
                         counts: active.counts.words.buffer_arg(),
                         count_word: 0,
+                        population,
                     },
                 ));
                 tiling.indirect(&active.counts.words, Counts::dispatch_word(0))
@@ -610,6 +628,7 @@ impl Dependency {
         filter: &FilterTouch,
         world: &World,
         span: u32,
+        population: u32,
         mut updates: Option<sum::ContributionsLaunch>,
     ) -> Active {
         let target = world.table(filter.table);
@@ -656,6 +675,7 @@ impl Dependency {
                 propagate,
                 Tiling::whole(rows, log.span).indirect(dispatches, Counts::dispatch_word(0)),
                 PropagationLaunch {
+                    population: if depth + 1 == steps { population } else { 0 },
                     owners: match (self.owner, &flags) {
                         (Some(link), Some(flags)) => {
                             let table = world.table(link.table);

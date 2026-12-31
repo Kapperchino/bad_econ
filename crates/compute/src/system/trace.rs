@@ -157,6 +157,7 @@ pub enum Tracing {
     Traced {
         addresses: Vec<ColumnId>,
         rule: Option<RuleTrace>,
+        source: Option<std::sync::Arc<super::RuleSource>>,
         row_ops: Option<usize>,
     },
     Untraced,
@@ -164,6 +165,13 @@ pub enum Tracing {
 }
 
 impl Tracing {
+    pub fn source(&self) -> Option<&std::sync::Arc<super::RuleSource>> {
+        match self {
+            Self::Traced { source, .. } => source.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn rule(&self) -> Option<&RuleTrace> {
         match self {
             Self::Traced { rule, .. } => rule.as_ref(),
@@ -257,6 +265,7 @@ pub enum Delegation {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
+    source: Option<std::sync::Arc<super::RuleSource>>,
     pub(super) edits: Vec<Edit>,
     pub(super) delegation: Delegation,
     pub(super) dense: BTreeSet<ColumnId>,
@@ -350,7 +359,11 @@ impl Trace {
     }
 
     fn under<S: System>(system: &S, declared: &SystemSpec, stand_ins: &[StandIn]) -> Self {
-        let mut builder = KernelBuilder::new(scratch_settings());
+        let settings = match super::RuleSource::enabled() {
+            true => scratch_settings().debug_info(cubecl::ir::settings::DebugInfo::LineTables),
+            false => scratch_settings(),
+        };
+        let mut builder = KernelBuilder::new(settings);
         let arguments = Arguments::standing(stand_ins, &mut builder);
         let scope = &builder.scope;
         let members = thread_members::expand(scope, TRACE_WIDTH);
@@ -366,11 +379,13 @@ impl Trace {
             lane_mode: LaneMode::Shared,
             spec: declared,
         };
-        let table = S::RULE_INPUT.and_then(|_| declared.visits_all_rows());
+        let table = S::RULE_INPUT.and_then(|_| declared.rule_table());
         let measurable =
             table.is_some() && S::RULE_INPUT.is_some_and(|known| stand_ins.iter().all(known));
         let setup = (S::MEASURE_ROW_WORK || measurable).then(|| Instructions::of(scope));
         let mut trace = watching(scope, table, unit.place.row, || system.expand(&unit));
+        trace.source = super::RuleSource::enabled()
+            .then(|| std::sync::Arc::new(super::RuleSource::trace(scope, declared)));
         trace.row_ops = trace
             .row_ops
             .and(setup)
@@ -430,7 +445,7 @@ impl Trace {
 
     fn rule<S: System>(&self, declared: &SystemSpec, inputs: &[StandIn]) -> Option<RuleTrace> {
         let known = S::RULE_INPUT?;
-        let table = declared.visits_all_rows()?;
+        let table = declared.rule_table()?;
         (declared.scope == AccessScope::Listed
             && declared.writes.is_empty()
             && declared.spare.tables.is_empty()
@@ -454,11 +469,14 @@ impl Trace {
                 .observed()
                 .iter()
                 .all(|read| !self.writes(read.column));
-        let stable = self.row_ops.is_some()
+        let aligned = declared.visits_all_rows().is_some();
+        let partitioned = declared.key_writes == super::KeyWrites::Partitioned
+            && declared.tables.iter().filter(|&&t| t == table).count() == 1;
+        let stable = (aligned || partitioned)
+            && self.row_ops.is_some()
             && inputs.iter().all(known)
             && self.faults.is_empty()
             && declared.faults.is_empty()
-            && declared.configs.is_empty()
             && declared.resources.is_empty()
             && declared.tallies.is_empty()
             && declared.looks.is_empty()
@@ -546,6 +564,7 @@ impl Trace {
             faults: self.faults.clone(),
             tracing: Tracing::Traced {
                 addresses: self.addresses.clone(),
+                source: self.source.clone(),
                 rule,
                 row_ops: self.row_ops,
             },

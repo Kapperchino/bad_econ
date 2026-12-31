@@ -207,7 +207,7 @@ impl Rule {
                 Ok(Self {
                     stage: Stage::Update,
                     definition: quote! {
-                        #[cube]
+                        #[cube(debug_symbols)]
                         fn #name(__entity: &#row, #(#inputs,)*) #output #block
                     },
                     step: TokenStream::new(),
@@ -221,9 +221,12 @@ impl Rule {
     }
 }
 
-pub(super) fn slices(rule: &mut syn::ItemFn) -> Result<Option<Ident>> {
-    let model = super::Model::default();
-    let mut body = Body::new(&model, &rule.sig.ident);
+pub(super) fn slices(
+    rule: &mut syn::ItemFn,
+    model: &super::Model,
+    owner: Option<&Ident>,
+) -> Result<Option<Ident>> {
+    let mut body = Body::new(model, owner.unwrap_or(&rule.sig.ident));
     if crate::syntax::marked(&rule.attrs, "model_delegate") {
         body.inputs.insert(Input::QueryGroup);
     }
@@ -234,7 +237,7 @@ pub(super) fn slices(rule: &mut syn::ItemFn) -> Result<Option<Ident>> {
         }
     }
     let lanes = super::query::compile(
-        &model,
+        model,
         &body.owner,
         &mut rule.block,
         &body.populations,

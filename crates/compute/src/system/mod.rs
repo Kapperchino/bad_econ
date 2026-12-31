@@ -10,6 +10,7 @@ mod instances;
 mod optional;
 mod program;
 mod resource;
+mod source;
 mod stage;
 mod streams;
 mod tiling;
@@ -37,6 +38,7 @@ pub use program::{
     Binding, CallInput, CallInputLaunch, Calls, Footing, Program, ProgramBuilder, ProgramHost, Rows,
 };
 pub use resource::{Constant, Overlap, Res, ResMut, Resource, ResourceId, ResourceTouch, Sharing};
+pub use source::{RuleSource, SourceWork};
 pub use stage::{Stage, StageInput};
 pub use streams::{StreamBinding, StreamBindings};
 pub use tiling::*;
@@ -253,6 +255,41 @@ impl SystemSpec {
                 .find(settled)
                 .map_or(Walk::InOrder, |&survey| Walk::ThroughSpace(survey)),
             _ => Walk::InOrder,
+        }
+    }
+
+    pub fn execution_reason(&self) -> &'static str {
+        match () {
+            _ if self.filter.is_some() => "selection determines the active rows",
+            _ if !self.faults.is_empty() => "repeat to preserve fault reporting",
+            _ if !self.gifts.is_empty() || !self.emits.is_empty() || !self.tallies.is_empty() => {
+                "repeat to apply events or transfers"
+            }
+            _ if !self.resources.is_empty() || !self.configs.is_empty() => {
+                "dynamic settings or resource bindings"
+            }
+            _ if self.writes.is_empty() => "no reusable column outputs",
+            _ if self.rule_table().is_none() => "cooperative or specialized traversal",
+            _ if self.tracing.rule().is_some_and(|r| r.derived.is_some()) => {
+                "output layout or stage composition requires a refresh"
+            }
+            _ if self.tracing.rule().is_some() => "reads an output or depends on changing inputs",
+            _ => "no independent result proven",
+        }
+    }
+
+    pub fn rule_table(&self) -> Option<&'static str> {
+        match (
+            self.extent,
+            &self.filter,
+            self.form,
+            self.lanes,
+            self.walk(),
+        ) {
+            (Extent::Rows { table, .. }, None, Form::Rows, Lanes::Single, Walk::InOrder) => {
+                Some(table)
+            }
+            _ => None,
         }
     }
 

@@ -44,12 +44,13 @@ fn over_rows(place: Place, rows: u32, #[comptime] keys: u32) -> Place {
 }
 
 #[cube]
-fn over_active(place: Place, active: &ActiveInput) -> Place {
-    let mut place = place;
-    place.present = place.item < active.count();
-    let row = active.row(place.item);
-    place.item = row;
-    place.row = row;
+fn over_active(place: Place, active: &ActiveInput, #[comptime] keys: u32) -> Place {
+    let mut place = over_rows(place, active.count(), comptime!(keys));
+    if place.present {
+        let row = active.row(place.row);
+        place.item = row * comptime!(keys) + place.key;
+        place.row = row;
+    }
     place
 }
 
@@ -76,9 +77,12 @@ impl<S: System> Scheduled<S> {
         let place = Place::__expand_of(scope, members, self.lanes.under(self.lane_mode));
         let active = self.filter.filter(|name| arguments.holds(name));
         match (self.extent, active, self.walk) {
-            (Extent::Rows { .. }, Some(filter), _) => {
-                over_active::expand(scope, place, &arguments.read::<ActiveInput>(filter))
-            }
+            (Extent::Rows { .. }, Some(filter), _) => over_active::expand(
+                scope,
+                place,
+                &arguments.read::<ActiveInput>(filter),
+                self.keys,
+            ),
             (Extent::Rows { table, .. }, None, Walk::ThroughSpace(survey)) => {
                 through_space::expand(
                     scope,
@@ -183,11 +187,12 @@ impl SystemInstance {
             name: spec.name,
             form: spec.form,
             extent: spec.extent,
-            filter: spec
-                .filter
-                .as_ref()
-                .map(|filter| filter.name)
-                .or_else(|| spec.tracing.rule()?.derived),
+            filter: spec.filter.as_ref().map(|filter| filter.name).or_else(|| {
+                spec.tracing
+                    .rule()?
+                    .derived
+                    .map(|_| crate::filter::DERIVED_ROWS)
+            }),
             walk: spec.walk(),
             keys,
             lanes: spec.lanes,

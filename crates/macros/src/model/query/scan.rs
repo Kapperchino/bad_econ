@@ -243,17 +243,27 @@ impl Query {
             )
     }
 
+    fn live_words(&self) -> usize {
+        match (&self.chain.reduction, &self.chain.grouping) {
+            (_, Some(_)) | (Reduction::Ranked { .. }, _) => 8,
+            (Reduction::WideSum | Reduction::Sum | Reduction::Minimum | Reduction::Maximum, _) => 2,
+            _ => 1,
+        }
+    }
+
     pub fn compatible(&self, pending: &[Self]) -> bool {
-        pending.iter().all(|prev| {
-            !self.chain.pulls()
-                && !prev.chain.pulls()
-                && !self.chain.reduction.isolated()
-                && !prev.chain.reduction.isolated()
-                && self.chain.source == prev.chain.source
-                && self.chain.before_join == prev.chain.before_join
-                && self.result != prev.result
-                && !self.reads.contains(&prev.result)
-        })
+        let pressure = pending.iter().map(Self::live_words).sum::<usize>() + self.live_words();
+        pressure <= 16
+            && pending.iter().all(|prev| {
+                !self.chain.pulls()
+                    && !prev.chain.pulls()
+                    && !self.chain.reduction.isolated()
+                    && !prev.chain.reduction.isolated()
+                    && self.chain.source == prev.chain.source
+                    && self.chain.before_join == prev.chain.before_join
+                    && self.result != prev.result
+                    && !self.reads.contains(&prev.result)
+            })
     }
 }
 
@@ -268,7 +278,7 @@ pub(super) struct Scan {
 
 impl Scan {
     pub fn compile(
-        queries: &[Query],
+        queries: &mut [Query],
         inputs: &mut BTreeSet<Input>,
         sources: &super::Sources<'_>,
         sample: Option<&Expr>,
@@ -277,11 +287,11 @@ impl Scan {
             before_join: queries[0].chain.before_join.clone(),
             ..Self::default()
         };
-        for same in queries.chunk_by(|a, b| {
+        for same in queries.chunk_by_mut(|a, b| {
             a.chain.filters == b.chain.filters && a.chain.adapters == b.chain.adapters
         }) {
-            let mut step = TokenStream::new();
-            for query in same {
+            let mut step = shared_values(same);
+            for query in same.iter() {
                 if let Some(cursor) = &query.chain.cursor {
                     let cursor = &cursor.position;
                     if query.chain.nested_cursor() {
@@ -329,4 +339,53 @@ impl Scan {
         }
         Ok(scan)
     }
+}
+
+fn projection(expr: &Expr) -> Option<&syn::ExprMethodCall> {
+    match expr {
+        Expr::Cast(c) => projection(&c.expr),
+        Expr::Paren(p) => projection(&p.expr),
+        Expr::MethodCall(call)
+            if call.args.is_empty()
+                && call.turbofish.is_none()
+                && matches!(&*call.receiver,Expr::Path(path) if path.path.is_ident("__query_entry")) =>
+        {
+            Some(call)
+        }
+        _ => None,
+    }
+}
+
+fn substitute(expr: &mut Expr, name: &Ident) {
+    match expr {
+        Expr::Cast(c) => substitute(&mut c.expr, name),
+        Expr::Paren(p) => substitute(&mut p.expr, name),
+        _ => *expr = syn::parse_quote!(#name),
+    }
+}
+
+fn shared_values(queries: &mut [Query]) -> TokenStream {
+    let mut bindings = TokenStream::new();
+    let mut columns = std::collections::BTreeMap::<Ident, Vec<usize>>::new();
+    for (index, query) in queries.iter().enumerate() {
+        if matches!(
+            query.chain.reduction,
+            Reduction::Minimum | Reduction::Maximum | Reduction::Sum | Reduction::WideSum
+        ) && query.chain.grouping.is_none()
+            && let Some(call) = query.chain.value.as_ref().and_then(projection)
+        {
+            columns.entry(call.method.clone()).or_default().push(index);
+        }
+    }
+    for (field, uses) in columns.into_iter().filter(|(_, slots)| slots.len() > 1) {
+        let name = quote::format_ident!("__read_{}_{}", queries[uses[0]].result, field);
+        bindings.extend(quote!(let #name = __query_entry.#field();));
+        for at in uses {
+            substitute(
+                queries[at].chain.value.as_mut().expect("projected field"),
+                &name,
+            );
+        }
+    }
+    bindings
 }

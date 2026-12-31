@@ -96,7 +96,7 @@ impl<S: TableName, O: Layout, T: Column, K: 'static> SystemParam for Space<S, O,
     }
 }
 
-pub(crate) fn bind(world: &World, space: &Temporary) -> BoundArgument {
+pub(crate) fn bind(world: &World, space: &Temporary, slot: usize) -> BoundArgument {
     let source = world.table(space.source);
     let owners = space.owners.map_or(1, |name| world.table(name).rows);
     let rows = source.rows;
@@ -125,10 +125,9 @@ pub(crate) fn bind(world: &World, space: &Temporary) -> BoundArgument {
                     .min(world.device.client.properties().memory.max_page_size)
         })
         .unwrap_or_default();
-    let buffer =
-        source
-            .derived
-            .scratch(&world.device, Scratch::Collection(space.name), words.max(1));
+    let buffer = source
+        .derived
+        .scratch(&world.device, Scratch::Temporary(slot), words.max(1));
     BoundArgument::new::<Storage>(
         space.name,
         StorageLaunch {

@@ -992,7 +992,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             use super::*;
             use cubecl::prelude::*;
 
-            #[cubecl::prelude::cube]
+            #[cubecl::prelude::cube(debug_symbols)]
             pub fn body #parameters_of (#parameter #(#patterns: #types),*) #bounds_of #block
 
             pub fn expand #parameters_of (
